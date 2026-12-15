@@ -517,5 +517,61 @@ describe('StatusService media validation and selection', () => {
 
       expect(engine.postImageStatus).toHaveBeenCalledWith({ mimetype: 'image/png', data: 'UkVX' }, { recipients: [] });
     });
+
+    it.each(['   ', '\n\t  ', '===', 'data:image/png;base64,   '])(
+      'rejects zero-byte base64 %j with BadRequestException without calling the engine or pacing failure breaker',
+      async base64 => {
+        await expect(
+          service.postImageStatus('s1', { base64, mimetype: 'image/png' }, { recipients: [] }),
+        ).rejects.toThrow('media must be an absolute http(s) URL or base64');
+        await expect(
+          service.postVideoStatus('s1', { base64, mimetype: 'video/mp4' }, { recipients: [] }),
+        ).rejects.toBeInstanceOf(BadRequestException);
+        await expect(service.postVoiceStatus('s1', { base64 }, { recipients: [] })).rejects.toBeInstanceOf(
+          BadRequestException,
+        );
+
+        expect(engine.postImageStatus).not.toHaveBeenCalled();
+        expect(engine.postVideoStatus).not.toHaveBeenCalled();
+        expect(engine.postVoiceStatus).not.toHaveBeenCalled();
+        expect(pacing.recordSendFailure).not.toHaveBeenCalled();
+        expect(pacing.recordSendSuccess).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      ['null media', null],
+      ['undefined media', undefined],
+      ['array media', ['QUJD']],
+      ['empty mimetype', { mimetype: '', data: 'QUJD' }],
+      ['whitespace mimetype', { mimetype: '   ', data: 'QUJD' }],
+      ['empty data string', { mimetype: 'image/png', data: '' }],
+      ['whitespace data string', { mimetype: 'image/png', data: '   ' }],
+      ['null data', { mimetype: 'image/png', data: null }],
+    ])(
+      'rejects plugin rewrite producing %s with BadRequestException without tripping pacing.recordSendFailure',
+      async (_label, rewrittenMedia) => {
+        hookManager.execute.mockResolvedValue({
+          continue: true,
+          data: { input: { media: rewrittenMedia, options: { recipients: [] } } },
+        });
+
+        await expect(
+          service.postImageStatus('s1', { base64: 'QUJD', mimetype: 'image/png' }, { recipients: [] }),
+        ).rejects.toBeInstanceOf(BadRequestException);
+        await expect(
+          service.postVideoStatus('s1', { base64: 'QUJD', mimetype: 'video/mp4' }, { recipients: [] }),
+        ).rejects.toBeInstanceOf(BadRequestException);
+        await expect(service.postVoiceStatus('s1', { base64: 'QUJD' }, { recipients: [] })).rejects.toBeInstanceOf(
+          BadRequestException,
+        );
+
+        expect(engine.postImageStatus).not.toHaveBeenCalled();
+        expect(engine.postVideoStatus).not.toHaveBeenCalled();
+        expect(engine.postVoiceStatus).not.toHaveBeenCalled();
+        expect(pacing.recordSendFailure).not.toHaveBeenCalled();
+        expect(pacing.recordSendSuccess).not.toHaveBeenCalled();
+      },
+    );
   });
 });

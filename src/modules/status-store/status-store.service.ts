@@ -389,7 +389,7 @@ export class StatusStoreService implements OnModuleInit, OnModuleDestroy {
       caption: row.caption ?? undefined,
       mediaUrl:
         row.mediaPath && !row.mediaOmitted
-          ? `/api/sessions/${row.sessionId}/status/${row.waStatusId}/media`
+          ? `/api/sessions/${encodeURIComponent(row.sessionId)}/status/${encodeURIComponent(row.waStatusId)}/media`
           : undefined,
       backgroundColor: row.backgroundColor ?? undefined,
       font: row.font ?? undefined,
