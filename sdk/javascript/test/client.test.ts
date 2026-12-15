@@ -1631,4 +1631,92 @@ describe('OpenWAClient', () => {
     expect(caughtDom.message).toBe('failed via https://proxy.internal:8080/p');
     expect(caughtDom.cause?.message).toBe('inner https://proxy.internal:8080/p');
   });
+
+  it('sanitizes boxed String objects and URLSearchParams without leaking URL credentials or query strings', async () => {
+    const secretUrl = 'https://user:SECRET@proxy.internal:8080/p?token=TOP';
+
+    // Direct non-Error throw of a boxed String.
+    const thrownBoxed = await new OpenWAClient({
+      baseUrl: 'https://api.example.com',
+      apiKey: 'k',
+      fetch: async () => {
+        throw new String(`dial failed ${secretUrl}`);
+      },
+    }).sessions
+      .list()
+      .catch((e: unknown) => e);
+    expect(thrownBoxed).toBeInstanceOf(String);
+    expect(String(thrownBoxed)).toBe('dial failed https://proxy.internal:8080/p');
+    expect(String(thrownBoxed)).not.toContain('SECRET');
+    expect(String(thrownBoxed)).not.toContain('TOP');
+
+    // Boxed String in cause, relative URL boxed String in url/input, extra own props, fake toStringTag, and URLSearchParams.
+    const extraBoxed = Object.assign(new String('clean text'), {
+      detail: `nested ${secretUrl}`,
+    });
+    const fakeTagged = {
+      [Symbol.toStringTag]: 'String',
+      leaked: `fake ${secretUrl}`,
+    };
+    const params = new URLSearchParams([
+      ['target', secretUrl],
+      ['keep', 'yes'],
+    ]);
+    const caught = (await new OpenWAClient({
+      baseUrl: 'https://api.example.com',
+      apiKey: 'k',
+      fetch: async () => {
+        const err = Object.assign(new TypeError('fetch failed'), {
+          url: new String('/api/sessions?token=TOP'),
+          input: new String(secretUrl),
+          cause: {
+            boxed: new String(`via ${secretUrl}`),
+            extraBoxed,
+            fakeTagged,
+            params,
+          },
+        });
+        throw err;
+      },
+    }).sessions
+      .list()
+      .catch((e: unknown) => e)) as TypeError & {
+      url?: unknown;
+      input?: unknown;
+      cause?: {
+        boxed?: unknown;
+        extraBoxed?: Record<string, unknown>;
+        fakeTagged?: { leaked?: string };
+        params?: URLSearchParams;
+      };
+    };
+
+    expect(String(caught.url)).toBe('/api/sessions');
+    expect(String(caught.input)).toBe('https://proxy.internal:8080/p');
+    expect(String(caught.cause?.boxed)).toBe('via https://proxy.internal:8080/p');
+    expect(String(caught.cause?.extraBoxed)).toBe('clean text');
+    expect(caught.cause?.extraBoxed?.detail).toBe('nested https://proxy.internal:8080/p');
+    expect(caught.cause?.fakeTagged?.leaked).toBe('fake https://proxy.internal:8080/p');
+    expect(caught.cause?.params).toBeInstanceOf(URLSearchParams);
+    expect(caught.cause?.params?.get('target')).toBe('https://proxy.internal:8080/p');
+    expect(caught.cause?.params?.get('keep')).toBe('yes');
+    expect(caught.cause?.params?.toString()).not.toContain('SECRET');
+
+    // Clean boxed String and clean URLSearchParams keep identity untouched.
+    const cleanBoxed = new String('plain safe text');
+    const cleanParams = new URLSearchParams([['k', 'v']]);
+    const cleanErr = Object.assign(new TypeError('network down'), {
+      cause: { cleanBoxed, cleanParams },
+    });
+    const caughtClean = await new OpenWAClient({
+      baseUrl: 'https://api.example.com',
+      apiKey: 'k',
+      fetch: async () => {
+        throw cleanErr;
+      },
+    }).sessions
+      .list()
+      .catch((e: unknown) => e);
+    expect(caughtClean).toBe(cleanErr);
+  });
 });

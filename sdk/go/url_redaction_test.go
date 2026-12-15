@@ -824,6 +824,36 @@ func TestURLErrorAndLogsRedactQueryAndCredentials(t *testing.T) {
 			{"direct typed-nil *url.Error", typedNil},
 			{"wrapped typed-nil *url.Error", wrappedTypedNil},
 			{"url.Error wrapping typed-nil *url.Error", urlWrapTypedNil},
+			{
+				"nested url.Error wrapping typed-nil *url.Error",
+				&url.Error{
+					Op:  "Get",
+					URL: "https://u1:SECRET1@example.com/a?token=1",
+					Err: &url.Error{Op: "Post", URL: "https://u2:SECRET2@example.com/b?token=2", Err: typedNil},
+				},
+			},
+			{
+				"errors.Join with typed-nil *url.Error and dirty sibling",
+				errors.Join(typedNil, errors.New("failed https://u:SECRET@example.com/c?token=3")),
+			},
+			{
+				"single wrapper over dirty url.Error wrapping typed-nil",
+				customWrapErr{
+					msg: "outer",
+					err: &url.Error{Op: "Get", URL: "https://u:SECRET@example.com/d?token=4", Err: typedNil},
+				},
+			},
+			{
+				"multi wrapper over dirty url.Error wrapping typed-nil",
+				customMultiErr{
+					msg:  "outer",
+					errs: []error{&url.Error{Op: "Get", URL: "https://u:SECRET@example.com/e?token=5", Err: typedNil}},
+				},
+			},
+			{
+				"typed-nil func error",
+				(funcError)(nil),
+			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				loggedErrors = nil
@@ -851,7 +881,52 @@ func TestURLErrorAndLogsRedactQueryAndCredentials(t *testing.T) {
 				if len(loggedErrors) == 0 {
 					t.Errorf("expected error log entry")
 				}
+				for _, entry := range loggedErrors {
+					for _, secret := range []string{"SECRET", "SECRET1", "SECRET2", "token=", "PANIC="} {
+						if strings.Contains(entry, secret) {
+							t.Errorf("logged error leaked %q: %q", secret, entry)
+						}
+					}
+				}
 			})
+		}
+
+		// Deep nested *url.Error reaching maxSanitizeDepth over typed-nil must not panic in wrapRedactedError.
+		deep := error(&url.Error{Op: "Get", URL: "https://u:SECRET@example.com/leaf?k=1", Err: typedNil})
+		for i := 0; i < maxSanitizeDepth+2; i++ {
+			deep = &url.Error{Op: "Get", URL: "https://example.com/hop", Err: deep}
+		}
+		sanitizedDeep := sanitizeURLError(deep)
+		if sanitizedDeep == nil {
+			t.Fatal("expected non-nil sanitized deep error")
+		}
+		if strings.Contains(safeErrorText(sanitizedDeep), "SECRET") {
+			t.Errorf("deep nested error leaked secret: %q", safeErrorText(sanitizedDeep))
+		}
+
+		// Non-pointer cyclic slice error must terminate without stack overflow.
+		sliceCycle := sliceCycleError{nil}
+		sliceCycle[0] = sliceCycle
+		if isTimeout(sliceCycle) {
+			t.Errorf("isTimeout(sliceCycle) = true, want false")
+		}
+		if errorMatchesTarget(sliceCycle, context.Canceled) {
+			t.Errorf("errorMatchesTarget(sliceCycle, Canceled) = true, want false")
+		}
+		if got := sanitizeURLError(sliceCycle); got == nil {
+			t.Errorf("sanitizeURLError(sliceCycle) = nil, want non-nil")
+		}
+
+		// Panicking Is/As/Timeout/Temporary/Unwrap methods must not crash helpers or redaction.
+		panicker := &panickingNetError{}
+		if isTimeout(panicker) {
+			t.Errorf("isTimeout(panicker) = true, want false")
+		}
+		if errorMatchesTarget(panicker, context.Canceled) {
+			t.Errorf("errorMatchesTarget(panicker, Canceled) = true, want false")
+		}
+		if got := sanitizeURLError(panicker); got == nil {
+			t.Errorf("sanitizeURLError(panicker) = nil, want non-nil")
 		}
 	})
 }
@@ -916,6 +991,24 @@ type nonComparableSliceError struct {
 func (e nonComparableSliceError) Error() string {
 	return "non-comparable: " + strings.Join(e.tags, ",")
 }
+
+type funcError func() string
+
+func (f funcError) Error() string { return f() }
+
+type sliceCycleError []error
+
+func (s sliceCycleError) Error() string   { return "slice cycle" }
+func (s sliceCycleError) Unwrap() []error { return s }
+
+type panickingNetError struct{}
+
+func (*panickingNetError) Error() string   { panic("boom error") }
+func (*panickingNetError) Timeout() bool   { panic("boom timeout") }
+func (*panickingNetError) Temporary() bool { panic("boom temporary") }
+func (*panickingNetError) Is(error) bool   { panic("boom is") }
+func (*panickingNetError) As(any) bool     { panic("boom as") }
+func (*panickingNetError) Unwrap() error   { panic("boom unwrap") }
 
 func TestGroupTypedRequestStructsAndWirePayloads(t *testing.T) {
 	ctx := context.Background()
