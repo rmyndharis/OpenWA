@@ -1445,5 +1445,161 @@ describe(`Session row writes the database refused, kept until it answers (${pg ?
       await node.queue.flush();
       expect(await rowOf()).toMatchObject({ status: SessionStatus.READY, nodeId: 'node-b' });
     });
+
+    it('owners(true) returns [nodeId, null] when ownership is active and undefined without ownership', () => {
+      const haNode = boot({ nodeId: 'node-a' });
+      expect(haNode.lifecycle.rows.owners()).toEqual(['node-a']);
+      expect(haNode.lifecycle.rows.owners(true)).toEqual(['node-a', null]);
+
+      const singleNode = boot();
+      expect(singleNode.lifecycle.rows.owners()).toBeUndefined();
+      expect(singleNode.lifecycle.rows.owners(true)).toBeUndefined();
+    });
+
+    it('apply() narrows claim-lost allowUnowned ([node, null]) writes to [null] instead of discarding them', async () => {
+      const node = boot({ nodeId: 'node-a' });
+      await expect(node.ownership!.claim(id)).resolves.toBe(true);
+      await sessions.update(id, { status: SessionStatus.READY, nodeId: 'node-a' });
+      node.lifecycle.rows.saw(id, { status: SessionStatus.READY, phone: null }, node.lifecycle.rows.mark(id));
+
+      // Park an allowUnowned write while the claim is active: claim() is captured and initially true.
+      expect(
+        node.lifecycle.rows.keepSet(id, 'status', SessionStatus.DISCONNECTED, unavailable(), {
+          owners: node.lifecycle.rows.owners(true),
+        }),
+      ).toBe(true);
+      const kept = node.lifecycle.rows.kept(id, 'status');
+      expect(kept?.write.owners).toEqual(['node-a', null]);
+      expect(kept?.claim?.()).toBe(true);
+
+      // Claim ends and row becomes unowned before DB recovery flush.
+      await node.ownership!.release(id);
+      expect(kept?.claim?.()).toBe(false);
+      expect((await rowOf()).nodeId).toBeNull();
+
+      await node.queue.flush();
+      expect(await rowOf()).toMatchObject({ status: SessionStatus.DISCONNECTED, nodeId: null });
+
+      // If a peer claimed the row after claim loss, the narrowed [null] write leaves the peer row intact.
+      await expect(node.ownership!.claim(id)).resolves.toBe(true);
+      await sessions.update(id, { status: SessionStatus.READY, nodeId: 'node-a' });
+      node.lifecycle.rows.saw(id, { status: SessionStatus.READY, phone: null }, node.lifecycle.rows.mark(id));
+      expect(
+        node.lifecycle.rows.keepSet(id, 'status', SessionStatus.DISCONNECTED, unavailable(), {
+          owners: node.lifecycle.rows.owners(true),
+        }),
+      ).toBe(true);
+      await node.ownership!.release(id);
+      await sessions.update(id, {
+        status: SessionStatus.READY,
+        nodeId: 'node-b',
+        leaseExpiresAt: new Date(Date.now() + 60_000),
+      });
+      await node.queue.flush();
+      expect(await rowOf()).toMatchObject({ status: SessionStatus.READY, nodeId: 'node-b' });
+
+      // If this same node re-claimed the row under a fresh claim, the earlier claim's narrowed [null] write does not clobber it.
+      await sessions.update(id, { status: SessionStatus.READY, nodeId: null, leaseExpiresAt: null });
+      await expect(node.ownership!.claim(id)).resolves.toBe(true);
+      node.lifecycle.rows.saw(id, { status: SessionStatus.READY, phone: null }, node.lifecycle.rows.mark(id));
+      expect(
+        node.lifecycle.rows.keepSet(id, 'status', SessionStatus.DISCONNECTED, unavailable(), {
+          owners: node.lifecycle.rows.owners(true),
+        }),
+      ).toBe(true);
+      await node.ownership!.release(id);
+      await expect(node.ownership!.claim(id)).resolves.toBe(true);
+      await sessions.update(id, { status: SessionStatus.READY, nodeId: 'node-a' });
+      await node.queue.flush();
+      expect(await rowOf()).toMatchObject({ status: SessionStatus.READY, nodeId: 'node-a' });
+
+      // An owner-only write ([node-a]) is still discarded after claim loss even if the row is unowned.
+      node.lifecycle.rows.saw(id, { status: SessionStatus.READY, phone: null }, node.lifecycle.rows.mark(id));
+      expect(
+        node.lifecycle.rows.keepSet(id, 'status', SessionStatus.DISCONNECTED, unavailable(), {
+          owners: node.lifecycle.rows.owners(),
+        }),
+      ).toBe(true);
+      await node.ownership!.release(id);
+      await node.queue.flush();
+      expect(await rowOf()).toMatchObject({ status: SessionStatus.READY, nodeId: null });
+    });
+
+    it('parks and lands logout clearPhone on an unowned row after claim release when DB temporarily refuses', async () => {
+      const node = boot({ nodeId: 'node-a' });
+      await sessions.update(id, {
+        status: SessionStatus.READY,
+        phone: '628111',
+        pairedNodeId: 'node-a',
+        pairedNodeUrl: 'http://node-a:2785',
+      });
+      await node.service.start(id, { explicit: true });
+      node.lifecycle.rows.saw(id, { status: SessionStatus.READY, phone: '628111' }, node.lifecycle.rows.mark(id));
+
+      refuse = patch => ('phone' in patch ? unavailable() : undefined);
+      await expect(node.service.logout(id)).rejects.toThrow('disk I/O error');
+      refuse = undefined;
+
+      // Even if the claim was released leaving the row unowned, the parked clearPhone write narrows to [null] and lands.
+      await node.ownership!.release(id);
+      expect((await rowOf()).nodeId).toBeNull();
+      expect((await rowOf()).phone).toBe('628111');
+
+      await node.queue.flush();
+      expect(await rowOf()).toMatchObject({
+        phone: null,
+        pairedNodeId: null,
+        pairedNodeUrl: null,
+      });
+    });
+
+    it('discards a pre-loss allowUnowned ([node, null]) write after lease loss even if the peer later releases the row', async () => {
+      const nodeA = boot({ nodeId: 'node-a' });
+      await expect(nodeA.ownership!.claim(id)).resolves.toBe(true);
+      await sessions.update(id, { status: SessionStatus.READY, nodeId: 'node-a' });
+      nodeA.lifecycle.rows.saw(id, { status: SessionStatus.READY, phone: null }, nodeA.lifecycle.rows.mark(id));
+
+      expect(
+        nodeA.lifecycle.rows.keepSet(id, 'status', SessionStatus.DISCONNECTED, unavailable(), {
+          owners: nodeA.lifecycle.rows.owners(true),
+        }),
+      ).toBe(true);
+
+      // Lease lapses and node-b claims then releases the row; node-a's heartbeat records lease loss.
+      await sessions.update(id, { nodeId: 'node-b', leaseExpiresAt: new Date(Date.now() + 60_000) });
+      await nodeA.ownership!.renew();
+      expect(nodeA.ownership!.hasLostLease(id)).toBe(true);
+      await sessions.update(id, { status: SessionStatus.READY, nodeId: null, leaseExpiresAt: null });
+
+      await nodeA.queue.flush();
+      expect(await rowOf()).toMatchObject({ status: SessionStatus.READY, nodeId: null });
+    });
+
+    it('parks and replays post-init relink pairedNodeId clear when DB refuses after initializeEngine', async () => {
+      const nodeB = boot({ nodeId: 'node-b', journalFile: 'node-b-relink.jsonl' });
+      await sessions.update(id, {
+        status: SessionStatus.DISCONNECTED,
+        phone: '628111',
+        pairedNodeId: 'node-a',
+        pairedNodeUrl: 'http://node-a:2785',
+      });
+
+      refuse = patch => ('pairedNodeId' in patch ? unavailable() : undefined);
+      await expect(nodeB.service.start(id, { explicit: true, relink: true })).resolves.toMatchObject({ id });
+      refuse = undefined;
+
+      expect(nodeB.registry.has(id)).toBe(true);
+      expect(await rowOf()).toMatchObject({
+        pairedNodeId: 'node-a',
+        pairedNodeUrl: 'http://node-a:2785',
+      });
+
+      await nodeB.queue.flush();
+      expect(await rowOf()).toMatchObject({
+        phone: '628111',
+        pairedNodeId: null,
+        pairedNodeUrl: null,
+      });
+    });
   });
 });

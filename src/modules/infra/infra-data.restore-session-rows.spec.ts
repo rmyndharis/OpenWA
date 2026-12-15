@@ -313,4 +313,113 @@ describe('a SQLite data import beside the session row writes kept for the databa
 
     expect((await ds.getRepository(Session).findOneByOrFail({ id: 's1' })).status).toBe(SessionStatus.FAILED);
   });
+
+  it('releases ownership and marks stopped orphan rows DISCONNECTED when a stopOrphans import rolls back', async () => {
+    const sessions = ds.getRepository(Session);
+    const orphanId = 's-orphan';
+    await sessions.save({
+      id: orphanId,
+      name: 'orphan-live',
+      status: SessionStatus.READY,
+      phone: '628999',
+      config: {},
+    });
+    const haConfig = {
+      get: (key: string, fallback?: unknown) =>
+        ({
+          'dataDatabase.type': 'sqlite',
+          'queue.enabled': false,
+          'session.nodeId': 'node-a',
+          'session.leaseTtlMs': 60_000,
+        })[key] ?? fallback,
+    } as unknown as ConfigService;
+    const ownership = new SessionOwnershipService(sessions, haConfig);
+    const registry = new EngineRegistry();
+    const errors = new SessionErrorStore();
+    const restrictions = new SessionRestrictionStore();
+    const hooks = { execute: jest.fn().mockResolvedValue({ continue: true }) };
+    const watchdog = { clear: jest.fn(), start: jest.fn(), stop: jest.fn() };
+    const presence = { clear: jest.fn(), getOwnIntent: jest.fn() };
+    const haLifecycle = new SessionEngineLifecycle(
+      sessions,
+      ds,
+      { create: jest.fn(), purgeSessionData: jest.fn() } as never,
+      registry,
+      watchdog as never,
+      { holdsInbound: false, settleParkedChanges: jest.fn(), forgetSession: (id: string) => queue.forget(id) } as never,
+      errors,
+      restrictions,
+      presence as never,
+      { emitSessionStatus: jest.fn() } as never,
+      { dispatch: jest.fn().mockResolvedValue(undefined), recoveryQueue: () => queue } as never,
+      hooks as never,
+      {} as never,
+      haConfig,
+      undefined,
+      undefined,
+      ownership,
+    );
+    const haService = new SessionService(
+      sessions,
+      ds.getRepository(Message),
+      ds,
+      registry,
+      watchdog as never,
+      errors,
+      restrictions,
+      presence as never,
+      hooks as never,
+      haLifecycle,
+      {} as never,
+      haConfig,
+      ownership,
+    );
+
+    await expect(ownership.claim(orphanId)).resolves.toBe(true);
+    expect(ownership.owns(orphanId)).toBe(true);
+    registry.set(orphanId, {
+      destroy: jest.fn().mockResolvedValue(undefined),
+      forceDestroy: jest.fn().mockResolvedValue(undefined),
+    } as never);
+
+    // Force a mid-transaction rollback via an invalid message row while stopOrphans stops orphanId in pre-flight.
+    const haInfra = new InfraDataService(haConfig, ds, undefined, haService, undefined, ownership);
+    const res = await haInfra.importData({
+      tables: {
+        ...archive,
+        messages: [
+          { id: 'bad-msg', sessionId: 's1', chatId: 'c', type: 'text', direction: 'incoming', status: 'sent' },
+        ] as never,
+      },
+      stopOrphans: true,
+    });
+
+    expect(res.imported).toBe(false);
+    expect(res.stoppedOrphanEngines).toEqual([orphanId]);
+    expect(ownership.owns(orphanId)).toBe(false);
+    const row = await sessions.findOneByOrFail({ id: orphanId });
+    expect(row.status).toBe(SessionStatus.DISCONNECTED);
+    expect(row.nodeId).toBeNull();
+    expect(row.leaseExpiresAt).toBeNull();
+
+    // Subsequent heartbeat renewals must not re-claim or renew the released orphan.
+    await ownership.renew();
+    expect((await sessions.findOneByOrFail({ id: orphanId })).nodeId).toBeNull();
+
+    // If a new engine is live for an orphan ID, releaseStoppedOrphans leaves its ownership and status intact.
+    await expect(ownership.claim(orphanId)).resolves.toBe(true);
+    await sessions.update(orphanId, { status: SessionStatus.READY });
+    registry.set(orphanId, {
+      destroy: jest.fn().mockResolvedValue(undefined),
+      forceDestroy: jest.fn().mockResolvedValue(undefined),
+    } as never);
+    await haService.releaseStoppedOrphans([orphanId]);
+    expect(ownership.owns(orphanId)).toBe(true);
+    expect(await sessions.findOneByOrFail({ id: orphanId })).toMatchObject({
+      status: SessionStatus.READY,
+      nodeId: 'node-a',
+    });
+
+    await haLifecycle.shutdown();
+  });
 });

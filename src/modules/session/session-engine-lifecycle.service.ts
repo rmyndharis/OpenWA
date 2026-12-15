@@ -533,7 +533,7 @@ export class SessionEngineLifecycle {
       forgetClaim: (id, ownsClaim) => this.ownership?.forget(id, ownsClaim),
       readAfterPhoneWrites: (id, read) => this.phoneWrites.readSettled(id, read),
       writePhone: (id, write) => this.phoneWrites.run(id, write),
-      prepareStart: (id, desiredState, options) => this.prepareStart(id, desiredState, options),
+      prepareStart: (id, desiredState) => this.prepareStart(id, desiredState),
       purgeAuthDirsIfDeleted: id => this.purgeAuthDirsIfDeleted(id),
       updateStatus: (id, status, options) =>
         this.updateStatus(id, status, {
@@ -1051,7 +1051,7 @@ export class SessionEngineLifecycle {
           try {
             ({ affected } = await this.sessionRepository.update(ours, { status: SessionStatus.DISCONNECTED }));
           } catch (error) {
-            this.rows.keepSet(id, 'status', SessionStatus.DISCONNECTED, error, { owners: this.rows.owners() });
+            this.rows.keepSet(id, 'status', SessionStatus.DISCONNECTED, error, { owners: this.rows.owners(true) });
             throw error;
           } finally {
             live.end();
@@ -1680,7 +1680,7 @@ export class SessionEngineLifecycle {
             },
             (error: unknown) => {
               this.rows.keepSet(id, 'phone', null, error, {
-                owners: this.rows.owners(),
+                owners: this.rows.owners(ownRowsOnly),
                 ...(this.ownership ? { with: { pairedNodeId: null, pairedNodeUrl: null } } : {}),
               });
               live.end();
@@ -1929,15 +1929,10 @@ export class SessionEngineLifecycle {
     }, delay);
   }
 
-  private prepareStart(
-    id: string,
-    desiredState: Session['desiredState'],
-    options?: { clearPairedNode?: boolean },
-  ): Promise<boolean> {
-    if (this.ownership) return this.ownership.prepareStart(id, desiredState, options);
-    const pairedClear = options?.clearPairedNode ? { pairedNodeId: null, pairedNodeUrl: null } : {};
+  private prepareStart(id: string, desiredState: Session['desiredState']): Promise<boolean> {
+    if (this.ownership) return this.ownership.prepareStart(id, desiredState);
     return this.sessionRepository
-      .update({ id, desiredState: desiredState ?? IsNull() }, { desiredState: null, ...pairedClear })
+      .update({ id, desiredState: desiredState ?? IsNull() }, { desiredState: null })
       .then(({ affected }) => affected !== 0);
   }
 

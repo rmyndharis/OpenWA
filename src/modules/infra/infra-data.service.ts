@@ -1252,6 +1252,7 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
 
     let stoppedOrphanEngines: string[] = [];
     let failedOrphanEngines: string[] = [];
+    let cancelledOrphanEngines: string[] = [];
     // The notice of the starts and relaunches a stop cancelled, which a refused restore leaves cancelled.
     let cancelled: string[] = [];
     let restartRequired = false;
@@ -1282,6 +1283,7 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
       const result = await this.sessionService.stopOrphanEngines(orphanedEngines);
       stoppedOrphanEngines = result.stopped;
       failedOrphanEngines = result.failed;
+      cancelledOrphanEngines = result.notRunning;
       // The teardown cannot be rolled back, and the import's own audit row is written only for a committed
       // restore, so each stopped session is recorded here: a refused or failed restore would leave no trace.
       for (const sessionId of result.stopped) {
@@ -1989,7 +1991,14 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
       // engines are gone, so the batch could not have sent anyway. Not inside a transaction another caller
       // opened on the shared connection while the writes drained: the fail would roll back with it.
       await asOwner(async () => {
-        if (foreignTransaction && retired.length > 0 && !(await awaitNoOpenTransaction(this.dataDataSource))) {
+        const orphansToRelease = committed
+          ? []
+          : [...stoppedOrphanEngines, ...failedOrphanEngines, ...cancelledOrphanEngines];
+        if (
+          foreignTransaction &&
+          (retired.length > 0 || orphansToRelease.length > 0) &&
+          !(await awaitNoOpenTransaction(this.dataDataSource))
+        ) {
           this.logger.warn('Failing the unfinished batches of a refused import inside another open transaction', {
             action: 'infra_import_foreign_transaction_open',
             sessionIds: retired.map(({ id }) => id),
@@ -2005,6 +2014,15 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
                 error: error instanceof Error ? error.message : String(error),
               },
             ),
+          );
+        }
+        if (orphansToRelease.length > 0) {
+          await this.sessionService?.releaseStoppedOrphans?.(orphansToRelease).catch((error: unknown) =>
+            this.logger.warn('Could not release ownership for orphan sessions stopped before a rolled-back import', {
+              sessionIds: orphansToRelease,
+              action: 'infra_import_orphan_release_failed',
+              error: error instanceof Error ? error.message : String(error),
+            }),
           );
         }
       });

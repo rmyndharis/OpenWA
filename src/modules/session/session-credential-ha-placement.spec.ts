@@ -136,6 +136,7 @@ describe('Credential-aware HA session placement', () => {
       registry,
       factory,
       engine,
+      hooks,
       lifecycle,
       service,
       takeover,
@@ -351,6 +352,94 @@ describe('Credential-aware HA session placement', () => {
 
       nodeB.callbacks()?.onReady?.('628111', 'Alice');
       await waitUntil(async () => (await nodeB.sessions.findOneByOrFail({ id: SID })).pairedNodeId === 'pod-b');
+      expect(await nodeB.sessions.findOneByOrFail({ id: SID })).toMatchObject({
+        pairedNodeId: 'pod-b',
+        pairedNodeUrl: 'http://pod-b:2785',
+      });
+    });
+
+    it('keeps pairedNodeId and pairedNodeUrl intact if session:starting hook throws during relink=true start', async () => {
+      const nodeB = buildNode({
+        nodeId: 'pod-b',
+        nodeUrl: 'http://pod-b:2785',
+        hasCreds: () => false,
+      });
+      await nodeB.sessions.save(
+        nodeB.sessions.create({
+          id: SID,
+          name: 'paired-on-a',
+          status: SessionStatus.DISCONNECTED,
+          phone: '628111',
+          pairedNodeId: 'pod-a',
+          pairedNodeUrl: 'http://pod-a:2785',
+          config: {},
+        }),
+      );
+      nodeB.hooks.execute.mockRejectedValueOnce(new Error('starting hook rejected'));
+
+      await expect(nodeB.service.start(SID, { explicit: true, relink: true })).rejects.toThrow(
+        'starting hook rejected',
+      );
+      expect(nodeB.factory.create).not.toHaveBeenCalled();
+      expect(await nodeB.sessions.findOneByOrFail({ id: SID })).toMatchObject({
+        pairedNodeId: 'pod-a',
+        pairedNodeUrl: 'http://pod-a:2785',
+      });
+    });
+
+    it('keeps pairedNodeId and pairedNodeUrl intact if initializeEngine fails during relink=true start', async () => {
+      const nodeB = buildNode({
+        nodeId: 'pod-b',
+        nodeUrl: 'http://pod-b:2785',
+        hasCreds: () => false,
+      });
+      await nodeB.sessions.save(
+        nodeB.sessions.create({
+          id: SID,
+          name: 'paired-on-a',
+          status: SessionStatus.DISCONNECTED,
+          phone: '628111',
+          pairedNodeId: 'pod-a',
+          pairedNodeUrl: 'http://pod-a:2785',
+          config: {},
+        }),
+      );
+      nodeB.engine.initialize.mockRejectedValueOnce(new Error('browser launch failed'));
+
+      await expect(nodeB.service.start(SID, { explicit: true, relink: true })).rejects.toThrow('browser launch failed');
+      expect(await nodeB.sessions.findOneByOrFail({ id: SID })).toMatchObject({
+        pairedNodeId: 'pod-a',
+        pairedNodeUrl: 'http://pod-a:2785',
+      });
+    });
+
+    it('preserves new node pairedNodeId if onReady fires during initializeEngine on relink=true start', async () => {
+      const nodeB = buildNode({
+        nodeId: 'pod-b',
+        nodeUrl: 'http://pod-b:2785',
+        hasCreds: () => false,
+      });
+      await nodeB.sessions.save(
+        nodeB.sessions.create({
+          id: SID,
+          name: 'paired-on-a',
+          status: SessionStatus.DISCONNECTED,
+          phone: '628111',
+          pairedNodeId: 'pod-a',
+          pairedNodeUrl: 'http://pod-a:2785',
+          config: {},
+        }),
+      );
+      nodeB.engine.initialize.mockImplementationOnce(cb => {
+        cb.onReady?.('628111', 'Alice');
+        return Promise.resolve();
+      });
+
+      const returned = await nodeB.service.start(SID, { explicit: true, relink: true });
+      expect(returned).toMatchObject({
+        pairedNodeId: 'pod-b',
+        pairedNodeUrl: 'http://pod-b:2785',
+      });
       expect(await nodeB.sessions.findOneByOrFail({ id: SID })).toMatchObject({
         pairedNodeId: 'pod-b',
         pairedNodeUrl: 'http://pod-b:2785',
