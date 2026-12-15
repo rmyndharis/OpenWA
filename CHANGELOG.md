@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Dependencies
+
+- Override transitive `glob` to `^14.0.9` and update transitive `minimatch` to `11.0.13` in the server lockfile.
+
 ## [0.39.1] - 2026-12-15
 
 ### Fixed
