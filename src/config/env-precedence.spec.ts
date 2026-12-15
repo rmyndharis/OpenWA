@@ -215,6 +215,29 @@ describe('blank-shadowed env keys (compose ${VAR:-} forwards the dashboard manag
       expect(process.env[KEY]).toBe('from-host');
     });
   });
+
+  it('clears a blank MAIN_SQLITE_PATH so .env.generated supplies it while a real host value pins', () => {
+    const key = 'MAIN_SQLITE_PATH';
+    const prev = process.env[key];
+    try {
+      expect(BLANK_SHADOWED_ENV_KEYS).toContain(key);
+      withGenerated(`${key}=/data/legacy-main.sqlite`, genPath => {
+        process.env[key] = '   ';
+        clearBlankEnv(process.env, BLANK_SHADOWED_ENV_KEYS);
+        dotenv.config({ path: genPath, override: false });
+        expect(process.env[key]).toBe('/data/legacy-main.sqlite');
+      });
+      withGenerated(`${key}=/data/legacy-main.sqlite`, genPath => {
+        process.env[key] = '/host/main.sqlite';
+        clearBlankEnv(process.env, BLANK_SHADOWED_ENV_KEYS);
+        dotenv.config({ path: genPath, override: false });
+        expect(process.env[key]).toBe('/host/main.sqlite');
+      });
+    } finally {
+      if (prev === undefined) delete process.env[key];
+      else process.env[key] = prev;
+    }
+  });
 });
 
 // The list above is only correct while it covers EVERY `- KEY=${KEY:-}` line in the bundled compose:

@@ -44,6 +44,7 @@ import {
 import { SessionOwnershipService, nodeOwnsSession } from './session-ownership.service';
 import { PhoneWrites } from './session-phone-writes';
 import { SessionRows } from './session-row-park';
+import { clampCodePoints, SESSION_PUSH_NAME_MAX_LENGTH } from './push-name.util';
 import { RecoveryQueue } from '../../common/utils/recovery-queue';
 
 /**
@@ -228,7 +229,7 @@ const TERMINAL_UNLINK_REASONS = new Set(['LOGOUT', 'UNPAIRED', 'UNPAIRED_IDLE', 
 export function readyRowUpdate(phone: string, pushName: string, at: Date) {
   return {
     status: SessionStatus.READY,
-    ...(phone ? { phone, pushName } : {}),
+    ...(phone ? { phone, pushName: clampCodePoints(pushName, SESSION_PUSH_NAME_MAX_LENGTH) } : {}),
     connectedAt: at,
     lastActiveAt: at,
   };
@@ -1309,12 +1310,27 @@ export class SessionEngineLifecycle {
         })
         .catch(persistFailed);
     } else if (this.ownership) {
-      // Serialized with logout and terminal unlink on phoneWrites, and fenced on phone IS NOT NULL
-      // so a READY that could not report the phone number never writes pairedNodeId onto an unlinked row.
+      // Serialized with logout, terminal unlink, and parked phone writes so a READY that could not report
+      // the phone number still fences on phone IS NOT NULL and settles any parked relink affinity clear.
       const boundWhere: FindOptionsWhere<Session> = { id, nodeId: this.ownership.nodeId, phone: Not(IsNull()) };
       void this.phoneWrites
-        .run(id, async () => {
-          await this.sessionRepository.update(boundWhere, pairedAffinity);
+        .run(id, () => {
+          const live = this.rows.begin(id, 'phone');
+          const issue = (): Promise<void> => {
+            const superseded = this.rows.kept(id, 'phone');
+            return this.sessionRepository.update(boundWhere, pairedAffinity).then(
+              result => {
+                live.end();
+                const landed = (result as { affected?: number } | undefined)?.affected !== 0;
+                if (landed) this.rows.landed(id, 'phone', undefined, superseded);
+              },
+              (error: unknown) => {
+                live.end();
+                throw error;
+              },
+            );
+          };
+          return live.wait ? live.wait.then(issue) : issue();
         })
         .catch(persistFailed);
     }
@@ -1355,10 +1371,11 @@ export class SessionEngineLifecycle {
    * not land after this one.
    */
   private handleEnginePushName(id: string, engine: IWhatsAppEngine, pushName: string): void {
-    if (!pushName || !this.isLiveEngine(id, engine) || !this.ownsSession(id)) return;
+    const clamped = pushName ? clampCodePoints(pushName, SESSION_PUSH_NAME_MAX_LENGTH) : '';
+    if (!clamped || !this.isLiveEngine(id, engine) || !this.ownsSession(id)) return;
     const where = this.ownedRowWhere(id);
     void this.phoneWrites
-      .run(id, () => this.sessionRepository.update(where, { pushName }))
+      .run(id, () => this.sessionRepository.update(where, { pushName: clamped }))
       .then(() => this.rows.pushNameWritten(id))
       .catch(err =>
         this.logger.warn('Failed to store the synced push name', {

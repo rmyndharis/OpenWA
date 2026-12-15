@@ -3947,4 +3947,41 @@ describe('PluginLoaderService remote HA reconciliation and durable lifecycle', (
       storage.onModuleDestroy();
     }
   });
+
+  it('refuses setPluginEntry containing NUL characters on PostgreSQL before mutating in-memory registry', async () => {
+    const pg = createFakePostgresMainDataSource();
+    const cfg = {
+      get: (key: string) =>
+        key === 'dataDir' ? dataDir : key === 'plugins.dir' ? path.join(dataDir, 'plugins') : undefined,
+    } as unknown as ConfigService;
+
+    const errorSpy = jest.spyOn(LoggerService.prototype, 'error').mockImplementation(() => undefined);
+    const storage = new PluginStorageService(cfg, pg.dataSource);
+    try {
+      await storage.onModuleInit();
+
+      // Seed a valid entry first so we verify an existing clean entry is not overwritten either.
+      storage.setPluginEntry(makeEntry('clean-existing', { name: 'Clean Existing', config: { token: 'ok' } }));
+      await storage.flushRegistryWrites();
+      const queriesBefore = pg.query.mock.calls.length;
+
+      // Attempt to insert a brand-new NUL entry and overwrite the existing clean entry with NUL.
+      storage.setPluginEntry(makeEntry('new-nul-entry', { name: 'Bad\u0000Name' }));
+      storage.setPluginEntry(makeEntry('clean-existing', { config: { token: 'bad\u0000token' } }));
+      await storage.flushRegistryWrites();
+
+      expect(storage.getPluginEntry('new-nul-entry')).toBeUndefined();
+      expect(pg.registryRows.has('new-nul-entry')).toBe(false);
+      expect(storage.getPluginEntry('clean-existing')?.config).toEqual({ token: 'ok' });
+      expect(pg.query.mock.calls.length).toBe(queriesBefore);
+      expect(errorSpy).toHaveBeenCalledWith(
+        'Failed to save plugin registry row to PostgreSQL',
+        'Plugin registry entry must not contain NUL characters',
+        expect.objectContaining({ action: 'registry_save_failed' }),
+      );
+    } finally {
+      errorSpy.mockRestore();
+      storage.onModuleDestroy();
+    }
+  });
 });

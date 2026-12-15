@@ -5,10 +5,11 @@ import { sessionApi, type ChannelMessage } from '../services/api';
 export function useChannelMessages(
   sessionId: string | null,
   channelId: string | null,
+  enabled = true,
 ): UseQueryResult<ChannelMessage[], Error> {
   return useQuery<ChannelMessage[], Error>({
     queryKey: ['channel-messages', sessionId, channelId],
     queryFn: () => sessionApi.getChannelMessages(sessionId!, channelId!),
-    enabled: Boolean(sessionId && channelId),
+    enabled: Boolean(sessionId && channelId && enabled),
   });
 }

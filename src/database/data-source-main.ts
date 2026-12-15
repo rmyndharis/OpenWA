@@ -84,7 +84,7 @@ export function buildPostgresMainDataSourceOptions(env: NodeJS.ProcessEnv = proc
   };
 }
 
-const mainDatabasePath = process.env.MAIN_DATABASE_NAME || './data/main.sqlite';
+const mainDatabasePath = process.env.MAIN_DATABASE_NAME?.trim() || './data/main.sqlite';
 const sqliteJournalMode = parseStrictSqliteJournalMode(process.env.SQLITE_JOURNAL_MODE);
 const sqliteMainDataSourceOptions: DataSourceOptions = {
   type: 'better-sqlite3',

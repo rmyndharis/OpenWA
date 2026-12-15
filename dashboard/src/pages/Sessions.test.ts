@@ -102,7 +102,9 @@ function resetFetchCalls(): void {
   sessionListEmpty = false;
   distinctFailureMessages = false;
   startFailure = null;
+  relinkFailure = null;
   startGate = null;
+  startGates = null;
   stopGate = null;
   startResult = null;
   createFailure = null;
@@ -148,6 +150,8 @@ let distinctFailureMessages = false;
 // When set, POST .../start answers with this error, first applying `leaves` to the session's row: the
 // state the gateway was left in, which is what the page reads back after the failure.
 let startFailure: { status: number; message: string; code?: string; leaves?: Partial<Session> } | null = null;
+// When set, POST .../start?relink=true answers with this error, applying `leaves` to the session row.
+let relinkFailure: { status: number; message: string; code?: string; leaves?: Partial<Session> } | null = null;
 // When set, a successful POST .../start answers with the session's row merged with `answer`, and applies
 // `leaves` (by default `answer` itself) to the row the page reads back, instead of answering a stopped row.
 let startResult: { answer: Partial<Session>; leaves?: Partial<Session> } | null = null;
@@ -164,6 +168,8 @@ let logoutFailure: { status: number; body: Record<string, unknown> } | null = nu
 let confirmGate: Promise<void> | null = null;
 // When set, POST .../start answers, whichever way it answers, only once this settles.
 let startGate: Promise<void> | null = null;
+// Optional per-session gates for POST .../start when two sessions start concurrently.
+let startGates: Map<string, Promise<void>> | null = null;
 // When set, POST .../stop answers only once this settles.
 let stopGate: Promise<void> | null = null;
 // When set, GET .../qr for that one session answers only once `until` settles.
@@ -344,6 +350,13 @@ function installFetchStub(): void {
       const isStart = lifecycleMatch[2] === 'start';
       const isRelink = lifecycleMatch[3] === '?relink=true';
       const answer = (): Response => {
+        if (isStart && isRelink && relinkFailure) {
+          if (found) Object.assign(found, relinkFailure.leaves);
+          return jsonResponse(
+            { message: relinkFailure.message, ...(relinkFailure.code ? { code: relinkFailure.code } : {}) },
+            relinkFailure.status,
+          );
+        }
         if (isStart && startFailure && !isRelink) {
           if (found) Object.assign(found, startFailure.leaves);
           return jsonResponse(
@@ -367,7 +380,8 @@ function installFetchStub(): void {
         }
         return jsonResponse({ ...base, status: 'disconnected', engineLoaded: false });
       };
-      if (isStart && startGate) return startGate.then(answer);
+      const perSessionGate = isStart ? startGates?.get(lifecycleMatch[1]) : undefined;
+      if (isStart && (perSessionGate || startGate)) return (perSessionGate ?? startGate)!.then(answer);
       if (lifecycleMatch[2] === 'stop' && stopGate) return stopGate.then(answer);
       if (lifecycleMatch[2] === 'force-kill' && confirmGate) return confirmGate.then(answer);
       return Promise.resolve(answer());
@@ -3056,7 +3070,7 @@ test('409 SESSION_CREDENTIALS_ON_OTHER_NODE opens relink confirmation, Cancel ab
 
     // Cancel clears the dialog without firing ?relink=true.
     rtl.fireEvent.click(rtl.within(confirmDialog).getByRole('button', { name: 'Cancel' }));
-    await rtl.waitFor(() => assert.equal(rtl.screen.queryByRole('dialog'), null));
+    await rtl.waitFor(() => assert.equal(rtl.screen.queryByRole('dialog') === null, true));
     assert.equal(
       fetchCalls.some(c => c.path.includes('?relink=true')),
       false,
@@ -3117,4 +3131,237 @@ test('Stop disables with a spinner while in flight and ignores duplicate rapid c
   await finishResponse(gate);
   await rtl.waitFor(() => assert.equal(stopBtn.disabled, false));
   assert.equal(stopBtn.querySelector('.animate-spin'), null);
+});
+
+test('409 relink confirmation waits for fetchSessions so Confirm never drops ?relink=true', async () => {
+  resetFetchCalls();
+  const originalStatus = SESSION_STALE_ENGINE.status;
+  const originalEngine = SESSION_STALE_ENGINE.engineLoaded;
+  const originalPhone = SESSION_STALE_ENGINE.phone;
+  SESSION_STALE_ENGINE.status = 'disconnected';
+  SESSION_STALE_ENGINE.engineLoaded = false;
+
+  try {
+    startFailure = {
+      status: 409,
+      code: 'SESSION_CREDENTIALS_ON_OTHER_NODE',
+      message: 'Session credentials are on another node',
+    };
+    startResult = {
+      answer: { status: 'qr_ready', engineLoaded: true, phone: null },
+    };
+
+    renderSessions();
+    const card = (await rtl.screen.findByText('stale-engine')).closest('.session-card') as HTMLElement;
+    const readsBefore = fetchCalls.filter(c => c.method === 'GET' && c.path === '/api/sessions').length;
+
+    const deferredList = pendingResponse();
+    listGate = deferredList.promise;
+    rtl.fireEvent.click(rtl.within(card).getByRole('button', { name: 'Start' }));
+
+    await rtl.waitFor(() =>
+      assert.ok(
+        fetchCalls.filter(c => c.method === 'GET' && c.path === '/api/sessions').length > readsBefore,
+        'expected 409 handler to start fetchSessions()',
+      ),
+    );
+    // While fetchSessions() is still in flight, startingIdsRef still holds the session id,
+    // so the relink confirmation modal must not open yet.
+    assert.equal(
+      rtl.screen.queryByRole('dialog') === null,
+      true,
+      'relink confirmation opened before fetchSessions() and finally released startingIdsRef',
+    );
+
+    await finishResponse(deferredList);
+    const confirmDialog = await rtl.screen.findByRole('dialog', { name: 'Relink Session on This Node' });
+    rtl.fireEvent.click(rtl.within(confirmDialog).getByRole('button', { name: 'Relink Session' }));
+
+    await rtl.waitFor(() =>
+      assert.equal(
+        fetchCalls.filter(
+          c => c.method === 'POST' && c.path === `/api/sessions/${SESSION_STALE_ENGINE.id}/start?relink=true`,
+        ).length,
+        1,
+        'confirming relink after deferred fetchSessions() must send POST /start?relink=true',
+      ),
+    );
+    await rtl.screen.findByRole('dialog', { name: /Scan QR Code/ });
+  } finally {
+    SESSION_STALE_ENGINE.status = originalStatus;
+    SESSION_STALE_ENGINE.engineLoaded = originalEngine;
+    SESSION_STALE_ENGINE.phone = originalPhone;
+  }
+});
+
+test('concurrent 409 on session B while relinking session A does not clobber A modal or clear B prompt', async () => {
+  resetFetchCalls();
+  const sessA: Session = {
+    id: 'sess-concurrent-a',
+    name: 'node-alpha',
+    status: 'disconnected',
+    engineLoaded: false,
+    phone: '15551110001',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  const sessB: Session = {
+    id: 'sess-concurrent-b',
+    name: 'node-beta',
+    status: 'disconnected',
+    engineLoaded: false,
+    phone: '15551110002',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  SESSIONS.push(sessA, sessB);
+
+  try {
+    startFailure = {
+      status: 409,
+      code: 'SESSION_CREDENTIALS_ON_OTHER_NODE',
+      message: 'Session credentials are on another node',
+    };
+    startResult = {
+      answer: { status: 'ready', engineLoaded: true },
+    };
+
+    const bFirstGate = pendingResponse();
+    const aRelinkGate = pendingResponse();
+    startGates = new Map<string, Promise<void>>([[sessB.id, bFirstGate.promise]]);
+
+    renderSessions();
+    const cardA = (await rtl.screen.findByText('node-alpha')).closest('.session-card') as HTMLElement;
+    const cardB = (await rtl.screen.findByText('node-beta')).closest('.session-card') as HTMLElement;
+
+    // Start B (held in flight) and A (409 opens A's relink modal).
+    rtl.fireEvent.click(rtl.within(cardB).getByRole('button', { name: 'Start' }));
+    rtl.fireEvent.click(rtl.within(cardA).getByRole('button', { name: 'Start' }));
+    const modalA = await rtl.screen.findByRole('dialog', { name: 'Relink Session on This Node' });
+    assert.match(modalA.textContent ?? '', /node-alpha/);
+
+    // Confirm relink on A while gating A's ?relink=true request.
+    startGates.set(sessA.id, aRelinkGate.promise);
+    rtl.fireEvent.click(rtl.within(modalA).getByRole('button', { name: 'Relink Session' }));
+    await rtl.waitFor(() => assert.ok(findFetchCall('POST', `/api/sessions/${sessA.id}/start?relink=true`)));
+
+    // While A's relink is still in flight, B's 409 resolves: it must NOT clobber A's active modal.
+    await finishResponse(bFirstGate);
+    const activeModal = rtl.screen.getByRole('dialog', { name: 'Relink Session on This Node' });
+    assert.match(activeModal.textContent ?? '', /node-alpha/, 'B 409 overwrote A active relink modal');
+    assert.doesNotMatch(activeModal.textContent ?? '', /node-beta/);
+    assert.equal((rtl.within(activeModal).getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled, true);
+
+    // Start B again (held until after A finishes) to verify A's completion does not clear B's prompt.
+    const bSecondGate = pendingResponse();
+    startGates.set(sessB.id, bSecondGate.promise);
+    rtl.fireEvent.click(rtl.within(cardB).getByRole('button', { name: 'Start' }));
+
+    // Finish A's relink: closes A's modal cleanly.
+    startGates.delete(sessA.id);
+    await finishResponse(aRelinkGate);
+    await rtl.waitFor(() => assert.equal(rtl.screen.queryByRole('dialog') === null, true));
+
+    // Now B's 409 settles and opens B's prompt, which stays open and can be confirmed.
+    startGates.delete(sessB.id);
+    await finishResponse(bSecondGate);
+    const modalB = await rtl.screen.findByRole('dialog', { name: 'Relink Session on This Node' });
+    assert.match(modalB.textContent ?? '', /node-beta/);
+    rtl.fireEvent.click(rtl.within(modalB).getByRole('button', { name: 'Relink Session' }));
+    await rtl.waitFor(() => assert.ok(findFetchCall('POST', `/api/sessions/${sessB.id}/start?relink=true`)));
+  } finally {
+    SESSIONS.splice(SESSIONS.indexOf(sessA), 1);
+    SESSIONS.splice(SESSIONS.indexOf(sessB), 1);
+  }
+});
+
+test('relink on a previously ready HA session returning initializing with phone still set auto-opens QR modal', async () => {
+  for (const timedOut of [false, true]) {
+    resetFetchCalls();
+    const haSession: Session = {
+      id: timedOut ? 'sess-ha-init-timeout' : 'sess-ha-init',
+      name: timedOut ? 'ha-init-timeout' : 'ha-init',
+      status: 'ready',
+      engineLoaded: false,
+      phone: '15550007777',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+    SESSIONS.push(haSession);
+
+    try {
+      startFailure = {
+        status: 409,
+        code: 'SESSION_CREDENTIALS_ON_OTHER_NODE',
+        message: 'Session credentials are on another node',
+      };
+      if (timedOut) {
+        relinkFailure = {
+          status: 504,
+          message: 'Gateway Timeout',
+          leaves: { status: 'initializing', engineLoaded: true, phone: '15550007777' },
+        };
+      } else {
+        startResult = {
+          answer: { status: 'initializing', engineLoaded: true, phone: '15550007777' },
+        };
+      }
+
+      renderSessions();
+      const card = (await rtl.screen.findByText(haSession.name)).closest('.session-card') as HTMLElement;
+      rtl.fireEvent.click(rtl.within(card).getByRole('button', { name: 'Reconnect' }));
+
+      const confirmDialog = await rtl.screen.findByRole('dialog', { name: 'Relink Session on This Node' });
+      rtl.fireEvent.click(rtl.within(confirmDialog).getByRole('button', { name: 'Relink Session' }));
+
+      const qrDialog = await rtl.screen.findByRole('dialog', { name: /Scan QR Code/ });
+      assert.ok(qrDialog, `QR modal did not open on initializing relink (timedOut=${timedOut})`);
+      assert.ok(findFetchCall('POST', `/api/sessions/${haSession.id}/start?relink=true`));
+    } finally {
+      rtl.cleanup();
+      SESSIONS.splice(SESSIONS.indexOf(haSession), 1);
+    }
+  }
+});
+
+test('relink on a previously ready HA session returning qr_ready opens QR modal and calls getQR immediately', async () => {
+  resetFetchCalls();
+  const haSession: Session = {
+    id: 'sess-ha-qr',
+    name: 'ha-qr-ready',
+    status: 'ready',
+    engineLoaded: false,
+    phone: '15550008888',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  SESSIONS.push(haSession);
+
+  try {
+    startFailure = {
+      status: 409,
+      code: 'SESSION_CREDENTIALS_ON_OTHER_NODE',
+      message: 'Session credentials are on another node',
+    };
+    startResult = {
+      answer: { status: 'qr_ready', engineLoaded: true, phone: '15550008888' },
+    };
+
+    renderSessions();
+    const card = (await rtl.screen.findByText('ha-qr-ready')).closest('.session-card') as HTMLElement;
+    rtl.fireEvent.click(rtl.within(card).getByRole('button', { name: 'Reconnect' }));
+
+    const confirmDialog = await rtl.screen.findByRole('dialog', { name: 'Relink Session on This Node' });
+    rtl.fireEvent.click(rtl.within(confirmDialog).getByRole('button', { name: 'Relink Session' }));
+
+    await rtl.screen.findByRole('dialog', { name: /Scan QR Code/ });
+    await rtl.screen.findByAltText('QR Code');
+    assert.ok(findFetchCall('POST', `/api/sessions/${haSession.id}/start?relink=true`));
+    assert.ok(
+      findFetchCall('GET', `/api/sessions/${haSession.id}/qr`),
+      'expected immediate GET /qr when relink transitions a previously ready session to qr_ready',
+    );
+  } finally {
+    SESSIONS.splice(SESSIONS.indexOf(haSession), 1);
+  }
 });

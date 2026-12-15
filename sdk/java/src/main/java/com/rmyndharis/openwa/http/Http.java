@@ -44,14 +44,20 @@ public final class Http {
         }
         try {
             URI uri = new URI(raw);
-            if (uri.getScheme() != null && uri.getRawAuthority() != null) {
+            if (schemeIdx > 0
+                && uri.getScheme() != null
+                && uri.getScheme().length() == schemeIdx
+                && uri.getRawAuthority() != null
+                && !uri.getRawAuthority().isEmpty()) {
                 String authority = uri.getRawAuthority();
-                int at = authority.lastIndexOf('@');
-                if (at >= 0) {
-                    authority = authority.substring(at + 1);
-                }
                 String path = uri.getRawPath();
-                return uri.getScheme() + "://" + authority + (path == null ? "" : path);
+                if (!authority.contains("://") && (path == null || !path.contains("://"))) {
+                    int at = authority.lastIndexOf('@');
+                    if (at >= 0) {
+                        authority = authority.substring(at + 1);
+                    }
+                    return uri.getScheme() + "://" + authority + (path == null ? "" : path);
+                }
             }
         } catch (URISyntaxException ignore) {
             // Fall through to string-based fallback below.
@@ -131,6 +137,16 @@ public final class Http {
         return false;
     }
 
+    private static boolean isRawUrlSubpathStop(char c, boolean stopOnSingleQuote) {
+        return Character.isWhitespace(c)
+            || c == '"'
+            || c == ','
+            || c == ';'
+            || c == '<'
+            || c == '>'
+            || (stopOnSingleQuote && c == '\'');
+    }
+
     private static String replaceRawUrl(String message, String rawUrl, String cleanRaw) {
         int idx = message.indexOf(rawUrl);
         if (idx < 0) {
@@ -159,20 +175,30 @@ public final class Http {
                 sb.append(cleanRaw);
                 pos = end;
             } else if (rawHasDelim) {
+                boolean stopOnSingleQuote = idx > 0 && message.charAt(idx - 1) == '\'';
                 int p = end;
                 int qf = -1;
-                while (p < len && !isUrlDelimiter(message.charAt(p))) {
+                while (p < len) {
                     char c = message.charAt(p);
-                    if (qf < 0 && (c == '?' || c == '#')) {
+                    if (c == '?' || c == '#') {
                         qf = p;
+                        break;
+                    }
+                    if (isRawUrlSubpathStop(c, stopOnSingleQuote)
+                        || (c == ':' && p + 2 < len && message.charAt(p + 1) == '/' && message.charAt(p + 2) == '/')) {
+                        break;
                     }
                     p++;
                 }
                 if (qf >= 0) {
+                    int qEnd = qf;
+                    while (qEnd < len && !isUrlDelimiter(message.charAt(qEnd))) {
+                        qEnd++;
+                    }
                     sb.append(message, pos, idx);
                     sb.append(cleanRaw);
                     sb.append(message, end, qf);
-                    pos = p;
+                    pos = qEnd;
                 } else {
                     sb.append(message, pos, idx);
                     sb.append(cleanRaw);
@@ -197,7 +223,7 @@ public final class Http {
         String out = message;
         if (rawUrl != null && !rawUrl.isEmpty()) {
             String cleanRaw = redactUrl(rawUrl);
-            if (!cleanRaw.equals(rawUrl)) {
+            if (!cleanRaw.equals(rawUrl) || hasUrlDelimiter(rawUrl)) {
                 out = replaceRawUrl(out, rawUrl, cleanRaw);
             }
         }
@@ -239,6 +265,7 @@ public final class Http {
                             nextSchemeStart++;
                         }
                         boolean canSplit = false;
+                        int splitEnd = nextSchemeStart;
                         if (nextSchemeStart < curNextSep) {
                             if (nextSchemeStart == sep + 3) {
                                 canSplit = true;
@@ -252,11 +279,14 @@ public final class Http {
                                         && (firstNonDigitAfterColon < 0 || firstNonDigitAfterColon >= boundaryIdx)) {
                                         canSplit = true;
                                     }
+                                    if (canSplit && boundaryChar != '/' && boundaryIdx > sep + 3) {
+                                        splitEnd = boundaryIdx;
+                                    }
                                 }
                             }
                         }
                         if (canSplit) {
-                            urlEnd = nextSchemeStart;
+                            urlEnd = splitEnd;
                             break;
                         }
                         if (!hasSlash && !hasAt && colonIdx >= 0 && firstNonDigitAfterColon < 0) {

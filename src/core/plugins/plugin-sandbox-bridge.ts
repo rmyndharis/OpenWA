@@ -548,12 +548,18 @@ export class PluginSandboxBridge {
     const subscribedEvents = new Map<HookEvent, { hookId: string; priority: number }>();
     let unknownEventWarned = false;
     return (event: string, rawPriority?: number): void => {
-      if (!isKnownHookEvent(event)) {
+      if (typeof event !== 'string' || !isKnownHookEvent(event)) {
         if (!unknownEventWarned) {
           unknownEventWarned = true; // warn at most once per plugin so a flood isn't a log-flood vector
+          const safeEvent =
+            typeof event !== 'string'
+              ? '[non-string hook event]'
+              : event.length > SANDBOX_LOG_MAX_MESSAGE_LENGTH
+                ? `${event.slice(0, SANDBOX_LOG_MAX_MESSAGE_LENGTH)}...[truncated]`
+                : event;
           this.logger.warn(`Sandboxed plugin ${pluginId} subscribed to an unknown hook event; ignoring`, {
             pluginId,
-            event,
+            event: safeEvent,
             action: 'sandbox_unknown_hook_event',
           });
         }

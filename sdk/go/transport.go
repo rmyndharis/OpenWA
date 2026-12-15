@@ -1,8 +1,11 @@
 package openwa
 
 import (
+	"net"
 	"net/http"
 	"net/url"
+	"reflect"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -137,7 +140,13 @@ func redactRawURL(raw string) string {
 	if schemeIdx == 0 || (schemeIdx > 0 && indexSchemeSep(cleaned, schemeIdx+3) >= 0) {
 		return stripAuthorityUserinfo(cleaned)
 	}
-	if u, err := url.Parse(raw); err == nil {
+	if u, err := url.Parse(raw); err == nil &&
+		schemeIdx > 0 &&
+		len(u.Scheme) == schemeIdx &&
+		u.Opaque == "" &&
+		u.Host != "" &&
+		!strings.Contains(u.Host, "://") &&
+		!strings.Contains(u.Path, "://") {
 		return redactURL(u)
 	}
 	return stripAuthorityUserinfo(cleaned)
@@ -176,8 +185,12 @@ func hasURLDelimiter(s string) bool {
 	return false
 }
 
+func isRawURLSubpathStop(b byte, stopOnSingleQuote bool) bool {
+	return b <= ' ' || b == '"' || b == ',' || b == ';' || b == '<' || b == '>' || (stopOnSingleQuote && b == '\'')
+}
+
 func replaceRawURL(msg, rawURL, cleanRaw string) string {
-	if rawURL == "" || cleanRaw == rawURL {
+	if rawURL == "" {
 		return msg
 	}
 	rel := strings.Index(msg, rawURL)
@@ -206,19 +219,30 @@ func replaceRawURL(msg, rawURL, cleanRaw string) string {
 			b.WriteString(cleanRaw)
 			pos = end
 		} else if rawHasDelim {
+			stopOnSingleQuote := idx > 0 && msg[idx-1] == '\''
 			p := end
 			qf := -1
-			for p < len(msg) && !isURLDelimiter(msg[p]) {
-				if qf < 0 && (msg[p] == '?' || msg[p] == '#') {
+			for p < len(msg) {
+				c := msg[p]
+				if c == '?' || c == '#' {
 					qf = p
+					break
+				}
+				if isRawURLSubpathStop(c, stopOnSingleQuote) ||
+					(c == ':' && p+2 < len(msg) && msg[p+1] == '/' && msg[p+2] == '/') {
+					break
 				}
 				p++
 			}
 			if qf >= 0 {
+				qEnd := qf
+				for qEnd < len(msg) && !isURLDelimiter(msg[qEnd]) {
+					qEnd++
+				}
 				b.WriteString(msg[pos:idx])
 				b.WriteString(cleanRaw)
 				b.WriteString(msg[end:qf])
-				pos = p
+				pos = qEnd
 			} else {
 				b.WriteString(msg[pos:idx])
 				b.WriteString(cleanRaw)
@@ -261,7 +285,7 @@ func redactMessageUrls(msg, rawURL string) string {
 	out := msg
 	if rawURL != "" {
 		cleanRaw := redactRawURL(rawURL)
-		if cleanRaw != rawURL {
+		if cleanRaw != rawURL || hasURLDelimiter(rawURL) {
 			out = replaceRawURL(out, rawURL, cleanRaw)
 		}
 	}
@@ -302,6 +326,7 @@ func redactMessageUrls(msg, rawURL string) string {
 						nextSchemeStart++
 					}
 					canSplit := false
+					splitEnd := nextSchemeStart
 					if nextSchemeStart < curNextSep {
 						if nextSchemeStart == sep+3 {
 							canSplit = true
@@ -314,11 +339,14 @@ func redactMessageUrls(msg, rawURL string) string {
 								} else if boundaryIdx > colonIdx+1 && (firstNonDigitAfterColon < 0 || firstNonDigitAfterColon >= boundaryIdx) {
 									canSplit = true
 								}
+								if canSplit && boundaryByte != '/' && boundaryIdx > sep+3 {
+									splitEnd = boundaryIdx
+								}
 							}
 						}
 					}
 					if canSplit {
-						urlEnd = nextSchemeStart
+						urlEnd = splitEnd
 						break
 					}
 					if !hasSlash && !hasAt && colonIdx >= 0 && firstNonDigitAfterColon < 0 {
@@ -380,6 +408,15 @@ type redactedTimeoutError struct {
 
 func (*redactedTimeoutError) Timeout() bool { return true }
 
+type redactedNetError struct {
+	redactedError
+	timeout   bool
+	temporary bool
+}
+
+func (e *redactedNetError) Timeout() bool   { return e.timeout }
+func (e *redactedNetError) Temporary() bool { return e.temporary }
+
 type redactedMultiError struct {
 	msg  string
 	errs []error
@@ -394,13 +431,62 @@ type redactedMultiTimeoutError struct {
 
 func (*redactedMultiTimeoutError) Timeout() bool { return true }
 
+type redactedMultiNetError struct {
+	redactedMultiError
+	timeout   bool
+	temporary bool
+}
+
+func (e *redactedMultiNetError) Timeout() bool   { return e.timeout }
+func (e *redactedMultiNetError) Temporary() bool { return e.temporary }
+
 func hasDirectTimeout(err error) bool {
 	t, ok := err.(interface{ Timeout() bool })
 	return ok && t.Timeout()
 }
 
-func isInnerTextRightBoundary(b byte) bool {
-	return isURLDelimiter(b) || b == ':' || b == ',' || b == ';' || b == ']' || b == '}'
+func wrapRedactedError(orig error, msg string, inner error) error {
+	wrapped := redactedError{msg: msg, err: inner}
+	if ne, ok := orig.(net.Error); ok {
+		return &redactedNetError{
+			redactedError: wrapped,
+			timeout:       ne.Timeout(),
+			temporary:     ne.Temporary(),
+		}
+	}
+	if hasDirectTimeout(orig) {
+		return &redactedTimeoutError{redactedError: wrapped}
+	}
+	return &wrapped
+}
+
+func wrapRedactedMultiError(orig error, msg string, errs []error) error {
+	wrapped := redactedMultiError{msg: msg, errs: errs}
+	if ne, ok := orig.(net.Error); ok {
+		return &redactedMultiNetError{
+			redactedMultiError: wrapped,
+			timeout:            ne.Timeout(),
+			temporary:          ne.Temporary(),
+		}
+	}
+	if hasDirectTimeout(orig) {
+		return &redactedMultiTimeoutError{redactedMultiError: wrapped}
+	}
+	return &wrapped
+}
+
+func isInnerTextRightBoundaryAt(msg string, end int) bool {
+	if end >= len(msg) {
+		return true
+	}
+	b := msg[end]
+	if isURLDelimiter(b) || b == ':' || b == ',' || b == ';' || b == ']' || b == '}' {
+		return true
+	}
+	if b == '.' || b == '!' || b == '?' {
+		return end+1 == len(msg) || isURLDelimiter(msg[end+1])
+	}
+	return false
 }
 
 func replaceInnerErrorText(msg, oldText, newText string) string {
@@ -417,7 +503,7 @@ func replaceInnerErrorText(msg, oldText, newText string) string {
 	changed := false
 	for idx >= 0 {
 		end := idx + len(oldText)
-		if end == len(msg) || isInnerTextRightBoundary(msg[end]) {
+		if isInnerTextRightBoundaryAt(msg, end) {
 			b.WriteString(msg[pos:idx])
 			b.WriteString(newText)
 			changed = true
@@ -441,73 +527,141 @@ func replaceInnerErrorText(msg, oldText, newText string) string {
 	return b.String()
 }
 
-func applyURLReplacements(msg string, reps [][2]string) string {
+type urlReplacement struct {
+	old     string
+	new     string
+	literal bool
+}
+
+func applyURLReplacements(msg string, reps []urlReplacement) string {
 	for _, rep := range reps {
-		if rep[0] != "" && rep[0] != rep[1] {
-			msg = replaceRawURL(msg, rep[0], rep[1])
+		if rep.old == "" {
+			continue
+		}
+		if rep.literal {
+			if rep.old != rep.new {
+				msg = strings.ReplaceAll(msg, rep.old, rep.new)
+			}
+		} else if rep.old != rep.new || hasURLDelimiter(rep.old) {
+			msg = replaceRawURL(msg, rep.old, rep.new)
 		}
 	}
 	return msg
 }
 
+const (
+	maxSanitizeDepth  = 16
+	maxSanitizeVisits = 256
+)
+
+type errorVisitKey struct {
+	typ reflect.Type
+	ptr uintptr
+}
+
 // sanitizeURLError replaces any embedded *url.Error URL (including nested ones)
 // and embedded URLs in error messages with their redacted form while preserving
-// error unwrapping (errors.Is / errors.As) and timeout checks.
+// error unwrapping (errors.Is / errors.As), net.Error, and timeout checks.
 func sanitizeURLError(err error) error {
-	sanitized, _ := sanitizeURLErrorChanged(err)
+	return sanitizeURLErrorWithRawURL(err, "")
+}
+
+func sanitizeURLErrorWithRawURL(err error, rawURL string) error {
+	sanitized, _ := sanitizeURLErrorChanged(err, rawURL)
 	return sanitized
 }
 
-func sanitizeURLErrorChanged(err error) (error, bool) {
-	sanitized, changed, _ := sanitizeURLErrorTree(err, "")
+func sanitizeURLErrorChanged(err error, rawURL string) (error, bool) {
+	visits := 0
+	sanitized, changed, _ := sanitizeURLErrorTree(err, rawURL, 0, &visits, make(map[errorVisitKey]struct{}))
 	return sanitized, changed
 }
 
-func sanitizeURLErrorTree(err error, rawURL string) (error, bool, [][2]string) {
+func sanitizeURLErrorTree(
+	err error,
+	rawURL string,
+	depth int,
+	visits *int,
+	inProgress map[errorVisitKey]struct{},
+) (error, bool, []urlReplacement) {
 	if err == nil {
 		return nil, false, nil
 	}
-	if ue, ok := err.(*url.Error); ok {
-		if ue == nil {
+	if ue, ok := err.(*url.Error); ok && ue == nil {
+		return err, false, nil
+	}
+	rv := reflect.ValueOf(err)
+	if rv.IsValid() && rv.Kind() == reflect.Pointer {
+		if rv.IsNil() {
 			return err, false, nil
 		}
+		key := errorVisitKey{typ: rv.Type(), ptr: rv.Pointer()}
+		if _, seen := inProgress[key]; seen {
+			return nil, true, nil
+		}
+		inProgress[key] = struct{}{}
+		defer delete(inProgress, key)
+	}
+	*visits++
+	if depth >= maxSanitizeDepth || *visits > maxSanitizeVisits {
+		cleanMsg := redactMessageUrls(err.Error(), rawURL)
+		return wrapRedactedError(err, cleanMsg, nil), true, nil
+	}
+	if ue, ok := err.(*url.Error); ok {
 		innerRaw := rawURL
 		if ue.URL != "" {
 			innerRaw = ue.URL
 		}
+		cleanOp := redactMessageUrls(ue.Op, innerRaw)
 		cleanURL := redactRawURL(ue.URL)
-		cleanInner, innerChanged, reps := sanitizeURLErrorTree(ue.Err, innerRaw)
-		if cleanURL == ue.URL && !innerChanged {
-			return err, false, nil
-		}
+		cleanInner, innerChanged, reps := sanitizeURLErrorTree(ue.Err, innerRaw, depth+1, visits, inProgress)
 		if cleanURL != ue.URL {
-			reps = append(reps, [2]string{ue.URL, cleanURL})
+			quotedRaw := strconv.Quote(ue.URL)
+			quotedClean := strconv.Quote(cleanURL)
+			if quotedRaw != quotedClean {
+				reps = append(reps, urlReplacement{old: quotedRaw, new: quotedClean, literal: true})
+			}
+			reps = append(reps, urlReplacement{old: ue.URL, new: cleanURL})
+		} else if hasURLDelimiter(ue.URL) {
+			reps = append(reps, urlReplacement{old: ue.URL, new: cleanURL})
+		}
+		if cleanOp != ue.Op {
+			reps = append(reps, urlReplacement{old: ue.Op, new: cleanOp, literal: true})
+		}
+		if cleanOp == ue.Op && cleanURL == ue.URL && !innerChanged {
+			return err, false, reps
 		}
 		return &url.Error{
-			Op:  ue.Op,
+			Op:  cleanOp,
 			URL: cleanURL,
 			Err: cleanInner,
 		}, true, reps
 	}
 	if multi, ok := err.(interface{ Unwrap() []error }); ok {
 		origErrs := multi.Unwrap()
-		newErrs := make([]error, len(origErrs))
+		cleanByIdx := make([]error, len(origErrs))
+		newErrs := make([]error, 0, len(origErrs))
 		changed := false
-		var reps [][2]string
+		var reps []urlReplacement
 		for i, child := range origErrs {
-			cleanChild, childChanged, childReps := sanitizeURLErrorTree(child, rawURL)
-			newErrs[i] = cleanChild
+			cleanChild, childChanged, childReps := sanitizeURLErrorTree(child, rawURL, depth+1, visits, inProgress)
+			cleanByIdx[i] = cleanChild
 			if childChanged {
 				changed = true
+			}
+			if len(childReps) > 0 {
 				reps = append(reps, childReps...)
+			}
+			if cleanChild != nil || child == nil {
+				newErrs = append(newErrs, cleanChild)
 			}
 		}
 		origMsg := err.Error()
 		msg := origMsg
 		for i, origChild := range origErrs {
-			if origChild != nil && newErrs[i] != nil {
+			if origChild != nil && cleanByIdx[i] != nil {
 				if oldText := origChild.Error(); oldText != "" {
-					newText := newErrs[i].Error()
+					newText := cleanByIdx[i].Error()
 					if oldText != newText {
 						msg = replaceInnerErrorText(msg, oldText, newText)
 					}
@@ -517,17 +671,13 @@ func sanitizeURLErrorTree(err error, rawURL string) (error, bool, [][2]string) {
 		msg = applyURLReplacements(msg, reps)
 		msg = redactMessageUrls(msg, rawURL)
 		if !changed && msg == origMsg {
-			return err, false, nil
+			return err, false, reps
 		}
-		wrapped := redactedMultiError{msg: msg, errs: newErrs}
-		if hasDirectTimeout(err) {
-			return &redactedMultiTimeoutError{redactedMultiError: wrapped}, true, reps
-		}
-		return &wrapped, true, reps
+		return wrapRedactedMultiError(err, msg, newErrs), true, reps
 	}
 	if single, ok := err.(interface{ Unwrap() error }); ok {
 		origInner := single.Unwrap()
-		cleanInner, innerChanged, reps := sanitizeURLErrorTree(origInner, rawURL)
+		cleanInner, innerChanged, reps := sanitizeURLErrorTree(origInner, rawURL, depth+1, visits, inProgress)
 		origMsg := err.Error()
 		msg := origMsg
 		if origInner != nil && cleanInner != nil {
@@ -541,24 +691,16 @@ func sanitizeURLErrorTree(err error, rawURL string) (error, bool, [][2]string) {
 		msg = applyURLReplacements(msg, reps)
 		msg = redactMessageUrls(msg, rawURL)
 		if !innerChanged && msg == origMsg {
-			return err, false, nil
+			return err, false, reps
 		}
-		wrapped := redactedError{msg: msg, err: cleanInner}
-		if hasDirectTimeout(err) {
-			return &redactedTimeoutError{redactedError: wrapped}, true, reps
-		}
-		return &wrapped, true, reps
+		return wrapRedactedError(err, msg, cleanInner), true, reps
 	}
 	origMsg := err.Error()
 	cleanMsg := redactMessageUrls(origMsg, rawURL)
 	if cleanMsg == origMsg {
 		return err, false, nil
 	}
-	wrapped := redactedError{msg: cleanMsg}
-	if hasDirectTimeout(err) {
-		return &redactedTimeoutError{redactedError: wrapped}, true, nil
-	}
-	return &wrapped, true, nil
+	return wrapRedactedError(err, cleanMsg, nil), true, nil
 }
 
 // loggingMiddleware logs one record per attempt at debug level, and errors at
@@ -570,9 +712,13 @@ func loggingMiddleware(log Logger) Middleware {
 			resp, err := next.RoundTrip(req)
 			dur := time.Since(start)
 			if err != nil {
+				rawURL := ""
+				if req.URL != nil {
+					rawURL = req.URL.String()
+				}
 				log.Log(req.Context(), LevelError, "openwa request failed",
 					"method", req.Method, "url", redactURL(req.URL),
-					"duration_ms", dur.Milliseconds(), "error", sanitizeURLError(err).Error())
+					"duration_ms", dur.Milliseconds(), "error", sanitizeURLErrorWithRawURL(err, rawURL).Error())
 				return resp, err
 			}
 			log.Log(req.Context(), LevelDebug, "openwa request",

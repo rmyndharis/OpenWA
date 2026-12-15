@@ -447,6 +447,8 @@ const FFMPEG_OWN_OPTIONS =
 /** ffmpeg's own words when the build lacks the webp muxer. */
 const FFMPEG_UNUSABLE_OUTPUT =
   /Unknown output format|Requested output format .+ is not a suitable output format|Output formats? .+ not available/;
+/** ffmpeg's message when stripping audio leaves no stream (for example an audio-only container declared as video/*). */
+const FFMPEG_NO_OUTPUT_STREAM = /Output file(?:\s+#\d+)? does not contain any stream/;
 
 /**
  * Build a MessageMedia from a MediaInput (URL → fetched, base64/Buffer → wrapped).
@@ -1184,8 +1186,8 @@ export class WwebjsMessaging {
       const reason = detail ? `${error.message}: ${detail}` : error.message;
       const hostFault =
         error.message === 'ffmpeg exited with code null' ||
-        FFMPEG_OWN_OPTIONS.test(detail) ||
-        FFMPEG_UNUSABLE_OUTPUT.test(detail);
+        (!FFMPEG_NO_OUTPUT_STREAM.test(detail) &&
+          (FFMPEG_OWN_OPTIONS.test(detail) || FFMPEG_UNUSABLE_OUTPUT.test(detail)));
       if (hostFault) {
         this.host.logger.warn('ffmpeg could not convert a video sticker on this host', {
           sessionId: this.host.config.sessionId,
@@ -1216,7 +1218,7 @@ export class WwebjsMessaging {
     if (typeof message !== 'string') return undefined;
     const refused = FFMPEG_REFUSED.test(message);
     if (!refused && !FFMPEG_UNUSABLE.test(message)) return undefined;
-    if (refused && !FFMPEG_OWN_OPTIONS.test(message)) {
+    if (refused && (!FFMPEG_OWN_OPTIONS.test(message) || FFMPEG_NO_OUTPUT_STREAM.test(message))) {
       return new BadRequestException(`The video could not be converted to a sticker: ${message.slice(0, 300)}`);
     }
     this.host.logger.warn('ffmpeg could not convert a video sticker on this host', {

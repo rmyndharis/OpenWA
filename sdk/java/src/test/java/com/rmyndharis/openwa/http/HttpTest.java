@@ -239,4 +239,34 @@ class HttpTest {
             "err http://h/api/sessions/s1/contacts/628123@c.us",
             Http.redactMessageUrls("err http://h/api/sessions/s1/contacts/628123@c.us", null));
     }
+
+    @Test
+    void redactMessageUrlsHandlesDelimiterRawUrlsAndOpaqueSchemes() {
+        assertEquals(
+            "err http://host/api/items(1)",
+            Http.redactMessageUrls("err http://host/api/items(1)?token=SECRET", "http://host/api/items(1)"));
+        assertEquals(
+            "err http://host/api/items(1)/sub",
+            Http.redactMessageUrls("err http://host/api/items(1)/sub?token=SECRET", "http://host/api/items(1)"));
+        assertEquals(
+            "err http://host/a(1)/b(2)",
+            Http.redactMessageUrls("err http://u:SECRET@host/a(1)/b(2)?k=SECRET2", "http://u:SECRET@host/a(1)"));
+        assertEquals(
+            "http://example.com,https://h2/b",
+            Http.redactMessageUrls("http://u:p@example.com,https://u2:p2@h2/b?s=1", null));
+
+        String[][] opaqueCases = {
+            {"mailto:foo://user:SECRET@evil.com/x?q=1", "mailto:foo://evil.com/x"},
+            {"foo/bar://user:SECRET@evil.com/x?q=1", "foo/bar://evil.com/x"},
+            {"bad_scheme://user:SECRET@evil.com/x?q=1", "bad_scheme://evil.com/x"},
+            {"123://user:SECRET@evil.com/x?q=1", "123://evil.com/x"},
+            {"foo_://u:LEAKME@proxy.local/a?k=1", "foo_://proxy.local/a"},
+        };
+        for (String[] row : opaqueCases) {
+            String out = Http.redactUrl(row[0]);
+            assertEquals(row[1], out, row[0]);
+            assertFalse(out.contains("SECRET"), out);
+            assertFalse(out.contains("LEAKME"), out);
+        }
+    }
 }

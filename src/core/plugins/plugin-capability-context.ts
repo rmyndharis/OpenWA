@@ -13,7 +13,7 @@ import {
   resolvePluginConfig,
   sessionScopeKey,
 } from './plugin-activation';
-import { effectiveNetAllow, isNetHostAllowed, performPluginFetch } from './plugin-net';
+import { effectiveNetAllow, isNetHostAllowed, performPluginFetch, validatePluginNetInit } from './plugin-net';
 import { buildConversationSendFacade, type ConversationMediaType } from './conversation-send-facade';
 import { PluginHostServices } from './plugin-host-services';
 import type { PluginInstanceRecord, PluginMessagePort } from './plugin-host-ports';
@@ -121,27 +121,27 @@ export interface PluginDispatchContext {
 }
 
 /** Required manifest permission for each allowlisted sandbox capability verb. */
-const CAPABILITY_VERB_PERMISSION: Readonly<Record<string, PluginCapabilityPermission>> = {
-  'messages.sendText': PluginCapabilityPermission.MESSAGES_SEND,
-  'messages.reply': PluginCapabilityPermission.MESSAGES_SEND,
-  'engine.getGroupInfo': PluginCapabilityPermission.ENGINE_READ,
-  'engine.getContacts': PluginCapabilityPermission.ENGINE_READ,
-  'engine.getContactById': PluginCapabilityPermission.ENGINE_READ,
-  'engine.checkNumberExists': PluginCapabilityPermission.ENGINE_READ,
-  'engine.getChats': PluginCapabilityPermission.ENGINE_READ,
-  'engine.getChatHistory': PluginCapabilityPermission.ENGINE_READ,
-  'engine.canonicalChatId': PluginCapabilityPermission.ENGINE_READ,
-  'storage.get': PluginCapabilityPermission.STORAGE_USE,
-  'storage.set': PluginCapabilityPermission.STORAGE_USE,
-  'storage.delete': PluginCapabilityPermission.STORAGE_USE,
-  'storage.list': PluginCapabilityPermission.STORAGE_USE,
-  'net.fetch': PluginCapabilityPermission.NET_FETCH,
-  'conversation.send': PluginCapabilityPermission.CONVERSATION_SEND,
-  'handover.set': PluginCapabilityPermission.CONVERSATION_SEND,
-  'mappings.upsert': PluginCapabilityPermission.CONVERSATION_SEND,
-  'mappings.get': PluginCapabilityPermission.CONVERSATION_SEND,
-  'mappings.getByProvider': PluginCapabilityPermission.CONVERSATION_SEND,
-};
+const CAPABILITY_VERB_PERMISSION: ReadonlyMap<string, PluginCapabilityPermission> = new Map([
+  ['messages.sendText', PluginCapabilityPermission.MESSAGES_SEND],
+  ['messages.reply', PluginCapabilityPermission.MESSAGES_SEND],
+  ['engine.getGroupInfo', PluginCapabilityPermission.ENGINE_READ],
+  ['engine.getContacts', PluginCapabilityPermission.ENGINE_READ],
+  ['engine.getContactById', PluginCapabilityPermission.ENGINE_READ],
+  ['engine.checkNumberExists', PluginCapabilityPermission.ENGINE_READ],
+  ['engine.getChats', PluginCapabilityPermission.ENGINE_READ],
+  ['engine.getChatHistory', PluginCapabilityPermission.ENGINE_READ],
+  ['engine.canonicalChatId', PluginCapabilityPermission.ENGINE_READ],
+  ['storage.get', PluginCapabilityPermission.STORAGE_USE],
+  ['storage.set', PluginCapabilityPermission.STORAGE_USE],
+  ['storage.delete', PluginCapabilityPermission.STORAGE_USE],
+  ['storage.list', PluginCapabilityPermission.STORAGE_USE],
+  ['net.fetch', PluginCapabilityPermission.NET_FETCH],
+  ['conversation.send', PluginCapabilityPermission.CONVERSATION_SEND],
+  ['handover.set', PluginCapabilityPermission.CONVERSATION_SEND],
+  ['mappings.upsert', PluginCapabilityPermission.CONVERSATION_SEND],
+  ['mappings.get', PluginCapabilityPermission.CONVERSATION_SEND],
+  ['mappings.getByProvider', PluginCapabilityPermission.CONVERSATION_SEND],
+]);
 
 export class PluginCapabilityContext {
   // Carries the firing dispatch's sessionId (and ingress instanceId, when applicable) across hook and
@@ -194,7 +194,7 @@ export class PluginCapabilityContext {
    * Unknown verbs fall through to the capability router so it reports the standard unknown-verb error.
    */
   assertVerbPermission(manifest: PluginManifest, verb: string): void {
-    const permission = CAPABILITY_VERB_PERMISSION[verb];
+    const permission = CAPABILITY_VERB_PERMISSION.get(verb);
     if (permission) {
       this.assertPermission(manifest, permission);
     }
@@ -440,6 +440,9 @@ export class PluginCapabilityContext {
       },
       list: async (prefix?: string): Promise<string[]> => {
         gate();
+        if (prefix !== undefined && typeof prefix !== 'string') {
+          throw new PluginCapabilityError('Plugin storage.list prefix must be a string');
+        }
         return storage.list(prefix);
       },
     } satisfies PluginStorage;
@@ -510,6 +513,10 @@ export class PluginCapabilityContext {
         // explicit concrete init.sessionId only after verifying manifest scope and operator activation;
         // otherwise restrict strictly to static manifest net.allow so tenants never leak across sessions.
         this.assertPermission(plugin.manifest, PluginCapabilityPermission.NET_FETCH);
+        if (typeof url !== 'string' || url.length === 0) {
+          throw new PluginCapabilityError(`Plugin ${plugin.manifest.id}: net.fetch url must be a non-empty string`);
+        }
+        validatePluginNetInit(init);
         const scoped = plugin.manifest.sessionScoped !== false;
         const store = this.hookSession.getStore();
         const allowConfigHosts = plugin.manifest.net?.allowConfigHosts;

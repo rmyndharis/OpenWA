@@ -10,7 +10,7 @@ import type { Response } from 'express';
 import { createLogger, LoggerService } from '../services/logger.service';
 import { positiveIntFromEnv } from '../utils/env-int';
 import { isSafeObjectStorageKey } from '../utils/path-safety';
-import { isReservedFallbackMarkerKey } from './storage-local-files';
+import { isReservedFallbackMarkerKey, isReservedTempFileKey } from './storage-local-files';
 
 /** Prefix for temporary tar-import staging directories under os.tmpdir(). */
 export const IMPORT_TMP_DIR_PREFIX = 'owa-tar-imp-';
@@ -460,7 +460,7 @@ export async function importFromStream(
       const key = header.name.replace(/^(?:\.\/)+/, '');
       // Reject unsafe keys before creating a temp spill file so malicious entries cannot consume /tmp,
       // while still draining and accounting their bytes against per-entry and total import caps.
-      if (!isSafeObjectStorageKey(key) || isReservedFallbackMarkerKey(key)) {
+      if (!isSafeObjectStorageKey(key) || isReservedFallbackMarkerKey(key) || isReservedTempFileKey(key)) {
         drainSkippedEntry(stream, key, () => {
           failedCount++;
           logger.error(`Failed to import file: ${key}`, `Error: Refusing to store an unsafe storage key: ${key}`);

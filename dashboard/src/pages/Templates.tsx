@@ -84,6 +84,8 @@ export function Templates() {
   }, [form]);
   // Bumped whenever the editor starts another draft (new, opened or session switched), unlike edits to the same one.
   const draftRef = useRef(0);
+  const savingRef = useRef(false);
+  const deletingRef = useRef(false);
   const [editingTemplate, setEditingTemplate] = useState<MessageTemplate | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<MessageTemplate | null>(null);
   const toast = useToast();
@@ -185,7 +187,8 @@ export function Templates() {
   };
 
   const handleSave = async () => {
-    if (!selectedSessionId || !form.name.trim() || !form.body.trim()) return;
+    if (savingRef.current || !selectedSessionId || !form.name.trim() || !form.body.trim()) return;
+    savingRef.current = true;
     const savedForm = form;
     const draft = draftRef.current;
 
@@ -218,13 +221,16 @@ export function Templates() {
           message: err instanceof Error ? err.message : t('common.unknownError'),
         }),
       );
+    } finally {
+      savingRef.current = false;
     }
   };
 
   const handleDelete = async () => {
-    if (!deleteTarget) return;
+    if (deletingRef.current || !deleteTarget) return;
     const targetSessionId = deleteTarget.sessionId || selectedSessionId;
     if (!targetSessionId) return;
+    deletingRef.current = true;
     const target = deleteTarget;
     const draft = draftRef.current;
     try {
@@ -238,6 +244,8 @@ export function Templates() {
           message: err instanceof Error ? err.message : t('common.unknownError'),
         }),
       );
+    } finally {
+      deletingRef.current = false;
     }
   };
 
@@ -384,9 +392,12 @@ export function Templates() {
                           className="icon-btn danger template-list-delete"
                           title={t('common.delete')}
                           aria-label={t('common.delete')}
-                          onClick={() =>
-                            setDeleteTarget({ ...template, sessionId: template.sessionId || selectedSessionId })
-                          }
+                          onClick={() => {
+                            if (!deletingRef.current && !deleteMutation.isPending) {
+                              setDeleteTarget({ ...template, sessionId: template.sessionId || selectedSessionId });
+                            }
+                          }}
+                          disabled={deleteMutation.isPending}
                           type="button"
                         >
                           <Trash2 size={14} />
@@ -420,12 +431,15 @@ export function Templates() {
                   <button
                     className="icon-btn danger"
                     title={t('common.delete')}
-                    onClick={() =>
-                      setDeleteTarget({
-                        ...editingTemplate,
-                        sessionId: editingTemplate.sessionId || selectedSessionId,
-                      })
-                    }
+                    onClick={() => {
+                      if (!deletingRef.current && !deleteMutation.isPending) {
+                        setDeleteTarget({
+                          ...editingTemplate,
+                          sessionId: editingTemplate.sessionId || selectedSessionId,
+                        });
+                      }
+                    }}
+                    disabled={deleteMutation.isPending}
                     type="button"
                   >
                     <Trash2 size={16} />
@@ -544,13 +558,22 @@ export function Templates() {
       {deleteTarget && (
         <Modal
           open
-          onClose={() => setDeleteTarget(null)}
+          onClose={() => {
+            if (!deletingRef.current && !deleteMutation.isPending) setDeleteTarget(null);
+          }}
+          hideCloseButton={deleteMutation.isPending}
           title={t('templates.deleteTitle')}
           className="modal-sm"
           closeLabel={t('common.close')}
           footer={
             <>
-              <button className="btn-secondary" onClick={() => setDeleteTarget(null)}>
+              <button
+                className="btn-secondary"
+                onClick={() => {
+                  if (!deletingRef.current && !deleteMutation.isPending) setDeleteTarget(null);
+                }}
+                disabled={deleteMutation.isPending}
+              >
                 {t('common.cancel')}
               </button>
               <button className="btn-danger" onClick={handleDelete} disabled={deleteMutation.isPending}>

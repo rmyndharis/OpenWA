@@ -219,29 +219,47 @@ export function redactUrl(raw: string): string {
   if (!raw) return '';
   const cleaned = stripQueryAndFragment(raw);
   const schemeIdx = cleaned.indexOf('://');
-  if (schemeIdx !== -1 && cleaned.indexOf('://', schemeIdx + 3) !== -1) {
+  if (schemeIdx === 0 || (schemeIdx > 0 && cleaned.indexOf('://', schemeIdx + 3) !== -1)) {
     return stripAuthorityUserinfo(cleaned);
   }
   try {
     const parsed = new URL(raw);
+    const scheme = parsed.protocol.endsWith(':') ? parsed.protocol.slice(0, -1) : parsed.protocol;
     if (
-      cleaned === raw &&
-      !parsed.username &&
-      !parsed.password &&
-      !parsed.search &&
-      !parsed.hash &&
-      stripAuthorityUserinfo(cleaned) === cleaned
+      schemeIdx > 0 &&
+      scheme.length === schemeIdx &&
+      parsed.host !== '' &&
+      !parsed.host.includes('://') &&
+      !parsed.pathname.includes('://')
     ) {
-      return raw;
+      if (
+        cleaned === raw &&
+        !parsed.username &&
+        !parsed.password &&
+        !parsed.search &&
+        !parsed.hash &&
+        stripAuthorityUserinfo(cleaned) === cleaned
+      ) {
+        return raw;
+      }
+      parsed.username = '';
+      parsed.password = '';
+      parsed.search = '';
+      parsed.hash = '';
+      let serialized = parsed.toString();
+      if (
+        serialized.endsWith('/') &&
+        cleaned.indexOf('/', schemeIdx + 3) === -1 &&
+        cleaned.indexOf('\\', schemeIdx + 3) === -1
+      ) {
+        serialized = serialized.slice(0, -1);
+      }
+      return serialized;
     }
-    parsed.username = '';
-    parsed.password = '';
-    parsed.search = '';
-    parsed.hash = '';
-    return parsed.toString();
   } catch {
-    return stripAuthorityUserinfo(cleaned);
+    // Fall through to string-based fallback below.
   }
+  return stripAuthorityUserinfo(cleaned);
 }
 
 function isAsciiAlpha(code: number): boolean {
@@ -289,6 +307,18 @@ function hasUrlDelimiter(value: string): boolean {
   return false;
 }
 
+function isRawUrlSubpathStop(code: number, stopOnSingleQuote: boolean): boolean {
+  return (
+    code <= 0x20 ||
+    code === 0x22 /* " */ ||
+    code === 0x2c /* , */ ||
+    code === 0x3b /* ; */ ||
+    code === 0x3c /* < */ ||
+    code === 0x3e /* > */ ||
+    (stopOnSingleQuote && code === 0x27) /* ' */
+  );
+}
+
 function replaceRawUrl(message: string, rawUrl: string, cleanRaw: string): string {
   let idx = message.indexOf(rawUrl);
   if (idx === -1) return message;
@@ -313,18 +343,33 @@ function replaceRawUrl(message: string, rawUrl: string, cleanRaw: string): strin
       out += message.slice(pos, idx) + cleanRaw;
       pos = end;
     } else if (rawHasDelim) {
+      const stopOnSingleQuote = idx > 0 && message.charCodeAt(idx - 1) === 0x27; /* ' */
       let p = end;
       let qf = -1;
-      while (p < len && !isUrlDelimiter(message.charCodeAt(p))) {
+      while (p < len) {
         const c = message.charCodeAt(p);
-        if (qf === -1 && (c === 0x3f /* ? */ || c === 0x23) /* # */) {
+        if (c === 0x3f /* ? */ || c === 0x23 /* # */) {
           qf = p;
+          break;
+        }
+        if (
+          isRawUrlSubpathStop(c, stopOnSingleQuote) ||
+          (c === 0x3a /* : */ &&
+            p + 2 < len &&
+            message.charCodeAt(p + 1) === 0x2f /* / */ &&
+            message.charCodeAt(p + 2) === 0x2f) /* / */
+        ) {
+          break;
         }
         p++;
       }
       if (qf !== -1) {
+        let qEnd = qf;
+        while (qEnd < len && !isUrlDelimiter(message.charCodeAt(qEnd))) {
+          qEnd++;
+        }
         out += message.slice(pos, idx) + cleanRaw + message.slice(end, qf);
-        pos = p;
+        pos = qEnd;
       } else {
         out += message.slice(pos, idx) + cleanRaw;
         pos = end;
@@ -343,7 +388,7 @@ export function redactMessageUrls(message: string, rawUrl?: string): string {
   let out = message;
   if (rawUrl) {
     const cleanRaw = redactUrl(rawUrl);
-    if (cleanRaw !== rawUrl) {
+    if (cleanRaw !== rawUrl || hasUrlDelimiter(rawUrl)) {
       out = replaceRawUrl(out, rawUrl, cleanRaw);
     }
   }
@@ -383,6 +428,7 @@ export function redactMessageUrls(message: string, rawUrl?: string): string {
             nextSchemeStart++;
           }
           let canSplit = false;
+          let splitEnd = nextSchemeStart;
           if (nextSchemeStart < curNextSep) {
             if (nextSchemeStart === sep + 3) {
               canSplit = true;
@@ -398,11 +444,14 @@ export function redactMessageUrls(message: string, rawUrl?: string): string {
                 ) {
                   canSplit = true;
                 }
+                if (canSplit && boundaryCode !== 0x2f /* / */ && boundaryIdx > sep + 3) {
+                  splitEnd = boundaryIdx;
+                }
               }
             }
           }
           if (canSplit) {
-            urlEnd = nextSchemeStart;
+            urlEnd = splitEnd;
             break;
           }
           if (!hasSlash && !hasAt && colonIdx !== -1 && firstNonDigitAfterColon === -1) {
@@ -450,22 +499,78 @@ function startsWithUrlScheme(value: string): boolean {
   return true;
 }
 
+interface SafeReadResult {
+  ok: boolean;
+  value: unknown;
+}
+
+function safeReadProp(obj: object, key: PropertyKey): SafeReadResult {
+  try {
+    return { ok: true, value: (obj as Record<PropertyKey, unknown>)[key] };
+  } catch {
+    return { ok: false, value: undefined };
+  }
+}
+
+function safeHasProp(obj: object, key: PropertyKey): boolean {
+  try {
+    return key in obj;
+  } catch {
+    return false;
+  }
+}
+
+function safeObjectTag(value: object): string {
+  try {
+    return Object.prototype.toString.call(value);
+  } catch {
+    return '';
+  }
+}
+
+function safeOwnKeys(obj: object): PropertyKey[] | null {
+  try {
+    return [...Object.getOwnPropertyNames(obj), ...Object.getOwnPropertySymbols(obj)];
+  } catch {
+    return null;
+  }
+}
+
+function safeOwnStringNames(obj: object): string[] | null {
+  try {
+    return Object.getOwnPropertyNames(obj);
+  } catch {
+    return null;
+  }
+}
+
+function safeIsEnumerable(obj: object, key: PropertyKey): boolean {
+  try {
+    return Object.prototype.propertyIsEnumerable.call(obj, key);
+  } catch {
+    return true;
+  }
+}
+
 function isUrlLike(value: unknown): value is URL {
-  return value instanceof URL || Object.prototype.toString.call(value) === '[object URL]';
+  if (value instanceof URL) return true;
+  if (typeof value !== 'object' || value === null) return false;
+  return safeObjectTag(value) === '[object URL]';
 }
 
 function isNativeOrCrossRealmError(value: unknown): value is Error {
   if (value instanceof Error) return true;
   if (typeof value !== 'object' || value === null) return false;
-  const tag = Object.prototype.toString.call(value);
+  const tag = safeObjectTag(value);
   return tag === '[object Error]' || tag === '[object DOMException]';
 }
 
 function isErrorLike(value: unknown): value is Error {
-  if (value instanceof Error) return true;
+  if (isNativeOrCrossRealmError(value)) return true;
   if (typeof value !== 'object' || value === null) return false;
-  const rec = value as { name?: unknown; message?: unknown };
-  return typeof rec.name === 'string' && typeof rec.message === 'string';
+  const nameRead = safeReadProp(value, 'name');
+  const msgRead = safeReadProp(value, 'message');
+  return nameRead.ok && typeof nameRead.value === 'string' && msgRead.ok && typeof msgRead.value === 'string';
 }
 
 function redactUrlOrValue(value: unknown, rawUrl: string): { value: unknown; changed: boolean } {
@@ -476,7 +581,12 @@ function redactUrlOrValue(value: unknown, rawUrl: string): { value: unknown; cha
     return { value: clean, changed: clean !== value };
   }
   if (isUrlLike(value)) {
-    const raw = String(value);
+    let raw: string;
+    try {
+      raw = String(value);
+    } catch {
+      return { value: '[redacted]', changed: true };
+    }
     const clean = redactUrl(raw);
     if (clean === raw) return { value, changed: false };
     try {
@@ -494,6 +604,78 @@ interface SanitizedResult {
   value: unknown;
   changed: boolean;
   cyclic?: boolean;
+}
+
+interface ExtraPropEntry {
+  value: unknown;
+  enumerable: boolean;
+}
+
+function applyExtraProps(target: Record<PropertyKey, unknown>, entries: Map<PropertyKey, ExtraPropEntry>): void {
+  for (const [key, entry] of entries) {
+    try {
+      if (entry.enumerable) {
+        target[key] = entry.value;
+      } else {
+        Object.defineProperty(target, key, {
+          value: entry.value,
+          enumerable: false,
+          configurable: true,
+          writable: true,
+        });
+      }
+    } catch {
+      // Ignore read-only or non-configurable built-in slots on rebuilt objects.
+    }
+  }
+}
+
+function sanitizeOwnExtraProps(
+  obj: object,
+  skipKeys: Set<PropertyKey>,
+  includeSymbols: boolean,
+  rawUrl: string,
+  inProgress: Set<object>,
+  memo: Map<object, SanitizedResult>,
+  depth: number,
+): { changed: boolean; values: Map<PropertyKey, ExtraPropEntry> } {
+  const keys = includeSymbols ? safeOwnKeys(obj) : safeOwnStringNames(obj);
+  const values = new Map<PropertyKey, ExtraPropEntry>();
+  if (keys === null) {
+    return { changed: true, values };
+  }
+  let changed = false;
+  for (const key of keys) {
+    if (skipKeys.has(key)) continue;
+    const read = safeReadProp(obj, key);
+    if (!read.ok) {
+      changed = true;
+      continue;
+    }
+    const val = read.value;
+    const enumerable = safeIsEnumerable(obj, key);
+    if ((key === 'input' || key === 'url') && (typeof val === 'string' || isUrlLike(val))) {
+      const res = redactUrlOrValue(val, rawUrl);
+      if (res.changed) changed = true;
+      values.set(key, { value: res.value, enumerable });
+      continue;
+    }
+    const sub = sanitizeUnknownCause(val, rawUrl, inProgress, memo, depth + 1);
+    if (sub.changed) {
+      changed = true;
+      if (sub.cyclic) continue;
+      values.set(key, { value: sub.value, enumerable });
+    } else {
+      values.set(key, { value: val, enumerable });
+    }
+  }
+  return { changed, values };
+}
+
+function isArrayIndexKey(key: PropertyKey, len: number): boolean {
+  if (typeof key !== 'string' || key.length === 0) return false;
+  const n = Number(key);
+  return Number.isInteger(n) && n >= 0 && n < len && String(n) === key;
 }
 
 function sanitizeUnknownCause(
@@ -529,12 +711,45 @@ function sanitizeUnknownCause(
     try {
       const next: unknown[] = [];
       let changed = false;
-      for (const item of cause) {
-        const sub = sanitizeUnknownCause(item, rawUrl, inProgress, memo, depth + 1);
+      const len = cause.length;
+      for (let i = 0; i < len; i++) {
+        const read = safeReadProp(cause, i);
+        if (!read.ok) {
+          changed = true;
+          continue;
+        }
+        const sub = sanitizeUnknownCause(read.value, rawUrl, inProgress, memo, depth + 1);
         if (sub.changed) changed = true;
         if (!sub.cyclic) next.push(sub.value);
       }
-      const res: SanitizedResult = changed ? { value: next, changed: true } : { value: cause, changed: false };
+      const own = safeOwnKeys(cause);
+      const extraValues = new Map<PropertyKey, ExtraPropEntry>();
+      if (own === null) {
+        changed = true;
+      } else {
+        for (const key of own) {
+          if (key === 'length' || isArrayIndexKey(key, len)) continue;
+          const read = safeReadProp(cause, key);
+          if (!read.ok) {
+            changed = true;
+            continue;
+          }
+          const sub = sanitizeUnknownCause(read.value, rawUrl, inProgress, memo, depth + 1);
+          if (sub.changed) {
+            changed = true;
+            if (!sub.cyclic) extraValues.set(key, { value: sub.value, enumerable: safeIsEnumerable(cause, key) });
+          } else {
+            extraValues.set(key, { value: read.value, enumerable: safeIsEnumerable(cause, key) });
+          }
+        }
+      }
+      if (!changed) {
+        const res: SanitizedResult = { value: cause, changed: false };
+        memo.set(cause, res);
+        return res;
+      }
+      applyExtraProps(next as unknown as Record<PropertyKey, unknown>, extraValues);
+      const res: SanitizedResult = { value: next, changed: true };
       memo.set(cause, res);
       return res;
     } finally {
@@ -546,36 +761,315 @@ function sanitizeUnknownCause(
     const cached = memo.get(cause);
     if (cached) return cached;
     if (depth >= MAX_SANITIZE_DEPTH) return { value: '[redacted]', changed: true };
+    const tag = safeObjectTag(cause);
+
+    if (cause instanceof Map || tag === '[object Map]') {
+      inProgress.add(cause);
+      try {
+        let changed = false;
+        const nextMap = new Map<unknown, unknown>();
+        try {
+          for (const [k, v] of (cause as Map<unknown, unknown>).entries()) {
+            const subK = sanitizeUnknownCause(k, rawUrl, inProgress, memo, depth + 1);
+            const subV =
+              (k === 'input' || k === 'url') && (typeof v === 'string' || isUrlLike(v))
+                ? redactUrlOrValue(v, rawUrl)
+                : sanitizeUnknownCause(v, rawUrl, inProgress, memo, depth + 1);
+            if (subK.changed || subV.changed) changed = true;
+            if (subK.cyclic || (subV as SanitizedResult).cyclic) {
+              changed = true;
+              continue;
+            }
+            nextMap.set(subK.value, subV.value);
+          }
+        } catch {
+          changed = true;
+        }
+        const extra = sanitizeOwnExtraProps(cause, new Set<PropertyKey>(), true, rawUrl, inProgress, memo, depth);
+        if (extra.changed) changed = true;
+        if (!changed) {
+          const res: SanitizedResult = { value: cause, changed: false };
+          memo.set(cause, res);
+          return res;
+        }
+        applyExtraProps(nextMap as unknown as Record<PropertyKey, unknown>, extra.values);
+        const res: SanitizedResult = { value: nextMap, changed: true };
+        memo.set(cause, res);
+        return res;
+      } finally {
+        inProgress.delete(cause);
+      }
+    }
+
+    if (cause instanceof Set || tag === '[object Set]') {
+      inProgress.add(cause);
+      try {
+        let changed = false;
+        const nextSet = new Set<unknown>();
+        try {
+          for (const item of (cause as Set<unknown>).values()) {
+            const sub = sanitizeUnknownCause(item, rawUrl, inProgress, memo, depth + 1);
+            if (sub.changed) changed = true;
+            if (!sub.cyclic) nextSet.add(sub.value);
+          }
+        } catch {
+          changed = true;
+        }
+        const extra = sanitizeOwnExtraProps(cause, new Set<PropertyKey>(), true, rawUrl, inProgress, memo, depth);
+        if (extra.changed) changed = true;
+        if (!changed) {
+          const res: SanitizedResult = { value: cause, changed: false };
+          memo.set(cause, res);
+          return res;
+        }
+        applyExtraProps(nextSet as unknown as Record<PropertyKey, unknown>, extra.values);
+        const res: SanitizedResult = { value: nextSet, changed: true };
+        memo.set(cause, res);
+        return res;
+      } finally {
+        inProgress.delete(cause);
+      }
+    }
+
+    if ((typeof Headers !== 'undefined' && cause instanceof Headers) || tag === '[object Headers]') {
+      inProgress.add(cause);
+      try {
+        let changed = false;
+        const entries: Array<[string, string]> = [];
+        try {
+          for (const [k, v] of (cause as Headers).entries()) {
+            const cleanK = redactMessageUrls(k, rawUrl);
+            const cleanV = redactMessageUrls(v, rawUrl);
+            if (cleanK !== k || cleanV !== v) changed = true;
+            entries.push([cleanK, cleanV]);
+          }
+        } catch {
+          changed = true;
+        }
+        const extra = sanitizeOwnExtraProps(cause, new Set<PropertyKey>(), false, rawUrl, inProgress, memo, depth);
+        if (extra.changed) changed = true;
+        if (!changed) {
+          const res: SanitizedResult = { value: cause, changed: false };
+          memo.set(cause, res);
+          return res;
+        }
+        let next: unknown;
+        try {
+          const nextHeaders = new Headers();
+          for (const [k, v] of entries) {
+            nextHeaders.append(k, v);
+          }
+          applyExtraProps(nextHeaders as unknown as Record<PropertyKey, unknown>, extra.values);
+          next = nextHeaders;
+        } catch {
+          const plain: Record<string, string> = {};
+          for (const [k, v] of entries) {
+            plain[k] = v;
+          }
+          next = plain;
+        }
+        const res: SanitizedResult = { value: next, changed: true };
+        memo.set(cause, res);
+        return res;
+      } finally {
+        inProgress.delete(cause);
+      }
+    }
+
+    if ((typeof Request !== 'undefined' && cause instanceof Request) || tag === '[object Request]') {
+      inProgress.add(cause);
+      try {
+        let changed = false;
+        const urlRead = safeReadProp(cause, 'url');
+        let cleanUrl = '';
+        if (!urlRead.ok) {
+          changed = true;
+        } else if (typeof urlRead.value === 'string') {
+          const r = redactUrlOrValue(urlRead.value, rawUrl);
+          cleanUrl = String(r.value);
+          if (r.changed) changed = true;
+        } else if (urlRead.value !== undefined) {
+          changed = true;
+        }
+        const methodRead = safeReadProp(cause, 'method');
+        const method = methodRead.ok && typeof methodRead.value === 'string' ? methodRead.value : 'GET';
+        if (!methodRead.ok) changed = true;
+        const headersRead = safeReadProp(cause, 'headers');
+        let cleanHeaders: unknown = undefined;
+        if (!headersRead.ok) {
+          changed = true;
+        } else if (headersRead.value !== undefined) {
+          const sub = sanitizeUnknownCause(headersRead.value, rawUrl, inProgress, memo, depth + 1);
+          if (sub.changed) changed = true;
+          cleanHeaders = sub.cyclic ? undefined : sub.value;
+        }
+        const extra = sanitizeOwnExtraProps(
+          cause,
+          new Set<PropertyKey>(['url', 'method', 'headers']),
+          false,
+          rawUrl,
+          inProgress,
+          memo,
+          depth,
+        );
+        if (extra.changed) changed = true;
+        if (!changed) {
+          const res: SanitizedResult = { value: cause, changed: false };
+          memo.set(cause, res);
+          return res;
+        }
+        let next: unknown;
+        try {
+          const init: RequestInit = { method };
+          if (typeof Headers !== 'undefined' && cleanHeaders instanceof Headers) {
+            init.headers = cleanHeaders;
+          }
+          const nextReq = new Request(cleanUrl, init);
+          applyExtraProps(nextReq as unknown as Record<PropertyKey, unknown>, extra.values);
+          next = nextReq;
+        } catch {
+          const plain: Record<PropertyKey, unknown> = { url: cleanUrl, method };
+          if (cleanHeaders !== undefined) plain.headers = cleanHeaders;
+          applyExtraProps(plain, extra.values);
+          next = plain;
+        }
+        const res: SanitizedResult = { value: next, changed: true };
+        memo.set(cause, res);
+        return res;
+      } finally {
+        inProgress.delete(cause);
+      }
+    }
+
+    if ((typeof Response !== 'undefined' && cause instanceof Response) || tag === '[object Response]') {
+      inProgress.add(cause);
+      try {
+        let changed = false;
+        const urlRead = safeReadProp(cause, 'url');
+        let cleanUrl = '';
+        if (!urlRead.ok) {
+          changed = true;
+        } else if (typeof urlRead.value === 'string') {
+          const r = redactUrlOrValue(urlRead.value, rawUrl);
+          cleanUrl = String(r.value);
+          if (r.changed) changed = true;
+        } else if (urlRead.value !== undefined) {
+          changed = true;
+        }
+        const statusRead = safeReadProp(cause, 'status');
+        const status = statusRead.ok && typeof statusRead.value === 'number' ? statusRead.value : 200;
+        if (!statusRead.ok) changed = true;
+        const statusTextRead = safeReadProp(cause, 'statusText');
+        let cleanStatusText = '';
+        if (!statusTextRead.ok) {
+          changed = true;
+        } else if (typeof statusTextRead.value === 'string') {
+          cleanStatusText = redactMessageUrls(statusTextRead.value, rawUrl);
+          if (cleanStatusText !== statusTextRead.value) changed = true;
+        } else if (statusTextRead.value !== undefined) {
+          changed = true;
+        }
+        const headersRead = safeReadProp(cause, 'headers');
+        let cleanHeaders: unknown = undefined;
+        if (!headersRead.ok) {
+          changed = true;
+        } else if (headersRead.value !== undefined) {
+          const sub = sanitizeUnknownCause(headersRead.value, rawUrl, inProgress, memo, depth + 1);
+          if (sub.changed) changed = true;
+          cleanHeaders = sub.cyclic ? undefined : sub.value;
+        }
+        const extra = sanitizeOwnExtraProps(
+          cause,
+          new Set<PropertyKey>(['url', 'status', 'statusText', 'headers']),
+          false,
+          rawUrl,
+          inProgress,
+          memo,
+          depth,
+        );
+        if (extra.changed) changed = true;
+        if (!changed) {
+          const res: SanitizedResult = { value: cause, changed: false };
+          memo.set(cause, res);
+          return res;
+        }
+        let next: unknown;
+        try {
+          const init: ResponseInit = { status, statusText: cleanStatusText };
+          if (typeof Headers !== 'undefined' && cleanHeaders instanceof Headers) {
+            init.headers = cleanHeaders;
+          }
+          const nextRes = new Response(null, init);
+          if (cleanUrl !== '') {
+            Object.defineProperty(nextRes, 'url', { value: cleanUrl, enumerable: true, configurable: true });
+          }
+          applyExtraProps(nextRes as unknown as Record<PropertyKey, unknown>, extra.values);
+          next = nextRes;
+        } catch {
+          const plain: Record<PropertyKey, unknown> = { url: cleanUrl, status, statusText: cleanStatusText };
+          if (cleanHeaders !== undefined) plain.headers = cleanHeaders;
+          applyExtraProps(plain, extra.values);
+          next = plain;
+        }
+        const res: SanitizedResult = { value: next, changed: true };
+        memo.set(cause, res);
+        return res;
+      } finally {
+        inProgress.delete(cause);
+      }
+    }
+
     inProgress.add(cause);
     try {
-      const rec = cause as Record<string, unknown>;
       let changed = false;
-      const updates: Record<string, unknown> = {};
-      const droppedKeys = new Set<string>();
-      const keys = new Set<string>(Object.keys(rec));
-      for (const special of ['input', 'url', 'message', 'cause', 'errors'] as const) {
-        if (Object.prototype.hasOwnProperty.call(rec, special)) {
+      const safeValues = new Map<PropertyKey, ExtraPropEntry>();
+      const keys = new Set<PropertyKey>();
+      const own = safeOwnKeys(cause);
+      if (own === null) {
+        changed = true;
+      } else {
+        for (const k of own) {
+          keys.add(k);
+        }
+      }
+      for (const special of [
+        'input',
+        'url',
+        'message',
+        'stack',
+        'cause',
+        'errors',
+        'request',
+        'response',
+        'headers',
+      ] as const) {
+        if (safeHasProp(cause, special)) {
           keys.add(special);
         }
       }
       for (const key of keys) {
-        const val = rec[key];
+        const read = safeReadProp(cause, key);
+        if (!read.ok) {
+          changed = true;
+          continue;
+        }
+        const val = read.value;
+        const isOwn = own !== null && own.includes(key);
+        const enumerable = isOwn ? safeIsEnumerable(cause, key) : true;
         if ((key === 'input' || key === 'url') && (typeof val === 'string' || isUrlLike(val))) {
           const res = redactUrlOrValue(val, rawUrl);
-          if (res.changed) {
-            changed = true;
-            updates[key] = res.value;
-          }
+          if (res.changed) changed = true;
+          safeValues.set(key, { value: res.value, enumerable });
           continue;
         }
         const sub = sanitizeUnknownCause(val, rawUrl, inProgress, memo, depth + 1);
         if (sub.changed) {
           changed = true;
-          if (sub.cyclic) {
-            droppedKeys.add(key);
-          } else {
-            updates[key] = sub.value;
+          if (!sub.cyclic) {
+            safeValues.set(key, { value: sub.value, enumerable });
           }
+        } else {
+          safeValues.set(key, { value: val, enumerable });
         }
       }
       if (!changed) {
@@ -583,10 +1077,8 @@ function sanitizeUnknownCause(
         memo.set(cause, res);
         return res;
       }
-      const next: Record<string, unknown> = { ...rec, ...updates };
-      for (const key of droppedKeys) {
-        delete next[key];
-      }
+      const next: Record<PropertyKey, unknown> = {};
+      applyExtraProps(next, safeValues);
       const res: SanitizedResult = { value: next, changed: true };
       memo.set(cause, res);
       return res;
@@ -599,28 +1091,28 @@ function sanitizeUnknownCause(
 
 function cloneSanitizedError(
   err: Error,
+  errName: string,
+  isAggregate: boolean,
   cleanMessage: string,
   hasCause: boolean,
   cleanCause: unknown,
   cleanErrors?: unknown[],
 ): Error {
   const opts = hasCause ? { cause: cleanCause } : undefined;
-  const errName = err.name;
-  const isAggregate =
-    err instanceof AggregateError ||
-    (errName === 'AggregateError' && Array.isArray((err as unknown as { errors?: unknown }).errors));
   if (isAggregate) {
     return new AggregateError(cleanErrors ?? [], cleanMessage, opts);
   }
+  const ctorRead = safeReadProp(err, 'constructor');
+  const ctor = ctorRead.ok ? ctorRead.value : undefined;
   if (err instanceof Error) {
-    if (err.constructor === TypeError) return new TypeError(cleanMessage, opts);
-    if (err.constructor === RangeError) return new RangeError(cleanMessage, opts);
-    if (err.constructor === URIError) return new URIError(cleanMessage, opts);
-    if (err.constructor === SyntaxError) return new SyntaxError(cleanMessage, opts);
-    if (err.constructor === ReferenceError) return new ReferenceError(cleanMessage, opts);
-    if (err.constructor === EvalError) return new EvalError(cleanMessage, opts);
-    if (err.constructor === Error) return new Error(cleanMessage, opts);
-  } else if (Object.prototype.toString.call(err) === '[object Error]') {
+    if (ctor === TypeError) return new TypeError(cleanMessage, opts);
+    if (ctor === RangeError) return new RangeError(cleanMessage, opts);
+    if (ctor === URIError) return new URIError(cleanMessage, opts);
+    if (ctor === SyntaxError) return new SyntaxError(cleanMessage, opts);
+    if (ctor === ReferenceError) return new ReferenceError(cleanMessage, opts);
+    if (ctor === EvalError) return new EvalError(cleanMessage, opts);
+    if (ctor === Error) return new Error(cleanMessage, opts);
+  } else if (safeObjectTag(err) === '[object Error]') {
     if (errName === 'TypeError') return new TypeError(cleanMessage, opts);
     if (errName === 'RangeError') return new RangeError(cleanMessage, opts);
     if (errName === 'URIError') return new URIError(cleanMessage, opts);
@@ -643,28 +1135,79 @@ function sanitizeErrorWithSeen(
 ): Error {
   inProgress.add(err);
   try {
-    const cleanMessage = redactMessageUrls(err.message, rawUrl);
-    let changed = cleanMessage !== err.message;
+    const nameRead = safeReadProp(err, 'name');
+    const rawName = nameRead.ok && typeof nameRead.value === 'string' ? nameRead.value : 'Error';
+    const cleanName = redactMessageUrls(rawName, rawUrl);
+    let changed = !nameRead.ok || cleanName !== rawName;
 
-    const rawStack = typeof err.stack === 'string' ? err.stack : undefined;
-    const cleanStack = rawStack !== undefined ? redactMessageUrls(rawStack, rawUrl) : undefined;
-    if (cleanStack !== rawStack) {
+    const msgRead = safeReadProp(err, 'message');
+    let cleanMessage = '';
+    if (!msgRead.ok) {
       changed = true;
-    }
-
-    const rec = err as unknown as Record<string, unknown>;
-    const isAggregate = err instanceof AggregateError || (err.name === 'AggregateError' && Array.isArray(rec.errors));
-    const hasErrors = isAggregate || Array.isArray(rec.errors);
-
-    const extraUpdates: Record<string, unknown> = {};
-    const droppedKeys = new Set<string>();
-    const ownKeys = new Set<string>(Object.keys(rec));
-    for (const special of ['input', 'url'] as const) {
-      if (Object.prototype.hasOwnProperty.call(rec, special)) {
-        ownKeys.add(special);
+    } else if (typeof msgRead.value === 'string') {
+      cleanMessage = redactMessageUrls(msgRead.value, rawUrl);
+      if (cleanMessage !== msgRead.value) {
+        changed = true;
+      }
+    } else if (msgRead.value !== undefined) {
+      const sub = sanitizeUnknownCause(msgRead.value, rawUrl, inProgress, memo, depth + 1);
+      if (sub.changed) {
+        changed = true;
+        cleanMessage = typeof sub.value === 'string' ? sub.value : '';
+      } else {
+        try {
+          const coerced = String(msgRead.value);
+          cleanMessage = redactMessageUrls(coerced, rawUrl);
+          if (cleanMessage !== coerced) {
+            changed = true;
+          }
+        } catch {
+          changed = true;
+          cleanMessage = '';
+        }
       }
     }
-    for (const key of ownKeys) {
+
+    const stackRead = safeReadProp(err, 'stack');
+    let cleanStack: string | undefined = undefined;
+    if (!stackRead.ok) {
+      changed = true;
+    } else if (typeof stackRead.value === 'string') {
+      cleanStack = redactMessageUrls(stackRead.value, rawUrl);
+      if (cleanStack !== stackRead.value) {
+        changed = true;
+      }
+    } else if (stackRead.value !== undefined) {
+      const sub = sanitizeUnknownCause(stackRead.value, rawUrl, inProgress, memo, depth + 1);
+      if (sub.changed) {
+        changed = true;
+      }
+    }
+
+    const errorsRead = safeReadProp(err, 'errors');
+    if (!errorsRead.ok) {
+      changed = true;
+    }
+    const rawErrors = errorsRead.ok && Array.isArray(errorsRead.value) ? errorsRead.value : undefined;
+    const isAggregate = err instanceof AggregateError || (rawName === 'AggregateError' && rawErrors !== undefined);
+    const hasErrors = isAggregate || rawErrors !== undefined;
+
+    const extraValues = new Map<PropertyKey, ExtraPropEntry>();
+    const own = safeOwnKeys(err);
+    const allKeys = new Set<PropertyKey>();
+    if (own === null) {
+      changed = true;
+    } else {
+      for (const k of own) {
+        allKeys.add(k);
+      }
+    }
+    for (const special of ['input', 'url', 'request', 'response', 'headers'] as const) {
+      if (safeHasProp(err, special)) {
+        allKeys.add(special);
+      }
+    }
+    for (const key of allKeys) {
       if (
         key === 'message' ||
         key === 'name' ||
@@ -674,83 +1217,83 @@ function sanitizeErrorWithSeen(
       ) {
         continue;
       }
-      const val = rec[key];
+      const read = safeReadProp(err, key);
+      if (!read.ok) {
+        changed = true;
+        continue;
+      }
+      const val = read.value;
+      const isOwn = own !== null && own.includes(key);
+      const enumerable = isOwn ? safeIsEnumerable(err, key) : true;
       if ((key === 'input' || key === 'url') && (typeof val === 'string' || isUrlLike(val))) {
         const res = redactUrlOrValue(val, rawUrl);
-        if (res.changed) {
-          changed = true;
-          extraUpdates[key] = res.value;
-        }
+        if (res.changed) changed = true;
+        extraValues.set(key, { value: res.value, enumerable });
         continue;
       }
       const sub = sanitizeUnknownCause(val, rawUrl, inProgress, memo, depth + 1);
       if (sub.changed) {
         changed = true;
-        if (sub.cyclic) {
-          droppedKeys.add(key);
-        } else {
-          extraUpdates[key] = sub.value;
+        if (!sub.cyclic) {
+          extraValues.set(key, { value: sub.value, enumerable });
         }
+      } else {
+        extraValues.set(key, { value: val, enumerable });
       }
     }
 
-    const origHasCause = 'cause' in err && err.cause !== undefined;
-    let hasCause = origHasCause;
+    const origHasCause = safeHasProp(err, 'cause');
+    let hasCause = false;
     let cleanCause: unknown = undefined;
     if (origHasCause) {
-      const sub = sanitizeUnknownCause(err.cause, rawUrl, inProgress, memo, depth + 1);
-      if (sub.changed) changed = true;
-      if (sub.cyclic) {
-        hasCause = false;
-        cleanCause = undefined;
-      } else {
-        cleanCause = sub.value;
+      const causeRead = safeReadProp(err, 'cause');
+      if (!causeRead.ok) {
+        changed = true;
+      } else if (causeRead.value !== undefined) {
+        hasCause = true;
+        const sub = sanitizeUnknownCause(causeRead.value, rawUrl, inProgress, memo, depth + 1);
+        if (sub.changed) changed = true;
+        if (sub.cyclic) {
+          hasCause = false;
+          cleanCause = undefined;
+        } else {
+          cleanCause = sub.value;
+        }
       }
     }
 
     let cleanErrors: unknown[] | undefined = undefined;
     if (hasErrors) {
-      const rawErrors = Array.isArray(rec.errors) ? rec.errors : [];
+      const items = rawErrors ?? [];
       const nextErrors: unknown[] = [];
       let errorsChanged = false;
-      for (const item of rawErrors) {
-        const sub = sanitizeUnknownCause(item, rawUrl, inProgress, memo, depth + 1);
+      for (let i = 0; i < items.length; i++) {
+        const itemRead = safeReadProp(items, i);
+        if (!itemRead.ok) {
+          errorsChanged = true;
+          continue;
+        }
+        const sub = sanitizeUnknownCause(itemRead.value, rawUrl, inProgress, memo, depth + 1);
         if (sub.changed) errorsChanged = true;
         if (!sub.cyclic) nextErrors.push(sub.value);
       }
       if (errorsChanged) changed = true;
       cleanErrors = nextErrors;
-      if (!isAggregate && errorsChanged) {
-        extraUpdates.errors = cleanErrors;
+      if (!isAggregate) {
+        extraValues.set('errors', { value: cleanErrors, enumerable: safeIsEnumerable(err, 'errors') });
       }
     }
 
     if (!changed) return err;
 
-    const cleanErr = cloneSanitizedError(err, cleanMessage, hasCause, cleanCause, cleanErrors);
-    if (err.name && cleanErr.name !== err.name) {
-      cleanErr.name = err.name;
+    const cleanErr = cloneSanitizedError(err, cleanName, isAggregate, cleanMessage, hasCause, cleanCause, cleanErrors);
+    if (cleanName && cleanErr.name !== cleanName) {
+      cleanErr.name = cleanName;
     }
     if (cleanStack !== undefined) {
       cleanErr.stack = cleanStack;
     }
-    const cleanRec = cleanErr as unknown as Record<string, unknown>;
-    for (const key of ownKeys) {
-      if (
-        key === 'message' ||
-        key === 'name' ||
-        key === 'stack' ||
-        key === 'cause' ||
-        (isAggregate && key === 'errors') ||
-        droppedKeys.has(key)
-      ) {
-        continue;
-      }
-      cleanRec[key] = key in extraUpdates ? extraUpdates[key] : rec[key];
-    }
-    if (!isAggregate && 'errors' in extraUpdates) {
-      cleanRec.errors = extraUpdates.errors;
-    }
+    applyExtraProps(cleanErr as unknown as Record<PropertyKey, unknown>, extraValues);
     return cleanErr;
   } finally {
     inProgress.delete(err);
@@ -859,10 +1402,11 @@ async function send<T>(
     if (err instanceof OpenWAError) {
       throw err;
     }
-    if (isErrorLike(err) && err.name === 'AbortError') {
-      throw new OpenWATimeoutError(timeoutMs);
-    }
     if (isErrorLike(err)) {
+      const nameRead = safeReadProp(err, 'name');
+      if (nameRead.ok && nameRead.value === 'AbortError') {
+        throw new OpenWATimeoutError(timeoutMs);
+      }
       throw sanitizeTransportError(err, url);
     }
     throw sanitizeUnknownCause(err, url, new Set<object>(), new Map<object, SanitizedResult>(), 0).value;

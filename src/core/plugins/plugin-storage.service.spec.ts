@@ -1076,4 +1076,34 @@ describe('PluginStorageService pre-stringify size and binary guards', () => {
     expect(files).toHaveLength(1);
     expect(fs.readFileSync(path.join(dir, files[0]), 'utf8')).toBe('{"a":1,"b":[2,3]}');
   });
+
+  it('rejects undefined-key and nested array DAG bombs under default quota quickly without calling JSON.stringify', async () => {
+    const errorSpy = jest.spyOn(LoggerService.prototype, 'error').mockImplementation(() => undefined);
+    try {
+      const storage = makeStorage();
+      const stringifySpy = jest.spyOn(JSON, 'stringify');
+
+      const undefinedObj: Record<string, unknown> = {};
+      for (let i = 0; i < 1000; i++) undefinedObj[`k${i}`] = undefined;
+      const undefinedBomb = new Array(55_000).fill(undefinedObj);
+
+      let arrDag: unknown[] = [1];
+      for (let i = 0; i < 25; i++) arrDag = [arrDag, arrDag];
+
+      const start = performance.now();
+      await expect(storage.set('undef-bomb', undefinedBomb)).rejects.toThrow(/storage quota exceeded/);
+      await expect(storage.set('arr-dag', arrDag)).rejects.toThrow(/storage quota exceeded/);
+      expect(performance.now() - start).toBeLessThan(2000);
+      expect(stringifySpy).not.toHaveBeenCalled();
+
+      // storage.list rejects non-string prefixes without coercing them via startsWith.
+      let prefixDag: unknown[] = ['a'];
+      for (let i = 0; i < 29; i++) prefixDag = [prefixDag, prefixDag];
+      const prefixStart = performance.now();
+      await expect(storage.list(prefixDag as unknown as string)).rejects.toThrow(/prefix must be a string/i);
+      expect(performance.now() - prefixStart).toBeLessThan(2000);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
 });

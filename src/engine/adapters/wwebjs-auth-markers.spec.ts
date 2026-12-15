@@ -162,4 +162,65 @@ describe('whatsapp-web.js pairing markers', () => {
 
     expect(fs.existsSync(profileDir)).toBe(false);
   });
+
+  it('flips .openwa-paired to .openwa-unpaired when a qr event fires', () => {
+    fs.mkdirSync(path.join(profileDir, 'Default'), { recursive: true });
+    fs.writeFileSync(path.join(profileDir, OPENWA_WWEBJS_PAIRED_MARKER), '');
+    const adapter = createAdapter();
+    const client = attachFakeClient(adapter);
+
+    client.emit('qr', 'qr-payload');
+
+    expect(fs.existsSync(path.join(profileDir, OPENWA_WWEBJS_PAIRED_MARKER))).toBe(false);
+    expect(fs.existsSync(path.join(profileDir, OPENWA_WWEBJS_UNPAIRED_MARKER))).toBe(true);
+  });
+
+  it('writes .openwa-unpaired on a legacy pre-marker profile dir when a qr event fires', () => {
+    fs.mkdirSync(path.join(profileDir, 'Default'), { recursive: true });
+    const adapter = createAdapter();
+    const client = attachFakeClient(adapter);
+
+    client.emit('qr', 'qr-payload');
+
+    expect(fs.existsSync(path.join(profileDir, OPENWA_WWEBJS_PAIRED_MARKER))).toBe(false);
+    expect(fs.existsSync(path.join(profileDir, OPENWA_WWEBJS_UNPAIRED_MARKER))).toBe(true);
+  });
+
+  it.each(['UNPAIRED', 'UNPAIRED_IDLE'] as const)(
+    'removes .openwa-paired and writes .openwa-unpaired on disconnected %s without clearing LocalAuth',
+    reason => {
+      fs.mkdirSync(path.join(profileDir, 'Default'), { recursive: true });
+      fs.writeFileSync(path.join(profileDir, OPENWA_WWEBJS_PAIRED_MARKER), '');
+      const rmSpy = jest.spyOn(fs.promises, 'rm').mockResolvedValue(undefined);
+      const adapter = createAdapter();
+      const client = attachFakeClient(adapter);
+
+      client.emit('disconnected', reason);
+
+      expect(fs.existsSync(path.join(profileDir, OPENWA_WWEBJS_PAIRED_MARKER))).toBe(false);
+      expect(fs.existsSync(path.join(profileDir, OPENWA_WWEBJS_UNPAIRED_MARKER))).toBe(true);
+      expect(rmSpy).not.toHaveBeenCalled();
+    },
+  );
+
+  it('writes .openwa-unpaired and removes .openwa-paired when clearLocalAuth fails leaving the profile dir behind', async () => {
+    fs.mkdirSync(path.join(profileDir, 'Default'), { recursive: true });
+    fs.writeFileSync(path.join(profileDir, OPENWA_WWEBJS_PAIRED_MARKER), '');
+    jest.spyOn(fs.promises, 'rm').mockRejectedValueOnce(new Error('EBUSY: resource busy or locked'));
+    const adapter = createAdapter();
+
+    await (adapter as unknown as { stuckAuth: { clearLocalAuth: () => Promise<void> } }).stuckAuth.clearLocalAuth();
+
+    expect(fs.existsSync(path.join(profileDir, OPENWA_WWEBJS_PAIRED_MARKER))).toBe(false);
+    expect(fs.existsSync(path.join(profileDir, OPENWA_WWEBJS_UNPAIRED_MARKER))).toBe(true);
+  });
+
+  it('does not recreate the profile dir when clearLocalAuth rejects after the dir is already absent', async () => {
+    jest.spyOn(fs.promises, 'rm').mockRejectedValueOnce(new Error('EIO: i/o error'));
+    const adapter = createAdapter();
+
+    await (adapter as unknown as { stuckAuth: { clearLocalAuth: () => Promise<void> } }).stuckAuth.clearLocalAuth();
+
+    expect(fs.existsSync(profileDir)).toBe(false);
+  });
 });

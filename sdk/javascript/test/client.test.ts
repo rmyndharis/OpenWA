@@ -13,7 +13,7 @@ import {
   OpenWATimeoutError,
 } from '../src';
 import type { FetchLike } from '../src';
-import { redactMessageUrls } from '../src/http';
+import { redactMessageUrls, redactUrl } from '../src/http';
 import { MockTransport, type MockResponseSpec } from './helpers';
 
 function client(transport: MockTransport): OpenWAClient {
@@ -1246,5 +1246,181 @@ describe('OpenWAClient', () => {
       proxy: 'https://proxy.internal:8080/p',
       list: ['via https://proxy.internal:8080/p'],
     });
+  });
+
+  it('redacts delimiter-bearing rawUrl suffixes, opaque schemes, and pathless adjacent URLs', () => {
+    expect(redactMessageUrls('err http://host/api/items(1)?token=SECRET', 'http://host/api/items(1)')).toBe(
+      'err http://host/api/items(1)',
+    );
+    expect(redactMessageUrls('err http://host/api/items(1)/sub?token=SECRET', 'http://host/api/items(1)')).toBe(
+      'err http://host/api/items(1)/sub',
+    );
+    expect(redactMessageUrls('err http://u:SECRET@host/a(1)/b(2)?k=SECRET2', 'http://u:SECRET@host/a(1)')).toBe(
+      'err http://host/a(1)/b(2)',
+    );
+    expect(redactMessageUrls('http://u:p@example.com,https://u2:p2@h2/b?s=1')).toBe('http://example.com,https://h2/b');
+
+    for (const [raw, forbidden, expected] of [
+      ['mailto:foo://user:SECRET@evil.com/x?q=1', ['user:SECRET', 'q=1'], 'mailto:foo://evil.com/x'],
+      ['foo/bar://user:SECRET@evil.com/x?q=1', ['user:SECRET', 'q=1'], 'foo/bar://evil.com/x'],
+      ['bad_scheme://user:SECRET@evil.com/x?q=1', ['user:SECRET', 'q=1'], 'bad_scheme://evil.com/x'],
+      ['123://user:SECRET@evil.com/x?q=1', ['user:SECRET', 'q=1'], '123://evil.com/x'],
+      ['foo_://u:LEAKME@proxy.local/a?k=1', ['LEAKME', 'k=1'], 'foo_://proxy.local/a'],
+    ] as const) {
+      const out = redactUrl(raw);
+      expect(out).toBe(expected);
+      for (const secret of forbidden) {
+        expect(out).not.toContain(secret);
+      }
+    }
+  });
+
+  it('guards non-string messages, throwing getters, prototype getters, built-in collections, and hidden keys', async () => {
+    const secretUrl = 'https://proxyuser:proxypass@proxy.internal:8080/p?token=topsecret#frag';
+
+    // Error with undefined message must not crash redactMessageUrls.
+    const undefMsgFetch: FetchLike = async () => {
+      const e = new TypeError('ignored');
+      (e as unknown as { message?: unknown }).message = undefined;
+      e.stack = `TypeError\n    at send (${secretUrl})`;
+      throw e;
+    };
+    const undefErr = (await new OpenWAClient({
+      baseUrl: 'https://api.example.com',
+      apiKey: 'k',
+      fetch: undefMsgFetch,
+    }).sessions
+      .list()
+      .catch((e: unknown) => e)) as TypeError;
+    expect(undefErr).toBeInstanceOf(TypeError);
+    expect(undefErr.message).toBe('');
+    expect(undefErr.stack ?? '').not.toContain('topsecret');
+
+    // Throwing getters on Error and cause must never escape send().
+    const throwingGetterFetch: FetchLike = async () => {
+      const causeObj: Record<string, unknown> = { ok: 'kept' };
+      Object.defineProperty(causeObj, 'boom', {
+        enumerable: true,
+        get() {
+          throw new Error(`getter leaked ${secretUrl}`);
+        },
+      });
+      const e = new TypeError('fetch failed', { cause: causeObj });
+      Object.defineProperty(e, 'brokenProp', {
+        enumerable: true,
+        get() {
+          throw new Error('broken property');
+        },
+      });
+      throw e;
+    };
+    const getterErr = (await new OpenWAClient({
+      baseUrl: 'https://api.example.com',
+      apiKey: 'k',
+      fetch: throwingGetterFetch,
+    }).sessions
+      .list()
+      .catch((e: unknown) => e)) as TypeError & { cause?: Record<string, unknown>; brokenProp?: unknown };
+    expect(getterErr).toBeInstanceOf(TypeError);
+    expect(getterErr.message).toBe('fetch failed');
+    expect('brokenProp' in getterErr).toBe(false);
+    expect(getterErr.cause).toEqual({ ok: 'kept' });
+
+    // Prototype getters on Error subclass and cause object (including stack on cause).
+    class ProtoUrlError extends Error {
+      get url(): string {
+        return secretUrl;
+      }
+    }
+    class ProtoStackCause {
+      get stack(): string {
+        return `Trace\n    at proxy (${secretUrl})`;
+      }
+      get url(): string {
+        return secretUrl;
+      }
+    }
+    const protoFetch: FetchLike = async () => {
+      throw new ProtoUrlError('clean message', { cause: new ProtoStackCause() });
+    };
+    const protoErr = (await new OpenWAClient({
+      baseUrl: 'https://api.example.com',
+      apiKey: 'k',
+      fetch: protoFetch,
+    }).sessions
+      .list()
+      .catch((e: unknown) => e)) as Error & { url?: string; cause?: { stack?: string; url?: string } };
+    expect(protoErr.url).toBe('https://proxy.internal:8080/p');
+    expect(protoErr.cause?.url).toBe('https://proxy.internal:8080/p');
+    expect(protoErr.cause?.stack).toContain('https://proxy.internal:8080/p');
+    expect(protoErr.cause?.stack).not.toContain('topsecret');
+
+    // Non-enumerable own property and own Symbol property are detected and redacted.
+    const hiddenSym = Symbol('secretMeta');
+    const hiddenFetch: FetchLike = async () => {
+      const e = new TypeError('clean');
+      Object.defineProperty(e, 'hiddenUrl', {
+        value: secretUrl,
+        enumerable: false,
+        configurable: true,
+      });
+      (e as unknown as Record<symbol, unknown>)[hiddenSym] = `via ${secretUrl}`;
+      throw e;
+    };
+    const hiddenErr = (await new OpenWAClient({
+      baseUrl: 'https://api.example.com',
+      apiKey: 'k',
+      fetch: hiddenFetch,
+    }).sessions
+      .list()
+      .catch((e: unknown) => e)) as TypeError & Record<PropertyKey, unknown>;
+    expect(hiddenErr.hiddenUrl).toBe('https://proxy.internal:8080/p');
+    expect(hiddenErr[hiddenSym]).toBe('via https://proxy.internal:8080/p');
+
+    // Map, Set, Headers, Request, and Response causes are sanitized explicitly.
+    const collectionsFetch: FetchLike = async () => {
+      const resp = new Response(null, {
+        status: 302,
+        statusText: `Found ${secretUrl}`,
+        headers: { location: secretUrl },
+      });
+      Object.defineProperty(resp, 'url', { value: secretUrl, enumerable: true, configurable: true });
+      throw new TypeError('fetch failed', {
+        cause: {
+          map: new Map<unknown, unknown>([['target', secretUrl]]),
+          set: new Set<unknown>([`proxy ${secretUrl}`]),
+          headers: new Headers({ referer: secretUrl, 'x-clean': 'ok' }),
+          request: new Request('https://api.example.com/api/sessions?token=topsecret', {
+            method: 'GET',
+            headers: { referer: secretUrl },
+          }),
+          response: resp,
+        },
+      });
+    };
+    const collErr = (await new OpenWAClient({
+      baseUrl: 'https://api.example.com',
+      apiKey: 'k',
+      fetch: collectionsFetch,
+    }).sessions
+      .list()
+      .catch((e: unknown) => e)) as TypeError & {
+      cause: {
+        map: Map<unknown, unknown>;
+        set: Set<unknown>;
+        headers: Headers;
+        request: Request;
+        response: Response;
+      };
+    };
+    expect(collErr.cause.map.get('target')).toBe('https://proxy.internal:8080/p');
+    expect([...collErr.cause.set]).toEqual(['proxy https://proxy.internal:8080/p']);
+    expect(collErr.cause.headers.get('referer')).toBe('https://proxy.internal:8080/p');
+    expect(collErr.cause.headers.get('x-clean')).toBe('ok');
+    expect(collErr.cause.request.url).toBe('https://api.example.com/api/sessions');
+    expect(collErr.cause.request.headers.get('referer')).toBe('https://proxy.internal:8080/p');
+    expect(collErr.cause.response.url).toBe('https://proxy.internal:8080/p');
+    expect(collErr.cause.response.statusText).toBe('Found https://proxy.internal:8080/p');
+    expect(collErr.cause.response.headers.get('location')).toBe('https://proxy.internal:8080/p');
   });
 });

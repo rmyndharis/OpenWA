@@ -50,7 +50,7 @@ spec:
       labels:
         {{- include "openwa.selectorLabels" . | nindent 8 }}
     spec:
-      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      terminationGracePeriodSeconds: {{ ternary 90 .Values.terminationGracePeriodSeconds (kindIs "invalid" .Values.terminationGracePeriodSeconds) }}
       serviceAccountName: {{ include "openwa.serviceAccountName" . }}
       # The app never calls the Kubernetes API — don't mount a token it can't use.
       automountServiceAccountToken: false

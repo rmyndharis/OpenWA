@@ -451,6 +451,9 @@ export function ApiKeys() {
   const [confirmAction, setConfirmAction] = useState<{ type: 'delete' | 'revoke'; id: string; name: string } | null>(
     null,
   );
+  const [confirmPendingId, setConfirmPendingId] = useState<string | null>(null);
+  const confirmPendingRef = useRef(false);
+  const confirmBusy = confirmPendingId !== null;
 
   const confirmKey = confirmAction ? apiKeys.find(key => key.id === confirmAction.id) : undefined;
   const roleContext = useContext(RoleContext);
@@ -610,11 +613,19 @@ export function ApiKeys() {
     }
   };
 
-  const confirmAndExecute = () => {
-    if (!confirmAction) return;
-    if (confirmAction.type === 'delete') handleDelete(confirmAction.id);
-    else handleRevoke(confirmAction.id);
-    setConfirmAction(null);
+  const confirmAndExecute = async () => {
+    if (!confirmAction || confirmPendingRef.current) return;
+    confirmPendingRef.current = true;
+    const action = confirmAction;
+    setConfirmPendingId(action.id);
+    try {
+      if (action.type === 'delete') await handleDelete(action.id);
+      else await handleRevoke(action.id);
+    } finally {
+      confirmPendingRef.current = false;
+      setConfirmPendingId(null);
+      setConfirmAction(cur => (cur === action ? null : cur));
+    }
   };
 
   const handleCopy = async (text: string, id: string) => {
@@ -772,20 +783,31 @@ export function ApiKeys() {
               (!ownLimits?.expiresAt ||
                 (!!apiKey.expiresAt && new Date(apiKey.expiresAt) <= new Date(ownLimits.expiresAt)));
             const mayRemove = manageable || apiKey.id === signedInApiKeyId;
+            const rowBusy = confirmPendingId === apiKey.id;
             return (
               <span className="actions-cell">
                 {/* No per-row copy: the full key only exists once (post-creation modal); the row
                     only has the prefix, so a copy button here could only copy a useless fragment. */}
                 {apiKey.isActive && manageable && (
-                  <button className="icon-btn" onClick={() => openEdit(apiKey)} title={t('apiKeys.actions.edit')}>
+                  <button
+                    className="icon-btn"
+                    onClick={() => openEdit(apiKey)}
+                    title={t('apiKeys.actions.edit')}
+                    disabled={rowBusy}
+                  >
                     <Pencil size={16} />
                   </button>
                 )}
                 {apiKey.isActive && mayRemove && (
                   <button
                     className="icon-btn"
-                    onClick={() => setConfirmAction({ type: 'revoke', id: apiKey.id, name: apiKey.name })}
+                    onClick={() => {
+                      if (!confirmPendingRef.current) {
+                        setConfirmAction({ type: 'revoke', id: apiKey.id, name: apiKey.name });
+                      }
+                    }}
                     title={t('apiKeys.actions.revoke')}
+                    disabled={rowBusy}
                   >
                     <RefreshCw size={16} />
                   </button>
@@ -793,8 +815,13 @@ export function ApiKeys() {
                 {mayRemove && (
                   <button
                     className="icon-btn danger"
-                    onClick={() => setConfirmAction({ type: 'delete', id: apiKey.id, name: apiKey.name })}
+                    onClick={() => {
+                      if (!confirmPendingRef.current) {
+                        setConfirmAction({ type: 'delete', id: apiKey.id, name: apiKey.name });
+                      }
+                    }}
                     title={t('apiKeys.actions.delete')}
+                    disabled={rowBusy}
                   >
                     <Trash2 size={16} />
                   </button>
@@ -804,7 +831,7 @@ export function ApiKeys() {
           },
         }),
       ]),
-    [t, sessions, openEdit, inheritedDeniedPermissions, signedInApiKeyId, ownLimits, ownIpFence],
+    [t, sessions, openEdit, inheritedDeniedPermissions, signedInApiKeyId, ownLimits, ownIpFence, confirmPendingId],
   );
 
   const table = useTable({
@@ -1148,17 +1175,32 @@ export function ApiKeys() {
       {confirmAction && (
         <Modal
           open
-          onClose={() => setConfirmAction(null)}
+          onClose={() => {
+            if (!confirmPendingRef.current && !confirmBusy) setConfirmAction(null);
+          }}
+          hideCloseButton={confirmBusy}
           title={confirmAction.type === 'delete' ? t('apiKeys.confirm.deleteTitle') : t('apiKeys.confirm.revokeTitle')}
           className="confirm-modal"
           closeLabel={t('common.close')}
           footer={
             <>
-              <button className="btn-secondary" onClick={() => setConfirmAction(null)}>
+              <button
+                className="btn-secondary"
+                onClick={() => {
+                  if (!confirmPendingRef.current && !confirmBusy) setConfirmAction(null);
+                }}
+                disabled={confirmBusy}
+              >
                 {t('common.cancel')}
               </button>
-              <button className="btn-danger" onClick={confirmAndExecute}>
-                {confirmAction.type === 'delete' ? t('apiKeys.confirm.delete') : t('apiKeys.confirm.revoke')}
+              <button className="btn-danger" onClick={() => void confirmAndExecute()} disabled={confirmBusy}>
+                {confirmBusy ? (
+                  <Loader2 className="animate-spin" size={16} />
+                ) : confirmAction.type === 'delete' ? (
+                  t('apiKeys.confirm.delete')
+                ) : (
+                  t('apiKeys.confirm.revoke')
+                )}
               </button>
             </>
           }

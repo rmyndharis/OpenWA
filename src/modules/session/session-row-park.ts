@@ -10,6 +10,7 @@ import {
 import { type createLogger } from '../../common/services/logger.service';
 import { sharedConnectionHeld } from '../../common/utils/shared-connection';
 import type { SessionOwnershipService } from './session-ownership.service';
+import { clampCodePoints, SESSION_PUSH_NAME_MAX_LENGTH } from './push-name.util';
 
 /** The session-row columns whose refused writes are kept, one kept write per session and column. */
 export type SessionRowField = 'status' | 'phone' | 'desiredState';
@@ -241,11 +242,17 @@ export class SessionRows {
   }
 
   /**
-   * A live write of `field` reached the row, which holds `value` now: the write that was kept of the column when it
-   * was issued (`superseded`) is settled. One kept since is newer, and stays.
+   * A live write of `field` reached the row, which holds `value` now (pass `undefined` when only companion
+   * columns such as `pairedNodeId` changed): the write that was kept of the column when it was issued
+   * (`superseded`) is settled. One kept since is newer, and stays.
    */
-  landed(sessionId: string, field: SessionRowField, value: string | null, superseded: KeptRowWrite | undefined): void {
-    if (field !== 'desiredState') this.remember(sessionId, field, value);
+  landed(
+    sessionId: string,
+    field: SessionRowField,
+    value: string | null | undefined,
+    superseded: KeptRowWrite | undefined,
+  ): void {
+    if (field !== 'desiredState' && value !== undefined) this.remember(sessionId, field, value);
     if (superseded && this.kept(sessionId, field) === superseded) this.deps.queue?.settle('session', superseded.key);
   }
 
@@ -281,13 +288,14 @@ export class SessionRows {
     const queue = this.deps.queue;
     if (!queue || !isDatabaseUnavailable(error)) return false;
     // A write fenced on this node is kept under the claim it was written in, and not at all once that claim is gone,
-    // unless it also allows unowned rows, in which case it is narrowed to unowned rows only.
+    // unless it also allows unowned rows and the claim did not end via involuntary lease loss, in which case it is
+    // narrowed to unowned rows only.
     const node = this.deps.ownership?.nodeId;
     let effectiveWrite = write;
     let claim =
       node !== undefined && write.owners?.includes(node) ? this.deps.ownership!.captureClaim(sessionId) : undefined;
     if (claim && !claim()) {
-      if (!write.owners?.includes(null)) return false;
+      if (!write.owners?.includes(null) || this.deps.ownership?.hasLostLease?.(sessionId)) return false;
       effectiveWrite = { ...write, owners: [null] };
       claim = undefined;
     }
@@ -473,7 +481,7 @@ export class SessionRows {
     const columns: QueryDeepPartialEntity<Session> = {
       ...(connectedAt !== undefined && { connectedAt: new Date(connectedAt) }),
       ...(lastActiveAt !== undefined && { lastActiveAt: new Date(lastActiveAt) }),
-      ...(pushName !== undefined && { pushName }),
+      ...(pushName !== undefined && { pushName: clampCodePoints(pushName, SESSION_PUSH_NAME_MAX_LENGTH) }),
       ...(pairedNodeId !== undefined && { pairedNodeId }),
       ...(pairedNodeUrl !== undefined && { pairedNodeUrl }),
     };

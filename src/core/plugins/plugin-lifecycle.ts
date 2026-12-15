@@ -452,7 +452,19 @@ export class PluginLifecycle {
         sandboxHost.sendConfigChange(plugin.config);
       } else if (plugin.instance?.onConfigChange) {
         const context = this.capabilities.createPluginContext(plugin);
-        void plugin.instance.onConfigChange(context, plugin.config);
+        const nextConfig = plugin.config;
+        void Promise.resolve()
+          .then(() => plugin.instance?.onConfigChange?.(context, nextConfig))
+          .catch((error: unknown) => {
+            this.logger.error(
+              `Plugin ${pluginId} onConfigChange failed`,
+              error instanceof Error ? (error.stack ?? error.message) : String(error),
+              {
+                pluginId,
+                action: 'plugin_config_change_failed',
+              },
+            );
+          });
       }
     }
   }

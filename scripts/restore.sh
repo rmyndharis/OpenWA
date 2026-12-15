@@ -761,13 +761,44 @@ set_journal_aside() {
   log "  keep the file to read what it held, or delete it"
 }
 
+# install_private_file <source> <target>: stage through a mode-0600 sibling temp file and rename atomically
+# so overwriting a looser existing file (e.g. 0644) has no exposure window and a failed copy leaves no
+# partial or world-readable file behind.
+install_private_file() {
+  local src="$1" target="$2" dest tmp
+  dest="$target"
+  if [ -L "$target" ]; then
+    dest="$(resolve_path "$target")"
+  fi
+  mkdir -p "$(dirname "$dest")"
+  tmp="$dest.restore-tmp.$$"
+  rm -f -- "$tmp"
+  (
+    umask 077
+    : >"$tmp"
+  )
+  chmod 0600 "$tmp"
+  if ! cp "$src" "$tmp"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+  chmod 0600 "$tmp"
+  mv -f -- "$tmp" "$dest"
+}
+
 # The plaintext admin key goes where the app reads it. Checked and, outside the data dir, snapshotted
 # with the other targets: it may be the only plaintext copy of a key the replaced main.sqlite accepts.
 restore_admin_key() {
+  local target_key="$ADMIN_KEY_FILE"
+  if [ -L "$ADMIN_KEY_FILE" ]; then
+    target_key="$(resolve_path "$ADMIN_KEY_FILE")"
+  fi
   if [ "$PHASE" = check ]; then
     refuse_root_target "$ADMIN_KEY_FILE" "admin key (BOOTSTRAP_KEY_FILE)"
     refuse_directory_target "$ADMIN_KEY_FILE" "admin key (BOOTSTRAP_KEY_FILE)"
     openwa_writable "$ADMIN_KEY_FILE" || refuse_unwritable "$ADMIN_KEY_FILE" "admin key (BOOTSTRAP_KEY_FILE)"
+    openwa_writable "$(dirname "$target_key")" ||
+      refuse_unwritable "$(dirname "$target_key")" "admin key (BOOTSTRAP_KEY_FILE)"
     return
   fi
   if [ "$PHASE" = snapshot ]; then
@@ -775,20 +806,34 @@ restore_admin_key() {
     return
   fi
   log "Restoring plaintext admin key -> $ADMIN_KEY_FILE"
-  mkdir -p "$(dirname "$ADMIN_KEY_FILE")"
-  cp "$STAGE/.api-key" "$ADMIN_KEY_FILE"
-  chmod 0600 "$ADMIN_KEY_FILE"
+  install_private_file "$STAGE/.api-key" "$ADMIN_KEY_FILE"
 }
 
 PHASE=check
 restore_targets
 # Written into the data dir after the targets, so checked before taking any safety snapshot.
 if [ -f "$STAGE/.env.generated" ]; then
+  env_gen_target="$DATA_DIR/.env.generated"
+  if [ -L "$env_gen_target" ]; then
+    env_gen_target="$(resolve_path "$env_gen_target")"
+  fi
+  refuse_root_target "$DATA_DIR/.env.generated" "dashboard-generated configuration"
+  refuse_directory_target "$DATA_DIR/.env.generated" "dashboard-generated configuration"
   openwa_writable "$DATA_DIR/.env.generated" ||
     refuse_unwritable "$DATA_DIR/.env.generated" "dashboard-generated configuration"
+  openwa_writable "$(dirname "$env_gen_target")" ||
+    refuse_unwritable "$(dirname "$env_gen_target")" "dashboard-generated configuration"
 fi
 if [ -f "$STAGE/database.sql" ]; then
+  pg_dump_target="$DATA_DIR/database.sql"
+  if [ -L "$pg_dump_target" ]; then
+    pg_dump_target="$(resolve_path "$pg_dump_target")"
+  fi
+  refuse_root_target "$DATA_DIR/database.sql" "PostgreSQL dump"
+  refuse_directory_target "$DATA_DIR/database.sql" "PostgreSQL dump"
   openwa_writable "$DATA_DIR/database.sql" || refuse_unwritable "$DATA_DIR/database.sql" "PostgreSQL dump"
+  openwa_writable "$(dirname "$pg_dump_target")" ||
+    refuse_unwritable "$(dirname "$pg_dump_target")" "PostgreSQL dump"
 fi
 
 # Take the data-dir and external safety snapshots only after all preflight validation checks pass.
@@ -834,13 +879,11 @@ restore_targets
 
 if [ -f "$STAGE/.env.generated" ]; then
   log "Restoring dashboard-generated configuration"
-  cp "$STAGE/.env.generated" "$DATA_DIR/.env.generated"
-  chmod 0600 "$DATA_DIR/.env.generated"
+  install_private_file "$STAGE/.env.generated" "$DATA_DIR/.env.generated"
 fi
 
 if [ -f "$STAGE/database.sql" ]; then
-  cp "$STAGE/database.sql" "$DATA_DIR/database.sql"
-  chmod 0600 "$DATA_DIR/database.sql"
+  install_private_file "$STAGE/database.sql" "$DATA_DIR/database.sql"
 fi
 
 trap - ERR

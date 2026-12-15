@@ -912,6 +912,7 @@ export class WwebjsLifecycle {
       // 'authenticated' guard below; the normal first QR is unaffected (initialize() moves the status to
       // INITIALIZING before any client exists, so the latch is still clear).
       if (!canPublishQr()) return;
+      this.markProfileUnpairedOnUnlink();
       this.qrShown = true;
       // qrcode.toDataURL() is an awaited macrotask: a 'disconnected' (or a teardown nulling this.client)
       // that lands during the encode leaves the pre-await guard stale. Encode to a LOCAL so the stored
@@ -1029,6 +1030,8 @@ export class WwebjsLifecycle {
         // Idempotent stand-in for the library's own rm, which we cannot get a handle on:
         // `fs.rm(force: true)` races it safely and gives the lifecycle something to await.
         this.host.getCallbacks().onCredentialTeardownStarted?.(this.host.clearLocalAuth());
+      } else if (reason === WAState.UNPAIRED || reason === WAState.UNPAIRED_IDLE) {
+        this.markProfileUnpairedOnUnlink();
       }
       // A deliberate teardown (logout/disconnect/destroy/forceDestroy via beginClientTeardown) also
       // raises this event: client.logout() triggers the in-page Cmd 'logout' → framenavigated →

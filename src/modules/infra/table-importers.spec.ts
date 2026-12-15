@@ -46,6 +46,19 @@ describe('sessions table importer: desiredState', () => {
     expect(mapped({})[12]).toBeNull();
     expect(mapped({ desiredState: 'bogus' })[12]).toBeNull();
   });
+
+  it('clamps >100-code-point ZWJ emoji pushName to 100 Unicode code points without splitting surrogate pairs', () => {
+    const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+    const zwjLong = '\u0000' + '👨‍👩‍👧‍👦'.repeat(20);
+    const clamped = mapped({ pushName: zwjLong })[4] as string;
+    expect(clamped).not.toContain('\u0000');
+    expect(Array.from(clamped)).toHaveLength(100);
+    expect(clamped).not.toMatch(loneSurrogate);
+
+    // 60 astral emojis have 120 UTF-16 code units but only 60 code points, so none are dropped.
+    const sixtyEmojis = '😀'.repeat(60);
+    expect(mapped({ pushName: sixtyEmojis })[4]).toBe(sixtyEmojis);
+  });
 });
 
 /**

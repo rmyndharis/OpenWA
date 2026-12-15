@@ -51,6 +51,14 @@ def _is_url_delimiter(ch: str) -> bool:
     return ch in _URL_DELIMITERS or ch.isspace()
 
 
+def _has_url_delimiter(value: str) -> bool:
+    return any(_is_url_delimiter(ch) for ch in value)
+
+
+def _is_raw_url_subpath_stop(ch: str, stop_on_single_quote: bool) -> bool:
+    return ch.isspace() or ch in "\"<>,;" or (stop_on_single_quote and ch == "'")
+
+
 def _strip_query_and_fragment(path: str) -> str:
     q = path.find("?")
     h = path.find("#")
@@ -99,7 +107,7 @@ def _redact_url(raw: str) -> str:
         return ""
     cleaned = _strip_query_and_fragment(raw)
     scheme_idx = cleaned.find("://")
-    if scheme_idx == 0 or (scheme_idx != -1 and cleaned.find("://", scheme_idx + 3) != -1):
+    if scheme_idx == 0 or (scheme_idx > 0 and cleaned.find("://", scheme_idx + 3) != -1):
         return _strip_authority_userinfo(cleaned)
     try:
         parts = urlsplit(raw)
@@ -107,10 +115,18 @@ def _redact_url(raw: str) -> str:
         _ = parts.port
     except ValueError:
         return _strip_authority_userinfo(cleaned)
-    netloc = parts.netloc
-    if "@" in netloc:
-        netloc = netloc.rsplit("@", 1)[1]
-    return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
+    if (
+        scheme_idx > 0
+        and len(parts.scheme) == scheme_idx
+        and parts.netloc != ""
+        and "://" not in parts.netloc
+        and "://" not in parts.path
+    ):
+        netloc = parts.netloc
+        if "@" in netloc:
+            netloc = netloc.rsplit("@", 1)[1]
+        return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
+    return _strip_authority_userinfo(cleaned)
 
 
 def _replace_raw_url(message: str, raw_url: str, clean_raw: str) -> str:
@@ -118,7 +134,7 @@ def _replace_raw_url(message: str, raw_url: str, clean_raw: str) -> str:
     if idx == -1:
         return message
     raw_has_qf = ("?" in raw_url) or ("#" in raw_url)
-    raw_has_delim = any(_is_url_delimiter(ch) for ch in raw_url)
+    raw_has_delim = _has_url_delimiter(raw_url)
     length = len(message)
     raw_len = len(raw_url)
     parts: list[str] = []
@@ -138,17 +154,25 @@ def _replace_raw_url(message: str, raw_url: str, clean_raw: str) -> str:
             parts.append(clean_raw)
             pos = end
         elif raw_has_delim:
+            stop_on_single_quote = idx > 0 and message[idx - 1] == "'"
             p = end
             qf = -1
-            while p < length and not _is_url_delimiter(message[p]):
-                if qf == -1 and (message[p] == "?" or message[p] == "#"):
+            while p < length:
+                ch = message[p]
+                if ch == "?" or ch == "#":
                     qf = p
+                    break
+                if _is_raw_url_subpath_stop(ch, stop_on_single_quote) or message.startswith("://", p):
+                    break
                 p += 1
             if qf != -1:
+                q_end = qf
+                while q_end < length and not _is_url_delimiter(message[q_end]):
+                    q_end += 1
                 parts.append(message[pos:idx])
                 parts.append(clean_raw)
                 parts.append(message[end:qf])
-                pos = p
+                pos = q_end
             else:
                 parts.append(message[pos:idx])
                 parts.append(clean_raw)
@@ -165,7 +189,7 @@ def _replace_raw_url(message: str, raw_url: str, clean_raw: str) -> str:
 def _redact_message_urls(message: str, raw_url: str = "") -> str:
     if raw_url:
         clean_raw = _redact_url(raw_url)
-        if clean_raw != raw_url:
+        if clean_raw != raw_url or _has_url_delimiter(raw_url):
             message = _replace_raw_url(message, raw_url, clean_raw)
     sep = message.find("://")
     if sep == -1:
@@ -199,6 +223,7 @@ def _redact_message_urls(message: str, raw_url: str = "") -> str:
                     while next_scheme_start < cur_next_sep and not _is_ascii_alpha(message[next_scheme_start]):
                         next_scheme_start += 1
                     can_split = False
+                    split_end = next_scheme_start
                     if next_scheme_start < cur_next_sep:
                         if next_scheme_start == sep + 3:
                             can_split = True
@@ -212,8 +237,10 @@ def _redact_message_urls(message: str, raw_url: str = "") -> str:
                                     first_non_digit_after_colon == -1 or first_non_digit_after_colon >= boundary_idx
                                 ):
                                     can_split = True
+                                if can_split and boundary_ch != "/" and boundary_idx > sep + 3:
+                                    split_end = boundary_idx
                     if can_split:
-                        url_end = next_scheme_start
+                        url_end = split_end
                         break
                     if not has_slash and not has_at and colon_idx != -1 and first_non_digit_after_colon == -1:
                         first_non_digit_after_colon = url_end
@@ -257,7 +284,10 @@ def _has_dirty_notes(exc: BaseException, raw_url: str) -> bool:
     if not isinstance(notes, (list, tuple)):
         return False
     for note in notes:
-        text = note if isinstance(note, str) else str(note)
+        try:
+            text = note if isinstance(note, str) else str(note)
+        except Exception:
+            return True
         if _redact_message_urls(text, raw_url) != text:
             return True
     return False
@@ -267,7 +297,7 @@ def _get_exception_requests(exc: BaseException) -> list[httpx.Request]:
     reqs: list[httpx.Request] = []
     try:
         req_prop = getattr(exc, "request", None)
-    except RuntimeError:
+    except Exception:
         req_prop = None
     if isinstance(req_prop, httpx.Request):
         reqs.append(req_prop)
@@ -298,10 +328,16 @@ def _has_dirty_exception_chain(root: BaseException, raw_url: str) -> bool:
             continue
         seen.add(obj_id)
         for req in _get_exception_requests(current):
-            raw_req_url = str(req.url)
-            if _redact_url(raw_req_url) != raw_req_url:
+            try:
+                raw_req_url = str(req.url)
+            except Exception:
                 return True
-        raw_msg = str(current)
+            if _redact_url(raw_req_url) != raw_req_url or _redact_message_urls(raw_req_url, raw_url) != raw_req_url:
+                return True
+        try:
+            raw_msg = str(current)
+        except Exception:
+            return True
         if _redact_message_urls(raw_msg, raw_url) != raw_msg:
             return True
         if _has_dirty_notes(current, raw_url):
@@ -320,24 +356,52 @@ def _has_dirty_exception_chain(root: BaseException, raw_url: str) -> bool:
 
 def _sanitize_transport_error(exc: httpx.RequestError, raw_url: str) -> httpx.RequestError:
     reqs = _get_exception_requests(exc)
-    req_needs_redaction = any(_redact_url(str(r.url)) != str(r.url) for r in reqs)
+    req_needs_redaction = False
+    for r in reqs:
+        try:
+            r_url = str(r.url)
+        except Exception:
+            req_needs_redaction = True
+            break
+        if _redact_url(r_url) != r_url or _redact_message_urls(r_url, raw_url) != r_url:
+            req_needs_redaction = True
+            break
     clean_req: httpx.Request | None = reqs[0] if reqs else None
     if clean_req is not None:
-        raw_req_url = str(clean_req.url)
-        clean_req_url = _redact_url(raw_req_url)
-        if clean_req_url != raw_req_url:
-            clean_req = httpx.Request(clean_req.method, clean_req_url)
-    raw_msg = str(exc)
-    clean_msg = _redact_message_urls(raw_msg, raw_url)
+        try:
+            raw_req_url = str(clean_req.url)
+            clean_req_url = _redact_message_urls(_redact_url(raw_req_url), raw_url)
+            if clean_req_url != raw_req_url:
+                clean_req = httpx.Request(clean_req.method, clean_req_url)
+        except Exception:
+            clean_req = None
+            req_needs_redaction = True
+    msg_failed = False
+    try:
+        raw_msg = str(exc)
+    except Exception:
+        raw_msg = ""
+        msg_failed = True
+    clean_msg = "" if msg_failed else _redact_message_urls(raw_msg, raw_url)
     chain_dirty = _has_dirty_exception_chain(exc, raw_url)
-    if not req_needs_redaction and clean_msg == raw_msg and not chain_dirty:
+    if not req_needs_redaction and not msg_failed and clean_msg == raw_msg and not chain_dirty:
         return exc
     try:
-        rebuilt = type(exc)(clean_msg, request=clean_req)
-    except TypeError:
+        rebuilt: httpx.RequestError | None = type(exc)(clean_msg, request=clean_req)
+    except Exception:
         rebuilt = None
-    if rebuilt is not None and not any(_redact_url(str(r.url)) != str(r.url) for r in _get_exception_requests(rebuilt)):
-        return rebuilt
+    if rebuilt is not None:
+        try:
+            rebuilt_clean = not any(
+                _redact_url(str(r.url)) != str(r.url) or _redact_message_urls(str(r.url), raw_url) != str(r.url)
+                for r in _get_exception_requests(rebuilt)
+            )
+        except Exception:
+            rebuilt_clean = False
+        if rebuilt_clean:
+            return rebuilt
+    if isinstance(exc, httpx.TimeoutException):
+        return httpx.TimeoutException(clean_msg, request=clean_req)
     if isinstance(exc, httpx.TransportError):
         return httpx.TransportError(clean_msg, request=clean_req)
     return httpx.RequestError(clean_msg, request=clean_req)

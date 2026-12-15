@@ -1,9 +1,10 @@
 import * as fs from 'fs';
+import * as path from 'path';
 import { type Client } from 'whatsapp-web.js';
 import { type EngineEventCallbacks, EngineStatus } from '../interfaces/whatsapp-engine.interface';
 import { type createLogger } from '../../common/services/logger.service';
 import { type WhatsAppWebJsConfig } from './whatsapp-web-js.adapter';
-import { wwjsAuthDir } from '../auth-dir-paths';
+import { OPENWA_WWEBJS_PAIRED_MARKER, OPENWA_WWEBJS_UNPAIRED_MARKER, wwjsAuthDir } from '../auth-dir-paths';
 
 /**
  * Stuck-auth detection and recovery extracted from WhatsAppWebJsAdapter: what to do when a session
@@ -135,12 +136,22 @@ export class WwebjsStuckAuth {
           { sessionId: this.host.config.sessionId, dir, action: 'auth_cleared' },
         );
       })
-      .catch((error: unknown) => {
+      .catch(async (error: unknown) => {
         this.host.logger.warn(`Could not clear stale auth at ${dir}`, {
           sessionId: this.host.config.sessionId,
           dir,
           error: String(error),
         });
+        try {
+          if ((await fs.promises.stat(dir)).isDirectory()) {
+            await fs.promises
+              .writeFile(path.join(dir, OPENWA_WWEBJS_UNPAIRED_MARKER), '', { mode: 0o600 })
+              .catch(() => undefined);
+            await fs.promises.unlink(path.join(dir, OPENWA_WWEBJS_PAIRED_MARKER)).catch(() => undefined);
+          }
+        } catch {
+          // Best-effort: directory was already removed or cannot be inspected.
+        }
       });
   }
 }

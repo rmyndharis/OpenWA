@@ -6,11 +6,14 @@ import {
   deleteLocalFile,
   getLocalFile,
   isReservedFallbackMarkerKey,
+  isReservedTempFileKey,
   iterateLocalFiles,
+  LOCAL_TEMP_FILE_PREFIX,
   openLocalFile,
   putLocalFile,
   putLocalStream,
   StorageWalkRefusedError,
+  sweepStaleLocalTempFiles,
   type LocalWalkOptions,
 } from './storage-local-files';
 
@@ -460,6 +463,26 @@ describe('local storage file operations symlink containment', () => {
       expect(finalBytes.equals(payloadA) || finalBytes.equals(payloadB)).toBe(true);
       expect(fs.readdirSync(root)).toEqual(['shared.bin']);
     });
+
+    it('does not unlink a pre-existing temp file when O_EXCL fails with EEXIST', async () => {
+      const realWriteFile = fs.promises.writeFile.bind(fs.promises);
+      let collidedTmpPath = '';
+      jest.spyOn(fs.promises, 'writeFile').mockImplementationOnce(async (target, data, options) => {
+        if (typeof target !== 'string') throw new Error('expected string temp path');
+        collidedTmpPath = target;
+        fs.writeFileSync(collidedTmpPath, 'other-writer-bytes');
+        return realWriteFile(target, data, options);
+      });
+      const unlinkSpy = jest.spyOn(fs.promises, 'unlink');
+
+      await expect(putLocalFile(root, 'target.bin', Buffer.from('new-bytes'))).rejects.toMatchObject({
+        code: 'EEXIST',
+      });
+      expect(collidedTmpPath).not.toBe('');
+      expect(unlinkSpy).not.toHaveBeenCalled();
+      expect(fs.readFileSync(collidedTmpPath, 'utf8')).toBe('other-writer-bytes');
+      expect(fs.existsSync(path.join(root, 'target.bin'))).toBe(false);
+    });
   });
 
   describe('putLocalStream', () => {
@@ -604,6 +627,27 @@ describe('local storage file operations symlink containment', () => {
       expect(finalBytes.equals(payloadA) || finalBytes.equals(payloadB)).toBe(true);
       expect(fs.readdirSync(root)).toEqual(['atomic.bin']);
     });
+
+    it('does not unlink a pre-existing temp file when O_EXCL open fails with EEXIST', async () => {
+      const realOpen = fs.promises.open.bind(fs.promises);
+      let collidedTmpPath = '';
+      jest.spyOn(fs.promises, 'open').mockImplementationOnce(async (target, flags, mode) => {
+        collidedTmpPath = String(target);
+        fs.writeFileSync(collidedTmpPath, 'in-flight-stream-bytes');
+        return realOpen(target, flags, mode);
+      });
+      const unlinkSpy = jest.spyOn(fs.promises, 'unlink');
+      const stream = Readable.from([Buffer.from('new-stream')]);
+
+      await expect(putLocalStream(root, 'target.bin', stream)).rejects.toMatchObject({
+        code: 'EEXIST',
+      });
+      expect(collidedTmpPath).not.toBe('');
+      expect(stream.destroyed).toBe(true);
+      expect(unlinkSpy).not.toHaveBeenCalled();
+      expect(fs.readFileSync(collidedTmpPath, 'utf8')).toBe('in-flight-stream-bytes');
+      expect(fs.existsSync(path.join(root, 'target.bin'))).toBe(false);
+    });
   });
 
   describe('deleteLocalFile', () => {
@@ -740,4 +784,149 @@ describe('isReservedFallbackMarkerKey', () => {
       expect(isReservedFallbackMarkerKey(key)).toBe(false);
     },
   );
+});
+
+describe('isReservedTempFileKey', () => {
+  it.each([
+    '.openwa-tmp-0123456789abcdef',
+    'media/.openwa-tmp-0123456789abcdef',
+    'media/.OPENWA-TMP-0123456789abcdef',
+    '.OpenWA-Tmp-dir/child.bin',
+    'a/.openwa-tmp-dir/b.bin',
+    './.openwa-tmp-1234',
+    'media\\.openwa-tmp-1234',
+    '.openwa-tmp-',
+  ])('matches reserved temp file key %j', key => {
+    expect(isReservedTempFileKey(key)).toBe(true);
+  });
+
+  it.each(['media/ok.bin', 'media/file.openwa-tmp-123', '.openwa-tmp', 'sub/openwa-tmp-123', '', './'])(
+    'does not match normal storage key %j',
+    key => {
+      expect(isReservedTempFileKey(key)).toBe(false);
+    },
+  );
+});
+
+describe('sweepStaleLocalTempFiles', () => {
+  let base: string;
+  let root: string;
+  let outside: string;
+
+  beforeEach(() => {
+    base = fs.mkdtempSync(path.join(os.tmpdir(), 'owa-tmp-sweep-'));
+    root = path.join(base, 'media');
+    outside = path.join(base, 'outside');
+    fs.mkdirSync(root, { recursive: true });
+    fs.mkdirSync(outside, { recursive: true });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    fs.rmSync(base, { recursive: true, force: true });
+  });
+
+  it('removes stale .openwa-tmp-* regular files recursively while keeping fresh, normal, and symlinked entries', async () => {
+    const oldTime = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    const staleRoot = path.join(root, `${LOCAL_TEMP_FILE_PREFIX}stale-root`);
+    const nestedDir = path.join(root, 'chat-media', 's1');
+    fs.mkdirSync(nestedDir, { recursive: true });
+    const staleNested = path.join(nestedDir, `${LOCAL_TEMP_FILE_PREFIX}stale-nested`);
+    const staleUpper = path.join(nestedDir, '.OPENWA-TMP-STALE-UPPER');
+    const freshNested = path.join(nestedDir, `${LOCAL_TEMP_FILE_PREFIX}fresh`);
+    const normalOld = path.join(nestedDir, 'keep.bin');
+    const markerOld = path.join(root, '.fallback-sync-pending');
+    const outsideTarget = path.join(outside, `${LOCAL_TEMP_FILE_PREFIX}outside-target`);
+    const linkedTempFile = path.join(root, `${LOCAL_TEMP_FILE_PREFIX}link-file`);
+    const linkedDir = path.join(root, 'linked-outside');
+
+    fs.writeFileSync(staleRoot, 'old');
+    fs.writeFileSync(staleNested, 'old');
+    fs.writeFileSync(staleUpper, 'old');
+    fs.writeFileSync(freshNested, 'fresh');
+    fs.writeFileSync(normalOld, 'keep');
+    fs.writeFileSync(markerOld, '');
+    fs.writeFileSync(outsideTarget, 'outside-keep');
+    fs.symlinkSync(outsideTarget, linkedTempFile);
+    fs.symlinkSync(outside, linkedDir);
+
+    for (const file of [staleRoot, staleNested, staleUpper, normalOld, markerOld, outsideTarget]) {
+      fs.utimesSync(file, oldTime, oldTime);
+    }
+
+    const log = jest.fn();
+    const warn = jest.fn();
+    const removed = await sweepStaleLocalTempFiles(root, 60 * 60 * 1000, { log, warn });
+
+    expect(removed).toBe(3);
+    expect(fs.existsSync(staleRoot)).toBe(false);
+    expect(fs.existsSync(staleNested)).toBe(false);
+    expect(fs.existsSync(staleUpper)).toBe(false);
+    expect(fs.existsSync(freshNested)).toBe(true);
+    expect(fs.existsSync(normalOld)).toBe(true);
+    expect(fs.existsSync(markerOld)).toBe(true);
+    expect(fs.lstatSync(linkedTempFile).isSymbolicLink()).toBe(true);
+    expect(fs.lstatSync(linkedDir).isSymbolicLink()).toBe(true);
+    expect(fs.existsSync(outsideTarget)).toBe(true);
+    expect(log).toHaveBeenCalledWith('Swept 3 stale local storage temp file(s)');
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('skips TOCTOU file-to-symlink and dir-to-symlink swaps, missing roots, and unreadable subdirs', async () => {
+    const oldTime = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    const outsideFile = path.join(outside, 'secret.bin');
+    const outsideDirTmp = path.join(outside, `${LOCAL_TEMP_FILE_PREFIX}outside-dir-file`);
+    fs.writeFileSync(outsideFile, 'secret');
+    fs.writeFileSync(outsideDirTmp, 'outside-tmp');
+    fs.utimesSync(outsideFile, oldTime, oldTime);
+    fs.utimesSync(outsideDirTmp, oldTime, oldTime);
+
+    const realRoot = fs.realpathSync(root);
+    const swappedFile = path.join(realRoot, `${LOCAL_TEMP_FILE_PREFIX}swapped-file`);
+    const swappedDir = path.join(realRoot, 'swapped-dir');
+    const lockedDir = path.join(realRoot, 'locked-dir');
+    const goodDir = path.join(realRoot, 'good-dir');
+    fs.mkdirSync(swappedDir);
+    fs.mkdirSync(lockedDir);
+    fs.mkdirSync(goodDir);
+    fs.writeFileSync(swappedFile, 'old');
+    fs.utimesSync(swappedFile, oldTime, oldTime);
+    const goodStale = path.join(goodDir, `${LOCAL_TEMP_FILE_PREFIX}good`);
+    fs.writeFileSync(goodStale, 'old');
+    fs.utimesSync(goodStale, oldTime, oldTime);
+
+    const realLstat = fs.promises.lstat.bind(fs.promises);
+    jest.spyOn(fs.promises, 'lstat').mockImplementation(async target => {
+      const targetStr = String(target);
+      if (targetStr === swappedFile) {
+        fs.rmSync(swappedFile, { force: true });
+        fs.symlinkSync(outsideFile, swappedFile);
+      } else if (targetStr === swappedDir) {
+        fs.rmSync(swappedDir, { recursive: true, force: true });
+        fs.symlinkSync(outside, swappedDir);
+      }
+      return realLstat(target);
+    });
+    const realReaddir = fs.promises.readdir.bind(fs.promises) as (...args: unknown[]) => Promise<unknown>;
+    jest
+      .spyOn(fs.promises, 'readdir')
+      .mockImplementation(((target: fs.PathLike, ...rest: unknown[]) =>
+        String(target) === lockedDir
+          ? Promise.reject(Object.assign(new Error('EACCES: locked'), { code: 'EACCES' }))
+          : realReaddir(target, ...rest)) as never);
+
+    const warn = jest.fn();
+    const removed = await sweepStaleLocalTempFiles(root, 60 * 60 * 1000, { log: jest.fn(), warn });
+
+    expect(removed).toBe(1);
+    expect(fs.existsSync(goodStale)).toBe(false);
+    expect(fs.lstatSync(swappedFile).isSymbolicLink()).toBe(true);
+    expect(fs.lstatSync(swappedDir).isSymbolicLink()).toBe(true);
+    expect(fs.existsSync(outsideFile)).toBe(true);
+    expect(fs.existsSync(outsideDirTmp)).toBe(true);
+    expect(warn).toHaveBeenCalledTimes(1);
+
+    // Missing root resolves cleanly to 0 without throwing.
+    await expect(sweepStaleLocalTempFiles(path.join(base, 'does-not-exist'))).resolves.toBe(0);
+  });
 });

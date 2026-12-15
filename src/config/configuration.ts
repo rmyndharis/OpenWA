@@ -180,7 +180,7 @@ export default () => ({
     type: (process.env.MAIN_DATABASE_TYPE || 'sqlite') as 'sqlite' | 'postgres',
     // SQLite file for the auth/audit DB (used when MAIN_DATABASE_TYPE=sqlite). Overridable (e.g. e2e
     // points it at a temp file) so tests never write api keys into the developer's ./data/main.sqlite.
-    database: process.env.MAIN_DATABASE_NAME || './data/main.sqlite',
+    database: process.env.MAIN_DATABASE_NAME?.trim() || './data/main.sqlite',
     journalMode: resolveSqliteJournalMode(process.env.SQLITE_JOURNAL_MODE),
     // PostgreSQL settings (used when MAIN_DATABASE_TYPE=postgres). Inherit DATABASE_* by default so
     // HA deployments can share one Postgres instance without duplicating credentials, with optional
@@ -215,7 +215,7 @@ export default () => ({
   dataDatabase: {
     type: process.env.DATABASE_TYPE || 'sqlite',
     // SQLite path (used when type is sqlite)
-    database: process.env.DATABASE_NAME || './data/openwa.sqlite',
+    database: process.env.DATABASE_NAME?.trim() || './data/openwa.sqlite',
     // SQLite journal mode (used when type is sqlite): WAL (default) or DELETE (NFS/SMB opt-out)
     journalMode: resolveSqliteJournalMode(process.env.SQLITE_JOURNAL_MODE),
     // Postgres database NAME (used when type is postgres). Resolved from the same

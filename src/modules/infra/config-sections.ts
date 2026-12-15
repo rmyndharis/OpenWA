@@ -129,6 +129,8 @@ export interface ConfigSectionContext {
   profiles: string[];
 }
 
+const nonBlank = (value?: string): string | undefined => (value?.trim() ? value : undefined);
+
 // Secret values are never echoed back to the form, so an empty submission means
 // "unchanged" — keep whatever is already stored instead of blanking it.
 function setSecret(updates: Record<string, string>, key: string, value: string | undefined): void {
@@ -474,8 +476,9 @@ export function applyStorageSection(
         process.env.STORAGE_TYPE === 's3' && namesBundledContainer('minio', process.env.S3_ENDPOINT);
       const keys: Partial<Record<string, string>> = keepKeys ? existing : servesRunning ? process.env : {};
       updates.S3_ENDPOINT = 'http://minio:9000';
-      updates.S3_ACCESS_KEY_ID = keys.S3_ACCESS_KEY_ID || keys.S3_ACCESS_KEY || 'minioadmin';
-      updates.S3_SECRET_ACCESS_KEY = keys.S3_SECRET_ACCESS_KEY || keys.S3_SECRET_KEY || 'minioadmin';
+      updates.S3_ACCESS_KEY_ID = nonBlank(keys.S3_ACCESS_KEY_ID) || nonBlank(keys.S3_ACCESS_KEY) || 'minioadmin';
+      updates.S3_SECRET_ACCESS_KEY =
+        nonBlank(keys.S3_SECRET_ACCESS_KEY) || nonBlank(keys.S3_SECRET_KEY) || 'minioadmin';
       // As for the database: a bucket the next boot already reaches on the bundled MinIO, else the one it serves the
       // running process, is kept with its region.
       const servesStored =
@@ -489,9 +492,11 @@ export function applyStorageSection(
       // Only an already selected external S3 service owns the stored credentials and endpoint.
       // A new external selection must not reuse bundled or inactive local-storage details.
       const trimmedEndpoint = storage.s3Endpoint?.trim();
+      const s3AccessKey = nonBlank(storage.s3AccessKey);
+      const s3SecretKey = nonBlank(storage.s3SecretKey);
       if (existing.STORAGE_TYPE !== 's3' || namesBundledContainer('minio', existing.S3_ENDPOINT)) {
-        if (!storage.s3AccessKey) staleKeys.add('S3_ACCESS_KEY_ID');
-        if (!storage.s3SecretKey) staleKeys.add('S3_SECRET_ACCESS_KEY');
+        if (!s3AccessKey) staleKeys.add('S3_ACCESS_KEY_ID');
+        if (!s3SecretKey) staleKeys.add('S3_SECRET_ACCESS_KEY');
         staleKeys.add('S3_ACCESS_KEY');
         staleKeys.add('S3_SECRET_KEY');
         if (!trimmedEndpoint) staleKeys.add('S3_ENDPOINT');
@@ -505,8 +510,8 @@ export function applyStorageSection(
         }
       }
       if (storage.s3Region !== undefined) updates.S3_REGION = storage.s3Region.trim() || 'ap-southeast-1';
-      setSecret(updates, 'S3_ACCESS_KEY_ID', storage.s3AccessKey);
-      setSecret(updates, 'S3_SECRET_ACCESS_KEY', storage.s3SecretKey);
+      setSecret(updates, 'S3_ACCESS_KEY_ID', s3AccessKey);
+      setSecret(updates, 'S3_SECRET_ACCESS_KEY', s3SecretKey);
       if (storage.s3Endpoint !== undefined) {
         // Unlike the credentials, the endpoint IS echoed back to the form, so an empty or
         // whitespace-only submission is a real "clear it" (moving to the default AWS endpoint),

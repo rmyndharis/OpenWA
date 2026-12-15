@@ -37,16 +37,13 @@ export function useChatsTabData({
   // Channels tab: only whatsapp-web.js implements channel listing/reading; Baileys throws 501 for
   // both, so the query is gated off entirely (never fired) rather than left to fail per-request.
   const channelsSupported = engineType === 'whatsapp-web.js';
+  const canReadChannels = !deniedPermissions.includes('channels:read');
   const channelsQuery = useQuery({
     queryKey: ['channels', selectedSessionId],
     queryFn: () => sessionApi.getSubscribedChannels(selectedSessionId!),
-    enabled:
-      Boolean(selectedSessionId) &&
-      channelsSupported &&
-      activeTab === 'channels' &&
-      !deniedPermissions.includes('channels:read'),
+    enabled: Boolean(selectedSessionId) && channelsSupported && activeTab === 'channels' && canReadChannels,
   });
-  const channelMessages = useChannelMessages(selectedSessionId, activeChannel?.id ?? null);
+  const channelMessages = useChannelMessages(selectedSessionId, activeChannel?.id ?? null, canReadChannels);
   const visibleChannelMessages = useMemo(
     () => (channelMessages.data ?? []).filter(m => Boolean(m.body) || m.hasMedia),
     [channelMessages.data],

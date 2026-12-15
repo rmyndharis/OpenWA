@@ -52,56 +52,114 @@ const isValidLongitude = (v: unknown): v is number =>
 
 const MESSAGE_HOOK_EVENTS = ['message:sending', 'message:sent'];
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const proto: unknown = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+const OPTIONAL_ENVELOPE_STRING_FIELDS = [
+  'chatId',
+  'text',
+  'mediaUrl',
+  'replyTo',
+  'instanceId',
+  'type',
+  'idempotencyKey',
+] as const;
+
+/**
+ * Validate untrusted `conversation.send` envelope fields before any string interpolation or
+ * downstream dispatch so non-string objects or nested arrays cannot trigger `ToString` coercion.
+ */
+export function validateConversationSendEnvelope(
+  raw: unknown,
+  options?: { requireSessionId?: boolean },
+): ConversationSendEnvelope {
+  if (!isPlainRecord(raw)) {
+    throw new PluginCapabilityError('conversation.send: envelope must be a plain object');
+  }
+  if (options?.requireSessionId) {
+    if (typeof raw.sessionId !== 'string' || raw.sessionId.length === 0) {
+      throw new PluginCapabilityError('conversation.send: sessionId is required and must be a non-empty string');
+    }
+  } else if (raw.sessionId !== undefined && typeof raw.sessionId !== 'string') {
+    throw new PluginCapabilityError('conversation.send: sessionId must be a string');
+  }
+  for (const field of OPTIONAL_ENVELOPE_STRING_FIELDS) {
+    if (raw[field] !== undefined && typeof raw[field] !== 'string') {
+      throw new PluginCapabilityError(`conversation.send: ${field} must be a string`);
+    }
+  }
+  if (raw.source !== undefined) {
+    if (!isPlainRecord(raw.source)) {
+      throw new PluginCapabilityError('conversation.send: source must be a plain object');
+    }
+    if (raw.source.provider !== undefined && typeof raw.source.provider !== 'string') {
+      throw new PluginCapabilityError('conversation.send: source.provider must be a string');
+    }
+    if (raw.source.externalConversationId !== undefined && typeof raw.source.externalConversationId !== 'string') {
+      throw new PluginCapabilityError('conversation.send: source.externalConversationId must be a string');
+    }
+  }
+  return raw as unknown as ConversationSendEnvelope;
+}
+
 export function buildConversationSendFacade(deps: ConversationSendDeps) {
   return {
     async send(env: ConversationSendEnvelope): Promise<unknown> {
       deps.assertPermission(deps.manifest, PluginCapabilityPermission.CONVERSATION_SEND);
-      const sessionId = env.sessionId;
-      if (!sessionId) throw new PluginCapabilityError('conversation.send: sessionId is required');
+      const validated = validateConversationSendEnvelope(env, { requireSessionId: true });
+      const sessionId = validated.sessionId!;
       deps.assertSessionActive(sessionId);
       return deps.runGuarded(MESSAGE_HOOK_EVENTS, async () => {
-        const chatId = env.chatId ?? (await deps.resolveChatId(env));
+        const chatId = validated.chatId ?? (await deps.resolveChatId(validated));
         // A location envelope is delivered as a native location pin. Without valid coordinates there
-        // is NOTHING to send — reject loudly instead of degrading to an empty text message.
-        if (env.type === 'location') {
+        // is NOTHING to send; reject loudly instead of degrading to an empty text message.
+        if (validated.type === 'location') {
           // The plugin location port (ConversationSendDeps, PluginMessagePort) carries no quotedMessageId,
           // so a location reply would lose its quote. Reject rather than silently drop it (same rule as media).
-          if (env.replyTo) {
+          if (validated.replyTo) {
             throw new PluginCapabilityError('conversation.send: replyTo is not supported for location messages');
           }
-          if (!isValidLatitude(env.latitude) || !isValidLongitude(env.longitude)) {
+          if (!isValidLatitude(validated.latitude) || !isValidLongitude(validated.longitude)) {
             throw new PluginCapabilityError(
               'conversation.send: type location requires latitude (-90..90) and longitude (-180..180)',
             );
           }
           return deps.sendLocation(sessionId, {
             chatId,
-            latitude: env.latitude,
-            longitude: env.longitude,
-            description: env.text,
+            latitude: validated.latitude,
+            longitude: validated.longitude,
+            description: validated.text,
           });
         }
         // A media type carrying a mediaUrl is sent as native media. A media type WITHOUT a mediaUrl has
-        // nothing to send as media, so it falls through to the text/reply path — a plugin that puts the
+        // nothing to send as media, so it falls through to the text/reply path; a plugin that puts the
         // URL in `text` as a fallback still delivers a (text) message rather than erroring.
-        if (isMediaType(env.type) && env.mediaUrl) {
+        if (isMediaType(validated.type) && validated.mediaUrl) {
           // The plugin media port (ConversationSendDeps, PluginMessagePort) carries no quotedMessageId, so
           // a media reply would lose its quote. Reject rather than silently drop it.
-          if (env.replyTo) {
+          if (validated.replyTo) {
             throw new PluginCapabilityError('conversation.send: replyTo is not supported for media messages');
           }
-          return deps.sendMedia(sessionId, { chatId, url: env.mediaUrl, type: env.type, caption: env.text });
+          return deps.sendMedia(sessionId, {
+            chatId,
+            url: validated.mediaUrl,
+            type: validated.type,
+            caption: validated.text,
+          });
         }
-        if (env.replyTo) {
-          return deps.reply(sessionId, { chatId, quotedMessageId: env.replyTo, text: env.text ?? '' });
+        if (validated.replyTo) {
+          return deps.reply(sessionId, { chatId, quotedMessageId: validated.replyTo, text: validated.text ?? '' });
         }
         // Forwarded only when the plugin actually expressed a choice: MessageService widens the engine
         // call whenever the key is present, so a blanket `linkPreview: undefined` would rewrite the call
         // shape of every plugin send that never asked for a preview.
         return deps.sendText(sessionId, {
           chatId,
-          text: env.text ?? '',
-          ...(env.linkPreview === undefined ? {} : { linkPreview: env.linkPreview }),
+          text: validated.text ?? '',
+          ...(typeof validated.linkPreview === 'boolean' ? { linkPreview: validated.linkPreview } : {}),
         });
       });
     },

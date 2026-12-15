@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -499,7 +500,187 @@ func TestURLErrorAndLogsRedactQueryAndCredentials(t *testing.T) {
 			t.Errorf("redactMessageUrls(%q) = %q, want %q", waPath, got, waPath)
 		}
 	})
+
+	t.Run("delimiter rawURL suffixes, opaque schemes, url.Error.Op, quoted punctuation, net.Error, cycles, and body-read rawURL", func(t *testing.T) {
+		// Delimiter-bearing rawURL suffixes and subpaths with additional delimiters.
+		if got := redactMessageUrls("err http://host/api/items(1)?token=SECRET", "http://host/api/items(1)"); got != "err http://host/api/items(1)" {
+			t.Errorf("delimiter rawURL query = %q", got)
+		}
+		if got := redactMessageUrls("err http://host/api/items(1)/sub?token=SECRET", "http://host/api/items(1)"); got != "err http://host/api/items(1)/sub" {
+			t.Errorf("delimiter rawURL subpath query = %q", got)
+		}
+		if got := redactMessageUrls("err http://u:SECRET@host/a(1)/b(2)?k=SECRET2", "http://u:SECRET@host/a(1)"); got != "err http://host/a(1)/b(2)" {
+			t.Errorf("delimiter rawURL nested delim subpath = %q", got)
+		}
+		if got := redactMessageUrls("http://u:p@example.com,https://u2:p2@h2/b?s=1", ""); got != "http://example.com,https://h2/b" {
+			t.Errorf("pathless adjacent URL = %q", got)
+		}
+
+		// Opaque, relative-path, and non-RFC-scheme strings containing "://".
+		for _, tc := range []struct {
+			raw  string
+			want string
+		}{
+			{"mailto:foo://user:SECRET@evil.com/x?q=1", "mailto:foo://evil.com/x"},
+			{"foo/bar://user:SECRET@evil.com/x?q=1", "foo/bar://evil.com/x"},
+			{"bad_scheme://user:SECRET@evil.com/x?q=1", "bad_scheme://evil.com/x"},
+			{"123://user:SECRET@evil.com/x?q=1", "123://evil.com/x"},
+			{"foo_://u:LEAKME@proxy.local/a?k=1", "foo_://proxy.local/a"},
+		} {
+			got := redactRawURL(tc.raw)
+			if got != tc.want {
+				t.Errorf("redactRawURL(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+			for _, leak := range []string{"SECRET", "LEAKME", "q=1", "k=1"} {
+				if strings.Contains(got, leak) {
+					t.Errorf("redactRawURL(%q) leaked %q in %q", tc.raw, leak, got)
+				}
+			}
+		}
+
+		// Dirty url.Error.Op is redacted even when URL and Err are clean.
+		dirtyOp := &url.Error{
+			Op:  "Get https://u:SECRET@proxy.local/a?k=1",
+			URL: "https://api.example.com/ok",
+			Err: sentinel,
+		}
+		sanitizedOp := sanitizeURLError(dirtyOp)
+		if strings.Contains(sanitizedOp.Error(), "SECRET") || strings.Contains(sanitizedOp.Error(), "k=1") {
+			t.Errorf("url.Error.Op leaked secret: %q", sanitizedOp.Error())
+		}
+		var opUE *url.Error
+		if !errors.As(sanitizedOp, &opUE) || opUE.Op != "Get https://proxy.local/a" {
+			t.Errorf("sanitized url.Error.Op = %+v", opUE)
+		}
+
+		// Sentence-ending punctuation with %q-escaped URLs.
+		quotedUE := &url.Error{
+			Op:  "Get",
+			URL: `http://u:SECRET@host/api?k="VAL"`,
+			Err: sentinel,
+		}
+		punctWrapped := fmt.Errorf("request failed: %w.", quotedUE)
+		sanitizedPunct := sanitizeURLError(punctWrapped)
+		if !errors.Is(sanitizedPunct, sentinel) {
+			t.Fatalf("expected sentinel preserved, got %v", sanitizedPunct)
+		}
+		for _, leak := range []string{"SECRET", "VAL", "u:"} {
+			if strings.Contains(sanitizedPunct.Error(), leak) {
+				t.Errorf("punctuated wrapped error leaked %q in %q", leak, sanitizedPunct.Error())
+			}
+		}
+		if !strings.HasSuffix(sanitizedPunct.Error(), ".") {
+			t.Errorf("expected trailing period preserved: %q", sanitizedPunct.Error())
+		}
+
+		customQuoted := customWrapErr{
+			msg: fmt.Sprintf("failed %q.", quotedUE.URL),
+			err: quotedUE,
+		}
+		sanitizedQuoted := sanitizeURLError(customQuoted)
+		for _, leak := range []string{"SECRET", "VAL", "u:"} {
+			if strings.Contains(sanitizedQuoted.Error(), leak) {
+				t.Errorf("custom quoted error leaked %q in %q", leak, sanitizedQuoted.Error())
+			}
+		}
+		if sanitizedQuoted.Error() != `failed "http://host/api".` {
+			t.Errorf("sanitized custom quoted = %q", sanitizedQuoted.Error())
+		}
+
+		// net.Error Temporary() and Timeout() are preserved on sanitized leaf and wrapper errors.
+		dirtyNetLeaf := testNetError{
+			msg:       "dial via socks5h://su:sp@proxy.local:1080/p?tok=SECRET",
+			timeout:   false,
+			temporary: true,
+		}
+		sanitizedNet := sanitizeURLError(dirtyNetLeaf)
+		var netErr net.Error
+		if !errors.As(sanitizedNet, &netErr) {
+			t.Fatalf("expected net.Error preserved, got %T", sanitizedNet)
+		}
+		if netErr.Timeout() != false || netErr.Temporary() != true {
+			t.Errorf("net.Error flags = (timeout=%v, temp=%v), want (false, true)", netErr.Timeout(), netErr.Temporary())
+		}
+		if strings.Contains(sanitizedNet.Error(), "SECRET") || strings.Contains(sanitizedNet.Error(), "su:sp") {
+			t.Errorf("sanitized net.Error leaked secret: %q", sanitizedNet.Error())
+		}
+
+		// Cyclic error graph terminates safely without stack overflow and redacts secrets.
+		cycA := &cyclicError{msg: "outer https://u:SECRET@proxy.local/a?k=1"}
+		cycB := &cyclicError{msg: "inner", next: cycA}
+		cycA.next = cycB
+		sanitizedCyc := sanitizeURLError(cycA)
+		if strings.Contains(sanitizedCyc.Error(), "SECRET") || strings.Contains(sanitizedCyc.Error(), "k=1") {
+			t.Errorf("cyclic error leaked secret: %q", sanitizedCyc.Error())
+		}
+
+		// loggingMiddleware and Client.Do body-read pass req.URL as rawURL for delimiter-bearing URLs.
+		lg := &argsLogger{}
+		rtLog := RoundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			return nil, errors.New("err http://api.example.com/api/items(1)?token=SECRET")
+		})
+		cLog, err := New("http://api.example.com", "k", WithTransport(rtLog), WithLogger(lg))
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		doErr := cLog.Do(context.Background(), "GET", "/api/items(1)", nil, nil, nil)
+		if doErr == nil || strings.Contains(doErr.Error(), "SECRET") {
+			t.Errorf("Do error leaked secret: %v", doErr)
+		}
+		if strings.Contains(lg.text.String(), "SECRET") {
+			t.Errorf("loggingMiddleware leaked secret: %s", lg.text.String())
+		}
+
+		rtBody := RoundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(errReader{err: errors.New("read failed http://api.example.com/api/items(1)/sub?token=SECRET")}),
+				Request:    req,
+			}, nil
+		})
+		cBody, err := New("http://api.example.com", "k", WithTransport(rtBody))
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		bodyErr := cBody.Do(context.Background(), "GET", "/api/items(1)", nil, nil, nil)
+		if bodyErr == nil || strings.Contains(bodyErr.Error(), "SECRET") {
+			t.Errorf("body read error leaked secret: %v", bodyErr)
+		}
+	})
 }
+
+type customWrapErr struct {
+	msg string
+	err error
+}
+
+func (e customWrapErr) Error() string { return e.msg }
+func (e customWrapErr) Unwrap() error { return e.err }
+
+type testNetError struct {
+	msg       string
+	timeout   bool
+	temporary bool
+}
+
+func (e testNetError) Error() string   { return e.msg }
+func (e testNetError) Timeout() bool   { return e.timeout }
+func (e testNetError) Temporary() bool { return e.temporary }
+
+type cyclicError struct {
+	msg  string
+	next error
+}
+
+func (e *cyclicError) Error() string { return e.msg }
+func (e *cyclicError) Unwrap() error { return e.next }
+
+type errReader struct {
+	err error
+}
+
+func (r errReader) Read([]byte) (int, error) { return 0, r.err }
 
 type directTimeoutError struct {
 	msg string

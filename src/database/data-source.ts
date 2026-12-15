@@ -57,7 +57,7 @@ const dataEntities = [
 const dataMigrations = [sourceGlob('migrations', '*{.ts,.js}')];
 
 // SQLite configuration
-const sqliteDatabasePath = process.env.DATABASE_NAME || './data/openwa.sqlite';
+const sqliteDatabasePath = process.env.DATABASE_NAME?.trim() || './data/openwa.sqlite';
 const sqliteJournalMode = parseStrictSqliteJournalMode(process.env.SQLITE_JOURNAL_MODE);
 const sqliteDataSourceOptions: DataSourceOptions = {
   type: 'better-sqlite3',
@@ -95,7 +95,7 @@ export function buildPostgresDataSourceOptions(env: NodeJS.ProcessEnv = process.
     port: parseInt(env.DATABASE_PORT || '5432', 10),
     username: env.DATABASE_USERNAME,
     password: env.DATABASE_PASSWORD,
-    database: env.DATABASE_NAME || 'openwa',
+    database: env.DATABASE_NAME?.trim() || 'openwa',
     entities: dataEntities,
     migrations: dataMigrations,
     synchronize: false, // Never auto-sync in production

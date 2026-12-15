@@ -50,12 +50,7 @@ export interface SessionPairing {
  * (held by the page's stop/force-kill/unlink handlers), rotating its identity for a reason none of
  * those callers care about.
  */
-export function useSessionPairing({
-  sessions,
-  sessionsRef,
-  reloadSessions,
-  onQrRefused,
-}: UseSessionPairingArgs): SessionPairing {
+export function useSessionPairing({ sessionsRef, reloadSessions, onQrRefused }: UseSessionPairingArgs): SessionPairing {
   const { t } = useTranslation();
   const [qrData, setQrData] = useState<QrData | null>(null);
   const [pairingMode, setPairingMode] = useState(false);
@@ -234,7 +229,7 @@ export function useSessionPairing({
   };
 
   const handleShowQR = async (id: string) => {
-    const session = sessions.find(s => s.id === id);
+    const session = sessionsRef.current.find(s => s.id === id);
     // Nothing to show for an already-connected session.
     if (session?.status === 'ready') return;
     const sessionName = session?.name || '';

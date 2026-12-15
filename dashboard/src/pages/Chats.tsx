@@ -42,6 +42,8 @@ export function Chats() {
   const deniedPermissions = useDeniedPermissions();
   const canMarkRead = canWrite && !deniedPermissions.includes('chats:manage');
   const canReadContacts = !deniedPermissions.includes('contacts:read');
+  const canReadChannels = !deniedPermissions.includes('channels:read');
+  const canReadStatus = !deniedPermissions.includes('status:read');
   const canSearch = canWrite && !deniedPermissions.includes('search:read');
   const alertsAvailable = !deniedPermissions.includes('events:read') && !deniedPermissions.includes('messages:read');
 
@@ -88,6 +90,16 @@ export function Chats() {
     setShowNewChat(false);
     setRoomSearchOpen(false);
     setShowArchived(false);
+  }
+
+  // Clear channel or status views immediately during render when their read permission is revoked.
+  if (!canReadChannels) {
+    if (activeChannel !== null) setActiveChannel(null);
+    if (activeTab === 'channels') setActiveTab('chats');
+  }
+  if (!canReadStatus) {
+    if (activeStatusContactId !== null) setActiveStatusContactId(null);
+    if (activeTab === 'status') setActiveTab('chats');
   }
 
   // Leaving a conversation closes its in-chat search.

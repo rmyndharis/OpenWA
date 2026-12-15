@@ -1646,4 +1646,32 @@ describe('PluginSandboxBridge pre-dedup send capability permission gate', () => 
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('assertVerbPermission ignores Object.prototype keys so unknown prototype verb names fall through cleanly', () => {
+    const configService = { get: jest.fn().mockReturnValue(undefined) } as unknown as ConfigService;
+    const pluginStorage = { createPluginStorage: jest.fn().mockReturnValue({}) } as unknown as PluginStorageService;
+    const loader = new PluginLoaderService(configService, new HookManager(), pluginStorage, {
+      get: jest.fn(),
+    } as unknown as ModuleRef);
+    const capabilities = (
+      loader as unknown as {
+        capabilities: { assertVerbPermission: (manifest: PluginManifest, verb: string) => void };
+      }
+    ).capabilities;
+    const emptyPermManifest: PluginManifest = {
+      id: 'proto-check',
+      name: 'Proto Check',
+      version: '1.0.0',
+      type: PluginType.EXTENSION,
+      main: 'index.js',
+      permissions: [],
+    };
+
+    for (const protoVerb of ['toString', 'constructor', '__proto__', 'valueOf', 'hasOwnProperty']) {
+      expect(() => capabilities.assertVerbPermission(emptyPermManifest, protoVerb)).not.toThrow();
+    }
+    expect(() => capabilities.assertVerbPermission(emptyPermManifest, 'messages.sendText')).toThrow(
+      PluginCapabilityError,
+    );
+  });
 });

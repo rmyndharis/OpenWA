@@ -34,6 +34,10 @@ let updateBodies: Record<string, unknown>[] = [];
 let updateStatus = 200;
 let updateGate: Promise<void> | undefined;
 const updatePaths: string[] = [];
+let revokeGate: Promise<void> | undefined;
+const revokePaths: string[] = [];
+let deleteGate: Promise<void> | undefined;
+const deletePaths: string[] = [];
 // Every path the page asked for, in order.
 const requested: string[] = [];
 
@@ -56,6 +60,14 @@ function installFetchStub(): void {
         if (status === 409) return jsonResponse({ message: 'Cannot remove the last active admin key' }, 409);
         return jsonResponse(billingBot);
       });
+    }
+    if (init?.method === 'POST' && /^\/api\/auth\/api-keys\/[^/]+\/revoke$/.test(path)) {
+      revokePaths.push(path);
+      return (revokeGate ?? Promise.resolve()).then(() => jsonResponse({ ...billingBot, isActive: false }));
+    }
+    if (init?.method === 'DELETE' && /^\/api\/auth\/api-keys\/[^/]+$/.test(path)) {
+      deletePaths.push(path);
+      return (deleteGate ?? Promise.resolve()).then(() => new Response(null, { status: 204 }));
     }
     if (path === '/api/auth/api-keys') {
       if (listStatus !== 200) {
@@ -98,6 +110,10 @@ afterEach(() => {
   updateStatus = 200;
   updateGate = undefined;
   updatePaths.length = 0;
+  revokeGate = undefined;
+  revokePaths.length = 0;
+  deleteGate = undefined;
+  deletePaths.length = 0;
   requested.length = 0;
   window.sessionStorage.removeItem('openwa_api_key_id');
 });
@@ -1461,3 +1477,61 @@ test('an admin blocked from sessions:read is not sent the session list', async (
   await rtl.screen.findByText('billing-bot');
   assert.ok(!requested.includes('/api/sessions'), 'the session list was requested');
 });
+
+for (const action of ['revoke', 'delete'] as const) {
+  test(`${action} confirmation stays locked until mutation settles, prevents double-click, and disables target row actions`, async () => {
+    const { screen, fireEvent, within, waitFor, act } = rtl;
+    keyList = [billingBot, { ...billingBot, id: 'key-2', name: 'support-bot', keyPrefix: 'owa_k1cd' }];
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => (release = resolve));
+    if (action === 'revoke') revokeGate = gate;
+    else deleteGate = gate;
+
+    try {
+      renderApiKeys();
+      await screen.findByText('owa_k1ab****');
+      const targetRow = screen.getByText('billing-bot').closest('tr') as HTMLElement;
+      const otherRow = screen.getByText('support-bot').closest('tr') as HTMLElement;
+
+      const triggerTitle = action === 'revoke' ? 'Revoke' : 'Delete';
+      fireEvent.click(within(targetRow).getByTitle(triggerTitle));
+      const dialog = await screen.findByRole('dialog');
+      const confirmBtn = within(dialog).getByRole<HTMLButtonElement>('button', { name: triggerTitle });
+
+      act(() => {
+        fireEvent.click(confirmBtn);
+        fireEvent.click(confirmBtn);
+      });
+
+      const recordedPaths = action === 'revoke' ? revokePaths : deletePaths;
+      await waitFor(() => assert.equal(recordedPaths.length, 1));
+
+      // Confirmation modal stays open and locked while the mutation is in flight.
+      assert.equal(screen.queryByRole('dialog') === dialog, true, 'confirmation modal closed before mutation settled');
+      assert.equal(within(dialog).queryByRole('button', { name: 'Close' }) === null, true);
+      const cancelBtn = within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Cancel' });
+      assert.equal(cancelBtn.disabled, true);
+      assert.equal(confirmBtn.disabled, true);
+      fireEvent.click(cancelBtn);
+      fireEvent.keyDown(document, { key: 'Escape' });
+      fireEvent.mouseDown(document.querySelector('.modal-overlay') as HTMLElement);
+      assert.equal(screen.queryByRole('dialog') === dialog, true, 'pending confirmation modal was dismissed');
+
+      // Target row actions are disabled while another key's row actions stay enabled.
+      assert.equal((within(targetRow).getByTitle('Edit access') as HTMLButtonElement).disabled, true);
+      assert.equal((within(targetRow).getByTitle('Revoke') as HTMLButtonElement).disabled, true);
+      assert.equal((within(targetRow).getByTitle('Delete') as HTMLButtonElement).disabled, true);
+      assert.equal((within(otherRow).getByTitle('Edit access') as HTMLButtonElement).disabled, false);
+
+      release();
+      await waitFor(() => assert.equal(screen.queryByRole('dialog') === null, true));
+      assert.deepEqual(
+        recordedPaths,
+        [action === 'revoke' ? '/api/auth/api-keys/key-1/revoke' : '/api/auth/api-keys/key-1'],
+        'rapid double-click fired more than one mutation',
+      );
+    } finally {
+      release();
+    }
+  });
+}

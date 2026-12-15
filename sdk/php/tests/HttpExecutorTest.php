@@ -1018,4 +1018,196 @@ class HttpExecutorTest extends TestCase
         $client->request('GET', '/api/sessions');
         $this->assertSame(0.0, $capturedOptions['timeout'] ?? null);
     }
+
+    public function testDelimiterRawUrlsOpaqueSchemesUtf8HandlerContextOuterUriAndThrowingConstructors(): void
+    {
+        $redactMsg = new \ReflectionMethod(\OpenWA\Http\HttpExecutor::class, 'redactMessageUrls');
+        $redactUrl = new \ReflectionMethod(\OpenWA\Http\HttpExecutor::class, 'redactUrl');
+        $sanitizeCtx = new \ReflectionMethod(\OpenWA\Http\HttpExecutor::class, 'sanitizeHandlerContext');
+
+        // Delimiter-bearing rawUrl suffixes and subpaths with additional delimiters.
+        $this->assertSame(
+            'err http://host/api/items(1)',
+            $redactMsg->invoke(null, 'err http://host/api/items(1)?token=SECRET', 'http://host/api/items(1)')
+        );
+        $this->assertSame(
+            'err http://host/api/items(1)/sub',
+            $redactMsg->invoke(null, 'err http://host/api/items(1)/sub?token=SECRET', 'http://host/api/items(1)')
+        );
+        $this->assertSame(
+            'err http://host/a(1)/b(2)',
+            $redactMsg->invoke(null, 'err http://u:SECRET@host/a(1)/b(2)?k=SECRET2', 'http://u:SECRET@host/a(1)')
+        );
+        $this->assertSame(
+            'http://example.com,https://h2/b',
+            $redactMsg->invoke(null, 'http://u:p@example.com,https://u2:p2@h2/b?s=1', '')
+        );
+
+        // Opaque, relative-path, and non-RFC-scheme strings containing "://".
+        $opaqueCases = [
+            ['mailto:foo://user:SECRET@evil.com/x?q=1', 'mailto:foo://evil.com/x'],
+            ['foo/bar://user:SECRET@evil.com/x?q=1', 'foo/bar://evil.com/x'],
+            ['bad_scheme://user:SECRET@evil.com/x?q=1', 'bad_scheme://evil.com/x'],
+            ['123://user:SECRET@evil.com/x?q=1', '123://evil.com/x'],
+            ['foo_://u:LEAKME@proxy.local/a?k=1', 'foo_://proxy.local/a'],
+        ];
+        foreach ($opaqueCases as [$raw, $expected]) {
+            $out = (string) $redactUrl->invoke(null, $raw);
+            $this->assertSame($expected, $out, $raw);
+            $this->assertStringNotContainsString('SECRET', $out);
+            $this->assertStringNotContainsString('LEAKME', $out);
+        }
+
+        // UTF-8 bytes in 0x80..0x9F / 0xAD survive redactUrl without parse_url corruption.
+        $this->assertSame(
+            "https://example.com/\xe2\x82\xac",
+            $redactUrl->invoke(null, "https://u:SECRET@example.com/\xe2\x82\xac?q=1")
+        );
+        $this->assertSame(
+            "https://example.com/caf\xc3\xa9",
+            $redactUrl->invoke(null, "https://u:SECRET@example.com/caf\xc3\xa9?q=1")
+        );
+        $this->assertSame(
+            "https://example.com/\xc2\xad",
+            $redactUrl->invoke(null, "https://u:SECRET@example.com/\xc2\xad?q=1")
+        );
+
+        // Handler context: non-RFC scheme url, RequestInterface, stdClass + cyclic objects, branching ref cycles, throwing Stringable.
+        $cyclicObj = new \stdClass();
+        $cyclicObj->url = 'https://u:SECRET@proxy.local/obj?k=1';
+        $cyclicObj->self = $cyclicObj;
+
+        $customObj = new class('https://u:SECRET@proxy.local/custom?k=2') {
+            public string $endpoint;
+            public function __construct(string $endpoint)
+            {
+                $this->endpoint = $endpoint;
+            }
+        };
+
+        $throwingStringable = new class implements \Stringable {
+            public function __toString(): string
+            {
+                throw new \RuntimeException('broken stringable');
+            }
+        };
+
+        $branchCycle = ['url' => 'https://u:SECRET@proxy.local/branch?k=1'];
+        $branchCycle['a'] = &$branchCycle;
+        $branchCycle['b'] = &$branchCycle;
+
+        $ctx = [
+            'url' => 'foo_://u:LEAKME@proxy.local/a?k=1',
+            'req' => new \GuzzleHttp\Psr7\Request('GET', 'https://u:SECRET@api.example.com/p?tok=1#f'),
+            'obj' => $cyclicObj,
+            'custom' => $customObj,
+            'broken' => $throwingStringable,
+            'branch' => $branchCycle,
+        ];
+        [$cleanCtx, $changed] = $sanitizeCtx->invoke(null, $ctx, '');
+        $this->assertTrue($changed);
+        $this->assertSame('foo_://proxy.local/a', $cleanCtx['url']);
+        $this->assertInstanceOf(\Psr\Http\Message\RequestInterface::class, $cleanCtx['req']);
+        $this->assertSame('https://api.example.com/p', (string) $cleanCtx['req']->getUri());
+        $this->assertInstanceOf(\stdClass::class, $cleanCtx['obj']);
+        $this->assertSame('https://proxy.local/obj', $cleanCtx['obj']->url);
+        $this->assertSame('[redacted]', $cleanCtx['obj']->self);
+        $this->assertSame('https://proxy.local/custom', $cleanCtx['custom']->endpoint);
+        $this->assertSame('[redacted]', $cleanCtx['broken']);
+        $this->assertSame('https://proxy.local/branch', $cleanCtx['branch']['url']);
+        $encoded = (string) json_encode($cleanCtx);
+        $this->assertStringNotContainsString('SECRET', $encoded);
+        $this->assertStringNotContainsString('LEAKME', $encoded);
+
+        // Outer Request URI carrying an embedded URL in path is redacted on Connect/Request/Transfer exceptions.
+        $embeddedReq = new \GuzzleHttp\Psr7\Request('GET', 'https://api.example.com/proxy/https://u:SECRET@target.local/x');
+        $outerCases = [
+            'connect' => new \GuzzleHttp\Exception\ConnectException('Clean message', $embeddedReq),
+            'request' => method_exists(\GuzzleHttp\Exception\RequestException::class, 'getResponse')
+                ? new \GuzzleHttp\Exception\RequestException('Clean message', $embeddedReq)
+                : new \GuzzleHttp\Exception\RequestException('Clean message', $embeddedReq, 0),
+        ];
+        if (method_exists(\GuzzleHttp\Exception\TransferException::class, 'getRequest')) {
+            $outerCases['transfer'] = new \GuzzleHttp\Exception\TransferException('Clean message', $embeddedReq, 0);
+        } else {
+            $outerCases['transfer'] = new class('Clean message', $embeddedReq) extends \GuzzleHttp\Exception\TransferException {
+                public function __construct(string $message, private \Psr\Http\Message\RequestInterface $req)
+                {
+                    parent::__construct($message);
+                }
+                public function getRequest(): \Psr\Http\Message\RequestInterface
+                {
+                    return $this->req;
+                }
+            };
+        }
+
+        foreach ($outerCases as $label => $failure) {
+            $mock = new \GuzzleHttp\Handler\MockHandler([$failure]);
+            $client = new \OpenWA\Client([
+                'baseUrl' => 'https://api.example.com',
+                'apiKey' => 'fixture-key',
+                'httpClient' => new \GuzzleHttp\Client(['handler' => \GuzzleHttp\HandlerStack::create($mock)]),
+            ]);
+            try {
+                $client->request('GET', '/api/sessions');
+                $this->fail("Expected exception for {$label}");
+            } catch (\GuzzleHttp\Exception\TransferException $e) {
+                $this->assertNotSame($failure, $e, "{$label} should be reconstructed");
+                $uriStr = (string) $e->getRequest()->getUri();
+                $this->assertStringNotContainsString('SECRET', $uriStr, "{$label} leaked embedded URI secret");
+                $this->assertSame('https://api.example.com/proxy/https://target.local/x', $uriStr);
+            }
+        }
+
+        // Throwing subclass constructors fall back cleanly instead of escaping.
+        $dirtyReq = new \GuzzleHttp\Psr7\Request('GET', 'https://u:SECRET@api.example.com/api/sessions?token=topsecret');
+        $resp = new \GuzzleHttp\Psr7\Response(502, [], 'bad gateway');
+        $throwingTransfer = new class('boom https://u:SECRET@api.example.com/p?k=1', 0, null, true) extends \GuzzleHttp\Exception\TransferException {
+            public function __construct(string $message, int $code = 0, ?\Throwable $previous = null, bool $allow = false)
+            {
+                if (!$allow) {
+                    throw new \RuntimeException('ctor boom');
+                }
+                if (method_exists(\GuzzleHttp\Exception\TransferException::class, 'getRequest')) {
+                    parent::__construct($message, new \GuzzleHttp\Psr7\Request('GET', 'https://api.example.com/api/sessions'), $code, $previous);
+                } else {
+                    parent::__construct($message, $code, $previous);
+                }
+            }
+        };
+        $throwingCases = ['transfer' => $throwingTransfer];
+        if (method_exists(\GuzzleHttp\Exception\RequestException::class, 'getResponse')) {
+            $throwingCases['bad_resp'] = new class('bad https://u:SECRET@api.example.com/p?k=1', $dirtyReq, $resp, null, [], true) extends \GuzzleHttp\Exception\BadResponseException {
+                /** @param array<mixed> $handlerContext */
+                public function __construct(
+                    string $message,
+                    \Psr\Http\Message\RequestInterface $request,
+                    \Psr\Http\Message\ResponseInterface $response,
+                    ?\Throwable $previous = null,
+                    array $handlerContext = [],
+                    bool $allow = false
+                ) {
+                    if (!$allow) {
+                        throw new \InvalidArgumentException('bad resp ctor boom');
+                    }
+                    parent::__construct($message, $request, $response, $previous, $handlerContext);
+                }
+            };
+        }
+        foreach ($throwingCases as $label => $failure) {
+            $mock = new \GuzzleHttp\Handler\MockHandler([$failure]);
+            $client = new \OpenWA\Client([
+                'baseUrl' => 'https://api.example.com',
+                'apiKey' => 'fixture-key',
+                'httpClient' => new \GuzzleHttp\Client(['handler' => \GuzzleHttp\HandlerStack::create($mock)]),
+            ]);
+            try {
+                $client->request('GET', '/api/sessions');
+                $this->fail("Expected fallback exception for {$label}");
+            } catch (\GuzzleHttp\Exception\TransferException $e) {
+                $this->assertStringNotContainsString('SECRET', $e->getMessage(), "{$label} leaked SECRET");
+            }
+        }
+    }
 }
