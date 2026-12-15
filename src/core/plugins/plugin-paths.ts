@@ -105,11 +105,11 @@ export function assertWritePathNoSymlinks(
 export function resolvePluginMainPath(pluginsDir: string, pluginId: string, main: string): string {
   const root = path.resolve(pluginsDir);
   const base = path.resolve(root, pluginId);
-  if (base !== root && !base.startsWith(root + path.sep)) {
+  if (!base.startsWith(root + path.sep)) {
     throw new Error(`Plugin ${pluginId} directory escapes the plugins root`);
   }
   const mainPath = path.resolve(base, main);
-  if (mainPath !== base && !mainPath.startsWith(base + path.sep)) {
+  if (!mainPath.startsWith(base + path.sep)) {
     throw new Error(`Plugin ${pluginId} main path escapes the plugin directory`);
   }
   assertPathContainedNoSymlinkEscape(base, mainPath, detail => new Error(`Plugin ${pluginId} main path ${detail}`));

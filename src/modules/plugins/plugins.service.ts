@@ -180,22 +180,25 @@ export class PluginsService {
       throw new NotFoundException(`Plugin ${id} not found`);
     }
 
+    const canonicalId = plugin.manifest.id;
     if (plugin.status === PluginStatus.ENABLED) {
       // Converge the persisted decision even on the no-op path, so a plugin left running by an older
       // build (which had no such field) is still restored after the next restart.
-      await this.persistOperatorEnabled(id, true);
-      return { success: true, message: `Plugin ${id} is already enabled` };
+      await this.persistOperatorEnabled(canonicalId, true);
+      return { success: true, message: `Plugin ${canonicalId} is already enabled` };
     }
 
     try {
-      await this.pluginLoader.enablePlugin(id);
+      await this.pluginLoader.enablePlugin(canonicalId);
       // Only after the lifecycle actually succeeded: a plugin that failed to enable must not be
       // restored on every boot just to fail again.
-      await this.persistOperatorEnabled(id, true);
-      return { success: true, message: `Plugin ${id} enabled successfully` };
+      await this.persistOperatorEnabled(canonicalId, true);
+      return { success: true, message: `Plugin ${canonicalId} enabled successfully` };
     } catch (error) {
       // Running, but the decision could not be stored: stop it again, or it would run now and not after a restart.
-      if (error instanceof PluginRegistryWriteError) await this.pluginLoader.disablePlugin(id).catch(() => undefined);
+      if (error instanceof PluginRegistryWriteError) {
+        await this.pluginLoader.disablePlugin(canonicalId).catch(() => undefined);
+      }
       return {
         success: false,
         message: error instanceof Error ? error.message : String(error),

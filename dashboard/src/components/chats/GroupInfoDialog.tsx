@@ -80,8 +80,7 @@ function GroupInfoDialog({ session, group, onClose, onRenamed }: GroupInfoDialog
   // so loading the group again (a member action, the window regaining focus) neither discards a draft nor
   // leaves an untouched field stale. A save or a refresh drops the draft.
   const [draft, setDraft] = useState<{ name?: string; description?: string }>({});
-  const [newPicture, setNewPicture] = useState<{ base64: string; mimetype: string } | null>(null);
-  const [picturePreviewUrl, setPicturePreviewUrl] = useState<string | null>(null);
+  const [newPicture, setNewPicture] = useState<{ base64: string; mimetype: string; preview: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const name = draft.name ?? info?.name ?? '';
@@ -91,7 +90,6 @@ function GroupInfoDialog({ session, group, onClose, onRenamed }: GroupInfoDialog
     pictureReadSeq.current += 1;
     setDraft({});
     setNewPicture(null);
-    setPicturePreviewUrl(null);
   };
   useEffect(
     () => () => {
@@ -101,9 +99,9 @@ function GroupInfoDialog({ session, group, onClose, onRenamed }: GroupInfoDialog
   );
   // The preview is an object URL: released when replaced and when the dialog closes.
   useEffect(() => {
-    if (!picturePreviewUrl) return;
-    return () => URL.revokeObjectURL(picturePreviewUrl);
-  }, [picturePreviewUrl]);
+    if (!newPicture) return;
+    return () => URL.revokeObjectURL(newPicture.preview);
+  }, [newPicture]);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const pickPicture = (file: File | undefined) => {
@@ -118,9 +116,7 @@ function GroupInfoDialog({ session, group, onClose, onRenamed }: GroupInfoDialog
     reader.onload = event => {
       if (pictureReadSeq.current !== seq) return;
       const base64 = String(event.target?.result ?? '').split(',')[1] ?? '';
-      const objectUrl = URL.createObjectURL(file);
-      setNewPicture({ base64, mimetype: file.type });
-      setPicturePreviewUrl(objectUrl);
+      setNewPicture({ base64, mimetype: file.type, preview: URL.createObjectURL(file) });
     };
     reader.readAsDataURL(file);
   };
@@ -337,9 +333,9 @@ function GroupInfoDialog({ session, group, onClose, onRenamed }: GroupInfoDialog
               onClick={() => fileInputRef.current?.click()}
               disabled={!canEditInfo}
             >
-              {newPicture && picturePreviewUrl && picturePreviewUrl.startsWith('blob:') ? (
+              {newPicture ? (
                 <span className="chat-avatar avatar-lg">
-                  <img src={picturePreviewUrl} alt="" />
+                  <img src={newPicture.preview} alt="" />
                 </span>
               ) : (
                 <ChatAvatar
