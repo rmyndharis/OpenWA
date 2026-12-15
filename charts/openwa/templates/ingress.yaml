@@ -1,23 +1,24 @@
-{{- if .Values.ingress.enabled }}
+{{- $ingress := .Values.ingress | default dict }}
+{{- if $ingress.enabled }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: {{ include "openwa.fullname" . }}
   labels:
     {{- include "openwa.labels" . | nindent 4 }}
-  {{- with .Values.ingress.annotations }}
+  {{- with $ingress.annotations }}
   annotations:
     {{- toYaml . | nindent 4 }}
   {{- end }}
 spec:
-  {{- if .Values.ingress.className }}
-  ingressClassName: {{ .Values.ingress.className }}
+  {{- if $ingress.className }}
+  ingressClassName: {{ $ingress.className }}
   {{- end }}
   rules:
-    - host: {{ .Values.ingress.host | quote }}
+    - host: {{ $ingress.host | quote }}
       http:
         paths:
-          {{- range .Values.ingress.paths }}
+          {{- range $ingress.paths }}
           - path: {{ .path | quote }}
             pathType: {{ .pathType }}
             backend:
@@ -26,7 +27,7 @@ spec:
                 port:
                   name: http
           {{- end }}
-  {{- with .Values.ingress.tls }}
+  {{- with $ingress.tls }}
   tls:
     {{- toYaml . | nindent 4 }}
   {{- end }}
