@@ -2,6 +2,8 @@ package com.rmyndharis.openwa.http;
 
 import com.google.gson.Gson;
 import com.google.gson.JsonElement;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
@@ -11,6 +13,128 @@ import java.util.StringJoiner;
 /** Pure helpers for URL construction and header merging (no I/O). */
 public final class Http {
     private Http() {}
+
+    /** Strip query string and fragment from a path before including it in errors. */
+    public static String stripQueryAndFragment(String path) {
+        if (path == null) {
+            return null;
+        }
+        int q = path.indexOf('?');
+        int h = path.indexOf('#');
+        int cut;
+        if (q < 0) {
+            cut = h;
+        } else if (h < 0) {
+            cut = q;
+        } else {
+            cut = Math.min(q, h);
+        }
+        return cut < 0 ? path : path.substring(0, cut);
+    }
+
+    /** Strip credentials, query string, and fragment from a URL before including it in logs or errors. */
+    public static String redactUrl(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return raw;
+        }
+        try {
+            URI uri = new URI(raw);
+            if (uri.getScheme() != null && uri.getRawAuthority() != null) {
+                String authority = uri.getRawAuthority();
+                int at = authority.lastIndexOf('@');
+                if (at >= 0) {
+                    authority = authority.substring(at + 1);
+                }
+                String path = uri.getRawPath();
+                return uri.getScheme() + "://" + authority + (path == null ? "" : path);
+            }
+        } catch (URISyntaxException ignore) {
+            // Fall through to string-based fallback below.
+        }
+        return redactUrlFallback(raw);
+    }
+
+    private static String redactUrlFallback(String raw) {
+        String cleaned = stripQueryAndFragment(raw);
+        int schemeIdx = cleaned.indexOf("://");
+        if (schemeIdx >= 0) {
+            int authStart = schemeIdx + 3;
+            int slashIdx = cleaned.indexOf('/', authStart);
+            int authEnd = slashIdx < 0 ? cleaned.length() : slashIdx;
+            int atIdx = cleaned.lastIndexOf('@', authEnd - 1);
+            if (atIdx >= authStart) {
+                cleaned = cleaned.substring(0, authStart) + cleaned.substring(atIdx + 1);
+            }
+        }
+        return cleaned;
+    }
+
+    private static boolean isAsciiAlpha(char c) {
+        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+    }
+
+    private static boolean isSchemeChar(char c) {
+        return isAsciiAlpha(c) || (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.';
+    }
+
+    private static boolean isUrlDelimiter(char c) {
+        return Character.isWhitespace(c)
+            || c == '\''
+            || c == '"'
+            || c == '<'
+            || c == '>'
+            || c == '('
+            || c == ')';
+    }
+
+    /** Redact any embedded URLs (including non-HTTP proxy schemes) in an error message in O(n) time. */
+    public static String redactMessageUrls(String message, String rawUrl) {
+        if (message == null || message.isEmpty()) {
+            return message;
+        }
+        String out = message;
+        if (rawUrl != null && !rawUrl.isEmpty()) {
+            String cleanRaw = redactUrl(rawUrl);
+            if (!cleanRaw.equals(rawUrl)) {
+                out = out.replace(rawUrl, cleanRaw);
+            }
+        }
+        int sep = out.indexOf("://");
+        if (sep < 0) {
+            return out;
+        }
+        StringBuilder sb = new StringBuilder(out.length());
+        int emitted = 0;
+        int len = out.length();
+        while (sep >= 0) {
+            int schemeStart = sep;
+            while (schemeStart > emitted && isSchemeChar(out.charAt(schemeStart - 1))) {
+                schemeStart--;
+            }
+            while (schemeStart < sep && !isAsciiAlpha(out.charAt(schemeStart))) {
+                schemeStart++;
+            }
+            if (schemeStart < sep) {
+                int urlEnd = sep + 3;
+                while (urlEnd < len && !isUrlDelimiter(out.charAt(urlEnd))) {
+                    urlEnd++;
+                }
+                if (urlEnd > sep + 3) {
+                    sb.append(out, emitted, schemeStart);
+                    sb.append(redactUrl(out.substring(schemeStart, urlEnd)));
+                    emitted = urlEnd;
+                    sep = out.indexOf("://", urlEnd);
+                    continue;
+                }
+            }
+            sep = out.indexOf("://", sep + 3);
+        }
+        if (emitted == 0) {
+            return out;
+        }
+        sb.append(out, emitted, len);
+        return sb.toString();
+    }
 
     /**
      * Percent-encode a path segment, keeping WhatsApp-id chars {@code @ : +} readable.
@@ -39,19 +163,24 @@ public final class Http {
      */
     public static String buildUrl(String baseUrl, String path, Object query, Gson gson) {
         if (!path.startsWith("/")) {
-            throw new IllegalArgumentException("OpenWA: path must begin with \"/\": \"" + path + "\"");
+            String safe = path.contains("://") ? redactUrl(path) : stripQueryAndFragment(path);
+            throw new IllegalArgumentException("OpenWA: path must begin with \"/\": \"" + safe + "\"");
         }
-        String pathOnly = path.split("[?#]", 2)[0];
+        String pathOnly = stripQueryAndFragment(path);
         // Literal \, %2F, and %5C split too: a proxy that normalizes backslashes or decodes them before
         // it resolves dot segments reads an id sent as "..%2Fx" or "..\x" as "../x" and sends the call
         // to another route.
         for (String segment : pathOnly.split("(?i)/|\\\\|%2f|%5c", -1)) {
             String dots = segment.replaceAll("(?i)%2e", ".");
             if (dots.equals(".") || dots.equals("..")) {
-                throw new IllegalArgumentException("OpenWA: dot path segment in \"" + path + "\"");
+                throw new IllegalArgumentException("OpenWA: dot path segment in \"" + pathOnly + "\"");
             }
         }
-        String base = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
+        int baseEnd = baseUrl.length();
+        while (baseEnd > 0 && baseUrl.charAt(baseEnd - 1) == '/') {
+            baseEnd--;
+        }
+        String base = baseEnd == baseUrl.length() ? baseUrl : baseUrl.substring(0, baseEnd);
         String url = base + path;
         if (query == null) {
             return url;

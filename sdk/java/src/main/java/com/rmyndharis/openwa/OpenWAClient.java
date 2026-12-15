@@ -150,7 +150,7 @@ public final class OpenWAClient {
             return gson.fromJson(text, type);
         } catch (JsonParseException e) {
             // Also thrown for valid JSON that does not fit the type; the cause names the field.
-            throw new OpenWAError("Unexpected response body for " + method + " " + path, e);
+            throw new OpenWAError("Unexpected response body for " + method + " " + Http.stripQueryAndFragment(path), e);
         }
     }
 
@@ -167,7 +167,7 @@ public final class OpenWAClient {
             T[] arr = gson.fromJson(text, arrayType);
             return arr == null ? List.of() : List.of(arr);
         } catch (JsonParseException e) {
-            throw new OpenWAError("Unexpected response body for " + method + " " + path, e);
+            throw new OpenWAError("Unexpected response body for " + method + " " + Http.stripQueryAndFragment(path), e);
         }
     }
 
@@ -246,6 +246,7 @@ public final class OpenWAClient {
             defaults.keySet().removeIf(name -> name.equalsIgnoreCase("Idempotency-Key"));
         }
         String url = Http.buildUrl(config.baseUrl, path, query, gson);
+        String safePath = Http.stripQueryAndFragment(path);
         Map<String, String> headers = Http.mergeHeaders(
             defaults, idempotencyKey == null ? null : Map.of("Idempotency-Key", idempotencyKey), config.apiKey);
         String bodyJson = body != null ? bodySerializer(body).toJson(body) : null;
@@ -255,10 +256,10 @@ public final class OpenWAClient {
             // A timeout surfaces as OpenWATimeoutError (unchecked) and propagates.
             res = transport.send(reqData);
         } catch (IOException e) {
-            throw new OpenWAError("Transport error — " + method + " " + path + ": " + reason(e), e);
+            throw new OpenWAError("Transport error — " + method + " " + safePath + ": " + Http.redactMessageUrls(reason(e), url), e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new OpenWAError("Transport interrupted — " + method + " " + path, e);
+            throw new OpenWAError("Transport interrupted — " + method + " " + safePath, e);
         } catch (IllegalArgumentException e) {
             // e.g. a JDK-restricted header name in defaultHeaders, or a URI-illegal char — keep it
             // inside the OpenWAError contract instead of leaking a raw JDK exception to the caller.
@@ -268,11 +269,13 @@ public final class OpenWAClient {
             String why = reason(e);
             if (why.toLowerCase(java.util.Locale.ROOT).contains("header value")) {
                 why = "a header value was refused by the HTTP stack (check defaultHeaders for control or non-ASCII characters)";
+            } else {
+                why = Http.redactMessageUrls(why, url);
             }
-            throw new OpenWAError("Invalid request — " + method + " " + path + ": " + why);
+            throw new OpenWAError("Invalid request — " + method + " " + safePath + ": " + why);
         }
         if (res.status() < 200 || res.status() >= 300) {
-            throw OpenWAApiError.fromResponse(res.status(), "", utf8(res.body()), method + " " + path, res.headers());
+            throw OpenWAApiError.fromResponse(res.status(), "", utf8(res.body()), method + " " + safePath, res.headers());
         }
         return res;
     }

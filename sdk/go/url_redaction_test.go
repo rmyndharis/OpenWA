@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -199,6 +200,129 @@ func TestURLErrorAndLogsRedactQueryAndCredentials(t *testing.T) {
 		}
 		if !strings.Contains(msg, "non-comparable: c") {
 			t.Errorf("expected wrapped non-comparable error message in %q", msg)
+		}
+	})
+
+	t.Run("malformed URL fallback strips authority userinfo query and fragment", func(t *testing.T) {
+		cases := []struct {
+			raw  string
+			want string
+		}{
+			{
+				raw:  "http://proxyuser:p@ss@api.example.com:notaport/api/sessions?token=topsecret#frag",
+				want: "http://api.example.com:notaport/api/sessions",
+			},
+			{
+				raw:  "socks5h://socksuser:sockspass@proxy.local:badport?auth=hidden#f",
+				want: "socks5h://proxy.local:badport",
+			},
+			{
+				raw:  "http://user:pass@host:1234/path\x7f?token=secret#frag",
+				want: "http://host:1234/path\x7f",
+			},
+		}
+		for _, tc := range cases {
+			got := redactRawURL(tc.raw)
+			if got != tc.want {
+				t.Errorf("redactRawURL(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+		}
+	})
+
+	t.Run("single and multi-unwrap error trees preserve sentinels and redact every branch", func(t *testing.T) {
+		outerSentinel := errors.New("outer failure")
+		dirty1 := &url.Error{
+			Op:  "Get",
+			URL: "https://u1:p1@a.example.com/api/one?token=secret1#f1",
+			Err: sentinel,
+		}
+		dirty2 := &url.Error{
+			Op:  "Post",
+			URL: "https://u2:p2@b.example.com/api/two?token=secret2#f2",
+			Err: context.DeadlineExceeded,
+		}
+
+		// Single-unwrap preserves outer message and inner sentinel.
+		single := fmt.Errorf("gateway call failed: %w", dirty1)
+		sSingle := sanitizeURLError(single)
+		if !errors.Is(sSingle, sentinel) {
+			t.Fatalf("single-unwrap lost inner sentinel: %v", sSingle)
+		}
+		if !strings.Contains(sSingle.Error(), "gateway call failed:") {
+			t.Errorf("single-unwrap lost outer message: %q", sSingle.Error())
+		}
+		for _, leak := range []string{"u1", "p1", "secret1", "f1"} {
+			if strings.Contains(sSingle.Error(), leak) {
+				t.Errorf("single-unwrap leaked %q in %q", leak, sSingle.Error())
+			}
+		}
+		var ue *url.Error
+		if !errors.As(sSingle, &ue) || ue.URL != "https://a.example.com/api/one" {
+			t.Fatalf("single-unwrap url.Error = %+v", ue)
+		}
+
+		// Multi-unwrap fmt.Errorf("%w: %w", sentinel, dirtyUE) preserves BOTH sentinels.
+		multi := fmt.Errorf("%w: %w", outerSentinel, dirty1)
+		sMulti := sanitizeURLError(multi)
+		if !errors.Is(sMulti, outerSentinel) {
+			t.Fatalf("multi-unwrap lost outerSentinel: %v", sMulti)
+		}
+		if !errors.Is(sMulti, sentinel) {
+			t.Fatalf("multi-unwrap lost inner sentinel: %v", sMulti)
+		}
+		for _, leak := range []string{"u1", "p1", "secret1", "f1"} {
+			if strings.Contains(sMulti.Error(), leak) {
+				t.Errorf("multi-unwrap leaked %q in %q", leak, sMulti.Error())
+			}
+		}
+		var multiUE *url.Error
+		if !errors.As(sMulti, &multiUE) || multiUE.URL != "https://a.example.com/api/one" {
+			t.Fatalf("multi-unwrap url.Error = %+v", multiUE)
+		}
+
+		// Multi-unwrap errors.Join with two dirty branches redacts BOTH.
+		joined := errors.Join(dirty1, dirty2)
+		sJoined := sanitizeURLError(joined)
+		if !errors.Is(sJoined, sentinel) || !errors.Is(sJoined, context.DeadlineExceeded) {
+			t.Fatalf("joined error lost sentinels: %v", sJoined)
+		}
+		for _, leak := range []string{"u1", "p1", "secret1", "f1", "u2", "p2", "secret2", "f2"} {
+			if strings.Contains(sJoined.Error(), leak) {
+				t.Errorf("joined error leaked %q in %q", leak, sJoined.Error())
+			}
+		}
+		if !strings.Contains(sJoined.Error(), "https://a.example.com/api/one") ||
+			!strings.Contains(sJoined.Error(), "https://b.example.com/api/two") {
+			t.Errorf("joined error missing redacted URLs: %q", sJoined.Error())
+		}
+
+		// Typed-nil *url.Error does not panic.
+		var typedNil *url.Error
+		if got := sanitizeURLError(typedNil); got != typedNil {
+			t.Errorf("typed-nil *url.Error changed unexpectedly: %v", got)
+		}
+	})
+
+	t.Run("checkPathSegments strips query fragment and URL credentials from errors", func(t *testing.T) {
+		cases := []struct {
+			path       string
+			allowEmpty bool
+		}{
+			{path: "https://u:p@evil.example/x?token=topsecret#frag", allowEmpty: true},
+			{path: "api/sessions?token=topsecret#frag", allowEmpty: true},
+			{path: "/api/sessions//contacts?token=topsecret#frag", allowEmpty: false},
+			{path: "/api/sessions/../secret?token=topsecret#frag", allowEmpty: true},
+		}
+		for _, tc := range cases {
+			err := checkPathSegments(tc.path, tc.allowEmpty)
+			if err == nil {
+				t.Fatalf("expected error for %q", tc.path)
+			}
+			for _, leak := range []string{"topsecret", "frag", "u:p"} {
+				if strings.Contains(err.Error(), leak) {
+					t.Errorf("checkPathSegments(%q) leaked %q: %s", tc.path, leak, err.Error())
+				}
+			}
 		}
 	})
 }

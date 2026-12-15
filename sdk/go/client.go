@@ -400,22 +400,23 @@ var slashFolder = strings.NewReplacer("%2f", "/", "%2F", "/", "%5c", "/", "%5C",
 // path segments.
 func checkPathSegments(path string, allowEmpty bool) error {
 	if !strings.HasPrefix(path, "/") {
-		return fmt.Errorf("openwa: path must begin with \"/\": %q", path)
+		safe := sanitizePath(path)
+		if strings.Contains(path, "://") {
+			safe = redactRawURL(path)
+		}
+		return fmt.Errorf("openwa: path must begin with \"/\": %q", safe)
 	}
-	p := path
-	if i := strings.IndexAny(p, "?#"); i >= 0 {
-		p = p[:i]
-	}
+	p := sanitizePath(path)
 	for _, seg := range strings.Split(p, "/")[1:] {
 		if seg == "" {
 			if !allowEmpty {
-				return fmt.Errorf("openwa: empty path segment in %q", path)
+				return fmt.Errorf("openwa: empty path segment in %q", p)
 			}
 			continue
 		}
 		for _, part := range strings.Split(slashFolder.Replace(seg), "/") {
 			if dots := dotFolder.Replace(part); dots == "." || dots == ".." {
-				return fmt.Errorf("openwa: dot path segment in %q", path)
+				return fmt.Errorf("openwa: dot path segment in %q", p)
 			}
 		}
 	}

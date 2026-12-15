@@ -337,4 +337,192 @@ class HttpExecutorTest extends TestCase
             $this->assertSame('https://api.example.com/api/sessions', (string) $e->getRequest()->getUri());
         }
     }
+
+    public function testTransferAndNetworkExceptionsRedactCredentialsQueriesAndProxySchemes(): void
+    {
+        $rawUrl = 'https://proxyuser:proxypass@api.example.com/api/sessions?token=topsecret&q=private#frag';
+        $proxyUrl = 'socks5h://socksuser:sockspass@proxy.internal:1080/tunnel?auth=hidden#f';
+        $malformedUrl = 'http://baduser:p@ss@api.example.com:notaport/api/sessions?token=malformedsecret#badfrag';
+        $request = new \GuzzleHttp\Psr7\Request('GET', $rawUrl);
+
+        $cases = [];
+        if (class_exists(\GuzzleHttp\Exception\NetworkException::class)) {
+            $cases['network'] = new \GuzzleHttp\Exception\NetworkException(
+                "Proxy via {$proxyUrl} failed for {$rawUrl} and {$malformedUrl}",
+                $request
+            );
+        }
+        if (class_exists(\GuzzleHttp\Exception\HandlerClosedException::class)) {
+            $cases['handler_closed'] = new \GuzzleHttp\Exception\HandlerClosedException(
+                "Handler closed via {$proxyUrl} for {$rawUrl}",
+                $request
+            );
+        }
+        if (method_exists(\GuzzleHttp\Exception\TransferException::class, 'getRequest')) {
+            $cases['transfer'] = new \GuzzleHttp\Exception\TransferException(
+                "Transfer error via {$proxyUrl} for {$rawUrl} and {$malformedUrl}",
+                $request
+            );
+        } else {
+            $cases['transfer'] = new \GuzzleHttp\Exception\TransferException(
+                "Transfer error via {$proxyUrl} for {$rawUrl} and {$malformedUrl}"
+            );
+        }
+
+        foreach ($cases as $name => $failure) {
+            $mock = new \GuzzleHttp\Handler\MockHandler([$failure]);
+            $client = new \OpenWA\Client([
+                'baseUrl' => 'https://proxyuser:proxypass@api.example.com',
+                'apiKey' => 'fixture-key',
+                'httpClient' => new \GuzzleHttp\Client(['handler' => \GuzzleHttp\HandlerStack::create($mock)]),
+            ]);
+
+            try {
+                $client->request('GET', '/api/sessions?token=topsecret#frag', ['q' => 'private']);
+                $this->fail("Expected exception for {$name}");
+            } catch (\GuzzleHttp\Exception\TransferException $e) {
+                $this->assertSame(get_class($failure), get_class($e));
+                foreach (['topsecret', 'private', 'proxyuser', 'proxypass', 'frag', 'socksuser', 'sockspass', 'hidden', 'baduser', 'p@ss', 'malformedsecret', 'badfrag'] as $secret) {
+                    $this->assertStringNotContainsString($secret, $e->getMessage(), "{$name} message leaked {$secret}");
+                }
+                $this->assertStringContainsString('socks5h://proxy.internal:1080/tunnel', $e->getMessage());
+                $this->assertStringContainsString('https://api.example.com/api/sessions', $e->getMessage());
+                if (method_exists($e, 'getRequest')) {
+                    $this->assertSame('https://api.example.com/api/sessions', (string) $e->getRequest()->getUri());
+                }
+            }
+        }
+
+        // Clean TransferException preserves original exception identity.
+        $cleanRequest = new \GuzzleHttp\Psr7\Request('GET', 'https://api.example.com/api/sessions');
+        $cleanFailure = method_exists(\GuzzleHttp\Exception\TransferException::class, 'getRequest')
+            ? new \GuzzleHttp\Exception\TransferException('Clean failure', $cleanRequest)
+            : new \GuzzleHttp\Exception\TransferException('Clean failure');
+        $mock = new \GuzzleHttp\Handler\MockHandler([$cleanFailure]);
+        $client = new \OpenWA\Client([
+            'baseUrl' => 'https://api.example.com',
+            'apiKey' => 'fixture-key',
+            'httpClient' => new \GuzzleHttp\Client(['handler' => \GuzzleHttp\HandlerStack::create($mock)]),
+        ]);
+        try {
+            $client->request('GET', '/api/sessions');
+            $this->fail('Expected clean TransferException');
+        } catch (\GuzzleHttp\Exception\TransferException $e) {
+            $this->assertSame($cleanFailure, $e);
+        }
+
+        // TransferException / NetworkException elapsed past timeout maps to OpenWATimeoutException.
+        $slowFailure = class_exists(\GuzzleHttp\Exception\NetworkException::class)
+            ? new \GuzzleHttp\Exception\NetworkException('Silent network drop', $cleanRequest)
+            : $cleanFailure;
+        $handler = static function (\Psr\Http\Message\RequestInterface $req, array $options) use ($slowFailure): \GuzzleHttp\Promise\PromiseInterface {
+            usleep(60_000);
+            return \GuzzleHttp\Promise\Create::rejectionFor($slowFailure);
+        };
+        $slowClient = new \OpenWA\Client([
+            'baseUrl' => 'https://api.example.com',
+            'apiKey' => 'fixture-key',
+            'timeout' => 0.04,
+            'httpClient' => new \GuzzleHttp\Client(['handler' => \GuzzleHttp\HandlerStack::create($handler)]),
+        ]);
+        try {
+            $slowClient->request('GET', '/api/sessions');
+            $this->fail('Expected OpenWATimeoutException');
+        } catch (\OpenWA\Exceptions\OpenWATimeoutException $e) {
+            $this->assertSame(0.04, $e->getTimeout());
+        }
+    }
+
+    public function testValidationNonJsonAndTypeCheckErrorsStripQueryAndFragmentFromPath(): void
+    {
+        $backend = new MockBackend();
+        $client = $backend->makeClient();
+
+        // Missing leading slash with query/fragment and URL credentials.
+        foreach (['api/sessions?token=topsecret#frag', 'https://u:p@evil.example/x?token=topsecret#frag'] as $badPath) {
+            try {
+                $client->request('GET', $badPath);
+                $this->fail("Expected InvalidArgumentException for {$badPath}");
+            } catch (\InvalidArgumentException $e) {
+                foreach (['topsecret', 'frag', 'u:p'] as $secret) {
+                    $this->assertStringNotContainsString($secret, $e->getMessage());
+                }
+            }
+        }
+
+        // Dot segment with query/fragment.
+        try {
+            $client->request('GET', '/api/sessions/../secret?token=topsecret#frag');
+            $this->fail('Expected InvalidArgumentException for dot path');
+        } catch (\InvalidArgumentException $e) {
+            $this->assertStringNotContainsString('topsecret', $e->getMessage());
+            $this->assertStringNotContainsString('frag', $e->getMessage());
+        }
+
+        // Non-JSON response, null for requestArray, scalar for requestArray and requestNullableArray.
+        $mock = new \GuzzleHttp\Handler\MockHandler([
+            new \GuzzleHttp\Psr7\Response(200, ['Content-Type' => 'text/html'], '<html>bad</html>'),
+            new \GuzzleHttp\Psr7\Response(204),
+            new \GuzzleHttp\Psr7\Response(200, ['Content-Type' => 'application/json'], '"scalar"'),
+            new \GuzzleHttp\Psr7\Response(200, ['Content-Type' => 'application/json'], '42'),
+        ]);
+        $executor = new \OpenWA\Http\HttpExecutor(
+            'http://localhost',
+            'fixture-key',
+            30.0,
+            new \GuzzleHttp\Client(['handler' => \GuzzleHttp\HandlerStack::create($mock)])
+        );
+
+        $calls = [
+            fn () => $executor->request('GET', '/api/sessions?token=topsecret#frag', [], null, null, false),
+            fn () => $executor->requestArray('GET', '/api/sessions?token=topsecret#frag'),
+            fn () => $executor->requestArray('GET', '/api/sessions?token=topsecret#frag'),
+            fn () => $executor->requestNullableArray('GET', '/api/sessions?token=topsecret#frag'),
+        ];
+        foreach ($calls as $idx => $call) {
+            try {
+                $call();
+                $this->fail("Expected OpenWAException for case {$idx}");
+            } catch (OpenWAException $e) {
+                $this->assertStringNotContainsString('topsecret', $e->getMessage());
+                $this->assertStringNotContainsString('frag', $e->getMessage());
+                $this->assertStringContainsString('GET /api/sessions', $e->getMessage());
+            }
+        }
+    }
+
+    public function testApiExceptionFormatsNonEnvelopeObjectsAndMixedListArraysAsJson(): void
+    {
+        $mock = new \GuzzleHttp\Handler\MockHandler([
+            new \GuzzleHttp\Psr7\Response(503, ['Content-Type' => 'application/json'], '{"status":"error","details":{"db":"down"}}'),
+            new \GuzzleHttp\Psr7\Response(400, ['Content-Type' => 'application/json'], '[{"field":"chatId","error":"invalid"}]'),
+            new \GuzzleHttp\Psr7\Response(400, ['Content-Type' => 'application/json'], '{"statusCode":400,"message":["bad",{"detail":"x"},null,true,false,42]}'),
+        ]);
+        $client = new \OpenWA\Client([
+            'baseUrl' => 'http://localhost',
+            'apiKey' => 'fixture-key',
+            'httpClient' => new \GuzzleHttp\Client(['handler' => \GuzzleHttp\HandlerStack::create($mock)]),
+        ]);
+
+        try {
+            $client->health->ready();
+            $this->fail('Expected 503 exception');
+        } catch (\OpenWA\Exceptions\OpenWAApiException $e) {
+            $this->assertStringContainsString('{"status":"error","details":{"db":"down"}}', $e->getMessage());
+        }
+
+        try {
+            $client->request('POST', '/api/sessions/s1/messages/send-text');
+            $this->fail('Expected 400 array exception');
+        } catch (\OpenWA\Exceptions\OpenWAApiException $e) {
+            $this->assertStringContainsString('{"field":"chatId","error":"invalid"}', $e->getMessage());
+        }
+
+        try {
+            $client->request('POST', '/api/sessions/s1/messages/send-text');
+            $this->fail('Expected 400 mixed list exception');
+        } catch (\OpenWA\Exceptions\OpenWAApiException $e) {
+            $this->assertStringContainsString('bad, {"detail":"x"}, null, true, false, 42', $e->getMessage());
+        }
+    }
 }

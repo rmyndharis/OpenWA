@@ -198,7 +198,7 @@ const maxRetryAfter = time.Duration(1<<63 - 1)
 // retryAfterHeader reads Retry-After as whole seconds or an HTTP date. A count of seconds that does
 // not fit a Duration is reported as maxRetryAfter, not wrapped around to a short or negative wait.
 func retryAfterHeader(h http.Header) (time.Duration, bool) {
-	v := h.Get("Retry-After")
+	v := strings.TrimSpace(h.Get("Retry-After"))
 	if v == "" {
 		return 0, false
 	}

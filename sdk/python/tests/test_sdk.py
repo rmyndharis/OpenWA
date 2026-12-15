@@ -644,6 +644,118 @@ class TestClientCore:
         for r in ["sessions", "messages", "contacts", "groups", "webhooks", "chats", "status", "health", "search", "profile", "calls"]:
             assert hasattr(client, r)
 
+    def test_path_validation_and_api_errors_strip_query_fragment_and_credentials(self) -> None:
+        for bad_path in (
+            "api/sessions?token=topsecret#frag",
+            "https://u:p@evil.example/x?token=topsecret#frag",
+            "/api/sessions/../secret?token=topsecret#frag",
+        ):
+            with pytest.raises(ValueError) as raised:
+                build_url("https://api.example.com", bad_path)
+            for secret in ("topsecret", "frag", "u:p"):
+                assert secret not in str(raised.value)
+
+        transport = httpx.MockTransport(
+            lambda _: httpx.Response(400, json={"statusCode": 400, "message": "bad", "error": "Bad Request"})
+        )
+        client = OpenWAClient(base_url="https://api.example.com", api_key="k", transport=transport)
+        with pytest.raises(OpenWAApiError) as caught:
+            client.request("GET", "/api/sessions?token=topsecret#frag")
+        assert "GET /api/sessions:" in str(caught.value)
+        assert "topsecret" not in str(caught.value)
+        assert "frag" not in str(caught.value)
+
+    def test_timeout_and_transport_errors_redact_urls_credentials_and_proxy_schemes(self) -> None:
+        raw_url = "https://proxyuser:proxypass@api.example.com/api/sessions?token=topsecret&q=private#frag"
+        proxy_url = "socks5h://socksuser:sockspass@proxy.internal:1080/tunnel?auth=hidden#f"
+        malformed_url = "http://baduser:p@ss@api.example.com:notaport/api/sessions?token=malformedsecret#badfrag"
+        secrets = (
+            "topsecret",
+            "private",
+            "proxyuser",
+            "proxypass",
+            "frag",
+            "socksuser",
+            "sockspass",
+            "hidden",
+            "baduser",
+            "p@ss",
+            "malformedsecret",
+            "badfrag",
+        )
+
+        # TimeoutException with dirty request URL and message must not leak via __cause__ or __context__.
+        def raise_dirty_timeout(req: httpx.Request) -> httpx.Response:
+            raise httpx.ReadTimeout(f"timed out via {proxy_url} for {raw_url}", request=req)
+
+        timeout_client = OpenWAClient(
+            base_url="https://proxyuser:proxypass@api.example.com",
+            api_key="k",
+            timeout=2.0,
+            transport=httpx.MockTransport(raise_dirty_timeout),
+        )
+        with pytest.raises(OpenWATimeoutError) as caught_timeout:
+            timeout_client.request("GET", "/api/sessions?token=topsecret#frag", query={"q": "private"})
+        assert caught_timeout.value.__context__ is None
+        cause = caught_timeout.value.__cause__
+        assert isinstance(cause, httpx.ReadTimeout)
+        for secret in secrets:
+            assert secret not in str(cause)
+            assert secret not in str(cause.request.url)
+        assert str(cause.request.url) == "https://api.example.com/api/sessions"
+        assert "socks5h://proxy.internal:1080/tunnel" in str(cause)
+
+        # TransportError subclasses redact request.url and message URLs while keeping subclass type.
+        for exc_cls in (httpx.ConnectError, httpx.ProxyError, httpx.RemoteProtocolError):
+            def raise_dirty(req: httpx.Request, cls: type[httpx.TransportError] = exc_cls) -> httpx.Response:
+                raise cls(f"failed via {proxy_url} for {raw_url} and {malformed_url}", request=req)
+
+            client = OpenWAClient(
+                base_url="https://proxyuser:proxypass@api.example.com",
+                api_key="k",
+                transport=httpx.MockTransport(raise_dirty),
+            )
+            with pytest.raises(exc_cls) as caught:
+                client.request("GET", "/api/sessions?token=topsecret#frag", query={"q": "private"})
+            assert type(caught.value) is exc_cls
+            assert caught.value.__context__ is None
+            for secret in secrets:
+                assert secret not in str(caught.value)
+                assert secret not in str(caught.value.request.url)
+            assert str(caught.value.request.url) == "https://api.example.com/api/sessions"
+            assert "socks5h://proxy.internal:1080/tunnel" in str(caught.value)
+            assert "http://api.example.com:notaport/api/sessions" in str(caught.value)
+
+        # Custom TransportError subclass with extra required ctor arg falls back safely to TransportError.
+        class CustomTransportError(httpx.TransportError):
+            def __init__(self, message: str, extra: int, *, request: httpx.Request | None = None) -> None:
+                super().__init__(message, request=request)
+                self.extra = extra
+
+        custom_client = OpenWAClient(
+            base_url="https://proxyuser:proxypass@api.example.com",
+            api_key="k",
+            transport=httpx.MockTransport(
+                lambda req: (_ for _ in ()).throw(CustomTransportError(f"boom {raw_url}", 7, request=req))
+            ),
+        )
+        with pytest.raises(httpx.TransportError) as caught_custom:
+            custom_client.request("GET", "/api/sessions?token=topsecret#frag", query={"q": "private"})
+        assert type(caught_custom.value) is httpx.TransportError
+        assert "topsecret" not in str(caught_custom.value)
+        assert str(caught_custom.value.request.url) == "https://api.example.com/api/sessions"
+
+        # Clean TransportError preserves original exception identity.
+        clean_err = httpx.ConnectError("connection refused", request=httpx.Request("GET", "https://api.example.com/api/sessions"))
+        clean_client = OpenWAClient(
+            base_url="https://api.example.com",
+            api_key="k",
+            transport=httpx.MockTransport(lambda _: (_ for _ in ()).throw(clean_err)),
+        )
+        with pytest.raises(httpx.ConnectError) as caught_clean:
+            clean_client.sessions.list()
+        assert caught_clean.value is clean_err
+
 
 # ── Messages (the critical send-text fix) ──────────────────────────
 

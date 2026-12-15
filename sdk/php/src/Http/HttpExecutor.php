@@ -11,6 +11,7 @@ use GuzzleHttp\Exception\NetworkTimeoutException;
 use GuzzleHttp\Exception\RequestException;
 use GuzzleHttp\Exception\ResponseException;
 use GuzzleHttp\Exception\ResponseTimeoutException;
+use GuzzleHttp\Exception\TransferException;
 use GuzzleHttp\Psr7\Request;
 use OpenWA\Exceptions\OpenWAApiException;
 use OpenWA\Exceptions\OpenWAException;
@@ -208,7 +209,7 @@ class HttpExecutor
         $decoded = json_decode($text, true);
         if ($decoded === null && json_last_error() !== JSON_ERROR_NONE) {
             if (!$allowText) {
-                throw new OpenWAException("OpenWA: non-JSON response for {$method} {$path}");
+                throw new OpenWAException("OpenWA: non-JSON response for {$method} " . self::stripQueryAndFragment($path));
             }
             return $text;
         }
@@ -229,10 +230,10 @@ class HttpExecutor
             if ($emptyOnNull) {
                 return [];
             }
-            throw new OpenWAException("OpenWA: expected JSON object/array response for {$method} {$path}");
+            throw new OpenWAException("OpenWA: expected JSON object/array response for {$method} " . self::stripQueryAndFragment($path));
         }
         if (!is_array($decoded)) {
-            throw new OpenWAException("OpenWA: expected JSON object/array response for {$method} {$path}");
+            throw new OpenWAException("OpenWA: expected JSON object/array response for {$method} " . self::stripQueryAndFragment($path));
         }
         return $decoded;
     }
@@ -250,7 +251,7 @@ class HttpExecutor
             return null;
         }
         if (!is_array($decoded)) {
-            throw new OpenWAException("OpenWA: expected JSON object/array response for {$method} {$path}");
+            throw new OpenWAException("OpenWA: expected JSON object/array response for {$method} " . self::stripQueryAndFragment($path));
         }
         return $decoded;
     }
@@ -302,14 +303,15 @@ class HttpExecutor
         // The path is appended to the base URL, so one without a leading "/" could move the host
         // (".example.net/x", "@example.net/x") and send the API key there.
         if (!str_starts_with($path, '/')) {
-            throw new \InvalidArgumentException('OpenWA: path must begin with "/": ' . $path);
+            $safePath = str_contains($path, '://') ? self::redactUrl($path) : self::stripQueryAndFragment($path);
+            throw new \InvalidArgumentException('OpenWA: path must begin with "/": ' . $safePath);
         }
         $rawPath = explode('#', explode('?', $path, 2)[0], 2)[0];
         // Decoded before it is split: a proxy that decodes %2F before it resolves dot segments reads an id sent as
         // "..%2Fx" as "../x" and sends the call to another route.
         foreach (explode('/', str_replace('\\', '/', rawurldecode($rawPath))) as $seg) {
             if ($seg === '.' || $seg === '..') {
-                throw new \InvalidArgumentException('OpenWA: path must not contain a dot path segment: ' . $path);
+                throw new \InvalidArgumentException('OpenWA: path must not contain a dot path segment: ' . self::stripQueryAndFragment($path));
             }
         }
         // Auth/JSON headers are applied per-request so they are correct whether
@@ -385,6 +387,11 @@ class HttpExecutor
                 throw new OpenWATimeoutException($this->timeout);
             }
             throw $this->sanitizeRequestException($e, $url);
+        } catch (TransferException $e) {
+            if ($this->failedAfterTimeout($e, $started)) {
+                throw new OpenWATimeoutException($this->timeout);
+            }
+            throw $this->sanitizeTransferException($e, $url);
         }
 
         $status = $response->getStatusCode();
@@ -416,7 +423,19 @@ class HttpExecutor
     {
         $parts = parse_url($url);
         if ($parts === false) {
-            return self::stripQueryAndFragment($url);
+            $cleaned = self::stripQueryAndFragment($url);
+            $schemePos = strpos($cleaned, '://');
+            if ($schemePos !== false) {
+                $authStart = $schemePos + 3;
+                $slashPos = strpos($cleaned, '/', $authStart);
+                $authEnd = $slashPos === false ? strlen($cleaned) : $slashPos;
+                $authority = substr($cleaned, $authStart, $authEnd - $authStart);
+                $atPos = strrpos($authority, '@');
+                if ($atPos !== false) {
+                    $cleaned = substr($cleaned, 0, $authStart) . substr($cleaned, $authStart + $atPos + 1);
+                }
+            }
+            return $cleaned;
         }
         $out = '';
         if (isset($parts['scheme'])) {
@@ -446,11 +465,44 @@ class HttpExecutor
                 $message = str_replace($rawUrl, $cleanRaw, $message);
             }
         }
-        return (string) preg_replace_callback(
-            '#https?://[^\s\'"<>()]+#i',
-            static fn (array $m): string => self::redactUrl($m[0]),
-            $message,
-        );
+        $sep = strpos($message, '://');
+        if ($sep === false) {
+            return $message;
+        }
+        $emitted = 0;
+        $out = '';
+        while ($sep !== false) {
+            $schemeStart = $sep;
+            while ($schemeStart > $emitted) {
+                $ch = $message[$schemeStart - 1];
+                $o = ord($ch);
+                $isScheme = ($o >= 65 && $o <= 90) || ($o >= 97 && $o <= 122)
+                    || ($o >= 48 && $o <= 57) || $ch === '+' || $ch === '-' || $ch === '.';
+                if (!$isScheme) {
+                    break;
+                }
+                $schemeStart--;
+            }
+            while ($schemeStart < $sep) {
+                $o = ord($message[$schemeStart]);
+                if (($o >= 65 && $o <= 90) || ($o >= 97 && $o <= 122)) {
+                    break;
+                }
+                $schemeStart++;
+            }
+            if ($schemeStart < $sep) {
+                $urlEnd = $sep + 3 + strcspn($message, " \t\r\n\f\v'\"<>()", $sep + 3);
+                if ($urlEnd > $sep + 3) {
+                    $out .= substr($message, $emitted, $schemeStart - $emitted)
+                        . self::redactUrl(substr($message, $schemeStart, $urlEnd - $schemeStart));
+                    $emitted = $urlEnd;
+                    $sep = strpos($message, '://', $urlEnd);
+                    continue;
+                }
+            }
+            $sep = strpos($message, '://', $sep + 3);
+        }
+        return $emitted === 0 ? $message : $out . substr($message, $emitted);
     }
 
     private function sanitizeConnectException(ConnectException $e, string $rawUrl): ConnectException
@@ -500,6 +552,54 @@ class HttpExecutor
         return new RequestException($cleanMessage, $cleanRequest, (int) $e->getCode(), null);
     }
 
+    private function sanitizeTransferException(TransferException $e, string $rawUrl): TransferException
+    {
+        $request = method_exists($e, 'getRequest') ? $e->getRequest() : null;
+        $uri = $request !== null ? $request->getUri() : null;
+        $uriNeedsRedaction = $uri !== null
+            && ($uri->getUserInfo() !== '' || $uri->getQuery() !== '' || $uri->getFragment() !== '');
+        $cleanMessage = self::redactMessageUrls($e->getMessage(), $rawUrl);
+        if (!$uriNeedsRedaction && $cleanMessage === $e->getMessage()) {
+            return $e;
+        }
+        $cleanRequest = ($request !== null && $uriNeedsRedaction)
+            ? $request->withUri($uri->withUserInfo('')->withQuery('')->withFragment(''))
+            : $request;
+        $cls = get_class($e);
+        $ctor = (new \ReflectionClass($cls))->getConstructor();
+        $params = $ctor !== null ? $ctor->getParameters() : [];
+        if ($cleanRequest !== null) {
+            if ($ctor !== null && $ctor->getNumberOfRequiredParameters() <= 2) {
+                $secondType = ($params[1] ?? null)?->getType();
+                if ($secondType instanceof \ReflectionNamedType
+                    && is_a($secondType->getName(), \Psr\Http\Message\RequestInterface::class, true)) {
+                    $thirdType = ($params[2] ?? null)?->getType();
+                    if ($thirdType instanceof \ReflectionNamedType && $thirdType->getName() === 'int') {
+                        return new $cls($cleanMessage, $cleanRequest, (int) $e->getCode(), null);
+                    }
+                    return new $cls($cleanMessage, $cleanRequest, null);
+                }
+            }
+            if (class_exists(\GuzzleHttp\Exception\NetworkException::class)
+                && $e instanceof \GuzzleHttp\Exception\NetworkException) {
+                return new \GuzzleHttp\Exception\NetworkException($cleanMessage, $cleanRequest, null);
+            }
+            if (method_exists(TransferException::class, 'getRequest')) {
+                return new TransferException($cleanMessage, $cleanRequest, (int) $e->getCode(), null);
+            }
+        }
+        if ($cls === TransferException::class) {
+            return new TransferException($cleanMessage, (int) $e->getCode(), null);
+        }
+        if ($ctor === null || $ctor->getNumberOfRequiredParameters() <= 1) {
+            $secondType = ($params[1] ?? null)?->getType();
+            if ($secondType === null || ($secondType instanceof \ReflectionNamedType && $secondType->getName() === 'int')) {
+                return new $cls($cleanMessage, (int) $e->getCode(), null);
+            }
+        }
+        return new TransferException($cleanMessage, (int) $e->getCode(), null);
+    }
+
     /**
      * Guzzle's stream handler (a host without ext-curl) reports a gateway that stays silent past the timeout
      * as a plain ConnectException (before the headers, Guzzle 7) or a RequestException without a response
@@ -533,14 +633,33 @@ class HttpExecutor
         $envelope = is_array($data) && isset($data['statusCode'], $data['message']) ? $data : null;
         $rawMessage = $envelope['message'] ?? $data;
         if (is_array($rawMessage)) {
-            // A body without the envelope (the readiness 503's {status, details}) can nest arrays,
-            // which strval() cannot convert; render those as JSON.
-            $messageText = implode(', ', array_map(
-                fn ($v) => is_array($v) ? json_encode($v) : (string) $v,
-                $rawMessage,
-            ));
+            if (!array_is_list($rawMessage)) {
+                // A non-envelope JSON object (e.g. readiness 503's {status, details}).
+                $messageText = (string) json_encode($rawMessage, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+            } else {
+                $messageText = implode(', ', array_map(
+                    static function (mixed $v): string {
+                        if (is_string($v)) {
+                            return $v;
+                        }
+                        if ($v === null) {
+                            return 'null';
+                        }
+                        if (is_bool($v)) {
+                            return $v ? 'true' : 'false';
+                        }
+                        if (is_array($v)) {
+                            return (string) json_encode($v, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+                        }
+                        return (string) $v;
+                    },
+                    $rawMessage,
+                ));
+            }
         } elseif (is_string($rawMessage)) {
             $messageText = $rawMessage;
+        } elseif (is_bool($rawMessage)) {
+            $messageText = $rawMessage ? 'true' : 'false';
         } else {
             $messageText = $rawMessage === null ? $response->getReasonPhrase() : (string) $rawMessage;
         }

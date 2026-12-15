@@ -140,4 +140,56 @@ class HttpTest {
         assertFalse(text.contains("private words"), text);
         assertTrue(text.contains("POST https://h/api/x") || text.contains("https://h/api/x"), text);
     }
+
+    @Test
+    void buildUrlStripsMultipleTrailingSlashes() {
+        assertEquals("http://h:2785/api/sessions", Http.buildUrl("http://h:2785///", "/api/sessions", null, gson));
+        assertEquals("http://h/v1/api/sessions", Http.buildUrl("http://h/v1///", "/api/sessions", null, gson));
+    }
+
+    @Test
+    void buildUrlValidationErrorsStripQueryFragmentAndCredentials() {
+        for (String badPath : new String[] {
+            "api/sessions?token=topsecret#frag",
+            "https://u:p@evil.example/x?token=topsecret#frag",
+            "/api/sessions/../secret?token=topsecret#frag",
+        }) {
+            IllegalArgumentException e = assertThrows(
+                IllegalArgumentException.class, () -> Http.buildUrl("https://api.example.com", badPath, null, gson));
+            assertFalse(e.getMessage().contains("topsecret"), e.getMessage());
+            assertFalse(e.getMessage().contains("frag"), e.getMessage());
+            assertFalse(e.getMessage().contains("u:p"), e.getMessage());
+        }
+    }
+
+    @Test
+    void redactUrlStripsCredentialsQueryAndFragmentOnValidAndMalformedUrls() {
+        assertEquals(
+            "https://api.example.com:8443/api/sessions",
+            Http.redactUrl("https://proxyuser:proxypass@api.example.com:8443/api/sessions?token=topsecret#frag"));
+        assertEquals(
+            "socks5h://proxy.internal:1080/tunnel",
+            Http.redactUrl("socks5h://socksuser:sockspass@proxy.internal:1080/tunnel?auth=hidden#f"));
+        assertEquals(
+            "http://my host:2785/api/sessions",
+            Http.redactUrl("http://baduser:p@ss@my host:2785/api/sessions?token=secret#frag"));
+        assertEquals(
+            "https://[::1]:8080/api/sessions",
+            Http.redactUrl("https://u:p@[::1]:8080/api/sessions?k=v#frag"));
+    }
+
+    @Test
+    void requestToStringRedactsUrlCredentialsQueryAndFragment() {
+        HttpRequestData req = new HttpRequestData(
+            HttpMethod.GET,
+            "https://proxyuser:proxypass@api.example.com/api/sessions?token=topsecret#frag",
+            Map.of("X-API-Key", "owa_k1_secret"),
+            null,
+            Duration.ofSeconds(5));
+        String text = req.toString();
+        assertTrue(text.contains("https://api.example.com/api/sessions"), text);
+        for (String secret : new String[] {"proxyuser", "proxypass", "topsecret", "frag", "owa_k1_secret"}) {
+            assertFalse(text.contains(secret), text);
+        }
+    }
 }
