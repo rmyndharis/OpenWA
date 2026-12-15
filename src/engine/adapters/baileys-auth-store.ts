@@ -125,7 +125,7 @@ async function writeFileAtomic(file: string, data: string): Promise<void> {
     }
     await fsp.rename(tmp, file);
   } catch (err) {
-    await fsp.rm(tmp, { force: true });
+    await fsp.rm(tmp, { force: true }).catch(() => undefined);
     throw err;
   }
 }

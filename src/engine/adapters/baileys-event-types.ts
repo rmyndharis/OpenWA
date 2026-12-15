@@ -5,7 +5,7 @@ import type { ConcurrencyLimiter } from '../../common/utils/concurrency-limiter'
 import { type createLogger } from '../../common/services/logger.service';
 import { Contact, EngineEventCallbacks, MessageType, PresenceState } from '../interfaces/whatsapp-engine.interface';
 import { keyParticipant } from './baileys-message-mapper';
-import { toUnixSeconds } from './baileys-history';
+import { parseBaileysNumber, toUnixSeconds, type BaileysTimestamp } from './baileys-history';
 import { senderForms, withoutDevice } from './baileys-secret-payload';
 import { parseWaId, userPart } from '../identity/wa-id';
 
@@ -315,13 +315,9 @@ export const sameDelivery = (stored: WAMessageKey | null | undefined, key: WAMes
   (stored?.fromMe === true) === (key.fromMe === true);
 
 /** Protocol-message edit timestamps are milliseconds; the enclosing message timestamp is seconds. */
-export function toEditUnixSeconds(
-  timestampMs: number | { toNumber(): number } | null | undefined,
-  fallback: number | { toNumber(): number } | null | undefined,
-): number {
-  if (timestampMs == null) return toUnixSeconds(fallback);
-  const milliseconds = typeof timestampMs === 'number' ? timestampMs : timestampMs.toNumber();
-  return Number.isFinite(milliseconds) ? Math.floor(milliseconds / 1000) : toUnixSeconds(fallback);
+export function toEditUnixSeconds(timestampMs: BaileysTimestamp, fallback: BaileysTimestamp): number {
+  const milliseconds = parseBaileysNumber(timestampMs);
+  return milliseconds !== undefined ? Math.floor(milliseconds / 1000) : toUnixSeconds(fallback);
 }
 
 /**

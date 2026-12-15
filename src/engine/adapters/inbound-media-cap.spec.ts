@@ -112,6 +112,14 @@ describe('inbound media cap', () => {
     it('reads a Long-like { toNumber() }', () => {
       expect(coerceDeclaredSize({ toNumber: () => 5000 })).toBe(5000);
     });
+    it('reads a plain serialized { low, high, unsigned } Long object', () => {
+      expect(coerceDeclaredSize({ low: 60_000_000, high: 0, unsigned: true })).toBe(60_000_000);
+      // Unsigned > 2^31 - 1 (negative low bits).
+      expect(coerceDeclaredSize({ low: -1_294_967_296, high: 0, unsigned: true })).toBe(3_000_000_000);
+      // Unsigned > 2^32 (non-zero high bits): 1 * 2^32 + 1024.
+      expect(coerceDeclaredSize({ low: 1024, high: 1, unsigned: true })).toBe(0x100000000 + 1024);
+      expect(coerceDeclaredSize({ low: NaN, high: 0, unsigned: true })).toBe(0);
+    });
     it('parses a numeric string', () => {
       expect(coerceDeclaredSize('4096')).toBe(4096);
     });

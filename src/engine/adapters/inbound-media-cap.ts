@@ -189,9 +189,18 @@ export function ingestMediaBudgetBytes(perItemMaxBytes: number): number {
  */
 export function coerceDeclaredSize(value: unknown): number {
   if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
-  if (value && typeof (value as { toNumber?: () => number }).toNumber === 'function') {
-    const n = (value as { toNumber: () => number }).toNumber();
-    return Number.isFinite(n) ? n : 0;
+  if (value && typeof value === 'object') {
+    const record = value as { toNumber?: unknown; low?: unknown; high?: unknown; unsigned?: unknown };
+    if (typeof record.toNumber === 'function') {
+      const n = (record as { toNumber: () => number }).toNumber();
+      return Number.isFinite(n) ? n : 0;
+    }
+    if (typeof record.low === 'number' && typeof record.high === 'number') {
+      if (!Number.isFinite(record.low) || !Number.isFinite(record.high)) return 0;
+      const high = record.unsigned ? record.high >>> 0 : record.high | 0;
+      const n = high * 0x100000000 + (record.low >>> 0);
+      return Number.isFinite(n) ? n : 0;
+    }
   }
   const n = Number(value);
   return Number.isFinite(n) ? n : 0;

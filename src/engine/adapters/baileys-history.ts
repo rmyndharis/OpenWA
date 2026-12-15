@@ -76,6 +76,37 @@ export type BaileysTimestamp =
   number | string | { toNumber(): number } | { low: number; high: number; unsigned?: boolean } | null | undefined;
 
 /**
+ * Coerce a Baileys protobuf numeric value (`number`, decimal `string`, `Long` with `.toNumber()`,
+ * or plain serialized `{ low, high, unsigned }` object) to a finite JS number, or `undefined` if
+ * absent or unusable.
+ */
+export function parseBaileysNumber(value: unknown): number | undefined {
+  if (value == null) return undefined;
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : undefined;
+  }
+  if (typeof value === 'string') {
+    if (value.trim() === '') return undefined;
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
+  if (typeof value === 'object') {
+    const record = value as { toNumber?: unknown; low?: unknown; high?: unknown; unsigned?: unknown };
+    if (typeof record.toNumber === 'function') {
+      const converted = (record as { toNumber(): number }).toNumber();
+      return Number.isFinite(converted) ? converted : undefined;
+    }
+    if (typeof record.low === 'number' && typeof record.high === 'number') {
+      if (!Number.isFinite(record.low) || !Number.isFinite(record.high)) return undefined;
+      const high = record.unsigned ? record.high >>> 0 : record.high | 0;
+      const converted = high * TWO_PWR_32 + (record.low >>> 0);
+      return Number.isFinite(converted) ? converted : undefined;
+    }
+  }
+  return undefined;
+}
+
+/**
  * Normalize a Baileys timestamp (`number`, decimal `string`, `Long`, or plain `{ low, high, unsigned }`
  * object from a JSON/BufferJSON round-trip) to unix seconds.
  *
@@ -84,31 +115,9 @@ export type BaileysTimestamp =
  * absent or unusable value falls back to `fallback` when provided, or current unix seconds otherwise.
  */
 export function toUnixSeconds(ts: BaileysTimestamp, fallback?: number): number {
-  const defaultValue = (): number => (fallback !== undefined ? fallback : Math.floor(Date.now() / 1000));
-  if (ts == null) {
-    return defaultValue();
-  }
-  if (typeof ts === 'number') {
-    return Number.isFinite(ts) ? ts : defaultValue();
-  }
-  if (typeof ts === 'string') {
-    if (ts.trim() === '') return defaultValue();
-    const parsed = Number(ts);
-    return Number.isFinite(parsed) ? parsed : defaultValue();
-  }
-  if (typeof ts === 'object') {
-    if ('toNumber' in ts && typeof ts.toNumber === 'function') {
-      const converted = ts.toNumber();
-      return Number.isFinite(converted) ? converted : defaultValue();
-    }
-    if ('low' in ts && 'high' in ts && typeof ts.low === 'number' && typeof ts.high === 'number') {
-      if (!Number.isFinite(ts.low) || !Number.isFinite(ts.high)) return defaultValue();
-      const high = ts.unsigned ? ts.high >>> 0 : ts.high | 0;
-      const converted = high * TWO_PWR_32 + (ts.low >>> 0);
-      return Number.isFinite(converted) ? converted : defaultValue();
-    }
-  }
-  return defaultValue();
+  const parsed = parseBaileysNumber(ts);
+  if (parsed !== undefined) return parsed;
+  return fallback !== undefined ? fallback : Math.floor(Date.now() / 1000);
 }
 
 /**
