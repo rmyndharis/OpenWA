@@ -49,6 +49,8 @@ export function hostPinnedElsewhere(profile: string, env: NodeJS.ProcessEnv = pr
   return key !== undefined && isEnvPinned(key) && !namesBundledContainer(profile, env[key]);
 }
 
+const nonBlank = (value?: string): string | undefined => (value?.trim() ? value : undefined);
+
 function dataTargetsBuiltinPostgres(read: (key: string) => string | undefined): boolean {
   if (read('DATABASE_TYPE') !== 'postgres') return false;
   const dbHost = read('DATABASE_HOST')?.trim();
@@ -562,8 +564,8 @@ export class DockerService implements OnModuleInit {
         env: [
           // Prefer the canonical names the app/dashboard use; fall back to the legacy ones, then the
           // built-in default, so the bundled MinIO and the app share credentials.
-          `MINIO_ROOT_USER=${nextBoot('S3_ACCESS_KEY_ID') || nextBoot('S3_ACCESS_KEY') || 'minioadmin'}`,
-          `MINIO_ROOT_PASSWORD=${nextBoot('S3_SECRET_ACCESS_KEY') || nextBoot('S3_SECRET_KEY') || 'minioadmin'}`,
+          `MINIO_ROOT_USER=${nonBlank(nextBoot('S3_ACCESS_KEY_ID')) || nonBlank(nextBoot('S3_ACCESS_KEY')) || 'minioadmin'}`,
+          `MINIO_ROOT_PASSWORD=${nonBlank(nextBoot('S3_SECRET_ACCESS_KEY')) || nonBlank(nextBoot('S3_SECRET_KEY')) || 'minioadmin'}`,
         ],
         volumes: [{ name: 'openwa_minio-data', path: '/data' }],
         healthcheck: {

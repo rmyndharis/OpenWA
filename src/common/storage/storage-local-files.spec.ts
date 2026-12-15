@@ -426,17 +426,29 @@ describe('local storage file operations symlink containment', () => {
         .mockRejectedValueOnce(eio);
       await expect(putLocalFile(root, 'sub/nested.bin', Buffer.from('x'))).rejects.toBe(eio);
 
-      jest.spyOn(fs.promises, 'writeFile').mockRejectedValueOnce(eio);
+      jest.spyOn(fs.promises, 'open').mockRejectedValueOnce(eio);
       await expect(putLocalFile(root, 'write-fail.bin', Buffer.from('x'))).rejects.toBe(eio);
     });
 
-    it('preserves an existing file intact and cleans up temp files on write or rename failure', async () => {
+    it('preserves an existing file intact and cleans up partial temp files on write or rename failure', async () => {
       const target = path.join(root, 'existing.bin');
       fs.writeFileSync(target, 'original-content');
 
       const writeErr = Object.assign(new Error('ENOSPC: no space left'), { code: 'ENOSPC' });
-      jest.spyOn(fs.promises, 'writeFile').mockRejectedValueOnce(writeErr);
+      const realOpen = fs.promises.open.bind(fs.promises);
+      let openedTmpPath = '';
+      let closeSpy: jest.SpyInstance | undefined;
+      jest.spyOn(fs.promises, 'open').mockImplementationOnce(async (filePath, flags, mode) => {
+        openedTmpPath = String(filePath);
+        const handle = await realOpen(filePath, flags, mode);
+        closeSpy = jest.spyOn(handle, 'close');
+        jest.spyOn(handle, 'writeFile').mockRejectedValueOnce(writeErr);
+        return handle;
+      });
       await expect(putLocalFile(root, 'existing.bin', Buffer.from('replacement'))).rejects.toBe(writeErr);
+      expect(openedTmpPath).not.toBe('');
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+      expect(fs.existsSync(openedTmpPath)).toBe(false);
       expect(fs.readFileSync(target, 'utf8')).toBe('original-content');
       expect(fs.readdirSync(root)).toEqual(['existing.bin']);
 
@@ -465,13 +477,13 @@ describe('local storage file operations symlink containment', () => {
     });
 
     it('does not unlink a pre-existing temp file when O_EXCL fails with EEXIST', async () => {
-      const realWriteFile = fs.promises.writeFile.bind(fs.promises);
+      const realOpen = fs.promises.open.bind(fs.promises);
       let collidedTmpPath = '';
-      jest.spyOn(fs.promises, 'writeFile').mockImplementationOnce(async (target, data, options) => {
+      jest.spyOn(fs.promises, 'open').mockImplementationOnce(async (target, flags, mode) => {
         if (typeof target !== 'string') throw new Error('expected string temp path');
         collidedTmpPath = target;
         fs.writeFileSync(collidedTmpPath, 'other-writer-bytes');
-        return realWriteFile(target, data, options);
+        return realOpen(target, flags, mode);
       });
       const unlinkSpy = jest.spyOn(fs.promises, 'unlink');
 

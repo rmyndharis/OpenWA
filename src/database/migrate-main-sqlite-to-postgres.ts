@@ -4,6 +4,7 @@ import type { DataSourceOptions } from 'typeorm';
 import { DEFAULT_DATA_DIR } from '../config/configuration';
 import { postgresSchemaError } from '../config/env.validation';
 import { isSafeStorageKey } from '../common/utils/path-safety';
+import { containsNul } from '../common/validation/no-nul-character';
 import { loadCliEnv } from './load-cli-env';
 import { createMainDataSource, POSTGRES_MAIN_MIGRATIONS_TABLE } from './main-connection';
 import { postgresUtcExtra } from './postgres-utc';
@@ -186,16 +187,16 @@ function sanitizePgString(raw: unknown, maxLength?: number): string | null {
 }
 
 /**
- * Coerce a value to a PostgreSQL 32-bit signed integer within [-2147483648, 2147483647],
+ * Coerce a value to a PostgreSQL 32-bit signed integer within [min, 2147483647],
  * returning `fallback` for nullish, non-numeric, fractional, or out-of-range values.
  */
-function coercePgInt32<T extends number | null>(raw: unknown, fallback: T): number | T {
+function coercePgInt32<T extends number | null>(raw: unknown, fallback: T, min = PG_INT32_MIN): number | T {
   if (raw === null || raw === undefined || typeof raw === 'boolean') return fallback;
   let num: number;
   if (typeof raw === 'number') {
     num = raw;
   } else if (typeof raw === 'bigint') {
-    if (raw < BigInt(PG_INT32_MIN) || raw > BigInt(PG_INT32_MAX)) return fallback;
+    if (raw < BigInt(min) || raw > BigInt(PG_INT32_MAX)) return fallback;
     num = Number(raw);
   } else if (typeof raw === 'string') {
     const trimmed = raw.trim();
@@ -204,10 +205,16 @@ function coercePgInt32<T extends number | null>(raw: unknown, fallback: T): numb
   } else {
     return fallback;
   }
-  if (!Number.isFinite(num) || !Number.isInteger(num) || num < PG_INT32_MIN || num > PG_INT32_MAX) {
+  if (!Number.isFinite(num) || !Number.isInteger(num) || num < min || num > PG_INT32_MAX) {
     return fallback;
   }
   return num === 0 ? 0 : num;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value) as object | null;
+  return proto === Object.prototype || proto === null;
 }
 
 /**
@@ -257,11 +264,15 @@ export async function migrateMainSqliteToPostgres(
         const hasDeniedPermissions = cols.has('deniedPermissions');
         const rows = db.prepare(`SELECT * FROM "api_keys"`).iterate() as IterableIterator<Record<string, unknown>>;
         for (const row of rows) {
+          const id = sanitizePgString(row.id);
+          if (!id) {
+            warn('Skipping api_keys row: invalid or empty id');
+            recordOutcome(counts.apiKeys, false);
+            continue;
+          }
           const keyHash = validatePgIdentity(row.keyHash, 64);
           if (!keyHash) {
-            warn(
-              `Skipping api_keys row "${sanitizePgString(row.id) ?? '<unknown>'}": invalid keyHash (must be a non-empty string <= 64 chars without NUL)`,
-            );
+            warn(`Skipping api_keys row "${id}": invalid keyHash (must be a non-empty string <= 64 chars without NUL)`);
             recordOutcome(counts.apiKeys, false);
             continue;
           }
@@ -277,7 +288,7 @@ export async function migrateMainSqliteToPostgres(
              ON CONFLICT DO NOTHING
              RETURNING "id"`,
             [
-              sanitizePgString(row.id) ?? '',
+              id,
               sanitizePgString(row.name, 100) ?? '',
               keyHash,
               sanitizePgString(row.keyPrefix, 12) ?? '',
@@ -289,7 +300,7 @@ export async function migrateMainSqliteToPostgres(
               parseSqliteBoolean(row.isActive),
               parseSqliteUtcTimestamp(row.expiresAt),
               parseSqliteUtcTimestamp(row.lastUsedAt),
-              coercePgInt32(row.usageCount, 0),
+              coercePgInt32(row.usageCount, 0, 0),
               createdAt,
               updatedAt,
             ],
@@ -301,6 +312,12 @@ export async function migrateMainSqliteToPostgres(
       if (sqliteHasTable(db, 'audit_logs')) {
         const rows = db.prepare(`SELECT * FROM "audit_logs"`).iterate() as IterableIterator<Record<string, unknown>>;
         for (const row of rows) {
+          const id = sanitizePgString(row.id);
+          if (!id) {
+            warn('Skipping audit_logs row: invalid or empty id');
+            recordOutcome(counts.auditLogs, false);
+            continue;
+          }
           const createdAt = parseSqliteUtcTimestamp(row.createdAt) ?? new Date();
           const result = await target.query(
             `INSERT INTO "audit_logs" (
@@ -312,7 +329,7 @@ export async function migrateMainSqliteToPostgres(
              ON CONFLICT ("id") DO NOTHING
              RETURNING "id"`,
             [
-              sanitizePgString(row.id) ?? '',
+              id,
               sanitizePgString(row.action, 50) ?? '',
               sanitizePgString(row.severity ?? 'info', 10) || 'info',
               sanitizePgString(row.apiKeyId, 36),
@@ -343,14 +360,36 @@ export async function migrateMainSqliteToPostgres(
         }>;
         for (const row of rows) {
           const pluginId = validatePgIdentity(row.pluginId, 120);
-          const entryJson = typeof row.entryJson === 'string' ? sanitizePgString(row.entryJson) : null;
-          if (!pluginId || entryJson === null) {
+          if (!pluginId || typeof row.entryJson !== 'string') {
             warn(
               `Skipping plugin_registry row "${sanitizePgString(row.pluginId, 120) ?? '<unknown>'}": invalid pluginId or non-string entryJson`,
             );
             recordOutcome(counts.pluginRegistry, false);
             continue;
           }
+          let parsedEntry: unknown;
+          try {
+            parsedEntry = JSON.parse(row.entryJson);
+          } catch (error) {
+            warn(
+              `Skipping plugin_registry row "${pluginId}": invalid entryJson (${
+                error instanceof Error ? error.message : String(error)
+              })`,
+            );
+            recordOutcome(counts.pluginRegistry, false);
+            continue;
+          }
+          if (!isPlainObject(parsedEntry)) {
+            warn(`Skipping plugin_registry row "${pluginId}": entryJson must be a JSON object`);
+            recordOutcome(counts.pluginRegistry, false);
+            continue;
+          }
+          if (containsNul(parsedEntry)) {
+            warn(`Skipping plugin_registry row "${pluginId}": entryJson contains NUL characters`);
+            recordOutcome(counts.pluginRegistry, false);
+            continue;
+          }
+          const entryJson = JSON.stringify(parsedEntry);
           const updatedAt = parseSqliteUtcTimestamp(row.updatedAt) ?? new Date();
           const result = await target.query(
             `INSERT INTO "plugin_registry" ("pluginId", "entryJson", "updatedAt")
@@ -376,7 +415,8 @@ export async function migrateMainSqliteToPostgres(
         for (const row of rows) {
           const pluginId = validatePgIdentity(row.pluginId, 120);
           const storageKey = validatePgIdentity(row.storageKey, 255);
-          const valueJson = typeof row.valueJson === 'string' ? sanitizePgString(row.valueJson) : null;
+          const rawValueJson = typeof row.valueJson === 'string' ? row.valueJson : null;
+          const valueJson = rawValueJson !== null ? sanitizePgString(rawValueJson) : null;
           if (!pluginId || !storageKey || valueJson === null) {
             warn(
               `Skipping plugin_kv row (plugin="${sanitizePgString(row.pluginId, 120) ?? '<unknown>'}", key="${
@@ -387,8 +427,9 @@ export async function migrateMainSqliteToPostgres(
             continue;
           }
           const updatedAt = parseSqliteUtcTimestamp(row.updatedAt) ?? new Date();
-          const computedByteSize = coercePgInt32(Buffer.byteLength(valueJson, 'utf8'), 0);
-          const byteSize = coercePgInt32(row.byteSize, computedByteSize);
+          const computedByteSize = Math.min(Buffer.byteLength(valueJson, 'utf8'), PG_INT32_MAX);
+          const valueHadNulStripped = rawValueJson !== valueJson;
+          const byteSize = valueHadNulStripped ? computedByteSize : coercePgInt32(row.byteSize, computedByteSize, 0);
           const result = await target.query(
             `INSERT INTO "plugin_kv" ("pluginId", "storageKey", "valueJson", "byteSize", "updatedAt")
              VALUES ($1, $2, $3, $4, $5)
@@ -417,8 +458,10 @@ export async function migrateMainSqliteToPostgres(
         if (!Array.isArray(parsed)) {
           warn(`Skipping ${registryPath}: expected a JSON array`);
         } else {
-          for (const entry of parsed as Array<Record<string, unknown>>) {
-            if (!entry || typeof entry !== 'object') {
+          for (const entry of parsed as unknown[]) {
+            if (!isPlainObject(entry)) {
+              warn(`Skipping plugin registry entry in ${registryPath}: expected a JSON object`);
+              recordOutcome(counts.pluginRegistry, false);
               continue;
             }
             const pluginId = validatePgIdentity(entry.id, 120);
@@ -429,10 +472,15 @@ export async function migrateMainSqliteToPostgres(
               recordOutcome(counts.pluginRegistry, false);
               continue;
             }
+            if (containsNul(entry)) {
+              warn(`Skipping plugin registry entry "${pluginId}" in ${registryPath}: contains NUL characters`);
+              recordOutcome(counts.pluginRegistry, false);
+              continue;
+            }
             let entryJson: string | null = null;
             try {
               const serialized = JSON.stringify(entry);
-              entryJson = typeof serialized === 'string' ? sanitizePgString(serialized) : null;
+              entryJson = typeof serialized === 'string' ? serialized : null;
             } catch (error) {
               warn(
                 `Could not serialize plugin registry entry "${pluginId}" in ${registryPath}: ${
@@ -539,7 +587,7 @@ export async function migrateMainSqliteToPostgres(
           warn(`Skipping plugin KV file ${filePath} (key "${storageKey}"): invalid valueJson`);
           continue;
         }
-        const byteSize = coercePgInt32(Buffer.byteLength(valueJson, 'utf8'), 0);
+        const byteSize = Math.min(Buffer.byteLength(valueJson, 'utf8'), PG_INT32_MAX);
         try {
           const result = await target.query(
             `INSERT INTO "plugin_kv" ("pluginId", "storageKey", "valueJson", "byteSize", "updatedAt")

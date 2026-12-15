@@ -1778,4 +1778,43 @@ describe('DockerService service-label lookup and call timeouts', () => {
       await expect(p).resolves.toBe(false);
     }
   });
+
+  it('ignores whitespace-only canonical S3 keys in getContainerSpec("minio") and falls back to legacy keys or defaults', () => {
+    const keys = ['S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY', 'S3_ACCESS_KEY', 'S3_SECRET_KEY'] as const;
+    const saved = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+    try {
+      process.env.S3_ACCESS_KEY_ID = '   ';
+      process.env.S3_SECRET_ACCESS_KEY = '\t  ';
+      process.env.S3_ACCESS_KEY = 'legacy-user';
+      process.env.S3_SECRET_KEY = 'legacy-pass';
+      recordPinnedEnvKeys({
+        S3_ACCESS_KEY_ID: '   ',
+        S3_SECRET_ACCESS_KEY: '\t  ',
+        S3_ACCESS_KEY: 'legacy-user',
+        S3_SECRET_KEY: 'legacy-pass',
+      });
+      const service = new DockerService();
+      const getSpec = (profile: string): { env?: string[] } | null =>
+        (service as unknown as { getContainerSpec(p: string): { env?: string[] } | null }).getContainerSpec(profile);
+      const specWithLegacy = getSpec('minio');
+      expect(specWithLegacy?.env).toEqual(['MINIO_ROOT_USER=legacy-user', 'MINIO_ROOT_PASSWORD=legacy-pass']);
+
+      process.env.S3_ACCESS_KEY = '  ';
+      process.env.S3_SECRET_KEY = '  ';
+      recordPinnedEnvKeys({
+        S3_ACCESS_KEY_ID: '   ',
+        S3_SECRET_ACCESS_KEY: '\t  ',
+        S3_ACCESS_KEY: '  ',
+        S3_SECRET_KEY: '  ',
+      });
+      const specWithDefault = getSpec('minio');
+      expect(specWithDefault?.env).toEqual(['MINIO_ROOT_USER=minioadmin', 'MINIO_ROOT_PASSWORD=minioadmin']);
+    } finally {
+      for (const key of keys) {
+        if (saved[key] === undefined) delete process.env[key];
+        else process.env[key] = saved[key];
+      }
+      recordPinnedEnvKeys({});
+    }
+  });
 });

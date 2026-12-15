@@ -603,7 +603,7 @@ describe('migrateMainSqliteToPostgres', () => {
         INSERT INTO "plugin_registry" ("pluginId", "entryJson", "updatedAt") VALUES
           ('${'p'.repeat(121)}', '{"id":"too-long"}', '2026-01-01 00:00:00'),
           ('null-entry-plugin', NULL, '2026-01-01 00:00:00'),
-          ('sql-valid-plugin', '{"id":"sql-valid-plugin","note":"a' || char(0) || 'b"}', '2026-01-01 00:00:00');
+          ('sql-valid-plugin', '{"id":"sql-valid-plugin","note":"ok"}', '2026-01-01 00:00:00');
 
         INSERT INTO "plugin_kv" ("pluginId", "storageKey", "valueJson", "byteSize", "updatedAt") VALUES
           ('sql-valid-plugin', '${'k'.repeat(256)}', '{"v":1}', 7, '2026-01-01 00:00:00'),
@@ -681,7 +681,7 @@ describe('migrateMainSqliteToPostgres', () => {
     expect(pg.auditLogs.get('audit-ok-status')?.statusCode).toBe(204);
 
     // SQLite plugin_registry & plugin_kv sanitized and bad byteSize fell back to computed byte length.
-    expect(pg.pluginRegistry.get('sql-valid-plugin')?.entryJson).toBe('{"id":"sql-valid-plugin","note":"ab"}');
+    expect(pg.pluginRegistry.get('sql-valid-plugin')?.entryJson).toBe('{"id":"sql-valid-plugin","note":"ok"}');
     expect(pg.pluginKv.get('sql-valid-plugin\u0000good-key')).toMatchObject({
       valueJson: '{"x":"ok"}',
       byteSize: Buffer.byteLength('{"x":"ok"}', 'utf8'),
@@ -692,6 +692,129 @@ describe('migrateMainSqliteToPostgres', () => {
     expect(pg.pluginKv.has('surviving-kv-plugin\u0000z-surviving-kv')).toBe(true);
     expect(pg.pluginKv.has(`${'d'.repeat(121)}\u0000ignored-key`)).toBe(false);
     expect(warns.length).toBeGreaterThanOrEqual(8);
+  });
+
+  it('rejects malformed/NUL plugin_registry rows, empty api_keys/audit_logs ids, and negative or stale byteSize/usageCount', async () => {
+    const db = openSqliteWrite(sqlitePath);
+    try {
+      db.exec(`
+        CREATE TABLE "api_keys" (
+          "id" varchar,
+          "name" varchar(100) NOT NULL,
+          "keyHash" varchar(64) NOT NULL,
+          "keyPrefix" varchar(12) NOT NULL,
+          "role" varchar(20) NOT NULL DEFAULT ('operator'),
+          "isActive" boolean NOT NULL DEFAULT (1),
+          "usageCount" integer,
+          "createdAt" datetime,
+          "updatedAt" datetime
+        );
+        CREATE TABLE "audit_logs" (
+          "id" varchar,
+          "action" varchar(50) NOT NULL,
+          "severity" varchar(10) NOT NULL DEFAULT ('info'),
+          "statusCode" integer,
+          "createdAt" datetime
+        );
+        CREATE TABLE "plugin_registry" (
+          "pluginId" varchar(120) PRIMARY KEY NOT NULL,
+          "entryJson" text,
+          "updatedAt" datetime
+        );
+        CREATE TABLE "plugin_kv" (
+          "pluginId" varchar(120) NOT NULL,
+          "storageKey" varchar(255) NOT NULL,
+          "valueJson" text,
+          "byteSize" integer,
+          "updatedAt" datetime,
+          PRIMARY KEY ("pluginId", "storageKey")
+        );
+      `);
+      db.exec(`
+        INSERT INTO "api_keys" ("id", "name", "keyHash", "keyPrefix", "role", "isActive", "usageCount", "createdAt", "updatedAt") VALUES
+          ('', 'Empty ID', '${'a'.repeat(64)}', 'owa_k1_00001', 'operator', 1, 1, '2026-01-01 00:00:00', '2026-01-01 00:00:00'),
+          (NULL, 'Null ID', '${'b'.repeat(64)}', 'owa_k1_00002', 'operator', 1, 1, '2026-01-01 00:00:00', '2026-01-01 00:00:00'),
+          (char(0) || char(0), 'All NUL ID', '${'c'.repeat(64)}', 'owa_k1_00003', 'operator', 1, 1, '2026-01-01 00:00:00', '2026-01-01 00:00:00'),
+          ('key-neg-usage', 'Neg Usage', '${'d'.repeat(64)}', 'owa_k1_00004', 'operator', 1, -15, '2026-01-01 00:00:00', '2026-01-01 00:00:00'),
+          ('key-neg-str-usage', 'Neg Str Usage', '${'e'.repeat(64)}', 'owa_k1_00005', 'operator', 1, '-7', '2026-01-01 00:00:00', '2026-01-01 00:00:00'),
+          ('key-zero-usage', 'Zero Usage', '${'f'.repeat(64)}', 'owa_k1_00006', 'operator', 1, 0, '2026-01-01 00:00:00', '2026-01-01 00:00:00');
+
+        INSERT INTO "audit_logs" ("id", "action", "severity", "statusCode", "createdAt") VALUES
+          ('', 'empty_id', 'info', 200, '2026-01-01 00:00:00'),
+          (NULL, 'null_id', 'info', 200, '2026-01-01 00:00:00'),
+          (char(0), 'nul_id', 'info', 200, '2026-01-01 00:00:00'),
+          ('audit-good', 'ok', 'info', 200, '2026-01-01 00:00:00');
+
+        INSERT INTO "plugin_registry" ("pluginId", "entryJson", "updatedAt") VALUES
+          ('sql-bad-json', '{not-json', '2026-01-01 00:00:00'),
+          ('sql-raw-nul', '{"id":"sql-raw-nul","v":"a' || char(0) || 'b"}', '2026-01-01 00:00:00'),
+          ('sql-escaped-nul', '{"id":"sql-escaped-nul","config":{"tok":"a\\u0000b"}}', '2026-01-01 00:00:00'),
+          ('sql-array-json', '["not","an","object"]', '2026-01-01 00:00:00'),
+          ('sql-primitive-json', '"just-a-string"', '2026-01-01 00:00:00'),
+          ('sql-null-json', 'null', '2026-01-01 00:00:00'),
+          ('sql-clean-plugin', '{"id":"sql-clean-plugin","enabled":true}', '2026-01-01 00:00:00');
+
+        INSERT INTO "plugin_kv" ("pluginId", "storageKey", "valueJson", "byteSize", "updatedAt") VALUES
+          ('sql-clean-plugin', 'neg-size', '{"k":1}', -50, '2026-01-01 00:00:00'),
+          ('sql-clean-plugin', 'nul-stripped', '{"v":"ab' || char(0) || 'cd"}', 999, '2026-01-01 00:00:00'),
+          ('sql-clean-plugin', 'valid-size', '{"k":2}', 7, '2026-01-01 00:00:00');
+      `);
+    } finally {
+      db.close();
+    }
+
+    const pluginsDir = path.join(dataDir, 'plugins');
+    fs.mkdirSync(pluginsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(pluginsDir, 'registry.json'),
+      JSON.stringify([
+        null,
+        'primitive-entry',
+        ['array-entry'],
+        { id: 'file-nul-config', config: { secret: 'bad\u0000val' } },
+        { id: 'file-nul-key', config: { 'bad\u0000key': 'v' } },
+        { id: 'file-clean-plugin', config: { ok: true } },
+      ]),
+    );
+
+    const pg = createFakePostgresTarget();
+    const warns: string[] = [];
+    const counts = await migrateMainSqliteToPostgres({
+      sqlitePath,
+      dataDir,
+      target: pg.target,
+      log: () => undefined,
+      warn: msg => warns.push(msg),
+    });
+
+    expect(counts).toEqual({
+      apiKeys: { read: 6, inserted: 3, skipped: 3 },
+      auditLogs: { read: 4, inserted: 1, skipped: 3 },
+      pluginRegistry: { read: 13, inserted: 2, skipped: 11 },
+      pluginKv: { read: 3, inserted: 3, skipped: 0 },
+    });
+
+    // Empty/null/all-NUL ids skipped; negative usageCount clamped to 0.
+    expect(pg.apiKeys.has('')).toBe(false);
+    expect(pg.apiKeys.get('key-neg-usage')?.usageCount).toBe(0);
+    expect(pg.apiKeys.get('key-neg-str-usage')?.usageCount).toBe(0);
+    expect(pg.apiKeys.get('key-zero-usage')?.usageCount).toBe(0);
+    expect(pg.auditLogs.has('')).toBe(false);
+    expect(pg.auditLogs.has('audit-good')).toBe(true);
+
+    // Only clean object registry rows migrated from SQLite and registry.json.
+    expect(Array.from(pg.pluginRegistry.keys()).sort()).toEqual(['file-clean-plugin', 'sql-clean-plugin']);
+
+    // Negative byteSize and NUL-stripped valueJson both recomputed from sanitized UTF-8 byte length.
+    expect(pg.pluginKv.get('sql-clean-plugin\u0000neg-size')?.byteSize).toBe(Buffer.byteLength('{"k":1}', 'utf8'));
+    expect(pg.pluginKv.get('sql-clean-plugin\u0000nul-stripped')).toMatchObject({
+      valueJson: '{"v":"abcd"}',
+      byteSize: Buffer.byteLength('{"v":"abcd"}', 'utf8'),
+    });
+    expect(pg.pluginKv.get('sql-clean-plugin\u0000valid-size')?.byteSize).toBe(7);
+    expect(warns.some(w => w.includes('NUL'))).toBe(true);
+    expect(warns.some(w => w.includes('api_keys'))).toBe(true);
+    expect(warns.some(w => w.includes('audit_logs'))).toBe(true);
   });
 });
 

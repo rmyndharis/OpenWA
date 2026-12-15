@@ -29,7 +29,7 @@ export const DEFAULT_REDIS_CONNECT_TIMEOUT_MS = 5000;
  */
 export function redisConnectionOptions(): RedisConnectionOptions {
   return {
-    host: process.env.REDIS_HOST || 'localhost',
+    host: process.env.REDIS_HOST?.trim() || 'localhost',
     port: parseInt(process.env.REDIS_PORT || '6379', 10),
     username: process.env.REDIS_USERNAME,
     password: process.env.REDIS_PASSWORD,

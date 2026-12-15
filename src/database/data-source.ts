@@ -91,9 +91,9 @@ export function buildPostgresDataSourceOptions(env: NodeJS.ProcessEnv = process.
   return {
     type: 'postgres',
     schema,
-    host: env.DATABASE_HOST || 'localhost',
+    host: env.DATABASE_HOST?.trim() || 'localhost',
     port: parseInt(env.DATABASE_PORT || '5432', 10),
-    username: env.DATABASE_USERNAME,
+    username: env.DATABASE_USERNAME?.trim() || undefined,
     password: env.DATABASE_PASSWORD,
     database: env.DATABASE_NAME?.trim() || 'openwa',
     entities: dataEntities,
