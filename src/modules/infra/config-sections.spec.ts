@@ -614,6 +614,109 @@ describe('External S3 field trimming', () => {
     expect(saved.S3_ENDPOINT).toBeUndefined();
     expect(saved.S3_BUCKET).toBe('prod-bucket');
   });
+
+  it('ignores whitespace-only canonical S3 credentials in built-in MinIO so legacy keys or defaults apply', () => {
+    const existingWithBlankCanonical = {
+      STORAGE_TYPE: 's3',
+      MINIO_BUILTIN: 'true',
+      S3_ENDPOINT: 'http://minio:9000',
+      S3_ACCESS_KEY_ID: '   ',
+      S3_SECRET_ACCESS_KEY: '  \t ',
+      S3_ACCESS_KEY: 'LegacyMinioKey',
+      S3_SECRET_KEY: 'LegacyMinioSecret',
+    };
+    const ctxLegacy = context();
+    applyStorageSection({ type: 's3', builtIn: true }, existingWithBlankCanonical, ctxLegacy);
+
+    const savedLegacy = savedValues(existingWithBlankCanonical, ctxLegacy);
+    expect(savedLegacy.S3_ACCESS_KEY_ID).toBe('LegacyMinioKey');
+    expect(savedLegacy.S3_SECRET_ACCESS_KEY).toBe('LegacyMinioSecret');
+
+    const existingAllBlank = {
+      STORAGE_TYPE: 's3',
+      MINIO_BUILTIN: 'true',
+      S3_ENDPOINT: 'http://minio:9000',
+      S3_ACCESS_KEY_ID: '   ',
+      S3_SECRET_ACCESS_KEY: '   ',
+      S3_ACCESS_KEY: '   ',
+      S3_SECRET_KEY: '   ',
+    };
+    const ctxDefault = context();
+    applyStorageSection({ type: 's3', builtIn: true }, existingAllBlank, ctxDefault);
+
+    const savedDefault = savedValues(existingAllBlank, ctxDefault);
+    expect(savedDefault.S3_ACCESS_KEY_ID).toBe('minioadmin');
+    expect(savedDefault.S3_SECRET_ACCESS_KEY).toBe('minioadmin');
+
+    const existingPaddedSecret = {
+      STORAGE_TYPE: 's3',
+      MINIO_BUILTIN: 'true',
+      S3_ENDPOINT: 'http://minio:9000',
+      S3_ACCESS_KEY_ID: '  CustomKey  ',
+      S3_SECRET_ACCESS_KEY: '  CustomSecret  ',
+    };
+    const ctxVerbatim = context();
+    applyStorageSection({ type: 's3', builtIn: true }, existingPaddedSecret, ctxVerbatim);
+
+    const savedVerbatim = savedValues(existingPaddedSecret, ctxVerbatim);
+    expect(savedVerbatim.S3_ACCESS_KEY_ID).toBe('  CustomKey  ');
+    expect(savedVerbatim.S3_SECRET_ACCESS_KEY).toBe('  CustomSecret  ');
+  });
+
+  it('treats whitespace-only external S3 credentials as unset while preserving non-blank secrets verbatim', () => {
+    const bundled = {
+      STORAGE_TYPE: 's3',
+      MINIO_BUILTIN: 'true',
+      S3_ENDPOINT: 'http://minio:9000',
+      S3_ACCESS_KEY_ID: 'minioadmin',
+      S3_SECRET_ACCESS_KEY: 'minioadmin',
+    };
+    const ctxSwitch = context();
+    applyStorageSection(
+      {
+        type: 's3',
+        builtIn: false,
+        s3Endpoint: 'https://s3.external.example',
+        s3AccessKey: '   ',
+        s3SecretKey: '   ',
+      },
+      bundled,
+      ctxSwitch,
+    );
+    const savedSwitch = savedValues(bundled, ctxSwitch);
+    expect(savedSwitch.S3_ACCESS_KEY_ID).toBeUndefined();
+    expect(savedSwitch.S3_SECRET_ACCESS_KEY).toBeUndefined();
+
+    const ctxKeep = context();
+    applyStorageSection(
+      {
+        type: 's3',
+        builtIn: false,
+        s3AccessKey: '   ',
+        s3SecretKey: '\t ',
+      },
+      existing,
+      ctxKeep,
+    );
+    const savedKeep = savedValues(existing, ctxKeep);
+    expect(savedKeep.S3_ACCESS_KEY_ID).toBe('StoredKey123456');
+    expect(savedKeep.S3_SECRET_ACCESS_KEY).toBe('StoredSecret1234567890');
+
+    const ctxVerbatim = context();
+    applyStorageSection(
+      {
+        type: 's3',
+        builtIn: false,
+        s3AccessKey: '  ExternalKey  ',
+        s3SecretKey: '  ExternalSecret  ',
+      },
+      existing,
+      ctxVerbatim,
+    );
+    const savedVerbatim = savedValues(existing, ctxVerbatim);
+    expect(savedVerbatim.S3_ACCESS_KEY_ID).toBe('  ExternalKey  ');
+    expect(savedVerbatim.S3_SECRET_ACCESS_KEY).toBe('  ExternalSecret  ');
+  });
 });
 
 describe('PostgreSQL pool size', () => {

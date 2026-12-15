@@ -56,6 +56,27 @@ describe('main CLI DataSource', () => {
     }
   });
 
+  it('trims padded MAIN_DATABASE_NAME and defaults whitespace-only values to ./data/main.sqlite', () => {
+    const previous = process.env.MAIN_DATABASE_NAME;
+    try {
+      process.env.MAIN_DATABASE_NAME = '   ';
+      jest.resetModules();
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const blankMod = require('./data-source-main') as typeof import('./data-source-main');
+      expect(String(blankMod.default.options.database)).toBe('./data/main.sqlite');
+
+      process.env.MAIN_DATABASE_NAME = '  /tmp/padded-main.sqlite  ';
+      jest.resetModules();
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const paddedMod = require('./data-source-main') as typeof import('./data-source-main');
+      expect(String(paddedMod.default.options.database)).toBe('/tmp/padded-main.sqlite');
+    } finally {
+      if (previous !== undefined) process.env.MAIN_DATABASE_NAME = previous;
+      else delete process.env.MAIN_DATABASE_NAME;
+      jest.resetModules();
+    }
+  });
+
   it('refuses to load when DATABASE_NAME resolves to the main DB file (CLI collision guard)', () => {
     // The migration CLI never runs ConfigModule's validate(), so the SQLite main/data collision
     // guard is applied at module load instead — a shared broken env must fail the CLI too, before
@@ -142,6 +163,30 @@ describe('main CLI DataSource', () => {
       expect(blankOverride.host).toBe('pg-data.internal');
       expect(blankOverride.username).toBe('data_user');
       expect(blankOverride.password).toBe('data-secret-password');
+
+      const paddedAndBlankDbNames = mod.buildPostgresMainDataSourceOptions({
+        MAIN_DATABASE_TYPE: 'postgres',
+        MAIN_DATABASE_NAME: '   ',
+        DATABASE_TYPE: 'postgres',
+        DATABASE_NAME: '  shared_pg_db  ',
+      }) as unknown as Record<string, unknown>;
+      expect(paddedAndBlankDbNames.database).toBe('shared_pg_db');
+
+      const paddedMainDbName = mod.buildPostgresMainDataSourceOptions({
+        MAIN_DATABASE_TYPE: 'postgres',
+        MAIN_DATABASE_NAME: '  dedicated_main  ',
+        DATABASE_TYPE: 'postgres',
+        DATABASE_NAME: 'shared_pg_db',
+      }) as unknown as Record<string, unknown>;
+      expect(paddedMainDbName.database).toBe('dedicated_main');
+
+      const bothBlankDbNames = mod.buildPostgresMainDataSourceOptions({
+        MAIN_DATABASE_TYPE: 'postgres',
+        MAIN_DATABASE_NAME: '   ',
+        DATABASE_TYPE: 'postgres',
+        DATABASE_NAME: '   ',
+      }) as unknown as Record<string, unknown>;
+      expect(bothBlankDbNames.database).toBe('openwa');
     } finally {
       for (const key of keys) {
         if (saved[key] !== undefined) process.env[key] = saved[key];

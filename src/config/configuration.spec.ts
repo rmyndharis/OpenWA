@@ -650,3 +650,57 @@ describe('configuration storage S3 field trimming', () => {
     expect(s3.endpoint).toBe('https://s3.example.com');
   });
 });
+
+describe('configuration database name and SQLite path trimming', () => {
+  const keys = ['DATABASE_TYPE', 'DATABASE_NAME', 'MAIN_DATABASE_NAME'] as const;
+  const saved: Record<string, string | undefined> = {};
+
+  beforeEach(() => {
+    for (const key of keys) {
+      saved[key] = process.env[key];
+      delete process.env[key];
+    }
+  });
+
+  afterEach(() => {
+    for (const key of keys) {
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key];
+    }
+  });
+
+  it('defaults SQLite paths when DATABASE_NAME or MAIN_DATABASE_NAME is unset or whitespace-only', () => {
+    expect(configuration().database.database).toBe('./data/main.sqlite');
+    expect(configuration().dataDatabase.database).toBe('./data/openwa.sqlite');
+
+    process.env.MAIN_DATABASE_NAME = '   ';
+    process.env.DATABASE_NAME = ' \t ';
+    expect(configuration().database.database).toBe('./data/main.sqlite');
+    expect(configuration().dataDatabase.database).toBe('./data/openwa.sqlite');
+  });
+
+  it('trims padded SQLite paths for MAIN_DATABASE_NAME and DATABASE_NAME', () => {
+    process.env.MAIN_DATABASE_NAME = '  ./data/custom-main.sqlite  ';
+    process.env.DATABASE_NAME = '  ./data/custom-data.sqlite  ';
+
+    expect(configuration().database.database).toBe('./data/custom-main.sqlite');
+    expect(configuration().dataDatabase.database).toBe('./data/custom-data.sqlite');
+  });
+
+  it('trims padded and ignores whitespace-only Postgres database names for main and data connections', () => {
+    process.env.DATABASE_TYPE = 'postgres';
+    process.env.MAIN_DATABASE_NAME = '   ';
+    process.env.DATABASE_NAME = '  shared_pg_db  ';
+
+    expect(configuration().database.name).toBe('shared_pg_db');
+    expect(configuration().dataDatabase.name).toBe('shared_pg_db');
+
+    process.env.MAIN_DATABASE_NAME = '  dedicated_main_db  ';
+    expect(configuration().database.name).toBe('dedicated_main_db');
+
+    process.env.MAIN_DATABASE_NAME = '   ';
+    process.env.DATABASE_NAME = '   ';
+    expect(configuration().database.name).toBe('openwa');
+    expect(configuration().dataDatabase.name).toBe('openwa');
+  });
+});

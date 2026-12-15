@@ -157,4 +157,38 @@ describe('PostgreSQL schema selection (POSTGRES_SCHEMA)', () => {
     // the migration connection must STILL never carry a statement_timeout
     expect(opts.extra?.statement_timeout).toBeUndefined();
   });
+
+  it('trims padded DATABASE_NAME and falls back to openwa when whitespace-only on Postgres', () => {
+    const padded = buildPostgresDataSourceOptions({ DATABASE_NAME: '  prod_db  ' }) as { database?: string };
+    const blank = buildPostgresDataSourceOptions({ DATABASE_NAME: '   ' }) as { database?: string };
+    expect(padded.database).toBe('prod_db');
+    expect(blank.database).toBe('openwa');
+  });
+});
+
+describe('SQLite DATABASE_NAME trimming', () => {
+  it('falls back to ./data/openwa.sqlite when DATABASE_NAME is whitespace-only and trims padded paths', () => {
+    const prevType = process.env.DATABASE_TYPE;
+    const prevName = process.env.DATABASE_NAME;
+    delete process.env.DATABASE_TYPE;
+    try {
+      process.env.DATABASE_NAME = '   ';
+      jest.resetModules();
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const blankMod = require('./data-source') as typeof import('./data-source');
+      expect(String(blankMod.default.options.database)).toBe('./data/openwa.sqlite');
+
+      process.env.DATABASE_NAME = '  /tmp/padded-data.sqlite  ';
+      jest.resetModules();
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const paddedMod = require('./data-source') as typeof import('./data-source');
+      expect(String(paddedMod.default.options.database)).toBe('/tmp/padded-data.sqlite');
+    } finally {
+      if (prevType !== undefined) process.env.DATABASE_TYPE = prevType;
+      else delete process.env.DATABASE_TYPE;
+      if (prevName !== undefined) process.env.DATABASE_NAME = prevName;
+      else delete process.env.DATABASE_NAME;
+      jest.resetModules();
+    }
+  });
 });

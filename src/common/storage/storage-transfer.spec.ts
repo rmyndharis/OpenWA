@@ -838,6 +838,10 @@ describe('streaming tar transfer avoids large heap buffering', () => {
     pack.entry({ name: '.fallback-sync-pending///' }, Buffer.from('marker-slashes'));
     pack.entry({ name: './.fallback-sync-pending/' }, Buffer.from('marker-dot-slash'));
     pack.entry({ name: '.FALLBACK-SYNC-PENDING' }, Buffer.from('marker-upper'));
+    pack.entry({ name: '.openwa-tmp-root123' }, Buffer.from('temp-root'));
+    pack.entry({ name: 'media/.openwa-tmp-nested456' }, Buffer.from('temp-nested'));
+    pack.entry({ name: 'media/.OPENWA-TMP-UPPER789' }, Buffer.from('temp-upper'));
+    pack.entry({ name: 'media/.openwa-tmp-dir/child.bin' }, Buffer.from('temp-dir'));
     pack.entry({ name: 'safe/ok.bin' }, Buffer.from('ok'));
     pack.finalize();
 
@@ -851,7 +855,7 @@ describe('streaming tar transfer avoids large heap buffering', () => {
         },
         logger as never,
       );
-      expect(result).toEqual({ imported: 1, failed: 7 });
+      expect(result).toEqual({ imported: 1, failed: 11 });
       expect([...imported.keys()]).toEqual(['safe/ok.bin']);
       // Only the single safe entry created a temp spill file.
       expect(writeStreamSpy).toHaveBeenCalledTimes(1);

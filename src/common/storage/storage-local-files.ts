@@ -63,8 +63,137 @@ function isEnoentOrEnotdir(error: unknown): boolean {
 
 const MAX_SYMLINK_DEPTH = 40;
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
-const LOCAL_TEMP_FILE_PREFIX = '.openwa-tmp-';
+export const LOCAL_TEMP_FILE_PREFIX = '.openwa-tmp-';
+export const DEFAULT_LOCAL_TEMP_SWEEP_MAX_AGE_MS = 60 * 60 * 1000;
+const DEFAULT_LOCAL_TEMP_SWEEP_MAX_DIRS = 10_000;
 const TEMP_WRITE_FLAGS = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW;
+
+/**
+ * Returns true if any path segment in `key` uses the internal atomic-write temp file prefix
+ * (`.openwa-tmp-`), matched case-insensitively for macOS/Windows filesystems.
+ */
+export function isReservedTempFileKey(key: string): boolean {
+  return key.split(/[/\\]+/).some(segment => segment.toLowerCase().startsWith(LOCAL_TEMP_FILE_PREFIX));
+}
+
+export interface LocalTempSweepOptions {
+  maxDirectories?: number;
+  shouldStop?: () => boolean;
+}
+
+/**
+ * Remove orphaned `.openwa-tmp-*` regular files left under `localPath` after an abrupt process kill.
+ * Walks iteratively without following symbolic links, leaves recent temp files intact so in-flight
+ * writes are never disturbed, and logs rather than throwing on filesystem errors.
+ */
+export async function sweepStaleLocalTempFiles(
+  localPath: string,
+  maxAgeMs = DEFAULT_LOCAL_TEMP_SWEEP_MAX_AGE_MS,
+  logger?: Pick<LoggerService, 'log' | 'warn'>,
+  options: LocalTempSweepOptions = {},
+): Promise<number> {
+  const effectiveMaxAgeMs = Number.isFinite(maxAgeMs) && maxAgeMs >= 0 ? maxAgeMs : DEFAULT_LOCAL_TEMP_SWEEP_MAX_AGE_MS;
+  const maxDirs =
+    options.maxDirectories !== undefined && Number.isFinite(options.maxDirectories) && options.maxDirectories > 0
+      ? options.maxDirectories
+      : DEFAULT_LOCAL_TEMP_SWEEP_MAX_DIRS;
+
+  let realRoot: string;
+  try {
+    realRoot = await fs.promises.realpath(localPath);
+  } catch (error) {
+    if (!isEnoentOrEnotdir(error)) {
+      logger?.warn('Local temp file sweep could not resolve storage root', {
+        localPath,
+        error: String(error),
+      });
+    }
+    return 0;
+  }
+
+  const cutoff = Date.now() - effectiveMaxAgeMs;
+  const queue: Array<{ dir: string; depth: number }> = [{ dir: realRoot, depth: 0 }];
+  let visitedDirs = 0;
+  let removed = 0;
+
+  while (queue.length > 0 && visitedDirs < maxDirs) {
+    if (options.shouldStop?.()) break;
+    const { dir, depth } = queue.shift()!;
+    if (depth >= LOCAL_TRAVERSAL_MAX_DEPTH) continue;
+
+    if (depth > 0) {
+      let dirStat: fs.Stats;
+      try {
+        dirStat = await fs.promises.lstat(dir);
+      } catch (error) {
+        if (!isEnoentOrEnotdir(error)) {
+          logger?.warn('Local temp file sweep could not stat directory', {
+            dir: path.relative(realRoot, dir) || '.',
+            error: String(error),
+          });
+        }
+        continue;
+      }
+      if (!dirStat.isDirectory()) continue;
+      let realDir: string;
+      try {
+        realDir = await fs.promises.realpath(dir);
+      } catch (error) {
+        if (!isEnoentOrEnotdir(error)) {
+          logger?.warn('Local temp file sweep could not resolve directory', {
+            dir: path.relative(realRoot, dir) || '.',
+            error: String(error),
+          });
+        }
+        continue;
+      }
+      if (!isPathWithin(realRoot, realDir)) continue;
+    }
+
+    visitedDirs++;
+    let entries: fs.Dirent[];
+    try {
+      entries = await fs.promises.readdir(dir, { withFileTypes: true });
+    } catch (error) {
+      if (isEnoentOrEnotdir(error)) continue;
+      logger?.warn('Local temp file sweep could not read directory', {
+        dir: path.relative(realRoot, dir) || '.',
+        error: String(error),
+      });
+      continue;
+    }
+
+    for (const entry of entries) {
+      if (options.shouldStop?.()) break;
+      if (entry.isSymbolicLink()) continue;
+      const target = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (depth === 0 && entry.name === LOST_AND_FOUND) continue;
+        queue.push({ dir: target, depth: depth + 1 });
+        continue;
+      }
+      if (!entry.isFile() || !isReservedTempFileKey(entry.name)) continue;
+
+      try {
+        const stat = await fs.promises.lstat(target);
+        if (!stat.isFile() || stat.mtimeMs > cutoff) continue;
+        await fs.promises.unlink(target);
+        removed++;
+      } catch (error) {
+        if (isEnoent(error)) continue;
+        logger?.warn('Failed to sweep stale local storage temp file', {
+          file: path.relative(realRoot, target),
+          error: String(error),
+        });
+      }
+    }
+  }
+
+  if (removed > 0) {
+    logger?.log(`Swept ${removed} stale local storage temp file(s)`);
+  }
+  return removed;
+}
 
 /**
  * Resolve a symlink target left-to-right the way POSIX does, following every existing
@@ -260,7 +389,7 @@ export async function* iterateLocalFiles(
 
     for (const entry of entries) {
       if (dir === '' && isReservedFallbackMarkerKey(entry.name)) continue;
-      if (entry.isFile() && entry.name.startsWith(LOCAL_TEMP_FILE_PREFIX)) continue;
+      if (entry.isFile() && isReservedTempFileKey(entry.name)) continue;
       // Keys use "/" on every host: the archive carries them verbatim, and a key with a backslash would
       // restore as a different file on another host.
       const relativePath = dir ? path.posix.join(dir, entry.name) : entry.name;
@@ -426,12 +555,16 @@ export async function putLocalFile(localPath: string, filePath: string, data: Bu
   await assertTargetNotSymlink(targetPath, filePath);
 
   const tmpPath = createTempSiblingPath(realParent);
+  let created = false;
   try {
     await fs.promises.writeFile(tmpPath, data, { mode: 0o600, flag: TEMP_WRITE_FLAGS });
+    created = true;
     await assertParentAndTargetSafe(realRoot, realParent, targetPath, filePath);
     await fs.promises.rename(tmpPath, targetPath);
   } catch (error) {
-    await fs.promises.unlink(tmpPath).catch(() => undefined);
+    if (created) {
+      await fs.promises.unlink(tmpPath).catch(() => undefined);
+    }
     throw error;
   }
 }
@@ -439,12 +572,14 @@ export async function putLocalFile(localPath: string, filePath: string, data: Bu
 export async function putLocalStream(localPath: string, filePath: string, stream: Readable): Promise<void> {
   let handle: fs.promises.FileHandle | undefined;
   let tmpPath: string | undefined;
+  let created = false;
   try {
     const { realRoot, realParent, targetPath } = await resolveLocalWriteTarget(localPath, filePath);
     await assertTargetNotSymlink(targetPath, filePath);
 
     tmpPath = createTempSiblingPath(realParent);
     handle = await fs.promises.open(tmpPath, TEMP_WRITE_FLAGS, 0o600);
+    created = true;
     await pipelinePromise(stream, handle.createWriteStream());
     await handle.close();
     handle = undefined;
@@ -457,7 +592,7 @@ export async function putLocalStream(localPath: string, filePath: string, stream
       await handle.close().catch(() => undefined);
       handle = undefined;
     }
-    if (tmpPath) {
+    if (created && tmpPath) {
       await fs.promises.unlink(tmpPath).catch(() => undefined);
     }
     throw error;

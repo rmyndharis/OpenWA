@@ -578,3 +578,51 @@ describe('StorageService local store on a volume whose lost+found it cannot read
     expect(listed).toEqual(['real.bin']);
   });
 });
+
+describe('StorageService reserved .openwa-tmp-* keys and boot sweep', () => {
+  let baseDir: string;
+  let localPath: string;
+  let service: StorageService;
+
+  beforeEach(() => {
+    ({ service, baseDir, localPath } = makeLocalService());
+  });
+
+  afterEach(async () => {
+    await service.onModuleDestroy();
+    fs.rmSync(baseDir, { recursive: true, force: true });
+  });
+
+  it.each([
+    '.openwa-tmp-0123456789abcdef',
+    'chat-media/.openwa-tmp-0123456789abcdef',
+    'chat-media/.OPENWA-TMP-ABCDEF',
+    'chat-media/.openwa-tmp-dir/file.bin',
+  ])('rejects reserved temp key %j across read, write, stream, and delete operations', async key => {
+    await expect(service.putFile(key, Buffer.from('x'))).rejects.toThrow(/unsafe storage key/);
+    await expect(service.putStream(key, Readable.from([Buffer.from('x')]), 1)).rejects.toThrow(/unsafe storage key/);
+    await expect(service.getFile(key)).rejects.toThrow(/unsafe storage key/);
+    await expect(service.openFile(key)).rejects.toThrow(/unsafe storage key/);
+    await expect(service.deleteFile(key)).rejects.toThrow(/unsafe storage key/);
+  });
+
+  it('sweeps stale .openwa-tmp-* files in onModuleInit while preserving fresh temp files and regular media', async () => {
+    const nested = path.join(localPath, 'chat-media', 'session-1');
+    fs.mkdirSync(nested, { recursive: true });
+    const staleTmp = path.join(nested, '.openwa-tmp-stale123');
+    const freshTmp = path.join(nested, '.openwa-tmp-fresh456');
+    const regularFile = path.join(nested, 'kept.bin');
+    fs.writeFileSync(staleTmp, 'stale');
+    fs.writeFileSync(freshTmp, 'fresh');
+    fs.writeFileSync(regularFile, 'kept');
+    const oldTime = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    fs.utimesSync(staleTmp, oldTime, oldTime);
+    fs.utimesSync(regularFile, oldTime, oldTime);
+
+    await service.onModuleInit();
+
+    expect(fs.existsSync(staleTmp)).toBe(false);
+    expect(fs.existsSync(freshTmp)).toBe(true);
+    expect(fs.existsSync(regularFile)).toBe(true);
+  });
+});

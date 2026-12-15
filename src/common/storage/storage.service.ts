@@ -28,14 +28,17 @@ import {
   isMissingObjectError,
 } from './storage-transfer';
 import {
+  DEFAULT_LOCAL_TEMP_SWEEP_MAX_AGE_MS,
   FALLBACK_SYNC_MARKER,
   isReservedFallbackMarkerKey,
+  isReservedTempFileKey,
   iterateLocalFiles,
   getLocalFile,
   openLocalFile,
   putLocalFile,
   putLocalStream,
   deleteLocalFile,
+  sweepStaleLocalTempFiles,
 } from './storage-local-files';
 
 // Re-exported so feature modules keep importing it next to StorageService.
@@ -140,6 +143,8 @@ function withIdleBound(body: Readable, idleMs: number, readerIdleMs: number): Re
   return guard;
 }
 
+const nonBlank = (value?: string): string | undefined => (value?.trim() ? value : undefined);
+
 @Injectable()
 export class StorageService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = createLogger('StorageService');
@@ -172,8 +177,12 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
       // Canonical names are S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY (what configuration.ts
       // and the dashboard write). The legacy S3_ACCESS_KEY / S3_SECRET_KEY are still read as
       // a fallback so existing .env files keep working.
-      const accessKeyId = process.env.S3_ACCESS_KEY_ID || process.env.S3_ACCESS_KEY || s3Config.accessKeyId;
-      const secretAccessKey = process.env.S3_SECRET_ACCESS_KEY || process.env.S3_SECRET_KEY || s3Config.secretAccessKey;
+      const accessKeyId =
+        nonBlank(process.env.S3_ACCESS_KEY_ID) || nonBlank(process.env.S3_ACCESS_KEY) || nonBlank(s3Config.accessKeyId);
+      const secretAccessKey =
+        nonBlank(process.env.S3_SECRET_ACCESS_KEY) ||
+        nonBlank(process.env.S3_SECRET_KEY) ||
+        nonBlank(s3Config.secretAccessKey);
       const region = process.env.S3_REGION?.trim() || s3Config.region?.trim() || 'us-east-1';
 
       // Standard AWS S3 needs only credentials + region — the SDK derives the regional endpoint, and
@@ -258,6 +267,12 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
 
   async onModuleInit(): Promise<void> {
     await this.s3InitPromise;
+    if (this.stopped) return;
+    await sweepStaleLocalTempFiles(this.localPath, DEFAULT_LOCAL_TEMP_SWEEP_MAX_AGE_MS, this.logger, {
+      shouldStop: () => this.stopped,
+    }).catch((error: unknown) => {
+      this.logger.warn('Failed to sweep stale local storage temp files', { error: String(error) });
+    });
   }
 
   private stopped = false;
@@ -460,7 +475,9 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
   }
 
   private isAllowedKey(filePath: string): boolean {
-    return isSafeObjectStorageKey(filePath) && !isReservedFallbackMarkerKey(filePath);
+    return (
+      isSafeObjectStorageKey(filePath) && !isReservedFallbackMarkerKey(filePath) && !isReservedTempFileKey(filePath)
+    );
   }
 
   async getFile(filePath: string): Promise<Buffer> {
