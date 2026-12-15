@@ -2,7 +2,7 @@
 
 const docSpecs = require('./jest.doc-specs.cjs');
 
-const docSpecPatterns = docSpecs.map(spec => `${spec.replace(/\./g, '\\.')}$`);
+const docSpecPatterns = docSpecs.map(spec => `${spec.replace(/[\\.]/g, '\\$&')}$`);
 
 /** @type {import('jest').Config} */
 module.exports = {

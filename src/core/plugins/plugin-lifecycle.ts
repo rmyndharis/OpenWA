@@ -1,3 +1,4 @@
+import * as path from 'path';
 import { ConfigService } from '@nestjs/config';
 import { createLogger } from '../../common/services/logger.service';
 import { HookManager } from '../hooks';
@@ -946,7 +947,11 @@ export class PluginLifecycle {
       // The configured root, not the package dir: this tier runs only for built-ins
       // (enablePlugin routes `builtIn === false` to the sandbox), and a built-in is registered
       // programmatically with no on-disk package, so the two resolve identically here.
-      const mainPath = resolvePluginMainPath(this.pluginsDir, pluginId, plugin.manifest.main);
+      const pluginsRoot = path.resolve(this.pluginsDir);
+      const mainPath = resolvePluginMainPath(pluginsRoot, pluginId, plugin.manifest.main);
+      if (!mainPath.startsWith(pluginsRoot + path.sep)) {
+        throw new Error(`Plugin ${pluginId} main path escapes the plugins directory`);
+      }
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const pluginModule = require(mainPath) as { default?: new () => IPlugin };
       if (pluginModule.default) {

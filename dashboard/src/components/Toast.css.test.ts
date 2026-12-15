@@ -9,7 +9,7 @@ const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'Toast.cs
   '',
 );
 const body = (selector: string): string => {
-  const rule = new RegExp(`(?:^|})\\s*${selector.replace(/[.]/g, '\\.')}\\s*\\{([^}]*)\\}`).exec(css);
+  const rule = new RegExp(`(?:^|})\\s*${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{([^}]*)\\}`).exec(css);
   assert.ok(rule, `Toast.css has no ${selector} rule`);
   return rule[1];
 };

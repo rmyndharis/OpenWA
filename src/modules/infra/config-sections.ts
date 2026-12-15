@@ -22,10 +22,19 @@ function hasPathControlChar(value: string): boolean {
  * Rejects dangling symlinks fail-closed so a symlink pointing to an uncreated path outside the
  * data directory cannot bypass containment.
  */
-function resolveCanonicalAncestorPath(targetPath: string): string {
+function resolveCanonicalAncestorPath(targetPath: string, stopAtDir?: string, stopAtCanonical?: string): string {
   const trailing: string[] = [];
   let cursor = path.resolve(targetPath);
+  const stopDir = stopAtDir ? path.resolve(stopAtDir) : undefined;
   while (true) {
+    if (stopDir && stopAtCanonical !== undefined) {
+      if (cursor === stopDir) {
+        return trailing.length > 0 ? path.join(stopAtCanonical, ...trailing.reverse()) : stopAtCanonical;
+      }
+      if (!cursor.startsWith(stopDir + path.sep)) {
+        throw new Error('path escapes containment root');
+      }
+    }
     try {
       const real = fs.realpathSync(cursor);
       return trailing.length > 0 ? path.join(real, ...trailing.reverse()) : real;
@@ -88,14 +97,14 @@ function assertContainedDataSubpath(
   const cwd = process.cwd();
   const dataRoot = path.resolve(cwd, DEFAULT_DATA_DIR);
   const resolvedTarget = path.resolve(cwd, trimmed);
-  if (!isStrictlyInside(dataRoot, resolvedTarget)) {
+  if (!isStrictlyInside(dataRoot, resolvedTarget) || !resolvedTarget.startsWith(dataRoot + path.sep)) {
     throw new BadRequestException(
       `Refusing to save ${fieldLabel} '${submitted}': path must be a subdirectory inside ${DEFAULT_DATA_DIR}`,
     );
   }
   try {
     const canonicalRoot = resolveCanonicalAncestorPath(dataRoot);
-    const canonicalTarget = resolveCanonicalAncestorPath(resolvedTarget);
+    const canonicalTarget = resolveCanonicalAncestorPath(resolvedTarget, dataRoot, canonicalRoot);
     if (!isStrictlyInside(canonicalRoot, canonicalTarget)) {
       throw new BadRequestException(
         `Refusing to save ${fieldLabel} '${submitted}': resolved path escapes ${DEFAULT_DATA_DIR}`,

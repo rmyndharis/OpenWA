@@ -33,6 +33,7 @@ describe('withSafeFetch through a session proxy', () => {
         res.end();
         return;
       }
+      res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
       res.end(`origin saw ${req.url}`);
     });
     await new Promise<void>(resolve => origin.listen(0, '127.0.0.1', resolve));

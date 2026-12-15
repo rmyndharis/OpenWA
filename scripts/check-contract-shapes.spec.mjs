@@ -329,7 +329,7 @@ test('parseObjectToken splits nested object tokens without losing members', () =
 
 test('handToken reduces enums, null unions and arrays deterministically', () => {
   const types = {};
-  assert.equal(handToken("'b' | 'a'", types), 'enum(["a","b"])'.replace(',', ','));
+  assert.equal(handToken("'b' | 'a'", types), 'enum(["a","b"])');
   assert.equal(handToken('number | null', types), 'number|null');
   assert.equal(handToken('string[]', types), 'array<string>');
 });

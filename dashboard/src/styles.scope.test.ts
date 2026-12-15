@@ -57,7 +57,7 @@ function selectors(css: string): string[] {
 
 // The root must appear as a whole class token: `.dashboard-stats` is a different, unscoped class.
 function scopedUnder(selector: string, root: string): boolean {
-  return new RegExp(root.replace(/[.-]/g, '\\$&') + '(?![\\w-])').test(selector);
+  return new RegExp(root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![\\w-])').test(selector);
 }
 
 test('a selector counts as scoped only when it carries the root as a whole class', () => {

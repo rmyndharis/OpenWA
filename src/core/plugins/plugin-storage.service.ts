@@ -1877,11 +1877,13 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
     }
     await this.flushPluginStorage(pluginId);
     await this.enqueuePluginMutation(pluginId, async () => {
+      const safeDir = path.resolve(root, pluginId);
+      if (safeDir === root || !safeDir.startsWith(root + path.sep)) return;
       try {
         if (this.isPostgresBacked() && this.mainDataSource) {
           await this.mainDataSource.query('DELETE FROM "plugin_kv" WHERE "pluginId" = $1', [pluginId]);
         }
-        await fs.promises.rm(dir, { recursive: true, force: true });
+        await fs.promises.rm(safeDir, { recursive: true, force: true });
         this.storageUsage.delete(pluginId);
         this.logger.debug(`Deleted plugin storage: ${pluginId}`, { pluginId, action: 'plugin_storage_deleted' });
       } catch (error) {

@@ -192,7 +192,11 @@ async function send<T>(
   const tail = url.slice(config.baseUrl.replace(/\/$/, '').length);
   const rawPath = tail.split(/[?#]/, 1)[0];
   let pathOnly = rawPath.replace(/[\t\n\r]/g, '');
-  if (rawPath.length === tail.length) pathOnly = pathOnly.replace(/[\x00-\x20]+$/, '');
+  if (rawPath.length === tail.length) {
+    let end = pathOnly.length;
+    while (end > 0 && pathOnly.charCodeAt(end - 1) <= 0x20) end--;
+    if (end !== pathOnly.length) pathOnly = pathOnly.slice(0, end);
+  }
   // %2F and %5C split too: a proxy that decodes them before it resolves dot segments reads an id sent as
   // `..%2Fx` as `../x` and sends the call to another route.
   for (const segment of pathOnly.split(/[/\\]|%2f|%5c/i).slice(1)) {

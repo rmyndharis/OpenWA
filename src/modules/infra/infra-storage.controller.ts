@@ -320,9 +320,9 @@ export class InfraStorageController implements OnApplicationBootstrap {
     // directory so it cannot point at arbitrary files on the host. Resolve once against the
     // same cwd-relative base used by exportStorage, then use that exact path for both the guard
     // and the file sink.
-    const dataDir = path.join(process.cwd(), 'data');
+    const dataDir = path.resolve(process.cwd(), 'data');
     const resolved = path.resolve(process.cwd(), filePath || '');
-    if (!filePath || !isPathWithin(dataDir, resolved)) {
+    if (!filePath || !isPathWithin(dataDir, resolved) || !resolved.startsWith(dataDir + path.sep)) {
       throw new BadRequestException('filePath must reference a file inside the data directory');
     }
 
@@ -342,7 +342,7 @@ export class InfraStorageController implements OnApplicationBootstrap {
       throw error;
     }
 
-    if (!isPathWithin(realDataDir, realTarget)) {
+    if (!isPathWithin(realDataDir, realTarget) || !realTarget.startsWith(realDataDir + path.sep)) {
       throw new BadRequestException('filePath must reference a file inside the data directory');
     }
 

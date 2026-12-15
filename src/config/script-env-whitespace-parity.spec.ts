@@ -95,24 +95,15 @@ function appValue(cwd: string, key: string, value: string): string | undefined {
 
 /** What openwa_resolve prints for `key`, once for each of `values` as its value in the environment. */
 function scriptValues(cwd: string, key: string, values: string[], locale = UNSET): string[] {
-  const run = spawnSync(
-    'bash',
-    [
-      '-c',
+  const run = spawnSync('bash', ['-s', '--', libEnv, key, ...values], {
+    cwd,
+    env: { PATH: PATH_ENV, ...(locale === UNSET ? {} : { LC_ALL: locale }) },
+    input:
       'lib="$1"; key="$2"; shift 2; . "$lib"; DATA_DIR=./data; ' +
-        `for value in "$@"; do ( export "$key=$value"; openwa_resolve "$key" ${FALLBACK}; printf "\\0" ); done`,
-      '_',
-      libEnv,
-      key,
-      ...values,
-    ],
-    {
-      cwd,
-      env: { PATH: PATH_ENV, ...(locale === UNSET ? {} : { LC_ALL: locale }) },
-      encoding: 'utf8',
-      timeout: 60_000,
-    },
-  );
+      `for value in "$@"; do ( export "$key=$value"; openwa_resolve "$key" ${FALLBACK}; printf "\\0" ); done\n`,
+    encoding: 'utf8',
+    timeout: 60_000,
+  });
   return run.stdout.split('\0').slice(0, -1);
 }
 

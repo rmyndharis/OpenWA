@@ -110,7 +110,7 @@ test('a builder whose last segment is a variable covers only the names its calle
   // actions as `.../membership-requests/" + verb`. Such a wildcard must not stand in for every sibling route.
   withCopy(({ edit, run }) => {
     const missing = (output, route, clients) =>
-      assert.match(output, new RegExp(`${route.replace(/\*/g, '\\*')} .*built by no method in: ${clients}$`, 'm'));
+      assert.match(output, new RegExp(`${route.replace(/[\\*]/g, '\\$&')} .*built by no method in: ${clients}$`, 'm'));
 
     // A message route one client stopped building.
     let restore = edit(

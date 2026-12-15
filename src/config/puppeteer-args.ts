@@ -76,10 +76,42 @@ export const ALLOWED_VALUED_PUPPETEER_FLAGS: Readonly<Record<string, RegExp>> = 
  * (`--disable-features=A,B`, `--window-size=1280,720`) stay intact.
  */
 export function parsePuppeteerArgs(raw: string): string[] {
-  return raw
-    .split(/\s+|,+(?=-)/)
-    .map(arg => arg.replace(/^,+|,+$/g, ''))
-    .filter(Boolean);
+  const args: string[] = [];
+  const len = raw.length;
+  let tokenStart = 0;
+
+  const pushToken = (start: number, end: number): void => {
+    while (start < end && raw.charCodeAt(start) === 0x2c) start++;
+    while (end > start && raw.charCodeAt(end - 1) === 0x2c) end--;
+    if (start < end) args.push(raw.slice(start, end));
+  };
+
+  let i = 0;
+  while (i < len) {
+    const ch = raw[i];
+    if (ch.trim() === '') {
+      pushToken(tokenStart, i);
+      i++;
+      while (i < len && raw[i].trim() === '') i++;
+      tokenStart = i;
+      continue;
+    }
+    if (ch === ',') {
+      let j = i;
+      while (j < len && raw.charCodeAt(j) === 0x2c) j++;
+      if (j < len && raw.charCodeAt(j) === 0x2d) {
+        pushToken(tokenStart, i);
+        i = j;
+        tokenStart = i;
+        continue;
+      }
+      i = j;
+      continue;
+    }
+    i++;
+  }
+  pushToken(tokenStart, len);
+  return args;
 }
 
 /** Validate a single parsed Chromium argv token against the fail-closed allowlist. */

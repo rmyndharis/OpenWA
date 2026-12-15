@@ -312,9 +312,10 @@ test('every avatar tone draws its glyph at 3:1 or more on its fill, in light and
   const avatar = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'components/chats/ChatAvatar.tsx'), 'utf8');
   const tones = /AVATAR_TONES = \[([^\]]+)\]/.exec(avatar)?.[1].match(/[a-z]+/g) ?? [];
   assert.ok(tones.length >= 6, 'ChatAvatar.tsx no longer lists its tones');
+  const escapeRegex = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const darkMix = (anchor: string): [number, string] => {
     const rule = new RegExp(
-      `${anchor.replace(/[.[\]()'*]/g, '\\$&')}[^{]*\\{[^}]*background:\\s*color-mix\\(in srgb, currentColor (\\d+)%, (#[0-9a-f]{6})\\)`,
+      `${escapeRegex(anchor)}[^{]*\\{[^}]*background:\\s*color-mix\\(in srgb, currentColor (\\d+)%, (#[0-9a-f]{6})\\)`,
     ).exec(CHATS_CSS);
     assert.ok(rule, `no dark tone fill under ${anchor}`);
     return [Number(rule[1]) / 100, rule[2]];
@@ -342,7 +343,7 @@ test('the action required pill clears 4.5:1 on its tint in the dark theme, with 
     ['Dashboard.css', '.dashboard .status-pill.action_required'],
   ].map(([file, selector]) => {
     const rule = new RegExp(
-      `${selector.replace(/[.]/g, '\\.')}[^{]*\\{[^}]*background:\\s*rgba\\(245,\\s*158,\\s*11,\\s*([\\d.]+)\\)`,
+      `${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[^{]*\\{[^}]*background:\\s*rgba\\(245,\\s*158,\\s*11,\\s*([\\d.]+)\\)`,
     ).exec(read(file));
     assert.ok(rule, `${file} has no amber tint for ${selector}`);
     return Number(rule[1]);
@@ -417,7 +418,7 @@ test('the Not Registered badge clears 4.5:1 on its tint over the tint of its res
   const css = read('NumberChecker.css').replace(/\/\*[\s\S]*?\*\//g, '');
   const alphaOf = (selector: string): number => {
     const rule = new RegExp(
-      `${selector.replace(/[.]/g, '\\.')}\\s*\\{[^}]*background:\\s*rgba\\(239,\\s*68,\\s*68,\\s*([\\d.]+)\\)`,
+      `${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{[^}]*background:\\s*rgba\\(239,\\s*68,\\s*68,\\s*([\\d.]+)\\)`,
     ).exec(css);
     assert.ok(rule, `NumberChecker.css has no red tint for ${selector}`);
     return Number(rule[1]);
@@ -515,7 +516,7 @@ test('text that uses --text-muted is not faded again with opacity', () => {
     ['Infrastructure.css', read('Infrastructure.css'), '.infrastructure-page .toggle-info small'],
   ];
   for (const [file, css, selector] of sources) {
-    const rule = new RegExp(`(?:^|})\\s*${selector.replace(/[.]/g, '\\.')}\\s*\\{([^}]*)\\}`).exec(
+    const rule = new RegExp(`(?:^|})\\s*${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{([^}]*)\\}`).exec(
       css.replace(/\/\*[\s\S]*?\*\//g, ''),
     );
     assert.ok(rule, `${file} has no ${selector} rule`);
@@ -553,9 +554,9 @@ test('muted text on a tinted row uses --text-secondary, which clears AA on the t
     ],
   ];
   for (const [file, selector, light, dark, surface] of rules) {
-    const rule = new RegExp(`${selector.replace(/[.]/g, '\\.')}[^{]*\\{[^}]*color:\\s*var\\((--[\\w-]+)\\)`).exec(
-      read(file),
-    );
+    const rule = new RegExp(
+      `${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[^{]*\\{[^}]*color:\\s*var\\((--[\\w-]+)\\)`,
+    ).exec(read(file));
     assert.ok(rule, `${file} has no colour for ${selector}`);
     assert.equal(rule[1], '--text-secondary', `${file} ${selector}`);
     for (const [anchor, alpha] of [

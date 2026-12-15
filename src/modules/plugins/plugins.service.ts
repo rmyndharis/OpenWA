@@ -452,8 +452,11 @@ export class PluginsService {
     if (this.pluginLoader.getPlugin(manifest.id)) {
       throw new ConflictException(`Plugin "${manifest.id}" is already installed`);
     }
-    const pluginsDir = this.pluginLoader.getPluginsDir();
-    const dir = path.join(pluginsDir, manifest.id);
+    const pluginsDir = path.resolve(this.pluginLoader.getPluginsDir());
+    const dir = path.resolve(pluginsDir, manifest.id);
+    if (!dir.startsWith(pluginsDir + path.sep)) {
+      throw new BadRequestException(`Invalid plugin id "${manifest.id}"`);
+    }
     // A surviving directory does not prove a surviving package. Under the shipped layout it is also
     // the plugin's `ctx.storage` root, created the first time the plugin was enabled and left behind
     // when the code goes (a container recreate with the packages in the image layer and the data on
@@ -467,7 +470,7 @@ export class PluginsService {
       // `existsSync` answers for the link's TARGET, so narrowing the guard above must not also
       // narrow containment: a link planted at this path, or anywhere along an archive entry's path,
       // would send every write below, and the rollback's delete, wherever it points.
-      const dirStat = lstatIfPresent(dir);
+      const dirStat = lstatIfPresent(dir, pluginsDir);
       if (dirStat?.isSymbolicLink() || fs.realpathSync(dir) !== path.join(fs.realpathSync(pluginsDir), manifest.id)) {
         throw new ConflictException(`A plugin directory "${manifest.id}" already exists`);
       }
@@ -480,8 +483,13 @@ export class PluginsService {
           entry.relPath,
           detail => new ConflictException(`Cannot install "${manifest.id}": "${entry.relPath}" ${detail}`),
         );
-        const dest = path.join(dir, entry.relPath);
-        const destStat = lstatIfPresent(dest);
+        const dest = path.resolve(dir, entry.relPath);
+        if (!dest.startsWith(dir + path.sep)) {
+          throw new ConflictException(
+            `Cannot install "${manifest.id}": "${entry.relPath}" escapes the plugin directory`,
+          );
+        }
+        const destStat = lstatIfPresent(dest, dir);
         if (destStat && destStat.isDirectory()) {
           throw new ConflictException(`Cannot install "${manifest.id}": "${entry.relPath}" is a directory`);
         }
