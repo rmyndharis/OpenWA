@@ -280,4 +280,51 @@ describe('conversation.send facade', () => {
     ).rejects.toThrow(PluginCapabilityError);
     expect(sendLocation).not.toHaveBeenCalled();
   });
+
+  it('rejects non-string envelope fields (including nested array DAGs) before session checks or downstream sends', async () => {
+    const assertSessionActive = jest.fn();
+    const resolveChatId = jest.fn();
+    const sendText = jest.fn();
+    const sendMedia = jest.fn();
+    const facade = buildConversationSendFacade({
+      manifest: manifest(['conversation:send']) as never,
+      assertPermission: () => undefined,
+      assertSessionActive,
+      resolveChatId,
+      runGuarded: (_events: string[], run: () => Promise<unknown>) => run(),
+      sendText,
+      reply: jest.fn(),
+      sendMedia,
+      sendLocation: jest.fn(),
+    } as never);
+
+    let arrDag: unknown[] = ['x'];
+    for (let i = 0; i < 29; i++) arrDag = [arrDag, arrDag];
+
+    const invalidEnvelopes: unknown[] = [
+      null,
+      arrDag,
+      { type: 'text', sessionId: arrDag, chatId: 'c' },
+      { type: 'text', sessionId: 's', chatId: arrDag },
+      { type: 'text', sessionId: 's', chatId: 'c', text: arrDag },
+      { type: 'image', sessionId: 's', chatId: 'c', mediaUrl: arrDag },
+      { type: 'text', sessionId: 's', chatId: 'c', replyTo: arrDag },
+      { type: 'text', sessionId: 's', instanceId: arrDag },
+      { type: 'text', sessionId: 's', chatId: 'c', idempotencyKey: arrDag },
+      { type: arrDag, sessionId: 's', chatId: 'c' },
+      { type: 'text', sessionId: 's', source: arrDag },
+      { type: 'text', sessionId: 's', source: { provider: arrDag, externalConversationId: '42' } },
+      { type: 'text', sessionId: 's', source: { provider: 'p', externalConversationId: arrDag } },
+    ];
+
+    const start = performance.now();
+    for (const env of invalidEnvelopes) {
+      await expect(facade.send(env as never)).rejects.toThrow(PluginCapabilityError);
+    }
+    expect(performance.now() - start).toBeLessThan(2000);
+    expect(assertSessionActive).not.toHaveBeenCalled();
+    expect(resolveChatId).not.toHaveBeenCalled();
+    expect(sendText).not.toHaveBeenCalled();
+    expect(sendMedia).not.toHaveBeenCalled();
+  });
 });

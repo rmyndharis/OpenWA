@@ -1226,6 +1226,17 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
   }
 
   setPluginEntry(entry: PluginRegistryEntry): void {
+    if (this.isPostgresBacked() && containsNul(entry)) {
+      this.logger.error(
+        'Failed to save plugin registry row to PostgreSQL',
+        'Plugin registry entry must not contain NUL characters',
+        {
+          pluginId: typeof entry.id === 'string' ? entry.id.split('\u0000').join('\\u0000') : String(entry.id),
+          action: 'registry_save_failed',
+        },
+      );
+      return;
+    }
     entry.updatedAt = new Date();
     this.registry.set(entry.id, entry);
     if (this.isPostgresBacked()) {
@@ -2224,7 +2235,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
     const ancestors = new Set<object>();
     let estimatedBytes = 0;
     let inspectedEntries = 0;
-    const maxInspectedEntries = Math.max(10_000, maxBytes);
+    const maxInspectedEntries = Math.min(Math.max(10_000, maxBytes), 200_000);
 
     while (stack.length > 0) {
       const frame = stack.pop()!;
@@ -2320,6 +2331,10 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
       }
 
       const obj: object = v;
+      inspectedEntries++;
+      if (inspectedEntries > maxInspectedEntries) {
+        throw quotaError();
+      }
       if (ancestors.has(obj)) {
         throw new TypeError('Converting circular structure to JSON');
       }
@@ -2487,6 +2502,9 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
       },
 
       list: async (prefix?: string): Promise<string[]> => {
+        if (prefix !== undefined && typeof prefix !== 'string') {
+          throw new Error('Plugin storage list prefix must be a string');
+        }
         try {
           const rows = prefix
             ? await ds.query<Array<{ storageKey: string }>>(
@@ -2724,6 +2742,9 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
       },
 
       list: async (prefix?: string): Promise<string[]> => {
+        if (prefix !== undefined && typeof prefix !== 'string') {
+          throw new Error('Plugin storage list prefix must be a string');
+        }
         try {
           const baseStat = await fs.promises.lstat(pluginDataDir);
           if (baseStat.isSymbolicLink() || !baseStat.isDirectory()) return [];

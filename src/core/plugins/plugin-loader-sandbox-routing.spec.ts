@@ -235,6 +235,34 @@ describe('PluginLoaderService — sandbox tier routing', () => {
     expect(registerSpy.mock.calls.filter(c => c[1] === 'message:received')).toHaveLength(1);
   });
 
+  it('replaces a nested array DAG in hook-subscribe event with a bounded marker before warning', async () => {
+    const loader = makeLoader();
+    seed(loader, { builtIn: false, instance: null });
+    const warnSpy = jest
+      .spyOn((loader as unknown as { logger: { warn: jest.Mock } }).logger, 'warn')
+      .mockImplementation(() => undefined);
+
+    await loader.enablePlugin('p1');
+    const onHookSubscribe = loader.capturedOnHookSubscribe;
+    expect(onHookSubscribe).toBeDefined();
+
+    let arrDag: unknown[] = ['x'];
+    for (let i = 0; i < 30; i++) arrDag = [arrDag, arrDag];
+
+    const start = performance.now();
+    onHookSubscribe!(arrDag as unknown as string);
+    expect(performance.now() - start).toBeLessThan(2000);
+
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining('unknown hook event'),
+      expect.objectContaining({
+        pluginId: 'p1',
+        event: '[non-string hook event]',
+        action: 'sandbox_unknown_hook_event',
+      }),
+    );
+  });
+
   it('runs the shim at the lowest priority the worker asked for, and ignores a non-numeric one', async () => {
     const loader = makeLoader();
     seed(loader, { builtIn: false, instance: null });

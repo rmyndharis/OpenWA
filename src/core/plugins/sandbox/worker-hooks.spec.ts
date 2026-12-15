@@ -222,7 +222,7 @@ describe('WorkerHookRegistry', () => {
     });
 
     const res = sent.find(m => m.kind === 'hook-result') as Extract<WorkerToHostMessage, { kind: 'hook-result' }>;
-    expect(res.data).toEqual({ orig: true });
+    expect(res).not.toHaveProperty('data');
     expect(typeof res.error).toBe('string');
     expect(res.error!.length).toBeGreaterThan(0);
   });
@@ -468,4 +468,32 @@ describe('WorkerHookRegistry', () => {
     expect(hookResIdx).toBeGreaterThanOrEqual(0);
     expect(hookResIdx).toBeLessThan(storageIdx);
   });
+
+  it.each([false, true])(
+    'omits data on hook-result when handlers do not modify a >4 MiB media payload (failClosed=%s)',
+    async failClosed => {
+      const { sent, post } = collect();
+      const reg = new WorkerHookRegistry(post);
+      reg.register('message:received', () => ({ continue: true }));
+
+      const largeMedia = {
+        id: 'm-large',
+        chatId: '628@c.us',
+        body: 'photo',
+        media: { mimetype: 'image/jpeg', data: 'A'.repeat(5 * 1024 * 1024) },
+      };
+      await reg.handleHook({
+        kind: 'hook',
+        id: 31,
+        event: 'message:received',
+        data: largeMedia,
+        source: 'Engine',
+        failClosed,
+      });
+
+      const res = sent.find(m => m.kind === 'hook-result') as Extract<WorkerToHostMessage, { kind: 'hook-result' }>;
+      expect(res).toEqual({ kind: 'hook-result', id: 31, continue: true });
+      expect(res).not.toHaveProperty('data');
+    },
+  );
 });

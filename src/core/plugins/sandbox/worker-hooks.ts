@@ -164,6 +164,7 @@ export class WorkerHookRegistry {
     const accept = check?.(message.data) ? check : undefined;
     const failClosed = message.failClosed === true;
     let data = message.data;
+    let modified = false;
     let shouldContinue = true;
     let firstError: string | undefined;
     for (const { handler } of list) {
@@ -198,6 +199,7 @@ export class WorkerHookRegistry {
               break;
             }
             data = result.data;
+            modified = true;
           }
           if (!result.continue) {
             shouldContinue = false;
@@ -221,6 +223,7 @@ export class WorkerHookRegistry {
         if (result.data !== undefined) {
           if (!accept || accept(result.data)) {
             data = result.data;
+            modified = true;
           }
         }
         if (!result.continue) {
@@ -238,7 +241,7 @@ export class WorkerHookRegistry {
       kind: 'hook-result',
       id: message.id,
       continue: shouldContinue,
-      data,
+      ...(modified ? { data } : {}),
     };
     if (firstError !== undefined) result.error = firstError;
     onBeforePost?.();

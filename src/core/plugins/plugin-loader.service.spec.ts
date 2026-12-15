@@ -282,6 +282,53 @@ describe('PluginLoaderService — enable/config persistence', () => {
       apiKey: 'operator-secret',
     });
   });
+
+  it('catches and logs both sync throws and async rejections from in-process onConfigChange', async () => {
+    const errorSpy = jest
+      .spyOn((loader as unknown as { logger: { error: jest.Mock } }).logger, 'error')
+      .mockImplementation(() => undefined);
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+
+    let mode: 'sync' | 'async' = 'sync';
+    const onConfigChange = jest.fn(() => {
+      if (mode === 'sync') {
+        throw new Error('sync config failure');
+      }
+      return Promise.reject(new Error('async config failure'));
+    });
+
+    try {
+      loader.registerBuiltInPlugin(manifest, { onConfigChange }, { mode: 'init' });
+      await loader.enablePlugin('persist-test');
+
+      expect(() => loader.updatePluginConfig('persist-test', { mode: 'first' })).not.toThrow();
+      await new Promise(resolve => setImmediate(resolve));
+
+      mode = 'async';
+      expect(() => loader.updatePluginConfig('persist-test', { mode: 'second' })).not.toThrow();
+      await new Promise(resolve => setImmediate(resolve));
+
+      expect(onConfigChange).toHaveBeenCalledTimes(2);
+      expect(unhandled).toEqual([]);
+      expect(errorSpy).toHaveBeenCalledWith(
+        expect.stringContaining('persist-test onConfigChange failed'),
+        expect.stringContaining('sync config failure'),
+        expect.objectContaining({ pluginId: 'persist-test', action: 'plugin_config_change_failed' }),
+      );
+      expect(errorSpy).toHaveBeenCalledWith(
+        expect.stringContaining('persist-test onConfigChange failed'),
+        expect.stringContaining('async config failure'),
+        expect.objectContaining({ pluginId: 'persist-test', action: 'plugin_config_change_failed' }),
+      );
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      errorSpy.mockRestore();
+    }
+  });
 });
 
 describe('PluginLoaderService — engine mutual exclusion', () => {

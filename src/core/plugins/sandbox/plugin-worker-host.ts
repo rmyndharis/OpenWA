@@ -56,6 +56,27 @@ const MAX_IPC_RESULT_NODES = 50_000;
 const MAX_IPC_RESULT_DEPTH = 32;
 const MAX_IPC_RESULT_BYTES = 4 * 1024 * 1024;
 
+/** Budgets bounding worker-initiated capability request arguments before routing or digesting. */
+const MAX_CAP_ARGS_NODES = 50_000;
+const MAX_CAP_ARGS_DEPTH = 32;
+const MAX_CAP_ARGS_BYTES = 4 * 1024 * 1024;
+/** Wider byte ceiling for capability verbs that legitimately carry binary or base64 media payloads. */
+const MAX_CAP_MEDIA_ARGS_BYTES = 128 * 1024 * 1024;
+/** Maximum byte length accepted for a single BigInt crossing IPC bounds checks. */
+const MAX_IPC_BIGINT_BYTES = 4 * 1024 * 1024;
+const MEDIA_CAP_VERBS: ReadonlySet<string> = new Set(['net.fetch', 'conversation.send']);
+
+function measureBigIntBytesOrOverflow(value: bigint, remainingBytes: number): number | null {
+  const abs = value < 0n ? -value : value;
+  if (abs < 0x1_0000_0000_0000_0000n) return 8;
+  const cappedRemaining = Math.min(Math.max(remainingBytes, 0), MAX_IPC_BIGINT_BYTES);
+  const maxBits = cappedRemaining * 8;
+  if (maxBits <= 0 || BigInt.asUintN(maxBits, abs) !== abs) {
+    return null;
+  }
+  return Math.max(8, Math.ceil(abs.toString(16).length / 2));
+}
+
 class DigestBudgetExceededError extends Error {
   constructor(reason: string) {
     super(`capability send payload exceeds digest limit: ${reason}`);
@@ -83,6 +104,14 @@ function chargeDigestString(budget: DigestBudget, value: string): void {
   chargeDigestBytes(budget, value.length < 32 ? value.length : Buffer.byteLength(value, 'utf8'));
 }
 
+function chargeDigestBigInt(budget: DigestBudget, value: bigint): void {
+  const bytes = measureBigIntBytesOrOverflow(value, MAX_DIGEST_BYTES - budget.bytes);
+  if (bytes === null) {
+    throw new DigestBudgetExceededError(`expanded size exceeds ${MAX_DIGEST_BYTES} bytes`);
+  }
+  chargeDigestBytes(budget, bytes);
+}
+
 /**
  * Recursively normalize plain object keys in sorted order with cycle protection and strict
  * visited-node, byte, and depth budgets for deterministic send digests. Shared DAG references
@@ -103,6 +132,10 @@ function normalizeForDigest(
   }
   if (typeof value === 'string') {
     chargeDigestString(budget, value);
+    return value;
+  }
+  if (typeof value === 'bigint') {
+    chargeDigestBigInt(budget, value);
     return value;
   }
   if (value === null || typeof value !== 'object') {
@@ -127,7 +160,11 @@ function normalizeForDigest(
     return value;
   }
   if (types.isStringObject(value)) {
-    chargeDigestString(budget, value.valueOf());
+    chargeDigestString(budget, String.prototype.valueOf.call(value));
+    return value;
+  }
+  if (types.isBigIntObject(value)) {
+    chargeDigestBigInt(budget, BigInt.prototype.valueOf.call(value));
     return value;
   }
   if (seen.has(value)) return '[Circular]';
@@ -178,8 +215,17 @@ function normalizeForDigest(
   const proto = Object.getPrototypeOf(value) as object | null;
   if (proto !== Object.prototype && proto !== null) {
     if (types.isNativeError(value)) {
+      if (typeof value.name === 'string') chargeDigestString(budget, value.name);
       if (typeof value.message === 'string') chargeDigestString(budget, value.message);
       if (typeof value.stack === 'string') chargeDigestString(budget, value.stack);
+      if ('cause' in value) {
+        seen.add(value);
+        try {
+          normalizeForDigest((value as { cause?: unknown }).cause, seen, budget, depth + 1);
+        } finally {
+          seen.delete(value);
+        }
+      }
     }
     return value;
   }
@@ -220,15 +266,25 @@ function checkExpandedPayloadBounds(
   let bytes = 0;
 
   const chargeBytes = (n: number): string | null => {
+    if (maxBytes === Infinity) return null;
     bytes += n;
     return bytes > maxBytes ? `expanded size exceeds ${maxBytes} bytes` : null;
   };
   const chargeString = (s: string, overhead = 2): string | null => {
+    if (maxBytes === Infinity) return null;
     if (s.length + overhead > maxBytes - bytes) {
       return `expanded size exceeds ${maxBytes} bytes`;
     }
     bytes += (s.length < 32 ? s.length : Buffer.byteLength(s, 'utf8')) + overhead;
     return bytes > maxBytes ? `expanded size exceeds ${maxBytes} bytes` : null;
+  };
+  const chargeBigInt = (bi: bigint): string | null => {
+    const remaining = maxBytes === Infinity ? MAX_IPC_BIGINT_BYTES : maxBytes - bytes;
+    const biBytes = measureBigIntBytesOrOverflow(bi, remaining);
+    if (biBytes === null) {
+      return `expanded size exceeds ${maxBytes === Infinity ? MAX_IPC_BIGINT_BYTES : maxBytes} bytes`;
+    }
+    return chargeBytes(biBytes);
   };
 
   type WalkFrame =
@@ -261,7 +317,7 @@ function checkExpandedPayloadBounds(
       case 'number':
         return chargeBytes(Number.isFinite(value) ? 1 : 4);
       case 'bigint':
-        return chargeBytes(8);
+        return chargeBigInt(value);
       case 'undefined':
       case 'function':
       case 'symbol':
@@ -286,7 +342,10 @@ function checkExpandedPayloadBounds(
       return chargeString(obj.source, obj.flags.length + 2);
     }
     if (types.isStringObject(obj)) {
-      return chargeString(obj.valueOf(), 2);
+      return chargeString(String.prototype.valueOf.call(obj), 2);
+    }
+    if (types.isBigIntObject(obj)) {
+      return chargeBigInt(BigInt.prototype.valueOf.call(obj));
     }
     if (types.isNumberObject(obj) || types.isBooleanObject(obj)) {
       return chargeBytes(4);
@@ -334,7 +393,7 @@ function checkExpandedPayloadBounds(
     const baseErr = chargeBytes(2);
     if (baseErr) return baseErr;
     const keys = types.isNativeError(obj)
-      ? [...new Set(['name', 'message', 'stack', ...Object.keys(obj)])]
+      ? [...new Set(['name', 'message', 'stack', ...('cause' in obj ? ['cause'] : []), ...Object.keys(obj)])]
       : Object.keys(obj);
     if (keys.length > maxNodes - nodes) return `expanded node count exceeds ${maxNodes}`;
     if (keys.length > 0) {
@@ -401,6 +460,124 @@ function checkExpandedPayloadBounds(
     }
   }
   return null;
+}
+
+/**
+ * Fast conservative byte estimate for a host-dispatched hook payload so a hook-result budget can
+ * accommodate legitimate large media payloads while keeping node and depth limits strict.
+ * Visits each unique object at most once and bounds node traversal so cycles never stall dispatch.
+ */
+function estimateDispatchedPayloadBytes(root: unknown): number {
+  let bytes = 0;
+  let nodes = 0;
+  const visited = new Set<object>();
+  const stack: unknown[] = [root];
+
+  while (stack.length > 0 && nodes < MAX_IPC_RESULT_NODES) {
+    const value = stack.pop();
+    nodes++;
+    if (value === null || value === undefined) {
+      bytes += 4;
+      continue;
+    }
+    switch (typeof value) {
+      case 'string':
+        bytes += (value.length < 32 ? value.length : Buffer.byteLength(value, 'utf8')) + 2;
+        continue;
+      case 'boolean':
+      case 'number':
+      case 'function':
+      case 'symbol':
+        bytes += 8;
+        continue;
+      case 'bigint': {
+        const biBytes = measureBigIntBytesOrOverflow(value, MAX_IPC_BIGINT_BYTES);
+        bytes += biBytes ?? MAX_IPC_BIGINT_BYTES;
+        continue;
+      }
+      case 'object':
+        break;
+    }
+    const obj = value;
+    if (visited.has(obj)) continue;
+    visited.add(obj);
+
+    if (ArrayBuffer.isView(obj) || types.isArrayBuffer(obj) || types.isSharedArrayBuffer(obj)) {
+      bytes += obj.byteLength + 2;
+      continue;
+    }
+    if (types.isDate(obj)) {
+      bytes += 26;
+      continue;
+    }
+    if (types.isRegExp(obj)) {
+      bytes += Buffer.byteLength(obj.source, 'utf8') + obj.flags.length + 2;
+      continue;
+    }
+    if (types.isStringObject(obj)) {
+      const s = String.prototype.valueOf.call(obj);
+      bytes += (s.length < 32 ? s.length : Buffer.byteLength(s, 'utf8')) + 2;
+      continue;
+    }
+    if (types.isBigIntObject(obj)) {
+      const biBytes = measureBigIntBytesOrOverflow(BigInt.prototype.valueOf.call(obj), MAX_IPC_BIGINT_BYTES);
+      bytes += biBytes ?? MAX_IPC_BIGINT_BYTES;
+      continue;
+    }
+    if (types.isNumberObject(obj) || types.isBooleanObject(obj)) {
+      bytes += 4;
+      continue;
+    }
+    if (Array.isArray(obj)) {
+      bytes += obj.length + 2;
+      const remaining = MAX_IPC_RESULT_NODES - nodes;
+      const limit = Math.min(obj.length, remaining);
+      for (let i = 0; i < limit; i++) {
+        stack.push(obj[i]);
+      }
+      continue;
+    }
+    if (types.isMap(obj)) {
+      bytes += obj.size * 2 + 2;
+      let remaining = MAX_IPC_RESULT_NODES - nodes;
+      for (const [k, v] of obj.entries()) {
+        if (remaining <= 0) break;
+        stack.push(k, v);
+        remaining -= 2;
+      }
+      continue;
+    }
+    if (types.isSet(obj)) {
+      bytes += obj.size + 2;
+      let remaining = MAX_IPC_RESULT_NODES - nodes;
+      for (const item of obj.values()) {
+        if (remaining <= 0) break;
+        stack.push(item);
+        remaining--;
+      }
+      continue;
+    }
+    bytes += 2;
+    let keys: string[];
+    try {
+      keys = Object.keys(obj);
+    } catch {
+      continue;
+    }
+    const record = obj as Record<string, unknown>;
+    const remaining = MAX_IPC_RESULT_NODES - nodes;
+    const limit = Math.min(keys.length, remaining);
+    for (let i = 0; i < limit; i++) {
+      const key = keys[i];
+      bytes += key.length + 3;
+      try {
+        stack.push(record[key]);
+      } catch {
+        // Skip throwing host getters; postMessage will surface any clone failure.
+      }
+    }
+  }
+  return bytes;
 }
 
 /**
@@ -604,6 +781,7 @@ export class PluginWorkerHost {
       timer: ReturnType<typeof setTimeout>;
       // A paced dispatch: its result, on time or late, is the plugin moving (see pacedMovedAt).
       paced?: boolean;
+      maxResultBytes: number;
     }
   >();
   private readonly webhookPending = new Map<
@@ -907,6 +1085,8 @@ export class PluginWorkerHost {
     // Read here and posted below, outside every closure: a pending dispatch keeps only onTimeout and timeoutMs, never
     // the posted payload (the caller's result comes from the worker's hook-result).
     const { event, data, sessionId, source, config, failClosed, onTimeout, timeoutMs } = options;
+    const dispatchedBytes = estimateDispatchedPayloadBytes(data);
+    const maxResultBytes = Math.max(MAX_IPC_RESULT_BYTES, dispatchedBytes + MAX_IPC_RESULT_BYTES);
     const id = this.nextId++;
     const dispatchId = randomUUID();
     const netScopeId = sessionId && sessionId !== '*' ? this.getOrCreateNetScopeId(sessionId) : undefined;
@@ -947,7 +1127,7 @@ export class PluginWorkerHost {
         resolve({ continue: true, error: `hook timed out after ${timeoutMs}ms` });
         this.holdLateClaim(id, release);
       }, timeoutMs);
-      this.hookPending.set(id, { resolve: settle, timer, paced: endTurn !== undefined });
+      this.hookPending.set(id, { resolve: settle, timer, paced: endTurn !== undefined, maxResultBytes });
       fail = error => {
         clearTimeout(timer);
         this.hookPending.delete(id);
@@ -1379,10 +1559,13 @@ export class PluginWorkerHost {
         this.handleCapRequest(message);
         break;
       case 'hook-subscribe':
-        this.onHookSubscribe?.(message.event, message.priority);
+        this.onHookSubscribe?.(
+          workerText(message.event),
+          typeof message.priority === 'number' && Number.isFinite(message.priority) ? message.priority : undefined,
+        );
         break;
       case 'webhook-subscribe':
-        this.onWebhookSubscribe?.(message.route);
+        this.onWebhookSubscribe?.(workerText(message.route));
         break;
       case 'log':
         this.onLog?.(message.level, message.message, message.meta);
@@ -1401,7 +1584,7 @@ export class PluginWorkerHost {
           const payloadError = checkExpandedPayloadBounds(message.data, {
             maxNodes: MAX_IPC_RESULT_NODES,
             maxDepth: MAX_IPC_RESULT_DEPTH,
-            maxBytes: MAX_IPC_RESULT_BYTES,
+            maxBytes: waiter.maxResultBytes,
           });
           if (payloadError) {
             waiter.resolve({ continue: true, error: `hook-result payload rejected: ${payloadError}` });
@@ -1607,6 +1790,30 @@ export class PluginWorkerHost {
         this.postCapError(message.id, error instanceof Error ? error.message : String(error));
         return;
       }
+    }
+    if (!Array.isArray(message.args)) {
+      this.postCapError(message.id, 'capability call rejected: arguments must be an array');
+      return;
+    }
+    const maxCapBytes =
+      message.verb === 'storage.set'
+        ? Infinity
+        : MEDIA_CAP_VERBS.has(message.verb)
+          ? MAX_CAP_MEDIA_ARGS_BYTES
+          : MAX_CAP_ARGS_BYTES;
+    try {
+      const argsError = checkExpandedPayloadBounds(message.args, {
+        maxNodes: MAX_CAP_ARGS_NODES,
+        maxDepth: MAX_CAP_ARGS_DEPTH,
+        maxBytes: maxCapBytes,
+      });
+      if (argsError) {
+        this.postCapError(message.id, `capability arguments rejected: ${argsError}`);
+        return;
+      }
+    } catch (error) {
+      this.postCapError(message.id, error instanceof Error ? error.message : String(error));
+      return;
     }
     const controller = new AbortController();
     let cancelledByTeardown = false;

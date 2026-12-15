@@ -1,3 +1,4 @@
+import { types } from 'node:util';
 import { withSafeFetch } from '../../common/security/ssrf-guard';
 
 /** Default + hard-cap timeout for a plugin's outbound request. */
@@ -74,6 +75,42 @@ export function effectiveNetAllow(
   return out;
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const proto: unknown = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+/**
+ * Validate untrusted `ctx.net.fetch` init options before they reach host fetch plumbing so
+ * non-string objects or nested arrays cannot trigger implicit `ToString` coercion.
+ */
+export function validatePluginNetInit(init: unknown): void {
+  if (init === undefined || init === null) return;
+  if (!isPlainRecord(init)) {
+    throw new Error('plugin net.fetch init must be a plain object');
+  }
+  if (init.method !== undefined && typeof init.method !== 'string') {
+    throw new Error('plugin net.fetch init.method must be a string');
+  }
+  if (init.headers !== undefined) {
+    if (!isPlainRecord(init.headers)) {
+      throw new Error('plugin net.fetch init.headers must be a plain string record');
+    }
+    for (const [key, value] of Object.entries(init.headers)) {
+      if (typeof value !== 'string') {
+        throw new Error(`plugin net.fetch header '${key}' must be a string`);
+      }
+    }
+  }
+  if (init.body !== undefined && typeof init.body !== 'string' && !types.isUint8Array(init.body)) {
+    throw new Error('plugin net.fetch init.body must be a string or Uint8Array');
+  }
+  if (init.sessionId !== undefined && typeof init.sessionId !== 'string') {
+    throw new Error('plugin net.fetch init.sessionId must be a string');
+  }
+}
+
 /**
  * Is `url` allowed by a plugin's effective allowlist? Deny-by-default. `'*'` allows any host (the SSRF
  * guard still blocks internal IPs at connect time); an entry may be `scheme://host:port` (exact origin,
@@ -81,6 +118,7 @@ export function effectiveNetAllow(
  * Only http(s) is ever allowed.
  */
 export function isNetHostAllowed(allow: string[] | undefined, url: string): boolean {
+  if (typeof url !== 'string') return false;
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -110,6 +148,10 @@ export async function performPluginFetch(
   init: PluginNetRequestInit | null = {},
   deps: { fetch?: typeof withSafeFetch; signal?: AbortSignal; pluginId?: string } = {},
 ): Promise<PluginNetResponse> {
+  if (typeof url !== 'string' || url.length === 0) {
+    throw new Error('plugin net.fetch url must be a non-empty string');
+  }
+  validatePluginNetInit(init);
   const safeFetch = deps.fetch ?? withSafeFetch;
   // A worker can send `null` (the default only covers undefined). Everything that reads the options
   // runs before the slot is reserved: a throw between the increment and the try would leak the slot.

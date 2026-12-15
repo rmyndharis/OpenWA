@@ -57,6 +57,15 @@ describe('isNetHostAllowed', () => {
     expect(isNetHostAllowed(['*'], 'file:///etc/passwd')).toBe(false);
     expect(isNetHostAllowed(['*'], 'not a url')).toBe(false);
   });
+
+  it('returns false immediately for non-string URLs including nested array DAGs', () => {
+    let arrDag: unknown[] = ['x'];
+    for (let i = 0; i < 29; i++) arrDag = [arrDag, arrDag];
+    const start = performance.now();
+    expect(isNetHostAllowed(['*'], arrDag as unknown as string)).toBe(false);
+    expect(isNetHostAllowed(['*'], { toString: () => 'https://api.example.com' } as unknown as string)).toBe(false);
+    expect(performance.now() - start).toBeLessThan(2000);
+  });
 });
 
 describe('performPluginFetch', () => {
@@ -198,6 +207,67 @@ describe('performPluginFetch', () => {
       });
     }
     expect(sink.init?.method).toBe('GET');
+  });
+
+  it('rejects non-string url or malformed init shapes (including nested array DAGs) without calling fetch', async () => {
+    const fetchSpy = jest.fn();
+    let arrDag: unknown[] = ['x'];
+    for (let i = 0; i < 29; i++) arrDag = [arrDag, arrDag];
+
+    const start = performance.now();
+    await expect(
+      performPluginFetch(arrDag as unknown as string, {}, { fetch: fetchSpy as unknown as typeof withSafeFetch }),
+    ).rejects.toThrow(/url/i);
+    await expect(
+      performPluginFetch('https://api.example.com/t', arrDag as unknown as Record<string, unknown>, {
+        fetch: fetchSpy as unknown as typeof withSafeFetch,
+      }),
+    ).rejects.toThrow(/plain object/i);
+    await expect(
+      performPluginFetch(
+        'https://api.example.com/t',
+        { method: arrDag as unknown as string },
+        { fetch: fetchSpy as unknown as typeof withSafeFetch },
+      ),
+    ).rejects.toThrow(/method/i);
+    await expect(
+      performPluginFetch(
+        'https://api.example.com/t',
+        { headers: arrDag as unknown as Record<string, string> },
+        { fetch: fetchSpy as unknown as typeof withSafeFetch },
+      ),
+    ).rejects.toThrow(/headers/i);
+    await expect(
+      performPluginFetch(
+        'https://api.example.com/t',
+        { headers: { 'x-k': arrDag as unknown as string } },
+        { fetch: fetchSpy as unknown as typeof withSafeFetch },
+      ),
+    ).rejects.toThrow(/header/i);
+    await expect(
+      performPluginFetch(
+        'https://api.example.com/t',
+        { body: arrDag as unknown as string },
+        { fetch: fetchSpy as unknown as typeof withSafeFetch },
+      ),
+    ).rejects.toThrow(/body/i);
+    expect(performance.now() - start).toBeLessThan(2000);
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // Supported Uint8Array and Buffer binary bodies remain accepted.
+    const sink: { init?: RequestInit } = {};
+    const fetcher = fakeSafeFetch(cannedResponse('ok', {}), sink);
+    const bytes = new Uint8Array([1, 2, 3]);
+    await expect(
+      performPluginFetch('https://api.example.com/upload', { method: 'POST', body: bytes }, { fetch: fetcher }),
+    ).resolves.toMatchObject({ ok: true });
+    expect(sink.init?.body).toBe(bytes);
+
+    const buf = Buffer.from('hello');
+    await expect(
+      performPluginFetch('https://api.example.com/upload', { method: 'POST', body: buf }, { fetch: fetcher }),
+    ).resolves.toMatchObject({ ok: true });
+    expect(sink.init?.body).toBe(buf);
   });
 
   it('aborts a live local HTTP request when the external AbortSignal aborts', async () => {

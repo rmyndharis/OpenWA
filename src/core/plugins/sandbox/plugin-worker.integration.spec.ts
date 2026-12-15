@@ -255,15 +255,15 @@ describe('plugin worker — real worker_threads round-trip (B1)', () => {
     await host.runLifecycle('onEnable');
     await flushAsync();
 
-    // The chain still fails open (continue:true) — but the worker's error crosses the wire so the
-    // host can log it and record it for the plugin's health surface. `data` round-trips untouched.
+    // The chain still fails open (continue:true), and the worker's error crosses the wire so the
+    // host can log it and record it for the plugin's health surface while keeping host data untouched.
     const result = await host.dispatchHook({
       event: 'message:received',
       data: {},
       source: 'Engine',
       timeoutMs: 5000,
     });
-    expect(result).toEqual({ continue: true, data: {}, error: 'intentional hook failure' });
+    expect(result).toEqual({ continue: true, error: 'intentional hook failure' });
     await host.terminate();
   });
 
