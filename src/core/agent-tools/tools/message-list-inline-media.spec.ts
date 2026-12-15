@@ -2,6 +2,7 @@ import { messageTools } from './message.tools';
 import {
   DEFAULT_MESSAGE_LIST_INLINE_MEDIA_BUDGET_BYTES,
   createInlineMediaSpender,
+  resolveMessageListInlineMediaBudgetBytes,
   type MessageService,
 } from '../../../modules/message/message.service';
 import type { Message } from '../../../modules/message/entities/message.entity';
@@ -65,5 +66,24 @@ describe('the inline media bound of the MessageList tool', () => {
     spend(newest);
     expect(kept(newest)).toBe(false);
     expect(media(newest).sizeBytes).toBe(768);
+  });
+
+  it('parses MESSAGE_LIST_INLINE_MEDIA_BUDGET_BYTES strictly while preserving explicit 0', () => {
+    const prev = process.env.MESSAGE_LIST_INLINE_MEDIA_BUDGET_BYTES;
+    try {
+      delete process.env.MESSAGE_LIST_INLINE_MEDIA_BUDGET_BYTES;
+      expect(resolveMessageListInlineMediaBudgetBytes()).toBe(BUDGET);
+      process.env.MESSAGE_LIST_INLINE_MEDIA_BUDGET_BYTES = '0';
+      expect(resolveMessageListInlineMediaBudgetBytes()).toBe(0);
+      process.env.MESSAGE_LIST_INLINE_MEDIA_BUDGET_BYTES = ' 2048 ';
+      expect(resolveMessageListInlineMediaBudgetBytes()).toBe(2048);
+      for (const bad of ['8mb', '1e6', '0x100', '-1', '   ', '9007199254740992']) {
+        process.env.MESSAGE_LIST_INLINE_MEDIA_BUDGET_BYTES = bad;
+        expect(resolveMessageListInlineMediaBudgetBytes()).toBe(BUDGET);
+      }
+    } finally {
+      if (prev === undefined) delete process.env.MESSAGE_LIST_INLINE_MEDIA_BUDGET_BYTES;
+      else process.env.MESSAGE_LIST_INLINE_MEDIA_BUDGET_BYTES = prev;
+    }
   });
 });

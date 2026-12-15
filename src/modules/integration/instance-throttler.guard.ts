@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { ProxyAwareThrottlerGuard } from '../../common/security/proxy-aware-throttler.guard';
-import { resolveNonNegativeIntEnv } from '../../config/configuration';
+import { MAX_TIMER_MS, resolvePositiveIntEnv } from '../../config/configuration';
 
 /**
  * The ingress route's pre-authentication rate bound, keyed on the client IP.
@@ -30,8 +30,8 @@ export class InstanceThrottlerGuard extends ProxyAwareThrottlerGuard {
         // its neighbours too. Raise it with `INGRESS_IP_LIMIT` when one IP legitimately drives more
         // than that. The tier keeps the inherited proxy-aware client-IP tracker.
         name: 'ingress-ip',
-        limit: resolveNonNegativeIntEnv(process.env.INGRESS_IP_LIMIT, 1200),
-        ttl: resolveNonNegativeIntEnv(process.env.INGRESS_INSTANCE_TTL, 60000),
+        limit: resolvePositiveIntEnv(process.env.INGRESS_IP_LIMIT, 1200),
+        ttl: resolvePositiveIntEnv(process.env.INGRESS_INSTANCE_TTL, 60000, MAX_TIMER_MS),
       },
     ];
   }

@@ -36,12 +36,16 @@ describe('admitIngressInstance', () => {
     await expect(admitIngressInstance(storage, 'chatwoot', 'acct2', env)).resolves.toMatchObject({ ok: true });
   });
 
-  it('falls back to 120 per 60 s when the variables are blank', async () => {
-    const result = await admitIngressInstance(storage, 'chatwoot', 'acct1', {
-      INGRESS_INSTANCE_LIMIT: ' ',
-      INGRESS_INSTANCE_TTL: '',
-    });
-    expect(result.headers['X-RateLimit-Limit-instance']).toBe('120');
-    expect(Number(result.headers['X-RateLimit-Reset-instance'])).toBeLessThanOrEqual(60);
+  it('falls back to 120 per 60 s when the variables are blank, zero, malformed, or overflow Node timers', async () => {
+    for (const envCase of [
+      { INGRESS_INSTANCE_LIMIT: ' ', INGRESS_INSTANCE_TTL: '' },
+      { INGRESS_INSTANCE_LIMIT: '0', INGRESS_INSTANCE_TTL: '0' },
+      { INGRESS_INSTANCE_LIMIT: '1e2', INGRESS_INSTANCE_TTL: '60s' },
+      { INGRESS_INSTANCE_LIMIT: '9007199254740992', INGRESS_INSTANCE_TTL: '2147483648' },
+    ]) {
+      const result = await admitIngressInstance(storage, 'chatwoot', 'acct-fallback', envCase);
+      expect(result.headers['X-RateLimit-Limit-instance']).toBe('120');
+      expect(Number(result.headers['X-RateLimit-Reset-instance'])).toBeLessThanOrEqual(60);
+    }
   });
 });

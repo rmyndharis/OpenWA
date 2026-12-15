@@ -1,5 +1,5 @@
 import type { ThrottlerStorage } from '@nestjs/throttler';
-import { resolveNonNegativeIntEnv } from '../../config/configuration';
+import { MAX_TIMER_MS, resolvePositiveIntEnv } from '../../config/configuration';
 
 export interface IngressAdmission {
   ok: boolean;
@@ -22,9 +22,9 @@ export async function admitIngressInstance(
   instanceId: string,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<IngressAdmission> {
-  // Blank-as-unset, like the guard's tiers: a blank compose forward must not become a limit of 0.
-  const limit = resolveNonNegativeIntEnv(env.INGRESS_INSTANCE_LIMIT, 120);
-  const ttl = resolveNonNegativeIntEnv(env.INGRESS_INSTANCE_TTL, 60000);
+  // Blank-as-unset and positive-only: blank or 0 must never produce a 0 limit/window.
+  const limit = resolvePositiveIntEnv(env.INGRESS_INSTANCE_LIMIT, 120);
+  const ttl = resolvePositiveIntEnv(env.INGRESS_INSTANCE_TTL, 60000, MAX_TIMER_MS);
   // The block lasts one window, as the guard's `blockDuration || ttl` did; 0 would never block.
   const record = await storage.increment(`ingress-instance:${pluginId}:${instanceId}`, ttl, limit, ttl, 'instance');
   if (record.isBlocked) {

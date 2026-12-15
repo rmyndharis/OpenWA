@@ -372,7 +372,8 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
       );
     }
     if (!this.restrictedPresence && isWsRedisEnabled()) {
-      const nodeId = this.configService.get<string>('session.nodeId') || process.env.NODE_ID || hostname();
+      const nodeId =
+        this.configService.get<string>('session.nodeId')?.trim() || process.env.NODE_ID?.trim() || hostname();
       this.restrictedPresence = WsRestrictedPresenceTracker.createDefault(nodeId, () =>
         this.hasLocalRestrictedSocket(),
       );

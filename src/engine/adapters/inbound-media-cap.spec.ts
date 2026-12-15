@@ -54,11 +54,15 @@ describe('inbound media cap', () => {
       process.env[TMO] = '5000';
       expect(inboundMediaTimeoutMs()).toBe(5000);
     });
-    it('falls back to the default for a non-positive/garbage override', () => {
-      process.env[TMO] = '0';
-      expect(inboundMediaTimeoutMs()).toBe(30_000);
-      process.env[TMO] = 'abc';
-      expect(inboundMediaTimeoutMs()).toBe(30_000);
+    it('falls back to the default for a non-positive, unit-suffixed, non-decimal, unsafe, or overflowing override', () => {
+      for (const bad of ['0', '-1', 'abc', '30s', '1e4', '0x100', '2.5', '   ', '2147483648', '9007199254740992']) {
+        process.env[TMO] = bad;
+        expect(inboundMediaTimeoutMs()).toBe(30_000);
+      }
+      process.env[TMO] = '  5000  ';
+      expect(inboundMediaTimeoutMs()).toBe(5000);
+      process.env[TMO] = '2147483647';
+      expect(inboundMediaTimeoutMs()).toBe(2_147_483_647);
     });
   });
 
@@ -97,11 +101,13 @@ describe('inbound media cap', () => {
       process.env[CONC] = '2';
       expect(inboundMediaConcurrency()).toBe(2);
     });
-    it('falls back to the default for a non-positive/garbage override', () => {
-      process.env[CONC] = '0';
-      expect(inboundMediaConcurrency()).toBe(4);
-      process.env[CONC] = 'abc';
-      expect(inboundMediaConcurrency()).toBe(4);
+    it('falls back to the default for a non-positive, unit-suffixed, non-decimal, or unsafe override', () => {
+      for (const bad of ['0', '-1', 'abc', '2x', '1e2', '0x10', '2.5', '   ', '9007199254740992']) {
+        process.env[CONC] = bad;
+        expect(inboundMediaConcurrency()).toBe(4);
+      }
+      process.env[CONC] = '  6  ';
+      expect(inboundMediaConcurrency()).toBe(6);
     });
   });
 
@@ -159,11 +165,13 @@ describe('inbound media cap', () => {
       process.env[ENV] = '1024';
       expect(inboundMediaMaxBytes()).toBe(1024);
     });
-    it('falls back to the default for a non-positive/garbage override', () => {
-      process.env[ENV] = '0';
-      expect(inboundMediaMaxBytes()).toBe(50 * 1024 * 1024);
-      process.env[ENV] = 'abc';
-      expect(inboundMediaMaxBytes()).toBe(50 * 1024 * 1024);
+    it('falls back to the default for a non-positive, unit-suffixed, non-decimal, or unsafe override', () => {
+      for (const bad of ['0', '-1', 'abc', '50mb', '1e6', '0x100', '2.5', '   ', '9007199254740992']) {
+        process.env[ENV] = bad;
+        expect(inboundMediaMaxBytes()).toBe(50 * 1024 * 1024);
+      }
+      process.env[ENV] = '  2048  ';
+      expect(inboundMediaMaxBytes()).toBe(2048);
     });
   });
 
@@ -234,11 +242,13 @@ describe('inbound media cap', () => {
       process.env[ENV] = '1024';
       expect(chatHistoryMediaBudgetBytes()).toBe(1024);
     });
-    it('falls back to the default for a non-positive/garbage override', () => {
-      process.env[ENV] = '0';
-      expect(chatHistoryMediaBudgetBytes()).toBe(25 * 1024 * 1024);
-      process.env[ENV] = 'abc';
-      expect(chatHistoryMediaBudgetBytes()).toBe(25 * 1024 * 1024);
+    it('falls back to the default for a non-positive, unit-suffixed, non-decimal, or unsafe override', () => {
+      for (const bad of ['0', '-1', 'abc', '25mb', '1e6', '0x100', '2.5', '   ', '9007199254740992']) {
+        process.env[ENV] = bad;
+        expect(chatHistoryMediaBudgetBytes()).toBe(25 * 1024 * 1024);
+      }
+      process.env[ENV] = '  4096  ';
+      expect(chatHistoryMediaBudgetBytes()).toBe(4096);
     });
   });
 
@@ -333,14 +343,14 @@ describe('process-wide inbound media gate (INBOUND_MEDIA_GLOBAL_CONCURRENCY)', (
   };
 
   it('is off unless set to a positive integer', () => {
-    for (const value of [undefined, '', '0', 'abc']) {
+    for (const value of [undefined, '', '   ', '0', '-2', 'abc', '4x', '1e2', '0x10', '9007199254740992']) {
       if (value === undefined) delete process.env.INBOUND_MEDIA_GLOBAL_CONCURRENCY;
       else process.env.INBOUND_MEDIA_GLOBAL_CONCURRENCY = value;
       expect(inboundMediaGlobalConcurrency()).toBe(0);
       __resetGlobalInboundMediaGate();
       expect(globalInboundMediaGate()).toBeNull();
     }
-    process.env.INBOUND_MEDIA_GLOBAL_CONCURRENCY = '8';
+    process.env.INBOUND_MEDIA_GLOBAL_CONCURRENCY = ' 8 ';
     expect(inboundMediaGlobalConcurrency()).toBe(8);
   });
 

@@ -164,6 +164,20 @@ describe('ShutdownService.shutdown (idempotent, bounded grace)', () => {
     await jest.advanceTimersByTimeAsync(1);
     expect(cb).toHaveBeenCalledTimes(1);
   });
+
+  it.each(['3s', '1e3', '0x100', '9007199254740992', '   '])(
+    'falls back to the default grace when SHUTDOWN_DELAY_MS is malformed (%s)',
+    async raw => {
+      process.env.NODE_ENV = 'production';
+      process.env.SHUTDOWN_DELAY_MS = raw;
+      const { svc, cb } = svcWithCb();
+      svc.shutdown();
+      await jest.advanceTimersByTimeAsync(2999);
+      expect(cb).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(1);
+      expect(cb).toHaveBeenCalledTimes(1);
+    },
+  );
 });
 
 describe('ShutdownService exit status (teardown outcome)', () => {

@@ -578,11 +578,30 @@ describe('WebhookService', () => {
 
     it('onModuleInit skips scheduling when WEBHOOK_FAILURE_RETENTION_DAYS <= 0 (retention disabled)', () => {
       const prev = process.env.WEBHOOK_FAILURE_RETENTION_DAYS;
-      process.env.WEBHOOK_FAILURE_RETENTION_DAYS = '0';
       try {
-        service.onModuleInit();
-        expect(failureRepository.delete).not.toHaveBeenCalled();
+        for (const off of ['0', '-1', ' -10 ']) {
+          process.env.WEBHOOK_FAILURE_RETENTION_DAYS = off;
+          service.onModuleInit();
+          expect(failureRepository.delete).not.toHaveBeenCalled();
+        }
       } finally {
+        if (prev === undefined) delete process.env.WEBHOOK_FAILURE_RETENTION_DAYS;
+        else process.env.WEBHOOK_FAILURE_RETENTION_DAYS = prev;
+      }
+    });
+
+    it('onModuleInit falls back to 90 days when WEBHOOK_FAILURE_RETENTION_DAYS is unit-suffixed, non-decimal, or unsafe', () => {
+      const prev = process.env.WEBHOOK_FAILURE_RETENTION_DAYS;
+      const pruneSpy = jest.spyOn(service, 'pruneDeliveryFailures').mockResolvedValue(0);
+      try {
+        for (const bad of ['30d', '1e2', '0x10', '90.5', '9007199254740992', '   ']) {
+          pruneSpy.mockClear();
+          process.env.WEBHOOK_FAILURE_RETENTION_DAYS = bad;
+          service.onModuleInit();
+          expect(pruneSpy).toHaveBeenCalledWith(90);
+        }
+      } finally {
+        pruneSpy.mockRestore();
         if (prev === undefined) delete process.env.WEBHOOK_FAILURE_RETENTION_DAYS;
         else process.env.WEBHOOK_FAILURE_RETENTION_DAYS = prev;
       }

@@ -4239,4 +4239,52 @@ describe('InfraConfigController access', () => {
     const handler = InfraConfigController.prototype[method];
     expect(new Reflector().get<boolean>(UNRESTRICTED_KEY, handler)).toBe(true);
   });
+
+  it('getConfig trims padded host/port/user/schema values and parses DATABASE_POOL_SIZE strictly', () => {
+    const keys = [
+      'DATABASE_TYPE',
+      'DATABASE_HOST',
+      'DATABASE_PORT',
+      'DATABASE_USERNAME',
+      'DATABASE_NAME',
+      'POSTGRES_SCHEMA',
+      'DATABASE_POOL_SIZE',
+      'REDIS_HOST',
+      'REDIS_PORT',
+    ] as const;
+    const saved = Object.fromEntries(keys.map(k => [k, process.env[k]]));
+    try {
+      process.env.DATABASE_TYPE = 'postgres';
+      process.env.DATABASE_HOST = '  pg.internal  ';
+      process.env.DATABASE_PORT = '  5433  ';
+      process.env.DATABASE_USERNAME = '  openwa_user  ';
+      process.env.DATABASE_NAME = '  openwa_db  ';
+      process.env.POSTGRES_SCHEMA = '  custom_schema  ';
+      process.env.DATABASE_POOL_SIZE = '  25  ';
+      process.env.REDIS_HOST = '  redis.internal  ';
+      process.env.REDIS_PORT = '  6380  ';
+      recordPinnedEnvKeys(process.env);
+
+      const cfg = new InfraConfigController({} as never, {} as never, {} as never).getConfig();
+      expect(cfg.database.host).toBe('pg.internal');
+      expect(cfg.database.port).toBe('5433');
+      expect(cfg.database.username).toBe('openwa_user');
+      expect(cfg.database.database).toBe('openwa_db');
+      expect(cfg.database.schema).toBe('custom_schema');
+      expect(cfg.database.poolSize).toBe(25);
+      expect(cfg.redis.host).toBe('redis.internal');
+      expect(cfg.redis.port).toBe('6380');
+
+      for (const badPool of ['0', '1e2', '0x10', '9007199254740992', '   ']) {
+        process.env.DATABASE_POOL_SIZE = badPool;
+        expect(new InfraConfigController({} as never, {} as never, {} as never).getConfig().database.poolSize).toBe(10);
+      }
+    } finally {
+      for (const k of keys) {
+        if (saved[k] === undefined) delete process.env[k];
+        else process.env[k] = saved[k];
+      }
+      recordPinnedEnvKeys({});
+    }
+  });
 });

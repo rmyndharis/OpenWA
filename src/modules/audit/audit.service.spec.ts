@@ -337,3 +337,48 @@ describe('AuditService.log beside other writes on one SQLite connection', () => 
     }
   });
 });
+
+describe('AuditService.onModuleInit retention env parsing', () => {
+  const prev = process.env.AUDIT_RETENTION_DAYS;
+
+  afterEach(() => {
+    if (prev === undefined) delete process.env.AUDIT_RETENTION_DAYS;
+    else process.env.AUDIT_RETENTION_DAYS = prev;
+  });
+
+  const makeService = () => {
+    const repo = {
+      find: jest.fn().mockResolvedValue([]),
+      delete: jest.fn().mockResolvedValue({ affected: 0 }),
+      manager: { connection: { options: { type: 'better-sqlite3' } } },
+    };
+    return new AuditService(repo as unknown as Repository<AuditLog>);
+  };
+
+  it.each(['0', '-1', ' -7 '])('disables retention when AUDIT_RETENTION_DAYS=%j', raw => {
+    process.env.AUDIT_RETENTION_DAYS = raw;
+    const svc = makeService();
+    const cleanupSpy = jest.spyOn(svc, 'cleanup').mockResolvedValue(0);
+    svc.onModuleInit();
+    try {
+      expect(cleanupSpy).not.toHaveBeenCalled();
+    } finally {
+      svc.onModuleDestroy();
+    }
+  });
+
+  it.each(['30d', '1e2', '0x10', '90.5', '9007199254740992', '   '])(
+    'falls back to 90 days when AUDIT_RETENTION_DAYS=%j is malformed',
+    raw => {
+      process.env.AUDIT_RETENTION_DAYS = raw;
+      const svc = makeService();
+      const cleanupSpy = jest.spyOn(svc, 'cleanup').mockResolvedValue(0);
+      svc.onModuleInit();
+      try {
+        expect(cleanupSpy).toHaveBeenCalledWith(90);
+      } finally {
+        svc.onModuleDestroy();
+      }
+    },
+  );
+});

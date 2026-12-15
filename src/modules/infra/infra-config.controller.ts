@@ -23,6 +23,7 @@ import {
 import { ApiKeyCapability } from '../auth/api-key-permissions';
 import { ApiKeyRole } from '../auth/entities/api-key.entity';
 import { writeSecretFile } from '../../common/utils/secret-file';
+import { resolvePositiveIntEnv } from '../../common/utils/env-int';
 import { EngineFactory } from '../../engine/engine.factory';
 import {
   DockerService,
@@ -167,13 +168,13 @@ export class InfraConfigController {
       database: {
         type: databaseType,
         ...savedBuiltInMode('database', saved),
-        host: effective('DATABASE_HOST') || '',
-        port: effective('DATABASE_PORT') || '',
-        username: effective('DATABASE_USERNAME') || '',
+        host: effective('DATABASE_HOST')?.trim() || '',
+        port: effective('DATABASE_PORT')?.trim() || '',
+        username: effective('DATABASE_USERNAME')?.trim() || '',
         // The form sends this back for a PostgreSQL save; under SQLite the key holds a file path, not a name.
-        database: databaseType === 'postgres' ? effective('DATABASE_NAME') || '' : '',
-        schema: effective('POSTGRES_SCHEMA') || 'public',
-        poolSize: Number(effective('DATABASE_POOL_SIZE')) || 10,
+        database: databaseType === 'postgres' ? effective('DATABASE_NAME')?.trim() || '' : '',
+        schema: effective('POSTGRES_SCHEMA')?.trim() || 'public',
+        poolSize: resolvePositiveIntEnv(effective('DATABASE_POOL_SIZE'), 10),
         sslEnabled: effective('DATABASE_SSL') === 'true',
         sslRejectUnauthorized: effective('DATABASE_SSL_REJECT_UNAUTHORIZED') !== 'false',
         passwordSet: Boolean(effective('DATABASE_PASSWORD')),
@@ -181,18 +182,18 @@ export class InfraConfigController {
       redis: {
         enabled: effective('REDIS_ENABLED') === 'true',
         ...savedBuiltInMode('redis', saved),
-        host: effective('REDIS_HOST') || '',
-        port: effective('REDIS_PORT') || '',
+        host: effective('REDIS_HOST')?.trim() || '',
+        port: effective('REDIS_PORT')?.trim() || '',
         passwordSet: Boolean(effective('REDIS_PASSWORD')),
       },
       queue: { enabled: effective('QUEUE_ENABLED') === 'true' },
       storage: {
         type: effective('STORAGE_TYPE') === 's3' ? 's3' : 'local',
         ...savedBuiltInMode('storage', saved),
-        localPath: effective('STORAGE_LOCAL_PATH') || '',
-        s3Bucket: effective('S3_BUCKET') || '',
-        s3Region: effective('S3_REGION') || '',
-        s3Endpoint: effective('S3_ENDPOINT') || '',
+        localPath: effective('STORAGE_LOCAL_PATH')?.trim() || '',
+        s3Bucket: effective('S3_BUCKET')?.trim() || '',
+        s3Region: effective('S3_REGION')?.trim() || '',
+        s3Endpoint: effective('S3_ENDPOINT')?.trim() || '',
         s3CredentialsSet: Boolean(
           (nonBlank(effective('S3_ACCESS_KEY_ID')) || nonBlank(effective('S3_ACCESS_KEY'))) &&
           (nonBlank(effective('S3_SECRET_ACCESS_KEY')) || nonBlank(effective('S3_SECRET_KEY'))),
@@ -201,7 +202,7 @@ export class InfraConfigController {
       engine: {
         type: effective('ENGINE_TYPE') || 'whatsapp-web.js',
         headless: effective('PUPPETEER_HEADLESS') !== 'false',
-        sessionDataPath: effective('SESSION_DATA_PATH') || '',
+        sessionDataPath: effective('SESSION_DATA_PATH')?.trim() || '',
         browserArgs: effective('PUPPETEER_ARGS') || '',
       },
     };

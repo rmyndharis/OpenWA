@@ -410,16 +410,20 @@ describe('WebhookOutboxService retention', () => {
     await first;
   });
 
-  it('refuses a retention window that would let the table grow without bound', async () => {
+  it('refuses a retention window that would let the table grow without bound and rejects malformed values', async () => {
     const prev = process.env.WEBHOOK_OUTBOX_RETENTION_DAYS;
-    process.env.WEBHOOK_OUTBOX_RETENTION_DAYS = '0';
+    const pruneSpy = jest.spyOn(service, 'pruneSettled');
     try {
-      service.onModuleInit();
-      await new Promise(resolve => setImmediate(resolve));
-      // A settled row carries no payload and no audit value, so opting into unbounded growth buys
-      // nothing: the value falls back rather than disabling the prune.
-      expect(repo.delete).toHaveBeenCalled();
+      for (const raw of ['0', '-5', '7d', '1e2', '0x10', '9007199254740992', '   ']) {
+        pruneSpy.mockClear();
+        process.env.WEBHOOK_OUTBOX_RETENTION_DAYS = raw;
+        service.onModuleInit();
+        await new Promise(resolve => setImmediate(resolve));
+        expect(pruneSpy).toHaveBeenCalledWith(7);
+        await service.onModuleDestroy();
+      }
     } finally {
+      pruneSpy.mockRestore();
       await service.onModuleDestroy();
       if (prev === undefined) delete process.env.WEBHOOK_OUTBOX_RETENTION_DAYS;
       else process.env.WEBHOOK_OUTBOX_RETENTION_DAYS = prev;

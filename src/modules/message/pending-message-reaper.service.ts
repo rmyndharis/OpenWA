@@ -5,7 +5,7 @@ import { warmFind } from '../../database/off-thread-reads';
 import { Message, MessageDirection, MessageStatus } from './entities/message.entity';
 import { HookManager } from '../../core/hooks';
 import { createLogger } from '../../common/services/logger.service';
-import { resolveNonNegativeIntEnv } from '../../config/configuration';
+import { MAX_TIMER_MS, resolveNonNegativeIntEnv, resolvePositiveIntEnv } from '../../config/configuration';
 import { MessageSendService } from './message-send.service';
 import { SessionOwnershipService } from '../session/session-ownership.service';
 
@@ -27,11 +27,10 @@ export interface PendingMessageReaperOptions {
 }
 
 export function resolvePendingMessageReaperOptions(env: NodeJS.ProcessEnv = process.env): PendingMessageReaperOptions {
-  const batch = Number(env.MESSAGE_REAPER_BATCH_SIZE);
   return {
-    intervalMs: resolveNonNegativeIntEnv(env.MESSAGE_REAPER_INTERVAL_MS, 10 * 60_000),
+    intervalMs: resolveNonNegativeIntEnv(env.MESSAGE_REAPER_INTERVAL_MS, 10 * 60_000, MAX_TIMER_MS),
     graceMs: resolveNonNegativeIntEnv(env.MESSAGE_REAPER_GRACE_MS, 60 * 60_000),
-    batchSize: Number.isInteger(batch) && batch >= 1 ? batch : 50,
+    batchSize: resolvePositiveIntEnv(env.MESSAGE_REAPER_BATCH_SIZE, 50),
   };
 }
 

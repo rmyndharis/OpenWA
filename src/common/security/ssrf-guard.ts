@@ -4,6 +4,7 @@ import { type LookupAddress, type LookupOptions } from 'dns';
 import { Agent, fetch as undiciFetch, Headers, type Dispatcher, type RequestInit, type Response } from 'undici';
 import { createProxyDispatcher } from './proxy-dispatcher';
 import { createLogger } from '../services/logger.service';
+import { resolvePositiveIntEnv } from '../utils/env-int';
 
 const logger = createLogger('SsrfGuard');
 
@@ -391,9 +392,7 @@ const DEFAULT_DNS_TIMEOUT_MS = 10000;
 const MAX_TIMER_MS = 2147483647;
 
 function resolveDnsTimeoutMs(): number {
-  const raw = process.env.SSRF_DNS_TIMEOUT_MS;
-  const n = raw !== undefined ? Number(raw) : NaN;
-  return Number.isInteger(n) && n > 0 && n <= MAX_TIMER_MS ? n : DEFAULT_DNS_TIMEOUT_MS;
+  return resolvePositiveIntEnv(process.env.SSRF_DNS_TIMEOUT_MS, DEFAULT_DNS_TIMEOUT_MS, MAX_TIMER_MS);
 }
 
 /** Redirect hops followed on the guarded download path before the chain is refused. */

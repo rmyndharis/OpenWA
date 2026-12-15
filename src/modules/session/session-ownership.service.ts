@@ -172,12 +172,12 @@ export class SessionOwnershipService {
    * sessions as its own. renew() detects that and logs `duplicate_node_id`.
    */
   get nodeId(): string {
-    return this.configService?.get<string>('session.nodeId') || process.env.NODE_ID || hostname();
+    return this.configService?.get<string>('session.nodeId')?.trim() || process.env.NODE_ID?.trim() || hostname();
   }
 
   /** Where this node answers HTTP for peers; empty when the operator has not configured routing. */
   get nodeUrl(): string {
-    return this.configService?.get<string>('session.nodeUrl') || process.env.NODE_URL || '';
+    return this.configService?.get<string>('session.nodeUrl')?.trim() || process.env.NODE_URL?.trim() || '';
   }
 
   /** Public because the takeover sweep sizes its "this holder is really gone" cutoff against it. */

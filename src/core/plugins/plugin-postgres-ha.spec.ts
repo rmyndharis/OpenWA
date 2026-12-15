@@ -376,6 +376,7 @@ describe('PluginStorageService PostgreSQL HA mode', () => {
     const storage1 = new PluginStorageService(makeConfig(), pg.dataSource);
     await storage1.onModuleInit();
     expect(storage1.getAllEntries()).toEqual([]);
+    storage1.onModuleDestroy();
 
     const fallbackDate = new Date('2026-02-02T00:00:00.000Z');
     pg.registryRows.set('good', {
@@ -402,6 +403,7 @@ describe('PluginStorageService PostgreSQL HA mode', () => {
     await storage2.onModuleInit();
     expect(storage2.getAllEntries()).toHaveLength(1);
     expect(storage2.getPluginEntry('good')?.updatedAt).toEqual(fallbackDate);
+    storage2.onModuleDestroy();
   });
 
   it('persists durable mutations to Postgres, publishes invalidations, and rolls back on mustPersist failure', async () => {
@@ -490,6 +492,7 @@ describe('PluginStorageService PostgreSQL HA mode', () => {
     storage.deletePluginEntry('be');
     await storage.flushRegistryWrites();
     expect(storage.getPluginEntry('be')).toBeUndefined();
+    storage.onModuleDestroy();
   });
 
   it('reloads entries on remote Redis invalidation and reconnect, ignoring self and malformed messages', async () => {
@@ -639,6 +642,7 @@ describe('PluginStorageService PostgreSQL HA mode', () => {
     // deletePluginData removes both plugin_kv rows and local directory.
     await storage.deletePluginData('kv-plugin');
     expect(await kv.list()).toEqual([]);
+    storage.onModuleDestroy();
   });
 
   it('rejects oversized binary payloads on PostgreSQL plugin_kv before JSON.stringify and writes compact JSON', async () => {

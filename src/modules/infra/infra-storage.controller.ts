@@ -26,6 +26,8 @@ import {
 import { ApiKeyCapability } from '../auth/api-key-permissions';
 import { ApiKeyRole } from '../auth/entities/api-key.entity';
 import { ensurePrivateDir } from '../../common/utils/private-dir.util';
+import { resolvePositiveIntEnv } from '../../common/utils/env-int';
+import { MAX_TIMER_MS } from '../../common/services/shutdown-budget';
 import { StorageService } from '../../common/storage/storage.service';
 import { StorageWalkRefusedError } from '../../common/storage/storage-local-files';
 import { sweepStaleImportTempDirs } from '../../common/storage/storage-transfer';
@@ -90,8 +92,7 @@ export class InfraStorageController implements OnApplicationBootstrap {
    * failures are logged, never thrown: a leftover archive must not block boot.
    */
   async sweepStaleExportArchives(exportDir = path.join(process.cwd(), 'data', 'exports')): Promise<void> {
-    const maxAgeRaw = Number.parseInt(process.env.STORAGE_EXPORT_SWEEP_MAX_AGE_MS ?? '', 10);
-    const maxAgeMs = Number.isInteger(maxAgeRaw) && maxAgeRaw > 0 ? maxAgeRaw : 24 * 60 * 60 * 1000; // default 24h
+    const maxAgeMs = resolvePositiveIntEnv(process.env.STORAGE_EXPORT_SWEEP_MAX_AGE_MS, 24 * 60 * 60 * 1000); // default 24h
 
     let entries: fs.Dirent[];
     try {
@@ -277,8 +278,7 @@ export class InfraStorageController implements OnApplicationBootstrap {
     }
 
     // Sweep the throwaway archive so repeated exports don't accumulate on the data volume.
-    const ttlRaw = Number.parseInt(process.env.STORAGE_EXPORT_TTL_MS ?? '', 10);
-    const ttlMs = Number.isInteger(ttlRaw) && ttlRaw > 0 ? ttlRaw : 60 * 60 * 1000; // default 1h
+    const ttlMs = resolvePositiveIntEnv(process.env.STORAGE_EXPORT_TTL_MS, 60 * 60 * 1000, MAX_TIMER_MS); // default 1h
     setTimeout(() => {
       fs.promises.unlink(exportPath).catch(() => undefined);
     }, ttlMs).unref();
