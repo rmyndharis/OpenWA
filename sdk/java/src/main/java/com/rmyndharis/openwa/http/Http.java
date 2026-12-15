@@ -37,6 +37,11 @@ public final class Http {
         if (raw == null || raw.isEmpty()) {
             return raw;
         }
+        String cleaned = stripQueryAndFragment(raw);
+        int schemeIdx = cleaned.indexOf("://");
+        if (schemeIdx == 0 || (schemeIdx > 0 && cleaned.indexOf("://", schemeIdx + 3) >= 0)) {
+            return stripAuthorityUserinfo(cleaned);
+        }
         try {
             URI uri = new URI(raw);
             if (uri.getScheme() != null && uri.getRawAuthority() != null) {
@@ -51,22 +56,48 @@ public final class Http {
         } catch (URISyntaxException ignore) {
             // Fall through to string-based fallback below.
         }
-        return redactUrlFallback(raw);
+        return stripAuthorityUserinfo(cleaned);
     }
 
-    private static String redactUrlFallback(String raw) {
-        String cleaned = stripQueryAndFragment(raw);
-        int schemeIdx = cleaned.indexOf("://");
-        if (schemeIdx >= 0) {
-            int authStart = schemeIdx + 3;
-            int slashIdx = cleaned.indexOf('/', authStart);
-            int authEnd = slashIdx < 0 ? cleaned.length() : slashIdx;
-            int atIdx = cleaned.lastIndexOf('@', authEnd - 1);
-            if (atIdx >= authStart) {
-                cleaned = cleaned.substring(0, authStart) + cleaned.substring(atIdx + 1);
-            }
+    private static String stripAuthorityUserinfo(String cleaned) {
+        int sep = cleaned.indexOf("://");
+        if (sep < 0) {
+            return cleaned;
         }
-        return cleaned;
+        StringBuilder sb = new StringBuilder(cleaned.length());
+        int emitted = 0;
+        int len = cleaned.length();
+        while (sep >= 0) {
+            int authStart = sep + 3;
+            int p = authStart;
+            int lastAt = -1;
+            while (p < len) {
+                if (cleaned.charAt(p) == ':'
+                    && p + 2 < len
+                    && cleaned.charAt(p + 1) == '/'
+                    && cleaned.charAt(p + 2) == '/') {
+                    p += 3;
+                    continue;
+                }
+                char c = cleaned.charAt(p);
+                if (c == '@') {
+                    lastAt = p;
+                } else if (c == '/') {
+                    break;
+                }
+                p++;
+            }
+            if (lastAt >= authStart) {
+                sb.append(cleaned, emitted, authStart);
+                emitted = lastAt + 1;
+            }
+            sep = cleaned.indexOf("://", p);
+        }
+        if (emitted == 0) {
+            return cleaned;
+        }
+        sb.append(cleaned, emitted, len);
+        return sb.toString();
     }
 
     private static boolean isAsciiAlpha(char c) {
@@ -87,6 +118,77 @@ public final class Http {
             || c == ')';
     }
 
+    private static boolean isAdjacentUrlBoundary(char c) {
+        return c == '/' || c == ',' || c == ';' || c == '[' || c == ']' || c == '{' || c == '}';
+    }
+
+    private static boolean hasUrlDelimiter(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            if (isUrlDelimiter(s.charAt(i))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String replaceRawUrl(String message, String rawUrl, String cleanRaw) {
+        int idx = message.indexOf(rawUrl);
+        if (idx < 0) {
+            return message;
+        }
+        boolean rawHasQF = rawUrl.indexOf('?') >= 0 || rawUrl.indexOf('#') >= 0;
+        boolean rawHasDelim = hasUrlDelimiter(rawUrl);
+        int len = message.length();
+        int rawLen = rawUrl.length();
+        StringBuilder sb = new StringBuilder(len);
+        int pos = 0;
+        while (idx >= 0) {
+            int end = idx + rawLen;
+            if (rawHasQF) {
+                while (end < len && !isUrlDelimiter(message.charAt(end))) {
+                    end++;
+                }
+                sb.append(message, pos, idx);
+                sb.append(cleanRaw);
+                pos = end;
+            } else if (end < len && (message.charAt(end) == '?' || message.charAt(end) == '#')) {
+                while (end < len && !isUrlDelimiter(message.charAt(end))) {
+                    end++;
+                }
+                sb.append(message, pos, idx);
+                sb.append(cleanRaw);
+                pos = end;
+            } else if (rawHasDelim) {
+                int p = end;
+                int qf = -1;
+                while (p < len && !isUrlDelimiter(message.charAt(p))) {
+                    char c = message.charAt(p);
+                    if (qf < 0 && (c == '?' || c == '#')) {
+                        qf = p;
+                    }
+                    p++;
+                }
+                if (qf >= 0) {
+                    sb.append(message, pos, idx);
+                    sb.append(cleanRaw);
+                    sb.append(message, end, qf);
+                    pos = p;
+                } else {
+                    sb.append(message, pos, idx);
+                    sb.append(cleanRaw);
+                    pos = end;
+                }
+            } else {
+                sb.append(message, pos, idx);
+                sb.append(cleanRaw);
+                pos = end;
+            }
+            idx = message.indexOf(rawUrl, pos);
+        }
+        sb.append(message, pos, len);
+        return sb.toString();
+    }
+
     /** Redact any embedded URLs (including non-HTTP proxy schemes) in an error message in O(n) time. */
     public static String redactMessageUrls(String message, String rawUrl) {
         if (message == null || message.isEmpty()) {
@@ -96,7 +198,7 @@ public final class Http {
         if (rawUrl != null && !rawUrl.isEmpty()) {
             String cleanRaw = redactUrl(rawUrl);
             if (!cleanRaw.equals(rawUrl)) {
-                out = out.replace(rawUrl, cleanRaw);
+                out = replaceRawUrl(out, rawUrl, cleanRaw);
             }
         }
         int sep = out.indexOf("://");
@@ -114,39 +216,85 @@ public final class Http {
             while (schemeStart < sep && !isAsciiAlpha(out.charAt(schemeStart))) {
                 schemeStart++;
             }
-            int nextSep = out.indexOf("://", sep + 3);
+            int curNextSep = out.indexOf("://", sep + 3);
             if (schemeStart < sep) {
                 int urlEnd = sep + 3;
                 boolean hasQueryOrFragment = false;
+                boolean hasSlash = false;
+                boolean hasAt = false;
+                boolean inBrackets = false;
+                int colonIdx = -1;
+                int firstNonDigitAfterColon = -1;
                 while (urlEnd < len && !isUrlDelimiter(out.charAt(urlEnd))) {
                     char ch = out.charAt(urlEnd);
                     if (ch == '?' || ch == '#') {
                         hasQueryOrFragment = true;
                     }
-                    if (!hasQueryOrFragment && nextSep >= 0 && urlEnd == nextSep) {
-                        break;
+                    if (!hasQueryOrFragment && curNextSep >= 0 && urlEnd == curNextSep) {
+                        int nextSchemeStart = curNextSep;
+                        while (nextSchemeStart > sep + 3 && isSchemeChar(out.charAt(nextSchemeStart - 1))) {
+                            nextSchemeStart--;
+                        }
+                        while (nextSchemeStart < curNextSep && !isAsciiAlpha(out.charAt(nextSchemeStart))) {
+                            nextSchemeStart++;
+                        }
+                        boolean canSplit = false;
+                        if (nextSchemeStart < curNextSep) {
+                            if (nextSchemeStart == sep + 3) {
+                                canSplit = true;
+                            } else {
+                                int boundaryIdx = nextSchemeStart - 1;
+                                char boundaryChar = out.charAt(boundaryIdx);
+                                if (isAdjacentUrlBoundary(boundaryChar)) {
+                                    if (hasSlash || boundaryChar == '/' || hasAt || colonIdx < 0) {
+                                        canSplit = true;
+                                    } else if (boundaryIdx > colonIdx + 1
+                                        && (firstNonDigitAfterColon < 0 || firstNonDigitAfterColon >= boundaryIdx)) {
+                                        canSplit = true;
+                                    }
+                                }
+                            }
+                        }
+                        if (canSplit) {
+                            urlEnd = nextSchemeStart;
+                            break;
+                        }
+                        if (!hasSlash && !hasAt && colonIdx >= 0 && firstNonDigitAfterColon < 0) {
+                            firstNonDigitAfterColon = urlEnd;
+                        }
+                        curNextSep = out.indexOf("://", curNextSep + 3);
+                        urlEnd += 3;
+                        continue;
+                    }
+                    if (!hasSlash) {
+                        if (ch == '/') {
+                            hasSlash = true;
+                        } else if (ch == '@') {
+                            hasAt = true;
+                        } else if (ch == '[' && !hasAt && colonIdx < 0) {
+                            inBrackets = true;
+                        } else if (ch == ']' && inBrackets) {
+                            inBrackets = false;
+                        } else if (ch == ':' && !hasAt && !inBrackets && colonIdx < 0) {
+                            colonIdx = urlEnd;
+                        } else if (colonIdx >= 0
+                            && !hasAt
+                            && firstNonDigitAfterColon < 0
+                            && (ch < '0' || ch > '9')) {
+                            firstNonDigitAfterColon = urlEnd;
+                        }
                     }
                     urlEnd++;
-                }
-                if (!hasQueryOrFragment && nextSep >= 0 && urlEnd == nextSep) {
-                    int nextSchemeStart = nextSep;
-                    while (nextSchemeStart > sep + 3 && isSchemeChar(out.charAt(nextSchemeStart - 1))) {
-                        nextSchemeStart--;
-                    }
-                    while (nextSchemeStart < nextSep && !isAsciiAlpha(out.charAt(nextSchemeStart))) {
-                        nextSchemeStart++;
-                    }
-                    urlEnd = nextSchemeStart;
                 }
                 if (urlEnd > sep + 3) {
                     sb.append(out, emitted, schemeStart);
                     sb.append(redactUrl(out.substring(schemeStart, urlEnd)));
                     emitted = urlEnd;
-                    sep = (nextSep >= 0 && nextSep >= urlEnd) ? nextSep : out.indexOf("://", urlEnd);
+                    sep = (curNextSep >= 0 && curNextSep >= urlEnd) ? curNextSep : out.indexOf("://", urlEnd);
                     continue;
                 }
             }
-            sep = nextSep;
+            sep = curNextSep;
         }
         if (emitted == 0) {
             return out;

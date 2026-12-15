@@ -2683,7 +2683,24 @@ for f in main.sqlite openwa.sqlite .api-key .env.generated; do
     fail "(ap) the restored $f is not mode 600"
   fi
 done
-pass "(ap) the databases, the admin key and .env.generated come back at mode 600 over looser files"
+mkdir -p "$AP/pg-src" "$AP/pg-live/data"
+make_fixture "$AP/pg-src/main.sqlite" "ap-pg-main"
+printf -- '-- archive dump\n' >"$AP/pg-src/database.sql"
+tar -czf "$AP/pg.tar.gz" -C "$AP/pg-src" .
+printf -- '-- old dump\n' >"$AP/pg-live/data/database.sql"
+chmod 644 "$AP/pg-live/data/database.sql"
+(
+  cd "$AP/pg-live"
+  umask 0022
+  "$RESTORE" "$AP/pg.tar.gz" --force >/dev/null
+)
+if [ "$(cat "$AP/pg-live/data/database.sql")" != "-- archive dump" ]; then
+  fail "(ap) the restore did not replace database.sql"
+fi
+if [ -z "$(find "$AP/pg-live/data/database.sql" -maxdepth 0 -perm 600)" ]; then
+  fail "(ap) the restored database.sql is not mode 600"
+fi
+pass "(ap) the databases, the admin key, .env.generated and database.sql come back at mode 600 over looser files"
 
 echo ""
 echo "==> (aq) every sidecar of a replaced database goes, and an external database's are snapshotted"

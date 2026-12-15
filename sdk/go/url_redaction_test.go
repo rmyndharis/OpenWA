@@ -410,10 +410,12 @@ func TestURLErrorAndLogsRedactQueryAndCredentials(t *testing.T) {
 			{"https://u:p@h/a,https://u2:p2@h2/b", "https://h/a,https://h2/b"},
 			{"https://u:p@h/a;https://u2:p2@h2/b", "https://h/a;https://h2/b"},
 			{"http://http://u:p@h/a", "http://http://h/a"},
+			{"http://http://u:p@h/a?s=1", "http://http://h/a"},
 			{"https://h/proxy/https://u:p@t/b", "https://h/proxy/https://t/b"},
 			{"https://u:p@h/a?tokens=secret1,secret2", "https://h/a"},
 			{"https://u:p@h/a?next=https://u2:p2@h2/b&x=1", "https://h/a"},
 			{"https://u:p@h/a#https://u2:p2@h2/b", "https://h/a"},
+			{"http://[::1]:8080,https://u2:p2@h2/b", "http://[::1]:8080,https://h2/b"},
 		}
 		for _, tc := range cases {
 			got := redactMessageUrls(tc.in, "")
@@ -429,6 +431,72 @@ func TestURLErrorAndLogsRedactQueryAndCredentials(t *testing.T) {
 		}
 		if !strings.Contains(bracketed, "https://h/a,https://h2/b") {
 			t.Errorf("unexpected bracketed output: %q", bracketed)
+		}
+	})
+
+	t.Run("extended query parameters are redacted when rawURL is a prefix", func(t *testing.T) {
+		got := redactMessageUrls("redirect http://host/api?limit=10&token=SECRET", "http://host/api?limit=10")
+		if got != "redirect http://host/api" {
+			t.Errorf("redactMessageUrls extended query = %q, want %q", got, "redirect http://host/api")
+		}
+		malformed := redactMessageUrls(
+			"Invalid URI: https://u:p@my host:2785/api?limit=10&token=SECRET",
+			"https://u:p@my host:2785/api?limit=10",
+		)
+		if malformed != "Invalid URI: https://my host:2785/api" {
+			t.Errorf("redactMessageUrls malformed extended query = %q", malformed)
+		}
+
+		wrapped := fmt.Errorf("redirect to http://host/api?limit=10&token=SECRET: %w", &url.Error{
+			Op:  "Get",
+			URL: "http://host/api?limit=10",
+			Err: sentinel,
+		})
+		sanitized := sanitizeURLError(wrapped)
+		if !errors.Is(sanitized, sentinel) {
+			t.Fatalf("expected sentinel preserved, got %v", sanitized)
+		}
+		for _, leak := range []string{"limit=10", "token=SECRET", "SECRET"} {
+			if strings.Contains(sanitized.Error(), leak) {
+				t.Errorf("wrapped url.Error leaked %q: %q", leak, sanitized.Error())
+			}
+		}
+
+		wrappedLeaf := fmt.Errorf("redirect to http://host/api?limit=10&token=SECRET: %w", errors.New("http://host/api?limit=10"))
+		sanitizedLeaf := sanitizeURLError(wrappedLeaf)
+		for _, leak := range []string{"limit=10", "token=SECRET", "SECRET"} {
+			if strings.Contains(sanitizedLeaf.Error(), leak) {
+				t.Errorf("wrapped leaf error leaked %q: %q", leak, sanitizedLeaf.Error())
+			}
+		}
+	})
+
+	t.Run("scheme-less and embedded userinfo separators do not leak secrets", func(t *testing.T) {
+		cases := []struct {
+			in        string
+			forbidden []string
+		}{
+			{"err http://u1:p1@h1/foo/://bar?secret=1", []string{"u1:p1", "secret=1"}},
+			{"err http://u1:p1@h1/foo/://u2:p2@h2/bar?secret=1", []string{"u1:p1", "u2:p2", "secret=1"}},
+			{"err https://://user:pw@host/a?secret=1", []string{"user:pw", "secret=1"}},
+			{"err http://123://user:pw@host/a?secret=1", []string{"user:pw", "secret=1"}},
+			{"proxy http://user:my_SECRET_pw://b@host/path?s=1 failed", []string{"my_SECRET_pw", "s=1", "user:"}},
+			{"proxy http://user:pw://b@host/path?s=1 failed", []string{"user:pw", "s=1"}},
+			{"https://u1:p1@h1/a,https://u2:p2@h2/b", []string{"u1:p1", "u2:p2"}},
+			{"http://http://u:p@h/a?s=1", []string{"u:p", "s=1"}},
+			{"https://h/a?tokens=s1,s2", []string{"tokens", "s1", "s2"}},
+		}
+		for _, tc := range cases {
+			got := redactMessageUrls(tc.in, "")
+			for _, secret := range tc.forbidden {
+				if strings.Contains(got, secret) {
+					t.Errorf("redactMessageUrls(%q) leaked %q in %q", tc.in, secret, got)
+				}
+			}
+		}
+		waPath := "err http://h/api/sessions/s1/contacts/628123@c.us"
+		if got := redactMessageUrls(waPath, ""); got != waPath {
+			t.Errorf("redactMessageUrls(%q) = %q, want %q", waPath, got, waPath)
 		}
 	})
 }

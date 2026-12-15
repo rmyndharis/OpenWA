@@ -814,10 +814,145 @@ class TestClientCore:
         assert _redact_message_urls("https://u:p@h/a;https://u2:p2@h2/b") == "https://h/a;https://h2/b"
         assert _redact_message_urls("[https://u:p@h/a,https://u2:p2@h2/b]") == "[https://h/a,https://h2/b]"
         assert _redact_message_urls("http://http://u:p@h/a") == "http://http://h/a"
+        assert _redact_message_urls("http://http://u:p@h/a?s=1") == "http://http://h/a"
         assert _redact_message_urls("https://h/proxy/https://u:p@t/b") == "https://h/proxy/https://t/b"
         assert _redact_message_urls("https://u:p@h/a?tokens=secret1,secret2") == "https://h/a"
         assert _redact_message_urls("https://u:p@h/a?next=https://u2:p2@h2/b&x=1") == "https://h/a"
         assert _redact_message_urls("https://u:p@h/a#https://u2:p2@h2/b") == "https://h/a"
+        assert _redact_message_urls("http://[::1]:8080,https://u2:p2@h2/b") == "http://[::1]:8080,https://h2/b"
+
+    def test_redact_message_urls_preserves_extended_query_and_embedded_separators(self) -> None:
+        assert (
+            _redact_message_urls("redirect http://host/api?limit=10&token=SECRET", "http://host/api?limit=10")
+            == "redirect http://host/api"
+        )
+        assert (
+            _redact_message_urls(
+                "Invalid URI: https://u:p@my host:2785/api?limit=10&token=SECRET",
+                "https://u:p@my host:2785/api?limit=10",
+            )
+            == "Invalid URI: https://my host:2785/api"
+        )
+        cases: list[tuple[str, tuple[str, ...]]] = [
+            ("err http://u1:p1@h1/foo/://bar?secret=1", ("u1:p1", "secret=1")),
+            ("err http://u1:p1@h1/foo/://u2:p2@h2/bar?secret=1", ("u1:p1", "u2:p2", "secret=1")),
+            ("err https://://user:pw@host/a?secret=1", ("user:pw", "secret=1")),
+            ("err http://123://user:pw@host/a?secret=1", ("user:pw", "secret=1")),
+            ("proxy http://user:my_SECRET_pw://b@host/path?s=1 failed", ("my_SECRET_pw", "s=1", "user:")),
+            ("proxy http://user:pw://b@host/path?s=1 failed", ("user:pw", "s=1")),
+            ("https://u1:p1@h1/a,https://u2:p2@h2/b", ("u1:p1", "u2:p2")),
+            ("http://http://u:p@h/a?s=1", ("u:p", "s=1")),
+            ("https://h/a?tokens=s1,s2", ("tokens", "s1", "s2")),
+        ]
+        for text, forbidden in cases:
+            out = _redact_message_urls(text)
+            for secret in forbidden:
+                assert secret not in out, f"{text!r} leaked {secret!r} in {out!r}"
+        assert (
+            _redact_message_urls("err http://h/api/sessions/s1/contacts/628123@c.us")
+            == "err http://h/api/sessions/s1/contacts/628123@c.us"
+        )
+
+    def test_transport_sanitizer_checks_notes_root_exceptions_and_request_property(self) -> None:
+        proxy_url = "socks5h://socksuser:sockspass@proxy.internal:1080/tunnel?auth=hidden#f"
+
+        # Dirty __notes__ on root exception triggers reconstruction without copying dirty notes.
+        def raise_root_notes(req: httpx.Request) -> httpx.Response:
+            err = httpx.ConnectError("connection failed", request=req)
+            err.__notes__ = [f"attempted via {proxy_url}"]
+            raise err
+
+        notes_client = OpenWAClient(
+            base_url="https://api.example.com",
+            api_key="k",
+            transport=httpx.MockTransport(raise_root_notes),
+        )
+        with pytest.raises(httpx.ConnectError) as caught_notes:
+            notes_client.sessions.list()
+        assert str(caught_notes.value) == "connection failed"
+        assert getattr(caught_notes.value, "__notes__", None) is None
+
+        # Dirty __notes__ on a clean __cause__ drops the dirty chain.
+        def raise_cause_notes(req: httpx.Request) -> httpx.Response:
+            inner = OSError("dial refused")
+            inner.__notes__ = [f"proxy {proxy_url}"]
+            raise httpx.ConnectError("connection failed", request=req) from inner
+
+        cause_notes_client = OpenWAClient(
+            base_url="https://api.example.com",
+            api_key="k",
+            transport=httpx.MockTransport(raise_cause_notes),
+        )
+        with pytest.raises(httpx.ConnectError) as caught_cause_notes:
+            cause_notes_client.sessions.list()
+        assert caught_cause_notes.value.__cause__ is None
+
+        # Dirty sub-exception in root.exceptions triggers reconstruction and drops sub-exceptions.
+        class GroupedConnectError(httpx.ConnectError):
+            def __init__(
+                self,
+                message: str,
+                *,
+                request: httpx.Request | None = None,
+                exceptions: tuple[BaseException, ...] = (),
+            ) -> None:
+                super().__init__(message, request=request)
+                if exceptions:
+                    self.exceptions = exceptions
+
+        def raise_root_group(req: httpx.Request) -> httpx.Response:
+            raise GroupedConnectError(
+                "all attempts failed",
+                request=req,
+                exceptions=(OSError(f"proxy {proxy_url} refused"),),
+            )
+
+        group_client = OpenWAClient(
+            base_url="https://api.example.com",
+            api_key="k",
+            transport=httpx.MockTransport(raise_root_group),
+        )
+        with pytest.raises(httpx.ConnectError) as caught_group:
+            group_client.sessions.list()
+        assert str(caught_group.value) == "all attempts failed"
+        assert getattr(caught_group.value, "exceptions", ()) == ()
+
+        # Overridden .request property returning a dirty httpx.Request is redacted.
+        dirty_req = httpx.Request("GET", "https://proxyuser:proxypass@api.example.com/api/sessions?token=topsecret#frag")
+
+        class PropertyRequestError(httpx.ConnectError):
+            def __init__(
+                self,
+                message: str,
+                *,
+                request: httpx.Request | None = None,
+                override: httpx.Request | None = None,
+            ) -> None:
+                super().__init__(message, request=request)
+                self._override = override
+
+            @property
+            def request(self) -> httpx.Request:
+                if self._override is not None:
+                    return self._override
+                return super().request
+
+            @request.setter
+            def request(self, value: httpx.Request) -> None:
+                self._request = value
+
+        prop_client = OpenWAClient(
+            base_url="https://api.example.com",
+            api_key="k",
+            transport=httpx.MockTransport(
+                lambda _: (_ for _ in ()).throw(PropertyRequestError("connection failed", override=dirty_req))
+            ),
+        )
+        with pytest.raises(httpx.ConnectError) as caught_prop:
+            prop_client.sessions.list()
+        assert str(caught_prop.value.request.url) == "https://api.example.com/api/sessions"
+        for secret in ("proxyuser", "proxypass", "topsecret", "frag"):
+            assert secret not in str(caught_prop.value.request.url)
 
 
 # ── Messages (the critical send-text fix) ──────────────────────────

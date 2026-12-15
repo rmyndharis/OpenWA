@@ -1103,9 +1103,148 @@ describe('OpenWAClient', () => {
     expect(redactMessageUrls('https://u:p@h/a;https://u2:p2@h2/b')).toBe('https://h/a;https://h2/b');
     expect(redactMessageUrls('[https://u:p@h/a,https://u2:p2@h2/b]')).toBe('[https://h/a,https://h2/b]');
     expect(redactMessageUrls('http://http://u:p@h/a')).toBe('http://http://h/a');
+    expect(redactMessageUrls('http://http://u:p@h/a?s=1')).toBe('http://http://h/a');
     expect(redactMessageUrls('https://h/proxy/https://u:p@t/b')).toBe('https://h/proxy/https://t/b');
     expect(redactMessageUrls('https://u:p@h/a?tokens=secret1,secret2')).toBe('https://h/a');
     expect(redactMessageUrls('https://u:p@h/a?next=https://u2:p2@h2/b&x=1')).toBe('https://h/a');
     expect(redactMessageUrls('https://u:p@h/a#https://u2:p2@h2/b')).toBe('https://h/a');
+    expect(redactMessageUrls('http://[::1]:8080,https://u2:p2@h2/b')).toBe('http://[::1]:8080,https://h2/b');
+  });
+
+  it('redacts extended query parameters when rawUrl is a prefix of a longer URL', () => {
+    expect(redactMessageUrls('redirect http://host/api?limit=10&token=SECRET', 'http://host/api?limit=10')).toBe(
+      'redirect http://host/api',
+    );
+    expect(
+      redactMessageUrls(
+        'Invalid URI: https://u:p@my host:2785/api?limit=10&token=SECRET',
+        'https://u:p@my host:2785/api?limit=10',
+      ),
+    ).toBe('Invalid URI: https://my host:2785/api');
+    expect(
+      redactMessageUrls("redirect 'http://host/api?limit=10&token=SECRET' failed", 'http://host/api?limit=10'),
+    ).toBe("redirect 'http://host/api' failed");
+  });
+
+  it('redacts scheme-less separators and embedded userinfo separators without leaking secrets', () => {
+    const cases: Array<[string, string[]]> = [
+      ['err http://u1:p1@h1/foo/://bar?secret=1', ['u1:p1', 'secret=1']],
+      ['err http://u1:p1@h1/foo/://u2:p2@h2/bar?secret=1', ['u1:p1', 'u2:p2', 'secret=1']],
+      ['err https://://user:pw@host/a?secret=1', ['user:pw', 'secret=1']],
+      ['err http://123://user:pw@host/a?secret=1', ['user:pw', 'secret=1']],
+      ['proxy http://user:my_SECRET_pw://b@host/path?s=1 failed', ['my_SECRET_pw', 's=1', 'user:']],
+      ['proxy http://user:pw://b@host/path?s=1 failed', ['user:pw', 's=1']],
+      ['https://u1:p1@h1/a,https://u2:p2@h2/b', ['u1:p1', 'u2:p2']],
+      ['http://http://u:p@h/a?s=1', ['u:p', 's=1']],
+      ['https://h/a?tokens=s1,s2', ['tokens', 's1', 's2']],
+    ];
+    for (const [input, forbidden] of cases) {
+      const out = redactMessageUrls(input);
+      for (const secret of forbidden) {
+        expect(out, `input ${input} leaked ${secret} in ${out}`).not.toContain(secret);
+      }
+    }
+    expect(redactMessageUrls('err http://h/api/sessions/s1/contacts/628123@c.us')).toBe(
+      'err http://h/api/sessions/s1/contacts/628123@c.us',
+    );
+  });
+
+  it('sanitizes dirty stack traces, array causes, extra properties, cross-realm errors, and non-Error throws', async () => {
+    const secretUrl = 'https://proxyuser:proxypass@proxy.internal:8080/p?token=topsecret#frag';
+
+    // Clean message with dirty stack trace only.
+    const dirtyStackFetch: FetchLike = async () => {
+      const e = new TypeError('fetch failed');
+      e.stack = `TypeError: fetch failed\n    at connect (${secretUrl})`;
+      throw e;
+    };
+    const cStack = new OpenWAClient({ baseUrl: 'https://api.example.com', apiKey: 'k', fetch: dirtyStackFetch });
+    const stackErr = (await cStack.sessions.list().catch((e: unknown) => e)) as TypeError;
+    expect(stackErr).toBeInstanceOf(TypeError);
+    expect(stackErr.stack).not.toContain('proxyuser');
+    expect(stackErr.stack).not.toContain('proxypass');
+    expect(stackErr.stack).not.toContain('topsecret');
+    expect(stackErr.stack).toContain('https://proxy.internal:8080/p');
+
+    // Array cause with nested strings, objects, and cyclic self-reference.
+    const arrayCauseFetch: FetchLike = async () => {
+      const cyclicArr: unknown[] = [`via ${secretUrl}`, { detail: `proxy ${secretUrl}` }];
+      cyclicArr.push(cyclicArr);
+      throw new TypeError('fetch failed', { cause: cyclicArr });
+    };
+    const cArr = new OpenWAClient({ baseUrl: 'https://api.example.com', apiKey: 'k', fetch: arrayCauseFetch });
+    const arrErr = (await cArr.sessions.list().catch((e: unknown) => e)) as TypeError & { cause?: unknown[] };
+    expect(Array.isArray(arrErr.cause)).toBe(true);
+    expect(arrErr.cause).toEqual([
+      'via https://proxy.internal:8080/p',
+      { detail: 'proxy https://proxy.internal:8080/p' },
+    ]);
+
+    // Extra own enumerable properties on Error and plain-object cause.
+    const extraPropFetch: FetchLike = async () => {
+      const e = new TypeError('fetch failed', {
+        cause: { proxy: secretUrl, nested: { target: new URL(secretUrl), list: [secretUrl] } },
+      }) as TypeError & Record<string, unknown>;
+      e.proxyUrl = secretUrl;
+      e.meta = { upstream: secretUrl };
+      throw e;
+    };
+    const cExtra = new OpenWAClient({ baseUrl: 'https://api.example.com', apiKey: 'k', fetch: extraPropFetch });
+    const extraErr = (await cExtra.sessions.list().catch((e: unknown) => e)) as TypeError & {
+      proxyUrl?: string;
+      meta?: { upstream?: string };
+      cause?: { proxy?: string; nested?: { target?: URL; list?: string[] } };
+    };
+    expect(extraErr.proxyUrl).toBe('https://proxy.internal:8080/p');
+    expect(extraErr.meta?.upstream).toBe('https://proxy.internal:8080/p');
+    expect(extraErr.cause?.proxy).toBe('https://proxy.internal:8080/p');
+    expect(String(extraErr.cause?.nested?.target)).toBe('https://proxy.internal:8080/p');
+    expect(extraErr.cause?.nested?.list).toEqual(['https://proxy.internal:8080/p']);
+
+    // Cross-realm AbortError becomes OpenWATimeoutError.
+    const vmSpecifier = 'node:vm';
+    const vm = (await import(/* @vite-ignore */ vmSpecifier)) as { runInNewContext: (code: string) => unknown };
+    const crossRealmAbortFetch: FetchLike = async () => {
+      throw vm.runInNewContext('Object.assign(new Error("aborted"), { name: "AbortError" })');
+    };
+    const cAbort = new OpenWAClient({
+      baseUrl: 'https://api.example.com',
+      apiKey: 'k',
+      timeoutMs: 1234,
+      fetch: crossRealmAbortFetch,
+    });
+    const abortErr = await cAbort.sessions.list().catch((e: unknown) => e);
+    expect(abortErr).toBeInstanceOf(OpenWATimeoutError);
+
+    // Cross-realm Error is sanitized (message, stack, cause).
+    const crossRealmErrFetch: FetchLike = async () => {
+      throw vm.runInNewContext(`new TypeError("failed ${secretUrl}", { cause: new Error("inner ${secretUrl}") })`);
+    };
+    const cRealm = new OpenWAClient({ baseUrl: 'https://api.example.com', apiKey: 'k', fetch: crossRealmErrFetch });
+    const realmErr = (await cRealm.sessions.list().catch((e: unknown) => e)) as TypeError & { cause?: Error };
+    expect(realmErr).toBeInstanceOf(TypeError);
+    expect(realmErr.message).toBe('failed https://proxy.internal:8080/p');
+    expect(realmErr.cause?.message).toBe('inner https://proxy.internal:8080/p');
+    expect(realmErr.stack ?? '').not.toContain('topsecret');
+
+    // Non-Error rejections (string, plain object, array) are sanitized before rethrowing.
+    const strFetch: FetchLike = async () => {
+      throw `connect failed via ${secretUrl}`;
+    };
+    const strErr = await new OpenWAClient({ baseUrl: 'https://api.example.com', apiKey: 'k', fetch: strFetch }).sessions
+      .list()
+      .catch((e: unknown) => e);
+    expect(strErr).toBe('connect failed via https://proxy.internal:8080/p');
+
+    const objFetch: FetchLike = async () => {
+      throw { proxy: secretUrl, list: [`via ${secretUrl}`] };
+    };
+    const objErr = await new OpenWAClient({ baseUrl: 'https://api.example.com', apiKey: 'k', fetch: objFetch }).sessions
+      .list()
+      .catch((e: unknown) => e);
+    expect(objErr).toEqual({
+      proxy: 'https://proxy.internal:8080/p',
+      list: ['via https://proxy.internal:8080/p'],
+    });
   });
 });

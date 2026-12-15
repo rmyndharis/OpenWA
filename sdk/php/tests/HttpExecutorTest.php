@@ -792,10 +792,12 @@ class HttpExecutorTest extends TestCase
             'https://u:p@h/a;https://u2:p2@h2/b' => 'https://h/a;https://h2/b',
             '[https://u:p@h/a,https://u2:p2@h2/b]' => '[https://h/a,https://h2/b]',
             'http://http://u:p@h/a' => 'http://http://h/a',
+            'http://http://u:p@h/a?s=1' => 'http://http://h/a',
             'https://h/proxy/https://u:p@t/b' => 'https://h/proxy/https://t/b',
             'https://u:p@h/a?tokens=secret1,secret2' => 'https://h/a',
             'https://u:p@h/a?next=https://u2:p2@h2/b&x=1' => 'https://h/a',
             'https://u:p@h/a#https://u2:p2@h2/b' => 'https://h/a',
+            'http://[::1]:8080,https://u2:p2@h2/b' => 'http://[::1]:8080,https://h2/b',
         ];
         $cleanReq = new \GuzzleHttp\Psr7\Request('GET', 'https://api.example.com/api/sessions');
 
@@ -815,5 +817,205 @@ class HttpExecutorTest extends TestCase
                 $this->assertSame($expected, $e->getMessage(), "Failed redacting {$input}");
             }
         }
+    }
+
+    public function testExtendedQueryAndEmbeddedSeparatorsAreRedactedWithoutLeakingSecrets(): void
+    {
+        $redactMsg = new \ReflectionMethod(\OpenWA\Http\HttpExecutor::class, 'redactMessageUrls');
+        $this->assertSame(
+            'redirect http://host/api',
+            $redactMsg->invoke(null, 'redirect http://host/api?limit=10&token=SECRET', 'http://host/api?limit=10')
+        );
+        $this->assertSame(
+            'Invalid URI: https://my host:2785/api',
+            $redactMsg->invoke(
+                null,
+                'Invalid URI: https://u:p@my host:2785/api?limit=10&token=SECRET',
+                'https://u:p@my host:2785/api?limit=10'
+            )
+        );
+
+        $cases = [
+            ['err http://u1:p1@h1/foo/://bar?secret=1', ['u1:p1', 'secret=1']],
+            ['err http://u1:p1@h1/foo/://u2:p2@h2/bar?secret=1', ['u1:p1', 'u2:p2', 'secret=1']],
+            ['err https://://user:pw@host/a?secret=1', ['user:pw', 'secret=1']],
+            ['err http://123://user:pw@host/a?secret=1', ['user:pw', 'secret=1']],
+            ['proxy http://user:my_SECRET_pw://b@host/path?s=1 failed', ['my_SECRET_pw', 's=1', 'user:']],
+            ['proxy http://user:pw://b@host/path?s=1 failed', ['user:pw', 's=1']],
+            ['https://u1:p1@h1/a,https://u2:p2@h2/b', ['u1:p1', 'u2:p2']],
+            ['http://http://u:p@h/a?s=1', ['u:p', 's=1']],
+            ['https://h/a?tokens=s1,s2', ['tokens', 's1', 's2']],
+        ];
+        foreach ($cases as [$input, $forbidden]) {
+            $out = (string) $redactMsg->invoke(null, $input, '');
+            foreach ($forbidden as $secret) {
+                $this->assertStringNotContainsString($secret, $out, "{$input} leaked {$secret} in {$out}");
+            }
+        }
+        $this->assertSame(
+            'err http://h/api/sessions/s1/contacts/628123@c.us',
+            $redactMsg->invoke(null, 'err http://h/api/sessions/s1/contacts/628123@c.us', '')
+        );
+    }
+
+    public function testPreviousExceptionChainsAndTransferHandlerContextAreSanitized(): void
+    {
+        $cleanReq = new \GuzzleHttp\Psr7\Request('GET', 'https://api.example.com/api/sessions');
+        $dirtyPrev = new \RuntimeException('proxy socks5h://su:sp@proxy.local:1080/p?token=topsecret refused');
+        $nestedDirtyPrev = new \RuntimeException('clean middle', 0, $dirtyPrev);
+
+        $cases = [
+            'connect_dirty_prev' => new \GuzzleHttp\Exception\ConnectException('Clean connect', $cleanReq, $nestedDirtyPrev),
+            'request_dirty_prev' => method_exists(\GuzzleHttp\Exception\RequestException::class, 'getResponse')
+                ? new \GuzzleHttp\Exception\RequestException('Clean request', $cleanReq, null, $nestedDirtyPrev)
+                : new \GuzzleHttp\Exception\RequestException('Clean request', $cleanReq, 0, $nestedDirtyPrev),
+            'transfer_dirty_prev' => method_exists(\GuzzleHttp\Exception\TransferException::class, 'getRequest')
+                ? new \GuzzleHttp\Exception\TransferException('Clean transfer', $cleanReq, 0, $nestedDirtyPrev)
+                : new \GuzzleHttp\Exception\TransferException('Clean transfer', 0, $nestedDirtyPrev),
+        ];
+
+        foreach ($cases as $name => $failure) {
+            $mock = new \GuzzleHttp\Handler\MockHandler([$failure]);
+            $client = new \OpenWA\Client([
+                'baseUrl' => 'https://api.example.com',
+                'apiKey' => 'fixture-key',
+                'httpClient' => new \GuzzleHttp\Client(['handler' => \GuzzleHttp\HandlerStack::create($mock)]),
+            ]);
+            try {
+                $client->request('GET', '/api/sessions');
+                $this->fail("Expected exception for {$name}");
+            } catch (\GuzzleHttp\Exception\TransferException $e) {
+                $this->assertNotSame($failure, $e, "{$name} must reconstruct when previous chain is dirty");
+                $this->assertNull($e->getPrevious(), "{$name} must drop dirty previous chain");
+            }
+        }
+
+        // Custom TransferException carrying dirty getHandlerContext() is reconstructed without leaking context.
+        $dirtyTransferCtx = new class('Clean transfer', ['url' => 'https://u:SECRET@proxy.local/a?k=1']) extends \GuzzleHttp\Exception\TransferException {
+            /** @var array<mixed> */
+            private array $ctx;
+
+            /** @param array<mixed> $ctx */
+            public function __construct(string $message, array $ctx)
+            {
+                $this->ctx = $ctx;
+                if (method_exists(\GuzzleHttp\Exception\TransferException::class, 'getRequest')) {
+                    parent::__construct($message, new \GuzzleHttp\Psr7\Request('GET', 'https://api.example.com/api/sessions'));
+                } else {
+                    parent::__construct($message);
+                }
+            }
+
+            /** @return array<mixed> */
+            public function getHandlerContext(): array
+            {
+                return $this->ctx;
+            }
+        };
+        $mockTransfer = new \GuzzleHttp\Handler\MockHandler([$dirtyTransferCtx]);
+        $clientTransfer = new \OpenWA\Client([
+            'baseUrl' => 'https://api.example.com',
+            'apiKey' => 'fixture-key',
+            'httpClient' => new \GuzzleHttp\Client(['handler' => \GuzzleHttp\HandlerStack::create($mockTransfer)]),
+        ]);
+        try {
+            $clientTransfer->request('GET', '/api/sessions');
+            $this->fail('Expected TransferException');
+        } catch (\GuzzleHttp\Exception\TransferException $e) {
+            $this->assertNotSame($dirtyTransferCtx, $e);
+            $this->assertSame(\GuzzleHttp\Exception\TransferException::class, get_class($e));
+        }
+    }
+
+    public function testSanitizeHandlerContextHandlesPrefixedUrlsUrisStringablesAndCycles(): void
+    {
+        $sanitizeCtx = new \ReflectionMethod(\OpenWA\Http\HttpExecutor::class, 'sanitizeHandlerContext');
+        $uri = new \GuzzleHttp\Psr7\Uri('https://uriuser:uripass@api.example.com/p?tok=urisecret#ufrag');
+        $stringable = new class('proxy https://suser:spass@proxy.local:8080/a?k=ssecret') implements \Stringable {
+            public function __construct(private string $text)
+            {
+            }
+
+            public function __toString(): string
+            {
+                return $this->text;
+            }
+        };
+        $cleanStringable = new class('retry? later') implements \Stringable {
+            public function __construct(private string $text)
+            {
+            }
+
+            public function __toString(): string
+            {
+                return $this->text;
+            }
+        };
+
+        $ctx = [
+            'url' => 'proxy https://u:SECRET@proxy.local:8080/a?k=1',
+            'redirect_url' => 'target https://r:RSECRET@redir.local/b?c=2',
+            'uri' => $uri,
+            'stringable' => $stringable,
+            'clean_stringable' => $cleanStringable,
+        ];
+        [$clean, $changed] = $sanitizeCtx->invoke(null, $ctx, '');
+        $this->assertTrue($changed);
+        $this->assertSame('proxy https://proxy.local:8080/a', $clean['url']);
+        $this->assertSame('target https://redir.local/b', $clean['redirect_url']);
+        $this->assertInstanceOf(\Psr\Http\Message\UriInterface::class, $clean['uri']);
+        $this->assertSame('https://api.example.com/p', (string) $clean['uri']);
+        $this->assertSame('proxy https://proxy.local:8080/a', $clean['stringable']);
+        $this->assertSame($cleanStringable, $clean['clean_stringable']);
+
+        // Cyclic reference array terminates safely at depth cap instead of overflowing the stack.
+        $cyclic = ['url' => 'https://u:SECRET@proxy.local/a?k=1'];
+        $cyclic['self'] = &$cyclic;
+        [$cleanCyclic, $cyclicChanged] = $sanitizeCtx->invoke(null, $cyclic, '');
+        $this->assertTrue($cyclicChanged);
+        $this->assertSame('https://proxy.local/a', $cleanCyclic['url']);
+        $encoded = (string) json_encode($cleanCyclic);
+        $this->assertStringNotContainsString('SECRET', $encoded);
+        $this->assertStringContainsString('[redacted]', $encoded);
+    }
+
+    public function testTimeoutValidationRejectsNegativeAndNanAndNormalizesInf(): void
+    {
+        foreach ([-1, -0.5, -INF, NAN, '5', true] as $badTimeout) {
+            try {
+                new \OpenWA\Client([
+                    'baseUrl' => 'http://localhost:2785',
+                    'apiKey' => 'fixture-key',
+                    'timeout' => $badTimeout,
+                ]);
+                $this->fail('Expected OpenWAException for invalid Client timeout');
+            } catch (OpenWAException $e) {
+                $this->assertStringContainsString('timeout', $e->getMessage());
+            }
+        }
+
+        foreach ([-1.0, -INF, NAN] as $badFloat) {
+            try {
+                new \OpenWA\Http\HttpExecutor('http://localhost:2785', 'fixture-key', $badFloat);
+                $this->fail('Expected OpenWAException for invalid HttpExecutor timeout');
+            } catch (OpenWAException $e) {
+                $this->assertStringContainsString('timeout', $e->getMessage());
+            }
+        }
+
+        // INF normalizes to 0.0 (no timeout) in both Client and HttpExecutor.
+        $capturedOptions = null;
+        $handler = static function (\Psr\Http\Message\RequestInterface $req, array $options) use (&$capturedOptions): \GuzzleHttp\Promise\PromiseInterface {
+            $capturedOptions = $options;
+            return \GuzzleHttp\Promise\Create::promiseFor(new \GuzzleHttp\Psr7\Response(200, [], '[]'));
+        };
+        $client = new \OpenWA\Client([
+            'baseUrl' => 'http://localhost:2785',
+            'apiKey' => 'fixture-key',
+            'timeout' => INF,
+            'httpClient' => new \GuzzleHttp\Client(['handler' => \GuzzleHttp\HandlerStack::create($handler)]),
+        ]);
+        $client->request('GET', '/api/sessions');
+        $this->assertSame(0.0, $capturedOptions['timeout'] ?? null);
     }
 }
