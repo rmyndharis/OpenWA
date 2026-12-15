@@ -39,7 +39,7 @@ describe('WebhookProcessor', () => {
     isMessageHeld: jest.Mock;
     forgetUnwritten: jest.Mock;
   };
-  let failureRows: Array<{ webhookId?: string; idempotencyKey?: string | null; attempts?: number }>;
+  let failureRows: Array<{ webhookId?: string; idempotencyKey?: string | null; event?: string; attempts?: number }>;
   let hookManager: { execute: jest.Mock };
   let configService: { get: jest.Mock };
   let mockFetch: jest.Mock;
@@ -98,37 +98,44 @@ describe('WebhookProcessor', () => {
     };
     failureRepo = {
       update: jest.fn().mockResolvedValue({ affected: 1 }),
-      insert: jest.fn().mockImplementation((rowToInsert: { webhookId?: string; idempotencyKey?: string | null }) => {
-        insertedFailures.push(rowToInsert);
-        return Promise.resolve({});
-      }),
+      insert: jest
+        .fn()
+        .mockImplementation((rowToInsert: { webhookId?: string; idempotencyKey?: string | null; event?: string }) => {
+          insertedFailures.push(rowToInsert);
+          return Promise.resolve({});
+        }),
       delete: jest
         .fn()
-        .mockImplementation((where: { webhookId?: string; idempotencyKey?: string; attempts?: number }) => {
-          const keep = failureRows.filter(
-            r =>
-              r.webhookId !== where.webhookId ||
-              r.idempotencyKey !== where.idempotencyKey ||
-              (where.attempts !== undefined && r.attempts !== where.attempts),
-          );
-          const affected = failureRows.length - keep.length;
-          failureRows.splice(0, failureRows.length, ...keep);
-          return Promise.resolve({ affected });
-        }),
+        .mockImplementation(
+          (where: { webhookId?: string; idempotencyKey?: string; event?: string; attempts?: number }) => {
+            const keep = failureRows.filter(
+              r =>
+                r.webhookId !== where.webhookId ||
+                r.idempotencyKey !== where.idempotencyKey ||
+                (where.event !== undefined && r.event !== where.event) ||
+                (where.attempts !== undefined && r.attempts !== where.attempts),
+            );
+            const affected = failureRows.length - keep.length;
+            failureRows.splice(0, failureRows.length, ...keep);
+            return Promise.resolve({ affected });
+          },
+        ),
       count: jest
         .fn()
-        .mockImplementation((opts: { where: { webhookId?: string; idempotencyKey?: string; attempts?: unknown } }) =>
-          Promise.resolve(
-            insertedFailures.filter(
-              r =>
-                r.webhookId === opts.where.webhookId &&
-                r.idempotencyKey === opts.where.idempotencyKey &&
-                (opts.where.attempts === undefined ||
-                  (opts.where.attempts instanceof FindOperator && opts.where.attempts.type === 'moreThan'
-                    ? ((r as { attempts?: number }).attempts ?? 0) > (opts.where.attempts.value as number)
-                    : (r as { attempts?: number }).attempts === opts.where.attempts)),
-            ).length,
-          ),
+        .mockImplementation(
+          (opts: { where: { webhookId?: string; idempotencyKey?: string; event?: string; attempts?: unknown } }) =>
+            Promise.resolve(
+              insertedFailures.filter(
+                r =>
+                  r.webhookId === opts.where.webhookId &&
+                  r.idempotencyKey === opts.where.idempotencyKey &&
+                  (opts.where.event === undefined || r.event === opts.where.event) &&
+                  (opts.where.attempts === undefined ||
+                    (opts.where.attempts instanceof FindOperator && opts.where.attempts.type === 'moreThan'
+                      ? ((r as { attempts?: number }).attempts ?? 0) > (opts.where.attempts.value as number)
+                      : (r as { attempts?: number }).attempts === opts.where.attempts)),
+              ).length,
+            ),
         ),
     };
     hookManager = { execute: jest.fn().mockResolvedValue({ continue: true, data: {} }) };
@@ -273,7 +280,7 @@ describe('WebhookProcessor', () => {
       key === 'webhook.failurePayloadRetentionHours' ? 24 : def,
     );
     mockFetch.mockResolvedValue({ ok: false, status: 503, statusText: 'Service Unavailable' });
-    failureRows.push({ webhookId: 'wh-1', idempotencyKey: 'k', attempts: 3 });
+    failureRows.push({ webhookId: 'wh-1', idempotencyKey: 'k', event: 'message.received', attempts: 3 });
 
     await expect(processor.process(makeJob({ maxRetries: 3, replayData: { body: 'hi' } }, 2))).rejects.toThrow();
 
@@ -308,12 +315,17 @@ describe('WebhookProcessor', () => {
 
   it("replaces a replayed delivery's attempts-0 shed row with its own final-attempt row", async () => {
     // The shed row's dedup entry would otherwise suppress this row and keep only the capacity reason.
-    failureRows.push({ webhookId: 'wh-1', idempotencyKey: 'k', attempts: 0 });
+    failureRows.push({ webhookId: 'wh-1', idempotencyKey: 'k', event: 'message.received', attempts: 0 });
     mockFetch.mockResolvedValue({ ok: false, status: 503, statusText: 'Service Unavailable' });
 
     await expect(processor.process(makeJob({ maxRetries: 3 }, 2))).rejects.toThrow();
 
-    expect(failureRepo.delete).toHaveBeenCalledWith({ webhookId: 'wh-1', idempotencyKey: 'k', attempts: 0 });
+    expect(failureRepo.delete).toHaveBeenCalledWith({
+      webhookId: 'wh-1',
+      idempotencyKey: 'k',
+      event: 'message.received',
+      attempts: 0,
+    });
     expect(failureRows).toEqual([expect.objectContaining({ idempotencyKey: 'k', attempts: 3, lastStatusCode: 503 })]);
   });
 
@@ -321,7 +333,7 @@ describe('WebhookProcessor', () => {
     // The final-attempt row is written before the shed row is removed, so a failed delete leaves
     // the event recorded twice rather than not at all. It is logged, not thrown: process() still
     // rejects with the HTTP error.
-    failureRows.push({ webhookId: 'wh-1', idempotencyKey: 'k', attempts: 0 });
+    failureRows.push({ webhookId: 'wh-1', idempotencyKey: 'k', event: 'message.received', attempts: 0 });
     failureRepo.delete.mockRejectedValueOnce(new Error('db down'));
     mockFetch.mockResolvedValue({ ok: false, status: 503, statusText: 'Service Unavailable' });
 
@@ -345,7 +357,7 @@ describe('WebhookProcessor', () => {
   });
 
   it('leaves the shed row alone on an attempt that is not final', async () => {
-    failureRows.push({ webhookId: 'wh-1', idempotencyKey: 'k', attempts: 0 });
+    failureRows.push({ webhookId: 'wh-1', idempotencyKey: 'k', event: 'message.received', attempts: 0 });
     mockFetch.mockResolvedValue({ ok: false, status: 500, statusText: 'Server Error' });
 
     await expect(processor.process(makeJob({ maxRetries: 3 }, 0))).rejects.toThrow();
@@ -403,15 +415,19 @@ describe('WebhookProcessor', () => {
     // An earlier inline replay failed (attempts > 0) after a shed (attempts 0); this queued replay
     // then delivered. Both rows would list a delivered event as lost. Another delivery's row stays.
     failureRows.push(
-      { webhookId: 'wh-1', idempotencyKey: 'k', attempts: 0 },
-      { webhookId: 'wh-1', idempotencyKey: 'k', attempts: 3 },
-      { webhookId: 'wh-1', idempotencyKey: 'other', attempts: 3 },
+      { webhookId: 'wh-1', idempotencyKey: 'k', event: 'message.received', attempts: 0 },
+      { webhookId: 'wh-1', idempotencyKey: 'k', event: 'message.received', attempts: 3 },
+      { webhookId: 'wh-1', idempotencyKey: 'k', event: 'message.sent', attempts: 3 },
+      { webhookId: 'wh-1', idempotencyKey: 'other', event: 'message.received', attempts: 3 },
     );
     mockFetch.mockResolvedValue({ ok: true, status: 200 });
 
     await expect(processor.process(makeJob())).resolves.toMatchObject({ success: true });
 
-    expect(failureRows).toEqual([expect.objectContaining({ idempotencyKey: 'other' })]);
+    expect(failureRows).toEqual([
+      expect.objectContaining({ idempotencyKey: 'k', event: 'message.sent' }),
+      expect.objectContaining({ idempotencyKey: 'other' }),
+    ]);
   });
 
   it('keeps the success outcome when clearing the failure rows fails', async () => {
@@ -595,7 +611,7 @@ describe('WebhookProcessor', () => {
     });
 
     it("replaces a replayed delivery's attempts-0 shed row with the stall row", async () => {
-      failureRows.push({ webhookId: 'wh-1', idempotencyKey: 'k', attempts: 0 });
+      failureRows.push({ webhookId: 'wh-1', idempotencyKey: 'k', event: 'message.received', attempts: 0 });
 
       await processor.onWorkerFailed(makeStalledJob(), new Error('job stalled more than allowable limit'));
 
@@ -620,7 +636,7 @@ describe('WebhookProcessor', () => {
     // the event, whether that row is new or was already on record, and not before.
     it.each<[string, typeof failureRows]>([
       ['a new row', []],
-      ['a row already on record', [{ webhookId: 'wh-1', idempotencyKey: 'k', attempts: 3 }]],
+      ['a row already on record', [{ webhookId: 'wh-1', idempotencyKey: 'k', event: 'message.received', attempts: 3 }]],
     ])('retires the outbox row once the stall is recorded in %s', async (_label, existing) => {
       failureRows.push(...existing);
 

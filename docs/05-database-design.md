@@ -1152,7 +1152,8 @@ src/database/migrations/           # data connection (pluggable)
 ├── 1792400000000-AddPacingChatSpellings.ts   # pacing_chat_spellings, the chat ids send pacing reads as one contact
 ├── 1792500000000-AddChatStateDeletionFloor.ts   # chat_states.deletionFloor (the date of a deletion a message has since re-created the chat of)
 ├── 1792600000000-AddMessageBatchResultsAndMessageIndexes.ts   # message_batch_results child table + messages stats/pacing/mediaPath indexes + drops redundant messages(status) index
-└── 1792700000000-AddSessionPairedNode.ts   # nullable sessions.pairedNodeId (varchar(190)) + pairedNodeUrl (varchar(2048)) per-node credential affinity
+├── 1792700000000-AddSessionPairedNode.ts   # nullable sessions.pairedNodeId (varchar(190)) + pairedNodeUrl (varchar(2048)) per-node credential affinity
+└── 1792800000000-ScopeTerminalWebhookFailureIndexByEvent.ts   # scopes UQ_webhook_delivery_failures_terminal by (webhookId, idempotencyKey, event)
 ```
 
 > [!NOTE]

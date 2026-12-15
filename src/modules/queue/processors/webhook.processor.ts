@@ -378,7 +378,7 @@ export class WebhookProcessor extends WorkerHost {
     // A delivered event must not stay listed as lost. A failure row exists for it only when an
     // earlier dispatch of the same delivery was shed, refused or failed before this job ran. An
     // indexed delete that usually matches nothing.
-    await clearDeliveryFailureRows(this.failureRepository, this.logger, webhookId, payload.idempotencyKey);
+    await clearDeliveryFailureRows(this.failureRepository, this.logger, webhookId, payload.idempotencyKey, event);
 
     // Execute hook after successful delivery
     await this.hookManager.execute(

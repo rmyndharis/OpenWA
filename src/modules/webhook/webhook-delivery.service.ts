@@ -1880,9 +1880,11 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
     return 'delivered';
   }
 
-  /** True while a dispatch on this node still owns the outbox row for this key. */
-  isLocallyPending(idempotencyKey: string): boolean {
-    return this.locallyPending.has(idempotencyKey);
+  /** True while a dispatch on this node still owns the outbox row for this key (and event, when given). */
+  isLocallyPending(idempotencyKey: string, event?: string): boolean {
+    return event === undefined
+      ? this.locallyPending.has(idempotencyKey)
+      : (this.locallyPending.get(idempotencyKey)?.has(event) ?? false);
   }
 
   /** See WebhookOutboxService.holdMessage. */
@@ -2207,7 +2209,12 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
       }
     }
     const existing = await this.failureRepository.count({
-      where: { webhookId: row.webhookId, idempotencyKey: row.idempotencyKey, attempts: MoreThan(0) },
+      where: {
+        webhookId: row.webhookId,
+        idempotencyKey: row.idempotencyKey,
+        event: row.event,
+        attempts: MoreThan(0),
+      },
     });
     if (existing > 0) {
       if (replayPayload) {
@@ -2216,6 +2223,7 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
             {
               webhookId: row.webhookId,
               idempotencyKey: row.idempotencyKey,
+              event: row.event,
               attempts: MoreThan(0),
               payload: IsNull(),
               createdAt: MoreThan(new Date(Date.now() - this.payloadRetentionHours() * 60 * 60 * 1000)),
@@ -2235,7 +2243,7 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
     // A delivery that was shed or refused before sending was recorded with its reason as an attempts-0 row,
     // which the terminal row below replaces; keep that reason on it.
     const unsent = await this.failureRepository.findOne({
-      where: { webhookId: row.webhookId, idempotencyKey: row.idempotencyKey, attempts: 0 },
+      where: { webhookId: row.webhookId, idempotencyKey: row.idempotencyKey, event: row.event, attempts: 0 },
       select: { id: true, lastError: true },
     });
     const recorded = await recordWebhookDeliveryFailure(this.failureRepository, this.logger, {
@@ -2443,7 +2451,13 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
         }
         // A delivered event must not stay listed as lost: a replay of a shed, refused or failed
         // dispatch, or a re-emitted event, reuses the key an earlier failure row was filed under.
-        await clearDeliveryFailureRows(this.failureRepository, this.logger, webhook.id, payload.idempotencyKey);
+        await clearDeliveryFailureRows(
+          this.failureRepository,
+          this.logger,
+          webhook.id,
+          payload.idempotencyKey,
+          payload.event,
+        );
 
         this.logger.debug(`Webhook delivered to ${webhook.id}`, {
           webhookId: webhook.id,

@@ -183,7 +183,7 @@ export class WebhookReconcilerService implements OnModuleInit, OnModuleDestroy {
       const failedWebhooks = new Set<string>();
       for (const row of rows) {
         if (this.stop.signal.aborted) break;
-        if (this.delivery.isLocallyPending(row.idempotencyKey)) {
+        if (this.delivery.isLocallyPending(row.idempotencyKey, row.event)) {
           // Still owned by a dispatch on this node (parked in the limiter or mid retry loop), so it
           // is slow rather than stranded. Replaying it would POST alongside the original and outside
           // the dispatch concurrency bound, and would spend its budget while it is still running.
@@ -226,7 +226,12 @@ export class WebhookReconcilerService implements OnModuleInit, OnModuleDestroy {
         if (row.state === 'queued' && this.deliveryFailures) {
           const terminalFailure = await this.deliveryFailures.findOne({
             select: { id: true },
-            where: { webhookId: row.webhookId, idempotencyKey: row.idempotencyKey, attempts: MoreThan(0) },
+            where: {
+              webhookId: row.webhookId,
+              idempotencyKey: row.idempotencyKey,
+              event: row.event,
+              attempts: MoreThan(0),
+            },
           });
           if (terminalFailure) {
             await this.outbox.close(row.webhookId, row.idempotencyKey, 'failed', row.event);

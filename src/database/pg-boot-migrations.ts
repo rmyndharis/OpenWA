@@ -3,7 +3,7 @@ import { DataSource, DataSourceOptions } from 'typeorm';
 import { createLogger } from '../common/services/logger.service';
 import { markConnectFailures } from '../common/utils/db-errors';
 import { assertDataConnectionUtc, postgresUtcExtra } from './postgres-utc';
-import { DeduplicateTerminalWebhookFailures1787200000000 } from './migrations/1787200000000-DeduplicateTerminalWebhookFailures';
+import { ScopeTerminalWebhookFailureIndexByEvent1792800000000 } from './migrations/1792800000000-ScopeTerminalWebhookFailureIndexByEvent';
 import { repairSqliteMessageFts } from './sqlite-message-fts';
 
 const logger = createLogger('PgBootMigrations');
@@ -71,7 +71,7 @@ export async function createBootDataSource(
       const runner = dataSource.createQueryRunner();
       try {
         if (await runner.hasTable('webhook_delivery_failures')) {
-          await new DeduplicateTerminalWebhookFailures1787200000000().up(runner);
+          await new ScopeTerminalWebhookFailureIndexByEvent1792800000000().up(runner);
         }
       } finally {
         await runner.release();
