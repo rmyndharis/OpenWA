@@ -10,6 +10,7 @@ import { CacheService } from '../../common/cache/cache.service';
 import { DEFAULT_DATA_DIR } from '../../config/configuration';
 import { createLogger } from '../../common/services/logger.service';
 import { isPathWithin, isSafeStorageKey } from '../../common/utils/path-safety';
+import { containsNul } from '../../common/validation/no-nul-character';
 import { PluginManifest, PluginStatus, PluginStorage, PluginRegistryEntry } from './plugin.interfaces';
 
 /** Redis pub/sub channel used to broadcast plugin_registry changes across replicas. */
@@ -154,6 +155,13 @@ async function sameFile(a: string, b: string): Promise<boolean> {
  */
 const LONE_SURROGATE = /\p{Cs}/u;
 const isStorableKey = (key: string): boolean => isSafeStorageKey(key) && !LONE_SURROGATE.test(key);
+
+/** Reject U+0000 before writing JSON to PostgreSQL text columns that are later cast to jsonb (SQLSTATE 22P05). */
+function assertNoNulForPostgres(value: unknown, label = 'Plugin registry entry'): void {
+  if (containsNul(value)) {
+    throw new Error(`${label} must not contain NUL characters`);
+  }
+}
 
 /**
  * Thrown by a registry write that had to reach the disk and could not. The change is not applied: the
@@ -444,6 +452,14 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
         let imported = 0;
         for (const rawEntry of entries as PluginRegistryEntry[]) {
           if (!rawEntry || typeof rawEntry.id !== 'string' || rawEntry.id.length === 0) continue;
+          if (containsNul(rawEntry)) {
+            const safeId = rawEntry.id.split('\u0000').join('\\u0000');
+            this.logger.warn(
+              `Skipped legacy plugin registry entry ${safeId} containing NUL characters during PostgreSQL import`,
+              { pluginId: safeId, action: 'registry_postgres_import_skipped_nul' },
+            );
+            continue;
+          }
           const parsedDate = rawEntry.updatedAt ? new Date(rawEntry.updatedAt) : null;
           const updatedAt = parsedDate && !Number.isNaN(parsedDate.getTime()) ? parsedDate : new Date();
           await this.mainDataSource.query(
@@ -672,6 +688,12 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
         patch[key] = value;
       }
     }
+    assertNoNulForPostgres(pluginId, 'Plugin id');
+    assertNoNulForPostgres(patch);
+    assertNoNulForPostgres(removedKeys);
+    if (configDefaults !== undefined) {
+      assertNoNulForPostgres(configDefaults);
+    }
     const baseExpr = '(("entryJson"::jsonb - $4::text[]) || $2::jsonb)';
     const hasDefaults = configDefaults !== undefined;
     const entryExpr = hasDefaults
@@ -713,6 +735,11 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
     updatedAt: Date,
   ): Promise<PluginRegistryEntry | null> {
     type RegistryRow = { pluginId: string; entryJson: string; updatedAt: Date | string };
+    assertNoNulForPostgres(pluginId, 'Plugin id');
+    assertNoNulForPostgres(sessionId, 'Session id');
+    if (sessionConfig !== undefined) {
+      assertNoNulForPostgres(sessionConfig);
+    }
     const updatedAtPatch = JSON.stringify({ updatedAt });
     const rawResult =
       sessionConfig !== undefined
@@ -837,6 +864,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
       if (currentRows.length === 0) return null;
       const currentEntry = this.deserializeRegistryEntry(currentRows[0].entryJson, currentRows[0].updatedAt);
       const nextSessions = applyPluginSessionsDelta(currentEntry.activeSessions, delta);
+      assertNoNulForPostgres(nextSessions);
       const patch = JSON.stringify({ activeSessions: nextSessions, updatedAt });
       const rawResult = await query<RegistryRow[] | [RegistryRow[], number]>(
         `UPDATE "plugin_registry"
@@ -883,6 +911,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
       const currentEntry = this.deserializeRegistryEntry(currentRows[0].entryJson, currentRows[0].updatedAt);
       const change = computeChange(currentEntry);
       if (change === null) return { kind: 'aborted' };
+      assertNoNulForPostgres(change);
       const patch = JSON.stringify({
         config: change.config,
         ...(change.sessionConfig !== undefined ? { sessionConfig: change.sessionConfig } : {}),
@@ -981,6 +1010,17 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
       const updatedAt =
         snapshot.updatedAt instanceof Date ? snapshot.updatedAt : new Date(snapshot.updatedAt ?? Date.now());
       const candidate: PluginRegistryEntry = { ...snapshot, updatedAt };
+      if (containsNul(candidate)) {
+        this.logger.error(
+          'Failed to save plugin registry row to PostgreSQL',
+          'Plugin registry entry must not contain NUL characters',
+          {
+            pluginId: pluginId.split('\u0000').join('\\u0000'),
+            action: 'registry_save_failed',
+          },
+        );
+        return;
+      }
       const serialized = JSON.stringify(candidate);
       try {
         await this.upsertRegistryRow(pluginId, serialized, updatedAt);
@@ -1244,6 +1284,24 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
     }
 
     let optimisticEntry: PluginRegistryEntry | undefined;
+    const manifestFields = {
+      id: manifest.id,
+      type: manifest.type,
+      name: manifest.name,
+      version: manifest.version,
+    };
+    const rejectNulEnsure = (): void => {
+      const err = new Error('Plugin registry entry must not contain NUL characters');
+      this.logger.error('Failed to ensure plugin registry row in PostgreSQL', err.message, {
+        pluginId: manifest.id.split('\u0000').join('\\u0000'),
+        action: 'registry_save_failed',
+      });
+      this.pendingEnsureOps.set(manifest.id, { done: Promise.resolve(err), previous });
+    };
+    if (containsNul(manifestFields)) {
+      rejectNulEnsure();
+      return;
+    }
     if (!existing) {
       const now = new Date();
       optimisticEntry = {
@@ -1258,6 +1316,10 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
         updatedAt: now,
         enabledByOperator: false,
       };
+      if (containsNul(optimisticEntry)) {
+        rejectNulEnsure();
+        return;
+      }
       this.registry.set(manifest.id, optimisticEntry);
     } else {
       const existingConfigIsObject = isPlainConfigObject(existing.config);
@@ -1285,6 +1347,10 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
           config: mergedConfig,
           enabledByOperator,
         };
+        if (containsNul(optimisticEntry)) {
+          rejectNulEnsure();
+          return;
+        }
         this.registry.set(manifest.id, optimisticEntry);
       }
     }
@@ -1313,6 +1379,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
             updatedAt: now,
             enabledByOperator: false,
           };
+          assertNoNulForPostgres(initial);
           const rawInserted = await this.mainDataSource.query<
             Array<{ pluginId: string }> | [Array<{ pluginId: string }>, number]
           >(

@@ -85,9 +85,12 @@ export function parsePluginPackage(
   if (files.length === 0) throw new BadRequestException('The archive is empty');
   if (files.length > limits.maxEntries) throw new BadRequestException('The archive has too many files');
   // A leading slash makes path.posix.dirname return '/' or '//', so the prefix below would not match
-  // the manifest's own name and its declared size would escape the size guard.
-  const absolute = files.find(e => e.entryName.startsWith('/'));
-  if (absolute) throw new BadRequestException(`Unsafe path in archive: ${absolute.entryName}`);
+  // the manifest's own name and its declared size would escape the size guard. NUL bytes in archive
+  // paths cause Node fs calls (such as lstatSync during reinstall) to throw an uncaught TypeError.
+  const unsafeRaw = files.find(e => e.entryName.startsWith('/') || e.entryName.includes('\0'));
+  if (unsafeRaw) {
+    throw new BadRequestException(`Unsafe path in archive: ${unsafeRaw.entryName.replace(/\0/g, '\\0')}`);
+  }
 
   // Package root = directory of the shallowest manifest.json (handles flat and single-folder zips).
   const manifestEntry = files
@@ -142,8 +145,17 @@ export function parsePluginPackage(
     const relPath = e.entryName.slice(prefix.length);
     if (!relPath) continue;
     const norm = path.posix.normalize(relPath);
-    if (relPath.includes('\\') || norm.startsWith('..') || norm === '..' || path.posix.isAbsolute(norm)) {
-      throw new BadRequestException(`Unsafe path in archive: ${e.entryName}`);
+    if (
+      relPath.includes('\0') ||
+      relPath.includes('\\') ||
+      norm === '.' ||
+      norm === './' ||
+      norm.endsWith('/') ||
+      norm.startsWith('..') ||
+      norm === '..' ||
+      path.posix.isAbsolute(norm)
+    ) {
+      throw new BadRequestException(`Unsafe path in archive: ${e.entryName.replace(/\0/g, '\\0')}`);
     }
     const key = norm.normalize('NFC').toUpperCase().toLowerCase();
     if (seen.has(key)) throw new BadRequestException(`Duplicate path in archive: ${e.entryName}`);

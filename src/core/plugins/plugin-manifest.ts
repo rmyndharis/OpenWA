@@ -1,4 +1,5 @@
 import * as path from 'path';
+import { containsNul } from '../../common/validation/no-nul-character';
 import { PluginManifest, PluginType } from './plugin.interfaces';
 import { compareSemver } from '../../modules/plugins/catalog';
 
@@ -49,6 +50,9 @@ export function validatePluginManifest(
   // TypeError downstream. Require a plain object up front.
   if (typeof manifest !== 'object' || manifest === null || Array.isArray(manifest)) {
     throw new Error('manifest.json must be a JSON object');
+  }
+  if (containsNul(manifest)) {
+    throw new Error('manifest.json must not contain NUL characters');
   }
   const m = manifest as PluginManifest;
   for (const field of REQUIRED_FIELDS) {

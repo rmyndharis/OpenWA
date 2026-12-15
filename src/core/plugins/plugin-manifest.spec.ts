@@ -103,6 +103,29 @@ describe('validatePluginManifest', () => {
     expect(() => validatePluginManifest({ ...valid, main: 'dist/../index.js' })).not.toThrow();
   });
 
+  it('rejects a manifest containing NUL characters in string fields, nested defaults, or keys', () => {
+    expect(() => validatePluginManifest({ ...valid, name: 'Bad\u0000Name' })).toThrow(/NUL/i);
+    expect(() => validatePluginManifest({ ...valid, description: 'desc\u0000tail' })).toThrow(/NUL/i);
+    expect(() =>
+      validatePluginManifest({
+        ...valid,
+        configSchema: {
+          type: 'object',
+          properties: { endpoint: { type: 'string', default: 'https://a.example/\u0000' } },
+        },
+      }),
+    ).toThrow(/NUL/i);
+    expect(() =>
+      validatePluginManifest({
+        ...valid,
+        configSchema: {
+          type: 'object',
+          properties: { ['bad\u0000key']: { type: 'string' } },
+        },
+      }),
+    ).toThrow(/NUL/i);
+  });
+
   describe('minOpenWAVersion', () => {
     const host = '0.23.7';
 

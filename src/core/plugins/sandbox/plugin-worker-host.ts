@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'crypto';
+import { types } from 'node:util';
 import { deserialize, serialize } from 'v8';
 import {
   HostToWorkerMessage,
@@ -45,31 +46,155 @@ function workerText(value: unknown): string {
   return value.length > MAX_WORKER_TEXT_CHARS ? `${value.slice(0, MAX_WORKER_TEXT_CHARS)}…[truncated]` : value;
 }
 
-/** Recursively normalize plain object keys in sorted order with cycle protection for deterministic send digests. */
-function normalizeForDigest(value: unknown, seen = new WeakSet<object>()): unknown {
-  if (value === null || typeof value !== 'object') return value;
-  if (value instanceof Date || value instanceof RegExp || ArrayBuffer.isView(value) || value instanceof ArrayBuffer) {
+/** Budgets bounding deterministic send-argument digesting so shared-reference DAGs cannot hang the host. */
+const MAX_DIGEST_NODES = 10_000;
+const MAX_DIGEST_BYTES = 1024 * 1024;
+const MAX_DIGEST_DEPTH = 32;
+
+/** Budgets bounding expanded IPC hook-result and search-result payloads before host adoption. */
+const MAX_IPC_RESULT_NODES = 50_000;
+const MAX_IPC_RESULT_DEPTH = 32;
+const MAX_IPC_RESULT_BYTES = 4 * 1024 * 1024;
+
+class DigestBudgetExceededError extends Error {
+  constructor(reason: string) {
+    super(`capability send payload exceeds digest limit: ${reason}`);
+    this.name = 'DigestBudgetExceededError';
+  }
+}
+
+interface DigestBudget {
+  nodes: number;
+  bytes: number;
+}
+
+function chargeDigestBytes(budget: DigestBudget, bytes: number): void {
+  budget.bytes += bytes;
+  if (budget.bytes > MAX_DIGEST_BYTES) {
+    throw new DigestBudgetExceededError(`expanded size exceeds ${MAX_DIGEST_BYTES} bytes`);
+  }
+}
+
+function chargeDigestString(budget: DigestBudget, value: string): void {
+  // UTF-8 byte length is always >= UTF-16 code unit length, so fail O(1) on giant strings first.
+  if (value.length > MAX_DIGEST_BYTES - budget.bytes) {
+    throw new DigestBudgetExceededError(`expanded size exceeds ${MAX_DIGEST_BYTES} bytes`);
+  }
+  chargeDigestBytes(budget, value.length < 32 ? value.length : Buffer.byteLength(value, 'utf8'));
+}
+
+/**
+ * Recursively normalize plain object keys in sorted order with cycle protection and strict
+ * visited-node, byte, and depth budgets for deterministic send digests. Shared DAG references
+ * are counted on every visit because normalization reconstructs plain objects/arrays.
+ */
+function normalizeForDigest(
+  value: unknown,
+  seen = new WeakSet<object>(),
+  budget: DigestBudget = { nodes: 0, bytes: 0 },
+  depth = 0,
+): unknown {
+  if (depth > MAX_DIGEST_DEPTH) {
+    throw new DigestBudgetExceededError(`nesting depth exceeds ${MAX_DIGEST_DEPTH}`);
+  }
+  budget.nodes++;
+  if (budget.nodes > MAX_DIGEST_NODES) {
+    throw new DigestBudgetExceededError(`visited node count exceeds ${MAX_DIGEST_NODES}`);
+  }
+  if (typeof value === 'string') {
+    chargeDigestString(budget, value);
+    return value;
+  }
+  if (value === null || typeof value !== 'object') {
+    chargeDigestBytes(budget, 8);
+    return value;
+  }
+  if (ArrayBuffer.isView(value)) {
+    chargeDigestBytes(budget, value.byteLength);
+    return value;
+  }
+  if (value instanceof ArrayBuffer || types.isArrayBuffer(value) || types.isSharedArrayBuffer(value)) {
+    chargeDigestBytes(budget, value.byteLength);
+    return value;
+  }
+  if (value instanceof Date || types.isDate(value)) {
+    chargeDigestBytes(budget, 8);
+    return value;
+  }
+  if (value instanceof RegExp || types.isRegExp(value)) {
+    chargeDigestString(budget, value.source);
+    chargeDigestBytes(budget, value.flags.length);
+    return value;
+  }
+  if (types.isStringObject(value)) {
+    chargeDigestString(budget, value.valueOf());
     return value;
   }
   if (seen.has(value)) return '[Circular]';
   if (Array.isArray(value)) {
+    if (value.length > MAX_DIGEST_NODES - budget.nodes) {
+      throw new DigestBudgetExceededError(`visited node count exceeds ${MAX_DIGEST_NODES}`);
+    }
     seen.add(value);
     try {
-      return value.map(item => normalizeForDigest(item, seen));
+      const out = new Array<unknown>(value.length);
+      for (let i = 0; i < value.length; i++) {
+        out[i] = normalizeForDigest(value[i], seen, budget, depth + 1);
+      }
+      return out;
     } finally {
       seen.delete(value);
     }
   }
-  const proto = Object.getPrototypeOf(value) as object | null;
-  if (proto !== Object.prototype && proto !== null) {
+  if (types.isMap(value)) {
+    if (value.size * 2 > MAX_DIGEST_NODES - budget.nodes) {
+      throw new DigestBudgetExceededError(`visited node count exceeds ${MAX_DIGEST_NODES}`);
+    }
+    seen.add(value);
+    try {
+      for (const [k, v] of value.entries()) {
+        normalizeForDigest(k, seen, budget, depth + 1);
+        normalizeForDigest(v, seen, budget, depth + 1);
+      }
+    } finally {
+      seen.delete(value);
+    }
     return value;
   }
+  if (types.isSet(value)) {
+    if (value.size > MAX_DIGEST_NODES - budget.nodes) {
+      throw new DigestBudgetExceededError(`visited node count exceeds ${MAX_DIGEST_NODES}`);
+    }
+    seen.add(value);
+    try {
+      for (const item of value.values()) {
+        normalizeForDigest(item, seen, budget, depth + 1);
+      }
+    } finally {
+      seen.delete(value);
+    }
+    return value;
+  }
+  const proto = Object.getPrototypeOf(value) as object | null;
+  if (proto !== Object.prototype && proto !== null) {
+    if (types.isNativeError(value)) {
+      if (typeof value.message === 'string') chargeDigestString(budget, value.message);
+      if (typeof value.stack === 'string') chargeDigestString(budget, value.stack);
+    }
+    return value;
+  }
+  const keys = Object.keys(value);
+  if (keys.length > MAX_DIGEST_NODES - budget.nodes) {
+    throw new DigestBudgetExceededError(`visited node count exceeds ${MAX_DIGEST_NODES}`);
+  }
+  keys.sort();
   seen.add(value);
   try {
     const sorted: Record<string, unknown> = {};
-    for (const key of Object.keys(value).sort()) {
+    for (const key of keys) {
+      chargeDigestString(budget, key);
       Object.defineProperty(sorted, key, {
-        value: normalizeForDigest((value as Record<string, unknown>)[key], seen),
+        value: normalizeForDigest((value as Record<string, unknown>)[key], seen, budget, depth + 1),
         enumerable: true,
         writable: true,
         configurable: true,
@@ -79,6 +204,203 @@ function normalizeForDigest(value: unknown, seen = new WeakSet<object>()): unkno
   } finally {
     seen.delete(value);
   }
+}
+
+/**
+ * Iterative expanded-size, node-count, and nesting-depth check for untrusted worker IPC replies.
+ * Counts every visit of shared references (only active ancestors break cycles) so a compact
+ * structured-clone DAG cannot expand into a host event-loop hang or OOM in downstream JSON.stringify.
+ */
+function checkExpandedPayloadBounds(
+  root: unknown,
+  limits: { maxNodes: number; maxDepth: number; maxBytes: number },
+): string | null {
+  const { maxNodes, maxDepth, maxBytes } = limits;
+  let nodes = 0;
+  let bytes = 0;
+
+  const chargeBytes = (n: number): string | null => {
+    bytes += n;
+    return bytes > maxBytes ? `expanded size exceeds ${maxBytes} bytes` : null;
+  };
+  const chargeString = (s: string, overhead = 2): string | null => {
+    if (s.length + overhead > maxBytes - bytes) {
+      return `expanded size exceeds ${maxBytes} bytes`;
+    }
+    bytes += (s.length < 32 ? s.length : Buffer.byteLength(s, 'utf8')) + overhead;
+    return bytes > maxBytes ? `expanded size exceeds ${maxBytes} bytes` : null;
+  };
+
+  type WalkFrame =
+    | { kind: 'array'; arr: unknown[]; index: number; depth: number }
+    | { kind: 'object'; obj: Record<string, unknown>; keys: string[]; index: number; depth: number }
+    | {
+        kind: 'map';
+        obj: Map<unknown, unknown>;
+        iter: IterableIterator<[unknown, unknown]>;
+        pendingValue?: unknown;
+        hasPending: boolean;
+        depth: number;
+      }
+    | { kind: 'set'; obj: Set<unknown>; iter: IterableIterator<unknown>; depth: number };
+
+  const stack: WalkFrame[] = [];
+  const ancestors = new Set<object>();
+
+  const enter = (value: unknown, depth: number): string | null => {
+    nodes++;
+    if (nodes > maxNodes) return `expanded node count exceeds ${maxNodes}`;
+    if (depth > maxDepth) return `nesting depth exceeds ${maxDepth}`;
+
+    if (value === null) return chargeBytes(4);
+    switch (typeof value) {
+      case 'string':
+        return chargeString(value, 2);
+      case 'boolean':
+        return chargeBytes(value ? 4 : 5);
+      case 'number':
+        return chargeBytes(Number.isFinite(value) ? 1 : 4);
+      case 'bigint':
+        return chargeBytes(8);
+      case 'undefined':
+      case 'function':
+      case 'symbol':
+        return chargeBytes(4);
+      case 'object':
+        break;
+    }
+
+    const obj = value;
+    if (ancestors.has(obj)) return chargeBytes(10);
+
+    if (ArrayBuffer.isView(obj)) {
+      return chargeBytes(obj.byteLength + 2);
+    }
+    if (types.isArrayBuffer(obj) || types.isSharedArrayBuffer(obj)) {
+      return chargeBytes(obj.byteLength + 2);
+    }
+    if (types.isDate(obj)) {
+      return chargeBytes(26);
+    }
+    if (types.isRegExp(obj)) {
+      return chargeString(obj.source, obj.flags.length + 2);
+    }
+    if (types.isStringObject(obj)) {
+      return chargeString(obj.valueOf(), 2);
+    }
+    if (types.isNumberObject(obj) || types.isBooleanObject(obj)) {
+      return chargeBytes(4);
+    }
+
+    if (Array.isArray(obj)) {
+      const len = obj.length;
+      const err = chargeBytes(len === 0 ? 2 : len + 1);
+      if (err) return err;
+      if (len > maxNodes - nodes) return `expanded node count exceeds ${maxNodes}`;
+      if (len > 0) {
+        if (depth + 1 > maxDepth) return `nesting depth exceeds ${maxDepth}`;
+        ancestors.add(obj);
+        stack.push({ kind: 'array', arr: obj, index: 0, depth: depth + 1 });
+      }
+      return null;
+    }
+
+    if (types.isMap(obj)) {
+      const entryCount = obj.size;
+      if (entryCount * 2 > maxNodes - nodes) return `expanded node count exceeds ${maxNodes}`;
+      const err = chargeBytes(entryCount * 2 + 2);
+      if (err) return err;
+      if (entryCount > 0) {
+        if (depth + 1 > maxDepth) return `nesting depth exceeds ${maxDepth}`;
+        ancestors.add(obj);
+        stack.push({ kind: 'map', obj, iter: obj.entries(), hasPending: false, depth: depth + 1 });
+      }
+      return null;
+    }
+
+    if (types.isSet(obj)) {
+      const entryCount = obj.size;
+      if (entryCount > maxNodes - nodes) return `expanded node count exceeds ${maxNodes}`;
+      const err = chargeBytes(entryCount + 2);
+      if (err) return err;
+      if (entryCount > 0) {
+        if (depth + 1 > maxDepth) return `nesting depth exceeds ${maxDepth}`;
+        ancestors.add(obj);
+        stack.push({ kind: 'set', obj, iter: obj.values(), depth: depth + 1 });
+      }
+      return null;
+    }
+
+    const baseErr = chargeBytes(2);
+    if (baseErr) return baseErr;
+    const keys = types.isNativeError(obj)
+      ? [...new Set(['name', 'message', 'stack', ...Object.keys(obj)])]
+      : Object.keys(obj);
+    if (keys.length > maxNodes - nodes) return `expanded node count exceeds ${maxNodes}`;
+    if (keys.length > 0) {
+      if (depth + 1 > maxDepth) return `nesting depth exceeds ${maxDepth}`;
+      ancestors.add(obj);
+      stack.push({ kind: 'object', obj: obj as Record<string, unknown>, keys, index: 0, depth: depth + 1 });
+    }
+    return null;
+  };
+
+  const rootErr = enter(root, 0);
+  if (rootErr) return rootErr;
+
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1];
+    if (frame.kind === 'array') {
+      if (frame.index < frame.arr.length) {
+        const err = enter(frame.arr[frame.index++], frame.depth);
+        if (err) return err;
+      } else {
+        ancestors.delete(frame.arr);
+        stack.pop();
+      }
+    } else if (frame.kind === 'map') {
+      if (frame.hasPending) {
+        const val = frame.pendingValue;
+        frame.pendingValue = undefined;
+        frame.hasPending = false;
+        const err = enter(val, frame.depth);
+        if (err) return err;
+      } else {
+        const next = frame.iter.next();
+        if (next.done) {
+          ancestors.delete(frame.obj);
+          stack.pop();
+        } else {
+          const [k, v] = next.value;
+          frame.pendingValue = v;
+          frame.hasPending = true;
+          const err = enter(k, frame.depth);
+          if (err) return err;
+        }
+      }
+    } else if (frame.kind === 'set') {
+      const next = frame.iter.next();
+      if (next.done) {
+        ancestors.delete(frame.obj);
+        stack.pop();
+      } else {
+        const err = enter(next.value, frame.depth);
+        if (err) return err;
+      }
+    } else {
+      if (frame.index < frame.keys.length) {
+        const key = frame.keys[frame.index++];
+        const keyErr = chargeString(key, 3);
+        if (keyErr) return keyErr;
+        const err = enter(frame.obj[key], frame.depth);
+        if (err) return err;
+      } else {
+        ancestors.delete(frame.obj);
+        stack.pop();
+      }
+    }
+  }
+  return null;
 }
 
 /**
@@ -242,12 +564,18 @@ const PROGRESS_KINDS: ReadonlySet<WorkerToHostMessage['kind']> = new Set([
 ]);
 
 /** Host-side capability dispatcher invoked for worker-initiated `cap` requests. */
-export type CapabilityDispatcher = (
+export type CapabilityDispatcher = ((
   verb: string,
   args: unknown[],
   dispatchContext?: SandboxDispatchContext,
   signal?: AbortSignal,
-) => Promise<unknown>;
+) => Promise<unknown>) & {
+  /**
+   * Optional synchronous authorization check run before send deduplication or capability execution
+   * so plugins lacking the required permission cannot trigger argument digesting.
+   */
+  assertAuthorized?: (verb: string) => void;
+};
 
 /**
  * Host-side driver for a single untrusted plugin running in a worker. Owns the request/response
@@ -1069,6 +1397,17 @@ export class PluginWorkerHost {
           waiter.resolve({ continue: true, error: 'malformed hook-result: continue must be a boolean' });
           break;
         }
+        if (message.data !== undefined) {
+          const payloadError = checkExpandedPayloadBounds(message.data, {
+            maxNodes: MAX_IPC_RESULT_NODES,
+            maxDepth: MAX_IPC_RESULT_DEPTH,
+            maxBytes: MAX_IPC_RESULT_BYTES,
+          });
+          if (payloadError) {
+            waiter.resolve({ continue: true, error: `hook-result payload rejected: ${payloadError}` });
+            break;
+          }
+        }
         const result: { continue: boolean; data?: unknown; error?: string } = { continue: message.continue };
         if (message.data !== undefined) result.data = message.data;
         if (message.error !== undefined) {
@@ -1118,8 +1457,20 @@ export class PluginWorkerHost {
         if (!waiter) return;
         this.searchPending.delete(message.id);
         clearTimeout(waiter.timer);
-        if (message.ok) waiter.resolve({ ok: true, results: message.results });
-        else waiter.resolve({ ok: false, error: workerText(message.error) });
+        if (message.ok) {
+          const payloadError = checkExpandedPayloadBounds(message.results, {
+            maxNodes: MAX_IPC_RESULT_NODES,
+            maxDepth: MAX_IPC_RESULT_DEPTH,
+            maxBytes: MAX_IPC_RESULT_BYTES,
+          });
+          if (payloadError) {
+            waiter.resolve({ ok: false, error: `search-result payload rejected: ${payloadError}` });
+            break;
+          }
+          waiter.resolve({ ok: true, results: message.results });
+        } else {
+          waiter.resolve({ ok: false, error: workerText(message.error) });
+        }
         break;
       }
     }
@@ -1248,6 +1599,15 @@ export class PluginWorkerHost {
     dispatchContext: SandboxDispatchContext | undefined,
   ): Promise<void> {
     if (this.dead || this.terminated || !this.capDispatcher) return;
+    const dispatcher = this.capDispatcher;
+    if (dispatcher.assertAuthorized) {
+      try {
+        dispatcher.assertAuthorized(message.verb);
+      } catch (error) {
+        this.postCapError(message.id, error instanceof Error ? error.message : String(error));
+        return;
+      }
+    }
     const controller = new AbortController();
     let cancelledByTeardown = false;
     const capEntry: ActiveCapEntry = {
@@ -1260,7 +1620,6 @@ export class PluginWorkerHost {
     dispatchEntry?.activeCaps.add(capEntry);
     this.inFlightCaps++;
     try {
-      const dispatcher = this.capDispatcher;
       const run = (): Promise<unknown> => dispatcher(message.verb, message.args, dispatchContext, controller.signal);
       // Always derive guardedEvents strictly from the host-recorded dispatch entry. Calls without
       // a valid host-issued dispatchId (timers, lifecycle, or an untrusted worker stripping
@@ -1307,7 +1666,7 @@ export class PluginWorkerHost {
     args: unknown[],
     execute: () => Promise<unknown>,
   ): Promise<unknown> {
-    const firstArg = args[0] as { idempotencyKey?: unknown } | undefined;
+    const firstArg = (Array.isArray(args) ? args[0] : undefined) as { idempotencyKey?: unknown } | undefined;
     const explicitKey =
       typeof firstArg?.idempotencyKey === 'string' && firstArg.idempotencyKey.length > 0
         ? firstArg.idempotencyKey
@@ -1320,7 +1679,10 @@ export class PluginWorkerHost {
           .update(serialize(normalizeForDigest(args)))
           .digest('hex')
           .slice(0, 16);
-      } catch {
+      } catch (error) {
+        if (error instanceof DigestBudgetExceededError) {
+          return Promise.reject(error);
+        }
         argsDigest = 'unserializable';
       }
       const seq = dispatchEntry.sendSeqByHash.get(argsDigest) ?? 0;

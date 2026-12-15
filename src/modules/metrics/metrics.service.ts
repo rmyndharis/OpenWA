@@ -1,4 +1,4 @@
-import { createHistogram, performance } from 'node:perf_hooks';
+import { createHistogram } from 'node:perf_hooks';
 import {
   HttpException,
   HttpStatus,
@@ -148,7 +148,7 @@ export class MetricsService implements OnModuleDestroy {
 
   /** Render the current metrics in Prometheus text exposition format (memoized for a short TTL). */
   async render(): Promise<string> {
-    const now = Date.now();
+    const now = performance.now();
     if (this.cachedRender && now - this.cachedRender.at < METRICS_RENDER_TTL_MS) {
       return this.cachedRender.text;
     }
@@ -305,7 +305,7 @@ export class MetricsService implements OnModuleDestroy {
    * A read that only runs late is kept when it completes; a failed one discards what an earlier read kept.
    */
   private readOverviewOrNull(): Promise<OverviewStats | null> {
-    const now = Date.now();
+    const now = performance.now();
     if (this.pendingOverview) {
       const waited = now - this.pendingSince;
       if (waited < STATS_READ_TIMEOUT_MS) return this.pendingOverview;
@@ -356,7 +356,7 @@ export class MetricsService implements OnModuleDestroy {
 
   private recentOverview(): OverviewStats | null {
     const last = this.lastOverview;
-    return last && Date.now() - last.at < STATS_STALE_MAX_MS ? last.overview : null;
+    return last && performance.now() - last.at < STATS_STALE_MAX_MS ? last.overview : null;
   }
 
   /**

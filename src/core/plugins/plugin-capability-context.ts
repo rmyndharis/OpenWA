@@ -120,6 +120,29 @@ export interface PluginDispatchContext {
   instanceId?: string;
 }
 
+/** Required manifest permission for each allowlisted sandbox capability verb. */
+const CAPABILITY_VERB_PERMISSION: Readonly<Record<string, PluginCapabilityPermission>> = {
+  'messages.sendText': PluginCapabilityPermission.MESSAGES_SEND,
+  'messages.reply': PluginCapabilityPermission.MESSAGES_SEND,
+  'engine.getGroupInfo': PluginCapabilityPermission.ENGINE_READ,
+  'engine.getContacts': PluginCapabilityPermission.ENGINE_READ,
+  'engine.getContactById': PluginCapabilityPermission.ENGINE_READ,
+  'engine.checkNumberExists': PluginCapabilityPermission.ENGINE_READ,
+  'engine.getChats': PluginCapabilityPermission.ENGINE_READ,
+  'engine.getChatHistory': PluginCapabilityPermission.ENGINE_READ,
+  'engine.canonicalChatId': PluginCapabilityPermission.ENGINE_READ,
+  'storage.get': PluginCapabilityPermission.STORAGE_USE,
+  'storage.set': PluginCapabilityPermission.STORAGE_USE,
+  'storage.delete': PluginCapabilityPermission.STORAGE_USE,
+  'storage.list': PluginCapabilityPermission.STORAGE_USE,
+  'net.fetch': PluginCapabilityPermission.NET_FETCH,
+  'conversation.send': PluginCapabilityPermission.CONVERSATION_SEND,
+  'handover.set': PluginCapabilityPermission.CONVERSATION_SEND,
+  'mappings.upsert': PluginCapabilityPermission.CONVERSATION_SEND,
+  'mappings.get': PluginCapabilityPermission.CONVERSATION_SEND,
+  'mappings.getByProvider': PluginCapabilityPermission.CONVERSATION_SEND,
+};
+
 export class PluginCapabilityContext {
   // Carries the firing dispatch's sessionId (and ingress instanceId, when applicable) across hook and
   // sandboxed capability handlers so ctx.config and ctx.net.fetch resolve strictly for that dispatch.
@@ -163,6 +186,17 @@ export class PluginCapabilityContext {
         `Plugin ${manifest.id} is missing the '${permission}' permission required for this capability. ` +
           `Add "${permission}" to the "permissions" array in the plugin's manifest.json, then reload the plugin.`,
       );
+    }
+  }
+
+  /**
+   * Assert that `manifest` declares the permission required for a sandbox capability verb.
+   * Unknown verbs fall through to the capability router so it reports the standard unknown-verb error.
+   */
+  assertVerbPermission(manifest: PluginManifest, verb: string): void {
+    const permission = CAPABILITY_VERB_PERMISSION[verb];
+    if (permission) {
+      this.assertPermission(manifest, permission);
     }
   }
 

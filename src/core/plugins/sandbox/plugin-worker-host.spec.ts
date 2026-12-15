@@ -18,6 +18,7 @@ import { WorkerHookRegistry } from './worker-hooks';
 import { WebhookRegistry } from './worker-webhooks';
 import { HookManager } from '../../hooks/hook-manager.service';
 import { HookEvent } from '../../hooks/hook.interfaces';
+import type { SearchResults } from '../../../modules/search/search.types';
 import { leastCpuMsAsync } from '../../../../test/helpers/cpu-time';
 
 /** In-memory channel double: records what the host posts, lets the test push worker replies back. */
@@ -5058,6 +5059,237 @@ describe('capability cancellation, unsettled zombie cap, idle liveness, and orig
       } finally {
         process.off('unhandledRejection', onUnhandled);
       }
+    });
+  });
+
+  describe('structured-clone DAG and capability authorization guards', () => {
+    const flush = (): Promise<void> => new Promise(resolve => setImmediate(resolve));
+
+    const buildBinaryDag = (levels: number, leaf: unknown = { x: 'a' }): Record<string, unknown> => {
+      let node: unknown = leaf;
+      for (let i = 0; i < levels; i++) {
+        node = { a: node, b: node };
+      }
+      return node as Record<string, unknown>;
+    };
+
+    it('aborts webhook send dedup digesting on a 30-level binary DAG quickly without hanging', async () => {
+      const ch = new FakeChannel();
+      const dispatcher = jest.fn().mockResolvedValue({ messageId: 'should-not-run' });
+      const host = new PluginWorkerHost(ch, dispatcher);
+
+      const pending = host.dispatchWebhook({
+        instanceId: 'inst-1',
+        route: 'events',
+        method: 'POST',
+        headers: {},
+        query: {},
+        body: '{}',
+        rawBody: '{}',
+        verified: true,
+        deliveryId: 'del-dag-30',
+        sessionId: 'sess-1',
+        timeoutMs: 5000,
+      });
+      const whMsg = ch.sent.find(m => m.kind === 'webhook') as Extract<HostToWorkerMessage, { kind: 'webhook' }>;
+
+      const dag30 = buildBinaryDag(30);
+      const start = performance.now();
+      ch.reply({
+        kind: 'cap',
+        id: 1,
+        verb: 'conversation.send',
+        args: [dag30],
+        dispatchId: whMsg.dispatchId,
+      });
+      await flush();
+      const elapsedMs = performance.now() - start;
+
+      expect(elapsedMs).toBeLessThan(2000);
+      expect(dispatcher).not.toHaveBeenCalled();
+      expect(ch.sent.find(m => m.kind === 'cap-result' && m.id === 1)).toMatchObject({
+        ok: false,
+        error: expect.stringMatching(/digest limit/i) as string,
+      });
+
+      ch.reply({ kind: 'webhook-result', id: whMsg.id, status: 200 });
+      await expect(pending).resolves.toMatchObject({ ok: true, status: 200 });
+    });
+
+    it('aborts webhook send dedup digesting on a 20-level binary DAG via visited-node budget', async () => {
+      const ch = new FakeChannel();
+      const dispatcher = jest.fn().mockResolvedValue({ messageId: 'should-not-run' });
+      const host = new PluginWorkerHost(ch, dispatcher);
+
+      const pending = host.dispatchWebhook({
+        instanceId: 'inst-1',
+        route: 'events',
+        method: 'POST',
+        headers: {},
+        query: {},
+        body: '{}',
+        rawBody: '{}',
+        verified: true,
+        deliveryId: 'del-dag-20',
+        sessionId: 'sess-1',
+        timeoutMs: 5000,
+      });
+      const whMsg = ch.sent.find(m => m.kind === 'webhook') as Extract<HostToWorkerMessage, { kind: 'webhook' }>;
+
+      const dag20 = buildBinaryDag(20);
+      const start = performance.now();
+      ch.reply({
+        kind: 'cap',
+        id: 2,
+        verb: 'messages.sendText',
+        args: ['sess-1', '123@c.us', dag20],
+        dispatchId: whMsg.dispatchId,
+      });
+      await flush();
+      const elapsedMs = performance.now() - start;
+
+      expect(elapsedMs).toBeLessThan(2000);
+      expect(dispatcher).not.toHaveBeenCalled();
+      expect(ch.sent.find(m => m.kind === 'cap-result' && m.id === 2)).toMatchObject({
+        ok: false,
+        error: expect.stringMatching(/visited node count|expanded size/i) as string,
+      });
+
+      ch.reply({ kind: 'webhook-result', id: whMsg.id, status: 200 });
+      await expect(pending).resolves.toMatchObject({ ok: true, status: 200 });
+    });
+
+    it('rejects unauthorized send capability calls before running webhook send dedup digesting', async () => {
+      const ch = new FakeChannel();
+      const baseDispatcher = jest.fn().mockResolvedValue({ messageId: 'should-not-run' });
+      const assertAuthorized = jest.fn((verb: string) => {
+        if (verb === 'messages.sendText' || verb === 'conversation.send') {
+          const perm = verb === 'conversation.send' ? 'conversation:send' : 'messages:send';
+          throw new Error(`Plugin demo is missing the '${perm}' permission required for this capability.`);
+        }
+      });
+      const dispatcher = Object.assign(baseDispatcher, { assertAuthorized });
+      const host = new PluginWorkerHost(ch, dispatcher);
+
+      const pending = host.dispatchWebhook({
+        instanceId: 'inst-1',
+        route: 'events',
+        method: 'POST',
+        headers: {},
+        query: {},
+        body: '{}',
+        rawBody: '{}',
+        verified: true,
+        deliveryId: 'del-unauth-dag',
+        sessionId: 'sess-1',
+        timeoutMs: 5000,
+      });
+      const whMsg = ch.sent.find(m => m.kind === 'webhook') as Extract<HostToWorkerMessage, { kind: 'webhook' }>;
+
+      const poisonArg = Object.defineProperty({}, 'trap', {
+        enumerable: true,
+        get() {
+          throw new Error('normalizeForDigest should not inspect args for unauthorized verb');
+        },
+      });
+      const dag30 = buildBinaryDag(30, poisonArg);
+
+      ch.reply({
+        kind: 'cap',
+        id: 10,
+        verb: 'conversation.send',
+        args: [dag30],
+        dispatchId: whMsg.dispatchId,
+      });
+      ch.reply({
+        kind: 'cap',
+        id: 11,
+        verb: 'messages.sendText',
+        args: ['sess-1', '123@c.us', dag30],
+        dispatchId: whMsg.dispatchId,
+      });
+      await flush();
+
+      expect(assertAuthorized).toHaveBeenCalledTimes(2);
+      expect(baseDispatcher).not.toHaveBeenCalled();
+      expect(ch.sent.find(m => m.kind === 'cap-result' && m.id === 10)).toMatchObject({
+        ok: false,
+        error: expect.stringMatching(/missing the 'conversation:send' permission/) as string,
+      });
+      expect(ch.sent.find(m => m.kind === 'cap-result' && m.id === 11)).toMatchObject({
+        ok: false,
+        error: expect.stringMatching(/missing the 'messages:send' permission/) as string,
+      });
+
+      ch.reply({ kind: 'webhook-result', id: whMsg.id, status: 200 });
+      await expect(pending).resolves.toMatchObject({ ok: true, status: 200 });
+    });
+
+    it.each([
+      ['30-level DAG (depth/node ceiling)', 30],
+      ['20-level DAG (node/byte ceiling under depth limit)', 20],
+    ])('rejects a %s on hook-result quickly without adopting data', async (_label, levels) => {
+      const ch = new FakeChannel();
+      const host = new PluginWorkerHost(ch);
+
+      const pending = host.dispatchHook({
+        event: 'webhook:before',
+        data: { payload: { ok: true } },
+        sessionId: 'sess-1',
+        source: 'WebhookService',
+        timeoutMs: 5000,
+      });
+      const sent = ch.sent.find(m => m.kind === 'hook') as Extract<HostToWorkerMessage, { kind: 'hook' }>;
+
+      const dag = buildBinaryDag(levels);
+      const start = performance.now();
+      ch.reply({
+        kind: 'hook-result',
+        id: sent.id,
+        continue: true,
+        data: { payload: dag },
+      });
+      const result = await pending;
+      const elapsedMs = performance.now() - start;
+
+      expect(elapsedMs).toBeLessThan(2000);
+      expect(result.continue).toBe(true);
+      expect(result.data).toBeUndefined();
+      expect(result.error).toMatch(/hook-result payload rejected/i);
+    });
+
+    it.each([
+      ['30-level DAG (depth/node ceiling)', 30],
+      ['20-level DAG (node/byte ceiling under depth limit)', 20],
+    ])('rejects a %s on search-result quickly with ok:false', async (_label, levels) => {
+      const ch = new FakeChannel();
+      const host = new PluginWorkerHost(ch);
+
+      const pending = host.dispatchSearch({ query: { q: 'hello' }, timeoutMs: 5000 });
+      const sent = ch.sent.find(m => m.kind === 'search') as Extract<HostToWorkerMessage, { kind: 'search' }>;
+
+      const dag = buildBinaryDag(levels);
+      const start = performance.now();
+      ch.reply({
+        kind: 'search-result',
+        id: sent.id,
+        ok: true,
+        results: {
+          hits: [],
+          total: 0,
+          tookMs: 1,
+          provider: 'plugin:p',
+          extra: dag,
+        } as unknown as SearchResults,
+      });
+      const result = await pending;
+      const elapsedMs = performance.now() - start;
+
+      expect(elapsedMs).toBeLessThan(2000);
+      expect(result).toEqual({
+        ok: false,
+        error: expect.stringMatching(/search-result payload rejected/i) as string,
+      });
     });
   });
 });

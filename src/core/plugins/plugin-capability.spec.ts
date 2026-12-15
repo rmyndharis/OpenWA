@@ -1,4 +1,7 @@
+import * as fs from 'node:fs';
 import { readFileSync } from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { join } from 'node:path';
 import { ConfigService } from '@nestjs/config';
 import { ModuleRef } from '@nestjs/core';
@@ -20,7 +23,7 @@ import {
   PLUGIN_SESSION_PORT,
 } from './plugin-host-ports';
 import * as pluginNet from './plugin-net';
-import { PluginWorkerHost } from './sandbox/plugin-worker-host';
+import { PluginWorkerHost, type CapabilityDispatcher } from './sandbox/plugin-worker-host';
 import type { HostToWorkerMessage, PluginLogLevel, PluginWorkerChannel, WorkerToHostMessage } from './sandbox/protocol';
 import { WorkerCapabilityClient } from './sandbox/worker-capability';
 import { WorkerHookRegistry } from './sandbox/worker-hooks';
@@ -1483,5 +1486,164 @@ describe('PluginLoaderService capability facade — ctx.storage', () => {
     const ctx = contextFor(makePlugin(['sess-1'], ['storage:use'], ['sess-1']));
     await expect(ctx.storage.get('anything')).resolves.toBeNull();
     expect(backing.get).toHaveBeenCalledWith('anything');
+  });
+});
+
+describe('PluginSandboxBridge pre-dedup send capability permission gate', () => {
+  it('rejects messages.sendText and conversation.send during webhook dispatch before digesting when permissions are absent', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openwa-cap-preauth-'));
+    const pluginDir = path.join(tmpDir, 'ingress-only');
+    fs.mkdirSync(pluginDir, { recursive: true });
+    fs.writeFileSync(path.join(pluginDir, 'index.js'), 'module.exports = class {};');
+
+    try {
+      let hostListener: ((m: WorkerToHostMessage) => void) | undefined;
+      const sentToWorker: HostToWorkerMessage[] = [];
+      const channel: PluginWorkerChannel = {
+        postMessage: (msg: HostToWorkerMessage) => {
+          sentToWorker.push(msg);
+          if (msg.kind === 'load') {
+            setImmediate(() => hostListener?.({ kind: 'ready' }));
+          } else if (msg.kind === 'lifecycle') {
+            setImmediate(() => hostListener?.({ kind: 'lifecycle-result', id: msg.id, ok: true }));
+          }
+        },
+        onMessage: cb => {
+          hostListener = cb;
+        },
+        onExit: () => undefined,
+        terminate: () => Promise.resolve(),
+      };
+
+      class IngressTestLoader extends PluginLoaderService {
+        protected createSandboxHost(
+          capDispatcher?: CapabilityDispatcher,
+          onHookSubscribe?: (event: string, priority?: number) => void,
+          onWebhookSubscribe?: (route: string) => void,
+          onLog?: (level: PluginLogLevel, message: string, meta?: Record<string, unknown>) => void,
+          runWithHookGuard?: (inFlightEvents: string[], run: () => Promise<unknown>) => Promise<unknown>,
+          onSearchProviderRegister?: () => void,
+          onWorkerExit?: (code: number, intentional: boolean, reason?: string) => void,
+          onUnresponsive?: () => void,
+        ): PluginWorkerHost {
+          return new PluginWorkerHost(
+            channel,
+            capDispatcher,
+            onHookSubscribe,
+            onWebhookSubscribe,
+            onLog,
+            runWithHookGuard,
+            32,
+            onSearchProviderRegister,
+            onWorkerExit,
+            5000,
+            5000,
+            onUnresponsive,
+          );
+        }
+      }
+
+      const configService = {
+        get: jest.fn((key: string) => (key === 'plugins.dir' ? tmpDir : undefined)),
+      } as unknown as ConfigService;
+      const pluginStorage = {
+        createPluginStorage: jest.fn().mockReturnValue({}),
+        setPluginStatus: jest.fn(),
+        getPluginEntry: jest.fn().mockReturnValue(undefined),
+      } as unknown as PluginStorageService;
+      const instanceRow = {
+        id: 'row-1',
+        pluginId: 'ingress-only',
+        instanceId: 'inst-1',
+        sessionScope: 'sess-1',
+        enabled: true,
+        config: {},
+      };
+      const moduleRef = {
+        get: jest.fn((token: unknown) =>
+          token === PLUGIN_INSTANCE_PORT
+            ? {
+                list: jest.fn().mockResolvedValue([instanceRow]),
+                resolve: jest.fn().mockResolvedValue(instanceRow),
+              }
+            : undefined,
+        ),
+      } as unknown as ModuleRef;
+
+      const loader = new IngressTestLoader(configService, new HookManager(), pluginStorage, moduleRef);
+      const plugin: PluginInstance = {
+        manifest: {
+          id: 'ingress-only',
+          name: 'Ingress Only',
+          version: '1.0.0',
+          type: PluginType.EXTENSION,
+          main: 'index.js',
+          permissions: ['webhook:ingress'],
+          ingress: [
+            {
+              route: 'events',
+              mode: 'async',
+              verify: 'core',
+              maxBodyBytes: 64 * 1024,
+              signature: { scheme: 'shared-secret', header: 'x-token' },
+            },
+          ],
+        },
+        status: PluginStatus.INSTALLED,
+        config: {},
+        instance: null,
+        loadedAt: new Date(),
+        builtIn: false,
+        packageDir: pluginDir,
+      };
+      (loader as unknown as { plugins: Map<string, PluginInstance> }).plugins.set('ingress-only', plugin);
+      await loader.enablePlugin('ingress-only');
+
+      const dispatch = loader.dispatchWebhookForInstance({
+        pluginId: 'ingress-only',
+        instanceId: 'inst-1',
+        route: 'events',
+        method: 'POST',
+        deliveryId: 'del-preauth-1',
+        sessionId: 'sess-1',
+        payload: { headers: {}, query: {}, body: '{}', rawBody: '{}' },
+      });
+      await new Promise(resolve => setImmediate(resolve));
+      const whMsg = sentToWorker.find(m => m.kind === 'webhook') as Extract<HostToWorkerMessage, { kind: 'webhook' }>;
+      expect(whMsg?.dispatchId).toBeDefined();
+
+      let dag: unknown = Object.defineProperty({}, 'trap', {
+        enumerable: true,
+        get() {
+          throw new Error('should not be visited before permission check');
+        },
+      });
+      for (let i = 0; i < 30; i++) dag = { a: dag, b: dag };
+
+      hostListener?.({
+        kind: 'cap',
+        id: 1,
+        verb: 'messages.sendText',
+        args: ['sess-1', 'c@c.us', dag],
+        dispatchId: whMsg.dispatchId,
+      });
+      hostListener?.({ kind: 'cap', id: 2, verb: 'conversation.send', args: [dag], dispatchId: whMsg.dispatchId });
+      await new Promise(resolve => setImmediate(resolve));
+
+      expect(sentToWorker.find(m => m.kind === 'cap-result' && m.id === 1)).toMatchObject({
+        ok: false,
+        error: expect.stringMatching(/missing the 'messages:send' permission/) as string,
+      });
+      expect(sentToWorker.find(m => m.kind === 'cap-result' && m.id === 2)).toMatchObject({
+        ok: false,
+        error: expect.stringMatching(/missing the 'conversation:send' permission/) as string,
+      });
+
+      hostListener?.({ kind: 'webhook-result', id: whMsg.id, status: 200 });
+      await expect(dispatch).resolves.toBeUndefined();
+      await loader.disablePlugin('ingress-only');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });
