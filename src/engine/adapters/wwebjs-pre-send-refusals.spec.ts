@@ -4,6 +4,7 @@ import { WhatsAppWebJsAdapter } from './whatsapp-web-js.adapter';
 import { type WwebjsMessaging } from './wwebjs-messaging';
 import { EngineStatus } from '../interfaces/whatsapp-engine.interface';
 import { EngineNotSentError, provesNothingSent } from '../../common/errors/engine-not-sent.error';
+import * as ffmpegModule from '../../modules/media/ffmpeg';
 import { MessageNotFoundError } from '../../common/errors/message-not-found.error';
 
 /**
@@ -147,12 +148,38 @@ describe('whatsapp-web.js send refusals raised before anything is sent', () => {
     },
   );
 
-  it.each(['image/png', 'video/mp4'])('hands a %s sticker to whatsapp-web.js to convert', async mimetype => {
+  it('hands an image sticker to whatsapp-web.js to convert without invoking video conversion', async () => {
+    const convertSpy = jest.spyOn(ffmpegModule, 'convertVideoToWebpSticker');
     const sendMessage = jest.fn().mockResolvedValue({ id: { _serialized: 'true_x_M1' }, timestamp: 1 });
 
-    await ready({ sendMessage }).sendStickerMessage(GROUP, { mimetype, data: 'aGk=' });
+    try {
+      await ready({ sendMessage }).sendStickerMessage(GROUP, { mimetype: 'image/png', data: 'aGk=' });
 
-    expect(sendMessage).toHaveBeenCalledTimes(1);
+      expect(convertSpy).not.toHaveBeenCalled();
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+    } finally {
+      convertSpy.mockRestore();
+    }
+  });
+
+  it('converts a video sticker via bounded ffmpeg into image/webp before calling sendMessage', async () => {
+    const convertSpy = jest
+      .spyOn(ffmpegModule, 'convertVideoToWebpSticker')
+      .mockResolvedValue(Buffer.from('RIFF\x00\x00\x00\x00WEBP'));
+    const sendMessage = jest.fn().mockResolvedValue({ id: { _serialized: 'true_x_M1' }, timestamp: 1 });
+
+    try {
+      await ready({ sendMessage }).sendStickerMessage(GROUP, { mimetype: 'video/mp4', data: 'aGk=' });
+
+      expect(convertSpy).toHaveBeenCalledTimes(1);
+      expect(sendMessage).toHaveBeenCalledWith(
+        GROUP,
+        expect.objectContaining({ mimetype: 'image/webp' }),
+        expect.objectContaining({ sendMediaAsSticker: true }),
+      );
+    } finally {
+      convertSpy.mockRestore();
+    }
   });
 
   it('leaves the quote 404 of a retry unmarked, since the first attempt may have been sent', async () => {

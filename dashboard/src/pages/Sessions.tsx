@@ -133,13 +133,20 @@ export function Sessions() {
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [killConfirmId, setKillConfirmId] = useState<string | null>(null);
   const [unlinkConfirmId, setUnlinkConfirmId] = useState<string | null>(null);
+  const [relinkConfirmId, setRelinkConfirmId] = useState<string | null>(null);
   const [unlinkingId, setUnlinkingId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [killingId, setKillingId] = useState<string | null>(null);
+  const [relinkingId, setRelinkingId] = useState<string | null>(null);
+  const relinkingRef = useRef(false);
   // Sessions whose Start or Reconnect click is still being handled. A start can wait seconds before its
   // engine exists, and a second click in that window is refused as "already starting" while the first
   // one proceeds.
   const [startingIds, setStartingIds] = useState<ReadonlySet<string>>(new Set());
+  const startingIdsRef = useRef(new Set<string>());
+  // Sessions whose Stop click is still in flight; per-session so stopping one does not lock others.
+  const [stoppingIds, setStoppingIds] = useState<ReadonlySet<string>>(new Set());
+  const stoppingIdsRef = useRef(new Set<string>());
   // Session config is not on the list payload — the API never returns the config column, so it is
   // fetched per session when the detail modal opens rather than N times to render the list.
   const [sessionConfig, setSessionConfig] = useState<SessionConfig | null>(null);
@@ -481,14 +488,16 @@ export function Sessions() {
   // Start and Reconnect only render for a card with no engine behind it, so they always call the
   // gateway. A leftover `initializing` or `qr_ready` status (a node that died mid-pairing) is no reason
   // to open the QR modal instead: GET /qr answers 400 until something starts the session.
-  const handleStart = async (id: string) => {
+  const handleStart = async (id: string, options?: { relink?: boolean }) => {
+    if (startingIdsRef.current.has(id)) return;
+    startingIdsRef.current.add(id);
     setStartingIds(current => new Set(current).add(id));
     try {
       // Use the authoritative response instead of fabricating a status. The old code wrote a local
-      // `status: 'connecting'` — a value the gateway never emits — while keeping every other field
+      // `status: 'connecting'` (a value the gateway never emits) while keeping every other field
       // from before the start, which now includes `engineLoaded` and would leave the card offering
       // Start for a session that just acquired an engine.
-      const started = await sessionApi.start(id);
+      const started = await sessionApi.start(id, options);
       rowWrites.current += 1;
       updateSessions(current => replaceSession(current, started));
       // A 200 does not promise the engine is still there when the list is read back: a concurrent stop
@@ -504,17 +513,25 @@ export function Sessions() {
       if (canPair && (!row || (isSessionStarted(row) && awaitsPairing(row)))) handleShowQR(id);
     } catch (err) {
       console.error('Failed to start:', err);
-      // A credential teardown for this name is still settling — the backend fails closed with 409 +
+      // A credential teardown for this name is still settling: the backend fails closed with 409 +
       // SESSION_NAME_TEARDOWN_PENDING. It is retryable, so warn with the server message and do NOT
-      // open a QR modal (there is no engine to scan yet). Any other start error re-reads the list. An
-      // engine that is still coming up (a reverse proxy timing out a slow start) gets the QR modal. A
-      // start that left no engine gets the gateway's answer instead: the modal's poll waits for a qr_ready
-      // that cannot arrive, so it would spin until closed, over the card's error row or, for a refusal that
-      // records nothing (the concurrency cap), with the reason only in the console.
+      // open a QR modal (there is no engine to scan yet). When credentials live on another node
+      // (409 + SESSION_CREDENTIALS_ON_OTHER_NODE), prompt the operator before relinking on this node.
+      // Any other start error re-reads the list. An engine that is still coming up (a reverse proxy
+      // timing out a slow start) gets the QR modal. A start that left no engine gets the gateway's
+      // answer instead: the modal's poll waits for a qr_ready that cannot arrive, so it would spin
+      // until closed, over the card's error row or, for a refusal that records nothing (the
+      // concurrency cap), with the reason only in the console.
+      const status = (err as { status?: number } | null | undefined)?.status;
       const code = (err as { code?: string } | null | undefined)?.code;
       if (code === 'SESSION_NAME_TEARDOWN_PENDING') {
         const msg = err instanceof Error && err.message ? err.message : t('sessions.start.teardownPending');
         toast.warning(t('sessions.start.teardownPendingTitle'), msg);
+        await fetchSessions();
+        return;
+      }
+      if (status === 409 && code === 'SESSION_CREDENTIALS_ON_OTHER_NODE' && !options?.relink) {
+        setRelinkConfirmId(id);
         await fetchSessions();
         return;
       }
@@ -531,11 +548,25 @@ export function Sessions() {
         err instanceof Error && err.message ? err.message : t('common.unknownError'),
       );
     } finally {
+      startingIdsRef.current.delete(id);
       setStartingIds(current => {
         const next = new Set(current);
         next.delete(id);
         return next;
       });
+    }
+  };
+
+  const handleConfirmRelink = async (id: string) => {
+    if (relinkingRef.current || relinkingId !== null) return;
+    relinkingRef.current = true;
+    setRelinkingId(id);
+    try {
+      await handleStart(id, { relink: true });
+    } finally {
+      relinkingRef.current = false;
+      setRelinkingId(null);
+      setRelinkConfirmId(null);
     }
   };
 
@@ -669,15 +700,25 @@ export function Sessions() {
   };
 
   const handleStop = async (id: string) => {
+    if (stoppingIdsRef.current.has(id)) return;
+    stoppingIdsRef.current.add(id);
+    setStoppingIds(current => new Set(current).add(id));
     try {
       const updated = await sessionApi.stop(id);
       await applySessionResponse(updated);
     } catch (err) {
       console.error('Failed to stop:', err);
       toast.error(t('sessions.toasts.stopFailedTitle'), err instanceof Error ? err.message : t('common.unknownError'));
-      // The error response carries no Session body, so re-fetch the authoritative state — phone:null
+      // The error response carries no Session body, so re-fetch the authoritative state: phone:null
       // and the real status come from the list endpoint, not the error envelope.
       await fetchSessions();
+    } finally {
+      stoppingIdsRef.current.delete(id);
+      setStoppingIds(current => {
+        const next = new Set(current);
+        next.delete(id);
+        return next;
+      });
     }
   };
 
@@ -1361,6 +1402,44 @@ export function Sessions() {
         </Modal>
       )}
 
+      {relinkConfirmId && (
+        <Modal
+          open
+          onClose={() => relinkingId === null && setRelinkConfirmId(null)}
+          hideCloseButton={relinkingId !== null}
+          title={t('sessions.relink.title')}
+          className="confirm-modal"
+          closeLabel={t('common.close')}
+          footer={
+            <>
+              <button
+                className="btn-secondary"
+                onClick={() => setRelinkConfirmId(null)}
+                disabled={relinkingId !== null}
+              >
+                {t('common.cancel')}
+              </button>
+              <button
+                className="btn-primary"
+                onClick={() => void handleConfirmRelink(relinkConfirmId)}
+                disabled={relinkingId !== null}
+              >
+                {relinkingId !== null ? <Loader2 className="animate-spin" size={16} /> : t('sessions.relink.confirm')}
+              </button>
+            </>
+          }
+        >
+          <p>
+            <Trans
+              i18nKey="sessions.relink.message"
+              values={{ name: sessions.find(s => s.id === relinkConfirmId)?.name ?? relinkConfirmId }}
+              components={{ strong: <strong /> }}
+            />
+          </p>
+          <p className="text-muted">{t('sessions.relink.warning')}</p>
+        </Modal>
+      )}
+
       <div className="sessions-grid">
         {filteredSessions.length === 0 && !listUnknown ? (
           <div className="empty-state">
@@ -1446,8 +1525,16 @@ export function Sessions() {
                   </button>
                 )}
                 {canWrite && isSessionStarted(session) ? (
-                  <button className="btn-action" onClick={() => handleStop(session.id)}>
-                    <Square size={16} />
+                  <button
+                    className="btn-action"
+                    onClick={() => void handleStop(session.id)}
+                    disabled={stoppingIds.has(session.id)}
+                  >
+                    {stoppingIds.has(session.id) ? (
+                      <Loader2 size={16} className="animate-spin" />
+                    ) : (
+                      <Square size={16} />
+                    )}
                     {t('sessions.actions.stop')}
                   </button>
                 ) : canWrite && (session.status === 'created' || session.status === 'disconnected') ? (

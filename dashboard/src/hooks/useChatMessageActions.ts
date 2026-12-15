@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { messageApi } from '../services/api';
@@ -8,6 +8,25 @@ import { useToastActions } from './useToast';
 import { messagesQueryKey, updateCachedMessages } from './useChatMessages';
 
 const MAX_BUTTON_RETRY_KEYS = 200;
+const MAX_TRACKED_BUTTON_PROMPTS = 500;
+
+export interface ButtonPromptState {
+  loadingId?: string;
+  done?: boolean;
+  selectedId?: string;
+}
+
+const EMPTY_BUTTON_PROMPTS: Record<string, ButtonPromptState> = {};
+
+function setBoundedEntry<K, V>(map: Map<K, V>, key: K, value: V, maxEntries: number): void {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > maxEntries) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
 
 interface UseChatMessageActionsParams {
   selectedSessionId: string;
@@ -24,7 +43,44 @@ export function useChatMessageActions({
   const { error: showErrorToast, warning: showWarningToast } = useToastActions();
   const queryClient = useQueryClient();
   const buttonRetryKeysRef = useRef(new Map<string, string>());
+  const inFlightButtonPromptsRef = useRef<Map<string, { token: symbol; buttonId: string }>>(new Map());
+  const settledButtonPromptsRef = useRef<Map<string, string>>(new Map());
+  const [scopedButtonPrompts, setScopedButtonPrompts] = useState<
+    ReadonlyMap<string, Record<string, ButtonPromptState>>
+  >(() => new Map());
   const selectedSessionIdRef = useRef(selectedSessionId);
+  const mountedRef = useRef(true);
+
+  const syncScopedPrompts = useCallback(() => {
+    if (!mountedRef.current) return;
+    const byScope = new Map<string, Record<string, ButtonPromptState>>();
+    const put = (scopedKey: string, state: ButtonPromptState) => {
+      const lastSep = scopedKey.lastIndexOf('\u0000');
+      if (lastSep <= 0) return;
+      const scope = scopedKey.slice(0, lastSep);
+      const msgKey = scopedKey.slice(lastSep + 1);
+      let bucket = byScope.get(scope);
+      if (!bucket) {
+        bucket = {};
+        byScope.set(scope, bucket);
+      }
+      bucket[msgKey] = state;
+    };
+    for (const [scopedKey, selectedId] of settledButtonPromptsRef.current) {
+      put(scopedKey, { done: true, selectedId });
+    }
+    for (const [scopedKey, entry] of inFlightButtonPromptsRef.current) {
+      put(scopedKey, { loadingId: entry.buttonId });
+    }
+    setScopedButtonPrompts(byScope);
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     selectedSessionIdRef.current = selectedSessionId;
@@ -109,6 +165,20 @@ export function useChatMessageActions({
       const sessionId = selectedSessionId;
       const chatId = activeChatId;
       const msgId = msg.waMessageId || msg.id;
+      if (!msgId) return;
+      const scopedKey = `${sessionId}\u0000${chatId}\u0000${msgId}`;
+      if (inFlightButtonPromptsRef.current.has(scopedKey) || settledButtonPromptsRef.current.has(scopedKey)) {
+        return;
+      }
+      const token = Symbol('button-click');
+      setBoundedEntry(
+        inFlightButtonPromptsRef.current,
+        scopedKey,
+        { token, buttonId: button.id },
+        MAX_TRACKED_BUTTON_PROMPTS,
+      );
+      syncScopedPrompts();
+
       const retryScope = `${sessionId}\u0000${chatId}\u0000${msgId}\u0000${button.id}`;
       const idempotencyKey = buttonRetryKeysRef.current.get(retryScope) ?? mintIdempotencyKey();
       buttonRetryKeysRef.current.delete(retryScope);
@@ -123,6 +193,9 @@ export function useChatMessageActions({
           },
           idempotencyKey,
         );
+        if (inFlightButtonPromptsRef.current.get(scopedKey)?.token === token) {
+          setBoundedEntry(settledButtonPromptsRef.current, scopedKey, button.id, MAX_TRACKED_BUTTON_PROMPTS);
+        }
       } catch (err) {
         if (shouldRetainRetryKey(err) && selectedSessionIdRef.current === sessionId) {
           const retryKeys = buttonRetryKeysRef.current;
@@ -140,14 +213,29 @@ export function useChatMessageActions({
           showErrorToast(t('chats.errors.clickButton'), err instanceof Error ? err.message : undefined);
         }
         throw err;
+      } finally {
+        if (inFlightButtonPromptsRef.current.get(scopedKey)?.token === token) {
+          inFlightButtonPromptsRef.current.delete(scopedKey);
+          syncScopedPrompts();
+        }
       }
     },
-    [selectedSessionId, activeChatId, showErrorToast, showWarningToast, t],
+    [selectedSessionId, activeChatId, showErrorToast, showWarningToast, syncScopedPrompts, t],
+  );
+
+  const activeScope = selectedSessionId && activeChatId ? `${selectedSessionId}\u0000${activeChatId}` : '';
+  const buttonPromptState = (activeScope ? scopedButtonPrompts.get(activeScope) : undefined) ?? EMPTY_BUTTON_PROMPTS;
+
+  const getButtonPromptState = useCallback(
+    (msgKey: string): ButtonPromptState | undefined => buttonPromptState[msgKey],
+    [buttonPromptState],
   );
 
   return {
     handleReactMessage,
     handleDeleteMessage,
     handleClickButton,
+    buttonPromptState,
+    getButtonPromptState,
   };
 }

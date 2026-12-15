@@ -616,9 +616,14 @@ describe('useAtomicMultiFileAuthState', () => {
 
     const realRename = fs.promises.rename.bind(fs.promises);
     let failedOnce = false;
+    let resolveFailed!: () => void;
+    const firstFailure = new Promise<void>(resolve => {
+      resolveFailed = resolve;
+    });
     jest.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
       if (!failedOnce && String(to).endsWith('message-secrets.json')) {
         failedOnce = true;
+        resolveFailed();
         throw new Error('ENOSPC');
       }
       return realRename(from, to);
@@ -626,7 +631,8 @@ describe('useAtomicMultiFileAuthState', () => {
 
     await first.state.keys.set({ 'message-secret': { a: secretA } });
     // Wait for the debounced flush attempt to run and fail once.
-    await new Promise(resolve => setTimeout(resolve, 40));
+    await firstFailure;
+    await new Promise(resolve => setImmediate(resolve));
     expect(failedOnce).toBe(true);
     expect(fs.existsSync(path.join(dir, 'message-secrets.json'))).toBe(false);
 
@@ -814,6 +820,76 @@ describe('useAtomicMultiFileAuthState', () => {
     expect(fs.readFileSync(path.join(dir, quarantined[0], 'session-1.json'), 'utf-8')).toBe('{"s":1}');
     expect(fs.readFileSync(path.join(dir, quarantined[0], 'creds.json'), 'utf-8')).toBe('{corrupt');
     await fresh.close();
+  });
+
+  it('does not discard or move files of a store opened right behind corrupt-creds quarantine', async () => {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'creds.json'), '{corrupt');
+    fs.writeFileSync(path.join(dir, 'session-stale.json'), '{"old":true}');
+
+    const credsTarget = path.join(dir, 'creds.json');
+    const realRename = fs.promises.rename.bind(fs.promises);
+    let quarantineEntered!: () => void;
+    const entered = new Promise<void>(resolve => {
+      quarantineEntered = resolve;
+    });
+    let releaseCredsRename!: () => void;
+    const credsRenameReleased = new Promise<void>(resolve => {
+      releaseCredsRename = resolve;
+    });
+
+    jest.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+      if (String(from) === credsTarget) {
+        quarantineEntered();
+        await credsRenameReleased;
+      }
+      return realRename(from, to);
+    });
+
+    const callerAPromise = load({ flushDebounceMs: 10 });
+    await entered;
+
+    // Caller B opens right behind Caller A while Caller A still holds the creds lock.
+    const callerBPromise = load({ flushDebounceMs: 10 });
+    const callerBWork = callerBPromise.then(async callerB => {
+      (callerB.state.creds as unknown as Record<string, unknown>).me = { id: '628111@s.whatsapp.net' };
+      await callerB.saveCreds();
+      await callerB.state.keys.set({
+        session: { fresh: { ok: 1 } as never },
+        'message-secret': { 'fresh-secret': new Uint8Array([9, 8, 7]) as never },
+      });
+      return callerB;
+    });
+
+    releaseCredsRename();
+    const [callerA, callerB] = await Promise.all([callerAPromise, callerBWork]);
+
+    // Caller B's freshly written creds and key files remain in place, not moved into corrupt-*.
+    const entries = fs.readdirSync(dir);
+    const quarantined = entries.filter(f => f.startsWith('corrupt-'));
+    expect(quarantined).toHaveLength(1);
+    expect(entries).toEqual(expect.arrayContaining(['creds.json', 'session-fresh.json', quarantined[0]]));
+    expect(JSON.parse(fs.readFileSync(credsTarget, 'utf-8'))).toMatchObject({
+      me: { id: '628111@s.whatsapp.net' },
+    });
+    expect(JSON.parse(fs.readFileSync(path.join(dir, 'session-fresh.json'), 'utf-8'))).toEqual({ ok: 1 });
+
+    // Only the pre-quarantine corrupt files were archived.
+    expect(fs.readdirSync(path.join(dir, quarantined[0])).sort()).toEqual(['creds.json', 'session-stale.json']);
+
+    // Caller B was not discarded: subsequent writes and queued secrets still persist and read back.
+    await callerB.state.keys.set({ session: { after: { ok: 2 } as never } });
+    expect(await callerB.state.keys.get('session', ['fresh', 'after'])).toEqual({
+      fresh: { ok: 1 },
+      after: { ok: 2 },
+    });
+    expect(await callerB.state.keys.get('message-secret', ['fresh-secret'])).toEqual({
+      'fresh-secret': new Uint8Array([9, 8, 7]),
+    });
+    expect(JSON.parse(fs.readFileSync(path.join(dir, 'session-after.json'), 'utf-8'))).toEqual({ ok: 2 });
+
+    await Promise.all([callerA.close(), callerB.close()]);
+    expect(fs.existsSync(path.join(dir, 'message-secrets.json'))).toBe(true);
   });
 });
 

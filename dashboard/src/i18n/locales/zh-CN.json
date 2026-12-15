@@ -189,7 +189,12 @@
       "post": "发布",
       "posted": "状态已发布",
       "postFailed": "无法发布状态",
-      "imageFile": "状态图片"
+      "imageFile": "状态图片",
+      "manualRecipientPlaceholder": "手机号或 JID（例如 +628123456789）",
+      "manualRecipientsEmpty": "请至少添加一个手机号或 JID。",
+      "invalidRecipient": "请输入带国家代码的有效手机号或 WhatsApp ID（@c.us、@s.whatsapp.net 或 @lid）。",
+      "addRecipient": "添加",
+      "removeRecipient": "移除 {{recipient}}"
     },
     "channels": {
       "notSupported": "Baileys 引擎不支持频道。",
@@ -615,6 +620,12 @@
       "teardownPendingTitle": "会话启动中",
       "teardownPending": "此会话的凭据拆除仍在处理中。请稍候再试。",
       "errorTitle": "启动失败"
+    },
+    "relink": {
+      "title": "在此节点重新关联会话",
+      "message": "会话 <strong>\"{{name}}\"</strong> 的已存储凭据位于其他节点上。",
+      "warning": "重新关联将在此节点开始新的配对，需要扫描新的二维码或输入配对码。",
+      "confirm": "重新关联会话"
     },
     "restriction": {
       "reachout_timelock": "新会话被阻止",
@@ -1081,7 +1092,8 @@
       },
       "progress": "已发送 {{sent}}/{{total}} · {{failed}} 失败 · {{pending}} 待发送",
       "cancel": "取消批次",
-      "cancelling": "取消中..."
+      "cancelling": "取消中...",
+      "progressUnavailable": "实时进度轮询需要 messages:read 权限。"
     },
     "uncertainLabel": "结果不确定",
     "sendUncertain": "发送结果不确定。重新发送前请先检查聊天记录。"

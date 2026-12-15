@@ -296,3 +296,47 @@ test('does not request contacts on Baileys when contacts:read is denied', async 
   await new Promise(resolve => setTimeout(resolve, 50));
   assert.equal(contactReads, 0, 'StatusComposeModal must not call contactApi.list when contacts:read is denied');
 });
+
+test('allows manually adding, deduplicating, removing, and posting Baileys status recipients when contacts:read is denied', async () => {
+  const { screen, fireEvent, waitFor } = rtl;
+  render('baileys', ['contacts:read']);
+
+  const text = document.getElementById('scm-1') as HTMLTextAreaElement;
+  const recipientInput = document.getElementById('scm-6') as HTMLInputElement;
+  const addBtn = screen.getByRole('button', { name: 'Add' }) as HTMLButtonElement;
+  const postBtn = screen.getByRole('button', { name: 'Post' }) as HTMLButtonElement;
+
+  fireEvent.change(text, { target: { value: 'Manual status broadcast' } });
+  assert.equal(postBtn.disabled, true, 'Post stays disabled until at least one valid recipient is added');
+
+  // Invalid recipient is rejected with validation guidance and does not unlock Post.
+  fireEvent.change(recipientInput, { target: { value: '123@g.us' } });
+  fireEvent.click(addBtn);
+  assert.ok(screen.getByText(/Enter a valid phone number with country code/));
+  assert.equal(postBtn.disabled, true);
+
+  // Add phone number (normalized to @c.us), duplicate as @s.whatsapp.net (deduplicated), and a @lid JID.
+  fireEvent.change(recipientInput, { target: { value: '+62 812-3456-789' } });
+  fireEvent.click(addBtn);
+  assert.equal(recipientInput.value, '');
+  assert.equal(postBtn.disabled, false);
+
+  fireEvent.change(recipientInput, { target: { value: '628123456789@s.whatsapp.net' } });
+  fireEvent.keyDown(recipientInput, { key: 'Enter' });
+
+  fireEvent.change(recipientInput, { target: { value: '12345678@lid' } });
+  fireEvent.click(addBtn);
+
+  // Add and remove an extra recipient to verify removal works.
+  fireEvent.change(recipientInput, { target: { value: '491701234567@c.us' } });
+  fireEvent.click(addBtn);
+  fireEvent.click(screen.getByRole('button', { name: 'Remove 491701234567@c.us' }));
+
+  fireEvent.click(postBtn);
+  await waitFor(() => assert.equal(posted.length, 1));
+  assert.equal(contactReads, 0, 'contactApi.list must never be called when contacts:read is denied');
+  assert.deepEqual(posted[0], {
+    text: 'Manual status broadcast',
+    recipients: ['628123456789@c.us', '12345678@lid'],
+  });
+});

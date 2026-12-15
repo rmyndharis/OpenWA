@@ -193,7 +193,12 @@
       "post": "Publicar",
       "posted": "Estado publicado",
       "postFailed": "No se pudo publicar el estado",
-      "imageFile": "Imagen de estado"
+      "imageFile": "Imagen de estado",
+      "manualRecipientPlaceholder": "Número de teléfono o JID (ej. +628123456789)",
+      "manualRecipientsEmpty": "Añade al menos un número de teléfono o JID.",
+      "invalidRecipient": "Introduce un número de teléfono válido con código de país o un ID de WhatsApp (@c.us, @s.whatsapp.net o @lid).",
+      "addRecipient": "Añadir",
+      "removeRecipient": "Quitar {{recipient}}"
     },
     "channels": {
       "notSupported": "Los canales no son compatibles con el motor Baileys.",
@@ -621,6 +626,12 @@
       "teardownPending": "El borrado de credenciales de esta sesión aún está en curso. Espere un momento e inténtelo de nuevo.",
       "errorTitle": "Error al iniciar"
     },
+    "relink": {
+      "title": "Volver a vincular sesión en este nodo",
+      "message": "Las credenciales guardadas de la sesión <strong>\"{{name}}\"</strong> están en otro nodo.",
+      "warning": "Volver a vincular inicia un emparejamiento nuevo en este nodo y requiere escanear un código QR nuevo o introducir un código de vinculación.",
+      "confirm": "Volver a vincular"
+    },
     "restriction": {
       "reachout_timelock": "Chats nuevos bloqueados",
       "tos_block": "Bloqueado por WhatsApp",
@@ -1037,7 +1048,8 @@
       },
       "progress": "Enviados {{sent}} de {{total}} · {{failed}} fallidos · {{pending}} pendientes",
       "cancel": "Cancelar lote",
-      "cancelling": "Cancelando..."
+      "cancelling": "Cancelando...",
+      "progressUnavailable": "La consulta de progreso en tiempo real requiere el permiso messages:read."
     },
     "uncertainLabel": "Resultado incierto",
     "sendUncertain": "Resultado incierto. Revisa el chat antes de reenviar."

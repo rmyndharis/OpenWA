@@ -1,7 +1,13 @@
 import { HttpException, HttpStatus, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Queue } from 'bullmq';
-import { MetricsService, METRICS_RENDER_TTL_MS, QUEUE_READ_TIMEOUT_MS } from './metrics.service';
+import {
+  MetricsService,
+  METRICS_RENDER_TTL_MS,
+  QUEUE_READ_TIMEOUT_MS,
+  STATS_READ_TIMEOUT_MS,
+  STATS_STALE_MAX_MS,
+} from './metrics.service';
 import { StatsService, OverviewStats } from '../stats/stats.service';
 import { producerConnectWaitMs } from '../queue/redis-connection';
 import { getWebhookDeliveryFailuresTotal } from '../../common/metrics/webhook-delivery-metrics';
@@ -146,6 +152,60 @@ describe('MetricsService', () => {
         await svc.render();
         expect(getOverview).toHaveBeenCalledTimes(2); // window expired → recomputed
       } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('expires cachedRender and recentOverview on monotonic time even after a backward Date.now jump', async () => {
+      jest.useFakeTimers({ doNotFake: ['setInterval'] });
+      let wallNow = 1_700_000_000_000;
+      const dateSpy = jest.spyOn(Date, 'now').mockImplementation(() => wallNow);
+      let svc: MetricsService | undefined;
+      try {
+        const config = {
+          get: (k: string) => (k === 'METRICS_TOKEN' ? 's3cret' : undefined),
+        } as unknown as ConfigService;
+        let resolveHung!: (v: OverviewStats) => void;
+        const hung = new Promise<OverviewStats>(resolve => {
+          resolveHung = resolve;
+        });
+        const getOverview = jest
+          .fn()
+          .mockResolvedValueOnce(overview)
+          .mockImplementationOnce(() => hung)
+          .mockImplementation(() => new Promise<OverviewStats>(() => undefined));
+        svc = new MetricsService(config, { getOverview } as unknown as StatsService);
+
+        const first = await svc.render();
+        expect(first).toContain('openwa_stats_available 1');
+        expect(getOverview).toHaveBeenCalledTimes(1);
+
+        // Jump the wall clock backward by 1 hour; monotonic TTL must still expire cachedRender.
+        wallNow -= 60 * 60 * 1000;
+        await jest.advanceTimersByTimeAsync(METRICS_RENDER_TTL_MS + 1);
+        const secondPending = svc.render();
+        await jest.advanceTimersByTimeAsync(STATS_READ_TIMEOUT_MS);
+        const second = await secondPending;
+        expect(getOverview).toHaveBeenCalledTimes(2);
+        // Within STATS_STALE_MAX_MS, the kept overview stands in for the hung read.
+        expect(second).toContain('openwa_stats_available 1');
+
+        // Jump the wall clock backward another hour and advance monotonic time past STATS_STALE_MAX_MS.
+        wallNow -= 60 * 60 * 1000;
+        await jest.advanceTimersByTimeAsync(STATS_STALE_MAX_MS + 1);
+        const thirdPending = svc.render();
+        await jest.advanceTimersByTimeAsync(STATS_READ_TIMEOUT_MS);
+        const third = await thirdPending;
+
+        // Kept overview expired and hung read was abandoned rather than pinned by the backward Date.now jump.
+        expect(getOverview).toHaveBeenCalledTimes(3);
+        expect(third).toContain('openwa_stats_available 0');
+        expect(third).not.toContain('openwa_sessions_active');
+
+        resolveHung(overview);
+      } finally {
+        svc?.onModuleDestroy();
+        dateSpy.mockRestore();
         jest.useRealTimers();
       }
     });

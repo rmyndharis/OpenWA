@@ -628,6 +628,7 @@ export class BaileysSessionStore {
     private readonly chatStateStore?: ChatStateStore,
     private readonly onChatUpdate?: (event: ChatUpdateEvent) => void,
     private readonly readStored?: StoredChatReader,
+    private readonly accountClears?: () => number,
   ) {
     // Mirrors LidMappingStoreService: a finite default, 0 opts back into unbounded, garbage falls back.
     const maxEntries = resolveNonNegativeIntEnv(
@@ -1196,6 +1197,7 @@ export class BaileysSessionStore {
     deletedAtOf: (key: string) => number,
     reported?: (key: string) => void,
   ): Promise<void> {
+    const clearCount = this.accountClears?.() ?? 0;
     const keyOf = new Map(ids.map(id => [id, this.stateKey(id)]));
     const marked = Promise.all(
       [...twinsOf].map(([key, twins]) => {
@@ -1209,8 +1211,12 @@ export class BaileysSessionStore {
         // change of the chat after the deletion is told when its write lands behind this one, and must come after it.
         if (reported)
           void folded.then(
-            () => reported(key),
-            () => reported(key),
+            () => {
+              if ((this.accountClears?.() ?? 0) === clearCount) reported(key);
+            },
+            () => {
+              if ((this.accountClears?.() ?? 0) === clearCount) reported(key);
+            },
           );
         return folded;
       }),
@@ -1236,6 +1242,7 @@ export class BaileysSessionStore {
     );
     const extra = new Set(found.flat());
     await marked;
+    if ((this.accountClears?.() ?? 0) !== clearCount) return;
     const missed = [...extra].filter(k => !keys.has(k) && !twinsOf.has(k));
     if (!missed.length) return;
     // A lid mapped to its phone while the table was read moves the chat's state key to the phone the table names: the

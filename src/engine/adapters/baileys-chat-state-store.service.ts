@@ -439,13 +439,14 @@ export class ChatStateStoreService implements ChatStateStore, OnModuleInit {
     const merged = mergeTwinStates(rows)!;
     const base = Object.fromEntries(FIELDS.filter(f => saw(merged, f)).map(f => [f, merged[f]]));
     if (await this.applyPatch(k, sessionId, chatId, { ...base, ...patch }, generation)) {
+      if (this.cleared(sessionId, generation)) return;
       // Deleted here, not through forget(), which would queue behind this fold on the chains it holds.
       await Promise.all(
         found.map(twin => {
           const tk = this.key(sessionId, twin);
           this.states.delete(tk);
           this.markAbsent(tk);
-          return this.drop(sessionId, twin);
+          return this.drop(sessionId, twin, generation);
         }),
       );
     }
@@ -755,27 +756,31 @@ export class ChatStateStoreService implements ChatStateStore, OnModuleInit {
    * warms it back from the table; the drop repeats after the delete for a patch queued ahead of it.
    */
   async forget(sessionId: string, chatIds: string[]): Promise<void> {
+    const generation = this.writesOf(sessionId).generation;
     await Promise.all(
       chatIds.map(chatId => {
         const k = this.key(sessionId, chatId);
         this.states.delete(k);
         this.markAbsent(k);
-        return this.enqueue(sessionId, [k], () => this.drop(sessionId, chatId));
+        return this.enqueue(sessionId, [k], () => this.drop(sessionId, chatId, generation));
       }),
     );
   }
 
   /** Deletes the chat's row; run with the chat's write chain held. */
-  private async drop(sessionId: string, chatId: string): Promise<void> {
+  private async drop(sessionId: string, chatId: string, generation: number): Promise<void> {
+    if (this.cleared(sessionId, generation)) return;
     const k = this.key(sessionId, chatId);
     try {
       await this.repo.delete({ sessionId, chatId });
+      if (this.cleared(sessionId, generation)) return;
       this.markAbsent(k);
     } catch (err) {
       this.logger.warn(
         `Failed to forget chat state for ${chatId}: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
+    if (this.cleared(sessionId, generation)) return;
     this.states.delete(k);
   }
 

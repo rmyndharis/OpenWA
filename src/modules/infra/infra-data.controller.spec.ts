@@ -3408,6 +3408,32 @@ describe('InfraDataController.importData status_updates + runtime reconciliation
     expect(res.restartRequired).toBe(false); // sessions survive the rollback; restart them via the API
   });
 
+  it('calls releaseStoppedOrphans on rollback and never masks the rollback result if cleanup fails', async () => {
+    await seedSession('s1');
+    const stopOrphanEngines = jest.fn().mockResolvedValue({ stopped: ['ghost'], notRunning: [], failed: ['stuck'] });
+    const releaseStoppedOrphans = jest.fn().mockRejectedValue(new Error('transient release failure'));
+    const controller = build({
+      sessionService: { getActiveSessionIds: () => ['ghost', 'stuck'], stopOrphanEngines, releaseStoppedOrphans },
+    });
+    const dump = await controller.exportData().then(readExport);
+
+    const res = await controller.importData({
+      tables: {
+        ...dump.tables,
+        messages: [
+          { id: 'mX', sessionId: 's1', chatId: 'c', type: 'text', direction: 'incoming', status: 'sent' },
+        ] as never,
+      },
+      stopOrphans: true,
+    });
+
+    expect(res.imported).toBe(false);
+    expect(res.stoppedOrphanEngines).toEqual(['ghost']);
+    expect(res.failedOrphanEngines).toEqual(['stuck']);
+    expect(res.restartRequired).toBe(true);
+    expect(releaseStoppedOrphans).toHaveBeenCalledWith(['ghost', 'stuck']);
+  });
+
   it('flags restartRequired on a rolled-back import whose orphan teardown failed', async () => {
     // The failed teardown is the one irreversible thing a rollback cannot undo: the Chromium/socket
     // may still be alive, so this must stay true even though no data changed.

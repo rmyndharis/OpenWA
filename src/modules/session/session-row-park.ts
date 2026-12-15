@@ -136,7 +136,8 @@ interface JournaledRowWrite {
 export interface SessionRowsDeps {
   repository: Repository<Session>;
   queue?: RecoveryQueue;
-  ownership?: Pick<SessionOwnershipService, 'nodeId' | 'captureClaim'>;
+  ownership?: Pick<SessionOwnershipService, 'nodeId' | 'captureClaim'> &
+    Partial<Pick<SessionOwnershipService, 'hasLostLease'>>;
   logger: ReturnType<typeof createLogger>;
   /** A status a write kept by this process landed: announced as a live write announces it. */
   announce(sessionId: string, status: SessionStatus): void;
@@ -181,10 +182,10 @@ export class SessionRows {
     });
   }
 
-  /** The fence of a write under this node's claim. */
-  owners(): Array<string | null> | undefined {
+  /** The fence of a write under this node's claim, optionally also allowing unowned rows. */
+  owners(allowUnowned = false): Array<string | null> | undefined {
     const node = this.deps.ownership?.nodeId;
-    return node === undefined ? undefined : [node];
+    return node === undefined ? undefined : allowUnowned ? [node, null] : [node];
   }
 
   /**
@@ -292,15 +293,24 @@ export class SessionRows {
     }
     const key = keyOf(sessionId, effectiveWrite.field);
     const kept = queue.get('session', key) as KeptRowWrite | undefined;
-    // One kept under a claim that ended since is moot: the writes of the claim after it are newer.
-    const prior = kept && (!kept.claim || kept.claim()) ? kept : undefined;
+    // One kept under a claim that ended since is moot, unless it allows unowned rows after a voluntary release and the new write runs unowned.
+    const prior =
+      kept && (!kept.claim || kept.claim())
+        ? kept.write
+        : !claim &&
+            kept?.claim &&
+            !kept.claim() &&
+            kept.write.owners?.includes(null) &&
+            !this.deps.ownership?.hasLostLease?.(sessionId)
+          ? { ...kept.write, owners: [null] }
+          : undefined;
     this.deps.logger.warn('Keeping a session row write the database refused, to write it once it answers', {
       sessionId,
       field: effectiveWrite.field,
       error: error instanceof Error ? error.message : String(error),
       action: 'session_row_write_kept',
     });
-    const composed = prior ? compose(prior.write, effectiveWrite) : effectiveWrite;
+    const composed = prior ? compose(prior, effectiveWrite) : effectiveWrite;
     queue.park(key, new KeptRowWrite(key, sessionId, composed, Date.now(), this, claim));
     this.note(sessionId, key);
     return true;
@@ -402,9 +412,29 @@ export class SessionRows {
     }
   }
 
-  /** Whether a try of a kept write would ask the database nothing now: not one whose claim ended, which it lets go. */
+  /**
+   * The owner fence for `record` right now, or `null` when its claim ended and the record must be discarded.
+   * While a captured claim still stands, keep only the node owner(s) (excluding `null`), so a peer takeover
+   * followed by release cannot be clobbered before the heartbeat notices lease loss. Once the claim ended
+   * voluntarily (not via lease loss), narrow an allowUnowned write to `[null]`.
+   */
+  private resolveOwners(record: KeptRowWrite): Array<string | null> | undefined | null {
+    if (!record.claim) return record.write.owners;
+    if (record.claim()) {
+      const owners = record.write.owners;
+      if (!owners?.includes(null)) return owners;
+      const nonNull = owners.filter((owner): owner is string => owner !== null);
+      return nonNull.length > 0 ? nonNull : owners;
+    }
+    if (record.write.owners?.includes(null) && !this.deps.ownership?.hasLostLease?.(record.sessionId)) {
+      return [null];
+    }
+    return null;
+  }
+
+  /** Whether a try of a kept write would ask the database nothing now: not one whose claim ended and is discarded. */
   waiting(record: KeptRowWrite): boolean {
-    if (record.claim && !record.claim()) return false;
+    if (this.resolveOwners(record) === null) return false;
     // A restore holds the connection: issued now, the write would land on the row it puts back (see restored()). A
     // live write of the column in flight: it may have landed already. Once the shutdown pass of the lane is over, what
     // it left is the next start's to land.
@@ -417,10 +447,11 @@ export class SessionRows {
 
   /** One try of a kept write: true once it landed or a later write made it moot, and throws while the database refuses it. */
   async apply(record: KeptRowWrite): Promise<boolean> {
-    // The claim it was written under ended: whatever was written since is newer.
-    if (record.claim && !record.claim()) return true;
+    const owners = this.resolveOwners(record);
+    // The claim it was written under ended and the write cannot narrow to unowned rows.
+    if (owners === null) return true;
     if (this.waiting(record)) return false;
-    const trying = this.land(record);
+    const trying = this.land(record, owners);
     const settled = trying.then(
       () => undefined,
       () => undefined,
@@ -433,9 +464,11 @@ export class SessionRows {
     }
   }
 
-  private async land(record: KeptRowWrite): Promise<boolean> {
+  private async land(record: KeptRowWrite, effectiveOwners: Array<string | null> | undefined): Promise<boolean> {
     const { sessionId, write } = record;
-    const owners: FindOptionsWhere<Session>[] = write.owners?.map(nodeId => ({ nodeId: nodeId ?? IsNull() })) ?? [{}];
+    const owners: FindOptionsWhere<Session>[] = effectiveOwners?.map(nodeId => ({ nodeId: nodeId ?? IsNull() })) ?? [
+      {},
+    ];
     const { connectedAt, lastActiveAt, pushName, pairedNodeId, pairedNodeUrl } = write.with ?? {};
     const columns: QueryDeepPartialEntity<Session> = {
       ...(connectedAt !== undefined && { connectedAt: new Date(connectedAt) }),

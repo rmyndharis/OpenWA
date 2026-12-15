@@ -90,13 +90,13 @@ afterEach(() => {
   patchError = null;
 });
 
-function renderInstances(): void {
+function renderInstances(onBusyDelta?: (delta: number) => void) {
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 1_000 } } });
-  rtl.render(
+  return rtl.render(
     createElement(
       QueryClientProvider,
       { client: queryClient },
-      createElement(ToastProvider, null, createElement(PluginInstances, { pluginId: 'chatwoot' })),
+      createElement(ToastProvider, null, createElement(PluginInstances, { pluginId: 'chatwoot', onBusyDelta })),
     ),
   );
 }
@@ -263,31 +263,42 @@ test('a failed edit keeps the modal open with the server error and re-enables Ca
   await waitFor(() => assert.equal(screen.queryByRole('dialog') === null, true));
 });
 
-test('an in-flight row toggle does not lock an open edit modal', async () => {
-  const { screen, fireEvent, within, waitFor } = rtl;
+test('an in-flight row toggle disables all sibling row action buttons and Create until it settles', async () => {
+  const { screen, fireEvent, waitFor } = rtl;
   let releaseToggle!: () => void;
   patchGate = new Promise<void>(resolve => {
     releaseToggle = resolve;
   });
   renderInstances();
 
-  // Trigger a slow enable/disable toggle on the row.
-  fireEvent.click(await screen.findByTitle('Disable'));
-  // Open the Edit modal while the toggle PATCH is still pending.
-  fireEvent.click(await screen.findByTitle('Edit'));
-  const dialog = await screen.findByRole('dialog');
+  const toggleBtn = (await screen.findByTitle('Disable')) as HTMLButtonElement;
+  const regenBtn = screen.getByTitle('Regenerate secret') as HTMLButtonElement;
+  const editBtn = screen.getByTitle('Edit') as HTMLButtonElement;
+  const deleteBtn = screen.getByTitle('Delete') as HTMLButtonElement;
+  const createBtn = screen.getByRole('button', { name: 'Create instance' }) as HTMLButtonElement;
 
-  assert.equal(
-    within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Cancel' }).disabled,
-    false,
-    'Cancel must stay enabled when only a row toggle is in flight',
-  );
-  assert.ok(within(dialog).queryByRole('button', { name: 'Close' }), 'Close button must remain visible');
+  fireEvent.click(toggleBtn);
 
-  fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
-  await waitFor(() => assert.equal(screen.queryByRole('dialog') === null, true));
+  await waitFor(() => {
+    assert.equal(toggleBtn.disabled, true);
+    assert.equal(regenBtn.disabled, true);
+    assert.equal(editBtn.disabled, true);
+    assert.equal(deleteBtn.disabled, true);
+    assert.equal(createBtn.disabled, true);
+  });
+
+  // Clicking Edit while toggle is pending must not open a concurrent dialog.
+  fireEvent.click(editBtn);
+  assert.equal(screen.queryByRole('dialog'), null);
 
   releaseToggle();
+  await waitFor(() => {
+    assert.equal(toggleBtn.disabled, false);
+    assert.equal(regenBtn.disabled, false);
+    assert.equal(editBtn.disabled, false);
+    assert.equal(deleteBtn.disabled, false);
+    assert.equal(createBtn.disabled, false);
+  });
 });
 
 test('row toggle disables the power button while pending and blocks duplicate rapid clicks', async () => {
@@ -314,4 +325,69 @@ test('row toggle disables the power button while pending and blocks duplicate ra
 
   releaseToggle();
   await waitFor(() => assert.equal(toggleBtn.disabled, false));
+});
+
+test('rapid double-click on Regenerate Secret fires only one API call and disables row actions while pending', async () => {
+  const { screen, fireEvent, within, waitFor } = rtl;
+  let releaseMint!: () => void;
+  mintGate = new Promise<void>(resolve => {
+    releaseMint = resolve;
+  });
+  const deltas: number[] = [];
+  renderInstances(delta => deltas.push(delta));
+
+  fireEvent.click(await screen.findByTitle('Regenerate secret'));
+  const dialog = await screen.findByRole('dialog', { name: 'Regenerate secret' });
+  const confirmBtn = within(dialog).getByRole('button', { name: 'Regenerate' }) as HTMLButtonElement;
+
+  rtl.act(() => {
+    fireEvent.click(confirmBtn);
+    fireEvent.click(confirmBtn);
+  });
+
+  await waitFor(() => assert.equal(confirmBtn.disabled, true));
+  assert.equal((screen.getByTitle('Disable') as HTMLButtonElement).disabled, true);
+  assert.equal((screen.getByTitle('Edit') as HTMLButtonElement).disabled, true);
+  assert.equal((screen.getByTitle('Delete') as HTMLButtonElement).disabled, true);
+
+  const regenCalls = calls.filter(c => c.method === 'POST' && c.path === `${BASE}/acct1/regenerate-secret`);
+  assert.equal(regenCalls.length, 1, 'rapid double-click on Regenerate Secret must fire only one request');
+  assert.deepEqual(deltas, [1]);
+
+  releaseMint();
+  await screen.findByText('regenerated-secret-89ab');
+  assert.deepEqual(deltas, [1, -1]);
+});
+
+test('rapid double-click on Create fires only one API call and balances onBusyDelta on unmount', async () => {
+  const { screen, fireEvent, within, waitFor } = rtl;
+  let releaseMint!: () => void;
+  mintGate = new Promise<void>(resolve => {
+    releaseMint = resolve;
+  });
+  const deltas: number[] = [];
+  const view = renderInstances(delta => deltas.push(delta));
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Create instance' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Create instance' });
+  fireEvent.change(within(dialog).getByLabelText('Instance ID'), { target: { value: 'acct2' } });
+  const createBtn = within(dialog).getByRole('button', { name: 'Create' }) as HTMLButtonElement;
+
+  rtl.act(() => {
+    fireEvent.click(createBtn);
+    fireEvent.click(createBtn);
+  });
+
+  await waitFor(() => assert.equal(createBtn.disabled, true));
+  const createCalls = calls.filter(c => c.method === 'POST' && c.path === BASE);
+  assert.equal(createCalls.length, 1, 'rapid double-click on Create must fire only one request');
+  assert.deepEqual(deltas, [1]);
+
+  // Unmounting mid-flight must balance the busy delta immediately and not double-decrement when settled later.
+  view.unmount();
+  assert.deepEqual(deltas, [1, -1]);
+
+  releaseMint();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(deltas, [1, -1]);
 });

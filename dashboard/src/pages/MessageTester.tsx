@@ -145,6 +145,11 @@ export function MessageTester() {
   const deniedPermissions = useDeniedPermissions();
   const canReadContacts = !deniedPermissions.includes('contacts:read');
   const canReadGroups = !deniedPermissions.includes('groups:read');
+  const canReadMessages = !deniedPermissions.includes('messages:read');
+  const availableMessageTypes = useMemo(
+    () => (canReadMessages ? messageTypes : messageTypes.filter(type => type !== 'forward')),
+    [canReadMessages],
+  );
   const { data: allSessions = [], isLoading: loadingSessions, error: sessionsError } = useSessionsQuery();
   // A read that never produced a list is not "no ready sessions"; a failed refetch keeps the cached one.
   const sessionsFailed = !!sessionsError && allSessions.length === 0;
@@ -216,6 +221,10 @@ export function MessageTester() {
   useEffect(() => {
     if (!canReadGroups && recipientType === 'group') setRecipientType('personal');
   }, [canReadGroups, recipientType]);
+
+  useEffect(() => {
+    if (!canReadMessages && messageType === 'forward') setMessageType('text');
+  }, [canReadMessages, messageType]);
 
   // Also re-picks when the chosen session leaves the ready list on a refetch: the select would show
   // the first option while every send still went to the dropped one.
@@ -299,6 +308,10 @@ export function MessageTester() {
   useEffect(() => {
     retryGroupKeysRef.current = null;
   }, [contentFingerprint]);
+  useEffect(() => {
+    if (!canReadMessages) stopBatchPolling();
+  }, [canReadMessages]);
+
   useEffect(() => {
     unmountedRef.current = false;
     return () => {
@@ -661,7 +674,7 @@ export function MessageTester() {
           progress: { total: batch.totalMessages, sent: 0, failed: 0, pending: batch.totalMessages, cancelled: 0 },
           results: [],
         });
-        startBatchPolling(session, batch.batchId);
+        if (canReadMessages) startBatchPolling(session, batch.batchId);
         return;
       }
 
@@ -1042,7 +1055,7 @@ export function MessageTester() {
                 {t('messageTester.messageType')}
               </span>
               <div className="toggle-group toggle-group-wrap" role="group" aria-labelledby="message-type-label">
-                {messageTypes.map(type => (
+                {availableMessageTypes.map(type => (
                   <button
                     key={type}
                     type="button"
@@ -1251,7 +1264,7 @@ export function MessageTester() {
               </>
             )}
 
-            {messageType === 'forward' && (
+            {canReadMessages && messageType === 'forward' && (
               <>
                 <div className="form-group">
                   <label htmlFor="mt-17">
@@ -1541,17 +1554,23 @@ export function MessageTester() {
                       </button>
                     )}
                   </div>
-                  <div className="batch-progress-bar">
-                    <div className="batch-progress-fill" style={{ width: `${batchPercent}%` }} />
-                  </div>
-                  <div className="batch-progress-line">
-                    {t('messageTester.batch.progress', {
-                      sent: batchStatus.progress.sent,
-                      failed: batchStatus.progress.failed,
-                      pending: batchStatus.progress.pending,
-                      total: batchStatus.progress.total,
-                    })}
-                  </div>
+                  {canReadMessages ? (
+                    <>
+                      <div className="batch-progress-bar">
+                        <div className="batch-progress-fill" style={{ width: `${batchPercent}%` }} />
+                      </div>
+                      <div className="batch-progress-line">
+                        {t('messageTester.batch.progress', {
+                          sent: batchStatus.progress.sent,
+                          failed: batchStatus.progress.failed,
+                          pending: batchStatus.progress.pending,
+                          total: batchStatus.progress.total,
+                        })}
+                      </div>
+                    </>
+                  ) : (
+                    <div className="batch-progress-line">{t('messageTester.batch.progressUnavailable')}</div>
+                  )}
                   {batchError && <div className="batch-error">{batchError}</div>}
                 </div>
               )}

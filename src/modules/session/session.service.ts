@@ -1067,7 +1067,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
       const moves: SessionRowWrite['moves'] = [['deleting-stopped', 'stopped']];
       if (clear) moves.unshift(['deleting', null]);
       const rows = this.engineLifecycle.rows;
-      rows?.keep(id, { field: 'desiredState', moves, owners: rows.owners() }, error);
+      rows?.keep(id, { field: 'desiredState', moves, owners: rows.owners(true) }, error);
       this.logger.warn(`Could not clear the stop a failed delete recorded for session ${id}`, {
         sessionId: id,
         action: 'session_delete_stop_clear_failed',
@@ -1360,7 +1360,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
           const handBack: SessionRowWrite = {
             field: 'status',
             moves: [[SessionStatus.FAILED, SessionStatus.DISCONNECTED]],
-            owners: rows?.owners(),
+            owners: rows?.owners(true),
           };
           const live = rows?.begin(id, 'status');
           if (live?.wait) await live.wait;
@@ -1586,7 +1586,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
     if (!explicit || !stoppedMeanwhile || this.engineLifecycle.isEngineActive(id)) return;
     await this.keepDown(id).catch((error: unknown) => {
       const rows = this.engineLifecycle.rows;
-      rows?.keep(id, { field: 'desiredState', moves: STOP_MOVES, owners: rows.owners() }, error);
+      rows?.keep(id, { field: 'desiredState', moves: STOP_MOVES, owners: rows.owners(true) }, error);
       this.logger.error(
         'Failed to record a stop that landed during a start',
         error instanceof Error ? error.message : String(error),
@@ -1730,10 +1730,10 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
     if (live?.wait) await live.wait;
     const superseded = rows?.kept(id, 'status');
     try {
-      const { affected } = await this.sessionRepository.update(
-        { id, nodeId: IsNull(), status: In(ACTIVE_STATUSES) },
-        { status: SessionStatus.DISCONNECTED },
-      );
+      const where: FindOptionsWhere<Session> = this.ownership
+        ? { id, nodeId: IsNull(), status: In(ACTIVE_STATUSES) }
+        : { id, status: In(ACTIVE_STATUSES) };
+      const { affected } = await this.sessionRepository.update(where, { status: SessionStatus.DISCONNECTED });
       live?.end();
       if (affected) {
         rows?.landed(id, 'status', SessionStatus.DISCONNECTED, superseded);
@@ -1741,7 +1741,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
       }
     } catch (error) {
       const moves = ACTIVE_STATUSES.map((status): [string, string] => [status, SessionStatus.DISCONNECTED]);
-      rows?.keep(id, { field: 'status', moves, owners: [null] }, error);
+      rows?.keep(id, { field: 'status', moves, owners: this.ownership ? [null] : undefined }, error);
       this.logger.warn(`Could not mark session ${id} disconnected after its start left no engine`, {
         sessionId: id,
         action: 'session_release_status_failed',
@@ -2561,6 +2561,23 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
       this.endStop(id, request);
     }
     return this.engineLifecycle.stopOrphanEngines(sessionIds);
+  }
+
+  /**
+   * Release ownership and mark disconnected any orphan sessions whose engines were stopped before
+   * a data import that did not commit. Sessions restarted in the meantime are left untouched.
+   */
+  async releaseStoppedOrphans(sessionIds: string[]): Promise<void> {
+    for (const id of new Set(sessionIds)) {
+      if (this.engineLifecycle.isEngineActive(id) || (this.startReservations.get(id) ?? 0) > 0) {
+        continue;
+      }
+      if (this.ownership?.owns(id)) {
+        await this.releaseUnlessEngineActive(id, { correctStatus: true });
+      } else {
+        await this.disconnectReleasedRow(id);
+      }
+    }
   }
 
   /**

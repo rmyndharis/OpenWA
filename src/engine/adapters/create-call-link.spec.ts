@@ -1,9 +1,12 @@
+import { Boom } from '@hapi/boom';
 import type { WASocket } from '@whiskeysockets/baileys';
 import type { Client } from 'whatsapp-web.js';
 import { BaileysMessaging, type BaileysMessagingHost } from './baileys-messaging';
 import { WwebjsProfile } from './wwebjs-profile';
 import { createLogger } from '../../common/services/logger.service';
 import { type WwebjsEngineHost } from './wwebjs-host';
+import { EngineRefusedError } from '../../common/errors/engine-refused.error';
+import { EngineThrottledError } from '../../common/errors/engine-throttled.error';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
 
 /**
@@ -91,6 +94,31 @@ describe('BaileysMessaging.createCallLink', () => {
     const failure = makeMessaging({ createCallLink }, 15).createCallLink('video', START_MS);
     await expect(failure).rejects.toThrow(/did not confirm the call link in time/);
     await expect(failure).rejects.not.toBeInstanceOf(EngineTransportError);
+  });
+
+  it('maps server 429 rate limits to EngineThrottledError and other 4xx refusals to EngineRefusedError', async () => {
+    const throttled = jest.fn().mockRejectedValue(new Boom('rate-overlimit', { data: 429 }));
+    await expect(makeMessaging({ createCallLink: throttled }).createCallLink('video', START_MS)).rejects.toBeInstanceOf(
+      EngineThrottledError,
+    );
+
+    const refused = jest.fn().mockRejectedValue(new Boom('not-authorized', { data: 403 }));
+    await expect(makeMessaging({ createCallLink: refused }).createCallLink('video', START_MS)).rejects.toBeInstanceOf(
+      EngineRefusedError,
+    );
+
+    const badRequest = jest.fn().mockRejectedValue(new Boom('bad-request', { data: 400 }));
+    await expect(
+      makeMessaging({ createCallLink: badRequest }).createCallLink('audio', START_MS),
+    ).rejects.toBeInstanceOf(EngineRefusedError);
+  });
+
+  it('keeps server 408 timeouts non-retryable so callers do not mint a duplicate call link', async () => {
+    const timedOut = jest.fn().mockRejectedValue(new Boom('request-timeout', { data: 408 }));
+    const failure = makeMessaging({ createCallLink: timedOut }).createCallLink('video', START_MS);
+    await expect(failure).rejects.toThrow(/request-timeout/);
+    await expect(failure).rejects.not.toBeInstanceOf(EngineTransportError);
+    await expect(failure).rejects.not.toBeInstanceOf(EngineRefusedError);
   });
 });
 

@@ -2,6 +2,8 @@ import { Boom } from '@hapi/boom';
 import type { WASocket } from '@whiskeysockets/baileys';
 import { BaileysContacts, BaileysContactsHost } from './baileys-contacts';
 import { RecipientUnreachableError } from '../../common/errors/recipient-unreachable.error';
+import { EngineRefusedError } from '../../common/errors/engine-refused.error';
+import { EngineThrottledError } from '../../common/errors/engine-throttled.error';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
 
 /**
@@ -77,5 +79,19 @@ describe('block/unblock on an id WhatsApp cannot map between dialects', () => {
     await expect(
       new BaileysContacts(host({ updateBlockStatus }), 15).blockContact('628123@c.us'),
     ).rejects.toBeInstanceOf(EngineTransportError);
+  });
+
+  it.each([
+    ['blockContact', (c: BaileysContacts) => c.blockContact('628123456789@s.whatsapp.net')],
+    ['unblockContact', (c: BaileysContacts) => c.unblockContact('628123456789@s.whatsapp.net')],
+  ])('%s maps server IQ refusal/throttle/timeout codes via mapServerRefusal', async (_name, call) => {
+    const refused = jest.fn().mockRejectedValue(new Boom('not-authorized', { data: 403 }));
+    await expect(call(contacts({ updateBlockStatus: refused }))).rejects.toBeInstanceOf(EngineRefusedError);
+
+    const throttled = jest.fn().mockRejectedValue(new Boom('rate-overlimit', { data: 429 }));
+    await expect(call(contacts({ updateBlockStatus: throttled }))).rejects.toBeInstanceOf(EngineThrottledError);
+
+    const timedOut = jest.fn().mockRejectedValue(new Boom('request-timeout', { data: 408 }));
+    await expect(call(contacts({ updateBlockStatus: timedOut }))).rejects.toBeInstanceOf(EngineTransportError);
   });
 });

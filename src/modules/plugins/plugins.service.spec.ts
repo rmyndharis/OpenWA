@@ -1576,6 +1576,28 @@ describe('PluginsService — recovering a plugin whose code went missing', () =>
     expect(fs.readFileSync(path.join(pluginsDir, 'svc-plg', 'key-abc.json'), 'utf8')).toContain('msg-42');
   });
 
+  it('rejects reinstall archives containing NUL or "." entry paths with BadRequestException instead of TypeError', () => {
+    const { service } = orphan();
+
+    const makeForgedZip = (badEntryName: string): Buffer => {
+      const z = new AdmZip();
+      z.addFile('manifest.json', Buffer.from(JSON.stringify(manifest)));
+      z.addFile('index.js', Buffer.from('module.exports = class {};'));
+      z.addFile('placeholder.js', Buffer.from('bad'));
+      z.getEntries().find(e => e.entryName === 'placeholder.js')!.entryName = badEntryName;
+      const buf = z.toBuffer();
+      expect(new AdmZip(buf).getEntries().map(e => e.entryName)).toContain(badEntryName);
+      return buf;
+    };
+
+    for (const badName of ['bad\0file.js', '.', 'sub/..']) {
+      const zip = makeForgedZip(badName);
+      expect(() => service.install({ buffer: zip })).toThrow(BadRequestException);
+      expect(() => service.install({ buffer: zip })).toThrow(/unsafe path/i);
+    }
+    expect(fs.readFileSync(path.join(pluginsDir, 'svc-plg', 'key-abc.json'), 'utf8')).toContain('msg-42');
+  });
+
   it('still refuses to install over a directory the gateway does not own', () => {
     const { service } = build();
     fs.mkdirSync(path.join(pluginsDir, 'svc-plg'), { recursive: true });

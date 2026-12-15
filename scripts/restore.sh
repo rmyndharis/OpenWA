@@ -840,6 +840,7 @@ fi
 
 if [ -f "$STAGE/database.sql" ]; then
   cp "$STAGE/database.sql" "$DATA_DIR/database.sql"
+  chmod 0600 "$DATA_DIR/database.sql"
 fi
 
 trap - ERR

@@ -3417,6 +3417,62 @@ describe('BaileysSessionStore chat updates (chat.update)', () => {
       expect(fake.get(SID, PHONE)).toMatchObject({ pinned: true });
     });
   });
+
+  describe('markDeleted unlink fencing', () => {
+    it('aborts post-await twin forget/fold writes when accountClears advances during LID lookup', async () => {
+      let clears = 0;
+      let releaseLidLookup!: (phone: string | null) => void;
+      const lidStore = {
+        resolveLid: jest.fn().mockReturnValue(null),
+        lidsForPhone: jest.fn().mockReturnValue([]),
+        remember: jest.fn(),
+        rememberMany: jest.fn(),
+        findPhoneForLid: jest.fn(() => new Promise<string | null>(resolve => (releaseLidLookup = resolve))),
+        findLidsForPhone: jest.fn().mockResolvedValue([]),
+      } as unknown as LidMappingStore;
+
+      const s = new BaileysSessionStore(lidStore, SID, fake, undefined, undefined, () => clears);
+      const forgetSpy = jest.spyOn(fake, 'forget');
+      const foldSpy = jest.spyOn(fake, 'fold');
+
+      // Delete under LID; phone twin is unknown in memory and resolved asynchronously via lidStore.
+      s.removeChats([LID]);
+      expect(foldSpy).toHaveBeenCalledTimes(1);
+      foldSpy.mockClear();
+
+      // Simulate an unlink while findPhoneForLid is still in flight, plus a newly learned mapping.
+      clears += 1;
+      s.addLidMappings([{ lid: LID, pn: PHONE }]);
+      releaseLidLookup('628111');
+      await new Promise<void>(resolve => setImmediate(resolve));
+      await new Promise<void>(resolve => setImmediate(resolve));
+
+      expect(forgetSpy).not.toHaveBeenCalled();
+      expect(foldSpy).not.toHaveBeenCalled();
+    });
+
+    it('still forgets missed persisted twins when no unlink happened during LID lookup', async () => {
+      const clears = 0;
+      const lidStore = {
+        resolveLid: jest.fn().mockReturnValue(null),
+        lidsForPhone: jest.fn().mockReturnValue([]),
+        remember: jest.fn(),
+        rememberMany: jest.fn(),
+        findPhoneForLid: jest.fn().mockResolvedValue('628111'),
+        findLidsForPhone: jest.fn().mockResolvedValue([]),
+      } as unknown as LidMappingStore;
+
+      const s = new BaileysSessionStore(lidStore, SID, fake, undefined, undefined, () => clears);
+      const forgetSpy = jest.spyOn(fake, 'forget');
+
+      s.removeChats([LID]);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      await new Promise<void>(resolve => setImmediate(resolve));
+
+      expect(clears).toBe(0);
+      expect(forgetSpy).toHaveBeenCalledWith(SID, [PHONE]);
+    });
+  });
 });
 
 // WhatsApp writes every id in lower case and Baileys compares servers exactly, so `@G.US` was no group to it.

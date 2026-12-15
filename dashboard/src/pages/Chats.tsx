@@ -178,7 +178,7 @@ export function Chats() {
   });
 
   // 8. Message-level actions (react, delete, interactive button click)
-  const { handleReactMessage, handleDeleteMessage, handleClickButton } = useChatMessageActions({
+  const { handleReactMessage, handleDeleteMessage, handleClickButton, buttonPromptState } = useChatMessageActions({
     selectedSessionId,
     activeChatId: activeChat?.id,
     selectedSessionPhone: sessionList.selectedSessionPhone,
@@ -433,6 +433,7 @@ export function Chats() {
                   onReact={handleReactMessage}
                   onDelete={handleDeleteMessage}
                   onClickButton={handleClickButton}
+                  buttonPromptState={buttonPromptState}
                 />
 
                 <ChatComposer

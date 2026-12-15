@@ -189,7 +189,12 @@
       "post": "Paylaş",
       "posted": "Durum paylaşıldı",
       "postFailed": "Durum paylaşılamadı",
-      "imageFile": "Durum görseli"
+      "imageFile": "Durum görseli",
+      "manualRecipientPlaceholder": "Telefon numarası veya JID (ör. +628123456789)",
+      "manualRecipientsEmpty": "En az bir telefon numarası veya JID ekleyin.",
+      "invalidRecipient": "Ülke kodu içeren geçerli bir telefon numarası veya WhatsApp kimliği (@c.us, @s.whatsapp.net veya @lid) girin.",
+      "addRecipient": "Ekle",
+      "removeRecipient": "{{recipient}} kaldır"
     },
     "channels": {
       "notSupported": "Kanallar Baileys motorunda desteklenmemektedir.",
@@ -504,6 +509,12 @@
       "teardownPendingTitle": "Oturum Başlatılıyor",
       "teardownPending": "Bu oturum için bir kimlik bilgisi sıfırlama işlemi devam ediyor. Lütfen biraz bekleyip tekrar deneyin.",
       "errorTitle": "Başlatma Başarısız"
+    },
+    "relink": {
+      "title": "Oturumu Bu Düğümde Yeniden Bağla",
+      "message": "<strong>\"{{name}}\"</strong> oturumu için kayıtlı kimlik bilgileri başka bir düğümde bulunuyor.",
+      "warning": "Yeniden bağlama bu düğümde yeni bir eşleştirme başlatır ve yeni bir QR kodu taramayı veya eşleştirme kodu girmeyi gerektirir.",
+      "confirm": "Oturumu Yeniden Bağla"
     },
     "qr": {
       "title": "QR Kodunu Tara",
@@ -1081,7 +1092,8 @@
       },
       "progress": "{{total}} içerisinden {{sent}} gönderildi · {{failed}} başarısız · {{pending}} beklemede",
       "cancel": "Toplu İşlemi İptal Et",
-      "cancelling": "İptal ediliyor..."
+      "cancelling": "İptal ediliyor...",
+      "progressUnavailable": "Canlı ilerleme takibi için messages:read izni gereklidir."
     },
     "uncertainLabel": "Sonuç Belirsiz",
     "sendUncertain": "Sonuç belirsiz. Tekrar göndermeden önce sohbeti kontrol edin."

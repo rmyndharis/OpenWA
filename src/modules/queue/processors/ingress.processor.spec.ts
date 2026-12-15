@@ -6,6 +6,7 @@ import { BUSY_KEY_REQUEUE_DELAY_MS, IngressProcessor } from './ingress.processor
 import { IntegrationDeliveryFailure } from '../../integration/entities/integration-delivery-failure.entity';
 import { IngressEvent } from '../../integration/entities/ingress-event.entity';
 import { PluginInstance } from '../../integration/entities/plugin-instance.entity';
+import { REDRIVE_CLAIM_EXPIRY_MS } from '../../integration/integration.constants';
 
 function job(overrides = {}) {
   return {
@@ -369,7 +370,14 @@ describe('IngressProcessor', () => {
       proc.process(job({ id: 'ing-abc-requeued-1', attemptsMade: 2, opts: { attempts: 3 } })),
     ).rejects.toThrow('boom');
     expect(failures.count).toHaveBeenCalledWith({
-      where: { direction: 'inbound', pluginId: 'chatwoot', instanceId: 'acct1', deliveryId: 'd1', redriven: false },
+      where: {
+        direction: 'inbound',
+        pluginId: 'chatwoot',
+        instanceId: 'acct1',
+        deliveryId: 'd1',
+        redriven: false,
+        claimedAt: expect.objectContaining({ _type: 'raw' }) as unknown,
+      },
     });
     expect(failures.save).not.toHaveBeenCalled();
     expect(queue.add).not.toHaveBeenCalled();
@@ -1201,6 +1209,88 @@ describe('IngressProcessor dead letter beside other writes on one SQLite connect
       const legacy = await events.findOneByOrFail({ id: 'ev-legacy' });
       expect(legacy.dispatchState).toBeNull();
       expect(legacy.lastDispatchAt).toBeNull();
+    } finally {
+      await ds.destroy();
+    }
+  });
+
+  it('deduplicates a requeued final failure only against unclaimed or expired open DLQ rows, not actively claimed ones', async () => {
+    const ds = await new DataSource({
+      type: 'better-sqlite3',
+      database: ':memory:',
+      entities: [IngressEvent, IntegrationDeliveryFailure],
+      synchronize: true,
+    }).initialize();
+    try {
+      const failures = ds.getRepository(IntegrationDeliveryFailure);
+      const events = ds.getRepository(IngressEvent);
+      const proc = new IngressProcessor(
+        {
+          isRestorePending: () => false,
+          dispatchWebhookForInstance: jest.fn().mockRejectedValue(new Error('boom')),
+        } as never,
+        failures,
+        { execute: jest.fn().mockResolvedValue({ continue: true }) } as never,
+        {} as never,
+        events,
+      );
+      const mkRequeuedJob = (deliveryId: string) =>
+        job({
+          id: `ing-${deliveryId}-requeued-1`,
+          attemptsMade: 2,
+          opts: { attempts: 3 },
+          data: {
+            pluginId: 'chatwoot',
+            instanceId: 'acct1',
+            route: 'chatwoot',
+            deliveryId,
+            payload: { headers: {}, query: {}, body: '{}', rawBody: '{}' },
+          },
+        });
+      const seedOpenDlq = (deliveryId: string, claimedAt: Date | null) =>
+        failures.save(
+          failures.create({
+            direction: 'inbound',
+            pluginId: 'chatwoot',
+            instanceId: 'acct1',
+            sessionId: null,
+            deliveryId,
+            attempts: 3,
+            lastError: 'prior failure',
+            payload: { route: 'chatwoot', ingress: { headers: {}, query: {}, body: '{}', rawBody: '{}' } },
+            redriven: false,
+            claimedAt,
+          }),
+        );
+
+      // Unclaimed open DLQ row: deduplicates, no second row written.
+      await seedOpenDlq('d-unclaimed', null);
+      await expect(proc.process(mkRequeuedJob('d-unclaimed'))).rejects.toThrow('boom');
+      expect(await failures.countBy({ deliveryId: 'd-unclaimed', redriven: false })).toBe(1);
+
+      // Expired claim on open DLQ row: treated as unclaimed, deduplicates, no second row written.
+      await seedOpenDlq('d-expired', new Date(Date.now() - REDRIVE_CLAIM_EXPIRY_MS - 1_000));
+      await expect(proc.process(mkRequeuedJob('d-expired'))).rejects.toThrow('boom');
+      expect(await failures.countBy({ deliveryId: 'd-expired', redriven: false })).toBe(1);
+
+      // Actively claimed open DLQ row: RedriveService is about to retire it, so a fresh unclaimed row MUST be written.
+      const activeClaim = await seedOpenDlq('d-claimed', new Date(Date.now() - 1_000));
+      await expect(proc.process(mkRequeuedJob('d-claimed'))).rejects.toThrow('boom');
+      const claimedRows = await failures.find({
+        where: { deliveryId: 'd-claimed', redriven: false },
+        order: { createdAt: 'ASC' },
+      });
+      expect(claimedRows).toHaveLength(2);
+      const fresh = claimedRows.find(row => row.id !== activeClaim.id);
+      expect(fresh).toMatchObject({
+        direction: 'inbound',
+        pluginId: 'chatwoot',
+        instanceId: 'acct1',
+        deliveryId: 'd-claimed',
+        redriven: false,
+        claimedAt: null,
+        lastError: 'boom',
+      });
     } finally {
       await ds.destroy();
     }

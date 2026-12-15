@@ -2764,3 +2764,174 @@ test('ChatThread unlocks a prompt on failure after Chat A -> B -> A round-trip a
   assert.equal(settledYesA.disabled, true);
   assert.equal(settledYesA.classList.contains('answered'), true);
 });
+
+test('ChatThread with lifted useChatMessageActions locks prompts across room close, tab switch, and session switch unmount/remount cycles', async () => {
+  const { QueryClient, QueryClientProvider } = await import('@tanstack/react-query');
+  const { ToastProvider } = await import('../Toast.tsx');
+  const { useChatMessageActions } = await import('../../hooks/useChatMessageActions.ts');
+
+  const chatB: Chat = { ...CHAT, id: '15559876543@c.us', name: 'Bob' };
+  const promptA: ChatMessageView = {
+    ...PROMPT,
+    id: 'p-lifted-a',
+    waMessageId: 'wamid.lifted-1',
+    chatId: CHAT.id,
+    from: CHAT.id,
+    metadata: {
+      buttons: [
+        { id: 'y', text: 'Yes' },
+        { id: 'n', text: 'No' },
+      ],
+    },
+  };
+  const promptA2: ChatMessageView = {
+    ...promptA,
+    id: 'p-lifted-a2',
+    waMessageId: 'wamid.lifted-2',
+  };
+  const promptB: ChatMessageView = {
+    ...promptA,
+    chatId: chatB.id,
+    from: chatB.id,
+  };
+
+  let fetchCount = 0;
+  let settleNext!: (ok: boolean) => void;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (() => {
+    fetchCount += 1;
+    return new Promise<Response>(resolve => {
+      settleNext = ok =>
+        resolve(
+          new Response(JSON.stringify(ok ? { messageId: `ok-${fetchCount}`, timestamp: 1 } : { message: 'boom' }), {
+            status: ok ? 200 : 500,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+    });
+  }) as typeof fetch;
+
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 1_000 } } });
+  const containerRef = createRef<HTMLDivElement>();
+  const noop = () => {};
+
+  function Harness({
+    sessionId,
+    activeChat,
+    tab,
+    messages,
+  }: {
+    sessionId: string;
+    activeChat: Chat | null;
+    tab: 'chats' | 'status';
+    messages: ChatMessageView[];
+  }) {
+    const { handleClickButton, buttonPromptState } = useChatMessageActions({
+      selectedSessionId: sessionId,
+      activeChatId: tab === 'chats' ? activeChat?.id : undefined,
+      selectedSessionPhone: '15550000000',
+    });
+    if (tab !== 'chats' || !activeChat) return createElement('div', { 'data-testid': 'unmounted-thread' });
+    return createElement(ChatThread, {
+      sessionId,
+      activeChat,
+      messages,
+      loadingMessages: false,
+      messagesError: false,
+      messagesContainerRef: containerRef,
+      hasMoreMessages: false,
+      loadingOlderMessages: false,
+      onLoadOlderMessages: noop,
+      onMediaLoad: noop,
+      measureMedia: noop,
+      onOpenImage: noop,
+      onReply: noop,
+      onReact: noop,
+      onDelete: noop,
+      onClickButton: handleClickButton,
+      buttonPromptState,
+    });
+  }
+
+  window.sessionStorage.setItem('openwa_user_role', 'operator');
+  const tree = (sessionId: string, activeChat: Chat | null, tab: 'chats' | 'status', messages: ChatMessageView[]) =>
+    createElement(
+      QueryClientProvider,
+      { client: queryClient },
+      createElement(
+        RoleProvider,
+        null,
+        createElement(ToastProvider, null, createElement(Harness, { sessionId, activeChat, tab, messages })),
+      ),
+    );
+
+  try {
+    const view = rtl.render(tree('s1', CHAT, 'chats', [promptA]));
+
+    // 1. Click Yes on (s1, CHAT), then close room (ChatThread unmounts) and reopen while still in flight.
+    rtl.act(() => {
+      rtl.screen.getByRole('button', { name: 'Yes' }).click();
+    });
+    assert.equal(fetchCount, 1);
+
+    view.rerender(tree('s1', null, 'chats', []));
+    assert.ok(rtl.screen.getByTestId('unmounted-thread'));
+    view.rerender(tree('s1', CHAT, 'chats', [promptA]));
+
+    const [yesReopened, noReopened] = Array.from(
+      view.container.querySelectorAll<HTMLButtonElement>('.message-prompt-button'),
+    );
+    assert.equal(yesReopened.disabled, true, 'in-flight lock must survive room close -> reopen');
+    assert.equal(noReopened.disabled, true);
+    assert.ok(yesReopened.querySelector('.animate-spin'));
+    rtl.act(() => {
+      yesReopened.click();
+      noReopened.click();
+    });
+    assert.equal(fetchCount, 1);
+
+    // 2. Switch tab to Status (unmounts ChatThread), settle request while unmounted, switch back -> answered!
+    view.rerender(tree('s1', CHAT, 'status', [promptA]));
+    await rtl.act(async () => {
+      settleNext(true);
+      await Promise.resolve();
+    });
+    view.rerender(tree('s1', CHAT, 'chats', [promptA]));
+    const settledYes = rtl.screen.getByRole('button', { name: 'Yes' }) as HTMLButtonElement;
+    assert.equal(settledYes.disabled, true);
+    assert.equal(settledYes.classList.contains('answered'), true);
+    assert.equal(settledYes.classList.contains('selected'), true);
+
+    // 3. Direct Chat A -> B -> A switch isolates Chat B and preserves Chat A's settled lock.
+    view.rerender(tree('s1', chatB, 'chats', [promptB]));
+    assert.equal((rtl.screen.getByRole('button', { name: 'Yes' }) as HTMLButtonElement).disabled, false);
+    view.rerender(tree('s1', CHAT, 'chats', [promptA]));
+    assert.equal((rtl.screen.getByRole('button', { name: 'Yes' }) as HTMLButtonElement).disabled, true);
+
+    // 4. Session switch (s1 -> s2 -> s1) preserves an in-flight lock on s1, isolates s2, and unlocks on failure.
+    view.rerender(tree('s1', CHAT, 'chats', [promptA2]));
+    rtl.act(() => {
+      rtl.screen.getByRole('button', { name: 'Yes' }).click();
+    });
+    assert.equal(fetchCount, 2);
+
+    view.rerender(tree('s2', CHAT, 'chats', [promptA2]));
+    assert.equal((rtl.screen.getByRole('button', { name: 'Yes' }) as HTMLButtonElement).disabled, false);
+
+    view.rerender(tree('s1', CHAT, 'chats', [promptA2]));
+    const [yesS1] = Array.from(view.container.querySelectorAll<HTMLButtonElement>('.message-prompt-button'));
+    assert.equal(yesS1.disabled, true, 'session switch -> back must preserve in-flight lock on s1');
+
+    // Rejecting while back on remounted ChatThread unlocks for retry.
+    await rtl.act(async () => {
+      settleNext(false);
+      await Promise.resolve();
+    });
+    await rtl.waitFor(() =>
+      assert.equal((rtl.screen.getByRole('button', { name: 'Yes' }) as HTMLButtonElement).disabled, false),
+    );
+  } finally {
+    globalThis.fetch = origFetch;
+    queryClient.clear();
+  }
+});

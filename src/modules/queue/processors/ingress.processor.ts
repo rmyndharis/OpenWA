@@ -2,7 +2,7 @@ import { Optional } from '@nestjs/common';
 import { InjectQueue, OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
 import { DelayedError, Job, Queue, RATE_LIMIT_ERROR } from 'bullmq';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Repository } from 'typeorm';
+import { In, Raw, Repository } from 'typeorm';
 import { QUEUE_NAMES } from '../queue-names';
 import { workerConnectionOptions, ingressWorkerConcurrency, producerReady } from '../redis-connection';
 import { closeWorkerIfStarted, MAX_WORKER_CLOSE_WAIT_MS, startedWorker } from './close-worker';
@@ -14,6 +14,8 @@ import { createLogger } from '../../../common/services/logger.service';
 import { ShutdownService } from '../../../common/services/shutdown.service';
 import { KeyedAsyncLock, orderingKeyFor } from '../../integration/ordering-lock';
 import { requeuedJobIds, resolveIngressJobOptions } from '../../integration/ingress-enqueue.service';
+import { REDRIVE_CLAIM_EXPIRY_MS } from '../../integration/integration.constants';
+import { DateTransformer } from '../../../common/transformers/date.transformer';
 
 // BullMQ's failedReason for a job that stalled more than maxStalledCount (see WebhookProcessor).
 const STALL_EXHAUSTION_MESSAGE = 'job stalled more than allowable limit';
@@ -346,6 +348,11 @@ export class IngressProcessor extends WorkerHost {
     }
   }
 
+  private unclaimedDeadLetter() {
+    const expired = DateTransformer.to(new Date(Date.now() - REDRIVE_CLAIM_EXPIRY_MS)) as Date | string;
+    return Raw(column => `(${column} IS NULL OR ${column} <= :claimExpired)`, { claimExpired: expired });
+  }
+
   private async deadLetter(
     d: IngressJobData,
     attempts: number,
@@ -358,8 +365,10 @@ export class IngressProcessor extends WorkerHost {
       { sessionId: d.sessionId, source: 'IngressProcessor' },
     );
     // The reconciler writes this row itself when it finds the original job failed with none, so a
-    // re-queued copy that fails again must not add a second redrivable one. Only a re-queued copy: a
-    // redrive job can fail while the row it replays is still open, and that row is retired regardless.
+    // re-queued copy that fails again must not add a second redrivable one. Only an unclaimed open
+    // row suppresses the write: a row actively claimed by RedriveService is about to be retired,
+    // and only a re-queued copy checks at all (a redrive job can fail while the row it replays is
+    // still open, and that row is retired regardless).
     if (
       requeued &&
       (await this.failures.count({
@@ -369,6 +378,7 @@ export class IngressProcessor extends WorkerHost {
           instanceId: d.instanceId,
           deliveryId: d.deliveryId,
           redriven: false,
+          claimedAt: this.unclaimedDeadLetter(),
         },
       })) > 0
     ) {

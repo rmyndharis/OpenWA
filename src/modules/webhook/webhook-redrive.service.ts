@@ -192,7 +192,7 @@ export class WebhookRedriveService implements OnModuleDestroy {
       );
     const limit = Math.min(Math.max(1, request.limit ?? DEFAULT_WEBHOOK_REDRIVE_LIMIT), MAX_WEBHOOK_REDRIVE_LIMIT);
     let budget = limit;
-    let cursor: WebhookDeliveryFailure | undefined;
+    let cursor: { id: string; attempts: number; createdAtRaw: unknown } | undefined;
     const skippedHeldIds = new Set<string>();
     const nonHeldVisitedIds = new Set<string>();
     const createdAtCol = this.failureRepository.metadata?.findColumnWithPropertyName('createdAt');
@@ -201,27 +201,22 @@ export class WebhookRedriveService implements OnModuleDestroy {
         ? this.failureRepository.manager.connection.driver.preparePersistentValue(value, createdAtCol)
         : value;
 
-    // Walk past held rows using a bounded keyset cursor on (attempts, createdAt, id) without mutating them,
-    // so unheld rows behind held ones still get redriven. A call still queued when shutdown starts reads no rows.
+    // Walk past held rows using a bounded keyset cursor on the immutable (attempts, createdAt, id) snapshot
+    // captured when the page was read, so concurrent deletes or attempt bumps on the cursor row never skip
+    // unheld rows behind it. A call still queued when shutdown starts reads no rows.
     while (!this.stop.signal.aborted && budget > 0 && skippedHeldIds.size < MAX_HELD_SKIPS) {
       const pageTake = budget;
       const pageQuery = query.clone();
       if (cursor) {
-        const cursorPos = this.failureRepository
-          .createQueryBuilder('c')
-          .select(['c.attempts', 'c.createdAt', 'c.id'])
-          .where('c.id = :cursorId');
-        const cursorExists = this.failureRepository.createQueryBuilder('c').select('1').where('c.id = :cursorId');
+        const cursorCreatedAtExpr = isPostgres ? 'CAST(:cursorCreatedAt AS timestamp)' : ':cursorCreatedAt';
         pageQuery.andWhere(
-          `((failure.attempts, failure.createdAt, failure.id) > (${cursorPos.getQuery()})` +
-            ` OR (NOT EXISTS (${cursorExists.getQuery()})` +
-            ` AND (failure.attempts > :cursorAttempts` +
-            ` OR (failure.attempts = :cursorAttempts AND failure.createdAt > :cursorCreatedAt)` +
-            ` OR (failure.attempts = :cursorAttempts AND failure.createdAt = :cursorCreatedAt AND failure.id > :cursorId))))`,
+          `(failure.attempts > :cursorAttempts` +
+            ` OR (failure.attempts = :cursorAttempts AND failure.createdAt > ${cursorCreatedAtExpr})` +
+            ` OR (failure.attempts = :cursorAttempts AND failure.createdAt = ${cursorCreatedAtExpr} AND failure.id > :cursorId))`,
           {
             cursorId: cursor.id,
             cursorAttempts: cursor.attempts,
-            cursorCreatedAt: prepareCreatedAt(cursor.createdAt),
+            cursorCreatedAt: cursor.createdAtRaw,
           },
         );
       }
@@ -229,15 +224,35 @@ export class WebhookRedriveService implements OnModuleDestroy {
       if (excludedIds.length > 0) {
         pageQuery.andWhere('failure.id NOT IN (:...excludedIds)', { excludedIds });
       }
-      const rows = await pageQuery
+      const orderedQuery = pageQuery
         // The payload is not selected here: a batch holds up to MAX_WEBHOOK_REDRIVE_LIMIT rows but runs
         // REDRIVE_CONCURRENCY replays at a time, so each body is read as its own replay starts.
         // Failed replays move behind rows with fewer attempts, so a bad receiver cannot pin a batch.
         .orderBy('failure.attempts', 'ASC')
         .addOrderBy('failure.createdAt', 'ASC')
         .addOrderBy('failure.id', 'ASC')
-        .take(pageTake)
-        .getMany();
+        .take(pageTake);
+      let rows: WebhookDeliveryFailure[];
+      const createdAtRawById = new Map<string, unknown>();
+      if (typeof orderedQuery.getRawAndEntities === 'function') {
+        if (isPostgres) {
+          orderedQuery.addSelect(`to_char(failure."createdAt", 'YYYY-MM-DD"T"HH24:MI:SS.US')`, 'cursor_created_at');
+        }
+        const { entities, raw } = await orderedQuery.getRawAndEntities<Record<string, unknown>>();
+        rows = entities;
+        for (let i = 0; i < raw.length; i++) {
+          const rawRow = raw[i];
+          if (!rawRow) continue;
+          const id = typeof rawRow.failure_id === 'string' ? rawRow.failure_id : entities[i]?.id;
+          if (id === undefined) continue;
+          const snapshot = isPostgres ? rawRow.cursor_created_at : rawRow.failure_createdAt;
+          if (snapshot !== undefined && snapshot !== null) {
+            createdAtRawById.set(id, snapshot);
+          }
+        }
+      } else {
+        rows = await orderedQuery.getMany();
+      }
       if (rows.length === 0) break;
 
       const webhookIds = [...new Set(rows.map(r => r.webhookId))];
@@ -262,7 +277,13 @@ export class WebhookRedriveService implements OnModuleDestroy {
 
       if (pageHeldIds.size === 0 || rows.length < pageTake || budget <= 0) break;
       for (const row of rows) {
-        if (pageHeldIds.has(row.id)) cursor = row;
+        if (pageHeldIds.has(row.id)) {
+          cursor = {
+            id: row.id,
+            attempts: row.attempts,
+            createdAtRaw: createdAtRawById.get(row.id) ?? prepareCreatedAt(row.createdAt),
+          };
+        }
       }
     }
 

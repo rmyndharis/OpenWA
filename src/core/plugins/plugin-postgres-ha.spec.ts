@@ -3871,4 +3871,80 @@ describe('PluginLoaderService remote HA reconciliation and durable lifecycle', (
     await loader.onModuleDestroy();
     storage.onModuleDestroy();
   });
+
+  it('skips legacy registry.json entries containing NUL characters while importing valid entries into PostgreSQL', async () => {
+    const pg = createFakePostgresMainDataSource();
+    const cfg = {
+      get: (key: string) =>
+        key === 'dataDir' ? dataDir : key === 'plugins.dir' ? path.join(dataDir, 'plugins') : undefined,
+    } as unknown as ConfigService;
+
+    const registryPath = path.join(dataDir, 'plugins', 'registry.json');
+    fs.mkdirSync(path.dirname(registryPath), { recursive: true });
+    fs.writeFileSync(
+      registryPath,
+      JSON.stringify([
+        makeEntry('nul-name', { name: 'Bad\u0000Plugin' }),
+        makeEntry('nul-cfg', { config: { token: 'sec\u0000ret' } }),
+        makeEntry('clean-after-nul', { name: 'Clean Plugin' }),
+      ]),
+    );
+
+    const warnSpy = jest.spyOn(LoggerService.prototype, 'warn').mockImplementation(() => undefined);
+    const storage = new PluginStorageService(cfg, pg.dataSource);
+    try {
+      await storage.onModuleInit();
+
+      expect(pg.registryRows.has('nul-name')).toBe(false);
+      expect(pg.registryRows.has('nul-cfg')).toBe(false);
+      expect(pg.registryRows.has('clean-after-nul')).toBe(true);
+      expect(storage.getPluginEntry('nul-name')).toBeUndefined();
+      expect(storage.getPluginEntry('nul-cfg')).toBeUndefined();
+      expect(storage.getPluginEntry('clean-after-nul')?.name).toBe('Clean Plugin');
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('NUL'),
+        expect.objectContaining({ action: 'registry_postgres_import_skipped_nul' }),
+      );
+    } finally {
+      warnSpy.mockRestore();
+      storage.onModuleDestroy();
+    }
+  });
+
+  it('rejects ensurePluginEntryDurable when manifest or seeded config contains NUL characters without writing to PostgreSQL', async () => {
+    const pg = createFakePostgresMainDataSource();
+    const cfg = {
+      get: (key: string) =>
+        key === 'dataDir' ? dataDir : key === 'plugins.dir' ? path.join(dataDir, 'plugins') : undefined,
+    } as unknown as ConfigService;
+
+    const errorSpy = jest.spyOn(LoggerService.prototype, 'error').mockImplementation(() => undefined);
+    const storage = new PluginStorageService(cfg, pg.dataSource);
+    try {
+      await storage.onModuleInit();
+
+      await expect(
+        storage.ensurePluginEntryDurable(
+          { id: 'bad-manifest-nul', type: PluginType.EXTENSION, name: 'Bad\u0000Name', version: '1.0.0' },
+          false,
+          stored => stored,
+        ),
+      ).rejects.toBeInstanceOf(PluginRegistryWriteError);
+      expect(pg.registryRows.has('bad-manifest-nul')).toBe(false);
+      expect(storage.getPluginEntry('bad-manifest-nul')).toBeUndefined();
+
+      await expect(
+        storage.ensurePluginEntryDurable(
+          { id: 'bad-seed-nul', type: PluginType.EXTENSION, name: 'Clean Name', version: '1.0.0' },
+          false,
+          () => ({ endpoint: 'https://a.example/\u0000' }),
+        ),
+      ).rejects.toBeInstanceOf(PluginRegistryWriteError);
+      expect(pg.registryRows.has('bad-seed-nul')).toBe(false);
+      expect(storage.getPluginEntry('bad-seed-nul')).toBeUndefined();
+    } finally {
+      errorSpy.mockRestore();
+      storage.onModuleDestroy();
+    }
+  });
 });

@@ -4,6 +4,7 @@ import { EngineNotSentError, hasUnknownOutcome } from '../../common/errors/engin
 import { markEngineSendFailure } from '../../common/errors/engine-send-failure';
 import { sendFailureProvesNothingSent } from '../../modules/message/idempotency/send-idempotency.interceptor';
 import { countsTowardSendBreaker, sentNothing } from '../../modules/message/send-pacing.service';
+import * as ffmpegModule from '../../modules/media/ffmpeg';
 
 /**
  * A video sticker whose first attempt reached the page ("No LID for user") and whose retry then fails on a host ffmpeg
@@ -34,6 +35,9 @@ describe('a video sticker retry that fails on the host after the first attempt r
   });
 
   it('keeps the Idempotency-Key taken, keeps the admission and does not count the breaker', async () => {
+    const convertSpy = jest
+      .spyOn(ffmpegModule, 'convertVideoToWebpSticker')
+      .mockResolvedValue(Buffer.from('RIFF\x00\x00\x00\x00WEBP'));
     const sendMessage = jest
       .fn()
       .mockRejectedValueOnce(new Error('No LID for user'))
@@ -47,6 +51,7 @@ describe('a video sticker retry that fails on the host after the first attempt r
         (e: unknown) => e,
       );
 
+    expect(convertSpy).toHaveBeenCalledTimes(1);
     expect(sendMessage).toHaveBeenCalledTimes(2);
     expect(error).toBeInstanceOf(EngineNotSentError);
     expect(hasUnknownOutcome(error)).toBe(true);

@@ -432,13 +432,27 @@ export class PluginSandboxBridge {
       void host.terminate().catch(() => undefined);
     };
 
-    const host: PluginWorkerHost = this.createHost(
-      (verb, args, dispatchContext, signal) =>
+    const capDispatcher: CapabilityDispatcher = Object.assign(
+      (
+        verb: string,
+        args: unknown[],
+        dispatchContext?: { sessionId?: string; instanceId?: string },
+        signal?: AbortSignal,
+      ) =>
         dispatchContext
           ? this.capabilities.runWithDispatchContext(dispatchContext, () =>
               dispatchCapabilityVerb(context, verb, args, signal),
             )
           : dispatchCapabilityVerb(context, verb, args, signal),
+      {
+        assertAuthorized: (verb: string): void => {
+          this.capabilities.assertVerbPermission(plugin.manifest, verb);
+        },
+      },
+    );
+
+    const host: PluginWorkerHost = this.createHost(
+      capDispatcher,
       onHookSubscribe,
       onWebhookSubscribe,
       onLog,

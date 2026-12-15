@@ -1,0 +1,165 @@
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { EventEmitter } from 'events';
+import { Client } from 'whatsapp-web.js';
+import { WhatsAppWebJsAdapter } from './whatsapp-web-js.adapter';
+import { OPENWA_WWEBJS_PAIRED_MARKER, OPENWA_WWEBJS_UNPAIRED_MARKER, wwjsAuthDir } from '../auth-dir-paths';
+import { __resetWebVersionCache } from '../wa-web-version';
+import type { WwebjsLifecycle } from './wwebjs-lifecycle';
+
+describe('whatsapp-web.js pairing markers', () => {
+  const SESSION_ID = 'sess-markers';
+  let dataDir: string;
+  let profileDir: string;
+  let initSpy: jest.SpyInstance;
+
+  beforeEach(() => {
+    __resetWebVersionCache();
+    dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wwebjs-markers-'));
+    profileDir = wwjsAuthDir(dataDir, SESSION_ID);
+    initSpy = jest
+      .spyOn(Client.prototype as unknown as { initialize: () => Promise<void> }, 'initialize')
+      .mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    initSpy.mockRestore();
+    jest.restoreAllMocks();
+    __resetWebVersionCache();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  const createAdapter = () =>
+    new WhatsAppWebJsAdapter({
+      sessionId: SESSION_ID,
+      sessionDataPath: dataDir,
+      puppeteer: {},
+    });
+
+  const attachFakeClient = (adapter: WhatsAppWebJsAdapter, extra: Record<string, unknown> = {}) => {
+    const client = Object.assign(new EventEmitter(), {
+      info: { wid: { _serialized: '628111@c.us', user: '628111', server: 'c.us' }, pushname: 'Alice' },
+      destroy: jest.fn().mockResolvedValue(undefined),
+      logout: jest.fn().mockResolvedValue(undefined),
+      ...extra,
+    });
+    (adapter as unknown as { client: unknown }).client = client;
+    (adapter as unknown as { lifecycle: WwebjsLifecycle }).lifecycle.setupEventHandlers();
+    return client;
+  };
+
+  it('writes .openwa-unpaired before Chromium launches on a fresh or empty profile dir', async () => {
+    const adapter = createAdapter();
+    await adapter.initialize({});
+
+    expect(fs.existsSync(path.join(profileDir, OPENWA_WWEBJS_UNPAIRED_MARKER))).toBe(true);
+    expect(fs.existsSync(path.join(profileDir, OPENWA_WWEBJS_PAIRED_MARKER))).toBe(false);
+  });
+
+  it('writes .openwa-unpaired when the profile dir already exists but is empty', async () => {
+    fs.mkdirSync(profileDir, { recursive: true });
+    const adapter = createAdapter();
+    await adapter.initialize({});
+
+    expect(fs.existsSync(path.join(profileDir, OPENWA_WWEBJS_UNPAIRED_MARKER))).toBe(true);
+    expect(fs.existsSync(path.join(profileDir, OPENWA_WWEBJS_PAIRED_MARKER))).toBe(false);
+  });
+
+  it('does not overwrite an existing legacy non-empty profile dir or an already paired profile', async () => {
+    fs.mkdirSync(path.join(profileDir, 'Default'), { recursive: true });
+    const legacyAdapter = createAdapter();
+    await legacyAdapter.initialize({});
+
+    expect(fs.existsSync(path.join(profileDir, OPENWA_WWEBJS_UNPAIRED_MARKER))).toBe(false);
+    expect(fs.existsSync(path.join(profileDir, OPENWA_WWEBJS_PAIRED_MARKER))).toBe(false);
+
+    fs.writeFileSync(path.join(profileDir, OPENWA_WWEBJS_PAIRED_MARKER), '');
+    const pairedAdapter = createAdapter();
+    await pairedAdapter.initialize({});
+
+    expect(fs.existsSync(path.join(profileDir, OPENWA_WWEBJS_PAIRED_MARKER))).toBe(true);
+    expect(fs.existsSync(path.join(profileDir, OPENWA_WWEBJS_UNPAIRED_MARKER))).toBe(false);
+  });
+
+  it('writes .openwa-paired and removes .openwa-unpaired on authenticated', async () => {
+    const adapter = createAdapter();
+    await adapter.initialize({});
+    const client = (adapter as unknown as { client: EventEmitter }).client;
+
+    client.emit('authenticated');
+
+    expect(fs.existsSync(path.join(profileDir, OPENWA_WWEBJS_PAIRED_MARKER))).toBe(true);
+    expect(fs.existsSync(path.join(profileDir, OPENWA_WWEBJS_UNPAIRED_MARKER))).toBe(false);
+    await adapter.destroy();
+  });
+
+  it('writes .openwa-paired and removes .openwa-unpaired on ready even without an earlier authenticated event', async () => {
+    const adapter = createAdapter();
+    await adapter.initialize({});
+    const client = (adapter as unknown as { client: EventEmitter & { info?: unknown; eventsAttached?: boolean } })
+      .client;
+    client.eventsAttached = true;
+    client.info = { wid: { _serialized: '628111@c.us', user: '628111', server: 'c.us' }, pushname: 'Alice' };
+
+    client.emit('ready');
+
+    expect(fs.existsSync(path.join(profileDir, OPENWA_WWEBJS_PAIRED_MARKER))).toBe(true);
+    expect(fs.existsSync(path.join(profileDir, OPENWA_WWEBJS_UNPAIRED_MARKER))).toBe(false);
+    await adapter.destroy();
+  });
+
+  it('removes .openwa-paired and writes .openwa-unpaired on auth_failure while the profile dir exists', () => {
+    fs.mkdirSync(path.join(profileDir, 'Default'), { recursive: true });
+    fs.writeFileSync(path.join(profileDir, OPENWA_WWEBJS_PAIRED_MARKER), '');
+    const adapter = createAdapter();
+    const client = attachFakeClient(adapter);
+
+    client.emit('auth_failure', 'session invalid');
+
+    expect(fs.existsSync(path.join(profileDir, OPENWA_WWEBJS_PAIRED_MARKER))).toBe(false);
+    expect(fs.existsSync(path.join(profileDir, OPENWA_WWEBJS_UNPAIRED_MARKER))).toBe(true);
+  });
+
+  it('removes .openwa-paired and writes .openwa-unpaired on remote disconnected LOGOUT before async rm completes', async () => {
+    fs.mkdirSync(path.join(profileDir, 'Default'), { recursive: true });
+    fs.writeFileSync(path.join(profileDir, OPENWA_WWEBJS_PAIRED_MARKER), '');
+    jest.spyOn(fs.promises, 'rm').mockResolvedValue(undefined);
+    const adapter = createAdapter();
+    const client = attachFakeClient(adapter);
+
+    client.emit('disconnected', 'LOGOUT');
+
+    expect(fs.existsSync(path.join(profileDir, OPENWA_WWEBJS_PAIRED_MARKER))).toBe(false);
+    expect(fs.existsSync(path.join(profileDir, OPENWA_WWEBJS_UNPAIRED_MARKER))).toBe(true);
+    await Promise.resolve();
+  });
+
+  it('removes .openwa-paired and writes .openwa-unpaired after logout() if the profile dir still exists', async () => {
+    fs.mkdirSync(path.join(profileDir, 'Default'), { recursive: true });
+    fs.writeFileSync(path.join(profileDir, OPENWA_WWEBJS_PAIRED_MARKER), '');
+    const adapter = createAdapter();
+    attachFakeClient(adapter);
+
+    await adapter.logout();
+
+    expect(fs.existsSync(path.join(profileDir, OPENWA_WWEBJS_PAIRED_MARKER))).toBe(false);
+    expect(fs.existsSync(path.join(profileDir, OPENWA_WWEBJS_UNPAIRED_MARKER))).toBe(true);
+  });
+
+  it('does not recreate the profile dir after logout() already removed it', async () => {
+    fs.mkdirSync(path.join(profileDir, 'Default'), { recursive: true });
+    fs.writeFileSync(path.join(profileDir, OPENWA_WWEBJS_PAIRED_MARKER), '');
+    const adapter = createAdapter();
+    attachFakeClient(adapter, {
+      logout: jest.fn(() => {
+        fs.rmSync(profileDir, { recursive: true, force: true });
+        return Promise.resolve();
+      }),
+    });
+
+    await adapter.logout();
+
+    expect(fs.existsSync(profileDir)).toBe(false);
+  });
+});

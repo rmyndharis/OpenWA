@@ -199,9 +199,44 @@ class HttpTest {
         assertEquals("https://h/a;https://h2/b", Http.redactMessageUrls("https://u:p@h/a;https://u2:p2@h2/b", null));
         assertEquals("[https://h/a,https://h2/b]", Http.redactMessageUrls("[https://u:p@h/a,https://u2:p2@h2/b]", null));
         assertEquals("http://http://h/a", Http.redactMessageUrls("http://http://u:p@h/a", null));
+        assertEquals("http://http://h/a", Http.redactMessageUrls("http://http://u:p@h/a?s=1", null));
         assertEquals("https://h/proxy/https://t/b", Http.redactMessageUrls("https://h/proxy/https://u:p@t/b", null));
         assertEquals("https://h/a", Http.redactMessageUrls("https://u:p@h/a?tokens=secret1,secret2", null));
         assertEquals("https://h/a", Http.redactMessageUrls("https://u:p@h/a?next=https://u2:p2@h2/b&x=1", null));
         assertEquals("https://h/a", Http.redactMessageUrls("https://u:p@h/a#https://u2:p2@h2/b", null));
+        assertEquals("http://[::1]:8080,https://h2/b", Http.redactMessageUrls("http://[::1]:8080,https://u2:p2@h2/b", null));
+    }
+
+    @Test
+    void redactMessageUrlsHandlesExtendedQueryAndEmbeddedSeparators() {
+        assertEquals(
+            "redirect http://host/api",
+            Http.redactMessageUrls("redirect http://host/api?limit=10&token=SECRET", "http://host/api?limit=10"));
+        assertEquals(
+            "Invalid URI: https://my host:2785/api",
+            Http.redactMessageUrls(
+                "Invalid URI: https://u:p@my host:2785/api?limit=10&token=SECRET",
+                "https://u:p@my host:2785/api?limit=10"));
+
+        String[][] cases = {
+            {"err http://u1:p1@h1/foo/://bar?secret=1", "u1:p1", "secret=1"},
+            {"err http://u1:p1@h1/foo/://u2:p2@h2/bar?secret=1", "u1:p1", "u2:p2", "secret=1"},
+            {"err https://://user:pw@host/a?secret=1", "user:pw", "secret=1"},
+            {"err http://123://user:pw@host/a?secret=1", "user:pw", "secret=1"},
+            {"proxy http://user:my_SECRET_pw://b@host/path?s=1 failed", "my_SECRET_pw", "s=1", "user:"},
+            {"proxy http://user:pw://b@host/path?s=1 failed", "user:pw", "s=1"},
+            {"https://u1:p1@h1/a,https://u2:p2@h2/b", "u1:p1", "u2:p2"},
+            {"http://http://u:p@h/a?s=1", "u:p", "s=1"},
+            {"https://h/a?tokens=s1,s2", "tokens", "s1", "s2"},
+        };
+        for (String[] row : cases) {
+            String out = Http.redactMessageUrls(row[0], null);
+            for (int i = 1; i < row.length; i++) {
+                assertFalse(out.contains(row[i]), row[0] + " leaked " + row[i] + " in " + out);
+            }
+        }
+        assertEquals(
+            "err http://h/api/sessions/s1/contacts/628123@c.us",
+            Http.redactMessageUrls("err http://h/api/sessions/s1/contacts/628123@c.us", null));
     }
 }

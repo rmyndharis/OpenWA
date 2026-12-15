@@ -2,7 +2,15 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { chmod, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { FfmpegConversionError, FfmpegSpawnError, killRunningConversions, probeFfmpeg, runFfmpeg } from './ffmpeg';
+import {
+  convertVideoToWebpSticker,
+  FfmpegConversionError,
+  FfmpegSpawnError,
+  killRunningConversions,
+  probeFfmpeg,
+  runFfmpeg,
+} from './ffmpeg';
+import { ConcurrencyLimiter } from '../../common/utils/concurrency-limiter';
 import { waitUntil } from '../../../test/helpers/wait-until';
 
 // The real spawn, wrapped so a test can reach the child process it created.
@@ -287,6 +295,97 @@ esac
 
     it('is false when the binary is missing, rather than throwing', async () => {
       await expect(probeFfmpeg(join(workDir, 'not-here'))).resolves.toBe(false);
+    });
+  });
+
+  describe('convertVideoToWebpSticker', () => {
+    it('runs bounded ffmpeg with sticker flags, size cap, and cleans up its temp directory', async () => {
+      const before = await convertDirs();
+      const spawned = jest.mocked(spawn);
+      spawned.mockClear();
+
+      const output = await convertVideoToWebpSticker(Buffer.from('video-bytes'), {
+        ffmpegPath: stubPath,
+        timeoutMs: 5_000,
+        maxOutputBytes: 2048,
+      });
+
+      expect(output).toEqual(Buffer.from('converted-output'));
+      expect(await convertDirs()).toEqual(before);
+
+      const argv = spawned.mock.calls[0][1];
+      expect(argv).toContain('-protocol_whitelist');
+      expect(argv[argv.indexOf('-protocol_whitelist') + 1]).toBe('file');
+      expect(argv).toContain('-format_whitelist');
+      expect(argv).toContain('libwebp');
+      expect(argv[argv.indexOf('-fs') + 1]).toBe('2049');
+      expect(argv[argv.length - 1]).toMatch(/out\.webp$/);
+    });
+
+    it('enforces the concurrency limiter and rejects overflow when the queue is full', async () => {
+      const limiter = new ConcurrencyLimiter(1, 0);
+      const slowStub = join(workDir, 'slow-ffmpeg');
+      await writeFile(
+        slowStub,
+        `#!/bin/sh
+for a in "$@"; do out="$a"; done
+sleep 0.25
+printf 'webp-bytes' > "$out"
+`,
+      );
+      await chmod(slowStub, 0o755);
+
+      const first = convertVideoToWebpSticker(Buffer.from('v1'), {
+        ffmpegPath: slowStub,
+        timeoutMs: 5_000,
+        maxOutputBytes: 2048,
+        limiter,
+      });
+      await expect(
+        convertVideoToWebpSticker(Buffer.from('v2'), {
+          ffmpegPath: slowStub,
+          timeoutMs: 5_000,
+          maxOutputBytes: 2048,
+          limiter,
+        }),
+      ).rejects.toThrow('ConcurrencyLimiter queue full');
+      await expect(first).resolves.toEqual(Buffer.from('webp-bytes'));
+    });
+
+    it('resolves env defaults, handles invalid env values, and honors abort signals', async () => {
+      const prevFfmpeg = process.env.FFMPEG_PATH;
+      const prevConc = process.env.MEDIA_CONVERSION_CONCURRENCY;
+      const prevTimeout = process.env.MEDIA_CONVERSION_TIMEOUT_MS;
+      const prevMaxBytes = process.env.MEDIA_CONVERSION_MAX_OUTPUT_BYTES;
+      try {
+        process.env.FFMPEG_PATH = stubPath;
+        process.env.MEDIA_CONVERSION_CONCURRENCY = '3';
+        process.env.MEDIA_CONVERSION_TIMEOUT_MS = '5000';
+        process.env.MEDIA_CONVERSION_MAX_OUTPUT_BYTES = '2048';
+        const output = await convertVideoToWebpSticker(Buffer.from('video-bytes'));
+        expect(output).toEqual(Buffer.from('converted-output'));
+
+        process.env.MEDIA_CONVERSION_CONCURRENCY = '0';
+        process.env.MEDIA_CONVERSION_TIMEOUT_MS = 'not-a-number';
+        process.env.MEDIA_CONVERSION_MAX_OUTPUT_BYTES = '999999999999999999999';
+        const fallbackOutput = await convertVideoToWebpSticker(Buffer.from('video-bytes'));
+        expect(fallbackOutput).toEqual(Buffer.from('converted-output'));
+
+        const controller = new AbortController();
+        controller.abort(new Error('caller cancelled'));
+        await expect(
+          convertVideoToWebpSticker(Buffer.from('video-bytes'), { signal: controller.signal }),
+        ).rejects.toThrow('caller cancelled');
+      } finally {
+        if (prevFfmpeg === undefined) delete process.env.FFMPEG_PATH;
+        else process.env.FFMPEG_PATH = prevFfmpeg;
+        if (prevConc === undefined) delete process.env.MEDIA_CONVERSION_CONCURRENCY;
+        else process.env.MEDIA_CONVERSION_CONCURRENCY = prevConc;
+        if (prevTimeout === undefined) delete process.env.MEDIA_CONVERSION_TIMEOUT_MS;
+        else process.env.MEDIA_CONVERSION_TIMEOUT_MS = prevTimeout;
+        if (prevMaxBytes === undefined) delete process.env.MEDIA_CONVERSION_MAX_OUTPUT_BYTES;
+        else process.env.MEDIA_CONVERSION_MAX_OUTPUT_BYTES = prevMaxBytes;
+      }
     });
   });
 });

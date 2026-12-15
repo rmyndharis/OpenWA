@@ -193,7 +193,12 @@
       "post": "Pubblica",
       "posted": "Stato pubblicato",
       "postFailed": "Impossibile pubblicare lo stato",
-      "imageFile": "Immagine di stato"
+      "imageFile": "Immagine di stato",
+      "manualRecipientPlaceholder": "Numero di telefono o JID (es. +628123456789)",
+      "manualRecipientsEmpty": "Aggiungi almeno un numero di telefono o JID.",
+      "invalidRecipient": "Inserisci un numero di telefono valido con prefisso internazionale o un ID WhatsApp (@c.us, @s.whatsapp.net o @lid).",
+      "addRecipient": "Aggiungi",
+      "removeRecipient": "Rimuovi {{recipient}}"
     },
     "channels": {
       "notSupported": "I canali non sono supportati sul motore Baileys.",
@@ -620,6 +625,12 @@
       "teardownPendingTitle": "Avvio sessione",
       "teardownPending": "Uno smontaggio delle credenziali per questa sessione è ancora in corso. Attendi un momento e riprova.",
       "errorTitle": "Avvio Fallito"
+    },
+    "relink": {
+      "title": "Ricollega sessione su questo nodo",
+      "message": "Le credenziali salvate per la sessione <strong>\"{{name}}\"</strong> si trovano su un altro nodo.",
+      "warning": "Il ricollegamento avvia una nuova associazione su questo nodo e richiede la scansione di un nuovo codice QR o l'inserimento di un codice di associazione.",
+      "confirm": "Ricollega sessione"
     },
     "restriction": {
       "reachout_timelock": "Nuove chat bloccate",
@@ -1087,7 +1098,8 @@
       },
       "progress": "Inviati {{sent}} di {{total}} · {{failed}} non riusciti · {{pending}} in attesa",
       "cancel": "Annulla batch",
-      "cancelling": "Annullamento..."
+      "cancelling": "Annullamento...",
+      "progressUnavailable": "Il polling dell'avanzamento in tempo reale richiede l'autorizzazione messages:read."
     },
     "uncertainLabel": "Esito incerto",
     "sendUncertain": "Esito incerto. Controlla la chat prima di inviare di nuovo."

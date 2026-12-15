@@ -1,3 +1,4 @@
+import { randomBytes } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { Readable } from 'stream';
@@ -62,7 +63,8 @@ function isEnoentOrEnotdir(error: unknown): boolean {
 
 const MAX_SYMLINK_DEPTH = 40;
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
-const NOFOLLOW_WRITE_FLAGS = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | O_NOFOLLOW;
+const LOCAL_TEMP_FILE_PREFIX = '.openwa-tmp-';
+const TEMP_WRITE_FLAGS = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW;
 
 /**
  * Resolve a symlink target left-to-right the way POSIX does, following every existing
@@ -258,6 +260,7 @@ export async function* iterateLocalFiles(
 
     for (const entry of entries) {
       if (dir === '' && isReservedFallbackMarkerKey(entry.name)) continue;
+      if (entry.isFile() && entry.name.startsWith(LOCAL_TEMP_FILE_PREFIX)) continue;
       // Keys use "/" on every host: the archive carries them verbatim, and a key with a backslash would
       // restore as a different file on another host.
       const relativePath = dir ? path.posix.join(dir, entry.name) : entry.name;
@@ -322,7 +325,13 @@ export async function openLocalFile(localPath: string, filePath: string): Promis
   }
 }
 
-async function resolveLocalWriteTarget(localPath: string, filePath: string): Promise<string> {
+interface LocalWriteTarget {
+  realRoot: string;
+  realParent: string;
+  targetPath: string;
+}
+
+async function resolveLocalWriteTarget(localPath: string, filePath: string): Promise<LocalWriteTarget> {
   if (!isPathWithin(localPath, filePath)) {
     throw new Error(`Refusing to write outside storage root: ${filePath}`);
   }
@@ -376,24 +385,14 @@ async function resolveLocalWriteTarget(localPath: string, filePath: string): Pro
     throw new Error(`Refusing to write outside storage root: ${filePath}`);
   }
 
-  return path.join(realParent, path.basename(fullPath));
+  return {
+    realRoot,
+    realParent,
+    targetPath: path.join(realParent, path.basename(fullPath)),
+  };
 }
 
-export async function putLocalFile(localPath: string, filePath: string, data: Buffer): Promise<void> {
-  const targetPath = await resolveLocalWriteTarget(localPath, filePath);
-  if (O_NOFOLLOW !== 0) {
-    try {
-      await fs.promises.writeFile(targetPath, data, { mode: 0o600, flag: NOFOLLOW_WRITE_FLAGS });
-      return;
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException | null | undefined)?.code;
-      if (code === 'ELOOP' || code === 'EMLINK') {
-        throw new Error(`Refusing to write through symbolic link: ${filePath}`, { cause: error });
-      }
-      throw error;
-    }
-  }
-
+async function assertTargetNotSymlink(targetPath: string, filePath: string): Promise<void> {
   let targetStat: fs.Stats | null = null;
   try {
     targetStat = await fs.promises.lstat(targetPath);
@@ -403,45 +402,69 @@ export async function putLocalFile(localPath: string, filePath: string, data: Bu
   if (targetStat?.isSymbolicLink()) {
     throw new Error(`Refusing to write through symbolic link: ${filePath}`);
   }
-  await fs.promises.writeFile(targetPath, data, { mode: 0o600 });
+}
+
+async function assertParentAndTargetSafe(
+  realRoot: string,
+  realParent: string,
+  targetPath: string,
+  filePath: string,
+): Promise<void> {
+  const currentRealParent = await fs.promises.realpath(realParent);
+  if (currentRealParent !== realParent || !isPathWithin(realRoot, currentRealParent)) {
+    throw new Error(`Refusing to write outside storage root: ${filePath}`);
+  }
+  await assertTargetNotSymlink(targetPath, filePath);
+}
+
+function createTempSiblingPath(realParent: string): string {
+  return path.join(realParent, `${LOCAL_TEMP_FILE_PREFIX}${randomBytes(8).toString('hex')}`);
+}
+
+export async function putLocalFile(localPath: string, filePath: string, data: Buffer): Promise<void> {
+  const { realRoot, realParent, targetPath } = await resolveLocalWriteTarget(localPath, filePath);
+  await assertTargetNotSymlink(targetPath, filePath);
+
+  const tmpPath = createTempSiblingPath(realParent);
+  try {
+    await fs.promises.writeFile(tmpPath, data, { mode: 0o600, flag: TEMP_WRITE_FLAGS });
+    await assertParentAndTargetSafe(realRoot, realParent, targetPath, filePath);
+    await fs.promises.rename(tmpPath, targetPath);
+  } catch (error) {
+    await fs.promises.unlink(tmpPath).catch(() => undefined);
+    throw error;
+  }
 }
 
 export async function putLocalStream(localPath: string, filePath: string, stream: Readable): Promise<void> {
   let handle: fs.promises.FileHandle | undefined;
+  let tmpPath: string | undefined;
   try {
-    const targetPath = await resolveLocalWriteTarget(localPath, filePath);
-    if (O_NOFOLLOW !== 0) {
-      try {
-        handle = await fs.promises.open(targetPath, NOFOLLOW_WRITE_FLAGS, 0o600);
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException | null | undefined)?.code;
-        if (code === 'ELOOP' || code === 'EMLINK') {
-          throw new Error(`Refusing to write through symbolic link: ${filePath}`, { cause: error });
-        }
-        throw error;
-      }
-    } else {
-      let targetStat: fs.Stats | null = null;
-      try {
-        targetStat = await fs.promises.lstat(targetPath);
-      } catch (error) {
-        if (!isEnoent(error)) throw error;
-      }
-      if (targetStat?.isSymbolicLink()) {
-        throw new Error(`Refusing to write through symbolic link: ${filePath}`);
-      }
-      handle = await fs.promises.open(
-        targetPath,
-        fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC,
-        0o600,
-      );
-    }
+    const { realRoot, realParent, targetPath } = await resolveLocalWriteTarget(localPath, filePath);
+    await assertTargetNotSymlink(targetPath, filePath);
+
+    tmpPath = createTempSiblingPath(realParent);
+    handle = await fs.promises.open(tmpPath, TEMP_WRITE_FLAGS, 0o600);
     await pipelinePromise(stream, handle.createWriteStream());
+    await handle.close();
+    handle = undefined;
+
+    await assertParentAndTargetSafe(realRoot, realParent, targetPath, filePath);
+    await fs.promises.rename(tmpPath, targetPath);
   } catch (error) {
     stream.destroy();
+    if (handle) {
+      await handle.close().catch(() => undefined);
+      handle = undefined;
+    }
+    if (tmpPath) {
+      await fs.promises.unlink(tmpPath).catch(() => undefined);
+    }
     throw error;
   } finally {
-    await handle?.close().catch(() => undefined);
+    if (handle) {
+      await handle.close().catch(() => undefined);
+    }
   }
 }
 

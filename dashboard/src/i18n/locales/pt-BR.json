@@ -193,7 +193,12 @@
       "post": "Publicar",
       "posted": "Status publicado",
       "postFailed": "Não foi possível publicar o status",
-      "imageFile": "Imagem do status"
+      "imageFile": "Imagem do status",
+      "manualRecipientPlaceholder": "Número de telefone ou JID (ex. +628123456789)",
+      "manualRecipientsEmpty": "Adicione pelo menos um número de telefone ou JID.",
+      "invalidRecipient": "Informe um número de telefone válido com código do país ou um ID do WhatsApp (@c.us, @s.whatsapp.net ou @lid).",
+      "addRecipient": "Adicionar",
+      "removeRecipient": "Remover {{recipient}}"
     },
     "channels": {
       "notSupported": "Os canais não são compatíveis com o mecanismo Baileys.",
@@ -621,6 +626,12 @@
       "teardownPending": "A remoção de credenciais desta sessão ainda está em andamento. Aguarde um momento e tente novamente.",
       "errorTitle": "Erro ao iniciar"
     },
+    "relink": {
+      "title": "Revincular sessão neste nó",
+      "message": "As credenciais salvas da sessão <strong>\"{{name}}\"</strong> estão em outro nó.",
+      "warning": "Revincular inicia um novo pareamento neste nó e exige escanear um novo código QR ou informar um código de pareamento.",
+      "confirm": "Revincular sessão"
+    },
     "restriction": {
       "reachout_timelock": "Novas conversas bloqueadas",
       "tos_block": "Bloqueado pelo WhatsApp",
@@ -1037,7 +1048,8 @@
       },
       "progress": "Enviadas {{sent}} de {{total}} · {{failed}} falharam · {{pending}} pendentes",
       "cancel": "Cancelar lote",
-      "cancelling": "Cancelando..."
+      "cancelling": "Cancelando...",
+      "progressUnavailable": "O acompanhamento de progresso em tempo real requer a permissão messages:read."
     },
     "uncertainLabel": "Resultado incerto",
     "sendUncertain": "Resultado incerto. Verifique a conversa antes de reenviar."

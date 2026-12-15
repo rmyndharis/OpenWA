@@ -521,17 +521,23 @@ export class BaileysLifecycle {
     };
   }
 
-  private detachSocketListeners(sock: WASocket | null | undefined, keep: readonly string[] = []): void {
+  private detachSocketListeners(
+    sock: WASocket | null | undefined,
+    keep: readonly string[] = [],
+    options: { settle?: boolean } = {},
+  ): void {
+    const settle = options.settle ?? true;
     // The first-sync chat updates the buffer still holds reach the store before nothing listens: a stop or a handover
     // ends the socket unheard, so the close that releases them otherwise (scripts/patch-baileys-event-buffer.js) is not.
-    // Not on a refused link, the one detach that keeps listeners (to follow its unlink): nothing of its account is kept.
+    // Not on a refused link (the one detach that keeps listeners to follow its unlink) and not on an unlink teardown:
+    // nothing of that account is kept.
     try {
-      if (!keep.length) {
+      if (!keep.length && settle) {
         (sock?.ev as { releaseFirstSyncChatUpdates?: () => void } | undefined)?.releaseFirstSyncChatUpdates?.();
       }
       // Likewise the deletions of a link's app-state sync still running, whose end goes unheard; the dates of
       // deletions the socket's buffer held go with it.
-      this.host.endSyncActions?.(!keep.length);
+      this.host.endSyncActions?.(!keep.length && settle);
     } catch (error) {
       this.host.logger.warn('Could not keep the chat states of the first sync', {
         error: error instanceof Error ? error.message : String(error),
@@ -1736,7 +1742,7 @@ export class BaileysLifecycle {
       // Acknowledged. Fence pending inbound work, end/null the captured socket, clear live call
       // handles, and drop to DISCONNECTED before the awaited cleanup so no send/path observes a
       // half-torn-down socket.
-      this.localSocketShutdown(sourceSock);
+      this.localSocketShutdown(sourceSock, { settle: false });
       // A refused link's account wrote nothing to the session's stores (see above): they stay, as what the session
       // kept for its bound account does.
       if (!options.refusedLink) await this.clearStoredAccountState();
@@ -1751,7 +1757,7 @@ export class BaileysLifecycle {
       // remove auth state — the link may still be valid server-side, and the creds are needed to
       // retry. localSocketShutdown is identity-safe: it only nulls this.sock if it still points at
       // sourceSock (a concurrent reconnect may have already swapped in a fresh socket).
-      this.localSocketShutdown(sourceSock);
+      this.localSocketShutdown(sourceSock, { settle: !options.refusedLink });
       // Not a refused link's credentials: kept, they would link that account again at the next start, and an unlink
       // WhatsApp sent it later would clear the session's stores, which are the bound account's. That phone may list the
       // device until it is removed there.
@@ -1785,7 +1791,7 @@ export class BaileysLifecycle {
    * points at the same object (a concurrent reconnect could have swapped in a fresh one). Called at
    * every logout exit so the service's 502 genuinely means "stopped locally, operation incomplete".
    */
-  private localSocketShutdown(sourceSock?: WASocket | null): void {
+  private localSocketShutdown(sourceSock?: WASocket | null, options: { settle?: boolean } = {}): void {
     this.fenceAuthStates();
     this.host.fenceStoredWrites?.();
     this.host.inboundLimiter?.close();
@@ -1798,7 +1804,7 @@ export class BaileysLifecycle {
     this.cancelAddressbookRestore();
     this.cancelPairingWindow();
     if (sourceSock) {
-      this.detachSocketListeners(sourceSock);
+      this.detachSocketListeners(sourceSock, [], options);
       try {
         void sourceSock.end(undefined);
       } catch {
@@ -1881,7 +1887,7 @@ export class BaileysLifecycle {
     // A message still being processed must not recreate a row of the unlinked account after the wipe below.
     this.host.fenceStoredWrites();
     this.host.inboundLimiter?.close();
-    this.detachSocketListeners(dead);
+    this.detachSocketListeners(dead, [], { settle: false });
     try {
       void dead?.end(undefined);
     } catch {

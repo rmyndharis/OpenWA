@@ -89,6 +89,13 @@ describe('iterateLocalFiles', () => {
     expect(await walk('../escape')).toEqual([]);
   });
 
+  it('skips transient staged temp files during enumeration', async () => {
+    write('media/kept.bin');
+    write('media/.openwa-tmp-0123456789abcdef');
+
+    expect(await walk()).toEqual(['media/kept.bin']);
+  });
+
   describe('by default', () => {
     // The message reaches the API caller, so it names the path relative to the storage root and the cause, never the
     // host path. The error the host raised, with its path, stays on `cause` for the log.
@@ -419,6 +426,40 @@ describe('local storage file operations symlink containment', () => {
       jest.spyOn(fs.promises, 'writeFile').mockRejectedValueOnce(eio);
       await expect(putLocalFile(root, 'write-fail.bin', Buffer.from('x'))).rejects.toBe(eio);
     });
+
+    it('preserves an existing file intact and cleans up temp files on write or rename failure', async () => {
+      const target = path.join(root, 'existing.bin');
+      fs.writeFileSync(target, 'original-content');
+
+      const writeErr = Object.assign(new Error('ENOSPC: no space left'), { code: 'ENOSPC' });
+      jest.spyOn(fs.promises, 'writeFile').mockRejectedValueOnce(writeErr);
+      await expect(putLocalFile(root, 'existing.bin', Buffer.from('replacement'))).rejects.toBe(writeErr);
+      expect(fs.readFileSync(target, 'utf8')).toBe('original-content');
+      expect(fs.readdirSync(root)).toEqual(['existing.bin']);
+
+      const renameErr = Object.assign(new Error('EIO: rename failed'), { code: 'EIO' });
+      jest.spyOn(fs.promises, 'rename').mockRejectedValueOnce(renameErr);
+      await expect(putLocalFile(root, 'existing.bin', Buffer.from('replacement'))).rejects.toBe(renameErr);
+      expect(fs.readFileSync(target, 'utf8')).toBe('original-content');
+      expect(fs.readdirSync(root)).toEqual(['existing.bin']);
+    });
+
+    it('replaces an existing file atomically across concurrent writes without leaving temp files', async () => {
+      const payloadA = Buffer.alloc(64 * 1024, 'A');
+      const payloadB = Buffer.alloc(64 * 1024, 'B');
+      await putLocalFile(root, 'shared.bin', payloadA);
+
+      await Promise.all([
+        putLocalFile(root, 'shared.bin', payloadA),
+        putLocalFile(root, 'shared.bin', payloadB),
+        putLocalFile(root, 'shared.bin', payloadA),
+        putLocalFile(root, 'shared.bin', payloadB),
+      ]);
+
+      const finalBytes = fs.readFileSync(path.join(root, 'shared.bin'));
+      expect(finalBytes.equals(payloadA) || finalBytes.equals(payloadB)).toBe(true);
+      expect(fs.readdirSync(root)).toEqual(['shared.bin']);
+    });
   });
 
   describe('putLocalStream', () => {
@@ -490,6 +531,78 @@ describe('local storage file operations symlink containment', () => {
       });
       await expect(putLocalStream(root, 'read-fail.bin', sBoom)).rejects.toThrow('source read boom');
       expect(sBoom.destroyed).toBe(true);
+    });
+
+    it('preserves a pre-existing file intact and leaves no temp file when the stream fails mid-transfer', async () => {
+      const target = path.join(root, 'keep-me.bin');
+      fs.writeFileSync(target, 'intact-original-bytes');
+
+      let chunks = 0;
+      const failingStream = new Readable({
+        read() {
+          if (chunks++ === 0) {
+            this.push(Buffer.from('partial-corrupt-prefix'));
+          } else {
+            this.destroy(new Error('mid-stream disconnect'));
+          }
+        },
+      });
+
+      await expect(putLocalStream(root, 'keep-me.bin', failingStream)).rejects.toThrow('mid-stream disconnect');
+      expect(failingStream.destroyed).toBe(true);
+      expect(fs.readFileSync(target, 'utf8')).toBe('intact-original-bytes');
+      expect(fs.readdirSync(root)).toEqual(['keep-me.bin']);
+    });
+
+    it('refuses and cleans up the temp file if targetPath becomes a symlink before rename', async () => {
+      const target = path.join(root, 'race-link.bin');
+      const outsideSecret = path.join(outside, 'secret.bin');
+
+      let emitted = false;
+      const stream = new Readable({
+        read() {
+          if (!emitted) {
+            emitted = true;
+            this.push(Buffer.from('staged-payload'));
+            fs.symlinkSync(outsideSecret, target);
+          } else {
+            this.push(null);
+          }
+        },
+      });
+
+      await expect(putLocalStream(root, 'race-link.bin', stream)).rejects.toThrow(/symbolic link/);
+      expect(fs.readFileSync(outsideSecret, 'utf8')).toBe('outside-bytes');
+      expect(fs.lstatSync(target).isSymbolicLink()).toBe(true);
+      expect(fs.readdirSync(root)).toEqual(['race-link.bin']);
+    });
+
+    it('replaces an existing file atomically across concurrent stream overwrites and reads', async () => {
+      const payloadA = Buffer.alloc(32 * 1024, 'X');
+      const payloadB = Buffer.alloc(32 * 1024, 'Y');
+      await putLocalFile(root, 'atomic.bin', payloadA);
+
+      const chunked = (buf: Buffer): Readable =>
+        Readable.from([buf.subarray(0, 8192), buf.subarray(8192, 16384), buf.subarray(16384)]);
+
+      const reads: Array<Promise<Buffer>> = [];
+      const writes = Promise.all([
+        putLocalStream(root, 'atomic.bin', chunked(payloadB)),
+        putLocalStream(root, 'atomic.bin', chunked(payloadA)),
+        putLocalStream(root, 'atomic.bin', chunked(payloadB)),
+      ]);
+      for (let i = 0; i < 6; i++) {
+        reads.push(getLocalFile(root, 'atomic.bin'));
+      }
+
+      await writes;
+      const observed = await Promise.all(reads);
+      for (const sample of observed) {
+        expect(sample.equals(payloadA) || sample.equals(payloadB)).toBe(true);
+      }
+      const finalBytes = fs.readFileSync(path.join(root, 'atomic.bin'));
+      expect(finalBytes.equals(payloadA) || finalBytes.equals(payloadB)).toBe(true);
+      expect(fs.readdirSync(root)).toEqual(['atomic.bin']);
     });
   });
 

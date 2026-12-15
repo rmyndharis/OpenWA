@@ -589,9 +589,12 @@ export class MessageRecoveryPark {
       kind: string,
       sender?: string,
     ): Promise<{ record: ParkedChange; agrees: boolean; created: boolean }> => {
-      for (const record of records) {
+      for (const record of [...records]) {
+        if (!records.includes(record)) continue;
         const kept = keptOf(record);
-        if (kept !== false && (await this.claimsAgree(kept, by))) return { record, agrees: true, created: false };
+        if (kept !== false && (await this.claimsAgree(kept, by)) && records.includes(record)) {
+          return { record, agrees: true, created: false };
+        }
       }
       this.boundVariants(records, keptOf, kind, sender);
       const free = records.find(
@@ -624,8 +627,12 @@ export class MessageRecoveryPark {
     }
     // A revoke kept whose claim agrees with an edit or a reaction wins over it: such a change is not kept beside it.
     const revoked = async (by: MutationSource | undefined): Promise<boolean> => {
-      for (const { slots: kept } of records) {
-        if (kept.revoke && (await this.claimsAgree(kept.revoke.judge ?? kept.revoke.source, by))) return true;
+      for (const record of [...records]) {
+        if (!records.includes(record)) continue;
+        const { revoke } = record.slots;
+        if (revoke && (await this.claimsAgree(revoke.judge ?? revoke.source, by)) && records.includes(record)) {
+          return true;
+        }
       }
       return false;
     };
@@ -672,14 +679,18 @@ export class MessageRecoveryPark {
       error: error instanceof Error ? error.message : String(error),
       action: 'message_change_parked',
     });
+    const parked: ParkedChange[] = [];
     for (const record of touched) {
+      if (record.empty()) continue;
+      if (!records.includes(record)) records.push(record);
       if (engine) record.engine = engine;
       record.measure();
+      parked.push(record);
     }
     // A record let go while the claims were judged may have taken the list out of the map.
     if (records.length) this.parkedFor.set(key, records);
     else this.parkedFor.delete(key);
-    for (const record of touched) this.recovery.park(record.key, record);
+    for (const record of parked) this.recovery.park(record.key, record);
   }
 
   /** A change the journal kept across a restart, back among the message's records and holding its deliveries. */
@@ -764,18 +775,24 @@ export class MessageRecoveryPark {
   private async supersedeKept(records: ParkedChange[], landed: ChangeSlots): Promise<void> {
     const by = landed.revoke?.judge ?? landed.revoke?.source ?? landed.edit?.judge;
     for (const record of [...records]) {
+      if (!records.includes(record)) continue;
       const kept = record.slots;
-      if ((landed.edit || landed.revoke) && kept.edit && (await this.claimsAgree(kept.edit.judge, by)))
+      if ((landed.edit || landed.revoke) && kept.edit && (await this.claimsAgree(kept.edit.judge, by))) {
+        if (!records.includes(record)) continue;
         delete kept.edit;
-      for (const [sender, reaction] of kept.reactions ?? []) {
+      }
+      for (const [sender, reaction] of [...(kept.reactions ?? [])]) {
         const landedReaction = landed.reactions?.get(sender);
         if (
           (landedReaction || landed.revoke) &&
           (await this.claimsAgree(reaction.judge, landedReaction?.judge ?? by))
         ) {
-          kept.reactions!.delete(sender);
+          if (!records.includes(record)) break;
+          kept.reactions?.delete(sender);
         }
       }
+      if (!records.includes(record)) continue;
+      if (kept.reactions && !kept.reactions.size) delete kept.reactions;
       if (record.empty()) this.recovery.settle('change', record.key);
       else {
         record.measure();

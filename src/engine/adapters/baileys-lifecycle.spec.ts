@@ -622,6 +622,47 @@ describe('BaileysLifecycle socket fencing, one-shot remote logout, held chats, a
     expect(upsertChats).not.toHaveBeenCalledWith([update]);
   });
 
+  it('does not settle first-sync updates or pending sync actions on acknowledged logout()', async () => {
+    const endSyncActions = jest.fn();
+    const sock = makeFakeSock();
+    const { engine, upsertChats } = await initLifecycleWithSocks([sock], { endSyncActions });
+    const update = { id: '628111@s.whatsapp.net', archived: true, conditional: () => undefined };
+    const release = jest.fn(() => sock.ev.emit('chats.update', [update]));
+    Object.assign(sock.ev, { releaseFirstSyncChatUpdates: release });
+
+    await engine.logout();
+
+    expect(release).not.toHaveBeenCalled();
+    expect(upsertChats).not.toHaveBeenCalledWith([update]);
+    expect(endSyncActions).toHaveBeenCalledWith(false);
+    expect(endSyncActions).not.toHaveBeenCalledWith(true);
+  });
+
+  it('does not settle first-sync updates or pending sync actions on remote 401 loggedOut close', async () => {
+    const endSyncActions = jest.fn();
+    const onDisconnected = jest.fn();
+    const sock = makeFakeSock();
+    const { upsertChats } = await initLifecycleWithSocks([sock], {
+      endSyncActions,
+      getOnDisconnected: () => onDisconnected,
+    });
+    const update = { id: '628111@s.whatsapp.net', archived: true, conditional: () => undefined };
+    const release = jest.fn(() => sock.ev.emit('chats.update', [update]));
+    Object.assign(sock.ev, { releaseFirstSyncChatUpdates: release });
+
+    sock.ev.emit('connection.update', {
+      connection: 'close',
+      lastDisconnect: { error: { output: { statusCode: 401 } } },
+    });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    await new Promise<void>(resolve => setImmediate(resolve));
+
+    expect(release).not.toHaveBeenCalled();
+    expect(upsertChats).not.toHaveBeenCalledWith([update]);
+    expect(endSyncActions).toHaveBeenCalledWith(false);
+    expect(endSyncActions).not.toHaveBeenCalledWith(true);
+  });
+
   it('flushes buffered events on a transient close before leaving READY', async () => {
     jest.useFakeTimers();
     try {

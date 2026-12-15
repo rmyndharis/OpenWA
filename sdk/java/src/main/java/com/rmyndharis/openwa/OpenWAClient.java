@@ -299,6 +299,12 @@ public final class OpenWAClient {
                 throw new OpenWAError(message);
             }
             throw new OpenWAError(message, e);
+        } catch (SecurityException e) {
+            String message = "Transport security error: " + method + " " + safePath + ": " + Http.redactMessageUrls(reason(e), url);
+            if (hasRedactedMessage(e, url)) {
+                throw new OpenWAError(message);
+            }
+            throw new OpenWAError(message, e);
         } catch (IllegalArgumentException e) {
             // e.g. a JDK-restricted header name in defaultHeaders, or a URI-illegal char — keep it
             // inside the OpenWAError contract instead of leaking a raw JDK exception to the caller.

@@ -1,3 +1,4 @@
+import { types } from 'node:util';
 import { ConfigService } from '@nestjs/config';
 import { Repository } from 'typeorm';
 import { Webhook } from '../entities/webhook.entity';
@@ -18,6 +19,152 @@ import { isPlainObject, isWebhookBeforeResult } from '../../../core/hooks/hook-r
  * Default 1 MiB; override with WEBHOOK_MAX_PAYLOAD_BYTES.
  */
 const DEFAULT_WEBHOOK_MAX_PAYLOAD_BYTES = 1024 * 1024;
+const MAX_WEBHOOK_JSON_NODES = 50_000;
+const MAX_WEBHOOK_JSON_DEPTH = 64;
+
+/**
+ * Iterative lower-bound JSON size, node-count, and depth pre-check run before JSON.stringify.
+ * Counts every visit of shared references (only active ancestors mark cycles) so a structured-clone
+ * DAG in a hook payload cannot stall the event loop or exhaust heap inside JSON.stringify.
+ * Throws TypeError on circular structures or BigInt values to preserve JSON.stringify error handling.
+ */
+function checkExpandedJsonBounds(
+  root: unknown,
+  maxBytes: number,
+  maxNodes = MAX_WEBHOOK_JSON_NODES,
+  maxDepth = MAX_WEBHOOK_JSON_DEPTH,
+): string | null {
+  let nodes = 0;
+  let bytes = 0;
+
+  const chargeBytes = (n: number): string | null => {
+    bytes += n;
+    return bytes > maxBytes ? `expanded size exceeds ${maxBytes} bytes` : null;
+  };
+  const chargeString = (s: string, overhead = 2): string | null => {
+    // UTF-8 byte length is always >= UTF-16 code unit length; exact UTF-8 byte length is checked
+    // after JSON.stringify once the payload passes this lower-bound guard.
+    bytes += s.length + overhead;
+    return bytes > maxBytes ? `expanded size exceeds ${maxBytes} bytes` : null;
+  };
+
+  type WalkFrame =
+    | { kind: 'array'; arr: unknown[]; index: number; depth: number }
+    | { kind: 'object'; obj: Record<string, unknown>; keys: string[]; index: number; depth: number };
+
+  const stack: WalkFrame[] = [];
+  const ancestors = new Set<object>();
+
+  const enter = (value: unknown, depth: number, inArray: boolean): string | null => {
+    nodes++;
+    if (nodes > maxNodes) return `expanded node count exceeds ${maxNodes}`;
+    if (depth > maxDepth) return `nesting depth exceeds ${maxDepth}`;
+
+    if (value === null) return chargeBytes(4);
+    switch (typeof value) {
+      case 'string':
+        return chargeString(value, 2);
+      case 'boolean':
+        return chargeBytes(value ? 4 : 5);
+      case 'number':
+        return chargeBytes(Number.isFinite(value) ? 1 : 4);
+      case 'bigint':
+        throw new TypeError('Do not know how to serialize a BigInt');
+      case 'undefined':
+      case 'function':
+      case 'symbol':
+        return inArray ? chargeBytes(4) : null;
+      case 'object':
+        break;
+    }
+
+    const obj = value;
+    if (ancestors.has(obj)) {
+      throw new TypeError('Converting circular structure to JSON');
+    }
+
+    if (ArrayBuffer.isView(obj)) {
+      const count = types.isDataView(obj) ? 0 : ((obj as { length?: number }).length ?? 0);
+      return chargeBytes(count * 2 + 2);
+    }
+    if (types.isArrayBuffer(obj) || types.isSharedArrayBuffer(obj)) {
+      return chargeBytes(2);
+    }
+    if (types.isDate(obj)) {
+      return chargeBytes(4);
+    }
+    if (types.isStringObject(obj)) {
+      return chargeString(obj.valueOf(), 2);
+    }
+    if (types.isNumberObject(obj)) {
+      return chargeBytes(1);
+    }
+    if (types.isBooleanObject(obj)) {
+      return chargeBytes(4);
+    }
+    if (typeof (obj as { toJSON?: unknown }).toJSON === 'function') {
+      return chargeBytes(1);
+    }
+
+    if (Array.isArray(obj)) {
+      const len = obj.length;
+      const err = chargeBytes(len === 0 ? 2 : len + 1);
+      if (err) return err;
+      if (len > maxNodes - nodes) return `expanded node count exceeds ${maxNodes}`;
+      if (len > 0) {
+        if (depth + 1 > maxDepth) return `nesting depth exceeds ${maxDepth}`;
+        ancestors.add(obj);
+        stack.push({ kind: 'array', arr: obj, index: 0, depth: depth + 1 });
+      }
+      return null;
+    }
+
+    const baseErr = chargeBytes(2);
+    if (baseErr) return baseErr;
+    const keys = Object.keys(obj);
+    if (keys.length > maxNodes - nodes) return `expanded node count exceeds ${maxNodes}`;
+    if (keys.length > 0) {
+      if (depth + 1 > maxDepth) return `nesting depth exceeds ${maxDepth}`;
+      ancestors.add(obj);
+      stack.push({ kind: 'object', obj: obj as Record<string, unknown>, keys, index: 0, depth: depth + 1 });
+    }
+    return null;
+  };
+
+  const rootErr = enter(root, 0, false);
+  if (rootErr) return rootErr;
+
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1];
+    if (frame.kind === 'array') {
+      if (frame.index < frame.arr.length) {
+        const err = enter(frame.arr[frame.index++], frame.depth, true);
+        if (err) return err;
+      } else {
+        ancestors.delete(frame.arr);
+        stack.pop();
+      }
+    } else {
+      if (frame.index < frame.keys.length) {
+        const key = frame.keys[frame.index++];
+        const val = frame.obj[key];
+        if (val === undefined || typeof val === 'function' || typeof val === 'symbol') {
+          nodes++;
+          if (nodes > maxNodes) return `expanded node count exceeds ${maxNodes}`;
+          continue;
+        }
+        const keyErr = chargeString(key, 3);
+        if (keyErr) return keyErr;
+        const err = enter(val, frame.depth, false);
+        if (err) return err;
+      } else {
+        ancestors.delete(frame.obj);
+        stack.pop();
+      }
+    }
+  }
+  return null;
+}
 
 /** The event occurrence one delivery is built from. */
 export interface PreflightContext {
@@ -193,16 +340,43 @@ export class DeliveryPreflight {
       // (BigInt/circular) hook result as a preflight failure, on BOTH the queued and direct paths.
       // The bytes are serialized ONCE and reused for the size gate, the HMAC signature, and the
       // direct-delivery body (BullMQ re-serializes jobData itself, unavoidably).
-      const maxPayloadBytes = this.configService.get<number>(
+      const configuredMaxBytes = this.configService.get<number>(
         'webhook.maxPayloadBytes',
         DEFAULT_WEBHOOK_MAX_PAYLOAD_BYTES,
       );
+      const maxPayloadBytes =
+        typeof configuredMaxBytes === 'number' && Number.isFinite(configuredMaxBytes) && configuredMaxBytes >= 0
+          ? configuredMaxBytes
+          : DEFAULT_WEBHOOK_MAX_PAYLOAD_BYTES;
+      let overLimit = checkExpandedJsonBounds(finalPayload, maxPayloadBytes);
+      if (overLimit) {
+        // Size-gated body shedding: over budget, strip ANY remaining inline media blob (threshold
+        // 0; the marker form keeps the event deliverable) and re-check before dropping the event
+        // or calling JSON.stringify on an over-cap graph.
+        const shedData = shedInlineMedia(finalPayload.data, 0);
+        if (shedData !== finalPayload.data) {
+          finalPayload.data = shedData;
+          overLimit = checkExpandedJsonBounds(finalPayload, maxPayloadBytes);
+        }
+      }
+      if (overLimit) {
+        const recorded = await this.recordUndelivered(
+          webhook,
+          deliveryId,
+          idempotencyKey,
+          new Error(
+            `Webhook payload after webhook:before hooks (${overLimit}), exceeding the ${maxPayloadBytes}-byte cap`,
+          ),
+          'webhook_payload_oversize',
+          ctx,
+        );
+        return recorded ? null : 'unrecorded';
+      }
       let body = JSON.stringify(finalPayload);
       let payloadBytes = Buffer.byteLength(body, 'utf8');
       if (payloadBytes > maxPayloadBytes) {
-        // Size-gated body shedding: over budget, strip ANY remaining inline media blob (threshold
-        // 0; the marker form keeps the event deliverable) and re-check, instead of dropping the
-        // event or queueing a giant payload.
+        // Size-gated body shedding: exact JSON-escaped byte length can still exceed the lower-bound
+        // estimate, so retry shedding inline media before recording undelivered.
         const shedData = shedInlineMedia(finalPayload.data, 0);
         if (shedData !== finalPayload.data) {
           finalPayload.data = shedData;

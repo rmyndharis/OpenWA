@@ -176,29 +176,71 @@ export function stripQueryAndFragment(path: string): string {
   return idx === -1 ? path : path.slice(0, idx);
 }
 
+/** Strip userinfo after every `://` in a query/fragment-stripped URL in O(n) time. */
+function stripAuthorityUserinfo(cleaned: string): string {
+  let sep = cleaned.indexOf('://');
+  if (sep === -1) return cleaned;
+  let out = '';
+  let emitted = 0;
+  const len = cleaned.length;
+  while (sep !== -1) {
+    const authStart = sep + 3;
+    let p = authStart;
+    let lastAt = -1;
+    while (p < len) {
+      if (
+        cleaned.charCodeAt(p) === 0x3a /* : */ &&
+        p + 2 < len &&
+        cleaned.charCodeAt(p + 1) === 0x2f /* / */ &&
+        cleaned.charCodeAt(p + 2) === 0x2f /* / */
+      ) {
+        p += 3;
+        continue;
+      }
+      const code = cleaned.charCodeAt(p);
+      if (code === 0x40 /* @ */) {
+        lastAt = p;
+      } else if (code === 0x2f /* / */) {
+        break;
+      }
+      p++;
+    }
+    if (lastAt >= authStart) {
+      out += cleaned.slice(emitted, authStart);
+      emitted = lastAt + 1;
+    }
+    sep = cleaned.indexOf('://', p);
+  }
+  return emitted === 0 ? cleaned : out + cleaned.slice(emitted);
+}
+
 /** Strip credentials, query string, and fragment from a URL before including it in errors. */
 export function redactUrl(raw: string): string {
   if (!raw) return '';
+  const cleaned = stripQueryAndFragment(raw);
+  const schemeIdx = cleaned.indexOf('://');
+  if (schemeIdx !== -1 && cleaned.indexOf('://', schemeIdx + 3) !== -1) {
+    return stripAuthorityUserinfo(cleaned);
+  }
   try {
     const parsed = new URL(raw);
+    if (
+      cleaned === raw &&
+      !parsed.username &&
+      !parsed.password &&
+      !parsed.search &&
+      !parsed.hash &&
+      stripAuthorityUserinfo(cleaned) === cleaned
+    ) {
+      return raw;
+    }
     parsed.username = '';
     parsed.password = '';
     parsed.search = '';
     parsed.hash = '';
     return parsed.toString();
   } catch {
-    let cleaned = stripQueryAndFragment(raw);
-    const schemeIdx = cleaned.indexOf('://');
-    if (schemeIdx !== -1) {
-      const authStart = schemeIdx + 3;
-      const slashIdx = cleaned.indexOf('/', authStart);
-      const authEnd = slashIdx === -1 ? cleaned.length : slashIdx;
-      const atIdx = cleaned.lastIndexOf('@', authEnd - 1);
-      if (atIdx >= authStart) {
-        cleaned = cleaned.slice(0, authStart) + cleaned.slice(atIdx + 1);
-      }
-    }
-    return cleaned;
+    return stripAuthorityUserinfo(cleaned);
   }
 }
 
@@ -228,13 +270,81 @@ function isUrlDelimiter(code: number): boolean {
   );
 }
 
+function isAdjacentUrlBoundary(code: number): boolean {
+  return (
+    code === 0x2f /* / */ ||
+    code === 0x2c /* , */ ||
+    code === 0x3b /* ; */ ||
+    code === 0x5b /* [ */ ||
+    code === 0x5d /* ] */ ||
+    code === 0x7b /* { */ ||
+    code === 0x7d /* } */
+  );
+}
+
+function hasUrlDelimiter(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    if (isUrlDelimiter(value.charCodeAt(i))) return true;
+  }
+  return false;
+}
+
+function replaceRawUrl(message: string, rawUrl: string, cleanRaw: string): string {
+  let idx = message.indexOf(rawUrl);
+  if (idx === -1) return message;
+  const rawHasQF = rawUrl.includes('?') || rawUrl.includes('#');
+  const rawHasDelim = hasUrlDelimiter(rawUrl);
+  const len = message.length;
+  const rawLen = rawUrl.length;
+  let out = '';
+  let pos = 0;
+  while (idx !== -1) {
+    let end = idx + rawLen;
+    if (rawHasQF) {
+      while (end < len && !isUrlDelimiter(message.charCodeAt(end))) {
+        end++;
+      }
+      out += message.slice(pos, idx) + cleanRaw;
+      pos = end;
+    } else if (end < len && (message.charCodeAt(end) === 0x3f /* ? */ || message.charCodeAt(end) === 0x23) /* # */) {
+      while (end < len && !isUrlDelimiter(message.charCodeAt(end))) {
+        end++;
+      }
+      out += message.slice(pos, idx) + cleanRaw;
+      pos = end;
+    } else if (rawHasDelim) {
+      let p = end;
+      let qf = -1;
+      while (p < len && !isUrlDelimiter(message.charCodeAt(p))) {
+        const c = message.charCodeAt(p);
+        if (qf === -1 && (c === 0x3f /* ? */ || c === 0x23) /* # */) {
+          qf = p;
+        }
+        p++;
+      }
+      if (qf !== -1) {
+        out += message.slice(pos, idx) + cleanRaw + message.slice(end, qf);
+        pos = p;
+      } else {
+        out += message.slice(pos, idx) + cleanRaw;
+        pos = end;
+      }
+    } else {
+      out += message.slice(pos, idx) + cleanRaw;
+      pos = end;
+    }
+    idx = message.indexOf(rawUrl, pos);
+  }
+  return out + message.slice(pos);
+}
+
 /** Redact any embedded URLs (including non-HTTP proxy schemes) in an error message in O(n) time. */
 export function redactMessageUrls(message: string, rawUrl?: string): string {
   let out = message;
   if (rawUrl) {
     const cleanRaw = redactUrl(rawUrl);
     if (cleanRaw !== rawUrl) {
-      out = out.split(rawUrl).join(cleanRaw);
+      out = replaceRawUrl(out, rawUrl, cleanRaw);
     }
   }
   let sep = out.indexOf('://');
@@ -250,38 +360,83 @@ export function redactMessageUrls(message: string, rawUrl?: string): string {
     while (schemeStart < sep && !isAsciiAlpha(out.charCodeAt(schemeStart))) {
       schemeStart++;
     }
-    const nextSep = out.indexOf('://', sep + 3);
+    let curNextSep = out.indexOf('://', sep + 3);
     if (schemeStart < sep) {
       let urlEnd = sep + 3;
       let hasQueryOrFragment = false;
+      let hasSlash = false;
+      let hasAt = false;
+      let inBrackets = false;
+      let colonIdx = -1;
+      let firstNonDigitAfterColon = -1;
       while (urlEnd < len && !isUrlDelimiter(out.charCodeAt(urlEnd))) {
         const code = out.charCodeAt(urlEnd);
         if (code === 0x3f /* ? */ || code === 0x23 /* # */) {
           hasQueryOrFragment = true;
         }
-        if (!hasQueryOrFragment && nextSep !== -1 && urlEnd === nextSep) {
-          break;
+        if (!hasQueryOrFragment && curNextSep !== -1 && urlEnd === curNextSep) {
+          let nextSchemeStart = curNextSep;
+          while (nextSchemeStart > sep + 3 && isSchemeChar(out.charCodeAt(nextSchemeStart - 1))) {
+            nextSchemeStart--;
+          }
+          while (nextSchemeStart < curNextSep && !isAsciiAlpha(out.charCodeAt(nextSchemeStart))) {
+            nextSchemeStart++;
+          }
+          let canSplit = false;
+          if (nextSchemeStart < curNextSep) {
+            if (nextSchemeStart === sep + 3) {
+              canSplit = true;
+            } else {
+              const boundaryIdx = nextSchemeStart - 1;
+              const boundaryCode = out.charCodeAt(boundaryIdx);
+              if (isAdjacentUrlBoundary(boundaryCode)) {
+                if (hasSlash || boundaryCode === 0x2f /* / */ || hasAt || colonIdx === -1) {
+                  canSplit = true;
+                } else if (
+                  boundaryIdx > colonIdx + 1 &&
+                  (firstNonDigitAfterColon === -1 || firstNonDigitAfterColon >= boundaryIdx)
+                ) {
+                  canSplit = true;
+                }
+              }
+            }
+          }
+          if (canSplit) {
+            urlEnd = nextSchemeStart;
+            break;
+          }
+          if (!hasSlash && !hasAt && colonIdx !== -1 && firstNonDigitAfterColon === -1) {
+            firstNonDigitAfterColon = urlEnd;
+          }
+          curNextSep = out.indexOf('://', curNextSep + 3);
+          urlEnd += 3;
+          continue;
+        }
+        if (!hasSlash) {
+          if (code === 0x2f /* / */) {
+            hasSlash = true;
+          } else if (code === 0x40 /* @ */) {
+            hasAt = true;
+          } else if (code === 0x5b /* [ */ && !hasAt && colonIdx === -1) {
+            inBrackets = true;
+          } else if (code === 0x5d /* ] */ && inBrackets) {
+            inBrackets = false;
+          } else if (code === 0x3a /* : */ && !hasAt && !inBrackets && colonIdx === -1) {
+            colonIdx = urlEnd;
+          } else if (colonIdx !== -1 && !hasAt && firstNonDigitAfterColon === -1 && (code < 0x30 || code > 0x39)) {
+            firstNonDigitAfterColon = urlEnd;
+          }
         }
         urlEnd++;
-      }
-      if (!hasQueryOrFragment && nextSep !== -1 && urlEnd === nextSep) {
-        let nextSchemeStart = nextSep;
-        while (nextSchemeStart > sep + 3 && isSchemeChar(out.charCodeAt(nextSchemeStart - 1))) {
-          nextSchemeStart--;
-        }
-        while (nextSchemeStart < nextSep && !isAsciiAlpha(out.charCodeAt(nextSchemeStart))) {
-          nextSchemeStart++;
-        }
-        urlEnd = nextSchemeStart;
       }
       if (urlEnd > sep + 3) {
         result += out.slice(emitted, schemeStart) + redactUrl(out.slice(schemeStart, urlEnd));
         emitted = urlEnd;
-        sep = nextSep !== -1 && nextSep >= urlEnd ? nextSep : out.indexOf('://', urlEnd);
+        sep = curNextSep !== -1 && curNextSep >= urlEnd ? curNextSep : out.indexOf('://', urlEnd);
         continue;
       }
     }
-    sep = nextSep;
+    sep = curNextSep;
   }
   return emitted === 0 ? out : result + out.slice(emitted);
 }
@@ -295,6 +450,24 @@ function startsWithUrlScheme(value: string): boolean {
   return true;
 }
 
+function isUrlLike(value: unknown): value is URL {
+  return value instanceof URL || Object.prototype.toString.call(value) === '[object URL]';
+}
+
+function isNativeOrCrossRealmError(value: unknown): value is Error {
+  if (value instanceof Error) return true;
+  if (typeof value !== 'object' || value === null) return false;
+  const tag = Object.prototype.toString.call(value);
+  return tag === '[object Error]' || tag === '[object DOMException]';
+}
+
+function isErrorLike(value: unknown): value is Error {
+  if (value instanceof Error) return true;
+  if (typeof value !== 'object' || value === null) return false;
+  const rec = value as { name?: unknown; message?: unknown };
+  return typeof rec.name === 'string' && typeof rec.message === 'string';
+}
+
 function redactUrlOrValue(value: unknown, rawUrl: string): { value: unknown; changed: boolean } {
   if (typeof value === 'string') {
     const clean = startsWithUrlScheme(value)
@@ -302,8 +475,8 @@ function redactUrlOrValue(value: unknown, rawUrl: string): { value: unknown; cha
       : redactMessageUrls(value, rawUrl);
     return { value: clean, changed: clean !== value };
   }
-  if (value instanceof URL) {
-    const raw = value.toString();
+  if (isUrlLike(value)) {
+    const raw = String(value);
     const clean = redactUrl(raw);
     if (clean === raw) return { value, changed: false };
     try {
@@ -314,6 +487,8 @@ function redactUrlOrValue(value: unknown, rawUrl: string): { value: unknown; cha
   }
   return { value, changed: false };
 }
+
+const MAX_SANITIZE_DEPTH = 16;
 
 interface SanitizedResult {
   value: unknown;
@@ -326,71 +501,81 @@ function sanitizeUnknownCause(
   rawUrl: string,
   inProgress: Set<object>,
   memo: Map<object, SanitizedResult>,
+  depth = 0,
 ): SanitizedResult {
   if (typeof cause === 'string') {
     const clean = redactMessageUrls(cause, rawUrl);
     return { value: clean, changed: clean !== cause };
   }
-  if (cause instanceof URL) {
+  if (isUrlLike(cause)) {
     return redactUrlOrValue(cause, rawUrl);
   }
-  if (cause instanceof Error) {
+  if (isNativeOrCrossRealmError(cause)) {
     if (inProgress.has(cause)) return { value: undefined, changed: true, cyclic: true };
     const cached = memo.get(cause);
     if (cached) return cached;
-    const clean = sanitizeErrorWithSeen(cause, rawUrl, inProgress, memo);
+    if (depth >= MAX_SANITIZE_DEPTH) return { value: '[redacted]', changed: true };
+    const clean = sanitizeErrorWithSeen(cause, rawUrl, inProgress, memo, depth + 1);
     const res: SanitizedResult = { value: clean, changed: clean !== cause };
     memo.set(cause, res);
     return res;
+  }
+  if (Array.isArray(cause)) {
+    if (inProgress.has(cause)) return { value: undefined, changed: true, cyclic: true };
+    const cached = memo.get(cause);
+    if (cached) return cached;
+    if (depth >= MAX_SANITIZE_DEPTH) return { value: '[redacted]', changed: true };
+    inProgress.add(cause);
+    try {
+      const next: unknown[] = [];
+      let changed = false;
+      for (const item of cause) {
+        const sub = sanitizeUnknownCause(item, rawUrl, inProgress, memo, depth + 1);
+        if (sub.changed) changed = true;
+        if (!sub.cyclic) next.push(sub.value);
+      }
+      const res: SanitizedResult = changed ? { value: next, changed: true } : { value: cause, changed: false };
+      memo.set(cause, res);
+      return res;
+    } finally {
+      inProgress.delete(cause);
+    }
   }
   if (typeof cause === 'object' && cause !== null) {
     if (inProgress.has(cause)) return { value: undefined, changed: true, cyclic: true };
     const cached = memo.get(cause);
     if (cached) return cached;
+    if (depth >= MAX_SANITIZE_DEPTH) return { value: '[redacted]', changed: true };
     inProgress.add(cause);
     try {
       const rec = cause as Record<string, unknown>;
       let changed = false;
-      let dropCause = false;
       const updates: Record<string, unknown> = {};
-      for (const key of ['input', 'url'] as const) {
-        if (Object.prototype.hasOwnProperty.call(rec, key)) {
-          const res = redactUrlOrValue(rec[key], rawUrl);
+      const droppedKeys = new Set<string>();
+      const keys = new Set<string>(Object.keys(rec));
+      for (const special of ['input', 'url', 'message', 'cause', 'errors'] as const) {
+        if (Object.prototype.hasOwnProperty.call(rec, special)) {
+          keys.add(special);
+        }
+      }
+      for (const key of keys) {
+        const val = rec[key];
+        if ((key === 'input' || key === 'url') && (typeof val === 'string' || isUrlLike(val))) {
+          const res = redactUrlOrValue(val, rawUrl);
           if (res.changed) {
             changed = true;
             updates[key] = res.value;
           }
+          continue;
         }
-      }
-      if (Object.prototype.hasOwnProperty.call(rec, 'message') && typeof rec.message === 'string') {
-        const cleanMsg = redactMessageUrls(rec.message, rawUrl);
-        if (cleanMsg !== rec.message) {
-          changed = true;
-          updates.message = cleanMsg;
-        }
-      }
-      if (Object.prototype.hasOwnProperty.call(rec, 'cause')) {
-        const sub = sanitizeUnknownCause(rec.cause, rawUrl, inProgress, memo);
+        const sub = sanitizeUnknownCause(val, rawUrl, inProgress, memo, depth + 1);
         if (sub.changed) {
           changed = true;
           if (sub.cyclic) {
-            dropCause = true;
+            droppedKeys.add(key);
           } else {
-            updates.cause = sub.value;
+            updates[key] = sub.value;
           }
-        }
-      }
-      if (Array.isArray(rec.errors)) {
-        const cleanErrors: unknown[] = [];
-        let errorsChanged = false;
-        for (const item of rec.errors) {
-          const sub = sanitizeUnknownCause(item, rawUrl, inProgress, memo);
-          if (sub.changed) errorsChanged = true;
-          if (!sub.cyclic) cleanErrors.push(sub.value);
-        }
-        if (errorsChanged) {
-          changed = true;
-          updates.errors = cleanErrors;
         }
       }
       if (!changed) {
@@ -399,8 +584,8 @@ function sanitizeUnknownCause(
         return res;
       }
       const next: Record<string, unknown> = { ...rec, ...updates };
-      if (dropCause) {
-        delete next.cause;
+      for (const key of droppedKeys) {
+        delete next[key];
       }
       const res: SanitizedResult = { value: next, changed: true };
       memo.set(cause, res);
@@ -420,18 +605,32 @@ function cloneSanitizedError(
   cleanErrors?: unknown[],
 ): Error {
   const opts = hasCause ? { cause: cleanCause } : undefined;
-  if (err instanceof AggregateError) {
+  const errName = err.name;
+  const isAggregate =
+    err instanceof AggregateError ||
+    (errName === 'AggregateError' && Array.isArray((err as unknown as { errors?: unknown }).errors));
+  if (isAggregate) {
     return new AggregateError(cleanErrors ?? [], cleanMessage, opts);
   }
-  if (err.constructor === TypeError) return new TypeError(cleanMessage, opts);
-  if (err.constructor === RangeError) return new RangeError(cleanMessage, opts);
-  if (err.constructor === URIError) return new URIError(cleanMessage, opts);
-  if (err.constructor === SyntaxError) return new SyntaxError(cleanMessage, opts);
-  if (err.constructor === ReferenceError) return new ReferenceError(cleanMessage, opts);
-  if (err.constructor === EvalError) return new EvalError(cleanMessage, opts);
-  if (err.constructor === Error) return new Error(cleanMessage, opts);
+  if (err instanceof Error) {
+    if (err.constructor === TypeError) return new TypeError(cleanMessage, opts);
+    if (err.constructor === RangeError) return new RangeError(cleanMessage, opts);
+    if (err.constructor === URIError) return new URIError(cleanMessage, opts);
+    if (err.constructor === SyntaxError) return new SyntaxError(cleanMessage, opts);
+    if (err.constructor === ReferenceError) return new ReferenceError(cleanMessage, opts);
+    if (err.constructor === EvalError) return new EvalError(cleanMessage, opts);
+    if (err.constructor === Error) return new Error(cleanMessage, opts);
+  } else if (Object.prototype.toString.call(err) === '[object Error]') {
+    if (errName === 'TypeError') return new TypeError(cleanMessage, opts);
+    if (errName === 'RangeError') return new RangeError(cleanMessage, opts);
+    if (errName === 'URIError') return new URIError(cleanMessage, opts);
+    if (errName === 'SyntaxError') return new SyntaxError(cleanMessage, opts);
+    if (errName === 'ReferenceError') return new ReferenceError(cleanMessage, opts);
+    if (errName === 'EvalError') return new EvalError(cleanMessage, opts);
+    if (errName === 'Error') return new Error(cleanMessage, opts);
+  }
   const fallback = new Error(cleanMessage, opts);
-  fallback.name = err.name;
+  fallback.name = errName;
   return fallback;
 }
 
@@ -440,20 +639,57 @@ function sanitizeErrorWithSeen(
   rawUrl: string,
   inProgress: Set<object>,
   memo: Map<object, SanitizedResult>,
+  depth = 0,
 ): Error {
   inProgress.add(err);
   try {
     const cleanMessage = redactMessageUrls(err.message, rawUrl);
     let changed = cleanMessage !== err.message;
 
+    const rawStack = typeof err.stack === 'string' ? err.stack : undefined;
+    const cleanStack = rawStack !== undefined ? redactMessageUrls(rawStack, rawUrl) : undefined;
+    if (cleanStack !== rawStack) {
+      changed = true;
+    }
+
     const rec = err as unknown as Record<string, unknown>;
+    const isAggregate = err instanceof AggregateError || (err.name === 'AggregateError' && Array.isArray(rec.errors));
+    const hasErrors = isAggregate || Array.isArray(rec.errors);
+
     const extraUpdates: Record<string, unknown> = {};
-    for (const key of ['input', 'url'] as const) {
-      if (Object.prototype.hasOwnProperty.call(rec, key)) {
-        const res = redactUrlOrValue(rec[key], rawUrl);
+    const droppedKeys = new Set<string>();
+    const ownKeys = new Set<string>(Object.keys(rec));
+    for (const special of ['input', 'url'] as const) {
+      if (Object.prototype.hasOwnProperty.call(rec, special)) {
+        ownKeys.add(special);
+      }
+    }
+    for (const key of ownKeys) {
+      if (
+        key === 'message' ||
+        key === 'name' ||
+        key === 'stack' ||
+        key === 'cause' ||
+        (hasErrors && key === 'errors')
+      ) {
+        continue;
+      }
+      const val = rec[key];
+      if ((key === 'input' || key === 'url') && (typeof val === 'string' || isUrlLike(val))) {
+        const res = redactUrlOrValue(val, rawUrl);
         if (res.changed) {
           changed = true;
           extraUpdates[key] = res.value;
+        }
+        continue;
+      }
+      const sub = sanitizeUnknownCause(val, rawUrl, inProgress, memo, depth + 1);
+      if (sub.changed) {
+        changed = true;
+        if (sub.cyclic) {
+          droppedKeys.add(key);
+        } else {
+          extraUpdates[key] = sub.value;
         }
       }
     }
@@ -462,7 +698,7 @@ function sanitizeErrorWithSeen(
     let hasCause = origHasCause;
     let cleanCause: unknown = undefined;
     if (origHasCause) {
-      const sub = sanitizeUnknownCause(err.cause, rawUrl, inProgress, memo);
+      const sub = sanitizeUnknownCause(err.cause, rawUrl, inProgress, memo, depth + 1);
       if (sub.changed) changed = true;
       if (sub.cyclic) {
         hasCause = false;
@@ -472,20 +708,19 @@ function sanitizeErrorWithSeen(
       }
     }
 
-    const hasErrors = err instanceof AggregateError || Array.isArray(rec.errors);
     let cleanErrors: unknown[] | undefined = undefined;
     if (hasErrors) {
       const rawErrors = Array.isArray(rec.errors) ? rec.errors : [];
       const nextErrors: unknown[] = [];
       let errorsChanged = false;
       for (const item of rawErrors) {
-        const sub = sanitizeUnknownCause(item, rawUrl, inProgress, memo);
+        const sub = sanitizeUnknownCause(item, rawUrl, inProgress, memo, depth + 1);
         if (sub.changed) errorsChanged = true;
         if (!sub.cyclic) nextErrors.push(sub.value);
       }
       if (errorsChanged) changed = true;
       cleanErrors = nextErrors;
-      if (!(err instanceof AggregateError) && errorsChanged) {
+      if (!isAggregate && errorsChanged) {
         extraUpdates.errors = cleanErrors;
       }
     }
@@ -496,21 +731,25 @@ function sanitizeErrorWithSeen(
     if (err.name && cleanErr.name !== err.name) {
       cleanErr.name = err.name;
     }
-    if (typeof err.stack === 'string') {
-      cleanErr.stack = redactMessageUrls(err.stack, rawUrl);
+    if (cleanStack !== undefined) {
+      cleanErr.stack = cleanStack;
     }
     const cleanRec = cleanErr as unknown as Record<string, unknown>;
-    for (const key of Object.keys(rec)) {
+    for (const key of ownKeys) {
       if (
         key === 'message' ||
         key === 'name' ||
         key === 'stack' ||
         key === 'cause' ||
-        (err instanceof AggregateError && key === 'errors')
+        (isAggregate && key === 'errors') ||
+        droppedKeys.has(key)
       ) {
         continue;
       }
       cleanRec[key] = key in extraUpdates ? extraUpdates[key] : rec[key];
+    }
+    if (!isAggregate && 'errors' in extraUpdates) {
+      cleanRec.errors = extraUpdates.errors;
     }
     return cleanErr;
   } finally {
@@ -519,7 +758,7 @@ function sanitizeErrorWithSeen(
 }
 
 function sanitizeTransportError(err: Error, rawUrl: string): Error {
-  return sanitizeErrorWithSeen(err, rawUrl, new Set<object>(), new Map<object, SanitizedResult>());
+  return sanitizeErrorWithSeen(err, rawUrl, new Set<object>(), new Map<object, SanitizedResult>(), 0);
 }
 
 /**
@@ -620,13 +859,13 @@ async function send<T>(
     if (err instanceof OpenWAError) {
       throw err;
     }
-    if (err instanceof Error && err.name === 'AbortError') {
+    if (isErrorLike(err) && err.name === 'AbortError') {
       throw new OpenWATimeoutError(timeoutMs);
     }
-    if (err instanceof Error) {
+    if (isErrorLike(err)) {
       throw sanitizeTransportError(err, url);
     }
-    throw err;
+    throw sanitizeUnknownCause(err, url, new Set<object>(), new Map<object, SanitizedResult>(), 0).value;
   } finally {
     clearTimeout(timer);
   }

@@ -278,4 +278,44 @@ class ConfigTest {
             () -> cleanClient.request(HttpMethod.GET, "/api/sessions", null, null, SuccessResult.class));
         assertSame(cleanConn, cleanErr.getCause());
     }
+
+    @Test
+    void transportSecurityExceptionIsWrappedRedactedAndDropsDirtyCause() {
+        String dirtyBase = "https://proxyuser:proxypass@api.example.com";
+        HttpTransport dirtySecTx = req -> {
+            throw new SecurityException("access denied for " + req.url() + " via socks5h://su:sp@proxy.local:1080/p?k=1");
+        };
+        OpenWAClient dirtyClient = new OpenWAClient(
+            ClientConfig.builder().baseUrl(dirtyBase).apiKey("owa_k1_x").transport(dirtySecTx).build());
+        OpenWAError dirtyErr = assertThrows(
+            OpenWAError.class,
+            () -> dirtyClient.request(HttpMethod.GET, "/api/sessions?token=topsecret#frag", null, null, SuccessResult.class));
+        for (String secret : new String[] {"proxyuser", "proxypass", "topsecret", "frag", "su:sp", "k=1"}) {
+            assertFalse(dirtyErr.getMessage().contains(secret), dirtyErr.getMessage());
+        }
+        assertTrue(dirtyErr.getMessage().contains("GET /api/sessions"), dirtyErr.getMessage());
+        assertTrue(dirtyErr.getMessage().contains("socks5h://proxy.local:1080/p"), dirtyErr.getMessage());
+        assertNull(dirtyErr.getCause());
+
+        // Clean outer SecurityException wrapping a dirty cause drops cause.
+        HttpTransport dirtyCauseSecTx = req -> {
+            throw new SecurityException("access denied", new SecurityException("denied https://u:p@h/a?k=secret"));
+        };
+        OpenWAClient dirtyCauseClient = new OpenWAClient(base().transport(dirtyCauseSecTx).build());
+        OpenWAError dirtyCauseErr = assertThrows(
+            OpenWAError.class,
+            () -> dirtyCauseClient.request(HttpMethod.GET, "/api/sessions", null, null, SuccessResult.class));
+        assertNull(dirtyCauseErr.getCause());
+
+        // Clean SecurityException preserves exact cause identity.
+        SecurityException cleanSec = new SecurityException("policy denied");
+        HttpTransport cleanSecTx = req -> {
+            throw cleanSec;
+        };
+        OpenWAClient cleanClient = new OpenWAClient(base().transport(cleanSecTx).build());
+        OpenWAError cleanErr = assertThrows(
+            OpenWAError.class,
+            () -> cleanClient.request(HttpMethod.GET, "/api/sessions", null, null, SuccessResult.class));
+        assertSame(cleanSec, cleanErr.getCause());
+    }
 }

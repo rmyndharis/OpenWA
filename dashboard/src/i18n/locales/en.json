@@ -189,7 +189,12 @@
       "post": "Post",
       "posted": "Status posted",
       "postFailed": "Could not post the status",
-      "imageFile": "Status image"
+      "imageFile": "Status image",
+      "manualRecipientPlaceholder": "Phone number or JID (e.g. +628123456789)",
+      "manualRecipientsEmpty": "Add at least one phone number or JID.",
+      "invalidRecipient": "Enter a valid phone number with country code or WhatsApp ID (@c.us, @s.whatsapp.net, or @lid).",
+      "addRecipient": "Add",
+      "removeRecipient": "Remove {{recipient}}"
     },
     "channels": {
       "notSupported": "Channels are not supported on the Baileys engine.",
@@ -504,6 +509,12 @@
       "teardownPendingTitle": "Session Starting",
       "teardownPending": "A credential teardown for this session is still settling. Wait a moment and try again.",
       "errorTitle": "Start Failed"
+    },
+    "relink": {
+      "title": "Relink Session on This Node",
+      "message": "Stored credentials for session <strong>\"{{name}}\"</strong> are on another node.",
+      "warning": "Relinking starts a fresh pairing on this node and requires scanning a new QR code or entering a pairing code.",
+      "confirm": "Relink Session"
     },
     "qr": {
       "title": "Scan QR Code",
@@ -1081,7 +1092,8 @@
       },
       "progress": "Sent {{sent}} of {{total}} · {{failed}} failed · {{pending}} pending",
       "cancel": "Cancel Batch",
-      "cancelling": "Cancelling..."
+      "cancelling": "Cancelling...",
+      "progressUnavailable": "Live progress polling requires the messages:read permission."
     },
     "uncertainLabel": "Outcome Uncertain",
     "sendUncertain": "Outcome uncertain. Check the chat before resending."

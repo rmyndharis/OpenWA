@@ -1132,7 +1132,17 @@ export class BaileysMessaging {
         'the call link',
       );
     } catch (err) {
-      throw err instanceof EngineTransportError ? new Error(err.message) : err;
+      if (err instanceof EngineTransportError) {
+        throw new Error(err.message, { cause: err });
+      }
+      const code = refusedStatusCode(err);
+      if (code === 429) {
+        throw new EngineThrottledError(`Creating the call link was rate-limited by WhatsApp (code ${code})`);
+      }
+      if (code !== undefined && code >= 400 && code < 500 && code !== 408) {
+        throw new EngineRefusedError(`Creating the call link was refused by WhatsApp (code ${code})`);
+      }
+      throw err;
     }
     if (!token) {
       // A prefix with nothing after it is a dead link that looks like a real one — the caller would

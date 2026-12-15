@@ -138,6 +138,7 @@ export class BaileysAdapter implements IWhatsAppEngine {
       },
       // The lifecycle delegate is built below: the read runs long after, when a deletion is dated.
       chatIds => this.lifecycle.readStoredRows(chatIds),
+      () => this.accountClears,
     );
     // Constructed before messaging: the messaging delegate's own-send echo maps through
     // events.mapMessage (and the lifecycle delegate clears that same live-call cache on teardown).

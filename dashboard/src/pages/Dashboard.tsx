@@ -1,4 +1,4 @@
-import { Suspense } from 'react';
+import { Suspense, useRef, useState } from 'react';
 import { lazyWithRetry as lazy } from '../utils/lazyWithRetry';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -48,6 +48,8 @@ export function Dashboard() {
   const { data: webhooks } = useWebhooksQuery(canReadWebhooks);
   const { data: overview } = useStatsOverviewQuery(canReadStats);
   const stopMutation = useStopSessionMutation();
+  const [stoppingIds, setStoppingIds] = useState<ReadonlySet<string>>(new Set());
+  const stoppingIdsRef = useRef(new Set<string>());
   const unavailable = '—';
   const messagesToday = overview ? overview.messages.today.sent + overview.messages.today.received : unavailable;
   const totalMessages = overview ? overview.messages.sent + overview.messages.received : unavailable;
@@ -66,10 +68,20 @@ export function Dashboard() {
   const webhookCount = !canReadWebhooks || !webhooks ? unavailable : webhooks.length;
 
   const handleDisconnect = async (id: string) => {
+    if (stoppingIdsRef.current.has(id)) return;
+    stoppingIdsRef.current.add(id);
+    setStoppingIds(current => new Set(current).add(id));
     try {
       await stopMutation.mutateAsync(id);
     } catch (err) {
       toast.error(t('dashboard.disconnectFailed'), err instanceof Error ? err.message : undefined);
+    } finally {
+      stoppingIdsRef.current.delete(id);
+      setStoppingIds(current => {
+        const next = new Set(current);
+        next.delete(id);
+        return next;
+      });
     }
   };
 
@@ -185,7 +197,12 @@ export function Dashboard() {
                   </button>
                   {/* Stopping a session is an operator write; a read-only key would only collect a 403. */}
                   {canWrite && isSessionStarted(session) && (
-                    <button className="btn-sm danger" onClick={() => handleDisconnect(session.id)}>
+                    <button
+                      className="btn-sm danger"
+                      onClick={() => void handleDisconnect(session.id)}
+                      disabled={stoppingIds.has(session.id)}
+                    >
+                      {stoppingIds.has(session.id) && <Loader2 size={14} className="animate-spin" />}
                       {t('dashboard.disconnect')}
                     </button>
                   )}
