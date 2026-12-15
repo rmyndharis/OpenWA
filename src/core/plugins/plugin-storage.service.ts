@@ -2399,6 +2399,24 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
         checkBudget(estimatedBytes);
         continue;
       }
+      if (types.isBigIntObject(obj)) {
+        throw new TypeError('Do not know how to serialize a BigInt');
+      }
+      if (types.isStringObject(obj)) {
+        estimatedBytes += String.prototype.valueOf.call(obj).length + 2;
+        checkBudget(estimatedBytes);
+        continue;
+      }
+      if (types.isNumberObject(obj)) {
+        estimatedBytes += Number.isFinite(Number.prototype.valueOf.call(obj)) ? 1 : 4;
+        checkBudget(estimatedBytes);
+        continue;
+      }
+      if (types.isBooleanObject(obj)) {
+        estimatedBytes += Boolean.prototype.valueOf.call(obj) ? 4 : 5;
+        checkBudget(estimatedBytes);
+        continue;
+      }
 
       if (Array.isArray(obj)) {
         const len = obj.length;

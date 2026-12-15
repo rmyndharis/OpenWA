@@ -5829,5 +5829,42 @@ describe('capability cancellation, unsettled zombie cap, idle liveness, and orig
       expect(onHookSubscribe).toHaveBeenCalledWith('[non-string worker value]', undefined);
       expect(onWebhookSubscribe).toHaveBeenCalledWith('[non-string worker value]');
     });
+
+    it('fails fast on webhook, search, healthCheck, load, runLifecycle, and sendConfigChange once terminate() starts', async () => {
+      const ch = new FakeChannel();
+      const host = new PluginWorkerHost(ch);
+      // terminate() sets terminated=true immediately; FakeChannel does not emit exit automatically,
+      // reproducing the async teardown window before worker exit arrives.
+      await host.terminate();
+
+      const beforeSent = ch.sent.length;
+      await expect(
+        host.dispatchWebhook({
+          instanceId: 'inst-1',
+          route: '/hook',
+          method: 'POST',
+          headers: {},
+          query: {},
+          body: '{}',
+          rawBody: '{}',
+          verified: true,
+          deliveryId: 'd1',
+          timeoutMs: 5000,
+        }),
+      ).resolves.toEqual({ ok: false, status: 502 });
+      await expect(host.dispatchSearch({ query: { q: 'hi' }, timeoutMs: 5000 })).resolves.toEqual({
+        ok: false,
+        error: 'plugin worker is no longer running',
+      });
+      await expect(host.healthCheck(5000)).resolves.toEqual({
+        healthy: false,
+        message: 'plugin worker is no longer running',
+      });
+      await expect(host.load('/plugin/index.js', undefined, 5000)).rejects.toThrow(/no longer running/);
+      await expect(host.runLifecycle('onEnable', 5000)).rejects.toThrow(/no longer running/);
+      host.sendConfigChange({ a: 1 });
+
+      expect(ch.sent.length).toBe(beforeSent);
+    });
   });
 });
