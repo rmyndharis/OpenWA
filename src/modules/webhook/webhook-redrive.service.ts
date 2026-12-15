@@ -22,6 +22,7 @@ export const MAX_WEBHOOK_REDRIVE_LIMIT = 500;
  * limit of them, without opening a socket per row.
  */
 const REDRIVE_CONCURRENCY = 4;
+const MAX_HELD_SKIPS = MAX_WEBHOOK_REDRIVE_LIMIT;
 
 /**
  * PostgreSQL 12-18 portable POSIX ARE matching a JSON array of plain event-name strings with exact
@@ -190,36 +191,87 @@ export class WebhookRedriveService implements OnModuleDestroy {
         },
       );
     const limit = Math.min(Math.max(1, request.limit ?? DEFAULT_WEBHOOK_REDRIVE_LIMIT), MAX_WEBHOOK_REDRIVE_LIMIT);
-    // A call still queued when shutdown starts reads no rows (or their payloads); it only counts them.
-    const rows = this.stop.signal.aborted
-      ? []
-      : await query
-          .clone()
-          // The payload is not selected here: a batch holds up to MAX_WEBHOOK_REDRIVE_LIMIT rows but runs
-          // REDRIVE_CONCURRENCY replays at a time, so each body is read as its own replay starts.
-          // Failed replays move behind rows with fewer attempts, so a bad receiver cannot pin a batch.
-          .orderBy('failure.attempts', 'ASC')
-          .addOrderBy('failure.createdAt', 'ASC')
-          .addOrderBy('failure.id', 'ASC')
-          .take(limit)
-          .getMany();
+    let budget = limit;
+    let cursor: WebhookDeliveryFailure | undefined;
+    const skippedHeldIds = new Set<string>();
+    const nonHeldVisitedIds = new Set<string>();
+    const createdAtCol = this.failureRepository.metadata?.findColumnWithPropertyName('createdAt');
+    const prepareCreatedAt = (value: Date): unknown =>
+      createdAtCol && typeof this.failureRepository.manager?.connection?.driver?.preparePersistentValue === 'function'
+        ? this.failureRepository.manager.connection.driver.preparePersistentValue(value, createdAtCol)
+        : value;
 
-    if (rows.length > 0) {
+    // Walk past held rows using a bounded keyset cursor on (attempts, createdAt, id) without mutating them,
+    // so unheld rows behind held ones still get redriven. A call still queued when shutdown starts reads no rows.
+    while (!this.stop.signal.aborted && budget > 0 && skippedHeldIds.size < MAX_HELD_SKIPS) {
+      const pageTake = budget;
+      const pageQuery = query.clone();
+      if (cursor) {
+        const cursorPos = this.failureRepository
+          .createQueryBuilder('c')
+          .select(['c.attempts', 'c.createdAt', 'c.id'])
+          .where('c.id = :cursorId');
+        const cursorExists = this.failureRepository.createQueryBuilder('c').select('1').where('c.id = :cursorId');
+        pageQuery.andWhere(
+          `((failure.attempts, failure.createdAt, failure.id) > (${cursorPos.getQuery()})` +
+            ` OR (NOT EXISTS (${cursorExists.getQuery()})` +
+            ` AND (failure.attempts > :cursorAttempts` +
+            ` OR (failure.attempts = :cursorAttempts AND failure.createdAt > :cursorCreatedAt)` +
+            ` OR (failure.attempts = :cursorAttempts AND failure.createdAt = :cursorCreatedAt AND failure.id > :cursorId))))`,
+          {
+            cursorId: cursor.id,
+            cursorAttempts: cursor.attempts,
+            cursorCreatedAt: prepareCreatedAt(cursor.createdAt),
+          },
+        );
+      }
+      const excludedIds = [...skippedHeldIds, ...nonHeldVisitedIds];
+      if (excludedIds.length > 0) {
+        pageQuery.andWhere('failure.id NOT IN (:...excludedIds)', { excludedIds });
+      }
+      const rows = await pageQuery
+        // The payload is not selected here: a batch holds up to MAX_WEBHOOK_REDRIVE_LIMIT rows but runs
+        // REDRIVE_CONCURRENCY replays at a time, so each body is read as its own replay starts.
+        // Failed replays move behind rows with fewer attempts, so a bad receiver cannot pin a batch.
+        .orderBy('failure.attempts', 'ASC')
+        .addOrderBy('failure.createdAt', 'ASC')
+        .addOrderBy('failure.id', 'ASC')
+        .take(pageTake)
+        .getMany();
+      if (rows.length === 0) break;
+
       const webhookIds = [...new Set(rows.map(r => r.webhookId))];
       const webhooks = new Map(
         (await this.webhookRepository.find({ where: { id: In(webhookIds) } })).map(w => [w.id, w] as const),
       );
+      const pageHeldIds = new Set<string>();
       const queue = [...rows];
       const worker = async (): Promise<void> => {
         for (let row = queue.shift(); row && !this.stop.signal.aborted; row = queue.shift()) {
-          await this.redriveRow(row, webhooks.get(row.webhookId) ?? null, result);
+          const outcome = await this.redriveRow(row, webhooks.get(row.webhookId) ?? null, result);
+          if (outcome === 'held') {
+            pageHeldIds.add(row.id);
+            skippedHeldIds.add(row.id);
+          } else if (outcome === 'processed') {
+            budget--;
+            nonHeldVisitedIds.add(row.id);
+          }
         }
       };
       await Promise.all(Array.from({ length: Math.min(REDRIVE_CONCURRENCY, rows.length) }, worker));
+
+      if (pageHeldIds.size === 0 || rows.length < pageTake || budget <= 0) break;
+      for (const row of rows) {
+        if (pageHeldIds.has(row.id)) cursor = row;
+      }
     }
 
     result.redriven = result.delivered + result.enqueued;
-    result.remaining = await query.clone().getCount();
+    const remainingQuery = query.clone();
+    if (skippedHeldIds.size > 0) {
+      remainingQuery.andWhere('failure.id NOT IN (:...skippedHeldIds)', { skippedHeldIds: [...skippedHeldIds] });
+    }
+    result.remaining = await remainingQuery.getCount();
     return result;
   }
 
@@ -227,19 +279,19 @@ export class WebhookRedriveService implements OnModuleDestroy {
     row: WebhookDeliveryFailure,
     webhook: Webhook | null,
     result: WebhookRedriveResult,
-  ): Promise<void> {
+  ): Promise<'held' | 'aborted' | 'processed'> {
     // The row's own session must still own the webhook: a row is never replayed into another session.
     if (!webhook || webhook.sessionId !== row.sessionId || !isDeliverableWebhook(webhook, row.event)) {
       result.skipped++;
-      return;
+      return 'processed';
     }
     try {
       const payload = await this.readPayload(row.id);
-      if (payload === undefined) return;
+      if (payload === undefined) return 'aborted';
       if (payload === null) {
         // The row was removed, or lost its copy, between the batch and this replay.
         result.skipped++;
-        return;
+        return 'processed';
       }
       if (
         row.idempotencyKey &&
@@ -250,7 +302,7 @@ export class WebhookRedriveService implements OnModuleDestroy {
         })
       ) {
         result.skipped++;
-        return;
+        return 'held';
       }
       const outcome = await this.delivery.redeliver(webhook, row.sessionId, row.event, row.idempotencyKey, payload, {
         singleAttempt: true,
@@ -277,6 +329,7 @@ export class WebhookRedriveService implements OnModuleDestroy {
       });
       await this.bumpAttempts(row);
     }
+    return 'processed';
   }
 
   /**

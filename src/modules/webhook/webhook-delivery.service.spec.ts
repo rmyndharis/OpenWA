@@ -3365,7 +3365,7 @@ describe('WebhookDeliveryService', () => {
       it.each([
         ['what the row holds', rewritten, rewritten],
         ['none once the message was taken back', null, undefined],
-        ['its own copy when the row cannot be read', new Error('connection terminated'), message],
+        ['none when the row cannot be read', new Error('connection terminated'), undefined],
       ])('keeps %s on the terminal failure row', async (_label, row, kept) => {
         (configService.get as jest.Mock).mockImplementation(<T>(key: string, def?: T) =>
           key === 'webhook.failurePayloadRetentionHours' ? 24 : key === 'webhook.retryDelay' ? 100 : def,
@@ -4965,8 +4965,11 @@ describe('WebhookDeliveryService', () => {
     let wh: Webhook;
     let failuresRepo: Repository<WebhookDeliveryFailure>;
 
+    let failurePayloadRetentionHours: number;
+
     beforeEach(async () => {
       mockFetch.mockReset();
+      failurePayloadRetentionHours = 24;
       ds = await new DataSource({
         type: 'better-sqlite3',
         database: ':memory:',
@@ -4993,7 +4996,7 @@ describe('WebhookDeliveryService', () => {
           if (key === 'webhook.maxPending') return 100 as unknown as T;
           if (key === 'webhook.maxPayloadBytes') return (1024 * 1024) as unknown as T;
           if (key === 'webhook.mediaInlineMaxBytes') return (256 * 1024) as unknown as T;
-          if (key === 'webhook.failurePayloadRetentionHours') return 24 as unknown as T;
+          if (key === 'webhook.failurePayloadRetentionHours') return failurePayloadRetentionHours as unknown as T;
           return def as T;
         }),
       };
@@ -5140,7 +5143,39 @@ describe('WebhookDeliveryService', () => {
       expect(row.payload).toBeNull();
     });
 
-    it('withholds payload on recordReplayExhaustion when held, closed, unread, or lost-null, and uses rewritten payload when edited', async () => {
+    it('withholds failure payload in deliverWebhook when outbox read is unread even without a local hold', async () => {
+      const msgId = 'm-unread-no-hold';
+      const key = `msg_${wh.sessionId}_${msgId}_${wh.id}`;
+      await realOutbox.open({
+        webhookId: wh.id,
+        sessionId: wh.sessionId,
+        event: 'message.received',
+        idempotencyKey: key,
+        deliveryId: 'del-unread-no-hold',
+        payload: { id: msgId, body: 'sensitive body' },
+      });
+      jest.spyOn(realOutbox, 'currentMessagePayload').mockRejectedValue(new Error('db busy'));
+      mockFetch.mockResolvedValue({ ok: false, status: 503, statusText: 'Service Unavailable' });
+
+      const outcome = await delivery.redeliver(
+        wh,
+        wh.sessionId,
+        'message.received',
+        key,
+        { id: msgId, body: 'sensitive body' },
+        { singleAttempt: true },
+      );
+
+      expect(outcome).toBe('failed');
+      const row = await failuresRepo
+        .createQueryBuilder('f')
+        .addSelect('f.payload')
+        .where('f.idempotencyKey = :key', { key })
+        .getOneOrFail();
+      expect(row.payload).toBeNull();
+    });
+
+    it('defers exhaustion on held or unread messages, skips closed rows without metrics, and preserves lost/edited payload semantics', async () => {
       const makeRow = (msgId: string, body: string) => ({
         id: `ob-${msgId}`,
         webhookId: wh.id,
@@ -5151,19 +5186,30 @@ describe('WebhookDeliveryService', () => {
         attempts: 5,
       });
 
-      // 1. Held message: withholds payload for both new and existing terminal failure rows.
+      // 1. Held message: returns false so reconciler keeps the outbox row open until the hold clears.
       const heldRow = makeRow('m-exh-held', 'secret held');
+      await realOutbox.open({
+        webhookId: wh.id,
+        sessionId: wh.sessionId,
+        event: 'message.received',
+        idempotencyKey: heldRow.idempotencyKey,
+        deliveryId: 'del-exh-held',
+        payload: heldRow.payload,
+      });
       realOutbox.holdMessage(wh.sessionId, 'm-exh-held', 'revoke');
+      expect(await delivery.recordReplayExhaustion(heldRow, wh.url)).toBe(false);
+      expect(await failuresRepo.count({ where: { idempotencyKey: heldRow.idempotencyKey } })).toBe(0);
+      // Once the hold clears with the row still open, exhaustion records the failure with payload intact.
+      realOutbox.holdMessage(wh.sessionId, 'm-exh-held', false);
       expect(await delivery.recordReplayExhaustion(heldRow, wh.url)).toBe(true);
-      expect(await delivery.recordReplayExhaustion(heldRow, wh.url)).toBe(true);
-      const heldFailure = await failuresRepo
+      const unheldFailure = await failuresRepo
         .createQueryBuilder('f')
         .addSelect('f.payload')
         .where('f.idempotencyKey = :key', { key: heldRow.idempotencyKey })
         .getOneOrFail();
-      expect(heldFailure.payload).toBeNull();
+      expect(unheldFailure.payload).toEqual(heldRow.payload);
 
-      // 2. Closed (revoked) outbox row: withholds payload.
+      // 2. Closed (delivered or revoked) outbox row: returns true with no failure row and no metric increment.
       const closedRow = makeRow('m-exh-closed', 'secret revoked');
       await realOutbox.open({
         webhookId: wh.id,
@@ -5174,26 +5220,18 @@ describe('WebhookDeliveryService', () => {
         payload: closedRow.payload,
       });
       await realOutbox.close(wh.id, closedRow.idempotencyKey, 'dispatched', 'message.received');
+      const failuresBeforeClosed = getWebhookDeliveryFailuresTotal();
       expect(await delivery.recordReplayExhaustion(closedRow, wh.url)).toBe(true);
-      const closedFailure = await failuresRepo
-        .createQueryBuilder('f')
-        .addSelect('f.payload')
-        .where('f.idempotencyKey = :key', { key: closedRow.idempotencyKey })
-        .getOneOrFail();
-      expect(closedFailure.payload).toBeNull();
+      expect(await failuresRepo.count({ where: { idempotencyKey: closedRow.idempotencyKey } })).toBe(0);
+      expect(getWebhookDeliveryFailuresTotal()).toBe(failuresBeforeClosed);
 
-      // 3. Unread outbox row (DB error): withholds payload.
+      // 3. Unread outbox row (DB error): returns false without writing a payload-less failure row.
       const unreadRow = makeRow('m-exh-unread', 'secret unread');
       jest.spyOn(realOutbox, 'currentMessagePayload').mockRejectedValueOnce(new Error('db busy'));
-      expect(await delivery.recordReplayExhaustion(unreadRow, wh.url)).toBe(true);
-      const unreadFailure = await failuresRepo
-        .createQueryBuilder('f')
-        .addSelect('f.payload')
-        .where('f.idempotencyKey = :key', { key: unreadRow.idempotencyKey })
-        .getOneOrFail();
-      expect(unreadFailure.payload).toBeNull();
+      expect(await delivery.recordReplayExhaustion(unreadRow, wh.url)).toBe(false);
+      expect(await failuresRepo.count({ where: { idempotencyKey: unreadRow.idempotencyKey } })).toBe(0);
 
-      // 4. Lost copy with unwrittenCopy === null: withholds payload.
+      // 4. Lost copy with unwrittenCopy === null: records failure row with null payload.
       const lostRow = makeRow('m-exh-lost', 'secret lost');
       jest.spyOn(realOutbox, 'currentMessagePayload').mockResolvedValueOnce('lost');
       jest.spyOn(realOutbox, 'unwrittenCopy').mockReturnValueOnce(null);
@@ -5222,6 +5260,44 @@ describe('WebhookDeliveryService', () => {
         .where('f.idempotencyKey = :key', { key: editedRow.idempotencyKey })
         .getOneOrFail();
       expect(editedFailure.payload).toEqual({ id: 'm-exh-edited', body: 'edited text', edited: true });
+    });
+
+    it('inspects held, unread, and closed outbox state on recordReplayExhaustion even when payload retention is off', async () => {
+      failurePayloadRetentionHours = 0;
+      const makeRow = (msgId: string, body: string) => ({
+        id: `ob-${msgId}`,
+        webhookId: wh.id,
+        sessionId: wh.sessionId,
+        event: 'message.received',
+        idempotencyKey: `msg_${wh.sessionId}_${msgId}_${wh.id}`,
+        payload: { id: msgId, body },
+        attempts: 5,
+      });
+
+      const heldRow = makeRow('m-noret-held', 'held');
+      realOutbox.holdMessage(wh.sessionId, 'm-noret-held', 'revoke');
+      expect(await delivery.recordReplayExhaustion(heldRow, wh.url)).toBe(false);
+      expect(await failuresRepo.count({ where: { idempotencyKey: heldRow.idempotencyKey } })).toBe(0);
+
+      const unreadRow = makeRow('m-noret-unread', 'unread');
+      jest.spyOn(realOutbox, 'currentMessagePayload').mockRejectedValueOnce(new Error('db busy'));
+      expect(await delivery.recordReplayExhaustion(unreadRow, wh.url)).toBe(false);
+      expect(await failuresRepo.count({ where: { idempotencyKey: unreadRow.idempotencyKey } })).toBe(0);
+
+      const closedRow = makeRow('m-noret-closed', 'closed');
+      await realOutbox.open({
+        webhookId: wh.id,
+        sessionId: wh.sessionId,
+        event: 'message.received',
+        idempotencyKey: closedRow.idempotencyKey,
+        deliveryId: 'del-noret-closed',
+        payload: closedRow.payload,
+      });
+      await realOutbox.close(wh.id, closedRow.idempotencyKey, 'dispatched', 'message.received');
+      const failuresBefore = getWebhookDeliveryFailuresTotal();
+      expect(await delivery.recordReplayExhaustion(closedRow, wh.url)).toBe(true);
+      expect(await failuresRepo.count({ where: { idempotencyKey: closedRow.idempotencyKey } })).toBe(0);
+      expect(getWebhookDeliveryFailuresTotal()).toBe(failuresBefore);
     });
   });
 });

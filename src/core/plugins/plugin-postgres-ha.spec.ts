@@ -1,4 +1,4 @@
-import { InternalServerErrorException } from '@nestjs/common';
+import { BadRequestException, InternalServerErrorException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ModuleRef } from '@nestjs/core';
 import AdmZip from 'adm-zip';
@@ -3773,6 +3773,102 @@ describe('PluginLoaderService remote HA reconciliation and durable lifecycle', (
     expect(second).toBeDefined();
     expect(second?.updatedAt).toEqual(new Date('2026-01-02T00:00:00.000Z'));
 
+    storage.onModuleDestroy();
+  });
+
+  it('rethrows callback errors verbatim from patchPluginConfigDurable and patchPluginSessionConfigEntryDurable without logging or re-running fallback', async () => {
+    const pg = createFakePostgresMainDataSource();
+    const cfg = {
+      get: (key: string) =>
+        key === 'dataDir' ? dataDir : key === 'plugins.dir' ? path.join(dataDir, 'plugins') : undefined,
+    } as unknown as ConfigService;
+
+    pg.registryRows.set('cb-err', {
+      pluginId: 'cb-err',
+      entryJson: JSON.stringify(
+        makeEntry('cb-err', {
+          config: { baseUrl: 'https://a.example', apiKey: 'SECRET' },
+          sessionConfig: { 'sess-1': { apiKey: 'SESS-SECRET' } },
+        }),
+      ),
+      updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+    });
+
+    const storage = new PluginStorageService(cfg, pg.dataSource);
+    await storage.onModuleInit();
+
+    const errorSpy = jest.spyOn(LoggerService.prototype, 'error').mockImplementation(() => undefined);
+    try {
+      for (const mustPersist of [true, false]) {
+        const configErr = new BadRequestException('Invalid secret field');
+        const configCb = jest.fn(() => {
+          throw configErr;
+        });
+        await expect(storage.patchPluginConfigDurable('cb-err', configCb, { mustPersist })).rejects.toBe(configErr);
+        expect(configCb).toHaveBeenCalledTimes(1);
+
+        const sessionErr = new BadRequestException('Invalid session secret field');
+        const sessionCb = jest.fn(() => {
+          throw sessionErr;
+        });
+        await expect(
+          storage.patchPluginSessionConfigEntryDurable('cb-err', 'sess-1', sessionCb, { mustPersist }),
+        ).rejects.toBe(sessionErr);
+        expect(sessionCb).toHaveBeenCalledTimes(1);
+      }
+
+      expect(errorSpy).not.toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        expect.objectContaining({ action: 'registry_save_failed' }),
+      );
+      expect(storage.getPluginEntry('cb-err')?.config).toEqual({ baseUrl: 'https://a.example', apiKey: 'SECRET' });
+      expect(storage.getPluginEntry('cb-err')?.sessionConfig).toEqual({ 'sess-1': { apiKey: 'SESS-SECRET' } });
+    } finally {
+      errorSpy.mockRestore();
+      storage.onModuleDestroy();
+    }
+  });
+
+  it('does not wipe in-memory sessionConfig when setPluginSessionConfigDurable returns undefined without running the callback', async () => {
+    const pg = createFakePostgresMainDataSource();
+    const cfg = {
+      get: (key: string) =>
+        key === 'dataDir' ? dataDir : key === 'plugins.dir' ? path.join(dataDir, 'plugins') : undefined,
+    } as unknown as ConfigService;
+
+    const manifest = {
+      id: 'missing-row-guard',
+      name: 'Missing Row Guard',
+      version: '1.0.0',
+      type: PluginType.EXTENSION,
+      main: 'index.js',
+      permissions: [],
+      sessionScoped: true,
+      configSchema: {
+        type: 'object' as const,
+        properties: {
+          model: { type: 'string' as const, title: 'Model' },
+        },
+      },
+    };
+
+    const storage = new PluginStorageService(cfg, pg.dataSource);
+    const loader = new PluginLoaderService(cfg, new HookManager(), storage, {} as unknown as ModuleRef);
+    await storage.onModuleInit();
+    loader.registerBuiltInPlugin(manifest, {});
+    await storage.flushRegistryWrites();
+
+    await loader.setPluginSessionConfigDurable('missing-row-guard', 'sess-1', { model: 'v1' }, { mustPersist: true });
+    expect(loader.getPlugin('missing-row-guard')?.sessionConfig).toEqual({ 'sess-1': { model: 'v1' } });
+
+    // Remove the row from PostgreSQL so best-effort patchPluginSessionConfigEntryDurable returns undefined without calling the callback.
+    pg.registryRows.delete('missing-row-guard');
+    await loader.setPluginSessionConfigDurable('missing-row-guard', 'sess-1', { model: 'v2' }, { mustPersist: false });
+
+    expect(loader.getPlugin('missing-row-guard')?.sessionConfig).toEqual({ 'sess-1': { model: 'v1' } });
+
+    await loader.onModuleDestroy();
     storage.onModuleDestroy();
   });
 });

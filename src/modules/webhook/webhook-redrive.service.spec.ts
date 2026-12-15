@@ -246,7 +246,7 @@ describe('WebhookRedriveService', () => {
       enqueued: 0,
       failed: 0,
       skipped: 1,
-      remaining: 1,
+      remaining: 0,
     });
     expect(delivery.isMessageHeld).toHaveBeenCalledWith(heldKey, primary.id, {
       sessionId: primary.sessionId,
@@ -256,6 +256,101 @@ describe('WebhookRedriveService', () => {
     expect(delivery.redeliver).toHaveBeenCalledTimes(1);
     expect(delivery.redeliver.mock.calls[0][3]).toBe(normalRow.idempotencyKey);
     expect((await failures.findOneByOrFail({ id: heldRow.id })).attempts).toBe(3);
+  });
+
+  it('walks past multiple held rows to redrive unheld rows behind them and lets drain loops terminate cleanly', async () => {
+    const baseTime = Date.now() - 120_000;
+    const heldKeys = new Set<string>();
+    const heldIds: string[] = [];
+    for (let i = 0; i < 5; i++) {
+      const key = `msg_${primary.sessionId}_m-held-${i}_${primary.id}`;
+      heldKeys.add(key);
+      const row = await addFailure({
+        idempotencyKey: key,
+        attempts: 1,
+        createdAt: new Date(baseTime + i * 1000),
+        payload: { id: `m-held-${i}`, body: 'held' },
+      });
+      heldIds.push(row.id);
+    }
+    const unheldRows = [];
+    for (let i = 0; i < 3; i++) {
+      unheldRows.push(
+        await addFailure({
+          attempts: 1,
+          createdAt: new Date(baseTime + (5 + i) * 1000),
+          payload: { id: `m-ok-${i}`, body: 'ok' },
+        }),
+      );
+    }
+    delivery.isMessageHeld.mockImplementation(key => heldKeys.has(key));
+
+    // Drain loop with limit: 2 must deliver all 3 unheld rows behind the 5 held rows and stop at remaining: 0.
+    let iterations = 0;
+    let remaining = 1;
+    let totalDelivered = 0;
+    while (remaining > 0 && iterations < 5) {
+      iterations++;
+      const res = await service.redrive({ limit: 2 });
+      totalDelivered += res.delivered;
+      remaining = res.remaining;
+    }
+
+    expect(iterations).toBe(2);
+    expect(remaining).toBe(0);
+    expect(totalDelivered).toBe(3);
+    expect(delivery.redeliver.mock.calls.map(call => call[3])).toEqual(unheldRows.map(r => r.idempotencyKey));
+    for (const id of heldIds) {
+      expect((await failures.findOneByOrFail({ id })).attempts).toBe(1);
+    }
+  });
+
+  it('breaks keyset ties on (attempts, createdAt, id) across held and unheld rows and handles concurrent cursor deletion', async () => {
+    const sameTime = new Date(Date.now() - 90_000);
+    const held1Key = `msg_${primary.sessionId}_tie-1_${primary.id}`;
+    const held2Key = `msg_${primary.sessionId}_tie-2_${primary.id}`;
+    const held1 = await addFailure({
+      id: '00000000-0000-4000-8000-000000000001',
+      idempotencyKey: held1Key,
+      attempts: 2,
+      createdAt: sameTime,
+      payload: { id: 'tie-1' },
+    });
+    const held2 = await addFailure({
+      id: '00000000-0000-4000-8000-000000000002',
+      idempotencyKey: held2Key,
+      attempts: 2,
+      createdAt: sameTime,
+      payload: { id: 'tie-2' },
+    });
+    const unheld = await addFailure({
+      id: '00000000-0000-4000-8000-000000000003',
+      attempts: 2,
+      createdAt: sameTime,
+      payload: { id: 'tie-3' },
+    });
+    delivery.isMessageHeld.mockImplementation(key => {
+      if (key === held1Key) {
+        // Delete the cursor row concurrently right after it is skipped to exercise the NOT EXISTS fallback.
+        void failures.delete({ id: held1.id });
+        return true;
+      }
+      return key === held2Key;
+    });
+
+    const res = await service.redrive({ limit: 1 });
+
+    expect(res).toEqual({
+      redriven: 1,
+      delivered: 1,
+      enqueued: 0,
+      failed: 0,
+      skipped: 2,
+      remaining: 0,
+    });
+    expect(delivery.redeliver).toHaveBeenCalledTimes(1);
+    expect(delivery.redeliver.mock.calls[0][3]).toBe(unheld.idempotencyKey);
+    expect((await failures.findOneByOrFail({ id: held2.id })).attempts).toBe(2);
   });
 
   it('selects eligible subscriptions before the batch limit, past more than 100 old unavailable rows', async () => {
