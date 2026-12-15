@@ -19,7 +19,7 @@ export function buildIngressUrls(
   instanceId: string,
   routes: string[],
 ): IngressUrl[] {
-  const base = (baseUrl ?? '').replace(/\/+$/, '');
+  const base = (baseUrl ?? '').trim().replace(/\/+$/, '');
   return routes.map(route => ({
     route,
     url: `${base}/api/ingress/${pluginId}/${instanceId}/${encodeURIComponent(route)}`,

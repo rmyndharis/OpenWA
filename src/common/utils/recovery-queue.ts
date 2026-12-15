@@ -1,4 +1,5 @@
 import { ReaderUnavailableError } from '../../database/sqlite-reader';
+import { MAX_TIMER_MS } from '../services/shutdown-budget';
 import { isCanceledStatement, isDeadlock, isTransientDbError } from './db-errors';
 import type { RecoveryJournal } from './recovery-journal';
 
@@ -424,11 +425,16 @@ export class RecoveryQueue {
     clearTimeout(this.timer);
     this.timer = undefined;
     if (this.entries(fresh).length) {
+      const waitMs = Number.isFinite(budgetMs)
+        ? Math.min(Math.max(0, Math.floor(budgetMs)), MAX_TIMER_MS)
+        : budgetMs === Number.POSITIVE_INFINITY
+          ? MAX_TIMER_MS
+          : 0;
       let timer: ReturnType<typeof setTimeout> | undefined;
       await Promise.race([
         (this.running ?? Promise.resolve()).then(() => this.pass(true, fresh)),
         new Promise<void>(resolve => {
-          timer = setTimeout(resolve, budgetMs);
+          timer = setTimeout(resolve, waitMs);
           timer.unref?.();
         }),
       ]);

@@ -1,5 +1,6 @@
 import { resolve } from 'path';
 import { normalizeS3KeyPrefix } from '../common/storage/s3-key-prefix';
+import { MAX_RETENTION_DAYS, MAX_RETENTION_HOURS, MAX_RETENTION_MS } from '../common/utils/env-int';
 import { webVersionPinConfigError } from '../engine/wa-web-version';
 import { MAX_BROWSER_SESSION_TTL_MS, MIN_BROWSER_SESSION_TTL_MS } from '../modules/auth/browser-session.util';
 import { namesBundledContainer } from '../modules/docker/bundled-host';
@@ -444,22 +445,31 @@ export function validateEnv(config: EnvConfig): EnvConfig {
     'INGRESS_DEDUP_RETENTION_DAYS',
   ]) {
     const days = str(key);
-    if (days !== undefined && Number(days) > 36500) {
-      errors.push(`${key} must be at most 36500 (got "${days}")`);
+    const n = days !== undefined && SIGNED_DECIMAL_INTEGER.test(days) ? Number(days) : NaN;
+    if (Number.isSafeInteger(n) && n > MAX_RETENTION_DAYS) {
+      errors.push(`${key} must be at most ${MAX_RETENTION_DAYS} (got "${days}")`);
     }
   }
   // The same cutoff bound, expressed in hours.
   {
     const hours = str('WEBHOOK_FAILURE_PAYLOAD_RETENTION_HOURS');
-    if (hours !== undefined && Number(hours) > 36500 * 24) {
-      errors.push(`WEBHOOK_FAILURE_PAYLOAD_RETENTION_HOURS must be at most ${36500 * 24} (got "${hours}")`);
+    const n = hours !== undefined && DECIMAL_INTEGER.test(hours) ? Number(hours) : NaN;
+    if (Number.isSafeInteger(n) && n > MAX_RETENTION_HOURS) {
+      errors.push(`WEBHOOK_FAILURE_PAYLOAD_RETENTION_HOURS must be at most ${MAX_RETENTION_HOURS} (got "${hours}")`);
     }
   }
-  // The grace windows build the same kind of cutoff (now minus the grace), so they share the cap.
-  for (const key of ['MESSAGE_REAPER_GRACE_MS', 'WEBHOOK_RECONCILE_GRACE_MS', 'INGRESS_RECONCILE_GRACE_MS']) {
+  // Grace windows and lease TTLs build Date cutoffs (now +- duration), so they share the same cap:
+  // past 36500 days SQLite 4-digit year serialization and JS Date bounds break comparisons or throw.
+  for (const key of [
+    'MESSAGE_REAPER_GRACE_MS',
+    'WEBHOOK_RECONCILE_GRACE_MS',
+    'INGRESS_RECONCILE_GRACE_MS',
+    'SESSION_LEASE_TTL_MS',
+  ]) {
     const raw = str(key);
-    if (raw !== undefined && DECIMAL_INTEGER.test(raw) && Number(raw) > 36500 * 86_400_000) {
-      errors.push(`${key} must be at most ${36500 * 86_400_000} ms, 36500 days (got "${raw}")`);
+    const n = raw !== undefined && DECIMAL_INTEGER.test(raw) ? Number(raw) : NaN;
+    if (Number.isSafeInteger(n) && n > MAX_RETENTION_MS) {
+      errors.push(`${key} must be at most ${MAX_RETENTION_MS} ms, ${MAX_RETENTION_DAYS} days (got "${raw}")`);
     }
   }
 
@@ -588,7 +598,7 @@ export function validateEnv(config: EnvConfig): EnvConfig {
   const dashboardSessionTtlRaw = str('DASHBOARD_SESSION_TTL_MS');
   if (dashboardSessionTtlRaw !== undefined && DECIMAL_INTEGER.test(dashboardSessionTtlRaw)) {
     const n = Number(dashboardSessionTtlRaw);
-    if (n >= 1 && (n < MIN_BROWSER_SESSION_TTL_MS || n > MAX_BROWSER_SESSION_TTL_MS)) {
+    if (Number.isSafeInteger(n) && n >= 1 && (n < MIN_BROWSER_SESSION_TTL_MS || n > MAX_BROWSER_SESSION_TTL_MS)) {
       errors.push(
         `DASHBOARD_SESSION_TTL_MS must be between ${MIN_BROWSER_SESSION_TTL_MS} and ${MAX_BROWSER_SESSION_TTL_MS} ms (got "${dashboardSessionTtlRaw}")`,
       );
@@ -637,7 +647,7 @@ export function validateEnv(config: EnvConfig): EnvConfig {
   ]) {
     const raw = str(key);
     const n = raw !== undefined && DECIMAL_INTEGER.test(raw) ? Number(raw) : NaN;
-    if (Number.isInteger(n) && n > MAX_TIMER_MS) {
+    if (Number.isSafeInteger(n) && n > MAX_TIMER_MS) {
       errors.push(
         `${key} must not exceed ${MAX_TIMER_MS} ms (got "${raw}"): Node's ` +
           `timers overflow above that and fire after 1 ms, so ${consequence}`,
@@ -647,11 +657,9 @@ export function validateEnv(config: EnvConfig): EnvConfig {
   // Not a Node timer, but the same ceiling: PostgreSQL's statement_timeout is an int capped at
   // 2147483647, and a larger startup value is refused on every runtime connection. 0 still disables.
   const statementTimeout = str('DATABASE_STATEMENT_TIMEOUT_MS');
-  if (
-    statementTimeout !== undefined &&
-    DECIMAL_INTEGER.test(statementTimeout) &&
-    Number(statementTimeout) > MAX_TIMER_MS
-  ) {
+  const statementTimeoutNum =
+    statementTimeout !== undefined && DECIMAL_INTEGER.test(statementTimeout) ? Number(statementTimeout) : NaN;
+  if (Number.isSafeInteger(statementTimeoutNum) && statementTimeoutNum > MAX_TIMER_MS) {
     errors.push(
       `DATABASE_STATEMENT_TIMEOUT_MS must not exceed ${MAX_TIMER_MS} ms (got "${statementTimeout}"): ` +
         'PostgreSQL refuses a larger statement_timeout, so every runtime connection fails',
@@ -672,7 +680,8 @@ export function validateEnv(config: EnvConfig): EnvConfig {
   ] as const) {
     const raw = str(key);
     const max = Math.floor(MAX_TIMER_MS / factor);
-    if (raw !== undefined && DECIMAL_INTEGER.test(raw) && Number(raw) > max) {
+    const n = raw !== undefined && DECIMAL_INTEGER.test(raw) ? Number(raw) : NaN;
+    if (Number.isSafeInteger(n) && n > max) {
       errors.push(
         `${key} must not exceed ${max} ms (got "${raw}"): ${multiple}, ` +
           `and Node's timers overflow above that and fire after 1 ms, so ${consequence}`,
@@ -682,14 +691,16 @@ export function validateEnv(config: EnvConfig): EnvConfig {
 
   // A heartbeat that does not fit inside the lease renews too late to matter: the claim lapses
   // between ticks, peers adopt sessions from a perfectly healthy node, and nothing in the logs says
-  // why. The defaults must be substituted for whatever is unset — validating only the key the
+  // why. The defaults must be substituted for whatever is unset, as validating only the key the
   // operator happened to set would let a lone oversized heartbeat through.
-  const leaseTtlMs = Number(str('SESSION_LEASE_TTL_MS') ?? '60000');
-  const heartbeatMs = Number(str('SESSION_LEASE_HEARTBEAT_MS') ?? '20000');
+  const leaseTtlRaw = str('SESSION_LEASE_TTL_MS') ?? '60000';
+  const heartbeatRaw = str('SESSION_LEASE_HEARTBEAT_MS') ?? '20000';
+  const leaseTtlMs = DECIMAL_INTEGER.test(leaseTtlRaw) ? Number(leaseTtlRaw) : NaN;
+  const heartbeatMs = DECIMAL_INTEGER.test(heartbeatRaw) ? Number(heartbeatRaw) : NaN;
   // Strictly LESS than half: at exactly half, two renewals span the whole TTL, so a single missed
-  // renewal lands on the expiry instant — a tie that any scheduling jitter turns into a lapse. A
+  // renewal lands on the expiry instant, a tie that any scheduling jitter turns into a lapse. A
   // margin below half is what lets one late or failed renewal still land inside the lease.
-  if (Number.isInteger(leaseTtlMs) && Number.isInteger(heartbeatMs) && heartbeatMs * 2 >= leaseTtlMs) {
+  if (Number.isSafeInteger(leaseTtlMs) && Number.isSafeInteger(heartbeatMs) && heartbeatMs * 2 >= leaseTtlMs) {
     errors.push(
       `SESSION_LEASE_HEARTBEAT_MS (${heartbeatMs}) must be less than half of SESSION_LEASE_TTL_MS (${leaseTtlMs}) ` +
         'so a renewal that is late or fails once still lands inside the lease',

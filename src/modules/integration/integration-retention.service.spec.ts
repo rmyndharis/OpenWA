@@ -352,6 +352,17 @@ describe('IntegrationRetentionService.onModuleInit (retention scheduling)', () =
       expect(pruneSpy).toHaveBeenCalledWith(7, 90);
       void svc.onModuleDestroy();
     }
+
+    process.env.INGRESS_RETENTION_DAYS = '200000000';
+    process.env.INGRESS_DEDUP_RETENTION_DAYS = '200000000';
+    {
+      const repos = mockRepos();
+      const svc = new IntegrationRetentionService(repos.events, repos.failures, repos.reconciler);
+      const pruneSpy = jest.spyOn(svc, 'pruneOlderThan');
+      svc.onModuleInit();
+      expect(pruneSpy).toHaveBeenCalledWith(36500, 36500);
+      void svc.onModuleDestroy();
+    }
   });
 });
 

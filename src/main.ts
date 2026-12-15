@@ -330,7 +330,7 @@ async function bootstrap() {
   // Advertise the configured public URL, matching the AuthService banner (auth.service.ts). A bare
   // `localhost` literal here contradicted that banner and read as "the UI is pinned to localhost",
   // sending #731 chasing BASE_URL/BIND_HOST/API_PORT instead of the real cause.
-  const publicUrl = process.env.BASE_URL || `http://localhost:${port}`;
+  const publicUrl = process.env.BASE_URL?.trim() || `http://localhost:${port}`;
 
   bootstrapLogger.log(`OpenWA is running on: ${publicUrl}`);
   if (swaggerEnabled) {

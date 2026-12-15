@@ -1,4 +1,14 @@
 /**
+ * Conservative upper bound for date-cutoff windows (about a century). TypeORM binds Dates on
+ * SQLite with 4-digit years, so cutoffs far in the past wrap past year -2000 and sort after today,
+ * while future expiries past year 9999 format as `+010000-...` and sort before `2026-...`. Larger
+ * offsets also overflow JS Date (`+-8.64e15` ms) to `Invalid Date`.
+ */
+export const MAX_RETENTION_DAYS = 36500;
+export const MAX_RETENTION_HOURS = MAX_RETENTION_DAYS * 24;
+export const MAX_RETENTION_MS = MAX_RETENTION_DAYS * 86_400_000;
+
+/**
  * Read a strictly positive decimal-integer knob from the environment. Blank, whitespace-only,
  * zero, negative, unit-suffixed (e.g. `50mb`, `30s`), fractional, non-decimal, unsafe-integer, or
  * out-of-range values fall back to `fallback`.

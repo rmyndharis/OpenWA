@@ -51,7 +51,7 @@ import { WILDCARD_EXCLUDED_EVENTS, subscriptionCoversEvent } from '../../common/
 import { RecoveryQueue, recoveryQueueOptions, type RecoveryLoss } from '../../common/utils/recovery-queue';
 import { RecoveryJournal } from '../../common/utils/recovery-journal';
 import { PluginLoaderService } from '../../core/plugins/plugin-loader.service';
-import { resolveNonNegativeIntEnv } from '../../config/configuration';
+import { MAX_RETENTION_MS, resolveNonNegativeIntEnv } from '../../config/configuration';
 import { warmQuery } from '../../database/off-thread-reads';
 import { isRestoreRunning } from '../../database/postgres-restore-lock';
 import { ParkedDispatch, type ParkedDispatchSteps } from './parked-dispatch';
@@ -405,7 +405,7 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
       ...recoveryQueueOptions(
         postgres,
         // The sweep's grace (WebhookReconcilerService), which the waits on PostgreSQL stay under.
-        resolveNonNegativeIntEnv(process.env.WEBHOOK_RECONCILE_GRACE_MS, 60_000),
+        Math.min(resolveNonNegativeIntEnv(process.env.WEBHOOK_RECONCILE_GRACE_MS, 60_000), MAX_RETENTION_MS),
       ),
       journal,
       // The rows every kept write lands in are in the data database, where a restore takes its lock.

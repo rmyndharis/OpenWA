@@ -137,6 +137,14 @@ describe('DockerService.buildDockerOptions', () => {
     process.env.DOCKER_ALLOW_LOCAL_SOCKET = 'true';
     expect(service.buildDockerOptions()).toBeNull();
   });
+
+  it.each(['tcp://docker-proxy:0', 'tcp://docker-proxy:65536', 'tcp://docker-proxy:99999999999999999999'])(
+    'returns null for out-of-range TCP port in DOCKER_HOST=%s',
+    raw => {
+      process.env.DOCKER_HOST = raw;
+      expect(service.buildDockerOptions()).toBeNull();
+    },
+  );
 });
 
 describe('DockerService.stopManagedService (stop-only teardown)', () => {

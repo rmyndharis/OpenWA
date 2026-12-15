@@ -2,6 +2,7 @@ import { Injectable, OnModuleInit } from '@nestjs/common';
 import { createLogger } from '../../common/services/logger.service';
 import Docker from 'dockerode';
 import { isEnvPinned, isOsProvidedEnv } from '../../config/env-precedence';
+import { resolvePositiveIntEnv } from '../../common/utils/env-int';
 import { readGeneratedEnv } from '../infra/generated-env';
 import { BUNDLED_SERVICE_ENV, namesBundledContainer } from './bundled-host';
 
@@ -256,7 +257,9 @@ export class DockerService implements OnModuleInit {
     if (dockerHost) {
       const match = /^tcp:\/\/([^:]+):(\d+)$/.exec(dockerHost);
       if (match) {
-        return { host: match[1], port: parseInt(match[2], 10), protocol: 'http' };
+        const port = resolvePositiveIntEnv(match[2], 0, 65535);
+        if (!port) return null;
+        return { host: match[1], port, protocol: 'http' };
       }
       if (dockerHost.startsWith('unix://')) {
         if (!allowLocalSocket) return null;

@@ -600,6 +600,10 @@ describe('WebhookService', () => {
           service.onModuleInit();
           expect(pruneSpy).toHaveBeenCalledWith(90);
         }
+        pruneSpy.mockClear();
+        process.env.WEBHOOK_FAILURE_RETENTION_DAYS = '200000000';
+        service.onModuleInit();
+        expect(pruneSpy).toHaveBeenCalledWith(36500);
       } finally {
         pruneSpy.mockRestore();
         if (prev === undefined) delete process.env.WEBHOOK_FAILURE_RETENTION_DAYS;

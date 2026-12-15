@@ -7,7 +7,7 @@ import { createLogger } from '../../common/services/logger.service';
 import { getRequestId, getRequestActor } from '../../common/services/request-context';
 import { resolveSessionScope } from '../../common/security/session-scope';
 import { pruneInBatches } from '../../common/utils/batched-prune';
-import { resolveSignedIntEnv } from '../../common/utils/env-int';
+import { MAX_RETENTION_DAYS, resolveSignedIntEnv } from '../../common/utils/env-int';
 
 /** Upper bound on a single audit-log page, so a large `limit` can't load the whole table at once. */
 export const MAX_AUDIT_PAGE_SIZE = 200;
@@ -69,7 +69,10 @@ export class AuditService implements OnModuleInit, OnModuleDestroy {
    * existing cleanup() method was never scheduled or called anywhere.
    */
   onModuleInit(): void {
-    const retentionDays = Math.max(0, resolveSignedIntEnv(process.env.AUDIT_RETENTION_DAYS, 90));
+    const retentionDays = Math.min(
+      MAX_RETENTION_DAYS,
+      Math.max(0, resolveSignedIntEnv(process.env.AUDIT_RETENTION_DAYS, 90)),
+    );
     if (retentionDays <= 0) {
       this.logger.log('Audit-log retention disabled (AUDIT_RETENTION_DAYS <= 0)');
       return;

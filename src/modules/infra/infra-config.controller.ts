@@ -200,10 +200,10 @@ export class InfraConfigController {
         ),
       },
       engine: {
-        type: effective('ENGINE_TYPE') || 'whatsapp-web.js',
+        type: effective('ENGINE_TYPE')?.trim() || 'whatsapp-web.js',
         headless: effective('PUPPETEER_HEADLESS') !== 'false',
         sessionDataPath: effective('SESSION_DATA_PATH')?.trim() || '',
-        browserArgs: effective('PUPPETEER_ARGS') || '',
+        browserArgs: effective('PUPPETEER_ARGS')?.trim() || '',
       },
     };
   }

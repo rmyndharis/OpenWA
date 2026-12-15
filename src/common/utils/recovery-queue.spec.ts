@@ -1679,4 +1679,34 @@ describe('RecoveryQueue with a journal', () => {
 
     expect(log).toEqual(['lost local shutdown']);
   });
+
+  it('caps the shutdown drain timer at MAX_TIMER_MS so a huge budget does not overflow to 1 ms', async () => {
+    const queue = new RecoveryQueue(options());
+    let release!: () => void;
+    const pending = new Promise<boolean>(resolve => (release = () => resolve(true)));
+    queue.park(
+      'dispatch-1',
+      kept('dispatch-1', 'dispatch', {
+        retry: () => pending,
+      }),
+    );
+
+    const setTimeoutSpy = jest.spyOn(global, 'setTimeout');
+    try {
+      const drained = queue.drain(2_147_483_648, ['dispatch']);
+      await Promise.resolve();
+      expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 2_147_483_647);
+
+      // Must still wait past 1 ms (timer did not overflow).
+      await jest.advanceTimersByTimeAsync(100);
+      expect(queue.isDrained('dispatch')).toBe(false);
+
+      release();
+      await drained;
+      expect(queue.isDrained('dispatch')).toBe(true);
+      expect(log).toEqual([]);
+    } finally {
+      setTimeoutSpy.mockRestore();
+    }
+  });
 });

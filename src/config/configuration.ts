@@ -6,7 +6,14 @@ import { resolveRequestTimeoutMs } from './http-timeouts';
 import { readWsRateLimitConfig } from '../modules/events/ws-rate-limit';
 import { DEFAULT_WEBHOOK_SHUTDOWN_DRAIN_MS, MAX_TIMER_MS } from '../common/services/shutdown-budget';
 import { parseTrustedProxies } from '../common/utils/ip';
-import { positiveIntFromEnv, resolveNonNegativeIntEnv, resolvePositiveIntEnv } from '../common/utils/env-int';
+import {
+  MAX_RETENTION_DAYS,
+  MAX_RETENTION_HOURS,
+  MAX_RETENTION_MS,
+  positiveIntFromEnv,
+  resolveNonNegativeIntEnv,
+  resolvePositiveIntEnv,
+} from '../common/utils/env-int';
 import { resolveSqliteJournalMode } from '../database/sqlite-pragmas';
 import { resolveBrowserSessionTtlMs } from '../modules/auth/browser-session.util';
 import { parsePuppeteerArgs } from './puppeteer-args';
@@ -53,7 +60,7 @@ export const LEGACY_PLUGINS_DIR = './plugins';
  * must be a plain decimal integer — the same rule env.validation.ts enforces — so the validated
  * and the parsed value always agree (`parseInt('1e6', 10)` would silently read 1).
  */
-export { resolveNonNegativeIntEnv, resolvePositiveIntEnv };
+export { MAX_RETENTION_DAYS, MAX_RETENTION_HOURS, MAX_RETENTION_MS, resolveNonNegativeIntEnv, resolvePositiveIntEnv };
 
 /**
  * Largest delay Node's timers accept. Above this a `setTimeout` overflows its 32-bit signed field,
@@ -327,7 +334,10 @@ export default () => ({
     // How long a terminal delivery-failure row keeps the event data it was built from, so
     // `POST /webhooks/delivery-failures/redrive` can replay it. 0 (the default) stores nothing, which
     // is the pre-redrive behaviour. The retention sweep nulls an expired payload and keeps the row.
-    failurePayloadRetentionHours: resolveNonNegativeIntEnv(process.env.WEBHOOK_FAILURE_PAYLOAD_RETENTION_HOURS, 0),
+    failurePayloadRetentionHours: Math.min(
+      resolveNonNegativeIntEnv(process.env.WEBHOOK_FAILURE_PAYLOAD_RETENTION_HOURS, 0),
+      MAX_RETENTION_HOURS,
+    ),
   },
 
   // API configuration
@@ -465,7 +475,7 @@ export default () => ({
     maxBytes: resolvePositiveIntEnv(process.env.CHAT_MEDIA_ARCHIVE_MAX_BYTES, 25 * 1024 * 1024),
     // How long an archived file is kept, in days. 0 (the default) means forever. Unlike statuses,
     // chat messages have no WhatsApp-side expiry, so retention is purely an operator policy.
-    ttlDays: resolveNonNegativeIntEnv(process.env.CHAT_MEDIA_ARCHIVE_TTL_DAYS, 0),
+    ttlDays: resolveNonNegativeIntEnv(process.env.CHAT_MEDIA_ARCHIVE_TTL_DAYS, 0, MAX_RETENTION_DAYS),
     // Cadence of the reconciliation sweep that reaps chat-media files no row references (default 1h).
     orphanSweepIntervalMs: resolvePositiveIntEnv(
       process.env.CHAT_MEDIA_ORPHAN_SWEEP_INTERVAL_MS,
@@ -503,7 +513,7 @@ export default () => ({
     proxySecret: process.env.SESSION_PROXY_SECRET?.trim() || '',
     // How long a claim is honoured without renewal (default 60s). This is the worst-case delay
     // before a peer may take over from a process that died without releasing.
-    leaseTtlMs: resolvePositiveIntEnv(process.env.SESSION_LEASE_TTL_MS, 60_000),
+    leaseTtlMs: resolvePositiveIntEnv(process.env.SESSION_LEASE_TTL_MS, 60_000, MAX_RETENTION_MS),
     // Renewal cadence (default 20s). Comfortably under the TTL so a single missed tick (a slow
     // query, a brief database blip) never costs a live process its sessions.
     leaseHeartbeatMs: resolvePositiveIntEnv(process.env.SESSION_LEASE_HEARTBEAT_MS, 20_000, MAX_TIMER_MS),
@@ -564,7 +574,7 @@ export default () => ({
       accessKeyId: process.env.S3_ACCESS_KEY_ID,
       secretAccessKey: process.env.S3_SECRET_ACCESS_KEY,
       endpoint: process.env.S3_ENDPOINT?.trim() || undefined,
-      keyPrefix: process.env.S3_KEY_PREFIX,
+      keyPrefix: process.env.S3_KEY_PREFIX?.trim() || undefined,
     },
   },
 });

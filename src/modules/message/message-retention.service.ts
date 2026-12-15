@@ -5,7 +5,7 @@ import { Message } from './entities/message.entity';
 import { MessageBatch, TERMINAL_BATCH_STATUSES } from './entities/message-batch.entity';
 import { createLogger } from '../../common/services/logger.service';
 import { PRUNE_BATCH_SIZE, pruneInBatches } from '../../common/utils/batched-prune';
-import { resolveNonNegativeIntEnv } from '../../config/configuration';
+import { MAX_RETENTION_DAYS, resolveNonNegativeIntEnv } from '../../config/configuration';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -27,7 +27,7 @@ const CAPPED_RUN_FOLLOW_UP_MS = 60_000;
  * 4-digit year that sorts after today and matches every row, so a larger value must not reach a query.
  * env.validation.ts rejects it at boot.
  */
-export const MAX_MESSAGE_RETENTION_DAYS = 36500;
+export const MAX_MESSAGE_RETENTION_DAYS = MAX_RETENTION_DAYS;
 
 /**
  * MESSAGE_RETENTION_DAYS: stored messages (and finished bulk batches) older than this many days are

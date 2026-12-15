@@ -20,7 +20,7 @@ import type { LoggerService } from '../../common/services/logger.service';
  * `data/.api-key`.
  */
 export function bootstrapKeyFilePath(): string {
-  return process.env.BOOTSTRAP_KEY_FILE || join(process.cwd(), 'data', '.api-key');
+  return process.env.BOOTSTRAP_KEY_FILE?.trim() || join(process.cwd(), 'data', '.api-key');
 }
 
 /** The raw key the file holds, or null when absent, unreadable or empty. Never throws. */

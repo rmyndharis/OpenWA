@@ -27,10 +27,16 @@ describe('bootstrap key file', () => {
       expect(bootstrapKeyFilePath()).toBe(join(dir, '.api-key'));
     });
 
-    it('falls back to data/.api-key under the working directory', () => {
+    it('falls back to data/.api-key under the working directory when unset or whitespace-only, and trims padding', () => {
       delete process.env.BOOTSTRAP_KEY_FILE;
-
       expect(bootstrapKeyFilePath()).toBe(join(process.cwd(), 'data', '.api-key'));
+
+      process.env.BOOTSTRAP_KEY_FILE = '   \t ';
+      expect(bootstrapKeyFilePath()).toBe(join(process.cwd(), 'data', '.api-key'));
+
+      const padded = join(dir, 'padded.key');
+      process.env.BOOTSTRAP_KEY_FILE = `  ${padded}  `;
+      expect(bootstrapKeyFilePath()).toBe(padded);
     });
 
     it('re-reads the env on every call, so a redirect set after import still takes effect', () => {

@@ -116,9 +116,11 @@ export const QR_AUDIT_READERS_PER_CODE = 32;
 export function resolveReconnectConfig(
   config: { maxReconnectAttempts?: unknown; reconnectBaseDelay?: unknown } | null,
 ): { maxAttempts: number; baseDelay: number } {
-  // null, undefined and a blank string mean "unset" (GET /config reports the unlimited default as null), not
-  // the 0 that Number() makes of them; a numeric string a create body stored still coerces.
-  const toNumber = (v: unknown): number => (v == null || (typeof v === 'string' && v.trim() === '') ? NaN : Number(v));
+  // null, undefined, blank strings, and non-numeric types (booleans, arrays, objects, symbols)
+  // mean "unset" (GET /config reports the unlimited default as null), not the 0/1/TypeError that
+  // Number() makes of them; a numeric string a create body stored still coerces.
+  const toNumber = (v: unknown): number =>
+    typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN;
   const baseRaw = toNumber(config?.reconnectBaseDelay);
   // Floored like maxAttempts: a row stored before the create body was validated can hold a fraction, and
   // GET /config reports this value to clients that decode it as an integer.

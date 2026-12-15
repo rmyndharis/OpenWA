@@ -15,6 +15,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository, UpdateQueryBuilder, DeleteQueryBuilder, type QueryDeepPartialEntity } from 'typeorm';
 import { randomBytes } from 'crypto';
 import { matchAnyIp } from '../../common/utils/ip';
+import { resolvePositiveIntEnv } from '../../common/utils/env-int';
 import { hashApiKey } from './api-key-hash';
 import { ApiKey, ApiKeyRole } from './entities/api-key.entity';
 import { ALLOWED_CHATS_MAX, ALLOWED_IPS_MAX, ALLOWED_SESSIONS_MAX, CreateApiKeyDto, UpdateApiKeyDto } from './dto';
@@ -235,9 +236,10 @@ export class AuthService implements OnModuleInit, OnApplicationBootstrap, OnModu
     }
 
     // Always show the welcome banner on startup
-    const apiBaseUrl = process.env.BASE_URL || `http://localhost:${process.env.PORT || 2785}`;
+    const port = resolvePositiveIntEnv(process.env.PORT, 2785, 65535);
+    const apiBaseUrl = process.env.BASE_URL?.trim() || `http://localhost:${port}`;
     // The dashboard is served by NestJS at the same origin as the API now, so default to it.
-    const dashboardUrl = process.env.DASHBOARD_URL || apiBaseUrl;
+    const dashboardUrl = process.env.DASHBOARD_URL?.trim() || apiBaseUrl;
 
     this.logger.log('');
     this.logger.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
