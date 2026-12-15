@@ -289,3 +289,29 @@ test('an in-flight row toggle does not lock an open edit modal', async () => {
 
   releaseToggle();
 });
+
+test('row toggle disables the power button while pending and blocks duplicate rapid clicks', async () => {
+  const { screen, fireEvent, waitFor } = rtl;
+  let releaseToggle!: () => void;
+  patchGate = new Promise<void>(resolve => {
+    releaseToggle = resolve;
+  });
+  renderInstances();
+
+  const toggleBtn = (await screen.findByTitle('Disable')) as HTMLButtonElement;
+  assert.equal(toggleBtn.disabled, false);
+
+  // Rapid double-click before React re-renders must issue only one PATCH.
+  rtl.act(() => {
+    fireEvent.click(toggleBtn);
+    fireEvent.click(toggleBtn);
+  });
+  await waitFor(() => assert.equal(toggleBtn.disabled, true));
+  fireEvent.click(toggleBtn);
+
+  const patchCalls = calls.filter(c => c.method === 'PATCH' && c.path === `${BASE}/acct1`);
+  assert.equal(patchCalls.length, 1, 'duplicate toggle clicks while pending must be ignored');
+
+  releaseToggle();
+  await waitFor(() => assert.equal(toggleBtn.disabled, false));
+});

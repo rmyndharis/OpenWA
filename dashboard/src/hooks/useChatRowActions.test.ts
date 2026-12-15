@@ -15,6 +15,7 @@ type RTL = typeof import('@testing-library/react');
 let rtl: RTL;
 let useChatRowActions: typeof useChatRowActionsFn;
 let ToastActionsContext: typeof ToastActionsContextType;
+let RoleContext: (typeof import('./useRole.tsx'))['RoleContext'];
 const clients: QueryClient[] = [];
 
 const noopToast = {
@@ -37,6 +38,7 @@ before(async () => {
   rtl = await import('@testing-library/react');
   ({ useChatRowActions } = await import('./useChatRowActions.ts'));
   ({ ToastActionsContext } = await import('./useToast.ts'));
+  ({ RoleContext } = await import('./useRole.tsx'));
 });
 
 afterEach(async () => {
@@ -256,4 +258,53 @@ test('non-string cached resolvedPhone values are ignored instead of crashing row
   assert.equal(result.current.resolvedPhoneOf(lidChat), undefined);
   assert.equal(result.current.rowActions.canSaveContact?.(lidChat), false);
   assert.equal(result.current.rowActions.isBlocked?.(lidChat), false);
+});
+
+test('rowActions omits onGroupInfo when groups:read is in deniedPermissions', () => {
+  const { client, sessionList, markRead } = makeHarness('s1');
+  const deniedWrapper = ({ children }: { children: ReactNode }) =>
+    createElement(
+      QueryClientProvider,
+      { client },
+      createElement(
+        RoleContext.Provider,
+        {
+          value: {
+            role: 'operator',
+            setRole: () => undefined,
+            isAdmin: false,
+            isOperator: true,
+            isViewer: false,
+            canWrite: true,
+            engineType: 'baileys',
+            setEngineType: () => undefined,
+            scoped: false,
+            setScoped: () => undefined,
+            deniedPermissions: ['groups:read'],
+          },
+        },
+        createElement(ToastActionsContext.Provider, { value: noopToast }, children),
+      ),
+    );
+
+  const { result } = rtl.renderHook(
+    () =>
+      useChatRowActions({
+        sessionList,
+        activeChat: null,
+        setActiveChat: () => undefined,
+        setActiveTab: () => undefined,
+        setContactInfoFor: () => undefined,
+        canWrite: true,
+        canReadContacts: true,
+        chatFilter: 'all',
+        resolvedPhoneData: undefined,
+        markRead,
+        chatUpdatedAtRef: { current: new Map() },
+        chatUpdateArrivedRef: { current: new Map() },
+      }),
+    { wrapper: deniedWrapper },
+  );
+
+  assert.equal(result.current.rowActions.onGroupInfo, undefined);
 });

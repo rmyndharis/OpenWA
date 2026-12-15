@@ -113,7 +113,7 @@ export function Sessions() {
   const { canWrite, isAdmin, scoped, deniedPermissions = [] } = useRole();
   // Creating a session and changing its proxy are refused for any session-scoped key, whatever its role.
   const canCreate = canWrite && !scoped;
-  const canEditProxy = isAdmin && !scoped;
+  const canEditProxy = isAdmin && !scoped && !deniedPermissions.includes('sessions:proxy');
   // The QR and the pairing code are operator reads of sessions:pair, so a key without them is offered neither.
   const canPair = canWrite && !deniedPermissions.includes('sessions:pair');
   const queryClient = useQueryClient();

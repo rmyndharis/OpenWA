@@ -46,6 +46,7 @@ afterEach(() => {
   textReads = 0;
   globalThis.fetch = emptyFetch;
   window.sessionStorage.removeItem('openwa_user_role');
+  window.sessionStorage.removeItem('openwa_denied_permissions');
 });
 
 interface BulkItem {
@@ -1667,4 +1668,103 @@ test('multi-group TimeoutError surfaces the uncertain-outcome warning and drops 
   assert.equal(sends[2].key, sends[0].key, 'g1 should reuse its TimeoutError key');
   assert.equal(sends[3].chatId, 'g2@g.us');
   assert.notEqual(sends[3].key, sends[1].key, 'g2 must mint a fresh key after IDEMPOTENCY_OUTCOME_UNKNOWN');
+});
+
+test('multi-group send continues to remaining groups when one group returns a per-key 409 idempotency conflict', async () => {
+  const sends: string[] = [];
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (url.endsWith('/sessions')) {
+      return Promise.resolve(jsonResponse([{ id: 's1', name: 'Main', status: 'ready', phone: '15550000000' }]));
+    }
+    if (url.endsWith('/sessions/s1/groups')) {
+      return Promise.resolve(
+        jsonResponse([
+          { id: 'g1@g.us', name: 'Family' },
+          { id: 'g2@g.us', name: 'Work' },
+        ]),
+      );
+    }
+    if (url.endsWith('/messages/send-text')) {
+      const { chatId } = JSON.parse(String(init?.body)) as { chatId: string };
+      sends.push(chatId);
+      if (chatId === 'g1@g.us') {
+        return Promise.resolve(
+          jsonResponse({ statusCode: 409, code: 'IDEMPOTENCY_KEY_IN_PROGRESS', message: 'Key in progress' }, 409),
+        );
+      }
+      return Promise.resolve(jsonResponse({ messageId: 'm-g2', timestamp: 1 }, 201));
+    }
+    return Promise.resolve(jsonResponse([]));
+  }) as typeof fetch;
+
+  await renderGroupsAsWriter();
+  await sendTextToAllGroups();
+
+  await rtl.screen.findByText('1/2 sent', {}, { timeout: 8000 });
+  assert.deepEqual(sends, ['g1@g.us', 'g2@g.us'], 'per-key 409 conflict must not abort remaining groups');
+});
+
+test('MessageTester skips contact checkNumber when contacts:read is denied and hides Group option when groups:read is denied', async () => {
+  const calls: Array<{ path: string; body?: unknown }> = [];
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    const path = url.replace(/^https?:\/\/[^/]+/, '');
+    calls.push({ path, body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined });
+    if (path === '/api/sessions') {
+      return Promise.resolve(jsonResponse([{ id: 's1', name: 'Main', status: 'ready', phone: '15550000000' }]));
+    }
+    if (path.endsWith('/messages/send-text') || path.endsWith('/messages/forward')) {
+      return Promise.resolve(jsonResponse({ messageId: 'm-direct-1', timestamp: 1 }, 201));
+    }
+    return Promise.resolve(jsonResponse({ message: `unexpected ${path}` }, 403));
+  }) as typeof fetch;
+
+  window.sessionStorage.setItem('openwa_user_role', 'operator');
+  window.sessionStorage.setItem('openwa_denied_permissions', JSON.stringify(['contacts:read', 'groups:read']));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 1_000 } } });
+  const { container } = rtl.render(
+    createElement(QueryClientProvider, { client }, createElement(RoleProvider, null, createElement(MessageTester))),
+  );
+  await rtl.screen.findByRole('option', { name: /Main/ });
+
+  // Group recipient option is hidden and /groups is never queried when groups:read is denied.
+  assert.equal(rtl.screen.queryByRole('button', { name: 'Group' }), null);
+  assert.equal(
+    calls.some(c => c.path.includes('/groups')),
+    false,
+    'groups query must stay disabled when groups:read is denied',
+  );
+
+  // Personal text send formats digits directly as @c.us without calling contacts/check.
+  type(container, '#mt-13', '+62 812-3456-789');
+  type(container, '#mt-2', 'Hello without checkNumber');
+  rtl.fireEvent.click(sendButton());
+  await rtl.screen.findByText('m-direct-1');
+  assert.equal(
+    calls.some(c => c.path.includes('/contacts/check/')),
+    false,
+    'checkNumber must not be called when contacts:read is denied',
+  );
+  const textSend = calls.find(c => c.path === '/api/sessions/s1/messages/send-text');
+  assert.deepEqual(textSend?.body, { chatId: '628123456789@c.us', text: 'Hello without checkNumber' });
+
+  // Forward target phone also formats directly as @c.us without calling contacts/check.
+  rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Forward' }));
+  type(container, '#mt-17', '628111111111@c.us');
+  type(container, '#mt-9', '+62 819-0000-111');
+  type(container, '#mt-10', 'wamid.fwd-1');
+  rtl.fireEvent.click(sendButton());
+  await rtl.waitFor(() => assert.ok(calls.some(c => c.path === '/api/sessions/s1/messages/forward')));
+  assert.equal(
+    calls.some(c => c.path.includes('/contacts/check/')),
+    false,
+    'forward checkNumber must not be called when contacts:read is denied',
+  );
+  const forwardSend = calls.find(c => c.path === '/api/sessions/s1/messages/forward');
+  assert.deepEqual(forwardSend?.body, {
+    fromChatId: '628111111111@c.us',
+    toChatId: '628190000111@c.us',
+    messageId: 'wamid.fwd-1',
+  });
 });

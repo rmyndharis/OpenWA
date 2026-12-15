@@ -10,7 +10,7 @@ import {
   type BatchStatusResponse,
 } from '../services/api';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
-import { useRole } from '../hooks/useRole';
+import { useDeniedPermissions, useRole } from '../hooks/useRole';
 import { useSessionsQuery, useSessionGroupsQuery } from '../hooks/queries';
 import { parseBulkRecipients, BULK_MAX_RECIPIENTS, BULK_RECIPIENTS_FILE_MAX_BYTES } from '../utils/bulkRecipients';
 import {
@@ -142,6 +142,9 @@ export function MessageTester() {
   const { t } = useTranslation();
   useDocumentTitle(t('messageTester.title'));
   const { canWrite } = useRole();
+  const deniedPermissions = useDeniedPermissions();
+  const canReadContacts = !deniedPermissions.includes('contacts:read');
+  const canReadGroups = !deniedPermissions.includes('groups:read');
   const { data: allSessions = [], isLoading: loadingSessions, error: sessionsError } = useSessionsQuery();
   // A read that never produced a list is not "no ready sessions"; a failed refetch keeps the cached one.
   const sessionsFailed = !!sessionsError && allSessions.length === 0;
@@ -208,7 +211,11 @@ export function MessageTester() {
     data: groups = [],
     isLoading: loadingGroups,
     isError: groupsFailed,
-  } = useSessionGroupsQuery(session, recipientType === 'group');
+  } = useSessionGroupsQuery(session, canReadGroups && recipientType === 'group');
+
+  useEffect(() => {
+    if (!canReadGroups && recipientType === 'group') setRecipientType('personal');
+  }, [canReadGroups, recipientType]);
 
   // Also re-picks when the chosen session leaves the ready list on a refetch: the select would show
   // the first option while every send still went to the dropped one.
@@ -606,20 +613,37 @@ export function MessageTester() {
         chatId = targetId.trim();
       } else if (messageType !== 'bulk' && recipientType !== 'group' && !recipientUnused) {
         const digits = phoneDigits(targetId);
-        const resolved = digits === null ? null : await contactApi.checkNumber(session, digits);
-        assertCurrent();
-        if (!resolved?.exists || !resolved.whatsappId) {
+        if (digits === null) {
           setResponse({
             success: false,
             timestamp: new Date().toISOString(),
-            error:
-              digits === null
-                ? t('messageTester.tooLong', { max: PHONE_DIGITS_MAX })
-                : t('messageTester.notOnWhatsApp'),
+            error: t('messageTester.tooLong', { max: PHONE_DIGITS_MAX }),
           });
           return;
         }
-        chatId = resolved.whatsappId;
+        if (!digits) {
+          setResponse({
+            success: false,
+            timestamp: new Date().toISOString(),
+            error: t('messageTester.notOnWhatsApp'),
+          });
+          return;
+        }
+        if (canReadContacts) {
+          const resolved = await contactApi.checkNumber(session, digits);
+          assertCurrent();
+          if (!resolved.exists || !resolved.whatsappId) {
+            setResponse({
+              success: false,
+              timestamp: new Date().toISOString(),
+              error: t('messageTester.notOnWhatsApp'),
+            });
+            return;
+          }
+          chatId = resolved.whatsappId;
+        } else {
+          chatId = `${digits}@c.us`;
+        }
       }
 
       // Bulk is a batch, not a single send: 202 + batchId, then poll progress until terminal.
@@ -705,10 +729,15 @@ export function MessageTester() {
             if (!toChatId.includes('@')) {
               const digits = phoneDigits(toChatId);
               if (digits === null) throw new Error(t('messageTester.tooLong', { max: PHONE_DIGITS_MAX }));
-              const resolvedTo = await contactApi.checkNumber(session, digits);
-              assertCurrent();
-              if (!resolvedTo.exists || !resolvedTo.whatsappId) throw new Error(t('messageTester.notOnWhatsApp'));
-              toChatId = resolvedTo.whatsappId;
+              if (!digits) throw new Error(t('messageTester.notOnWhatsApp'));
+              if (canReadContacts) {
+                const resolvedTo = await contactApi.checkNumber(session, digits);
+                assertCurrent();
+                if (!resolvedTo.exists || !resolvedTo.whatsappId) throw new Error(t('messageTester.notOnWhatsApp'));
+                toChatId = resolvedTo.whatsappId;
+              } else {
+                toChatId = `${digits}@c.us`;
+              }
             }
             return messageApi.forward(
               session,
@@ -952,20 +981,22 @@ export function MessageTester() {
                   >
                     {t('messageTester.personal')}
                   </button>
-                  <button
-                    type="button"
-                    aria-pressed={recipientType === 'group'}
-                    className={recipientType === 'group' ? 'active' : ''}
-                    onClick={() => setRecipientType('group')}
-                    disabled={isGroupSending}
-                  >
-                    {t('messageTester.group')}
-                  </button>
+                  {canReadGroups && (
+                    <button
+                      type="button"
+                      aria-pressed={recipientType === 'group'}
+                      className={recipientType === 'group' ? 'active' : ''}
+                      onClick={() => setRecipientType('group')}
+                      disabled={isGroupSending}
+                    >
+                      {t('messageTester.group')}
+                    </button>
+                  )}
                 </div>
               </div>
 
               <div className="form-group">
-                {recipientType === 'group' ? (
+                {canReadGroups && recipientType === 'group' ? (
                   <>
                     <span className="group-label" id="group-picker-label">
                       {t('messageTester.selectGroup')}

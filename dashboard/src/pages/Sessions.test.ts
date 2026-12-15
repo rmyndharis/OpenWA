@@ -408,6 +408,7 @@ afterEach(() => {
   mock.timers.reset();
   rtl.cleanup();
   window.sessionStorage.removeItem('openwa_api_key_id');
+  window.sessionStorage.removeItem('openwa_denied_permissions');
   resetSocketDouble();
   queryClient?.clear();
   queryClient = undefined;
@@ -2994,4 +2995,27 @@ test('a failed proxy save preserves its current draft and allows retry', async (
   proxyPatchFails = false;
   rtl.fireEvent.click(rtl.within(dialog).getByRole('button', { name: 'Save' }));
   await rtl.waitFor(() => assert.equal(rtl.screen.queryByRole('dialog') === null, true));
+});
+
+test('an admin key blocked from sessions:proxy is offered neither card proxy editing nor create-session proxy fields', async () => {
+  resetFetchCalls();
+  window.sessionStorage.setItem('openwa_user_role', 'admin');
+  window.sessionStorage.setItem('openwa_denied_permissions', JSON.stringify(['sessions:proxy']));
+  renderSessions();
+
+  await rtl.screen.findByText('new-device');
+  assert.equal(rtl.screen.queryByRole('button', { name: 'Proxy' }), null, 'card Proxy button must stay hidden');
+
+  rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'New Session' }));
+  const dialog = await rtl.screen.findByRole('dialog');
+  assert.equal(
+    rtl.within(dialog).queryByLabelText(/Proxy URL/i),
+    null,
+    'create-session proxy input must stay hidden when sessions:proxy is denied',
+  );
+  assert.equal(
+    fetchCalls.some(c => c.path.endsWith('/proxy')),
+    false,
+    'no proxy API request may be issued when sessions:proxy is denied',
+  );
 });

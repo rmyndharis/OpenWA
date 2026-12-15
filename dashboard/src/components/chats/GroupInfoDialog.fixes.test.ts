@@ -58,7 +58,7 @@ after(() => {
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
-function renderDialog(onClose = () => {}) {
+function renderDialog(onClose = () => {}, deniedPermissions: readonly string[] = []) {
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const roleValue = {
     role: 'operator' as const,
@@ -71,6 +71,7 @@ function renderDialog(onClose = () => {}) {
     setEngineType: () => {},
     scoped: false,
     setScoped: () => {},
+    deniedPermissions,
   };
   return rtl.render(
     createElement(
@@ -405,5 +406,107 @@ test('GroupInfoDialog rejects SVG uploads and normalizes uppercase allowed image
     globalThis.FileReader = origFileReader;
     URL.createObjectURL = origCreateObjectUrl;
     URL.revokeObjectURL = origRevokeObjectUrl;
+  }
+});
+
+test('GroupInfoDialog disables getGroup query and Refresh when groups:read is denied', async () => {
+  const requested: string[] = [];
+  globalThis.fetch = ((input: RequestInfo | URL) => {
+    const url = String(input);
+    requested.push(url);
+    return Promise.resolve(json({ url: null }));
+  }) as typeof fetch;
+
+  renderDialog(() => {}, ['groups:read']);
+  const refreshBtn = (await rtl.screen.findByRole('button', { name: 'Refresh' })) as HTMLButtonElement;
+  assert.equal(refreshBtn.disabled, true, 'Refresh must be disabled when groups:read is denied');
+  rtl.fireEvent.click(refreshBtn);
+  await new Promise(resolve => setTimeout(resolve, 25));
+  assert.equal(
+    requested.some(url => url.includes('/groups/')),
+    false,
+    'getGroup must not be called when groups:read is denied',
+  );
+});
+
+test('GroupInfoDialog ignores a late FileReader picture load that resolves after save() starts', async () => {
+  let releaseSubject!: () => void;
+  const subjectGate = new Promise<void>(resolve => {
+    releaseSubject = resolve;
+  });
+  let picturePuts = 0;
+
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method ?? 'GET';
+    if (url.endsWith('/picture') && method === 'PUT') {
+      picturePuts += 1;
+      return Promise.resolve(json({ success: true }));
+    }
+    if (url.endsWith('/picture')) return Promise.resolve(json({ url: null }));
+    if (url.endsWith('/subject') && method === 'PUT') {
+      return subjectGate.then(() => json({ success: true }));
+    }
+    if (url.includes('/groups/')) {
+      return Promise.resolve(
+        json({
+          id: GROUP.id,
+          name: 'Team',
+          description: 'Orig',
+          locked: false,
+          participants: [{ id: '15550000000@c.us', number: '15550000000', isAdmin: true, isSuperAdmin: false }],
+        }),
+      );
+    }
+    return Promise.resolve(json([]));
+  }) as typeof fetch;
+
+  const origFileReader = globalThis.FileReader;
+  const origCreateObjectUrl = URL.createObjectURL;
+  let createCalls = 0;
+  const readers: Array<{ onload: ((event: ProgressEvent<FileReader>) => void) | null }> = [];
+  URL.createObjectURL = () => {
+    createCalls += 1;
+    return 'blob:late-picture';
+  };
+  globalThis.FileReader = class {
+    onload: ((event: ProgressEvent<FileReader>) => void) | null = null;
+    readAsDataURL() {
+      readers.push(this);
+    }
+  } as unknown as typeof FileReader;
+
+  try {
+    renderDialog();
+    const nameInput = (await rtl.screen.findByLabelText(/Group Name/i)) as HTMLInputElement;
+    rtl.fireEvent.change(nameInput, { target: { value: 'Team Renamed' } });
+
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const file = new File(['abc'], 'late.png', { type: 'image/png' });
+    rtl.fireEvent.change(fileInput, { target: { files: [file] } });
+    assert.equal(readers.length, 1);
+
+    // Start save() before FileReader finishes, then resolve the late FileReader while save() is in flight.
+    const saveBtn = rtl.screen.getByRole('button', { name: 'Save changes' }) as HTMLButtonElement;
+    rtl.fireEvent.click(saveBtn);
+    await rtl.waitFor(() => assert.equal(nameInput.disabled, true));
+
+    rtl.act(() => {
+      readers[0].onload?.({
+        target: { result: 'data:image/png;base64,YWJj' },
+      } as unknown as ProgressEvent<FileReader>);
+    });
+    assert.equal(createCalls, 0, 'late FileReader must be dropped once save() starts');
+
+    await rtl.act(async () => {
+      releaseSubject();
+      await subjectGate;
+    });
+    await rtl.waitFor(() => assert.equal(nameInput.disabled, false));
+    assert.equal(picturePuts, 0);
+    assert.equal(document.querySelector('.group-info-picture img'), null);
+  } finally {
+    globalThis.FileReader = origFileReader;
+    URL.createObjectURL = origCreateObjectUrl;
   }
 });

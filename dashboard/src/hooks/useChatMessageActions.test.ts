@@ -182,3 +182,94 @@ test('handleClickButton warns on uncertain outcomes and drops non-retriable Idem
   assert.ok(sentKeys[3]);
   assert.notEqual(sentKeys[3], sentKeys[2], 'retry after IDEMPOTENCY_KEY_REUSED must mint a fresh key');
 });
+
+test('handleClickButton clears retained retry keys on session change, avoids colon collisions, and bounds map size', async () => {
+  const sentKeys: Array<string | null> = [];
+  let rejectPending: (() => void) | null = null;
+  let holdNext = false;
+
+  globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) => {
+    sentKeys.push(new Headers(init?.headers).get('Idempotency-Key'));
+    const failResponse = () =>
+      new Response(JSON.stringify({ message: 'temporary failure' }), {
+        status: 500,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    if (holdNext) {
+      holdNext = false;
+      return new Promise<Response>(resolve => {
+        rejectPending = () => resolve(failResponse());
+      });
+    }
+    return Promise.resolve(failResponse());
+  }) as typeof fetch;
+
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    createElement(QueryClientProvider, { client: queryClient }, createElement(ToastProvider, null, children));
+  const { result, rerender } = rtl.renderHook(
+    ({ sessionId }: { sessionId: string }) =>
+      useChatMessageActions({
+        selectedSessionId: sessionId,
+        activeChatId: 'alice@c.us',
+        selectedSessionPhone: '15550000000',
+      }),
+    { initialProps: { sessionId: 'sess-1' }, wrapper },
+  );
+
+  // Fail once on sess-1 to retain a retry key, then switch sessions and switch back.
+  await rtl.act(async () => {
+    await assert.rejects(result.current.handleClickButton(MSG, { id: 'yes', text: 'Yes' }));
+  });
+  const firstKey = sentKeys[0];
+  assert.ok(firstKey);
+
+  // Start another request on sess-1, switch to sess-2 before it rejects, then return to sess-1.
+  holdNext = true;
+  const inflight = result.current.handleClickButton(MSG, { id: 'no', text: 'No' });
+  await rtl.waitFor(() => assert.equal(typeof rejectPending, 'function'));
+  const inflightKey = sentKeys[1];
+  rerender({ sessionId: 'sess-2' });
+  await rtl.act(async () => {
+    rejectPending?.();
+    await assert.rejects(inflight);
+  });
+  rerender({ sessionId: 'sess-1' });
+
+  // Neither the earlier failed click nor the late rejection from sess-1 may survive the session switch.
+  await rtl.act(async () => {
+    await assert.rejects(result.current.handleClickButton(MSG, { id: 'yes', text: 'Yes' }));
+    await assert.rejects(result.current.handleClickButton(MSG, { id: 'no', text: 'No' }));
+  });
+  assert.notEqual(sentKeys[2], firstKey, 'session switch must clear retained retry keys');
+  assert.notEqual(sentKeys[3], inflightKey, 'late rejection from prior session must not repopulate retry keys');
+
+  // Colon characters inside messageId and buttonId must not collide.
+  const msgA: ChatMessageView = { ...MSG, id: 'a:b', waMessageId: 'a:b' };
+  const msgB: ChatMessageView = { ...MSG, id: 'a', waMessageId: 'a' };
+  const beforeCollision = sentKeys.length;
+  await rtl.act(async () => {
+    await assert.rejects(result.current.handleClickButton(msgA, { id: 'c', text: 'C' }));
+    await assert.rejects(result.current.handleClickButton(msgB, { id: 'b:c', text: 'BC' }));
+  });
+  assert.notEqual(
+    sentKeys[beforeCollision],
+    sentKeys[beforeCollision + 1],
+    'distinct (msgId, buttonId) pairs containing colons must not share a retry key',
+  );
+
+  // Bounded map size: inserting 205 distinct failures evicts the earliest entry.
+  const firstEvictableIndex = sentKeys.length;
+  await rtl.act(async () => {
+    for (let i = 0; i < 205; i++) {
+      const m: ChatMessageView = { ...MSG, id: `m-${i}`, waMessageId: `wamid.cap-${i}` };
+      await assert.rejects(result.current.handleClickButton(m, { id: 'btn', text: 'Btn' }));
+    }
+  });
+  const evictedKey = sentKeys[firstEvictableIndex];
+  const retryIndex = sentKeys.length;
+  await rtl.act(async () => {
+    const m0: ChatMessageView = { ...MSG, id: 'm-0', waMessageId: 'wamid.cap-0' };
+    await assert.rejects(result.current.handleClickButton(m0, { id: 'btn', text: 'Btn' }));
+  });
+  assert.notEqual(sentKeys[retryIndex], evictedKey, 'oldest retry key must be evicted past the 200-entry bound');
+});

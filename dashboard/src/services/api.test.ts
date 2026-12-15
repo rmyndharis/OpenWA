@@ -1013,3 +1013,63 @@ test('long-running plugin and media endpoints use LONG_REQUEST_TIMEOUT_MS', asyn
     AbortSignal.timeout = origTimeout;
   }
 });
+
+test('slow session, media blob, bulk send, and plugin lifecycle endpoints pass their configured timeouts', async () => {
+  const { messageApi, DATA_MIGRATION_TIMEOUT_MS, LONG_REQUEST_TIMEOUT_MS, DEFAULT_REQUEST_TIMEOUT_MS } =
+    await import('./api.ts');
+
+  const recorded: Array<{ path: string; timeoutMs: number | undefined }> = [];
+  const origTimeout = AbortSignal.timeout;
+  let lastTimeoutMs: number | undefined;
+
+  AbortSignal.timeout = ((ms: number) => {
+    lastTimeoutMs = ms;
+    return origTimeout.call(AbortSignal, ms);
+  }) as typeof AbortSignal.timeout;
+
+  globalThis.fetch = ((input: RequestInfo | URL) => {
+    const path = String(input).replace(/^.*\/api/, '');
+    recorded.push({ path, timeoutMs: lastTimeoutMs });
+    lastTimeoutMs = undefined;
+    return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+  }) as typeof fetch;
+
+  try {
+    await sessionApi.start('s1');
+    await sessionApi.requestPairingCode('s1', '628123456789');
+    await sessionApi.setGroupPicture('s1', 'g1@g.us', 'AA==', 'image/png');
+    await sessionApi.delete('s1');
+    await sessionApi.logout('s1');
+    await sessionApi.getChatHistory('s1', '100@c.us', 50, false);
+    await sessionApi.getChatHistory('s1', '100@c.us', 50, true);
+    await sessionApi.getMessageMediaBlob('s1', '100@c.us', 'WA1');
+    await sessionApi.getStatusMediaBlob('s1', 'ST1');
+    await messageApi.sendBulk('s1', { messages: [{ chatId: '100@c.us', type: 'text', content: { text: 'hi' } }] });
+    await pluginsApi.install(new File(['zip'], 'plugin.zip', { type: 'application/zip' }));
+    await pluginsApi.enable('p1');
+    await pluginsApi.disable('p1');
+    await pluginsApi.uninstall('p1');
+
+    assert.deepEqual(recorded, [
+      { path: '/sessions/s1/start', timeoutMs: DATA_MIGRATION_TIMEOUT_MS },
+      { path: '/sessions/s1/pairing-code', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
+      { path: '/sessions/s1/groups/g1%40g.us/picture', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
+      { path: '/sessions/s1', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
+      { path: '/sessions/s1/logout', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
+      { path: '/sessions/s1/messages/100%40c.us/history?limit=50', timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS },
+      {
+        path: '/sessions/s1/messages/100%40c.us/history?limit=50&includeMedia=true',
+        timeoutMs: LONG_REQUEST_TIMEOUT_MS,
+      },
+      { path: '/sessions/s1/messages/100%40c.us/WA1/media', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
+      { path: '/sessions/s1/status/ST1/media', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
+      { path: '/sessions/s1/messages/send-bulk', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
+      { path: '/plugins/install', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
+      { path: '/plugins/p1/enable', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
+      { path: '/plugins/p1/disable', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
+      { path: '/plugins/p1', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
+    ]);
+  } finally {
+    AbortSignal.timeout = origTimeout;
+  }
+});

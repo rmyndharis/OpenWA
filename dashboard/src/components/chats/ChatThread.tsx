@@ -108,6 +108,17 @@ interface ChatThreadProps {
  * was held; a focus long after the pointer's last event is a script's or an assistive technology's.
  */
 const POINTER_FOCUS_WINDOW_MS = 1000;
+const MAX_TRACKED_BUTTON_PROMPTS = 500;
+
+function setBoundedEntry<K, V>(map: Map<K, V>, key: K, value: V, maxEntries: number): void {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > maxEntries) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
 
 // The messages area of the active chat room: the bubble list (media, quotes, reactions, hover
 // actions) plus the floating scroll-to-bottom button. The page owns the message query and the
@@ -290,9 +301,10 @@ function ChatThread({
   const [buttonClick, setButtonClick] = useState<
     Record<string, { loadingId?: string; done?: boolean; selectedId?: string }>
   >({});
-  const inFlightButtonPromptsRef = useRef(new Set<string>());
-  const settledButtonPromptsRef = useRef(new Set<string>());
-  const buttonScopeRef = useRef(`${sessionId}\u0000${activeChat.id}`);
+  const inFlightButtonPromptsRef = useRef<Map<string, { token: symbol; buttonId: string }>>(new Map());
+  const settledButtonPromptsRef = useRef<Map<string, string>>(new Map());
+  const buttonScopeRef = useRef(`${sessionId}\u0000${activeChat?.id ?? ''}`);
+  const scopeVisitRef = useRef(0);
 
   const downloadMedia = useCallback(
     async (message: ChatMessageView) => {
@@ -366,17 +378,25 @@ function ChatThread({
       if (inFlightButtonPromptsRef.current.has(scopedKey) || settledButtonPromptsRef.current.has(scopedKey)) {
         return;
       }
-      inFlightButtonPromptsRef.current.add(scopedKey);
+      const token = Symbol('button-click');
+      setBoundedEntry(
+        inFlightButtonPromptsRef.current,
+        scopedKey,
+        { token, buttonId: button.id },
+        MAX_TRACKED_BUTTON_PROMPTS,
+      );
       setButtonClick(prev => ({ ...prev, [key]: { loadingId: button.id } }));
       try {
         await onClickButton(message, button);
-        if (buttonScopeRef.current === scope) {
-          settledButtonPromptsRef.current.add(scopedKey);
-          setButtonClick(prev => ({ ...prev, [key]: { done: true, selectedId: button.id } }));
+        if (inFlightButtonPromptsRef.current.get(scopedKey)?.token === token) {
+          setBoundedEntry(settledButtonPromptsRef.current, scopedKey, button.id, MAX_TRACKED_BUTTON_PROMPTS);
+          if (buttonScopeRef.current === scope) {
+            setButtonClick(prev => ({ ...prev, [key]: { done: true, selectedId: button.id } }));
+          }
         }
       } catch {
         // Parent already toasts; clear the in-flight state so the user can retry.
-        if (buttonScopeRef.current === scope) {
+        if (inFlightButtonPromptsRef.current.get(scopedKey)?.token === token && buttonScopeRef.current === scope) {
           setButtonClick(prev => {
             const next = { ...prev };
             delete next[key];
@@ -384,7 +404,9 @@ function ChatThread({
           });
         }
       } finally {
-        inFlightButtonPromptsRef.current.delete(scopedKey);
+        if (inFlightButtonPromptsRef.current.get(scopedKey)?.token === token) {
+          inFlightButtonPromptsRef.current.delete(scopedKey);
+        }
       }
     },
     [sessionId, activeChat.id, onClickButton],
@@ -485,14 +507,34 @@ function ChatThread({
     el.scrollTo({ top: el.scrollHeight });
   }, [messagesContainerRef]);
 
-  // Reset the prompt-answer map whenever the active chat changes: its ids belong to the chat being
-  // left, and holding them would disable a button in the chat being entered if the two ever shared a message id.
+  // Hydrate the visible prompt-answer map whenever the active chat or session changes. Keeping the
+  // in-flight and settled maps scoped by session and chat prevents switching away and back from
+  // unlocking a running request while ensuring two chats with matching message ids stay isolated.
   useLayoutEffect(() => {
-    buttonScopeRef.current = `${sessionId}\u0000${activeChat?.id ?? ''}`;
-    inFlightButtonPromptsRef.current.clear();
-    settledButtonPromptsRef.current.clear();
-    setButtonClick({});
+    scopeVisitRef.current += 1;
+    const scope = `${sessionId}\u0000${activeChat?.id ?? ''}`;
+    buttonScopeRef.current = scope;
+    const prefix = `${scope}\u0000`;
+    const next: Record<string, { loadingId?: string; done?: boolean; selectedId?: string }> = {};
+    for (const [scopedKey, selectedId] of settledButtonPromptsRef.current) {
+      if (scopedKey.startsWith(prefix)) {
+        next[scopedKey.slice(prefix.length)] = { done: true, selectedId };
+      }
+    }
+    for (const [scopedKey, entry] of inFlightButtonPromptsRef.current) {
+      if (scopedKey.startsWith(prefix)) {
+        next[scopedKey.slice(prefix.length)] = { loadingId: entry.buttonId };
+      }
+    }
+    setButtonClick(next);
   }, [sessionId, activeChat?.id]);
+
+  useEffect(
+    () => () => {
+      buttonScopeRef.current = '';
+    },
+    [],
+  );
 
   // Helper formats. Times and dates follow the browser's locale, as on the other pages.
   const formatTime = (timestamp?: number) => {

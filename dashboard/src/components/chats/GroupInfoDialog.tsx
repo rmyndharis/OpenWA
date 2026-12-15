@@ -13,7 +13,7 @@ import {
   type Session,
 } from '../../services/api';
 import { useProfilePicture } from '../../hooks/useProfilePicture';
-import { useRole } from '../../hooks/useRole';
+import { useDeniedPermissions, useRole } from '../../hooks/useRole';
 import { useToast } from '../../hooks/useToast';
 import { formatPhoneForDisplay, isolateNumber } from '../../utils/formatPhone';
 import { MEDIA_UPLOAD_MAX_BYTES } from '../../utils/mediaUpload';
@@ -59,6 +59,7 @@ const isOwnAccount = (participant: GroupInfo['participants'][number], session: S
 function GroupInfoDialog({ session, group, onClose, onRenamed }: GroupInfoDialogProps) {
   const { t } = useTranslation();
   const { canWrite } = useRole();
+  const canReadGroups = !useDeniedPermissions().includes('groups:read');
   const { success: showSuccess, error: showError } = useToast();
   const queryClient = useQueryClient();
 
@@ -67,6 +68,7 @@ function GroupInfoDialog({ session, group, onClose, onRenamed }: GroupInfoDialog
   const infoQuery = useQuery({
     queryKey: ['group-info', session.id, group.id],
     queryFn: () => sessionApi.getGroup(session.id, group.id),
+    enabled: canReadGroups,
   });
   const picture = useProfilePicture(session.id, group.id);
   const info = infoQuery.data;
@@ -118,7 +120,7 @@ function GroupInfoDialog({ session, group, onClose, onRenamed }: GroupInfoDialog
     const seq = ++pictureReadSeq.current;
     const reader = new FileReader();
     reader.onload = event => {
-      if (pictureReadSeq.current !== seq) return;
+      if (pictureReadSeq.current !== seq || savingRef.current) return;
       const base64 = String(event.target?.result ?? '').split(',')[1] ?? '';
       setNewPicture({ base64, mimetype: mime, preview: URL.createObjectURL(file) });
     };
@@ -139,6 +141,7 @@ function GroupInfoDialog({ session, group, onClose, onRenamed }: GroupInfoDialog
   const save = async () => {
     if (!info || !dirty || !trimmedName || saving || savingRef.current || pendingRef.current !== null) return;
     savingRef.current = true;
+    pictureReadSeq.current += 1;
     setSaving(true);
     try {
       if (nameChanged) {
@@ -243,7 +246,7 @@ function GroupInfoDialog({ session, group, onClose, onRenamed }: GroupInfoDialog
         type="button"
         className="icon-btn"
         onClick={() => {
-          if (modalBusy || infoQuery.isFetching) return;
+          if (!canReadGroups || modalBusy || infoQuery.isFetching) return;
           void infoQuery.refetch().then(res => {
             if (res.isError) {
               showError(t('chats.group.loadFailed'));
@@ -252,7 +255,7 @@ function GroupInfoDialog({ session, group, onClose, onRenamed }: GroupInfoDialog
             dropDraft();
           });
         }}
-        disabled={infoQuery.isFetching || modalBusy}
+        disabled={!canReadGroups || infoQuery.isFetching || modalBusy}
         title={t('common.refresh')}
         aria-label={t('common.refresh')}
       >

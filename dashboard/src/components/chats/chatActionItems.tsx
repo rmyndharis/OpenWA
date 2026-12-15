@@ -22,7 +22,7 @@ import type { Chat } from '../../services/api';
 export interface ChatRowActions {
   /** A 1:1 chat's menu is opening: what its entries read (the address book) is loaded from here, not at page load. */
   onMenuOpen?: () => void;
-  onGroupInfo: (chat: Chat) => void;
+  onGroupInfo?: (chat: Chat) => void;
   onContactInfo?: (chat: Chat) => void;
   onSaveContact?: (chat: Chat) => void;
   /** Whether the chat has a phone-based id the address book accepts; Save is offered disabled otherwise. */
