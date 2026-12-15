@@ -25,6 +25,7 @@ import { drainAuthFolder, useAtomicMultiFileAuthState } from './baileys-auth-sto
 import { createBaileysLogger } from './baileys-logger';
 import { GroupMetadataCache, groupMetadataCacheTtlMs } from './baileys-group-metadata-cache';
 import { BaileysVersionResolver } from './baileys-version-resolver';
+import { parseBaileysNumber } from './baileys-number';
 import { unappliedPatches, unappliedPatchesMessage } from './engine-patch-status';
 import {
   ACCOUNT_REJECTED_REASON,
@@ -295,9 +296,8 @@ function deviceLinkedAt(
 ): number | undefined {
   if (!lib || !account?.details) return undefined;
   try {
-    // A Long, which reads as its digits.
-    const seconds = Number(lib.proto.ADVDeviceIdentity.decode(account.details).timestamp);
-    return seconds > 0 ? seconds * 1000 : undefined;
+    const seconds = parseBaileysNumber(lib.proto.ADVDeviceIdentity.decode(account.details).timestamp);
+    return seconds !== undefined && seconds > 0 ? seconds * 1000 : undefined;
   } catch {
     return undefined;
   }

@@ -67,6 +67,15 @@ describe('resolveReconnectConfig', () => {
   it('preserves a legitimate maxReconnectAttempts: 0 (disable reconnect) instead of forcing the default', () => {
     expect(resolveReconnectConfig({ maxReconnectAttempts: 0 }).maxAttempts).toBe(0);
   });
+
+  it('ignores booleans, arrays, objects, and symbols instead of coercing them to 0/1 or throwing', () => {
+    for (const bad of [false, true, [], [5], {}, Symbol('x')]) {
+      expect(resolveReconnectConfig({ maxReconnectAttempts: bad, reconnectBaseDelay: bad })).toEqual({
+        baseDelay: 5000,
+        maxAttempts: Number.POSITIVE_INFINITY,
+      });
+    }
+  });
 });
 
 describe('clampReconnectDelay', () => {

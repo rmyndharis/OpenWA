@@ -4,7 +4,8 @@ import type { WAMessage, WAMessageKey } from '@whiskeysockets/baileys';
 import type { EventResponseEvent, PollVoteEvent } from '../interfaces/whatsapp-engine.interface';
 import { extractBaileysRawPoll, keyParticipant, mapBaileysEventResponseType } from './baileys-message-mapper';
 import { boundPollOptions, boundPollText } from './message-mapper';
-import { toUnixSeconds } from './baileys-history';
+import { toUnixSeconds, type BaileysTimestamp } from './baileys-history';
+import { parseBaileysNumber } from './baileys-number';
 import { bytesOf, hasSecretPayloadBounds, messageSecretOf } from './baileys-secret-payload';
 import { chatKind } from '../identity/wa-id';
 import {
@@ -488,20 +489,11 @@ export class BaileysPollEventResponses {
   }
 
   private toPollVoteTimestampMs(
-    senderTimestampMs: number | string | { toNumber?: () => number } | null | undefined,
-    fallbackSeconds: number | string | { toNumber(): number } | null | undefined,
+    senderTimestampMs: BaileysTimestamp | { toNumber?: () => number } | bigint,
+    fallbackSeconds: BaileysTimestamp,
   ): number {
-    if (senderTimestampMs != null) {
-      const ms =
-        typeof senderTimestampMs === 'number'
-          ? senderTimestampMs
-          : typeof senderTimestampMs === 'object'
-            ? typeof senderTimestampMs.toNumber === 'function'
-              ? senderTimestampMs.toNumber()
-              : Number.NaN
-            : Number(senderTimestampMs);
-      if (Number.isFinite(ms) && ms > 0) return Math.floor(ms);
-    }
+    const ms = parseBaileysNumber(senderTimestampMs);
+    if (ms !== undefined && ms > 0) return Math.floor(ms);
     const msgSeconds = toUnixSeconds(fallbackSeconds);
     return msgSeconds > 0 ? msgSeconds * 1000 : Date.now();
   }

@@ -306,4 +306,28 @@ describe('BaileysPollEventResponses.emitEventResponse generation fence', () => {
     expect(recordKeyLidMappings).not.toHaveBeenCalled();
     expect(onEventResponse).not.toHaveBeenCalled();
   });
+
+  it('decodes plain Long senderTimestampMs and survives throwing toNumber() in toPollVoteTimestampMs', () => {
+    const responses = new BaileysPollEventResponses({} as unknown as BaileysEventsHost, {} as BaileysChangeGuard);
+    const toTs = (
+      responses as unknown as {
+        toPollVoteTimestampMs: (senderTimestampMs: unknown, fallbackSeconds: unknown) => number;
+      }
+    ).toPollVoteTimestampMs.bind(responses);
+
+    const expectedMs = 1_786_000_300_123;
+    const plainLong = {
+      low: expectedMs >>> 0,
+      high: Math.floor(expectedMs / 0x100000000),
+      unsigned: true,
+    };
+    expect(toTs(plainLong, 1_700_000_000)).toBe(expectedMs);
+
+    const throwingLong = {
+      toNumber: () => {
+        throw new Error('corrupt Long');
+      },
+    };
+    expect(toTs(throwingLong, 1_700_000_000)).toBe(1_700_000_000_000);
+  });
 });

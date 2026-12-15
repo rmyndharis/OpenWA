@@ -4052,15 +4052,38 @@ describe('BaileysEvents poll votes', () => {
     );
   });
 
-  it('falls back to messageTimestamp when senderTimestampMs is a plain { low, high } object', async () => {
+  it('decodes a plain serialized { low, high, unsigned } Long senderTimestampMs and falls back on unusable objects', async () => {
     const { events, onPollVote } = setup();
-    const vote = makeVoteEnvelope({ pollCreatorJid: peerPhone, voterJid: voterPhone }, ['Pizza'], {
+    const expectedMs = 1_786_000_010_500;
+    const decodedVote = makeVoteEnvelope({ pollCreatorJid: peerPhone, voterJid: voterPhone }, ['Pizza'], {
       key: { participant: voterPhone },
-      senderTimestampMs: { low: 1_786_000_000, high: 0 },
+      senderTimestampMs: {
+        low: expectedMs >>> 0,
+        high: Math.floor(expectedMs / 0x100000000),
+        unsigned: true,
+      },
       messageTimestamp: 1_786_000_050,
     });
 
-    events.handleMessagesUpsert({ type: 'notify', messages: [vote] });
+    events.handleMessagesUpsert({ type: 'notify', messages: [decodedVote] });
+    await flush();
+
+    expect(onPollVote).toHaveBeenCalledWith(
+      expect.objectContaining({
+        selectedOptions: ['Pizza'],
+        timestamp: 1_786_000_010,
+        timestampMs: expectedMs,
+      }),
+    );
+
+    onPollVote.mockClear();
+    const fallbackVote = makeVoteEnvelope({ pollCreatorJid: peerPhone, voterJid: voterPhone }, ['Pizza'], {
+      key: { id: 'VOTE-UNUSABLE', participant: voterPhone },
+      senderTimestampMs: { low: Number.NaN, high: 0 },
+      messageTimestamp: 1_786_000_050,
+    });
+
+    events.handleMessagesUpsert({ type: 'notify', messages: [fallbackVote] });
     await flush();
 
     expect(onPollVote).toHaveBeenCalledWith(
