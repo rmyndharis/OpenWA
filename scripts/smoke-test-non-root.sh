@@ -183,7 +183,7 @@ API_HARDENING="--read-only --tmpfs /tmp:rw,noexec,nosuid,size=512m --cap-drop AL
 BOOT_CONTAINER=$(docker run -d $API_HARDENING -v "$VOL":/app/data "$IMAGE_TAG")
 for attempt in $(seq 1 120); do
   READY=$(docker exec "$BOOT_CONTAINER" curl -s -o /dev/null -w '%{http_code}' \
-    http://localhost:2785/api/health/ready 2> /dev/null || true)
+    http://127.0.0.1:2785/api/health/ready 2> /dev/null || true)
   if [ "$READY" = 200 ]; then
     break
   fi

@@ -200,8 +200,8 @@ describe('StorageService (s3) local directory modes', () => {
     jest.spyOn(LoggerService.prototype, 'error').mockImplementation(() => undefined);
   });
 
-  afterEach(() => {
-    for (const store of stores.splice(0)) store.onModuleDestroy();
+  afterEach(async () => {
+    for (const store of stores.splice(0)) await store.onModuleDestroy();
     jest.restoreAllMocks();
     for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
   });

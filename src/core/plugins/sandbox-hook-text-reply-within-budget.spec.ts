@@ -74,7 +74,7 @@ describe('a sandboxed hook handler that answers a message with a text reply', ()
   const previousTyping = process.env.SIMULATE_TYPING;
   const previousTypingMax = process.env.SIMULATE_TYPING_MAX_MS;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     sendCompleted = new Promise(resolve => (completeSend = resolve));
     delete process.env.SIMULATE_TYPING;
     delete process.env.SIMULATE_TYPING_MAX_MS;
@@ -171,7 +171,7 @@ describe('a sandboxed hook handler that answers a message with a text reply', ()
       get: (k: string) => (k === 'dataDir' ? tmpDir : k === 'plugins.dir' ? path.join(tmpDir, 'plugins') : undefined),
     } as unknown as ConfigService;
     loader = new LoaderWithTsWorker(config, hookManager, new PluginStorageService(config), moduleRef);
-    loader.onModuleInit();
+    await loader.onModuleInit();
   });
 
   afterEach(async () => {

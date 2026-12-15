@@ -135,7 +135,7 @@ describe('Uninstall when registry.json cannot be written', () => {
     onMappingsDelete = () => undefined;
 
     const restarted = boot();
-    restarted.loader.onModuleInit();
+    await restarted.loader.onModuleInit();
 
     expect(restarted.loader.getPlugin('p1')).toBeUndefined();
     // What the boot restore reads to decide whether to enable a loaded plugin.
@@ -189,7 +189,7 @@ describe('Uninstall when registry.json cannot be written', () => {
     onMappingsDelete = () => undefined;
     fs.chmodSync(registryRoot, 0o700);
     const restarted = boot();
-    restarted.loader.onModuleInit();
+    await restarted.loader.onModuleInit();
     restarted.service.install({ buffer: pkg() });
     expect(restarted.loader.getPlugin('p1')?.config).toEqual({});
     expect(operatorSettings(restarted.storage.getPluginEntry('p1'))).toEqual(emptied);

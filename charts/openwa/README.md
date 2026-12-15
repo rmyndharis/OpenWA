@@ -8,7 +8,7 @@ Helm chart for [OpenWA](https://github.com/rmyndharis/OpenWA) — WhatsApp API.
 > Redis (`env.REDIS_ENABLED=true`), and `SESSION_PROXY_SECRET` (`secretEnv.SESSION_PROXY_SECRET`
 > or `existingSecret`). The chart automatically injects Downward-API `NODE_ID` and headless
 > `NODE_URL` when `replicaCount > 1`. Session credentials stay on each StatefulSet pod's own
-> PVC (`/app/data/sessions`), so sessions remain pinned to the pod that paired them: cross-pod
+> PVC (`/app/data/sessions` and `/app/data/baileys`), so sessions remain pinned to the pod that paired them: cross-pod
 > start, delete, and session requests forward while the pairing pod is alive, and another pod
 > refuses blind QR takeover when the pairing pod is down unless the caller passes `relink=true`.
 > Third-party `.zip` plugin code bundles must be deployed or mounted identically across pods. See

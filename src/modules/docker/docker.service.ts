@@ -567,7 +567,7 @@ export class DockerService implements OnModuleInit {
         ],
         volumes: [{ name: 'openwa_minio-data', path: '/data' }],
         healthcheck: {
-          test: ['CMD', 'curl', '-f', 'http://localhost:9000/minio/health/live'],
+          test: ['CMD', 'curl', '-f', 'http://127.0.0.1:9000/minio/health/live'],
           interval: 10000000000,
           timeout: 5000000000,
           retries: 3,

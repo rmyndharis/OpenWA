@@ -39,7 +39,7 @@ describe('PluginsService — a plugin loaded from the legacy plugins directory',
   let loader: PluginLoaderService;
   let service: PluginsService;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'owa-legacy-svc-'));
     configuredDir = path.join(tmpDir, 'data', 'plugins');
     legacyDir = path.join(tmpDir, 'plugins');
@@ -58,7 +58,7 @@ describe('PluginsService — a plugin loaded from the legacy plugins directory',
     loader = new PluginLoaderService(config, new HookManager(), new PluginStorageService(config), {
       the: 'unused',
     } as unknown as ModuleRef);
-    loader.onModuleInit();
+    await loader.onModuleInit();
     service = new PluginsService(loader, config);
   });
 

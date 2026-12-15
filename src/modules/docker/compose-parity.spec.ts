@@ -471,7 +471,7 @@ describe('DockerService managed specs ↔ docker-compose.yml parity', () => {
       const parsed = yaml.load(readFileSync(join(root, file), 'utf8')) as ComposeFile;
       return Object.values(parsed.services).find(service => service.container_name === 'openwa-api')?.healthcheck?.test;
     };
-    const url = 'http://localhost:2785/api/health/ready';
+    const url = 'http://127.0.0.1:2785/api/health/ready';
     expect(apiHealthcheck('docker-compose.yml')).toEqual(['CMD', 'curl', '-f', url]);
     expect(apiHealthcheck('docker-compose.dev.yml')).toEqual(apiHealthcheck('docker-compose.yml'));
   });
@@ -479,8 +479,8 @@ describe('DockerService managed specs ↔ docker-compose.yml parity', () => {
   // Both compose files pin PORT=2785, but the image also runs on its own (`docker run -e PORT=8080`),
   // where a probe fixed at 2785 marks a healthy app unhealthy. Run the probe against a stub curl.
   it.each([
-    [undefined, 'http://localhost:2785/api/health/ready'],
-    ['8080', 'http://localhost:8080/api/health/ready'],
+    [undefined, 'http://127.0.0.1:2785/api/health/ready'],
+    ['8080', 'http://127.0.0.1:8080/api/health/ready'],
   ])('the image healthcheck probes PORT=%s at %s', (port, url) => {
     const dockerfile = readFileSync(join(__dirname, '../../../Dockerfile'), 'utf8');
     const probe = /^HEALTHCHECK .*\\\n\s*CMD (.+)$/m.exec(dockerfile)?.[1];

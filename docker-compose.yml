@@ -415,6 +415,7 @@ services:
       - PLUGIN_CATALOG_URL=${PLUGIN_CATALOG_URL:-}
       - PLUGIN_CAP_TIMEOUT_MS=${PLUGIN_CAP_TIMEOUT_MS:-}
       - PLUGIN_STORAGE_MAX_BYTES=${PLUGIN_STORAGE_MAX_BYTES:-}
+      - PLUGIN_REGISTRY_RESYNC_INTERVAL_MS=${PLUGIN_REGISTRY_RESYNC_INTERVAL_MS:-}
       # The dashboard's update notice asks GitHub for the latest release; false turns that request off.
       - UPDATE_CHECK_ENABLED=${UPDATE_CHECK_ENABLED:-}
       # Misc application tuning.
@@ -448,7 +449,7 @@ services:
         condition: service_healthy
         required: false
     healthcheck:
-      test: ['CMD', 'curl', '-f', 'http://localhost:2785/api/health/ready']
+      test: ['CMD', 'curl', '-f', 'http://127.0.0.1:2785/api/health/ready']
       interval: 30s
       timeout: 10s
       retries: 3
@@ -594,7 +595,7 @@ services:
       - '127.0.0.1:9000:9000'
       - '127.0.0.1:9001:9001'
     healthcheck:
-      test: ['CMD', 'curl', '-f', 'http://localhost:9000/minio/health/live']
+      test: ['CMD', 'curl', '-f', 'http://127.0.0.1:9000/minio/health/live']
       interval: 10s
       timeout: 5s
       retries: 3

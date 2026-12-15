@@ -192,7 +192,7 @@ describe('webhook retention prunes on SQLite', () => {
     const service = new WebhookService(null as never, failures, null as never, null as never, null as never);
     const remove = failures.delete.bind(failures) as (ids: string[]) => Promise<unknown>;
     jest.spyOn(failures, 'delete').mockImplementationOnce(((ids: string[]) => {
-      service.onModuleDestroy();
+      void service.onModuleDestroy();
       return remove(ids);
     }) as never);
 

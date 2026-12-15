@@ -26,8 +26,8 @@ describe('InfraStorageController storage export modes', () => {
     jest.spyOn(LoggerService.prototype, 'log').mockImplementation(() => undefined);
   });
 
-  afterEach(() => {
-    for (const store of stores.splice(0)) store.onModuleDestroy();
+  afterEach(async () => {
+    for (const store of stores.splice(0)) await store.onModuleDestroy();
     jest.restoreAllMocks();
     process.umask(previousUmask);
     fs.rmSync(base, { recursive: true, force: true });
