@@ -194,6 +194,7 @@
       "post": "Publicar",
       "posted": "Status publicado",
       "postFailed": "Não foi possível publicar o status",
+      "postUncertain": "O status pode ter sido publicado. Verifique seu status antes de publicar novamente.",
       "imageFile": "Imagem do status",
       "manualRecipientPlaceholder": "Número de telefone ou JID (ex. +628123456789)",
       "manualRecipientsEmpty": "Adicione pelo menos um número de telefone ou JID.",
@@ -280,6 +281,7 @@
       "create": "Criar grupo",
       "created": "Grupo \"{{name}}\" criado",
       "createFailed": "Não foi possível criar o grupo",
+      "createUncertain": "O grupo pode ter sido criado. Verifique suas conversas antes de tentar novamente.",
       "removeParticipant": "Remover {{name}}"
     },
     "sessionPicker": {

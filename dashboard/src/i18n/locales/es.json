@@ -194,6 +194,7 @@
       "post": "Publicar",
       "posted": "Estado publicado",
       "postFailed": "No se pudo publicar el estado",
+      "postUncertain": "Es posible que el estado se haya publicado. Revisa tu estado antes de volver a publicar.",
       "imageFile": "Imagen de estado",
       "manualRecipientPlaceholder": "Número de teléfono o JID (ej. +628123456789)",
       "manualRecipientsEmpty": "Añade al menos un número de teléfono o JID.",
@@ -280,6 +281,7 @@
       "create": "Crear grupo",
       "created": "Grupo «{{name}}» creado",
       "createFailed": "No se pudo crear el grupo",
+      "createUncertain": "Es posible que el grupo se haya creado. Revisa tus chats antes de volver a intentarlo.",
       "removeParticipant": "Quitar a {{name}}"
     },
     "sessionPicker": {

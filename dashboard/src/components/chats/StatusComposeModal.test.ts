@@ -386,3 +386,80 @@ test('same-tick double-click on Post fires once and same-tick Escape/Cancel cann
     globalThis.fetch = origFetch;
   }
 });
+
+test('a status post the gateway did not settle is shown as possibly posted', async () => {
+  const { screen, fireEvent, waitFor } = rtl;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (init?.method === 'POST' && url.includes('/status/')) {
+      return Promise.resolve(
+        new Response(JSON.stringify({ message: 'Gateway Timeout' }), {
+          status: 504,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+    }
+    return origFetch(input, init);
+  }) as typeof fetch;
+
+  let closeCount = 0;
+  try {
+    render('whatsapp-web.js', [], () => {
+      closeCount += 1;
+    });
+    const text = document.getElementById('scm-1') as HTMLTextAreaElement;
+    fireEvent.change(text, { target: { value: 'Still going out?' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Post' }));
+
+    await waitFor(() => assert.ok(document.querySelector('.toast-warning')));
+    const warning = document.querySelector('.toast-warning')!;
+    assert.match(
+      warning.textContent ?? '',
+      /The status may have been posted\. Check your status before posting again\./,
+    );
+    assert.equal(document.querySelector('.toast-error'), null);
+    assert.equal(text.value, 'Still going out?');
+    assert.equal(closeCount, 0);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+for (const [status, message] of [
+  [400, 'Invalid status text'],
+  [403, 'Forbidden'],
+] as const) {
+  test(`a ${status} refused status post is still shown as an error`, async () => {
+    const { screen, fireEvent, waitFor } = rtl;
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (init?.method === 'POST' && url.includes('/status/')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ message }), {
+            status,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      return origFetch(input, init);
+    }) as typeof fetch;
+
+    try {
+      render('whatsapp-web.js');
+      const text = document.getElementById('scm-1') as HTMLTextAreaElement;
+      fireEvent.change(text, { target: { value: 'Bad status' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Post' }));
+
+      await waitFor(() => assert.ok(document.querySelector('.toast-error')));
+      const errToast = document.querySelector('.toast-error')!;
+      assert.match(errToast.textContent ?? '', /Could not post the status/);
+      assert.match(errToast.textContent ?? '', new RegExp(message));
+      assert.equal(document.querySelector('.toast-warning'), null);
+      assert.equal(text.value, 'Bad status');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+}

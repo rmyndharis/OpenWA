@@ -199,6 +199,7 @@
       "post": "פרסם",
       "posted": "הסטטוס פורסם",
       "postFailed": "לא ניתן היה לפרסם את הסטטוס",
+      "postUncertain": "ייתכן שהסטטוס פורסם. בדקו את הסטטוס שלכם לפני שתפרסמו שוב.",
       "imageFile": "תמונת סטטוס",
       "manualRecipientPlaceholder": "מספר טלפון או JID (למשל ‎+628123456789)",
       "manualRecipientsEmpty": "הוסף לפחות מספר טלפון אחד או JID.",
@@ -286,6 +287,7 @@
       "create": "יצירת קבוצה",
       "created": "הקבוצה \"{{name}}\" נוצרה",
       "createFailed": "לא ניתן ליצור את הקבוצה",
+      "createUncertain": "ייתכן שהקבוצה נוצרה. בדקו את הצ׳אטים לפני שתנסו שוב.",
       "removeParticipant": "הסרת {{name}}"
     },
     "sessionPicker": {

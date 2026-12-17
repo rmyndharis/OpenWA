@@ -190,6 +190,7 @@
       "post": "Posting",
       "posted": "Status diposting",
       "postFailed": "Gagal memposting status",
+      "postUncertain": "Status mungkin sudah diposting. Periksa status Anda sebelum memposting lagi.",
       "imageFile": "Gambar status",
       "manualRecipientPlaceholder": "Nomor telepon atau JID (mis. +628123456789)",
       "manualRecipientsEmpty": "Tambahkan minimal satu nomor telepon atau JID.",
@@ -275,6 +276,7 @@
       "create": "Buat grup",
       "created": "Grup \"{{name}}\" dibuat",
       "createFailed": "Tidak dapat membuat grup",
+      "createUncertain": "Grup mungkin sudah dibuat. Periksa chat Anda sebelum mencoba lagi.",
       "removeParticipant": "Hapus {{name}}"
     },
     "sessionPicker": {

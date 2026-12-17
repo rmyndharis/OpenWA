@@ -1947,3 +1947,263 @@ test('same-tick double-click on Send and Cancel Batch fires only one request eac
     window.sessionStorage.removeItem('openwa_api_key_id');
   }
 });
+
+test('an unconfirmed bulk batch is resent under its batch ID and adopted when the gateway reports it already exists', async t => {
+  const sentBodies: Array<{ batchId?: string; messages: BulkItem[] }> = [];
+  const polledBatches: string[] = [];
+  let attempt = 0;
+
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    const path = url.replace(/^https?:\/\/[^/]+/, '');
+    const method = init?.method ?? 'GET';
+    if (path === '/api/sessions') {
+      return Promise.resolve(jsonResponse([{ id: 's1', name: 'Main', status: 'ready', phone: '15550000000' }]));
+    }
+    if (method === 'POST' && path === '/api/sessions/s1/messages/send-bulk') {
+      const body = JSON.parse(String(init?.body)) as { batchId?: string; messages: BulkItem[] };
+      sentBodies.push(body);
+      attempt += 1;
+      if (attempt === 1) {
+        return Promise.resolve(jsonResponse({ message: 'Gateway Timeout' }, 504));
+      }
+      if (attempt === 2) {
+        return Promise.resolve(jsonResponse({ message: `Batch ID '${body.batchId}' already exists` }, 400));
+      }
+      return Promise.resolve(
+        jsonResponse(
+          { batchId: body.batchId ?? 'fallback', status: 'pending', totalMessages: body.messages.length },
+          202,
+        ),
+      );
+    }
+    if (method === 'GET' && path.startsWith('/api/sessions/s1/messages/batch/')) {
+      const id = path.split('/').pop()!;
+      polledBatches.push(id);
+      return Promise.resolve(
+        jsonResponse({
+          batchId: id,
+          status: 'completed',
+          progress: { total: 1, sent: 1, failed: 0, pending: 0, cancelled: 0 },
+          results: [],
+        }),
+      );
+    }
+    return Promise.resolve(jsonResponse([]));
+  }) as typeof fetch;
+
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  try {
+    const container = await renderBulkAsWriter();
+    type(container, '#mt-11', '+628123456789');
+    type(container, '#mt-12', 'Announcement');
+    rtl.fireEvent.click(sendButton());
+
+    await rtl.screen.findByText('Outcome Uncertain');
+    assert.ok(rtl.screen.getByText('HTTP 504'));
+    assert.equal(sentBodies.length, 1);
+    const firstBatchId = sentBodies[0].batchId;
+    assert.equal(typeof firstBatchId, 'string');
+    assert.ok(firstBatchId && firstBatchId.length > 0, 'expected a client-generated batchId on send-bulk');
+
+    // Resend unchanged: reuses the exact batchId and adopts the batch when 400 names it.
+    rtl.fireEvent.click(sendButton());
+    await rtl.screen.findByText('Success');
+    assert.equal(sentBodies.length, 2);
+    assert.equal(sentBodies[1].batchId, firstBatchId);
+    assert.ok(rtl.screen.getByText(firstBatchId!));
+    assert.ok(rtl.screen.getByText('Pending'));
+
+    rtl.act(() => t.mock.timers.tick(2_000));
+    await rtl.screen.findByText('Completed');
+    assert.deepEqual(polledBatches, [firstBatchId]);
+
+    // A subsequent send after adoption mints a fresh batchId.
+    rtl.fireEvent.click(sendButton());
+    await rtl.waitFor(() => assert.equal(sentBodies.length, 3));
+    assert.ok(sentBodies[2].batchId);
+    assert.notEqual(sentBodies[2].batchId, firstBatchId);
+  } finally {
+    t.mock.timers.reset();
+  }
+});
+
+test('editing bulk recipients after an uncertain answer mints a new batch ID', async () => {
+  const sentBodies: Array<{ batchId?: string }> = [];
+  let attempt = 0;
+
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    const path = url.replace(/^https?:\/\/[^/]+/, '');
+    if (path === '/api/sessions') {
+      return Promise.resolve(jsonResponse([{ id: 's1', name: 'Main', status: 'ready', phone: '15550000000' }]));
+    }
+    if (path === '/api/sessions/s1/messages/send-bulk') {
+      const body = JSON.parse(String(init?.body)) as { batchId?: string; messages: BulkItem[] };
+      sentBodies.push(body);
+      attempt += 1;
+      if (attempt === 1) {
+        return Promise.resolve(jsonResponse({ message: 'Gateway Timeout' }, 504));
+      }
+      return Promise.resolve(
+        jsonResponse(
+          { batchId: body.batchId ?? 'fallback', status: 'pending', totalMessages: body.messages.length },
+          202,
+        ),
+      );
+    }
+    return Promise.resolve(jsonResponse([]));
+  }) as typeof fetch;
+
+  window.sessionStorage.setItem('openwa_denied_permissions', JSON.stringify(['messages:read']));
+  const container = await renderBulkAsWriter();
+  type(container, '#mt-11', '+628123456789');
+  type(container, '#mt-12', 'Announcement');
+  rtl.fireEvent.click(sendButton());
+
+  await rtl.screen.findByText('Outcome Uncertain');
+  assert.equal(sentBodies.length, 1);
+  assert.ok(sentBodies[0].batchId);
+
+  type(container, '#mt-11', '+628123456789\n+628987654321');
+  rtl.fireEvent.click(sendButton());
+  await rtl.screen.findByText('Success');
+  assert.equal(sentBodies.length, 2);
+  assert.ok(sentBodies[1].batchId);
+  assert.notEqual(sentBodies[1].batchId, sentBodies[0].batchId);
+});
+
+test('picking a different file with the same name, type, size, and head after an uncertain bulk answer mints a new batch ID', async () => {
+  const sentBodies: Array<{ batchId?: string; messages: BulkItem[] }> = [];
+  let attempt = 0;
+
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    const path = url.replace(/^https?:\/\/[^/]+/, '');
+    if (path === '/api/sessions') {
+      return Promise.resolve(jsonResponse([{ id: 's1', name: 'Main', status: 'ready', phone: '15550000000' }]));
+    }
+    if (path === '/api/sessions/s1/messages/send-bulk') {
+      const body = JSON.parse(String(init?.body)) as { batchId?: string; messages: BulkItem[] };
+      sentBodies.push(body);
+      attempt += 1;
+      if (attempt === 1) {
+        return Promise.resolve(jsonResponse({ message: 'Gateway Timeout' }, 504));
+      }
+      return Promise.resolve(
+        jsonResponse(
+          { batchId: body.batchId ?? 'fallback', status: 'pending', totalMessages: body.messages.length },
+          202,
+        ),
+      );
+    }
+    return Promise.resolve(jsonResponse([]));
+  }) as typeof fetch;
+
+  window.sessionStorage.setItem('openwa_denied_permissions', JSON.stringify(['messages:read']));
+  const container = await renderBulkAsWriter();
+  type(container, '#mt-11', '+628123456789');
+
+  // Same name, type, byte length, and first 24 bytes (32 base64 chars); only the tail differs.
+  const firstFile = new window.File(['A'.repeat(24) + 'B'.repeat(40)], 'clip.png', { type: 'image/png' });
+  pickMedia(container, firstFile);
+  await rtl.waitFor(() => assert.equal(sendButton().disabled, false));
+  rtl.fireEvent.click(sendButton());
+
+  await rtl.screen.findByText('Outcome Uncertain');
+  assert.equal(sentBodies.length, 1);
+  assert.ok(sentBodies[0].batchId);
+
+  const secondFile = new window.File(['A'.repeat(24) + 'C'.repeat(40)], 'clip.png', { type: 'image/png' });
+  pickMedia(container, secondFile);
+  await rtl.act(() => new Promise(resolve => setTimeout(resolve, 50)));
+  rtl.fireEvent.click(sendButton());
+
+  await rtl.screen.findByText('Success');
+  assert.equal(sentBodies.length, 2);
+  assert.notEqual(
+    sentBodies[1].messages[0].content.image?.base64,
+    sentBodies[0].messages[0].content.image?.base64,
+    'expected the second file bytes to replace the first before resending',
+  );
+  assert.ok(sentBodies[1].batchId);
+  assert.notEqual(sentBodies[1].batchId, sentBodies[0].batchId);
+});
+
+test('bulk batch ID handling covers 503 named drop, generic 503 reuse, 429 refusal, and 202 fresh ID', async () => {
+  const sentBodies: Array<{ batchId?: string }> = [];
+  let mode: '503-named' | '503-generic' | '429' | '202' = '503-named';
+
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    const path = url.replace(/^https?:\/\/[^/]+/, '');
+    if (path === '/api/sessions') {
+      return Promise.resolve(jsonResponse([{ id: 's1', name: 'Main', status: 'ready', phone: '15550000000' }]));
+    }
+    if (path === '/api/sessions/s1/messages/send-bulk') {
+      const body = JSON.parse(String(init?.body)) as { batchId?: string; messages: BulkItem[] };
+      sentBodies.push(body);
+      if (mode === '503-named') {
+        return Promise.resolve(
+          jsonResponse(
+            {
+              message: `The server is shutting down; batch '${body.batchId}' was not sent. Retry it shortly under a new batch ID`,
+            },
+            503,
+          ),
+        );
+      }
+      if (mode === '503-generic') {
+        return Promise.resolve(jsonResponse({ message: 'The server is shutting down; retry the batch shortly' }, 503));
+      }
+      if (mode === '429') {
+        return Promise.resolve(jsonResponse({ message: 'Too many bulk batches in progress' }, 429));
+      }
+      return Promise.resolve(
+        jsonResponse(
+          { batchId: body.batchId ?? 'fallback', status: 'pending', totalMessages: body.messages.length },
+          202,
+        ),
+      );
+    }
+    return Promise.resolve(jsonResponse([]));
+  }) as typeof fetch;
+
+  window.sessionStorage.setItem('openwa_denied_permissions', JSON.stringify(['messages:read']));
+  const container = await renderBulkAsWriter();
+  type(container, '#mt-11', '+628123456789');
+  type(container, '#mt-12', 'Announcement');
+
+  // 1. 503 naming the batchId drops it so the next press mints a new one.
+  rtl.fireEvent.click(sendButton());
+  await rtl.screen.findByText('Outcome Uncertain');
+  assert.ok(sentBodies[0].batchId);
+
+  // 2. Generic 503 gets a new batchId (because 503-named dropped the first) and retains it.
+  mode = '503-generic';
+  rtl.fireEvent.click(sendButton());
+  await rtl.screen.findByText('Outcome Uncertain');
+  assert.ok(sentBodies[1].batchId);
+  assert.notEqual(sentBodies[1].batchId, sentBodies[0].batchId);
+
+  // 3. Resend after generic 503 reuses batchId #2; 202 accepts and clears saved id.
+  mode = '202';
+  rtl.fireEvent.click(sendButton());
+  await rtl.screen.findByText('Success');
+  assert.equal(sentBodies[2].batchId, sentBodies[1].batchId);
+
+  // 4. Another send after 202 mints a fresh batchId; 429 shows Failed and does not retain it.
+  mode = '429';
+  rtl.fireEvent.click(sendButton());
+  await rtl.screen.findByText('Failed');
+  assert.equal(rtl.screen.queryByText('Outcome Uncertain'), null);
+  assert.ok(sentBodies[3].batchId);
+  assert.notEqual(sentBodies[3].batchId, sentBodies[2].batchId);
+
+  // 5. Resend after 429 mints a fresh batchId.
+  mode = '202';
+  rtl.fireEvent.click(sendButton());
+  await rtl.screen.findByText('Success');
+  assert.ok(sentBodies[4].batchId);
+  assert.notEqual(sentBodies[4].batchId, sentBodies[3].batchId);
+});

@@ -194,6 +194,7 @@
       "post": "Publier",
       "posted": "Statut publié",
       "postFailed": "Impossible de publier le statut",
+      "postUncertain": "Le statut a peut-être été publié. Vérifiez votre statut avant de publier à nouveau.",
       "imageFile": "Image de statut",
       "manualRecipientPlaceholder": "Numéro de téléphone ou JID (ex. +628123456789)",
       "manualRecipientsEmpty": "Ajoutez au moins un numéro de téléphone ou un JID.",
@@ -280,6 +281,7 @@
       "create": "Créer le groupe",
       "created": "Groupe « {{name}} » créé",
       "createFailed": "Impossible de créer le groupe",
+      "createUncertain": "Le groupe a peut-être été créé. Vérifiez vos discussions avant de réessayer.",
       "removeParticipant": "Retirer {{name}}"
     },
     "sessionPicker": {

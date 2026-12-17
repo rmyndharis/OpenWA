@@ -190,6 +190,7 @@
       "post": "Paylaş",
       "posted": "Durum paylaşıldı",
       "postFailed": "Durum paylaşılamadı",
+      "postUncertain": "Durum paylaşılmış olabilir. Tekrar paylaşmadan önce durumunuzu kontrol edin.",
       "imageFile": "Durum görseli",
       "manualRecipientPlaceholder": "Telefon numarası veya JID (ör. +628123456789)",
       "manualRecipientsEmpty": "En az bir telefon numarası veya JID ekleyin.",
@@ -275,6 +276,7 @@
       "create": "Grup oluştur",
       "created": "\"{{name}}\" grubu oluşturuldu",
       "createFailed": "Grup oluşturulamadı",
+      "createUncertain": "Grup oluşturulmuş olabilir. Tekrar denemeden önce sohbetlerinizi kontrol edin.",
       "removeParticipant": "{{name}} kaldır"
     },
     "sessionPicker": {

@@ -190,6 +190,7 @@
       "post": "發佈",
       "posted": "狀態已發佈",
       "postFailed": "無法發佈狀態",
+      "postUncertain": "狀態可能已發佈。再次發佈前請先檢查您的狀態。",
       "imageFile": "狀態圖片",
       "manualRecipientPlaceholder": "電話號碼或 JID（例如 +628123456789）",
       "manualRecipientsEmpty": "請至少新增一個電話號碼或 JID。",
@@ -275,6 +276,7 @@
       "create": "建立群組",
       "created": "已建立群組「{{name}}」",
       "createFailed": "無法建立群組",
+      "createUncertain": "群組可能已建立。重試前請先檢查您的對話列表。",
       "removeParticipant": "移除 {{name}}"
     },
     "sessionPicker": {

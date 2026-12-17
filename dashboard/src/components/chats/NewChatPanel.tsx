@@ -9,6 +9,7 @@ import { useToast } from '../../hooks/useToast';
 import ChatAvatar from './ChatAvatar';
 import { normalizePhoneDigits, normalizePhoneText, phoneQueryDigits } from '../../utils/phone';
 import { isComposingKey } from '../../utils/composition';
+import { isUncertainSendOutcome } from '../../utils/composerSend';
 
 type Mode = 'chat' | 'group';
 
@@ -74,7 +75,7 @@ const draftChat = (id: string, name: string, kind: Chat['kind'], timestamp = 0):
  */
 function NewChatPanel({ sessionId, onOpenChat, findListedChat, onClose }: NewChatPanelProps) {
   const { t } = useTranslation();
-  const { error: showErrorToast, success: showSuccessToast } = useToast();
+  const { error: showErrorToast, success: showSuccessToast, warning: showWarningToast } = useToast();
   const canReadContacts = !useDeniedPermissions().includes('contacts:read');
 
   const [mode, setMode] = useState<Mode>('chat');
@@ -220,7 +221,11 @@ function NewChatPanel({ sessionId, onOpenChat, findListedChat, onClose }: NewCha
         onOpenChat(draftChat(group.id, group.name || name, 'group', Math.floor(Date.now() / 1000)), sessionId);
       }
     } catch (err) {
-      showErrorToast(t('chats.newGroup.createFailed'), err instanceof Error ? err.message : undefined);
+      if (isUncertainSendOutcome(err)) {
+        showWarningToast(t('chats.newGroup.createUncertain'));
+      } else {
+        showErrorToast(t('chats.newGroup.createFailed'), err instanceof Error ? err.message : undefined);
+      }
     } finally {
       creatingRef.current = false;
       if (openRef.current) setCreating(false);

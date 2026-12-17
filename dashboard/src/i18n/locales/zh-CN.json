@@ -190,6 +190,7 @@
       "post": "发布",
       "posted": "状态已发布",
       "postFailed": "无法发布状态",
+      "postUncertain": "状态可能已发布。再次发布前请先检查您的状态。",
       "imageFile": "状态图片",
       "manualRecipientPlaceholder": "手机号或 JID（例如 +628123456789）",
       "manualRecipientsEmpty": "请至少添加一个手机号或 JID。",
@@ -275,6 +276,7 @@
       "create": "创建群组",
       "created": "已创建群组“{{name}}”",
       "createFailed": "无法创建群组",
+      "createUncertain": "群组可能已创建。重试前请先检查您的聊天列表。",
       "removeParticipant": "移除 {{name}}"
     },
     "sessionPicker": {

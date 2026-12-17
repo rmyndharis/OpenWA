@@ -190,6 +190,7 @@
       "post": "게시",
       "posted": "상태가 게시되었습니다",
       "postFailed": "상태를 게시할 수 없습니다",
+      "postUncertain": "상태가 게시되었을 수 있습니다. 다시 게시하기 전에 상태를 확인하세요.",
       "imageFile": "상태 이미지",
       "manualRecipientPlaceholder": "전화번호 또는 JID (예: +628123456789)",
       "manualRecipientsEmpty": "전화번호 또는 JID를 하나 이상 추가하세요.",
@@ -275,6 +276,7 @@
       "create": "그룹 만들기",
       "created": "\"{{name}}\" 그룹이 생성되었습니다",
       "createFailed": "그룹을 만들 수 없습니다",
+      "createUncertain": "그룹이 생성되었을 수 있습니다. 다시 시도하기 전에 채팅을 확인하세요.",
       "removeParticipant": "{{name}} 제거"
     },
     "sessionPicker": {

@@ -10,6 +10,7 @@ import { MEDIA_UPLOAD_MAX_BYTES } from '../../utils/mediaUpload';
 import { captionLength } from '../../utils/bulkMedia';
 import { matches } from '../../utils/chatFilters';
 import { isComposingKey } from '../../utils/composition';
+import { isUncertainSendOutcome } from '../../utils/composerSend';
 import { normalizePhoneDigits, normalizePhoneText } from '../../utils/phone';
 import { statusFontsFor } from '../../utils/statusFonts';
 
@@ -49,7 +50,7 @@ interface Props {
 
 function StatusComposeModal({ sessionId, onClose, onPosted }: Props) {
   const { t } = useTranslation();
-  const { success: showSuccessToast, error: showErrorToast } = useToast();
+  const { success: showSuccessToast, error: showErrorToast, warning: showWarningToast } = useToast();
   // From the sign-in validate response: GET /infra/engines/current is admin-only, and operators post too.
   const { engineType } = useRole();
   const canReadContacts = !useDeniedPermissions().includes('contacts:read');
@@ -232,7 +233,11 @@ function StatusComposeModal({ sessionId, onClose, onPosted }: Props) {
       closeComposeModal();
       onPosted();
     } catch (err) {
-      showErrorToast(t('chats.status.postFailed'), err instanceof Error ? err.message : undefined);
+      if (isUncertainSendOutcome(err)) {
+        showWarningToast(t('chats.status.postUncertain'));
+      } else {
+        showErrorToast(t('chats.status.postFailed'), err instanceof Error ? err.message : undefined);
+      }
     } finally {
       composePostingRef.current = false;
       setComposePosting(false);

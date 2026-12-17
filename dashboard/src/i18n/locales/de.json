@@ -190,6 +190,7 @@
       "post": "Posten",
       "posted": "Status gepostet",
       "postFailed": "Status konnte nicht gepostet werden",
+      "postUncertain": "Der Status wurde möglicherweise gepostet. Prüfe deinen Status, bevor du erneut postest.",
       "imageFile": "Statusbild",
       "manualRecipientPlaceholder": "Telefonnummer oder JID (z. B. +628123456789)",
       "manualRecipientsEmpty": "Füge mindestens eine Telefonnummer oder JID hinzu.",
@@ -275,6 +276,7 @@
       "create": "Gruppe erstellen",
       "created": "Gruppe „{{name}}“ erstellt",
       "createFailed": "Gruppe konnte nicht erstellt werden",
+      "createUncertain": "Die Gruppe wurde möglicherweise erstellt. Prüfe deine Chats, bevor du es erneut versuchst.",
       "removeParticipant": "{{name}} entfernen"
     },
     "sessionPicker": {

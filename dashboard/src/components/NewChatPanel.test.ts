@@ -244,3 +244,100 @@ test('starts a 1:1 chat and adds a group participant without calling checkNumber
   const createCall = calls.find(c => c.method === 'POST' && c.path.endsWith('/sessions/s1/groups'));
   assert.deepEqual(createCall?.body, { name: 'Ops Team', participants: ['491709998888@c.us'] });
 });
+
+test('a group creation the gateway did not settle is shown as possibly created', async () => {
+  const openedChats: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input);
+    const method = init?.method ?? 'GET';
+    if (path.includes('/contacts?')) return jsonResponse(CONTACTS);
+    if (method === 'POST' && path.endsWith('/sessions/s1/groups')) {
+      return jsonResponse({ message: 'Gateway Timeout' }, 504);
+    }
+    return jsonResponse([]);
+  }) as typeof fetch;
+
+  sessionStorage.setItem('openwa_user_role', 'operator');
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 1_000 } } });
+  rtl.render(
+    createElement(
+      QueryClientProvider,
+      { client },
+      createElement(
+        RoleProvider,
+        null,
+        createElement(
+          ToastProvider,
+          null,
+          createElement(NewChatPanel, {
+            sessionId: 's1',
+            onOpenChat: chat => openedChats.push(chat.id),
+            onClose: () => {},
+          }),
+        ),
+      ),
+    ),
+  );
+
+  await rtl.screen.findByText('Anna');
+  rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'New group' }));
+  const nameInput = rtl.screen.getByPlaceholderText('Group name') as HTMLInputElement;
+  rtl.fireEvent.change(nameInput, { target: { value: 'Ops Team' } });
+  rtl.fireEvent.click(rtl.screen.getByRole('button', { name: /Anna/ }));
+  await rtl.screen.findByText('1 selected');
+  rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Create group' }));
+
+  await rtl.waitFor(() => assert.ok(document.querySelector('.toast-warning')));
+  const warning = document.querySelector('.toast-warning')!;
+  assert.match(warning.textContent ?? '', /The group may have been created\. Check your chats before trying again\./);
+  assert.equal(document.querySelector('.toast-error'), null);
+  assert.equal(nameInput.value, 'Ops Team');
+  assert.ok(rtl.screen.getByText('1 selected'));
+  assert.deepEqual(openedChats, []);
+});
+
+test('a refused group creation is still shown as an error', async () => {
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input);
+    const method = init?.method ?? 'GET';
+    if (path.includes('/contacts?')) return jsonResponse(CONTACTS);
+    if (method === 'POST' && path.endsWith('/sessions/s1/groups')) {
+      return jsonResponse({ message: 'Forbidden' }, 403);
+    }
+    return jsonResponse([]);
+  }) as typeof fetch;
+
+  sessionStorage.setItem('openwa_user_role', 'operator');
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 1_000 } } });
+  rtl.render(
+    createElement(
+      QueryClientProvider,
+      { client },
+      createElement(
+        RoleProvider,
+        null,
+        createElement(
+          ToastProvider,
+          null,
+          createElement(NewChatPanel, { sessionId: 's1', onOpenChat: () => {}, onClose: () => {} }),
+        ),
+      ),
+    ),
+  );
+
+  await rtl.screen.findByText('Anna');
+  rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'New group' }));
+  const nameInput = rtl.screen.getByPlaceholderText('Group name') as HTMLInputElement;
+  rtl.fireEvent.change(nameInput, { target: { value: 'Ops Team' } });
+  rtl.fireEvent.click(rtl.screen.getByRole('button', { name: /Anna/ }));
+  await rtl.screen.findByText('1 selected');
+  rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Create group' }));
+
+  await rtl.waitFor(() => assert.ok(document.querySelector('.toast-error')));
+  const errToast = document.querySelector('.toast-error')!;
+  assert.match(errToast.textContent ?? '', /Could not create the group/);
+  assert.match(errToast.textContent ?? '', /Forbidden/);
+  assert.equal(document.querySelector('.toast-warning'), null);
+  assert.equal(nameInput.value, 'Ops Team');
+  assert.ok(rtl.screen.getByText('1 selected'));
+});
