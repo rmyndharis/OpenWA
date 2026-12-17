@@ -17,6 +17,7 @@ import {
 import { resolveSqliteJournalMode } from '../database/sqlite-pragmas';
 import { resolveBrowserSessionTtlMs } from '../modules/auth/browser-session.util';
 import { parsePuppeteerArgs } from './puppeteer-args';
+import { resolveEnvPath } from '../common/utils/env-path';
 
 /**
  * Root of the host's persistent state. Relative on purpose: the image sets WORKDIR /app and mounts
@@ -281,11 +282,11 @@ export default () => ({
       // why a huge one is not either.
       protocolTimeoutMs: resolvePositiveIntEnv(process.env.PUPPETEER_PROTOCOL_TIMEOUT_MS, 0, MAX_TIMER_MS) || undefined,
     },
-    sessionDataPath: process.env.SESSION_DATA_PATH?.trim() || './data/sessions',
+    sessionDataPath: resolveEnvPath('SESSION_DATA_PATH', process.env.SESSION_DATA_PATH, './data/sessions'),
     // Baileys engine (used when ENGINE_TYPE=baileys). Multi-file auth state base dir; each session
     // gets its own subdirectory. Read by the Baileys plugin from the opaque engine config blob.
     baileys: {
-      authDir: process.env.BAILEYS_AUTH_DIR?.trim() || './data/baileys',
+      authDir: resolveEnvPath('BAILEYS_AUTH_DIR', process.env.BAILEYS_AUTH_DIR, './data/baileys'),
     },
   },
 

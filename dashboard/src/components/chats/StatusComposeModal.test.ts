@@ -386,3 +386,148 @@ test('same-tick double-click on Post fires once and same-tick Escape/Cancel cann
     globalThis.fetch = origFetch;
   }
 });
+
+test('a status post the gateway did not settle is shown as possibly posted', async () => {
+  const { screen, fireEvent, waitFor } = rtl;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (init?.method === 'POST' && url.includes('/status/')) {
+      return Promise.resolve(
+        new Response(JSON.stringify({ message: 'Gateway Timeout' }), {
+          status: 504,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+    }
+    return origFetch(input, init);
+  }) as typeof fetch;
+
+  let closeCount = 0;
+  try {
+    render('whatsapp-web.js', [], () => {
+      closeCount += 1;
+    });
+    const text = document.getElementById('scm-1') as HTMLTextAreaElement;
+    fireEvent.change(text, { target: { value: 'Still going out?' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Post' }));
+
+    await waitFor(() => assert.ok(document.querySelector('.toast-warning')));
+    const warning = document.querySelector('.toast-warning')!;
+    assert.match(
+      warning.textContent ?? '',
+      /The status may have been posted\. Check your status before posting again\./,
+    );
+    assert.equal(document.querySelector('.toast-error'), null);
+    assert.equal(text.value, 'Still going out?');
+    assert.equal(closeCount, 0);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+for (const [status, message] of [
+  [400, 'Invalid status text'],
+  [403, 'Forbidden'],
+] as const) {
+  test(`a ${status} refused status post is still shown as an error`, async () => {
+    const { screen, fireEvent, waitFor } = rtl;
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (init?.method === 'POST' && url.includes('/status/')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ message }), {
+            status,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      return origFetch(input, init);
+    }) as typeof fetch;
+
+    try {
+      render('whatsapp-web.js');
+      const text = document.getElementById('scm-1') as HTMLTextAreaElement;
+      fireEvent.change(text, { target: { value: 'Bad status' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Post' }));
+
+      await waitFor(() => assert.ok(document.querySelector('.toast-error')));
+      const errToast = document.querySelector('.toast-error')!;
+      assert.match(errToast.textContent ?? '', /Could not post the status/);
+      assert.match(errToast.textContent ?? '', new RegExp(message));
+      assert.equal(document.querySelector('.toast-warning'), null);
+      assert.equal(text.value, 'Bad status');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+}
+
+test('attaches Idempotency-Key on status posts, reuses it on unchanged resubmit, and rotates on edit or terminal key error', async () => {
+  const { screen, fireEvent, waitFor } = rtl;
+  const origFetch = globalThis.fetch;
+  const keys: Array<string | null> = [];
+  let mode: 'timeout' | 'outcome-unknown' | 'ok' = 'timeout';
+
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (init?.method === 'POST' && url.includes('/status/')) {
+      const headers = new Headers(init.headers);
+      keys.push(headers.get('Idempotency-Key'));
+      if (mode === 'timeout') {
+        return Promise.resolve(
+          new Response(JSON.stringify({ message: 'Gateway Timeout' }), {
+            status: 504,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      if (mode === 'outcome-unknown') {
+        return Promise.resolve(
+          new Response(JSON.stringify({ code: 'IDEMPOTENCY_OUTCOME_UNKNOWN', message: 'Outcome unknown' }), {
+            status: 409,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ statusId: 'st-1' }), { headers: { 'Content-Type': 'application/json' } }),
+      );
+    }
+    return origFetch(input, init);
+  }) as typeof fetch;
+
+  try {
+    render('whatsapp-web.js');
+    const text = document.getElementById('scm-1') as HTMLTextAreaElement;
+    const postBtn = screen.getByRole('button', { name: 'Post' });
+
+    fireEvent.change(text, { target: { value: 'First draft' } });
+    fireEvent.click(postBtn);
+    await waitFor(() => assert.equal(keys.length, 1));
+    assert.ok(keys[0] && keys[0].length > 0, 'expected Idempotency-Key header on status post');
+
+    // Unchanged resubmit after 504 must reuse the exact same key.
+    await waitFor(() => assert.equal((postBtn as HTMLButtonElement).disabled, false));
+    fireEvent.click(postBtn);
+    await waitFor(() => assert.equal(keys.length, 2));
+    assert.equal(keys[1], keys[0], 'unchanged resubmit must reuse Idempotency-Key');
+
+    // Editing the status text must mint a new key.
+    fireEvent.change(text, { target: { value: 'Edited draft' } });
+    mode = 'outcome-unknown';
+    fireEvent.click(postBtn);
+    await waitFor(() => assert.equal(keys.length, 3));
+    assert.notEqual(keys[2], keys[1], 'edited status must mint a fresh Idempotency-Key');
+
+    // After IDEMPOTENCY_OUTCOME_UNKNOWN, even an unchanged resubmit must mint a new key.
+    await waitFor(() => assert.equal((postBtn as HTMLButtonElement).disabled, false));
+    mode = 'ok';
+    fireEvent.click(postBtn);
+    await waitFor(() => assert.equal(keys.length, 4));
+    assert.notEqual(keys[3], keys[2], 'non-retriable key rejection must rotate Idempotency-Key');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

@@ -11,8 +11,11 @@ Helm chart for [OpenWA](https://github.com/rmyndharis/OpenWA) — WhatsApp API.
 > PVC (`/app/data/sessions` and `/app/data/baileys`), so sessions remain pinned to the pod that paired them: cross-pod
 > start, delete, and session requests forward while the pairing pod is alive, and another pod
 > refuses blind QR takeover when the pairing pod is down unless the caller passes `relink=true`.
-> Third-party `.zip` plugin code bundles must be deployed or mounted identically across pods. See
-> [docs/13-horizontal-scaling.md](../../docs/13-horizontal-scaling.md).
+> Third-party `.zip` plugin code bundles must be deployed or mounted identically across pods. Moving an existing
+> single-node install to a PostgreSQL main: run the main migration helper before any pod boots on the PostgreSQL main
+> ([docs/11-operational-runbooks.md](../../docs/11-operational-runbooks.md#runbook-migrate-main-database-sqlite-to-postgresql));
+> a pod that boots first seeds default plugin rows and a new admin key that the helper will not overwrite on its own.
+> See [docs/13-horizontal-scaling.md](../../docs/13-horizontal-scaling.md).
 
 ## Install
 

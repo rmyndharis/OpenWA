@@ -43,6 +43,8 @@ const { SessionProxyInterceptor } =
   require('../../../modules/session/session-proxy.interceptor') as typeof import('../../../modules/session/session-proxy.interceptor');
 const { PluginStorageService, PluginRegistryWriteError } =
   require('../../../core/plugins/plugin-storage.service') as typeof import('../../../core/plugins/plugin-storage.service');
+const { migrateMainSqliteToPostgres } =
+  require('../../migrate-main-sqlite-to-postgres') as typeof import('../../migrate-main-sqlite-to-postgres');
 const { PluginLoaderService } =
   require('../../../core/plugins/plugin-loader.service') as typeof import('../../../core/plugins/plugin-loader.service');
 const { HookManager } = require('../../../core/hooks') as typeof import('../../../core/hooks');
@@ -1011,4 +1013,216 @@ async function waitForCondition(predicate: () => boolean, timeoutMs = 5000): Pro
     },
     120_000,
   );
+
+  it('keeps differing plugin_registry rows, refuses --replace-plugin while another client is open, and locks plugin_registry during replacement', async () => {
+    const tmpDirBoot = fs.mkdtempSync(path.join(os.tmpdir(), 'openwa-ha-mig-boot-'));
+    const tmpDirSrc = fs.mkdtempSync(path.join(os.tmpdir(), 'openwa-ha-mig-src-'));
+    const sqlitePath = path.join(tmpDirSrc, 'main.sqlite');
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const BetterSqlite3 = require('better-sqlite3') as new (filename: string) => {
+      exec(sql: string): void;
+      close(): void;
+    };
+    const sqliteDb = new BetterSqlite3(sqlitePath);
+    try {
+      sqliteDb.exec(`
+        CREATE TABLE "api_keys" (
+          "id" varchar PRIMARY KEY NOT NULL,
+          "name" varchar(100) NOT NULL,
+          "keyHash" varchar(64) NOT NULL,
+          "keyPrefix" varchar(12) NOT NULL,
+          "role" varchar(20) NOT NULL DEFAULT ('operator'),
+          "isActive" boolean NOT NULL DEFAULT (1),
+          "usageCount" integer NOT NULL DEFAULT (0),
+          "createdAt" datetime NOT NULL,
+          "updatedAt" datetime NOT NULL
+        );
+        INSERT INTO "api_keys" ("id", "name", "keyHash", "keyPrefix", "role", "isActive", "usageCount", "createdAt", "updatedAt")
+        VALUES ('src-key-1', 'Source Key', '${'a'.repeat(64)}', 'owa_k1_src01', 'admin', 1, 0, '2026-01-01 00:00:00.000', '2026-01-01 00:00:00.000');
+      `);
+    } finally {
+      sqliteDb.close();
+    }
+
+    fs.mkdirSync(path.join(tmpDirSrc, 'plugins', 'relay'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDirSrc, 'plugins', 'registry.json'),
+      JSON.stringify([
+        {
+          id: 'baileys',
+          type: PluginType.ENGINE,
+          name: 'Baileys Engine',
+          version: '1.0.0',
+          status: PluginStatus.INSTALLED,
+          config: { retryMs: 2000 },
+          builtIn: true,
+          enabledByOperator: true,
+          activeSessions: ['sess-source-1'],
+          installedAt: '2026-12-16T10:00:00.000Z',
+          updatedAt: '2026-12-16T10:00:00.000Z',
+        },
+      ]),
+    );
+    fs.writeFileSync(path.join(tmpDirSrc, 'plugins', 'relay', 'state.json'), JSON.stringify({ cursor: 7 }));
+
+    process.env.BOOTSTRAP_KEY_FILE = path.join(tmpDirBoot, '.api-key');
+    const configBoot = makeConfig({ dataDir: tmpDirBoot });
+    const configMig = makeConfig({ dataDir: tmpDirSrc });
+
+    const dsBoot = await createMainDataSource(mainConnectionOptions(configBoot));
+    const authBoot = new AuthService(dsBoot.getRepository(ApiKey), makeUsageTrackerStub(), makeModuleRefStub());
+    const storageBoot = new PluginStorageService(configBoot, dsBoot);
+    let dsMig: DataSource | undefined;
+    let runnerMig: ReturnType<DataSource['createQueryRunner']> | undefined;
+
+    try {
+      await authBoot.onModuleInit();
+      await storageBoot.onModuleInit();
+      storageBoot.ensurePluginEntry(
+        { id: 'baileys', type: PluginType.ENGINE, name: 'Baileys Engine', version: '1.0.0' },
+        true,
+        () => ({ retryMs: 1000 }),
+      );
+      await storageBoot.flushRegistryWrites();
+
+      const seededAdmin = await dsBoot.getRepository(ApiKey).findOne({ where: { name: 'Default Admin Key' } });
+      expect(seededAdmin).toBeTruthy();
+
+      dsMig = await createMainDataSource(mainConnectionOptions(configMig));
+      runnerMig = dsMig.createQueryRunner();
+      await runnerMig.connect();
+
+      const keptWarns: string[] = [];
+      const keptCounts = await migrateMainSqliteToPostgres({
+        sqlitePath,
+        dataDir: tmpDirSrc,
+        target: runnerMig,
+        log: () => undefined,
+        warn: m => keptWarns.push(m),
+      });
+
+      expect((keptCounts as unknown as { pluginRegistryKept?: string[] }).pluginRegistryKept).toEqual(['baileys']);
+      expect((keptCounts as unknown as { targetOnlyApiKeyIds?: string[] }).targetOnlyApiKeyIds).toEqual([
+        seededAdmin!.id,
+      ]);
+      expect(keptWarns.some(w => w.includes('"baileys"'))).toBe(true);
+      expect(keptWarns.some(w => w.includes(seededAdmin!.id))).toBe(true);
+
+      const kvRows = (await runnerMig.query(
+        `SELECT "valueJson" FROM "plugin_kv" WHERE "pluginId" = $1 AND "storageKey" = $2`,
+        ['relay', 'state'],
+      )) as Array<{ valueJson: string }>;
+      expect(JSON.parse(kvRows[0].valueJson)).toEqual({ cursor: 7 });
+
+      // With dsBoot still connected under the same role, --replace-plugin refuses fail-fast.
+      await expect(
+        migrateMainSqliteToPostgres({
+          sqlitePath,
+          dataDir: tmpDirSrc,
+          target: runnerMig,
+          replacePluginIds: ['baileys'],
+          log: () => undefined,
+          warn: () => undefined,
+        }),
+      ).rejects.toThrow(/every OpenWA instance stopped/i);
+
+      // Close other connections of the same role (dsBoot and the spec's admin DataSource).
+      storageBoot.onModuleDestroy();
+      await dsBoot.destroy();
+      await admin.destroy();
+
+      // Pause right after the pg_stat_activity check inside the ACCESS EXCLUSIVE transaction to prove
+      // a concurrent reader blocks until COMMIT and then observes the replaced row.
+      const baseRunnerQuery = runnerMig.query.bind(runnerMig);
+      let statCheckedResolve!: () => void;
+      const statChecked = new Promise<void>(resolve => (statCheckedResolve = resolve));
+      let releaseAfterCheck!: () => void;
+      const holdAfterCheck = new Promise<void>(resolve => (releaseAfterCheck = resolve));
+      let inReplaceTx = false;
+      let pausedOnce = false;
+
+      const gatedTarget: { query: (sql: string, params?: unknown[]) => Promise<unknown> } = {
+        query: async (sql: string, params?: unknown[]): Promise<unknown> => {
+          const result: unknown = await baseRunnerQuery(sql, params);
+          if (sql.trim() === 'BEGIN') inReplaceTx = true;
+          if (!pausedOnce && inReplaceTx && sql.includes('pg_stat_activity')) {
+            pausedOnce = true;
+            statCheckedResolve();
+            await holdAfterCheck;
+          }
+          if (sql.trim() === 'COMMIT' || sql.trim() === 'ROLLBACK') inReplaceTx = false;
+          return result;
+        },
+      };
+
+      const replacePromise = migrateMainSqliteToPostgres({
+        sqlitePath,
+        dataDir: tmpDirSrc,
+        target: gatedTarget,
+        replacePluginIds: ['baileys'],
+        log: () => undefined,
+        warn: () => undefined,
+      });
+
+      await statChecked;
+
+      // Start a second reader AFTER the pg_stat_activity check; ACCESS EXCLUSIVE lock must block it until COMMIT.
+      const dsReader = new DataSource({
+        type: 'postgres',
+        ...pgBaseConnection(),
+        schema: TEST_SCHEMA,
+        extra: { options: `-c search_path=${TEST_SCHEMA},public` },
+      });
+      await dsReader.initialize();
+      let readerSettled = false;
+      const readerPromise = dsReader
+        .query(`SELECT "entryJson" FROM "plugin_registry" WHERE "pluginId" = $1`, ['baileys'])
+        .then(rows => {
+          readerSettled = true;
+          return rows as Array<{ entryJson: string }>;
+        });
+
+      await new Promise(resolve => setTimeout(resolve, 150));
+      expect(readerSettled).toBe(false);
+
+      releaseAfterCheck();
+      const replacedCounts = await replacePromise;
+      expect((replacedCounts as unknown as { pluginRegistryReplaced?: string[] }).pluginRegistryReplaced).toEqual([
+        'baileys',
+      ]);
+
+      const readRows = await readerPromise;
+      const parsedReplaced = JSON.parse(readRows[0].entryJson) as {
+        activeSessions?: string[];
+        config?: Record<string, unknown>;
+      };
+      expect(parsedReplaced.activeSessions).toEqual(['sess-source-1']);
+      expect(parsedReplaced.config).toEqual({ retryMs: 2000 });
+
+      await dsReader.destroy();
+
+      // Next PluginStorageService hydration reads the replaced activeSessions and config.
+      const dsNext = await createMainDataSource(mainConnectionOptions(configBoot));
+      const storageNext = new PluginStorageService(configBoot, dsNext);
+      try {
+        await storageNext.onModuleInit();
+        expect(storageNext.getPluginSessions('baileys')).toEqual(['sess-source-1']);
+        expect(storageNext.getPluginConfig('baileys')).toEqual({ retryMs: 2000 });
+      } finally {
+        storageNext.onModuleDestroy();
+        await dsNext.destroy();
+      }
+    } finally {
+      await runnerMig?.release().catch(() => undefined);
+      await dsMig?.destroy().catch(() => undefined);
+      storageBoot.onModuleDestroy();
+      if (dsBoot.isInitialized) await dsBoot.destroy().catch(() => undefined);
+      if (!admin.isInitialized) {
+        admin = new DataSource({ type: 'postgres', ...pgBaseConnection() });
+        await admin.initialize();
+      }
+      fs.rmSync(tmpDirBoot, { recursive: true, force: true });
+      fs.rmSync(tmpDirSrc, { recursive: true, force: true });
+    }
+  }, 120_000);
 });

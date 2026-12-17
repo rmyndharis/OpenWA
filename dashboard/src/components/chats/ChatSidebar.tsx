@@ -253,11 +253,14 @@ function ChatSidebar({
   const { t } = useTranslation();
   // Posting a status needs an operator key; a read-only key would only reach a 403.
   const { canWrite, scoped } = useRole();
-  // A tab whose list the key may not read (channels:read, status:read) is not offered, nor the Unknown filter, which the
-  // address book decides (contacts:read).
+  // A tab whose list the key may not read (channels:read, status:read) is not offered unless the key may still post
+  // statuses (status:send on Status), nor is the Unknown filter, which the address book decides (contacts:read).
   const deniedPermissions = useDeniedPermissions();
   const tabs = (['chats', 'channels', 'status'] as const).filter(
-    tab => tab === 'chats' || !deniedPermissions.includes(`${tab}:read`),
+    tab =>
+      tab === 'chats' ||
+      !deniedPermissions.includes(`${tab}:read`) ||
+      (tab === 'status' && canWrite && !deniedPermissions.includes('status:send')),
   );
   const filters = deniedPermissions.includes('contacts:read')
     ? CHAT_LIST_FILTERS.filter(filter => filter !== 'unknown')
@@ -543,7 +546,11 @@ function ChatSidebar({
           both engines now have status content. */}
       {activeTab === 'status' && (
         <div className="chats-list">
-          {statusTab.loading ? (
+          {deniedPermissions.includes('status:read') ? (
+            <div className="chats-list-empty">
+              <span>{t('chats.status.readBlocked')}</span>
+            </div>
+          ) : statusTab.loading ? (
             <div className="chats-list-loading">
               <Loader2 className="animate-spin" size={24} />
             </div>

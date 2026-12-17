@@ -1,8 +1,14 @@
 import { BadRequestException } from '@nestjs/common';
+import { INTERCEPTORS_METADATA } from '@nestjs/common/constants';
+import { Test } from '@nestjs/testing';
 import type { Request } from 'express';
+import type { Server } from 'http';
+import request from 'supertest';
 import { GroupController } from './group.controller';
 import { GroupService } from './group.service';
 import { REQUIRED_ROLE_KEY } from '../auth/decorators/auth.decorators';
+import { SendIdempotencyInterceptor } from '../message/idempotency/send-idempotency.interceptor';
+import { SendIdempotencyService } from '../message/idempotency/send-idempotency.service';
 
 // The membership routes read the request to tell an empty body from one that was never parsed; the
 // body-shape cases run through real parsers in group.controller.http.spec.ts.
@@ -238,5 +244,97 @@ describe('GroupController.joinInfo role and query validation', () => {
     const objReq = { query: { code: { nested: '1' } } } as unknown as Request;
     await expect(controller.joinInfo('s1', '[object Object]', objReq)).rejects.toThrow(BadRequestException);
     expect(getGroupJoinInfo).not.toHaveBeenCalled();
+  });
+});
+
+describe('GroupController - create send idempotency', () => {
+  it('declares @IdempotentSend() interceptor, Idempotency-Key header, and 422 response metadata', () => {
+    const handler = Object.getOwnPropertyDescriptor(GroupController.prototype, 'create')!.value as object;
+    const interceptors = (Reflect.getMetadata(INTERCEPTORS_METADATA, handler) ?? []) as unknown[];
+    const params = (Reflect.getMetadata('swagger/apiParameters', handler) ?? []) as Array<{
+      name?: string;
+      in?: string;
+    }>;
+    const responses = (Reflect.getMetadata('swagger/apiResponse', handler) ?? {}) as Record<string, unknown>;
+
+    expect(interceptors).toContain(SendIdempotencyInterceptor);
+    expect(params).toContainEqual(expect.objectContaining({ name: 'Idempotency-Key', in: 'header' }));
+    expect(Object.keys(responses)).toContain('422');
+  });
+
+  it('replays identical create retries and rejects key reuse with a different body (422)', async () => {
+    const records = new Map<string, { id: string; requestHash: string; status: string; body?: unknown }>();
+    const store: Pick<SendIdempotencyService, 'claim' | 'complete' | 'markFailed' | 'release'> = {
+      claim: jest.fn(({ sessionId, key, requestHash }: { sessionId: string; key: string; requestHash: string }) => {
+        const composite = `${sessionId}:${key}`;
+        const existing = records.get(composite);
+        if (!existing) {
+          const id = `id-${records.size + 1}`;
+          records.set(composite, { id, requestHash, status: 'pending' });
+          return Promise.resolve({ kind: 'claimed' as const, id });
+        }
+        if (existing.requestHash !== requestHash) return Promise.resolve({ kind: 'mismatch' as const });
+        if (existing.status === 'completed') return Promise.resolve({ kind: 'replay' as const, body: existing.body });
+        return Promise.resolve({ kind: 'in_progress' as const });
+      }),
+      complete: jest.fn((id: string, body: unknown) => {
+        for (const rec of records.values()) {
+          if (rec.id === id) {
+            rec.status = 'completed';
+            rec.body = body;
+          }
+        }
+        return Promise.resolve();
+      }),
+      markFailed: jest.fn(() => Promise.resolve()),
+      release: jest.fn((id: string) => {
+        for (const [k, rec] of records.entries()) {
+          if (rec.id === id) records.delete(k);
+        }
+        return Promise.resolve();
+      }),
+    };
+
+    const created = { id: '120363000000000001@g.us', name: 'Ops Team', participantsCount: 2, isAdmin: true };
+    const createGroup = jest.fn().mockResolvedValue(created);
+    const moduleRef = await Test.createTestingModule({
+      controllers: [GroupController],
+      providers: [
+        { provide: GroupService, useValue: { createGroup } },
+        { provide: SendIdempotencyService, useValue: store },
+      ],
+    }).compile();
+    const app = moduleRef.createNestApplication();
+    await app.init();
+    try {
+      const payload = { name: 'Ops Team', participants: ['628111111111@c.us'] };
+      const first = await request(app.getHttpServer() as Server)
+        .post('/sessions/s1/groups')
+        .set('Idempotency-Key', 'group-key-1')
+        .send(payload)
+        .expect(201);
+      expect(first.body).toEqual(created);
+      expect(first.headers['idempotent-replayed']).toBeUndefined();
+      expect(createGroup).toHaveBeenCalledTimes(1);
+
+      const replay = await request(app.getHttpServer() as Server)
+        .post('/sessions/s1/groups')
+        .set('Idempotency-Key', 'group-key-1')
+        .send(payload)
+        .expect(201);
+      expect(replay.body).toEqual(created);
+      expect(replay.headers['idempotent-replayed']).toBe('true');
+      expect(createGroup).toHaveBeenCalledTimes(1);
+
+      const conflict = await request(app.getHttpServer() as Server)
+        .post('/sessions/s1/groups')
+        .set('Idempotency-Key', 'group-key-1')
+        .send({ ...payload, name: 'Other Team' })
+        .expect(422);
+      expect((conflict.body as { code?: string }).code).toBe('IDEMPOTENCY_KEY_REUSED');
+      expect(createGroup).toHaveBeenCalledTimes(1);
+    } finally {
+      await app.close();
+    }
   });
 });

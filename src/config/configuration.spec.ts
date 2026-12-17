@@ -1,3 +1,5 @@
+import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import configuration, {
   DEFAULT_DATA_DIR,
@@ -960,6 +962,45 @@ describe('configuration database name and SQLite path trimming', () => {
         if (saved[k] === undefined) delete process.env[k];
         else process.env[k] = saved[k];
       }
+    }
+  });
+
+  it('keeps padded SESSION_DATA_PATH and BAILEYS_AUTH_DIR on the as-written path only when only it holds sessions', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'openwa-cfg-pad-'));
+    const prevSessionPath = process.env.SESSION_DATA_PATH;
+    const prevBaileysDir = process.env.BAILEYS_AUTH_DIR;
+    try {
+      // R4: entrypoint-created empty trimmed dir + pre-0.39.2 padded dir holding session-x
+      const wwjsTrimmed = path.join(tmp, 'sessions');
+      const wwjsPadded = `${wwjsTrimmed} `;
+      fs.mkdirSync(path.join(wwjsTrimmed, '.wa-web-cache'), { recursive: true });
+      fs.mkdirSync(path.join(wwjsPadded, 'session-x'), { recursive: true });
+
+      // R4: absent trimmed dir + pre-0.39.2 padded dir holding session dir (not only version JSON)
+      const baileysTrimmed = path.join(tmp, 'baileys');
+      const baileysPadded = `${baileysTrimmed} `;
+      fs.mkdirSync(path.join(baileysPadded, 'acct-1'), { recursive: true });
+      fs.writeFileSync(path.join(baileysPadded, 'acct-1', 'creds.json'), '{}');
+
+      process.env.SESSION_DATA_PATH = wwjsPadded;
+      process.env.BAILEYS_AUTH_DIR = baileysPadded;
+
+      const r4 = configuration();
+      expect(r4.engine.sessionDataPath).toBe(wwjsPadded);
+      expect(r4.engine.baileys.authDir).toBe(baileysPadded);
+
+      // R6: once trimmed dir also holds sessions, keep using the trimmed dir
+      fs.mkdirSync(path.join(wwjsTrimmed, 'session-y'), { recursive: true });
+      fs.mkdirSync(path.join(baileysTrimmed, 'acct-2'), { recursive: true });
+      const r6 = configuration();
+      expect(r6.engine.sessionDataPath).toBe(wwjsTrimmed);
+      expect(r6.engine.baileys.authDir).toBe(baileysTrimmed);
+    } finally {
+      if (prevSessionPath === undefined) delete process.env.SESSION_DATA_PATH;
+      else process.env.SESSION_DATA_PATH = prevSessionPath;
+      if (prevBaileysDir === undefined) delete process.env.BAILEYS_AUTH_DIR;
+      else process.env.BAILEYS_AUTH_DIR = prevBaileysDir;
+      fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
 });

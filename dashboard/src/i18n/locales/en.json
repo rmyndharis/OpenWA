@@ -3,7 +3,8 @@
     "connectionLost": {
       "title": "Server Connection Lost",
       "message": "The backend server is unreachable. Please check if the server is running."
-    }
+    },
+    "requestTimeout": "The gateway did not answer in time. A change may still have been applied: check before trying again."
   },
   "common": {
     "appName": "OpenWA",
@@ -164,6 +165,7 @@
       "itemCount_other": "{{count}} updates",
       "empty": "No contacts have an active status.",
       "loadError": "Failed to load statuses.",
+      "readBlocked": "This key cannot read statuses. It can still post one.",
       "mediaUnavailable": "Media unavailable",
       "compose": "Post a status",
       "composeText": "Text",
@@ -189,6 +191,7 @@
       "post": "Post",
       "posted": "Status posted",
       "postFailed": "Could not post the status",
+      "postUncertain": "The status may have been posted. Check your status before posting again.",
       "imageFile": "Status image",
       "manualRecipientPlaceholder": "Phone number or JID (e.g. +628123456789)",
       "manualRecipientsEmpty": "Add at least one phone number or JID.",
@@ -274,6 +277,7 @@
       "create": "Create group",
       "created": "Group \"{{name}}\" created",
       "createFailed": "Could not create the group",
+      "createUncertain": "The group may have been created. Check your chats before trying again.",
       "removeParticipant": "Remove {{name}}"
     },
     "sessionPicker": {
@@ -512,8 +516,8 @@
     },
     "relink": {
       "title": "Relink Session on This Node",
-      "message": "Stored credentials for session <strong>\"{{name}}\"</strong> are on another node.",
-      "warning": "Relinking starts a fresh pairing on this node and requires scanning a new QR code or entering a pairing code.",
+      "message": "This node has no usable stored credentials for session <strong>\"{{name}}\"</strong>. They may be on another node.",
+      "warning": "Relinking starts a fresh pairing on this node with a new QR code or pairing code. Credentials stored on another node are not removed there, and the device linked from there stays on the phone until you remove it under Linked devices.",
       "confirm": "Relink Session"
     },
     "qr": {
@@ -1325,7 +1329,8 @@
       "importConfirm": "Importing will REPLACE all current data with the backup ({{rows}} rows). This cannot be undone. Continue?",
       "invalidFile": "That file isn't a valid OpenWA data backup.",
       "importTooLarge": "Backup is too large for the request limit. Increase BODY_SIZE_LIMIT on the server and try again.",
-      "importStopped": "The server stopped during the import and rolled it back, so your data is unchanged. Import the same file again once the server is back."
+      "importStopped": "The server stopped during the import and rolled it back, so your data is unchanged. Import the same file again once the server is back.",
+      "importUnknown": "Import outcome unknown"
     },
     "restart": {
       "idleTitle": "Configuration saved",

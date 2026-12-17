@@ -1354,8 +1354,8 @@ curl -H "X-API-Key: $API_KEY" \
 
 **Steps:**
 
-1. Stop the OpenWA instance so `main.sqlite` and local plugin files are quiescent.
-2. Run the idempotent migration helper (`ON CONFLICT DO NOTHING` on every table; safe to re-run):
+1. Stop every OpenWA instance so `main.sqlite` and local plugin files are quiescent.
+2. Run the migration helper **before any node boots on the PostgreSQL main** (a node's first boot on the PostgreSQL main imports only its own `plugins/registry.json` and only into an empty table, seeds a new `Default Admin Key`, and writes default plugin rows; `ctx.storage` values move only through the helper):
 
 ```bash
 # Source install (TypeScript CLI)
@@ -1371,14 +1371,63 @@ node dist/database/migrate-main-sqlite-to-postgres.js \
   --data-dir /app/data
 ```
 
-Flags and path overrides:
+For Helm (for a release named `openwa`; `kubectl get statefulset,configmap,secret,pvc` shows the names of another), scale the StatefulSet to 0 so no pod boots on PostgreSQL first, apply the PostgreSQL main values with `--set replicaCount=0`, and run the helper in a pod on `data-openwa-0` with both the release's ConfigMap and Secret:
 
-- `--sqlite <path>` overrides the source SQLite path (defaults to `MAIN_SQLITE_PATH`, then `./data/main.sqlite`).
-- `--data-dir <path>` overrides the root holding `plugins/registry.json` and `plugins/<id>/key-*.json` (defaults to `PLUGIN_STATE_DIR`, then `./data`).
-- Re-running the helper skips already-present rows cleanly (`inserted=0, skipped=N`) and prints per-table counts for `api_keys`, `audit_logs`, `plugin_registry`, and `plugin_kv`.
+```bash
+kubectl scale statefulset/openwa --replicas=0
+kubectl wait --for=delete pod/openwa-0 --timeout=120s
+# Apply MAIN_DATABASE_* values without starting any pod yet:
+helm upgrade openwa ./charts/openwa -f values-postgres-main.yaml --set replicaCount=0
+kubectl apply -f - <<'EOF'
+apiVersion: v1
+kind: Pod
+metadata:
+  name: openwa-migrate-main
+spec:
+  restartPolicy: Never
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 997
+    runAsGroup: 997
+    fsGroup: 997
+    fsGroupChangePolicy: OnRootMismatch
+    seccompProfile: { type: RuntimeDefault }
+  containers:
+    - name: migrate
+      image: ghcr.io/rmyndharis/openwa:<version>
+      command: ['sleep', 'infinity']
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities: { drop: [ALL] }
+      envFrom:
+        - configMapRef:
+            name: openwa
+        - secretRef:
+            name: openwa
+      volumeMounts:
+        - { name: data, mountPath: /app/data }
+  volumes:
+    - name: data
+      persistentVolumeClaim:
+        claimName: data-openwa-0
+EOF
+kubectl wait --for=condition=Ready pod/openwa-migrate-main --timeout=300s
+kubectl exec openwa-migrate-main -- node --run migrate:main-to-postgres:prod
+kubectl delete pod openwa-migrate-main
+helm upgrade openwa ./charts/openwa -f values-postgres-main.yaml --set replicaCount=2
+```
+
+(If your release uses `existingSecret`, name that Secret in `secretRef` instead of `openwa`; add `--replace-plugin <id>` to the `kubectl exec` command only in the recovery case described below, while `replicaCount` is `0`.)
+
+Flags, re-runs, and exit codes:
+
+- `--sqlite <path>` overrides the source SQLite path (defaults to `MAIN_SQLITE_PATH`, then `./data/main.sqlite`). A missing source `main.sqlite` fails before any write and exits `1`.
+- `--data-dir <path>` overrides the root holding `plugins/registry.json` and `plugins/<id>/` (defaults to `PLUGIN_STATE_DIR`, then `./data`). Both current encoded `key-*.json` files and pre-v0.7.9 `<key>.json` files outside package directories are copied (encoded values take precedence); uncopied root JSON files inside a package directory are named in a warning.
+- `--replace-plugin <id>` (repeatable) replaces the listed `plugin_registry` row with the source entry when operator settings differ. With `--replace-plugin`, stop every OpenWA instance first. The helper copies everything else, then replaces the listed rows in one transaction that locks `plugin_registry` and refuses (`exit 1`, nothing replaced) while any other session of the same database role is connected to the main database. Run it against PostgreSQL itself: set `MAIN_DATABASE_HOST` and `MAIN_DATABASE_PORT` for the helper's run to the database server, not to PgBouncer or another pooler. Through a pooler the helper sees the pooler's connections, not your instances, so it can neither confirm that every instance is stopped nor tell you which one is still running.
+- A re-run skips rows that already hold the same operator settings (`exit 0`). A `plugin_registry` row that differs (for example the default a node wrote when it booted before the helper) is kept, named in a warning with the differing fields, and the helper exits `2`. When the listed row holds defaults a node wrote because it booted before the helper, stop every OpenWA instance (on Helm, follow the `replicaCount=0` helper-pod steps above) and re-run with `--replace-plugin <id>` for that id to take the source settings; when you changed that plugin on PostgreSQL after the switch, keep the row (replacing restores the older SQLite settings).
 - Keep the exact same `API_KEY_PEPPER` value when switching to PostgreSQL so migrated key hashes continue authenticating.
 
-3. Start OpenWA with `MAIN_DATABASE_TYPE=postgres` (and matching `API_KEY_PEPPER`), then verify an existing API key with `POST /api/auth/validate`.
+3. Start OpenWA with `MAIN_DATABASE_TYPE=postgres` (and matching `API_KEY_PEPPER`), then verify an existing API key with `POST /api/auth/validate`. If a node booted on the PostgreSQL main before the helper ran, it seeded a `Default Admin Key` and replaced that node's `data/.api-key`; the helper names that key. Revoke it only after you have checked that you hold the raw value of another ADMIN key.
 
 ---
 

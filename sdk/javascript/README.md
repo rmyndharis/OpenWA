@@ -1,6 +1,6 @@
 # @rmyndharis/openwa
 
-This document describes SDK 0.19.1. The optional `relink` option on `sessions.start` requires OpenWA 0.39.0 or later. The `chat.update` webhook event name requires OpenWA 0.37.0 or later. `messages.sendAlbum` requires OpenWA 0.34.0 or later. The `deniedPermissions` field of the `auth()` response requires OpenWA 0.33.0 or later. The idempotency key parameter on `messages.clickButton` requires OpenWA 0.32.0 or later, and `SessionStatsOverview.memoryUsage` is optional starting in OpenWA 0.32.0. The `phone` field of a chat summary requires OpenWA 0.31.0 or later. The `linkPreview` key of a session's config requires OpenWA 0.30.3 or later. `messages.receipts` requires OpenWA 0.28.0 or later. `contacts.lid` requires OpenWA 0.27.1 or later. `groups.setMemberLabel`, the `match` key of the search query, and the `thumbnailUrl` and `thumbnailBase64` fields of `customLinkPreview` require OpenWA 0.27.0 or later. Send idempotency, webhook failure redrive, message-window filters, poll choices, last-message types, and the `event.response` webhook event name require OpenWA 0.25.0 or later. The `message.receipt` and `poll.vote` webhook event names require OpenWA 0.26.0 or later.
+This document describes SDK 0.20.0. The optional `relink` option on `sessions.start` requires OpenWA 0.39.0 or later. The `chat.update` webhook event name requires OpenWA 0.37.0 or later. `messages.sendAlbum` requires OpenWA 0.34.0 or later. The `deniedPermissions` field of the `auth()` response requires OpenWA 0.33.0 or later. The idempotency key parameter on `messages.clickButton` requires OpenWA 0.32.0 or later, and `SessionStatsOverview.memoryUsage` is optional starting in OpenWA 0.32.0. The `phone` field of a chat summary requires OpenWA 0.31.0 or later. The `linkPreview` key of a session's config requires OpenWA 0.30.3 or later. `messages.receipts` requires OpenWA 0.28.0 or later. `contacts.lid` requires OpenWA 0.27.1 or later. `groups.setMemberLabel`, the `match` key of the search query, and the `thumbnailUrl` and `thumbnailBase64` fields of `customLinkPreview` require OpenWA 0.27.0 or later. Send idempotency, webhook failure redrive, message-window filters, poll choices, last-message types, and the `event.response` webhook event name require OpenWA 0.25.0 or later. The `message.receipt` and `poll.vote` webhook event names require OpenWA 0.26.0 or later.
 
 Official JavaScript/TypeScript SDK for [OpenWA](https://github.com/rmyndharis/OpenWA), the open-source WhatsApp API Gateway. OpenWA is an independent project, not affiliated with or endorsed by WhatsApp or Meta.
 
@@ -56,7 +56,9 @@ Non-2xx responses throw a typed `OpenWAApiError` subclass (`OpenWAAuthError`,
 `OpenWAForbiddenError`, `OpenWANotFoundError`, `OpenWAConflictError`,
 `OpenWARateLimitError`, `OpenWANotImplementedError`,
 `OpenWAServiceUnavailableError` for 503), each carrying `.status` and the parsed
-`.body`. Timeouts throw `OpenWATimeoutError`, though the gateway may still
+`.body`. Each API error sets `.name` to its own constant class name (`OpenWANotFoundError`,
+`OpenWAConflictError`, and so on); check error types with `instanceof`, or use
+`err instanceof OpenWAApiError` to match any API error. Timeouts throw `OpenWATimeoutError`, though the gateway may still
 complete the request: retry a send only with the same `Idempotency-Key`. The SDK
 does **not** retry — wrap calls with your own backoff if needed. 503 means the gateway could not complete
 the request right now: the path to WhatsApp failed, the gateway is draining or
@@ -87,6 +89,8 @@ lists them after `already applied:`, so re-read the settings before retrying, or
 send one field per request. In a routed deployment a forward that fails before
 reaching the owner node answers 503, one that fails after the request reached it
 answers 502 or 504, and a 503 from the owner itself is relayed unchanged.
+
+When a transport error's text or request holds a URL credential or query, the SDK raises a redacted copy instead, of the same class where it can (in Go, for PHP's `ConnectException` subclasses, for a Python class that cannot be built from a message, and for a JavaScript class with getters or setters, of a base type); the cause chain is kept unless it holds such a URL too. Cause chains deeper than 16 levels are truncated.
 
 ## Receiving webhooks
 
@@ -148,7 +152,7 @@ Cutting a release:
 1. Bump `version` in `package.json` and land it on `main`.
 2. If this release targets a new gateway version, push the server tag `vX.Y.Z`
    alone first and wait for `release.yml` (`verify-published`) to pass. Then tag
-   the commit `js-sdk-v<version>` (e.g. `js-sdk-v0.19.1`) and push that tag in
+   the commit `js-sdk-v<version>` (e.g. `js-sdk-v0.20.0`) and push that tag in
    its own `git push origin js-sdk-v<version>` command.
    The SDK has its own version line; the monorepo's `v*` tags are the app
    version and never trigger an SDK publish.
@@ -171,7 +175,7 @@ Supply a unique caller-owned key for one logical send and reuse it when retrying
 await client.messages.sendText(sessionId, { chatId: '628123@c.us', text: 'Hello' }, 'order-123');
 ```
 
-The gateway supports text, image, album, video, audio, document, sticker, location, contact, template, poll, reply, forward and `clickButton` sends. Completed calls replay their response; a 409 with the error `code` `IDEMPOTENCY_KEY_IN_PROGRESS` means the first request is still running, so retry with the same key later; a 409 `IDEMPOTENCY_OUTCOME_UNKNOWN` means the message may have been sent, so check the chat and, if it did not arrive, send again with a new key (the `code` tells them apart from the 409 for a session that is not connected). A changed request with the same key returns 422. The gateway retains keys for 24 hours. Bulk and product operations have no such guarantee. Omit the key to preserve existing behavior.
+The gateway supports text, image, album, video, audio, document, sticker, location, contact, template, poll, reply, forward and `clickButton` sends, as well as status posts (`status.sendText`, `status.sendImage`, `status.sendVideo`, `status.sendVoice`) and `groups.create`. Completed calls replay their response; a 409 with the error `code` `IDEMPOTENCY_KEY_IN_PROGRESS` means the first request is still running, so retry with the same key later; a 409 `IDEMPOTENCY_OUTCOME_UNKNOWN` means the action may have completed, so check the chat, status, or groups list and, if it did not arrive, retry with a new key (the `code` tells them apart from the 409 for a session that is not connected). A changed request with the same key returns 422. The gateway retains keys for 24 hours. Bulk and product operations have no such guarantee. Omit the key to preserve existing behavior.
 
 ## License
 

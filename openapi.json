@@ -2090,6 +2090,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Optional. Makes the send safe to retry: within 24 hours, a retry with the same key and body replays the first response (marked `Idempotent-Replayed: true`) instead of sending again. 1-255 visible ASCII characters, unique per session. While the first request runs a retry gets 409 `IDEMPOTENCY_KEY_IN_PROGRESS`; after a failure that may have sent the message it gets 409 `IDEMPOTENCY_OUTCOME_UNKNOWN`. A 4xx or 501 refusal, or a 503 the database answered, before the engine call frees the key. Errors from an engine send keep it taken whatever their HTTP status, including 409, unless the engine proves that nothing was sent: a transport failure or a not-ready 409 before the message was handed over (the session not ready, WhatsApp Web reloading its page, or a Baileys connection replaced or stopped meanwhile), a WhatsApp rate limit, media it could not fetch, a sticker it could not read or convert (on whatsapp-web.js, one that is neither an image nor a video, or a video its host could not convert), a quoted, replied-to or forwarded message it does not hold (on Baileys, or holds under another chat), a send the engine cannot make (a 501), or, on Baileys, a preview image it could not read, a media upload that WhatsApp's media host refused, or a recipient WhatsApp reports as not registered.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -2145,6 +2154,16 @@
           },
           "409": {
             "description": "The session is not connected: an engine exists for it but is not `ready`, meaning disconnected, reconnecting, or still initializing, so the request never reached WhatsApp. Wait for `ready` and retry. A send whose first attempt had already run when the session left `ready` (or WhatsApp Web reloaded its page) is the exception: it answers a `409` with no `code` that says the message may or may not have been sent, so check the chat before sending it again (a retry with the same `Idempotency-Key` answers `IDEMPOTENCY_OUTCOME_UNKNOWN`). A session that was never started answers `400` instead, and the session lifecycle routes answer `409` for a conflicting state rather than this. One window answers this while the session still reads `ready`: WhatsApp Web periodically reloads its own page and the engine re-injects into it, and until it has the answer is a `409` naming the reload, with `code` `ENGINE_PAGE_RELOADING` and `retryAfterSeconds`. That takes seconds on most reloads and can take a few minutes, and no event marks its end: ask again at that interval.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`IDEMPOTENCY_KEY_REUSED`: the Idempotency-Key was already used with a different route or body.",
             "content": {
               "application/json": {
                 "schema": {
@@ -15804,6 +15823,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Optional. Makes the send safe to retry: within 24 hours, a retry with the same key and body replays the first response (marked `Idempotent-Replayed: true`) instead of sending again. 1-255 visible ASCII characters, unique per session. While the first request runs a retry gets 409 `IDEMPOTENCY_KEY_IN_PROGRESS`; after a failure that may have sent the message it gets 409 `IDEMPOTENCY_OUTCOME_UNKNOWN`. A 4xx or 501 refusal, or a 503 the database answered, before the engine call frees the key. Errors from an engine send keep it taken whatever their HTTP status, including 409, unless the engine proves that nothing was sent: a transport failure or a not-ready 409 before the message was handed over (the session not ready, WhatsApp Web reloading its page, or a Baileys connection replaced or stopped meanwhile), a WhatsApp rate limit, media it could not fetch, a sticker it could not read or convert (on whatsapp-web.js, one that is neither an image nor a video, or a video its host could not convert), a quoted, replied-to or forwarded message it does not hold (on Baileys, or holds under another chat), a send the engine cannot make (a 501), or, on Baileys, a preview image it could not read, a media upload that WhatsApp's media host refused, or a recipient WhatsApp reports as not registered.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -15868,7 +15896,17 @@
             }
           },
           "409": {
-            "description": "The session is not connected: an engine exists for it but is not `ready`, meaning disconnected, reconnecting, or still initializing, so the post never reached WhatsApp. Wait for `ready` and retry. On whatsapp-web.js, WhatsApp Web periodically reloads its own page and the engine re-injects into it: a post made until it has answers a `409` naming the reload, with `code` `ENGINE_PAGE_RELOADING` and `retryAfterSeconds`, and was not posted. A post cut short while it ran is the exception, by a reload on whatsapp-web.js or by a connection replaced or stopped while it was written on Baileys: it answers a `409` with no `code` that says it may or may not have been published, so check your status before posting it again.",
+            "description": "The session is not connected: an engine exists for it but is not `ready`, meaning disconnected, reconnecting, or still initializing, so the post never reached WhatsApp. Wait for `ready` and retry. On whatsapp-web.js, WhatsApp Web periodically reloads its own page and the engine re-injects into it: a post made until it has answers a `409` naming the reload, with `code` `ENGINE_PAGE_RELOADING` and `retryAfterSeconds`, and was not posted. A post cut short while it ran is the exception, by a reload on whatsapp-web.js or by a connection replaced or stopped while it was written on Baileys: it answers a `409` with no `code` that says it may or may not have been published, so check your status before posting it again (a retry with the same `Idempotency-Key` answers `IDEMPOTENCY_OUTCOME_UNKNOWN`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`IDEMPOTENCY_KEY_REUSED`: the Idempotency-Key was already used with a different route or body.",
             "content": {
               "application/json": {
                 "schema": {
@@ -15878,7 +15916,7 @@
             }
           },
           "503": {
-            "description": "On Baileys, WhatsApp can answer the post with a 503: it rate-limited the request (code 429: nothing was posted) or timed out a query the post awaits (code 408: the outcome is not proven, so the post may have been published). The post also answers 503 when the connection closes before it is written (nothing was posted).",
+            "description": "On Baileys, WhatsApp can answer the post with a 503: it rate-limited the request (code 429: nothing was posted, and a keyed post frees its `Idempotency-Key`) or timed out a query the post awaits (code 408: the outcome is not proven, so the post may have been published, and a keyed post keeps its `Idempotency-Key` taken). The post also answers 503 when the connection closes before it is written (nothing was posted, and a keyed post frees its `Idempotency-Key`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -15902,6 +15940,15 @@
             "name": "sessionId",
             "required": true,
             "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Optional. Makes the send safe to retry: within 24 hours, a retry with the same key and body replays the first response (marked `Idempotent-Replayed: true`) instead of sending again. 1-255 visible ASCII characters, unique per session. While the first request runs a retry gets 409 `IDEMPOTENCY_KEY_IN_PROGRESS`; after a failure that may have sent the message it gets 409 `IDEMPOTENCY_OUTCOME_UNKNOWN`. A 4xx or 501 refusal, or a 503 the database answered, before the engine call frees the key. Errors from an engine send keep it taken whatever their HTTP status, including 409, unless the engine proves that nothing was sent: a transport failure or a not-ready 409 before the message was handed over (the session not ready, WhatsApp Web reloading its page, or a Baileys connection replaced or stopped meanwhile), a WhatsApp rate limit, media it could not fetch, a sticker it could not read or convert (on whatsapp-web.js, one that is neither an image nor a video, or a video its host could not convert), a quoted, replied-to or forwarded message it does not hold (on Baileys, or holds under another chat), a send the engine cannot make (a 501), or, on Baileys, a preview image it could not read, a media upload that WhatsApp's media host refused, or a recipient WhatsApp reports as not registered.",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -15969,7 +16016,7 @@
             }
           },
           "409": {
-            "description": "The session is not connected: an engine exists for it but is not `ready`, meaning disconnected, reconnecting, or still initializing, so the post never reached WhatsApp. Wait for `ready` and retry. On whatsapp-web.js, WhatsApp Web periodically reloads its own page and the engine re-injects into it: a post made until it has answers a `409` naming the reload, with `code` `ENGINE_PAGE_RELOADING` and `retryAfterSeconds`, and was not posted. A post cut short while it ran is the exception, by a reload on whatsapp-web.js or by a connection replaced or stopped while it was written on Baileys: it answers a `409` with no `code` that says it may or may not have been published, so check your status before posting it again.",
+            "description": "The session is not connected: an engine exists for it but is not `ready`, meaning disconnected, reconnecting, or still initializing, so the post never reached WhatsApp. Wait for `ready` and retry. On whatsapp-web.js, WhatsApp Web periodically reloads its own page and the engine re-injects into it: a post made until it has answers a `409` naming the reload, with `code` `ENGINE_PAGE_RELOADING` and `retryAfterSeconds`, and was not posted. A post cut short while it ran is the exception, by a reload on whatsapp-web.js or by a connection replaced or stopped while it was written on Baileys: it answers a `409` with no `code` that says it may or may not have been published, so check your status before posting it again (a retry with the same `Idempotency-Key` answers `IDEMPOTENCY_OUTCOME_UNKNOWN`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -15988,8 +16035,18 @@
               }
             }
           },
+          "422": {
+            "description": "`IDEMPOTENCY_KEY_REUSED`: the Idempotency-Key was already used with a different route or body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "503": {
-            "description": "The session routes its `url` fetches through an egress proxy, and the fetch failed or timed out before any response arrived, so the request was not carried out. The proxy or the target behind it may be at fault; the gateway cannot tell which. Retryable, but a `503` that persists while the proxy works points at the `url`. Without a session proxy the same failure answers `400`. On Baileys, WhatsApp can answer the post with a 503: it rate-limited the request (code 429: nothing was posted) or timed out a query the post awaits (code 408: the outcome is not proven, so the post may have been published). The post also answers 503 when the connection closes before it is written (nothing was posted).",
+            "description": "The session routes its `url` fetches through an egress proxy, and the fetch failed or timed out before any response arrived, so the request was not carried out. The proxy or the target behind it may be at fault; the gateway cannot tell which. Retryable, but a `503` that persists while the proxy works points at the `url`. Without a session proxy the same failure answers `400`. On Baileys, WhatsApp can answer the post with a 503: it rate-limited the request (code 429: nothing was posted, and a keyed post frees its `Idempotency-Key`) or timed out a query the post awaits (code 408: the outcome is not proven, so the post may have been published, and a keyed post keeps its `Idempotency-Key` taken). The post also answers 503 when the connection closes before it is written (nothing was posted, and a keyed post frees its `Idempotency-Key`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -16013,6 +16070,15 @@
             "name": "sessionId",
             "required": true,
             "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Optional. Makes the send safe to retry: within 24 hours, a retry with the same key and body replays the first response (marked `Idempotent-Replayed: true`) instead of sending again. 1-255 visible ASCII characters, unique per session. While the first request runs a retry gets 409 `IDEMPOTENCY_KEY_IN_PROGRESS`; after a failure that may have sent the message it gets 409 `IDEMPOTENCY_OUTCOME_UNKNOWN`. A 4xx or 501 refusal, or a 503 the database answered, before the engine call frees the key. Errors from an engine send keep it taken whatever their HTTP status, including 409, unless the engine proves that nothing was sent: a transport failure or a not-ready 409 before the message was handed over (the session not ready, WhatsApp Web reloading its page, or a Baileys connection replaced or stopped meanwhile), a WhatsApp rate limit, media it could not fetch, a sticker it could not read or convert (on whatsapp-web.js, one that is neither an image nor a video, or a video its host could not convert), a quoted, replied-to or forwarded message it does not hold (on Baileys, or holds under another chat), a send the engine cannot make (a 501), or, on Baileys, a preview image it could not read, a media upload that WhatsApp's media host refused, or a recipient WhatsApp reports as not registered.",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -16080,7 +16146,7 @@
             }
           },
           "409": {
-            "description": "The session is not connected: an engine exists for it but is not `ready`, meaning disconnected, reconnecting, or still initializing, so the post never reached WhatsApp. Wait for `ready` and retry. On whatsapp-web.js, WhatsApp Web periodically reloads its own page and the engine re-injects into it: a post made until it has answers a `409` naming the reload, with `code` `ENGINE_PAGE_RELOADING` and `retryAfterSeconds`, and was not posted. A post cut short while it ran is the exception, by a reload on whatsapp-web.js or by a connection replaced or stopped while it was written on Baileys: it answers a `409` with no `code` that says it may or may not have been published, so check your status before posting it again.",
+            "description": "The session is not connected: an engine exists for it but is not `ready`, meaning disconnected, reconnecting, or still initializing, so the post never reached WhatsApp. Wait for `ready` and retry. On whatsapp-web.js, WhatsApp Web periodically reloads its own page and the engine re-injects into it: a post made until it has answers a `409` naming the reload, with `code` `ENGINE_PAGE_RELOADING` and `retryAfterSeconds`, and was not posted. A post cut short while it ran is the exception, by a reload on whatsapp-web.js or by a connection replaced or stopped while it was written on Baileys: it answers a `409` with no `code` that says it may or may not have been published, so check your status before posting it again (a retry with the same `Idempotency-Key` answers `IDEMPOTENCY_OUTCOME_UNKNOWN`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -16099,8 +16165,18 @@
               }
             }
           },
+          "422": {
+            "description": "`IDEMPOTENCY_KEY_REUSED`: the Idempotency-Key was already used with a different route or body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "503": {
-            "description": "The session routes its `url` fetches through an egress proxy, and the fetch failed or timed out before any response arrived, so the request was not carried out. The proxy or the target behind it may be at fault; the gateway cannot tell which. Retryable, but a `503` that persists while the proxy works points at the `url`. Without a session proxy the same failure answers `400`. On Baileys, WhatsApp can answer the post with a 503: it rate-limited the request (code 429: nothing was posted) or timed out a query the post awaits (code 408: the outcome is not proven, so the post may have been published). The post also answers 503 when the connection closes before it is written (nothing was posted).",
+            "description": "The session routes its `url` fetches through an egress proxy, and the fetch failed or timed out before any response arrived, so the request was not carried out. The proxy or the target behind it may be at fault; the gateway cannot tell which. Retryable, but a `503` that persists while the proxy works points at the `url`. Without a session proxy the same failure answers `400`. On Baileys, WhatsApp can answer the post with a 503: it rate-limited the request (code 429: nothing was posted, and a keyed post frees its `Idempotency-Key`) or timed out a query the post awaits (code 408: the outcome is not proven, so the post may have been published, and a keyed post keeps its `Idempotency-Key` taken). The post also answers 503 when the connection closes before it is written (nothing was posted, and a keyed post frees its `Idempotency-Key`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -16124,6 +16200,15 @@
             "name": "sessionId",
             "required": true,
             "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Optional. Makes the send safe to retry: within 24 hours, a retry with the same key and body replays the first response (marked `Idempotent-Replayed: true`) instead of sending again. 1-255 visible ASCII characters, unique per session. While the first request runs a retry gets 409 `IDEMPOTENCY_KEY_IN_PROGRESS`; after a failure that may have sent the message it gets 409 `IDEMPOTENCY_OUTCOME_UNKNOWN`. A 4xx or 501 refusal, or a 503 the database answered, before the engine call frees the key. Errors from an engine send keep it taken whatever their HTTP status, including 409, unless the engine proves that nothing was sent: a transport failure or a not-ready 409 before the message was handed over (the session not ready, WhatsApp Web reloading its page, or a Baileys connection replaced or stopped meanwhile), a WhatsApp rate limit, media it could not fetch, a sticker it could not read or convert (on whatsapp-web.js, one that is neither an image nor a video, or a video its host could not convert), a quoted, replied-to or forwarded message it does not hold (on Baileys, or holds under another chat), a send the engine cannot make (a 501), or, on Baileys, a preview image it could not read, a media upload that WhatsApp's media host refused, or a recipient WhatsApp reports as not registered.",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -16191,7 +16276,7 @@
             }
           },
           "409": {
-            "description": "The session is not connected: an engine exists for it but is not `ready`, meaning disconnected, reconnecting, or still initializing, so the post never reached WhatsApp. Wait for `ready` and retry. On whatsapp-web.js, WhatsApp Web periodically reloads its own page and the engine re-injects into it: a post made until it has answers a `409` naming the reload, with `code` `ENGINE_PAGE_RELOADING` and `retryAfterSeconds`, and was not posted. A post cut short while it ran is the exception, by a reload on whatsapp-web.js or by a connection replaced or stopped while it was written on Baileys: it answers a `409` with no `code` that says it may or may not have been published, so check your status before posting it again.",
+            "description": "The session is not connected: an engine exists for it but is not `ready`, meaning disconnected, reconnecting, or still initializing, so the post never reached WhatsApp. Wait for `ready` and retry. On whatsapp-web.js, WhatsApp Web periodically reloads its own page and the engine re-injects into it: a post made until it has answers a `409` naming the reload, with `code` `ENGINE_PAGE_RELOADING` and `retryAfterSeconds`, and was not posted. A post cut short while it ran is the exception, by a reload on whatsapp-web.js or by a connection replaced or stopped while it was written on Baileys: it answers a `409` with no `code` that says it may or may not have been published, so check your status before posting it again (a retry with the same `Idempotency-Key` answers `IDEMPOTENCY_OUTCOME_UNKNOWN`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -16210,8 +16295,18 @@
               }
             }
           },
+          "422": {
+            "description": "`IDEMPOTENCY_KEY_REUSED`: the Idempotency-Key was already used with a different route or body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "503": {
-            "description": "The session routes its `url` fetches through an egress proxy, and the fetch failed or timed out before any response arrived, so the request was not carried out. The proxy or the target behind it may be at fault; the gateway cannot tell which. Retryable, but a `503` that persists while the proxy works points at the `url`. Without a session proxy the same failure answers `400`. On Baileys, WhatsApp can answer the post with a 503: it rate-limited the request (code 429: nothing was posted) or timed out a query the post awaits (code 408: the outcome is not proven, so the post may have been published). The post also answers 503 when the connection closes before it is written (nothing was posted).",
+            "description": "The session routes its `url` fetches through an egress proxy, and the fetch failed or timed out before any response arrived, so the request was not carried out. The proxy or the target behind it may be at fault; the gateway cannot tell which. Retryable, but a `503` that persists while the proxy works points at the `url`. Without a session proxy the same failure answers `400`. On Baileys, WhatsApp can answer the post with a 503: it rate-limited the request (code 429: nothing was posted, and a keyed post frees its `Idempotency-Key`) or timed out a query the post awaits (code 408: the outcome is not proven, so the post may have been published, and a keyed post keeps its `Idempotency-Key` taken). The post also answers 503 when the connection closes before it is written (nothing was posted, and a keyed post frees its `Idempotency-Key`).",
             "content": {
               "application/json": {
                 "schema": {

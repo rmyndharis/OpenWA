@@ -148,16 +148,40 @@ class ConfigTest {
     }
 
     @Test
-    void malformedBaseUrlErrorRedactsCredentialsQueryAndFragment() {
-        IllegalArgumentException e = assertThrows(
-            IllegalArgumentException.class,
-            () -> ClientConfig.builder()
-                .baseUrl("http://proxyuser:proxypass@my host:2785/gw?token=topsecret#frag")
-                .apiKey("owa_k1_x")
-                .build());
-        assertTrue(e.getMessage().contains("http://my host:2785/gw"), e.getMessage());
-        for (String secret : new String[] {"proxyuser", "proxypass", "topsecret", "frag"}) {
-            assertFalse(e.getMessage().contains(secret), e.getMessage());
+    void malformedOrHostlessBaseUrlIsRefusedWithoutRepeatingAnyPart() {
+        for (String bad : new String[] {
+            "http://proxyuser:proxypass@my host:2785/gw?token=topsecret#frag",
+            "//h.example",
+            "https:/h.invalid",
+            "https:\\h",
+            "https:\\\\u:SECRET@h.invalid",
+            "https://u:SE/CRET@h.invalid",
+            "https://u:SE\\CRET@h.invalid",
+            "https://:8080",
+            "unix:/run/gw.sock",
+            "file:///etc/passwd",
+            "mailto:a@b.com",
+        }) {
+            IllegalArgumentException e = assertThrows(
+                IllegalArgumentException.class,
+                () -> ClientConfig.builder().baseUrl(bad).apiKey("owa_k1_x").build(),
+                bad);
+            assertTrue(e.getMessage().contains("must be an absolute URL with a host"), e.getMessage());
+            assertNull(e.getCause());
+            for (String secret : new String[] {
+                "proxyuser", "proxypass", "my host", "2785", "topsecret", "frag",
+                "SECRET", "CRET", "u:SE", "h.invalid", "h.example", "8080", "gw.sock", "passwd", "a@b.com",
+            }) {
+                assertFalse(e.getMessage().contains(secret), bad + " leaked " + secret + ": " + e.getMessage());
+            }
+        }
+        for (String valid : new String[] {
+            " https://gw.example \n",
+            "http://localhost:2785/openwa",
+            "https://u:p@gw.example",
+            "HTTP://openwa:2785",
+        }) {
+            ClientConfig.builder().baseUrl(valid).apiKey("owa_k1_x").build();
         }
     }
 

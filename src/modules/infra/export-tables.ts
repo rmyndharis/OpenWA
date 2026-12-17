@@ -468,7 +468,12 @@ export const EXPORT_TABLES: AnyExportTable[] = [
     afterRead: redactPluginInstanceSecrets,
   }),
   defineExportTable({ key: 'conversationMappings', table: 'conversation_mappings', optional: true }),
-  defineExportTable({ key: 'ingressEvents', table: 'ingress_events', optional: true }),
+  defineExportTable({
+    key: 'ingressEvents',
+    table: 'ingress_events',
+    optional: true,
+    chunkByPayloadColumn: 'payload',
+  }),
   defineExportTable({
     key: 'webhookDeliveryFailures',
     table: 'webhook_delivery_failures',
@@ -498,6 +503,7 @@ export const EXPORT_TABLES: AnyExportTable[] = [
     key: 'integrationDeliveryFailures',
     table: 'integration_delivery_failures',
     optional: true,
+    chunkByPayloadColumn: 'payload',
   }),
 
   // status_updates has no FK to sessions (plain columns), so the sessions DELETE never clears it —

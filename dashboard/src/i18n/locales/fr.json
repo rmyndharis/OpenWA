@@ -3,7 +3,8 @@
     "connectionLost": {
       "title": "Connexion au serveur perdue",
       "message": "Le serveur backend est injoignable. Veuillez vérifier qu'il est en cours d'exécution."
-    }
+    },
+    "requestTimeout": "La passerelle n'a pas répondu à temps. Une modification a peut-être tout de même été appliquée : vérifiez avant de réessayer."
   },
   "common": {
     "appName": "OpenWA",
@@ -168,6 +169,7 @@
       "itemCount_many": "{{count}} mises à jour",
       "empty": "Aucun contact n'a de statut actif.",
       "loadError": "Échec du chargement des statuts.",
+      "readBlocked": "Cette clé ne peut pas lire les statuts. Elle peut tout de même en publier un.",
       "mediaUnavailable": "Média indisponible",
       "compose": "Publier un statut",
       "composeText": "Texte",
@@ -193,6 +195,7 @@
       "post": "Publier",
       "posted": "Statut publié",
       "postFailed": "Impossible de publier le statut",
+      "postUncertain": "Le statut a peut-être été publié. Vérifiez votre statut avant de publier à nouveau.",
       "imageFile": "Image de statut",
       "manualRecipientPlaceholder": "Numéro de téléphone ou JID (ex. +628123456789)",
       "manualRecipientsEmpty": "Ajoutez au moins un numéro de téléphone ou un JID.",
@@ -279,6 +282,7 @@
       "create": "Créer le groupe",
       "created": "Groupe « {{name}} » créé",
       "createFailed": "Impossible de créer le groupe",
+      "createUncertain": "Le groupe a peut-être été créé. Vérifiez vos discussions avant de réessayer.",
       "removeParticipant": "Retirer {{name}}"
     },
     "sessionPicker": {
@@ -628,8 +632,8 @@
     },
     "relink": {
       "title": "Réassocier la session sur ce nœud",
-      "message": "Les identifiants enregistrés de la session <strong>\"{{name}}\"</strong> se trouvent sur un autre nœud.",
-      "warning": "La réassociation démarre un nouvel appairage sur ce nœud et nécessite de scanner un nouveau code QR ou de saisir un code d'appairage.",
+      "message": "Ce nœud ne dispose d'aucun identifiant enregistré utilisable pour la session <strong>\"{{name}}\"</strong>. Ils se trouvent peut-être sur un autre nœud.",
+      "warning": "La réassociation démarre un nouvel appairage sur ce nœud avec un nouveau code QR ou un code d'appairage. Les identifiants enregistrés sur un autre nœud n'y sont pas supprimés, et l'appareil associé depuis ce nœud reste sur le téléphone jusqu'à ce que vous le supprimiez dans Appareils connectés.",
       "confirm": "Réassocier la session"
     },
     "restriction": {
@@ -1355,7 +1359,8 @@
       "importConfirm": "L'importation REMPLACERA toutes les données actuelles par la sauvegarde ({{rows}} lignes). Cette action est irréversible. Continuer ?",
       "invalidFile": "Ce fichier n'est pas une sauvegarde de données OpenWA valide.",
       "importTooLarge": "La sauvegarde dépasse la limite de la requête. Augmentez BODY_SIZE_LIMIT sur le serveur, puis réessayez.",
-      "importStopped": "Le serveur s'est arrêté pendant l'importation et l'a annulée : vos données sont inchangées. Importez à nouveau le même fichier une fois le serveur revenu."
+      "importStopped": "Le serveur s'est arrêté pendant l'importation et l'a annulée : vos données sont inchangées. Importez à nouveau le même fichier une fois le serveur revenu.",
+      "importUnknown": "Résultat de l'importation inconnu"
     },
     "statusLoadError": "Impossible de charger l'état actuel de l'infrastructure. Actualisez pour réessayer.",
     "configLoadError": "Impossible de charger la configuration enregistrée, elle ne peut donc pas être modifiée ici. Actualisez pour réessayer."

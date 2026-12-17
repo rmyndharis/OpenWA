@@ -10,6 +10,10 @@ import { SendPacingService, countsTowardSendBreaker } from '../message/send-paci
 import { clientFacingSsrfError } from '../../common/media/client-facing-ssrf-error';
 import { isMediaUrl } from '../../common/media/media-url';
 import { createLogger } from '../../common/services/logger.service';
+import { EngineNotSupportedError } from '../../common/errors/engine-not-supported.error';
+import { provesNothingSent } from '../../common/errors/engine-not-sent.error';
+import { markEngineSendFailure } from '../../common/errors/engine-send-failure';
+import { handOverSend } from '../message/idempotency/run-idempotent-send';
 
 /** Stored status media is only ever an image, a video or a voice note; a sender-declared mimetype
  * outside that is served as inert octet-stream so the media endpoint can't be turned into active
@@ -169,6 +173,7 @@ export class StatusService {
     kind: string,
     post: () => Promise<StatusResult>,
   ): Promise<StatusResult> {
+    await handOverSend();
     try {
       const result = await post();
       this.pacing.recordSendSuccess(sessionId);
@@ -184,7 +189,8 @@ export class StatusService {
           ...(error instanceof Error && error.cause instanceof Error ? { cause: error.cause.message } : {}),
         });
       }
-      throw clientFacingSsrfError(error);
+      const out = clientFacingSsrfError(error);
+      throw provesNothingSent(out) || out instanceof EngineNotSupportedError ? out : markEngineSendFailure(out);
     }
   }
 

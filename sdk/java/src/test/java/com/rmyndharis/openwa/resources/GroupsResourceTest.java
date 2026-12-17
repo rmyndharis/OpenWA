@@ -235,4 +235,20 @@ class GroupsResourceTest {
         assertTrue(tx.lastRequest().url().endsWith("/membership-requests/reject"));
     }
 
+    @Test
+    void createForwardsOptionalIdempotencyKey() {
+        CreateGroupRequest body = CreateGroupRequest.builder()
+            .name("My Group")
+            .participants(List.of("123@c.us"))
+            .build();
+        tx.respond(201, "{\"id\":\"g@g.us\",\"name\":\"My Group\",\"participants\":[]}");
+        client.groups.create("s", body, "grp-key-1");
+        assertEquals("http://h/api/sessions/s/groups", tx.lastRequest().url());
+        assertEquals("grp-key-1", tx.lastRequest().headers().get("Idempotency-Key"));
+
+        tx.respond(201, "{\"id\":\"g@g.us\",\"name\":\"My Group\",\"participants\":[]}");
+        client.groups.create("s", body);
+        assertFalse(tx.lastRequest().headers().containsKey("Idempotency-Key"));
+    }
+
 }

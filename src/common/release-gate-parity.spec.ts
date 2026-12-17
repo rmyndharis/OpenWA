@@ -1088,8 +1088,19 @@ describe('both paths exercise the real engine libraries', () => {
    * image name is what the container would run: a `find` runs on the host inside a synthetic /app (and
    * synthetic /usr/local/...) directory, `node --run` prints `listing`, and anything else is only recorded.
    */
+  const pinnedArm64Major =
+    fs
+      .readFileSync(path.join(__dirname, '..', '..', 'Dockerfile'), 'utf8')
+      .match(/^ARG EXPECTED_ARM64_CHROMIUM_MAJOR=(\d+)$/m)?.[1] ?? '';
+
   const smokeAgainstStubDocker = (
-    options: { platform?: string; layout?: (app: string) => void; listing?: string } = {},
+    options: {
+      platform?: string;
+      daemonArch?: 'amd64' | 'arm64';
+      chromium?: string;
+      layout?: (app: string) => void;
+      listing?: string;
+    } = {},
   ): { status: number | null; stderr: string; runs: string[] } => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-libs-docker-'));
     try {
@@ -1103,7 +1114,7 @@ describe('both paths exercise the real engine libraries', () => {
         path.join(dir, 'docker'),
         [
           '#!/bin/sh',
-          'if [ "$1" = version ]; then echo amd64; exit 0; fi',
+          'if [ "$1" = version ]; then printf "%s\\n" "${DOCKER_DAEMON_ARCH:-amd64}"; exit 0; fi',
           `printf '%s\\n@@end@@\\n' "$*" >> '${calls}'`,
           'while [ "$#" -gt 0 ] && [ "$1" != img ]; do shift; done',
           'if [ "$#" -gt 0 ]; then shift; fi',
@@ -1127,6 +1138,9 @@ describe('both paths exercise the real engine libraries', () => {
           '  node)',
           '    if [ "$2" = --run ]; then printf "%s" "$MIGRATION_LISTING"; fi',
           '    ;;',
+          '  dpkg-query)',
+          '    printf "%s\\n" "$CHROMIUM_VERSION"',
+          '    ;;',
           'esac',
           '',
         ].join('\n'),
@@ -1138,6 +1152,8 @@ describe('both paths exercise the real engine libraries', () => {
         ...process.env,
         PATH: `${dir}:${process.env.PATH}`,
         OPENWA_SMOKE_IMAGE: 'img',
+        DOCKER_DAEMON_ARCH: options.daemonArch ?? 'amd64',
+        CHROMIUM_VERSION: options.chromium ?? `${pinnedArm64Major}.0.8078.149-1~deb12u1`,
         MIGRATION_LISTING: options.listing ?? `${esc}[4m[ ] AddMessageStatus1770108659848${esc}[24m\n`,
       };
       delete env.OPENWA_SMOKE_PLATFORM;
@@ -1162,7 +1178,7 @@ describe('both paths exercise the real engine libraries', () => {
   ])('the engine library smoke on %s launches the browser: %s', (platform, launches) => {
     const { status, runs } = smokeAgainstStubDocker({ platform });
     expect(status).toBe(0);
-    expect(runs).toHaveLength(4);
+    expect(runs).toHaveLength(platform === 'linux/arm64' ? 5 : 4);
     const browser = runs[1];
     expect(browser).toContain("require('whatsapp-web.js')");
     if (platform) expect(browser).toContain(`--platform ${platform}`);
@@ -1174,6 +1190,37 @@ describe('both paths exercise the real engine libraries', () => {
       expect(browser).not.toContain('.launch(');
       expect(browser).toContain('--version');
     }
+  });
+
+  it('the engine library smoke on linux/arm64 refuses a chromium major other than the Dockerfile pin', () => {
+    const nextMajor = String(Number(pinnedArm64Major) + 1);
+    const { status, stderr } = smokeAgainstStubDocker({
+      daemonArch: 'arm64',
+      platform: 'linux/arm64',
+      chromium: `${nextMajor}.0.1-1~deb12u1`,
+    });
+    expect(status).toBe(1);
+    expect(stderr).toContain(`chromium major is '${nextMajor}', the Dockerfile pins '${pinnedArm64Major}'`);
+  });
+
+  it('the engine library smoke on an arm64 host refuses a chromium major other than the Dockerfile pin without OPENWA_SMOKE_PLATFORM', () => {
+    const nextMajor = String(Number(pinnedArm64Major) + 1);
+    const { status, stderr } = smokeAgainstStubDocker({
+      daemonArch: 'arm64',
+      chromium: `${nextMajor}.0.1-1~deb12u1`,
+    });
+    expect(status).toBe(1);
+    expect(stderr).toContain(`chromium major is '${nextMajor}', the Dockerfile pins '${pinnedArm64Major}'`);
+  });
+
+  it('the engine library smoke on linux/arm64 passes when the chromium major matches the Dockerfile pin', () => {
+    const { status, runs } = smokeAgainstStubDocker({
+      daemonArch: 'arm64',
+      platform: 'linux/arm64',
+    });
+    expect(status).toBe(0);
+    expect(runs).toHaveLength(5);
+    expect(runs[4]).toContain('dpkg-query');
   });
 
   // The image is built per platform, so the toolchain check and the migration CLI run on each, an

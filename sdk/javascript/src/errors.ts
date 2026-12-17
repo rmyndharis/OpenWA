@@ -13,7 +13,10 @@
 /**
  * Base class for errors the SDK throws for an API response or a timeout. A network failure rejects with
  * the error `fetch` raised (a `TypeError` on Node), an invalid argument such as an empty or dot id with a
- * `TypeError`, and invalid client options throw an `Error`.
+ * `TypeError`, and invalid client options throw an `Error`. When a transport error's text or request holds
+ * a URL credential or query, the SDK throws a redacted copy instead, of the same class where it can (falling
+ * back to `Error` when the class defines getters or setters); the cause chain is kept unless it holds such
+ * a URL too.
  */
 export class OpenWAError extends Error {
   constructor(message: string) {
@@ -48,7 +51,7 @@ export class OpenWAApiError extends OpenWAError {
 
   constructor(message: string, status: number, body: unknown, errorKind?: string, headers?: Headers) {
     super(message);
-    this.name = new.target.name;
+    this.name = 'OpenWAApiError';
     this.status = status;
     this.body = body;
     this.errorKind = errorKind;
@@ -92,16 +95,24 @@ export class OpenWAApiError extends OpenWAError {
 }
 
 /** 401 Unauthorized — missing or invalid API key. */
-export class OpenWAAuthError extends OpenWAApiError {}
+export class OpenWAAuthError extends OpenWAApiError {
+  override name = 'OpenWAAuthError';
+}
 /**
  * 403 Forbidden: the API key's role or scope (session, IP or chat allow-list) refuses the call, or
  * WhatsApp itself refused the operation (for example, missing group admin rights).
  */
-export class OpenWAForbiddenError extends OpenWAApiError {}
+export class OpenWAForbiddenError extends OpenWAApiError {
+  override name = 'OpenWAForbiddenError';
+}
 /** 404 Not Found. */
-export class OpenWANotFoundError extends OpenWAApiError {}
+export class OpenWANotFoundError extends OpenWAApiError {
+  override name = 'OpenWANotFoundError';
+}
 /** 409 Conflict: a conflicting state, typically a session that is not ready for the operation, or a keyed send that is pending or may already have been sent (see `code`). An album that went out in part is also a 409 (`ALBUM_PARTIALLY_SENT`): do not send it again whole. */
-export class OpenWAConflictError extends OpenWAApiError {}
+export class OpenWAConflictError extends OpenWAApiError {
+  override name = 'OpenWAConflictError';
+}
 /**
  * 429 Too Many Requests: rate limited. The global rate limiter's 429 lifts when its window
  * expires (seconds for the per-second tier, up to an hour for the hourly tier by default), and
@@ -111,9 +122,13 @@ export class OpenWAConflictError extends OpenWAApiError {}
  * (`SEND_PACING_BREAKER_COOLDOWN_MS`, 15 minutes by default) after a run of send failures, otherwise
  * up to the next UTC day.
  */
-export class OpenWARateLimitError extends OpenWAApiError {}
+export class OpenWARateLimitError extends OpenWAApiError {
+  override name = 'OpenWARateLimitError';
+}
 /** 501 Not Implemented — the active engine does not support this operation. */
-export class OpenWANotImplementedError extends OpenWAApiError {}
+export class OpenWANotImplementedError extends OpenWAApiError {
+  override name = 'OpenWANotImplementedError';
+}
 
 /**
  * 503 Service Unavailable: the gateway could not complete the request right now. The path to
@@ -142,7 +157,9 @@ export class OpenWANotImplementedError extends OpenWAApiError {}
  * `OpenWAApiError`): the owner may already have carried it out, so do not repeat a non-idempotent
  * send on those unchecked.
  */
-export class OpenWAServiceUnavailableError extends OpenWAApiError {}
+export class OpenWAServiceUnavailableError extends OpenWAApiError {
+  override name = 'OpenWAServiceUnavailableError';
+}
 
 /**
  * Thrown when a request exceeds the configured timeout. The gateway may still complete the request: retry

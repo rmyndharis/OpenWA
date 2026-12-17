@@ -504,4 +504,151 @@ describe('RecoveryJournal', () => {
     expect(restored.take('change')).toEqual([['b', { n: 2 }]]);
     restored.close();
   });
+
+  const shortWriteImpl =
+    (limit: number) =>
+    (fd: number, buf: Buffer | string, off?: number, len?: number): number => {
+      if (typeof buf === 'string') {
+        const slice = Buffer.from(buf, 'utf8').subarray(0, limit);
+        return real.writeSync(fd, slice, 0, slice.length);
+      }
+      return real.writeSync(fd, buf, off ?? 0, Math.min(len ?? buf.length, limit));
+    };
+
+  it('finishes a short write across multiple writeSync calls', () => {
+    const journal = new RecoveryJournal(path);
+    expect(journal.put('change', 'a', { n: 1 })).toBe(true);
+
+    writeSync.mockImplementationOnce(shortWriteImpl(5));
+    expect(journal.put('change', 'b', { n: 1 })).toBe(true);
+    expect(journal.put('change', 'c', { n: 1 })).toBe(true);
+    journal.close();
+
+    const next = new RecoveryJournal(path);
+    expect(next.take('change')).toEqual([
+      ['a', { n: 1 }],
+      ['b', { n: 1 }],
+      ['c', { n: 1 }],
+    ]);
+    next.close();
+  });
+
+  it('finishes short writes with multibyte UTF-8 characters using byte offsets', () => {
+    const journal = new RecoveryJournal(path);
+    expect(journal.put('change', 'a', { n: 1 })).toBe(true);
+
+    const utf8Value = { msg: '日本語🎉🚀テスト' };
+    const line = `${JSON.stringify({ l: 'change', k: 'b', v: utf8Value })}\n`;
+    expect(Buffer.byteLength(line, 'utf8')).toBeGreaterThan(line.length);
+
+    writeSync.mockImplementation(shortWriteImpl(5));
+    expect(journal.put('change', 'b', utf8Value)).toBe(true);
+    const callsDuringPut = writeSync.mock.calls.length;
+    expect(callsDuringPut).toBeGreaterThan(2);
+
+    writeSync.mockImplementation(real.writeSync);
+    expect(journal.put('change', 'c', { n: 3 })).toBe(true);
+    journal.close();
+
+    const next = new RecoveryJournal(path);
+    expect(next.take('change')).toEqual([
+      ['a', { n: 1 }],
+      ['b', utf8Value],
+      ['c', { n: 3 }],
+    ]);
+    next.close();
+  });
+
+  it('empties the file when the remainder of a short write throws', () => {
+    const journal = new RecoveryJournal(path);
+    expect(journal.put('change', 'a', { n: 1 })).toBe(true);
+
+    writeSync.mockImplementationOnce(shortWriteImpl(5)).mockImplementationOnce(() => {
+      throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+    });
+
+    expect(journal.put('change', 'b', { n: 1 })).toBe(false);
+    expect(journal.has('change', 'a')).toBe(false);
+    expect(journal.has('change', 'b')).toBe(false);
+    expect(readFileSync(path, 'utf8')).toBe('');
+    expect(actions(error)).toContain('recovery_journal_write_failed');
+
+    expect(journal.put('change', 'c', { n: 1 })).toBe(true);
+    journal.close();
+
+    const next = new RecoveryJournal(path);
+    expect(next.take('change')).toEqual([['c', { n: 1 }]]);
+    next.close();
+  });
+
+  it('treats a zero-byte write as a failure and empties the file', () => {
+    const journal = new RecoveryJournal(path);
+    expect(journal.put('change', 'a', { n: 1 })).toBe(true);
+
+    writeSync.mockImplementationOnce(() => 0);
+
+    expect(journal.put('change', 'b', { n: 1 })).toBe(false);
+    expect(journal.has('change', 'a')).toBe(false);
+    expect(journal.has('change', 'b')).toBe(false);
+    expect(readFileSync(path, 'utf8')).toBe('');
+    expect(actions(error)).toContain('recovery_journal_write_failed');
+
+    expect(journal.put('change', 'c', { n: 1 })).toBe(true);
+    journal.close();
+
+    const next = new RecoveryJournal(path);
+    expect(next.take('change')).toEqual([['c', { n: 1 }]]);
+    next.close();
+  });
+
+  it('finishes a short write during snapshot rewrite across multiple writeSync calls', () => {
+    const first = new RecoveryJournal(path);
+    expect(first.put('change', 'a', { n: 1 })).toBe(true);
+    expect(first.put('change', 'b', { text: '東京🗼' })).toBe(true);
+    first.close();
+
+    writeSync.mockClear();
+    writeSync.mockImplementation(shortWriteImpl(5));
+
+    const loaded = new RecoveryJournal(path);
+    expect(writeSync.mock.calls.length).toBeGreaterThan(1);
+    expect(existsSync(`${path}.tmp`)).toBe(false);
+    expect(actions(warn)).not.toContain('recovery_journal_load_rewrite_failed');
+    expect(loaded.take('change')).toEqual([
+      ['a', { n: 1 }],
+      ['b', { text: '東京🗼' }],
+    ]);
+    loaded.close();
+
+    writeSync.mockImplementation(real.writeSync);
+    const next = new RecoveryJournal(path);
+    expect(next.take('change')).toEqual([
+      ['a', { n: 1 }],
+      ['b', { text: '東京🗼' }],
+    ]);
+    next.close();
+  });
+
+  it('preserves the existing journal and unlinks temp when a snapshot write accepts no bytes', () => {
+    const first = new RecoveryJournal(path);
+    expect(first.put('change', 'a', { n: 1 })).toBe(true);
+    expect(first.put('dispatch', 'b', { n: 2 })).toBe(true);
+    first.close();
+    const before = readFileSync(path, 'utf8');
+
+    writeSync.mockImplementationOnce(() => 0);
+
+    const loaded = new RecoveryJournal(path);
+    expect(readFileSync(path, 'utf8')).toBe(before);
+    expect(existsSync(`${path}.tmp`)).toBe(false);
+    expect(actions(warn)).toContain('recovery_journal_load_rewrite_failed');
+    expect(loaded.take('change')).toEqual([['a', { n: 1 }]]);
+    expect(loaded.take('dispatch')).toEqual([['b', { n: 2 }]]);
+    loaded.close();
+
+    const next = new RecoveryJournal(path);
+    expect(next.take('change')).toEqual([['a', { n: 1 }]]);
+    expect(next.take('dispatch')).toEqual([['b', { n: 2 }]]);
+    next.close();
+  });
 });

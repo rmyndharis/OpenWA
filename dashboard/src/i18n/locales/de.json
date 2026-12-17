@@ -3,7 +3,8 @@
     "connectionLost": {
       "title": "Serververbindung unterbrochen",
       "message": "Der Backend-Server ist nicht erreichbar. Bitte prüfe, ob der Server läuft."
-    }
+    },
+    "requestTimeout": "Das Gateway hat nicht rechtzeitig geantwortet. Eine Änderung wurde möglicherweise trotzdem angewendet: prüfe dies, bevor du es erneut versuchst."
   },
   "common": {
     "appName": "OpenWA",
@@ -164,6 +165,7 @@
       "itemCount_other": "{{count}} Updates",
       "empty": "Kein Kontakt hat einen aktiven Status.",
       "loadError": "Statusmeldungen konnten nicht geladen werden.",
+      "readBlocked": "Dieser Schlüssel kann keine Statusmeldungen lesen. Er kann dennoch einen Status posten.",
       "mediaUnavailable": "Medien nicht verfügbar",
       "compose": "Status posten",
       "composeText": "Text",
@@ -189,6 +191,7 @@
       "post": "Posten",
       "posted": "Status gepostet",
       "postFailed": "Status konnte nicht gepostet werden",
+      "postUncertain": "Der Status wurde möglicherweise gepostet. Prüfe deinen Status, bevor du erneut postest.",
       "imageFile": "Statusbild",
       "manualRecipientPlaceholder": "Telefonnummer oder JID (z. B. +628123456789)",
       "manualRecipientsEmpty": "Füge mindestens eine Telefonnummer oder JID hinzu.",
@@ -274,6 +277,7 @@
       "create": "Gruppe erstellen",
       "created": "Gruppe „{{name}}“ erstellt",
       "createFailed": "Gruppe konnte nicht erstellt werden",
+      "createUncertain": "Die Gruppe wurde möglicherweise erstellt. Prüfe deine Chats, bevor du es erneut versuchst.",
       "removeParticipant": "{{name}} entfernen"
     },
     "sessionPicker": {
@@ -623,8 +627,8 @@
     },
     "relink": {
       "title": "Sitzung auf diesem Knoten neu verknüpfen",
-      "message": "Gespeicherte Anmeldedaten für die Sitzung <strong>\"{{name}}\"</strong> befinden sich auf einem anderen Knoten.",
-      "warning": "Beim erneuten Verknüpfen wird auf diesem Knoten eine neue Kopplung gestartet; dazu muss ein neuer QR-Code gescannt oder ein Kopplungscode eingegeben werden.",
+      "message": "Dieser Knoten hat keine verwendbaren gespeicherten Anmeldedaten für die Sitzung <strong>\"{{name}}\"</strong>. Möglicherweise befinden sie sich auf einem anderen Knoten.",
+      "warning": "Beim erneuten Verknüpfen wird auf diesem Knoten eine neue Kopplung mit einem neuen QR-Code oder Kopplungscode gestartet. Auf einem anderen Knoten gespeicherte Anmeldedaten werden dort nicht entfernt, und das von dort verknüpfte Gerät bleibt auf dem Telefon, bis du es unter Verknüpfte Geräte entfernst.",
       "confirm": "Sitzung neu verknüpfen"
     },
     "restriction": {
@@ -1325,7 +1329,8 @@
       "importConfirm": "Beim Import werden alle aktuellen Daten durch die Sicherung ERSETZT ({{rows}} Zeilen). Dies kann nicht rückgängig gemacht werden. Fortfahren?",
       "invalidFile": "Diese Datei ist keine gültige OpenWA-Datensicherung.",
       "importTooLarge": "Die Sicherung ist für das Anfragelimit zu groß. Erhöhe BODY_SIZE_LIMIT auf dem Server und versuche es erneut.",
-      "importStopped": "Der Server wurde während des Imports beendet und hat ihn zurückgesetzt, deine Daten sind unverändert. Importiere dieselbe Datei erneut, sobald der Server wieder läuft."
+      "importStopped": "Der Server wurde während des Imports beendet und hat ihn zurückgesetzt, deine Daten sind unverändert. Importiere dieselbe Datei erneut, sobald der Server wieder läuft.",
+      "importUnknown": "Ergebnis des Imports unbekannt"
     },
     "restart": {
       "idleTitle": "Konfiguration gespeichert",

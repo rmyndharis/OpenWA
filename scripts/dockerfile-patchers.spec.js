@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { spawnSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -197,4 +198,53 @@ test('docs install the same Chrome for Testing build as the image', () => {
   assert.ok(docs.length > 0, 'no doc shows the download; drop this test if that is intended');
   const stale = docs.filter(d => !d.endsWith(`: ${images[0]}`));
   assert.deepEqual(stale, [], `docs pin a different Chrome than the Dockerfile (${images[0]})`);
+});
+
+function runArm64ChromiumBlock(chromiumVersion) {
+  const lines = dockerfile.split('\n');
+  const start = lines.findIndex(line => line.startsWith('RUN if [ "$TARGETARCH" = arm64 ]; then'));
+  assert.ok(start >= 0, 'the Dockerfile no longer has the arm64 chromium RUN block');
+  const end = lines.findIndex((line, i) => i > start && line.trim() === 'fi');
+  assert.ok(end > start, 'the arm64 chromium RUN block has no closing fi');
+  const block = lines
+    .slice(start, end + 1)
+    .join('\n')
+    .slice('RUN '.length);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'openwa-arm64-chromium-'));
+  try {
+    const bin = path.join(dir, 'bin');
+    const lnLog = path.join(dir, 'ln.log');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, 'dpkg-query'), `#!/bin/sh\nprintf '%s\\n' "$FAKE_CHROMIUM"\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, 'ln'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${lnLog}'\n`, { mode: 0o755 });
+    const res = spawnSync('sh', ['-c', block], {
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        TARGETARCH: 'arm64',
+        EXPECTED_ARM64_CHROMIUM_MAJOR: '156',
+        FAKE_CHROMIUM: chromiumVersion,
+      },
+      encoding: 'utf8',
+    });
+    const lnCalls = fs.existsSync(lnLog) ? fs.readFileSync(lnLog, 'utf8').trim().split('\n').filter(Boolean) : [];
+    return { status: res.status, stdout: res.stdout, stderr: res.stderr, lnCalls };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('an arm64 build with an unexpected chromium major warns and continues', () => {
+  const res = runArm64ChromiumBlock('157.0.1-1~deb12u1');
+  assert.equal(res.status, 0, `expected exit 0, got ${res.status}: ${res.stderr}`);
+  assert.match(res.stderr, /WARNING: arm64 chromium major is '157', expected '156'/);
+  assert.deepEqual(res.lnCalls, ['-s /usr/bin/chromium /usr/local/bin/puppeteer-chrome']);
+});
+
+test('an arm64 build with the expected chromium major symlinks quietly', () => {
+  const res = runArm64ChromiumBlock('156.0.8078.149-1~deb12u1');
+  assert.equal(res.status, 0, `expected exit 0, got ${res.status}: ${res.stderr}`);
+  assert.equal(res.stderr, '');
+  assert.deepEqual(res.lnCalls, ['-s /usr/bin/chromium /usr/local/bin/puppeteer-chrome']);
 });

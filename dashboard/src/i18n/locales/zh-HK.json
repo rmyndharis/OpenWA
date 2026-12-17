@@ -3,7 +3,8 @@
     "connectionLost": {
       "title": "伺服器連線已中斷",
       "message": "無法連接到後端伺服器。請檢查伺服器是否正在執行。"
-    }
+    },
+    "requestTimeout": "閘道未有及時回應。變更可能仍已套用：重試前請先檢查。"
   },
   "common": {
     "appName": "OpenWA",
@@ -164,6 +165,7 @@
       "itemCount_other": "{{count}} 則更新",
       "empty": "沒有聯絡人有活躍的狀態。",
       "loadError": "無法載入狀態。",
+      "readBlocked": "此金鑰無法讀取狀態，但仍可發佈狀態。",
       "mediaUnavailable": "媒體無法使用",
       "compose": "發佈狀態",
       "composeText": "文字",
@@ -189,6 +191,7 @@
       "post": "發佈",
       "posted": "狀態已發佈",
       "postFailed": "無法發佈狀態",
+      "postUncertain": "狀態可能已發佈。再次發佈前請先檢查您的狀態。",
       "imageFile": "狀態圖片",
       "manualRecipientPlaceholder": "電話號碼或 JID（例如 +628123456789）",
       "manualRecipientsEmpty": "請至少新增一個電話號碼或 JID。",
@@ -274,6 +277,7 @@
       "create": "建立群組",
       "created": "已建立群組「{{name}}」",
       "createFailed": "無法建立群組",
+      "createUncertain": "群組可能已建立。重試前請先檢查您的對話列表。",
       "removeParticipant": "移除 {{name}}"
     },
     "sessionPicker": {
@@ -623,8 +627,8 @@
     },
     "relink": {
       "title": "在此節點重新連結工作階段",
-      "message": "工作階段 <strong>\"{{name}}\"</strong> 的已儲存憑證位於其他節點上。",
-      "warning": "重新連結會在此節點開始新的配對，需要掃描新的 QR 碼或輸入配對碼。",
+      "message": "此節點沒有工作階段 <strong>\"{{name}}\"</strong> 可用的已儲存憑證。它們可能位於其他節點上。",
+      "warning": "重新連結會在此節點使用新的 QR 碼或配對碼開始新的配對。儲存在其他節點上的憑證不會被刪除，從該節點連結的裝置亦會保留在手機上，直到您在「已連結裝置」中將其移除。",
       "confirm": "重新連結工作階段"
     },
     "restriction": {
@@ -1346,7 +1350,8 @@
       "importConfirm": "匯入將以備份（{{rows}} 列）取代所有目前資料。此操作無法復原。是否繼續？",
       "invalidFile": "該檔案並非有效的 OpenWA 資料備份。",
       "importTooLarge": "備份超出請求大小限制。請在伺服器上調高 BODY_SIZE_LIMIT 後重試。",
-      "importStopped": "匯入期間伺服器已停止，匯入已回滾，資料未有改變。伺服器恢復運作後，請重新匯入同一檔案。"
+      "importStopped": "匯入期間伺服器已停止，匯入已回滾，資料未有改變。伺服器恢復運作後，請重新匯入同一檔案。",
+      "importUnknown": "匯入結果未知"
     },
     "statusLoadError": "無法載入目前的基礎設施狀態。請重新整理以重試。",
     "configLoadError": "無法載入已儲存的設定，因此無法在此編輯。請重新整理以重試。"

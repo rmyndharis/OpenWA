@@ -163,7 +163,56 @@ class ClientTest extends TestCase
     public function testRequiresBaseUrlAndApiKey(): void
     {
         $this->expectException(\OpenWA\Exceptions\OpenWAException::class);
+        $this->expectExceptionMessage('baseUrl is required');
         new \OpenWA\Client(['baseUrl' => '', 'apiKey' => 'k']);
+    }
+
+    public function testRefusesWhitespaceOrHostlessOrUnparseableBaseUrlWithoutRepeatingIt(): void
+    {
+        try {
+            new \OpenWA\Client(['baseUrl' => "   \n\t", 'apiKey' => 'k']);
+            $this->fail('Expected exception for whitespace-only baseUrl');
+        } catch (\OpenWA\Exceptions\OpenWAException $e) {
+            $this->assertStringContainsString('baseUrl is required', $e->getMessage());
+        }
+
+        $badUrls = [
+            '//h.example',
+            'https:/h.invalid',
+            'https:\\h',
+            'https:\\\\u:SECRET@h.invalid',
+            'https://u:SE/CRET@h.invalid',
+            'https://:8080',
+            'http://my host:2785',
+            'unix:/run/gw.sock',
+            'file:///etc/passwd',
+            'mailto:a@b.com',
+        ];
+        foreach ($badUrls as $bad) {
+            try {
+                new \OpenWA\Client(['baseUrl' => $bad, 'apiKey' => 'k']);
+                $this->fail("Expected exception for invalid baseUrl: {$bad}");
+            } catch (\OpenWA\Exceptions\OpenWAException $e) {
+                $this->assertStringContainsString('must be an absolute URL with a host', $e->getMessage());
+                $this->assertNull($e->getPrevious());
+                foreach (['SECRET', 'CRET', 'u:SE', 'h.invalid', 'h.example', '8080', 'my host', 'gw.sock', 'passwd', 'a@b.com'] as $secret) {
+                    $this->assertStringNotContainsString($secret, $e->getMessage());
+                }
+            }
+        }
+
+        $backend = (new MockBackend())->on(200, []);
+        $trimmed = new \OpenWA\Client([
+            'baseUrl' => " https://gw.example \n",
+            'apiKey' => 'k',
+            'httpClient' => $backend->httpClient(),
+        ]);
+        $trimmed->sessions->list();
+        $this->assertSame('https://gw.example/api/sessions', $backend->lastCall()['url'] ?? '');
+
+        foreach (['http://localhost:2785/openwa', 'https://u:p@gw.example', 'HTTP://openwa:2785'] as $valid) {
+            new \OpenWA\Client(['baseUrl' => $valid, 'apiKey' => 'k', 'allowInsecureHttp' => true]);
+        }
     }
 
     public function testRequiresApiKey(): void
@@ -1070,5 +1119,31 @@ PHP;
         $this->expectException(\OpenWA\Exceptions\OpenWAException::class);
         $this->expectExceptionMessage('apiKey is required');
         new \OpenWA\Client(['baseUrl' => 'http://localhost:2785', 'apiKey' => 0]);
+    }
+
+    public function testConstructorRefusalDropsCredentialsFromExceptionTrace(): void
+    {
+        $previous = ini_set('zend.exception_ignore_args', '0');
+        try {
+            try {
+                new \OpenWA\Client([
+                    'baseUrl' => 'https://user:PASS-SECRET@:8080',
+                    'apiKey' => 'APIKEY-SECRET-123',
+                    'defaultHeaders' => ['X-Proxy-Auth' => 'PROXY-SECRET'],
+                ]);
+                $this->fail('Expected OpenWAException for invalid baseUrl');
+            } catch (\OpenWA\Exceptions\OpenWAException $e) {
+                $dump = print_r($e, true);
+                $this->assertStringNotContainsString('APIKEY-SECRET', $dump);
+                $this->assertStringNotContainsString('PASS-SECRET', $dump);
+                $this->assertStringNotContainsString('PROXY-SECRET', $dump);
+                $this->assertGreaterThan(0, count($e->getTrace()));
+                foreach ($e->getTrace() as $frame) {
+                    $this->assertArrayNotHasKey('args', $frame);
+                }
+            }
+        } finally {
+            ini_set('zend.exception_ignore_args', $previous === false ? '0' : $previous);
+        }
     }
 }
