@@ -85,10 +85,10 @@ ENV NODE_ENV=production
 # --no-sandbox would otherwise get a chromium that can't launch. Verified on real arm64 hardware:
 # with --no-install-recommends the package is dropped, and chromium launches fine under --no-sandbox.
 ARG TARGETARCH
-# Expected Debian bookworm-security Chromium major on arm64. Verified below during arm64 builds so
-# an unannounced upstream major bump fails loudly instead of silently migrating IndexedDB profiles
-# past what earlier releases can roll back to. Update alongside a CHANGELOG upgrade note when
-# Debian moves arm64 chromium to a new major; security-scan.yml checks this pin weekly.
+# Expected Debian bookworm-security Chromium major on arm64. A build from source warns on a mismatch
+# and continues; scripts/smoke-test-engine-libs.sh fails project CI and release builds on drift,
+# and security-scan.yml checks this pin weekly. Update alongside a CHANGELOG upgrade note when
+# Debian moves arm64 chromium to a new major.
 ARG EXPECTED_ARM64_CHROMIUM_MAJOR=156
 # sqlite3 ships the CLI so an in-container scripts/backup.sh run takes online-consistent SQLite
 # snapshots (.backup) instead of plain-copying a live database (which can archive a torn file). The
@@ -269,8 +269,7 @@ RUN npm ci --omit=dev --ignore-scripts --fetch-retries=3 --fetch-retry-mintimeou
 RUN if [ "$TARGETARCH" = arm64 ]; then \
         actual_major=$(dpkg-query -W -f='${Version}\n' chromium | sed -E 's/^[0-9]+://; s/\..*//') && \
         if [ "$actual_major" != "$EXPECTED_ARM64_CHROMIUM_MAJOR" ]; then \
-            echo "FATAL: arm64 chromium major is '${actual_major:-unknown}', expected '$EXPECTED_ARM64_CHROMIUM_MAJOR' (bump EXPECTED_ARM64_CHROMIUM_MAJOR with a CHANGELOG upgrade note)" >&2; \
-            exit 1; \
+            echo "WARNING: arm64 chromium major is '${actual_major:-unknown}', expected '$EXPECTED_ARM64_CHROMIUM_MAJOR' (a session opened under a newer major cannot roll back to an older chromium without restoring sessions/)" >&2; \
         fi && \
         ln -s /usr/bin/chromium /usr/local/bin/puppeteer-chrome; \
     else \

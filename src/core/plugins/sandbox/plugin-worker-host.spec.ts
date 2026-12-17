@@ -5804,6 +5804,110 @@ describe('capability cancellation, unsettled zombie cap, idle liveness, and orig
       }
     });
 
+    it('permits storage.set arguments above 50,000 and up to 100,000 expanded nodes while keeping depth 32 and rejecting 100,001', async () => {
+      const ch = new FakeChannel();
+      const dispatcher = jest.fn().mockResolvedValue({ ok: true });
+      new PluginWorkerHost(ch, dispatcher);
+
+      const fullBuffer = {
+        target: 'f'.repeat(64),
+        rows: Array.from({ length: 5000 }, (_, i) => [
+          '2026-12-16T02:12:41.000Z',
+          'session-1',
+          'message:received',
+          'in',
+          `62812${i}@c.us`,
+          `62812${i}@c.us`,
+          '6281200000000@c.us',
+          'Sender Name',
+          'false',
+          'text',
+          'hello',
+          `3EB0${i}ABCDEF0123456789`,
+          '',
+          '',
+        ]),
+        savedAt: 1_797_000_000_000,
+      };
+      // 10,000 compact rows of 8 cells each: 6 + 10,000 * 9 = 90,006 expanded nodes (> 50,000 and <= 100,000).
+      const compactTenThousandRows = {
+        target: 'f'.repeat(64),
+        rows: Array.from({ length: 10_000 }, (_, i) => [
+          '2026-12-16T02:12:41.000Z',
+          'session-1',
+          'in',
+          `62812${i}@c.us`,
+          'text',
+          'hello',
+          `3EB0${i}`,
+          '',
+        ]),
+        savedAt: 1_797_000_000_000,
+      };
+      // args array (1) + key (1) + value array (1) + 99,997 elements = 100,000 nodes.
+      const exact100k = Array.from({ length: 99_997 }, (_, i) => i);
+      const over100k = Array.from({ length: 99_998 }, (_, i) => i);
+
+      let depth31: unknown = 1;
+      for (let i = 0; i < 31; i++) depth31 = { c: depth31 };
+      const depth32: unknown = { c: depth31 };
+
+      ch.reply({ kind: 'cap', id: 301, verb: 'storage.set', args: ['buffer', fullBuffer] });
+      ch.reply({ kind: 'cap', id: 302, verb: 'storage.set', args: ['buffer:compact', compactTenThousandRows] });
+      ch.reply({ kind: 'cap', id: 303, verb: 'storage.set', args: ['exact-100k', exact100k] });
+      ch.reply({ kind: 'cap', id: 304, verb: 'storage.set', args: ['depth-31', depth31] });
+      ch.reply({ kind: 'cap', id: 305, verb: 'storage.set', args: ['over-100k', over100k] });
+      ch.reply({ kind: 'cap', id: 306, verb: 'storage.set', args: ['depth-32', depth32] });
+      await flush();
+
+      expect(dispatcher).toHaveBeenCalledTimes(4);
+      for (const id of [301, 302, 303, 304]) {
+        expect(ch.sent.find(m => m.kind === 'cap-result' && m.id === id)).toMatchObject({ ok: true });
+      }
+      expect(ch.sent.find(m => m.kind === 'cap-result' && m.id === 305)).toMatchObject({
+        ok: false,
+        error: 'capability arguments rejected: expanded node count exceeds 100000',
+      });
+      expect(ch.sent.find(m => m.kind === 'cap-result' && m.id === 306)).toMatchObject({
+        ok: false,
+        error: 'capability arguments rejected: nesting depth exceeds 32',
+      });
+    });
+
+    it('keeps the 50,000 expanded-node argument budget for non-storage.set capability verbs', async () => {
+      const ch = new FakeChannel();
+      const dispatcher = jest.fn().mockResolvedValue({ ok: true });
+      new PluginWorkerHost(ch, dispatcher);
+
+      ch.reply({
+        kind: 'cap',
+        id: 401,
+        verb: 'net.fetch',
+        args: ['https://api.example.com', { items: Array.from({ length: 49_997 }, (_, i) => i) }],
+      });
+      ch.reply({
+        kind: 'cap',
+        id: 402,
+        verb: 'conversation.send',
+        args: [{ sessionId: 's1', chatId: 'c@c.us', items: Array.from({ length: 49_998 }, (_, i) => i) }],
+      });
+      ch.reply({
+        kind: 'cap',
+        id: 403,
+        verb: 'storage.list',
+        args: [Array.from({ length: 49_999 }, (_, i) => i)],
+      });
+      await flush();
+
+      expect(dispatcher).not.toHaveBeenCalled();
+      for (const id of [401, 402, 403]) {
+        expect(ch.sent.find(m => m.kind === 'cap-result' && m.id === id)).toMatchObject({
+          ok: false,
+          error: 'capability arguments rejected: expanded node count exceeds 50000',
+        });
+      }
+    });
+
     it('sanitizes nested array DAGs in hook-subscribe.event and webhook-subscribe.route before invoking callbacks', () => {
       const ch = new FakeChannel();
       const onHookSubscribe = jest.fn();

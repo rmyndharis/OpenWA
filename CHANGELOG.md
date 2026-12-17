@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes (behavior changes)
+
+- Webhooks (0.39.2): migration `ScopeTerminalWebhookFailureIndexByEvent1792800000000` rebuilds an index on `webhook_delivery_failures`; reverting it deletes dead-letter rows (see `docs/14-migration-guide.md`).
+- Config (0.39.2): the boot refuses, naming the key, integers beyond 2^53, `SESSION_LEASE_TTL_MS` above 36500 days, and whitespace-only secrets in production.
+- Scripts (0.39.0): `scripts/restore.sh` needs free space for a second copy of each SQLite database.
+- Scripts (0.39.2): `scripts/restore.sh` refuses a dangling symlink or a directory at a target path.
+- Scripts (0.39.0, HA): `scripts/backup.sh` exits 1 instead of writing an archive without the PostgreSQL main database; `--allow-partial` writes it.
+- Scripts (0.39.0): `scripts/backup.sh` exits 1 on an unknown argument.
+- Baileys (0.39.0): message secrets move to one `message-secrets.json` and the `message-secret-*.json` files are deleted, so 0.38.0 cannot decrypt votes or edits on earlier messages after a rollback.
+- API (0.39.2): an overlapping storage export and import answers `409 Conflict`.
+- API (0.39.2): a catalog URL the SSRF guard blocks answers `400`.
+- API (0.39.2, whatsapp-web.js): an audio-only video sticker answers `400`.
+- API (0.39.2): bulk result `messageId` is cut at 255 characters and `pushName` at 100 code points.
+- Plugins (0.39.0): at most 8 concurrent `ctx.net.fetch` calls per plugin.
+- Plugins (0.39.0): `ctx.storage.set` refuses binary values.
+- Helm (0.39.2): an explicit `null` for `terminationGracePeriodSeconds` renders `90`.
+- Helm (0.39.2): `null` entries in `env` and `secretEnv` are left out.
+- Go SDK (0.39.0): `DefaultRetryPolicy()` backs off from 1 s up to 10 s.
+
+### Changed
+
+- CI: the engine smoke refuses an arm64 image whose chromium major differs from the Dockerfile pin.
+- CI: `docs-governance.spec.ts` requires a docs/14 hazards row for every new database migration.
+
+### Fixed
+
+- Docker: an arm64 build from source warns instead of failing when Debian ships a new chromium major.
+- Plugins: `ctx.storage.set` now takes values expanding to up to 100,000 nodes (up from 50,000) so large plugin buffers persist, and capability argument limits are documented in `docs/19-plugin-architecture.md` and `docs/30-plugin-sandboxing.md`.
+- Plugins: an ingress handler that returns a non-string body or header, or a status outside 100-599, no longer fails a delivery it has already handled; the value is ignored, as before 0.39.2.
+
 ## [0.39.2] - 2026-12-16
 
 ### Added
