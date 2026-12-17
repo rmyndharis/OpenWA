@@ -355,6 +355,9 @@ describe('MetricsService runtime series', () => {
     incrementInboundMediaDownload('omitted_timeout');
     const text = await make().render();
 
+    expect(text).toContain(
+      '# HELP openwa_inbound_media_downloads_total Inbound media download outcomes of the whatsapp-web.js engine since process start; always 0 on Baileys.',
+    );
     expect(text).toContain('# TYPE openwa_inbound_media_downloads_total counter');
     expect(sample(text, 'openwa_inbound_media_downloads_total{outcome="ok"}')).toBe(before.ok + 1);
     expect(sample(text, 'openwa_inbound_media_downloads_total{outcome="omitted_cap"}')).toBe(before.omitted_cap + 1);
