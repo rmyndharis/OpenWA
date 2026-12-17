@@ -1681,6 +1681,99 @@ function sanitizeUnknownCause(
   return { value: cause, changed: false };
 }
 
+function isAsciiDigit(code: number): boolean {
+  return code >= 0x30 /* 0 */ && code <= 0x39 /* 9 */;
+}
+
+/** Match V8 (`<ws>at ...`) or SpiderMonkey/JavaScriptCore (`fn@url`) stack frame lines. */
+function isStackFrameLine(line: string): boolean {
+  const len = line.length;
+  if (len === 0) return false;
+  let i = 0;
+  while (i < len && (line.charCodeAt(i) === 0x20 /* space */ || line.charCodeAt(i) === 0x09 /* \t */)) {
+    i++;
+  }
+  if (i > 0) {
+    return line.startsWith('at ', i);
+  }
+  for (let j = 0; j < len; j++) {
+    const code = line.charCodeAt(j);
+    if (code === 0x40 /* @ */) {
+      return true;
+    }
+    if (code <= 0x20 || isHardUrlDelimiter(code)) {
+      return false;
+    }
+  }
+  return false;
+}
+
+/** Redact a single stack line; frame lines keep their trailing `:<line>:<column>[)]` suffix. */
+function redactFrameLine(line: string, rawUrl: string): string {
+  const hasCr = line.endsWith('\r');
+  const body = hasCr ? line.slice(0, -1) : line;
+  if (!isStackFrameLine(body)) {
+    return redactMessageUrls(line, rawUrl);
+  }
+  let idx = body.length;
+  if (idx > 0 && body.charCodeAt(idx - 1) === 0x29 /* ) */) {
+    idx--;
+  }
+  const colEnd = idx;
+  while (idx > 0 && isAsciiDigit(body.charCodeAt(idx - 1))) {
+    idx--;
+  }
+  if (idx === colEnd || idx === 0 || body.charCodeAt(idx - 1) !== 0x3a /* : */) {
+    return redactMessageUrls(line, rawUrl);
+  }
+  idx--;
+  const lineEnd = idx;
+  while (idx > 0 && isAsciiDigit(body.charCodeAt(idx - 1))) {
+    idx--;
+  }
+  if (idx === lineEnd || idx === 0 || body.charCodeAt(idx - 1) !== 0x3a /* : */) {
+    return redactMessageUrls(line, rawUrl);
+  }
+  idx--;
+  return redactMessageUrls(body.slice(0, idx), rawUrl) + body.slice(idx) + (hasCr ? '\r' : '');
+}
+
+/** Redact a stack trace line by line so frame positions survive query stripping. */
+function redactStack(stack: string, rawUrl: string): string {
+  const capped = capRedactionInput(stack);
+  const lines = capped.split('\n');
+  let changed = capped !== stack;
+  for (let i = 0; i < lines.length; i++) {
+    const clean = redactFrameLine(lines[i], rawUrl);
+    if (clean !== lines[i]) {
+      lines[i] = clean;
+      changed = true;
+    }
+  }
+  return changed ? lines.join('\n') : stack;
+}
+
+function hasAccessorsBelowError(proto: object): boolean {
+  try {
+    let cur: object | null = proto;
+    while (cur !== null) {
+      if (cur === Error.prototype) {
+        return false;
+      }
+      for (const key of Reflect.ownKeys(cur)) {
+        const desc = Object.getOwnPropertyDescriptor(cur, key);
+        if (desc && (typeof desc.get === 'function' || typeof desc.set === 'function')) {
+          return true;
+        }
+      }
+      cur = Object.getPrototypeOf(cur);
+    }
+    return true;
+  } catch {
+    return true;
+  }
+}
+
 function cloneSanitizedError(
   err: Error,
   errName: string,
@@ -1747,6 +1840,14 @@ function cloneSanitizedError(
   }
   const fallback = new Error(cleanMessage, opts);
   fallback.name = errName;
+  try {
+    const proto = Object.getPrototypeOf(err);
+    if (proto !== null && proto !== Error.prototype && !hasAccessorsBelowError(proto)) {
+      Object.setPrototypeOf(fallback, proto);
+    }
+  } catch {
+    // Keep plain Error if prototype inspection or assignment fails.
+  }
   return fallback;
 }
 
@@ -1813,7 +1914,7 @@ function sanitizeErrorWithSeen(
     if (!stackRead.ok) {
       changed = true;
     } else if (typeof stackRead.value === 'string') {
-      cleanStack = redactMessageUrls(stackRead.value, rawUrl);
+      cleanStack = redactStack(stackRead.value, rawUrl);
       if (cleanStack !== stackRead.value) {
         changed = true;
       }

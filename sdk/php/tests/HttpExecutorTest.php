@@ -927,6 +927,62 @@ class HttpExecutorTest extends TestCase
         }
     }
 
+    public function testKeepsCleanPreviousExceptionWhenOnlyUriOrMessageIsRedacted(): void
+    {
+        $dirtyReq = new \GuzzleHttp\Psr7\Request('GET', 'https://api.example.com/api/sessions?limit=5');
+        $cleanPrev = new \RuntimeException('cert');
+
+        $connectMock = new \GuzzleHttp\Handler\MockHandler([
+            new \GuzzleHttp\Exception\ConnectException('refused', $dirtyReq, $cleanPrev),
+        ]);
+        $connectClient = new \OpenWA\Client([
+            'baseUrl' => 'https://api.example.com',
+            'apiKey' => 'fixture-key',
+            'httpClient' => new \GuzzleHttp\Client(['handler' => \GuzzleHttp\HandlerStack::create($connectMock)]),
+        ]);
+        try {
+            $connectClient->request('GET', '/api/sessions', ['limit' => 5]);
+            $this->fail('Expected ConnectException');
+        } catch (\GuzzleHttp\Exception\ConnectException $e) {
+            $this->assertSame('https://api.example.com/api/sessions', (string) $e->getRequest()->getUri());
+            $this->assertSame($cleanPrev, $e->getPrevious());
+        }
+
+        $reqEx = method_exists(\GuzzleHttp\Exception\RequestException::class, 'getResponse')
+            ? new \GuzzleHttp\Exception\RequestException('failed https://u:SECRET@proxy.local/a?k=1', $dirtyReq, null, $cleanPrev)
+            : new \GuzzleHttp\Exception\RequestException('failed https://u:SECRET@proxy.local/a?k=1', $dirtyReq, 0, $cleanPrev);
+        $reqMock = new \GuzzleHttp\Handler\MockHandler([$reqEx]);
+        $reqClient = new \OpenWA\Client([
+            'baseUrl' => 'https://api.example.com',
+            'apiKey' => 'fixture-key',
+            'httpClient' => new \GuzzleHttp\Client(['handler' => \GuzzleHttp\HandlerStack::create($reqMock)]),
+        ]);
+        try {
+            $reqClient->request('GET', '/api/sessions', ['limit' => 5]);
+            $this->fail('Expected RequestException');
+        } catch (\GuzzleHttp\Exception\RequestException $e) {
+            $this->assertStringNotContainsString('SECRET', $e->getMessage());
+            $this->assertSame($cleanPrev, $e->getPrevious());
+        }
+
+        $transferEx = method_exists(\GuzzleHttp\Exception\TransferException::class, 'getRequest')
+            ? new \GuzzleHttp\Exception\TransferException('failed https://u:SECRET@proxy.local/a?k=1', $dirtyReq, 0, $cleanPrev)
+            : new \GuzzleHttp\Exception\TransferException('failed https://u:SECRET@proxy.local/a?k=1', 0, $cleanPrev);
+        $transferMock = new \GuzzleHttp\Handler\MockHandler([$transferEx]);
+        $transferClient = new \OpenWA\Client([
+            'baseUrl' => 'https://api.example.com',
+            'apiKey' => 'fixture-key',
+            'httpClient' => new \GuzzleHttp\Client(['handler' => \GuzzleHttp\HandlerStack::create($transferMock)]),
+        ]);
+        try {
+            $transferClient->request('GET', '/api/sessions', ['limit' => 5]);
+            $this->fail('Expected TransferException');
+        } catch (\GuzzleHttp\Exception\TransferException $e) {
+            $this->assertStringNotContainsString('SECRET', $e->getMessage());
+            $this->assertSame($cleanPrev, $e->getPrevious());
+        }
+    }
+
     public function testSanitizeHandlerContextHandlesPrefixedUrlsUrisStringablesAndCycles(): void
     {
         $sanitizeCtx = new \ReflectionMethod(\OpenWA\Http\HttpExecutor::class, 'sanitizeHandlerContext');

@@ -809,6 +809,61 @@ class TestClientCore:
         assert caught_context.value.__cause__ is None
         assert caught_context.value.__context__ is None
 
+    def test_keeps_clean_cause_chain_when_only_request_url_is_redacted(self) -> None:
+        orig_cause = OSError("[Errno 61] Connection refused")
+
+        def raise_clean_cause(req: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("connection failed", request=req) from orig_cause
+
+        client = OpenWAClient(
+            base_url="https://api.example.com",
+            api_key="k",
+            transport=httpx.MockTransport(raise_clean_cause),
+        )
+        with pytest.raises(httpx.ConnectError) as caught:
+            client.request("GET", "/api/sessions", query={"limit": 5})
+        assert type(caught.value) is httpx.ConnectError
+        assert caught.value.__cause__ is orig_cause
+        assert "limit" not in str(caught.value.request.url)
+
+        # Clean implicit __context__ and __traceback__ are also kept when only the request URL is redacted.
+        orig_ctx = ValueError("lookup failed")
+
+        def raise_clean_context(req: httpx.Request) -> httpx.Response:
+            try:
+                raise orig_ctx
+            except ValueError:
+                raise httpx.ConnectError("connection failed", request=req)
+
+        ctx_client = OpenWAClient(
+            base_url="https://api.example.com",
+            api_key="k",
+            transport=httpx.MockTransport(raise_clean_context),
+        )
+        with pytest.raises(httpx.ConnectError) as caught_ctx:
+            ctx_client.request("GET", "/api/sessions", query={"limit": 5})
+        assert type(caught_ctx.value) is httpx.ConnectError
+        assert caught_ctx.value.__context__ is orig_ctx
+        assert caught_ctx.value.__suppress_context__ is False
+        assert caught_ctx.value.__traceback__ is not None
+        assert "limit" not in str(caught_ctx.value.request.url)
+
+        # Generic non-RequestError transport exception with clean __cause__ keeps it when message is redacted.
+        generic_cause = OSError("socket reset")
+
+        def raise_clean_cause_generic(_req: httpx.Request) -> httpx.Response:
+            raise RuntimeError("boom https://u:SECRET@proxy.local/a?k=1") from generic_cause
+
+        generic_client = OpenWAClient(
+            base_url="https://api.example.com",
+            api_key="k",
+            transport=httpx.MockTransport(raise_clean_cause_generic),
+        )
+        with pytest.raises(RuntimeError) as caught_generic:
+            generic_client.sessions.list()
+        assert "SECRET" not in str(caught_generic.value)
+        assert caught_generic.value.__cause__ is generic_cause
+
     def test_redact_message_urls_handles_adjacent_and_nested_urls(self) -> None:
         assert _redact_message_urls("https://u:p@h/a,https://u2:p2@h2/b") == "https://h/a,https://h2/b"
         assert _redact_message_urls("https://u:p@h/a;https://u2:p2@h2/b") == "https://h/a;https://h2/b"

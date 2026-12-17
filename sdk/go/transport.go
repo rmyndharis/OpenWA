@@ -1005,8 +1005,10 @@ func errorVisitKeyFor(err error) (errorVisitKey, bool) {
 }
 
 // sanitizeURLError replaces any embedded *url.Error URL (including nested ones)
-// and embedded URLs in error messages with their redacted form while preserving
-// error unwrapping (errors.Is / errors.As), net.Error, and timeout checks.
+// and embedded URLs in error messages with their redacted form, preserving
+// errors.Is and errors.As for every error it does not replace (an error whose
+// own text holds a URL credential or query is replaced by a redacted copy), as
+// well as net.Error and timeout checks.
 func sanitizeURLError(err error) error {
 	return sanitizeURLErrorWithRawURL(err, "")
 }
