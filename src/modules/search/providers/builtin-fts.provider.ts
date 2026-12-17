@@ -13,6 +13,7 @@ import { setImmediate } from 'node:timers/promises';
 import { createLogger } from '../../../common/services/logger.service';
 import { SHUTDOWN_MAINTENANCE_WAIT_MS } from '../../../common/services/shutdown-budget';
 import { awaitNoOpenTransaction } from '../../../common/utils/shared-connection';
+import { isTransientDbError } from '../../../common/utils/db-errors';
 import { repairSqliteMessageFts } from '../../../database/sqlite-message-fts';
 import { queryOffThread } from '../../../database/off-thread-reads';
 import { InjectDataSource } from '@nestjs/typeorm';
@@ -71,6 +72,8 @@ export const TRIGRAM_BUILD_LOCK = `$1, to_regclass('messages')::oid::int`;
 
 /** How long a build kept from running (see retryContainsBuild) waits before trying again. */
 const TRIGRAM_BUILD_RETRY_MS = 30_000;
+/** Bounded retries for non-transient errors (such as disk I/O or out-of-memory) before failing. */
+const TRIGRAM_BUILD_ERROR_RETRIES = 3;
 /** Upper bound on waiting for an active trigram index build during shutdown. */
 const TRIGRAM_BUILD_SHUTDOWN_WAIT_MS = SHUTDOWN_MAINTENANCE_WAIT_MS;
 
@@ -239,6 +242,7 @@ export class BuiltInFtsProvider implements SearchProvider, OnModuleInit, OnAppli
   /** The next attempt at a build another replica held the lock for (see retryContainsBuild). */
   private containsBuildRetry?: NodeJS.Timeout;
   private readonly containsBuildRetryMs = TRIGRAM_BUILD_RETRY_MS;
+  private containsBuildErrorRetries = 0;
   private destroyed = false;
   private readonly inFlightBuilds = new Set<Promise<unknown>>();
   private listenSubscription?: { unsubscribe?: () => void };
@@ -664,15 +668,28 @@ export class BuiltInFtsProvider implements SearchProvider, OnModuleInit, OnAppli
           : await this.buildSqliteTrigramIndex();
       if (this.destroyed) return;
       this.containsUnavailable = unavailable;
+      if (unavailable !== CONTAINS_UNAVAILABLE.building) {
+        this.containsBuildErrorRetries = 0;
+      }
     } catch (e) {
       if (this.destroyed) return;
-      if (!(e instanceof ConnectionBusyError)) {
+      const message = e instanceof Error ? e.message : String(e);
+      if (e instanceof ConnectionBusyError || isTransientDbError(e)) {
+        this.containsUnavailable = CONTAINS_UNAVAILABLE.building;
+        this.logger.warn(`Trigram index build postponed: ${message}`);
+      } else if (this.containsBuildErrorRetries < TRIGRAM_BUILD_ERROR_RETRIES) {
+        this.containsBuildErrorRetries++;
+        this.containsUnavailable = CONTAINS_UNAVAILABLE.building;
+        this.logger.warn(
+          `Trigram index build failed (attempt ${this.containsBuildErrorRetries} of ${TRIGRAM_BUILD_ERROR_RETRIES + 1}), retrying in 30 s: ${message}`,
+        );
+      } else {
         this.containsUnavailable = CONTAINS_UNAVAILABLE.failed;
-        this.logger.error(`Failed to build the trigram index: ${e instanceof Error ? e.message : String(e)}`);
+        this.logger.error(
+          `Failed to build the trigram index after ${this.containsBuildErrorRetries + 1} attempts: ${message}`,
+        );
         return;
       }
-      this.containsUnavailable = CONTAINS_UNAVAILABLE.building;
-      this.logger.warn(`Trigram index build postponed: ${e.message}`);
     }
     if (this.destroyed) return;
     if (this.containsUnavailable === CONTAINS_UNAVAILABLE.building) this.retryContainsBuild();
