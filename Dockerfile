@@ -275,10 +275,10 @@ RUN if [ "$TARGETARCH" = arm64 ]; then \
     else \
         node -p "require('tls').rootCertificates.join('\n')" > /tmp/node-roots.pem && \
         curl -fsSL --retry 3 --retry-all-errors --cacert /tmp/node-roots.pem -o /tmp/chrome-linux64.zip \
-            https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.59/linux64/chrome-linux64.zip && \
-        echo "90a50ae501264dcba9ebacf3986475a8ca4fc42c455d06e431da85bea4cca423  /tmp/chrome-linux64.zip" | sha256sum --check --strict - && \
-        mkdir -p /opt/puppeteer/chrome/linux-159.0.8154.59 && \
-        unzip -q /tmp/chrome-linux64.zip -d /opt/puppeteer/chrome/linux-159.0.8154.59 && \
+            https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.107/linux64/chrome-linux64.zip && \
+        echo "76051ef38b0273029d6593f9a6667e626dc7b7ae1651d036c62986782777bc6c  /tmp/chrome-linux64.zip" | sha256sum --check --strict - && \
+        mkdir -p /opt/puppeteer/chrome/linux-159.0.8154.107 && \
+        unzip -q /tmp/chrome-linux64.zip -d /opt/puppeteer/chrome/linux-159.0.8154.107 && \
         rm /tmp/chrome-linux64.zip /tmp/node-roots.pem && \
         chown -R openwa:openwa /opt/puppeteer && \
         chrome_path=$(find /opt/puppeteer/chrome/linux*/chrome-linux64/chrome | head -n 1) && \
