@@ -1648,14 +1648,14 @@ describe(`Session row writes the database refused, kept until it answers (${pg ?
       const kept = nodeB.lifecycle.rows.kept(id, 'phone');
       expect(kept?.write.with).toMatchObject({
         pairedNodeId: 'node-b',
-        pairedNodeUrl: 'http://node-b:2785',
+        pairedNodeUrl: 'http://node-b:2785/',
       });
 
       await nodeB.queue.flush();
       expect(await rowOf()).toMatchObject({
         phone: '628111',
         pairedNodeId: 'node-b',
-        pairedNodeUrl: 'http://node-b:2785',
+        pairedNodeUrl: 'http://node-b:2785/',
       });
     });
 
@@ -1692,7 +1692,7 @@ describe(`Session row writes the database refused, kept until it answers (${pg ?
       expect(await rowOf()).toMatchObject({
         phone: '628111',
         pairedNodeId: 'node-b',
-        pairedNodeUrl: 'http://node-b:2785',
+        pairedNodeUrl: 'http://node-b:2785/',
       });
     });
 
@@ -1727,7 +1727,7 @@ describe(`Session row writes the database refused, kept until it answers (${pg ?
       expect(await rowOf()).toMatchObject({
         phone: '628111',
         pairedNodeId: 'node-b',
-        pairedNodeUrl: 'http://node-b:2785',
+        pairedNodeUrl: 'http://node-b:2785/',
       });
     });
 
@@ -1802,7 +1802,7 @@ describe(`Session row writes the database refused, kept until it answers (${pg ?
         phone: '628111',
         pushName: 'Alice',
         pairedNodeId: 'node-b',
-        pairedNodeUrl: 'http://node-b:2785',
+        pairedNodeUrl: 'http://node-b:2785/',
       });
     });
 
@@ -1829,14 +1829,14 @@ describe(`Session row writes the database refused, kept until it answers (${pg ?
       expect(kept?.write.moves).toEqual([['628111', '628111']]);
       expect(kept?.write.with).toEqual({
         pairedNodeId: 'node-b',
-        pairedNodeUrl: 'http://node-b:2785',
+        pairedNodeUrl: 'http://node-b:2785/',
       });
 
       await nodeB.queue.flush();
       expect(await rowOf()).toMatchObject({
         phone: '628111',
         pairedNodeId: 'node-b',
-        pairedNodeUrl: 'http://node-b:2785',
+        pairedNodeUrl: 'http://node-b:2785/',
       });
     });
 
@@ -2014,7 +2014,7 @@ describe(`Session row writes the database refused, kept until it answers (${pg ?
       expect(await rowOf()).toMatchObject({
         phone: '628111',
         pairedNodeId: 'node-b',
-        pairedNodeUrl: 'http://node-b:2785',
+        pairedNodeUrl: 'http://node-b:2785/',
       });
     });
 

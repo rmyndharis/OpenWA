@@ -41,7 +41,7 @@ import {
   StopMarks,
   type StopHooks,
 } from './session-engine-controls';
-import { SessionOwnershipService, nodeOwnsSession } from './session-ownership.service';
+import { SessionOwnershipService, nodeOwnsSession, normalizeNodeUrl } from './session-ownership.service';
 import { PhoneWrites } from './session-phone-writes';
 import { SessionRows } from './session-row-park';
 import { clampCodePoints, SESSION_PUSH_NAME_MAX_LENGTH } from './push-name.util';
@@ -1272,7 +1272,10 @@ export class SessionEngineLifecycle {
       });
     const statusLive = this.rows.begin(id, 'status');
     const pairedAffinity = this.ownership
-      ? { pairedNodeId: this.ownership.nodeId, pairedNodeUrl: this.ownership.nodeUrl || null }
+      ? {
+          pairedNodeId: this.ownership.nodeId,
+          pairedNodeUrl: this.ownership.nodeUrl ? normalizeNodeUrl(this.ownership.nodeUrl) : null,
+        }
       : undefined;
     const writeStatus = (): Promise<UpdateResult> => {
       const statusKept = this.rows.kept(id, 'status');

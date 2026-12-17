@@ -1,6 +1,6 @@
 import { hostname } from 'node:os';
 import { DataSource, Repository } from 'typeorm';
-import { MAX_LEASE_LOST_TRACKED, SessionOwnershipService } from './session-ownership.service';
+import { MAX_LEASE_LOST_TRACKED, normalizeNodeUrl, SessionOwnershipService } from './session-ownership.service';
 import { Session } from './entities/session.entity';
 import { SessionStatus } from './entities/session.entity';
 
@@ -1727,6 +1727,18 @@ describe('SessionOwnershipService', () => {
         if (prevUrl === undefined) delete process.env.NODE_URL;
         else process.env.NODE_URL = prevUrl;
       }
+    });
+
+    it.each([
+      ['http://pod-a:2785', 'http://pod-a:2785/'],
+      ['http://pod-a:2785/', 'http://pod-a:2785/'],
+      ['  HTTP://POD-A:2785  ', 'http://pod-a:2785/'],
+      ['https://gw.example.com/node-a', 'https://gw.example.com/node-a'],
+      ['http://10.0.0.5:80/', 'http://10.0.0.5/'],
+      ['not a url', 'not a url'],
+      ['   ', ''],
+    ] as const)('normalizeNodeUrl(%j) returns %j', (raw, expected) => {
+      expect(normalizeNodeUrl(raw)).toBe(expected);
     });
   });
 });

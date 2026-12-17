@@ -30,6 +30,7 @@ import {
   Repository,
   In,
   Not,
+  Or,
   IsNull,
   LessThan,
   LessThanOrEqual,
@@ -64,7 +65,7 @@ import {
   resolveMaxConcurrentSessions,
   resolveReconnectConfig,
 } from './session-engine-lifecycle.service';
-import { SessionOwnershipService } from './session-ownership.service';
+import { SessionOwnershipService, normalizeNodeUrl } from './session-ownership.service';
 import { sessionNotFound } from './session-id.pipe';
 import { paginate, ListOptions, resolveListWindow } from '../../common/utils/paginate';
 import { ListingMemo } from '../../common/utils/listing-memo';
@@ -347,6 +348,35 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
         affected: result.affected,
         nodeId: this.ownership?.nodeId,
       });
+    }
+
+    const ownership = this.ownership;
+    if (ownership?.nodeUrl) {
+      const normalizedUrl = normalizeNodeUrl(ownership.nodeUrl);
+      const nodeId = ownership.nodeId;
+      try {
+        await this.sessionRepository.update(
+          { pairedNodeId: nodeId, pairedNodeUrl: Or(IsNull(), Not(normalizedUrl)) },
+          { pairedNodeUrl: normalizedUrl },
+        );
+      } catch (error) {
+        this.logger.warn('Failed to refresh paired node URL at startup', {
+          nodeId,
+          action: 'session_paired_url_refresh_failed',
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      const rawSecret = this.configService?.get<unknown>('session.proxySecret');
+      const hasSecret = typeof rawSecret === 'string' && rawSecret.trim().length > 0;
+      if (!hasSecret) {
+        this.logger.warn(
+          'Paired-node forwards carry the caller credentials to the stored URL without checking which server answers there because SESSION_PROXY_SECRET is not set',
+          {
+            nodeId,
+            action: 'session_proxy_secret_missing',
+          },
+        );
+      }
     }
   }
 

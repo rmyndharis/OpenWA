@@ -4,6 +4,7 @@ import {
   ConflictException,
   ExecutionContext,
   Injectable,
+  MisdirectedException,
   NestInterceptor,
   Optional,
   ServiceUnavailableException,
@@ -16,7 +17,8 @@ import { Observable, of } from 'rxjs';
 import { pipeline } from 'node:stream/promises';
 import type { Request, Response } from 'express';
 import { Session } from './entities/session.entity';
-import { SessionOwnershipService } from './session-ownership.service';
+import { SessionOwnershipService, normalizeNodeUrl } from './session-ownership.service';
+import { EngineFactory } from '../../engine/engine.factory';
 import { SESSION_SCOPED_KEY } from '../auth/decorators/auth.decorators';
 import {
   BROWSER_SESSION_COOKIE_NAME,
@@ -24,7 +26,13 @@ import {
   extractBrowserSessionCookie,
 } from '../auth/browser-session.util';
 import { presentedApiKey } from '../../common/security/bearer-token';
-import { FORWARDED_HOP_HEADER, signForwardedHop } from '../../common/security/inter-node-proxy-auth';
+import {
+  DEFAULT_FORWARDED_HOP_MAX_SKEW_MS,
+  FORWARDED_HOP_HEADER,
+  FORWARDED_HOP_TS_HEADER,
+  signForwardedHop,
+  verifyForwardedHop,
+} from '../../common/security/inter-node-proxy-auth';
 import { createLogger } from '../../common/services/logger.service';
 import { getRequestId } from '../../common/services/request-context';
 import { isCanceledStatement, isTransientDbError } from '../../common/utils/db-errors';
@@ -318,6 +326,8 @@ export class SessionProxyInterceptor implements NestInterceptor {
     private readonly ownership?: SessionOwnershipService,
     @Optional()
     private readonly configService?: ConfigService,
+    @Optional()
+    private readonly engineFactory?: EngineFactory,
   ) {}
 
   async intercept(context: ExecutionContext, next: CallHandler): Promise<Observable<unknown>> {
@@ -388,8 +398,35 @@ export class SessionProxyInterceptor implements NestInterceptor {
 
     // One hop only, never "execute anywhere": the hop marker is client-settable, so a request
     // marked forwarded that still lands on a non-owner (forged header, or ownership moved
-    // mid-flight) is refused rather than run here. A retry re-routes against fresh ownership data.
+    // mid-flight) is refused rather than run here unless this node is the paired target URL and
+    // holds local credentials. A retry re-routes against fresh ownership data.
     if (request.headers[FORWARDED_HEADER]) {
+      if (fallbackIfNotDispatched) {
+        const secret = this.resolveProxySecret();
+        if (
+          secret &&
+          !verifyForwardedHop({
+            secret,
+            headers: request.headers,
+            method: request.method,
+            path: request.originalUrl || request.url,
+          })
+        ) {
+          this.logger.warn('Refused forwarded paired-node request with unverified hop headers', {
+            sessionId,
+            action: 'session_forward_hop_unverified',
+            reason: this.hopVerificationFailureReason(request.headers),
+          });
+          throw new ConflictException(`Session ${sessionId} ${locationPhrase}`);
+        }
+        if (
+          normalizeNodeUrl(targetNodeUrl!) === normalizeNodeUrl(this.ownership.nodeUrl) &&
+          this.engineFactory?.hasAuthCredentials(sessionId)
+        ) {
+          return next.handle();
+        }
+        throw new MisdirectedException(`Session ${sessionId} is not hosted on this node; nothing was done`);
+      }
       throw new ConflictException(`Session ${sessionId} ${locationPhrase}`);
     }
 
@@ -419,7 +456,14 @@ export class SessionProxyInterceptor implements NestInterceptor {
       sharedMainDb && isCookieAuthenticated,
       { fallbackIfNotDispatched },
     );
-    if (outcome === 'fallback') return next.handle();
+    if (outcome === 'fallback') {
+      if (request.method.toUpperCase() === 'DELETE') {
+        throw new ServiceUnavailableException(
+          `Session ${sessionId} has stored credentials on node '${targetNodeId}', which could not be reached; nothing was deleted. Retry once it is back; if it is gone for good, start the session with relink=true on a live node, then delete it, and remove that node's session directory and the old linked device by hand`,
+        );
+      }
+      return next.handle();
+    }
     // The response has been written and ended here. Emit undefined rather than completing empty:
     // Nest resolves an interceptor's observable with `lastValueFrom`, which REJECTS on an empty one
     // (EmptyError) — every successful forward then travelled the unknown-exception path and logged
@@ -489,9 +533,7 @@ export class SessionProxyInterceptor implements NestInterceptor {
 
     const payload = prepareForwardPayload(request);
     const nodeId = this.ownership?.nodeId ?? '1';
-    const rawProxySecret = this.configService?.get<unknown>('session.proxySecret');
-    const proxySecret =
-      typeof rawProxySecret === 'string' && rawProxySecret.trim().length > 0 ? rawProxySecret.trim() : undefined;
+    const proxySecret = this.resolveProxySecret();
     // Client-supplied hop markers and signature headers are never copied from request.headers.
     // Always write our own nodeId and, when SESSION_PROXY_SECRET is set, sign the normalized
     // unprefixed request path (${requested.pathname}${requested.search}) matching what the owner's
@@ -570,6 +612,10 @@ export class SessionProxyInterceptor implements NestInterceptor {
         signal: abort.signal,
         redirect: 'manual',
       });
+      if (options.fallbackIfNotDispatched && upstream.status === 421) {
+        await upstream.body?.cancel().catch(() => undefined);
+        return 'fallback';
+      }
       // Read up to the ceiling before touching the response, so a read that fails midway leaves no
       // relayed status or headers behind on the error answer below.
       const reader = upstream.body?.getReader();
@@ -675,5 +721,31 @@ export class SessionProxyInterceptor implements NestInterceptor {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  private resolveProxySecret(): string | undefined {
+    const raw = this.configService?.get<unknown>('session.proxySecret');
+    return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : undefined;
+  }
+
+  private hopVerificationFailureReason(headers: Request['headers']): 'skew' | 'signature' {
+    let rawTs: string | undefined;
+    let count = 0;
+    for (const [key, value] of Object.entries(headers)) {
+      if (key.toLowerCase() !== FORWARDED_HOP_TS_HEADER) continue;
+      count++;
+      if (count > 1 || typeof value !== 'string') {
+        rawTs = undefined;
+        break;
+      }
+      rawTs = value;
+    }
+    if (rawTs && /^\d+$/.test(rawTs)) {
+      const ts = Number(rawTs);
+      if (Number.isSafeInteger(ts) && Math.abs(Date.now() - ts) > DEFAULT_FORWARDED_HOP_MAX_SKEW_MS) {
+        return 'skew';
+      }
+    }
+    return 'signature';
   }
 }

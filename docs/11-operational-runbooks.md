@@ -485,6 +485,42 @@ curl -H "X-API-Key: $ADMIN_API_KEY" \
 
 ---
 
+### Runbook: Remove a Session Whose Paired Pod Is Gone
+
+**Trigger:** `DELETE /api/sessions/{sessionId}` in HA answers `503` naming a retired or permanently lost pod (`Session {id} has stored credentials on node '{nodeId}', which could not be reached; nothing was deleted`).
+
+**Impact:** The session cannot be deleted normally while its pairing pod is unreachable, so its credentials are not stranded silently on another volume.
+
+**Prerequisites:**
+
+- An OPERATOR (or ADMIN) API key
+- Access to the phone's Linked Devices list (to revoke the old companion device) and, if the retired pod left a retained volume or host directory, filesystem/PVC access to delete it
+
+**Steps:**
+
+```bash
+# 1. Confirm the session is stopped and verify whether the paired pod is truly gone for good
+#    (if the pod is only temporarily down, wait for it to return and retry DELETE instead).
+curl -H "X-API-Key: $API_KEY" \
+  http://localhost:2785/api/sessions/{sessionId}
+
+# 2. Start the session with relink=true on a live pod so it clears the gone pod's pairing
+#    affinity and claims ownership locally.
+curl -X POST -H "X-API-Key: $API_KEY" \
+  "http://localhost:2785/api/sessions/{sessionId}/start?relink=true"
+
+# 3. Delete the session through a live pod (now local/owned, no longer paired-routed).
+curl -X DELETE -H "X-API-Key: $API_KEY" \
+  http://localhost:2785/api/sessions/{sessionId}
+```
+
+4. If the retired pod's storage still exists (retained PVC or host directory), remove `<SESSION_DATA_PATH>/session-{sessionId}` (whatsapp-web.js) or `<BAILEYS_AUTH_DIR>/{sessionId}` (Baileys), or delete the retired volume, by hand.
+5. Open WhatsApp on the phone under **Linked devices** and remove the old companion device if it is still listed.
+
+**Verification:** `GET /api/sessions/{sessionId}` answers `404`, and no credential directory for `{sessionId}` remains on the retired volume.
+
+---
+
 ## 11.3 Maintenance Procedures
 
 ### Runbook: Scheduled Maintenance

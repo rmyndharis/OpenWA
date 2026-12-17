@@ -1511,8 +1511,8 @@ describe('SessionProxyInterceptor URL defense-in-depth and paired-node 409 wordi
     expect(serialized).toContain('http://10.0.0.5:2785/');
   });
 
-  it('uses hosted-on-another-node wording for stopped paired-node 409 conflicts', async () => {
-    const buildPaired = (headers: Record<string, string>) => {
+  it('answers 421 for unhosted hopped paired-node requests without secret, 409 when secret verification fails, and 409 for local-only browser cookies', async () => {
+    const buildPaired = (headers: Record<string, string>, proxySecret = '') => {
       const req = {
         method: 'POST',
         originalUrl: `/api/sessions/${SID}/start`,
@@ -1534,7 +1534,12 @@ describe('SessionProxyInterceptor URL defense-in-depth and paired-node 409 wordi
             pairedNodeUrl: 'http://pod-a:2785',
           }),
         } as never,
-        { get: jest.fn((k: string, d?: unknown) => (k === 'database.type' ? 'sqlite' : d)) } as never,
+        {
+          get: jest.fn((k: string, d?: unknown) =>
+            k === 'database.type' ? 'sqlite' : k === 'session.proxySecret' ? proxySecret : d,
+          ),
+        } as never,
+        { hasAuthCredentials: jest.fn().mockReturnValue(false) } as never,
       );
       const context = {
         getType: () => 'http',
@@ -1547,6 +1552,17 @@ describe('SessionProxyInterceptor URL defense-in-depth and paired-node 409 wordi
 
     const hopped = buildPaired({ [FORWARDED_HEADER]: 'pod-a', 'x-api-key': 'k-1' });
     await expect(hopped.interceptor.intercept(hopped.context, hopped.next)).rejects.toMatchObject({
+      status: 421,
+      message: `Session ${SID} is not hosted on this node; nothing was done`,
+    });
+
+    const unverifiedWithSecret = buildPaired(
+      { [FORWARDED_HEADER]: 'pod-a', 'x-api-key': 'k-1' },
+      'secret-must-be-at-least-16-chars',
+    );
+    await expect(
+      unverifiedWithSecret.interceptor.intercept(unverifiedWithSecret.context, unverifiedWithSecret.next),
+    ).rejects.toMatchObject({
       status: 409,
       message: `Session ${SID} is hosted on another node`,
     });

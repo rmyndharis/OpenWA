@@ -29,6 +29,20 @@ const RELEASE_RETRY_MAX_MS = 30_000;
 /** Maximum number of involuntary lease-loss session IDs retained in memory per node. */
 export const MAX_LEASE_LOST_TRACKED = 10_000;
 
+/**
+ * Canonicalize a configured `NODE_URL` so trailing slashes or host case differences do not split an
+ * identical endpoint across comparisons or stored `pairedNodeUrl` values.
+ */
+export function normalizeNodeUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  try {
+    return new URL(trimmed).href;
+  } catch {
+    return trimmed;
+  }
+}
+
 /** What a captured release asks before it hands a claim back; see SessionOwnershipService.release. */
 export interface CapturedReleaseChecks {
   /** Whether something runs under the claim now. */
