@@ -3,7 +3,8 @@
     "connectionLost": {
       "title": "Koneksi Server Terputus",
       "message": "Server backend tidak dapat dijangkau. Pastikan server sedang berjalan."
-    }
+    },
+    "requestTimeout": "Gateway tidak menjawab tepat waktu. Perubahan mungkin tetap telah diterapkan: periksa sebelum mencoba lagi."
   },
   "common": {
     "appName": "OpenWA",
@@ -164,6 +165,7 @@
       "itemCount_other": "{{count}} pembaruan",
       "empty": "Tidak ada kontak dengan status aktif.",
       "loadError": "Gagal memuat status.",
+      "readBlocked": "Kunci ini tidak dapat membaca status. Kunci ini masih dapat memposting status.",
       "mediaUnavailable": "Media tidak tersedia",
       "compose": "Buat status",
       "composeText": "Teks",
@@ -189,6 +191,7 @@
       "post": "Posting",
       "posted": "Status diposting",
       "postFailed": "Gagal memposting status",
+      "postUncertain": "Status mungkin sudah diposting. Periksa status Anda sebelum memposting lagi.",
       "imageFile": "Gambar status",
       "manualRecipientPlaceholder": "Nomor telepon atau JID (mis. +628123456789)",
       "manualRecipientsEmpty": "Tambahkan minimal satu nomor telepon atau JID.",
@@ -274,6 +277,7 @@
       "create": "Buat grup",
       "created": "Grup \"{{name}}\" dibuat",
       "createFailed": "Tidak dapat membuat grup",
+      "createUncertain": "Grup mungkin sudah dibuat. Periksa chat Anda sebelum mencoba lagi.",
       "removeParticipant": "Hapus {{name}}"
     },
     "sessionPicker": {
@@ -512,8 +516,8 @@
     },
     "relink": {
       "title": "Tautkan Ulang Sesi di Node Ini",
-      "message": "Kredensial tersimpan untuk sesi <strong>\"{{name}}\"</strong> berada di node lain.",
-      "warning": "Menautkan ulang akan memulai pemasangan baru di node ini dan memerlukan pemindaian kode QR baru atau memasukkan kode pemasangan.",
+      "message": "Node ini tidak memiliki kredensial tersimpan yang dapat digunakan untuk sesi <strong>\"{{name}}\"</strong>. Kredensial tersebut mungkin berada di node lain.",
+      "warning": "Menautkan ulang akan memulai pemasangan baru di node ini dengan kode QR atau kode pemasangan baru. Kredensial yang tersimpan di node lain tidak dihapus di sana, dan perangkat yang tertaut dari node tersebut tetap ada di ponsel sampai Anda menghapusnya di Perangkat Tertaut.",
       "confirm": "Tautkan Ulang Sesi"
     },
     "qr": {
@@ -1325,7 +1329,8 @@
       "importConfirm": "Mengimpor akan MENGGANTI semua data saat ini dengan cadangan ({{rows}} baris). Ini tidak dapat dibatalkan. Lanjutkan?",
       "invalidFile": "Berkas tersebut bukan cadangan data OpenWA yang valid.",
       "importTooLarge": "Cadangan terlalu besar untuk batas permintaan. Tingkatkan BODY_SIZE_LIMIT di server dan coba lagi.",
-      "importStopped": "Server berhenti saat impor berjalan dan membatalkannya, jadi data Anda tidak berubah. Impor berkas yang sama lagi setelah server kembali aktif."
+      "importStopped": "Server berhenti saat impor berjalan dan membatalkannya, jadi data Anda tidak berubah. Impor berkas yang sama lagi setelah server kembali aktif.",
+      "importUnknown": "Hasil impor tidak diketahui"
     },
     "restart": {
       "idleTitle": "Konfigurasi disimpan",

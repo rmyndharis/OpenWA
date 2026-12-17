@@ -161,4 +161,37 @@ class StatusResourceTest {
         tx.respond(404, "{\"statusCode\":404,\"message\":\"Status media not found or expired\",\"error\":\"Not Found\"}");
         assertThrows(OpenWANotFoundError.class, () -> status.media("s", "w1"));
     }
+
+    @Test
+    void sendMethodsForwardOptionalIdempotencyKey() {
+        String ok = "{\"statusId\":\"st\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"expiresAt\":\"2026-01-02T00:00:00Z\"}";
+        tx.respond(201, ok);
+        status.sendText("s", SendTextStatusRequest.builder().text("hi").build(), "key-text");
+        assertEquals("key-text", tx.lastRequest().headers().get("Idempotency-Key"));
+
+        tx.respond(201, ok);
+        status.sendImage(
+            "s",
+            SendImageStatusRequest.builder().image(StatusMediaInput.builder().url("https://ex.com/a.jpg").build()).build(),
+            "key-image");
+        assertEquals("key-image", tx.lastRequest().headers().get("Idempotency-Key"));
+
+        tx.respond(201, ok);
+        status.sendVideo(
+            "s",
+            SendVideoStatusRequest.builder().video(StatusMediaInput.builder().url("https://ex.com/a.mp4").build()).build(),
+            "key-video");
+        assertEquals("key-video", tx.lastRequest().headers().get("Idempotency-Key"));
+
+        tx.respond(201, ok);
+        status.sendVoice(
+            "s",
+            SendVoiceStatusRequest.builder().audio(StatusMediaInput.builder().base64("T2dnUw==").build()).build(),
+            "key-voice");
+        assertEquals("key-voice", tx.lastRequest().headers().get("Idempotency-Key"));
+
+        tx.respond(201, ok);
+        status.sendText("s", SendTextStatusRequest.builder().text("hi").build());
+        assertFalse(tx.lastRequest().headers().containsKey("Idempotency-Key"));
+    }
 }

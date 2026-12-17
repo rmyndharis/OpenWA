@@ -1,6 +1,6 @@
 # OpenWA Go SDK
 
-This document describes SDK 0.19.1. The optional `StartSessionOptions.Relink` option on `Sessions.Start` requires OpenWA 0.39.0 or later. The `chat.update` webhook event name requires OpenWA 0.37.0 or later. `Messages.SendAlbum` requires OpenWA 0.34.0 or later. `AuthValidateResponse.DeniedPermissions` from `Auth.Validate` requires OpenWA 0.33.0 or later. Idempotency keys on `Messages.ClickButton` require OpenWA 0.32.0 or later, and `SessionStatsOverview.MemoryUsage` is `*MemoryUsage` (nil when omitted) starting in OpenWA 0.32.0. `ChatSummary.Phone` requires OpenWA 0.31.0 or later. The `linkPreview` key of a session's config requires OpenWA 0.30.3 or later. `Messages.Receipts` requires OpenWA 0.28.0 or later. `Contacts.Lid` requires OpenWA 0.27.1 or later. `Groups.SetMemberLabel`, `SearchQuery.Match`, `CustomLinkPreview.ThumbnailURL` and `CustomLinkPreview.ThumbnailBase64` require OpenWA 0.27.0 or later. Send idempotency, webhook failure redrive, message-window filters, poll choices, last-message types, and the `event.response` webhook event name require OpenWA 0.25.0 or later. The `message.receipt` and `poll.vote` webhook event names require OpenWA 0.26.0 or later.
+This document describes SDK 0.20.0. The optional `StartSessionOptions.Relink` option on `Sessions.Start` requires OpenWA 0.39.0 or later. The `chat.update` webhook event name requires OpenWA 0.37.0 or later. `Messages.SendAlbum` requires OpenWA 0.34.0 or later. `AuthValidateResponse.DeniedPermissions` from `Auth.Validate` requires OpenWA 0.33.0 or later. Idempotency keys on `Messages.ClickButton` require OpenWA 0.32.0 or later, and `SessionStatsOverview.MemoryUsage` is `*MemoryUsage` (nil when omitted) starting in OpenWA 0.32.0. `ChatSummary.Phone` requires OpenWA 0.31.0 or later. The `linkPreview` key of a session's config requires OpenWA 0.30.3 or later. `Messages.Receipts` requires OpenWA 0.28.0 or later. `Contacts.Lid` requires OpenWA 0.27.1 or later. `Groups.SetMemberLabel`, `SearchQuery.Match`, `CustomLinkPreview.ThumbnailURL` and `CustomLinkPreview.ThumbnailBase64` require OpenWA 0.27.0 or later. Send idempotency, webhook failure redrive, message-window filters, poll choices, last-message types, and the `event.response` webhook event name require OpenWA 0.25.0 or later. The `message.receipt` and `poll.vote` webhook event names require OpenWA 0.26.0 or later.
 
 Idiomatic Go client for the [OpenWA](https://github.com/rmyndharis/OpenWA) WhatsApp
 API Gateway. Stdlib-only (no dependencies), context-first, with typed errors and
@@ -146,6 +146,8 @@ lists them after `already applied:`, so re-read the settings before retrying, or
 send one field per request. In a routed deployment a forward that fails before
 reaching the owner node answers 503, one that fails after the request reached it
 answers 502 or 504, and a 503 from the owner itself is relayed unchanged.
+
+When a transport error's text or request holds a URL credential or query, the SDK raises a redacted copy instead, of the same class where it can (in Go, for PHP's `ConnectException` subclasses, for a Python class that cannot be built from a message, and for a JavaScript class with getters or setters, of a base type); the cause chain is kept unless it holds such a URL too.
 
 ## Retries
 
@@ -295,10 +297,10 @@ subdirectory rather than at the repository root:
 
 ```bash
 # Correct — `sdk/go/` prefix, matching `module github.com/rmyndharis/OpenWA/sdk/go`
-git tag sdk/go/v0.19.1 && git push origin sdk/go/v0.19.1
+git tag sdk/go/v0.20.0 && git push origin sdk/go/v0.20.0
 ```
 
-A bare `v0.19.1` tag is the _app_ version and does nothing for this module.
+A bare `v0.20.0` tag is the _app_ version and does nothing for this module.
 Without a prefixed tag, `go get` resolves a pseudo-version
 (`v0.0.0-<date>-<commit>`) — usable, but callers cannot pin a release.
 
@@ -322,11 +324,11 @@ Cutting a release:
 
 The example below requires SDK 0.6.0 or later and OpenWA 0.25.0 or later. SDK 0.5.1 does not expose this per-send key argument.
 
-Supply a unique caller-owned key for one logical send and reuse it when retrying that same call. Keys contain 1-255 visible ASCII characters; unrelated calls must use different keys. The SDK never generates a key; with `WithRetry`, the key is what lets a send answered `503` be retried (see [Retries](#retries)). On the fourteen routes below `net/http` may still send a keyed request once more after a dropped keep-alive connection; the gateway deduplicates it, so the call returns the first answer or a `409` `IDEMPOTENCY_KEY_IN_PROGRESS` to retry later with the same key.
+Supply a unique caller-owned key for one logical send and reuse it when retrying that same call. Keys contain 1-255 visible ASCII characters; unrelated calls must use different keys. The SDK never generates a key; with `WithRetry`, the key is what lets a send answered `503` be retried (see [Retries](#retries)). On the nineteen routes below `net/http` may still send a keyed request once more after a dropped keep-alive connection; the gateway deduplicates it, so the call returns the first answer or a `409` `IDEMPOTENCY_KEY_IN_PROGRESS` to retry later with the same key.
 
 ```go
 ctx := openwa.WithIdempotencyKey(context.Background(), "order-123")
 _, err := client.Messages.SendText(ctx, sessionID, openwa.SendTextRequest{ChatID: "628123@c.us", Text: "Hello"})
 ```
 
-The gateway supports text, image, album, video, audio, document, sticker, location, contact, template, poll, reply, forward and `ClickButton` sends. Completed calls replay their response; a 409 with the error `code` `IDEMPOTENCY_KEY_IN_PROGRESS` means the first request is still running, so retry with the same key later; a 409 `IDEMPOTENCY_OUTCOME_UNKNOWN` means the message may have been sent, so check the chat and, if it did not arrive, send again with a new key (the `code` tells them apart from the 409 for a session that is not connected). A changed request with the same key returns 422. The gateway retains keys for 24 hours. Bulk and product operations have no such guarantee. Omit the key to preserve existing behavior.
+The gateway supports text, image, album, video, audio, document, sticker, location, contact, template, poll, reply, forward and `ClickButton` sends, as well as status posts (`Status.SendText`, `Status.SendImage`, `Status.SendVideo`, `Status.SendVoice`) and `Groups.Create`. Completed calls replay their response; a 409 with the error `code` `IDEMPOTENCY_KEY_IN_PROGRESS` means the first request is still running, so retry with the same key later; a 409 `IDEMPOTENCY_OUTCOME_UNKNOWN` means the action may have completed, so check the chat, status, or groups list and, if it did not arrive, retry with a new key (the `code` tells them apart from the 409 for a session that is not connected). A changed request with the same key returns 422. The gateway retains keys for 24 hours. Bulk and product operations have no such guarantee. Omit the key to preserve existing behavior.

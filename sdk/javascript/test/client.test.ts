@@ -11,6 +11,7 @@ import {
   OpenWANotImplementedError,
   OpenWAServiceUnavailableError,
   OpenWATimeoutError,
+  classifyApiError,
 } from '../src';
 import type { FetchLike } from '../src';
 import { redactMessageUrls, redactUrl } from '../src/http';
@@ -44,8 +45,51 @@ describe('OpenWAClient', () => {
   });
 
   it('requires baseUrl and apiKey', () => {
-    expect(() => new OpenWAClient({ baseUrl: '', apiKey: 'x' })).toThrow();
-    expect(() => new OpenWAClient({ baseUrl: 'http://x', apiKey: '' })).toThrow();
+    expect(() => new OpenWAClient({ baseUrl: '', apiKey: 'x' })).toThrow(/baseUrl is required/);
+    expect(() => new OpenWAClient({ baseUrl: '   \n\t', apiKey: 'x' })).toThrow(/baseUrl is required/);
+    expect(() => new OpenWAClient({ baseUrl: 'http://x', apiKey: '' })).toThrow(/apiKey is required/);
+  });
+
+  it('refuses unparseable or hostless baseUrl without repeating it and trims surrounding spaces', async () => {
+    for (const bad of [
+      '//h.example',
+      'https://:8080',
+      'https://u:SE/CRET@h.invalid',
+      'https://u:SE\\CRET@h.invalid',
+      'http://my host:2785',
+      'unix:/run/gw.sock',
+      'file:///etc/passwd',
+      'mailto:a@b.com',
+    ]) {
+      let caught: unknown;
+      try {
+        new OpenWAClient({ baseUrl: bad, apiKey: 'k' });
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught, bad).toBeInstanceOf(Error);
+      const err = caught as Error & { cause?: unknown };
+      expect(err.message).toContain('must be an absolute URL with a host');
+      expect(err.cause).toBeUndefined();
+      const rendered = `${err.message}\n${String(err)}`;
+      for (const secret of ['CRET', 'u:SE', 'h.invalid', 'h.example', '8080', 'my host', 'gw.sock', 'passwd', 'a@b.com']) {
+        expect(rendered, `${bad} leaked ${secret}`).not.toContain(secret);
+      }
+    }
+
+    const t = new MockTransport().on('GET', '/api/sessions', { body: [] });
+    const trimmed = new OpenWAClient({ baseUrl: ' https://gw.example \n', apiKey: 'k', fetch: t.asFetch() });
+    await trimmed.sessions.list();
+    expect(t.lastCall!.url).toBe('https://gw.example/api/sessions');
+
+    for (const valid of [
+      'http://localhost:2785/openwa',
+      'https://u:p@gw.example',
+      'HTTP://openwa:2785',
+      'https:\\\\u:S@h',
+    ]) {
+      expect(() => new OpenWAClient({ baseUrl: valid, apiKey: 'k' }), valid).not.toThrow();
+    }
   });
 
   it('sends the API key as X-API-Key and JSON content type', async () => {
@@ -940,6 +984,44 @@ describe('OpenWAClient', () => {
     }
   });
 
+  it('keeps constant API error .name values even when class names are renamed', async () => {
+    const cases: Array<[number, typeof OpenWAApiError, string]> = [
+      [401, OpenWAAuthError, 'OpenWAAuthError'],
+      [403, OpenWAForbiddenError, 'OpenWAForbiddenError'],
+      [404, OpenWANotFoundError, 'OpenWANotFoundError'],
+      [409, OpenWAConflictError, 'OpenWAConflictError'],
+      [429, OpenWARateLimitError, 'OpenWARateLimitError'],
+      [501, OpenWANotImplementedError, 'OpenWANotImplementedError'],
+      [503, OpenWAServiceUnavailableError, 'OpenWAServiceUnavailableError'],
+      [500, OpenWAApiError, 'OpenWAApiError'],
+    ];
+    for (const [status, ErrorCtor, expectedName] of cases) {
+      const descriptor = Object.getOwnPropertyDescriptor(ErrorCtor, 'name');
+      Object.defineProperty(ErrorCtor, 'name', { value: 't', configurable: true });
+      try {
+        const err = classifyApiError(status, 'boom', { statusCode: status, message: 'boom' });
+        expect(err).toBeInstanceOf(ErrorCtor);
+        expect(err.name).toBe(expectedName);
+      } finally {
+        if (descriptor) {
+          Object.defineProperty(ErrorCtor, 'name', descriptor);
+        }
+      }
+    }
+
+    const baseDescriptor = Object.getOwnPropertyDescriptor(OpenWAApiError, 'name');
+    Object.defineProperty(OpenWAApiError, 'name', { value: 't', configurable: true });
+    try {
+      const fromRes = await OpenWAApiError.fromResponse(new Response('oops', { status: 502 }), 'GET /api/sessions');
+      expect(fromRes).toBeInstanceOf(OpenWAApiError);
+      expect(fromRes.name).toBe('OpenWAApiError');
+    } finally {
+      if (baseDescriptor) {
+        Object.defineProperty(OpenWAApiError, 'name', baseDescriptor);
+      }
+    }
+  });
+
   it('strips multiple trailing slashes from baseUrl in buildUrl and send', async () => {
     expect(buildUrl('http://localhost:2785///', '/api/sessions')).toBe('http://localhost:2785/api/sessions');
     expect(buildUrl('http://h/openwa///', '/api/sessions', { limit: 5 })).toBe('http://h/openwa/api/sessions?limit=5');
@@ -1424,7 +1506,7 @@ describe('OpenWAClient', () => {
     expect(collErr.cause.response.headers.get('location')).toBe('https://proxy.internal:8080/p');
   });
 
-  it('redacts scheme-less, protocol-relative, multi-slash, WHATWG, sub-delims, and linear rawUrl cases', () => {
+  it('redacts scheme-less, protocol-relative, multi-slash, WHATWG, sub-delims, and repeated rawUrl cases', () => {
     for (const [input, expected] of [
       ['err ://user:SECRET@host/a?token=1', 'err ://host/a'],
       ['err 123://user:SECRET@host/a?token=1', 'err 123://host/a'],
@@ -1436,11 +1518,11 @@ describe('OpenWAClient', () => {
         'parse "//api.example:badport/api/sessions": invalid port',
       ],
       ['redirect //api.example/v1?token=SECRET#frag', 'redirect //api.example/v1'],
-      ['https:///user:SECRET@api.example/v1?token=1#frag', 'https://api.example/v1'],
+      ['https:///user:SECRET@api.example/v1?token=1#frag', 'https:///api.example/v1'],
       ['https://///user:SECRET@api.example:badport/v1?token=1', 'https://///api.example:badport/v1'],
       ['https://u1:p1@h1/a,//u2:p2@h2/b?s=1', 'https://h1/a,//h2/b'],
-      ['https:/user:SECRET@api.example/v1?token=1#frag', 'https://api.example/v1'],
-      ['https:\\user:SECRET@api.example/v1?token=1#frag', 'https://api.example/v1'],
+      ['https:/user:SECRET@api.example/v1?token=1#frag', 'https:/api.example/v1'],
+      ['https:\\user:SECRET@api.example/v1?token=1#frag', 'https:\\api.example/v1'],
       ['https:\\\\user:SECRET@api.example:badport/v1?token=1', 'https:\\\\api.example:badport/v1'],
       ['// this is a comment ? keep @ keep', '// this is a comment ? keep @ keep'],
       ['//plain/path/628123@c.us', '//plain/path/628123@c.us'],
@@ -1452,6 +1534,13 @@ describe('OpenWAClient', () => {
       ["err 'https://user:p(1)@api.example.com'", "err 'https://api.example.com'"],
       ['err (https://api.example.com)@after', 'err (https://api.example.com)@after'],
       ["err 'https://api.example.com'@after", "err 'https://api.example.com'@after"],
+      ['(https://h/a(b)c?k=SECRET)@x', '(https://h/a(b)c)@x'],
+      ['https://h/a(1)?k=SECRET', 'https://h/a(1)'],
+      ["at https://h.example/x?k='SECRET' end", 'at https://h.example/x end'],
+      ['GET https://h.example/api/x?limit=5: boom', 'GET https://h.example/api/x: boom'],
+      ['`GET https://h.example/api/x?limit=5` resulted in a `500` response', '`GET https://h.example/api/x` resulted in a `500` response'],
+      ['HTTPS://U:SECRET@H.EXAMPLE/X?TOKEN=SECRET', 'HTTPS://H.EXAMPLE/X'],
+      ['https://\u00fc:SECRET@h\u00f6st.example/\u00e9?k=SECRET', 'https://h\u00f6st.example/\u00e9'],
     ] as const) {
       expect(redactMessageUrls(input), input).toBe(expected);
     }
@@ -1459,19 +1548,32 @@ describe('OpenWAClient', () => {
     for (const [raw, expected] of [
       ['//user:SECRET@host:8080/p?k=1#f', '//host:8080/p'],
       ['//user:p@ss@host:badport/p?k=1', '//host:badport/p'],
-      ['https:///user:SECRET@host/p?k=1#f', 'https://host/p'],
+      ['https:///user:SECRET@host/p?k=1#f', 'https:///host/p'],
       ['https://///user:SECRET@host:badport/p?k=1', 'https://///host:badport/p'],
-      ['https:/user:SECRET@host/p?k=1#f', 'https://host/p'],
-      ['https:\\user:SECRET@host/p?k=1#f', 'https://host/p'],
-      ['https:/user:SECRET@host?k=1', 'https://host'],
-      ['https:/host/p?k=1', 'https://host/p'],
+      ['https:/user:SECRET@host/p?k=1#f', 'https:/host/p'],
+      ['https:\\user:SECRET@host/p?k=1#f', 'https:\\host/p'],
+      ['https:/user:SECRET@host?k=1', 'https:/host'],
+      ['https:/host/p?k=1', 'https:/host/p'],
       ['https:/host/p', 'https:/host/p'],
       ['https:\\user:SECRET@host:badport/p?k=1', 'https:\\host:badport/p'],
     ] as const) {
       expect(redactUrl(raw), raw).toBe(expected);
     }
 
-    // Repeated scheme-less delimiter rawUrl finishes in linear time and strips trailing query.
+    expect(
+      redactMessageUrls(
+        'GET https://h.example/api/x?limit=5: boom',
+        'https://h.example/api/x',
+      ),
+    ).toBe('GET https://h.example/api/x: boom');
+    expect(
+      redactMessageUrls(
+        "at https://h.example/x?k='SECRET' end",
+        'https://h.example/x',
+      ),
+    ).toBe('at https://h.example/x end');
+
+    // Repeated scheme-less delimiter rawUrl strips trailing query (step-count scaling is checked in redaction-vectors.test.ts).
     const repeated = '/a(1)'.repeat(4000) + '?token=SECRET';
     const gotRep = redactMessageUrls(repeated, '/a(1)');
     expect(gotRep).not.toContain('SECRET');
@@ -1718,5 +1820,97 @@ describe('OpenWAClient', () => {
       .list()
       .catch((e: unknown) => e);
     expect(caughtClean).toBe(cleanErr);
+  });
+
+  it("keeps a custom fetch error's class and stack frame positions while redacting queries", async () => {
+    class FetchError extends Error {
+      constructor(message: string, options?: ErrorOptions) {
+        super(message, options);
+        this.name = 'FetchError';
+      }
+    }
+
+    // 1. Custom FetchError with clean message and Vite dev-server stack (?v= query in frame URL).
+    const viteErr = (await new OpenWAClient({
+      baseUrl: 'https://api.example.com',
+      apiKey: 'k',
+      fetch: async () => {
+        const err = new FetchError('request failed');
+        err.stack =
+          'FetchError: request failed\n    at send (http://localhost:5173/node_modules/.vite/deps/x.js?v=9f2e1a:1771:20)';
+        throw err;
+      },
+    }).sessions
+      .list()
+      .catch((e: unknown) => e)) as Error;
+    expect(viteErr).toBeInstanceOf(FetchError);
+    expect(viteErr.name).toBe('FetchError');
+    expect(viteErr.stack).toContain('x.js:1771:20)');
+    expect(viteErr.stack).not.toContain('v=9f2e1a');
+
+    // 2. Custom FetchError with URL+query in message and clean cause.
+    const cleanCause = new Error('ECONNREFUSED');
+    const queryMsgErr = (await new OpenWAClient({
+      baseUrl: 'https://api.example.com',
+      apiKey: 'k',
+      fetch: async () => {
+        const err = new FetchError('request to https://gw.example/api/sessions?limit=5 failed', {
+          cause: cleanCause,
+        });
+        err.stack =
+          'FetchError: request to https://gw.example/api/sessions?limit=5 failed\n    at x (http://localhost:5173/a.js:2:3)';
+        throw err;
+      },
+    })
+      .request({ method: 'GET', path: '/api/sessions', query: { limit: 5 } })
+      .catch((e: unknown) => e)) as Error & { cause?: unknown };
+    expect(queryMsgErr).toBeInstanceOf(FetchError);
+    expect(queryMsgErr.message).toBe('request to https://gw.example/api/sessions failed');
+    expect(queryMsgErr.message).not.toContain('limit=5');
+    expect(queryMsgErr.cause).toBe(cleanCause);
+    expect(queryMsgErr.stack).toContain('a.js:2:3)');
+
+    // 3. SpiderMonkey / JavaScriptCore frame format and V8 frame with @ in URL/fn keep :line:column.
+    const frameErr = (await new OpenWAClient({
+      baseUrl: 'https://api.example.com',
+      apiKey: 'k',
+      fetch: async () => {
+        const err = new TypeError('fetch failed');
+        err.stack = [
+          'TypeError: fetch failed',
+          '    at send (http://localhost:5173/node_modules/.vite/deps/x.js?v=9f2e1a:1771:20)',
+          '    at f@https://cdn.example/app.js?Signature=SECRET:10:5',
+          'f@https://cdn.example/sm.js?Signature=SECRET:12:8',
+        ].join('\n');
+        throw err;
+      },
+    }).sessions
+      .list()
+      .catch((e: unknown) => e)) as TypeError;
+    expect(frameErr).toBeInstanceOf(TypeError);
+    expect(frameErr.stack).toContain('x.js:1771:20)');
+    expect(frameErr.stack).toContain('at f@https://cdn.example/app.js:10:5');
+    expect(frameErr.stack).toContain('f@https://cdn.example/sm.js:12:8');
+    expect(frameErr.stack).not.toContain('SECRET');
+
+    // 4. V8 message header line ending in ?code=SECRET:4821:7730 must NOT preserve :4821:7730 as a frame position.
+    const headerTailErr = (await new OpenWAClient({
+      baseUrl: 'https://api.example.com',
+      apiKey: 'k',
+      fetch: async () => {
+        const msg = 'request to https://gw.example/api/sessions/s1/groups/join-info?code=SECRET:4821:7730';
+        const err = new FetchError(msg);
+        err.stack = `FetchError: ${msg}\n    at send (http://localhost:5173/a.js:2:3)`;
+        throw err;
+      },
+    }).sessions
+      .list()
+      .catch((e: unknown) => e)) as Error;
+    expect(headerTailErr).toBeInstanceOf(FetchError);
+    expect(headerTailErr.message).toBe('request to https://gw.example/api/sessions/s1/groups/join-info');
+    expect(headerTailErr.stack).toContain('join-info\n');
+    expect(headerTailErr.stack).toContain('a.js:2:3)');
+    expect(headerTailErr.stack).not.toContain('SECRET');
+    expect(headerTailErr.stack).not.toContain('4821:7730');
   });
 });

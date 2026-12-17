@@ -37,6 +37,7 @@ import { GetObjectCommand } from '@aws-sdk/client-s3';
 import { StorageService } from '../../common/storage/storage.service';
 import { StatusController } from './status.controller';
 import { StatusService } from './status.service';
+import { SendIdempotencyService } from '../message/idempotency/send-idempotency.service';
 import { waitUntil } from '../../../test/helpers/wait-until';
 
 const { mockSend } = jest.requireMock<{ mockSend: jest.Mock }>('@aws-sdk/client-s3');
@@ -106,7 +107,10 @@ describe('GET /sessions/:sessionId/status/:statusId/media', () => {
     const service = new StatusService({} as never, {} as never, store as never, storage, {} as never);
     const moduleRef = await Test.createTestingModule({
       controllers: [StatusController],
-      providers: [{ provide: StatusService, useValue: service }],
+      providers: [
+        { provide: StatusService, useValue: service },
+        { provide: SendIdempotencyService, useValue: {} },
+      ],
     }).compile();
     app = moduleRef.createNestApplication({ logger: false });
     await app.listen(0, '127.0.0.1');

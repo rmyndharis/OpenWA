@@ -3082,8 +3082,11 @@ test('409 SESSION_CREDENTIALS_ON_OTHER_NODE opens relink confirmation, Cancel ab
     rtl.fireEvent.click(rtl.within(card).getByRole('button', { name: 'Start' }));
 
     const confirmDialog = await rtl.screen.findByRole('dialog', { name: 'Relink Session on This Node' });
-    assert.match(confirmDialog.textContent ?? '', /another node/i);
+    assert.match(confirmDialog.textContent ?? '', /no usable stored credentials/i);
+    assert.match(confirmDialog.textContent ?? '', /may be on another node/i);
     assert.match(confirmDialog.textContent ?? '', /QR code/i);
+    assert.match(confirmDialog.textContent ?? '', /not removed/i);
+    assert.match(confirmDialog.textContent ?? '', /Linked devices/);
 
     // Cancel clears the dialog without firing ?relink=true.
     rtl.fireEvent.click(rtl.within(confirmDialog).getByRole('button', { name: 'Cancel' }));

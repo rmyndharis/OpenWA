@@ -302,14 +302,26 @@ export function MessageTester() {
     () => JSON.stringify([contentFingerprint, recipient, selectedGroups]),
     [contentFingerprint, recipient, selectedGroups],
   );
+  const bulkFingerprint = useMemo(
+    () => JSON.stringify([contentFingerprint, bulkRecipients, bulkDelay, bulkMediaKind]),
+    [contentFingerprint, bulkRecipients, bulkDelay, bulkMediaKind],
+  );
   const retrySendKeyRef = useRef<{ fingerprint: string; key: string } | null>(null);
   const retryGroupKeysRef = useRef<{ fingerprint: string; keys: Map<string, string> } | null>(null);
+  const retryBatchRef = useRef<{
+    fingerprint: string;
+    file: { base64: string; mimetype: string; filename: string } | null;
+    batchId: string;
+  } | null>(null);
   useEffect(() => {
     retrySendKeyRef.current = null;
   }, [sendFingerprint]);
   useEffect(() => {
     retryGroupKeysRef.current = null;
   }, [contentFingerprint]);
+  useEffect(() => {
+    retryBatchRef.current = null;
+  }, [bulkFingerprint, mediaFile]);
   useEffect(() => {
     if (!canReadMessages) stopBatchPolling();
   }, [canReadMessages]);
@@ -667,20 +679,45 @@ export function MessageTester() {
 
       // Bulk is a batch, not a single send: 202 + batchId, then poll progress until terminal.
       if (messageType === 'bulk') {
-        const batch = await messageApi.sendBulk(session, {
-          messages: buildBulkMessages(bulkRecipientList, content, bulkAttachment),
-          ...(delayMs !== undefined ? { options: { delayBetweenMessages: delayMs } } : {}),
-        });
+        const reusedBatch =
+          retryBatchRef.current?.fingerprint === bulkFingerprint && retryBatchRef.current.file === mediaFile
+            ? retryBatchRef.current
+            : null;
+        const batchId = reusedBatch ? reusedBatch.batchId : mintIdempotencyKey();
+        retryBatchRef.current = null;
+        const messages = buildBulkMessages(bulkRecipientList, content, bulkAttachment);
+        let acceptedBatchId: string;
+        let totalMessages = messages.length;
+        try {
+          const batch = await messageApi.sendBulk(session, {
+            batchId,
+            messages,
+            ...(delayMs !== undefined ? { options: { delayBetweenMessages: delayMs } } : {}),
+          });
+          acceptedBatchId = batch.batchId;
+          totalMessages = batch.totalMessages;
+        } catch (err) {
+          const status = (err as { status?: number } | null)?.status;
+          const message = err instanceof Error ? err.message : '';
+          if (reusedBatch !== null && status === 400 && message.includes(batchId)) {
+            acceptedBatchId = batchId;
+          } else {
+            if (isCurrent() && isUncertainSendOutcome(err) && !(status === 503 && message.includes(batchId))) {
+              retryBatchRef.current = { fingerprint: bulkFingerprint, file: mediaFile, batchId };
+            }
+            throw err;
+          }
+        }
         assertCurrent();
         batchSessionRef.current = session;
-        setResponse({ success: true, timestamp: new Date().toISOString(), batchId: batch.batchId });
+        setResponse({ success: true, timestamp: new Date().toISOString(), batchId: acceptedBatchId });
         setBatchStatus({
-          batchId: batch.batchId,
+          batchId: acceptedBatchId,
           status: 'pending',
-          progress: { total: batch.totalMessages, sent: 0, failed: 0, pending: batch.totalMessages, cancelled: 0 },
+          progress: { total: totalMessages, sent: 0, failed: 0, pending: totalMessages, cancelled: 0 },
           results: [],
         });
-        if (canReadMessages) startBatchPolling(session, batch.batchId);
+        if (canReadMessages) startBatchPolling(session, acceptedBatchId);
         return;
       }
 

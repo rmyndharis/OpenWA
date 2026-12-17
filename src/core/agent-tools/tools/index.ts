@@ -50,7 +50,7 @@ export function allAgentTools(deps: AgentToolDeps): AnyToolDescriptor[] {
     ...sessionTools(deps.session),
     ...messageTools(deps.message, deps.idempotency),
     ...contactTools(deps.contact),
-    ...groupTools(deps.group, deps.session),
+    ...groupTools(deps.group, deps.session, deps.idempotency),
     ...webhookTools(deps.webhook),
     ...labelTools(deps.labels),
     ...automationTools(deps.automation),

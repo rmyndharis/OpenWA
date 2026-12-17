@@ -926,4 +926,30 @@ class ResourcesTest extends TestCase
         $this->assertSame($method, $backend->lastCall()['method']);
         $this->assertSame($path, $backend->lastCall()['path']);
     }
+
+    public function testStatusAndGroupCreateForwardOptionalIdempotencyKey(): void
+    {
+        $backend = new MockBackend();
+        for ($i = 0; $i < 10; $i++) {
+            $backend->on(201, ['id' => 'ok']);
+        }
+        $client = $backend->makeClient();
+
+        $cases = [
+            ['status.sendText', fn (?string $key) => $client->status->sendText('s', ['text' => 'hi'], $key), '/api/sessions/s/status/send-text'],
+            ['status.sendImage', fn (?string $key) => $client->status->sendImage('s', ['image' => ['url' => 'http://img']], $key), '/api/sessions/s/status/send-image'],
+            ['status.sendVideo', fn (?string $key) => $client->status->sendVideo('s', ['video' => ['url' => 'http://vid']], $key), '/api/sessions/s/status/send-video'],
+            ['status.sendVoice', fn (?string $key) => $client->status->sendVoice('s', ['audio' => ['base64' => 'T2dnUw==']], $key), '/api/sessions/s/status/send-voice'],
+            ['groups.create', fn (?string $key) => $client->groups->create('s', ['name' => 'Team', 'participants' => ['a@c.us']], $key), '/api/sessions/s/groups'],
+        ];
+
+        foreach ($cases as [$label, $invoke, $expectedPath]) {
+            $invoke(null);
+            $this->assertArrayNotHasKey('idempotency-key', $backend->lastCall()['headers'], $label);
+            $invoke('idem-1');
+            $call = $backend->lastCall();
+            $this->assertSame($expectedPath, $call['path'], $label);
+            $this->assertSame('idem-1', $call['headers']['idempotency-key'] ?? null, $label);
+        }
+    }
 }

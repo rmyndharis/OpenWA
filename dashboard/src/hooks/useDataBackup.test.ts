@@ -696,3 +696,55 @@ test('same-tick duplicate exportBackup calls issue only one GET /api/infra/expor
   assert.equal(exportUrls.length, 1);
   assert.equal(result.current.migrating, false);
 });
+
+test('an import the client stopped waiting for is reported as of unknown outcome', async () => {
+  const { REQUEST_TIMEOUT_MESSAGE } = await import('../services/api.ts');
+  for (const makeOutcome of [
+    () => Promise.reject(new DOMException(REQUEST_TIMEOUT_MESSAGE, 'TimeoutError')),
+    () => Promise.reject(new TypeError('Failed to fetch')),
+    () => new Response('Gateway Timeout', { status: 504 }),
+    () => new Response('Bad Gateway', { status: 502 }),
+  ]) {
+    toastLog.length = 0;
+    window.sessionStorage.setItem('openwa_api_key_id', 'key-a');
+    importAnswers = [makeOutcome()];
+    answerConfirms(true);
+    const { result } = renderBackup();
+    await rtl.act(() => result.current.importBackup(backupFile({ tables: { sessions: [{ id: 'a' }] } })));
+    assert.deepEqual(toastLog, [
+      {
+        kind: 'warning',
+        title: i18nT('infrastructure.migration.importUnknown'),
+        detail: i18nT('toast.requestTimeout'),
+      },
+    ]);
+    rtl.cleanup();
+  }
+
+  // A 503 IMPORT_STOPPED keeps its rolled-back message, and a 504 with a gateway code takes the error path.
+  toastLog.length = 0;
+  window.sessionStorage.setItem('openwa_api_key_id', 'key-a');
+  importAnswers = [
+    json(
+      { statusCode: 503, message: 'The gateway stopped', error: 'Service Unavailable', code: 'IMPORT_STOPPED' },
+      503,
+    ),
+    json({ statusCode: 504, message: 'Upstream timed out', error: 'Gateway Timeout', code: 'UPSTREAM_TIMEOUT' }, 504),
+  ];
+  answerConfirms(true, true);
+  const { result } = renderBackup();
+  await rtl.act(() => result.current.importBackup(backupFile({ tables: { sessions: [{ id: 'a' }] } })));
+  await rtl.act(() => result.current.importBackup(backupFile({ tables: { sessions: [{ id: 'a' }] } })));
+  assert.deepEqual(toastLog, [
+    {
+      kind: 'error',
+      title: i18nT('infrastructure.migration.importFailed'),
+      detail: i18nT('infrastructure.migration.importStopped'),
+    },
+    {
+      kind: 'error',
+      title: i18nT('infrastructure.migration.importFailed'),
+      detail: 'Upstream timed out',
+    },
+  ]);
+});

@@ -30,7 +30,7 @@ from __future__ import annotations
 import warnings
 from types import TracebackType
 from typing import Any, Mapping
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 import httpx
 
@@ -91,8 +91,26 @@ class OpenWAClient:
         default_headers: Mapping[str, str] | None = None,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
+        base_url = base_url.strip() if isinstance(base_url, str) else base_url
         if not base_url:
             raise ValueError("OpenWAClient: base_url is required")
+        if not isinstance(base_url, str) or any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in base_url):
+            raise ValueError(
+                "OpenWAClient: base_url must be an absolute URL with a host, such as https://gateway.example "
+                "(the value is not repeated here because it may hold credentials)"
+            )
+        parts = None
+        invalid_url = False
+        try:
+            parts = urlsplit(base_url)
+            _ = parts.port
+        except ValueError:
+            invalid_url = True
+        if invalid_url or parts is None or not parts.scheme or not parts.hostname or "\\" in parts.netloc:
+            raise ValueError(
+                "OpenWAClient: base_url must be an absolute URL with a host, such as https://gateway.example "
+                "(the value is not repeated here because it may hold credentials)"
+            )
         # A key read from a secret file usually ends in a newline, which the HTTP layer refuses with an error
         # that quotes the whole key. Trim it, and refuse a control or non-ASCII character left inside: the
         # gateway takes any printable ASCII, a space included, and the other clients send it as it is.

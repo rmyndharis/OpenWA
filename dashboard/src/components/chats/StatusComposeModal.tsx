@@ -10,6 +10,7 @@ import { MEDIA_UPLOAD_MAX_BYTES } from '../../utils/mediaUpload';
 import { captionLength } from '../../utils/bulkMedia';
 import { matches } from '../../utils/chatFilters';
 import { isComposingKey } from '../../utils/composition';
+import { isUncertainSendOutcome, mintIdempotencyKey, shouldRetainRetryKey } from '../../utils/composerSend';
 import { normalizePhoneDigits, normalizePhoneText } from '../../utils/phone';
 import { statusFontsFor } from '../../utils/statusFonts';
 
@@ -49,7 +50,7 @@ interface Props {
 
 function StatusComposeModal({ sessionId, onClose, onPosted }: Props) {
   const { t } = useTranslation();
-  const { success: showSuccessToast, error: showErrorToast } = useToast();
+  const { success: showSuccessToast, error: showErrorToast, warning: showWarningToast } = useToast();
   // From the sign-in validate response: GET /infra/engines/current is admin-only, and operators post too.
   const { engineType } = useRole();
   const canReadContacts = !useDeniedPermissions().includes('contacts:read');
@@ -72,6 +73,7 @@ function StatusComposeModal({ sessionId, onClose, onPosted }: Props) {
   const [manualRecipientError, setManualRecipientError] = useState<string | null>(null);
   const [composePosting, setComposePosting] = useState<boolean>(false);
   const composePostingRef = useRef(false);
+  const retryKeyRef = useRef<{ fingerprint: string; key: string } | null>(null);
   const composeFileInputRef = useRef<HTMLInputElement | null>(null);
   // Monotonic token invalidating an in-flight FileReader: picking a file reads asynchronously, and
   // a URL edit (or form reset) before `onload` fires must win over the late-arriving file bytes.
@@ -103,6 +105,7 @@ function StatusComposeModal({ sessionId, onClose, onPosted }: Props) {
 
   const resetComposeForm = useCallback(() => {
     composeImageReadSeq.current += 1;
+    retryKeyRef.current = null;
     setComposeType('text');
     setComposeText('');
     setComposeBgColor('');
@@ -210,29 +213,52 @@ function StatusComposeModal({ sessionId, onClose, onPosted }: Props) {
     if (!sessionId || !composeCanSubmit || composePostingRef.current) return;
     composePostingRef.current = true;
     setComposePosting(true);
+    // whatsapp-web.js ignores `recipients` entirely (it broadcasts to status@broadcast), so none
+    // are sent — the backend DTO treats the list as optional and only the Baileys engine requires
+    // (and honors) it. The picker is hidden on wwjs since it has no effect there.
+    const recipients = isBaileysEngine ? composeRecipients : undefined;
+    const textBody = composeText.trim();
+    const bgColor = composeBgColor || undefined;
+    const font = composeFont === '' ? undefined : Number(composeFont);
+    const image = composeImageBase64
+      ? { base64: composeImageBase64, mimetype: /^data:(image\/[^;,]+)/.exec(composeImageBase64)?.[1] }
+      : { url: composeImageUrl.trim() };
+    const caption = composeCaption.trim() || undefined;
+    const fingerprint = JSON.stringify(
+      composeType === 'text'
+        ? [sessionId, 'text', recipients, textBody, bgColor, font]
+        : [sessionId, 'image', recipients, image, caption],
+    );
+    const savedRetry = retryKeyRef.current;
+    const idempotencyKey = savedRetry && savedRetry.fingerprint === fingerprint ? savedRetry.key : mintIdempotencyKey();
+    retryKeyRef.current = null;
     try {
-      // whatsapp-web.js ignores `recipients` entirely (it broadcasts to status@broadcast), so none
-      // are sent — the backend DTO treats the list as optional and only the Baileys engine requires
-      // (and honors) it. The picker is hidden on wwjs since it has no effect there.
-      const recipients = isBaileysEngine ? composeRecipients : undefined;
       if (composeType === 'text') {
-        await sessionApi.postTextStatus(sessionId, composeText.trim(), recipients, {
-          backgroundColor: composeBgColor || undefined,
-          font: composeFont === '' ? undefined : Number(composeFont),
-        });
+        await sessionApi.postTextStatus(
+          sessionId,
+          textBody,
+          recipients,
+          {
+            backgroundColor: bgColor,
+            font,
+          },
+          idempotencyKey,
+        );
       } else {
-        // The gateway drops the data URL's prefix and labels bare base64 image/jpeg unless told otherwise,
-        // so the picked file's type travels as `mimetype`. A file with no image type leaves the default.
-        const image = composeImageBase64
-          ? { base64: composeImageBase64, mimetype: /^data:(image\/[^;,]+)/.exec(composeImageBase64)?.[1] }
-          : { url: composeImageUrl.trim() };
-        await sessionApi.postImageStatus(sessionId, image, recipients, composeCaption.trim() || undefined);
+        await sessionApi.postImageStatus(sessionId, image, recipients, caption, idempotencyKey);
       }
       showSuccessToast(t('chats.status.posted'));
       closeComposeModal();
       onPosted();
     } catch (err) {
-      showErrorToast(t('chats.status.postFailed'), err instanceof Error ? err.message : undefined);
+      if (shouldRetainRetryKey(err)) {
+        retryKeyRef.current = { fingerprint, key: idempotencyKey };
+      }
+      if (isUncertainSendOutcome(err)) {
+        showWarningToast(t('chats.status.postUncertain'));
+      } else {
+        showErrorToast(t('chats.status.postFailed'), err instanceof Error ? err.message : undefined);
+      }
     } finally {
       composePostingRef.current = false;
       setComposePosting(false);

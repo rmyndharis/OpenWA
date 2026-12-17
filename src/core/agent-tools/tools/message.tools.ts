@@ -152,7 +152,7 @@ const linkPreviewSchema = z
  * syntax. It is declared on each of those schemas, so an agent reads it in the published input, and acted on by
  * withSendIdempotency below.
  */
-const idempotencyKeySchema = z
+export const idempotencyKeySchema = z
   .string()
   .max(IDEMPOTENCY_KEY_MAX_LENGTH)
   .regex(IDEMPOTENCY_KEY_PATTERN, 'must be 1-255 visible ASCII characters')
@@ -187,7 +187,10 @@ const SEND_IDEMPOTENT_TOOLS: ReadonlySet<string> = new Set([
  * a tool call and is refused as reused, not replayed. A call without a key runs untouched; with a key and no
  * store the call is refused, never sent unclaimed.
  */
-function withSendIdempotency(tool: AnyToolDescriptor, store: SendIdempotencyService | undefined): AnyToolDescriptor {
+export function withSendIdempotency(
+  tool: AnyToolDescriptor,
+  store: SendIdempotencyService | undefined,
+): AnyToolDescriptor {
   return {
     ...tool,
     handler: async (input, apiKey, chatScope, signal) => {

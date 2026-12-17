@@ -11,6 +11,15 @@ import {
 } from './send-idempotency.service';
 import { AddSendIdempotencyKeys1787100000000 } from '../../../database/migrations/1787100000000-AddSendIdempotencyKeys';
 import { postgresUtcExtra } from '../../../database/postgres-utc';
+import { runIdempotentSend } from './run-idempotent-send';
+import { StatusService } from '../../status/status.service';
+import { GroupService } from '../../group/group.service';
+import { EngineRegistry } from '../../../engine/engine-registry.service';
+import { IWhatsAppEngine } from '../../../engine/interfaces/whatsapp-engine.interface';
+import { EngineNotReadyError } from '../../../common/errors/engine-not-ready.error';
+import { SsrfBlockedError } from '../../../common/security/ssrf-guard';
+import { PAGE_RELOADED_DURING_STATUS_POST } from '../../../engine/adapters/wwebjs-status';
+import { SendPacingService } from '../send-pacing.service';
 
 /**
  * The exactly-once claim behind `Idempotency-Key` is a plain INSERT against UNIQUE(sessionId,
@@ -174,5 +183,113 @@ const utcInstant = (wallText: string): number => new Date(`${wallText.replace(' 
     await keys.update({ id: failed.id }, { expiresAt: new Date(Date.now() - 1000) });
     expect(await serviceA.pruneExpired()).toBe(1);
     expect((await keys.find()).map(row => row.idempotencyKey).sort()).toEqual(['k-abandoned', 'k-done', 'k-unsent']);
+  });
+
+  it('persists status and group create replay, outcome-unknown 409 retention, and SSRF 400 release across nodes', async () => {
+    const engines = new EngineRegistry();
+    const postTextStatus = jest
+      .fn()
+      .mockResolvedValueOnce({
+        statusId: 'st-1',
+        timestamp: '2026-12-17T00:00:00.000Z',
+        expiresAt: '2026-12-18T00:00:00.000Z',
+      })
+      .mockRejectedValueOnce(new EngineNotReadyError(PAGE_RELOADED_DURING_STATUS_POST));
+    const postImageStatus = jest
+      .fn()
+      .mockRejectedValueOnce(new SsrfBlockedError('Blocked internal address: 169.254.169.254'));
+    const createGroup = jest
+      .fn()
+      .mockResolvedValueOnce({ id: '120363000000000001@g.us', name: 'Ops' })
+      .mockRejectedValueOnce(new EngineNotReadyError('disconnected mid-create'));
+    engines.set('s1', { postTextStatus, postImageStatus, createGroup } as unknown as IWhatsAppEngine);
+
+    const statusSvc = new StatusService(
+      engines,
+      { execute: (_e: string, d: unknown) => Promise.resolve({ continue: true, data: d }) } as never,
+      {} as never,
+      {} as never,
+      {
+        assertSendAllowed: jest.fn().mockResolvedValue(undefined),
+        recordSendSuccess: jest.fn(),
+        recordSendFailure: jest.fn(),
+      } as unknown as SendPacingService,
+    );
+    const groupSvc = new GroupService(engines, {
+      assertReachoutAllowed: jest.fn().mockResolvedValue({ coldCount: 1, dayStartMs: 0 }),
+      refundGroupReachouts: jest.fn(),
+    } as unknown as SendPacingService);
+
+    const createdStatus = await runIdempotentSend(
+      serviceA,
+      { sessionId: 's1', key: 'st-ok', route: 'sendTextStatus', body: { text: 'hello' } },
+      () => statusSvc.postTextStatus('s1', 'hello', { recipients: [] }),
+    );
+    expect(
+      await runIdempotentSend(
+        serviceB,
+        { sessionId: 's1', key: 'st-ok', route: 'sendTextStatus', body: { text: 'hello' } },
+        () => statusSvc.postTextStatus('s1', 'hello', { recipients: [] }),
+      ),
+    ).toEqual({ replayed: true, body: createdStatus.body });
+
+    await expect(
+      runIdempotentSend(
+        serviceA,
+        { sessionId: 's1', key: 'st-409', route: 'sendTextStatus', body: { text: 'reload' } },
+        () => statusSvc.postTextStatus('s1', 'reload', { recipients: [] }),
+      ),
+    ).rejects.toBeInstanceOf(EngineNotReadyError);
+    await expect(
+      runIdempotentSend(
+        serviceB,
+        { sessionId: 's1', key: 'st-409', route: 'sendTextStatus', body: { text: 'reload' } },
+        () => statusSvc.postTextStatus('s1', 'reload', { recipients: [] }),
+      ),
+    ).rejects.toMatchObject({ response: { code: 'IDEMPOTENCY_OUTCOME_UNKNOWN' } });
+
+    await expect(
+      runIdempotentSend(
+        serviceA,
+        {
+          sessionId: 's1',
+          key: 'st-ssrf',
+          route: 'sendImageStatus',
+          body: { image: { url: 'http://169.254.169.254/latest' } },
+        },
+        () => statusSvc.postImageStatus('s1', { url: 'http://169.254.169.254/latest' }, { recipients: [] }),
+      ),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(
+      (await serviceB.claim({ sessionId: 's1', key: 'st-ssrf', route: 'sendImageStatus', requestHash: 'other' })).kind,
+    ).toBe('claimed');
+
+    const createdGroup = await runIdempotentSend(
+      serviceA,
+      { sessionId: 's1', key: 'grp-ok', route: 'create', body: { name: 'Ops', participants: ['628111@c.us'] } },
+      () => groupSvc.createGroup('s1', 'Ops', ['628111@c.us']),
+    );
+    expect(
+      await runIdempotentSend(
+        serviceB,
+        { sessionId: 's1', key: 'grp-ok', route: 'create', body: { name: 'Ops', participants: ['628111@c.us'] } },
+        () => groupSvc.createGroup('s1', 'Ops', ['628111@c.us']),
+      ),
+    ).toEqual({ replayed: true, body: createdGroup.body });
+
+    await expect(
+      runIdempotentSend(
+        serviceA,
+        { sessionId: 's1', key: 'grp-409', route: 'create', body: { name: 'Ops 2', participants: ['628111@c.us'] } },
+        () => groupSvc.createGroup('s1', 'Ops 2', ['628111@c.us']),
+      ),
+    ).rejects.toBeInstanceOf(EngineNotReadyError);
+    await expect(
+      runIdempotentSend(
+        serviceB,
+        { sessionId: 's1', key: 'grp-409', route: 'create', body: { name: 'Ops 2', participants: ['628111@c.us'] } },
+        () => groupSvc.createGroup('s1', 'Ops 2', ['628111@c.us']),
+      ),
+    ).rejects.toMatchObject({ response: { code: 'IDEMPOTENCY_OUTCOME_UNKNOWN' } });
   });
 });

@@ -1617,6 +1617,15 @@ export function sdkIdempotentOperations(sdk, rootDir = root) {
     for (const m of mapMatch[1].matchAll(/"([\w-]+)"\s*:\s*true\b/g)) {
       ops.add(`POST /api/sessions/*/messages/${m[1]}`);
     }
+    const statusMapMatch = /var\s+idempotentStatusSegments\s*=\s*map\[string\]bool\s*\{([\s\S]*?)\}/.exec(clientSrc);
+    if (statusMapMatch && /idempotentStatusSegments\[/.test(clientSrc)) {
+      for (const m of statusMapMatch[1].matchAll(/"([\w-]+)"\s*:\s*true\b/g)) {
+        ops.add(`POST /api/sessions/*/status/${m[1]}`);
+      }
+    }
+    if (/parts\[4\]\s*==\s*"groups"/.test(clientSrc)) {
+      ops.add('POST /api/sessions/*/groups');
+    }
     return ops;
   }
 

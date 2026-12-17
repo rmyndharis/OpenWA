@@ -3,7 +3,8 @@
     "connectionLost": {
       "title": "Sunucu Bağlantısı Kesildi",
       "message": "Arka uç sunucusuna ulaşılamıyor. Lütfen sunucunun çalışıp çalışmadığını kontrol edin."
-    }
+    },
+    "requestTimeout": "Ağ geçidi zamanında yanıt vermedi. Bir değişiklik yine de uygulanmış olabilir: tekrar denemeden önce kontrol edin."
   },
   "common": {
     "appName": "OpenWA",
@@ -164,6 +165,7 @@
       "itemCount_other": "{{count}} güncelleme",
       "empty": "Hiçbir kişinin aktif bir durumu yok.",
       "loadError": "Durumlar yüklenemedi.",
+      "readBlocked": "Bu anahtar durumları okuyamaz. Yine de bir durum paylaşabilir.",
       "mediaUnavailable": "Medya kullanılamıyor",
       "compose": "Durum paylaş",
       "composeText": "Metin",
@@ -189,6 +191,7 @@
       "post": "Paylaş",
       "posted": "Durum paylaşıldı",
       "postFailed": "Durum paylaşılamadı",
+      "postUncertain": "Durum paylaşılmış olabilir. Tekrar paylaşmadan önce durumunuzu kontrol edin.",
       "imageFile": "Durum görseli",
       "manualRecipientPlaceholder": "Telefon numarası veya JID (ör. +628123456789)",
       "manualRecipientsEmpty": "En az bir telefon numarası veya JID ekleyin.",
@@ -274,6 +277,7 @@
       "create": "Grup oluştur",
       "created": "\"{{name}}\" grubu oluşturuldu",
       "createFailed": "Grup oluşturulamadı",
+      "createUncertain": "Grup oluşturulmuş olabilir. Tekrar denemeden önce sohbetlerinizi kontrol edin.",
       "removeParticipant": "{{name}} kaldır"
     },
     "sessionPicker": {
@@ -512,8 +516,8 @@
     },
     "relink": {
       "title": "Oturumu Bu Düğümde Yeniden Bağla",
-      "message": "<strong>\"{{name}}\"</strong> oturumu için kayıtlı kimlik bilgileri başka bir düğümde bulunuyor.",
-      "warning": "Yeniden bağlama bu düğümde yeni bir eşleştirme başlatır ve yeni bir QR kodu taramayı veya eşleştirme kodu girmeyi gerektirir.",
+      "message": "Bu düğümde <strong>\"{{name}}\"</strong> oturumu için kullanılabilir kayıtlı kimlik bilgisi yok. Başka bir düğümde olabilir.",
+      "warning": "Yeniden bağlama bu düğümde yeni bir QR kodu veya eşleştirme koduyla yeni bir eşleştirme başlatır. Başka bir düğümde kayıtlı kimlik bilgileri oradan silinmez ve oradan bağlanan cihaz, Bağlı Cihazlar altından kaldırana kadar telefonda kalır.",
       "confirm": "Oturumu Yeniden Bağla"
     },
     "qr": {
@@ -1325,7 +1329,8 @@
       "importConfirm": "İçe aktarma işlemi mevcut tüm verileri yedekle ({{rows}} satır) DEĞİŞTİRECEKTİR. Bu işlem geri alınamaz. Devam edilsin mi?",
       "invalidFile": "Bu dosya geçerli bir OpenWA veri yedeği değil.",
       "importTooLarge": "Yedekleme, istek sınırı için çok büyük. Sunucudaki BODY_SIZE_LIMIT değerini artırın ve tekrar deneyin.",
-      "importStopped": "Sunucu içe aktarma sırasında durdu ve işlemi geri aldı, verileriniz değişmedi. Sunucu yeniden çalıştığında aynı dosyayı tekrar içe aktarın."
+      "importStopped": "Sunucu içe aktarma sırasında durdu ve işlemi geri aldı, verileriniz değişmedi. Sunucu yeniden çalıştığında aynı dosyayı tekrar içe aktarın.",
+      "importUnknown": "İçe aktarma sonucu bilinmiyor"
     },
     "restart": {
       "idleTitle": "Yapılandırma kaydedildi",
