@@ -289,7 +289,7 @@ export class RecoveryJournal {
       createdTemp = true;
       try {
         chmodSync(temp, 0o600);
-        writeSync(fd, text);
+        this.writeAll(fd, text);
         fsyncSync(fd);
       } finally {
         closeSync(fd);
@@ -345,7 +345,7 @@ export class RecoveryJournal {
         chmodSync(this.path, 0o600);
       }
       const payload = this.needsLeadingNewline ? `\n${line}` : line;
-      writeSync(this.fd, payload);
+      this.writeAll(this.fd, payload);
       fsyncSync(this.fd);
       this.needsLeadingNewline = false;
       this.fileBytes += payload.length;
@@ -353,6 +353,19 @@ export class RecoveryJournal {
     } catch (error) {
       this.fail(error);
       return false;
+    }
+  }
+
+  private writeAll(fd: number, text: string): void {
+    const bytes = Buffer.from(text, 'utf8');
+    for (let offset = 0; offset < bytes.length;) {
+      const n = writeSync(fd, bytes, offset, bytes.length - offset);
+      if (!(n > 0)) {
+        const err = new Error('the recovery journal accepted no bytes') as NodeJS.ErrnoException;
+        err.code = 'EIO';
+        throw err;
+      }
+      offset += n;
     }
   }
 

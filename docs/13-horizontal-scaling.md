@@ -31,8 +31,8 @@
 > `X-Requested-With` CSRF header). Existing single-node PostgreSQL installs keep
 > `MAIN_DATABASE_TYPE=sqlite` by default; when migrating an existing SQLite `main.sqlite` install onto
 > `MAIN_DATABASE_TYPE=postgres`, run `npm run migrate:main-to-postgres` (or
-> `node --run migrate:main-to-postgres:prod` in the container image) first so existing API keys,
-> audit logs, plugin registry entries, and plugin KV are copied idempotently with `API_KEY_PEPPER`
+> `node --run migrate:main-to-postgres:prod` in the container image) before any node boots on the PostgreSQL main so existing API keys,
+> audit logs, plugin registry entries, and plugin KV are copied without overwriting rows already present (differences are reported; see [docs/11](./11-operational-runbooks.md#runbook-migrate-main-database-sqlite-to-postgresql)) with `API_KEY_PEPPER`
 > preserved.
 >
 > **What now exists.** Sessions carry an owner (`nodeId`) and a renewed lease
@@ -346,9 +346,9 @@
 >   its local directory). Bake custom plugins into your image or mount an identical read-only plugin
 >   bundle across all replicas rather than uploading a `.zip` to only one pod, and remove the
 >   pod-local bundle on peers or roll out an image without it when retiring a plugin so `scanAtBoot()`
->   does not rediscover it on restart. When moving an existing single-node SQLite install to HA, run `node --run migrate:main-to-postgres:prod`
+>   does not rediscover it on restart. A node's first boot on the PostgreSQL main imports only its own `plugins/registry.json` and only into an empty table; `ctx.storage` values move only through the helper. When moving an existing single-node SQLite install to HA, run `node --run migrate:main-to-postgres:prod`
 >   (or `npm run migrate:main-to-postgres`) before first HA boot so existing API keys, audit logs,
->   plugin registry entries, and plugin KV are migrated idempotently.
+>   plugin registry entries, and plugin KV are migrated without overwriting rows already present (differences are reported; see [docs/11](./11-operational-runbooks.md#runbook-migrate-main-database-sqlite-to-postgresql)).
 > - **Per-process runtime state.** WebSocket per-key rate-limit buckets, engine liveness watchdogs
 >   and reconnect timers, in-flight `BulkMessageService` batch drivers (a takeover fails an interrupted
 >   batch rather than resuming it), and MCP/agent tool invocations remain process-local. A key

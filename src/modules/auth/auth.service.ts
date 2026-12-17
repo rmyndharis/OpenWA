@@ -153,9 +153,10 @@ export class AuthService implements OnModuleInit, OnApplicationBootstrap, OnModu
     const countDetail = inspected.keyCount !== undefined ? ` containing ${inspected.keyCount} API key(s)` : '';
     this.logger.warn(
       `PostgreSQL main database has no API keys while local SQLite file ${sqlitePath} exists${countDetail}. ` +
-        'Existing SQLite API keys, audit logs, and plugin state are not carried over automatically; ' +
-        'run `node --run migrate:main-to-postgres:prod` (or `node dist/database/migrate-main-sqlite-to-postgres.js`) ' +
-        'with the same API_KEY_PEPPER to migrate them.',
+        "Existing SQLite API keys, audit logs, and plugin storage values are not carried over automatically, and plugin settings only from this node's registry file; " +
+        'this boot seeds a new Default Admin Key and replaces the bootstrap key file. ' +
+        'Run `node --run migrate:main-to-postgres:prod` (or `node dist/database/migrate-main-sqlite-to-postgres.js`) ' +
+        'before any node boots on this database with the same API_KEY_PEPPER to migrate them.',
       {
         path: sqlitePath,
         ...(inspected.keyCount !== undefined ? { sqliteKeyCount: inspected.keyCount } : {}),
