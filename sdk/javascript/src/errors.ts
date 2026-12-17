@@ -13,7 +13,10 @@
 /**
  * Base class for errors the SDK throws for an API response or a timeout. A network failure rejects with
  * the error `fetch` raised (a `TypeError` on Node), an invalid argument such as an empty or dot id with a
- * `TypeError`, and invalid client options throw an `Error`.
+ * `TypeError`, and invalid client options throw an `Error`. When a transport error's text or request holds
+ * a URL credential or query, the SDK throws a redacted copy instead, of the same class where it can (falling
+ * back to `Error` when the class defines getters or setters); the cause chain is kept unless it holds such
+ * a URL too.
  */
 export class OpenWAError extends Error {
   constructor(message: string) {

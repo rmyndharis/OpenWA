@@ -1488,7 +1488,8 @@ class HttpExecutor
         if (!$uriNeedsRedaction && $cleanMessage === $e->getMessage() && !$ctxChanged && !$prevDirty) {
             return $e;
         }
-        return new ConnectException($cleanMessage, $cleanRequest, null, $cleanCtx);
+        $cleanPrevious = $prevDirty ? null : $e->getPrevious();
+        return new ConnectException($cleanMessage, $cleanRequest, $cleanPrevious, $cleanCtx);
     }
 
     private function sanitizeRequestException(RequestException $e, string $rawUrl): RequestException
@@ -1533,6 +1534,7 @@ class HttpExecutor
         if (!$uriNeedsRedaction && $cleanMessage === $e->getMessage() && !$ctxChanged && !$responseFailed && !$prevDirty) {
             return $e;
         }
+        $cleanPrevious = $prevDirty ? null : $e->getPrevious();
         $hasGuzzle7Signature = method_exists(RequestException::class, 'getResponse');
         $cls = get_class($e);
         if ($cls !== RequestException::class && $response !== null) {
@@ -1551,8 +1553,8 @@ class HttpExecutor
                     $args = [$cleanMessage, $cleanRequest, $response];
                     $canBuild = true;
                     if (isset($params[3])) {
-                        if (self::paramAcceptsValue($params[3], null)) {
-                            $args[] = null;
+                        if (self::paramAcceptsValue($params[3], $cleanPrevious)) {
+                            $args[] = $cleanPrevious;
                             if (isset($params[4])) {
                                 if (self::paramAcceptsValue($params[4], $cleanCtx)) {
                                     $args[] = $cleanCtx;
@@ -1587,8 +1589,8 @@ class HttpExecutor
                     $args = [$cleanMessage, $cleanRequest, $response];
                     $canBuild = true;
                     if (isset($params[3])) {
-                        if (self::paramAcceptsValue($params[3], null)) {
-                            $args[] = null;
+                        if (self::paramAcceptsValue($params[3], $cleanPrevious)) {
+                            $args[] = $cleanPrevious;
                         } elseif (!$params[3]->isOptional()) {
                             $canBuild = false;
                         }
@@ -1605,9 +1607,9 @@ class HttpExecutor
         }
         // Guzzle 7 takes (?ResponseInterface, ?Throwable, array); Guzzle 8 takes (int $code, ?Throwable).
         if ($hasGuzzle7Signature) {
-            return new RequestException($cleanMessage, $cleanRequest, $response, null, $cleanCtx);
+            return new RequestException($cleanMessage, $cleanRequest, $response, $cleanPrevious, $cleanCtx);
         }
-        return new RequestException($cleanMessage, $cleanRequest, (int) $e->getCode(), null);
+        return new RequestException($cleanMessage, $cleanRequest, (int) $e->getCode(), $cleanPrevious);
     }
 
     private function sanitizeTransferException(TransferException $e, string $rawUrl): TransferException
@@ -1647,6 +1649,7 @@ class HttpExecutor
         if (!$uriNeedsRedaction && $cleanMessage === $e->getMessage() && !$ctxChanged && !$prevDirty) {
             return $e;
         }
+        $cleanPrevious = $prevDirty ? null : $e->getPrevious();
         $cls = get_class($e);
         $ctor = (new \ReflectionClass($cls))->getConstructor();
         $params = $ctor !== null ? $ctor->getParameters() : [];
@@ -1665,8 +1668,8 @@ class HttpExecutor
                     if (self::paramAcceptsValue($params[2], (int) $e->getCode()) && !self::paramAcceptsValue($params[2], null)) {
                         $args[] = (int) $e->getCode();
                         if (isset($params[3])) {
-                            if (self::paramAcceptsValue($params[3], null)) {
-                                $args[] = null;
+                            if (self::paramAcceptsValue($params[3], $cleanPrevious)) {
+                                $args[] = $cleanPrevious;
                                 if (isset($params[4])) {
                                     if (self::paramAcceptsValue($params[4], $cleanCtx)) {
                                         $args[] = $cleanCtx;
@@ -1682,8 +1685,8 @@ class HttpExecutor
                         } elseif ($ctxChanged) {
                             $canBuild = false;
                         }
-                    } elseif (self::paramAcceptsValue($params[2], null)) {
-                        $args[] = null;
+                    } elseif (self::paramAcceptsValue($params[2], $cleanPrevious)) {
+                        $args[] = $cleanPrevious;
                         if (isset($params[3])) {
                             if (self::paramAcceptsValue($params[3], $cleanCtx)) {
                                 $args[] = $cleanCtx;
@@ -1709,18 +1712,18 @@ class HttpExecutor
             }
             if (class_exists(\GuzzleHttp\Exception\NetworkException::class)
                 && $e instanceof \GuzzleHttp\Exception\NetworkException) {
-                return new \GuzzleHttp\Exception\NetworkException($cleanMessage, $cleanRequest, null);
+                return new \GuzzleHttp\Exception\NetworkException($cleanMessage, $cleanRequest, $cleanPrevious);
             }
             if (method_exists(TransferException::class, 'getRequest')) {
-                return new TransferException($cleanMessage, $cleanRequest, (int) $e->getCode(), null);
+                return new TransferException($cleanMessage, $cleanRequest, (int) $e->getCode(), $cleanPrevious);
             }
         }
         if ($cls === TransferException::class) {
-            return new TransferException($cleanMessage, (int) $e->getCode(), null);
+            return new TransferException($cleanMessage, (int) $e->getCode(), $cleanPrevious);
         }
         if ($ctor === null && !$ctxChanged) {
             try {
-                return new $cls($cleanMessage, (int) $e->getCode(), null);
+                return new $cls($cleanMessage, (int) $e->getCode(), $cleanPrevious);
             } catch (\Throwable) {
                 // Fall through to base TransferException below.
             }
@@ -1736,8 +1739,8 @@ class HttpExecutor
                 if (self::paramAcceptsValue($params[1], (int) $e->getCode())) {
                     $args[] = (int) $e->getCode();
                     if (isset($params[2])) {
-                        if (self::paramAcceptsValue($params[2], null)) {
-                            $args[] = null;
+                        if (self::paramAcceptsValue($params[2], $cleanPrevious)) {
+                            $args[] = $cleanPrevious;
                             if (isset($params[3])) {
                                 if (self::paramAcceptsValue($params[3], $cleanCtx)) {
                                     $args[] = $cleanCtx;
@@ -1767,7 +1770,7 @@ class HttpExecutor
                 }
             }
         }
-        return new TransferException($cleanMessage, (int) $e->getCode(), null);
+        return new TransferException($cleanMessage, (int) $e->getCode(), $cleanPrevious);
     }
 
     /**

@@ -662,12 +662,19 @@ def _sanitize_transport_error(exc: httpx.RequestError, raw_url: str) -> httpx.Re
     except Exception:
         rebuilt = None
     if rebuilt is not None and _is_rebuilt_exception_clean(rebuilt, raw_url):
-        return rebuilt
-    if isinstance(exc, httpx.TimeoutException):
-        return httpx.TimeoutException(clean_msg, request=clean_req)
-    if isinstance(exc, httpx.TransportError):
-        return httpx.TransportError(clean_msg, request=clean_req)
-    return httpx.RequestError(clean_msg, request=clean_req)
+        result: httpx.RequestError = rebuilt
+    elif isinstance(exc, httpx.TimeoutException):
+        result = httpx.TimeoutException(clean_msg, request=clean_req)
+    elif isinstance(exc, httpx.TransportError):
+        result = httpx.TransportError(clean_msg, request=clean_req)
+    else:
+        result = httpx.RequestError(clean_msg, request=clean_req)
+    if not chain_dirty:
+        result.__cause__ = exc.__cause__
+        result.__context__ = exc.__context__
+        result.__suppress_context__ = exc.__suppress_context__
+        result = result.with_traceback(exc.__traceback__)
+    return result
 
 
 def _sanitize_generic_transport_error(exc: Exception, raw_url: str) -> Exception:
@@ -697,18 +704,25 @@ def _sanitize_generic_transport_error(exc: Exception, raw_url: str) -> Exception
     except Exception:
         rebuilt = None
     if rebuilt is not None and _is_rebuilt_exception_clean(rebuilt, raw_url):
-        return rebuilt
-    if isinstance(exc, httpx.InvalidURL):
-        return httpx.InvalidURL(clean_msg)
-    if isinstance(exc, httpx.StreamError):
-        return httpx.StreamError(clean_msg)
-    if isinstance(exc, httpx.HTTPError):
-        return httpx.HTTPError(clean_msg)
-    if isinstance(exc, OSError):
-        return OSError(clean_msg)
-    if isinstance(exc, ValueError):
-        return ValueError(clean_msg)
-    return RuntimeError(clean_msg)
+        result: Exception = rebuilt
+    elif isinstance(exc, httpx.InvalidURL):
+        result = httpx.InvalidURL(clean_msg)
+    elif isinstance(exc, httpx.StreamError):
+        result = httpx.StreamError(clean_msg)
+    elif isinstance(exc, httpx.HTTPError):
+        result = httpx.HTTPError(clean_msg)
+    elif isinstance(exc, OSError):
+        result = OSError(clean_msg)
+    elif isinstance(exc, ValueError):
+        result = ValueError(clean_msg)
+    else:
+        result = RuntimeError(clean_msg)
+    if not chain_dirty:
+        result.__cause__ = exc.__cause__
+        result.__context__ = exc.__context__
+        result.__suppress_context__ = exc.__suppress_context__
+        result = result.with_traceback(exc.__traceback__)
+    return result
 
 
 def build_url(base_url: str, path: str, query: Mapping[str, Any] | None = None) -> str:
@@ -949,7 +963,7 @@ class HttpExecutor:
         if timeout_cause is not None:
             raise OpenWATimeoutError(self._timeout or 0) from timeout_cause
         if sanitized_error is not None:
-            raise sanitized_error from None
+            raise sanitized_error
         assert res is not None
         # Treat any non-2xx as an error, including 3xx: redirects are deliberately not followed
         # (so the API key is never re-sent to the target), which makes an unfollowed 3xx unusable

@@ -1719,4 +1719,96 @@ describe('OpenWAClient', () => {
       .catch((e: unknown) => e);
     expect(caughtClean).toBe(cleanErr);
   });
+
+  it("keeps a custom fetch error's class and stack frame positions while redacting queries", async () => {
+    class FetchError extends Error {
+      constructor(message: string, options?: ErrorOptions) {
+        super(message, options);
+        this.name = 'FetchError';
+      }
+    }
+
+    // 1. Custom FetchError with clean message and Vite dev-server stack (?v= query in frame URL).
+    const viteErr = (await new OpenWAClient({
+      baseUrl: 'https://api.example.com',
+      apiKey: 'k',
+      fetch: async () => {
+        const err = new FetchError('request failed');
+        err.stack =
+          'FetchError: request failed\n    at send (http://localhost:5173/node_modules/.vite/deps/x.js?v=9f2e1a:1771:20)';
+        throw err;
+      },
+    }).sessions
+      .list()
+      .catch((e: unknown) => e)) as Error;
+    expect(viteErr).toBeInstanceOf(FetchError);
+    expect(viteErr.name).toBe('FetchError');
+    expect(viteErr.stack).toContain('x.js:1771:20)');
+    expect(viteErr.stack).not.toContain('v=9f2e1a');
+
+    // 2. Custom FetchError with URL+query in message and clean cause.
+    const cleanCause = new Error('ECONNREFUSED');
+    const queryMsgErr = (await new OpenWAClient({
+      baseUrl: 'https://api.example.com',
+      apiKey: 'k',
+      fetch: async () => {
+        const err = new FetchError('request to https://gw.example/api/sessions?limit=5 failed', {
+          cause: cleanCause,
+        });
+        err.stack =
+          'FetchError: request to https://gw.example/api/sessions?limit=5 failed\n    at x (http://localhost:5173/a.js:2:3)';
+        throw err;
+      },
+    })
+      .request({ method: 'GET', path: '/api/sessions', query: { limit: 5 } })
+      .catch((e: unknown) => e)) as Error & { cause?: unknown };
+    expect(queryMsgErr).toBeInstanceOf(FetchError);
+    expect(queryMsgErr.message).toBe('request to https://gw.example/api/sessions failed');
+    expect(queryMsgErr.message).not.toContain('limit=5');
+    expect(queryMsgErr.cause).toBe(cleanCause);
+    expect(queryMsgErr.stack).toContain('a.js:2:3)');
+
+    // 3. SpiderMonkey / JavaScriptCore frame format and V8 frame with @ in URL/fn keep :line:column.
+    const frameErr = (await new OpenWAClient({
+      baseUrl: 'https://api.example.com',
+      apiKey: 'k',
+      fetch: async () => {
+        const err = new TypeError('fetch failed');
+        err.stack = [
+          'TypeError: fetch failed',
+          '    at send (http://localhost:5173/node_modules/.vite/deps/x.js?v=9f2e1a:1771:20)',
+          '    at f@https://cdn.example/app.js?Signature=SECRET:10:5',
+          'f@https://cdn.example/sm.js?Signature=SECRET:12:8',
+        ].join('\n');
+        throw err;
+      },
+    }).sessions
+      .list()
+      .catch((e: unknown) => e)) as TypeError;
+    expect(frameErr).toBeInstanceOf(TypeError);
+    expect(frameErr.stack).toContain('x.js:1771:20)');
+    expect(frameErr.stack).toContain('at f@https://cdn.example/app.js:10:5');
+    expect(frameErr.stack).toContain('f@https://cdn.example/sm.js:12:8');
+    expect(frameErr.stack).not.toContain('SECRET');
+
+    // 4. V8 message header line ending in ?code=SECRET:4821:7730 must NOT preserve :4821:7730 as a frame position.
+    const headerTailErr = (await new OpenWAClient({
+      baseUrl: 'https://api.example.com',
+      apiKey: 'k',
+      fetch: async () => {
+        const msg = 'request to https://gw.example/api/sessions/s1/groups/join-info?code=SECRET:4821:7730';
+        const err = new FetchError(msg);
+        err.stack = `FetchError: ${msg}\n    at send (http://localhost:5173/a.js:2:3)`;
+        throw err;
+      },
+    }).sessions
+      .list()
+      .catch((e: unknown) => e)) as Error;
+    expect(headerTailErr).toBeInstanceOf(FetchError);
+    expect(headerTailErr.message).toBe('request to https://gw.example/api/sessions/s1/groups/join-info');
+    expect(headerTailErr.stack).toContain('join-info\n');
+    expect(headerTailErr.stack).toContain('a.js:2:3)');
+    expect(headerTailErr.stack).not.toContain('SECRET');
+    expect(headerTailErr.stack).not.toContain('4821:7730');
+  });
 });
