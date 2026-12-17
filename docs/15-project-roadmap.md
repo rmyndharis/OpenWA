@@ -145,8 +145,10 @@ follow the SemVer "major version zero" convention:
 > Note: `0.1.7` and `0.2.2` carried Upgrade notes, and `0.2.8` shipped one breaking change (webhook
 > `type` neutralization, #270) as a patch, all before this policy existed. Later patch releases did not hold to it either: `0.8.19`, `0.14.5` and `0.14.6`
 > carried breaking entries, and `0.23.3`, `0.23.5`, `0.23.6` and `0.23.7` carried Upgrade notes. Each
-> has its migration note in the CHANGELOG. The rule is enforced from `0.24.0`:
+> has its migration note in the CHANGELOG. The rule is enforced on CHANGELOG headings from `0.24.0`:
 > `src/common/docs-governance.spec.ts` fails a patch release whose CHANGELOG section has either.
+> `0.39.2` shipped a schema migration, boot refusals, and script and API behavior changes under Fixed;
+> those Upgrade notes are carried in `0.40.0`.
 
 ## 15.3 Phase 1: MVP (Month 1-3)
 
