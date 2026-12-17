@@ -133,7 +133,7 @@ describeQueueOn('A queued message delivery after its message changed (e2e)', () 
   }, 60000);
 
   afterAll(async () => {
-    await new Promise<void>(resolve => receiver?.close(() => resolve()));
+    if (receiver) await new Promise<void>(resolve => receiver.close(() => resolve()));
     if (prevSsrf === undefined) delete process.env.WEBHOOK_SSRF_PROTECT;
     else process.env.WEBHOOK_SSRF_PROTECT = prevSsrf;
     await webhookQueue?.close();

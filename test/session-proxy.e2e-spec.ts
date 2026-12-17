@@ -79,7 +79,7 @@ describe('Session request forwarding (e2e)', () => {
     else process.env.NODE_URL = prevNodeUrl;
     if (prevNodeId === undefined) delete process.env.NODE_ID;
     else process.env.NODE_ID = prevNodeId;
-    await new Promise<void>(resolve => owner.close(() => resolve()));
+    if (owner) await new Promise<void>(resolve => owner.close(() => resolve()));
     await app?.close();
   });
 

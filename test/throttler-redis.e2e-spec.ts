@@ -57,6 +57,7 @@ describeWithRedis('RedisThrottlerStorage against a real Redis', () => {
   afterAll(async () => {
     warn?.mockRestore();
     await storage?.onModuleDestroy();
+    if (!storage) redis?.disconnect();
   });
 
   it('arms the window TTL on the first hit', async () => {
@@ -154,6 +155,7 @@ describeWithRedis('the throttler client against a Redis that stops answering', (
     } finally {
       cleaner?.disconnect();
       await storage?.onModuleDestroy();
+      client?.disconnect();
       warn?.mockRestore();
       for (const socket of sockets) socket.destroy();
       if (proxy) await new Promise<void>(resolve => proxy.close(() => resolve()));

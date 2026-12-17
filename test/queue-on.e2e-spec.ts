@@ -241,7 +241,7 @@ describeQueueOn('Queued dispatch paths (e2e, QUEUE_ENABLED=true)', () => {
   }, 60000);
 
   afterAll(async () => {
-    await new Promise<void>(resolve => receiver?.close(() => resolve()));
+    if (receiver) await new Promise<void>(resolve => receiver.close(() => resolve()));
     if (prevSsrf === undefined) delete process.env.WEBHOOK_SSRF_PROTECT;
     else process.env.WEBHOOK_SSRF_PROTECT = prevSsrf;
     await ingressHandle?.close();
