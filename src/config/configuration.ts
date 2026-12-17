@@ -548,10 +548,9 @@ export default () => ({
     // Cap on the CONVERTED bytes (default 50 MiB, matching the inbound media cap). Transcoding can
     // inflate as well as shrink, so the output needs its own ceiling and not just the input's.
     maxOutputBytes: resolvePositiveIntEnv(process.env.MEDIA_CONVERSION_MAX_OUTPUT_BYTES, 50 * 1024 * 1024),
-    // At most this many ffmpeg processes at once (default 2). Each conversion spawns an external
-    // process and holds its input in heap; without a bound, requests inside the rate-limit window
-    // can stack processes for as long as each one runs. A short queue absorbs bursts; beyond it
-    // the endpoint answers 503 rather than piling on.
+    // At most this many ffmpeg runs at once (default 2) for the conversion endpoints, and
+    // separately for whatsapp-web.js video stickers. Each pool queues four times as many for bursts
+    // and answers 503 beyond that rather than piling processes on.
     concurrency: resolvePositiveIntEnv(process.env.MEDIA_CONVERSION_CONCURRENCY, 2),
   },
 

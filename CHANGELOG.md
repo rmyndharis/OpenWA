@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Docs: say that `MEDIA_CONVERSION_CONCURRENCY` sizes the conversion endpoints and whatsapp-web.js video stickers separately, that a full sticker queue answers 503, and that a video sticker no longer needs an ffmpeg that takes `-vsync`.
+
 ## [0.39.2] - 2026-12-16
 
 ### Added
