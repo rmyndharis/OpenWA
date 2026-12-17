@@ -62,10 +62,10 @@ describe('MessageService', () => {
   let lidMappingStore: { lidsForPhone: jest.Mock; getCached: jest.Mock };
   let mockEngine: ReturnType<typeof createMockEngine>;
 
-  // Auto-typing is on by default; disable it for the unrelated send tests so they don't incur the
-  // real setTimeout delay and don't add an extra sendChatState call. The auto-typing suite opts in.
+  // Auto-typing is ALWAYS on (anti-ban, no off switch); cap its pause at 1ms so unrelated send
+  // tests don't incur the real setTimeout delay. The auto-typing suite asserts the presence call.
   beforeEach(() => {
-    process.env.SIMULATE_TYPING = 'false';
+    process.env.SIMULATE_TYPING_MAX_MS = '1';
   });
   afterEach(() => {
     delete process.env.SIMULATE_TYPING;
@@ -134,7 +134,7 @@ describe('MessageService', () => {
 
   // ── sendText ──────────────────────────────────────────────────────
 
-  describe('auto-typing before send (SIMULATE_TYPING, on by default)', () => {
+  describe('auto-typing before send (always on, anti-ban — no off switch)', () => {
     it('sends a typing presence before the message by default', async () => {
       delete process.env.SIMULATE_TYPING; // default = on
       process.env.SIMULATE_TYPING_MAX_MS = '1'; // keep the humanising delay ~instant in tests
@@ -145,10 +145,11 @@ describe('MessageService', () => {
       expect(mockEngine.sendTextMessage).toHaveBeenCalledWith('628123456789@c.us', 'Hello');
     });
 
-    it('does not send typing presence when SIMULATE_TYPING=false', async () => {
+    it('still sends typing presence even when SIMULATE_TYPING=false (no off switch)', async () => {
       process.env.SIMULATE_TYPING = 'false';
+      process.env.SIMULATE_TYPING_MAX_MS = '1';
       await service.sendText('sess-1', { chatId: '628123456789@c.us', text: 'Hello' });
-      expect(mockEngine.sendChatState).not.toHaveBeenCalled();
+      expect(mockEngine.sendChatState).toHaveBeenCalledWith('628123456789@c.us', 'typing');
     });
   });
 

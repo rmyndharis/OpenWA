@@ -190,6 +190,8 @@ describe('BulkMessageService durable queue', () => {
       ],
     }).compile();
     service = module.get<BulkMessageService>(BulkMessageService);
+    // Lantai anti-ban 10 detik: jangan tidur sungguhan di test.
+    jest.spyOn(service as never, 'sleep').mockResolvedValue(undefined as never);
   });
 
   it('resume skips recipients already recorded as sent and sends only the remainder', async () => {

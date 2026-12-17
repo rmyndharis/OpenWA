@@ -16,11 +16,13 @@ export interface BatchDelayOptions {
 }
 
 /**
- * Lantai jeda antar pesan (ms): tidak ada jeda yang lebih pendek dari ini, apa pun permintaan
- * pemanggil. 0 = tanpa lantai (perilaku lama). Opt-in lewat env supaya pembaruan kode tidak
- * pernah memperlambat kiriman dengan sendirinya.
+ * Lantai jeda antar pesan (ms): tidak ada jeda pengiriman massal yang lebih pendek dari ini,
+ * apa pun permintaan pemanggil — perlindungan anti-ban (keputusan operator 16 Des 2026:
+ * minimal 10 detik antar pesan). Env BULK_MIN_DELAY_MS boleh MENAIKKAN lantai ini per
+ * instance, tapi tidak pernah menurunkannya di bawah HARD_MIN_DELAY_MS.
  */
-export const DEFAULT_MIN_DELAY_MS = 0;
+export const HARD_MIN_DELAY_MS = 10_000;
+export const DEFAULT_MIN_DELAY_MS = HARD_MIN_DELAY_MS;
 export const MAX_MIN_DELAY_MS = 600_000;
 
 /**
@@ -37,7 +39,13 @@ export function resolveJitterMaxMs(env: NodeJS.ProcessEnv = process.env): number
 
 export function resolveMinDelayMs(env: NodeJS.ProcessEnv = process.env): number {
   const nilai = resolveNonNegativeIntEnv(env.BULK_MIN_DELAY_MS, DEFAULT_MIN_DELAY_MS);
-  return Math.min(nilai, MAX_MIN_DELAY_MS);
+  // Lantai keras: env hanya boleh menaikkan, tidak menurunkan di bawah 10 detik.
+  return Math.max(HARD_MIN_DELAY_MS, Math.min(nilai, MAX_MIN_DELAY_MS));
+}
+
+/** Naikkan sebuah jeda yang diminta pemanggil ke lantai minimum (clamp, bukan tolak). */
+export function clampToMinDelayMs(requestedMs: number, floorMs: number = resolveMinDelayMs()): number {
+  return Math.max(requestedMs, floorMs);
 }
 
 /** True kalau rentang min/max lengkap dan valid. */

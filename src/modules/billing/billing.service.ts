@@ -13,6 +13,7 @@ import { CreatePackageDto, UpdatePackageDto, CreateOrderDto, UpdateInvoiceStatus
 import { createLogger } from '../../common/services/logger.service';
 import { isUniqueConstraintError } from '../../common/utils/unique-constraint.util';
 import { resolveSessionScope, sessionScopeVisible } from '../../common/security/session-scope';
+import { formatDateID } from '../../common/utils/format-date-id';
 
 const DEFAULT_PACKAGES: Array<Pick<BillingPackage, 'name' | 'monthlyPrice' | 'annualPrice' | 'currency'>> = [
   { name: 'Regular', monthlyPrice: 50000, annualPrice: 500000, currency: 'IDR' },
@@ -429,10 +430,16 @@ export class BillingService {
     // Invoice timestamps (Dibuat/Dibayar) are wall-clock moments - shown as WIB dates, no clock
     // time. Period boundaries are calendar days, derived in the server calendar (resolvePricing)
     // and stored as instants - rendered in UTC so a September period reads 1 - 30 September.
-    const fmtStampDate = (d: Date | null): string =>
-      d ? new Date(d).toLocaleDateString('id-ID', { timeZone: 'Asia/Jakarta' }) : '—';
+    const fmtStampDate = (d: Date | null): string => (d ? formatDateID(d) : '—');
     const fmtPeriodDate = (d: Date | null): string =>
-      d ? new Date(d).toLocaleDateString('id-ID', { timeZone: 'UTC' }) : '—';
+      d
+        ? new Date(d).toLocaleDateString('id-ID', {
+            timeZone: 'UTC',
+            day: 'numeric',
+            month: 'long',
+            year: 'numeric',
+          })
+        : '—';
     const fmtMoney = new Intl.NumberFormat('id-ID').format(invoice.amount);
     const statusLabel =
       invoice.status === InvoiceStatus.PAID

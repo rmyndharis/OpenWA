@@ -35,7 +35,7 @@ export class UpdateSessionSettingsDto {
 
   @ApiPropertyOptional({
     description:
-      'Automated response source. spreadsheet/flow/ai are reserved for the Fase 4 engines and currently no-op',
+      'Automated response source: autoreply rules, Flow triggers, or AI replies; spreadsheet is not built yet and stays silent',
     enum: ['autoreply', 'spreadsheet', 'flow', 'ai'],
     default: 'autoreply',
     example: 'autoreply',
@@ -151,7 +151,7 @@ export class SessionSettingsResponseDto {
   autoreplyScope!: AutoreplyScope;
 
   @ApiProperty({
-    description: 'Automated response source (spreadsheet/flow/ai are reserved and currently no-op)',
+    description: 'Automated response source (spreadsheet is not built yet and stays silent)',
     enum: ['autoreply', 'spreadsheet', 'flow', 'ai'],
     example: 'autoreply',
   })

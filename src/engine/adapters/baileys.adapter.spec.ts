@@ -92,6 +92,11 @@ jest.mock('@whiskeysockets/baileys', () => ({
     return fakeSock;
   }),
   useMultiFileAuthState: jest.fn().mockResolvedValue({ state: { creds: {}, keys: {} }, saveCreds }),
+  // Baileys >= 7.1: SQLite auth store is the default path (legacy folder only via migration).
+  useSqliteAuthState: jest
+    .fn()
+    .mockResolvedValue({ state: { creds: {}, keys: {} }, saveCreds, close: jest.fn() }),
+  migrateAuthState: jest.fn().mockResolvedValue({ creds: { copied: true }, counts: {}, verified: true, warnings: [] }),
   fetchLatestBaileysVersion: jest.fn().mockResolvedValue({ version: [2, 3000, 0] }),
   // Identity passthrough — the adapter wraps state.keys with this for session-store caching; tests
   // don't exercise the caching behavior itself, just need the real store object to flow through.
@@ -1155,6 +1160,39 @@ describe('BaileysAdapter location + contact + poll sends', () => {
     });
     expect(fakeSock.sendMessage).toHaveBeenCalledWith('120363000@g.us', {
       poll: { name: 'Toppings?', values: ['Cheese', 'Ham', 'Olives'], selectableCount: 0 },
+    });
+  });
+});
+
+describe('BaileysAdapter buttons prototype (Baileys >= 7.2 replyButtons)', () => {
+  beforeEach(() => {
+    fakeSock.user = { id: '628999:1@s.whatsapp.net', name: 'Me' };
+    fakeSock.resetEmitter();
+    jest.clearAllMocks();
+    fakeSock.sendMessage.mockResolvedValue({ key: { id: 'M3' }, messageTimestamp: 1700000007 });
+  });
+
+  it('sendButtonsMessage builds the exact replyButtons payload', async () => {
+    const adapter = newAdapter();
+    await adapter.initialize({});
+    fakeSock.fire('connection.update', { connection: 'open' });
+    await adapter.sendButtonsMessage('6287845640788@c.us', {
+      body: 'Tes tombol OpenWA — kelihatan nggak bos?',
+      footer: 'Beacon prototype',
+      buttons: [
+        { id: 'yes', text: 'Kelihatan' },
+        { id: 'no', text: 'Nggak kelihatan' },
+      ],
+    });
+    expect(fakeSock.sendMessage).toHaveBeenCalledWith('6287845640788@c.us', {
+      replyButtons: {
+        body: 'Tes tombol OpenWA — kelihatan nggak bos?',
+        footer: 'Beacon prototype',
+        buttons: [
+          { id: 'yes', text: 'Kelihatan' },
+          { id: 'no', text: 'Nggak kelihatan' },
+        ],
+      },
     });
   });
 });

@@ -12,6 +12,7 @@ import { renderDisconnectAlertEmail, resolveDashboardUrl, resolveLogoSrc } from 
 import { MailService } from './mail.service';
 import { AlertStateService } from './alert-state.service';
 import { ALERT_STATE_KINDS } from './entities/session-alert-state.entity';
+import { formatDateTimeID } from '../../common/utils/format-date-id';
 
 /** How long an intentional-stop mark suppresses the alert for its disconnect transition. */
 export const INTENTIONAL_MARK_TTL_MS = 5 * 60 * 1000;
@@ -212,12 +213,12 @@ export class DisconnectAlertService implements OnApplicationBootstrap, OnModuleD
     logoUrl: string | null,
   ): { subject: string; text: string; html: string } {
     const now = new Date();
-    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const timeZone = 'Asia/Jakarta';
     return renderDisconnectAlertEmail({
       sessionName: session.name,
       phone: session.phone,
       status: status === SessionStatus.FAILED ? 'failed' : 'disconnected',
-      localTime: now.toLocaleString('id-ID', { timeZone }),
+      localTime: formatDateTimeID(now),
       timeZone,
       utcTime: now
         .toISOString()

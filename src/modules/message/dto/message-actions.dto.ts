@@ -12,7 +12,9 @@ import {
   MaxLength,
   IsIn,
   IsUUID,
+  ValidateNested,
 } from 'class-validator';
+import { Type } from 'class-transformer';
 import { ToStrictBoolean, ToStrictNumber } from '../../../common/utils/strict-boolean';
 import { MESSAGE_TEXT_MAX_LENGTH } from './send-message.dto';
 
@@ -137,6 +139,51 @@ export class SendPollDto {
   @IsOptional()
   @IsBoolean()
   allowMultipleAnswers?: boolean;
+}
+
+export class SendButtonsButtonDto {
+  @ApiProperty({ description: 'Button id returned in the buttonsResponseMessage when tapped', maxLength: 100, example: 'yes' })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(100)
+  id!: string;
+
+  @ApiProperty({ description: 'Button label', maxLength: 25, example: 'Ya' })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(25)
+  text!: string;
+}
+
+export class SendButtonsDto {
+  @ApiProperty({
+    description: 'WhatsApp chat ID (phone@c.us for individual, groupId@g.us for groups)',
+    example: '628123456789@c.us',
+  })
+  @IsString()
+  @IsNotEmpty()
+  chatId!: string;
+
+  @ApiProperty({ description: 'Main text above the buttons', maxLength: 1024, example: 'Lanjut?' })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(1024)
+  body!: string;
+
+  @ApiPropertyOptional({ description: 'Small footer text under the body', maxLength: 60 })
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  footer?: string;
+
+  // Prototype cap: WhatsApp renders at most 3 classic reply buttons reliably.
+  @ApiProperty({ description: 'Quick-reply buttons (1-3)', type: [SendButtonsButtonDto] })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(3)
+  @ValidateNested({ each: true })
+  @Type(() => SendButtonsButtonDto)
+  buttons!: SendButtonsButtonDto[];
 }
 
 export class ReplyMessageDto {

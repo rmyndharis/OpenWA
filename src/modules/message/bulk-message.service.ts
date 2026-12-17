@@ -12,7 +12,7 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, IsNull, LessThan, LessThanOrEqual, Not, QueryDeepPartialEntity, Repository } from 'typeorm';
-import { createHash, randomUUID } from 'crypto';
+import { randomUUID } from 'crypto';
 import {
   MessageBatch,
   BatchStatus,
@@ -41,9 +41,11 @@ import { IWhatsAppEngine, MessageResult } from '../../engine/interfaces/whatsapp
 import { resolveNonNegativeIntEnv } from '../../config/configuration';
 import {
   BatchDelayOptions,
+  clampToMinDelayMs,
   computeMessageDelay,
   DEFAULT_JITTER_MAX_MS,
   resolveJitterMaxMs,
+  resolveMinDelayMs,
   splitWindowExtraDelayMs,
   typingDurationMs,
 } from './batch-delay';
@@ -78,6 +80,7 @@ interface BulkMessageContent {
   audio?: { url?: string; base64?: string; mimetype?: string; filename?: string; ptt?: boolean };
   document?: { url?: string; base64?: string; mimetype?: string; filename?: string };
   poll?: { name: string; choices: string[]; multipleSelect?: boolean };
+  buttons?: { body: string; footer?: string; buttons: { id: string; text: string }[] };
   pdf?: { text: string; filename?: string };
 }
 
@@ -398,22 +401,10 @@ export class BulkMessageService implements OnApplicationBootstrap, OnModuleDestr
       this.engines.require(sessionId, () => new BadRequestException(`Session '${sessionId}' is not active`));
     }
 
-    // Collapse exact duplicate entries — same chatId, type, content, and variables; first
-    // occurrence wins, order preserved. A true repeat would only re-run the engine (and the
-    // moderation gate) for an entry already covered, but distinct messages to the same chatId
-    // (a text followed by an image, say) must all be sent.
-    const seenEntries = new Set<string>();
-    const messages: SendBulkMessageDto['messages'] = [];
-    for (const message of dto.messages) {
-      // Hashed, not retained verbatim: the raw JSON of a 100-item media batch is a second copy of
-      // the whole payload (up to the body limit) held for the length of the loop.
-      const fingerprint = createHash('sha256')
-        .update(JSON.stringify([message.chatId, message.type, message.content, message.variables]))
-        .digest('base64');
-      if (seenEntries.has(fingerprint)) continue;
-      seenEntries.add(fingerprint);
-      messages.push(message);
-    }
+    // Every entry is its own send, order preserved — including exact repeats and
+    // the same chatId on several rows (Fonnte Excel: one row = one message, even
+    // when number, name, and variables happen to be identical).
+    const messages: SendBulkMessageDto['messages'] = [...dto.messages];
 
     // Bound every outbound base64 blob to the media byte cap before the whole messages array (with
     // its base64 payloads) is persisted into the batch row. Mirrors the single-send cap in
@@ -454,15 +445,24 @@ export class BulkMessageService implements OnApplicationBootstrap, OnModuleDestr
     // per batch supaya batch yang sudah masuk tidak berubah perilaku saat operator mengubah env.
     const pakaiBawaan = dto.options?.delayBetweenMessages == null;
     const scheduleWindowMinutes = dto.options?.scheduleWindowMinutes ?? 0;
+    // Lantai anti-ban: jeda di bawah minimum (10 detik, atau lebih tinggi bila operator
+    // menaikkan BULK_MIN_DELAY_MS) dinaikkan diam-diam ke lantai, bukan ditolak — batch
+    // tetap jalan, hanya tidak lebih cepat dari batas aman. Berlaku juga ujung bawah
+    // rentang acak minDelay/maxDelay.
+    const floorMs = resolveMinDelayMs();
     const options = {
-      delayBetweenMessages: pakaiBawaan ? resolveDefaultDelayMs() : dto.options!.delayBetweenMessages!,
+      delayBetweenMessages: clampToMinDelayMs(
+        pakaiBawaan ? resolveDefaultDelayMs() : dto.options!.delayBetweenMessages!,
+        floorMs,
+      ),
       randomizeDelay: dto.options?.randomizeDelay ?? true,
       stopOnError: dto.options?.stopOnError ?? false,
-      minDelay: dto.options?.minDelay,
-      maxDelay: dto.options?.maxDelay,
+      minDelay: dto.options?.minDelay == null ? undefined : clampToMinDelayMs(dto.options.minDelay, floorMs),
+      maxDelay: dto.options?.maxDelay == null ? undefined : clampToMinDelayMs(dto.options.maxDelay, floorMs),
       batchGapMs: dto.options?.batchGapMs,
       jitterMaxMs: pakaiBawaan ? resolveJitterMaxMs() : DEFAULT_JITTER_MAX_MS,
-      simulateTyping: dto.options?.simulateTyping ?? false,
+      // Typing is ALWAYS on (anti-ban): a caller-supplied simulateTyping:false is ignored.
+      simulateTyping: true,
       scheduleWindowMinutes,
     };
 
@@ -1178,14 +1178,15 @@ export class BulkMessageService implements OnApplicationBootstrap, OnModuleDestr
       // gate rewrite can grow base64 media past the cap createBatch verified on the raw input.
       this.assertContentMediaWithinCap(content);
 
-      // Fonnte-style "Typing": show the indicator before text and captioned-media sends
-      // (never for polls — a poll has no typing affordance). Best-effort via MessageService,
-      // the same presence path single sends use.
-      if (batch.options?.simulateTyping && msg.type !== 'poll') {
-        const typingText = msg.type === 'text' ? content.text : content.caption;
-        if (typingText) {
-          await this.messageService.emitTypingPresence(engine, msg.chatId, typingDurationMs(typingText.length));
-        }
+      // Fonnte-style "Typing": ALWAYS show the indicator before each send (anti-ban — no off
+      // switch; a stored simulateTyping:false on an older batch is ignored). Never for polls —
+      // a poll has no typing affordance. Media without a caption still types briefly (500ms
+      // floor). The 0.5–3s pause sits inside the >=10s inter-message delay, so it does not
+      // materially slow the batch. Best-effort via MessageService, the single-send path.
+      if (msg.type !== 'poll') {
+        const typingText =
+          msg.type === 'text' ? content.text : msg.type === 'buttons' ? content.buttons?.body : content.caption;
+        await this.messageService.emitTypingPresence(engine, msg.chatId, typingDurationMs(typingText?.length ?? 0));
       }
 
       // Engine attempts with bounded retry. The engine call is bracketed on its own so the
@@ -1471,6 +1472,7 @@ export class BulkMessageService implements OnApplicationBootstrap, OnModuleDestr
   /** Stored history body: a poll keeps its question (like the single-send poll path). */
   private pendingBodyOf(type: string, content: BulkMessageContent): string {
     if (type === 'poll' && content.poll) return `📊 ${content.poll.name}`;
+    if (type === 'buttons' && content.buttons) return content.buttons.body;
     return content.text ?? content.caption ?? '';
   }
 
@@ -1517,6 +1519,19 @@ export class BulkMessageService implements OnApplicationBootstrap, OnModuleDestr
           name: content.poll.name,
           options: content.poll.choices,
           allowMultipleAnswers: content.poll.multipleSelect === true,
+        });
+      }
+      case 'buttons': {
+        if (!content.buttons) {
+          throw new Error('Buttons content (content.buttons) is required for buttons messages');
+        }
+        if (!engine.sendButtonsMessage) {
+          throw new Error('Buttons messages are only supported on the Baileys engine');
+        }
+        return engine.sendButtonsMessage(chatId, {
+          body: content.buttons.body,
+          footer: content.buttons.footer,
+          buttons: content.buttons.buttons,
         });
       }
       case 'image':

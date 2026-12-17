@@ -64,6 +64,20 @@ describe('MailService', () => {
     });
   });
 
+  it('tunnels SMTP through the egress proxy from env when one is configured', async () => {
+    const saved = { ...process.env };
+    process.env.SMTP_PROXY_URL = 'http://proxy.example.com:3128';
+    try {
+      const result = await service.send('admin@example.com', 's', 't');
+      expect(result.ok).toBe(true);
+      expect(createTransportMock).toHaveBeenCalledWith(
+        expect.objectContaining({ proxy: 'http://proxy.example.com:3128' }),
+      );
+    } finally {
+      process.env = saved;
+    }
+  });
+
   it('sends balanced multipart with the CID logo attachment when html is given', async () => {
     const html = '<p>Halo</p><img src="cid:goffi-beacon-logo" alt="Goffi Beacon logo" />';
     const result = await service.send('admin@example.com', 's', 'Halo teks', { html });

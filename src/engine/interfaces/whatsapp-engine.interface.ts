@@ -285,6 +285,15 @@ export interface LocationInput {
   address?: string;
 }
 
+export interface ButtonsInput {
+  /** Main text above the buttons. */
+  body: string;
+  /** Optional small footer text under the body. */
+  footer?: string;
+  /** Quick-reply buttons (1-3). Tapping one sends a buttonsResponseMessage with the button id. */
+  buttons: { id: string; text: string }[];
+}
+
 export interface PollInput {
   /** Poll question / title. */
   name: string;
@@ -815,6 +824,12 @@ export interface IWhatsAppEngine {
   sendContactMessage(chatId: string, contact: ContactCard): Promise<MessageResult>;
   sendStickerMessage(chatId: string, media: MediaInput): Promise<MessageResult>;
   sendPollMessage(chatId: string, poll: PollInput): Promise<MessageResult>;
+  /**
+   * Send a quick-reply buttons message (prototype; Baileys >= 7.2 only). Optional because not every
+   * engine can render it — callers must check presence and fail cleanly when unsupported. Phone
+   * rendering is not guaranteed by WhatsApp for non-business senders (iOS may disable the buttons).
+   */
+  sendButtonsMessage?(chatId: string, input: ButtonsInput): Promise<MessageResult>;
 
   // Reply & Forward
   replyToMessage(chatId: string, quotedMsgId: string, text: string): Promise<MessageResult>;

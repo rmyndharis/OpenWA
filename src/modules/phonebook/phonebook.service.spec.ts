@@ -274,6 +274,30 @@ describe('PhonebookService', () => {
       expect(data[0].variables).toEqual({ var1: 'Bandung' });
     });
 
+    it('parseContactsFile returns send targets without saving any contact (group-less Excel send)', async () => {
+      const ExcelJS = (await import('exceljs')).default;
+      const workbook = new ExcelJS.Workbook();
+      const sheet = workbook.addWorksheet('Contacts');
+      sheet.addRow(['Name', 'Phone', 'Variable', 'Variable']);
+      sheet.addRow(['Budi', '081234567890', 'INV-001', 'Rp150.000']);
+      sheet.addRow(['Budi Lagi', '+6281234567890', 'INV-002', 'Rp200.000']);
+      sheet.addRow(['Rusak', 'bukan-nomor', 'X', 'Y']);
+      const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
+
+      const result = await service.parseContactsFile({ buffer, originalname: 'contacts.xlsx' });
+      // Same number on two rows = two send targets (Fonnte per-row send), order kept.
+      expect(result.targets).toEqual([
+        { phone: '6281234567890', name: 'Budi', variables: { var1: 'INV-001', var2: 'Rp150.000' } },
+        { phone: '6281234567890', name: 'Budi Lagi', variables: { var1: 'INV-002', var2: 'Rp200.000' } },
+      ]);
+      expect(result.errors).toHaveLength(1);
+      expect(result.errors[0].phone).toBe('bukan-nomor');
+      // Nothing persisted: the phonebook stays empty for this owner.
+      const { data, total } = await service.listContacts(ownerA);
+      expect(total).toBe(0);
+      expect(data).toEqual([]);
+    });
+
     it('the XLSX import template round-trips through file import', async () => {
       const template = await service.importTemplateXlsx();
       const result = await service.importContactsFile(ownerA, { buffer: template, originalname: 'template.xlsx' });

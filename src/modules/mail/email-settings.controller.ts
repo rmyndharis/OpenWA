@@ -15,6 +15,7 @@ import {
   TestEmailResponseDto,
   UpdateEmailSettingsDto,
 } from './dto/email-settings.dto';
+import { formatDateTimeID } from '../../common/utils/format-date-id';
 
 /**
  * SMTP sys_pref endpoints. Deployment-wide configuration (no session dimension), so
@@ -171,7 +172,7 @@ export class EmailSettingsController {
   async test(@Body() dto: TestEmailDto, @Req() req: Request): Promise<TestEmailResponseDto> {
     const settings = await this.emailSettingsService.getEffective();
     const rendered = renderTestEmail({
-      sentAtIso: new Date().toISOString(),
+      sentAtDisplay: formatDateTimeID(new Date()),
       dashboardUrl: resolveDashboardUrl(),
       logoSrc: resolveLogoSrc({ logoUrl: settings.logoUrl }),
     });

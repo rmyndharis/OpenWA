@@ -56,6 +56,7 @@ import {
   SendLocationDto,
   SendContactDto,
   SendPollDto,
+  SendButtonsDto,
   ReplyMessageDto,
   ForwardMessageDto,
   ReactMessageDto,
@@ -916,6 +917,33 @@ export class MessageController {
   })
   async sendPoll(@Param('sessionId') sessionId: string, @Body() dto: SendPollDto): Promise<MessageResponseDto> {
     return this.messageService.sendPoll(sessionId, dto);
+  }
+
+  @Post('send-buttons')
+  @RequireRole(ApiKeyRole.OPERATOR)
+  @ApiOperation({
+    summary: 'Send a quick-reply buttons message (prototype, Baileys engine only)',
+    description:
+      'Sends a buttonsMessage with 1-3 quick-reply buttons (Baileys >= 7.2). PROTOTYPE: WhatsApp does not guarantee phone rendering for non-business senders — iOS may disable the buttons and some clients show only the body text. A 201 means accepted for sending, not rendered. Tapping a button replies with a buttonsResponseMessage carrying the button id.',
+  })
+  @ApiParam({ name: 'sessionId', description: 'Session ID', example: 'my-session' })
+  @ApiResponse({ status: 201, description: 'Buttons message sent', type: MessageResponseDto })
+  @ApiResponse({
+    status: 400,
+    description: 'Validation failed, session not active, engine does not support buttons, or blocked by a plugin',
+    type: ApiErrorResponseDto,
+  })
+  @ApiResponse({
+    status: 401,
+    description: 'API key missing/invalid, or the key is not authorized for this session',
+    type: ApiErrorResponseDto,
+  })
+  @ApiResponse({ status: 403, description: 'API key role below OPERATOR', type: ApiErrorResponseDto })
+  async sendButtons(
+    @Param('sessionId') sessionId: string,
+    @Body() dto: SendButtonsDto,
+  ): Promise<MessageResponseDto> {
+    return this.messageService.sendButtons(sessionId, dto);
   }
 
   @ApiBody({

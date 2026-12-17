@@ -95,6 +95,50 @@ class BulkPollDto {
   multipleSelect?: boolean;
 }
 
+class BulkButtonDto {
+  @ApiProperty({ description: 'Button id returned when tapped', maxLength: 100, example: 'yes' })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(100)
+  id!: string;
+
+  @ApiProperty({
+    description: 'Button label. Supports template variables ({{key}}) from the message `variables` map.',
+    maxLength: 25,
+    example: 'Ya, lanjut',
+  })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(25)
+  text!: string;
+}
+
+class BulkButtonsDto {
+  @ApiProperty({
+    description: 'Main text above the buttons. Supports template variables ({{key}}).',
+    maxLength: 1024,
+    example: 'Halo {{name}}, lanjut?',
+  })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(1024)
+  body!: string;
+
+  @ApiPropertyOptional({ description: 'Small footer text. Supports template variables ({{key}}).', maxLength: 60 })
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  footer?: string;
+
+  @ApiProperty({ description: 'Quick-reply buttons (1-3, Baileys engine only)', type: [BulkButtonDto] })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(3)
+  @ValidateNested({ each: true })
+  @Type(() => BulkButtonDto)
+  buttons!: BulkButtonDto[];
+}
+
 class BulkPdfDto {
   @ApiProperty({
     description:
@@ -168,6 +212,12 @@ class BulkMessageContentDto {
   @Type(() => BulkPollDto)
   poll?: BulkPollDto;
 
+  @ApiPropertyOptional({ description: 'Buttons content (type buttons, Baileys engine only)', type: BulkButtonsDto })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => BulkButtonsDto)
+  buttons?: BulkButtonsDto;
+
   @ApiPropertyOptional({
     description: 'Generate a PDF from text and send it as the document (type document, Fonnte ImakePDF)',
     type: BulkPdfDto,
@@ -185,11 +235,11 @@ class BulkMessageItemDto {
 
   @ApiProperty({
     description: 'Message type — selects which content field is sent',
-    enum: ['text', 'image', 'video', 'audio', 'document', 'poll'],
+    enum: ['text', 'image', 'video', 'audio', 'document', 'poll', 'buttons'],
     example: 'text',
   })
-  @IsIn(['text', 'image', 'video', 'audio', 'document', 'poll'])
-  type!: 'text' | 'image' | 'video' | 'audio' | 'document' | 'poll';
+  @IsIn(['text', 'image', 'video', 'audio', 'document', 'poll', 'buttons'])
+  type!: 'text' | 'image' | 'video' | 'audio' | 'document' | 'poll' | 'buttons';
 
   @ApiProperty({
     description:
@@ -304,9 +354,9 @@ class BulkMessageOptionsDto {
   scheduleWindowMinutes?: number;
 
   @ApiPropertyOptional({
-    description: 'Fonnte "Typing": show a typing indicator before each text/captioned-media send',
-    default: false,
-    example: false,
+    description: 'Fonnte "Typing": typing indicator before each send. ALWAYS on (anti-ban) — false is ignored',
+    default: true,
+    example: true,
   })
   @ToStrictBoolean()
   @IsOptional()

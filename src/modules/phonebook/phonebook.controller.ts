@@ -30,6 +30,7 @@ import {
   PhonebookContactResponseDto,
   PhonebookContactListResponseDto,
   PhonebookCreateContactsResultDto,
+  PhonebookParseContactsResultDto,
   PhonebookWhatsAppImportResultDto,
 } from './dto/phonebook.dto';
 import { CurrentApiKey, RequireRole } from '../auth/decorators/auth.decorators';
@@ -386,6 +387,69 @@ export class PhonebookController {
         groupId: dto.groupId ?? queryGroupId,
         countryCode: dto.countryCode ?? queryCountryCode,
       },
+    );
+  }
+
+  @Post('contacts/parse')
+  @RequireRole(ApiKeyRole.OPERATOR)
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_IMPORT_BYTES } }))
+  @ApiConsumes('multipart/form-data')
+  @ApiOperation({
+    summary: 'Parse an XLSX/CSV file into send targets without saving contacts (group-less Excel send)',
+    description:
+      'Same file formats as contacts/import, but nothing is stored: the response carries the normalized ' +
+      'targets (phone, name, variables) so the caller can send straight to the numbers in the file, ' +
+      'Fonnte-style, without a phonebook group. Invalid rows return as per-row errors.',
+  })
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['file'],
+      properties: {
+        file: {
+          type: 'string',
+          format: 'binary',
+          description: 'XLSX or CSV file (max 5 MiB), same layouts as contacts/import.',
+        },
+        countryCode: {
+          type: 'string',
+          description: 'Country code for numbers without one (default 62; or pass ?countryCode=)',
+          example: '62',
+        },
+      },
+      example: { file: '(binary XLSX/CSV upload)', countryCode: '62' },
+    },
+  })
+  @ApiQuery({
+    name: 'countryCode',
+    required: false,
+    description: 'Country code for numbers without one (default 62; alternative to the multipart field)',
+    example: '62',
+  })
+  @ApiResponse({ status: 201, description: 'Parsed targets and per-row errors', type: PhonebookParseContactsResultDto })
+  @ApiResponse({
+    status: 400,
+    description: 'No file uploaded, no contact rows, or an XLSX-claiming file is not a valid XLSX',
+    type: ApiErrorResponseDto,
+  })
+  @ApiResponse({ status: 401, description: 'API key missing or invalid', type: ApiErrorResponseDto })
+  @ApiResponse({ status: 403, description: 'API key role below OPERATOR', type: ApiErrorResponseDto })
+  @ApiResponse({
+    status: 413,
+    description: 'The uploaded file exceeds the 5 MiB import limit',
+    type: ApiErrorResponseDto,
+  })
+  async parseContacts(
+    @UploadedFile() file: { buffer?: Buffer; originalname?: string; mimetype?: string } | undefined,
+    @Body() dto: ImportPhonebookContactsDto,
+    @Query('countryCode') queryCountryCode?: string,
+  ): Promise<PhonebookParseContactsResultDto> {
+    if (!file?.buffer) {
+      throw new BadRequestException('A CSV or XLSX file is required (multipart field "file")');
+    }
+    return this.phonebookService.parseContactsFile(
+      { buffer: file.buffer, originalname: file.originalname, mimetype: file.mimetype },
+      { countryCode: dto.countryCode ?? queryCountryCode },
     );
   }
 

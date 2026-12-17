@@ -87,7 +87,7 @@ export interface FailureRateAlertEmailInput {
 }
 
 export interface TestEmailInput {
-  sentAtIso: string;
+  sentAtDisplay: string;
   dashboardUrl?: string | null;
   /** Full img src for the header logo: `cid:…` (inline attachment) or an https URL (hosted). */
   logoSrc?: string | null;
@@ -384,7 +384,7 @@ export function renderTestEmail(input: TestEmailInput): RenderedEmail {
   const subject = `[${BRAND_NAME}] Email tes`;
   const rows: Array<[string, string]> = [
     ['Status', 'Pengaturan email berfungsi'],
-    ['Waktu pengiriman', input.sentAtIso],
+    ['Waktu pengiriman', input.sentAtDisplay],
   ];
   const bodyHtml = [
     paragraph(
@@ -412,7 +412,7 @@ export function renderTestEmail(input: TestEmailInput): RenderedEmail {
     '',
     'Jika Anda menerima email ini, pengaturan SMTP sudah benar dan alert sesi terputus dapat dikirim.',
     '',
-    `Waktu pengiriman: ${input.sentAtIso}`,
+    `Waktu pengiriman: ${input.sentAtDisplay}`,
     ...(input.dashboardUrl ? ['', `Buka dashboard: ${input.dashboardUrl}`] : []),
     '',
     `Email ini dikirim otomatis oleh ${BRAND_NAME}. Mohon tidak dibalas.`,

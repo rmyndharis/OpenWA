@@ -33,6 +33,17 @@ export interface CreateContactsResult {
   errors: Array<{ phone: string; reason: string }>;
 }
 
+export interface ParsedImportTarget {
+  phone: string;
+  name?: string;
+  variables?: Record<string, string>;
+}
+
+export interface ParseContactsFileResult {
+  targets: ParsedImportTarget[];
+  errors: Array<{ phone: string; reason: string }>;
+}
+
 export interface WhatsAppImportResult {
   created: number;
   /** Duplicates (same normalized phone, never overwritten) plus contacts without a dialable number. */
@@ -451,6 +462,61 @@ export class PhonebookService {
     );
     result.errors = [...parsed.errors, ...result.errors];
     return result;
+  }
+
+  /**
+   * Parse an uploaded spreadsheet/CSV into send targets WITHOUT saving any
+   * contact — the Send page's group-less Excel path (Fonnte sends straight to
+   * the numbers in the file; a phonebook group is only needed when the user
+   * wants the contacts stored). Same row parsing + phone normalization as the
+   * storing import; invalid rows come back as per-row errors. Every valid row
+   * is its own send target (Fonnte): the same number on two rows with different
+   * name/variables sends twice, row order preserved.
+   */
+  async parseContactsFile(
+    file: { buffer: Buffer; originalname?: string; mimetype?: string },
+    options: { countryCode?: string } = {},
+  ): Promise<ParseContactsFileResult> {
+    const claimsXlsx =
+      /\.xlsx$/i.test(file.originalname ?? '') ||
+      file.mimetype === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    let rows: Array<{ name: string; phone: string; variables: Record<string, string> }>;
+    let errors: Array<{ phone: string; reason: string }> = [];
+    if (!isXlsxBuffer(file.buffer)) {
+      if (claimsXlsx) {
+        throw new BadRequestException('Uploaded file claims to be XLSX but is not a valid XLSX (zip) file');
+      }
+      rows = parseContactRows(file.buffer.toString('utf8'));
+    } else {
+      let parsed: Awaited<ReturnType<typeof parseXlsxContactRows>>;
+      try {
+        parsed = await parseXlsxContactRows(file.buffer);
+      } catch (err) {
+        throw new BadRequestException(err instanceof Error ? err.message : String(err));
+      }
+      rows = parsed.rows;
+      errors = [...parsed.errors];
+    }
+    if (rows.length === 0 && errors.length === 0) {
+      throw new BadRequestException('No contact rows found in the uploaded file');
+    }
+    const targets: ParsedImportTarget[] = [];
+    for (const row of rows) {
+      let phone: string;
+      try {
+        phone = normalizePhone(row.phone, options.countryCode ?? DEFAULT_COUNTRY_CODE);
+      } catch (err) {
+        errors.push({ phone: row.phone, reason: err instanceof Error ? err.message : String(err) });
+        continue;
+      }
+      const variables = sanitizeVariables(row.variables);
+      targets.push({
+        phone,
+        ...(row.name?.trim() ? { name: row.name.trim() } : {}),
+        ...(Object.keys(variables).length > 0 ? { variables } : {}),
+      });
+    }
+    return { targets, errors };
   }
 
   /**

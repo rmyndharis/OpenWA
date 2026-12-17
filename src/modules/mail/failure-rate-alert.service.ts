@@ -12,6 +12,7 @@ import { EmailSettingsService } from './email-settings.service';
 import { renderFailureRateAlertEmail, resolveDashboardUrl, resolveLogoSrc } from './email-template';
 import { ALERT_STATE_KINDS } from './entities/session-alert-state.entity';
 import { MailService } from './mail.service';
+import { formatDateTimeID } from '../../common/utils/format-date-id';
 
 /** How often the failure rate is evaluated. */
 export const FAILURE_RATE_TICK_MS = 60_000;
@@ -154,7 +155,7 @@ export class FailureRateAlertService implements OnApplicationBootstrap, OnModule
     // Stamp at attempt time (persisted): a broken SMTP server must not retry every tick.
     await this.alertState?.stampAlert(rate.sessionId, ALERT_STATE_KINDS.FAILURE_RATE_COOLDOWN, now);
 
-    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const timeZone = 'Asia/Jakarta';
     const { subject, text, html } = renderFailureRateAlertEmail({
       sessionName: session.name,
       phone: session.phone,
@@ -163,7 +164,7 @@ export class FailureRateAlertService implements OnApplicationBootstrap, OnModule
       failed: rate.failed,
       attempts: rate.attempts,
       windowMinutes: settings.failureAlertWindowMinutes,
-      localTime: now.toLocaleString('id-ID', { timeZone }),
+      localTime: formatDateTimeID(now),
       timeZone,
       utcTime: now
         .toISOString()

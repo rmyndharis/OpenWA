@@ -143,8 +143,8 @@ export class MessageService {
       type: 'text',
     });
 
-    // Opt-in humanising "typing…" pause before the actual send (anti-automation signal).
-    await this.simulateTypingIfEnabled(engine, finalDto.chatId, finalDto.text);
+    // Humanising "typing…" pause before the actual send — always on (anti-ban).
+    await this.simulateTyping(engine, finalDto.chatId, finalDto.text);
 
     let result: MessageResult;
     try {
@@ -731,6 +731,35 @@ export class MessageService {
     return this.persistSentState(message, result);
   }
 
+  async sendButtons(
+    sessionId: string,
+    dto: { chatId: string; body: string; footer?: string; buttons: { id: string; text: string }[] },
+  ): Promise<MessageResponseDto> {
+    const finalDto = await this.applySendingGate(sessionId, 'buttons', dto);
+    const engine = this.getEngine(sessionId);
+    if (!engine.sendButtonsMessage) {
+      throw new BadRequestException('Buttons messages are only supported on the Baileys engine');
+    }
+    const message = await this.saveOutgoingMessage(sessionId, {
+      chatId: finalDto.chatId,
+      body: finalDto.body,
+      type: 'buttons',
+    });
+    // Typing presence before button sends too — always on (anti-ban).
+    await this.simulateTyping(engine, finalDto.chatId, finalDto.body);
+    let result: MessageResult;
+    try {
+      result = await engine.sendButtonsMessage(finalDto.chatId, {
+        body: finalDto.body,
+        footer: finalDto.footer,
+        buttons: finalDto.buttons,
+      });
+    } catch (error) {
+      return this.failSend(sessionId, 'buttons', message, finalDto, error);
+    }
+    return this.persistSentState(message, result);
+  }
+
   async sendSticker(sessionId: string, dto: SendMediaMessageDto): Promise<MessageResponseDto> {
     this.assertValidChatId(dto.chatId);
     const finalDto = await this.applySendingGate(sessionId, 'sticker', dto);
@@ -1204,14 +1233,13 @@ export class MessageService {
   /**
    * Humanising delay: show the engine's typing indicator and pause for a length-scaled, jittered
    * interval before the real send, so automated single sends don't look instantaneous (anti-ban).
-   * ON by default — set `SIMULATE_TYPING=false` to disable. Engine-agnostic (goes through
+   * ALWAYS ON (anti-ban) — there is no off switch: `SIMULATE_TYPING=false` is ignored. Engine-agnostic (goes through
    * `sendChatState`) and strictly best-effort — it never throws and never blocks the send if presence
    * fails or the engine has no presence concept. `SIMULATE_TYPING_MAX_MS` (default 5000) caps the pause.
    * Note: this covers single sends only; bulk sends use their own `delayBetweenMessages` throttle.
    */
-  private async simulateTypingIfEnabled(engine: IWhatsAppEngine, chatId: string, text: string): Promise<void> {
-    const { simulateTyping, simulateTypingMaxMs } = resolveFeatureFlags(this.configService);
-    if (!simulateTyping) return;
+  private async simulateTyping(engine: IWhatsAppEngine, chatId: string, text: string): Promise<void> {
+    const { simulateTypingMaxMs } = resolveFeatureFlags(this.configService);
     const maxMs = simulateTypingMaxMs;
     const planned = Math.min(maxMs, 500 + text.length * 45);
     const jittered = Math.round(planned * (0.85 + Math.random() * 0.3)); // ±15% so it isn't metronomic
@@ -1221,7 +1249,7 @@ export class MessageService {
   /**
    * Show the typing indicator for `durationMs`, then return so the caller can send. The one
    * presence path both single sends (flag-driven, above) and bulk sends (per-batch
-   * `simulateTyping` option) route through. Strictly best-effort: a presence failure is logged
+   * always-on typing) route through. Strictly best-effort: a presence failure is logged
    * and swallowed, never blocking the send that follows.
    */
   async emitTypingPresence(engine: IWhatsAppEngine, chatId: string, durationMs: number): Promise<void> {

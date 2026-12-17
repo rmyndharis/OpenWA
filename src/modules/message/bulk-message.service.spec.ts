@@ -300,6 +300,7 @@ describe('BulkMessageService.processBatch', () => {
     saveOutgoingMessage: jest.Mock;
     persistSentState: jest.Mock;
     saveFailedMessage: jest.Mock;
+    emitTypingPresence: jest.Mock;
   };
   let engine: {
     sendTextMessage: jest.Mock;
@@ -344,6 +345,7 @@ describe('BulkMessageService.processBatch', () => {
       }),
       persistSentState: jest.fn().mockResolvedValue({ messageId: 'wa1', timestamp: 111 }),
       saveFailedMessage: jest.fn().mockResolvedValue(undefined),
+      emitTypingPresence: jest.fn().mockResolvedValue(undefined),
     };
     hookManager = {
       execute: jest.fn().mockImplementation((_e: string, data: unknown) => Promise.resolve({ continue: true, data })),
@@ -375,6 +377,8 @@ describe('BulkMessageService.processBatch', () => {
       ],
     }).compile();
     service = module.get<BulkMessageService>(BulkMessageService);
+    // Lantai anti-ban 10 detik: jangan tidur sungguhan di test.
+    jest.spyOn(service as never, 'sleep').mockResolvedValue(undefined as never);
   });
 
   const runProcessBatch = (): Promise<void> =>
@@ -932,7 +936,7 @@ describe('BulkMessageService.createBatch base64 media cap', () => {
   let service: BulkMessageService;
   let repo: { findOne: jest.Mock; save: jest.Mock; create: jest.Mock; update: jest.Mock };
   let engines: EngineRegistry;
-  let messageService: { saveOutgoingMessage: jest.Mock };
+  let messageService: { saveOutgoingMessage: jest.Mock; emitTypingPresence: jest.Mock };
 
   beforeEach(async () => {
     repo = {
@@ -945,7 +949,10 @@ describe('BulkMessageService.createBatch base64 media cap', () => {
     // These suites exercise batch bookkeeping across several session ids, so every session is
     // "started" here; the engine itself is never called.
     for (const id of ['s1', 's2']) engines.set(id, {} as IWhatsAppEngine);
-    messageService = { saveOutgoingMessage: jest.fn().mockResolvedValue(undefined) };
+    messageService = {
+      saveOutgoingMessage: jest.fn().mockResolvedValue(undefined),
+      emitTypingPresence: jest.fn().mockResolvedValue(undefined),
+    };
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         BulkMessageService,
@@ -972,6 +979,8 @@ describe('BulkMessageService.createBatch base64 media cap', () => {
       ],
     }).compile();
     service = module.get<BulkMessageService>(BulkMessageService);
+    // Lantai anti-ban 10 detik: jangan tidur sungguhan di test.
+    jest.spyOn(service as never, 'sleep').mockResolvedValue(undefined as never);
   });
 
   it('rejects a message whose base64 media exceeds the cap, before persisting the batch', async () => {
@@ -1061,21 +1070,20 @@ describe('BulkMessageService.createBatch base64 media cap', () => {
     expect(repo.findOne).toHaveBeenCalledWith({ where: { batchId: 'dup', sessionId: 's2' } });
   });
 
-  it('collapses exact duplicate entries before persisting (first occurrence wins, order preserved)', async () => {
+  it('keeps exact duplicate entries (one row = one send, order preserved)', async () => {
     const dto = {
       messages: [
         { chatId: 'a@c.us', type: 'text' as const, content: { text: 'first' } },
         { chatId: 'b@c.us', type: 'text' as const, content: { text: 'second' } },
-        { chatId: 'a@c.us', type: 'text' as const, content: { text: 'first' } }, // exact duplicate — dropped
+        { chatId: 'a@c.us', type: 'text' as const, content: { text: 'first' } }, // exact repeat — still its own send
       ],
     } as unknown as SendBulkMessageDto;
 
     const batch = await service.createBatch('s1', dto);
 
-    expect(batch.messages.map(m => m.chatId)).toEqual(['a@c.us', 'b@c.us']);
-    expect(batch.messages[0].content).toEqual({ text: 'first' }); // the first entry wins
-    expect(batch.progress.total).toBe(2);
-    expect(batch.progress.pending).toBe(2);
+    expect(batch.messages.map(m => m.chatId)).toEqual(['a@c.us', 'b@c.us', 'a@c.us']);
+    expect(batch.progress.total).toBe(3);
+    expect(batch.progress.pending).toBe(3);
   });
 
   it('keeps distinct messages to the same chatId (different type/content/variables are not duplicates)', async () => {
@@ -1094,14 +1102,14 @@ describe('BulkMessageService.createBatch base64 media cap', () => {
     expect(batch.progress.pending).toBe(3);
   });
 
-  it('runs the engine once per exact duplicate entry across the full create→process path', async () => {
+  it('runs the engine for every entry, exact repeats included, across the full create→process path', async () => {
     const engine = { sendTextMessage: jest.fn().mockResolvedValue({ id: 'wa', timestamp: 1 }) };
     engines.set('s1', engine as unknown as IWhatsAppEngine);
     const dto = {
       messages: [
         { chatId: 'a@c.us', type: 'text' as const, content: { text: 'first' } },
         { chatId: 'b@c.us', type: 'text' as const, content: { text: 'second' } },
-        { chatId: 'a@c.us', type: 'text' as const, content: { text: 'first' } }, // exact duplicate — dropped
+        { chatId: 'a@c.us', type: 'text' as const, content: { text: 'first' } }, // exact repeat — sent again
       ],
       options: { delayBetweenMessages: 0, randomizeDelay: false, stopOnError: false },
     } as unknown as SendBulkMessageDto;
@@ -1112,9 +1120,10 @@ describe('BulkMessageService.createBatch base64 media cap', () => {
     repo.findOne.mockResolvedValue(batch);
     await (service as unknown as { processBatch: (id: string) => Promise<void> }).processBatch(batch.id);
 
-    expect(engine.sendTextMessage).toHaveBeenCalledTimes(2);
+    expect(engine.sendTextMessage).toHaveBeenCalledTimes(3);
     expect(engine.sendTextMessage).toHaveBeenNthCalledWith(1, 'a@c.us', 'first');
     expect(engine.sendTextMessage).toHaveBeenNthCalledWith(2, 'b@c.us', 'second');
+    expect(engine.sendTextMessage).toHaveBeenNthCalledWith(3, 'a@c.us', 'first');
   });
 
   it('sends every distinct message to the same chatId across the full create→process path', async () => {
@@ -1213,6 +1222,8 @@ describe('BulkMessageService scheduled sends (Fonnte parity)', () => {
       ],
     }).compile();
     service = module.get<BulkMessageService>(BulkMessageService);
+    // Lantai anti-ban 10 detik: jangan tidur sungguhan di test.
+    jest.spyOn(service as never, 'sleep').mockResolvedValue(undefined as never);
   });
 
   const runProcessBatch = (id = 'b1'): Promise<void> =>
@@ -1393,6 +1404,59 @@ describe('BulkMessageService scheduled sends (Fonnte parity)', () => {
     );
   });
 
+  it('sends a buttons item via sendButtonsMessage with variables substituted in body/footer/labels', async () => {
+    const batch = {
+      id: 'b1',
+      batchId: 'bx',
+      sessionId: 's1',
+      status: BatchStatus.PENDING,
+      currentIndex: 0,
+      messages: [
+        {
+          chatId: 'c0@c.us',
+          type: 'buttons',
+          content: {
+            buttons: {
+              body: 'Halo {{name}}, paket {{var1}} siap. Lanjut?',
+              footer: '— {{var2}}',
+              buttons: [
+                { id: 'yes', text: 'Ya {{name}}' },
+                { id: 'no', text: 'Tidak' },
+              ],
+            },
+          },
+          variables: { name: 'Budi', var1: 'A', var2: 'Tim' },
+        },
+      ],
+      options: { delayBetweenMessages: 0, randomizeDelay: false, stopOnError: false },
+      progress: { total: 1, sent: 0, failed: 0, pending: 1, cancelled: 0 },
+      results: [],
+    } as unknown as MessageBatch;
+    repo.findOne.mockResolvedValue(batch);
+    (engine as unknown as { sendButtonsMessage: jest.Mock }).sendButtonsMessage = jest
+      .fn()
+      .mockResolvedValue({ id: 'wa-b', timestamp: 1 });
+
+    await runProcessBatch();
+
+    expect((engine as unknown as { sendButtonsMessage: jest.Mock }).sendButtonsMessage).toHaveBeenCalledWith(
+      'c0@c.us',
+      {
+        body: 'Halo Budi, paket A siap. Lanjut?',
+        footer: '— Tim',
+        buttons: [
+          { id: 'yes', text: 'Ya Budi' },
+          { id: 'no', text: 'Tidak' },
+        ],
+      },
+    );
+    expect(batch.progress.sent).toBe(1);
+    expect(messageService.saveOutgoingMessage).toHaveBeenCalledWith(
+      's1',
+      expect.objectContaining({ type: 'buttons', body: 'Halo Budi, paket A siap. Lanjut?' }),
+    );
+  });
+
   it('renders a PDF document item in memory (ImakePDF) with variables substituted', async () => {
     const batch = {
       id: 'b1',
@@ -1428,7 +1492,7 @@ describe('BulkMessageService scheduled sends (Fonnte parity)', () => {
     expect(batch.progress.sent).toBe(1);
   });
 
-  it('simulateTyping emits a typing presence before text sends, never for polls', async () => {
+  it('typing is ALWAYS on: emits presence before sends even when stored simulateTyping is false, never for polls', async () => {
     const batch = {
       id: 'b1',
       batchId: 'bx',
@@ -1441,7 +1505,7 @@ describe('BulkMessageService scheduled sends (Fonnte parity)', () => {
         { chatId: 'c2@c.us', type: 'image', content: { image: { url: 'https://example.com/a.jpg' }, caption: 'cap' } },
         { chatId: 'c3@c.us', type: 'image', content: { image: { url: 'https://example.com/b.jpg' } } },
       ],
-      options: { delayBetweenMessages: 0, randomizeDelay: false, stopOnError: false, simulateTyping: true },
+      options: { delayBetweenMessages: 0, randomizeDelay: false, stopOnError: false, simulateTyping: false },
       progress: { total: 4, sent: 0, failed: 0, pending: 4, cancelled: 0 },
       results: [],
     } as unknown as MessageBatch;
@@ -1452,11 +1516,12 @@ describe('BulkMessageService scheduled sends (Fonnte parity)', () => {
 
     await runProcessBatch();
 
-    // Text (40 chars → 1200 ms) and the captioned image (3 chars → 500 ms floor) type; the
-    // poll and the caption-less image do not.
-    expect(messageService.emitTypingPresence).toHaveBeenCalledTimes(2);
+    // Text (40 chars → 1200 ms), the captioned image (3 chars → 500 ms floor) and the
+    // caption-less image (500 ms floor) all type despite simulateTyping:false; the poll does not.
+    expect(messageService.emitTypingPresence).toHaveBeenCalledTimes(3);
     expect(messageService.emitTypingPresence).toHaveBeenNthCalledWith(1, engine, 'c0@c.us', 1200);
     expect(messageService.emitTypingPresence).toHaveBeenNthCalledWith(2, engine, 'c2@c.us', 500);
+    expect(messageService.emitTypingPresence).toHaveBeenNthCalledWith(3, engine, 'c3@c.us', 500);
   });
 
   it('split window spreads sends across the window on top of normal pacing', async () => {
@@ -1483,9 +1548,12 @@ describe('BulkMessageService scheduled sends (Fonnte parity)', () => {
     await runProcessBatch();
 
     expect(sentAt).toHaveLength(3);
-    // Each gap carries ~60 ms of split spreading (loose bounds for timer jitter).
-    expect(sentAt[1] - sentAt[0]).toBeGreaterThanOrEqual(40);
-    expect(sentAt[2] - sentAt[1]).toBeGreaterThanOrEqual(40);
-    expect(sentAt[2] - sentAt[0]).toBeLessThan(2000);
+    // Sleep di-stub: jeda yang diminta = lantai anti-ban 10 detik + ~60 ms ekstra split.
+    const sleeps = (service as unknown as { sleep: jest.Mock }).sleep.mock.calls.map(c => c[0] as number);
+    expect(sleeps).toHaveLength(2);
+    for (const ms of sleeps) {
+      expect(ms).toBeGreaterThanOrEqual(10_000);
+      expect(ms).toBeLessThan(10_200);
+    }
   });
 });

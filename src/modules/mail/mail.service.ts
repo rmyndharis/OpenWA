@@ -69,10 +69,18 @@ export class MailService {
     }
 
     try {
+      // Some deployments can only reach the internet through an HTTP CONNECT
+      // egress proxy (direct TCP to the SMTP port is blackholed, surfacing as
+      // nodemailer's "Greeting never received"). Nodemailer tunnels SMTP over
+      // an http(s) proxy natively when given `proxy`; honour the standard
+      // proxy env vars, with SMTP_PROXY_URL as an explicit override. Unset
+      // (the normal self-hosted case) keeps the direct connection.
+      const proxy = process.env.SMTP_PROXY_URL || process.env.HTTPS_PROXY || process.env.https_proxy || undefined;
       const transport = nodemailer.createTransport({
         host: settings.host,
         port: settings.port,
         secure: settings.secure,
+        ...(proxy ? { proxy } : {}),
         auth: settings.username ? { user: settings.username, pass: settings.password ?? '' } : undefined,
         connectionTimeout: 10_000,
         greetingTimeout: 10_000,

@@ -80,14 +80,14 @@ describe('email-template', () => {
 
   it('renders the test email with the same branded shell', () => {
     const rendered = renderTestEmail({
-      sentAtIso: '2026-12-09T01:30:00.000Z',
+      sentAtDisplay: '9 Desember 2026, 08.30 WIB',
       dashboardUrl: 'https://wa.example.com',
       logoSrc: 'cid:goffi-beacon-logo',
     });
 
     expect(rendered.subject).toBe('[Goffi Beacon] Email tes');
     expect(rendered.html).toContain('Pengaturan Email Berfungsi');
-    expect(rendered.html).toContain('2026-12-09T01:30:00.000Z');
+    expect(rendered.html).toContain('9 Desember 2026, 08.30 WIB');
     expect(rendered.html).toContain('href="https://wa.example.com"');
     expect(rendered.text).toContain('email tes');
     expect(rendered.text).toContain('pengaturan SMTP sudah benar');
@@ -153,7 +153,7 @@ describe('email-template', () => {
 
   it('renders the hosted logo URL without any cid reference', () => {
     const rendered = renderTestEmail({
-      sentAtIso: '2026-12-09T01:30:00.000Z',
+      sentAtDisplay: '9 Desember 2026, 08.30 WIB',
       dashboardUrl: 'https://wa.example.com',
       logoSrc: 'https://wa.example.com/goffi-beacon-logo.png',
     });

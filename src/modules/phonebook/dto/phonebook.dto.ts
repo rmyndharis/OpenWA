@@ -233,6 +233,31 @@ export class PhonebookCreateContactsResultDto {
   errors!: PhonebookImportErrorDto[];
 }
 
+export class ParsedImportTargetDto {
+  @ApiProperty({ description: 'Normalized phone number (digits, with country code)', example: '6281234567890' })
+  phone!: string;
+
+  @ApiPropertyOptional({ description: 'Contact name from the file (fills {{name}})', example: 'Budi Santoso' })
+  name?: string;
+
+  @ApiPropertyOptional({
+    description: 'Template variables from the extra columns (var1, var2, … or named headers)',
+    example: { var1: 'Jakarta', var2: 'Premium' },
+  })
+  variables?: Record<string, string>;
+}
+
+export class PhonebookParseContactsResultDto {
+  @ApiProperty({
+    type: [ParsedImportTargetDto],
+    description: 'Send-ready targets parsed from the file (nothing saved)',
+  })
+  targets!: ParsedImportTargetDto[];
+
+  @ApiProperty({ type: [PhonebookImportErrorDto], description: 'Rows that could not be parsed, with the reason each' })
+  errors!: PhonebookImportErrorDto[];
+}
+
 export class ImportFromWhatsAppDto {
   @ApiProperty({ description: 'Connected session whose WhatsApp address book is imported', example: 'my-session' })
   @IsString()
