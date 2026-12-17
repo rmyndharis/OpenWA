@@ -90,11 +90,15 @@
 > credentials before adopting a linked session and skip sessions whose credentials are not present on
 > the local volume instead of hijacking them into `qr_ready` on a peer pod. When `POST /api/sessions/:sessionId/start`
 > or `DELETE /api/sessions/:sessionId` lands on a non-owner while the session is stopped or unowned,
-> OpenWA forwards the request to `pairedNodeUrl` if reachable. If the paired pod is unavailable (or
-> credentials belong to another node), `POST /start` refuses with `409 Conflict`
-> (`code: SESSION_CREDENTIALS_ON_OTHER_NODE`) rather than silently dropping the link; pass explicit
-> `POST /api/sessions/:sessionId/start?relink=true` to intentionally start fresh QR re-pairing on a
-> replacement pod.
+> OpenWA forwards the request to `pairedNodeUrl` if reachable. When `NODE_URL` is set on the node,
+> if local credentials are absent and this node does not own the pairing (the paired pod is
+> unavailable, credentials belong to another node, or no pairing node is recorded yet), `POST /start`
+> refuses with `409 Conflict` (`code: SESSION_CREDENTIALS_ON_OTHER_NODE`) rather than silently
+> dropping the link; pass explicit `POST /api/sessions/:sessionId/start?relink=true` to intentionally
+> start fresh QR re-pairing on a replacement pod. Without `NODE_URL` (for example on a single-node
+> install whose hostname changes on container recreate, or an unsupported multi-node install without
+> routing), an explicit `POST /start` pairs fresh locally when local credentials are missing instead
+> of returning `409`.
 >
 > **Takeover sweep and stale-claim recovery.** The periodic takeover sweep adopts eligible lapsed
 > sessions that hold local credentials (for example on a pod recreated against the same PVC or a

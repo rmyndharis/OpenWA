@@ -299,6 +299,7 @@ export interface SessionEngineControlsHost {
   hookManager: HookManager;
   configService?: ConfigService;
   nodeId?: string;
+  ownsPairing?: (row: Pick<Session, 'pairedNodeId'>) => boolean;
   /** Same contract as SessionEngineWiringHost.bindingEpoch. */
   bindingEpoch(id: string): number;
   forgetBindingEpoch?(id: string): void;
@@ -515,16 +516,15 @@ export class SessionEngineControls {
         throw new SessionStoppedException(`Session ${id} was stopped`);
       }
 
+      if (this.engines.has(id)) {
+        throw new BadRequestException('Session is already started');
+      }
+
       if (session.phone && !relink && !this.engineFactory.hasAuthCredentials(id)) {
-        const foreignPairedNode =
-          this.host.nodeId !== undefined && session.pairedNodeId != null && session.pairedNodeId !== this.host.nodeId;
+        const foreignPairedNode = !(this.host.ownsPairing?.(session) ?? true);
         if (!explicit || foreignPairedNode) {
           throw new SessionCredentialsMissingException(id, session.pairedNodeId);
         }
-      }
-
-      if (this.engines.has(id)) {
-        throw new BadRequestException('Session is already started');
       }
       const maxConcurrentSessions = resolveMaxConcurrentSessions(this.configService);
       if (maxConcurrentSessions !== null) {
@@ -1384,9 +1384,8 @@ export class SessionEngineControls {
           : session.name;
       const nameIsAnId = await this.sessionRepository.exists({ where: { id: legacyId } }).catch(() => true);
       if (
-        this.host.nodeId !== undefined &&
         session.pairedNodeId != null &&
-        session.pairedNodeId !== this.host.nodeId &&
+        !(this.host.ownsPairing?.(session) ?? true) &&
         !this.engineFactory.hasAuthCredentials(id)
       ) {
         this.logger.warn(

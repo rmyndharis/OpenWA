@@ -1068,6 +1068,11 @@ export class SessionOwnershipService {
     return row;
   }
 
+  /** Whether a linked row's credentials are this node's to hold. Without NODE_URL no peer can hold them. */
+  ownsPairing(row: Pick<Session, 'pairedNodeId'>): boolean {
+    return !this.nodeUrl || row.pairedNodeId === this.nodeId;
+  }
+
   /**
    * True when the row still exists, carries no stop/delete desiredState, and is held by THIS node
    * on a live lease (evaluated on the DB clock on PostgreSQL).

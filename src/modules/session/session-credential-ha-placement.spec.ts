@@ -551,6 +551,131 @@ describe('Credential-aware HA session placement', () => {
       expect(nodeA.factory.create).toHaveBeenCalledTimes(1);
     });
 
+    describe('placement matrix (explicit POST /start, no relink, no local credentials)', () => {
+      // nodeUrl '' = single node; pairedNodeUrl null = paired by an unrouted node
+      it.each([
+        // row  node      nodeUrl              pairedNodeId   pairedNodeUrl          expected
+        ['S3', 'new-host', '', 'old-host', null, 'started'],
+        ['S6', 'pod-a', 'http://pod-a:2785', 'pod-a', 'http://pod-a:2785', 'started'],
+        ['S7', 'pod-a', '', null, null, 'started'],
+        ['H2', 'pod-b', 'http://pod-b:2785', 'pod-a', 'http://pod-a:2785', 'refused:pod-a'],
+        ['H4', 'pod-b', 'http://pod-b:2785', null, null, 'refused'],
+        ['H6b', 'pod-a2', 'http://pod-a:2785', 'pod-a', 'http://pod-a:2785', 'refused:pod-a'],
+        ['H22', 'pod-1', 'http://svc:2785', 'pod-0', 'http://svc:2785', 'refused:pod-0'],
+        ['U1', 'pod-b', '', 'pod-a', null, 'started'],
+      ] as const)('%s', async (_row, nodeId, nodeUrl, pairedNodeId, pairedNodeUrl, expected) => {
+        const node = buildNode({ nodeId, nodeUrl, hasCreds: () => false });
+        await node.sessions.save(
+          node.sessions.create({
+            id: SID,
+            name: 'm',
+            status: SessionStatus.DISCONNECTED,
+            phone: '628111',
+            pairedNodeId,
+            pairedNodeUrl,
+            config: {},
+          }),
+        );
+        const outcome = await node.service.start(SID, { explicit: true }).then(
+          () => 'started',
+          (e: { response?: { code?: string; pairedNodeId?: string } }) =>
+            e.response?.code === 'SESSION_CREDENTIALS_ON_OTHER_NODE'
+              ? `refused${e.response.pairedNodeId ? `:${e.response.pairedNodeId}` : ''}`
+              : `other:${e instanceof Error ? e.message : JSON.stringify(e)}`,
+        );
+        expect(outcome).toBe(expected);
+        expect(node.factory.create).toHaveBeenCalledTimes(expected === 'started' ? 1 : 0);
+      });
+
+      it('H5: allows explicit POST /start on a routed node with local credentials when pairedNodeId is null', async () => {
+        const nodeA = buildNode({
+          nodeId: 'pod-a',
+          nodeUrl: 'http://pod-a:2785',
+          hasCreds: () => true,
+        });
+        await nodeA.sessions.save(
+          nodeA.sessions.create({
+            id: SID,
+            name: 'legacy-routed-with-creds',
+            status: SessionStatus.DISCONNECTED,
+            phone: '628111',
+            pairedNodeId: null,
+            pairedNodeUrl: null,
+            config: {},
+          }),
+        );
+
+        await expect(nodeA.service.start(SID, { explicit: true })).resolves.toMatchObject({ id: SID });
+        expect(nodeA.factory.create).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it('returns 400 already started instead of 409 when a second explicit POST /start arrives for a running engine lacking local credentials', async () => {
+      let creds = true;
+      const node = buildNode({
+        nodeId: 'new-host',
+        nodeUrl: 'http://new-host:2785',
+        hasCreds: () => creds,
+      });
+      await node.sessions.save(
+        node.sessions.create({
+          id: SID,
+          name: 'running-foreign-affinity',
+          status: SessionStatus.DISCONNECTED,
+          phone: '628111',
+          pairedNodeId: 'old-host',
+          pairedNodeUrl: 'http://old-host:2785',
+          config: {},
+        }),
+      );
+
+      await node.service.start(SID, { explicit: true });
+      creds = false;
+
+      await expect(node.service.start(SID, { explicit: true })).rejects.toThrow(
+        new BadRequestException('Session is already started'),
+      );
+      expect(node.factory.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('returns 400 already starting instead of 409 when a second explicit POST /start arrives while a start is still initializing', async () => {
+      const nodeB = buildNode({
+        nodeId: 'pod-b',
+        nodeUrl: 'http://pod-b:2785',
+        hasCreds: () => false,
+      });
+      await nodeB.sessions.save(
+        nodeB.sessions.create({
+          id: SID,
+          name: 'starting-relink',
+          status: SessionStatus.DISCONNECTED,
+          phone: '628111',
+          pairedNodeId: 'pod-a',
+          pairedNodeUrl: 'http://pod-a:2785',
+          config: {},
+        }),
+      );
+      let releaseHook!: () => void;
+      const hookHeld = new Promise<void>(resolve => {
+        releaseHook = resolve;
+      });
+      nodeB.hooks.execute.mockImplementationOnce(async () => {
+        await hookHeld;
+        return { continue: true };
+      });
+
+      const firstStart = nodeB.service.start(SID, { explicit: true, relink: true });
+      await waitUntil(() => nodeB.hooks.execute.mock.calls.length === 1);
+
+      await expect(nodeB.service.start(SID, { explicit: true })).rejects.toThrow(
+        new BadRequestException('Session is already starting'),
+      );
+
+      releaseHook();
+      await expect(firstStart).resolves.toMatchObject({ id: SID });
+      expect(nodeB.factory.create).toHaveBeenCalledTimes(1);
+    });
+
     it('SessionController.start parses relink query parameter and rejects invalid values', async () => {
       const start = jest.fn().mockResolvedValue({
         id: SID,

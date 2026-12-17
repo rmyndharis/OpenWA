@@ -1622,6 +1622,35 @@ describe('SessionOwnershipService', () => {
       });
     });
 
+    it.each([
+      ['unrouted node with foreign pairedNodeId', '', 'pod-a', null, true],
+      ['unrouted node with null pairedNodeId', '', null, null, true],
+      ['unrouted node with matching pairedNodeId', '', 'pod-b', null, true],
+      ['routed node with matching pairedNodeId', 'http://pod-b:2785', 'pod-b', 'http://pod-b:2785', true],
+      ['routed node with foreign pairedNodeId', 'http://pod-b:2785', 'pod-a', 'http://pod-a:2785', false],
+      ['routed node with null pairedNodeId', 'http://pod-b:2785', null, null, false],
+      [
+        'routed node whose URL matches pairedNodeUrl under a foreign pairedNodeId',
+        'http://pod-b:2785',
+        'pod-a',
+        'http://pod-b:2785',
+        false,
+      ],
+    ] as const)('ownsPairing returns %s', (_label, nodeUrl, pairedNodeId, pairedNodeUrl, expected) => {
+      const prevUrl = process.env.NODE_URL;
+      try {
+        delete process.env.NODE_URL;
+        const owner = new SessionOwnershipService(sessions, {
+          get: (key: string) =>
+            ({ 'session.nodeId': 'pod-b', 'session.nodeUrl': nodeUrl, 'session.leaseTtlMs': 60_000 })[key],
+        } as never);
+        expect(owner.ownsPairing({ pairedNodeId, pairedNodeUrl } as Session)).toBe(expected);
+      } finally {
+        if (prevUrl === undefined) delete process.env.NODE_URL;
+        else process.env.NODE_URL = prevUrl;
+      }
+    });
+
     it('bounds leaseLost to MAX_LEASE_LOST_TRACKED entries while retaining recently touched and latest IDs', async () => {
       const qb = {
         select: jest.fn().mockReturnThis(),
