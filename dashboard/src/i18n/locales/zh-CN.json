@@ -165,6 +165,7 @@
       "itemCount_other": "{{count}} 条更新",
       "empty": "没有联系人有活跃的状态。",
       "loadError": "无法加载状态。",
+      "readBlocked": "此密钥无法读取状态，但仍可发布状态。",
       "mediaUnavailable": "媒体不可用",
       "compose": "发布状态",
       "composeText": "文字",

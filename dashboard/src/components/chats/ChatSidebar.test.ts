@@ -261,3 +261,12 @@ test('status compose button is hidden when status:send is denied', () => {
     'compose button must be hidden when status:send is denied',
   );
 });
+
+test('status list shows readBlocked and keeps compose button when only status:read is denied', () => {
+  const view = renderSidebar('status', [], noChannels, { deniedPermissions: ['status:read'] });
+  assert.ok(
+    view.container.querySelector('.status-compose-trigger'),
+    'expected compose button when status:send is allowed',
+  );
+  assert.equal(view.container.querySelector('.chats-list-empty')?.textContent, t('chats.status.readBlocked'));
+});

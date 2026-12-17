@@ -165,6 +165,7 @@
       "itemCount_other": "{{count}} updates",
       "empty": "No contacts have an active status.",
       "loadError": "Failed to load statuses.",
+      "readBlocked": "This key cannot read statuses. It can still post one.",
       "mediaUnavailable": "Media unavailable",
       "compose": "Post a status",
       "composeText": "Text",

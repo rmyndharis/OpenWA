@@ -165,6 +165,7 @@
       "itemCount_other": "{{count}} pembaruan",
       "empty": "Tidak ada kontak dengan status aktif.",
       "loadError": "Gagal memuat status.",
+      "readBlocked": "Kunci ini tidak dapat membaca status. Kunci ini masih dapat memposting status.",
       "mediaUnavailable": "Media tidak tersedia",
       "compose": "Buat status",
       "composeText": "Teks",

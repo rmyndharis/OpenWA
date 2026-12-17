@@ -169,6 +169,7 @@
       "itemCount_many": "{{count}} mises à jour",
       "empty": "Aucun contact n'a de statut actif.",
       "loadError": "Échec du chargement des statuts.",
+      "readBlocked": "Cette clé ne peut pas lire les statuts. Elle peut tout de même en publier un.",
       "mediaUnavailable": "Média indisponible",
       "compose": "Publier un statut",
       "composeText": "Texte",

@@ -165,6 +165,7 @@
       "itemCount_other": "업데이트 {{count}}개",
       "empty": "활성 상태가 있는 연락처가 없습니다.",
       "loadError": "상태를 불러오지 못했습니다.",
+      "readBlocked": "이 키는 상태를 읽을 수 없습니다. 상태 게시는 계속할 수 있습니다.",
       "mediaUnavailable": "미디어를 사용할 수 없음",
       "compose": "상태 게시",
       "composeText": "텍스트",

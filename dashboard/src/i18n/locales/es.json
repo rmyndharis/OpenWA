@@ -169,6 +169,7 @@
       "itemCount_many": "{{count}} actualizaciones",
       "empty": "Ningún contacto tiene un estado activo.",
       "loadError": "No se pudieron cargar los estados.",
+      "readBlocked": "Esta clave no puede leer estados. Aún puede publicar uno.",
       "mediaUnavailable": "Contenido multimedia no disponible",
       "compose": "Publicar un estado",
       "composeText": "Texto",

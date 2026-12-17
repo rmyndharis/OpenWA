@@ -165,6 +165,7 @@
       "itemCount_other": "{{count}} güncelleme",
       "empty": "Hiçbir kişinin aktif bir durumu yok.",
       "loadError": "Durumlar yüklenemedi.",
+      "readBlocked": "Bu anahtar durumları okuyamaz. Yine de bir durum paylaşabilir.",
       "mediaUnavailable": "Medya kullanılamıyor",
       "compose": "Durum paylaş",
       "composeText": "Metin",

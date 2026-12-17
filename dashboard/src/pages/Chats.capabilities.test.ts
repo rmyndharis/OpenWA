@@ -171,9 +171,9 @@ afterEach(async () => {
   rows.clear();
 });
 
-function renderAs(deniedPermissions: string[]): HTMLElement {
+function renderAs(deniedPermissions: string[], role: 'operator' | 'viewer' = 'operator'): HTMLElement {
   denied = deniedPermissions;
-  sessionStorage.setItem('openwa_user_role', 'operator');
+  sessionStorage.setItem('openwa_user_role', role);
   sessionStorage.setItem('openwa_engine_type', 'baileys');
   // useWebSocket dials only for an active actor id; the client it reaches is the socket.io double.
   sessionStorage.setItem('openwa_api_key_id', 'key-1');
@@ -275,10 +275,48 @@ test('a key blocked from contacts:read asks for no picture, phone, address book 
   assert.equal(filterPill(container, 'Unknown') === null, true, 'the Unknown filter was offered');
 });
 
-test('a key blocked from channels:read and status:read is offered only the Chats tab', async () => {
-  const container = renderAs(['channels:read', 'status:read']);
+test('a key blocked from channels:read, status:read and status:send is offered only the Chats tab', async () => {
+  const container = renderAs(['channels:read', 'status:read', 'status:send']);
   await open(container, 'Alice');
   assert.deepEqual(tabNames(container), ['Chats']);
+});
+
+test('an operator key blocked from status:read that may post is offered the Status tab with the compose button and reads no statuses', async () => {
+  const container = renderAs(['channels:read', 'status:read']);
+  await open(container, 'Alice');
+  assert.deepEqual(tabNames(container), ['Chats', 'Status']);
+
+  rtl.fireEvent.click(rtl.screen.getByRole('tab', { name: 'Status' }));
+  assert.ok(
+    await rtl.screen.findByRole('button', { name: 'Post a status' }),
+    'compose button was not offered on the Status tab',
+  );
+  await rtl.screen.findByText('This key cannot read statuses. It can still post one.');
+  assert.deepEqual(
+    calls.filter(c => c === `GET /api/sessions/${SESSION.id}/status`),
+    [],
+    'status list was fetched despite status:read being denied',
+  );
+});
+
+test('a viewer key blocked from status:read is not offered the Status tab', async () => {
+  const container = renderAs(['channels:read', 'status:read'], 'viewer');
+  await open(container, 'Alice');
+  assert.deepEqual(tabNames(container), ['Chats']);
+});
+
+test('an operator key blocked from status:send but allowed status:read sees the Status tab without the compose button', async () => {
+  const container = renderAs(['channels:read', 'status:send']);
+  await open(container, 'Alice');
+  assert.deepEqual(tabNames(container), ['Chats', 'Status']);
+
+  rtl.fireEvent.click(rtl.screen.getByRole('tab', { name: 'Status' }));
+  await rtl.within(container.querySelector('.chats-sidebar') as HTMLElement).findByText('Alice');
+  assert.equal(
+    rtl.screen.queryByRole('button', { name: 'Post a status' }) === null,
+    true,
+    'compose button was offered despite status:send being denied',
+  );
 });
 
 test('a key blocked from search:read is offered neither message search', async () => {
@@ -390,7 +428,7 @@ test('useChannelMessages stays disabled when enabled is false even with sessionI
   );
 });
 
-test('revoking status:read while viewing a status clears the status pane and resets active tab without a 403 refetch', async () => {
+test('revoking status:read while viewing a status clears the status pane, keeps the Status tab when status:send remains, and resets to Chats once status:send is also revoked without a 403 refetch', async () => {
   const { container, setDenied } = renderLiveAs([], 'whatsapp-web.js');
   await rtl.screen.findByText('Alice');
 
@@ -410,8 +448,10 @@ test('revoking status:read while viewing a status clears the status pane and res
       'active status pane stayed mounted after revocation',
     );
   });
-  assert.deepEqual(tabNames(container), ['Chats', 'Channels']);
-  assert.equal(rtl.screen.getByRole('tab', { name: 'Chats' }).getAttribute('aria-selected'), 'true');
+  assert.deepEqual(tabNames(container), ['Chats', 'Channels', 'Status']);
+  assert.equal(rtl.screen.getByRole('tab', { name: 'Status' }).getAttribute('aria-selected'), 'true');
+  assert.ok(rtl.screen.getByRole('button', { name: 'Post a status' }));
+  await rtl.screen.findByText('This key cannot read statuses. It can still post one.');
 
   window.dispatchEvent(new window.Event('focus'));
   await rtl.act(async () => {
@@ -422,6 +462,12 @@ test('revoking status:read while viewing a status clears the status pane and res
     [],
     'revoked status:read still triggered a status request',
   );
+
+  setDenied(['status:read', 'status:send']);
+  await rtl.waitFor(() => {
+    assert.deepEqual(tabNames(container), ['Chats', 'Channels']);
+  });
+  assert.equal(rtl.screen.getByRole('tab', { name: 'Chats' }).getAttribute('aria-selected'), 'true');
 });
 
 test('revoking search:read immediately unmounts open RoomSearch', async () => {

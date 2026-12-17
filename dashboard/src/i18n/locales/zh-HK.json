@@ -165,6 +165,7 @@
       "itemCount_other": "{{count}} 則更新",
       "empty": "沒有聯絡人有活躍的狀態。",
       "loadError": "無法載入狀態。",
+      "readBlocked": "此金鑰無法讀取狀態，但仍可發佈狀態。",
       "mediaUnavailable": "媒體無法使用",
       "compose": "發佈狀態",
       "composeText": "文字",

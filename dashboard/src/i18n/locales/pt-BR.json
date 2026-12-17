@@ -169,6 +169,7 @@
       "itemCount_many": "{{count}} atualizações",
       "empty": "Nenhum contato tem um status ativo.",
       "loadError": "Falha ao carregar os status.",
+      "readBlocked": "Esta chave não pode ler status. Ela ainda pode publicar um.",
       "mediaUnavailable": "Mídia indisponível",
       "compose": "Publicar um status",
       "composeText": "Texto",

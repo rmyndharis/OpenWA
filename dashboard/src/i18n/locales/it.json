@@ -169,6 +169,7 @@
       "itemCount_many": "{{count}} aggiornamenti",
       "empty": "Nessun contatto ha uno stato attivo.",
       "loadError": "Impossibile caricare gli stati.",
+      "readBlocked": "Questa chiave non può leggere gli stati. Può comunque pubblicarne uno.",
       "mediaUnavailable": "Contenuto multimediale non disponibile",
       "compose": "Pubblica uno stato",
       "composeText": "Testo",
