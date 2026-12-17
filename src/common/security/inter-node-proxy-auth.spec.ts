@@ -3,8 +3,12 @@ import {
   FORWARDED_HOP_HEADER,
   FORWARDED_HOP_SIG_HEADER,
   FORWARDED_HOP_TS_HEADER,
+  NODE_PROOF_CHALLENGE_HEADER,
+  extractNodeProofChallenge,
   signForwardedHop,
+  signNodeProof,
   verifyForwardedHop,
+  verifyNodeProof,
 } from './inter-node-proxy-auth';
 
 describe('inter-node-proxy-auth', () => {
@@ -375,5 +379,125 @@ describe('inter-node-proxy-auth', () => {
         }),
       ).toBe(false);
     }
+  });
+
+  describe('node membership proof', () => {
+    const CHALLENGE = 'a1b2c3d4'.repeat(8);
+    const NODE_URL = 'http://openwa-0.openwa-headless.default.svc.cluster.local:2785/';
+
+    it('signs and verifies a valid membership proof bound to challenge and nodeUrl', () => {
+      const proof = signNodeProof({ secret: SECRET, challenge: CHALLENGE, nodeUrl: NODE_URL });
+      expect(proof).toMatch(/^[0-9a-f]{64}$/);
+      expect(
+        verifyNodeProof({
+          secret: SECRET,
+          challenge: CHALLENGE,
+          nodeUrl: NODE_URL,
+          proof,
+        }),
+      ).toBe(true);
+    });
+
+    it('fails closed on missing, malformed, mismatched secret, challenge, nodeUrl, or proof', () => {
+      const proof = signNodeProof({ secret: SECRET, challenge: CHALLENGE, nodeUrl: NODE_URL });
+
+      for (const secret of [undefined, '', '   ', 'different-shared-secret-32chars!']) {
+        expect(verifyNodeProof({ secret, challenge: CHALLENGE, nodeUrl: NODE_URL, proof })).toBe(false);
+      }
+
+      for (const badChallenge of [undefined, '', 'deadbeef', CHALLENGE.toUpperCase(), `${CHALLENGE}00`]) {
+        expect(verifyNodeProof({ secret: SECRET, challenge: badChallenge, nodeUrl: NODE_URL, proof })).toBe(false);
+      }
+
+      expect(
+        verifyNodeProof({
+          secret: SECRET,
+          challenge: 'f'.repeat(64),
+          nodeUrl: NODE_URL,
+          proof,
+        }),
+      ).toBe(false);
+
+      for (const badUrl of [
+        undefined,
+        '',
+        '   ',
+        'http://openwa-1.openwa-headless.default.svc.cluster.local:2785/',
+        `${NODE_URL}\n`,
+        `${NODE_URL}\0`,
+      ]) {
+        expect(verifyNodeProof({ secret: SECRET, challenge: CHALLENGE, nodeUrl: badUrl, proof })).toBe(false);
+      }
+
+      const flipped = (proof[0] === '0' ? '1' : '0') + proof.slice(1);
+      for (const badProof of [null, undefined, '', 'deadbeef', proof.toUpperCase(), flipped, [proof]]) {
+        expect(verifyNodeProof({ secret: SECRET, challenge: CHALLENGE, nodeUrl: NODE_URL, proof: badProof })).toBe(
+          false,
+        );
+      }
+    });
+
+    it('rejects invalid inputs when signing a node proof', () => {
+      expect(() => signNodeProof({ secret: '', challenge: CHALLENGE, nodeUrl: NODE_URL })).toThrow();
+      expect(() => signNodeProof({ secret: '   ', challenge: CHALLENGE, nodeUrl: NODE_URL })).toThrow();
+      expect(() => signNodeProof({ secret: SECRET, challenge: 'not-hex', nodeUrl: NODE_URL })).toThrow();
+      expect(() => signNodeProof({ secret: SECRET, challenge: CHALLENGE.toUpperCase(), nodeUrl: NODE_URL })).toThrow();
+      expect(() => signNodeProof({ secret: SECRET, challenge: CHALLENGE, nodeUrl: '' })).toThrow();
+      expect(() => signNodeProof({ secret: SECRET, challenge: CHALLENGE, nodeUrl: `${NODE_URL}\r` })).toThrow();
+    });
+
+    it('enforces domain separation between node proofs and forwarded hop signatures', () => {
+      const proof = signNodeProof({ secret: SECRET, challenge: CHALLENGE, nodeUrl: NODE_URL });
+      expect(
+        verifyForwardedHop({
+          secret: SECRET,
+          headers: {
+            [FORWARDED_HOP_HEADER]: CHALLENGE,
+            [FORWARDED_HOP_TS_HEADER]: '0',
+            [FORWARDED_HOP_SIG_HEADER]: proof,
+          },
+          method: 'GET',
+          path: NODE_URL,
+          nowMs: 0,
+        }),
+      ).toBe(false);
+
+      const hopHeaders = signForwardedHop({
+        secret: SECRET,
+        nodeId: CHALLENGE,
+        method: 'GET',
+        path: NODE_URL,
+        nowMs: NOW,
+      });
+      expect(
+        verifyNodeProof({
+          secret: SECRET,
+          challenge: CHALLENGE,
+          nodeUrl: NODE_URL,
+          proof: hopHeaders[FORWARDED_HOP_SIG_HEADER],
+        }),
+      ).toBe(false);
+    });
+
+    it('extracts only a single valid 64-hex challenge header', () => {
+      expect(extractNodeProofChallenge({ [NODE_PROOF_CHALLENGE_HEADER]: CHALLENGE })).toBe(CHALLENGE);
+      expect(extractNodeProofChallenge({ 'X-OpenWA-Node-Challenge': CHALLENGE })).toBe(CHALLENGE);
+
+      expect(extractNodeProofChallenge(undefined)).toBeUndefined();
+      expect(extractNodeProofChallenge({})).toBeUndefined();
+      expect(extractNodeProofChallenge({ [NODE_PROOF_CHALLENGE_HEADER]: '' })).toBeUndefined();
+      expect(extractNodeProofChallenge({ [NODE_PROOF_CHALLENGE_HEADER]: CHALLENGE.toUpperCase() })).toBeUndefined();
+      expect(extractNodeProofChallenge({ [NODE_PROOF_CHALLENGE_HEADER]: 'abc' })).toBeUndefined();
+      expect(
+        extractNodeProofChallenge({ [NODE_PROOF_CHALLENGE_HEADER]: `${CHALLENGE}, ${CHALLENGE}` }),
+      ).toBeUndefined();
+      expect(extractNodeProofChallenge({ [NODE_PROOF_CHALLENGE_HEADER]: [CHALLENGE, CHALLENGE] })).toBeUndefined();
+      expect(
+        extractNodeProofChallenge({
+          [NODE_PROOF_CHALLENGE_HEADER]: CHALLENGE,
+          'X-OpenWA-Node-Challenge': CHALLENGE,
+        }),
+      ).toBeUndefined();
+    });
   });
 });

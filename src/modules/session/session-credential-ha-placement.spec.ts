@@ -5,7 +5,12 @@ import { DataSource } from 'typeorm';
 import { Observable, lastValueFrom, of } from 'rxjs';
 import { BadRequestException, ConflictException, type CallHandler, type ExecutionContext } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
-import { signForwardedHop } from '../../common/security/inter-node-proxy-auth';
+import {
+  NODE_PROOF_CHALLENGE_HEADER,
+  NODE_PROOF_HEADER,
+  signForwardedHop,
+  verifyNodeProof,
+} from '../../common/security/inter-node-proxy-auth';
 import { Session, SessionStatus } from './entities/session.entity';
 import { Message } from '../message/entities/message.entity';
 import { MessageBatch } from '../message/entities/message-batch.entity';
@@ -788,6 +793,7 @@ describe('Credential-aware HA session placement', () => {
         nodeId?: string;
         nodeUrl?: string;
         proxySecret?: string;
+        proxyTimeoutMs?: number;
         hasAuthCredentials?: (id: string) => boolean;
         credentialFingerprint?: (id: string) => string | null;
         liveOwner?: { id: string; nodeId: string | null; nodeUrl: string | null; leaseExpiresAt: Date | null } | null;
@@ -801,7 +807,7 @@ describe('Credential-aware HA session placement', () => {
         findPairedNode: jest.fn().mockResolvedValue(pairedNode),
       };
       const config = makeConfig({
-        'session.proxyTimeoutMs': 5000,
+        'session.proxyTimeoutMs': opts.proxyTimeoutMs ?? 5000,
         'session.proxySecret': opts.proxySecret ?? '',
         'database.type': 'sqlite',
       });
@@ -959,7 +965,7 @@ describe('Credential-aware HA session placement', () => {
       const secret = 'x'.repeat(32);
       const app = express();
       let receiver!: SessionProxyInterceptor;
-      app.all('/api/sessions/*path', (req, res, next) => {
+      app.use((req, res, next) => {
         const context = {
           getType: () => 'http',
           getHandler: () => undefined,
@@ -967,6 +973,10 @@ describe('Credential-aware HA session placement', () => {
           switchToHttp: () => ({ getRequest: () => req, getResponse: () => res }),
         } as unknown as ExecutionContext;
         const handle = () => {
+          if (req.path === '/api/health/live') {
+            res.status(200).json({ status: 'ok' });
+            return of({ status: 'ok' });
+          }
           if (req.method === 'DELETE') {
             res.status(204).end();
             return of(undefined);
@@ -1310,6 +1320,671 @@ describe('Credential-aware HA session placement', () => {
         expect.anything(),
         expect.objectContaining({ action: 'session_proxy_secret_missing' }),
       );
+    });
+
+    it('sends no credentials and rejects 503 when a reachable paired node answers 200 without membership proof', async () => {
+      const secret = 'x'.repeat(32);
+      const seen: Array<{ method?: string; url?: string; headers: http.IncomingHttpHeaders }> = [];
+      const server = http.createServer((req, res) => {
+        seen.push({ method: req.method, url: req.url, headers: req.headers });
+        res.statusCode = 200;
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ status: 'ok' }));
+      });
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      const targetUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      try {
+        const { interceptor, warn } = makeInterceptor(
+          { id: SID, pairedNodeId: 'pod-a', pairedNodeUrl: targetUrl },
+          { proxySecret: secret },
+        );
+
+        await expect(
+          run(interceptor, {
+            method: 'POST',
+            originalUrl: `/api/sessions/${SID}/start`,
+            headers: { authorization: 'Bearer tok-secret', cookie: 'openwa_session=sess-secret' },
+          }),
+        ).rejects.toMatchObject({ status: 503 });
+        expect(warn).toHaveBeenLastCalledWith(
+          expect.any(String),
+          expect.objectContaining({ action: 'paired_node_proof_failed', status: 200 }),
+        );
+
+        await expect(run(interceptor, { method: 'DELETE', originalUrl: `/api/sessions/${SID}` })).rejects.toMatchObject(
+          { status: 503 },
+        );
+
+        expect(seen).toHaveLength(2);
+        for (const req of seen) {
+          expect(req.method).toBe('GET');
+          expect(req.url).toBe('/api/health/live');
+          expect(req.headers[NODE_PROOF_CHALLENGE_HEADER]).toMatch(/^[0-9a-f]{64}$/);
+          expect(req.headers['x-api-key']).toBeUndefined();
+          expect(req.headers.authorization).toBeUndefined();
+          expect(req.headers.cookie).toBeUndefined();
+        }
+      } finally {
+        server.closeAllConnections();
+        await new Promise<void>(resolve => server.close(() => resolve()));
+      }
+    });
+
+    it('forwards to a paired member that proves membership with Cache-Control: no-store even when NODE_URL differs by trailing slash', async () => {
+      const secret = 'x'.repeat(32);
+      const seenForward: Array<{ method?: string; url?: string; apiKey?: string; forwarded?: string }> = [];
+      let receiver!: SessionProxyInterceptor;
+      const app = express();
+      app.use((req, res, next) => {
+        const context = {
+          getType: () => 'http',
+          getHandler: () => undefined,
+          getClass: () => undefined,
+          switchToHttp: () => ({ getRequest: () => req, getResponse: () => res }),
+        } as unknown as ExecutionContext;
+        const handle = () => {
+          if (req.path === '/api/health/live') {
+            res.status(200).json({ status: 'ok' });
+            return of({ status: 'ok' });
+          }
+          seenForward.push({
+            method: req.method,
+            url: req.url,
+            apiKey: typeof req.headers['x-api-key'] === 'string' ? req.headers['x-api-key'] : undefined,
+            forwarded: typeof req.headers[FORWARDED_HEADER] === 'string' ? req.headers[FORWARDED_HEADER] : undefined,
+          });
+          if (req.method === 'DELETE') {
+            res.status(204).end();
+            return of(undefined);
+          }
+          res.status(200).json({ started: true });
+          return of({ started: true });
+        };
+        receiver.intercept(context, { handle }).then(
+          obs => {
+            lastValueFrom(obs, { defaultValue: undefined }).catch(next);
+          },
+          (err: unknown) => {
+            const status = (err as { status?: number }).status ?? 500;
+            res.status(status).json({ statusCode: status, message: (err as Error).message });
+          },
+        );
+      });
+      const server = http.createServer(app);
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      const { port } = server.address() as AddressInfo;
+      const rawServerUrl = `http://127.0.0.1:${port}`;
+      const chartStyleNodeUrl = `http://openwa-0.openwa-headless.default.svc.cluster.local:${port}`;
+      const normalizedStoredUrl = `${chartStyleNodeUrl}/`;
+      try {
+        const row = { id: SID, pairedNodeId: 'pod-a', pairedNodeUrl: rawServerUrl };
+        // Direct receiver probe check with chart-style NODE_URL (no trailing slash) vs normalized stored URL:
+        const chartMember = makeInterceptor(
+          { id: SID, pairedNodeId: 'pod-a', pairedNodeUrl: normalizedStoredUrl },
+          { nodeId: 'pod-a', nodeUrl: chartStyleNodeUrl, proxySecret: secret, hasAuthCredentials: () => true },
+        ).interceptor;
+        const setHeader = jest.fn<void, [string, string]>();
+        const probeRes = { status: jest.fn().mockReturnThis(), setHeader, json: jest.fn() };
+        const challenge = 'c'.repeat(64);
+        await lastValueFrom(
+          await chartMember.intercept(
+            {
+              getType: () => 'http',
+              getHandler: () => undefined,
+              getClass: () => undefined,
+              switchToHttp: () => ({
+                getRequest: () => ({
+                  method: 'GET',
+                  originalUrl: '/api/health/live',
+                  headers: { [NODE_PROOF_CHALLENGE_HEADER]: challenge },
+                  params: {},
+                }),
+                getResponse: () => probeRes,
+              }),
+            } as unknown as ExecutionContext,
+            { handle: () => of({ status: 'ok' }) },
+          ),
+        );
+        const proofCall = setHeader.mock.calls.find(c => c[0] === NODE_PROOF_HEADER);
+        expect(proofCall).toBeDefined();
+        expect(
+          verifyNodeProof({
+            secret,
+            challenge,
+            nodeUrl: normalizedStoredUrl,
+            proof: proofCall?.[1],
+          }),
+        ).toBe(true);
+        expect(setHeader).toHaveBeenCalledWith('Cache-Control', 'no-store');
+
+        // Full HTTP probe + forward against Express listener:
+        receiver = makeInterceptor(row, {
+          nodeId: 'pod-a',
+          nodeUrl: rawServerUrl,
+          proxySecret: secret,
+          hasAuthCredentials: () => true,
+        }).interceptor;
+        const sender = makeInterceptor(
+          { id: SID, pairedNodeId: 'pod-a', pairedNodeUrl: `${rawServerUrl}/` },
+          { nodeId: 'pod-b', nodeUrl: 'http://pod-b:2785', proxySecret: secret },
+        ).interceptor;
+
+        const startRes = await run(sender, { method: 'POST', originalUrl: `/api/sessions/${SID}/start` });
+        expect(startRes.handle).not.toHaveBeenCalled();
+        expect(startRes.res.status).toHaveBeenCalledWith(200);
+
+        const delRes = await run(sender, { method: 'DELETE', originalUrl: `/api/sessions/${SID}` });
+        expect(delRes.handle).not.toHaveBeenCalled();
+        expect(delRes.res.status).toHaveBeenCalledWith(204);
+
+        expect(seenForward).toEqual([
+          { method: 'POST', url: `/api/sessions/${SID}/start`, apiKey: 'k', forwarded: 'pod-b' },
+          { method: 'DELETE', url: `/api/sessions/${SID}`, apiKey: 'k', forwarded: 'pod-b' },
+        ]);
+      } finally {
+        server.closeAllConnections();
+        await new Promise<void>(resolve => server.close(() => resolve()));
+      }
+    });
+
+    it('rejects a relayed proof from another member with a different NODE_URL as 503 without sending credentials', async () => {
+      const secret = 'x'.repeat(32);
+      const otherMemberUrl = 'http://other-member.internal:2785';
+      const { interceptor: otherMember } = makeInterceptor(null, {
+        nodeId: 'pod-z',
+        nodeUrl: otherMemberUrl,
+        proxySecret: secret,
+      });
+      const relaySeen: Array<{ url?: string; hasKey: boolean }> = [];
+      const relay = http.createServer((req, res) => {
+        void (async () => {
+          relaySeen.push({ url: req.url, hasKey: Boolean(req.headers['x-api-key']) });
+          const setHeader = jest.fn<void, [string, string]>();
+          const probeRes = { setHeader, status: jest.fn().mockReturnThis() };
+          const obs = await otherMember.intercept(
+            {
+              getType: () => 'http',
+              getHandler: () => undefined,
+              getClass: () => undefined,
+              switchToHttp: () => ({
+                getRequest: () => ({
+                  method: 'GET',
+                  originalUrl: '/api/health/live',
+                  headers: req.headers,
+                  params: {},
+                }),
+                getResponse: () => probeRes,
+              }),
+            } as unknown as ExecutionContext,
+            { handle: () => of({ status: 'ok' }) },
+          );
+          await lastValueFrom(obs, { defaultValue: undefined });
+          for (const [header, value] of setHeader.mock.calls) {
+            res.setHeader(header, value);
+          }
+          res.statusCode = 200;
+          res.end(JSON.stringify({ status: 'ok' }));
+        })().catch(err => {
+          res.statusCode = 500;
+          res.end(String(err));
+        });
+      });
+      await new Promise<void>(resolve => relay.listen(0, '127.0.0.1', resolve));
+      const relayUrl = `http://127.0.0.1:${(relay.address() as AddressInfo).port}`;
+      try {
+        const { interceptor, warn } = makeInterceptor(
+          { id: SID, pairedNodeId: 'pod-a', pairedNodeUrl: relayUrl },
+          { proxySecret: secret },
+        );
+
+        await expect(
+          run(interceptor, { method: 'POST', originalUrl: `/api/sessions/${SID}/start` }),
+        ).rejects.toMatchObject({ status: 503 });
+        await expect(run(interceptor, { method: 'DELETE', originalUrl: `/api/sessions/${SID}` })).rejects.toMatchObject(
+          { status: 503 },
+        );
+
+        expect(relaySeen).toEqual([
+          { url: '/api/health/live', hasKey: false },
+          { url: '/api/health/live', hasKey: false },
+        ]);
+        expect(warn).toHaveBeenCalledWith(
+          expect.any(String),
+          expect.objectContaining({ action: 'paired_node_proof_failed', status: 200 }),
+        );
+      } finally {
+        relay.closeAllConnections();
+        await new Promise<void>(resolve => relay.close(() => resolve()));
+      }
+    });
+
+    it('falls back on ECONNREFUSED probe even when SESSION_PROXY_SECRET is set', async () => {
+      const secret = 'x'.repeat(32);
+      const deadPort = await closedPort();
+      const { interceptor, warn } = makeInterceptor(
+        { id: SID, pairedNodeId: 'pod-a', pairedNodeUrl: `http://127.0.0.1:${deadPort}` },
+        { proxySecret: secret },
+      );
+
+      const startRes = await run(interceptor, { method: 'POST', originalUrl: `/api/sessions/${SID}/start` });
+      expect(startRes.value).toBe('local');
+      expect(startRes.handle).toHaveBeenCalledTimes(1);
+      expect(startRes.res.status).not.toHaveBeenCalled();
+
+      await expect(run(interceptor, { method: 'DELETE', originalUrl: `/api/sessions/${SID}` })).rejects.toMatchObject({
+        status: 503,
+        message: expect.stringContaining('pod-a') as string,
+      });
+
+      expect(warn).not.toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ action: 'paired_node_proof_failed' }),
+      );
+    });
+
+    it('does not follow 302 redirects and rejects 302, 500, and probe timeouts with 503 without sending credentials', async () => {
+      const secret = 'x'.repeat(32);
+      const redirectTargetSeen: string[] = [];
+      const redirectTarget = http.createServer((req, res) => {
+        redirectTargetSeen.push(req.url ?? '');
+        res.statusCode = 200;
+        res.end();
+      });
+      await new Promise<void>(resolve => redirectTarget.listen(0, '127.0.0.1', resolve));
+      const targetUrl = `http://127.0.0.1:${(redirectTarget.address() as AddressInfo).port}`;
+
+      let mode: '302' | '500' | 'hang' = '302';
+      const probeSeen: Array<{ url?: string; hasKey: boolean }> = [];
+      const server = http.createServer((req, res) => {
+        probeSeen.push({ url: req.url, hasKey: Boolean(req.headers['x-api-key']) });
+        if (mode === '302') {
+          res.statusCode = 302;
+          res.setHeader('location', `${targetUrl}/api/health/live`);
+          res.end();
+        } else if (mode === '500') {
+          res.statusCode = 500;
+          res.end('boom');
+        }
+        // 'hang' intentionally leaves the response open until timeout
+      });
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      const serverUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      try {
+        const { interceptor, warn } = makeInterceptor(
+          { id: SID, pairedNodeId: 'pod-a', pairedNodeUrl: serverUrl },
+          { proxySecret: secret, proxyTimeoutMs: 50 },
+        );
+
+        await expect(
+          run(interceptor, { method: 'POST', originalUrl: `/api/sessions/${SID}/start` }),
+        ).rejects.toMatchObject({ status: 503 });
+        expect(redirectTargetSeen).toEqual([]);
+        expect(warn).toHaveBeenLastCalledWith(
+          expect.any(String),
+          expect.objectContaining({ action: 'paired_node_proof_failed', status: 302 }),
+        );
+
+        mode = '500';
+        await expect(run(interceptor, { method: 'DELETE', originalUrl: `/api/sessions/${SID}` })).rejects.toMatchObject(
+          { status: 503 },
+        );
+        expect(warn).toHaveBeenLastCalledWith(
+          expect.any(String),
+          expect.objectContaining({ action: 'paired_node_proof_failed', status: 500 }),
+        );
+
+        mode = 'hang';
+        await expect(
+          run(interceptor, { method: 'POST', originalUrl: `/api/sessions/${SID}/start` }),
+        ).rejects.toMatchObject({ status: 503 });
+        expect(warn).toHaveBeenLastCalledWith(
+          expect.any(String),
+          expect.objectContaining({ action: 'paired_node_proof_failed' }),
+        );
+
+        expect(probeSeen).toEqual([
+          { url: '/api/health/live', hasKey: false },
+          { url: '/api/health/live', hasKey: false },
+          { url: '/api/health/live', hasKey: false },
+        ]);
+      } finally {
+        server.closeAllConnections();
+        redirectTarget.closeAllConnections();
+        await Promise.all([
+          new Promise<void>(resolve => server.close(() => resolve())),
+          new Promise<void>(resolve => redirectTarget.close(() => resolve())),
+        ]);
+      }
+    });
+
+    it('receiver ignores malformed or duplicate x-openwa-node-challenge headers without setting x-openwa-node-proof', async () => {
+      const secret = 'x'.repeat(32);
+      const { interceptor } = makeInterceptor(null, {
+        nodeId: 'pod-a',
+        nodeUrl: 'http://pod-a:2785',
+        proxySecret: secret,
+      });
+
+      const badHeadersList: Array<Record<string, string | string[]>> = [
+        { [NODE_PROOF_CHALLENGE_HEADER]: 'not-hex' },
+        { [NODE_PROOF_CHALLENGE_HEADER]: 'A'.repeat(64) },
+        { [NODE_PROOF_CHALLENGE_HEADER]: 'a'.repeat(63) },
+        { [NODE_PROOF_CHALLENGE_HEADER]: `${'a'.repeat(64)}, ${'b'.repeat(64)}` },
+        { [NODE_PROOF_CHALLENGE_HEADER]: ['a'.repeat(64), 'b'.repeat(64)] },
+        { [NODE_PROOF_CHALLENGE_HEADER]: 'a'.repeat(64), 'X-OpenWA-Node-Challenge': 'b'.repeat(64) },
+      ];
+
+      for (const headers of badHeadersList) {
+        const res = { status: jest.fn().mockReturnThis(), setHeader: jest.fn(), json: jest.fn() };
+        await lastValueFrom(
+          await interceptor.intercept(
+            {
+              getType: () => 'http',
+              getHandler: () => undefined,
+              getClass: () => undefined,
+              switchToHttp: () => ({
+                getRequest: () => ({ method: 'GET', originalUrl: '/api/health/live', headers, params: {} }),
+                getResponse: () => res,
+              }),
+            } as unknown as ExecutionContext,
+            { handle: () => of({ status: 'ok' }) },
+          ),
+        );
+        expect(res.setHeader).not.toHaveBeenCalledWith(NODE_PROOF_HEADER, expect.anything());
+        expect(res.setHeader).not.toHaveBeenCalledWith('Cache-Control', expect.anything());
+      }
+    });
+
+    it('rejects 503 without sending credentials when the paired node signs the proof with a different secret', async () => {
+      const senderSecret = 'x'.repeat(32);
+      const receiverSecret = 'y'.repeat(32);
+      const seenForward: string[] = [];
+      let receiver!: SessionProxyInterceptor;
+      const app = express();
+      app.use((req, res, next) => {
+        const context = {
+          getType: () => 'http',
+          getHandler: () => undefined,
+          getClass: () => undefined,
+          switchToHttp: () => ({ getRequest: () => req, getResponse: () => res }),
+        } as unknown as ExecutionContext;
+        const handle = () => {
+          if (req.path === '/api/health/live') {
+            res.status(200).json({ status: 'ok' });
+            return of({ status: 'ok' });
+          }
+          seenForward.push(req.url);
+          res.status(200).json({ started: true });
+          return of({ started: true });
+        };
+        receiver.intercept(context, { handle }).then(
+          obs => {
+            lastValueFrom(obs, { defaultValue: undefined }).catch(next);
+          },
+          (err: unknown) => {
+            const status = (err as { status?: number }).status ?? 500;
+            res.status(status).json({ statusCode: status, message: (err as Error).message });
+          },
+        );
+      });
+      const server = http.createServer(app);
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      const serverUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      try {
+        receiver = makeInterceptor(null, {
+          nodeId: 'pod-a',
+          nodeUrl: serverUrl,
+          proxySecret: receiverSecret,
+        }).interceptor;
+        const { interceptor: sender, warn } = makeInterceptor(
+          { id: SID, pairedNodeId: 'pod-a', pairedNodeUrl: serverUrl },
+          { nodeId: 'pod-b', nodeUrl: 'http://pod-b:2785', proxySecret: senderSecret },
+        );
+
+        await expect(run(sender, { method: 'POST', originalUrl: `/api/sessions/${SID}/start` })).rejects.toMatchObject({
+          status: 503,
+        });
+        await expect(run(sender, { method: 'DELETE', originalUrl: `/api/sessions/${SID}` })).rejects.toMatchObject({
+          status: 503,
+        });
+        expect(seenForward).toEqual([]);
+        expect(warn).toHaveBeenCalledWith(
+          expect.any(String),
+          expect.objectContaining({ action: 'paired_node_proof_failed', status: 200 }),
+        );
+      } finally {
+        server.closeAllConnections();
+        await new Promise<void>(resolve => server.close(() => resolve()));
+      }
+    });
+
+    it('emits x-openwa-node-proof and Cache-Control: no-store only on GET /api/health/live and not on non-probe, forwarded, or error routes', async () => {
+      const secret = 'x'.repeat(32);
+      const challenge = 'd'.repeat(64);
+      const peer = await startPeer();
+      try {
+        // 1. GET /api/health/live emits proof and Cache-Control: no-store
+        const { interceptor: localNode } = makeInterceptor(null, {
+          nodeId: 'pod-b',
+          nodeUrl: 'http://pod-b:2785',
+          proxySecret: secret,
+        });
+        const liveRes = { status: jest.fn().mockReturnThis(), setHeader: jest.fn(), json: jest.fn() };
+        await lastValueFrom(
+          await localNode.intercept(
+            {
+              getType: () => 'http',
+              getHandler: () => undefined,
+              getClass: () => undefined,
+              switchToHttp: () => ({
+                getRequest: () => ({
+                  method: 'GET',
+                  originalUrl: '/api/health/live',
+                  headers: { [NODE_PROOF_CHALLENGE_HEADER]: challenge },
+                  params: {},
+                }),
+                getResponse: () => liveRes,
+              }),
+            } as unknown as ExecutionContext,
+            { handle: () => of({ status: 'ok' }) },
+          ),
+        );
+        expect(liveRes.setHeader).toHaveBeenCalledWith(NODE_PROOF_HEADER, expect.stringMatching(/^[0-9a-f]{64}$/));
+        expect(liveRes.setHeader).toHaveBeenCalledWith('Cache-Control', 'no-store');
+
+        // 2. POST /api/health/live does not emit proof or Cache-Control: no-store
+        const postLiveRes = { status: jest.fn().mockReturnThis(), setHeader: jest.fn(), json: jest.fn() };
+        await lastValueFrom(
+          await localNode.intercept(
+            {
+              getType: () => 'http',
+              getHandler: () => undefined,
+              getClass: () => undefined,
+              switchToHttp: () => ({
+                getRequest: () => ({
+                  method: 'POST',
+                  originalUrl: '/api/health/live',
+                  headers: { [NODE_PROOF_CHALLENGE_HEADER]: challenge },
+                  params: {},
+                }),
+                getResponse: () => postLiveRes,
+              }),
+            } as unknown as ExecutionContext,
+            { handle: () => of({ status: 'ok' }) },
+          ),
+        );
+        expect(postLiveRes.setHeader).not.toHaveBeenCalledWith(NODE_PROOF_HEADER, expect.anything());
+        expect(postLiveRes.setHeader).not.toHaveBeenCalledWith('Cache-Control', expect.anything());
+
+        // 3. Local GET /api/sessions/:id does not emit proof or Cache-Control: no-store
+        const localGetRes = await run(localNode, {
+          method: 'GET',
+          originalUrl: `/api/sessions/${SID}`,
+          headers: { [NODE_PROOF_CHALLENGE_HEADER]: challenge },
+        });
+        expect(localGetRes.value).toBe('local');
+        expect(localGetRes.res.setHeader).not.toHaveBeenCalledWith(NODE_PROOF_HEADER, expect.anything());
+        expect(localGetRes.res.setHeader).not.toHaveBeenCalledWith('Cache-Control', expect.anything());
+
+        // 4. Forwarded GET /api/sessions/:id (owned by pod-a via pod-b) does not emit proof or Cache-Control: no-store
+        const { interceptor: forwarder } = makeInterceptor(null, {
+          nodeId: 'pod-b',
+          nodeUrl: 'http://pod-b:2785',
+          proxySecret: secret,
+          liveOwner: {
+            id: SID,
+            nodeId: 'pod-a',
+            nodeUrl: peer.url,
+            leaseExpiresAt: new Date(Date.now() + 60_000),
+          },
+        });
+        const fwdGetRes = await run(forwarder, {
+          method: 'GET',
+          originalUrl: `/api/sessions/${SID}`,
+          headers: { [NODE_PROOF_CHALLENGE_HEADER]: challenge },
+        });
+        expect(fwdGetRes.res.status).toHaveBeenCalledWith(200);
+        expect(fwdGetRes.res.setHeader).toHaveBeenCalledWith('x-openwa-served-by', 'pod-a');
+        expect(fwdGetRes.res.setHeader).not.toHaveBeenCalledWith(NODE_PROOF_HEADER, expect.anything());
+        expect(fwdGetRes.res.setHeader).not.toHaveBeenCalledWith('Cache-Control', expect.anything());
+
+        // 5. 409 rejection carrying challenge does not emit proof or Cache-Control: no-store
+        const conflictRes = { status: jest.fn().mockReturnThis(), setHeader: jest.fn(), json: jest.fn() };
+        await expect(
+          forwarder.intercept(
+            {
+              getType: () => 'http',
+              getHandler: () => undefined,
+              getClass: () => undefined,
+              switchToHttp: () => ({
+                getRequest: () => ({
+                  method: 'GET',
+                  originalUrl: `/api/sessions/${SID}`,
+                  headers: {
+                    'x-api-key': 'k',
+                    [FORWARDED_HEADER]: 'pod-c',
+                    [NODE_PROOF_CHALLENGE_HEADER]: challenge,
+                  },
+                  params: { sessionId: SID },
+                }),
+                getResponse: () => conflictRes,
+              }),
+            } as unknown as ExecutionContext,
+            { handle: () => of('local') },
+          ),
+        ).rejects.toMatchObject({ status: 409 });
+        expect(conflictRes.setHeader).not.toHaveBeenCalledWith(NODE_PROOF_HEADER, expect.anything());
+        expect(conflictRes.setHeader).not.toHaveBeenCalledWith('Cache-Control', expect.anything());
+
+        // 6. 421 rejection carrying challenge does not emit proof or Cache-Control: no-store
+        const { interceptor: misdirectedNode } = makeInterceptor(
+          { id: SID, pairedNodeId: 'pod-a', pairedNodeUrl: 'http://pod-a:2785' },
+          {
+            nodeId: 'pod-a2',
+            nodeUrl: 'http://pod-a:2785',
+            proxySecret: secret,
+            hasAuthCredentials: () => false,
+          },
+        );
+        const signed421 = signForwardedHop({
+          secret,
+          nodeId: 'pod-b',
+          method: 'POST',
+          path: `/api/sessions/${SID}/start`,
+        });
+        const misdirectedRes = { status: jest.fn().mockReturnThis(), setHeader: jest.fn(), json: jest.fn() };
+        await expect(
+          misdirectedNode.intercept(
+            {
+              getType: () => 'http',
+              getHandler: () => undefined,
+              getClass: () => undefined,
+              switchToHttp: () => ({
+                getRequest: () => ({
+                  method: 'POST',
+                  originalUrl: `/api/sessions/${SID}/start`,
+                  headers: {
+                    'x-api-key': 'k',
+                    ...signed421,
+                    [NODE_PROOF_CHALLENGE_HEADER]: challenge,
+                  },
+                  params: { sessionId: SID },
+                }),
+                getResponse: () => misdirectedRes,
+              }),
+            } as unknown as ExecutionContext,
+            { handle: () => of('local') },
+          ),
+        ).rejects.toMatchObject({ status: 421 });
+        expect(misdirectedRes.setHeader).not.toHaveBeenCalledWith(NODE_PROOF_HEADER, expect.anything());
+        expect(misdirectedRes.setHeader).not.toHaveBeenCalledWith('Cache-Control', expect.anything());
+      } finally {
+        await peer.close();
+      }
+    });
+
+    it('refuses DELETE 503 without deleting locally when credentialState is current and a reachable peer fails membership proof', async () => {
+      const secret = 'x'.repeat(32);
+      const connectedAt = new Date('2026-12-16T10:00:00.000Z');
+      const unverifiedPeer = http.createServer((_req, res) => {
+        res.statusCode = 200;
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ status: 'ok' }));
+      });
+      await new Promise<void>(resolve => unverifiedPeer.listen(0, '127.0.0.1', resolve));
+      const peerUrl = `http://127.0.0.1:${(unverifiedPeer.address() as AddressInfo).port}`;
+      try {
+        const { interceptor, handle } = (() => {
+          const built = makeInterceptor(
+            {
+              id: SID,
+              pairedNodeId: 'pod-a',
+              pairedNodeUrl: peerUrl,
+              pairedCredential: 'fp-shared',
+              pairedCredentialAt: connectedAt,
+              connectedAt,
+            },
+            {
+              proxySecret: secret,
+              hasAuthCredentials: () => true,
+              credentialFingerprint: () => 'fp-shared',
+            },
+          );
+          return { interceptor: built.interceptor, handle: jest.fn(() => of('local')) };
+        })();
+
+        const res = {
+          status: jest.fn().mockReturnThis(),
+          setHeader: jest.fn(),
+          send: jest.fn(),
+          end: jest.fn(),
+          json: jest.fn(),
+        };
+        await expect(
+          interceptor.intercept(
+            {
+              getType: () => 'http',
+              getHandler: () => undefined,
+              getClass: () => undefined,
+              switchToHttp: () => ({
+                getRequest: () => ({
+                  headers: { 'x-api-key': 'k', 'content-type': 'application/json' },
+                  params: { sessionId: SID },
+                  method: 'DELETE',
+                  originalUrl: `/api/sessions/${SID}`,
+                  body: {},
+                }),
+                getResponse: () => res,
+              }),
+            } as unknown as ExecutionContext,
+            { handle },
+          ),
+        ).rejects.toMatchObject({ status: 503 });
+        expect(handle).not.toHaveBeenCalled();
+      } finally {
+        unverifiedPeer.closeAllConnections();
+        await new Promise<void>(resolve => unverifiedPeer.close(() => resolve()));
+      }
     });
 
     it('deletes locally on a shared volume when the paired node is down and local credentials match, and refuses 503 when unknown', async () => {

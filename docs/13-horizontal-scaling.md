@@ -100,7 +100,14 @@
 > current record) instead of hijacking them into `qr_ready` or reconnecting a superseded device on a
 > peer pod. When `POST /api/sessions/:sessionId/start`
 > or `DELETE /api/sessions/:sessionId` lands on a non-owner while the session is stopped or unowned,
-> OpenWA forwards the request to `pairedNodeUrl` if reachable. A forwarded paired request runs on the
+> OpenWA forwards the request to `pairedNodeUrl` if reachable. When `SESSION_PROXY_SECRET` is set,
+> the forwarding node first sends a credential-free `GET /api/health/live` probe carrying a random
+> 64-hex `x-openwa-node-challenge` header and forwards only after the answering node returns
+> `x-openwa-node-proof` (with `Cache-Control: no-store`), an HMAC-SHA256 bound to that challenge
+> and the normalized stored `pairedNodeUrl`. If a reachable server answers without a valid proof
+> (for example an older node during a rolling upgrade or a node with a different secret), OpenWA
+> logs `paired_node_proof_failed` on the sender and answers `503` without sending the caller's
+> credentials; a connect-stage failure still falls back as below. A forwarded paired request runs on the
 > receiving node only when its hop signature verifies (with `SESSION_PROXY_SECRET` set), the stored
 > `pairedNodeUrl` matches that node's own `NODE_URL` (normalized), and the node holds current local
 > credentials for the session; otherwise it answers `421` with nothing done, and the sender treats
@@ -131,9 +138,11 @@
 > [the operational runbooks](./11-operational-runbooks.md)). Failover without a new pairing needs a
 > volume every pod shares. All of this needs `NODE_URL` on every node: without it a node cannot tell
 > a peer's pairing from its own under an earlier hostname, and a plain start pairs the session fresh
-> on whichever node receives it. A node with `NODE_URL` and no `SESSION_PROXY_SECRET` logs a warning
-> at boot (`session_proxy_secret_missing`) because paired-node forwards carry the caller's credentials
-> without checking which server answers there.
+> on whichever node receives it. Without `SESSION_PROXY_SECRET`, paired-node forwards stay unverified as
+> before and a node with `NODE_URL` logs a warning at boot (`session_proxy_secret_missing`) because
+> paired-node forwards carry the caller's credentials without checking which server answers there.
+> Use `https` `NODE_URL` values or a private inter-node network so forwarded credentials and proofs
+> stay encrypted in transit.
 >
 > **Takeover sweep and stale-claim recovery.** The periodic takeover sweep adopts eligible lapsed
 > sessions that hold current local credentials (a pod recreated against the same volume, or a
@@ -303,6 +312,13 @@
 > throttler skips the hop so each forwarded request consumes one token (on the receiving node, whose
 > `X-RateLimit-*` response headers remain intact). Missing, forged, tampered, or expired hop headers
 > fail closed and are throttled normally.
+>
+> Setting `SESSION_PROXY_SECRET` also gates paired-node forwards (`POST /api/sessions/:sessionId/start`
+> and `DELETE /api/sessions/:sessionId` on a stopped session): before forwarding the caller's
+> credentials, the sender probes `GET /api/health/live` with `x-openwa-node-challenge` and requires
+> an `x-openwa-node-proof` response header (`Cache-Control: no-store`) bound to the challenge and the
+> normalized stored `pairedNodeUrl`. Unproven reachable targets fail with `503` without receiving
+> credentials. Use `https` or a private network for inter-node traffic.
 >
 > Forwards carry the client address in `x-forwarded-for` (inbound chain preserved, the
 > observed peer appended). For an `allowedIps`-restricted key or the per-IP throttler to see

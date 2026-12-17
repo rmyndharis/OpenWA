@@ -347,7 +347,8 @@ export class SessionController {
       'answer (nothing is deleted; a delete whose record the database did not confirm may have been recorded, and ' +
       'repeating it is safe), or, on SQLite, another database transaction stayed open for 10 s before a delete ' +
       'transaction (no further rows are removed), or, on PostgreSQL, a restore is replacing the database (nothing is ' +
-      "torn down or removed), or the node holding this session's stored credentials could not be reached (nothing is deleted). Retry the delete.",
+      "torn down or removed), or the node holding this session's stored credentials could not be reached or " +
+      'verified (nothing is deleted). Retry the delete.',
   })
   async delete(@Param('sessionId', SessionIdPipe) id: string): Promise<void> {
     const session = await this.sessionService.findOneForDelete(id);
@@ -418,8 +419,9 @@ export class SessionController {
     description:
       'The gateway is shutting down, the session could not be checked (the database could not serve the read) or ' +
       'claimed for this node, or, on PostgreSQL, a restore is running where the start would take over the session ' +
-      "from a lapsed node (nothing was launched), or the engine's browser or socket connection died during " +
-      'launch and the one automatic retry failed too (no engine is left running); the start can be retried.',
+      'from a lapsed node (nothing was launched), or when `SESSION_PROXY_SECRET` is set and the paired node ' +
+      "answered without a valid membership proof (nothing was launched), or the engine's browser or socket " +
+      'connection died during launch and the one automatic retry failed too (no engine is left running); the start can be retried.',
   })
   @ApiResponse({
     status: 504,
