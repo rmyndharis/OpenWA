@@ -7,12 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.40.0] - 2026-12-17
+
 ### Upgrade notes (behavior changes)
 
 - Sessions: boot auto-start and the takeover sweep skip a linked session whose stored credentials are missing on every install, not only in HA, with a warning in the log. `POST /api/sessions/:sessionId/start` returns `409 SESSION_CREDENTIALS_ON_OTHER_NODE` only on nodes with `NODE_URL` set, and there also for a session linked before `0.39.0` that has not reached `READY` since, on nodes without its credentials.
 - Sessions (HA): `DELETE /api/sessions/:sessionId` of a stopped session answers `503` while the node holding its credentials is unreachable; to delete a session of a node that is gone for good, start it with `relink=true` on a live node, then delete it, and remove that node's session directory (or its retained volume) and the old linked device by hand.
 - Sessions (HA): upgrade every node before relying on paired-node forwards. While versions are mixed, a node still on `0.39.2` answers `409` where an upgraded node answers `421`, and a `0.39.2` node relays an upgraded peer's `421` to the client; retry once every node runs this release.
 - Sessions (HA): migration `AddSessionPairedCredential1792900000000` adds the nullable `sessions.pairedCredential` and `pairedCredentialAt` columns. A node whose stored credentials differ from the set recorded at a session's last `READY` no longer starts it: auto-start and takeover skip it, and `POST /api/sessions/:sessionId/start` answers `409 SESSION_CREDENTIALS_SUPERSEDED` on nodes with `NODE_URL` that did not pair it. The record starts at each session's first `READY` on this release; before any failover, let each linked session reach `READY` on the node that last paired it. On a shared credential volume, a stopped session whose node is down can be deleted directly only after it has reached `READY` once on this release (until then `DELETE` answers `503`: start it with `relink=true`, then delete it). A rollback to an earlier release turns the record into unknown at that release's next `READY`, which admits the session as before.
+- Sessions (HA): with `SESSION_PROXY_SECRET` set, `POST /api/sessions/:sessionId/start` and `DELETE /api/sessions/:sessionId` of a stopped session are forwarded to the node that paired it only after that node proves it holds the same secret; while some nodes still run an earlier release, such requests answer `503` on upgraded nodes. Without the secret, paired-node forwarding remains unverified and logs a warning at boot.
 - Main database: `migrate:main-to-postgres` now exits 2 when it keeps a PostgreSQL plugin registry row that differs from the source, and 1 when the source `main.sqlite` does not exist; both exited 0 before.
 - Webhooks (0.39.2): migration `ScopeTerminalWebhookFailureIndexByEvent1792800000000` rebuilds an index on `webhook_delivery_failures`; reverting it deletes dead-letter rows (see `docs/14-migration-guide.md`).
 - Config (0.39.2): the boot refuses, naming the key, integers beyond 2^53, `SESSION_LEASE_TTL_MS` above 36500 days, and whitespace-only secrets in production.
@@ -87,6 +90,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Docker: an arm64 build from source warns instead of failing when Debian ships a new chromium major.
 - Plugins: `ctx.storage.set` now takes values expanding to up to 100,000 nodes (up from 50,000) so large plugin buffers persist, and capability argument limits are documented in `docs/19-plugin-architecture.md` and `docs/30-plugin-sandboxing.md`.
 - Plugins: an ingress handler that returns a non-string body or header, or a status outside 100-599, no longer fails a delivery it has already handled; the value is ignored, as before 0.39.2.
+
+### Security
+
+- Sessions (HA): send a caller's credentials to a session's paired node only after that node proves with `SESSION_PROXY_SECRET` that it is a member of the cluster at the stored address.
 
 ### Documentation
 
