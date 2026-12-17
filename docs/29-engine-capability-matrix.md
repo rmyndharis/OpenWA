@@ -1441,14 +1441,20 @@ adapter boundary — none silently stubs.
 - **whatsapp-web.js group filtering, inbound media bounds, and IndexedDB startup logging.**
   `getGroups` filters out left groups whose loaded participant roster is empty or does not include
   the session account (matching Baileys `groupFetchAllParticipating`, while retaining groups whose
-  metadata has not loaded yet). Inbound media downloads enforce `MEDIA_DOWNLOAD_MAX_BYTES` and
-  `MEDIA_DOWNLOAD_TIMEOUT_MS` inside the page (aborting over-cap and timed-out transfers in the
-  renderer before full decryption), use an explicit MMS media-type allow-list (falling back to
-  interactive header/mimetype extraction for composite types such as `hsm`, `buttons`, and
-  `template`), expose outcome counts via `openwa_inbound_media_downloads_total{outcome=...}`, and
-  emit a once-per-WhatsApp-Web-build warning summary when download errors occur. At each
-  `initialize()`, the adapter emits a structured `idb_backend_selected` log line reporting whether
-  Chromium launched with `leveldb_stage`, `legacy_sqlite`, or `custom_args`.
+  metadata has not loaded yet). Inbound media downloads fetch directly first under
+  `MEDIA_DOWNLOAD_MAX_BYTES` and `MEDIA_DOWNLOAD_TIMEOUT_MS` (passing an `AbortController` signal
+  and `onProgress` cap to `downloadAndMaybeDecrypt`, measuring decrypted bytes before base64
+  encoding so over-cap payloads never reach Node, and releasing the caller at
+  `MEDIA_DOWNLOAD_TIMEOUT_MS`); WhatsApp Web's own `msg.downloadMedia()` resolve step runs only as
+  a fallback after a failed fetch for media the page had not resolved (at most
+  `INBOUND_MEDIA_CONCURRENCY` active steps on the page at once), has no size bound or abort signal
+  of its own, and holds its download slot until it settles. Transfers use an explicit MMS
+  media-type allow-list (falling back to interactive header/mimetype extraction for composite types
+  such as `hsm`, `buttons`, and `template`), expose outcome counts via
+  `openwa_inbound_media_downloads_total{outcome=...}`, and emit a once-per-WhatsApp-Web-build
+  warning summary when download errors occur. At each `initialize()`, the adapter emits a
+  structured `idb_backend_selected` log line reporting whether Chromium launched with
+  `leveldb_stage`, `legacy_sqlite`, or `custom_args`.
 
 ## 29.8 Snapshot summary
 
