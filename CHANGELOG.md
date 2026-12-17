@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Plugins: an ingress handler that returns a non-string body or header, or a status outside 100-599, no longer fails a delivery it has already handled; the value is ignored, as before 0.39.2.
+
 ## [0.39.2] - 2026-12-16
 
 ### Added

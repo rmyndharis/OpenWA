@@ -1853,47 +1853,30 @@ export class PluginWorkerHost {
         if (!waiter) return;
         this.webhookPending.delete(message.id);
         clearTimeout(waiter.timer);
-        if (
-          typeof message.status !== 'number' ||
-          !Number.isInteger(message.status) ||
-          message.status < 100 ||
-          message.status > 599
-        ) {
-          waiter.resolve({
-            ok: false,
-            status: 502,
-            error: 'malformed webhook-result: status must be an HTTP status integer',
-          });
-          break;
-        }
+        // Only a throw, a timeout or a crash fails a delivery (docs/25, 25.2): what the handler returned is not
+        // read, so a field of the wrong shape is left out of the result instead of failing a handled delivery.
+        const status =
+          typeof message.status === 'number' &&
+          Number.isInteger(message.status) &&
+          message.status >= 100 &&
+          message.status <= 599
+            ? message.status
+            : 200;
         let safeHeaders: Record<string, string> | undefined;
-        if (message.headers !== undefined) {
-          if (typeof message.headers !== 'object' || message.headers === null || Array.isArray(message.headers)) {
-            waiter.resolve({
-              ok: false,
-              status: 502,
-              error: 'malformed webhook-result: headers must be a string record',
-            });
-            break;
-          }
-          const headersError = checkExpandedPayloadBounds(message.headers, {
+        if (
+          typeof message.headers === 'object' &&
+          message.headers !== null &&
+          !Array.isArray(message.headers) &&
+          checkExpandedPayloadBounds(message.headers, {
             maxNodes: MAX_IPC_RESULT_NODES,
             maxDepth: MAX_IPC_RESULT_DEPTH,
             maxBytes: MAX_IPC_RESULT_BYTES,
-          });
-          if (headersError) {
-            waiter.resolve({
-              ok: false,
-              status: 502,
-              error: `webhook-result headers rejected: ${headersError}`,
-            });
-            break;
-          }
+          }) === null
+        ) {
           safeHeaders = {};
-          let headersValid = true;
           for (const [k, v] of Object.entries(message.headers)) {
             if (typeof v !== 'string') {
-              headersValid = false;
+              safeHeaders = undefined;
               break;
             }
             Object.defineProperty(safeHeaders, k, {
@@ -1903,38 +1886,16 @@ export class PluginWorkerHost {
               configurable: true,
             });
           }
-          if (!headersValid) {
-            waiter.resolve({
-              ok: false,
-              status: 502,
-              error: 'malformed webhook-result: header values must be strings',
-            });
-            break;
-          }
         }
-        if (message.body !== undefined) {
-          if (typeof message.body !== 'string') {
-            waiter.resolve({
-              ok: false,
-              status: 502,
-              error: 'malformed webhook-result: body must be a string',
-            });
-            break;
-          }
-          if (Buffer.byteLength(message.body, 'utf8') > MAX_IPC_RESULT_BYTES) {
-            waiter.resolve({
-              ok: false,
-              status: 502,
-              error: `webhook-result body rejected: payload exceeds ${MAX_IPC_RESULT_BYTES} bytes`,
-            });
-            break;
-          }
-        }
+        const body =
+          typeof message.body === 'string' && Buffer.byteLength(message.body, 'utf8') <= MAX_IPC_RESULT_BYTES
+            ? message.body
+            : undefined;
         waiter.resolve({
           ok: message.error == null,
-          status: message.status,
+          status,
           headers: safeHeaders,
-          body: message.body,
+          body,
           error: message.error == null ? undefined : workerText(message.error),
         });
         break;
