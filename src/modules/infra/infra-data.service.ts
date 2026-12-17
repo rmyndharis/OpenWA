@@ -55,8 +55,9 @@ import { openExportSnapshot, sweepExportSnapshotCopies, type ExportSnapshot } fr
 
 /**
  * Cluster runtime state on `sessions`: the active ownership quartet maintained by
- * SessionOwnershipService plus per-node credential affinity (`pairedNodeId`/`pairedNodeUrl`).
- * It belongs to the machines currently running, never to a backup payload.
+ * SessionOwnershipService plus per-node credential affinity (`pairedNodeId`/`pairedNodeUrl`/
+ * `pairedCredential`/`pairedCredentialAt`). It belongs to the machines currently running, never to
+ * a backup payload.
  */
 export interface SessionOwnershipRow {
   id: string;
@@ -66,6 +67,8 @@ export interface SessionOwnershipRow {
   nodeUrl: string | null;
   pairedNodeId?: string | null;
   pairedNodeUrl?: string | null;
+  pairedCredential?: string | null;
+  pairedCredentialAt?: unknown;
 }
 
 /**
@@ -79,7 +82,11 @@ async function readSessionOwnership(queryRunner: QueryRunner): Promise<SessionOw
   const hasNodeId = await queryRunner.hasColumn('sessions', 'nodeId');
   const hasPairedNodeId = await queryRunner.hasColumn('sessions', 'pairedNodeId');
   const hasPairedNodeUrl = await queryRunner.hasColumn('sessions', 'pairedNodeUrl');
-  if (!hasNodeId && !hasPairedNodeId && !hasPairedNodeUrl) return null;
+  const hasPairedCredential = await queryRunner.hasColumn('sessions', 'pairedCredential');
+  const hasPairedCredentialAt = await queryRunner.hasColumn('sessions', 'pairedCredentialAt');
+  if (!hasNodeId && !hasPairedNodeId && !hasPairedNodeUrl && !hasPairedCredential && !hasPairedCredentialAt) {
+    return null;
+  }
   const columns = ['id'];
   const predicates: string[] = [];
   if (hasNodeId) {
@@ -93,6 +100,14 @@ async function readSessionOwnership(queryRunner: QueryRunner): Promise<SessionOw
   if (hasPairedNodeUrl) {
     columns.push('"pairedNodeUrl"');
     predicates.push('"pairedNodeUrl" IS NOT NULL');
+  }
+  if (hasPairedCredential) {
+    columns.push('"pairedCredential"');
+    predicates.push('"pairedCredential" IS NOT NULL');
+  }
+  if (hasPairedCredentialAt) {
+    columns.push('"pairedCredentialAt"');
+    predicates.push('"pairedCredentialAt" IS NOT NULL');
   }
   return (await queryRunner.query(
     `SELECT ${columns.join(', ')} FROM sessions WHERE ${predicates.join(' OR ')}`,
@@ -175,6 +190,12 @@ export async function restoreSessionOwnership(
     }
     if ('pairedNodeUrl' in row && row.pairedNodeUrl !== undefined) {
       push('pairedNodeUrl', row.pairedNodeUrl);
+    }
+    if ('pairedCredential' in row && row.pairedCredential !== undefined) {
+      push('pairedCredential', row.pairedCredential);
+    }
+    if ('pairedCredentialAt' in row && row.pairedCredentialAt !== undefined) {
+      push('pairedCredentialAt', row.pairedCredentialAt);
     }
     if (sets.length === 0) continue;
     params.push(row.id);

@@ -385,6 +385,11 @@ CREATE TABLE sessions (
     -- on in-place restore.
     "pairedNodeId" VARCHAR(190),
     "pairedNodeUrl" VARCHAR(2048),
+    -- SHA-256 fingerprint of the active credential set and the READY timestamp it belongs to, added
+    -- by 1792900000000-AddSessionPairedCredential. NULL before first READY on this release and
+    -- cleared with pairedNodeId/pairedNodeUrl; trusted only while pairedCredentialAt = connectedAt.
+    "pairedCredential" VARCHAR(64),
+    "pairedCredentialAt" TIMESTAMP,
     -- 'stopped' after POST /stop or /force-kill, NULL again after an explicit POST /start. Boot
     -- auto-start and the takeover sweep skip a stopped row. Server-owned: not in any session
     -- response, only in the /api/infra/export-data backup. A DELETE writes 'deleting', read the
@@ -1153,7 +1158,8 @@ src/database/migrations/           # data connection (pluggable)
 ├── 1792500000000-AddChatStateDeletionFloor.ts   # chat_states.deletionFloor (the date of a deletion a message has since re-created the chat of)
 ├── 1792600000000-AddMessageBatchResultsAndMessageIndexes.ts   # message_batch_results child table + messages stats/pacing/mediaPath indexes + drops redundant messages(status) index
 ├── 1792700000000-AddSessionPairedNode.ts   # nullable sessions.pairedNodeId (varchar(190)) + pairedNodeUrl (varchar(2048)) per-node credential affinity
-└── 1792800000000-ScopeTerminalWebhookFailureIndexByEvent.ts   # scopes UQ_webhook_delivery_failures_terminal by (webhookId, idempotencyKey, event)
+├── 1792800000000-ScopeTerminalWebhookFailureIndexByEvent.ts   # scopes UQ_webhook_delivery_failures_terminal by (webhookId, idempotencyKey, event)
+└── 1792900000000-AddSessionPairedCredential.ts   # nullable sessions.pairedCredential (varchar(64)) + pairedCredentialAt (timestamp/text) READY-bound credential fingerprint
 ```
 
 > [!NOTE]

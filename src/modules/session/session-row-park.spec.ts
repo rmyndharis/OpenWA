@@ -1715,6 +1715,8 @@ describe(`Session row writes the database refused, kept until it answers (${pg ?
       expect(nodeB.lifecycle.rows.kept(id, 'phone')?.write.with).toEqual({
         pairedNodeId: null,
         pairedNodeUrl: null,
+        pairedCredential: null,
+        pairedCredentialAt: null,
       });
 
       // LID-only onReady reports empty phone while the row already holds phone '628111'.
@@ -1830,6 +1832,8 @@ describe(`Session row writes the database refused, kept until it answers (${pg ?
       expect(kept?.write.with).toEqual({
         pairedNodeId: 'node-b',
         pairedNodeUrl: 'http://node-b:2785/',
+        pairedCredential: null,
+        pairedCredentialAt: null,
       });
 
       await nodeB.queue.flush();
@@ -1973,6 +1977,8 @@ describe(`Session row writes the database refused, kept until it answers (${pg ?
         pushName: 'Alice',
         pairedNodeId: null,
         pairedNodeUrl: null,
+        pairedCredential: null,
+        pairedCredentialAt: null,
       });
 
       await nodeA.queue.flush();
@@ -2086,6 +2092,70 @@ describe(`Session row writes the database refused, kept until it answers (${pg ?
       ).toBe(true);
       await nodeA.queue.flush();
       expect(await rowOf()).toMatchObject({ desiredState: null, nodeId: 'node-b' });
+    });
+
+    it('lands pairedCredential and pairedCredentialAt (both ISO timestamp and null without epoch fallback) and strips them in pairedNodeWritten', async () => {
+      const node = boot({ nodeId: 'node-a', journalFile: 'node-a-paired-cred-park.jsonl' });
+      const stampedAt = new Date('2026-12-16T11:22:33.000Z');
+      await sessions.update(id, { status: SessionStatus.READY, phone: '628111' });
+      await node.service.start(id, { explicit: true });
+      node.lifecycle.rows.saw(id, { status: SessionStatus.READY, phone: '628111' }, node.lifecycle.rows.mark(id));
+
+      expect(
+        node.lifecycle.rows.keepPairedAffinity(
+          id,
+          {
+            pairedNodeId: 'node-a',
+            pairedNodeUrl: 'http://node-a:2785/',
+            pairedCredential: 'f'.repeat(64),
+            pairedCredentialAt: stampedAt.toISOString(),
+          },
+          unavailable(),
+          { owners: node.lifecycle.rows.owners() },
+        ),
+      ).toBe(true);
+
+      await node.queue.flush();
+      const landed = await rowOf();
+      expect(landed.pairedCredential).toBe('f'.repeat(64));
+      expect(landed.pairedCredentialAt).toBeInstanceOf(Date);
+      expect(landed.pairedCredentialAt?.getTime()).toBe(stampedAt.getTime());
+
+      // Landing null pairedCredentialAt keeps null (never coerced to 1970-01-01).
+      expect(
+        node.lifecycle.rows.keepPairedAffinity(
+          id,
+          {
+            pairedNodeId: 'node-a',
+            pairedNodeUrl: 'http://node-a:2785/',
+            pairedCredential: null,
+            pairedCredentialAt: null,
+          },
+          unavailable(),
+          { owners: node.lifecycle.rows.owners() },
+        ),
+      ).toBe(true);
+      await node.queue.flush();
+      const nulled = await rowOf();
+      expect(nulled.pairedCredential).toBeNull();
+      expect(nulled.pairedCredentialAt).toBeNull();
+
+      // pairedNodeWritten strips pairedCredential and pairedCredentialAt alongside pairedNodeId/pairedNodeUrl.
+      expect(
+        node.lifecycle.rows.keepSet(id, 'phone', '628111', unavailable(), {
+          owners: node.lifecycle.rows.owners(),
+          with: {
+            pushName: 'Alice',
+            pairedNodeId: 'node-a',
+            pairedNodeUrl: 'http://node-a:2785/',
+            pairedCredential: 'e'.repeat(64),
+            pairedCredentialAt: stampedAt.toISOString(),
+          },
+        }),
+      ).toBe(true);
+      const superseded = node.lifecycle.rows.kept(id, 'phone');
+      node.lifecycle.rows.pairedNodeWritten(id, superseded);
+      expect(node.lifecycle.rows.kept(id, 'phone')?.write.with).toEqual({ pushName: 'Alice' });
     });
   });
 });

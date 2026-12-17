@@ -524,6 +524,33 @@ curl -X DELETE -H "X-API-Key: $API_KEY" \
 
 ---
 
+### Runbook: Credentials Left by a Relink
+
+**Trigger:** `POST /api/sessions/{sessionId}/start` in HA answers `409 Conflict` with `code: SESSION_CREDENTIALS_SUPERSEDED`, or a session was relinked onto another pod and the previous pod still holds the older credential directory.
+
+**Impact:** The older pod refuses to launch or adopt the superseded credential set so it cannot connect on the old companion device or trigger a logged-out clear on the shared session row.
+
+**Prerequisites:**
+
+- An OPERATOR (or ADMIN) API key
+- Filesystem access to the previous pod's auth volume (`SESSION_DATA_PATH` for whatsapp-web.js or `BAILEYS_AUTH_DIR` for Baileys)
+- Access to the phone's **Linked devices** list
+
+**Steps:**
+
+```bash
+# 1. Confirm which node currently hosts or holds the active pairing
+curl -H "X-API-Key: $API_KEY" \
+  http://localhost:2785/api/sessions/{sessionId}
+```
+
+2. Confirm `{sessionId}` is not running on the previous pod, then remove its stale credential directory on that pod: `<SESSION_DATA_PATH>/session-{sessionId}` (whatsapp-web.js) or `<BAILEYS_AUTH_DIR>/{sessionId}` (Baileys).
+3. On the phone, open **Linked devices** and remove the older companion device if it is still listed.
+
+**Verification:** Only the current pairing pod's auth directory and active companion device remain.
+
+---
+
 ## 11.3 Maintenance Procedures
 
 ### Runbook: Scheduled Maintenance

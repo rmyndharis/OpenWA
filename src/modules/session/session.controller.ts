@@ -398,7 +398,9 @@ export class SessionController {
       'is launched, so no second connection to the account is opened. Also returned with `code: ' +
       "SESSION_CREDENTIALS_ON_OTHER_NODE` only on a node with `NODE_URL` set when this session's stored " +
       'credentials are absent locally and not owned by this node (paired on another node or not yet ' +
-      'recorded on a pairing node) and `relink=true` was not passed. Also returned, with no `code`, ' +
+      'recorded on a pairing node) and `relink=true` was not passed, or with `code: ' +
+      'SESSION_CREDENTIALS_SUPERSEDED` when local credentials differ from the set recorded at the ' +
+      "session's last `READY` on another node. Also returned, with no `code`, " +
       'when a stop, a logout or force-kill that found a running engine, or a data import (`stopOrphans`) ' +
       'of this session began or finished while the start was waiting, or a delete of it was still ' +
       'running: the start yields and launches nothing. After a stop or force-kill, a new POST /start ' +

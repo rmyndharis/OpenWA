@@ -160,8 +160,9 @@ function redactSessionProxyCredentials(rows: SessionRow[]): void {
 
 /**
  * Strip cluster runtime ownership (`nodeId`, `claimedAt`, `leaseExpiresAt`, `nodeUrl`) and
- * per-node credential affinity (`pairedNodeId`, `pairedNodeUrl`) from exported session rows so
- * backups never leak internal pod URLs or carry stale node affinity to another cluster.
+ * per-node credential affinity (`pairedNodeId`, `pairedNodeUrl`, `pairedCredential`,
+ * `pairedCredentialAt`) from exported session rows so backups never leak internal pod URLs or
+ * carry stale node/credential affinity to another cluster.
  */
 function stripSessionClusterState(rows: SessionRow[]): void {
   for (const row of rows) {
@@ -172,6 +173,8 @@ function stripSessionClusterState(rows: SessionRow[]): void {
     delete mutable.nodeUrl;
     delete mutable.pairedNodeId;
     delete mutable.pairedNodeUrl;
+    delete mutable.pairedCredential;
+    delete mutable.pairedCredentialAt;
   }
 }
 

@@ -1087,10 +1087,22 @@ export class SessionOwnershipService {
    * Look up which node holds a session's stored auth credentials, used to route stopped/unowned
    * start and delete requests to the pairing node's volume.
    */
-  async findPairedNode(sessionId: string): Promise<Pick<Session, 'id' | 'pairedNodeId' | 'pairedNodeUrl'> | null> {
+  async findPairedNode(
+    sessionId: string,
+  ): Promise<Pick<
+    Session,
+    'id' | 'pairedNodeId' | 'pairedNodeUrl' | 'pairedCredential' | 'pairedCredentialAt' | 'connectedAt'
+  > | null> {
     const row = await this.sessions.findOne({
       where: { id: sessionId, phone: Not(IsNull()) },
-      select: { id: true, pairedNodeId: true, pairedNodeUrl: true },
+      select: {
+        id: true,
+        pairedNodeId: true,
+        pairedNodeUrl: true,
+        pairedCredential: true,
+        pairedCredentialAt: true,
+        connectedAt: true,
+      },
     });
     if (!row?.pairedNodeId) return null;
     return row;

@@ -87,38 +87,57 @@
 >
 > **Credential-aware placement and failover on per-pod volumes.** Each StatefulSet replica owns its
 > own `ReadWriteOnce` auth volume (`sessions/`, `baileys/`), so WhatsApp credentials live on the pod
-> where the session was paired. When a linked session reaches `READY`, OpenWA records `pairedNodeId`
-> and `pairedNodeUrl` (normalized) on the `sessions` row (cleared on logout or terminal unlink), and at
-> boot a routed node refreshes `pairedNodeUrl` on rows paired to it so a changed `NODE_URL` is
-> followed. Boot auto-start
+> where the session was paired. When a linked session reaches `READY`, OpenWA records `pairedNodeId`,
+> `pairedNodeUrl` (normalized), a SHA-256 fingerprint of the active credential set (`pairedCredential`),
+> and that `READY` timestamp (`pairedCredentialAt`, cleared together on logout, terminal unlink, or
+> relink), and at boot a routed node refreshes `pairedNodeUrl` on rows paired to it so a changed
+> `NODE_URL` is followed. The recorded fingerprint is trusted only while `pairedCredentialAt` equals
+> `connectedAt`, so a `READY` written by an earlier release turns the check into unknown instead of
+> blocking on a stale fingerprint. Boot auto-start
 > and the periodic takeover sweep (default every 30s, `SESSION_TAKEOVER_SWEEP_MS`) check local
-> credentials before adopting a linked session and skip sessions whose credentials are not present on
-> the local volume instead of hijacking them into `qr_ready` on a peer pod. When `POST /api/sessions/:sessionId/start`
+> credentials before adopting a linked session and skip sessions whose credentials are absent or
+> differ from the recorded `READY` set (including an untokened `whatsapp-web.js` profile against a
+> current record) instead of hijacking them into `qr_ready` or reconnecting a superseded device on a
+> peer pod. When `POST /api/sessions/:sessionId/start`
 > or `DELETE /api/sessions/:sessionId` lands on a non-owner while the session is stopped or unowned,
 > OpenWA forwards the request to `pairedNodeUrl` if reachable. A forwarded paired request runs on the
 > receiving node only when its hop signature verifies (with `SESSION_PROXY_SECRET` set), the stored
-> `pairedNodeUrl` matches that node's own `NODE_URL` (normalized), and the node holds local
+> `pairedNodeUrl` matches that node's own `NODE_URL` (normalized), and the node holds current local
 > credentials for the session; otherwise it answers `421` with nothing done, and the sender treats
-> `421` like a refused connection. When `NODE_URL` is set on the node,
+> `421` like a refused connection. After a forwarded `DELETE /api/sessions/:sessionId` succeeds and
+> the row is gone, the forwarding node also purges its own local auth directories for that session.
+> When `NODE_URL` is set on the node,
 > if local credentials are absent and this node does not own the pairing (the paired pod is
 > unavailable, credentials belong to another node, or no pairing node is recorded yet), `POST /start`
 > refuses with `409 Conflict` (`code: SESSION_CREDENTIALS_ON_OTHER_NODE`) rather than silently
 > dropping the link; pass explicit `POST /api/sessions/:sessionId/start?relink=true` to intentionally
-> start fresh QR re-pairing on a replacement pod. If the paired pod is unreachable (or answers `421`)
-> on `DELETE /api/sessions/:sessionId`, OpenWA answers `503` and deletes nothing so the stored
-> WhatsApp login is not left behind on that pod; if the paired pod is gone for good, start the
-> session with `POST /api/sessions/:sessionId/start?relink=true` on a live node, then delete it, and
-> remove the gone pod's session directory (or retained volume) and the old linked device by hand.
-> Without `NODE_URL` (for example on a single-node
-> install whose hostname changes on container recreate, or an unsupported multi-node install without
-> routing), an explicit `POST /start` pairs fresh locally when local credentials are missing instead
-> of returning `409`. A node with `NODE_URL` and no `SESSION_PROXY_SECRET` logs a warning at boot
-> (`session_proxy_secret_missing`) because paired-node forwards carry the caller's credentials without
-> checking which server answers there.
+> start fresh QR re-pairing on a replacement pod. When local credentials differ from the recorded
+> `READY` fingerprint on a node with `NODE_URL` set that did not pair the session, `POST /start`
+> refuses with `409 Conflict` (`code: SESSION_CREDENTIALS_SUPERSEDED`). If the paired pod is
+> unreachable (or answers `421`) on `DELETE /api/sessions/:sessionId`, OpenWA deletes locally when
+> this node holds the current recorded credential set (a shared auth volume), and otherwise answers
+> `503` and deletes nothing so the stored WhatsApp login is not left behind on that pod; if the
+> paired pod is gone for good, start the session with `POST /api/sessions/:sessionId/start?relink=true`
+> on a live node, then delete it, and remove the gone pod's session directory (or retained volume)
+> and the old linked device by hand.
+>
+> Per-pod volumes give a linked session no failover. Its credentials exist only on the pod that
+> paired it, so when that pod is down the session stays down: the other pods skip it at boot and in
+> the takeover sweep, `POST /start` answers `409 SESSION_CREDENTIALS_ON_OTHER_NODE`, and `DELETE`
+> answers `503` (nothing is deleted). It comes back when its pod returns, or after
+> `POST /start?relink=true` pairs it again on another pod. A relink leaves the old credentials on the
+> previous pod and the old device linked on the phone; that pod refuses to start the session from
+> them (`409 SESSION_CREDENTIALS_SUPERSEDED`), and both should be removed (see
+> [the operational runbooks](./11-operational-runbooks.md)). Failover without a new pairing needs a
+> volume every pod shares. All of this needs `NODE_URL` on every node: without it a node cannot tell
+> a peer's pairing from its own under an earlier hostname, and a plain start pairs the session fresh
+> on whichever node receives it. A node with `NODE_URL` and no `SESSION_PROXY_SECRET` logs a warning
+> at boot (`session_proxy_secret_missing`) because paired-node forwards carry the caller's credentials
+> without checking which server answers there.
 >
 > **Takeover sweep and stale-claim recovery.** The periodic takeover sweep adopts eligible lapsed
-> sessions that hold local credentials (for example on a pod recreated against the same PVC or a
-> shared-auth setup). Only authenticated
+> sessions that hold current local credentials (a pod recreated against the same volume, or a
+> shared-auth volume). Only authenticated
 > sessions in a running-or-should-be state are adopted; mid-pairing and operator-`failed`
 > ones are left alone, and a cleanly stopped session releases its claim so it is never
 > "lapsed". Adopting a session fails its stuck in-flight batches (no auto-resume, because the dead

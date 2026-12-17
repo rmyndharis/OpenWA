@@ -42,6 +42,7 @@ import {
   type StopHooks,
 } from './session-engine-controls';
 import { SessionOwnershipService, nodeOwnsSession, normalizeNodeUrl } from './session-ownership.service';
+import { credentialState, type CredentialState, type CredentialStateRow } from './session-credential-state';
 import { PhoneWrites } from './session-phone-writes';
 import { SessionRows } from './session-row-park';
 import { clampCodePoints, SESSION_PUSH_NAME_MAX_LENGTH } from './push-name.util';
@@ -576,6 +577,16 @@ export class SessionEngineLifecycle {
   /** Whether this node's local auth volume holds persisted credentials for `id` under the active engine. */
   hasLocalCredentials(id: string): boolean {
     return this.engineFactory.hasAuthCredentials(id);
+  }
+
+  /** Whether the wired EngineFactory exposes credential fingerprinting for superseded-credential checks. */
+  hasCredentialFingerprint(): boolean {
+    return typeof this.engineFactory.credentialFingerprint === 'function';
+  }
+
+  /** Classify local credentials for `id` against the session row's recorded pairing fingerprint. */
+  credentialState(id: string, row: CredentialStateRow): CredentialState {
+    return credentialState(this.engineFactory, id, row);
   }
 
   /** Delegate: SessionEngineControls.stop. */
@@ -1271,10 +1282,20 @@ export class SessionEngineLifecycle {
         error: err instanceof Error ? err.message : String(err),
       });
     const statusLive = this.rows.begin(id, 'status');
+    const pairedCredential = this.engineFactory.credentialFingerprint?.(id) || null;
+    const pairedCredentialAt = pairedCredential ? at : null;
     const pairedAffinity = this.ownership
       ? {
           pairedNodeId: this.ownership.nodeId,
           pairedNodeUrl: this.ownership.nodeUrl ? normalizeNodeUrl(this.ownership.nodeUrl) : null,
+          pairedCredential,
+          pairedCredentialAt,
+        }
+      : undefined;
+    const parkedPairedAffinity = pairedAffinity
+      ? {
+          ...pairedAffinity,
+          pairedCredentialAt: pairedCredentialAt ? pairedCredentialAt.toISOString() : null,
         }
       : undefined;
     const writeStatus = (): Promise<UpdateResult> => {
@@ -1311,7 +1332,7 @@ export class SessionEngineLifecycle {
               (error: unknown) => {
                 this.rows.keepSet(id, 'phone', linked, error, {
                   owners,
-                  with: { pushName: binding.pushName, ...pairedAffinity },
+                  with: { pushName: binding.pushName, ...parkedPairedAffinity },
                 });
                 live.end();
                 throw error;
@@ -1341,7 +1362,7 @@ export class SessionEngineLifecycle {
                 if (landed) this.rows.pairedNodeWritten(id, superseded);
               },
               (error: unknown) => {
-                this.rows.keepPairedAffinity(id, pairedAffinity, error, { owners });
+                this.rows.keepPairedAffinity(id, parkedPairedAffinity!, error, { owners });
                 live.end();
                 throw error;
               },
@@ -1704,7 +1725,15 @@ export class SessionEngineLifecycle {
         const live = this.rows.begin(id, 'phone');
         const issue = (): Promise<void> => {
           const superseded = this.rows.kept(id, 'phone');
-          const patch = this.ownership ? { phone: null, pairedNodeId: null, pairedNodeUrl: null } : { phone: null };
+          const patch = this.ownership
+            ? {
+                phone: null,
+                pairedNodeId: null,
+                pairedNodeUrl: null,
+                pairedCredential: null,
+                pairedCredentialAt: null,
+              }
+            : { phone: null };
           return this.sessionRepository.update(where, patch).then(
             result => {
               live.end();
@@ -1715,7 +1744,16 @@ export class SessionEngineLifecycle {
             (error: unknown) => {
               this.rows.keepSet(id, 'phone', null, error, {
                 owners: this.rows.owners(ownRowsOnly),
-                ...(this.ownership ? { with: { pairedNodeId: null, pairedNodeUrl: null } } : {}),
+                ...(this.ownership
+                  ? {
+                      with: {
+                        pairedNodeId: null,
+                        pairedNodeUrl: null,
+                        pairedCredential: null,
+                        pairedCredentialAt: null,
+                      },
+                    }
+                  : {}),
               });
               live.end();
               throw error;

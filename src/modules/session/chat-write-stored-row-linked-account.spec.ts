@@ -125,6 +125,8 @@ describe('the stored message a chat write is keyed to', () => {
       desiredState: null,
       pairedNodeId: null,
       pairedNodeUrl: null,
+      pairedCredential: null,
+      pairedCredentialAt: null,
       nodeUrl: null,
       createdAt: new Date(),
       updatedAt: new Date(),

@@ -750,4 +750,132 @@ describe('EngineFactory', () => {
       expect(factory.hasAuthCredentials(SESSION_ID)).toBe(true);
     });
   });
+
+  describe('credentialFingerprint', () => {
+    const buildCredsFactory = (engineType: string) => {
+      const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'openwa-fp-'));
+      const sessionDataPath = path.join(tmpRoot, 'sessions');
+      const authDir = path.join(tmpRoot, 'baileys');
+      const config = buildConfigService({
+        'engine.type': engineType,
+        'engine.sessionDataPath': sessionDataPath,
+        'engine.baileys.authDir': authDir,
+      });
+      const pluginLoader = {
+        getPlugin: jest.fn(),
+        getPluginsByType: jest.fn().mockReturnValue([]),
+      } as unknown as PluginLoaderService;
+      const factory = new EngineFactory(
+        config,
+        pluginLoader,
+        buildMessageStore(),
+        buildLidStore(),
+        buildChatStateStore(),
+      );
+      return {
+        tmpRoot,
+        factory,
+        wwjsDir: wwjsAuthDir(sessionDataPath, SESSION_ID),
+        baileysDir: baileysAuthDir(authDir, SESSION_ID),
+      };
+    };
+
+    it('baileys: derives a stable 64-hex SHA-256 fingerprint from signedIdentityKey.public and differs across key pairs', () => {
+      const { tmpRoot, factory, baileysDir } = buildCredsFactory('baileys');
+      try {
+        fs.mkdirSync(baileysDir, { recursive: true });
+        const key1 = Buffer.alloc(32, 1).toString('base64');
+        const key2 = Buffer.alloc(32, 2).toString('base64');
+        fs.writeFileSync(
+          path.join(baileysDir, 'creds.json'),
+          JSON.stringify({
+            me: { id: '628111:1@s.whatsapp.net' },
+            account: {},
+            signedIdentityKey: { public: { type: 'Buffer', data: key1 } },
+          }),
+        );
+        const fp1 = (factory as unknown as { credentialFingerprint(id: string): string | null }).credentialFingerprint(
+          SESSION_ID,
+        );
+        expect(fp1).toMatch(/^[0-9a-f]{64}$/);
+
+        // Rewriting the same key produces the exact same fingerprint.
+        fs.writeFileSync(
+          path.join(baileysDir, 'creds.json'),
+          JSON.stringify({
+            me: { id: '628111:1@s.whatsapp.net' },
+            account: {},
+            signedIdentityKey: { public: { type: 'Buffer', data: key1 } },
+            extra: 1,
+          }),
+        );
+        expect(
+          (factory as unknown as { credentialFingerprint(id: string): string | null }).credentialFingerprint(
+            SESSION_ID,
+          ),
+        ).toBe(fp1);
+
+        // A distinct key produces a distinct fingerprint.
+        fs.writeFileSync(
+          path.join(baileysDir, 'creds.json'),
+          JSON.stringify({
+            me: { id: '628111:2@s.whatsapp.net' },
+            account: {},
+            signedIdentityKey: { public: { type: 'Buffer', data: key2 } },
+          }),
+        );
+        const fp2 = (factory as unknown as { credentialFingerprint(id: string): string | null }).credentialFingerprint(
+          SESSION_ID,
+        );
+        expect(fp2).toMatch(/^[0-9a-f]{64}$/);
+        expect(fp2).not.toBe(fp1);
+      } finally {
+        fs.rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('whatsapp-web.js: hashes a token in .openwa-paired, returns empty string for empty or absent marker, and returns null on read error', () => {
+      const { tmpRoot, factory, wwjsDir } = buildCredsFactory('whatsapp-web.js');
+      try {
+        fs.mkdirSync(path.join(wwjsDir, 'Default'), { recursive: true });
+        const readFp = () =>
+          (factory as unknown as { credentialFingerprint(id: string): string | null }).credentialFingerprint(
+            SESSION_ID,
+          );
+
+        // Absent marker (legacy profile): empty string.
+        expect(readFp()).toBe('');
+
+        // Empty marker: empty string.
+        fs.writeFileSync(path.join(wwjsDir, OPENWA_WWEBJS_PAIRED_MARKER), '');
+        expect(readFp()).toBe('');
+
+        // Token marker: 64-hex SHA-256 hash.
+        fs.writeFileSync(path.join(wwjsDir, OPENWA_WWEBJS_PAIRED_MARKER), 'tok-123\n');
+        const fp = readFp();
+        expect(fp).toMatch(/^[0-9a-f]{64}$/);
+
+        // Read error on marker: null.
+        const readSpy = jest.spyOn(fs, 'readFileSync').mockImplementationOnce(() => {
+          throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+        });
+        expect(readFp()).toBeNull();
+        readSpy.mockRestore();
+      } finally {
+        fs.rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('returns null for custom engines or unsafe session keys', () => {
+      const { tmpRoot, factory } = buildCredsFactory('custom-cloud-engine');
+      try {
+        const readFp = (id: string) =>
+          (factory as unknown as { credentialFingerprint(id: string): string | null }).credentialFingerprint(id);
+        expect(readFp(SESSION_ID)).toBeNull();
+        expect(readFp('../escape')).toBeNull();
+      } finally {
+        fs.rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    });
+  });
 });
