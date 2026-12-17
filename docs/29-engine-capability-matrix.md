@@ -1439,8 +1439,10 @@ adapter boundary — none silently stubs.
   through confirmed/reported mappings (`resolveConfirmedPhone`), keeping unreported display-only
   pairs strictly for display.
 - **whatsapp-web.js group filtering, inbound media bounds, and IndexedDB startup logging.**
-  `getGroups` filters out left groups whose loaded participant roster is empty or does not include
-  the session account (matching Baileys `groupFetchAllParticipating`, while retaining groups whose
+  `getGroups` leaves out a group whose loaded roster is empty, or is complete and names none of the
+  account's ids while the account's id is known in every form the roster uses (phone and lid); any
+  other group is listed, with `isAdmin` absent when the account is not found in its roster (matching
+  Baileys `groupFetchAllParticipating` for every left group it can prove, and keeping groups whose
   metadata has not loaded yet). Inbound media downloads fetch directly first under
   `MEDIA_DOWNLOAD_MAX_BYTES` and `MEDIA_DOWNLOAD_TIMEOUT_MS` (passing an `AbortController` signal
   and `onProgress` cap to `downloadAndMaybeDecrypt`, measuring decrypted bytes before base64

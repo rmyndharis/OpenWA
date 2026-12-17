@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - whatsapp-web.js: fetch inbound media directly instead of giving up when WhatsApp Web has not resolved it, which dropped stickers WhatsApp could still serve; the omitted-media warning now names the exit (its `answer` field becomes `exit`).
 - whatsapp-web.js: inbound media WhatsApp Web had not resolved yet is now measured against `MEDIA_DOWNLOAD_MAX_BYTES` by the gateway's own first transfer, and WhatsApp Web's own resolve step runs only after that transfer fails, at most `INBOUND_MEDIA_CONCURRENCY` at once.
+- Docs: describe when the whatsapp-web.js group list leaves a group out, and that `isAdmin` is absent when the account cannot be found in its roster.
 
 ## [0.39.2] - 2026-12-16
 
