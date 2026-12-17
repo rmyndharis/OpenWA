@@ -1255,7 +1255,8 @@ export function computeOutputs(rootDir = REPO_ROOT) {
     renderJavaWebhookEventBlock(vocabs.WebhookEvent, javaWebhook),
   );
 
-  // 2. Dedicated OpenAPI schema modules across all 5 SDKs.
+  // 2. Dedicated OpenAPI schema modules and shared redaction vectors across all 5 SDKs.
+  const redactionVectors = normalizeNewlines(read('sdk/redaction-vectors.json'));
   return {
     schemaCount: schemaNames.length,
     outputs: [
@@ -1283,6 +1284,11 @@ export function computeOutputs(rootDir = REPO_ROOT) {
         path: 'sdk/php/src/Generated/OpenApiSchemas.php',
         content: renderPhpSchemas(openapi, schemaNames, vocabs),
       },
+      { path: 'sdk/javascript/test/redaction-vectors.json', content: redactionVectors },
+      { path: 'sdk/python/tests/redaction_vectors.json', content: redactionVectors },
+      { path: 'sdk/go/testdata/redaction-vectors.json', content: redactionVectors },
+      { path: 'sdk/java/src/test/resources/redaction-vectors.json', content: redactionVectors },
+      { path: 'sdk/php/tests/Fixtures/redaction-vectors.json', content: redactionVectors },
     ],
   };
 }

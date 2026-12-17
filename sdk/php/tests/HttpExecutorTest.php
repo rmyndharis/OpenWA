@@ -1256,7 +1256,7 @@ class HttpExecutorTest extends TestCase
             $this->assertSame($expected, $redactUrl->invoke(null, $raw), "Failed raw URL case: {$raw}");
         }
 
-        // Repeated delimiter-bearing scheme-less rawUrl stays linear and strips trailing query.
+        // Repeated delimiter-bearing scheme-less rawUrl strips trailing query (step-count scaling is checked in RedactionVectorsTest.php).
         $repeated = str_repeat('/a(1)', 4000);
         $gotRep = (string) $redactMsg->invoke(null, $repeated . '?token=SECRET', '/a(1)');
         $this->assertStringNotContainsString('SECRET', $gotRep);

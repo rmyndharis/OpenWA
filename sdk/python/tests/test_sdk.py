@@ -1111,7 +1111,7 @@ class TestClientCore:
             == "err /a(1)/sub\x01other?keep=1"
         )
 
-        # Repeated delimiter-bearing scheme-less raw_url stays linear and strips trailing query.
+        # Repeated delimiter-bearing scheme-less raw_url strips trailing query (step-count scaling is checked in test_redaction_vectors.py).
         repeated = "/a(1)" * 4000 + "?token=SECRET"
         got_rep = _redact_message_urls(repeated, "/a(1)")
         assert "SECRET" not in got_rep

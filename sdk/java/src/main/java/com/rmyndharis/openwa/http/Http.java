@@ -252,21 +252,159 @@ public final class Http {
         return sb.toString();
     }
 
+    private static final int MAX_REDACTION_UNITS = 65536;
+
+    private static String capRedactionInput(String s) {
+        int len = s.length();
+        if (len <= MAX_REDACTION_UNITS) {
+            return s;
+        }
+        int cut = 0;
+        for (int i = MAX_REDACTION_UNITS - 1; i >= 0; i--) {
+            if (isHardUrlDelimiter(s.charAt(i))) {
+                cut = i + 1;
+                break;
+            }
+        }
+        return s.substring(0, cut) + " [truncated " + (len - cut) + " bytes]";
+    }
+
     private record UrlSepMatch(int sep, int sepLen, boolean protoRel) {}
 
-    private static UrlSepMatch findNextUrlSep(String s, int from, int floor) {
-        int len = s.length();
+    record RedactedCounted(String text, int steps) {}
+
+    private static final class UrlScan {
+        final String s;
+        final int len;
+        int sepFrom = -1;
+        int sepAt = -1;
+        int runFrom = -1;
+        int runEnd = -1;
+        int[] atBelow = new int[0];
+        int[] parenTo = new int[0];
+        int steps = 0;
+
+        UrlScan(String s) {
+            this.s = s;
+            this.len = s.length();
+        }
+
+        int schemeSep(int from) {
+            if (from >= len) {
+                return -1;
+            }
+            if (sepFrom >= 0 && from >= sepFrom && (sepAt < 0 || from <= sepAt)) {
+                steps++;
+                return sepAt;
+            }
+            int idx = s.indexOf("://", from);
+            sepFrom = from;
+            sepAt = idx;
+            steps += idx < 0 ? len - from : idx - from + 3;
+            return idx;
+        }
+
+        /** Assumes parenDepth == 0 at entry: redactMessageUrls calls it once per token before updating parenDepth. */
+        int authorityLastAt(int from, char openWrapper) {
+            if (from < runFrom || from >= runEnd) {
+                int rFrom = from;
+                int k = from;
+                while (k < len) {
+                    if (s.charAt(k) == ':'
+                        && k + 2 < len
+                        && s.charAt(k + 1) == '/'
+                        && s.charAt(k + 2) == '/') {
+                        k += 3;
+                        steps++;
+                        continue;
+                    }
+                    char c = s.charAt(k);
+                    if (isHardUrlDelimiter(c) || c == '/' || c == '?' || c == '#') {
+                        break;
+                    }
+                    steps++;
+                    k++;
+                }
+                int rEnd = k;
+                int rLen = rEnd - rFrom;
+                int[] nextAtBelow = new int[rLen + 1];
+                int[] nextParenTo = new int[rLen + 1];
+                nextAtBelow[0] = -1;
+                int lastAt = -1;
+                for (int i = rFrom; i < rEnd; ) {
+                    steps++;
+                    if (s.charAt(i) == ':'
+                        && i + 2 < len
+                        && s.charAt(i + 1) == '/'
+                        && s.charAt(i + 2) == '/') {
+                        int idx = i - rFrom;
+                        nextAtBelow[idx + 1] = lastAt;
+                        nextAtBelow[idx + 2] = lastAt;
+                        nextAtBelow[idx + 3] = lastAt;
+                        i += 3;
+                        continue;
+                    }
+                    if (s.charAt(i) == '@') {
+                        lastAt = i;
+                    }
+                    nextAtBelow[i - rFrom + 1] = lastAt;
+                    i++;
+                }
+                nextParenTo[rLen] = rEnd;
+                for (int idx = rLen - 1; idx >= 0; idx--) {
+                    steps++;
+                    char c = s.charAt(rFrom + idx);
+                    if (c == ')') {
+                        nextParenTo[idx] = rFrom + idx;
+                    } else if (c == '(') {
+                        int m = nextParenTo[idx + 1];
+                        nextParenTo[idx] = m >= rEnd ? rEnd : nextParenTo[m + 1 - rFrom];
+                    } else {
+                        nextParenTo[idx] = nextParenTo[idx + 1];
+                    }
+                }
+                runFrom = rFrom;
+                runEnd = rEnd;
+                atBelow = nextAtBelow;
+                parenTo = nextParenTo;
+            } else {
+                steps++;
+            }
+
+            int stop = runEnd;
+            if (openWrapper == '(') {
+                stop = parenTo[from - runFrom];
+            } else if (openWrapper == '\'') {
+                for (int k = from; k < runEnd; k++) {
+                    steps++;
+                    if (s.charAt(k) == '\'') {
+                        stop = k;
+                        break;
+                    }
+                }
+            }
+            int lastAt = atBelow[stop - runFrom];
+            return lastAt < from ? -1 : lastAt;
+        }
+    }
+
+    private static UrlSepMatch findNextUrlSep(UrlScan sc, int from, int floor) {
+        String s = sc.s;
+        int len = sc.len;
         if (from >= len) {
             return null;
         }
-        int schemeSep = s.indexOf("://", from);
+        int schemeSep = sc.schemeSep(from);
         int limit = schemeSep >= 0 ? schemeSep : len;
         int search = from;
         while (search < limit) {
+            sc.steps++;
             int j = s.indexOf("//", search);
             if (j < 0 || j >= limit) {
+                sc.steps += limit - search;
                 break;
             }
+            sc.steps += j - search + 2;
             boolean validBoundary = j == 0
                 || (s.charAt(j - 1) != ':'
                     && s.charAt(j - 1) != '/'
@@ -274,6 +412,7 @@ public final class Http {
             if (validBoundary) {
                 int k = j + 2;
                 while (k < len && s.charAt(k) == '/') {
+                    sc.steps++;
                     k++;
                 }
                 if (k < len && !isHardUrlDelimiter(s.charAt(k))) {
@@ -288,63 +427,33 @@ public final class Http {
         return null;
     }
 
-    private static int findAuthorityLastAt(String s, int from, char openWrapper, int parenDepth) {
-        int lastAt = -1;
-        int depth = parenDepth;
-        int len = s.length();
-        for (int k = from; k < len; k++) {
-            if (s.charAt(k) == ':'
-                && k + 2 < len
-                && s.charAt(k + 1) == '/'
-                && s.charAt(k + 2) == '/') {
-                k += 2;
-                continue;
-            }
-            char c = s.charAt(k);
-            if (isHardUrlDelimiter(c) || c == '/' || c == '?' || c == '#') {
-                break;
-            }
-            if (c == '\'' && openWrapper == '\'') {
-                break;
-            }
-            if (openWrapper == '(') {
-                if (c == '(') {
-                    depth++;
-                } else if (c == ')') {
-                    if (depth == 0) {
-                        break;
-                    }
-                    depth--;
-                }
-            }
-            if (c == '@') {
-                lastAt = k;
-            }
-        }
-        return lastAt;
-    }
-
     /** Redact any embedded URLs (including non-HTTP proxy schemes) in an error message in O(n) time. */
     public static String redactMessageUrls(String message, String rawUrl) {
+        return redactMessageUrlsCounted(message, rawUrl).text();
+    }
+
+    static RedactedCounted redactMessageUrlsCounted(String message, String rawUrl) {
         if (message == null || message.isEmpty()) {
-            return message;
+            return new RedactedCounted(message, 0);
         }
-        String out = message;
+        String out = capRedactionInput(message);
         if (rawUrl != null && !rawUrl.isEmpty()) {
             String cleanRaw = redactUrl(rawUrl);
             if (!cleanRaw.equals(rawUrl) || hasUrlDelimiter(rawUrl)) {
                 out = replaceRawUrl(out, rawUrl, cleanRaw);
             }
         }
-        UrlSepMatch match = findNextUrlSep(out, 0, 0);
+        UrlScan sc = new UrlScan(out);
+        UrlSepMatch match = findNextUrlSep(sc, 0, 0);
         if (match == null) {
-            return out;
+            return new RedactedCounted(out, sc.steps);
         }
         StringBuilder sb = new StringBuilder(out.length());
         int emitted = 0;
         int floor = 0;
         int len = out.length();
         while (match != null) {
+            sc.steps++;
             int sep = match.sep();
             int sepLen = match.sepLen();
             boolean isProtoRel = match.protoRel();
@@ -352,10 +461,12 @@ public final class Http {
             int schemeStart = sep;
             if (!isProtoRel) {
                 while (rawSchemeStart > floor && isSchemeChar(out.charAt(rawSchemeStart - 1))) {
+                    sc.steps++;
                     rawSchemeStart--;
                 }
                 schemeStart = rawSchemeStart;
                 while (schemeStart < sep && !isAsciiAlpha(out.charAt(schemeStart))) {
+                    sc.steps++;
                     schemeStart++;
                 }
             }
@@ -365,9 +476,10 @@ public final class Http {
                 : 0;
             int authStart = sep + sepLen;
             while (authStart < len && out.charAt(authStart) == '/') {
+                sc.steps++;
                 authStart++;
             }
-            UrlSepMatch curNext = findNextUrlSep(out, authStart, authStart);
+            UrlSepMatch curNext = findNextUrlSep(sc, authStart, authStart);
             int urlEnd = authStart;
             boolean hasQueryOrFragment = false;
             boolean hasSlash = false;
@@ -378,6 +490,7 @@ public final class Http {
             int parenDepth = 0;
             int authorityLastAt = -2;
             while (urlEnd < len) {
+                sc.steps++;
                 char ch = out.charAt(urlEnd);
                 if (isUrlDelimiter(ch)) {
                     if (isHardUrlDelimiter(ch) || hasSlash || hasQueryOrFragment) {
@@ -390,7 +503,7 @@ public final class Http {
                         break;
                     }
                     if (authorityLastAt == -2) {
-                        authorityLastAt = findAuthorityLastAt(out, urlEnd, openWrapper, parenDepth);
+                        authorityLastAt = sc.authorityLastAt(urlEnd, openWrapper);
                     }
                     if (urlEnd >= authorityLastAt) {
                         break;
@@ -410,9 +523,11 @@ public final class Http {
                     int nextSchemeStart = curNext.sep();
                     if (!curNext.protoRel()) {
                         while (nextSchemeStart > authStart && isSchemeChar(out.charAt(nextSchemeStart - 1))) {
+                            sc.steps++;
                             nextSchemeStart--;
                         }
                         while (nextSchemeStart < curNext.sep() && !isAsciiAlpha(out.charAt(nextSchemeStart))) {
+                            sc.steps++;
                             nextSchemeStart++;
                         }
                     }
@@ -445,7 +560,7 @@ public final class Http {
                         firstNonDigitAfterColon = urlEnd;
                     }
                     urlEnd += curNext.sepLen();
-                    curNext = findNextUrlSep(out, curNext.sep() + curNext.sepLen(), authStart);
+                    curNext = findNextUrlSep(sc, curNext.sep() + curNext.sepLen(), authStart);
                     continue;
                 }
                 if (!hasSlash) {
@@ -477,16 +592,16 @@ public final class Http {
                     emitted = urlEnd;
                 }
                 floor = urlEnd;
-                match = (curNext != null && curNext.sep() >= urlEnd) ? curNext : findNextUrlSep(out, urlEnd, floor);
+                match = (curNext != null && curNext.sep() >= urlEnd) ? curNext : findNextUrlSep(sc, urlEnd, floor);
                 continue;
             }
             match = curNext;
         }
         if (emitted == 0) {
-            return out;
+            return new RedactedCounted(out, sc.steps);
         }
         sb.append(out, emitted, len);
-        return sb.toString();
+        return new RedactedCounted(sb.toString(), sc.steps);
     }
 
     /**

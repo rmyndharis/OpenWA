@@ -454,46 +454,251 @@ function replaceRawUrl(message: string, rawUrl: string, cleanRaw: string): strin
   return out + message.slice(pos);
 }
 
+const MAX_REDACTION_UNITS = 65536;
+
+function capRedactionInput(s: string): string {
+  if (s.length <= MAX_REDACTION_UNITS) return s;
+  let cut = 0;
+  for (let i = MAX_REDACTION_UNITS - 1; i >= 0; i--) {
+    if (isHardUrlDelimiter(s.charCodeAt(i))) {
+      cut = i + 1;
+      break;
+    }
+  }
+  return `${s.slice(0, cut)} [truncated ${s.length - cut} bytes]`;
+}
+
 interface UrlSepMatch {
   sep: number;
   sepLen: number;
   isProtoRel: boolean;
 }
 
-function findNextUrlSep(s: string, from: number, floor: number): UrlSepMatch | null {
+class UrlScan {
+  readonly s: string;
+  private sepFrom = -1;
+  private sepAt = -1;
+  private colonFrom = -1;
+  private colonAt = -1;
+  private dblFrom = -1;
+  private dblAt = -1;
+  private runFrom = -1;
+  private runEnd = -1;
+  private atBelow: Int32Array = new Int32Array(0);
+  private parenTo: Int32Array = new Int32Array(0);
+  steps = 0;
+
+  constructor(s: string) {
+    this.s = s;
+  }
+
+  schemeSep(from: number): number {
+    if (from >= this.s.length) return -1;
+    if (this.sepFrom >= 0 && from >= this.sepFrom && (this.sepAt < 0 || from <= this.sepAt)) {
+      this.steps++;
+      return this.sepAt;
+    }
+    const idx = this.s.indexOf('://', from);
+    this.sepFrom = from;
+    this.sepAt = idx;
+    this.steps += idx < 0 ? this.s.length - from : idx - from + 3;
+    return idx;
+  }
+
+  nextColon(from: number): number {
+    if (from >= this.s.length) return -1;
+    if (this.colonFrom >= 0 && from >= this.colonFrom && (this.colonAt < 0 || from <= this.colonAt)) {
+      this.steps++;
+      return this.colonAt;
+    }
+    const idx = this.s.indexOf(':', from);
+    this.colonFrom = from;
+    this.colonAt = idx;
+    this.steps += idx < 0 ? this.s.length - from : idx - from + 1;
+    return idx;
+  }
+
+  nextProtoRel(searchFrom: number, limit: number): number {
+    if (searchFrom >= limit) return -1;
+    if (this.dblFrom >= 0 && searchFrom >= this.dblFrom && (this.dblAt < 0 || searchFrom <= this.dblAt)) {
+      this.steps++;
+      return this.dblAt >= 0 && this.dblAt < limit ? this.dblAt : -1;
+    }
+    const s = this.s;
+    const len = s.length;
+    let search = searchFrom;
+    while (search < len) {
+      this.steps++;
+      const j = s.indexOf('//', search);
+      if (j === -1) {
+        this.steps += len - search;
+        this.dblFrom = searchFrom;
+        this.dblAt = -1;
+        return -1;
+      }
+      this.steps += j - search + 2;
+      const prev = j > 0 ? s.charCodeAt(j - 1) : -1;
+      const validBoundary =
+        j === 0 ||
+        (prev !== 0x3a /* : */ && prev !== 0x2f /* / */ && (isUrlDelimiter(prev) || isAdjacentUrlBoundary(prev)));
+      if (validBoundary) {
+        let k = j + 2;
+        while (k < len && s.charCodeAt(k) === 0x2f /* / */) {
+          this.steps++;
+          k++;
+        }
+        if (k < len && !isHardUrlDelimiter(s.charCodeAt(k))) {
+          this.dblFrom = searchFrom;
+          this.dblAt = j;
+          return j < limit ? j : -1;
+        }
+      }
+      search = j + 2;
+    }
+    this.dblFrom = searchFrom;
+    this.dblAt = -1;
+    return -1;
+  }
+
+  /** Assumes parenDepth === 0 at entry: redactMessageUrls calls it once per token before updating parenDepth. */
+  authorityLastAt(from: number, openWrapper: number): number {
+    if (from < this.runFrom || from >= this.runEnd) {
+      const s = this.s;
+      const len = s.length;
+      const runFrom = from;
+      let k = from;
+      while (k < len) {
+        if (
+          s.charCodeAt(k) === 0x3a /* : */ &&
+          k + 2 < len &&
+          s.charCodeAt(k + 1) === 0x2f /* / */ &&
+          s.charCodeAt(k + 2) === 0x2f /* / */
+        ) {
+          k += 3;
+          this.steps++;
+          continue;
+        }
+        const c = s.charCodeAt(k);
+        if (
+          isHardUrlDelimiter(c) ||
+          c === 0x2f /* / */ ||
+          c === 0x5c /* \ */ ||
+          c === 0x3f /* ? */ ||
+          c === 0x23 /* # */
+        ) {
+          break;
+        }
+        this.steps++;
+        k++;
+      }
+      const runEnd = k;
+      const runLen = runEnd - runFrom;
+      const atBelow = new Int32Array(runLen + 1);
+      const parenTo = new Int32Array(runLen + 1);
+      atBelow[0] = -1;
+      let lastAt = -1;
+      for (let i = runFrom; i < runEnd; ) {
+        this.steps++;
+        if (
+          s.charCodeAt(i) === 0x3a /* : */ &&
+          i + 2 < len &&
+          s.charCodeAt(i + 1) === 0x2f /* / */ &&
+          s.charCodeAt(i + 2) === 0x2f /* / */
+        ) {
+          const idx = i - runFrom;
+          atBelow[idx + 1] = lastAt;
+          atBelow[idx + 2] = lastAt;
+          atBelow[idx + 3] = lastAt;
+          i += 3;
+          continue;
+        }
+        if (s.charCodeAt(i) === 0x40 /* @ */) {
+          lastAt = i;
+        }
+        atBelow[i - runFrom + 1] = lastAt;
+        i++;
+      }
+      parenTo[runLen] = runEnd;
+      for (let idx = runLen - 1; idx >= 0; idx--) {
+        this.steps++;
+        const c = s.charCodeAt(runFrom + idx);
+        if (c === 0x29 /* ) */) {
+          parenTo[idx] = runFrom + idx;
+        } else if (c === 0x28 /* ( */) {
+          const m = parenTo[idx + 1];
+          parenTo[idx] = m >= runEnd ? runEnd : parenTo[m + 1 - runFrom];
+        } else {
+          parenTo[idx] = parenTo[idx + 1];
+        }
+      }
+      this.runFrom = runFrom;
+      this.runEnd = runEnd;
+      this.atBelow = atBelow;
+      this.parenTo = parenTo;
+    } else {
+      this.steps++;
+    }
+
+    let stop = this.runEnd;
+    if (openWrapper === 0x28 /* ( */) {
+      stop = this.parenTo[from - this.runFrom];
+    } else if (openWrapper === 0x27 /* ' */) {
+      for (let k = from; k < this.runEnd; k++) {
+        this.steps++;
+        if (this.s.charCodeAt(k) === 0x27 /* ' */) {
+          stop = k;
+          break;
+        }
+      }
+    }
+    const lastAt = this.atBelow[stop - this.runFrom];
+    return lastAt < from ? -1 : lastAt;
+  }
+}
+
+function findNextUrlSep(sc: UrlScan, from: number, floor: number): UrlSepMatch | null {
+  const s = sc.s;
   const len = s.length;
   if (from >= len) return null;
-  const schemeSep = s.indexOf('://', from);
+  const schemeSep = sc.schemeSep(from);
   let best: UrlSepMatch | null = schemeSep !== -1 ? { sep: schemeSep, sepLen: 3, isProtoRel: false } : null;
   let limit = best ? best.sep : len;
 
   // Check standalone protocol-relative "//" before limit.
-  let search = from;
-  while (search < limit) {
-    const j = s.indexOf('//', search);
-    if (j === -1 || j >= limit) break;
-    const prev = j > 0 ? s.charCodeAt(j - 1) : -1;
+  let foundProtoRel = false;
+  if (from < limit && from + 1 < len && s.charCodeAt(from) === 0x2f /* / */ && s.charCodeAt(from + 1) === 0x2f) {
+    const prev = from > 0 ? s.charCodeAt(from - 1) : -1;
     const validBoundary =
-      j === 0 ||
+      from === 0 ||
       (prev !== 0x3a /* : */ &&
         prev !== 0x2f /* / */ &&
-        (j === floor || isUrlDelimiter(prev) || isAdjacentUrlBoundary(prev)));
+        (from === floor || isUrlDelimiter(prev) || isAdjacentUrlBoundary(prev)));
     if (validBoundary) {
-      let k = j + 2;
-      while (k < len && s.charCodeAt(k) === 0x2f /* / */) k++;
+      let k = from + 2;
+      while (k < len && s.charCodeAt(k) === 0x2f /* / */) {
+        sc.steps++;
+        k++;
+      }
       if (k < len && !isHardUrlDelimiter(s.charCodeAt(k))) {
-        best = { sep: j, sepLen: 2, isProtoRel: true };
-        limit = j;
-        break;
+        best = { sep: from, sepLen: 2, isProtoRel: true };
+        limit = from;
+        foundProtoRel = true;
       }
     }
-    search = j + 2;
+  }
+  if (!foundProtoRel) {
+    const j = sc.nextProtoRel(from + 1, limit);
+    if (j !== -1) {
+      best = { sep: j, sepLen: 2, isProtoRel: true };
+      limit = j;
+    }
   }
 
   // Check WHATWG special schemes followed by ":/" or ":\" before limit.
-  search = from;
+  let search = from;
   while (search < limit) {
-    const c = s.indexOf(':', search);
+    sc.steps++;
+    const c = sc.nextColon(search);
     if (c === -1 || c >= limit) break;
     if (c + 1 < len) {
       const next = s.charCodeAt(c + 1);
@@ -504,7 +709,10 @@ function findNextUrlSep(s: string, from: number, floor: number): UrlSepMatch | n
         const specialStart = findWhatwgSpecialSchemeStart(s, c, floor);
         if (specialStart !== -1) {
           let k = c + 1;
-          while (k < len && (s.charCodeAt(k) === 0x2f /* / */ || s.charCodeAt(k) === 0x5c /* \ */)) k++;
+          while (k < len && (s.charCodeAt(k) === 0x2f /* / */ || s.charCodeAt(k) === 0x5c /* \ */)) {
+            sc.steps++;
+            k++;
+          }
           if (k < len && !isHardUrlDelimiter(s.charCodeAt(k))) {
             return { sep: c, sepLen: 2, isProtoRel: false };
           }
@@ -516,64 +724,29 @@ function findNextUrlSep(s: string, from: number, floor: number): UrlSepMatch | n
   return best;
 }
 
-function findAuthorityLastAt(s: string, from: number, openWrapper: number, parenDepth: number): number {
-  let lastAt = -1;
-  let depth = parenDepth;
-  const len = s.length;
-  for (let k = from; k < len; k++) {
-    if (
-      s.charCodeAt(k) === 0x3a /* : */ &&
-      k + 2 < len &&
-      s.charCodeAt(k + 1) === 0x2f /* / */ &&
-      s.charCodeAt(k + 2) === 0x2f /* / */
-    ) {
-      k += 2;
-      continue;
-    }
-    const c = s.charCodeAt(k);
-    if (
-      isHardUrlDelimiter(c) ||
-      c === 0x2f /* / */ ||
-      c === 0x5c /* \ */ ||
-      c === 0x3f /* ? */ ||
-      c === 0x23 /* # */
-    ) {
-      break;
-    }
-    if (c === 0x27 /* ' */ && openWrapper === 0x27) {
-      break;
-    }
-    if (openWrapper === 0x28 /* ( */) {
-      if (c === 0x28) {
-        depth++;
-      } else if (c === 0x29 /* ) */) {
-        if (depth === 0) break;
-        depth--;
-      }
-    }
-    if (c === 0x40 /* @ */) {
-      lastAt = k;
-    }
-  }
-  return lastAt;
-}
-
 /** Redact any embedded URLs (including non-HTTP proxy schemes) in an error message in O(n) time. */
 export function redactMessageUrls(message: string, rawUrl?: string): string {
-  let out = message;
+  return redactMessageUrlsCounted(message, rawUrl).text;
+}
+
+export function redactMessageUrlsCounted(message: string, rawUrl?: string): { text: string; steps: number } {
+  if (!message) return { text: message, steps: 0 };
+  let out = capRedactionInput(message);
   if (rawUrl) {
     const cleanRaw = redactUrl(rawUrl);
     if (cleanRaw !== rawUrl || hasUrlDelimiter(rawUrl)) {
       out = replaceRawUrl(out, rawUrl, cleanRaw);
     }
   }
-  let match: UrlSepMatch | null = findNextUrlSep(out, 0, 0);
-  if (!match) return out;
+  const sc = new UrlScan(out);
+  let match: UrlSepMatch | null = findNextUrlSep(sc, 0, 0);
+  if (!match) return { text: out, steps: sc.steps };
   let result = '';
   let emitted = 0;
   let floor = 0;
   const len = out.length;
   while (match !== null) {
+    sc.steps++;
     const current: UrlSepMatch = match;
     const sep: number = current.sep;
     const sepLen: number = current.sepLen;
@@ -582,10 +755,12 @@ export function redactMessageUrls(message: string, rawUrl?: string): string {
     let schemeStart = sep;
     if (!isProtoRel) {
       while (rawSchemeStart > floor && isSchemeChar(out.charCodeAt(rawSchemeStart - 1))) {
+        sc.steps++;
         rawSchemeStart--;
       }
       schemeStart = rawSchemeStart;
       while (schemeStart < sep && !isAsciiAlpha(out.charCodeAt(schemeStart))) {
+        sc.steps++;
         schemeStart++;
       }
     }
@@ -596,9 +771,10 @@ export function redactMessageUrls(message: string, rawUrl?: string): string {
       authStart < len &&
       (out.charCodeAt(authStart) === 0x2f /* / */ || out.charCodeAt(authStart) === 0x5c /* \ */)
     ) {
+      sc.steps++;
       authStart++;
     }
-    let curNext: UrlSepMatch | null = findNextUrlSep(out, authStart, authStart);
+    let curNext: UrlSepMatch | null = findNextUrlSep(sc, authStart, authStart);
     let urlEnd = authStart;
     let hasQueryOrFragment = false;
     let hasSlash = false;
@@ -609,6 +785,7 @@ export function redactMessageUrls(message: string, rawUrl?: string): string {
     let parenDepth = 0;
     let authorityLastAt = -2;
     while (urlEnd < len) {
+      sc.steps++;
       const code = out.charCodeAt(urlEnd);
       if (isUrlDelimiter(code)) {
         if (isHardUrlDelimiter(code) || hasSlash || hasQueryOrFragment) {
@@ -621,7 +798,7 @@ export function redactMessageUrls(message: string, rawUrl?: string): string {
           break;
         }
         if (authorityLastAt === -2) {
-          authorityLastAt = findAuthorityLastAt(out, urlEnd, openWrapper, parenDepth);
+          authorityLastAt = sc.authorityLastAt(urlEnd, openWrapper);
         }
         if (urlEnd >= authorityLastAt) {
           break;
@@ -641,9 +818,11 @@ export function redactMessageUrls(message: string, rawUrl?: string): string {
         let nextSchemeStart = curNext.sep;
         if (!curNext.isProtoRel) {
           while (nextSchemeStart > authStart && isSchemeChar(out.charCodeAt(nextSchemeStart - 1))) {
+            sc.steps++;
             nextSchemeStart--;
           }
           while (nextSchemeStart < curNext.sep && !isAsciiAlpha(out.charCodeAt(nextSchemeStart))) {
+            sc.steps++;
             nextSchemeStart++;
           }
         }
@@ -678,7 +857,7 @@ export function redactMessageUrls(message: string, rawUrl?: string): string {
           firstNonDigitAfterColon = urlEnd;
         }
         urlEnd += curNext.sepLen;
-        curNext = findNextUrlSep(out, curNext.sep + curNext.sepLen, authStart);
+        curNext = findNextUrlSep(sc, curNext.sep + curNext.sepLen, authStart);
         continue;
       }
       if (!hasSlash) {
@@ -706,12 +885,12 @@ export function redactMessageUrls(message: string, rawUrl?: string): string {
         emitted = urlEnd;
       }
       floor = urlEnd;
-      match = curNext !== null && curNext.sep >= urlEnd ? curNext : findNextUrlSep(out, urlEnd, floor);
+      match = curNext !== null && curNext.sep >= urlEnd ? curNext : findNextUrlSep(sc, urlEnd, floor);
       continue;
     }
     match = curNext;
   }
-  return emitted === 0 ? out : result + out.slice(emitted);
+  return { text: emitted === 0 ? out : result + out.slice(emitted), steps: sc.steps };
 }
 
 interface SafeReadResult {
