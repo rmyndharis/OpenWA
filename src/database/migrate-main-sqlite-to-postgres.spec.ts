@@ -5,6 +5,7 @@ import { DataSource } from 'typeorm';
 import {
   buildPostgresMainOptionsFromEnv,
   migrateMainSqliteToPostgres,
+  parseCliArgs,
   parseSqliteUtcTimestamp,
   type PostgresQueryTarget,
 } from './migrate-main-sqlite-to-postgres';
@@ -34,15 +35,45 @@ function encodeKeyFileName(key: string): string {
  * Stateful fake PostgreSQL target that enforces the primary keys and unique constraints
  * of api_keys, audit_logs, plugin_registry, and plugin_kv for ON CONFLICT DO NOTHING inserts.
  */
-function createFakePostgresTarget() {
+function createFakePostgresTarget(options?: {
+  otherClients?: () => Array<{
+    pid: number;
+    usename: string;
+    application_name: string | null;
+    client_addr: string | null;
+    backend_start: Date;
+    datname?: string;
+  }>;
+  onQuery?: (sql: string, params: unknown[]) => void | Promise<void>;
+}) {
   const apiKeys = new Map<string, Record<string, unknown>>();
   const apiKeyHashes = new Set<string>();
   const auditLogs = new Map<string, Record<string, unknown>>();
   const pluginRegistry = new Map<string, Record<string, unknown>>();
   const pluginKv = new Map<string, Record<string, unknown>>();
+  const statements: Array<{ sql: string; params: unknown[] }> = [];
 
   const target: PostgresQueryTarget = {
-    query: jest.fn((sql: string, params: unknown[] = []): Promise<unknown> => {
+    query: jest.fn(async (sql: string, params: unknown[] = []): Promise<unknown> => {
+      const normalizedSql = sql.replace(/\s+/g, ' ').trim();
+      statements.push({ sql: normalizedSql, params });
+      if (options?.onQuery) {
+        await options.onQuery(normalizedSql, params);
+      }
+
+      if (normalizedSql === 'BEGIN' || normalizedSql === 'COMMIT' || normalizedSql === 'ROLLBACK') {
+        return [];
+      }
+      if (normalizedSql.startsWith('SET LOCAL lock_timeout')) {
+        return [];
+      }
+      if (normalizedSql.startsWith('LOCK TABLE "plugin_registry"')) {
+        return [];
+      }
+      if (normalizedSql.includes('FROM pg_stat_activity')) {
+        return options?.otherClients ? options.otherClients() : [];
+      }
+
       if (sql.includes('INSERT INTO "api_keys"')) {
         const [
           id,
@@ -62,7 +93,7 @@ function createFakePostgresTarget() {
           updatedAt,
         ] = params;
         if (apiKeys.has(String(id)) || apiKeyHashes.has(String(keyHash))) {
-          return Promise.resolve([]);
+          return [];
         }
         apiKeys.set(String(id), {
           id,
@@ -82,7 +113,30 @@ function createFakePostgresTarget() {
           updatedAt,
         });
         apiKeyHashes.add(String(keyHash));
-        return Promise.resolve([{ id }]);
+        return [{ id }];
+      }
+
+      if (normalizedSql.includes('FROM "api_keys"') && normalizedSql.startsWith('SELECT')) {
+        const now = Date.now();
+        return Array.from(apiKeys.values())
+          .filter(
+            row =>
+              row.name === 'Default Admin Key' &&
+              row.role === 'admin' &&
+              row.isActive === true &&
+              (row.expiresAt === null ||
+                row.expiresAt === undefined ||
+                (row.expiresAt instanceof Date
+                  ? row.expiresAt.getTime()
+                  : typeof row.expiresAt === 'string'
+                    ? Date.parse(row.expiresAt)
+                    : 0) > now),
+          )
+          .map(row => ({
+            id: row.id,
+            keyHash: row.keyHash,
+            createdAt: row.createdAt,
+          }));
       }
 
       if (sql.includes('INSERT INTO "audit_logs"')) {
@@ -104,7 +158,7 @@ function createFakePostgresTarget() {
           createdAt,
         ] = params;
         if (auditLogs.has(String(id))) {
-          return Promise.resolve([]);
+          return [];
         }
         auditLogs.set(String(id), {
           id,
@@ -123,33 +177,47 @@ function createFakePostgresTarget() {
           errorMessage,
           createdAt,
         });
-        return Promise.resolve([{ id }]);
+        return [{ id }];
       }
 
       if (sql.includes('INSERT INTO "plugin_registry"')) {
         const [pluginId, entryJson, updatedAt] = params;
         if (pluginRegistry.has(String(pluginId))) {
-          return Promise.resolve([]);
+          return [];
         }
         pluginRegistry.set(String(pluginId), { pluginId, entryJson, updatedAt });
-        return Promise.resolve([{ pluginId }]);
+        return [{ pluginId }];
+      }
+
+      if (normalizedSql.startsWith('SELECT "entryJson" FROM "plugin_registry"')) {
+        const row = pluginRegistry.get(String(params[0]));
+        return row ? [{ entryJson: row.entryJson }] : [];
+      }
+
+      if (normalizedSql.startsWith('UPDATE "plugin_registry"')) {
+        const [pluginId, entryJson, updatedAt] = params;
+        if (!pluginRegistry.has(String(pluginId))) {
+          return [];
+        }
+        pluginRegistry.set(String(pluginId), { pluginId, entryJson, updatedAt });
+        return [{ pluginId }];
       }
 
       if (sql.includes('INSERT INTO "plugin_kv"')) {
         const [pluginId, storageKey, valueJson, byteSize, updatedAt] = params;
         const composite = `${String(pluginId)}\u0000${String(storageKey)}`;
         if (pluginKv.has(composite)) {
-          return Promise.resolve([]);
+          return [];
         }
         pluginKv.set(composite, { pluginId, storageKey, valueJson, byteSize, updatedAt });
-        return Promise.resolve([{ storageKey }]);
+        return [{ storageKey }];
       }
 
-      return Promise.reject(new Error(`Unexpected SQL in fake PG target: ${sql}`));
+      throw new Error(`Unexpected SQL in fake PG target: ${sql}`);
     }),
   };
 
-  return { target, apiKeys, auditLogs, pluginRegistry, pluginKv };
+  return { target, apiKeys, apiKeyHashes, auditLogs, pluginRegistry, pluginKv, statements };
 }
 
 describe('migrateMainSqliteToPostgres', () => {
@@ -283,6 +351,9 @@ describe('migrateMainSqliteToPostgres', () => {
       auditLogs: { read: 1, inserted: 1, skipped: 0 },
       pluginRegistry: { read: 3, inserted: 2, skipped: 1 },
       pluginKv: { read: 1, inserted: 1, skipped: 0 },
+      pluginRegistryKept: [],
+      pluginRegistryReplaced: [],
+      targetOnlyApiKeyIds: [],
     });
 
     expect(pg.apiKeys.get('key-1')).toMatchObject({
@@ -336,6 +407,9 @@ describe('migrateMainSqliteToPostgres', () => {
       auditLogs: { read: 1, inserted: 0, skipped: 1 },
       pluginRegistry: { read: 3, inserted: 0, skipped: 3 },
       pluginKv: { read: 1, inserted: 0, skipped: 1 },
+      pluginRegistryKept: [],
+      pluginRegistryReplaced: [],
+      targetOnlyApiKeyIds: [],
     });
   });
 
@@ -505,6 +579,9 @@ describe('migrateMainSqliteToPostgres', () => {
       auditLogs: { read: 1, inserted: 1, skipped: 0 },
       pluginRegistry: { read: 1, inserted: 1, skipped: 0 },
       pluginKv: { read: 1, inserted: 1, skipped: 0 },
+      pluginRegistryKept: [],
+      pluginRegistryReplaced: [],
+      targetOnlyApiKeyIds: [],
     });
 
     const migratedKey = pg.apiKeys.get('key-dirty')!;
@@ -665,6 +742,9 @@ describe('migrateMainSqliteToPostgres', () => {
       auditLogs: { read: 4, inserted: 4, skipped: 0 },
       pluginRegistry: { read: 6, inserted: 2, skipped: 4 },
       pluginKv: { read: 5, inserted: 2, skipped: 3 },
+      pluginRegistryKept: [],
+      pluginRegistryReplaced: [],
+      targetOnlyApiKeyIds: [],
     });
 
     // Malformed usageCount coerced to 0; invalid keyHash rows skipped cleanly.
@@ -793,6 +873,9 @@ describe('migrateMainSqliteToPostgres', () => {
       auditLogs: { read: 4, inserted: 1, skipped: 3 },
       pluginRegistry: { read: 13, inserted: 2, skipped: 11 },
       pluginKv: { read: 3, inserted: 3, skipped: 0 },
+      pluginRegistryKept: [],
+      pluginRegistryReplaced: [],
+      targetOnlyApiKeyIds: [],
     });
 
     // Empty/null/all-NUL ids skipped; negative usageCount clamped to 0.
@@ -816,6 +899,713 @@ describe('migrateMainSqliteToPostgres', () => {
     expect(warns.some(w => w.includes('NUL'))).toBe(true);
     expect(warns.some(w => w.includes('api_keys'))).toBe(true);
     expect(warns.some(w => w.includes('audit_logs'))).toBe(true);
+  });
+
+  it('keeps and reports a PostgreSQL plugin row that differs from the source in operator state, and replaces it on request', async () => {
+    const db = openSqliteWrite(sqlitePath);
+    db.close();
+
+    const sourceEntry = {
+      id: 'baileys',
+      type: 'engine',
+      name: 'Baileys Engine',
+      version: '1.0.0',
+      status: 'installed',
+      config: {},
+      builtIn: true,
+      installedAt: '2026-12-16T13:00:00.000Z',
+      updatedAt: '2026-12-16T13:00:05.000Z',
+      activeSessions: ['eb3425cb-c1f6-481f-b0b0-ce0cf3e63af3'],
+      enabledByOperator: false,
+    };
+    const seededDefault =
+      '{"id": "baileys", "name": "Baileys Engine", "type": "engine", "config": {}, "status": "enabled", "builtIn": true, ' +
+      '"version": "1.0.0", "updatedAt": "2026-12-16T13:33:10.637Z", "installedAt": "2026-12-16T13:33:10.637Z", "enabledByOperator": false}';
+
+    fs.mkdirSync(path.join(dataDir, 'plugins'), { recursive: true });
+    fs.writeFileSync(path.join(dataDir, 'plugins', 'registry.json'), JSON.stringify([sourceEntry]));
+
+    const pg = createFakePostgresTarget();
+    pg.pluginRegistry.set('baileys', {
+      pluginId: 'baileys',
+      entryJson: seededDefault,
+      updatedAt: new Date('2026-12-16T13:33:10.637Z'),
+    });
+
+    const logs: string[] = [];
+    const warns: string[] = [];
+    const keptRun = await migrateMainSqliteToPostgres({
+      sqlitePath,
+      dataDir,
+      target: pg.target,
+      log: m => logs.push(m),
+      warn: m => warns.push(m),
+    });
+
+    expect(keptRun.pluginRegistry).toEqual({ read: 1, inserted: 0, skipped: 1 });
+    expect(keptRun.pluginRegistryKept).toEqual(['baileys']);
+    expect(keptRun.pluginRegistryReplaced).toEqual([]);
+    expect(warns.some(w => w.includes('"baileys"') && w.includes('activeSessions'))).toBe(true);
+    expect(logs.some(l => l.includes('plugin config values'))).toBe(false);
+    expect(
+      (JSON.parse(pg.pluginRegistry.get('baileys')!.entryJson as string) as { activeSessions?: string[] })
+        .activeSessions,
+    ).toBeUndefined();
+
+    const replaceLogs: string[] = [];
+    const replaceWarns: string[] = [];
+    const replacedRun = await migrateMainSqliteToPostgres({
+      sqlitePath,
+      dataDir,
+      target: pg.target,
+      replacePluginIds: ['baileys'],
+      log: m => replaceLogs.push(m),
+      warn: m => replaceWarns.push(m),
+    });
+
+    expect(replacedRun.pluginRegistry).toEqual({ read: 1, inserted: 1, skipped: 0 });
+    expect(replacedRun.pluginRegistryKept).toEqual([]);
+    expect(replacedRun.pluginRegistryReplaced).toEqual(['baileys']);
+    expect(
+      (JSON.parse(pg.pluginRegistry.get('baileys')!.entryJson as string) as { activeSessions?: string[] })
+        .activeSessions,
+    ).toEqual(['eb3425cb-c1f6-481f-b0b0-ce0cf3e63af3']);
+    expect(replaceWarns.some(w => w.includes('"baileys"'))).toBe(false);
+    expect(replaceLogs.some(l => l.includes('plugin config values'))).toBe(true);
+  });
+
+  it('treats a row rewritten by a boot (jsonb order, status, version, extra default config key) as already migrated', async () => {
+    const db = openSqliteWrite(sqlitePath);
+    db.close();
+
+    fs.mkdirSync(path.join(dataDir, 'plugins'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dataDir, 'plugins', 'registry.json'),
+      JSON.stringify([
+        {
+          id: 'webhook-relay',
+          type: 'extension',
+          name: 'Webhook Relay',
+          version: '1.0.0',
+          status: 'installed',
+          config: { token: 'x' },
+          enabledByOperator: true,
+          updatedAt: '2026-12-16T10:00:00.000Z',
+        },
+      ]),
+    );
+
+    const pg = createFakePostgresTarget();
+    pg.pluginRegistry.set('webhook-relay', {
+      pluginId: 'webhook-relay',
+      entryJson: JSON.stringify({
+        name: 'Webhook Relay',
+        id: 'webhook-relay',
+        type: 'extension',
+        status: 'enabled',
+        version: '1.0.1',
+        config: { token: 'x', pollMs: 5000 },
+        enabledByOperator: true,
+        updatedAt: '2026-12-16T12:00:00.000Z',
+      }),
+      updatedAt: new Date('2026-12-16T12:00:00.000Z'),
+    });
+
+    const logs: string[] = [];
+    const warns: string[] = [];
+    const counts = await migrateMainSqliteToPostgres({
+      sqlitePath,
+      dataDir,
+      target: pg.target,
+      log: m => logs.push(m),
+      warn: m => warns.push(m),
+    });
+
+    expect(counts.pluginRegistry).toEqual({ read: 1, inserted: 0, skipped: 1 });
+    expect((counts as unknown as { pluginRegistryKept?: string[] }).pluginRegistryKept).toEqual([]);
+    expect(warns).toEqual([]);
+    expect(logs.some(l => l.includes('Preserved existing API key hashes and plugin config values'))).toBe(true);
+  });
+
+  it('derives enablement from status for an entry without enabledByOperator', async () => {
+    const db = openSqliteWrite(sqlitePath);
+    db.close();
+
+    fs.mkdirSync(path.join(dataDir, 'plugins'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dataDir, 'plugins', 'registry.json'),
+      JSON.stringify([
+        {
+          id: 'legacy-enabled-plugin',
+          status: 'enabled',
+          config: { endpoint: 'https://a.example' },
+        },
+      ]),
+    );
+
+    const pg = createFakePostgresTarget();
+    pg.pluginRegistry.set('legacy-enabled-plugin', {
+      pluginId: 'legacy-enabled-plugin',
+      entryJson: JSON.stringify({
+        id: 'legacy-enabled-plugin',
+        status: 'enabled',
+        enabledByOperator: true,
+        config: { endpoint: 'https://a.example' },
+      }),
+      updatedAt: new Date(),
+    });
+
+    const warns: string[] = [];
+    const counts = await migrateMainSqliteToPostgres({
+      sqlitePath,
+      dataDir,
+      target: pg.target,
+      log: () => undefined,
+      warn: m => warns.push(m),
+    });
+
+    expect(counts.pluginRegistry).toEqual({ read: 1, inserted: 0, skipped: 1 });
+    expect((counts as unknown as { pluginRegistryKept?: string[] }).pluginRegistryKept).toEqual([]);
+    expect(warns).toEqual([]);
+  });
+
+  it('lets the first source decide an id held by both sources, also when the row is kept or replaced', async () => {
+    const db = openSqliteWrite(sqlitePath);
+    try {
+      db.exec(`
+        CREATE TABLE "plugin_registry" (
+          "pluginId" varchar(120) PRIMARY KEY NOT NULL,
+          "entryJson" text,
+          "updatedAt" datetime
+        );
+        INSERT INTO "plugin_registry" ("pluginId", "entryJson", "updatedAt")
+        VALUES ('db-plugin', '{"id":"db-plugin","config":{"apiSecret":"top-secret-1"},"activeSessions":["s1"]}', '2026-04-01 09:00:00.000');
+      `);
+    } finally {
+      db.close();
+    }
+
+    fs.mkdirSync(path.join(dataDir, 'plugins'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dataDir, 'plugins', 'registry.json'),
+      JSON.stringify([
+        {
+          id: 'db-plugin',
+          config: { apiSecret: 'stale-copy' },
+          updatedAt: '2026-03-01T00:00:00.000Z',
+        },
+      ]),
+    );
+
+    const pg = createFakePostgresTarget();
+    pg.pluginRegistry.set('db-plugin', {
+      pluginId: 'db-plugin',
+      entryJson: JSON.stringify({ id: 'db-plugin', config: {} }),
+      updatedAt: new Date('2026-04-02T00:00:00.000Z'),
+    });
+
+    const warns1: string[] = [];
+    const run1 = await migrateMainSqliteToPostgres({
+      sqlitePath,
+      dataDir,
+      target: pg.target,
+      log: () => undefined,
+      warn: m => warns1.push(m),
+    });
+
+    expect(run1.pluginRegistry).toEqual({ read: 2, inserted: 0, skipped: 2 });
+    expect((run1 as unknown as { pluginRegistryKept?: string[] }).pluginRegistryKept).toEqual(['db-plugin']);
+    expect(warns1.filter(w => w.includes('db-plugin'))).toHaveLength(1);
+    expect(JSON.parse(pg.pluginRegistry.get('db-plugin')!.entryJson as string)).toEqual({
+      id: 'db-plugin',
+      config: {},
+    });
+
+    pg.statements.length = 0;
+    const run2 = await migrateMainSqliteToPostgres({
+      sqlitePath,
+      dataDir,
+      target: pg.target,
+      replacePluginIds: ['db-plugin'],
+      log: () => undefined,
+      warn: () => undefined,
+    });
+
+    expect(run2.pluginRegistry).toEqual({ read: 2, inserted: 1, skipped: 1 });
+    expect((run2 as unknown as { pluginRegistryReplaced?: string[] }).pluginRegistryReplaced).toEqual(['db-plugin']);
+    expect(JSON.parse(pg.pluginRegistry.get('db-plugin')!.entryJson as string)).toEqual({
+      id: 'db-plugin',
+      config: { apiSecret: 'top-secret-1' },
+      activeSessions: ['s1'],
+    });
+    expect(pg.statements.filter(s => s.sql.startsWith('UPDATE "plugin_registry"'))).toHaveLength(1);
+  });
+
+  it('refuses --replace-plugin while another client of the same role is connected, and skips pg_stat_activity without the flag', async () => {
+    const db = openSqliteWrite(sqlitePath);
+    db.close();
+    fs.mkdirSync(path.join(dataDir, 'plugins'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dataDir, 'plugins', 'registry.json'),
+      JSON.stringify([{ id: 'baileys', activeSessions: ['s1'] }]),
+    );
+
+    const pg = createFakePostgresTarget({
+      otherClients: () => [
+        {
+          pid: 4242,
+          usename: 'openwa',
+          application_name: '',
+          client_addr: '10.0.0.7',
+          backend_start: new Date('2026-12-16T12:00:00.000Z'),
+          datname: 'openwa',
+        },
+      ],
+    });
+
+    await expect(
+      migrateMainSqliteToPostgres({
+        sqlitePath,
+        dataDir,
+        target: pg.target,
+        replacePluginIds: ['baileys'],
+        log: () => undefined,
+        warn: () => undefined,
+      }),
+    ).rejects.toThrow(/every OpenWA instance stopped[\s\S]*4242/);
+
+    expect(pg.statements.some(s => s.sql.startsWith('INSERT ') || s.sql.startsWith('UPDATE '))).toBe(false);
+
+    pg.statements.length = 0;
+    const noReplace = await migrateMainSqliteToPostgres({
+      sqlitePath,
+      dataDir,
+      target: pg.target,
+      log: () => undefined,
+      warn: () => undefined,
+    });
+    expect(noReplace.pluginRegistry).toEqual({ read: 1, inserted: 1, skipped: 0 });
+    expect(pg.statements.some(s => s.sql.includes('pg_stat_activity'))).toBe(false);
+  });
+
+  it('replaces in one transaction that locks plugin_registry before checking pg_stat_activity', async () => {
+    const db = openSqliteWrite(sqlitePath);
+    db.close();
+    fs.mkdirSync(path.join(dataDir, 'plugins'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dataDir, 'plugins', 'registry.json'),
+      JSON.stringify([{ id: 'baileys', activeSessions: ['s1'] }]),
+    );
+
+    const pg = createFakePostgresTarget();
+    pg.pluginRegistry.set('baileys', {
+      pluginId: 'baileys',
+      entryJson: JSON.stringify({ id: 'baileys' }),
+      updatedAt: new Date(),
+    });
+
+    const counts = await migrateMainSqliteToPostgres({
+      sqlitePath,
+      dataDir,
+      target: pg.target,
+      replacePluginIds: ['baileys'],
+      log: () => undefined,
+      warn: () => undefined,
+    });
+
+    expect((counts as unknown as { pluginRegistryReplaced?: string[] }).pluginRegistryReplaced).toEqual(['baileys']);
+    const sqls = pg.statements.map(s => s.sql);
+    const beginIdx = sqls.indexOf('BEGIN');
+    const timeoutIdx = sqls.findIndex(s => s.startsWith('SET LOCAL lock_timeout'));
+    const lockIdx = sqls.findIndex(s => s.startsWith('LOCK TABLE "plugin_registry" IN ACCESS EXCLUSIVE MODE'));
+    const statIdx = sqls.findIndex((s, idx) => idx > beginIdx && s.includes('pg_stat_activity'));
+    const rereadIdx = sqls.findIndex(
+      (s, idx) => idx > statIdx && s.startsWith('SELECT "entryJson" FROM "plugin_registry"'),
+    );
+    const updateIdx = sqls.findIndex(s => s.startsWith('UPDATE "plugin_registry"'));
+    const commitIdx = sqls.indexOf('COMMIT');
+
+    expect(beginIdx).toBeGreaterThan(-1);
+    expect(timeoutIdx).toBeGreaterThan(beginIdx);
+    expect(lockIdx).toBeGreaterThan(timeoutIdx);
+    expect(statIdx).toBeGreaterThan(lockIdx);
+    expect(rereadIdx).toBeGreaterThan(statIdx);
+    expect(updateIdx).toBeGreaterThan(rereadIdx);
+    expect(commitIdx).toBeGreaterThan(updateIdx);
+    expect(sqls.slice(0, beginIdx).some(s => s.startsWith('UPDATE '))).toBe(false);
+  });
+
+  it('rolls back and replaces nothing when a client connected during the copy', async () => {
+    const db = openSqliteWrite(sqlitePath);
+    db.close();
+    fs.mkdirSync(path.join(dataDir, 'plugins'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dataDir, 'plugins', 'registry.json'),
+      JSON.stringify([
+        { id: 'baileys', activeSessions: ['s1'] },
+        { id: 'new-plugin', enabledByOperator: true },
+      ]),
+    );
+
+    let statCalls = 0;
+    const pg = createFakePostgresTarget({
+      otherClients: () => {
+        statCalls++;
+        if (statCalls === 1) return [];
+        return [
+          {
+            pid: 5150,
+            usename: 'openwa',
+            application_name: '',
+            client_addr: '10.0.0.9',
+            backend_start: new Date('2026-12-16T12:05:00.000Z'),
+            datname: 'openwa',
+          },
+        ];
+      },
+    });
+    pg.pluginRegistry.set('baileys', {
+      pluginId: 'baileys',
+      entryJson: JSON.stringify({ id: 'baileys' }),
+      updatedAt: new Date(),
+    });
+
+    const logs: string[] = [];
+    let caught: (Error & { counts?: { pluginRegistryKept?: string[] } }) | undefined;
+    try {
+      await migrateMainSqliteToPostgres({
+        sqlitePath,
+        dataDir,
+        target: pg.target,
+        replacePluginIds: ['baileys'],
+        log: m => logs.push(m),
+        warn: () => undefined,
+      });
+    } catch (err) {
+      caught = err as Error & { counts?: { pluginRegistryKept?: string[] } };
+    }
+
+    expect(caught?.message).toMatch(/Replaced nothing[\s\S]*5150/);
+    expect(caught?.counts?.pluginRegistryKept).toEqual(['baileys']);
+    expect(pg.statements.some(s => s.sql === 'ROLLBACK')).toBe(true);
+    expect(pg.statements.some(s => s.sql.startsWith('UPDATE "plugin_registry"'))).toBe(false);
+    expect(pg.pluginRegistry.has('new-plugin')).toBe(true);
+    expect(
+      (JSON.parse(pg.pluginRegistry.get('baileys')!.entryJson as string) as { activeSessions?: string[] })
+        .activeSessions,
+    ).toBeUndefined();
+    expect(logs.some(l => l.includes('Migration summary:') && l.includes('kept-with-differences=1'))).toBe(true);
+  });
+
+  it('skips a pending row that became equal before the lock', async () => {
+    const db = openSqliteWrite(sqlitePath);
+    db.close();
+    fs.mkdirSync(path.join(dataDir, 'plugins'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dataDir, 'plugins', 'registry.json'),
+      JSON.stringify([{ id: 'baileys', activeSessions: ['s1'] }]),
+    );
+
+    const pg = createFakePostgresTarget({
+      onQuery: sql => {
+        if (sql === 'BEGIN') {
+          pg.pluginRegistry.set('baileys', {
+            pluginId: 'baileys',
+            entryJson: JSON.stringify({ id: 'baileys', activeSessions: ['s1'] }),
+            updatedAt: new Date(),
+          });
+        }
+      },
+    });
+    pg.pluginRegistry.set('baileys', {
+      pluginId: 'baileys',
+      entryJson: JSON.stringify({ id: 'baileys' }),
+      updatedAt: new Date(),
+    });
+
+    const counts = await migrateMainSqliteToPostgres({
+      sqlitePath,
+      dataDir,
+      target: pg.target,
+      replacePluginIds: ['baileys'],
+      log: () => undefined,
+      warn: () => undefined,
+    });
+
+    expect(counts.pluginRegistry).toEqual({ read: 1, inserted: 0, skipped: 1 });
+    expect((counts as unknown as { pluginRegistryReplaced?: string[] }).pluginRegistryReplaced).toEqual([]);
+    expect((counts as unknown as { pluginRegistryKept?: string[] }).pluginRegistryKept).toEqual([]);
+    expect(pg.statements.some(s => s.sql.startsWith('UPDATE "plugin_registry"'))).toBe(false);
+    expect(pg.statements.some(s => s.sql === 'COMMIT')).toBe(true);
+  });
+
+  it('lists active PostgreSQL Default Admin Key rows the source does not hold without printing prefixes or hashes', async () => {
+    const db = openSqliteWrite(sqlitePath);
+    try {
+      db.exec(`
+        CREATE TABLE "api_keys" (
+          "id" varchar PRIMARY KEY NOT NULL,
+          "name" varchar(100) NOT NULL,
+          "keyHash" varchar(64) NOT NULL,
+          "keyPrefix" varchar(12) NOT NULL,
+          "role" varchar(20) NOT NULL DEFAULT ('operator'),
+          "isActive" boolean NOT NULL DEFAULT (1),
+          "createdAt" datetime NOT NULL,
+          "updatedAt" datetime NOT NULL
+        );
+        INSERT INTO "api_keys" ("id", "name", "keyHash", "keyPrefix", "role", "isActive", "createdAt", "updatedAt")
+        VALUES ('key-1', 'Default Admin Key', 'hash-source-1', 'owa_k1_src01', 'admin', 1, '2026-01-01 00:00:00', '2026-01-01 00:00:00');
+      `);
+    } finally {
+      db.close();
+    }
+    fs.mkdirSync(path.join(dataDir, 'plugins'), { recursive: true });
+    fs.writeFileSync(path.join(dataDir, 'plugins', 'registry.json'), '[]');
+
+    const pg = createFakePostgresTarget();
+    pg.apiKeys.set('seeded-1', {
+      id: 'seeded-1',
+      name: 'Default Admin Key',
+      keyHash: 'hash-seeded-only',
+      keyPrefix: 'owa_k1_seed1',
+      role: 'admin',
+      isActive: true,
+      expiresAt: null,
+      createdAt: new Date('2026-12-16T00:00:00.000Z'),
+    });
+    pg.apiKeys.set('master-dup', {
+      id: 'master-dup',
+      name: 'Default Admin Key',
+      keyHash: 'hash-source-1',
+      keyPrefix: '(master key)',
+      role: 'admin',
+      isActive: true,
+      expiresAt: null,
+      createdAt: new Date('2026-12-16T00:00:00.000Z'),
+    });
+    pg.apiKeys.set('ops-2', {
+      id: 'ops-2',
+      name: 'ci key',
+      keyHash: 'hash-ci-key',
+      keyPrefix: 'owa_k1_ops02',
+      role: 'operator',
+      isActive: true,
+      expiresAt: null,
+      createdAt: new Date('2026-12-16T00:00:00.000Z'),
+    });
+    pg.apiKeys.set('revoked-seed', {
+      id: 'revoked-seed',
+      name: 'Default Admin Key',
+      keyHash: 'hash-revoked-seed',
+      keyPrefix: 'owa_k1_revok',
+      role: 'admin',
+      isActive: false,
+      expiresAt: null,
+      createdAt: new Date('2026-12-16T00:00:00.000Z'),
+    });
+
+    const warns: string[] = [];
+    const counts = await migrateMainSqliteToPostgres({
+      sqlitePath,
+      dataDir,
+      target: pg.target,
+      log: () => undefined,
+      warn: m => warns.push(m),
+    });
+
+    expect((counts as unknown as { targetOnlyApiKeyIds?: string[] }).targetOnlyApiKeyIds).toEqual(['seeded-1']);
+    const seedWarns = warns.filter(w => w.includes('Default Admin Key'));
+    expect(seedWarns).toHaveLength(1);
+    expect(seedWarns[0]).toContain('seeded-1');
+    expect(seedWarns[0]).not.toContain('owa_k1_');
+    expect(seedWarns[0]).not.toContain('hash-seeded-only');
+  });
+
+  it('copies legacy pre-v0.7.9 storage files outside package directories, encoded value first', async () => {
+    const db = openSqliteWrite(sqlitePath);
+    db.close();
+
+    const pluginsDir = path.join(dataDir, 'plugins');
+    const relayDir = path.join(pluginsDir, 'relay');
+    const otherDir = path.join(pluginsDir, 'other');
+    fs.mkdirSync(relayDir, { recursive: true });
+    fs.mkdirSync(otherDir, { recursive: true });
+    fs.writeFileSync(path.join(pluginsDir, 'registry.json'), '[]');
+
+    fs.writeFileSync(path.join(relayDir, 'state.json'), JSON.stringify({ v: 1 }));
+    fs.writeFileSync(path.join(otherDir, 'cursor.json'), JSON.stringify({ v: 'old' }));
+    fs.writeFileSync(path.join(otherDir, encodeKeyFileName('cursor')), JSON.stringify({ v: 'new' }));
+
+    const pg = createFakePostgresTarget();
+    const counts = await migrateMainSqliteToPostgres({
+      sqlitePath,
+      dataDir,
+      target: pg.target,
+      log: () => undefined,
+      warn: () => undefined,
+    });
+
+    expect(counts.pluginKv).toEqual({ read: 3, inserted: 2, skipped: 1 });
+    expect(JSON.parse(pg.pluginKv.get('relay\u0000state')!.valueJson as string)).toEqual({ v: 1 });
+    expect(JSON.parse(pg.pluginKv.get('other\u0000cursor')!.valueJson as string)).toEqual({ v: 'new' });
+  });
+
+  it('does not copy root JSON files of a package directory and warns once per directory', async () => {
+    const db = openSqliteWrite(sqlitePath);
+    db.close();
+
+    const pluginsDir = path.join(dataDir, 'plugins');
+    const pkgDir = path.join(pluginsDir, 'pkg-plugin');
+    fs.mkdirSync(pkgDir, { recursive: true });
+    fs.writeFileSync(path.join(pluginsDir, 'registry.json'), '[]');
+    fs.writeFileSync(path.join(pkgDir, 'manifest.json'), JSON.stringify({ id: 'pkg-plugin' }));
+    fs.writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify({ name: 'pkg-plugin' }));
+    fs.writeFileSync(path.join(pkgDir, 'tsconfig.json'), JSON.stringify({ compilerOptions: {} }));
+    fs.writeFileSync(path.join(pkgDir, 'legacy.json'), JSON.stringify({ token: 'old' }));
+
+    const pg = createFakePostgresTarget();
+    const warns: string[] = [];
+    const counts = await migrateMainSqliteToPostgres({
+      sqlitePath,
+      dataDir,
+      target: pg.target,
+      log: () => undefined,
+      warn: m => warns.push(m),
+    });
+
+    expect(counts.pluginKv).toEqual({ read: 0, inserted: 0, skipped: 0 });
+    expect(pg.pluginKv.size).toBe(0);
+    const pkgWarns = warns.filter(w => w.includes('plugin package directory'));
+    expect(pkgWarns).toHaveLength(1);
+    expect(pkgWarns[0]).toContain('tsconfig.json');
+    expect(pkgWarns[0]).toContain('legacy.json');
+    expect(pkgWarns[0]).not.toContain('manifest.json');
+    expect(pkgWarns[0]).not.toContain('package.json');
+  });
+
+  it('fails before writing when the source SQLite main database is missing', async () => {
+    const pg = createFakePostgresTarget();
+    const missingPath = path.join(tmpDir, 'absent-main.sqlite');
+
+    await expect(
+      migrateMainSqliteToPostgres({
+        sqlitePath: missingPath,
+        dataDir,
+        target: pg.target,
+        log: () => undefined,
+        warn: () => undefined,
+      }),
+    ).rejects.toThrow(
+      new RegExp(`Source SQLite main database not found at.*${missingPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`),
+    );
+
+    expect(pg.statements).toEqual([]);
+  });
+
+  it('warns when registry.json is missing and drops plugin config values from the summary line', async () => {
+    const db = openSqliteWrite(sqlitePath);
+    db.close();
+
+    const pg = createFakePostgresTarget();
+    const logs: string[] = [];
+    const warns: string[] = [];
+    await migrateMainSqliteToPostgres({
+      sqlitePath,
+      dataDir,
+      target: pg.target,
+      log: m => logs.push(m),
+      warn: m => warns.push(m),
+    });
+
+    expect(warns.some(w => w.includes('No plugin registry file at'))).toBe(true);
+    expect(logs.some(l => l.includes('plugin config values'))).toBe(false);
+    expect(logs.some(l => l.includes('API_KEY_PEPPER'))).toBe(true);
+  });
+
+  it('refuses another client even when it carries an openwa-migrate-main application_name, and maps 55P03 lock timeout cleanly', async () => {
+    const db = openSqliteWrite(sqlitePath);
+    db.close();
+    fs.mkdirSync(path.join(dataDir, 'plugins'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dataDir, 'plugins', 'registry.json'),
+      JSON.stringify([{ id: 'baileys', activeSessions: ['s1'] }]),
+    );
+
+    const pgNamed = createFakePostgresTarget({
+      otherClients: () => [
+        {
+          pid: 9001,
+          usename: 'openwa',
+          application_name: 'openwa-migrate-main',
+          client_addr: null,
+          backend_start: new Date('2026-12-16T12:00:00.000Z'),
+          datname: 'openwa',
+        },
+      ],
+    });
+
+    await expect(
+      migrateMainSqliteToPostgres({
+        sqlitePath,
+        dataDir,
+        target: pgNamed.target,
+        replacePluginIds: ['baileys'],
+        log: () => undefined,
+        warn: () => undefined,
+      }),
+    ).rejects.toThrow(/9001[\s\S]*openwa-migrate-main/);
+
+    const pgLockTimeout = createFakePostgresTarget({
+      onQuery: sql => {
+        if (sql.startsWith('LOCK TABLE "plugin_registry"')) {
+          throw Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' });
+        }
+      },
+    });
+    pgLockTimeout.pluginRegistry.set('baileys', {
+      pluginId: 'baileys',
+      entryJson: JSON.stringify({ id: 'baileys' }),
+      updatedAt: new Date(),
+    });
+
+    await expect(
+      migrateMainSqliteToPostgres({
+        sqlitePath,
+        dataDir,
+        target: pgLockTimeout.target,
+        replacePluginIds: ['baileys'],
+        log: () => undefined,
+        warn: () => undefined,
+      }),
+    ).rejects.toThrow(/Could not lock plugin_registry within 10 s/);
+    expect(pgLockTimeout.statements.some(s => s.sql === 'ROLLBACK')).toBe(true);
+  });
+
+  it('parses repeatable --replace-plugin CLI arguments', () => {
+    expect(
+      parseCliArgs([
+        '--sqlite',
+        '/a/main.sqlite',
+        '--data-dir',
+        '/a',
+        '--replace-plugin',
+        'baileys',
+        '--replace-plugin',
+        'relay',
+      ]),
+    ).toEqual({
+      sqlitePath: '/a/main.sqlite',
+      dataDir: '/a',
+      replacePluginIds: ['baileys', 'relay'],
+      help: false,
+    });
+    expect(parseCliArgs(['--help'])).toEqual({
+      sqlitePath: undefined,
+      dataDir: undefined,
+      replacePluginIds: [],
+      help: true,
+    });
+    expect(() => parseCliArgs(['--replace-plugin'])).toThrow(/Unknown or incomplete argument/);
   });
 });
 

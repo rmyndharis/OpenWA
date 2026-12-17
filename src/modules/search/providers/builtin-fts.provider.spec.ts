@@ -4,6 +4,7 @@ import { ConfigService } from '@nestjs/config';
 import type { HttpAdapterHost } from '@nestjs/core';
 import { Subject } from 'rxjs';
 import { DataSource, type QueryDeepPartialEntity } from 'typeorm';
+import { LoggerService } from '../../../common/services/logger.service';
 import { Message, MessageDirection } from '../../../modules/message/entities/message.entity';
 import { Session } from '../../../modules/session/entities/session.entity';
 import { BuiltInFtsProvider } from './builtin-fts.provider';
@@ -671,6 +672,299 @@ describe('BuiltInFtsProvider (sqlite)', () => {
       } finally {
         jest.useRealTimers();
       }
+    });
+  });
+
+  describe('trigram index build retries on database errors', () => {
+    const containsOn = new ConfigService({ search: { containsEnabled: true } });
+    const isTrigramIntegrityCheck = (sql: string) =>
+      /messages_trgm/.test(sql) && /VALUES\s*\('integrity-check',\s*1\)/i.test(sql);
+
+    const buildExistingTrigramIndex = async () => {
+      const seedProvider = new BuiltInFtsProvider(ds, containsOn);
+      await seedProvider.buildContainsIndex();
+      await seedProvider.onModuleDestroy();
+    };
+
+    const spyIntegrityErrors = (errors: Array<Error | null>) => {
+      const origQuery = ds.query.bind(ds);
+      const rebuildQueries: string[] = [];
+      let checkCount = 0;
+      jest.spyOn(ds, 'query').mockImplementation(async (sql: string, params?: Parameters<DataSource['query']>[1]) => {
+        if (/VALUES\s*\('rebuild'\)/i.test(sql)) {
+          rebuildQueries.push(sql);
+        }
+        if (isTrigramIntegrityCheck(sql)) {
+          checkCount += 1;
+          const next = errors.shift();
+          if (next) throw next;
+        }
+        return origQuery(sql, params);
+      });
+      return { rebuildQueries, getCheckCount: () => checkCount };
+    };
+
+    const advanceRetry = async (trigramProvider: BuiltInFtsProvider) => {
+      await jest.advanceTimersByTimeAsync(30_000);
+      const pending = [...(trigramProvider as unknown as { inFlightBuilds: Set<Promise<unknown>> }).inFlightBuilds];
+      if (pending.length) await Promise.all(pending);
+    };
+
+    afterEach(() => {
+      jest.useRealTimers();
+      jest.restoreAllMocks();
+    });
+
+    it('postpones the trigram build on SQLITE_BUSY at its integrity check and finishes on the retry', async () => {
+      await buildExistingTrigramIndex();
+      jest.useFakeTimers();
+      const { rebuildQueries } = spyIntegrityErrors([
+        Object.assign(new Error('database is locked'), { driverError: { code: 'SQLITE_BUSY' } }),
+      ]);
+      const trigramProvider = new BuiltInFtsProvider(ds, containsOn);
+
+      try {
+        await trigramProvider.buildContainsIndex();
+        await expect(trigramProvider.search({ q: 'hello', match: 'contains' })).rejects.toThrow(/still being built/);
+
+        await advanceRetry(trigramProvider);
+
+        const res = await trigramProvider.search({ q: 'hello', match: 'contains' });
+        expect(res.total).toBe(2);
+        expect(rebuildQueries).toEqual([]);
+      } finally {
+        await trigramProvider.onModuleDestroy();
+      }
+    });
+
+    it('retries SQLITE_BUSY repeatedly for 10 minutes before finishing', async () => {
+      await buildExistingTrigramIndex();
+      jest.useFakeTimers();
+      const busyErrors = Array.from({ length: 20 }, () =>
+        Object.assign(new Error('database is locked'), { driverError: { code: 'SQLITE_BUSY' } }),
+      );
+      spyIntegrityErrors(busyErrors);
+      const trigramProvider = new BuiltInFtsProvider(ds, containsOn);
+
+      try {
+        await trigramProvider.buildContainsIndex();
+        for (let i = 0; i < 19; i++) {
+          await advanceRetry(trigramProvider);
+          await expect(trigramProvider.search({ q: 'hello', match: 'contains' })).rejects.toThrow(/still being built/);
+        }
+        await advanceRetry(trigramProvider);
+        await expect(trigramProvider.search({ q: 'hello', match: 'contains' })).resolves.toMatchObject({ total: 2 });
+      } finally {
+        await trigramProvider.onModuleDestroy();
+      }
+    });
+
+    it('retries a single SQLITE_IOERR at the trigram check and finishes', async () => {
+      await buildExistingTrigramIndex();
+      jest.useFakeTimers();
+      const { rebuildQueries } = spyIntegrityErrors([
+        Object.assign(new Error('disk I/O error'), { driverError: { code: 'SQLITE_IOERR' } }),
+      ]);
+      const trigramProvider = new BuiltInFtsProvider(ds, containsOn);
+
+      try {
+        await trigramProvider.buildContainsIndex();
+        await expect(trigramProvider.search({ q: 'hello', match: 'contains' })).rejects.toThrow(/still being built/);
+
+        await advanceRetry(trigramProvider);
+
+        await expect(trigramProvider.search({ q: 'hello', match: 'contains' })).resolves.toMatchObject({ total: 2 });
+        expect(rebuildQueries).toEqual([]);
+      } finally {
+        await trigramProvider.onModuleDestroy();
+      }
+    });
+
+    it('gives up after three retries of a persistent SQLITE_IOERR', async () => {
+      await buildExistingTrigramIndex();
+      jest.useFakeTimers();
+      const errorLogSpy = jest.spyOn(LoggerService.prototype, 'error').mockImplementation(() => undefined);
+      const origQuery = ds.query.bind(ds);
+      jest.spyOn(ds, 'query').mockImplementation(async (sql: string, params?: Parameters<DataSource['query']>[1]) => {
+        if (isTrigramIntegrityCheck(sql)) {
+          throw Object.assign(new Error('disk I/O error'), { driverError: { code: 'SQLITE_IOERR' } });
+        }
+        return origQuery(sql, params);
+      });
+      const trigramProvider = new BuiltInFtsProvider(ds, containsOn);
+
+      try {
+        await trigramProvider.buildContainsIndex();
+        for (let i = 0; i < 3; i++) {
+          await expect(trigramProvider.search({ q: 'hello', match: 'contains' })).rejects.toThrow(/still being built/);
+          await advanceRetry(trigramProvider);
+        }
+
+        await expect(trigramProvider.search({ q: 'hello', match: 'contains' })).rejects.toThrow(
+          /building its index failed/,
+        );
+        expect(jest.getTimerCount()).toBe(0);
+        expect(errorLogSpy).toHaveBeenCalledWith(expect.stringMatching(/4 attempts.*disk I\/O error/));
+      } finally {
+        await trigramProvider.onModuleDestroy();
+      }
+    });
+
+    it('resets the error budget after a successful build', async () => {
+      await buildExistingTrigramIndex();
+      jest.useFakeTimers();
+      const nomem = () => Object.assign(new Error('out of memory'), { driverError: { code: 'SQLITE_NOMEM' } });
+      spyIntegrityErrors([nomem(), nomem(), null, nomem(), nomem(), nomem(), nomem()]);
+      const trigramProvider = new BuiltInFtsProvider(ds, containsOn);
+
+      try {
+        await trigramProvider.buildContainsIndex();
+        await advanceRetry(trigramProvider);
+        await advanceRetry(trigramProvider);
+        await expect(trigramProvider.search({ q: 'hello', match: 'contains' })).resolves.toMatchObject({ total: 2 });
+
+        // A later build gets the full budget of 3 retries again.
+        await trigramProvider.buildContainsIndex();
+        await expect(trigramProvider.search({ q: 'hello', match: 'contains' })).rejects.toThrow(/still being built/);
+        await advanceRetry(trigramProvider);
+        await expect(trigramProvider.search({ q: 'hello', match: 'contains' })).rejects.toThrow(/still being built/);
+        await advanceRetry(trigramProvider);
+        await expect(trigramProvider.search({ q: 'hello', match: 'contains' })).rejects.toThrow(/still being built/);
+        await advanceRetry(trigramProvider);
+        await expect(trigramProvider.search({ q: 'hello', match: 'contains' })).rejects.toThrow(
+          /building its index failed/,
+        );
+      } finally {
+        await trigramProvider.onModuleDestroy();
+      }
+    });
+
+    it('does not spend the error budget on busy errors', async () => {
+      await buildExistingTrigramIndex();
+      jest.useFakeTimers();
+      const busy = () => Object.assign(new Error('database is locked'), { driverError: { code: 'SQLITE_BUSY' } });
+      const ioerr = () => Object.assign(new Error('disk I/O error'), { driverError: { code: 'SQLITE_IOERR' } });
+      spyIntegrityErrors([busy(), busy(), busy(), busy(), busy(), ioerr()]);
+      const trigramProvider = new BuiltInFtsProvider(ds, containsOn);
+
+      try {
+        await trigramProvider.buildContainsIndex();
+        for (let i = 0; i < 6; i++) {
+          await expect(trigramProvider.search({ q: 'hello', match: 'contains' })).rejects.toThrow(/still being built/);
+          await advanceRetry(trigramProvider);
+        }
+        await expect(trigramProvider.search({ q: 'hello', match: 'contains' })).resolves.toMatchObject({ total: 2 });
+      } finally {
+        await trigramProvider.onModuleDestroy();
+      }
+    });
+
+    it('rebuilds the trigram index on SQLITE_CORRUPT_VTAB at its integrity check', async () => {
+      await buildExistingTrigramIndex();
+      const origQuery = ds.query.bind(ds);
+      const backfillQueries: string[] = [];
+      let corrupted = false;
+      jest.spyOn(ds, 'query').mockImplementation(async (sql: string, params?: Parameters<DataSource['query']>[1]) => {
+        if (/m\."rowid" > \?/.test(sql)) {
+          backfillQueries.push(sql);
+        }
+        if (!corrupted && isTrigramIntegrityCheck(sql)) {
+          corrupted = true;
+          throw Object.assign(new Error('vtab corrupt'), { driverError: { code: 'SQLITE_CORRUPT_VTAB' } });
+        }
+        return origQuery(sql, params);
+      });
+      const trigramProvider = new BuiltInFtsProvider(ds, containsOn);
+
+      try {
+        await trigramProvider.buildContainsIndex();
+        expect(corrupted).toBe(true);
+        expect(backfillQueries.length).toBeGreaterThanOrEqual(1);
+        await expect(trigramProvider.search({ q: 'hello', match: 'contains' })).resolves.toMatchObject({ total: 2 });
+      } finally {
+        await trigramProvider.onModuleDestroy();
+      }
+    });
+
+    it('retries a PostgreSQL trigram build after 57P01 during CREATE INDEX CONCURRENTLY and drops the invalid index', async () => {
+      jest.useFakeTimers();
+      let attempt = 0;
+      const runnerQueries: string[] = [];
+      const runner = {
+        connect: jest.fn().mockResolvedValue(undefined),
+        release: jest.fn().mockResolvedValue(undefined),
+        query: jest.fn((sql: string) => {
+          runnerQueries.push(sql);
+          if (/CREATE INDEX CONCURRENTLY/.test(sql) && attempt === 1) {
+            return Promise.reject(Object.assign(new Error('admin shutdown'), { driverError: { code: '57P01' } }));
+          }
+          return Promise.resolve([]);
+        }),
+        manager: {
+          query: jest.fn((sql: string) => {
+            if (/pg_extension/.test(sql)) {
+              return Promise.resolve([
+                attempt === 1
+                  ? { trgm: 'public', unaccent: 'public', fn: false, idx: null, ctype: 'en_US.UTF-8' }
+                  : { trgm: 'public', unaccent: 'public', fn: true, idx: false, ctype: 'en_US.UTF-8' },
+              ]);
+            }
+            if (/datctype/.test(sql)) return Promise.resolve([{ ctype: 'en_US.UTF-8' }]);
+            if (/pg_try_advisory_lock/.test(sql)) {
+              attempt += 1;
+              return Promise.resolve([{ locked: true }]);
+            }
+            if (/SHOW statement_timeout/.test(sql)) return Promise.resolve([{ statement_timeout: '30s' }]);
+            return Promise.resolve([]);
+          }),
+        },
+      };
+      let ready = false;
+      const pgDs = {
+        options: { type: 'postgres' },
+        createQueryRunner: () => runner,
+        query: jest.fn().mockResolvedValue([]),
+        manager: {
+          query: jest.fn(() =>
+            Promise.resolve([{ trgm: 'public', unaccent: 'public', fn: true, idx: ready, ctype: 'en_US.UTF-8' }]),
+          ),
+        },
+      } as unknown as DataSource;
+      const trigramProvider = new BuiltInFtsProvider(pgDs, containsOn);
+
+      try {
+        await trigramProvider.buildContainsIndex();
+        await expect(trigramProvider.search({ q: 'hello', match: 'contains' })).rejects.toThrow(/still being built/);
+
+        ready = true;
+        await jest.advanceTimersByTimeAsync(30_000);
+
+        await expect(trigramProvider.search({ q: 'hello', match: 'contains' })).resolves.toMatchObject({ total: 0 });
+        expect(runnerQueries.some(sql => /DROP INDEX CONCURRENTLY IF EXISTS "idx_messages_body_trgm"/.test(sql))).toBe(
+          true,
+        );
+      } finally {
+        await trigramProvider.onModuleDestroy();
+      }
+    });
+
+    it('clears a pending retry timer when destroyed while waiting to retry', async () => {
+      await buildExistingTrigramIndex();
+      jest.useFakeTimers();
+      const { getCheckCount } = spyIntegrityErrors([
+        Object.assign(new Error('database is locked'), { driverError: { code: 'SQLITE_BUSY' } }),
+      ]);
+      const trigramProvider = new BuiltInFtsProvider(ds, containsOn);
+
+      await trigramProvider.buildContainsIndex();
+      expect(getCheckCount()).toBe(1);
+      expect(jest.getTimerCount()).toBeGreaterThan(0);
+
+      await trigramProvider.onModuleDestroy();
+      expect(jest.getTimerCount()).toBe(0);
+
+      await jest.advanceTimersByTimeAsync(30_000);
+      expect(getCheckCount()).toBe(1);
     });
   });
 });

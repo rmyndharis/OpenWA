@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes (behavior changes)
 
+- Main database: `migrate:main-to-postgres` now exits 2 when it keeps a PostgreSQL plugin registry row that differs from the source, and 1 when the source `main.sqlite` does not exist; both exited 0 before.
 - Webhooks (0.39.2): migration `ScopeTerminalWebhookFailureIndexByEvent1792800000000` rebuilds an index on `webhook_delivery_failures`; reverting it deletes dead-letter rows (see `docs/14-migration-guide.md`).
 - Config (0.39.2): the boot refuses, naming the key, integers beyond 2^53, `SESSION_LEASE_TTL_MS` above 36500 days, and whitespace-only secrets in production.
 - Scripts (0.39.0): `scripts/restore.sh` needs free space for a second copy of each SQLite database.
@@ -33,6 +34,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Config & scripts: a padded `SESSION_DATA_PATH` or `BAILEYS_AUTH_DIR` keeps using the directory earlier releases created while the trimmed one holds no sessions, the boot log says how to move it, and `backup.sh` and `restore.sh` read settings the way the app does.
+- Database: `migrate:main-to-postgres` reports plugin registry rows it keeps because PostgreSQL already holds different settings, exits 2 in that case, adds `--replace-plugin <id>`, names an active Default Admin Key present only in PostgreSQL, and fails when the source `main.sqlite` is missing.
+- Database: `migrate:main-to-postgres` also copies plugin storage keys saved in the format used before v0.7.9.
+- Recovery journal: complete partial `writeSync` writes across both record appends and snapshot rewrites instead of leaving torn lines or truncated snapshots, and treat zero-byte writes as failures.
+- Search: the contains index build now retries a busy or briefly unreachable database without limit and any other database error three times, 30 s apart, before reporting the index as failed.
+- Export: read ingress events and integration delivery failures in byte-bounded chunks, like the webhook outbox.
+- Docs: give the PostgreSQL key-recovery and pepper-reset commands in docs/04 with the `MAIN_DATABASE_*` connection settings, and say that key changes reach every node on a PostgreSQL main.
 - Docker: an arm64 build from source warns instead of failing when Debian ships a new chromium major.
 - Plugins: `ctx.storage.set` now takes values expanding to up to 100,000 nodes (up from 50,000) so large plugin buffers persist, and capability argument limits are documented in `docs/19-plugin-architecture.md` and `docs/30-plugin-sandboxing.md`.
 - Plugins: an ingress handler that returns a non-string body or header, or a status outside 100-599, no longer fails a delivery it has already handled; the value is ignored, as before 0.39.2.

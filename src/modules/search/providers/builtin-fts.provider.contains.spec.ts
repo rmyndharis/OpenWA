@@ -436,7 +436,7 @@ describe('BuiltInFtsProvider trigram index build (sqlite)', () => {
       await expect(integrityCheck()).resolves.toBeDefined();
     });
 
-    it('still fails a build for good on any other error', async () => {
+    it('still fails a build for good on any other error after the bounded retries', async () => {
       const query = ds.query.bind(ds);
       const ddl = jest
         .spyOn(ds, 'query')
@@ -445,10 +445,9 @@ describe('BuiltInFtsProvider trigram index build (sqlite)', () => {
         );
 
       await provider.buildContainsIndex();
-      await new Promise(r => setTimeout(r, 60));
 
-      await expect(provider.search({ q: 'voic', match: 'contains' })).rejects.toThrow(/building its index failed/);
-      expect(ddl.mock.calls.filter(([sql]) => /CREATE VIRTUAL TABLE/.test(sql))).toHaveLength(1);
+      await expect(searchOnceBuilt('voic')).rejects.toThrow(/building its index failed/);
+      expect(ddl.mock.calls.filter(([sql]) => /CREATE VIRTUAL TABLE/.test(sql))).toHaveLength(4);
     });
   });
 });

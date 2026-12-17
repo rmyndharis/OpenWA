@@ -538,6 +538,22 @@ describe('governance docs match the repository', () => {
     expect(faq).toMatch(/last seeded, which still works while that key is an active, unscoped ADMIN key/);
   });
 
+  // PostgreSQL connections use discrete MAIN_DATABASE_* / DATABASE_* settings rather than a URL env var,
+  // and on a PostgreSQL main the advisory key index refreshes every 10 seconds (or on Redis invalidation).
+  it('uses discrete PostgreSQL settings in docs/04 key recovery and reflects shared-main key index refresh', () => {
+    const security = read('docs/04-security-design.md');
+    expect(security).not.toContain('$MAIN_DATABASE_URL');
+    expect(between(security, '### Recovering a lost admin key', '\n## ')).toContain(
+      'psql -h <host> -p <port> -U <user> -d <database>',
+    );
+    expect(between(security, '**Setting or changing `API_KEY_PEPPER`', '\n\n')).toContain(
+      'psql -h <host> -p <port> -U <user> -d <database>',
+    );
+    const budget = between(security, '### In-flight request bodies', '\n### ').replace(/\s+/g, ' ');
+    expect(budget).toContain('every 10 seconds on a PostgreSQL main');
+    expect(budget).not.toContain('Keys are per node, so a change made on another node never reaches it.');
+  });
+
   // The gateway writes only 'inbound' dead letters, but the data import copies `direction` as stored.
   // Plugin manifests load in the global PluginsModule's onModuleInit, before the startup prune runs, so
   // a prune-written dead letter derives its conversation id from the current manifest route.
