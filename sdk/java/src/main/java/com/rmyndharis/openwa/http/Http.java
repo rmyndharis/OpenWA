@@ -2,8 +2,6 @@ package com.rmyndharis.openwa.http;
 
 import com.google.gson.Gson;
 import com.google.gson.JsonElement;
-import java.net.URI;
-import java.net.URISyntaxException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
@@ -37,32 +35,7 @@ public final class Http {
         if (raw == null || raw.isEmpty()) {
             return raw;
         }
-        String cleaned = stripQueryAndFragment(raw);
-        int schemeIdx = cleaned.indexOf("://");
-        if (schemeIdx == 0 || (schemeIdx > 0 && cleaned.indexOf("://", schemeIdx + 3) >= 0)) {
-            return stripAuthorityUserinfo(cleaned);
-        }
-        try {
-            URI uri = new URI(raw);
-            if (schemeIdx > 0
-                && uri.getScheme() != null
-                && uri.getScheme().length() == schemeIdx
-                && uri.getRawAuthority() != null
-                && !uri.getRawAuthority().isEmpty()) {
-                String authority = uri.getRawAuthority();
-                String path = uri.getRawPath();
-                if (!authority.contains("://") && (path == null || !path.contains("://"))) {
-                    int at = authority.lastIndexOf('@');
-                    if (at >= 0) {
-                        authority = authority.substring(at + 1);
-                    }
-                    return uri.getScheme() + "://" + authority + (path == null ? "" : path);
-                }
-            }
-        } catch (URISyntaxException ignore) {
-            // Fall through to string-based fallback below.
-        }
-        return stripAuthorityUserinfo(cleaned);
+        return stripAuthorityUserinfo(stripQueryAndFragment(raw));
     }
 
     private static String stripAuthorityUserinfo(String cleaned) {
@@ -151,6 +124,46 @@ public final class Http {
         return false;
     }
 
+    private static boolean isQueryTailStop(String s, int i, int len) {
+        char c = s.charAt(i);
+        if (c != ':' && c != ',' && c != ';' && c != '`') {
+            return false;
+        }
+        return i + 1 >= len || isHardUrlDelimiter(s.charAt(i + 1));
+    }
+
+    private static int advanceRawUrlQueryEnd(String message, int start, char openWrapper) {
+        int end = start;
+        int parenDepth = 0;
+        int len = message.length();
+        while (end < len) {
+            char ch = message.charAt(end);
+            if (isUrlDelimiter(ch)) {
+                if (isHardUrlDelimiter(ch)) {
+                    break;
+                }
+                if (ch == '\'' && openWrapper == '\'') {
+                    break;
+                }
+                if (ch == ')' && openWrapper == '(' && parenDepth == 0) {
+                    break;
+                }
+                if (ch == '(') {
+                    parenDepth++;
+                } else if (ch == ')' && parenDepth > 0) {
+                    parenDepth--;
+                }
+                end++;
+                continue;
+            }
+            if (isQueryTailStop(message, end, len)) {
+                break;
+            }
+            end++;
+        }
+        return end;
+    }
+
     private static boolean isRawUrlSubpathStop(char c, boolean stopOnSingleQuote) {
         return c <= 0x20
             || Character.isWhitespace(c)
@@ -174,20 +187,19 @@ public final class Http {
         StringBuilder sb = new StringBuilder(len);
         int pos = 0;
         while (idx >= 0) {
+            char openWrapper = (idx > 0 && (message.charAt(idx - 1) == '(' || message.charAt(idx - 1) == '\''))
+                ? message.charAt(idx - 1)
+                : 0;
             int end = idx + rawLen;
             int nextIdx = -1;
             boolean hasNextIdx = false;
             if (rawHasQF) {
-                while (end < len && !isUrlDelimiter(message.charAt(end))) {
-                    end++;
-                }
+                end = advanceRawUrlQueryEnd(message, end, openWrapper);
                 sb.append(message, pos, idx);
                 sb.append(cleanRaw);
                 pos = end;
             } else if (end < len && (message.charAt(end) == '?' || message.charAt(end) == '#')) {
-                while (end < len && !isUrlDelimiter(message.charAt(end))) {
-                    end++;
-                }
+                end = advanceRawUrlQueryEnd(message, end, openWrapper);
                 sb.append(message, pos, idx);
                 sb.append(cleanRaw);
                 pos = end;
@@ -216,10 +228,7 @@ public final class Http {
                     p++;
                 }
                 if (qf >= 0) {
-                    int qEnd = qf;
-                    while (qEnd < len && !isUrlDelimiter(message.charAt(qEnd))) {
-                        qEnd++;
-                    }
+                    int qEnd = advanceRawUrlQueryEnd(message, qf, openWrapper);
                     sb.append(message, pos, idx);
                     sb.append(cleanRaw);
                     sb.append(message, end, qf);
@@ -493,7 +502,7 @@ public final class Http {
                 sc.steps++;
                 char ch = out.charAt(urlEnd);
                 if (isUrlDelimiter(ch)) {
-                    if (isHardUrlDelimiter(ch) || hasSlash || hasQueryOrFragment) {
+                    if (isHardUrlDelimiter(ch)) {
                         break;
                     }
                     if (ch == '\'' && openWrapper == '\'') {
@@ -502,11 +511,13 @@ public final class Http {
                     if (ch == ')' && openWrapper == '(' && parenDepth == 0) {
                         break;
                     }
-                    if (authorityLastAt == -2) {
-                        authorityLastAt = sc.authorityLastAt(urlEnd, openWrapper);
-                    }
-                    if (urlEnd >= authorityLastAt) {
-                        break;
+                    if (!hasSlash && !hasQueryOrFragment) {
+                        if (authorityLastAt == -2) {
+                            authorityLastAt = sc.authorityLastAt(urlEnd, openWrapper);
+                        }
+                        if (urlEnd >= authorityLastAt) {
+                            break;
+                        }
                     }
                     if (ch == '(') {
                         parenDepth++;
@@ -515,6 +526,9 @@ public final class Http {
                     }
                     urlEnd++;
                     continue;
+                }
+                if (hasQueryOrFragment && isQueryTailStop(out, urlEnd, len)) {
+                    break;
                 }
                 if (ch == '?' || ch == '#') {
                     hasQueryOrFragment = true;

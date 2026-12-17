@@ -64,12 +64,7 @@
       "text": "HTTPS://U:SECRET@H.EXAMPLE/X?TOKEN=SECRET",
       "requestUrl": "",
       "expect": "HTTPS://H.EXAMPLE/X",
-      "absent": ["SECRET", "TOKEN="],
-      "expectBy": {
-        "go": "https://H.EXAMPLE/X",
-        "python": "https://H.EXAMPLE/X",
-        "javascript": "https://h.example/X"
-      }
+      "absent": ["SECRET", "TOKEN="]
     },
     {
       "id": "E10",
@@ -118,10 +113,7 @@
       "text": "https://\u00fc:SECRET@h\u00f6st.example/\u00e9?k=SECRET",
       "requestUrl": "",
       "expect": "https://h\u00f6st.example/\u00e9",
-      "absent": ["SECRET", "k="],
-      "expectBy": {
-        "javascript": "https://xn--hst-sna.example/%C3%A9"
-      }
+      "absent": ["SECRET", "k="]
     },
     {
       "id": "E17",
@@ -155,7 +147,7 @@
       "id": "E20",
       "text": "at https:/h.example/x?k=SECRET end",
       "requestUrl": "",
-      "expect": "at https://h.example/x end",
+      "expect": "at https:/h.example/x end",
       "absent": ["SECRET", "k="],
       "expectBy": {
         "go": "at https:/h.example/x?k=SECRET end",
@@ -168,7 +160,7 @@
       "id": "E21",
       "text": "at https:\\\\h.example\\x?k=SECRET end",
       "requestUrl": "",
-      "expect": "at https://h.example/x end",
+      "expect": "at https:\\\\h.example\\x end",
       "absent": ["SECRET", "k="],
       "expectBy": {
         "go": "at https:\\\\h.example\\x?k=SECRET end",
@@ -181,7 +173,7 @@
       "id": "E21b",
       "text": "at https:\\h.example\\x?k=SECRET end",
       "requestUrl": "",
-      "expect": "at https://h.example/x end",
+      "expect": "at https:\\h.example\\x end",
       "absent": ["SECRET", "k="],
       "expectBy": {
         "go": "at https:\\h.example\\x?k=SECRET end",
@@ -194,8 +186,8 @@
       "id": "E22",
       "text": "at https://h.example/x?k='SECRET' end",
       "requestUrl": "",
-      "expect": "at https://h.example/x'SECRET' end",
-      "absent": []
+      "expect": "at https://h.example/x end",
+      "absent": ["SECRET", "k="]
     },
     {
       "id": "E23",
@@ -215,14 +207,14 @@
       "id": "E25",
       "text": "GET https://h.example/api/x?limit=5: boom",
       "requestUrl": "",
-      "expect": "GET https://h.example/api/x boom",
+      "expect": "GET https://h.example/api/x: boom",
       "absent": ["limit=5"]
     },
     {
       "id": "E26",
       "text": "`GET https://h.example/api/x?limit=5` resulted in a `500` response",
       "requestUrl": "",
-      "expect": "`GET https://h.example/api/x resulted in a `500` response",
+      "expect": "`GET https://h.example/api/x` resulted in a `500` response",
       "absent": ["limit=5"]
     },
     {
@@ -244,36 +236,27 @@
       "text": "proxy https://u:p(a\\SECRET@h/x refused",
       "requestUrl": "",
       "expect": "proxy https://h/x refused",
-      "absent": ["SECRET", "u:"],
-      "expectBy": {
-        "javascript": "proxy https://u:p(a\\SECRET@h/x refused"
-      }
+      "absent": ["SECRET", "u:"]
     },
     {
       "id": "E30",
       "text": "proxy https://user:pa\\SECRET@host/x refused",
       "requestUrl": "",
       "expect": "proxy https://host/x refused",
-      "absent": ["SECRET", "user:"],
-      "expectBy": {
-        "javascript": "proxy https://user:pa\\SECRET@host/x refused"
-      }
+      "absent": ["SECRET", "user:"]
     },
     {
       "id": "E31",
       "text": "Get \"https://u:SEC\\RET@gw.example/api?code=X\": EOF",
       "requestUrl": "https://u:SEC\\RET@gw.example/api?code=X",
       "expect": "Get \"https://gw.example/api\": EOF",
-      "absent": ["SECRET", "SEC\\RET", "code="],
-      "expectBy": {
-        "javascript": "Get \"https://u:SEC\\RET@gw.example/api\": EOF"
-      }
+      "absent": ["SECRET", "SEC\\RET", "code="]
     },
     {
       "id": "E32",
       "text": "at https:\\\\u:SECRET@h\\x?k=1 end",
       "requestUrl": "",
-      "expect": "at https://h/x end",
+      "expect": "at https:\\\\h\\x end",
       "absent": ["SECRET", "u:", "k=1"],
       "expectBy": {
         "go": "at https:\\\\u:SECRET@h\\x?k=1 end",
@@ -287,20 +270,14 @@
       "text": "at //u:pa\\SECRET@h/x end",
       "requestUrl": "",
       "expect": "at //h/x end",
-      "absent": ["SECRET", "u:"],
-      "expectBy": {
-        "javascript": "at //u:pa\\SECRET@h/x end"
-      }
+      "absent": ["SECRET", "u:"]
     },
     {
       "id": "E34",
       "text": "at https://h\\path@x/y end",
       "requestUrl": "",
       "expect": "at https://x/y end",
-      "absent": ["path@"],
-      "expectBy": {
-        "javascript": "at https://h\\path@x/y end"
-      }
+      "absent": ["path@"]
     },
     {
       "id": "EDGE1",
@@ -425,15 +402,15 @@
       "id": "EDGE18",
       "text": "(https://h/a(b)c?k=SECRET)@x",
       "requestUrl": "",
-      "expect": "(https://h/a(b)c?k=SECRET)@x",
-      "absent": []
+      "expect": "(https://h/a(b)c)@x",
+      "absent": ["SECRET", "k="]
     },
     {
       "id": "EDGE19",
       "text": "https://h/a(1)?k=SECRET",
       "requestUrl": "",
-      "expect": "https://h/a(1)?k=SECRET",
-      "absent": []
+      "expect": "https://h/a(1)",
+      "absent": ["SECRET", "k="]
     },
     {
       "id": "EDGE20",
@@ -489,10 +466,7 @@
       "text": "https:///user:SECRET@api.example/v1?token=1#frag",
       "requestUrl": "",
       "expect": "https:///api.example/v1",
-      "absent": ["SECRET", "user:", "token=1"],
-      "expectBy": {
-        "javascript": "https://api.example/v1"
-      }
+      "absent": ["SECRET", "user:", "token=1"]
     },
     {
       "id": "EDGE28",
@@ -500,6 +474,27 @@
       "requestUrl": "",
       "expect": "C:\\Users\\admin\\file",
       "absent": []
+    },
+    {
+      "id": "EDGE29",
+      "text": "err https://h.example/x?k=SECRET, next",
+      "requestUrl": "",
+      "expect": "err https://h.example/x, next",
+      "absent": ["SECRET", "k="]
+    },
+    {
+      "id": "EDGE30",
+      "text": "err https://h.example/x?k=SECRET;",
+      "requestUrl": "",
+      "expect": "err https://h.example/x;",
+      "absent": ["SECRET", "k="]
+    },
+    {
+      "id": "EDGE31",
+      "text": "err https://h.example/x?k=a:b,c;d",
+      "requestUrl": "",
+      "expect": "err https://h.example/x",
+      "absent": ["a:b", "c;d"]
     }
   ],
   "scaling": [

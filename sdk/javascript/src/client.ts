@@ -65,7 +65,26 @@ export class OpenWAClient {
   private declare readonly config: Required<Omit<ClientConfig, 'fetch'>> & { fetch: FetchLike };
 
   constructor(options: OpenWAClientOptions) {
-    if (!options.baseUrl) throw new Error('OpenWAClient: baseUrl is required');
+    const baseUrl = typeof options.baseUrl === 'string' ? options.baseUrl.trim() : '';
+    if (!options.baseUrl || (typeof options.baseUrl === 'string' && !baseUrl)) {
+      throw new Error('OpenWAClient: baseUrl is required');
+    }
+    let parsedBaseUrl: URL;
+    try {
+      if (typeof options.baseUrl !== 'string') {
+        throw new Error('invalid');
+      }
+      parsedBaseUrl = new URL(baseUrl);
+    } catch {
+      throw new Error(
+        'OpenWAClient: baseUrl must be an absolute URL with a host, such as https://gateway.example (the value is not repeated here because it may hold credentials)',
+      );
+    }
+    if (!parsedBaseUrl.protocol || !parsedBaseUrl.hostname) {
+      throw new Error(
+        'OpenWAClient: baseUrl must be an absolute URL with a host, such as https://gateway.example (the value is not repeated here because it may hold credentials)',
+      );
+    }
     // A key read from a secret file usually ends in a newline: trimmed, as the other clients do. A control or
     // non-Latin-1 character left inside is refused here, because fetch's own error quotes the whole value.
     const apiKey = typeof options.apiKey === 'string' ? options.apiKey.trim() : options.apiKey;
@@ -85,7 +104,7 @@ export class OpenWAClient {
     Object.defineProperty(this, 'config', {
       enumerable: false,
       value: {
-        baseUrl: options.baseUrl,
+        baseUrl,
         apiKey,
         timeoutMs: toTimeoutMs(options.timeoutMs ?? 30000),
         defaultHeaders: options.defaultHeaders ? { ...options.defaultHeaders } : {},
@@ -95,7 +114,7 @@ export class OpenWAClient {
       },
     });
 
-    warnIfInsecureHttpUrl(options.baseUrl);
+    warnIfInsecureHttpUrl(baseUrl);
   }
 
   // ── Resources ────────────────────────────────────────────────────

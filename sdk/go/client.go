@@ -85,8 +85,13 @@ var localhostHosts = map[string]bool{"localhost": true, "127.0.0.1": true, "::1"
 // New constructs a Client for the API at baseURL, authenticating with apiKey.
 // Both are required. Everything else is configured through Options.
 func New(baseURL, apiKey string, opts ...Option) (*Client, error) {
-	if strings.TrimSpace(baseURL) == "" {
+	baseURL = strings.TrimSpace(baseURL)
+	if baseURL == "" {
 		return nil, errors.New("openwa: baseURL is required")
+	}
+	u, err := url.Parse(baseURL)
+	if err != nil || u.Opaque != "" || u.Scheme == "" || u.Hostname() == "" {
+		return nil, errors.New("openwa: baseURL must be an absolute URL with a host, such as https://gateway.example (the value is not repeated here because it may hold credentials)")
 	}
 	// A key read from a secret file usually ends in a newline: trimmed, as the other clients do. A control
 	// character left inside is refused here, by the key's name and without repeating it.

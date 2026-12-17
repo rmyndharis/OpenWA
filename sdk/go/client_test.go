@@ -61,8 +61,61 @@ func TestNewValidation(t *testing.T) {
 	if _, err := New("", "key"); err == nil {
 		t.Fatal("expected error for empty baseURL")
 	}
+	if _, err := New("   \n\t", "key"); err == nil {
+		t.Fatal("expected error for whitespace-only baseURL")
+	}
 	if _, err := New("https://x", ""); err == nil {
 		t.Fatal("expected error for empty apiKey")
+	}
+}
+
+func TestNewRefusesBaseURLWithoutHostOrUnparseableWithoutRepeatingIt(t *testing.T) {
+	badURLs := []string{
+		"//h.example",
+		"https:/h.invalid",
+		`https:\h`,
+		`https:\\u:SECRET@h.invalid`,
+		`https://u:SE\CRET@h.invalid`,
+		"https://u:SE/CRET@h.invalid",
+		"https://:8080",
+		"http://my host:2785",
+		"unix:/run/gw.sock",
+		"file:///etc/passwd",
+		"mailto:a@b.com",
+	}
+	for _, raw := range badURLs {
+		lg := &capturingLogger{}
+		_, err := New(raw, "owa_k1_test", WithLogger(lg))
+		if err == nil {
+			t.Fatalf("expected error for invalid baseURL %q", raw)
+		}
+		if !strings.Contains(err.Error(), "must be an absolute URL with a host") {
+			t.Fatalf("unexpected error message for %q: %v", raw, err)
+		}
+		for _, secret := range []string{"SECRET", "CRET", "u:", "h.invalid", "h.example", "8080", "my host", "gw.sock", "passwd", "a@b.com"} {
+			if strings.Contains(err.Error(), secret) {
+				t.Fatalf("error for %q echoed %q: %v", raw, secret, err)
+			}
+		}
+		if len(lg.msgs) != 0 {
+			t.Fatalf("expected no logger output when refusing %q, got %v", raw, lg.msgs)
+		}
+	}
+
+	rt := &recordTransport{status: 200, body: `{"valid":true}`}
+	for _, good := range []string{
+		" https://gw.example \n",
+		"http://localhost:2785/openwa",
+		"https://u:p@gw.example",
+		"HTTP://openwa:2785",
+	} {
+		c, err := New(good, "owa_k1_test", WithTransport(rt), WithInsecureHTTP())
+		if err != nil {
+			t.Fatalf("expected valid baseURL %q to construct: %v", good, err)
+		}
+		if strings.HasPrefix(c.baseURL, " ") || strings.HasSuffix(c.baseURL, "\n") || strings.HasSuffix(c.baseURL, " ") {
+			t.Fatalf("expected trimmed baseURL for %q, got %q", good, c.baseURL)
+		}
 	}
 }
 

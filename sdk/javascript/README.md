@@ -88,7 +88,7 @@ send one field per request. In a routed deployment a forward that fails before
 reaching the owner node answers 503, one that fails after the request reached it
 answers 502 or 504, and a 503 from the owner itself is relayed unchanged.
 
-When a transport error's text or request holds a URL credential or query, the SDK raises a redacted copy instead, of the same class where it can (in Go, for PHP's `ConnectException` subclasses, for a Python class that cannot be built from a message, and for a JavaScript class with getters or setters, of a base type); the cause chain is kept unless it holds such a URL too.
+When a transport error's text or request holds a URL credential or query, the SDK raises a redacted copy instead, of the same class where it can (in Go, for PHP's `ConnectException` subclasses, for a Python class that cannot be built from a message, and for a JavaScript class with getters or setters, of a base type); the cause chain is kept unless it holds such a URL too. Cause chains deeper than 16 levels are truncated.
 
 ## Receiving webhooks
 

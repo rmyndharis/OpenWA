@@ -90,8 +90,28 @@ class Client
      */
     public function __construct(#[\SensitiveParameter] array $config)
     {
-        if (empty($config['baseUrl'])) {
+        $rawBaseUrl = $config['baseUrl'] ?? null;
+        if (!is_string($rawBaseUrl) || trim($rawBaseUrl) === '') {
             throw new OpenWAException('OpenWA Client: baseUrl is required');
+        }
+        $baseUrl = trim($rawBaseUrl);
+        if (preg_match('/[\x00-\x20\x7f]/', $baseUrl) === 1) {
+            throw new OpenWAException(
+                'OpenWA Client: baseUrl must be an absolute URL with a host, such as https://gateway.example (the value is not repeated here because it may hold credentials)'
+            );
+        }
+        $parts = parse_url($baseUrl);
+        if (!is_array($parts) || !isset($parts['scheme'], $parts['host']) || $parts['scheme'] === '' || $parts['host'] === '') {
+            throw new OpenWAException(
+                'OpenWA Client: baseUrl must be an absolute URL with a host, such as https://gateway.example (the value is not repeated here because it may hold credentials)'
+            );
+        }
+        try {
+            new \GuzzleHttp\Psr7\Uri($baseUrl);
+        } catch (\Throwable) {
+            throw new OpenWAException(
+                'OpenWA Client: baseUrl must be an absolute URL with a host, such as https://gateway.example (the value is not repeated here because it may hold credentials)'
+            );
         }
         // A key read from a secret file usually ends in a newline, which the HTTP layer refuses with an error
         // that quotes the whole key. Trim it, and refuse a control or non-ASCII character left inside: the
@@ -108,7 +128,7 @@ class Client
         }
 
         if (empty($config['allowInsecureHttp'])) {
-            self::warnIfInsecureHttp($config['baseUrl']);
+            self::warnIfInsecureHttp($baseUrl);
         }
 
         // Before the executor exists: its constructor frame holds the key, which a trace shows in part on
@@ -117,7 +137,7 @@ class Client
         HttpExecutor::checkDefaultHeaders(is_array($config['defaultHeaders'] ?? null) ? $config['defaultHeaders'] : []);
 
         $this->http = new HttpExecutor(
-            $config['baseUrl'],
+            $baseUrl,
             $apiKey,
             $timeout,
             $config['httpClient'] ?? null,

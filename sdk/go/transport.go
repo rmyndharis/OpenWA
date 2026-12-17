@@ -154,21 +154,7 @@ func redactRawURL(raw string) string {
 	if raw == "" {
 		return ""
 	}
-	cleaned := sanitizePath(raw)
-	schemeIdx := strings.Index(cleaned, "://")
-	if schemeIdx == 0 || (schemeIdx > 0 && indexSchemeSep(cleaned, schemeIdx+3) >= 0) {
-		return stripAuthorityUserinfo(cleaned)
-	}
-	if u, err := url.Parse(raw); err == nil &&
-		schemeIdx > 0 &&
-		len(u.Scheme) == schemeIdx &&
-		u.Opaque == "" &&
-		u.Host != "" &&
-		!strings.Contains(u.Host, "://") &&
-		!strings.Contains(u.Path, "://") {
-		return redactURL(u)
-	}
-	return stripAuthorityUserinfo(cleaned)
+	return stripAuthorityUserinfo(sanitizePath(raw))
 }
 
 // sanitizePath removes any query string or fragment from a request path before logging or formatting errors.
@@ -208,6 +194,45 @@ func hasURLDelimiter(s string) bool {
 	return false
 }
 
+func isQueryTailStop(s string, i int) bool {
+	c := s[i]
+	if c != ':' && c != ',' && c != ';' && c != '`' {
+		return false
+	}
+	return i+1 >= len(s) || isHardURLDelimiter(s[i+1])
+}
+
+func advanceRawURLQueryEnd(msg string, start int, openWrapper byte) int {
+	end := start
+	parenDepth := 0
+	for end < len(msg) {
+		ch := msg[end]
+		if isURLDelimiter(ch) {
+			if isHardURLDelimiter(ch) {
+				break
+			}
+			if ch == '\'' && openWrapper == '\'' {
+				break
+			}
+			if ch == ')' && openWrapper == '(' && parenDepth == 0 {
+				break
+			}
+			if ch == '(' {
+				parenDepth++
+			} else if ch == ')' && parenDepth > 0 {
+				parenDepth--
+			}
+			end++
+			continue
+		}
+		if isQueryTailStop(msg, end) {
+			break
+		}
+		end++
+	}
+	return end
+}
+
 func isRawURLSubpathStop(b byte, stopOnSingleQuote bool) bool {
 	return b <= ' ' || b == '"' || b == ',' || b == ';' || b == '<' || b == '>' || (stopOnSingleQuote && b == '\'')
 }
@@ -226,20 +251,20 @@ func replaceRawURL(msg, rawURL, cleanRaw string) string {
 	pos := 0
 	idx := rel
 	for idx >= 0 {
+		var openWrapper byte
+		if idx > 0 && (msg[idx-1] == '(' || msg[idx-1] == '\'') {
+			openWrapper = msg[idx-1]
+		}
 		end := idx + len(rawURL)
 		nextIdx := -1
 		hasNextIdx := false
 		if rawHasQF {
-			for end < len(msg) && !isURLDelimiter(msg[end]) {
-				end++
-			}
+			end = advanceRawURLQueryEnd(msg, end, openWrapper)
 			b.WriteString(msg[pos:idx])
 			b.WriteString(cleanRaw)
 			pos = end
 		} else if end < len(msg) && (msg[end] == '?' || msg[end] == '#') {
-			for end < len(msg) && !isURLDelimiter(msg[end]) {
-				end++
-			}
+			end = advanceRawURLQueryEnd(msg, end, openWrapper)
 			b.WriteString(msg[pos:idx])
 			b.WriteString(cleanRaw)
 			pos = end
@@ -268,10 +293,7 @@ func replaceRawURL(msg, rawURL, cleanRaw string) string {
 				p++
 			}
 			if qf >= 0 {
-				qEnd := qf
-				for qEnd < len(msg) && !isURLDelimiter(msg[qEnd]) {
-					qEnd++
-				}
+				qEnd := advanceRawURLQueryEnd(msg, qf, openWrapper)
 				b.WriteString(msg[pos:idx])
 				b.WriteString(cleanRaw)
 				b.WriteString(msg[end:qf])
@@ -590,7 +612,7 @@ func redactMessageURLsCore(out, rawURL string) (string, int) {
 			sc.steps++
 			ch := out[urlEnd]
 			if isURLDelimiter(ch) {
-				if isHardURLDelimiter(ch) || hasSlash || hasQueryOrFragment {
+				if isHardURLDelimiter(ch) {
 					break
 				}
 				if ch == '\'' && openWrapper == '\'' {
@@ -599,11 +621,13 @@ func redactMessageURLsCore(out, rawURL string) (string, int) {
 				if ch == ')' && openWrapper == '(' && parenDepth == 0 {
 					break
 				}
-				if authorityLastAt == -2 {
-					authorityLastAt = sc.authorityLastAt(urlEnd, openWrapper)
-				}
-				if urlEnd >= authorityLastAt {
-					break
+				if !hasSlash && !hasQueryOrFragment {
+					if authorityLastAt == -2 {
+						authorityLastAt = sc.authorityLastAt(urlEnd, openWrapper)
+					}
+					if urlEnd >= authorityLastAt {
+						break
+					}
 				}
 				if ch == '(' {
 					parenDepth++
@@ -612,6 +636,9 @@ func redactMessageURLsCore(out, rawURL string) (string, int) {
 				}
 				urlEnd++
 				continue
+			}
+			if hasQueryOrFragment && isQueryTailStop(out, urlEnd) {
+				break
 			}
 			if ch == '?' || ch == '#' {
 				hasQueryOrFragment = true
