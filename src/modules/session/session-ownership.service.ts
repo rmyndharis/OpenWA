@@ -167,6 +167,10 @@ export class SessionOwnershipService {
   private readonly lastSeenLease = new Map<string, number>();
   private readonly foreignStreak = new Map<string, number>();
   private duplicateReported = false;
+  /** Monotonic clock in ms (a seam for tests). */
+  private readonly now = (): number => performance.now();
+  /** When this process's ownership began, on {@link now}. */
+  private readonly startedAt = this.now();
 
   constructor(
     @InjectRepository(Session, 'data')
@@ -197,6 +201,16 @@ export class SessionOwnershipService {
   /** Public because the takeover sweep sizes its "this holder is really gone" cutoff against it. */
   get leaseTtlMs(): number {
     return this.configService?.get<number>('session.leaseTtlMs') ?? 60_000;
+  }
+
+  /**
+   * Whether a live lease another node id holds on `sessionId` may still be this node's own, written under the id it had
+   * before this process started (the default id is the hostname, which a container recreate changes). Only within one lease
+   * TTL of this process's start, after which every lease a stopped process wrote has lapsed, and never once this process
+   * has seen the session's lease taken.
+   */
+  mayHoldUnderPreviousId(sessionId: string): boolean {
+    return this.now() - this.startedAt < this.leaseTtlMs && !this.leaseLost.has(sessionId);
   }
 
   private get heartbeatMs(): number {

@@ -1740,5 +1740,20 @@ describe('SessionOwnershipService', () => {
     ] as const)('normalizeNodeUrl(%j) returns %j', (raw, expected) => {
       expect(normalizeNodeUrl(raw)).toBe(expected);
     });
+
+    it('mayHoldUnderPreviousId stays true for one leaseTtlMs from startup unless lease loss was observed', async () => {
+      const session = await seed();
+      const owner = service('node-a', 15_000);
+      expect(owner.mayHoldUnderPreviousId(session.id)).toBe(true);
+
+      await owner.claim(session.id);
+      await sessions.update({ id: session.id }, { nodeId: 'node-b', leaseExpiresAt: new Date(Date.now() + 60_000) });
+      await owner.renew();
+      expect(owner.mayHoldUnderPreviousId(session.id)).toBe(false);
+
+      expect(owner.mayHoldUnderPreviousId('other-session')).toBe(true);
+      (owner as unknown as { now: () => number }).now = () => performance.now() + 15_001;
+      expect(owner.mayHoldUnderPreviousId('other-session')).toBe(false);
+    });
   });
 });

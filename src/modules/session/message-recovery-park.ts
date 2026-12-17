@@ -99,7 +99,11 @@ export class MessageRecoveryPark {
 
   private readonly parkSteps: ParkedChangeSteps = {
     outbox: change => this.parkedOutboxSteps(change),
-    pending: change => this.rowPending(change.sessionId, change.waMessageId),
+    pending: change =>
+      this.rowPending(change.sessionId, change.waMessageId) ||
+      (change.deferred === true &&
+        !nodeOwnsSession(this.ownership, change.sessionId) &&
+        Boolean(this.ownership?.mayHoldUnderPreviousId?.(change.sessionId))),
     apply: change =>
       this.onChain(change.sessionId, change.waMessageId, async () => {
         // Right after a restart (especially with AUTO_START_SESSIONS=false) or after a voluntary
@@ -110,12 +114,16 @@ export class MessageRecoveryPark {
         const owned = nodeOwnsSession(this.ownership, change.sessionId)
           ? true
           : await nodeOwnsOrUncontested(this.ownership, change.sessionId);
+        const later = !owned && change.restored && Boolean(this.ownership?.mayHoldUnderPreviousId?.(change.sessionId));
+        if (later) change.deferred = true;
+        else delete change.deferred;
         return this.runSlots(change.sessionId, change.waMessageId, change.slots, {
           // One the journal restored announces its row whether or not the engine runs yet: the one it came from is
           // gone, and the plugins it reaches are back before it is tried.
           announce:
             change.restored || (change.engine !== undefined && this.engines.isLive(change.sessionId, change.engine)),
           owned,
+          later,
         });
       }).finally(() => this.holdCopies(change.sessionId, change.waMessageId)),
     released: (change, reason) => this.releaseParked(change, reason),
@@ -892,13 +900,13 @@ export class MessageRecoveryPark {
     sessionId: string,
     waMessageId: string,
     slots: ChangeSlots,
-    opts: { announce: boolean; owned: boolean },
+    opts: { announce: boolean; owned: boolean; later?: boolean },
   ): Promise<void> {
     if (slots.revoke) {
       await this.runtime.applyRevoke(sessionId, waMessageId, slots.revoke, opts.announce);
       delete slots.revoke;
     }
-    if (!opts.owned && (slots.edit || slots.reactions?.size)) {
+    if (!opts.owned && !opts.later && (slots.edit || slots.reactions?.size)) {
       this.logger.error('A kept change of a session this node no longer owns is dropped', undefined, {
         sessionId,
         messageId: waMessageId,
@@ -909,12 +917,12 @@ export class MessageRecoveryPark {
       delete slots.edit;
       delete slots.reactions;
     }
-    if (slots.edit) {
+    if (opts.owned && slots.edit) {
       await this.runtime.writeEdit(sessionId, waMessageId, slots.edit, opts.announce);
       delete slots.edit;
     }
     // One write for the reactions judged alike (those held for a message in flight are), one per judgement else.
-    while (slots.reactions?.size) {
+    while (opts.owned && slots.reactions?.size) {
       const [, first] = slots.reactions.entries().next().value!;
       const alike = [...slots.reactions].filter(
         ([, r]) => r.judge.chatId === first.judge.chatId && r.own?.rowId === first.own?.rowId,

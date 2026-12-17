@@ -98,6 +98,8 @@ export class ParkedChange implements RecoveryRecord {
   private size = 0;
   /** Taken back from the journal after a restart: announced whether or not the session's engine runs yet. */
   restored = false;
+  /** Kept for a later pass within the startup lease-lapse window when another node id holds a live lease. */
+  deferred?: boolean;
 
   constructor(
     readonly sessionId: string,
