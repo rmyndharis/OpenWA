@@ -171,20 +171,30 @@
   display: flex;
   flex-direction: column;
   width: 100%;
+  /* Indonesian timestamps ("17 Desember 2026, 09.16 WIB") are wider than the old
+     English format: keep every column at its full width and let the container
+     scroll horizontally instead of squeezing cells into each other. */
+  min-width: 1080px;
   font-size: 0.875rem;
 }
 
 .messages-history-page .history-table .table-row {
   display: grid;
-  grid-template-columns: 170px 180px 90px 1fr 110px 90px 120px;
-  gap: 1rem;
+  grid-template-columns: 232px 150px 76px minmax(140px, 1fr) 92px 118px 112px;
+  gap: 0.75rem;
   padding: 0.875rem 1.5rem;
   align-items: center;
   border-bottom: 1px solid var(--border);
 }
 
 .messages-history-page .history-table.with-select .table-row {
-  grid-template-columns: 28px 170px 180px 90px 1fr 110px 90px 120px;
+  grid-template-columns: 28px 232px 150px 76px minmax(140px, 1fr) 92px 118px 112px;
+}
+
+/* A grid cell must never paint over its neighbour: shrinkable cells clip with
+   an ellipsis instead of overflowing into the next column. */
+.messages-history-page .history-table .table-row > span {
+  min-width: 0;
 }
 
 .messages-history-page .history-table .table-row:not(.header) {
@@ -232,6 +242,8 @@
   font-size: 0.8125rem;
   color: var(--text-muted);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .messages-history-page .target {
@@ -631,21 +643,9 @@
   line-height: 1.5;
 }
 
-/* Mobile Responsive */
-@media (max-width: 1080px) {
-  .messages-history-page .history-table .table-row {
-    grid-template-columns: 150px 160px 80px 1fr 95px 75px 110px;
-  }
-
-  .messages-history-page .history-table.with-select .table-row {
-    grid-template-columns: 28px 150px 160px 80px 1fr 95px 75px 110px;
-  }
-
-  .messages-history-page .history-table .table-row.header {
-    display: none;
-  }
-}
-
+/* Narrow widths keep the full table and scroll horizontally (the dashboard's
+   table pattern) — shrinking the date/number columns or stacking rows into
+   cards is what made the timestamp collide with the target number. */
 @media (max-width: 768px) {
   .messages-history-page {
     padding: 1rem;
@@ -664,37 +664,6 @@
 
   .messages-history-page .filter-group.session-filter {
     min-width: 0;
-  }
-
-  .messages-history-page .history-table .table-row {
-    grid-template-columns: 1fr;
-    gap: 0.5rem;
-    padding: 1rem;
-  }
-
-  /* Stacked rows at phone width: every cell may shrink and wrap instead of running into its
-     neighbour — the nowrap timestamp used to visually merge with the target number below it
-     (audit T3: the trailing "AM" touched the first digits). */
-  .messages-history-page .history-table .table-row > span {
-    min-width: 0;
-  }
-
-  .messages-history-page .timestamp {
-    white-space: normal;
-    overflow-wrap: anywhere;
-    line-height: 1.45;
-  }
-
-  .messages-history-page .target {
-    white-space: normal;
-    overflow-wrap: anywhere;
-    text-overflow: clip;
-    line-height: 1.45;
-  }
-
-  .messages-history-page .body {
-    white-space: normal;
-    overflow-wrap: anywhere;
   }
 
   .messages-history-page .bulk-bar {

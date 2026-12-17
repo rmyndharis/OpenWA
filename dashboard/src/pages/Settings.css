@@ -1,0 +1,11 @@
+.settings-page {
+  width: 100%;
+  padding: 2rem;
+  box-sizing: border-box;
+}
+
+@media (max-width: 768px) {
+  .settings-page {
+    padding: 1rem;
+  }
+}

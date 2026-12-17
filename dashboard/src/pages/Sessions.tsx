@@ -52,6 +52,7 @@ import { EmptyState } from '../components/EmptyState';
 import { FriendlyErrorNotice } from '../components/FriendlyErrorNotice';
 import { friendlyErrorFrom, showFriendlyError } from '../utils/friendlyError';
 import './Sessions.css';
+import { formatDateTimeID, formatDateID } from '../utils/formatDateId';
 
 /**
  * The hover title for a restriction: the engine's own cause token, plus when enforcement ends if
@@ -61,7 +62,7 @@ import './Sessions.css';
 function restrictionTitle(restriction: AccountRestriction, t: TFunction): string {
   const parts = [t(`sessions.restriction.${restriction.kind}`), restriction.code];
   if (restriction.expiresAt) {
-    parts.push(t('sessions.restriction.until', { date: new Date(restriction.expiresAt).toLocaleString() }));
+    parts.push(t('sessions.restriction.until', { date: formatDateTimeID(restriction.expiresAt) }));
   }
   return parts.join(' · ');
 }
@@ -447,7 +448,7 @@ export function Sessions() {
     const diff = Date.now() - new Date(date).getTime();
     if (diff < 60000) return t('common.justNow');
     if (diff < 3600000) return t('common.minAgo', { count: Math.floor(diff / 60000) });
-    return new Date(date).toLocaleDateString();
+    return formatDateID(date);
   };
 
   const formatStatus = (status: string) => t(`sessionStatus.${status}`, { defaultValue: status });
@@ -848,12 +849,12 @@ export function Sessions() {
             </div>
             <div className="detail-item">
               <span className="detail-label">{t('sessions.details.created')}</span>
-              <span className="detail-value">{new Date(selectedSession.createdAt).toLocaleString()}</span>
+              <span className="detail-value">{formatDateTimeID(selectedSession.createdAt)}</span>
             </div>
             <div className="detail-item">
               <span className="detail-label">{t('sessions.details.lastActive')}</span>
               <span className="detail-value">
-                {selectedSession.lastActive ? new Date(selectedSession.lastActive).toLocaleString() : t('common.never')}
+                {selectedSession.lastActive ? formatDateTimeID(selectedSession.lastActive) : t('common.never')}
               </span>
             </div>
           </div>

@@ -271,7 +271,11 @@ export function Users() {
     () => [
       columnHelper.accessor('username', {
         header: t('common.username') || 'Username',
-        cell: info => <span className="username-cell">{info.getValue()}</span>,
+        cell: info => (
+          <span className="username-cell" title={info.getValue()}>
+            {info.getValue()}
+          </span>
+        ),
       }),
       columnHelper.accessor('displayName', {
         header: t('common.name') || 'Name',
@@ -308,7 +312,7 @@ export function Users() {
               {sessionsList.map(s => {
                 const sName = allSessions.find(x => x.id === s)?.name || s;
                 return (
-                  <span key={s} className="session-badge">
+                  <span key={s} className="session-badge" title={sName}>
                     {sName}
                   </span>
                 );

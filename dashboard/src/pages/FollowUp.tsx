@@ -26,6 +26,7 @@ import {
   type FollowUpFormState,
 } from '../utils/sfcForms';
 import './FollowUp.css';
+import { formatDateTimeID } from '../utils/formatDateId';
 
 type StatusFilter = 'all' | FollowUpStatus;
 
@@ -44,7 +45,7 @@ function emptyFollowUpForm(sessionId = ''): FollowUpFormState {
 }
 
 export function FollowUp() {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   useDocumentTitle(t('followUp.title'));
   const { canWrite } = useRole();
   const toast = useToast();
@@ -88,7 +89,7 @@ export function FollowUp() {
     if (!value) return '—';
     const date = new Date(value);
     if (Number.isNaN(date.getTime())) return value;
-    return new Intl.DateTimeFormat(i18n.language, { dateStyle: 'medium', timeStyle: 'short' }).format(date);
+    return formatDateTimeID(date);
   };
 
   const targetsSummary = (followUp: FollowUp): { main: string; sub?: string } => {

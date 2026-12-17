@@ -12,12 +12,15 @@ import {
   useStopSessionMutation,
   useStatsOverviewQuery,
   useOnboardingQuery,
+  useUiSettingsQuery,
 } from '../hooks/queries';
+import { isModuleEnabled } from '../utils/moduleVisibility';
 import { PageHeader } from '../components/PageHeader';
 import { OnboardingChecklistCard } from '../components/OnboardingChecklistCard';
 import { ONBOARDING_REDIRECT_FLAG, shouldRedirectToOnboarding } from '../utils/onboarding';
 import { useToast } from '../hooks/useToast';
 import './Dashboard.css';
+import { formatDateID } from '../utils/formatDateId';
 
 // recharts is heavy (~150kB gzip); load the analytics section on demand so it never bloats the
 // main/login bundle and only ships when the dashboard actually renders.
@@ -39,15 +42,22 @@ export function Dashboard() {
   const { data: overview } = useStatsOverviewQuery();
   const stopMutation = useStopSessionMutation();
   const { data: onboardingProgress } = useOnboardingQuery();
+  // Closing the Setup guide menu (module visibility) also stops the forced
+  // redirect. Wait for the settings to load before deciding, so a closed
+  // menu never redirects during the loading gap; a failed fetch falls back
+  // to enabled, matching the sidebar.
+  const uiSettingsQuery = useUiSettingsQuery();
+  const onboardingEnabled =
+    !uiSettingsQuery.isLoading && isModuleEnabled('onboarding', uiSettingsQuery.data?.enabledModules ?? null);
 
   // Gentle first-login redirect: a brand-new account (nothing settled yet) lands in the
   // setup wizard once per browser session; the checklist card below stays as the way back.
   useEffect(() => {
-    if (!shouldRedirectToOnboarding(onboardingProgress)) return;
+    if (!shouldRedirectToOnboarding(onboardingProgress, onboardingEnabled)) return;
     if (sessionStorage.getItem(ONBOARDING_REDIRECT_FLAG)) return;
     sessionStorage.setItem(ONBOARDING_REDIRECT_FLAG, '1');
     navigate('/onboarding');
-  }, [onboardingProgress, navigate]);
+  }, [onboardingProgress, onboardingEnabled, navigate]);
   const messagesToday = overview ? overview.messages.today.sent + overview.messages.today.received : '—';
   const totalMessages = overview ? overview.messages.sent + overview.messages.received : '—';
   const loading = loadingSessions;
@@ -84,7 +94,7 @@ export function Dashboard() {
     if (diff < 60000) return t('common.justNow');
     if (diff < 3600000) return t('common.minAgo', { count: Math.floor(diff / 60000) });
     if (diff < 86400000) return t('common.hoursAgo', { count: Math.floor(diff / 3600000) });
-    return new Date(date).toLocaleDateString();
+    return formatDateID(date);
   };
 
   const formatStatus = (status: string) => t(`sessionStatus.${status}`, { defaultValue: status });

@@ -12,6 +12,7 @@ import { pageWindow } from '../utils/pageWindow';
 import { fetchAllPages } from '../utils/fetchAllPages';
 import { escapeCsvCell } from '../utils/csv';
 import './Logs.css';
+import { formatDateTimeID } from '../utils/formatDateId';
 
 type LogTab = 'audit' | 'apiCalls';
 
@@ -80,7 +81,7 @@ export function Logs() {
   const apiCallTotal: number = apiCallData?.total ?? 0;
   const apiCallTotalPages = Math.ceil(apiCallTotal / limit);
 
-  const formatTimestamp = (date: string) => new Date(date).toLocaleString();
+  const formatTimestamp = (date: string) => formatDateTimeID(date);
 
   const formatBody = (body: string | null | undefined): string => {
     if (!body) return 'Empty';
@@ -393,7 +394,7 @@ export function Logs() {
           <div className="logs-table" style={{ width: '100%' }}>
             <div
               className="table-row header"
-              style={{ gridTemplateColumns: '1.2fr 0.8fr 2.5fr 1fr 1fr 0.8fr 0.8fr 0.5fr' }}
+              style={{ gridTemplateColumns: '232px 80px minmax(200px, 2.5fr) minmax(100px, 1fr) 110px 80px 90px 50px' }}
             >
               <span>Time</span>
               <span>Method</span>
@@ -419,7 +420,7 @@ export function Logs() {
                     <div
                       className={`table-row ${isExpanded ? 'active' : ''}`}
                       style={{
-                        gridTemplateColumns: '1.2fr 0.8fr 2.5fr 1fr 1fr 0.8fr 0.8fr 0.5fr',
+                        gridTemplateColumns: '232px 80px minmax(200px, 2.5fr) minmax(100px, 1fr) 110px 80px 90px 50px',
                         cursor: 'pointer',
                         background: isError ? 'rgba(239, 68, 68, 0.05)' : undefined,
                       }}

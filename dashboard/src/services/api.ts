@@ -1713,6 +1713,12 @@ export interface PhonebookImportResult {
   errors: { phone: string; reason: string }[];
 }
 
+export interface PhonebookParseResult {
+  /** Send-ready targets parsed from the file; nothing was saved to the phonebook. */
+  targets: { phone: string; name?: string; variables?: Record<string, string> }[];
+  errors: { phone: string; reason: string }[];
+}
+
 export interface PhonebookWhatsAppImportResult {
   created: number;
   /** Already in the phonebook (never overwritten) plus contacts without a dialable number. */
@@ -1768,6 +1774,14 @@ export const phonebookApi = {
     if (options.groupId) form.append('groupId', options.groupId);
     if (options.countryCode) form.append('countryCode', options.countryCode);
     return request<PhonebookImportResult>('/phonebook/contacts/import', { method: 'POST', body: form });
+  },
+  // Parse a spreadsheet into send targets WITHOUT saving contacts — the group-less
+  // Excel send path (Fonnte sends straight to the numbers in the file).
+  parseContacts: (file: File, options: { countryCode?: string } = {}) => {
+    const form = new FormData();
+    form.append('file', file);
+    if (options.countryCode) form.append('countryCode', options.countryCode);
+    return request<PhonebookParseResult>('/phonebook/contacts/parse', { method: 'POST', body: form });
   },
   exportContactsBlob: (groupId?: string, format: 'xlsx' | 'csv' = 'xlsx') => {
     const query = new URLSearchParams({ format });
@@ -1871,8 +1885,20 @@ export interface UnifiedSendPayload {
     templateId?: string;
     pollTemplateId?: string;
     poll?: { name: string; choices: string[]; multipleSelect?: boolean };
+    /** Quick-reply buttons (1-3) on the input text; id derived from the label when omitted. */
+    buttons?: { id?: string; text: string }[];
+    footer?: string;
   };
-  file?: { source: 'url' | 'pdf'; url?: string; pdfText?: string; filename?: string };
+  file?: {
+    source: 'upload' | 'url' | 'pdf';
+    /** Base64 file data (source upload). */
+    base64?: string;
+    /** MIME type of the uploaded file (source upload). */
+    mimetype?: string;
+    url?: string;
+    pdfText?: string;
+    filename?: string;
+  };
   limitation?: number;
   delayMs?: number;
   delayToMs?: number;

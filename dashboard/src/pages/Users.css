@@ -37,12 +37,12 @@
   text-transform: uppercase;
   letter-spacing: 0.05em;
   border-bottom: 1px solid var(--border);
-  padding: 1.125rem 1.5rem;
+  padding: 1.125rem 0.625rem;
   text-align: left;
 }
 
 .users-page .users-table tbody tr.table-row td {
-  padding: 1.125rem 1.5rem;
+  padding: 1.125rem 0.625rem;
   border-bottom: 1px solid var(--border);
   vertical-align: middle;
 }
@@ -67,17 +67,29 @@
   font-weight: 600;
   color: var(--text-primary);
   white-space: nowrap;
+  display: inline-block;
+  max-width: 125px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
 }
 
 .users-page .display-name-cell {
   font-weight: 500;
   color: var(--text-secondary);
-  white-space: nowrap;
+  min-width: 140px;
 }
 
 .users-page .email-cell {
   color: var(--text-secondary);
   white-space: nowrap;
+  /* Long addresses ellipsize instead of pushing role/actions off-screen
+     (full address stays on the title tooltip). */
+  display: inline-block;
+  max-width: 175px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
 }
 
 /* Phone width: the EMAIL column used to clip mid-address at the card edge with no ellipsis
@@ -90,6 +102,10 @@
     text-overflow: ellipsis;
     vertical-align: middle;
   }
+}
+
+.users-page .users-table td:nth-child(2) {
+  min-width: 140px;
 }
 
 .users-page .badge {
@@ -202,6 +218,12 @@
 }
 
 .users-page .session-badge {
+  display: inline-block;
+  max-width: 105px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
   font-family: monospace;
   font-size: 0.75rem;
   background: var(--bg-light);

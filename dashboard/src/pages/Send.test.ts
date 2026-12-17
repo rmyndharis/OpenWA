@@ -381,18 +381,17 @@ test('renders the Fonnte field order plus scheduled and recurring tables', async
 
   await screen.findByText('Select Target');
   const labels = [...container.querySelectorAll('.send-label')].map(element => element.textContent?.trim());
-  assert.deepEqual(labels.slice(0, 11), [
+  assert.deepEqual(labels.slice(0, 10), [
     'Device',
     'Select Target',
     'Delay',
     'Delay To',
-    'File Source',
+    'Attachment (optional)',
     'Limitation',
     'Type Schedule',
     'Message Source',
     'Recurring',
     'Follow Up',
-    'Typing',
   ]);
 
   await screen.findByText('batch-sc');
@@ -425,12 +424,55 @@ test('sending pipe input posts the unified-send payload and polls the batch to c
     assert.equal(body.targetSource, 'input');
     assert.deepEqual(body.targets, [{ phone: '081234567890', name: 'Budi', variables: { var1: 'Jakarta' } }]);
     assert.equal(body.countryCode, '62');
-    assert.equal(body.delayMs, 3000);
+    assert.equal(body.delayMs, 10000);
     assert.deepEqual(body.message, { source: 'input', text: 'Halo {name}' });
-    assert.equal(body.simulateTyping, false);
+    assert.equal(body.simulateTyping, true); // typing always on (anti-ban)
   });
 
   await screen.findByText('Completed');
+});
+
+test('adding buttons posts them with the input message and caps at three', async () => {
+  const { screen, fireEvent, waitFor } = rtl;
+  resetFetchCalls();
+  renderSend();
+
+  await screen.findByText('Select Target');
+  fireEvent.click(screen.getByRole('button', { name: /Select device/ }));
+  fireEvent.click(await screen.findByRole('checkbox', { name: /Main Device/ }));
+
+  fireEvent.change(screen.getByPlaceholderText(/1 number per line/), {
+    target: { value: '081234567890|Budi|Jakarta' },
+  });
+  fireEvent.change(screen.getByPlaceholderText('Type your message...'), {
+    target: { value: 'Halo {{name}}, lanjut?' },
+  });
+
+  fireEvent.click(screen.getByRole('button', { name: /Add button/ }));
+  fireEvent.change(screen.getByLabelText('Button 1'), { target: { value: 'Ya, lanjut' } });
+  fireEvent.click(screen.getByRole('button', { name: /Add button/ }));
+  fireEvent.change(screen.getByLabelText('Button 2'), { target: { value: 'Tidak' } });
+  fireEvent.change(screen.getByPlaceholderText('Small text under the message'), { target: { value: '— Tim' } });
+
+  // Third button is allowed; a fourth is not offered.
+  fireEvent.click(screen.getByRole('button', { name: /Add button/ }));
+  fireEvent.change(screen.getByLabelText('Button 3'), { target: { value: 'Nanti' } });
+  assert.equal(screen.queryByRole('button', { name: /Add button/ }), null);
+
+  fireEvent.click(screen.getByRole('button', { name: /^Send$/ }));
+
+  await waitFor(() => {
+    const call = findFetchCall('POST', '/api/messages/send');
+    assert.ok(call, 'expected POST /api/messages/send');
+    const body = call!.body as Record<string, unknown>;
+    assert.deepEqual(body.message, {
+      source: 'input',
+      text: 'Halo {{name}}, lanjut?',
+      buttons: [{ text: 'Ya, lanjut' }, { text: 'Tidak' }, { text: 'Nanti' }],
+      footer: '— Tim',
+    });
+    assert.equal(body.file, undefined);
+  });
 });
 
 test('rescheduling a scheduled batch posts the new ISO start time', async () => {

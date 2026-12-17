@@ -51,18 +51,23 @@ export function settledPercent(progress: OnboardingProgress | undefined): number
   return Math.round((settled / progress.steps.length) * 100);
 }
 
-/** Whether dashboard prompts (checklist card / banner) should show for this progress. */
-export function shouldShowOnboardingPrompts(progress: OnboardingProgress | undefined): boolean {
-  return !!progress && !progress.completed && !progress.dismissed;
+/**
+ * Whether dashboard prompts (checklist card / banner) should show for this progress.
+ * When the admin closes the onboarding menu in module visibility, the prompts go
+ * with it — hiding the Setup guide must not leave its checklist behind.
+ */
+export function shouldShowOnboardingPrompts(progress: OnboardingProgress | undefined, moduleEnabled = true): boolean {
+  return moduleEnabled && !!progress && !progress.completed && !progress.dismissed;
 }
 
 /**
  * The gentle first-login redirect: only for a user who has settled NOTHING yet (a genuinely
- * fresh account), never for someone mid-wizard who chose to look around, and never after a
- * dismissal. The caller additionally gates on a once-per-browser-session flag.
+ * fresh account), never for someone mid-wizard who chose to look around, never after a
+ * dismissal, and never when the admin closed the onboarding menu. The caller additionally
+ * gates on a once-per-browser-session flag.
  */
-export function shouldRedirectToOnboarding(progress: OnboardingProgress | undefined): boolean {
-  if (!shouldShowOnboardingPrompts(progress)) return false;
+export function shouldRedirectToOnboarding(progress: OnboardingProgress | undefined, moduleEnabled = true): boolean {
+  if (!shouldShowOnboardingPrompts(progress, moduleEnabled)) return false;
   return progress!.steps.every(step => step.status === 'pending');
 }
 

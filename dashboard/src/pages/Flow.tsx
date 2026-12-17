@@ -45,6 +45,7 @@ import {
 } from '../utils/flowGraph';
 import { forwardTextFromNumbers, parseForwardNumbers } from '../utils/sfcForms';
 import './Flow.css';
+import { formatDateTimeID } from '../utils/formatDateId';
 
 interface FlowMetaState {
   name: string;
@@ -598,7 +599,7 @@ export function FlowPage() {
               <tbody>
                 {flows.map(flow => (
                   <tr key={flow.id}>
-                    <td>{flow.name}</td>
+                    <td className="fl-name">{flow.name}</td>
                     <td>
                       <span className="fl-badge">{triggerLabel(flow)}</span>
                     </td>
@@ -608,7 +609,7 @@ export function FlowPage() {
                         {flow.enabled ? t('flow.enabledOn') : t('flow.enabledOff')}
                       </span>
                     </td>
-                    <td>{new Date(flow.updatedAt).toLocaleString()}</td>
+                    <td>{formatDateTimeID(flow.updatedAt)}</td>
                     <td>
                       <div className="fl-inline-actions">
                         <button type="button" className="btn-secondary" onClick={() => openEditor(flow)}>

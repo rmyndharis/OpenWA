@@ -42,8 +42,6 @@ let testShouldFail = false;
 let envOverrides: string[] = [];
 let settingsLoadShouldFail = false;
 let serverHost = SETTINGS.host;
-let uiEnabledModules: string[] | null = null;
-let uiEnvOverride = false;
 
 function resetFetchCalls(): void {
   fetchCalls.length = 0;
@@ -51,8 +49,6 @@ function resetFetchCalls(): void {
   envOverrides = [];
   settingsLoadShouldFail = false;
   serverHost = SETTINGS.host;
-  uiEnabledModules = null;
-  uiEnvOverride = false;
 }
 
 function findFetchCall(method: string, path: string): FetchCall | undefined {
@@ -90,13 +86,6 @@ function installFetchStub(): void {
           passwordLast4: sent.password ? sent.password.slice(-4) : SETTINGS.passwordLast4,
         }),
       );
-    }
-    if (method === 'GET' && pathname === '/api/settings/ui') {
-      return Promise.resolve(jsonResponse({ enabledModules: uiEnabledModules, envOverride: uiEnvOverride }));
-    }
-    if (method === 'PUT' && pathname === '/api/settings/ui') {
-      uiEnabledModules = (body as { enabledModules: string[] | null }).enabledModules;
-      return Promise.resolve(jsonResponse({ enabledModules: uiEnabledModules, envOverride: uiEnvOverride }));
     }
     if (method === 'POST' && pathname === '/api/settings/email/test') {
       return Promise.resolve(
@@ -368,47 +357,12 @@ test('a background refetch does not clobber unsaved edits', async () => {
   assert.equal((screen.getByLabelText('Host') as HTMLInputElement).value, 'typed.example.com');
 });
 
-test('module visibility card reflects the stored list and saves checkbox changes', async () => {
-  const { screen, fireEvent, waitFor } = rtl;
+test('email settings page no longer hosts the dashboard-menus card', async () => {
+  const { screen } = rtl;
   resetFetchCalls();
-  uiEnabledModules = ['sessions', 'send', 'emailSettings'];
   renderPage();
 
-  const sendBox = (await screen.findByLabelText('Send')) as HTMLInputElement;
-  assert.equal(sendBox.checked, true);
-  assert.equal((screen.getByLabelText('Flow') as HTMLInputElement).checked, false);
-  const dashboardBox = screen.getByLabelText('Dashboard') as HTMLInputElement;
-  assert.equal(dashboardBox.checked, true);
-  assert.equal(dashboardBox.disabled, true);
-
-  fireEvent.click(screen.getByLabelText('Flow'));
-  fireEvent.click(screen.getByRole('button', { name: /Save menus/ }));
-
-  await waitFor(() => {
-    const call = findFetchCall('PUT', '/api/settings/ui');
-    assert.ok(call, 'expected PUT /settings/ui');
-    assert.deepEqual((call!.body as Record<string, unknown>).enabledModules, [
-      'sessions',
-      'send',
-      'flow',
-      'emailSettings',
-    ]);
-  });
-});
-
-test('show all menus saves null; env override note is shown when pinned', async () => {
-  const { screen, fireEvent, waitFor } = rtl;
-  resetFetchCalls();
-  uiEnabledModules = ['send'];
-  uiEnvOverride = true;
-  renderPage();
-
-  await screen.findByText(/UI_ENABLED_MODULES environment variable currently decides/);
-  fireEvent.click(screen.getByRole('button', { name: /Show all menus/ }));
-
-  await waitFor(() => {
-    const call = findFetchCall('PUT', '/api/settings/ui');
-    assert.ok(call, 'expected PUT /settings/ui');
-    assert.equal((call!.body as Record<string, unknown>).enabledModules, null);
-  });
+  await screen.findByLabelText('Host');
+  assert.equal(screen.queryByText('Dashboard menus'), null);
+  assert.equal(screen.queryByRole('button', { name: /Save menus/ }), null);
 });

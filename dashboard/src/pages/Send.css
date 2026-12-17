@@ -559,6 +559,13 @@
 .send-page .send-mono {
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 0.8125rem;
+  white-space: nowrap;
+}
+
+/* Indonesian schedule dates ("17 September 2026, 09.16 WIB") stay on one line;
+   the table wrap scrolls horizontally instead of wrapping the date. */
+.send-page .send-date {
+  white-space: nowrap;
 }
 
 .send-page .send-subtext {
@@ -653,5 +660,397 @@
 
   .send-page .send-inline-actions input {
     width: 100%;
+  }
+}
+
+/* File source / attachment + import dropzone */
+.send-page .send-section-head {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.send-page .send-section-head .send-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.send-page .send-source-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+  max-width: 960px;
+}
+
+.send-page .send-source-card {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.875rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-light);
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    background 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.send-page .send-source-card:hover {
+  border-color: var(--primary);
+}
+
+.send-page .send-source-card.active {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  box-shadow: 0 0 0 3px var(--primary-soft);
+}
+
+.send-page .send-source-card input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.send-page .send-source-card:has(input:focus-visible) {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.send-page .send-source-card-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: var(--bg-white);
+  color: var(--text-secondary);
+}
+
+.send-page .send-source-card.active .send-source-card-icon {
+  color: var(--primary);
+}
+
+.send-page .send-source-card-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+}
+
+.send-page .send-source-card-title {
+  color: var(--text-primary);
+  font-size: 0.9375rem;
+  font-weight: 700;
+}
+
+.send-page .send-source-card.active .send-source-card-title {
+  color: var(--primary);
+}
+
+.send-page .send-source-card-main small {
+  color: var(--text-muted);
+  font-size: 0.8125rem;
+  line-height: 1.4;
+}
+
+.send-page .send-source-card-check {
+  flex-shrink: 0;
+  color: var(--primary);
+}
+
+.send-page .send-attachment-field {
+  max-width: 960px;
+}
+
+.send-page .send-url-input {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0 0.5rem 0 0.875rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-light);
+  color: var(--text-muted);
+}
+
+.send-page .send-url-input:focus-within {
+  border-color: var(--primary);
+  background: var(--bg-white);
+  box-shadow: 0 0 0 3px var(--primary-soft);
+}
+
+.send-page .send-url-input input {
+  flex: 1;
+  min-width: 0;
+  padding: 0.75rem 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.send-page .send-url-input input:focus {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.send-page .send-url-clear {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.send-page .send-url-clear:hover:not(:disabled) {
+  background: var(--bg-light);
+  color: var(--error);
+}
+
+.send-page .send-file-input-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.send-page .send-dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.35rem;
+  width: 100%;
+  padding: 1.25rem 1rem;
+  border: 1.5px dashed var(--border);
+  border-radius: 10px;
+  background: var(--bg-white);
+  color: var(--text-secondary);
+  text-align: center;
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    background 0.15s ease;
+}
+
+.send-page .send-dropzone:hover:not(:disabled),
+.send-page .send-dropzone.drag-over {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.send-page .send-dropzone:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.send-page .send-dropzone-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.send-page .send-dropzone-title {
+  color: var(--text-primary);
+  font-size: 0.9375rem;
+  font-weight: 700;
+}
+
+.send-page .send-dropzone-hint {
+  color: var(--text-muted);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+}
+
+.send-page .send-file-chosen {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.75rem 0.875rem;
+  border: 1px solid var(--primary);
+  border-radius: 10px;
+  background: var(--primary-soft);
+}
+
+.send-page .send-file-chosen-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: var(--bg-white);
+  color: var(--primary);
+}
+
+.send-page .send-file-chosen-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-width: 0;
+}
+
+.send-page .send-file-chosen-name {
+  overflow: hidden;
+  color: var(--text-primary);
+  font-size: 0.9375rem;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.send-page .send-file-chosen-main small {
+  color: var(--text-muted);
+  font-size: 0.8125rem;
+}
+
+.send-page .send-file-action {
+  flex-shrink: 0;
+  min-height: 34px;
+  padding: 0.45rem 0.7rem;
+  font-size: 0.8125rem;
+}
+
+.send-page .send-file-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  padding: 0.45rem;
+}
+
+@media (max-width: 900px) {
+  .send-page .send-source-cards {
+    grid-template-columns: 1fr;
+    max-width: none;
+  }
+
+  .send-page .send-attachment-field {
+    max-width: none;
+  }
+
+  .send-page .send-file-chosen {
+    flex-wrap: wrap;
+  }
+
+  .send-page .send-file-chosen-main {
+    flex: 1 1 140px;
+  }
+}
+
+/* Optional quick-reply buttons under the message input */
+.send-page .send-buttons-block {
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+  margin-top: 0.75rem;
+  padding: 1rem;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  background: var(--bg-light);
+  max-width: 560px;
+}
+
+.send-page .send-buttons-block .send-field-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.send-page .send-buttons-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.send-page .send-button-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.send-page .send-button-row input {
+  flex: 1;
+  min-width: 0;
+  background: var(--bg-white);
+}
+
+.send-page .send-button-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-white);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.send-page .send-button-remove svg {
+  stroke: currentColor;
+}
+
+.send-page .send-button-remove:hover:not(:disabled) {
+  border-color: var(--danger, #dc2626);
+  color: var(--danger, #dc2626);
+}
+
+.send-page .send-add-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  align-self: flex-start;
+  padding: 0.5rem 0.875rem;
+  border: 1px solid var(--primary);
+  border-radius: 999px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.send-page .send-add-button:hover:not(:disabled) {
+  background: var(--primary);
+  color: var(--bg-white);
+}
+
+.send-page .send-add-button:disabled,
+.send-page .send-button-remove:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+@media (max-width: 900px) {
+  .send-page .send-buttons-block {
+    max-width: none;
   }
 }

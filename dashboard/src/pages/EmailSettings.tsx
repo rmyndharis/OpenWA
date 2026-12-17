@@ -7,7 +7,6 @@ import { useEmailSettingsQuery, useTestEmailMutation, useUpdateEmailSettingsMuta
 import { useToast } from '../hooks/useToast';
 import { friendlyErrorFrom, showFriendlyError, type FriendlyErrorInfo } from '../utils/friendlyError';
 import { FriendlyErrorNotice } from '../components/FriendlyErrorNotice';
-import { ModuleVisibilityCard } from '../components/ModuleVisibilityCard';
 import { PageHeader } from '../components/PageHeader';
 import {
   EMAIL_PROVIDER_PRESETS,
@@ -575,8 +574,6 @@ export function EmailSettings() {
           </div>
         )}
       </section>
-
-      <ModuleVisibilityCard />
     </div>
   );
 }

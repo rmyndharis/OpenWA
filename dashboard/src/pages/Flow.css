@@ -124,6 +124,18 @@
   vertical-align: middle;
 }
 
+.flow-page .fl-table th {
+  white-space: normal;
+}
+
+/* Long flow names wrap inside a capped column instead of pushing the
+   actions column off-screen; the updated-at date keeps its one line. */
+.flow-page .fl-table td.fl-name {
+  white-space: normal;
+  min-width: 180px;
+  max-width: 260px;
+}
+
 .flow-page .fl-badge {
   display: inline-flex;
   align-items: center;

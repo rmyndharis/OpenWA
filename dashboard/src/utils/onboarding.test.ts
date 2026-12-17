@@ -48,6 +48,16 @@ test('prompts hide once completed or dismissed', () => {
   assert.equal(shouldShowOnboardingPrompts(undefined), false);
 });
 
+test('closing the onboarding menu hides prompts and stops the redirect', () => {
+  const fresh = progress(['pending', 'pending', 'pending', 'pending']);
+  // Menu closed by the admin (module visibility): no checklist card, no redirect.
+  assert.equal(shouldShowOnboardingPrompts(fresh, false), false);
+  assert.equal(shouldRedirectToOnboarding(fresh, false), false);
+  // Menu open: both behave as before.
+  assert.equal(shouldShowOnboardingPrompts(fresh, true), true);
+  assert.equal(shouldRedirectToOnboarding(fresh, true), true);
+});
+
 test('first-login redirect only fires for a fully fresh account', () => {
   assert.equal(shouldRedirectToOnboarding(progress(['pending', 'pending', 'pending', 'pending'])), true);
   // Mid-wizard users who wandered off are not yanked back.

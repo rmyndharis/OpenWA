@@ -1,8 +1,9 @@
 // Dashboard module visibility (GET /settings/ui): the admin picks which sidebar
 // menus are shown; everyone else just sees the result. `enabledModules: null`
 // means every module is enabled (the pre-feature default). The dashboard home
-// is core and always shown; the Sessions route stays reachable even when its
-// menu is hidden because Send depends on session connection/QR.
+// and the general Settings page (which hosts these toggles) are core and
+// always shown; the Sessions route stays reachable even when its menu is
+// hidden because Send depends on session connection/QR.
 
 /** Every sidebar nav key, in sidebar order (mirrors backend UI_MODULE_KEYS). */
 export const MODULE_KEYS = [
@@ -36,19 +37,19 @@ export const TOGGLEABLE_MODULE_KEYS = MODULE_KEYS.filter(key => key !== 'dashboa
 
 /** True when the module's menu should render. Null list = all enabled. */
 export function isModuleEnabled(key: string, enabledModules: string[] | null | undefined): boolean {
-  if (key === 'dashboard') return true;
+  if (key === 'dashboard' || key === 'settings' || key === 'dashboardMenus') return true;
   if (!enabledModules) return true;
   return enabledModules.includes(key);
 }
 
 /**
  * True when the module's route may render. Same as the menu rule, except
- * Sessions stays routable while menu-hidden (Send needs its QR/connect flow)
- * and Email Settings stays routable (it hosts the visibility toggles — hiding
- * its menu must never lock the admin out of undoing the change).
+ * Sessions stays routable while menu-hidden (Send needs its QR/connect flow).
+ * The Settings route is never gated: it hosts the visibility toggles, so
+ * hiding menus must never lock the admin out of undoing the change.
  */
 export function isRouteEnabled(key: string, enabledModules: string[] | null | undefined): boolean {
-  if (key === 'sessions' || key === 'emailSettings') return true;
+  if (key === 'sessions' || key === 'settings') return true;
   return isModuleEnabled(key, enabledModules);
 }
 

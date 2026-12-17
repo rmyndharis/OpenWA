@@ -8,12 +8,20 @@ import {
   Check,
   ChevronDown,
   Download,
+  FileSpreadsheet,
+  FileText,
+  Link2,
   Loader2,
+  MousePointerClick,
+  Paperclip,
   Play,
+  Plus,
   RotateCcw,
   Search,
   Send as SendIcon,
   Trash2,
+  Upload,
+  X,
 } from 'lucide-react';
 import {
   messageApi,
@@ -71,10 +79,17 @@ import { buildSendFollowUp, validateSendFollowUp } from '../utils/sfcForms';
 import { BATCH_POLL_INTERVAL_MS, nextBatchPollDecision, nextConsecutiveErrors } from '../utils/batchPoll';
 import { formatPhoneForDisplay } from '../utils/formatPhone';
 import { missingVariables, variablesFromContacts, variablesFromPipeInput } from '../utils/templateVariables';
+import {
+  ATTACHMENT_ACCEPT,
+  attachmentMimetype,
+  readFileAsBase64,
+  validateAttachmentFile,
+} from '../utils/attachmentUpload';
 import './Send.css';
+import { formatDateTimeID } from '../utils/formatDateId';
 
 type TargetKind = 'input' | 'contact' | 'allContacts' | 'group' | 'waGroup' | 'waContacts' | 'import' | 'spreadsheet';
-type FileKind = 'input' | 'pdf';
+type FileKind = 'upload' | 'input' | 'pdf';
 type ScheduleKind = 'schedule' | 'split';
 type MessageKind = 'input' | 'template' | 'poll';
 type RecurringMode = 'once' | 'recurring';
@@ -106,6 +121,12 @@ type TemplateOption = MessageTemplate & { sessionName: string };
 const TERMINAL_BATCH_STATUSES = new Set(['completed', 'failed', 'cancelled']);
 const NEW_GROUP_VALUE = '__new__';
 
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 function downloadBlob(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
@@ -117,11 +138,11 @@ function downloadBlob(blob: Blob, filename: string): void {
   URL.revokeObjectURL(url);
 }
 
-function formatDateTime(value: string | null | undefined, language: string): string {
+function formatDateTime(value: string | null | undefined): string {
   if (!value) return '—';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat(language, { dateStyle: 'medium', timeStyle: 'short' }).format(date);
+  return formatDateTimeID(date);
 }
 
 function isFutureDateTimeLocal(value: string): boolean {
@@ -139,7 +160,7 @@ function isHttpUrl(value: string, httpsOnly = false): boolean {
 }
 
 export function Send() {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   useDocumentTitle(t('send.title'));
   const { canWrite } = useRole();
   const toast = useToast();
@@ -163,15 +184,20 @@ export function Send() {
   const [selectedWaContactIds, setSelectedWaContactIds] = useState<string[]>([]);
   const [downloadingTemplate, setDownloadingTemplate] = useState(false);
   const [importFile, setImportFile] = useState<File | null>(null);
+  const [importDragOver, setImportDragOver] = useState(false);
+  const importFileInputRef = useRef<HTMLInputElement>(null);
   const [importGroupId, setImportGroupId] = useState('');
   const [importNewGroupName, setImportNewGroupName] = useState('');
   const [importCountryCode, setImportCountryCode] = useState('62');
   const [importResult, setImportResult] = useState<PhonebookImportResult | null>(null);
   const [spreadsheetUrl, setSpreadsheetUrl] = useState('');
 
-  const [delaySec, setDelaySec] = useState('3');
+  const [delaySec, setDelaySec] = useState('10');
   const [delayToSec, setDelayToSec] = useState('');
-  const [fileKind, setFileKind] = useState<FileKind>('input');
+  const [fileKind, setFileKind] = useState<FileKind>('upload');
+  const [attachmentFile, setAttachmentFile] = useState<File | null>(null);
+  const [attachmentDragOver, setAttachmentDragOver] = useState(false);
+  const attachmentFileInputRef = useRef<HTMLInputElement>(null);
   const [fileUrl, setFileUrl] = useState('');
   const [pdfText, setPdfText] = useState('');
   const [pdfFilename, setPdfFilename] = useState('');
@@ -185,6 +211,9 @@ export function Send() {
   const [messageText, setMessageText] = useState('');
   const [templateId, setTemplateId] = useState('');
   const [pollTemplateId, setPollTemplateId] = useState('');
+  // Optional quick-reply buttons on the input message (max 3). Empty list = plain text.
+  const [buttons, setButtons] = useState<string[]>([]);
+  const [buttonsFooter, setButtonsFooter] = useState('');
 
   const [recurringMode, setRecurringMode] = useState<RecurringMode>('once');
   const [recurringChoice, setRecurringChoice] = useState('');
@@ -199,7 +228,6 @@ export function Send() {
     () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Jakarta',
   );
 
-  const [typing, setTyping] = useState(false);
   const [followUpEnabled, setFollowUpEnabled] = useState(false);
   const [followUpDelay, setFollowUpDelay] = useState('24');
   const [followUpMessage, setFollowUpMessage] = useState('');
@@ -573,7 +601,9 @@ export function Send() {
     }
     if (targetKind === 'import') {
       if (!importFile) return t('send.errors.noImportFile');
-      if (importGroupId === NEW_GROUP_VALUE ? !importNewGroupName.trim() : !importGroupId) {
+      // Group is optional (Fonnte-style): empty = send straight to the numbers in
+      // the file without saving contacts. Only a chosen new group needs its name.
+      if (importGroupId === NEW_GROUP_VALUE && !importNewGroupName.trim()) {
         return t('send.errors.noImportGroup');
       }
     }
@@ -583,7 +613,7 @@ export function Send() {
     }
 
     const delay = Number(delaySec);
-    if (!Number.isFinite(delay) || delay < 1 || delay > 600) return t('send.errors.invalidDelay');
+    if (!Number.isFinite(delay) || delay < 10 || delay > 600) return t('send.errors.invalidDelay');
     if (delayToSec.trim()) {
       const delayTo = Number(delayToSec);
       if (!Number.isFinite(delayTo) || delayTo < delay || delayTo > 600) return t('send.errors.invalidDelayTo');
@@ -594,6 +624,12 @@ export function Send() {
     }
     if (fileKind === 'input' && fileUrl.trim() && !isHttpUrl(fileUrl.trim())) {
       return t('send.errors.invalidFileUrl');
+    }
+    if (fileKind === 'upload' && attachmentFile) {
+      const attachmentError = validateAttachmentFile(attachmentFile);
+      if (attachmentError === 'tooLarge') return t('send.errors.attachmentTooLarge');
+      if (attachmentError === 'empty') return t('send.errors.attachmentEmpty');
+      if (attachmentError) return t('send.errors.attachmentUnsupported');
     }
 
     if (recurringMode === 'once') {
@@ -618,13 +654,25 @@ export function Send() {
       if (recFrom && recTo && recFrom > recTo) return t('send.errors.recurringRange');
     }
 
-    const hasFile = fileKind === 'pdf' || fileUrl.trim().length > 0;
+    const hasFile =
+      fileKind === 'pdf' || (fileKind === 'upload' && attachmentFile !== null) || fileUrl.trim().length > 0;
+    if (messageKind === 'input' && buttons.length > 0) {
+      if (buttons.some(label => !label.trim())) return t('send.errors.buttonsEmpty');
+      if (hasFile) return t('send.errors.buttonsWithFile');
+      if (!messageText.trim()) return t('send.errors.emptyMessage');
+      if (messageText.trim().length > 1024) return t('send.errors.buttonsBodyTooLong');
+    }
     if (messageKind === 'poll') {
       if (!pollTemplateId) return t('send.errors.noPoll');
       if (hasFile) return t('send.errors.pollWithFile');
     } else if (messageKind === 'template') {
       if (!templateId) return t('send.errors.noTemplate');
-    } else if (!messageText.trim() && !fileUrl.trim() && !(fileKind === 'pdf' && pdfText.trim())) {
+    } else if (
+      !messageText.trim() &&
+      !fileUrl.trim() &&
+      !(fileKind === 'upload' && attachmentFile) &&
+      !(fileKind === 'pdf' && pdfText.trim())
+    ) {
       return t('send.errors.emptyMessage');
     }
 
@@ -635,6 +683,25 @@ export function Send() {
     });
     if (followUpError) return t(`send.errors.${followUpError}`);
     return null;
+  };
+
+  const pickAttachmentFile = (file: File | null) => {
+    if (!file) return;
+    const error = validateAttachmentFile(file);
+    if (error) {
+      setValidationError(
+        t(
+          error === 'tooLarge'
+            ? 'send.errors.attachmentTooLarge'
+            : error === 'empty'
+              ? 'send.errors.attachmentEmpty'
+              : 'send.errors.attachmentUnsupported',
+        ),
+      );
+      return;
+    }
+    setValidationError(null);
+    setAttachmentFile(file);
   };
 
   const fetchAllContactIds = async (): Promise<string[]> => {
@@ -690,13 +757,22 @@ export function Send() {
     } else if (targetKind === 'spreadsheet') {
       targetSource = 'spreadsheet';
       payloadSpreadsheetUrl = spreadsheetUrl.trim();
+    } else if (!importGroupId) {
+      // No group chosen: parse the file into targets and send straight to those
+      // numbers — nothing is saved to the phonebook (Fonnte Excel behaviour).
+      const parsed = await phonebookApi.parseContacts(importFile as File, { countryCode: importCountryCode });
+      setImportResult({ created: parsed.targets.length, skipped: 0, errors: parsed.errors });
+      if (parsed.targets.length === 0) {
+        setValidationError(t('send.errors.importEmpty'));
+        return null;
+      }
+      targetSource = 'input';
+      targets = parsed.targets;
     } else {
       let finalGroupId = importGroupId;
-      let existingCount = groups.find(group => group.id === importGroupId)?.contactCount ?? 0;
       if (importGroupId === NEW_GROUP_VALUE) {
         const createdGroup = await createGroupMutation.mutateAsync(importNewGroupName.trim());
         finalGroupId = createdGroup.id;
-        existingCount = 0;
         setImportGroupId(createdGroup.id);
       }
       const imported = await importMutation.mutateAsync({
@@ -706,33 +782,55 @@ export function Send() {
       });
       setImportResult(imported);
       toast.success(t('send.toasts.importDone'));
-      if (imported.created === 0 && existingCount === 0) {
+      // Contacts are stored in the group (one contact per number), but the send
+      // itself is per file row (Fonnte): the same number on two rows with
+      // different name/variables sends twice. Sending to the whole group would
+      // collapse those rows and also blast pre-existing group members who are
+      // not in this file, so resolve targets from the file rows instead.
+      const parsed = await phonebookApi.parseContacts(importFile as File, { countryCode: importCountryCode });
+      if (parsed.targets.length === 0) {
         setValidationError(t('send.errors.importEmpty'));
         return null;
       }
-      targetSource = 'group';
-      payloadGroupId = finalGroupId;
+      targetSource = 'input';
+      targets = parsed.targets;
     }
 
     const file: UnifiedSendPayload['file'] =
       messageKind === 'poll'
         ? undefined
-        : fileKind === 'pdf'
+        : fileKind === 'upload' && attachmentFile
           ? {
-              source: 'pdf',
-              ...(pdfText.trim() ? { pdfText } : {}),
-              ...(pdfFilename.trim() ? { filename: pdfFilename.trim() } : {}),
+              source: 'upload',
+              base64: await readFileAsBase64(attachmentFile),
+              mimetype: attachmentMimetype(attachmentFile),
+              filename: attachmentFile.name,
             }
-          : fileUrl.trim()
-            ? { source: 'url', url: fileUrl.trim() }
-            : undefined;
+          : fileKind === 'pdf'
+            ? {
+                source: 'pdf',
+                ...(pdfText.trim() ? { pdfText } : {}),
+                ...(pdfFilename.trim() ? { filename: pdfFilename.trim() } : {}),
+              }
+            : fileUrl.trim()
+              ? { source: 'url', url: fileUrl.trim() }
+              : undefined;
 
     const message: UnifiedSendPayload['message'] =
       messageKind === 'template'
         ? { source: 'template', templateId }
         : messageKind === 'poll'
           ? { source: 'poll', pollTemplateId }
-          : { source: 'input', ...(messageText.trim() ? { text: messageText } : {}) };
+          : {
+              source: 'input',
+              ...(messageText.trim() ? { text: messageText } : {}),
+              ...(buttons.length > 0
+                ? {
+                    buttons: buttons.map(label => ({ text: label.trim() })),
+                    ...(buttonsFooter.trim() ? { footer: buttonsFooter.trim() } : {}),
+                  }
+                : {}),
+            };
 
     const schedule: UnifiedSendPayload['schedule'] =
       recurringMode === 'once' && scheduleAt
@@ -777,7 +875,7 @@ export function Send() {
       ...(limitation.trim() ? { limitation: Number(limitation) } : {}),
       delayMs: Math.round(Number(delaySec) * 1000),
       ...(delayToSec.trim() ? { delayToMs: Math.round(Number(delayToSec) * 1000) } : {}),
-      simulateTyping: typing,
+      simulateTyping: true, // typing always on (anti-ban) — no off switch
       ...(schedule ? { schedule } : {}),
       ...(recurring ? { recurring } : {}),
       ...(followUp ? { followUp } : {}),
@@ -839,9 +937,11 @@ export function Send() {
     setImportCountryCode('62');
     setImportResult(null);
     setSpreadsheetUrl('');
-    setDelaySec('3');
+    setDelaySec('10');
     setDelayToSec('');
-    setFileKind('input');
+    setFileKind('upload');
+    setAttachmentFile(null);
+    if (attachmentFileInputRef.current) attachmentFileInputRef.current.value = '';
     setFileUrl('');
     setPdfText('');
     setPdfFilename('');
@@ -853,6 +953,8 @@ export function Send() {
     setMessageText('');
     setTemplateId('');
     setPollTemplateId('');
+    setButtons([]);
+    setButtonsFooter('');
     setRecurringMode('once');
     setRecurringChoice('');
     setRecName('');
@@ -863,7 +965,6 @@ export function Send() {
     setRecFrom('');
     setRecTo('');
     setRecTimezone(Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Jakarta');
-    setTyping(false);
     setFollowUpEnabled(false);
     setFollowUpDelay('24');
     setFollowUpMessage('');
@@ -1333,15 +1434,76 @@ export function Send() {
               </div>
               <div className="send-grid two">
                 <div className="send-field">
-                  <label htmlFor="send-import-file">{t('send.importFile')}</label>
+                  <span className="send-field-label" id="send-import-file-label">
+                    {t('send.importFile')}
+                  </span>
                   <input
+                    ref={importFileInputRef}
                     id="send-import-file"
+                    className="send-file-input-hidden"
                     type="file"
                     accept=".xlsx,.csv,.txt"
+                    aria-labelledby="send-import-file-label"
                     onChange={event => setImportFile(event.target.files?.[0] ?? null)}
                     disabled={!canWrite}
                   />
-                  {importFile && <p className="send-hint">{importFile.name}</p>}
+                  {importFile ? (
+                    <div className="send-file-chosen">
+                      <span className="send-file-chosen-icon">
+                        <FileSpreadsheet size={20} />
+                      </span>
+                      <span className="send-file-chosen-main">
+                        <span className="send-file-chosen-name">{importFile.name}</span>
+                        <small>{formatFileSize(importFile.size)}</small>
+                      </span>
+                      <button
+                        type="button"
+                        className="btn-secondary send-file-action"
+                        onClick={() => importFileInputRef.current?.click()}
+                        disabled={!canWrite}
+                      >
+                        {t('send.changeFile')}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-secondary send-file-action send-file-remove"
+                        aria-label={t('send.removeFile')}
+                        title={t('send.removeFile')}
+                        onClick={() => {
+                          setImportFile(null);
+                          if (importFileInputRef.current) importFileInputRef.current.value = '';
+                        }}
+                        disabled={!canWrite}
+                      >
+                        <X size={16} />
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      className={`send-dropzone${importDragOver ? ' drag-over' : ''}`}
+                      onClick={() => importFileInputRef.current?.click()}
+                      onDragOver={event => {
+                        event.preventDefault();
+                        if (canWrite) setImportDragOver(true);
+                      }}
+                      onDragLeave={() => setImportDragOver(false)}
+                      onDrop={event => {
+                        event.preventDefault();
+                        setImportDragOver(false);
+                        if (!canWrite) return;
+                        const dropped = event.dataTransfer.files?.[0];
+                        if (dropped) setImportFile(dropped);
+                      }}
+                      disabled={!canWrite}
+                    >
+                      <span className="send-dropzone-icon">
+                        <Upload size={22} />
+                      </span>
+                      <span className="send-dropzone-title">{t('send.dropFile')}</span>
+                      <span className="send-dropzone-hint">{t('send.dropFileHint')}</span>
+                    </button>
+                  )}
                 </div>
                 <div className="send-field">
                   <label htmlFor="send-import-country">{t('send.country')}</label>
@@ -1366,7 +1528,7 @@ export function Send() {
                     onChange={event => setImportGroupId(event.target.value)}
                     disabled={!canWrite}
                   >
-                    <option value="">{t('send.selectGroup')}</option>
+                    <option value="">{t('send.noGroupDirect')}</option>
                     {groups.map(group => (
                       <option key={group.id} value={group.id}>
                         {t('send.groupOption', { name: group.name, count: group.contactCount })}
@@ -1456,14 +1618,14 @@ export function Send() {
             <input
               id="send-delay"
               type="number"
-              min={1}
+              min={10}
               max={600}
               step={1}
               value={delaySec}
               onChange={event => setDelaySec(event.target.value)}
               disabled={!canWrite}
             />
-            <p className="send-hint">{t('send.seconds')}</p>
+            <p className="send-hint">{t('send.seconds')} (min. 10)</p>
           </div>
           <div className="send-field">
             <label className="send-label" htmlFor="send-delay-to">
@@ -1472,7 +1634,7 @@ export function Send() {
             <input
               id="send-delay-to"
               type="number"
-              min={1}
+              min={10}
               max={600}
               step={1}
               value={delayToSec}
@@ -1484,9 +1646,31 @@ export function Send() {
         </section>
 
         <section className="send-section">
-          <span className="send-label">{t('send.fileSource')}</span>
-          <div className="send-segmented" role="radiogroup" aria-label={t('send.fileSource')}>
-            <label className={fileKind === 'input' ? 'active' : ''}>
+          <div className="send-section-head">
+            <span className="send-label">
+              <Paperclip size={16} /> {t('send.fileSource')}
+            </span>
+            <p className="send-hint">{t('send.fileSourceHint')}</p>
+          </div>
+          <div className="send-source-cards" role="radiogroup" aria-label={t('send.fileSource')}>
+            <label className={`send-source-card${fileKind === 'upload' ? ' active' : ''}`}>
+              <input
+                type="radio"
+                name="send-file-source"
+                checked={fileKind === 'upload'}
+                onChange={() => setFileKind('upload')}
+                disabled={!canWrite}
+              />
+              <span className="send-source-card-icon">
+                <Upload size={20} />
+              </span>
+              <span className="send-source-card-main">
+                <span className="send-source-card-title">{t('send.fileUpload')}</span>
+                <small>{t('send.fileUploadHint')}</small>
+              </span>
+              {fileKind === 'upload' && <Check size={18} className="send-source-card-check" />}
+            </label>
+            <label className={`send-source-card${fileKind === 'input' ? ' active' : ''}`}>
               <input
                 type="radio"
                 name="send-file-source"
@@ -1494,9 +1678,16 @@ export function Send() {
                 onChange={() => setFileKind('input')}
                 disabled={!canWrite}
               />
-              {t('send.fileInput')}
+              <span className="send-source-card-icon">
+                <Link2 size={20} />
+              </span>
+              <span className="send-source-card-main">
+                <span className="send-source-card-title">{t('send.fileInput')}</span>
+                <small>{t('send.fileInputHint')}</small>
+              </span>
+              {fileKind === 'input' && <Check size={18} className="send-source-card-check" />}
             </label>
-            <label className={fileKind === 'pdf' ? 'active' : ''}>
+            <label className={`send-source-card${fileKind === 'pdf' ? ' active' : ''}`}>
               <input
                 type="radio"
                 name="send-file-source"
@@ -1504,20 +1695,115 @@ export function Send() {
                 onChange={() => setFileKind('pdf')}
                 disabled={!canWrite}
               />
-              {t('send.filePdf')}
+              <span className="send-source-card-icon">
+                <FileText size={20} />
+              </span>
+              <span className="send-source-card-main">
+                <span className="send-source-card-title">{t('send.filePdf')}</span>
+                <small>{t('send.filePdfHint')}</small>
+              </span>
+              {fileKind === 'pdf' && <Check size={18} className="send-source-card-check" />}
             </label>
           </div>
-          {fileKind === 'input' ? (
-            <div className="send-field">
-              <label htmlFor="send-file-url">{t('send.fileUrl')}</label>
+          {fileKind === 'upload' ? (
+            <div className="send-field send-attachment-field">
+              <span className="send-field-label" id="send-attachment-file-label">
+                {t('send.fileUpload')}
+              </span>
               <input
-                id="send-file-url"
-                type="url"
-                value={fileUrl}
-                onChange={event => setFileUrl(event.target.value)}
-                placeholder={t('send.fileUrlPlaceholder')}
+                ref={attachmentFileInputRef}
+                id="send-attachment-file"
+                className="send-file-input-hidden"
+                type="file"
+                accept={ATTACHMENT_ACCEPT}
+                aria-labelledby="send-attachment-file-label"
+                onChange={event => pickAttachmentFile(event.target.files?.[0] ?? null)}
                 disabled={!canWrite}
               />
+              {attachmentFile ? (
+                <div className="send-file-chosen">
+                  <span className="send-file-chosen-icon">
+                    <Paperclip size={20} />
+                  </span>
+                  <span className="send-file-chosen-main">
+                    <span className="send-file-chosen-name">{attachmentFile.name}</span>
+                    <small>{formatFileSize(attachmentFile.size)}</small>
+                  </span>
+                  <button
+                    type="button"
+                    className="btn-secondary send-file-action"
+                    onClick={() => attachmentFileInputRef.current?.click()}
+                    disabled={!canWrite}
+                  >
+                    {t('send.changeFile')}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary send-file-action send-file-remove"
+                    aria-label={t('send.removeFile')}
+                    title={t('send.removeFile')}
+                    onClick={() => {
+                      setAttachmentFile(null);
+                      if (attachmentFileInputRef.current) attachmentFileInputRef.current.value = '';
+                    }}
+                    disabled={!canWrite}
+                  >
+                    <X size={16} />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className={`send-dropzone${attachmentDragOver ? ' drag-over' : ''}`}
+                  onClick={() => attachmentFileInputRef.current?.click()}
+                  onDragOver={event => {
+                    event.preventDefault();
+                    if (canWrite) setAttachmentDragOver(true);
+                  }}
+                  onDragLeave={() => setAttachmentDragOver(false)}
+                  onDrop={event => {
+                    event.preventDefault();
+                    setAttachmentDragOver(false);
+                    if (!canWrite) return;
+                    pickAttachmentFile(event.dataTransfer.files?.[0] ?? null);
+                  }}
+                  disabled={!canWrite}
+                >
+                  <span className="send-dropzone-icon">
+                    <Upload size={22} />
+                  </span>
+                  <span className="send-dropzone-title">{t('send.dropAttachment')}</span>
+                  <span className="send-dropzone-hint">{t('send.dropAttachmentHint')}</span>
+                </button>
+              )}
+            </div>
+          ) : fileKind === 'input' ? (
+            <div className="send-field send-attachment-field">
+              <label htmlFor="send-file-url">{t('send.fileUrl')}</label>
+              <div className="send-url-input">
+                <Link2 size={18} />
+                <input
+                  id="send-file-url"
+                  type="url"
+                  value={fileUrl}
+                  onChange={event => setFileUrl(event.target.value)}
+                  placeholder={t('send.fileUrlPlaceholder')}
+                  disabled={!canWrite}
+                />
+                {fileUrl.trim() && (
+                  <button
+                    type="button"
+                    className="send-url-clear"
+                    aria-label={t('send.removeFile')}
+                    title={t('send.removeFile')}
+                    onClick={() => setFileUrl('')}
+                    disabled={!canWrite}
+                  >
+                    <X size={16} />
+                  </button>
+                )}
+              </div>
+              <p className="send-hint">{t('send.fileUrlHint')}</p>
             </div>
           ) : (
             <div className="send-grid two">
@@ -1691,6 +1977,65 @@ export function Send() {
                   })}
                 </p>
               )}
+
+              <div className="send-buttons-block">
+                <span className="send-field-label">
+                  <MousePointerClick size={15} aria-hidden="true" /> {t('send.buttons')}
+                </span>
+                {buttons.length > 0 && (
+                  <>
+                    <div className="send-buttons-list">
+                      {buttons.map((label, index) => (
+                        <div className="send-button-row" key={index}>
+                          <input
+                            id={`send-button-${index}`}
+                            aria-label={t('send.buttonLabel', { count: index + 1 })}
+                            value={label}
+                            maxLength={25}
+                            placeholder={t('send.buttonPlaceholder')}
+                            onChange={event =>
+                              setButtons(prev => prev.map((item, i) => (i === index ? event.target.value : item)))
+                            }
+                            disabled={!canWrite}
+                          />
+                          <button
+                            type="button"
+                            className="send-button-remove"
+                            aria-label={t('send.removeButton')}
+                            title={t('send.removeButton')}
+                            onClick={() => setButtons(prev => prev.filter((_, i) => i !== index))}
+                            disabled={!canWrite}
+                          >
+                            <X size={18} strokeWidth={2.5} aria-hidden="true" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="send-field">
+                      <label htmlFor="send-buttons-footer">{t('send.buttonsFooter')}</label>
+                      <input
+                        id="send-buttons-footer"
+                        value={buttonsFooter}
+                        maxLength={60}
+                        placeholder={t('send.buttonsFooterPlaceholder')}
+                        onChange={event => setButtonsFooter(event.target.value)}
+                        disabled={!canWrite}
+                      />
+                    </div>
+                  </>
+                )}
+                {buttons.length < 3 && (
+                  <button
+                    type="button"
+                    className="send-add-button"
+                    onClick={() => setButtons(prev => [...prev, ''])}
+                    disabled={!canWrite}
+                  >
+                    <Plus size={15} aria-hidden="true" /> {t('send.addButton')}
+                  </button>
+                )}
+                <p className="send-hint">{t('send.buttonsHint')}</p>
+              </div>
             </div>
           )}
 
@@ -1985,32 +2330,6 @@ export function Send() {
           )}
         </section>
 
-        <section className="send-section">
-          <span className="send-label">{t('send.typing')}</span>
-          <div className="send-segmented" role="radiogroup" aria-label={t('send.typing')}>
-            <label className={!typing ? 'active' : ''}>
-              <input
-                type="radio"
-                name="send-typing"
-                checked={!typing}
-                onChange={() => setTyping(false)}
-                disabled={!canWrite}
-              />
-              {t('send.off')}
-            </label>
-            <label className={typing ? 'active' : ''}>
-              <input
-                type="radio"
-                name="send-typing"
-                checked={typing}
-                onChange={() => setTyping(true)}
-                disabled={!canWrite}
-              />
-              {t('send.on')}
-            </label>
-          </div>
-        </section>
-
         {validationError && (
           <div className="send-alert error" role="alert">
             <AlertTriangle size={18} />
@@ -2039,8 +2358,7 @@ export function Send() {
           </div>
           {result.recurringScheduleId ? (
             <p className="send-info">
-              <Check size={16} /> {t('send.recurringCreated')} · {t('send.nextRun')}:{' '}
-              {formatDateTime(result.nextRunAt, i18n.language)}
+              <Check size={16} /> {t('send.recurringCreated')} · {t('send.nextRun')}: {formatDateTime(result.nextRunAt)}
             </p>
           ) : (
             <div className="send-table-wrap">
@@ -2076,7 +2394,7 @@ export function Send() {
                           </span>
                           {status === 'scheduled' && (
                             <span className="send-subtext">
-                              {formatDateTime(live?.scheduledAt ?? batch.scheduledAt, i18n.language)}
+                              {formatDateTime(live?.scheduledAt ?? batch.scheduledAt)}
                             </span>
                           )}
                         </td>
@@ -2213,7 +2531,7 @@ export function Send() {
                         {row.batchId.slice(0, 8)}
                       </td>
                       <td>{row.totalMessages}</td>
-                      <td>{formatDateTime(row.scheduledAt, i18n.language)}</td>
+                      <td className="send-date">{formatDateTime(row.scheduledAt)}</td>
                       <td>
                         {row.scheduleWindowMinutes > 0
                           ? t('send.windowMinutes', { count: row.scheduleWindowMinutes })
@@ -2303,11 +2621,11 @@ export function Send() {
                       <span>{schedule.name}</span>
                       <span className="send-subtext">
                         {t('send.lastRun')}:{' '}
-                        {schedule.lastRunAt ? formatDateTime(schedule.lastRunAt, i18n.language) : t('common.never')}
+                        {schedule.lastRunAt ? formatDateTime(schedule.lastRunAt) : t('common.never')}
                       </span>
                     </td>
                     <td>{periodSummary(schedule)}</td>
-                    <td>{formatDateTime(schedule.nextRunAt, i18n.language)}</td>
+                    <td className="send-date">{formatDateTime(schedule.nextRunAt)}</td>
                     <td>
                       <label className="send-toggle">
                         <input

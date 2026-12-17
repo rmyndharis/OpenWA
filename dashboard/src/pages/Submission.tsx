@@ -47,6 +47,7 @@ import {
   type SubmissionQuestionForm,
 } from '../utils/sfcForms';
 import './Submission.css';
+import { formatDateTimeID } from '../utils/formatDateId';
 
 const RESPONSES_PAGE_LIMIT = 20;
 
@@ -84,7 +85,7 @@ function formToState(form: SubmissionForm): SubmissionFormState {
 }
 
 export function Submission() {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   useDocumentTitle(t('submission.title'));
   const { canWrite } = useRole();
   const toast = useToast();
@@ -156,7 +157,7 @@ export function Submission() {
   const formatDateTime = (value: string): string => {
     const date = new Date(value);
     if (Number.isNaN(date.getTime())) return value;
-    return new Intl.DateTimeFormat(i18n.language, { dateStyle: 'medium', timeStyle: 'short' }).format(date);
+    return formatDateTimeID(date);
   };
 
   const openCreate = () => {

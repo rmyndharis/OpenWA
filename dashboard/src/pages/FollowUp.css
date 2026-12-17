@@ -167,7 +167,9 @@
 
 .followup-page .fu-table {
   width: 100%;
-  min-width: 920px;
+  /* Indonesian due dates ("17 September 2026, 09.16 WIB") stay on one line;
+     the wrap scrolls horizontally instead of squeezing the date column. */
+  min-width: 1100px;
   border-collapse: collapse;
   background: var(--bg-white);
 }
@@ -195,6 +197,14 @@
   border-bottom: 0;
 }
 
+.followup-page .fu-table td:first-child {
+  white-space: nowrap;
+}
+
+.followup-page .fu-table td:nth-child(2) {
+  min-width: 150px;
+}
+
 .followup-page .fu-mono {
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 0.8125rem;
@@ -209,7 +219,7 @@
 
 .followup-page .fu-message-preview {
   display: block;
-  max-width: 280px;
+  max-width: 220px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

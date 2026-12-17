@@ -213,7 +213,7 @@
 .invoices-page .invoices-table th,
 .invoices-page .invoices-table td {
   text-align: left;
-  padding: 0.625rem 0.75rem;
+  padding: 0.625rem;
   border-bottom: 1px solid var(--border);
   color: var(--text-secondary);
 }
@@ -238,6 +238,7 @@
 
 .invoices-page .status-pill {
   display: inline-flex;
+  white-space: nowrap;
   padding: 0.25rem 0.75rem;
   border-radius: 20px;
   font-size: 0.75rem;
@@ -262,6 +263,7 @@
 
 .invoices-page .scope-pill {
   display: inline-flex;
+  white-space: nowrap;
   padding: 0.2rem 0.625rem;
   border-radius: 20px;
   font-size: 0.75rem;
@@ -381,6 +383,14 @@
 
 .invoices-page .datetime-cell .datetime-date {
   font-weight: 600;
+}
+
+.invoices-page .invoices-table td:nth-child(3) {
+  min-width: 150px;
+}
+
+.invoices-page .invoices-table td:nth-child(5) {
+  white-space: nowrap;
 }
 
 .invoices-page .datetime-cell .datetime-time {

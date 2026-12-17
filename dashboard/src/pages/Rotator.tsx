@@ -24,6 +24,7 @@ import {
   type RotatorFormState,
 } from '../utils/sfcForms';
 import './Rotator.css';
+import { formatDateTimeID } from '../utils/formatDateId';
 
 export function Rotator() {
   const { t } = useTranslation();
@@ -169,7 +170,7 @@ export function Rotator() {
                         {pool.cycleMode === 'full' ? t('rotator.cycleFull') : t('rotator.cyclePartial')}
                       </span>
                     </td>
-                    <td>{new Date(pool.updatedAt).toLocaleString()}</td>
+                    <td>{formatDateTimeID(pool.updatedAt)}</td>
                     <td>
                       <div className="rt-inline-actions">
                         <button

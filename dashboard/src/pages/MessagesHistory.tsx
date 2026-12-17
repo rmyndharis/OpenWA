@@ -34,6 +34,7 @@ import { pageWindow } from '../utils/pageWindow';
 import { shortJid } from '../utils/formatJid';
 import { formatPhoneForDisplay } from '../utils/formatPhone';
 import './MessagesHistory.css';
+import { formatDateTimeID } from '../utils/formatDateId';
 
 const STATUSES = ['pending', 'sent', 'delivered', 'read', 'failed'] as const;
 const DIRECTIONS = ['incoming', 'outgoing'] as const;
@@ -430,7 +431,7 @@ export function MessagesHistory() {
     return '—';
   };
 
-  const formatTimestamp = (date: string) => new Date(date).toLocaleString();
+  const formatTimestamp = (date: string) => formatDateTimeID(date);
 
   const selectedCount = selectedIds.size;
   const sessionName = allSessions.find(s => s.id === sessionId)?.name;
@@ -808,9 +809,9 @@ function MessageDetailDrawer(props: {
     { label: t('messagesHistory.detail.type'), value: message.type },
     { label: t('messagesHistory.detail.direction'), value: t(`messagesHistory.directions.${message.direction}`) },
     { label: t('messagesHistory.detail.status'), value: t(`messagesHistory.statuses.${message.status}`) },
-    { label: t('messagesHistory.detail.created'), value: new Date(message.createdAt).toLocaleString() },
+    { label: t('messagesHistory.detail.created'), value: formatDateTimeID(message.createdAt) },
     ...(message.timestamp
-      ? [{ label: t('messagesHistory.detail.sentAt'), value: new Date(message.timestamp * 1000).toLocaleString() }]
+      ? [{ label: t('messagesHistory.detail.sentAt'), value: formatDateTimeID(message.timestamp * 1000) }]
       : []),
   ];
 

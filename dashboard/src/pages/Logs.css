@@ -74,17 +74,24 @@
   display: flex;
   flex-direction: column;
   width: 100%;
+  /* Indonesian timestamps ("17 Desember 2026, 09.16 WIB") need the full column
+     width; the container scrolls horizontally instead of cells overlapping. */
+  min-width: 1110px;
   font-size: 0.875rem;
 }
 
 /* Unified row styling - same class for header and data */
 .logs-page .logs-table .table-row {
   display: grid;
-  grid-template-columns: 180px 200px 150px 150px 150px 1fr 120px;
+  grid-template-columns: 232px minmax(140px, 1fr) 130px 130px 120px 100px;
   gap: 1rem;
   padding: 1rem 1.5rem;
   align-items: center;
   border-bottom: 1px solid var(--border);
+}
+
+.logs-page .logs-table .table-row > span {
+  min-width: 0;
 }
 
 .logs-page .logs-table .table-row:last-child {
@@ -110,6 +117,8 @@
   font-size: 0.8125rem;
   color: var(--text-muted);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .logs-page .action {
@@ -117,18 +126,24 @@
   color: var(--text-primary);
   font-size: 0.8125rem;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .logs-page .api-key {
   font-family: monospace;
   font-size: 0.8125rem;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .logs-page .ip {
   font-family: monospace;
   font-size: 0.8125rem;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .logs-page .details {
@@ -267,73 +282,8 @@
     flex: 1;
   }
 
-  .logs-page .logs-table-container {
-    overflow-x: visible;
-    border: none;
-    background: transparent;
-    box-shadow: none;
-  }
-
-  .logs-page .logs-table {
-    display: block;
-  }
-
-  .logs-page .logs-table .table-row.header {
-    display: none;
-  }
-
-  .logs-page .logs-table .table-row:not(.header) {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    text-align: left;
-    gap: 0.5rem;
-    padding: 1rem;
-    background: var(--bg-white);
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    box-shadow: var(--shadow-sm);
-    margin-bottom: 0.75rem;
-  }
-
-  /* Cells inherit centering from the desktop grid; force a left-aligned, scannable card. */
-  .logs-page .logs-table .table-row:not(.header) > span {
-    width: 100%;
-    justify-content: flex-start;
-    text-align: left;
-  }
-
-  .logs-page .logs-table .table-row:not(.header):hover {
-    background: var(--bg-white);
-  }
-
-  /* Action label prominent at top */
-  .logs-page .logs-table .table-row .action {
-    font-size: 0.9375rem;
-    font-weight: 600;
-    order: 1;
-    margin-bottom: 0.25rem;
-  }
-
-  /* Timestamp secondary */
-  .logs-page .logs-table .table-row .timestamp {
-    order: 2;
-    font-size: 0.75rem;
-  }
-
-  /* Session, API Key, IP - inline info */
-  .logs-page .logs-table .table-row > span:nth-child(3),
-  .logs-page .logs-table .table-row > span:nth-child(4),
-  .logs-page .logs-table .table-row > span:nth-child(5) {
-    display: none;
-  }
-
-  /* Severity badge stays visible */
-  .logs-page .logs-table .table-row > span:last-child {
-    order: 3;
-    justify-self: flex-start;
-  }
-
+  /* Keep the full table and scroll horizontally (the dashboard's table
+     pattern) instead of stacking rows into cards. */
   .logs-page .pagination {
     flex-wrap: wrap;
     gap: 0.5rem;
