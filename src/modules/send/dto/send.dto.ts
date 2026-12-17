@@ -89,6 +89,29 @@ export class SendPollDto {
   multipleSelect?: boolean;
 }
 
+export class SendButtonDto {
+  @ApiProperty({
+    description:
+      'Button id returned when the recipient taps it (buttonsResponseMessage). Optional: derived from the label when omitted.',
+    maxLength: 100,
+    example: 'yes',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  id?: string;
+
+  @ApiProperty({
+    description: 'Button label; supports {{key}} placeholders per recipient',
+    maxLength: 25,
+    example: 'Ya, lanjut',
+  })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(25)
+  text!: string;
+}
+
 export class SendMessageDto {
   @ApiProperty({
     description:
@@ -130,16 +153,59 @@ export class SendMessageDto {
   @ValidateNested()
   @Type(() => SendPollDto)
   poll?: SendPollDto;
+
+  @ApiPropertyOptional({
+    description:
+      'Quick-reply buttons (1-3, Baileys engine only) attached to the input text; the text becomes the buttons body. ' +
+      'Cannot be combined with a file, template, or poll. Labels support {{key}} placeholders per recipient.',
+    type: [SendButtonDto],
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(3)
+  @ValidateNested({ each: true })
+  @Type(() => SendButtonDto)
+  buttons?: SendButtonDto[];
+
+  @ApiPropertyOptional({
+    description: 'Small footer text under the buttons body (only with buttons); supports {{key}} placeholders',
+    maxLength: 60,
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  footer?: string;
 }
 
 export class SendFileDto {
   @ApiProperty({
-    description: 'File origin: a URL, or a PDF generated from text (Fonnte ImakePDF)',
-    enum: ['url', 'pdf'],
-    example: 'pdf',
+    description: 'File origin: an uploaded file (base64), a URL, or a PDF generated from text (Fonnte ImakePDF)',
+    enum: ['upload', 'url', 'pdf'],
+    example: 'upload',
   })
-  @IsIn(['url', 'pdf'])
-  source!: 'url' | 'pdf';
+  @IsIn(['upload', 'url', 'pdf'])
+  source!: 'upload' | 'url' | 'pdf';
+
+  @ApiPropertyOptional({
+    description:
+      'Base64-encoded file data (source upload; a data: URI prefix is accepted and stripped). ' +
+      'Media type is picked from mimetype. Capped by MEDIA_DOWNLOAD_MAX_BYTES (413 above it) ' +
+      'and by the request body limit.',
+  })
+  @IsOptional()
+  @IsString()
+  base64?: string;
+
+  @ApiPropertyOptional({
+    description: 'MIME type of the uploaded file (required for source upload)',
+    example: 'image/jpeg',
+    maxLength: 255,
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  mimetype?: string;
 
   @ApiPropertyOptional({
     description: 'Media/document URL (source url); type is picked by extension',
@@ -414,7 +480,11 @@ export class UnifiedSendDto {
   @Type(() => SendFileDto)
   file?: SendFileDto;
 
-  @ApiPropertyOptional({ description: 'Max recipients after dedupe (Fonnte Limitation)', minimum: 1, example: 500 })
+  @ApiPropertyOptional({
+    description: 'Max recipients after target resolution (Fonnte Limitation)',
+    minimum: 1,
+    example: 500,
+  })
   @IsOptional()
   @ToStrictNumber()
   @IsInt()
@@ -422,10 +492,11 @@ export class UnifiedSendDto {
   limitation?: number;
 
   @ApiPropertyOptional({
-    description: 'Delay between messages in ms (Fonnte Delay; default 3000)',
+    description:
+      'Delay between messages in ms (Fonnte Delay; default 10000, values below the 10000 anti-ban floor are raised to it)',
     minimum: 1000,
     maximum: 600000,
-    example: 3000,
+    example: 10000,
   })
   @IsOptional()
   @ToStrictNumber()
@@ -438,7 +509,7 @@ export class UnifiedSendDto {
     description: 'Upper bound of the random delay (Fonnte "Delay To"); must be ≥ delayMs',
     minimum: 1000,
     maximum: 600000,
-    example: 5000,
+    example: 20000,
   })
   @IsOptional()
   @ToStrictNumber()
@@ -448,9 +519,9 @@ export class UnifiedSendDto {
   delayToMs?: number;
 
   @ApiPropertyOptional({
-    description: 'Fonnte "Typing": show a typing indicator before each send',
-    default: false,
-    example: false,
+    description: 'Fonnte "Typing": typing indicator before each send. ALWAYS on (anti-ban) — false is ignored',
+    default: true,
+    example: true,
   })
   @ToStrictBoolean()
   @IsOptional()
@@ -562,7 +633,7 @@ export class UnifiedSendResponseDto {
   })
   followUpIds?: string[];
 
-  @ApiProperty({ description: 'Recipients resolved (after dedupe and limitation)', example: 120 })
+  @ApiProperty({ description: 'Recipients resolved (after limitation)', example: 120 })
   totalTargets!: number;
 }
 

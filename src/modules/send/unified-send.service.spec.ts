@@ -104,35 +104,53 @@ describe('UnifiedSendService', () => {
     });
   });
 
-  it('distributes targets across sessions and maps delay/delayTo to a random range', async () => {
+  it('distributes targets across sessions, maps delay range, and forces typing on (false ignored)', async () => {
     const targets = Array.from({ length: 4 }, (_, i) => ({ phone: `08123456789${i}` }));
     const result = await service.send(
-      dto({ sessionIds: ['s1', 's2'], targets, delayMs: 2000, delayToMs: 5000, simulateTyping: true }),
+      dto({ sessionIds: ['s1', 's2'], targets, delayMs: 12000, delayToMs: 20000, simulateTyping: false }),
       actor,
     );
     expect(result.batches?.map(b => b.targetCount)).toEqual([2, 2]);
     const options = (bulk.createBatch.mock.calls[0] as [string, { options: Record<string, unknown> }])[1].options;
-    expect(options).toMatchObject({ delayBetweenMessages: 2000, minDelay: 2000, maxDelay: 5000, simulateTyping: true });
+    expect(options).toMatchObject({
+      delayBetweenMessages: 12000,
+      minDelay: 12000,
+      maxDelay: 20000,
+      simulateTyping: true,
+    });
   });
 
-  it('dedupes by phone (first wins) and applies limitation', async () => {
+  it('clamps delay below the 10s anti-ban floor instead of rejecting', async () => {
+    await service.send(dto({ delayMs: 2000, delayToMs: 5000 }), actor);
+    const options = (bulk.createBatch.mock.calls[0] as [string, { options: Record<string, unknown> }])[1].options;
+    expect(options.delayBetweenMessages).toBe(10000);
+    expect(options.minDelay).toBeUndefined();
+    expect(options.maxDelay).toBeUndefined();
+  });
+
+  it('sends per input row: same number twice with different name/variables is two messages; limitation caps rows', async () => {
     const result = await service.send(
       dto({
         targets: [
-          { phone: '081234567890', name: 'First' },
-          { phone: '+6281234567890', name: 'Dupe' },
+          { phone: '081234567890', name: 'First', variables: { var1: 'INV-001' } },
+          { phone: '+6281234567890', name: 'First Lagi', variables: { var1: 'INV-002' } },
           { phone: '082198765432', name: 'Second' },
           { phone: '083311122233', name: 'Third' },
         ],
-        limitation: 2,
+        limitation: 3,
       }),
       actor,
     );
-    expect(result.totalTargets).toBe(2);
+    expect(result.totalTargets).toBe(3);
     const messages = (
-      bulk.createBatch.mock.calls[0] as [string, { messages: Array<{ variables: { name: string } }> }]
+      bulk.createBatch.mock.calls[0] as [
+        string,
+        { messages: Array<{ chatId: string; variables: { name: string; var1?: string } }> },
+      ]
     )[1].messages;
-    expect(messages.map(m => m.variables.name)).toEqual(['First', 'Second']);
+    expect(messages.map(m => m.variables.name)).toEqual(['First', 'First Lagi', 'Second']);
+    expect(messages[0].chatId).toBe(messages[1].chatId);
+    expect(messages.map(m => m.variables.var1)).toEqual(['INV-001', 'INV-002', undefined]);
   });
 
   it('rejects invalid input phones precisely, before creating anything', async () => {
@@ -341,6 +359,57 @@ describe('UnifiedSendService', () => {
     ).rejects.toThrow(/either pollTemplateId or poll/);
   });
 
+  it('builds buttons batches, deriving ids from labels and keeping {{variables}} for per-row rendering', async () => {
+    await service.send(
+      dto({
+        message: {
+          source: 'input',
+          text: 'Halo {{name}}, paket {{var1}} siap. Lanjut?',
+          footer: '— Tim',
+          buttons: [{ text: 'Ya, lanjut' }, { id: 'no', text: 'Tidak' }, { text: '{{var2}}' }],
+        },
+      }),
+      actor,
+    );
+    const messages = (bulk.createBatch.mock.calls[0] as [string, { messages: Array<Record<string, unknown>> }])[1]
+      .messages;
+    expect(messages[0]).toMatchObject({
+      type: 'buttons',
+      content: {
+        buttons: {
+          body: 'Halo {{name}}, paket {{var1}} siap. Lanjut?',
+          footer: '— Tim',
+          buttons: [
+            { id: 'ya-lanjut', text: 'Ya, lanjut' },
+            { id: 'no', text: 'Tidak' },
+            { id: 'button-3', text: '{{var2}}' },
+          ],
+        },
+      },
+    });
+  });
+
+  it('rejects buttons with a file, template source, empty body, or footer without buttons', async () => {
+    await expect(
+      service.send(
+        dto({
+          message: { source: 'input', text: 'Halo', buttons: [{ text: 'Ya' }] },
+          file: { source: 'url', url: 'https://x.co/a.pdf' },
+        }),
+        actor,
+      ),
+    ).rejects.toThrow(/cannot be attached to a buttons/);
+    await expect(
+      service.send(dto({ message: { source: 'template', templateId: 't1', buttons: [{ text: 'Ya' }] } }), actor),
+    ).rejects.toThrow(/only be attached to an input/);
+    await expect(
+      service.send(dto({ message: { source: 'input', text: '  ', buttons: [{ text: 'Ya' }] } }), actor),
+    ).rejects.toThrow(/buttons body/);
+    await expect(service.send(dto({ message: { source: 'input', text: 'Halo', footer: 'x' } }), actor)).rejects.toThrow(
+      /footer requires/,
+    );
+  });
+
   it('composes text templates header/body/footer without rendering per-target variables', async () => {
     templates.findById.mockResolvedValue({ header: 'Promo', body: 'Halo {name}', footer: '— Tim' });
     await service.send(dto({ message: { source: 'template', templateId: 't1' } }), actor);
@@ -373,6 +442,46 @@ describe('UnifiedSendService', () => {
     ).rejects.toThrow(/cannot be attached to an audio file/);
   });
 
+  it('maps uploaded files to media types by mimetype and carries base64 into the batch', async () => {
+    await service.send(
+      dto({
+        file: { source: 'upload', base64: 'data:image/png;base64,QUJD', mimetype: 'image/png', filename: 'foto.png' },
+      }),
+      actor,
+    );
+    let messages = (bulk.createBatch.mock.calls[0] as [string, { messages: Array<Record<string, unknown>> }])[1]
+      .messages;
+    expect(messages[0]).toMatchObject({
+      type: 'image',
+      content: {
+        image: { base64: 'QUJD', mimetype: 'image/png', filename: 'foto.png' },
+        caption: 'Halo {name} dari {var1}',
+      },
+    });
+
+    await service.send(
+      dto({
+        file: { source: 'upload', base64: 'QUJD', mimetype: 'application/pdf', filename: 'invoice.pdf' },
+      }),
+      actor,
+    );
+    messages = (bulk.createBatch.mock.calls[1] as [string, { messages: Array<Record<string, unknown>> }])[1].messages;
+    expect(messages[0]).toMatchObject({
+      type: 'document',
+      content: { document: { base64: 'QUJD', mimetype: 'application/pdf', filename: 'invoice.pdf' } },
+    });
+
+    await expect(
+      service.send(dto({ file: { source: 'upload', base64: 'QUJD', mimetype: 'audio/mpeg' } }), actor),
+    ).rejects.toThrow(/cannot be attached to an audio file/);
+    await expect(service.send(dto({ file: { source: 'upload', mimetype: 'image/png' } }), actor)).rejects.toThrow(
+      /file\.base64 is required/,
+    );
+    await expect(service.send(dto({ file: { source: 'upload', base64: 'QUJD' } }), actor)).rejects.toThrow(
+      /file\.mimetype is required/,
+    );
+  });
+
   it('creates a recurring schedule instead of batches when recurring is present', async () => {
     const result = await service.send(
       dto({ recurring: { name: 'promo', period: 'weekly', daysOfWeek: [1], timeOfDay: '09:00' } }),
@@ -390,7 +499,7 @@ describe('UnifiedSendService', () => {
   });
 
   it('validates delayToMs >= delayMs and positive session weights', async () => {
-    await expect(service.send(dto({ delayMs: 5000, delayToMs: 2000 }), actor)).rejects.toThrow(/delayToMs/);
+    await expect(service.send(dto({ delayMs: 20000, delayToMs: 12000 }), actor)).rejects.toThrow(/delayToMs/);
     await expect(service.send(dto({ sessionWeights: { s1: 0 } }), actor)).rejects.toThrow(/sessionWeights/);
   });
 

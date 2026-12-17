@@ -5,6 +5,8 @@ jest.mock('@whiskeysockets/baileys', () => ({
   __esModule: true,
   default: jest.fn(),
   useMultiFileAuthState: jest.fn(),
+  useSqliteAuthState: jest.fn(),
+  migrateAuthState: jest.fn(),
   fetchLatestBaileysVersion: jest.fn(),
   getContentType: jest.fn(),
   DisconnectReason: { loggedOut: 401 },

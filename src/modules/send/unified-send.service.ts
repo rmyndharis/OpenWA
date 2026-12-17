@@ -1,5 +1,7 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { BulkMessageService } from '../message/bulk-message.service';
+import { assertBase64WithinMediaCap, stripBase64DataUri } from '../message/media-cap.util';
+import { clampToMinDelayMs, resolveMinDelayMs } from '../message/batch-delay';
 import { TemplateService } from '../template/template.service';
 import { PollTemplateService, validatePollChoices } from '../template/poll-template.service';
 import { PhonebookService, sanitizeVariables } from '../phonebook/phonebook.service';
@@ -29,8 +31,19 @@ interface ResolvedTarget {
 }
 
 interface BuiltMessage {
-  type: 'text' | 'image' | 'video' | 'audio' | 'document' | 'poll';
+  type: 'text' | 'image' | 'video' | 'audio' | 'document' | 'poll' | 'buttons';
   content: Record<string, unknown>;
+}
+
+/** Derive a stable button id from its label when the caller did not supply one. */
+export function deriveButtonId(text: string, index: number): string {
+  const slug = text
+    .toLowerCase()
+    .replace(/\{\{[^}]*\}\}/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60);
+  return slug || `button-${index + 1}`;
 }
 
 interface PreparedSend {
@@ -236,14 +249,21 @@ export class UnifiedSendService {
         break;
     }
 
-    // Dedupe by normalized phone (first wins), then apply Fonnte's Limitation.
-    const seen = new Set<string>();
-    const deduped = raw.filter(target => {
-      if (seen.has(target.phone)) return false;
-      seen.add(target.phone);
-      return true;
-    });
-    const limited = dto.limitation ? deduped.slice(0, dto.limitation) : deduped;
+    // Row-based sources (input lines / spreadsheet rows, incl. the Excel import
+    // targets) send per row: the same number twice with different name/variables
+    // is two messages (Fonnte). Selection-based sources (contacts, group,
+    // waGroup, waContacts) dedupe by phone — a contact picked twice is one send.
+    const rowBased = dto.targetSource === 'input' || dto.targetSource === 'spreadsheet';
+    let resolved = raw;
+    if (!rowBased) {
+      const seen = new Set<string>();
+      resolved = raw.filter(target => {
+        if (seen.has(target.phone)) return false;
+        seen.add(target.phone);
+        return true;
+      });
+    }
+    const limited = dto.limitation ? resolved.slice(0, dto.limitation) : resolved;
     if (limited.length === 0) {
       throw new BadRequestException(`No valid targets resolved from targetSource "${dto.targetSource}"`);
     }
@@ -371,6 +391,42 @@ export class UnifiedSendService {
   private async buildMessage(dto: UnifiedSendDto, actor: ActorContext): Promise<BuiltMessage> {
     const { message, file } = dto;
 
+    if (message.buttons?.length) {
+      if (message.source !== 'input') {
+        throw new BadRequestException('Buttons can only be attached to an input message');
+      }
+      if (file) {
+        throw new BadRequestException('A file cannot be attached to a buttons message');
+      }
+      const body = (message.text ?? '').trim();
+      if (!body) {
+        throw new BadRequestException('message.text is required as the buttons body');
+      }
+      if (body.length > 1024) {
+        throw new BadRequestException('Buttons body must be at most 1024 characters');
+      }
+      const seen = new Set<string>();
+      const buttons = message.buttons.map((button, index) => {
+        let id = button.id?.trim() || deriveButtonId(button.text, index);
+        if (seen.has(id)) id = `${id}-${index + 1}`;
+        seen.add(id);
+        return { id, text: button.text };
+      });
+      return {
+        type: 'buttons',
+        content: {
+          buttons: {
+            body,
+            ...(message.footer?.trim() ? { footer: message.footer.trim() } : {}),
+            buttons,
+          },
+        },
+      };
+    }
+    if (message.footer?.trim()) {
+      throw new BadRequestException('message.footer requires message.buttons');
+    }
+
     if (message.source === 'poll') {
       if (file) {
         throw new BadRequestException('A file cannot be attached to a poll message');
@@ -436,6 +492,37 @@ export class UnifiedSendService {
       };
     }
 
+    if (file.source === 'upload') {
+      const base64 = stripBase64DataUri(file.base64);
+      if (!base64) {
+        throw new BadRequestException('file.base64 is required for file source "upload"');
+      }
+      const mimetype = file.mimetype?.trim().toLowerCase();
+      if (!mimetype) {
+        throw new BadRequestException('file.mimetype is required for file source "upload"');
+      }
+      // Same decoded-size cap the direct media paths enforce (413 above it); the request body
+      // limit bounds the base64 string itself before it ever reaches here.
+      assertBase64WithinMediaCap(base64);
+      const filename = file.filename?.trim() || 'file';
+      const media = { base64, mimetype, filename };
+      if (mimetype.startsWith('image/')) {
+        return { type: 'image', content: { image: media, caption: text || undefined } };
+      }
+      if (mimetype.startsWith('video/')) {
+        return { type: 'video', content: { video: media, caption: text || undefined } };
+      }
+      if (mimetype.startsWith('audio/')) {
+        if (text) {
+          throw new BadRequestException(
+            'A text message cannot be attached to an audio file; send the text as a separate message',
+          );
+        }
+        return { type: 'audio', content: { audio: media } };
+      }
+      return { type: 'document', content: { document: media, caption: text || undefined } };
+    }
+
     // file.source === 'url'
     if (!file.url) {
       throw new BadRequestException('file.url is required for file source "url"');
@@ -494,8 +581,12 @@ export class UnifiedSendService {
       }
     }
 
-    const delayMs = dto.delayMs ?? 3000;
-    if (dto.delayToMs !== undefined && dto.delayToMs < delayMs) {
+    // Lantai anti-ban 10 detik: delay di bawah minimum dinaikkan ke lantai (clamp),
+    // termasuk ujung bawah rentang acak delayMs..delayToMs.
+    const floorMs = resolveMinDelayMs();
+    const delayMs = clampToMinDelayMs(dto.delayMs ?? floorMs, floorMs);
+    const delayToMs = dto.delayToMs === undefined ? undefined : clampToMinDelayMs(dto.delayToMs, floorMs);
+    if (delayToMs !== undefined && delayToMs < delayMs) {
       throw new BadRequestException('delayToMs must be greater than or equal to delayMs');
     }
     if (dto.sessionWeights) {
@@ -530,10 +621,9 @@ export class UnifiedSendService {
           messages,
           options: {
             delayBetweenMessages: delayMs,
-            ...(dto.delayToMs !== undefined && dto.delayToMs > delayMs
-              ? { minDelay: delayMs, maxDelay: dto.delayToMs }
-              : {}),
-            simulateTyping: dto.simulateTyping ?? false,
+            ...(delayToMs !== undefined && delayToMs > delayMs ? { minDelay: delayMs, maxDelay: delayToMs } : {}),
+            // Typing is ALWAYS on (anti-ban): dto.simulateTyping:false cannot disable it.
+            simulateTyping: true,
             scheduleAt: dto.schedule?.at,
             scheduleWindowMinutes: dto.schedule?.windowMinutes,
           },
