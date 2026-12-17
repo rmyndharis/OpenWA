@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dashboard: show an uncertain status post or group creation as possibly done, and resend an unconfirmed bulk batch under its batch ID so the gateway refuses a duplicate.
 - Dashboard: let a key that may post statuses but not read them reach the status composer.
 - Dashboard: the relink confirmation says the credentials may be elsewhere and what relinking leaves behind.
+- JavaScript SDK: API errors report their SDK class name as a constant, so minified bundles keep it; a caller's own subclass of an SDK error now reports the SDK class name unless it sets its own.
 - SDKs: refuse a base URL without a host, or one their URL parser rejects, at construction without repeating it (Go, PHP, Python, Java, JavaScript), redact the query after a quote or parenthesis in any URL of an error message, and find a password's `@` past a backslash in JavaScript; the WHATWG `https:/` and backslash forms are handled by the JavaScript SDK only.
 - SDKs: redact URLs in error messages without rewriting them (case, encoding, port) or eating the punctuation after a query.
 - SDKs: keep the transport error's class, clean cause chain, and stack frame line numbers when redacting a URL from it (JavaScript, Python, PHP).

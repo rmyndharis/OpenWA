@@ -56,7 +56,9 @@ Non-2xx responses throw a typed `OpenWAApiError` subclass (`OpenWAAuthError`,
 `OpenWAForbiddenError`, `OpenWANotFoundError`, `OpenWAConflictError`,
 `OpenWARateLimitError`, `OpenWANotImplementedError`,
 `OpenWAServiceUnavailableError` for 503), each carrying `.status` and the parsed
-`.body`. Timeouts throw `OpenWATimeoutError`, though the gateway may still
+`.body`. Each API error sets `.name` to its own constant class name (`OpenWANotFoundError`,
+`OpenWAConflictError`, and so on); check error types with `instanceof`, or use
+`err instanceof OpenWAApiError` to match any API error. Timeouts throw `OpenWATimeoutError`, though the gateway may still
 complete the request: retry a send only with the same `Idempotency-Key`. The SDK
 does **not** retry — wrap calls with your own backoff if needed. 503 means the gateway could not complete
 the request right now: the path to WhatsApp failed, the gateway is draining or

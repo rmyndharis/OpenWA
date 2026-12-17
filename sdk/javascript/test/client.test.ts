@@ -11,6 +11,7 @@ import {
   OpenWANotImplementedError,
   OpenWAServiceUnavailableError,
   OpenWATimeoutError,
+  classifyApiError,
 } from '../src';
 import type { FetchLike } from '../src';
 import { redactMessageUrls, redactUrl } from '../src/http';
@@ -980,6 +981,44 @@ describe('OpenWAClient', () => {
         .sessions.list()
         .catch((e: unknown) => e)) as OpenWAApiError;
       expect(err.name).toBe(expectedName);
+    }
+  });
+
+  it('keeps constant API error .name values even when class names are renamed', async () => {
+    const cases: Array<[number, typeof OpenWAApiError, string]> = [
+      [401, OpenWAAuthError, 'OpenWAAuthError'],
+      [403, OpenWAForbiddenError, 'OpenWAForbiddenError'],
+      [404, OpenWANotFoundError, 'OpenWANotFoundError'],
+      [409, OpenWAConflictError, 'OpenWAConflictError'],
+      [429, OpenWARateLimitError, 'OpenWARateLimitError'],
+      [501, OpenWANotImplementedError, 'OpenWANotImplementedError'],
+      [503, OpenWAServiceUnavailableError, 'OpenWAServiceUnavailableError'],
+      [500, OpenWAApiError, 'OpenWAApiError'],
+    ];
+    for (const [status, ErrorCtor, expectedName] of cases) {
+      const descriptor = Object.getOwnPropertyDescriptor(ErrorCtor, 'name');
+      Object.defineProperty(ErrorCtor, 'name', { value: 't', configurable: true });
+      try {
+        const err = classifyApiError(status, 'boom', { statusCode: status, message: 'boom' });
+        expect(err).toBeInstanceOf(ErrorCtor);
+        expect(err.name).toBe(expectedName);
+      } finally {
+        if (descriptor) {
+          Object.defineProperty(ErrorCtor, 'name', descriptor);
+        }
+      }
+    }
+
+    const baseDescriptor = Object.getOwnPropertyDescriptor(OpenWAApiError, 'name');
+    Object.defineProperty(OpenWAApiError, 'name', { value: 't', configurable: true });
+    try {
+      const fromRes = await OpenWAApiError.fromResponse(new Response('oops', { status: 502 }), 'GET /api/sessions');
+      expect(fromRes).toBeInstanceOf(OpenWAApiError);
+      expect(fromRes.name).toBe('OpenWAApiError');
+    } finally {
+      if (baseDescriptor) {
+        Object.defineProperty(OpenWAApiError, 'name', baseDescriptor);
+      }
     }
   });
 
