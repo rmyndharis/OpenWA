@@ -341,3 +341,74 @@ test('a refused group creation is still shown as an error', async () => {
   assert.equal(nameInput.value, 'Ops Team');
   assert.ok(rtl.screen.getByText('1 selected'));
 });
+
+test('attaches Idempotency-Key on group creation, reuses it on unchanged resubmit, and rotates on edit or terminal key error', async () => {
+  const keys: Array<string | null> = [];
+  let mode: 'timeout' | 'outcome-unknown' | 'ok' = 'timeout';
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input);
+    const method = init?.method ?? 'GET';
+    if (path.includes('/contacts?')) return jsonResponse(CONTACTS);
+    if (method === 'POST' && path.endsWith('/sessions/s1/groups')) {
+      const headers = new Headers(init?.headers);
+      keys.push(headers.get('Idempotency-Key'));
+      if (mode === 'timeout') return jsonResponse({ message: 'Gateway Timeout' }, 504);
+      if (mode === 'outcome-unknown') {
+        return jsonResponse({ code: 'IDEMPOTENCY_OUTCOME_UNKNOWN', message: 'Outcome unknown' }, 409);
+      }
+      return jsonResponse({ id: '120363@g.us', name: 'Ops Team 2' }, 201);
+    }
+    return jsonResponse([]);
+  }) as typeof fetch;
+
+  sessionStorage.setItem('openwa_user_role', 'operator');
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 1_000 } } });
+  rtl.render(
+    createElement(
+      QueryClientProvider,
+      { client },
+      createElement(
+        RoleProvider,
+        null,
+        createElement(
+          ToastProvider,
+          null,
+          createElement(NewChatPanel, { sessionId: 's1', onOpenChat: () => {}, onClose: () => {} }),
+        ),
+      ),
+    ),
+  );
+
+  await rtl.screen.findByText('Anna');
+  rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'New group' }));
+  const nameInput = rtl.screen.getByPlaceholderText('Group name') as HTMLInputElement;
+  rtl.fireEvent.change(nameInput, { target: { value: 'Ops Team' } });
+  rtl.fireEvent.click(rtl.screen.getByRole('button', { name: /Anna/ }));
+  await rtl.screen.findByText('1 selected');
+  const createBtn = rtl.screen.getByRole('button', { name: 'Create group' }) as HTMLButtonElement;
+
+  rtl.fireEvent.click(createBtn);
+  await rtl.waitFor(() => assert.equal(keys.length, 1));
+  assert.ok(keys[0] && keys[0].length > 0, 'expected Idempotency-Key header on createGroup');
+
+  // Unchanged resubmit after 504 must reuse the exact same key.
+  await rtl.waitFor(() => assert.equal(createBtn.disabled, false));
+  rtl.fireEvent.click(createBtn);
+  await rtl.waitFor(() => assert.equal(keys.length, 2));
+  assert.equal(keys[1], keys[0], 'unchanged resubmit must reuse Idempotency-Key');
+
+  // Editing the group name must mint a fresh key.
+  rtl.fireEvent.change(nameInput, { target: { value: 'Ops Team 2' } });
+  mode = 'outcome-unknown';
+  rtl.fireEvent.click(createBtn);
+  await rtl.waitFor(() => assert.equal(keys.length, 3));
+  assert.notEqual(keys[2], keys[1], 'edited group name must mint a fresh Idempotency-Key');
+
+  // After IDEMPOTENCY_OUTCOME_UNKNOWN, even an unchanged resubmit must mint a fresh key.
+  await rtl.waitFor(() => assert.equal(createBtn.disabled, false));
+  mode = 'ok';
+  rtl.fireEvent.click(createBtn);
+  await rtl.waitFor(() => assert.equal(keys.length, 4));
+  assert.notEqual(keys[3], keys[2], 'non-retriable key rejection must rotate Idempotency-Key');
+});

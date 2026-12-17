@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- API: status posts and group creation accept an Idempotency-Key header, so a retry after a timeout cannot post or create twice.
+
 ### Fixed
 
 - Dashboard: bound requests on silence instead of total time, so a long export, media download or large page that keeps arriving is no longer cut, and report a request that got no answer in time as possibly applied.

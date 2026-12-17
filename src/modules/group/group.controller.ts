@@ -50,6 +50,7 @@ import {
   MEDIA_URL_PROXY_503,
   SESSION_NOT_STARTED_400,
 } from '../../common/openapi/engine-status-responses';
+import { IdempotentSend } from '../message/idempotency/idempotent-send.decorator';
 
 // Every Baileys group call maps WhatsApp's own rate-limit and server-timeout answers to 503 as well,
 // so each 503 below ends with this sentence; a throttled caller should back off, not retry at once.
@@ -334,6 +335,7 @@ export class GroupController {
   @Capability(ApiKeyCapability.GROUPS_MANAGE)
   @Post()
   @RequireRole(ApiKeyRole.OPERATOR)
+  @IdempotentSend()
   @ApiOperation({ summary: 'Create a new group' })
   @ApiParam({ name: 'sessionId', description: 'Session ID' })
   @ApiBody({ type: CreateGroupDto })

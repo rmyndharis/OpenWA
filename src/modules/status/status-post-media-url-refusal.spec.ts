@@ -6,6 +6,7 @@ import request from 'supertest';
 import type { App } from 'supertest/types';
 import { StatusController } from './status.controller';
 import { StatusService } from './status.service';
+import { SendIdempotencyService } from '../message/idempotency/send-idempotency.service';
 import { SSRF_BLOCKED_CLIENT_MESSAGE } from '../../common/security/ssrf-guard';
 import { applyGlobalValidation } from '../../config/app-validation';
 import { resolveMediaBuffer } from '../../engine/adapters/baileys-messaging';
@@ -69,7 +70,10 @@ describe('a status post whose media URL the gateway does not fetch', () => {
     );
     const moduleRef = await Test.createTestingModule({
       controllers: [StatusController],
-      providers: [{ provide: StatusService, useValue: service }],
+      providers: [
+        { provide: StatusService, useValue: service },
+        { provide: SendIdempotencyService, useValue: {} },
+      ],
     }).compile();
     app = moduleRef.createNestApplication({ logger: false });
     applyGlobalValidation(app);

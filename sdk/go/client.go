@@ -264,14 +264,29 @@ var idempotentSendSegments = map[string]bool{
 	"send-template": true, "send-poll": true, "reply": true, "click-button": true, "forward": true,
 }
 
-// isIdempotentSendPath reports whether path is /api/sessions/{id}/messages/{segment} for one of them.
+var idempotentStatusSegments = map[string]bool{
+	"send-text": true, "send-image": true, "send-video": true, "send-voice": true,
+}
+
+// isIdempotentSendPath reports whether path is one of the POST routes that interpret Idempotency-Key:
+// /api/sessions/{id}/messages/{segment}, /api/sessions/{id}/status/{segment}, or /api/sessions/{id}/groups.
 func isIdempotentSendPath(path string) bool {
 	if i := strings.IndexAny(path, "?#"); i >= 0 {
 		path = path[:i]
 	}
 	parts := strings.Split(path, "/")
-	return len(parts) == 6 && parts[1] == "api" && parts[2] == "sessions" && parts[4] == "messages" &&
-		idempotentSendSegments[parts[5]]
+	if len(parts) == 5 && parts[1] == "api" && parts[2] == "sessions" && parts[4] == "groups" {
+		return true
+	}
+	if len(parts) == 6 && parts[1] == "api" && parts[2] == "sessions" {
+		if parts[4] == "messages" {
+			return idempotentSendSegments[parts[5]]
+		}
+		if parts[4] == "status" {
+			return idempotentStatusSegments[parts[5]]
+		}
+	}
+	return false
 }
 
 // doRaw performs the request and returns the response body and Content-Type.

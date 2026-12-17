@@ -9,7 +9,7 @@ import { useToast } from '../../hooks/useToast';
 import ChatAvatar from './ChatAvatar';
 import { normalizePhoneDigits, normalizePhoneText, phoneQueryDigits } from '../../utils/phone';
 import { isComposingKey } from '../../utils/composition';
-import { isUncertainSendOutcome } from '../../utils/composerSend';
+import { isUncertainSendOutcome, mintIdempotencyKey, shouldRetainRetryKey } from '../../utils/composerSend';
 
 type Mode = 'chat' | 'group';
 
@@ -85,6 +85,7 @@ function NewChatPanel({ sessionId, onOpenChat, findListedChat, onClose }: NewCha
   const [participants, setParticipants] = useState<Participant[]>([]);
   const [creating, setCreating] = useState(false);
   const creatingRef = useRef(false);
+  const retryGroupRef = useRef<{ fingerprint: string; key: string } | null>(null);
   // A lookup or a group creation can answer after the panel was closed (Back, or a session switch, which
   // unmounts it). Its result then belongs to nothing on screen and is dropped. Setup sets the flag again:
   // StrictMode replays setup after a cleanup on a panel that stays mounted.
@@ -210,17 +211,21 @@ function NewChatPanel({ sessionId, onOpenChat, findListedChat, onClose }: NewCha
     if (!name || participants.length === 0 || creating || creatingRef.current) return;
     creatingRef.current = true;
     setCreating(true);
+    const participantIds = participants.map(p => p.id);
+    const fingerprint = JSON.stringify([sessionId, name, participantIds]);
+    const savedRetry = retryGroupRef.current;
+    const idempotencyKey = savedRetry && savedRetry.fingerprint === fingerprint ? savedRetry.key : mintIdempotencyKey();
+    retryGroupRef.current = null;
     try {
-      const group = await sessionApi.createGroup(
-        sessionId,
-        name,
-        participants.map(p => p.id),
-      );
+      const group = await sessionApi.createGroup(sessionId, name, participantIds, idempotencyKey);
       showSuccessToast(t('chats.newGroup.created', { name }));
       if (openRef.current) {
         onOpenChat(draftChat(group.id, group.name || name, 'group', Math.floor(Date.now() / 1000)), sessionId);
       }
     } catch (err) {
+      if (shouldRetainRetryKey(err)) {
+        retryGroupRef.current = { fingerprint, key: idempotencyKey };
+      }
       if (isUncertainSendOutcome(err)) {
         showWarningToast(t('chats.newGroup.createUncertain'));
       } else {

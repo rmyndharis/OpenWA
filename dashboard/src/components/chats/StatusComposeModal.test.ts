@@ -463,3 +463,71 @@ for (const [status, message] of [
     }
   });
 }
+
+test('attaches Idempotency-Key on status posts, reuses it on unchanged resubmit, and rotates on edit or terminal key error', async () => {
+  const { screen, fireEvent, waitFor } = rtl;
+  const origFetch = globalThis.fetch;
+  const keys: Array<string | null> = [];
+  let mode: 'timeout' | 'outcome-unknown' | 'ok' = 'timeout';
+
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (init?.method === 'POST' && url.includes('/status/')) {
+      const headers = new Headers(init.headers);
+      keys.push(headers.get('Idempotency-Key'));
+      if (mode === 'timeout') {
+        return Promise.resolve(
+          new Response(JSON.stringify({ message: 'Gateway Timeout' }), {
+            status: 504,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      if (mode === 'outcome-unknown') {
+        return Promise.resolve(
+          new Response(JSON.stringify({ code: 'IDEMPOTENCY_OUTCOME_UNKNOWN', message: 'Outcome unknown' }), {
+            status: 409,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ statusId: 'st-1' }), { headers: { 'Content-Type': 'application/json' } }),
+      );
+    }
+    return origFetch(input, init);
+  }) as typeof fetch;
+
+  try {
+    render('whatsapp-web.js');
+    const text = document.getElementById('scm-1') as HTMLTextAreaElement;
+    const postBtn = screen.getByRole('button', { name: 'Post' });
+
+    fireEvent.change(text, { target: { value: 'First draft' } });
+    fireEvent.click(postBtn);
+    await waitFor(() => assert.equal(keys.length, 1));
+    assert.ok(keys[0] && keys[0].length > 0, 'expected Idempotency-Key header on status post');
+
+    // Unchanged resubmit after 504 must reuse the exact same key.
+    await waitFor(() => assert.equal((postBtn as HTMLButtonElement).disabled, false));
+    fireEvent.click(postBtn);
+    await waitFor(() => assert.equal(keys.length, 2));
+    assert.equal(keys[1], keys[0], 'unchanged resubmit must reuse Idempotency-Key');
+
+    // Editing the status text must mint a new key.
+    fireEvent.change(text, { target: { value: 'Edited draft' } });
+    mode = 'outcome-unknown';
+    fireEvent.click(postBtn);
+    await waitFor(() => assert.equal(keys.length, 3));
+    assert.notEqual(keys[2], keys[1], 'edited status must mint a fresh Idempotency-Key');
+
+    // After IDEMPOTENCY_OUTCOME_UNKNOWN, even an unchanged resubmit must mint a new key.
+    await waitFor(() => assert.equal((postBtn as HTMLButtonElement).disabled, false));
+    mode = 'ok';
+    fireEvent.click(postBtn);
+    await waitFor(() => assert.equal(keys.length, 4));
+    assert.notEqual(keys[3], keys[2], 'non-retriable key rejection must rotate Idempotency-Key');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

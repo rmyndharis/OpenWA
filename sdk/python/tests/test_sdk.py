@@ -2360,3 +2360,50 @@ class TestRoutesNoOtherTestCalls:
         assert backend.last_call.method == method
         assert backend.last_call.url == url
         assert backend.last_call.body == body
+
+
+class TestStatusAndGroupCreateIdempotency:
+    @pytest.mark.parametrize(
+        ("label", "call", "expected_url"),
+        [
+            (
+                "status.send_text",
+                lambda c, key: c.status.send_text("s", {"text": "hi"}, idempotency_key=key),
+                f"{_BASE}/api/sessions/s/status/send-text",
+            ),
+            (
+                "status.send_image",
+                lambda c, key: c.status.send_image("s", {"image": {"url": "http://img"}}, idempotency_key=key),
+                f"{_BASE}/api/sessions/s/status/send-image",
+            ),
+            (
+                "status.send_video",
+                lambda c, key: c.status.send_video("s", {"video": {"url": "http://vid"}}, idempotency_key=key),
+                f"{_BASE}/api/sessions/s/status/send-video",
+            ),
+            (
+                "status.send_voice",
+                lambda c, key: c.status.send_voice("s", {"audio": {"base64": "T2dnUw=="}}, idempotency_key=key),
+                f"{_BASE}/api/sessions/s/status/send-voice",
+            ),
+            (
+                "groups.create",
+                lambda c, key: c.groups.create("s", {"name": "Team", "participants": ["a@c.us"]}, idempotency_key=key),
+                f"{_BASE}/api/sessions/s/groups",
+            ),
+        ],
+    )
+    def test_forwards_optional_idempotency_key(
+        self, label: str, call: Callable[[OpenWAClient, str | None], object], expected_url: str
+    ) -> None:
+        backend = MockBackend(
+            fallback=lambda _: httpx.Response(201, content=b'{"id":"ok"}', headers={"content-type": "application/json"})
+        )
+        client = make_client(backend)
+        call(client, None)
+        assert backend.last_call.headers.get("idempotency-key") is None
+        call(client, "idem-1")
+        assert backend.last_call.url == expected_url
+        assert backend.last_call.headers.get("idempotency-key") == "idem-1"
+        call(client, None)
+        assert backend.last_call.headers.get("idempotency-key") is None

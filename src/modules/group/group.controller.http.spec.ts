@@ -8,6 +8,7 @@ import { applyGlobalValidation } from '../../config/app-validation';
 import { configureApp } from '../../configure-app';
 import { GroupController } from './group.controller';
 import { GroupService } from './group.service';
+import { SendIdempotencyService } from '../message/idempotency/send-idempotency.service';
 
 // Approve and reject act on every pending request when `participants` is absent. The body parsers read
 // only JSON and form bodies, and an empty array has no property for the whitelist to refuse, so these
@@ -26,6 +27,7 @@ describe('GroupController membership requests over HTTP: a body that was sent bu
           provide: GroupService,
           useValue: { approveGroupMembershipRequests: approve, rejectGroupMembershipRequests: reject },
         },
+        { provide: SendIdempotencyService, useValue: {} },
       ],
     }).compile();
     app = mod.createNestApplication({ bodyParser: false, logger: false });
@@ -102,7 +104,10 @@ describe('GroupController join-info query validation over HTTP', () => {
   beforeAll(async () => {
     const mod = await Test.createTestingModule({
       controllers: [GroupController],
-      providers: [{ provide: GroupService, useValue: { getGroupJoinInfo } }],
+      providers: [
+        { provide: GroupService, useValue: { getGroupJoinInfo } },
+        { provide: SendIdempotencyService, useValue: {} },
+      ],
     }).compile();
     app = mod.createNestApplication({ bodyParser: false, logger: false });
     configureApp(app);

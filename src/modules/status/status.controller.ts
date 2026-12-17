@@ -17,6 +17,7 @@ import {
   STATUS_POST_409,
   STATUS_POST_503,
 } from '../../common/openapi/engine-status-responses';
+import { IdempotentSend } from '../message/idempotency/idempotent-send.decorator';
 
 @ApiTags('status')
 @Controller('sessions/:sessionId/status')
@@ -82,6 +83,7 @@ export class StatusController {
   @Capability(ApiKeyCapability.STATUS_SEND)
   @Post('send-text')
   @RequireRole(ApiKeyRole.OPERATOR)
+  @IdempotentSend()
   @ApiOperation({ summary: 'Post a text status' })
   @ApiResponse({
     status: 201,
@@ -105,6 +107,7 @@ export class StatusController {
   @Capability(ApiKeyCapability.STATUS_SEND)
   @Post('send-image')
   @RequireRole(ApiKeyRole.OPERATOR)
+  @IdempotentSend()
   @ApiOperation({ summary: 'Post an image status' })
   @ApiResponse({
     status: 201,
@@ -133,6 +136,7 @@ export class StatusController {
   @Capability(ApiKeyCapability.STATUS_SEND)
   @Post('send-video')
   @RequireRole(ApiKeyRole.OPERATOR)
+  @IdempotentSend()
   @ApiOperation({ summary: 'Post a video status' })
   @ApiResponse({
     status: 201,
@@ -161,6 +165,7 @@ export class StatusController {
   @Capability(ApiKeyCapability.STATUS_SEND)
   @Post('send-voice')
   @RequireRole(ApiKeyRole.OPERATOR)
+  @IdempotentSend()
   @ApiOperation({ summary: 'Post an audio status as a voice note' })
   @ApiResponse({
     status: 201,

@@ -1218,6 +1218,9 @@ export const authApi = {
 
 const enc = encodeURIComponent;
 
+const idempotencyHeaders = (idempotencyKey?: string): Record<string, string> | undefined =>
+  idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined;
+
 /** Safety cap on paginated chat and contact list walks so a non-terminating server cannot loop forever. */
 export const MAX_PAGINATED_LIST_ITEMS = 50_000;
 
@@ -1308,9 +1311,10 @@ export const sessionApi = {
   getGroups: (id: string) =>
     requestAllPages<{ id: string; name?: string; linkedParentJID?: string | null }>(`/sessions/${enc(id)}/groups`),
   // Operator route, on both engines. Participants are WhatsApp ids (`…@c.us`).
-  createGroup: (id: string, name: string, participants: string[]) =>
+  createGroup: (id: string, name: string, participants: string[], idempotencyKey?: string) =>
     request<{ id: string; name: string }>(`/sessions/${enc(id)}/groups`, {
       method: 'POST',
+      headers: idempotencyHeaders(idempotencyKey),
       body: JSON.stringify({ name, participants }),
     }),
   getGroup: (id: string, groupId: string) => request<GroupInfo>(`/sessions/${enc(id)}/groups/${enc(groupId)}`),
@@ -1454,9 +1458,11 @@ export const sessionApi = {
     text: string,
     recipients?: string[],
     extra?: { backgroundColor?: string; font?: number },
+    idempotencyKey?: string,
   ) =>
     request(`/sessions/${enc(id)}/status/send-text`, {
       method: 'POST',
+      headers: idempotencyHeaders(idempotencyKey),
       body: JSON.stringify({ text, recipients, ...extra }),
     }),
   postImageStatus: (
@@ -1464,9 +1470,11 @@ export const sessionApi = {
     image: { url?: string; base64?: string; mimetype?: string },
     recipients?: string[],
     caption?: string,
+    idempotencyKey?: string,
   ) =>
     request(`/sessions/${enc(id)}/status/send-image`, {
       method: 'POST',
+      headers: idempotencyHeaders(idempotencyKey),
       body: JSON.stringify({ image, recipients, caption }),
       timeoutMs: LONG_REQUEST_TIMEOUT_MS,
     }),
@@ -1657,9 +1665,6 @@ export const auditApi = {
 // =============================================================================
 // Message API
 // =============================================================================
-
-const idempotencyHeaders = (idempotencyKey?: string): Record<string, string> | undefined =>
-  idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined;
 
 export const messageApi = {
   sendText: (sessionId: string, chatId: string, text: string, idempotencyKey?: string) =>

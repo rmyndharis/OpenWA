@@ -516,10 +516,19 @@ func TestRetryReplaysPostOnBackpressure(t *testing.T) {
 		status     int
 		retryAfter string
 		key        string
+		do         func(ctx context.Context, c *Client) error
 	}{
-		{"429", 429, "", ""},
-		{"503 keyed send", 503, "", "order-1"},
-		{"503 with Retry-After", 503, "0", ""},
+		{"429", 429, "", "", nil},
+		{"503 keyed send", 503, "", "order-1", nil},
+		{"503 keyed status", 503, "", "order-1", func(ctx context.Context, c *Client) error {
+			_, err := c.Status.SendText(ctx, "s1", SendTextStatusRequest{Text: "y"})
+			return err
+		}},
+		{"503 keyed group create", 503, "", "order-1", func(ctx context.Context, c *Client) error {
+			_, err := c.Groups.Create(ctx, "s1", CreateGroupRequest{Name: "Ops", Participants: []string{"x"}})
+			return err
+		}},
+		{"503 with Retry-After", 503, "0", "", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rt := &statusTransport{status: tc.status, retryAfter: tc.retryAfter}
@@ -532,7 +541,12 @@ func TestRetryReplaysPostOnBackpressure(t *testing.T) {
 				ctx = WithIdempotencyKey(ctx, tc.key)
 			}
 
-			_, err := c.Messages.SendText(ctx, "s1", SendTextRequest{ChatID: "x", Text: "y"})
+			var err error
+			if tc.do != nil {
+				err = tc.do(ctx, c)
+			} else {
+				_, err = c.Messages.SendText(ctx, "s1", SendTextRequest{ChatID: "x", Text: "y"})
+			}
 			if err == nil {
 				t.Fatal("expected an error")
 			}
@@ -546,8 +560,8 @@ func TestRetryReplaysPostOnBackpressure(t *testing.T) {
 // A 503 can answer a write WhatsApp did not confirm (a Baileys send or status
 // post whose query timed out with code 408), so the message may have gone out.
 // Without an Idempotency-Key the gateway cannot tell a replay from a new send,
-// so the POST is issued once. A status post and a route outside the keyed sends
-// carry no header even when the context holds a key.
+// so the POST is issued once. A route outside the keyed sends/status/groups
+// carries no header even when the context holds a key.
 func TestRetryDoesNotReplayPostOn503WithoutIdempotencyKey(t *testing.T) {
 	keyed := WithIdempotencyKey(context.Background(), "order-1")
 	for _, tc := range []struct {
@@ -558,12 +572,16 @@ func TestRetryDoesNotReplayPostOn503WithoutIdempotencyKey(t *testing.T) {
 			_, err := c.Messages.SendText(context.Background(), "s1", SendTextRequest{ChatID: "x", Text: "y"})
 			return err
 		}},
-		{"status post", func(c *Client) error {
-			_, err := c.Status.SendText(keyed, "s1", SendTextStatusRequest{Text: "y"})
+		{"status post without a key", func(c *Client) error {
+			_, err := c.Status.SendText(context.Background(), "s1", SendTextStatusRequest{Text: "y"})
+			return err
+		}},
+		{"group create without a key", func(c *Client) error {
+			_, err := c.Groups.Create(context.Background(), "s1", CreateGroupRequest{Name: "Ops", Participants: []string{"x"}})
 			return err
 		}},
 		{"do on another route", func(c *Client) error {
-			return c.Do(keyed, "POST", "/api/sessions/s1/groups", nil, map[string]string{}, nil)
+			return c.Do(keyed, "POST", "/api/sessions/s1/groups/join", nil, map[string]string{}, nil)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
