@@ -102,15 +102,24 @@ export function mintIdempotencyKey(): string {
 }
 
 /**
- * True when a send error leaves delivery uncertain (gateway shutdown/reconnect 503 or request timeout 408/504),
- * so the user should check the chat before resending rather than assuming the message was never sent.
+ * True when a send error leaves delivery uncertain (503, 408, 504, a 502 with no gateway code,
+ * IDEMPOTENCY_OUTCOME_UNKNOWN, IDEMPOTENCY_KEY_IN_PROGRESS, a client timeout, or a fetch network
+ * error), so the user should check the chat before resending rather than assuming the message was
+ * never sent.
  */
 export function isUncertainSendOutcome(err: unknown): boolean {
   if (!(err instanceof Error)) return false;
   const { status, code } = err as Error & { status?: number; code?: string };
   if (status === 503 || status === 408 || status === 504) return true;
-  if (code === 'IDEMPOTENCY_OUTCOME_UNKNOWN') return true;
-  return err.name === 'TimeoutError';
+  // A proxy (or the HA session proxy) answering 502 for a request that may have reached the engine, as useRestartFlow reads it.
+  if (status === 502 && code === undefined) return true;
+  // The first request with this key is still running.
+  if (code === 'IDEMPOTENCY_OUTCOME_UNKNOWN' || code === 'IDEMPOTENCY_KEY_IN_PROGRESS') return true;
+  // fetch's own rejection: the connection failed, possibly after the request left.
+  return (
+    err.name === 'TimeoutError' ||
+    (err.name === 'TypeError' && /failed to fetch|networkerror|^load failed$/i.test(err.message.trim()))
+  );
 }
 
 const NON_RETRIABLE_IDEMPOTENCY_CODES = new Set([

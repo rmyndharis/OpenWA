@@ -522,15 +522,18 @@ test('ChatComposer does not reuse a failed media+caption Idempotency-Key on a pl
     const { container } = rtl.render(wrap(createElement(MediaRetryHarness)));
     const field = () => container.querySelector('.message-text-input') as HTMLTextAreaElement;
 
-    // 1. Send image + caption -> fails, attachment is cleared, caption text is restored.
+    // 1. Send image + caption -> fails, attachment and caption text are restored.
     fireEvent.change(field(), { target: { value: 'photo caption' } });
     fireEvent.keyDown(field(), { key: 'Enter' });
     await waitFor(() => assert.equal(calls.length, 1));
     await waitFor(() => assert.equal(field().value, 'photo caption'));
+    assert.equal(container.querySelector('.attachment-preview-banner') !== null, true);
     assert.ok(calls[0].path.endsWith('/messages/send-image'));
     assert.ok(calls[0].key);
 
-    // 2. Pressing Enter on the restored caption sends plain text with a FRESH Idempotency-Key.
+    // 2. Remove the restored file, then press Enter on the restored caption -> sends plain text with a FRESH Idempotency-Key.
+    fireEvent.click(rtl.screen.getByRole('button', { name: 'Remove file' }));
+    assert.equal(container.querySelector('.attachment-preview-banner') === null, true);
     fireEvent.keyDown(field(), { key: 'Enter' });
     await waitFor(() => assert.equal(calls.length, 2));
     assert.ok(calls[1].path.endsWith('/messages/send-text'));
@@ -538,7 +541,7 @@ test('ChatComposer does not reuse a failed media+caption Idempotency-Key on a pl
     assert.notEqual(
       calls[1].key,
       calls[0].key,
-      'plain-text retry after failed media+caption send must not reuse the media Idempotency-Key',
+      'plain-text retry after removing a failed media attachment must not reuse the media Idempotency-Key',
     );
   } finally {
     globalThis.fetch = fetchOriginal;
@@ -856,20 +859,34 @@ test('unmounting ChatComposer while a reply is in flight does not leak replyingT
   }
 });
 
-test('a failed attachment reply does not restore replyingTo without the attachment', async () => {
+test('a failed attachment reply restores both the attachment and replyingTo and resends under the same Idempotency-Key', async () => {
   const { fireEvent, waitFor, act } = rtl;
   const fetchOriginal = globalThis.fetch;
-  const requests: string[] = [];
+  const requests: Array<{ path: string; key: string | null; body: Record<string, unknown> }> = [];
+  let failFirst = true;
 
-  globalThis.fetch = ((input: RequestInfo | URL) => {
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
     const path = new URL(typeof input === 'string' ? input : input.toString(), 'http://localhost').pathname;
     if (path.includes('/templates')) {
       return Promise.resolve(new Response('[]', { headers: { 'Content-Type': 'application/json' } }));
     }
-    requests.push(path);
+    requests.push({
+      path,
+      key: new Headers(init?.headers).get('Idempotency-Key'),
+      body: JSON.parse(String(init?.body ?? '{}')),
+    });
+    if (failFirst) {
+      failFirst = false;
+      return Promise.resolve(
+        new Response(JSON.stringify({ message: 'media send failed' }), {
+          status: 500,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+    }
     return Promise.resolve(
-      new Response(JSON.stringify({ message: 'media send failed' }), {
-        status: 500,
+      new Response(JSON.stringify({ messageId: 'doc-reply-1', timestamp: 4 }), {
+        status: 200,
         headers: { 'Content-Type': 'application/json' },
       }),
     );
@@ -925,22 +942,32 @@ test('a failed attachment reply does not restore replyingTo without the attachme
     const file = new window.File(['%PDF-1.4 stub'], 'contract.pdf', { type: 'application/pdf' });
     fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [file] } });
     await act(async () => heldReads[0]());
-    assert.ok(container.querySelector('.attachment-preview-banner'));
-    assert.ok(container.querySelector('.replying-preview-banner'));
+    assert.equal(container.querySelector('.attachment-preview-banner') !== null, true);
+    assert.equal(container.querySelector('.replying-preview-banner') !== null, true);
 
     const field = container.querySelector('.message-text-input') as HTMLTextAreaElement;
     fireEvent.change(field, { target: { value: 'here is the contract' } });
     fireEvent.keyDown(field, { key: 'Enter' });
 
     await waitFor(() => assert.equal(requests.length, 1));
-    assert.ok(requests[0].endsWith('/messages/send-document'));
+    assert.ok(requests[0].path.endsWith('/messages/send-document'));
     await waitFor(() => assert.equal(field.value, 'here is the contract'));
-    assert.equal(container.querySelector('.attachment-preview-banner'), null);
     assert.equal(
-      container.querySelector('.replying-preview-banner'),
-      null,
-      'failed attachment reply must not restore replyingTo without the attachment',
+      container.querySelector('.attachment-preview-banner') !== null,
+      true,
+      'failed attachment reply must restore the attachment',
     );
+    assert.equal(
+      container.querySelector('.replying-preview-banner') !== null,
+      true,
+      'failed attachment reply must restore replyingTo alongside the attachment',
+    );
+
+    fireEvent.keyDown(field, { key: 'Enter' });
+    await waitFor(() => assert.equal(requests.length, 2));
+    assert.ok(requests[1].path.endsWith('/messages/send-document'));
+    assert.equal(requests[1].key, requests[0].key, 'resend of attachment reply must reuse Idempotency-Key');
+    assert.equal(requests[1].body.quotedMessageId, 'wamid.att-reply-1');
   } finally {
     globalThis.fetch = fetchOriginal;
   }
@@ -984,6 +1011,567 @@ test('same-tick double-Enter in ChatComposer fires only one send request per thr
     releaseSend();
     await waitFor(() => assert.equal(field.value, ''));
     assert.equal(sendPosts, 1, 'same-tick double-Enter must not fire two send requests');
+  } finally {
+    globalThis.fetch = fetchOriginal;
+  }
+});
+
+test('a media send of unknown outcome gives the file back and resends it under the same Idempotency-Key', async () => {
+  const { fireEvent, waitFor } = rtl;
+  const fetchOriginal = globalThis.fetch;
+  const calls: Array<{ path: string; key: string | null; body: unknown }> = [];
+  let failFirst = true;
+
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const path = new URL(typeof input === 'string' ? input : input.toString(), 'http://localhost').pathname;
+    if (path.includes('/templates')) {
+      return Promise.resolve(new Response('[]', { headers: { 'Content-Type': 'application/json' } }));
+    }
+    calls.push({
+      path,
+      key: new Headers(init?.headers).get('Idempotency-Key'),
+      body: JSON.parse(String(init?.body ?? '{}')),
+    });
+    if (failFirst) {
+      failFirst = false;
+      return Promise.resolve(
+        new Response(JSON.stringify({ message: 'Gateway Timeout' }), {
+          status: 504,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+    }
+    return Promise.resolve(
+      new Response(JSON.stringify({ messageId: 'img-1', timestamp: 10 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+  }) as typeof fetch;
+
+  try {
+    const draftsRef: RefObject<Map<string, string>> = { current: new Map<string, string>() };
+    const composerHandleRef = createRef<ChatComposerHandle | null>();
+    function MediaUnknownHarness() {
+      const [attachment, setAttachment] = useState<StagedAttachment | null>({
+        file: new File(['img'], 'photo.png', { type: 'image/png' }),
+        base64: 'iVBORw0KGgo=',
+        mimetype: 'image/png',
+        filename: 'photo.png',
+      });
+      const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+      const [replyingTo, setReplyingTo] = useState<ChatMessageView | null>(null);
+      return createElement(ChatComposer, {
+        selectedSessionId: 'sess-1',
+        activeChat: chat,
+        replyingTo,
+        setReplyingTo,
+        onMessageAppended: () => undefined,
+        onSent: () => undefined,
+        onSendFailed: (sessionId, chatId, text, idempotencyKey, quotedMessageId) => {
+          composerHandleRef.current?.restoreDraftIfEmpty(
+            `${sessionId}\u0000${chatId}`,
+            text,
+            idempotencyKey,
+            quotedMessageId,
+          );
+        },
+        initialDraft: '',
+        draftsRef,
+        composerHandleRef,
+        attachment,
+        setAttachment,
+        previewUrl,
+        setPreviewUrl,
+      });
+    }
+
+    const { container } = rtl.render(wrap(createElement(MediaUnknownHarness)));
+    const field = () => container.querySelector('.message-text-input') as HTMLTextAreaElement;
+
+    fireEvent.change(field(), { target: { value: 'photo caption' } });
+    fireEvent.keyDown(field(), { key: 'Enter' });
+
+    await waitFor(() => assert.equal(calls.length, 1));
+    await waitFor(() => assert.ok(document.querySelector('.toast-warning[role="alert"]')));
+    await waitFor(() => assert.equal(field().value, 'photo caption'));
+    assert.equal(
+      container.querySelector('.attachment-preview-banner') !== null,
+      true,
+      'attachment banner must be restored after failure',
+    );
+
+    fireEvent.keyDown(field(), { key: 'Enter' });
+    await waitFor(() => assert.equal(calls.length, 2));
+    assert.ok(calls[1].path.endsWith('/messages/send-image'), 'resend must call send-image');
+    assert.ok(calls[0].key);
+    assert.equal(calls[1].key, calls[0].key, 'resend must reuse the original Idempotency-Key');
+  } finally {
+    globalThis.fetch = fetchOriginal;
+  }
+});
+
+for (const [labelName, makeResponse] of [
+  ['fetch TypeError', () => Promise.reject(new TypeError('Failed to fetch'))],
+  ['proxy 502 without code', () => Promise.resolve(new Response('<html>Bad Gateway</html>', { status: 502 }))],
+  [
+    '409 IDEMPOTENCY_KEY_IN_PROGRESS',
+    () =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            statusCode: 409,
+            code: 'IDEMPOTENCY_KEY_IN_PROGRESS',
+            message: 'Request with this Idempotency-Key is still in progress',
+          }),
+          { status: 409, headers: { 'Content-Type': 'application/json' } },
+        ),
+      ),
+  ],
+] as const) {
+  test(`ChatComposer treats ${labelName} as an uncertain outcome and keeps the bubble pending`, async () => {
+    const { fireEvent, waitFor } = rtl;
+    const fetchOriginal = globalThis.fetch;
+    globalThis.fetch = ((input: RequestInfo | URL) => {
+      const path = new URL(typeof input === 'string' ? input : input.toString(), 'http://localhost').pathname;
+      if (path.includes('/templates')) {
+        return Promise.resolve(new Response('[]', { headers: { 'Content-Type': 'application/json' } }));
+      }
+      return makeResponse();
+    }) as typeof fetch;
+
+    try {
+      queryClient.setQueryData(['messages', 'sess-1', 'alice@c.us'], {
+        pages: [{ db: [], history: [], fetched: 0 }],
+        pageParams: [0],
+      });
+      const { container } = rtl.render(wrap(createElement(Harness)));
+      const field = container.querySelector('.message-text-input') as HTMLTextAreaElement;
+      fireEvent.change(field, { target: { value: 'uncertain check' } });
+      fireEvent.keyDown(field, { key: 'Enter' });
+
+      const toast = await waitFor(() => {
+        const el = document.querySelector('.toast-warning[role="alert"]');
+        assert.ok(el, `expected warning toast for ${labelName}`);
+        return el;
+      });
+      assert.match(toast.textContent ?? '', /outcome uncertain/i);
+      assert.equal(document.querySelector('.toast-error'), null);
+
+      const cached = queryClient.getQueryData<{ pages: Array<{ db: ChatMessageView[] }> }>([
+        'messages',
+        'sess-1',
+        'alice@c.us',
+      ]);
+      const tempBubble = cached?.pages[0]?.db[0];
+      assert.equal(tempBubble?.status, 'pending', `bubble must stay pending on ${labelName}`);
+    } finally {
+      globalThis.fetch = fetchOriginal;
+    }
+  });
+}
+
+test('ChatComposer marks the bubble failed on a definite error refusal', async () => {
+  const { fireEvent, waitFor } = rtl;
+  const fetchOriginal = globalThis.fetch;
+  globalThis.fetch = ((input: RequestInfo | URL) => {
+    const path = new URL(typeof input === 'string' ? input : input.toString(), 'http://localhost').pathname;
+    if (path.includes('/templates')) {
+      return Promise.resolve(new Response('[]', { headers: { 'Content-Type': 'application/json' } }));
+    }
+    return Promise.resolve(
+      new Response(JSON.stringify({ statusCode: 400, message: 'Bad request' }), {
+        status: 400,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+  }) as typeof fetch;
+
+  try {
+    queryClient.setQueryData(['messages', 'sess-1', 'alice@c.us'], {
+      pages: [{ db: [], history: [], fetched: 0 }],
+      pageParams: [0],
+    });
+    const { container } = rtl.render(wrap(createElement(Harness)));
+    const field = container.querySelector('.message-text-input') as HTMLTextAreaElement;
+    fireEvent.change(field, { target: { value: 'definite refusal' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+
+    await waitFor(() => assert.ok(document.querySelector('.toast-error[role="alert"]')));
+    const cached = queryClient.getQueryData<{ pages: Array<{ db: ChatMessageView[] }> }>([
+      'messages',
+      'sess-1',
+      'alice@c.us',
+    ]);
+    assert.equal(cached?.pages[0]?.db[0]?.status, 'failed');
+  } finally {
+    globalThis.fetch = fetchOriginal;
+  }
+});
+
+test('typing during a media upload prevents giving the file back so the new text goes alone', async () => {
+  const { fireEvent, waitFor } = rtl;
+  const fetchOriginal = globalThis.fetch;
+  const calls: Array<{ path: string; body: Record<string, unknown> }> = [];
+  let answerFirst!: () => void;
+
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const path = new URL(typeof input === 'string' ? input : input.toString(), 'http://localhost').pathname;
+    if (path.includes('/templates')) {
+      return Promise.resolve(new Response('[]', { headers: { 'Content-Type': 'application/json' } }));
+    }
+    calls.push({ path, body: JSON.parse(String(init?.body ?? '{}')) });
+    if (calls.length === 1) {
+      return new Promise<Response>(resolve => {
+        answerFirst = () =>
+          resolve(
+            new Response(JSON.stringify({ message: 'Gateway Timeout' }), {
+              status: 504,
+              headers: { 'Content-Type': 'application/json' },
+            }),
+          );
+      });
+    }
+    return Promise.resolve(
+      new Response(JSON.stringify({ messageId: 'txt-1', timestamp: 11 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+  }) as typeof fetch;
+
+  try {
+    const draftsRef: RefObject<Map<string, string>> = { current: new Map<string, string>() };
+    const composerHandleRef = createRef<ChatComposerHandle | null>();
+    function InterleaveHarness() {
+      const [attachment, setAttachment] = useState<StagedAttachment | null>({
+        file: new File(['img'], 'photo.png', { type: 'image/png' }),
+        base64: 'iVBORw0KGgo=',
+        mimetype: 'image/png',
+        filename: 'photo.png',
+      });
+      const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+      const [replyingTo, setReplyingTo] = useState<ChatMessageView | null>(null);
+      return createElement(ChatComposer, {
+        selectedSessionId: 'sess-1',
+        activeChat: chat,
+        replyingTo,
+        setReplyingTo,
+        onMessageAppended: () => undefined,
+        onSent: () => undefined,
+        onSendFailed: (sessionId, chatId, text, idempotencyKey) => {
+          composerHandleRef.current?.restoreDraftIfEmpty(`${sessionId}\u0000${chatId}`, text, idempotencyKey);
+        },
+        initialDraft: '',
+        draftsRef,
+        composerHandleRef,
+        attachment,
+        setAttachment,
+        previewUrl,
+        setPreviewUrl,
+      });
+    }
+
+    const { container } = rtl.render(wrap(createElement(InterleaveHarness)));
+    const field = () => container.querySelector('.message-text-input') as HTMLTextAreaElement;
+
+    fireEvent.change(field(), { target: { value: 'A' } });
+    fireEvent.keyDown(field(), { key: 'Enter' });
+    await waitFor(() => assert.equal(typeof answerFirst, 'function'));
+
+    fireEvent.change(field(), { target: { value: 'B' } });
+    answerFirst();
+    await waitFor(() => assert.ok(document.querySelector('.toast-warning[role="alert"]')));
+
+    assert.equal(container.querySelector('.attachment-preview-banner'), null, 'file must stay dropped');
+    assert.equal(field().value, 'B');
+
+    fireEvent.keyDown(field(), { key: 'Enter' });
+    await waitFor(() => assert.equal(calls.length, 2));
+    assert.ok(calls[1].path.endsWith('/messages/send-text'));
+    assert.equal('base64' in calls[1].body, false);
+  } finally {
+    globalThis.fetch = fetchOriginal;
+  }
+});
+
+for (const [caseName, status, bodyPayload] of [
+  ['504 Gateway Timeout', 504, { message: 'Gateway Timeout' }],
+  [
+    '409 IDEMPOTENCY_OUTCOME_UNKNOWN',
+    409,
+    { statusCode: 409, code: 'IDEMPOTENCY_OUTCOME_UNKNOWN', message: 'unknown' },
+  ],
+] as const) {
+  test(`editing the caption after a file is given back (${caseName}) drops the file so the new text goes alone`, async () => {
+    const { fireEvent, waitFor } = rtl;
+    const fetchOriginal = globalThis.fetch;
+    const calls: Array<{ path: string; body: Record<string, unknown> }> = [];
+    let failFirst = true;
+
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(typeof input === 'string' ? input : input.toString(), 'http://localhost').pathname;
+      if (path.includes('/templates')) {
+        return Promise.resolve(new Response('[]', { headers: { 'Content-Type': 'application/json' } }));
+      }
+      calls.push({ path, body: JSON.parse(String(init?.body ?? '{}')) });
+      if (failFirst) {
+        failFirst = false;
+        return Promise.resolve(
+          new Response(JSON.stringify(bodyPayload), {
+            status,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ messageId: 'txt-after-edit', timestamp: 12 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+    }) as typeof fetch;
+
+    try {
+      const draftsRef: RefObject<Map<string, string>> = { current: new Map<string, string>() };
+      const composerHandleRef = createRef<ChatComposerHandle | null>();
+      function EditAfterGiveBackHarness() {
+        const [attachment, setAttachment] = useState<StagedAttachment | null>({
+          file: new File(['img'], 'photo.png', { type: 'image/png' }),
+          base64: 'iVBORw0KGgo=',
+          mimetype: 'image/png',
+          filename: 'photo.png',
+        });
+        const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+        const [replyingTo, setReplyingTo] = useState<ChatMessageView | null>(null);
+        return createElement(ChatComposer, {
+          selectedSessionId: 'sess-1',
+          activeChat: chat,
+          replyingTo,
+          setReplyingTo,
+          onMessageAppended: () => undefined,
+          onSent: () => undefined,
+          onSendFailed: (sessionId, chatId, text, idempotencyKey) => {
+            composerHandleRef.current?.restoreDraftIfEmpty(`${sessionId}\u0000${chatId}`, text, idempotencyKey);
+          },
+          initialDraft: '',
+          draftsRef,
+          composerHandleRef,
+          attachment,
+          setAttachment,
+          previewUrl,
+          setPreviewUrl,
+        });
+      }
+
+      const { container } = rtl.render(wrap(createElement(EditAfterGiveBackHarness)));
+      const field = () => container.querySelector('.message-text-input') as HTMLTextAreaElement;
+
+      fireEvent.change(field(), { target: { value: 'A' } });
+      fireEvent.keyDown(field(), { key: 'Enter' });
+
+      await waitFor(() => assert.equal(calls.length, 1));
+      await waitFor(() => assert.equal(field().value, 'A'));
+      assert.equal(container.querySelector('.attachment-preview-banner') !== null, true);
+
+      fireEvent.change(field(), { target: { value: 'Sent you the video' } });
+      assert.equal(
+        container.querySelector('.attachment-preview-banner'),
+        null,
+        'editing the caption must drop the given-back attachment',
+      );
+
+      fireEvent.keyDown(field(), { key: 'Enter' });
+      await waitFor(() => assert.equal(calls.length, 2));
+      assert.ok(calls[1].path.endsWith('/messages/send-text'));
+      assert.equal('base64' in calls[1].body, false);
+    } finally {
+      globalThis.fetch = fetchOriginal;
+    }
+  });
+}
+
+test('whitespace-only caption on a non-audio attachment is cleared on restore and resends under the same Idempotency-Key', async () => {
+  const { fireEvent, waitFor } = rtl;
+  const fetchOriginal = globalThis.fetch;
+  const calls: Array<{ path: string; key: string | null; body: Record<string, unknown> }> = [];
+  let failFirst = true;
+
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const path = new URL(typeof input === 'string' ? input : input.toString(), 'http://localhost').pathname;
+    if (path.includes('/templates')) {
+      return Promise.resolve(new Response('[]', { headers: { 'Content-Type': 'application/json' } }));
+    }
+    calls.push({
+      path,
+      key: new Headers(init?.headers).get('Idempotency-Key'),
+      body: JSON.parse(String(init?.body ?? '{}')),
+    });
+    if (failFirst) {
+      failFirst = false;
+      return Promise.resolve(
+        new Response(JSON.stringify({ message: 'Gateway Timeout' }), {
+          status: 504,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+    }
+    return Promise.resolve(
+      new Response(JSON.stringify({ messageId: 'img-ws-1', timestamp: 13 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+  }) as typeof fetch;
+
+  try {
+    const draftsRef: RefObject<Map<string, string>> = { current: new Map<string, string>() };
+    const composerHandleRef = createRef<ChatComposerHandle | null>();
+    function WhitespaceCaptionHarness() {
+      const [attachment, setAttachment] = useState<StagedAttachment | null>({
+        file: new File(['img'], 'photo.png', { type: 'image/png' }),
+        base64: 'iVBORw0KGgo=',
+        mimetype: 'image/png',
+        filename: 'photo.png',
+      });
+      const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+      const [replyingTo, setReplyingTo] = useState<ChatMessageView | null>(null);
+      return createElement(ChatComposer, {
+        selectedSessionId: 'sess-1',
+        activeChat: chat,
+        replyingTo,
+        setReplyingTo,
+        onMessageAppended: () => undefined,
+        onSent: () => undefined,
+        onSendFailed: (sessionId, chatId, text, idempotencyKey) => {
+          composerHandleRef.current?.restoreDraftIfEmpty(`${sessionId}\u0000${chatId}`, text, idempotencyKey);
+        },
+        initialDraft: '',
+        draftsRef,
+        composerHandleRef,
+        attachment,
+        setAttachment,
+        previewUrl,
+        setPreviewUrl,
+      });
+    }
+
+    const { container } = rtl.render(wrap(createElement(WhitespaceCaptionHarness)));
+    const field = () => container.querySelector('.message-text-input') as HTMLTextAreaElement;
+
+    fireEvent.change(field(), { target: { value: '   ' } });
+    fireEvent.keyDown(field(), { key: 'Enter' });
+
+    await waitFor(() => assert.equal(calls.length, 1));
+    await waitFor(() => assert.ok(document.querySelector('.toast-warning[role="alert"]')));
+    assert.equal(field().value, '');
+    assert.equal(container.querySelector('.attachment-preview-banner') !== null, true);
+
+    fireEvent.keyDown(field(), { key: 'Enter' });
+    await waitFor(() => assert.equal(calls.length, 2));
+    assert.ok(calls[1].path.endsWith('/messages/send-image'));
+    assert.equal(calls[1].key, calls[0].key, 'resend after whitespace-only caption must reuse Idempotency-Key');
+    assert.equal(calls[1].body.caption, '');
+  } finally {
+    globalThis.fetch = fetchOriginal;
+  }
+});
+
+test('audio attachment with side text preserves the side text, restores the audio on failure, and resends under the same key', async () => {
+  const { fireEvent, waitFor } = rtl;
+  const fetchOriginal = globalThis.fetch;
+  const calls: Array<{ path: string; key: string | null; body: Record<string, unknown> }> = [];
+  let failCount = 2;
+
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const path = new URL(typeof input === 'string' ? input : input.toString(), 'http://localhost').pathname;
+    if (path.includes('/templates')) {
+      return Promise.resolve(new Response('[]', { headers: { 'Content-Type': 'application/json' } }));
+    }
+    calls.push({
+      path,
+      key: new Headers(init?.headers).get('Idempotency-Key'),
+      body: JSON.parse(String(init?.body ?? '{}')),
+    });
+    if (failCount > 0) {
+      failCount -= 1;
+      return Promise.resolve(
+        new Response(JSON.stringify({ message: 'Gateway Timeout' }), {
+          status: 504,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+    }
+    return Promise.resolve(
+      new Response(JSON.stringify({ messageId: 'aud-1', timestamp: 14 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+  }) as typeof fetch;
+
+  try {
+    const draftsRef: RefObject<Map<string, string>> = { current: new Map<string, string>() };
+    const composerHandleRef = createRef<ChatComposerHandle | null>();
+    function AudioSideTextHarness() {
+      const [attachment, setAttachment] = useState<StagedAttachment | null>({
+        file: new File(['ogg'], 'voice.ogg', { type: 'audio/ogg' }),
+        base64: 'T2dnUw==',
+        mimetype: 'audio/ogg',
+        filename: 'voice.ogg',
+      });
+      const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+      const [replyingTo, setReplyingTo] = useState<ChatMessageView | null>(null);
+      return createElement(ChatComposer, {
+        selectedSessionId: 'sess-1',
+        activeChat: chat,
+        replyingTo,
+        setReplyingTo,
+        onMessageAppended: () => undefined,
+        onSent: () => undefined,
+        onSendFailed: (sessionId, chatId, text, idempotencyKey) => {
+          composerHandleRef.current?.restoreDraftIfEmpty(`${sessionId}\u0000${chatId}`, text, idempotencyKey);
+        },
+        initialDraft: '',
+        draftsRef,
+        composerHandleRef,
+        attachment,
+        setAttachment,
+        previewUrl,
+        setPreviewUrl,
+      });
+    }
+
+    const { container } = rtl.render(wrap(createElement(AudioSideTextHarness)));
+    const field = () => container.querySelector('.message-text-input') as HTMLTextAreaElement;
+
+    // 1. Send audio with side text left in the input field -> side text stays, audio restored on 504.
+    fireEvent.change(field(), { target: { value: 'follow up text' } });
+    fireEvent.keyDown(field(), { key: 'Enter' });
+
+    await waitFor(() => assert.equal(calls.length, 1));
+    await waitFor(() => assert.ok(document.querySelector('.toast-warning[role="alert"]')));
+    assert.ok(calls[0].path.endsWith('/messages/send-audio'));
+    assert.equal(calls[0].body.caption, undefined);
+    assert.equal(field().value, 'follow up text');
+    assert.equal(container.querySelector('.attachment-preview-banner') !== null, true);
+
+    // 2. Unchanged resend reuses the same Idempotency-Key and keeps side text out of caption.
+    fireEvent.keyDown(field(), { key: 'Enter' });
+    await waitFor(() => assert.equal(calls.length, 2));
+    await waitFor(() => assert.equal(container.querySelector('.attachment-preview-banner') !== null, true));
+    assert.ok(calls[1].path.endsWith('/messages/send-audio'));
+    assert.equal(calls[1].key, calls[0].key, 'audio resend with unchanged side text must reuse Idempotency-Key');
+    assert.equal(calls[1].body.caption, undefined);
+    assert.equal(field().value, 'follow up text');
+
+    // 3. Editing the side text drops the given-back audio so the edited text goes alone.
+    fireEvent.change(field(), { target: { value: 'changed text' } });
+    assert.equal(container.querySelector('.attachment-preview-banner'), null);
+    fireEvent.keyDown(field(), { key: 'Enter' });
+    await waitFor(() => assert.equal(calls.length, 3));
+    assert.ok(calls[2].path.endsWith('/messages/send-text'));
+    assert.notEqual(calls[2].key, calls[0].key);
   } finally {
     globalThis.fetch = fetchOriginal;
   }

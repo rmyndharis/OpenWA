@@ -1156,7 +1156,7 @@ test('a draft given back by a refused send stays off the rows of a session enter
   });
 });
 
-test('a refused file send puts its caption back in the field', async () => {
+test('a refused file send puts its file and caption back in the field', async () => {
   const { screen, fireEvent, within, waitFor } = rtl;
   await withSendsRefused('send-document', async () => {
     const { container } = renderChats();
@@ -1167,7 +1167,8 @@ test('a refused file send puts its caption back in the field', async () => {
     fireEvent.change(screen.getByPlaceholderText('Add a caption...'), { target: { value: 'the signed copy' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
     await waitFor(() => assert.ok(thread.querySelector('.message-status-icon.failed'), 'the send was not refused'));
-    assert.equal((screen.getByPlaceholderText('Type a message...') as HTMLInputElement).value, 'the signed copy');
+    assert.equal(container.querySelector('.attachment-preview-banner') !== null, true);
+    assert.equal((screen.getByPlaceholderText('Add a caption...') as HTMLInputElement).value, 'the signed copy');
   });
 });
 

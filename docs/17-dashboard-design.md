@@ -597,11 +597,12 @@ the gateway gives an export. A response that keeps arriving is never cut. A requ
 applied.
 
 Sends from the Chats composer, the message tester and button replies carry an `Idempotency-Key` minted for each
-composed message. A failed text send gives its text back to the composer together with the key, and an unchanged
-resend reuses it, so the gateway replays the first answer instead of sending again. An edit mints a new key, as
-does an answer that rejects the key (409 `IDEMPOTENCY_OUTCOME_UNKNOWN`, 422 `IDEMPOTENCY_KEY_REUSED`, 400
-`IDEMPOTENCY_KEY_INVALID`). An answer that leaves the outcome open (503, 408, 504, 409
-`IDEMPOTENCY_OUTCOME_UNKNOWN`, or the client's own timeout) is shown as uncertain.
+composed message. A failed send gives its text, and its file, back to the composer together with the key, and an
+unchanged resend reuses it, so the gateway replays the first answer instead of sending again. An edit mints a new
+key, as does an answer that rejects the key (409 `IDEMPOTENCY_OUTCOME_UNKNOWN`, 422 `IDEMPOTENCY_KEY_REUSED`, 400
+`IDEMPOTENCY_KEY_INVALID`). An answer that leaves the outcome open (503, 408, 504, a 502 without a gateway code, 409
+`IDEMPOTENCY_OUTCOME_UNKNOWN`, 409 `IDEMPOTENCY_KEY_IN_PROGRESS`, a lost connection, or the client's own timeout) is
+shown as uncertain, and the message stays pending.
 
 Sign-out sends `DELETE /api/auth/session` and waits at most 5 s, retrying once after a network failure, a 408, a
 429 or a 5xx. A 2xx, 401 or 404 counts as signed out; any other outcome shows a notice on the login page that the
