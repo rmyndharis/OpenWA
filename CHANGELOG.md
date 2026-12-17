@@ -7,8 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes (behavior changes)
+
+- Main database: `migrate:main-to-postgres` now exits 2 when it keeps a PostgreSQL plugin registry row that differs from the source, and 1 when the source `main.sqlite` does not exist; both exited 0 before.
+
 ### Fixed
 
+- Database: `migrate:main-to-postgres` reports plugin registry rows it keeps because PostgreSQL already holds different settings, exits 2 in that case, adds `--replace-plugin <id>`, names an active Default Admin Key present only in PostgreSQL, and fails when the source `main.sqlite` is missing.
+- Database: `migrate:main-to-postgres` also copies plugin storage keys saved in the format used before v0.7.9.
 - Recovery journal: complete partial `writeSync` writes across both record appends and snapshot rewrites instead of leaving torn lines or truncated snapshots, and treat zero-byte writes as failures.
 - Search: the contains index build now retries a busy or briefly unreachable database without limit and any other database error three times, 30 s apart, before reporting the index as failed.
 - Export: read ingress events and integration delivery failures in byte-bounded chunks, like the webhook outbox.
