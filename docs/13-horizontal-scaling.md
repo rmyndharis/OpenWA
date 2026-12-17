@@ -61,8 +61,11 @@
 > Changes a node keeps while the database is away follow the same limit. They hold that node's
 > deliveries of their messages, and once the database answers again every sweep waits one grace period
 > (`WEBHOOK_RECONCILE_GRACE_MS`) so they land first. A node partitioned from the database cannot hold
-> a healthy peer's sweep, which may replay a delivery of a message the partitioned node is about to
-> withdraw. The recovery journal (`RECOVERY_JOURNAL_PATH`) belongs to one process: never share the file.
+> a healthy peer: the peer's sweep, a delivery-failure redrive the peer answers, or a queued attempt
+> its worker runs may send a delivery of a message the partitioned node is about to withdraw. A
+> redrive or a queued attempt on a peer can do the same in the seconds after a database outage,
+> before the node that keeps the change has written it; the sweep waits one grace period for that.
+> The recovery journal (`RECOVERY_JOURNAL_PATH`) belongs to one process: never share the file.
 > A delivery queued while its outbox row could not be written has its copy only in the memory of the node that
 > queued it, which writes what a worker of another node needs into the job itself: the copy as a change left it
 > (withdrawn, the placeholder of a delete through the API, or the edited text, or dropped by its bound, which stops

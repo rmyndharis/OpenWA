@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Docs: describe how the delivery-failure redrive counts a row whose message has a pending delete or edit.
+- Docs: the HA limit for changes kept while the database is away now names the redrive and queued attempts.
+- Webhooks: the delivery-failure redrive pages past held rows without a timestamp cursor.
+
 ## [0.39.2] - 2026-12-16
 
 ### Added

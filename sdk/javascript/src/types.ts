@@ -1282,10 +1282,16 @@ export interface WebhookRedriveResult {
   failed: number;
   /**
    * Selected rows not replayed: a hook cancelled the replay, or the row or its webhook changed during the call.
-   * Rows of a removed, disabled or unsubscribed webhook are left out before the batch and not counted.
+   * Also a row whose message has a delete or an edit still waiting to be stored: left as it is and not counted in
+   * `remaining`. Rows of a removed, disabled or unsubscribed webhook are left out before the batch and not counted.
    */
   skipped: number;
-  /** Rows the redrive would still take after this call: replayable, in scope, with an active subscribed webhook. */
+  /**
+   * Rows the redrive would still take after this call: replayable, in scope, with an active subscribed webhook.
+   * Not counting rows skipped because their message has a change still waiting to be stored; once it is stored, an
+   * announced revoke (`message.revoked`) leaves such a row with no event data, while a delete through the API or an
+   * edit may keep a changed copy (`replayable: true`).
+   */
   remaining: number;
 }
 

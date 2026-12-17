@@ -381,8 +381,11 @@ curl -X POST http://localhost:2785/api/webhooks/delivery-failures/redrive \
 # Expected: {"redriven": N, "delivered": N, "enqueued": 0, "failed": 0, "skipped": 0, "remaining": 0}
 # failed > 0: the replay did not deliver, most often because the receiver still rejects it (the
 # server log names the cause); fix that before calling again. remaining > 0 alone does not mean
-# another call will succeed. skipped > 0: a webhook:before hook cancelled the replay or the webhook
-# changed during the call. A row listed in step 2 but left out of the batch is excluded: it holds
+# another call will succeed. skipped > 0: a webhook:before hook cancelled the replay, the webhook
+# changed during the call, or the message has a delete or an edit still waiting to be stored (that
+# row is not counted in remaining; once the change is stored, an announced revoke (`message.revoked`)
+# leaves it with no event data to replay, and a delete through the API or an edit may keep a changed
+# copy (`replayable: true`)). A row listed in step 2 but left out of the batch is excluded: it holds
 # no event data, retention is now 0 or its window has passed, it has attempts 0, its webhook was
 # deleted, disabled or unsubscribed, or its session is outside the key's allowedSessions or the
 # body's sessionId. Body fields, limits and the full exclusion list are in doc 06
