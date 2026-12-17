@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Export: read ingress events and integration delivery failures in byte-bounded chunks, like the webhook outbox.
+
 ## [0.39.2] - 2026-12-16
 
 ### Added
