@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Baileys: stop failing a connect when the auth volume refuses the message-secret cleanup or migration, or the session folder cannot be listed; the upkeep is logged and retried by the next write.
+- Baileys: never overwrite `message-secrets.json` from a connection that could not read it (EMFILE, EIO); the next connect reads it again.
+- Baileys: rewrite `message-secrets.json` at most once every 15 minutes instead of after every message, and on stop.
+
 ## [0.39.2] - 2026-12-16
 
 ### Added

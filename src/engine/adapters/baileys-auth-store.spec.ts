@@ -4,6 +4,7 @@ import * as path from 'path';
 import { BufferJSON } from '@whiskeysockets/baileys';
 import {
   type BaileysAuthLib,
+  DEFAULT_MESSAGE_SECRET_FLUSH_DEBOUNCE_MS,
   type MessageSecretStoreOptions,
   drainAuthFolder,
   useAtomicMultiFileAuthState,
@@ -31,6 +32,7 @@ describe('useAtomicMultiFileAuthState', () => {
 
   afterEach(() => {
     jest.restoreAllMocks();
+    if (fs.existsSync(dir)) fs.chmodSync(dir, 0o700);
     fs.rmSync(path.dirname(dir), { recursive: true, force: true });
   });
 
@@ -899,6 +901,312 @@ describe('useAtomicMultiFileAuthState', () => {
 
     await Promise.all([callerA.close(), callerB.close()]);
     expect(fs.existsSync(path.join(dir, 'message-secrets.json'))).toBe(true);
+  });
+
+  describe('message-secret upkeep and rewrite cadence', () => {
+    const secretsPath = () => path.join(dir, 'message-secrets.json');
+    const onDisk = (): Array<[string, unknown, number]> =>
+      (JSON.parse(fs.readFileSync(secretsPath(), 'utf-8'), BufferJSON.reviver) as { entries: never }).entries;
+    const writeSecrets = (entries: unknown[]) =>
+      fs.writeFileSync(secretsPath(), JSON.stringify({ version: 1, entries }, BufferJSON.replacer));
+    const setupLinkedDir = () => {
+      fs.mkdirSync(dir, { recursive: true });
+      write('creds.json', { me: { id: '628111:1@s.whatsapp.net' }, account: {} });
+    };
+    const record = (n: number, extra: object = {}) => ({ secret: Buffer.alloc(32, n), ...extra });
+    const errno = (code: string) => Object.assign(new Error(`${code}: refused`), { code });
+    const secretRewrites = (spy: jest.SpyInstance) =>
+      spy.mock.calls.filter(([, to]) => String(to) === secretsPath()).length;
+    const armedWindows = (spy: jest.SpyInstance): Array<[() => void, number]> =>
+      (spy.mock.calls as Array<[() => void, number]>).filter(
+        ([, delay]) => delay === DEFAULT_MESSAGE_SECRET_FLUSH_DEBOUNCE_MS,
+      );
+    const fifty = () => Array.from({ length: 50 }, (_, i) => [`kept${i}`, record(i), Date.now() - 1_000]);
+    const failSecretsReadOnce = () => {
+      const realReadFile = fs.promises.readFile.bind(fs.promises);
+      let left = 1;
+      return jest
+        .spyOn(fs.promises, 'readFile')
+        .mockImplementation((target, options) =>
+          target === secretsPath() && left-- > 0
+            ? Promise.reject(errno('EMFILE'))
+            : realReadFile(target, options as never),
+        );
+    };
+
+    it('opens with an expired entry on a volume that refuses the write, and drops it once the volume takes one', async () => {
+      setupLinkedDir();
+      const expired = record(2, { expiresAtS: Math.floor(Date.now() / 1000) - 60 });
+      writeSecrets([
+        ['fresh', record(1), Date.now()],
+        ['status', expired, Date.now() - 86_460_000],
+      ]);
+      const rename = jest.spyOn(fs.promises, 'rename').mockRejectedValue(errno('ENOSPC'));
+
+      const opened = await load();
+
+      expect(opened.state.creds).toEqual({ me: { id: '628111:1@s.whatsapp.net' }, account: {} });
+      expect(await opened.state.keys.get('message-secret', ['fresh', 'status'])).toEqual({
+        fresh: record(1),
+        status: null,
+      });
+      await drainAuthFolder(dir);
+      expect(logger.warn).toHaveBeenCalledWith(
+        'Failed to persist Baileys message secrets',
+        expect.objectContaining({ error: 'ENOSPC: refused' }),
+      );
+      expect(onDisk().map(([id]) => id)).toEqual(['fresh', 'status']);
+
+      rename.mockRestore();
+      await opened.close();
+      expect(onDisk().map(([id]) => id)).toEqual(['fresh']);
+    });
+
+    it('opens with a legacy file on a read-only directory and migrates it at the next open that can write', async () => {
+      setupLinkedDir();
+      const legacy = path.join(dir, 'message-secret-legacy.json');
+      fs.writeFileSync(legacy, JSON.stringify(record(3), BufferJSON.replacer));
+      fs.chmodSync(dir, 0o555);
+
+      const opened = await load();
+
+      expect(await opened.state.keys.get('message-secret', ['legacy'])).toEqual({ legacy: record(3) });
+      expect(fs.existsSync(legacy)).toBe(true);
+      expect(fs.existsSync(secretsPath())).toBe(false);
+      expect(logger.warn).toHaveBeenCalledWith('Failed to persist Baileys message secrets', expect.anything());
+
+      fs.chmodSync(dir, 0o700);
+      await opened.close();
+      expect(onDisk().map(([id]) => id)).toEqual(['legacy']);
+      expect(fs.existsSync(legacy)).toBe(true);
+      const again = await load();
+      expect(fs.existsSync(legacy)).toBe(false);
+      expect(await again.state.keys.get('message-secret', ['legacy'])).toEqual({ legacy: record(3) });
+      await again.close();
+    });
+
+    it('keeps the legacy files when a full volume refuses the consolidated file, though it would let them go', async () => {
+      setupLinkedDir();
+      const legacy = path.join(dir, 'message-secret-legacy.json');
+      fs.writeFileSync(legacy, JSON.stringify(record(3), BufferJSON.replacer));
+      const rename = jest.spyOn(fs.promises, 'rename').mockRejectedValue(errno('ENOSPC'));
+
+      const opened = await load();
+
+      expect(fs.existsSync(legacy)).toBe(true);
+      expect(fs.existsSync(secretsPath())).toBe(false);
+      expect(await opened.state.keys.get('message-secret', ['legacy'])).toEqual({ legacy: record(3) });
+      rename.mockRestore();
+      await opened.close();
+    });
+
+    it('opens when the folder cannot be listed', async () => {
+      setupLinkedDir();
+      writeSecrets([['fresh', record(1), Date.now()]]);
+      jest.spyOn(fs.promises, 'readdir').mockRejectedValue(errno('EACCES'));
+
+      const opened = await load();
+
+      expect(await opened.state.keys.get('message-secret', ['fresh'])).toEqual({ fresh: record(1) });
+      expect(logger.warn).toHaveBeenCalledWith(
+        'Could not look for legacy Baileys message secret files',
+        expect.objectContaining({ error: 'EACCES: refused' }),
+      );
+      await opened.close();
+    });
+
+    it('opens when every entry expired and the file cannot be removed', async () => {
+      setupLinkedDir();
+      writeSecrets([['old', record(2), Date.now() - 31 * 86_400_000]]);
+      const realRm = fs.promises.rm.bind(fs.promises);
+      jest
+        .spyOn(fs.promises, 'rm')
+        .mockImplementation((target, options) =>
+          String(target) === secretsPath() ? Promise.reject(errno('EROFS')) : realRm(target, options),
+        );
+
+      const opened = await load();
+
+      expect(await opened.state.keys.get('message-secret', ['old'])).toEqual({ old: null });
+      await opened.close();
+      expect(logger.warn).toHaveBeenCalledWith(
+        'Failed to persist Baileys message secrets',
+        expect.objectContaining({ error: 'EROFS: refused' }),
+      );
+    });
+
+    it('still fails the open when creds.json cannot be read (control: only the secrets are optional)', async () => {
+      fs.mkdirSync(path.join(dir, 'creds.json'), { recursive: true });
+      await expect(load()).rejects.toThrow();
+    });
+
+    it('never rewrites a secrets file it could not read (EMFILE on the read and the listing), and the next open reads it whole', async () => {
+      setupLinkedDir();
+      writeSecrets(fifty());
+      failSecretsReadOnce();
+      const readdir = jest.spyOn(fs.promises, 'readdir').mockRejectedValueOnce(errno('EMFILE'));
+
+      const opened = await load();
+      readdir.mockRestore();
+
+      await opened.state.keys.set({ 'message-secret': { fresh: record(99) } });
+      expect(await opened.state.keys.get('message-secret', ['fresh'])).toEqual({ fresh: record(99) });
+      await opened.close();
+      expect(onDisk()).toHaveLength(50);
+
+      const again = await load();
+      expect(Object.values(await again.state.keys.get('message-secret', ['kept0', 'kept49'])).every(Boolean)).toBe(
+        true,
+      );
+      await again.close();
+    });
+
+    it('never rewrites a secrets file it could not read when only the read failed (0.39.x replaced it)', async () => {
+      setupLinkedDir();
+      writeSecrets(fifty());
+      failSecretsReadOnce();
+
+      const opened = await load();
+      await opened.state.keys.set({ 'message-secret': { fresh: record(99) } });
+      await opened.close();
+
+      expect(onDisk()).toHaveLength(50);
+    });
+
+    it('keeps a secrets file it could not read and the legacy files beside it, and migrates them at the next open', async () => {
+      setupLinkedDir();
+      writeSecrets(fifty());
+      const legacy = path.join(dir, 'message-secret-legacy.json');
+      fs.writeFileSync(legacy, JSON.stringify(record(3), BufferJSON.replacer));
+      failSecretsReadOnce();
+
+      const opened = await load();
+
+      expect(await opened.state.keys.get('message-secret', ['legacy'])).toEqual({ legacy: record(3) });
+      await opened.close();
+      expect(onDisk()).toHaveLength(50);
+      expect(fs.existsSync(legacy)).toBe(true);
+
+      const again = await load();
+      expect(fs.existsSync(legacy)).toBe(false);
+      expect(onDisk()).toHaveLength(51);
+      await again.close();
+    });
+
+    it('still replaces a file whose content does not parse (control: only a failed read keeps it)', async () => {
+      setupLinkedDir();
+      fs.writeFileSync(secretsPath(), '{"version":1,"entries":[["a",{"secret":{"type":"Buf');
+      const opened = await load();
+      expect(logger.warn).toHaveBeenCalledWith('Unreadable Baileys message secrets file ignored', {
+        file: secretsPath(),
+      });
+      await opened.state.keys.set({ 'message-secret': { b: record(2) } });
+      await opened.close();
+      expect(onDisk().map(([id]) => id)).toEqual(['b']);
+    });
+
+    it('does not rewrite the file for each message: three secrets 300 ms apart wait for one flush', async () => {
+      const rename = jest.spyOn(fs.promises, 'rename');
+      const timers = jest.spyOn(global, 'setTimeout');
+      const opened = await load();
+      for (let i = 0; i < 3; i++) {
+        await opened.state.keys.set({ 'message-secret': { [`m${i}`]: record(i) } });
+        await new Promise(resolve => setTimeout(resolve, 300));
+      }
+
+      expect(secretRewrites(rename)).toBe(0);
+      const armed = armedWindows(timers);
+      expect(DEFAULT_MESSAGE_SECRET_FLUSH_DEBOUNCE_MS).toBe(15 * 60 * 1000);
+      expect(armed).toHaveLength(1);
+
+      armed[0][0]();
+      await drainAuthFolder(dir);
+      expect(secretRewrites(rename)).toBe(1);
+      expect(onDisk().map(([id]) => id)).toEqual(['m0', 'm1', 'm2']);
+
+      timers.mockClear();
+      await opened.close();
+      expect(armedWindows(timers)).toHaveLength(0);
+      expect(secretRewrites(rename)).toBe(1);
+    });
+
+    it('a slow volume does not queue snapshots: 60 secrets 10 ms apart with 300 ms writes cost one write', async () => {
+      const realRename = fs.promises.rename.bind(fs.promises);
+      const rename = jest.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+        await new Promise(resolve => setTimeout(resolve, 300));
+        return realRename(from, to);
+      });
+      const timers = jest.spyOn(global, 'setTimeout');
+      const opened = await load();
+      for (let i = 0; i < 60; i++) {
+        await opened.state.keys.set({ 'message-secret': { [`b${i}`]: record(i % 251) } });
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      const atBurstEnd = secretRewrites(rename);
+      const armed = armedWindows(timers);
+      if (armed.length > 0) armed[0][0]();
+      await drainAuthFolder(dir);
+      expect(atBurstEnd).toBe(0);
+      expect(secretRewrites(rename)).toBe(1);
+      await opened.close();
+    });
+
+    it('a stop inside the window writes the pending secrets', async () => {
+      const opened = await load();
+      await opened.state.keys.set({ 'message-secret': { a: record(1) } });
+      expect(fs.existsSync(secretsPath())).toBe(false);
+      await opened.close();
+      expect(onDisk().map(([id]) => id)).toEqual(['a']);
+    });
+
+    it('a refused flush is logged once and retried by the next change, not by a timer of its own', async () => {
+      const timers = jest.spyOn(global, 'setTimeout');
+      const opened = await load();
+      await opened.state.keys.set({ 'message-secret': { a: record(1) } });
+      expect(armedWindows(timers)).toHaveLength(1);
+      const rename = jest.spyOn(fs.promises, 'rename').mockRejectedValue(errno('EROFS'));
+      armedWindows(timers)[0][0]();
+      await new Promise(resolve => setImmediate(resolve));
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+      expect(armedWindows(timers)).toHaveLength(1);
+
+      await opened.state.keys.set({ 'message-secret': { b: record(2) } });
+      expect(armedWindows(timers)).toHaveLength(2);
+      rename.mockRestore();
+      await opened.close();
+      expect(onDisk().map(([id]) => id)).toEqual(['a', 'b']);
+    });
+
+    it('two sessions: a change in one store arms and writes only its own file', async () => {
+      const other = `${dir}-b`;
+      fs.mkdirSync(other, { recursive: true });
+      try {
+        const timers = jest.spyOn(global, 'setTimeout');
+        const a = await load();
+        const b = await useAtomicMultiFileAuthState(other, lib, logger);
+        await a.state.keys.set({ 'message-secret': { a1: record(1) } });
+        const armed = armedWindows(timers);
+        expect(armed).toHaveLength(1);
+        armed[0][0]();
+        await drainAuthFolder(dir);
+        expect(fs.existsSync(secretsPath())).toBe(true);
+        expect(fs.existsSync(path.join(other, 'message-secrets.json'))).toBe(false);
+        await Promise.all([a.close(), b.close()]);
+      } finally {
+        fs.rmSync(other, { recursive: true, force: true });
+      }
+    });
+
+    it('a crash inside the window loses only what was not flushed: the file keeps its last complete content', async () => {
+      setupLinkedDir();
+      writeSecrets([['flushed', record(1), Date.now()]]);
+      const opened = await load();
+      await opened.state.keys.set({ 'message-secret': { pending: record(2) } });
+      expect(onDisk().map(([id]) => id)).toEqual(['flushed']);
+      expect(await opened.state.keys.get('message-secret', ['pending'])).toEqual({ pending: record(2) });
+      await opened.close();
+    });
   });
 });
 
