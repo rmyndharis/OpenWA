@@ -86,8 +86,9 @@ main connection stays pointed at the same PostgreSQL database instead of falling
 Existing single-node PostgreSQL deployments (`DATABASE_TYPE=postgres` alone) keep `MAIN_DATABASE_TYPE=sqlite`
 and do not lose their keys on upgrade; when moving an existing SQLite `main.sqlite` install onto
 `MAIN_DATABASE_TYPE=postgres`, run `npm run migrate:main-to-postgres` (or `node --run migrate:main-to-postgres:prod`
-in the container image) before first HA boot to copy `api_keys`, `audit_logs`, `plugin_registry`, and
-`plugin_kv` idempotently.
+in the container image) before any node boots on the PostgreSQL main to copy `api_keys`, `audit_logs`,
+`plugin_registry`, and `plugin_kv` without overwriting rows already present (differences are reported; see
+[11.3](./11-operational-runbooks.md#runbook-migrate-main-database-sqlite-to-postgresql)).
 
 > [!IMPORTANT]
 > **Why Dual-Database?**
@@ -882,7 +883,7 @@ In PostgreSQL HA mode:
 - **Boot hydration ordering:** `PluginLoaderService.onModuleInit` and `EngineFactory.onModuleInit` await `PluginStorageService` hydration before scanning installed packages or registering built-in engines, so a first-boot one-time idempotent import of an existing local `registry.json` into an empty `plugin_registry` table completes before built-in engine rows are written.
 - **Cross-replica consistency and resync:** mutations to wildcard/base and per-session plugin config serialize through PostgreSQL row-locked transactions (`SELECT ... FROM "plugin_registry" WHERE "pluginId" = $1 FOR UPDATE`) so concurrent replicas do not clobber disjoint keys or re-introduce stale values. Replicas broadcast changes over Redis pub/sub (`openwa:plugin-registry:changed`) and run a periodic 15-second resync fallback (`PLUGIN_REGISTRY_RESYNC_INTERVAL_MS` / `plugins.registryResyncIntervalMs`, default `15000` ms) to converge even if a Redis notification was dropped.
 - **Peer uninstall reconciliation:** when a plugin is uninstalled on one replica, remote reconciliation unloads its live runtime on peer pods; on-disk package directories under `PLUGINS_DIR` remain pod-local, so operators retiring a third-party plugin in HA should remove the bundle from peer pods or deploy an image without it so `scanAtBoot()` does not rediscover it on restart.
-- **Migrating from SQLite `main.sqlite`:** run `npm run migrate:main-to-postgres` (source install) or `node --run migrate:main-to-postgres:prod` (container image) to copy `api_keys`, `audit_logs`, `plugin_registry`, and `plugin_kv` idempotently with `ON CONFLICT DO NOTHING` before switching to `MAIN_DATABASE_TYPE=postgres`.
+- **Migrating from SQLite `main.sqlite`:** run `npm run migrate:main-to-postgres` (source install) or `node --run migrate:main-to-postgres:prod` (container image) before any node boots with `MAIN_DATABASE_TYPE=postgres` to copy `api_keys`, `audit_logs`, `plugin_registry`, and `plugin_kv` without overwriting rows already present (differences are reported; see [11.3](./11-operational-runbooks.md#runbook-migrate-main-database-sqlite-to-postgresql)).
 
 ```sql
 CREATE TABLE plugin_registry (

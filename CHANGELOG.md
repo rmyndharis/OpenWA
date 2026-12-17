@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes (behavior changes)
+
+- Main database: `migrate:main-to-postgres` now exits 2 when it keeps a PostgreSQL plugin registry row that differs from the source, and 1 when the source `main.sqlite` does not exist; both exited 0 before.
+
+### Fixed
+
+- Database: `migrate:main-to-postgres` reports plugin registry rows it keeps because PostgreSQL already holds different settings, exits 2 in that case, adds `--replace-plugin <id>`, names an active Default Admin Key present only in PostgreSQL, and fails when the source `main.sqlite` is missing.
+- Database: `migrate:main-to-postgres` also copies plugin storage keys saved in the format used before v0.7.9.
+
 ## [0.39.2] - 2026-12-16
 
 ### Added
