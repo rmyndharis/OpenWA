@@ -3,7 +3,8 @@
     "connectionLost": {
       "title": "Serververbindung unterbrochen",
       "message": "Der Backend-Server ist nicht erreichbar. Bitte prüfe, ob der Server läuft."
-    }
+    },
+    "requestTimeout": "Das Gateway hat nicht rechtzeitig geantwortet. Eine Änderung wurde möglicherweise trotzdem angewendet: prüfe dies, bevor du es erneut versuchst."
   },
   "common": {
     "appName": "OpenWA",
@@ -1325,7 +1326,8 @@
       "importConfirm": "Beim Import werden alle aktuellen Daten durch die Sicherung ERSETZT ({{rows}} Zeilen). Dies kann nicht rückgängig gemacht werden. Fortfahren?",
       "invalidFile": "Diese Datei ist keine gültige OpenWA-Datensicherung.",
       "importTooLarge": "Die Sicherung ist für das Anfragelimit zu groß. Erhöhe BODY_SIZE_LIMIT auf dem Server und versuche es erneut.",
-      "importStopped": "Der Server wurde während des Imports beendet und hat ihn zurückgesetzt, deine Daten sind unverändert. Importiere dieselbe Datei erneut, sobald der Server wieder läuft."
+      "importStopped": "Der Server wurde während des Imports beendet und hat ihn zurückgesetzt, deine Daten sind unverändert. Importiere dieselbe Datei erneut, sobald der Server wieder läuft.",
+      "importUnknown": "Ergebnis des Imports unbekannt"
     },
     "restart": {
       "idleTitle": "Konfiguration gespeichert",

@@ -588,21 +588,46 @@ like any other error, and one answered after sign-out stays silent. Any other `4
 place.) Endpoints are grouped into typed namespaces — `sessionApi`, `webhookApi`,
 `templateApi`, `apiKeyApi`, `auditApi`, `messageApi`, `infraApi`, `pluginsApi`, `statsApi`, ...
 
+Every request has a bound on silence. `request()`, `requestText()` and `requestBlob()` give up when nothing has
+arrived for the route's bound: no response yet, or no further part of its body. The default is 30 s; media
+downloads and sends, plugin installs and the slow session operations (stop, logout, delete, pairing code) get
+120 s; a session start and a restart without its own signal 300 s; the data export and import an hour, the hour
+the gateway gives an export. A response that keeps arriving is never cut. A request given up on rejects with a
+`TimeoutError`, and the error toast says the gateway did not answer in time and that a change may still have been
+applied.
+
+Sends from the Chats composer, the message tester and button replies carry an `Idempotency-Key` minted for each
+composed message. A failed text send gives its text back to the composer together with the key, and an unchanged
+resend reuses it, so the gateway replays the first answer instead of sending again. An edit mints a new key, as
+does an answer that rejects the key (409 `IDEMPOTENCY_OUTCOME_UNKNOWN`, 422 `IDEMPOTENCY_KEY_REUSED`, 400
+`IDEMPOTENCY_KEY_INVALID`). An answer that leaves the outcome open (503, 408, 504, 409
+`IDEMPOTENCY_OUTCOME_UNKNOWN`, or the client's own timeout) is shown as uncertain.
+
+Sign-out sends `DELETE /api/auth/session` and waits at most 5 s, retrying once after a network failure, a 408, a
+429 or a 5xx. A 2xx, 401 or 404 counts as signed out; any other outcome shows a notice on the login page that the
+sign-out did not reach the gateway and the session cookie may still be valid.
+
 ```typescript
 // src/services/api.ts (abridged)
 export const API_BASE_URL = `${(import.meta.env.VITE_API_URL ?? '').replace(/\/+$/, '')}/api`;
 
-async function request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
+async function request<T>(endpoint: string, options: RequestInit & { timeoutMs?: number } = {}): Promise<T> {
   const sentActorId = getActiveApiKeyId(); // non-secret key id, compared when a 401 comes back
-  const response = await fetch(`${API_BASE_URL}${endpoint}`, {
-    ...options,
-    credentials: 'include', // the browser attaches the HttpOnly openwa_session cookie
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Requested-With': 'OpenWA-Dashboard',
-      ...options.headers,
+  const { timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS, signal: callerSignal, ...fetchOptions } = options;
+  const response = await fetchWithin(
+    `${API_BASE_URL}${endpoint}`,
+    {
+      ...fetchOptions,
+      credentials: 'include', // the browser attaches the HttpOnly openwa_session cookie
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'OpenWA-Dashboard',
+        ...fetchOptions.headers,
+      },
     },
-  });
+    callerSignal,
+    timeoutMs, // gives up after timeoutMs of silence
+  );
   if (!response.ok) {
     return handleErrorResponse<T>(response, sentActorId); // throws, or signs out on 401
   }

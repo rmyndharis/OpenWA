@@ -3,7 +3,8 @@
     "connectionLost": {
       "title": "Koneksi Server Terputus",
       "message": "Server backend tidak dapat dijangkau. Pastikan server sedang berjalan."
-    }
+    },
+    "requestTimeout": "Gateway tidak menjawab tepat waktu. Perubahan mungkin tetap telah diterapkan: periksa sebelum mencoba lagi."
   },
   "common": {
     "appName": "OpenWA",
@@ -1325,7 +1326,8 @@
       "importConfirm": "Mengimpor akan MENGGANTI semua data saat ini dengan cadangan ({{rows}} baris). Ini tidak dapat dibatalkan. Lanjutkan?",
       "invalidFile": "Berkas tersebut bukan cadangan data OpenWA yang valid.",
       "importTooLarge": "Cadangan terlalu besar untuk batas permintaan. Tingkatkan BODY_SIZE_LIMIT di server dan coba lagi.",
-      "importStopped": "Server berhenti saat impor berjalan dan membatalkannya, jadi data Anda tidak berubah. Impor berkas yang sama lagi setelah server kembali aktif."
+      "importStopped": "Server berhenti saat impor berjalan dan membatalkannya, jadi data Anda tidak berubah. Impor berkas yang sama lagi setelah server kembali aktif.",
+      "importUnknown": "Hasil impor tidak diketahui"
     },
     "restart": {
       "idleTitle": "Konfigurasi disimpan",

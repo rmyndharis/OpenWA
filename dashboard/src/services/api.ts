@@ -940,19 +940,79 @@ async function handleErrorResponse<T>(response: Response, sentActorId: string | 
 export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 export const LONG_REQUEST_TIMEOUT_MS = 120_000;
 export const DATA_MIGRATION_TIMEOUT_MS = 300_000;
+// The hour the gateway gives an export (EXPORT_MAX_DURATION_MS). A restore answers once, when it has finished, and an
+// export's keepalive spaces can be held by a buffering proxy, so neither is given up on sooner.
+export const DATA_BACKUP_TIMEOUT_MS = 60 * 60_000;
 
-function buildRequestSignal(
-  callerSignal?: AbortSignal | null,
-  timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
-): AbortSignal | undefined {
-  const timeoutSignal =
-    timeoutMs > 0 && typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-      ? AbortSignal.timeout(timeoutMs)
-      : undefined;
-  if (callerSignal && timeoutSignal) {
-    return typeof AbortSignal.any === 'function' ? AbortSignal.any([callerSignal, timeoutSignal]) : callerSignal;
+/** What a request that got no answer in time is rejected with; the toast shows its own text for it. */
+export const REQUEST_TIMEOUT_MESSAGE = 'The gateway did not answer in time';
+
+// fetch(), given up once nothing has arrived for `timeoutMs`: no response yet, or no further piece of its body.
+// A response that keeps arriving is never cut, however long it takes. 0 means no bound.
+async function fetchWithin(
+  url: string,
+  init: RequestInit,
+  callerSignal: AbortSignal | null | undefined,
+  timeoutMs: number,
+): Promise<Response> {
+  if (!(timeoutMs > 0)) return fetch(url, { ...init, signal: callerSignal ?? undefined });
+  const quiet = new AbortController();
+  const timeout = new DOMException(REQUEST_TIMEOUT_MESSAGE, 'TimeoutError');
+  let timedOut = false;
+  // The timer runs only while this waits on the network, so none is left behind when the body ends.
+  const waitFor = async <T>(arrival: Promise<T>): Promise<T> => {
+    const timer = setTimeout(() => {
+      timedOut = true;
+      quiet.abort(timeout);
+    }, timeoutMs);
+    try {
+      return await arrival;
+    } catch (error) {
+      throw timedOut ? timeout : error;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  const leave = () => quiet.abort(callerSignal?.reason);
+  const settled = () => callerSignal?.removeEventListener('abort', leave);
+  if (callerSignal?.aborted) leave();
+  else callerSignal?.addEventListener('abort', leave, { once: true });
+  let response: Response;
+  try {
+    response = await waitFor(fetch(url, { ...init, signal: quiet.signal }));
+  } catch (error) {
+    settled();
+    throw error;
   }
-  return callerSignal ?? timeoutSignal;
+  // Bodiless responses (204/205/304) have nothing left for the caller's abort to stop.
+  if (!response.body) {
+    if (response.status === 204 || response.status === 205 || response.status === 304) settled();
+    return response;
+  }
+  // Keep custom response readers intact when a caller/double overrides json/text/blob directly.
+  if (Object.hasOwn(response, 'json') || Object.hasOwn(response, 'text') || Object.hasOwn(response, 'blob')) {
+    return response;
+  }
+  const reader = response.body.getReader();
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await waitFor(reader.read());
+        if (done) {
+          settled();
+          controller.close();
+        } else controller.enqueue(value);
+      } catch (error) {
+        settled();
+        controller.error(error);
+      }
+    },
+    cancel: reason => {
+      settled();
+      return reader.cancel(reason);
+    },
+  });
+  return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
 }
 
 async function request<T>(endpoint: string, options: RequestInit & { timeoutMs?: number } = {}): Promise<T> {
@@ -968,8 +1028,12 @@ async function request<T>(endpoint: string, options: RequestInit & { timeoutMs?:
     ...fetchOptions.headers,
   };
 
-  const signal = buildRequestSignal(callerSignal, timeoutMs);
-  const response = await fetch(url, { ...fetchOptions, credentials: 'include', headers, signal });
+  const response = await fetchWithin(
+    url,
+    { ...fetchOptions, credentials: 'include', headers },
+    callerSignal,
+    timeoutMs,
+  );
 
   if (!response.ok) {
     return handleErrorResponse<T>(response, sentActorId);
@@ -985,11 +1049,15 @@ async function request<T>(endpoint: string, options: RequestInit & { timeoutMs?:
 /** Like {@link request} but returns the raw response text, e.g. a plugin's HTML config-UI bundle. */
 async function requestText(endpoint: string, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS): Promise<string> {
   const sentActorId = getActiveApiKeyId();
-  const response = await fetch(`${API_BASE_URL}${endpoint}`, {
-    credentials: 'include',
-    headers: { [DASHBOARD_CSRF_HEADER]: DASHBOARD_CSRF_HEADER_VALUE },
-    signal: buildRequestSignal(undefined, timeoutMs),
-  });
+  const response = await fetchWithin(
+    `${API_BASE_URL}${endpoint}`,
+    {
+      credentials: 'include',
+      headers: { [DASHBOARD_CSRF_HEADER]: DASHBOARD_CSRF_HEADER_VALUE },
+    },
+    undefined,
+    timeoutMs,
+  );
 
   if (!response.ok) {
     return handleErrorResponse<string>(response, sentActorId);
@@ -1011,8 +1079,7 @@ async function requestBlob(
     [DASHBOARD_CSRF_HEADER]: DASHBOARD_CSRF_HEADER_VALUE,
   };
 
-  const signal = buildRequestSignal(callerSignal, timeoutMs);
-  const response = await fetch(url, { credentials: 'include', headers, signal });
+  const response = await fetchWithin(url, { credentials: 'include', headers }, callerSignal, timeoutMs);
 
   if (!response.ok) {
     return handleErrorResponse<Blob>(response, sentActorId);
@@ -1093,26 +1160,34 @@ export const authApi = {
     // so a slow Set-Cookie Max-Age=0 response cannot clear the freshly created session cookie on
     // rapid logout-then-relogin.
     await waitWithDeadline(pendingLogout, options?.logoutWaitMs ?? LOGOUT_TIMEOUT_MS);
-    return fetch(`${API_BASE_URL}/auth/session`, {
-      method: 'POST',
-      credentials: 'include',
-      signal: buildRequestSignal(undefined, options?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS),
-      headers: {
-        'Content-Type': 'application/json',
-        'X-API-Key': apiKey,
-        [DASHBOARD_CSRF_HEADER]: DASHBOARD_CSRF_HEADER_VALUE,
+    return fetchWithin(
+      `${API_BASE_URL}/auth/session`,
+      {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-API-Key': apiKey,
+          [DASHBOARD_CSRF_HEADER]: DASHBOARD_CSRF_HEADER_VALUE,
+        },
       },
-    });
+      undefined,
+      options?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
+    );
   },
   getSession: (options?: { timeoutMs?: number }) =>
-    fetch(`${API_BASE_URL}/auth/session`, {
-      method: 'GET',
-      credentials: 'include',
-      signal: buildRequestSignal(undefined, options?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS),
-      headers: {
-        [DASHBOARD_CSRF_HEADER]: DASHBOARD_CSRF_HEADER_VALUE,
+    fetchWithin(
+      `${API_BASE_URL}/auth/session`,
+      {
+        method: 'GET',
+        credentials: 'include',
+        headers: {
+          [DASHBOARD_CSRF_HEADER]: DASHBOARD_CSRF_HEADER_VALUE,
+        },
       },
-    }),
+      undefined,
+      options?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
+    ),
   deleteSession: (options?: { timeoutMs?: number; retryDelayMs?: number }): Promise<DeleteSessionResult> => {
     const timeoutMs = options?.timeoutMs ?? LOGOUT_TIMEOUT_MS;
     const retryDelayMs = options?.retryDelayMs ?? LOGOUT_RETRY_DELAY_MS;
@@ -1754,7 +1829,7 @@ export const infraApi = {
     requestBlob(
       includePluginSecrets ? '/infra/export-data?includePluginSecrets=true' : '/infra/export-data',
       undefined,
-      DATA_MIGRATION_TIMEOUT_MS,
+      DATA_BACKUP_TIMEOUT_MS,
     ),
   // 200 contract includes the orphan-engine reconciliation result (restartRequired / notices /
   // stopped+failed ids). 409 has several causes and the error's `code` distinguishes them:
@@ -1780,7 +1855,7 @@ export const infraApi = {
     }>('/infra/import-data', {
       method: 'POST',
       body: JSON.stringify({ tables, ...options }),
-      timeoutMs: DATA_MIGRATION_TIMEOUT_MS,
+      timeoutMs: DATA_BACKUP_TIMEOUT_MS,
     }),
 };
 

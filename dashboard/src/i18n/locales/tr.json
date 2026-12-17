@@ -3,7 +3,8 @@
     "connectionLost": {
       "title": "Sunucu Bağlantısı Kesildi",
       "message": "Arka uç sunucusuna ulaşılamıyor. Lütfen sunucunun çalışıp çalışmadığını kontrol edin."
-    }
+    },
+    "requestTimeout": "Ağ geçidi zamanında yanıt vermedi. Bir değişiklik yine de uygulanmış olabilir: tekrar denemeden önce kontrol edin."
   },
   "common": {
     "appName": "OpenWA",
@@ -1325,7 +1326,8 @@
       "importConfirm": "İçe aktarma işlemi mevcut tüm verileri yedekle ({{rows}} satır) DEĞİŞTİRECEKTİR. Bu işlem geri alınamaz. Devam edilsin mi?",
       "invalidFile": "Bu dosya geçerli bir OpenWA veri yedeği değil.",
       "importTooLarge": "Yedekleme, istek sınırı için çok büyük. Sunucudaki BODY_SIZE_LIMIT değerini artırın ve tekrar deneyin.",
-      "importStopped": "Sunucu içe aktarma sırasında durdu ve işlemi geri aldı, verileriniz değişmedi. Sunucu yeniden çalıştığında aynı dosyayı tekrar içe aktarın."
+      "importStopped": "Sunucu içe aktarma sırasında durdu ve işlemi geri aldı, verileriniz değişmedi. Sunucu yeniden çalıştığında aynı dosyayı tekrar içe aktarın.",
+      "importUnknown": "İçe aktarma sonucu bilinmiyor"
     },
     "restart": {
       "idleTitle": "Yapılandırma kaydedildi",

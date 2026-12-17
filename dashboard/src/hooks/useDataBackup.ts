@@ -125,6 +125,15 @@ export function useDataBackup(): DataBackup {
       if (!sameKey()) return;
       const status = (err as { status?: number } | null)?.status;
       const code = (err as { code?: string } | null)?.code;
+      // The client stopped waiting, the connection dropped, or a proxy gave up: none of that stops the restore.
+      // Checked before the refusal branches except IMPORT_STOPPED (a 503 with a code), so a rolled-back restore keeps its own message.
+      const unknown =
+        (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'TypeError')) ||
+        ((status === 502 || status === 504) && code === undefined);
+      if (unknown) {
+        toast.warning(t('infrastructure.migration.importUnknown'), t('toast.requestTimeout'));
+        return;
+      }
       if (shouldOfferStopOrphansRetry(status, code, stopOrphans) && err instanceof Error) {
         // The confirm doubles as the refusal display: OK retries with stopOrphans=true, Cancel
         // leaves the engines (and the current data) untouched. A 409 on the retry itself (an

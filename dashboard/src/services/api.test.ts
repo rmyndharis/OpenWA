@@ -242,17 +242,15 @@ test('archived media forwards cancellation through fetch and the response body',
   globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
     requested = String(input);
     options = init;
-    return Promise.resolve({
-      ok: true,
-      blob: () => {
+    const stream = new ReadableStream<Uint8Array>({
+      start(ctrl) {
         reading = true;
-        return new Promise<Blob>((_resolve, reject) => {
-          init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), {
-            once: true,
-          });
+        init?.signal?.addEventListener('abort', () => ctrl.error(new DOMException('Aborted', 'AbortError')), {
+          once: true,
         });
       },
-    } as Response);
+    });
+    return Promise.resolve(new Response(stream, { status: 200 }));
   }) as typeof fetch;
   const bytes = sessionApi.getMessageMediaBlob('s1', '100@c.us', 'WA1', controller.signal);
   await new Promise(resolve => setImmediate(resolve));
@@ -938,147 +936,384 @@ test('authApi.createSession and getSession attach default timeout signals', asyn
   }
 });
 
-test('infraApi.restart does not wrap a caller signal in a 30s timeout and uses DATA_MIGRATION_TIMEOUT_MS without one', async () => {
-  const { infraApi, DATA_MIGRATION_TIMEOUT_MS } = await import('./api.ts');
-  const timeoutCalls: number[] = [];
-  const origTimeout = AbortSignal.timeout;
-  const seenSignals: Array<AbortSignal | null | undefined> = [];
+const enc = new TextEncoder();
+const settle = async () => {
+  for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve));
+};
 
-  AbortSignal.timeout = ((ms: number) => {
-    timeoutCalls.push(ms);
-    return origTimeout.call(AbortSignal, ms);
-  }) as typeof AbortSignal.timeout;
-
-  globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) => {
-    seenSignals.push(init?.signal);
-    return Promise.resolve(
-      new Response(JSON.stringify({ message: 'restarting', restarting: true, estimatedTime: 5 }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      }),
-    );
+function gateway(status = 200) {
+  let body!: ReadableStreamDefaultController<Uint8Array>;
+  let respond!: (response: Response) => void;
+  let seen: AbortSignal | undefined;
+  let requestedPath = '';
+  const stream = new ReadableStream<Uint8Array>({ start: controller => void (body = controller) });
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    requestedPath = String(input).replace(/^.*\/api/, '');
+    seen = init?.signal ?? undefined;
+    if (seen?.aborted) return Promise.reject(seen.reason);
+    return new Promise<Response>((resolve, reject) => {
+      respond = resolve;
+      seen?.addEventListener(
+        'abort',
+        () => {
+          reject(seen!.reason);
+          try {
+            body.error(seen!.reason);
+          } catch {
+            /* already closed */
+          }
+        },
+        { once: true },
+      );
+    });
   }) as typeof fetch;
+  return {
+    answer: () => respond(new Response(stream, { status, headers: { 'Content-Type': 'application/json' } })),
+    push: (text: string) => body.enqueue(enc.encode(text)),
+    end: () => body.close(),
+    die: (error: Error) => body.error(error),
+    signal: () => seen,
+    path: () => requestedPath,
+  };
+}
 
-  try {
-    const controller = new AbortController();
-    await infraApi.restart(['redis'], [], controller.signal);
-    assert.deepEqual(timeoutCalls, [], 'caller-controlled restart must not attach a shorter AbortSignal.timeout');
-    assert.equal(seenSignals[0], controller.signal);
+const outcome = <T>(promise: Promise<T>) => {
+  const state: { done: boolean; error?: Error; value?: T } = { done: false };
+  promise.then(
+    value => Object.assign(state, { done: true, value }),
+    (error: Error) => Object.assign(state, { done: true, error }),
+  );
+  return state;
+};
 
-    await infraApi.restart(['redis'], []);
-    assert.deepEqual(timeoutCalls, [DATA_MIGRATION_TIMEOUT_MS]);
-  } finally {
-    AbortSignal.timeout = origTimeout;
-  }
+test('infraApi.restart does not bound a caller signal and uses DATA_MIGRATION_TIMEOUT_MS without one', async t => {
+  const { infraApi, DATA_MIGRATION_TIMEOUT_MS, REQUEST_TIMEOUT_MESSAGE } = await import('./api.ts');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+
+  const controller = new AbortController();
+  const gw1 = gateway();
+  const controlled = outcome(infraApi.restart(['redis'], [], controller.signal));
+  await settle();
+  assert.equal(gw1.signal(), controller.signal);
+  t.mock.timers.tick(24 * 60 * 60_000);
+  await settle();
+  assert.equal(controlled.done, false, 'caller-controlled restart must not attach a silence timer');
+  controller.abort(new DOMException('Stopped by caller', 'AbortError'));
+  await settle();
+  assert.equal(controlled.error?.name, 'AbortError');
+
+  const gw2 = gateway();
+  const timed = outcome(infraApi.restart(['redis'], []));
+  await settle();
+  t.mock.timers.tick(DATA_MIGRATION_TIMEOUT_MS - 1);
+  await settle();
+  assert.equal(timed.done, false);
+  t.mock.timers.tick(1);
+  await settle();
+  assert.equal(timed.error?.name, 'TimeoutError');
+  assert.equal(timed.error?.message, REQUEST_TIMEOUT_MESSAGE);
+  assert.equal(gw2.signal()?.aborted, true);
 });
 
-test('long-running plugin and media endpoints use LONG_REQUEST_TIMEOUT_MS', async () => {
-  const { messageApi, LONG_REQUEST_TIMEOUT_MS, DEFAULT_REQUEST_TIMEOUT_MS } = await import('./api.ts');
+test('long-running plugin and media endpoints use LONG_REQUEST_TIMEOUT_MS', async t => {
+  const { messageApi, LONG_REQUEST_TIMEOUT_MS, DEFAULT_REQUEST_TIMEOUT_MS, REQUEST_TIMEOUT_MESSAGE } =
+    await import('./api.ts');
   assert.equal(LONG_REQUEST_TIMEOUT_MS, 120_000);
   assert.ok(LONG_REQUEST_TIMEOUT_MS > DEFAULT_REQUEST_TIMEOUT_MS);
 
-  const recorded: Array<{ path: string; timeoutMs: number | undefined }> = [];
-  const origTimeout = AbortSignal.timeout;
-  let lastTimeoutMs: number | undefined;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
 
-  AbortSignal.timeout = ((ms: number) => {
-    lastTimeoutMs = ms;
-    return origTimeout.call(AbortSignal, ms);
-  }) as typeof AbortSignal.timeout;
+  const cases: Array<[string, () => Promise<unknown>]> = [
+    ['/plugins/install-url', () => pluginsApi.installFromUrl('https://example.com/plugin.zip')],
+    ['/plugins/p1/update', () => pluginsApi.updateFromUrl('p1', 'https://example.com/plugin-v2.zip')],
+    ['/plugins/catalog', () => pluginsApi.catalog()],
+    [
+      '/sessions/s1/messages/send-image',
+      () => messageApi.sendMedia('s1', '100@c.us', 'image', { url: 'https://example.com/a.jpg' }),
+    ],
+    [
+      '/sessions/s1/messages/send-sticker',
+      () => messageApi.sendSticker('s1', '100@c.us', { url: 'https://example.com/s.webp' }),
+    ],
+    ['/sessions/s1/status/send-image', () => sessionApi.postImageStatus('s1', { url: 'https://example.com/st.jpg' })],
+  ];
 
-  globalThis.fetch = ((input: RequestInfo | URL) => {
-    const path = String(input).replace(/^.*\/api/, '');
-    recorded.push({ path, timeoutMs: lastTimeoutMs });
-    lastTimeoutMs = undefined;
-    return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
-  }) as typeof fetch;
-
-  try {
-    await pluginsApi.installFromUrl('https://example.com/plugin.zip');
-    await pluginsApi.updateFromUrl('p1', 'https://example.com/plugin-v2.zip');
-    await pluginsApi.catalog();
-    await messageApi.sendMedia('s1', '100@c.us', 'image', { url: 'https://example.com/a.jpg' });
-    await messageApi.sendSticker('s1', '100@c.us', { url: 'https://example.com/s.webp' });
-    await sessionApi.postImageStatus('s1', { url: 'https://example.com/st.jpg' });
-
-    assert.deepEqual(recorded, [
-      { path: '/plugins/install-url', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
-      { path: '/plugins/p1/update', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
-      { path: '/plugins/catalog', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
-      { path: '/sessions/s1/messages/send-image', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
-      { path: '/sessions/s1/messages/send-sticker', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
-      { path: '/sessions/s1/status/send-image', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
-    ]);
-  } finally {
-    AbortSignal.timeout = origTimeout;
+  for (const [expectedPath, invoke] of cases) {
+    const gw = gateway();
+    const res = outcome(invoke());
+    await settle();
+    assert.equal(gw.path(), expectedPath);
+    t.mock.timers.tick(LONG_REQUEST_TIMEOUT_MS - 1);
+    await settle();
+    assert.equal(res.done, false, `${expectedPath} timed out early`);
+    t.mock.timers.tick(1);
+    await settle();
+    assert.equal(res.error?.name, 'TimeoutError', expectedPath);
+    assert.equal(res.error?.message, REQUEST_TIMEOUT_MESSAGE, expectedPath);
+    assert.equal(gw.signal()?.aborted, true, expectedPath);
   }
 });
 
-test('slow session, media blob, bulk send, and plugin lifecycle endpoints pass their configured timeouts', async () => {
-  const { messageApi, DATA_MIGRATION_TIMEOUT_MS, LONG_REQUEST_TIMEOUT_MS, DEFAULT_REQUEST_TIMEOUT_MS } =
-    await import('./api.ts');
+test('slow session, media blob, bulk send, backup, and plugin lifecycle endpoints enforce their silence bounds', async t => {
+  const {
+    contactApi,
+    infraApi,
+    messageApi,
+    DATA_BACKUP_TIMEOUT_MS,
+    DATA_MIGRATION_TIMEOUT_MS,
+    LONG_REQUEST_TIMEOUT_MS,
+    DEFAULT_REQUEST_TIMEOUT_MS,
+    REQUEST_TIMEOUT_MESSAGE,
+  } = await import('./api.ts');
+  assert.equal(DATA_BACKUP_TIMEOUT_MS, 60 * 60_000);
 
-  const recorded: Array<{ path: string; timeoutMs: number | undefined }> = [];
-  const origTimeout = AbortSignal.timeout;
-  let lastTimeoutMs: number | undefined;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
 
-  AbortSignal.timeout = ((ms: number) => {
-    lastTimeoutMs = ms;
-    return origTimeout.call(AbortSignal, ms);
-  }) as typeof AbortSignal.timeout;
+  const cases: Array<[string, number, () => Promise<unknown>]> = [
+    ['/sessions/s1/start', DATA_MIGRATION_TIMEOUT_MS, () => sessionApi.start('s1')],
+    ['/sessions/s1/start?relink=true', DATA_MIGRATION_TIMEOUT_MS, () => sessionApi.start('s1', { relink: true })],
+    ['/sessions/s1/stop', LONG_REQUEST_TIMEOUT_MS, () => sessionApi.stop('s1')],
+    [
+      '/sessions/s1/contacts/profile-pictures?ids=100%40c.us',
+      LONG_REQUEST_TIMEOUT_MS,
+      () => contactApi.profilePictures('s1', ['100@c.us']),
+    ],
+    ['/sessions/s1/pairing-code', LONG_REQUEST_TIMEOUT_MS, () => sessionApi.requestPairingCode('s1', '628123456789')],
+    [
+      '/sessions/s1/groups/g1%40g.us/picture',
+      LONG_REQUEST_TIMEOUT_MS,
+      () => sessionApi.setGroupPicture('s1', 'g1@g.us', 'AA==', 'image/png'),
+    ],
+    ['/sessions/s1', LONG_REQUEST_TIMEOUT_MS, () => sessionApi.delete('s1')],
+    ['/sessions/s1/logout', LONG_REQUEST_TIMEOUT_MS, () => sessionApi.logout('s1')],
+    ['/sessions/s1/force-kill', LONG_REQUEST_TIMEOUT_MS, () => sessionApi.forceKill('s1')],
+    [
+      '/sessions/s1/messages/100%40c.us/history?limit=50',
+      DEFAULT_REQUEST_TIMEOUT_MS,
+      () => sessionApi.getChatHistory('s1', '100@c.us', 50, false),
+    ],
+    [
+      '/sessions/s1/messages/100%40c.us/history?limit=50&includeMedia=true',
+      LONG_REQUEST_TIMEOUT_MS,
+      () => sessionApi.getChatHistory('s1', '100@c.us', 50, true),
+    ],
+    [
+      '/sessions/s1/messages/100%40c.us/WA1/media',
+      LONG_REQUEST_TIMEOUT_MS,
+      () => sessionApi.getMessageMediaBlob('s1', '100@c.us', 'WA1'),
+    ],
+    ['/sessions/s1/status/ST1/media', LONG_REQUEST_TIMEOUT_MS, () => sessionApi.getStatusMediaBlob('s1', 'ST1')],
+    [
+      '/sessions/s1/messages/send-bulk',
+      LONG_REQUEST_TIMEOUT_MS,
+      () => messageApi.sendBulk('s1', { messages: [{ chatId: '100@c.us', type: 'text', content: { text: 'hi' } }] }),
+    ],
+    [
+      '/plugins/install',
+      LONG_REQUEST_TIMEOUT_MS,
+      () => pluginsApi.install(new File(['zip'], 'plugin.zip', { type: 'application/zip' })),
+    ],
+    ['/plugins/p1/enable', LONG_REQUEST_TIMEOUT_MS, () => pluginsApi.enable('p1')],
+    ['/plugins/p1/disable', LONG_REQUEST_TIMEOUT_MS, () => pluginsApi.disable('p1')],
+    ['/plugins/p1', LONG_REQUEST_TIMEOUT_MS, () => pluginsApi.uninstall('p1')],
+    ['/infra/export-data', DATA_BACKUP_TIMEOUT_MS, () => infraApi.exportData()],
+    ['/infra/import-data', DATA_BACKUP_TIMEOUT_MS, () => infraApi.importData({})],
+  ];
 
-  globalThis.fetch = ((input: RequestInfo | URL) => {
-    const path = String(input).replace(/^.*\/api/, '');
-    recorded.push({ path, timeoutMs: lastTimeoutMs });
-    lastTimeoutMs = undefined;
-    return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
-  }) as typeof fetch;
-
-  try {
-    const { contactApi } = await import('./api.ts');
-    await sessionApi.start('s1');
-    await sessionApi.start('s1', { relink: true });
-    await sessionApi.stop('s1');
-    await contactApi.profilePictures('s1', ['100@c.us']);
-    await sessionApi.requestPairingCode('s1', '628123456789');
-    await sessionApi.setGroupPicture('s1', 'g1@g.us', 'AA==', 'image/png');
-    await sessionApi.delete('s1');
-    await sessionApi.logout('s1');
-    await sessionApi.forceKill('s1');
-    await sessionApi.getChatHistory('s1', '100@c.us', 50, false);
-    await sessionApi.getChatHistory('s1', '100@c.us', 50, true);
-    await sessionApi.getMessageMediaBlob('s1', '100@c.us', 'WA1');
-    await sessionApi.getStatusMediaBlob('s1', 'ST1');
-    await messageApi.sendBulk('s1', { messages: [{ chatId: '100@c.us', type: 'text', content: { text: 'hi' } }] });
-    await pluginsApi.install(new File(['zip'], 'plugin.zip', { type: 'application/zip' }));
-    await pluginsApi.enable('p1');
-    await pluginsApi.disable('p1');
-    await pluginsApi.uninstall('p1');
-
-    assert.deepEqual(recorded, [
-      { path: '/sessions/s1/start', timeoutMs: DATA_MIGRATION_TIMEOUT_MS },
-      { path: '/sessions/s1/start?relink=true', timeoutMs: DATA_MIGRATION_TIMEOUT_MS },
-      { path: '/sessions/s1/stop', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
-      { path: '/sessions/s1/contacts/profile-pictures?ids=100%40c.us', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
-      { path: '/sessions/s1/pairing-code', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
-      { path: '/sessions/s1/groups/g1%40g.us/picture', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
-      { path: '/sessions/s1', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
-      { path: '/sessions/s1/logout', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
-      { path: '/sessions/s1/force-kill', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
-      { path: '/sessions/s1/messages/100%40c.us/history?limit=50', timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS },
-      {
-        path: '/sessions/s1/messages/100%40c.us/history?limit=50&includeMedia=true',
-        timeoutMs: LONG_REQUEST_TIMEOUT_MS,
-      },
-      { path: '/sessions/s1/messages/100%40c.us/WA1/media', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
-      { path: '/sessions/s1/status/ST1/media', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
-      { path: '/sessions/s1/messages/send-bulk', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
-      { path: '/plugins/install', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
-      { path: '/plugins/p1/enable', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
-      { path: '/plugins/p1/disable', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
-      { path: '/plugins/p1', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
-    ]);
-  } finally {
-    AbortSignal.timeout = origTimeout;
+  for (const [expectedPath, boundMs, invoke] of cases) {
+    const gw = gateway();
+    const res = outcome(invoke());
+    await settle();
+    assert.equal(gw.path(), expectedPath);
+    t.mock.timers.tick(boundMs - 1);
+    await settle();
+    assert.equal(res.done, false, `${expectedPath} timed out early`);
+    t.mock.timers.tick(1);
+    await settle();
+    assert.equal(res.error?.name, 'TimeoutError', expectedPath);
+    assert.equal(res.error?.message, REQUEST_TIMEOUT_MESSAGE, expectedPath);
+    assert.equal(gw.signal()?.aborted, true, expectedPath);
   }
+});
+
+test('a response that keeps arriving is never cut by the request bound', async t => {
+  const { infraApi } = await import('./api.ts');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const tail =
+    '{"exportedAt":"2026-12-16T00:00:00.000Z","tables":{},"counts":{},"skippedTables":[],"omittedInlineMedia":{"messages":0,"messageBatches":0}}';
+
+  const gwExport = gateway();
+  const exportRes = outcome(infraApi.exportData());
+  await settle();
+  gwExport.answer();
+  for (let i = 0; i < 43; i++) {
+    t.mock.timers.tick(20_000);
+    gwExport.push(' ');
+    await settle();
+    assert.equal(exportRes.done, false, `export still open after ${(i + 1) * 20} s`);
+  }
+  gwExport.push(tail);
+  gwExport.end();
+  await settle();
+  assert.equal(exportRes.error, undefined);
+  assert.equal(await exportRes.value?.text(), ' '.repeat(43) + tail);
+
+  const gwMedia = gateway();
+  const mediaRes = outcome(sessionApi.getMessageMediaBlob('s1', 'c1@c.us', 'm1'));
+  await settle();
+  gwMedia.answer();
+  for (let i = 0; i < 20; i++) {
+    t.mock.timers.tick(10_000);
+    gwMedia.push('x');
+    await settle();
+    assert.equal(mediaRes.done, false, `media download still open after ${(i + 1) * 10} s`);
+  }
+  gwMedia.push(tail);
+  gwMedia.end();
+  await settle();
+  assert.equal(mediaRes.error, undefined);
+  assert.equal(await mediaRes.value?.text(), 'x'.repeat(20) + tail);
+
+  const gwJson = gateway();
+  const jsonRes = outcome(sessionApi.getChatMessages('s1', 'c1@c.us'));
+  await settle();
+  gwJson.answer();
+  for (let i = 0; i < 12; i++) {
+    t.mock.timers.tick(5_000);
+    gwJson.push(' ');
+    await settle();
+    assert.equal(jsonRes.done, false, `JSON response still open after ${(i + 1) * 5} s`);
+  }
+  gwJson.push('{"messages":[],"hasMore":false}');
+  gwJson.end();
+  await settle();
+  assert.equal(jsonRes.error, undefined);
+  assert.deepEqual(jsonRes.value, { messages: [], hasMore: false });
+});
+
+test('silence-bounded fetch handles fast completion, stalled bodies, network drops, proxy delays, and caller aborts', async t => {
+  const { infraApi, messageApi, DATA_BACKUP_TIMEOUT_MS, DEFAULT_REQUEST_TIMEOUT_MS, REQUEST_TIMEOUT_MESSAGE } =
+    await import('./api.ts');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+
+  // 1. Fast request completes and leaves no active timer behind.
+  const gwFast = gateway();
+  const fastRes = outcome(sessionApi.get('s1'));
+  await settle();
+  gwFast.answer();
+  gwFast.push('{"id":"s1"}');
+  gwFast.end();
+  await settle();
+  t.mock.timers.tick(24 * 60 * 60_000);
+  await settle();
+  assert.deepEqual(fastRes.value, { id: 's1' });
+
+  // 2. Slow first byte rejects at DEFAULT_REQUEST_TIMEOUT_MS with fixed message and aborts fetch.
+  const gwFirstByte = gateway();
+  const slowHead = outcome(messageApi.getBatchStatus('s1', 'b1'));
+  await settle();
+  t.mock.timers.tick(DEFAULT_REQUEST_TIMEOUT_MS - 1);
+  await settle();
+  assert.equal(slowHead.done, false);
+  t.mock.timers.tick(1);
+  await settle();
+  assert.equal(slowHead.error?.name, 'TimeoutError');
+  assert.equal(slowHead.error?.message, REQUEST_TIMEOUT_MESSAGE);
+  assert.equal(gwFirstByte.signal()?.aborted, true);
+
+  // 3. Stalled stream after initial bytes rejects once silence hits the bound.
+  const gwStalled = gateway();
+  const stalled = outcome(infraApi.exportData());
+  await settle();
+  gwStalled.answer();
+  gwStalled.push(' ');
+  await settle();
+  t.mock.timers.tick(DATA_BACKUP_TIMEOUT_MS - 1);
+  await settle();
+  assert.equal(stalled.done, false);
+  t.mock.timers.tick(1);
+  await settle();
+  assert.equal(stalled.error?.name, 'TimeoutError');
+  assert.equal(stalled.error?.message, REQUEST_TIMEOUT_MESSAGE);
+  assert.equal(gwStalled.signal()?.aborted, true);
+
+  // 4. Server dies mid-stream: network TypeError is forwarded, not masked as TimeoutError.
+  const gwDie = gateway();
+  const died = outcome(infraApi.exportData());
+  await settle();
+  gwDie.answer();
+  gwDie.push(' ');
+  await settle();
+  gwDie.die(new TypeError('network error'));
+  await settle();
+  assert.equal(died.error?.name, 'TypeError');
+  assert.equal(died.error?.message, 'network error');
+
+  // 5. Caller abort pre-aborted and mid-stream, plus 204 no-body and stream cancel cleanup.
+  const preAborted = new AbortController();
+  preAborted.abort(new DOMException('Already cancelled', 'AbortError'));
+  const gwPre = gateway();
+  const preRes = outcome(sessionApi.getMessageMediaBlob('s1', 'c1@c.us', 'm1', preAborted.signal));
+  await settle();
+  assert.equal(gwPre.signal()?.aborted, true);
+  assert.equal(preRes.error?.name, 'AbortError');
+
+  const midAbort = new AbortController();
+  const gwMid = gateway();
+  const midRes = outcome(sessionApi.getMessageMediaBlob('s1', 'c1@c.us', 'm1', midAbort.signal));
+  await settle();
+  gwMid.answer();
+  gwMid.push('x');
+  await settle();
+  midAbort.abort(new DOMException('User left', 'AbortError'));
+  await settle();
+  assert.equal(gwMid.signal()?.aborted, true);
+  assert.equal(midRes.error?.name, 'AbortError');
+
+  // 204 No Content response (no body) settles without retaining caller signal listeners.
+  const noBodySignal = new AbortController();
+  let removed = 0;
+  const origRemove = noBodySignal.signal.removeEventListener.bind(noBodySignal.signal);
+  noBodySignal.signal.removeEventListener = ((...args: Parameters<AbortSignal['removeEventListener']>) => {
+    removed++;
+    return origRemove(...args);
+  }) as AbortSignal['removeEventListener'];
+  globalThis.fetch = (() => Promise.resolve(new Response(null, { status: 204 }))) as typeof fetch;
+  await infraApi.healthCheck(noBodySignal.signal);
+  assert.equal(removed, 1);
+
+  // Stream cancel on auth Response forwards cancellation cleanly.
+  const { authApi } = await import('./api.ts');
+  const gwCancel = gateway();
+  const authResPromise = authApi.getSession();
+  await settle();
+  gwCancel.answer();
+  const authRes = await authResPromise;
+  await authRes.body?.cancel('done');
+
+  // 6. Error response preserves status and machine code through the body wrapper.
+  const gwErr = gateway(409);
+  const errRes = outcome(infraApi.exportData());
+  await settle();
+  gwErr.answer();
+  gwErr.push(JSON.stringify({ message: 'Export already running', code: 'EXPORT_IN_PROGRESS' }));
+  gwErr.end();
+  await settle();
+  const typedErr = errRes.error as (Error & { status?: number; code?: string }) | undefined;
+  assert.equal(typedErr?.status, 409);
+  assert.equal(typedErr?.code, 'EXPORT_IN_PROGRESS');
+
+  // 7. Buffering proxy holds keepalives for 20 minutes, then delivers the export whole.
+  const gwProxy = gateway();
+  const proxyRes = outcome(infraApi.exportData());
+  await settle();
+  gwProxy.answer();
+  t.mock.timers.tick(20 * 60_000);
+  await settle();
+  assert.equal(proxyRes.done, false);
+  const tail = '{"exportedAt":"2026-12-16T00:00:00.000Z","tables":{}}';
+  gwProxy.push(tail);
+  gwProxy.end();
+  await settle();
+  assert.equal(await proxyRes.value?.text(), tail);
 });
