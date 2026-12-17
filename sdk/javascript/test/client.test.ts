@@ -1424,7 +1424,7 @@ describe('OpenWAClient', () => {
     expect(collErr.cause.response.headers.get('location')).toBe('https://proxy.internal:8080/p');
   });
 
-  it('redacts scheme-less, protocol-relative, multi-slash, WHATWG, sub-delims, and linear rawUrl cases', () => {
+  it('redacts scheme-less, protocol-relative, multi-slash, WHATWG, sub-delims, and repeated rawUrl cases', () => {
     for (const [input, expected] of [
       ['err ://user:SECRET@host/a?token=1', 'err ://host/a'],
       ['err 123://user:SECRET@host/a?token=1', 'err 123://host/a'],
@@ -1471,7 +1471,7 @@ describe('OpenWAClient', () => {
       expect(redactUrl(raw), raw).toBe(expected);
     }
 
-    // Repeated scheme-less delimiter rawUrl finishes in linear time and strips trailing query.
+    // Repeated scheme-less delimiter rawUrl strips trailing query (step-count scaling is checked in redaction-vectors.test.ts).
     const repeated = '/a(1)'.repeat(4000) + '?token=SECRET';
     const gotRep = redactMessageUrls(repeated, '/a(1)');
     expect(gotRep).not.toContain('SECRET');

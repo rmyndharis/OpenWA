@@ -726,23 +726,183 @@ class HttpExecutor
         return $out . substr($message, $pos);
     }
 
-    /**
-     * @return array{0: int, 1: int, 2: bool}|null
-     */
-    private static function findNextUrlSep(string $s, int $from, int $floor): ?array
+    private const MAX_REDACTION_UNITS = 65536;
+
+    private static function capRedactionInput(string $s): string
     {
         $len = strlen($s);
+        if ($len <= self::MAX_REDACTION_UNITS) {
+            return $s;
+        }
+        $cut = 0;
+        for ($i = self::MAX_REDACTION_UNITS - 1; $i >= 0; $i--) {
+            if (self::isHardUrlDelimiter($s[$i])) {
+                $cut = $i + 1;
+                break;
+            }
+        }
+        return substr($s, 0, $cut) . ' [truncated ' . ($len - $cut) . ' bytes]';
+    }
+
+    /**
+     * @param array{
+     *     s: string,
+     *     len: int,
+     *     sepFrom: int,
+     *     sepAt: int,
+     *     runFrom: int,
+     *     runEnd: int,
+     *     atBelow: array<int, int>,
+     *     parenTo: array<int, int>,
+     *     steps: int
+     * } $sc
+     */
+    private static function scanSchemeSep(array &$sc, int $from): int
+    {
+        if ($from >= $sc['len']) {
+            return -1;
+        }
+        if ($sc['sepFrom'] >= 0 && $from >= $sc['sepFrom'] && ($sc['sepAt'] < 0 || $from <= $sc['sepAt'])) {
+            $sc['steps']++;
+            return $sc['sepAt'];
+        }
+        $pos = strpos($sc['s'], '://', $from);
+        $sc['sepFrom'] = $from;
+        if ($pos === false) {
+            $sc['sepAt'] = -1;
+            $sc['steps'] += $sc['len'] - $from;
+            return -1;
+        }
+        $sc['sepAt'] = $pos;
+        $sc['steps'] += $pos - $from + 3;
+        return $pos;
+    }
+
+    /**
+     * Assumes parenDepth === 0 at entry: redactMessageUrls calls this once per token before updating parenDepth.
+     *
+     * @param array{
+     *     s: string,
+     *     len: int,
+     *     sepFrom: int,
+     *     sepAt: int,
+     *     runFrom: int,
+     *     runEnd: int,
+     *     atBelow: array<int, int>,
+     *     parenTo: array<int, int>,
+     *     steps: int
+     * } $sc
+     */
+    private static function scanAuthorityLastAt(array &$sc, int $from, string $openWrapper): int
+    {
+        if ($from < $sc['runFrom'] || $from >= $sc['runEnd']) {
+            $s = $sc['s'];
+            $len = $sc['len'];
+            $runFrom = $from;
+            $k = $from;
+            while ($k < $len) {
+                if ($s[$k] === ':' && $k + 2 < $len && $s[$k + 1] === '/' && $s[$k + 2] === '/') {
+                    $k += 3;
+                    $sc['steps']++;
+                    continue;
+                }
+                $c = $s[$k];
+                if (self::isHardUrlDelimiter($c) || $c === '/' || $c === '?' || $c === '#') {
+                    break;
+                }
+                $sc['steps']++;
+                $k++;
+            }
+            $runEnd = $k;
+            $runLen = $runEnd - $runFrom;
+            $atBelow = array_fill(0, $runLen + 1, -1);
+            $parenTo = array_fill(0, $runLen + 1, $runEnd);
+            $lastAt = -1;
+            $i = $runFrom;
+            while ($i < $runEnd) {
+                $sc['steps']++;
+                if ($s[$i] === ':' && $i + 2 < $len && $s[$i + 1] === '/' && $s[$i + 2] === '/') {
+                    $idx = $i - $runFrom;
+                    $atBelow[$idx + 1] = $lastAt;
+                    $atBelow[$idx + 2] = $lastAt;
+                    $atBelow[$idx + 3] = $lastAt;
+                    $i += 3;
+                    continue;
+                }
+                if ($s[$i] === '@') {
+                    $lastAt = $i;
+                }
+                $atBelow[$i - $runFrom + 1] = $lastAt;
+                $i++;
+            }
+            for ($idx = $runLen - 1; $idx >= 0; $idx--) {
+                $sc['steps']++;
+                $c = $s[$runFrom + $idx];
+                if ($c === ')') {
+                    $parenTo[$idx] = $runFrom + $idx;
+                } elseif ($c === '(') {
+                    $m = $parenTo[$idx + 1];
+                    $parenTo[$idx] = $m >= $runEnd ? $runEnd : $parenTo[$m + 1 - $runFrom];
+                } else {
+                    $parenTo[$idx] = $parenTo[$idx + 1];
+                }
+            }
+            $sc['runFrom'] = $runFrom;
+            $sc['runEnd'] = $runEnd;
+            $sc['atBelow'] = $atBelow;
+            $sc['parenTo'] = $parenTo;
+        } else {
+            $sc['steps']++;
+        }
+
+        $stop = $sc['runEnd'];
+        if ($openWrapper === '(') {
+            $stop = $sc['parenTo'][$from - $sc['runFrom']];
+        } elseif ($openWrapper === '\'') {
+            for ($k = $from; $k < $sc['runEnd']; $k++) {
+                $sc['steps']++;
+                if ($sc['s'][$k] === '\'') {
+                    $stop = $k;
+                    break;
+                }
+            }
+        }
+        $lastAt = $sc['atBelow'][$stop - $sc['runFrom']];
+        return $lastAt < $from ? -1 : $lastAt;
+    }
+
+    /**
+     * @param array{
+     *     s: string,
+     *     len: int,
+     *     sepFrom: int,
+     *     sepAt: int,
+     *     runFrom: int,
+     *     runEnd: int,
+     *     atBelow: array<int, int>,
+     *     parenTo: array<int, int>,
+     *     steps: int
+     * } $sc
+     * @return array{0: int, 1: int, 2: bool}|null
+     */
+    private static function findNextUrlSep(array &$sc, int $from, int $floor): ?array
+    {
+        $s = $sc['s'];
+        $len = $sc['len'];
         if ($from >= $len) {
             return null;
         }
-        $schemeSep = strpos($s, '://', $from);
-        $limit = $schemeSep !== false ? $schemeSep : $len;
+        $schemeSep = self::scanSchemeSep($sc, $from);
+        $limit = $schemeSep >= 0 ? $schemeSep : $len;
         $search = $from;
         while ($search < $limit) {
+            $sc['steps']++;
             $j = strpos($s, '//', $search);
             if ($j === false || $j >= $limit) {
+                $sc['steps'] += $limit - $search;
                 break;
             }
+            $sc['steps'] += $j - $search + 2;
             $validBoundary = $j === 0
                 || ($s[$j - 1] !== ':'
                     && $s[$j - 1] !== '/'
@@ -750,6 +910,7 @@ class HttpExecutor
             if ($validBoundary) {
                 $k = $j + 2;
                 while ($k < $len && $s[$k] === '/') {
+                    $sc['steps']++;
                     $k++;
                 }
                 if ($k < $len && !self::isHardUrlDelimiter($s[$k])) {
@@ -758,72 +919,65 @@ class HttpExecutor
             }
             $search = $j + 2;
         }
-        if ($schemeSep !== false) {
+        if ($schemeSep >= 0) {
             return [$schemeSep, 3, false];
         }
         return null;
     }
 
-    private static function findAuthorityLastAt(string $s, int $from, string $openWrapper, int $parenDepth): int
-    {
-        $lastAt = -1;
-        $depth = $parenDepth;
-        $len = strlen($s);
-        for ($k = $from; $k < $len; $k++) {
-            if ($s[$k] === ':' && $k + 2 < $len && $s[$k + 1] === '/' && $s[$k + 2] === '/') {
-                $k += 2;
-                continue;
-            }
-            $c = $s[$k];
-            if (self::isHardUrlDelimiter($c) || $c === '/' || $c === '?' || $c === '#') {
-                break;
-            }
-            if ($c === '\'' && $openWrapper === '\'') {
-                break;
-            }
-            if ($openWrapper === '(') {
-                if ($c === '(') {
-                    $depth++;
-                } elseif ($c === ')') {
-                    if ($depth === 0) {
-                        break;
-                    }
-                    $depth--;
-                }
-            }
-            if ($c === '@') {
-                $lastAt = $k;
-            }
-        }
-        return $lastAt;
-    }
-
     private static function redactMessageUrls(string $message, string $rawUrl): string
     {
+        [$out] = self::redactMessageUrlsCounted($message, $rawUrl);
+        return $out;
+    }
+
+    /**
+     * @return array{0: string, 1: int}
+     */
+    private static function redactMessageUrlsCounted(string $message, string $rawUrl): array
+    {
+        if ($message === '') {
+            return [$message, 0];
+        }
+        $message = self::capRedactionInput($message);
         if ($rawUrl !== '') {
             $cleanRaw = self::redactUrl($rawUrl);
             if ($cleanRaw !== $rawUrl || self::hasUrlDelimiter($rawUrl)) {
                 $message = self::replaceRawUrl($message, $rawUrl, $cleanRaw);
             }
         }
-        $match = self::findNextUrlSep($message, 0, 0);
+        $len = strlen($message);
+        $sc = [
+            's' => $message,
+            'len' => $len,
+            'sepFrom' => -1,
+            'sepAt' => -1,
+            'runFrom' => -1,
+            'runEnd' => -1,
+            'atBelow' => [],
+            'parenTo' => [],
+            'steps' => 0,
+        ];
+        $match = self::findNextUrlSep($sc, 0, 0);
         if ($match === null) {
-            return $message;
+            return [$message, $sc['steps']];
         }
         $emitted = 0;
         $floor = 0;
         $out = '';
-        $len = strlen($message);
         while ($match !== null) {
+            $sc['steps']++;
             [$sep, $sepLen, $isProtoRel] = $match;
             $rawSchemeStart = $sep;
             $schemeStart = $sep;
             if (!$isProtoRel) {
                 while ($rawSchemeStart > $floor && self::isSchemeChar($message[$rawSchemeStart - 1])) {
+                    $sc['steps']++;
                     $rawSchemeStart--;
                 }
                 $schemeStart = $rawSchemeStart;
                 while ($schemeStart < $sep && !self::isAsciiAlphaByte(ord($message[$schemeStart]))) {
+                    $sc['steps']++;
                     $schemeStart++;
                 }
             }
@@ -832,9 +986,10 @@ class HttpExecutor
                 : '';
             $authStart = $sep + $sepLen;
             while ($authStart < $len && $message[$authStart] === '/') {
+                $sc['steps']++;
                 $authStart++;
             }
-            $curNext = self::findNextUrlSep($message, $authStart, $authStart);
+            $curNext = self::findNextUrlSep($sc, $authStart, $authStart);
             $urlEnd = $authStart;
             $hasQueryOrFragment = false;
             $hasSlash = false;
@@ -845,6 +1000,7 @@ class HttpExecutor
             $parenDepth = 0;
             $authorityLastAt = -2;
             while ($urlEnd < $len) {
+                $sc['steps']++;
                 $ch = $message[$urlEnd];
                 if (self::isUrlDelimiter($ch)) {
                     if (self::isHardUrlDelimiter($ch) || $hasSlash || $hasQueryOrFragment) {
@@ -857,7 +1013,7 @@ class HttpExecutor
                         break;
                     }
                     if ($authorityLastAt === -2) {
-                        $authorityLastAt = self::findAuthorityLastAt($message, $urlEnd, $openWrapper, $parenDepth);
+                        $authorityLastAt = self::scanAuthorityLastAt($sc, $urlEnd, $openWrapper);
                     }
                     if ($urlEnd >= $authorityLastAt) {
                         break;
@@ -878,9 +1034,11 @@ class HttpExecutor
                     $nextSchemeStart = $curNextSep;
                     if (!$curNextIsProtoRel) {
                         while ($nextSchemeStart > $authStart && self::isSchemeChar($message[$nextSchemeStart - 1])) {
+                            $sc['steps']++;
                             $nextSchemeStart--;
                         }
                         while ($nextSchemeStart < $curNextSep && !self::isAsciiAlphaByte(ord($message[$nextSchemeStart]))) {
+                            $sc['steps']++;
                             $nextSchemeStart++;
                         }
                     }
@@ -915,7 +1073,7 @@ class HttpExecutor
                         $firstNonDigitAfterColon = $urlEnd;
                     }
                     $urlEnd += $curNextSepLen;
-                    $curNext = self::findNextUrlSep($message, $curNextSep + $curNextSepLen, $authStart);
+                    $curNext = self::findNextUrlSep($sc, $curNextSep + $curNextSepLen, $authStart);
                     continue;
                 }
                 if (!$hasSlash) {
@@ -950,12 +1108,12 @@ class HttpExecutor
                 $floor = $urlEnd;
                 $match = ($curNext !== null && $curNext[0] >= $urlEnd)
                     ? $curNext
-                    : self::findNextUrlSep($message, $urlEnd, $floor);
+                    : self::findNextUrlSep($sc, $urlEnd, $floor);
                 continue;
             }
             $match = $curNext;
         }
-        return $emitted === 0 ? $message : $out . substr($message, $emitted);
+        return [$emitted === 0 ? $message : $out . substr($message, $emitted), $sc['steps']];
     }
 
     private static function isPublicMethod(object $obj, string $method): bool

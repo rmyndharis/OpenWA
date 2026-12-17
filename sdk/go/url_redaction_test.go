@@ -649,7 +649,7 @@ func TestURLErrorAndLogsRedactQueryAndCredentials(t *testing.T) {
 		}
 	})
 
-	t.Run("typed nil wrapped errors, rawURL preservation, opaque URLs, protocol-relative, multi-slash, sub-delims, and linear rawURL replacement", func(t *testing.T) {
+	t.Run("typed nil wrapped errors, rawURL preservation, opaque URLs, protocol-relative, multi-slash, sub-delims, and repeated rawURL replacement", func(t *testing.T) {
 		// Typed-nil *url.Error wrapped in single-unwrap and multi-unwrap must not panic.
 		singleNil := customWrapErr{msg: "outer clean", err: (*url.Error)(nil)}
 		if got := sanitizeURLError(singleNil); got == nil || got.Error() != "outer clean" {
@@ -763,13 +763,13 @@ func TestURLErrorAndLogsRedactQueryAndCredentials(t *testing.T) {
 			t.Errorf("redactURL(manualOpaque) = %q, want %q", got, "https:foo://host/path")
 		}
 
-		// Repeated scheme-less delimiter rawURL finishes in linear time and still strips trailing query.
+		// Repeated scheme-less delimiter rawURL strips trailing query (step-count scaling is checked in TestRedactionVectors).
 		repeated := strings.Repeat("/a(1)", 4000) + "?token=SECRET"
 		gotRep := redactMessageUrls(repeated, "/a(1)")
 		if strings.Contains(gotRep, "SECRET") || gotRep != strings.Repeat("/a(1)", 4000) {
 			t.Errorf("repeated rawURL redaction failed: len=%d suffix=%q", len(gotRep), gotRep[max(0, len(gotRep)-20):])
 		}
-		// Repeated unmatched '(' in authority finishes in linear time.
+		// Repeated unmatched '(' in authority preserves the message untouched.
 		manyParens := "https://" + strings.Repeat("(", 10000)
 		if got := redactMessageUrls(manyParens, ""); got != manyParens {
 			t.Errorf("manyParens unexpectedly modified")

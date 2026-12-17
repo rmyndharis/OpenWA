@@ -271,7 +271,7 @@ class HttpTest {
     }
 
     @Test
-    void redactMessageUrlsHandlesSchemeLessProtoRelMultiSlashSubDelimsC0AndLinearRawUrl() {
+    void redactMessageUrlsHandlesSchemeLessProtoRelMultiSlashSubDelimsC0AndRepeatedRawUrl() {
         String[][] messageCases = {
             {"err ://user:SECRET@host/a?token=1", "err ://host/a"},
             {"err 123://user:SECRET@host/a?token=1", "err 123://host/a"},
@@ -315,7 +315,7 @@ class HttpTest {
             "err /a(1)/sub\u0001other?keep=1",
             Http.redactMessageUrls("err /a(1)/sub\u0001other?keep=1", "/a(1)"));
 
-        // Repeated scheme-less delimiter rawUrl stays linear and strips trailing query.
+        // Repeated scheme-less delimiter rawUrl strips trailing query (step-count scaling is checked in RedactionVectorsTest.java).
         String base = "/a(1)".repeat(4000);
         String gotRep = Http.redactMessageUrls(base + "?token=SECRET", "/a(1)");
         assertFalse(gotRep.contains("SECRET"));

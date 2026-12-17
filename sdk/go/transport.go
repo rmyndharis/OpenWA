@@ -308,6 +308,152 @@ func replaceRawURL(msg, rawURL, cleanRaw string) string {
 	return b.String()
 }
 
+const maxRedactionUnits = 65536
+
+func capRedactionInput(s string) string {
+	if len(s) <= maxRedactionUnits {
+		return s
+	}
+	cut := 0
+	for i := maxRedactionUnits - 1; i >= 0; i-- {
+		if isHardURLDelimiter(s[i]) {
+			cut = i + 1
+			break
+		}
+	}
+	return s[:cut] + " [truncated " + strconv.Itoa(len(s)-cut) + " bytes]"
+}
+
+// urlScan keeps the forward searches redactMessageUrls repeats for each
+// URL-like token of one message, so a message costs O(len) whatever its shape.
+type urlScan struct {
+	s       string
+	sepFrom int // where the cached "://" search started, -1 before the first one
+	sepAt   int // its answer, -1 when no "://" lies ahead
+	runFrom int // the authority run [runFrom, runEnd) the tables below describe
+	runEnd  int
+	atBelow []int32 // atBelow[i-runFrom]: last '@' in [runFrom, i), or -1
+	parenTo []int32 // parenTo[i-runFrom]: where a '('-wrapped look-ahead from i stops
+	steps   int
+}
+
+func newURLScan(s string) *urlScan {
+	return &urlScan{
+		s:       s,
+		sepFrom: -1,
+		sepAt:   -1,
+		runFrom: -1,
+		runEnd:  -1,
+	}
+}
+
+func (sc *urlScan) schemeSep(from int) int {
+	if from >= len(sc.s) {
+		return -1
+	}
+	if sc.sepFrom >= 0 && from >= sc.sepFrom && (sc.sepAt < 0 || from <= sc.sepAt) {
+		sc.steps++
+		return sc.sepAt
+	}
+	rel := strings.Index(sc.s[from:], "://")
+	sc.sepFrom = from
+	if rel < 0 {
+		sc.sepAt = -1
+		sc.steps += len(sc.s) - from
+		return -1
+	}
+	sc.sepAt = from + rel
+	sc.steps += rel + 3
+	return sc.sepAt
+}
+
+// authorityLastAt assumes parenDepth == 0 at entry: redactMessageUrls only calls
+// it once per token at the first soft delimiter before any parenDepth update.
+func (sc *urlScan) authorityLastAt(from int, openWrapper byte) int {
+	if from < sc.runFrom || from >= sc.runEnd {
+		s := sc.s
+		n := len(s)
+		runFrom := from
+		k := from
+		for k < n {
+			if s[k] == ':' && k+2 < n && s[k+1] == '/' && s[k+2] == '/' {
+				k += 3
+				sc.steps++
+				continue
+			}
+			c := s[k]
+			if isHardURLDelimiter(c) || c == '/' || c == '?' || c == '#' {
+				break
+			}
+			sc.steps++
+			k++
+		}
+		runEnd := k
+		runLen := runEnd - runFrom
+		atBelow := make([]int32, runLen+1)
+		parenTo := make([]int32, runLen+1)
+		atBelow[0] = -1
+		lastAt := int32(-1)
+		for i := runFrom; i < runEnd; {
+			sc.steps++
+			if s[i] == ':' && i+2 < n && s[i+1] == '/' && s[i+2] == '/' {
+				idx := i - runFrom
+				atBelow[idx+1] = lastAt
+				atBelow[idx+2] = lastAt
+				atBelow[idx+3] = lastAt
+				i += 3
+				continue
+			}
+			if s[i] == '@' {
+				lastAt = int32(i)
+			}
+			atBelow[i-runFrom+1] = lastAt
+			i++
+		}
+		parenTo[runLen] = int32(runEnd)
+		for idx := runLen - 1; idx >= 0; idx-- {
+			sc.steps++
+			c := s[runFrom+idx]
+			if c == ')' {
+				parenTo[idx] = int32(runFrom + idx)
+			} else if c == '(' {
+				m := int(parenTo[idx+1])
+				if m >= runEnd {
+					parenTo[idx] = int32(runEnd)
+				} else {
+					parenTo[idx] = parenTo[m+1-runFrom]
+				}
+			} else {
+				parenTo[idx] = parenTo[idx+1]
+			}
+		}
+		sc.runFrom = runFrom
+		sc.runEnd = runEnd
+		sc.atBelow = atBelow
+		sc.parenTo = parenTo
+	} else {
+		sc.steps++
+	}
+
+	stop := sc.runEnd
+	if openWrapper == '(' {
+		stop = int(sc.parenTo[from-sc.runFrom])
+	} else if openWrapper == '\'' {
+		for k := from; k < sc.runEnd; k++ {
+			sc.steps++
+			if sc.s[k] == '\'' {
+				stop = k
+				break
+			}
+		}
+	}
+	lastAt := int(sc.atBelow[stop-sc.runFrom])
+	if lastAt < from {
+		return -1
+	}
+	return lastAt
+}
+
 func indexSchemeSep(s string, from int) int {
 	if from >= len(s) {
 		return -1
@@ -319,27 +465,32 @@ func indexSchemeSep(s string, from int) int {
 	return from + rel
 }
 
-func findNextURLSep(s string, from, floor int) (sep int, sepLen int, isProtoRel bool) {
+func findNextURLSep(sc *urlScan, from, floor int) (sep int, sepLen int, isProtoRel bool) {
+	s := sc.s
 	if from >= len(s) {
 		return -1, 0, false
 	}
-	schemeSep := indexSchemeSep(s, from)
+	schemeSep := sc.schemeSep(from)
 	limit := len(s)
 	if schemeSep >= 0 {
 		limit = schemeSep
 	}
 	search := from
 	for search < limit {
+		sc.steps++
 		rel := strings.Index(s[search:limit], "//")
 		if rel < 0 {
+			sc.steps += limit - search
 			break
 		}
+		sc.steps += rel + 2
 		j := search + rel
 		validBoundary := j == 0 || (s[j-1] != ':' && s[j-1] != '/' &&
 			(j == floor || isURLDelimiter(s[j-1]) || isAdjacentURLBoundary(s[j-1])))
 		if validBoundary {
 			k := j + 2
 			for k < len(s) && s[k] == '/' {
+				sc.steps++
 				k++
 			}
 			if k < len(s) && !isHardURLDelimiter(s[k]) {
@@ -354,43 +505,11 @@ func findNextURLSep(s string, from, floor int) (sep int, sepLen int, isProtoRel 
 	return -1, 0, false
 }
 
-func findAuthorityLastAt(s string, from int, openWrapper byte, parenDepth int) int {
-	lastAt := -1
-	depth := parenDepth
-	for k := from; k < len(s); k++ {
-		if s[k] == ':' && k+2 < len(s) && s[k+1] == '/' && s[k+2] == '/' {
-			k += 2
-			continue
-		}
-		c := s[k]
-		if isHardURLDelimiter(c) || c == '/' || c == '?' || c == '#' {
-			break
-		}
-		if c == '\'' && openWrapper == '\'' {
-			break
-		}
-		if openWrapper == '(' {
-			if c == '(' {
-				depth++
-			} else if c == ')' {
-				if depth == 0 {
-					break
-				}
-				depth--
-			}
-		}
-		if c == '@' {
-			lastAt = k
-		}
-	}
-	return lastAt
-}
-
 func redactMessageURLsMulti(msg string, rawURLs []string) string {
 	if msg == "" {
 		return msg
 	}
-	out := msg
+	out := capRedactionInput(msg)
 	for _, rawURL := range rawURLs {
 		if rawURL == "" {
 			continue
@@ -400,37 +519,51 @@ func redactMessageURLsMulti(msg string, rawURLs []string) string {
 			out = replaceRawURL(out, rawURL, cleanRaw)
 		}
 	}
-	return redactMessageUrls(out, "")
+	res, _ := redactMessageURLsCore(out, "")
+	return res
 }
 
 // redactMessageUrls redacts embedded URLs (including non-HTTP proxy schemes) in O(n) time.
 func redactMessageUrls(msg, rawURL string) string {
+	out, _ := redactMessageURLsCounted(msg, rawURL)
+	return out
+}
+
+func redactMessageURLsCounted(msg, rawURL string) (string, int) {
 	if msg == "" {
-		return msg
+		return msg, 0
 	}
-	out := msg
+	out := capRedactionInput(msg)
+	return redactMessageURLsCore(out, rawURL)
+}
+
+func redactMessageURLsCore(out, rawURL string) (string, int) {
 	if rawURL != "" {
 		cleanRaw := redactRawURL(rawURL)
 		if cleanRaw != rawURL || hasURLDelimiter(rawURL) {
 			out = replaceRawURL(out, rawURL, cleanRaw)
 		}
 	}
-	sep, sepLen, isProtoRel := findNextURLSep(out, 0, 0)
+	sc := newURLScan(out)
+	sep, sepLen, isProtoRel := findNextURLSep(sc, 0, 0)
 	if sep < 0 {
-		return out
+		return out, sc.steps
 	}
 	var b strings.Builder
 	emitted := 0
 	floor := 0
 	for sep >= 0 {
+		sc.steps++
 		schemeStart := sep
 		rawSchemeStart := sep
 		if !isProtoRel {
 			for rawSchemeStart > floor && isSchemeByte(out[rawSchemeStart-1]) {
+				sc.steps++
 				rawSchemeStart--
 			}
 			schemeStart = rawSchemeStart
 			for schemeStart < sep && !isASCIIAlpha(out[schemeStart]) {
+				sc.steps++
 				schemeStart++
 			}
 		}
@@ -440,9 +573,10 @@ func redactMessageUrls(msg, rawURL string) string {
 		}
 		authStart := sep + sepLen
 		for authStart < len(out) && out[authStart] == '/' {
+			sc.steps++
 			authStart++
 		}
-		curNextSep, curNextSepLen, curNextIsProtoRel := findNextURLSep(out, authStart, authStart)
+		curNextSep, curNextSepLen, curNextIsProtoRel := findNextURLSep(sc, authStart, authStart)
 		urlEnd := authStart
 		hasQueryOrFragment := false
 		hasSlash := false
@@ -453,6 +587,7 @@ func redactMessageUrls(msg, rawURL string) string {
 		parenDepth := 0
 		authorityLastAt := -2
 		for urlEnd < len(out) {
+			sc.steps++
 			ch := out[urlEnd]
 			if isURLDelimiter(ch) {
 				if isHardURLDelimiter(ch) || hasSlash || hasQueryOrFragment {
@@ -465,7 +600,7 @@ func redactMessageUrls(msg, rawURL string) string {
 					break
 				}
 				if authorityLastAt == -2 {
-					authorityLastAt = findAuthorityLastAt(out, urlEnd, openWrapper, parenDepth)
+					authorityLastAt = sc.authorityLastAt(urlEnd, openWrapper)
 				}
 				if urlEnd >= authorityLastAt {
 					break
@@ -485,9 +620,11 @@ func redactMessageUrls(msg, rawURL string) string {
 				nextSchemeStart := curNextSep
 				if !curNextIsProtoRel {
 					for nextSchemeStart > authStart && isSchemeByte(out[nextSchemeStart-1]) {
+						sc.steps++
 						nextSchemeStart--
 					}
 					for nextSchemeStart < curNextSep && !isASCIIAlpha(out[nextSchemeStart]) {
+						sc.steps++
 						nextSchemeStart++
 					}
 				}
@@ -519,7 +656,7 @@ func redactMessageUrls(msg, rawURL string) string {
 					firstNonDigitAfterColon = urlEnd
 				}
 				urlEnd += curNextSepLen
-				curNextSep, curNextSepLen, curNextIsProtoRel = findNextURLSep(out, curNextSep+curNextSepLen, authStart)
+				curNextSep, curNextSepLen, curNextIsProtoRel = findNextURLSep(sc, curNextSep+curNextSepLen, authStart)
 				continue
 			}
 			if !hasSlash {
@@ -551,17 +688,17 @@ func redactMessageUrls(msg, rawURL string) string {
 			if curNextSep >= 0 && curNextSep >= urlEnd {
 				sep, sepLen, isProtoRel = curNextSep, curNextSepLen, curNextIsProtoRel
 			} else {
-				sep, sepLen, isProtoRel = findNextURLSep(out, urlEnd, floor)
+				sep, sepLen, isProtoRel = findNextURLSep(sc, urlEnd, floor)
 			}
 			continue
 		}
 		sep, sepLen, isProtoRel = curNextSep, curNextSepLen, curNextIsProtoRel
 	}
 	if emitted == 0 {
-		return out
+		return out, sc.steps
 	}
 	b.WriteString(out[emitted:])
-	return b.String()
+	return b.String(), sc.steps
 }
 
 type redactedError struct {
