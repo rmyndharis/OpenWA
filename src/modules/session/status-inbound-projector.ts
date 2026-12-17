@@ -99,7 +99,7 @@ export class StatusInboundProjector {
       const owned = nodeOwnsSession(this.ownership, kept.sessionId)
         ? true
         : await nodeOwnsOrUncontested(this.ownership, kept.sessionId);
-      if (!owned) return true;
+      if (!owned) return !(kept.restored && Boolean(this.ownership?.mayHoldUnderPreviousId?.(kept.sessionId)));
       const ingested = await this.statusStore.ingest(kept.sessionId, JSON.parse(kept.raw) as IncomingStatus);
       if (!ingested.created) return true;
       row = ingested.row;
@@ -109,7 +109,7 @@ export class StatusInboundProjector {
     const stillOwned = nodeOwnsSession(this.ownership, kept.sessionId)
       ? true
       : await nodeOwnsOrUncontested(this.ownership, kept.sessionId);
-    if (!stillOwned) return true;
+    if (!stillOwned) return !(kept.restored && Boolean(this.ownership?.mayHoldUnderPreviousId?.(kept.sessionId)));
     this.dispatchStatusReceived(kept.sessionId, row);
     return true;
   }

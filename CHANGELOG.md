@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Sessions: keep edits, reactions and received statuses restored from the recovery journal for up to one lease TTL after a restart under a new node id, instead of dropping them.
 - Sessions: refuse a start for credentials on another node only when `NODE_URL` is set, so a recreated single-node container pairs again instead of answering `409`.
 - Sessions (HA): refuse a start without local credentials for a linked session whose pairing node is not recorded, instead of pairing it fresh on whichever node received it.
 - Sessions: a second start of a session already running or starting on this node answers `400` (`Session is already started` or `Session is already starting`) before checking credential placement.
