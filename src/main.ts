@@ -24,6 +24,8 @@ import { runBootstrapOrExit } from './config/bootstrap-fatal';
 import { installStopSignalHandlers } from './config/stop-signals';
 import { s3EndpointError, validateEnv } from './config/env.validation';
 import { warnUnusableAllowedHosts } from './common/security/ssrf-guard';
+import { collectPaddedEnvWarnings } from './common/utils/env-path';
+import { isEnvPinned, isOsProvidedEnv } from './config/env-precedence';
 import { resolveStorageRoot } from './config/storage-root';
 import { applyHttpTimeouts, HttpTimeoutConfig, HttpTimeoutSink } from './config/http-timeouts';
 import { applyGlobalValidation } from './config/app-validation';
@@ -210,6 +212,13 @@ async function bootstrap() {
     bootstrapLogger.warn(
       `CORS_ORIGINS entries are used as an origin, without their path or trailing slash: ${rewrittenOrigins.join(', ')}`,
     );
+  }
+
+  // Advisory: report settings with surrounding blanks before resolveStorageRoot normalises STORAGE_LOCAL_PATH.
+  for (const note of collectPaddedEnvWarnings(process.env, key =>
+    isOsProvidedEnv(key) ? 'the environment' : isEnvPinned(key) ? './.env' : 'data/.env.generated',
+  )) {
+    bootstrapLogger.warn(note);
   }
 
   // Fail fast on a media storage root the app cannot write to, BEFORE Nest builds the module graph:
