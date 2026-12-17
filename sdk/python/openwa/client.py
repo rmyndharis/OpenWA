@@ -106,7 +106,7 @@ class OpenWAClient:
             _ = parts.port
         except ValueError:
             invalid_url = True
-        if invalid_url or parts is None or not parts.scheme or not parts.hostname:
+        if invalid_url or parts is None or not parts.scheme or not parts.hostname or "\\" in parts.netloc:
             raise ValueError(
                 "OpenWAClient: base_url must be an absolute URL with a host, such as https://gateway.example "
                 "(the value is not repeated here because it may hold credentials)"
