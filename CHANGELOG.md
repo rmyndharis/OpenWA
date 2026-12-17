@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sessions (HA): `DELETE /api/sessions/:sessionId` of a stopped session answers `503` while the node holding its credentials is unreachable; to delete a session of a node that is gone for good, start it with `relink=true` on a live node, then delete it, and remove that node's session directory (or its retained volume) and the old linked device by hand.
 - Sessions (HA): upgrade every node before relying on paired-node forwards. While versions are mixed, a node still on `0.39.2` answers `409` where an upgraded node answers `421`, and a `0.39.2` node relays an upgraded peer's `421` to the client; retry once every node runs this release.
 
+### Changed
+
+- Docs: describe how the delivery-failure redrive counts a row whose message has a pending delete or edit.
+- Docs: the HA limit for changes kept while the database is away now names the redrive and queued attempts.
+- Webhooks: the delivery-failure redrive pages past held rows without a timestamp cursor.
+
 ### Fixed
 
 - Sessions: keep edits, reactions and received statuses restored from the recovery journal for up to one lease TTL after a restart under a new node id, instead of dropping them.
