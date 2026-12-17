@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Search: the contains index build now retries a busy or briefly unreachable database without limit and any other database error three times, 30 s apart, before reporting the index as failed.
 - Export: read ingress events and integration delivery failures in byte-bounded chunks, like the webhook outbox.
 - Docs: give the PostgreSQL key-recovery and pepper-reset commands in docs/04 with the `MAIN_DATABASE_*` connection settings, and say that key changes reach every node on a PostgreSQL main.
 
