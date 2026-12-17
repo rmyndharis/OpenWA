@@ -186,10 +186,14 @@
 
 .autoreply-page .ar-reply-preview {
   display: block;
-  max-width: 300px;
+  max-width: 260px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.autoreply-page .ar-table td:first-child {
+  min-width: 170px;
 }
 
 .autoreply-page .ar-badge {

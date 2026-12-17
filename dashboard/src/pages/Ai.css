@@ -207,6 +207,19 @@
   vertical-align: middle;
 }
 
+/* Headers may wrap ("Token (prompt + completion)"); date cells stay nowrap. */
+.ai-page .ai-table th {
+  white-space: normal;
+}
+
+/* Long knowledge titles wrap inside a capped column instead of pushing the
+   actions column off-screen; the updated-at date keeps its one line. */
+.ai-page .ai-table td.ai-title {
+  white-space: normal;
+  min-width: 200px;
+  max-width: 340px;
+}
+
 .ai-page .ai-badge {
   display: inline-flex;
   align-items: center;

@@ -59,6 +59,7 @@ import {
   type KnowledgeFormState,
 } from '../utils/aiForms';
 import './Ai.css';
+import { formatDateTimeID } from '../utils/formatDateId';
 
 const LOGS_PAGE_SIZE = 20;
 
@@ -679,7 +680,7 @@ function AiKnowledgeSection({ canWrite, actionFailed }: { canWrite: boolean; act
               <tbody>
                 {entries.map(entry => (
                   <tr key={entry.id}>
-                    <td>{entry.title}</td>
+                    <td className="ai-title">{entry.title}</td>
                     <td>
                       <div className="ai-tags">
                         {entry.tags.map(tag => (
@@ -689,7 +690,7 @@ function AiKnowledgeSection({ canWrite, actionFailed }: { canWrite: boolean; act
                         ))}
                       </div>
                     </td>
-                    <td>{new Date(entry.updatedAt).toLocaleString()}</td>
+                    <td>{formatDateTimeID(entry.updatedAt)}</td>
                     <td>
                       <div className="ai-inline-actions">
                         <button
@@ -1102,7 +1103,7 @@ function AiLogsSection() {
               <tbody>
                 {data.data.map(log => (
                   <tr key={log.id}>
-                    <td>{new Date(log.createdAt).toLocaleString()}</td>
+                    <td>{formatDateTimeID(log.createdAt)}</td>
                     <td>{t('ai.logs.latencyMs', { ms: log.latencyMs })}</td>
                     <td>
                       {log.promptTokens === null && log.completionTokens === null
