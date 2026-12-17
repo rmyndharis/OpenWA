@@ -10,6 +10,7 @@ import {
 import { SerializedWid, readWid } from '../types/whatsapp-web-js.types';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
+import { markNothingSent } from '../../common/errors/engine-not-sent.error';
 import { throwIfCutByReload, toMessageMedia } from './wwebjs-messaging';
 import { isNotice, isUnlistedContentless } from './wwebjs-message-events';
 import {
@@ -76,6 +77,24 @@ export class WwebjsStatus {
   /** Post-ensureReady client handle; see {@link requireClient} for a teardown that lands in between. */
   private client(): Client {
     return requireClient(this.host);
+  }
+
+  /** Pre-send readiness check: its 409 proves nothing reached the page, so keyed posts free Idempotency-Key. */
+  private ensureReadyToSend(): void {
+    try {
+      this.host.ensureReady();
+    } catch (error) {
+      throw markNothingSent(error);
+    }
+  }
+
+  /** Pre-send client lookup: a disconnect or reload before sendMessage proves nothing reached the page. */
+  private clientToSend(): Client {
+    try {
+      return this.client();
+    } catch (error) {
+      throw markNothingSent(error);
+    }
   }
 
   /** The reads of this delegate: {@link withPageWrite} says what a dead page and an expired timeout answer. */
@@ -205,15 +224,16 @@ export class WwebjsStatus {
   private warnedStatusRecipients = false;
 
   async postTextStatus(text: string, options: StatusPostOptions): Promise<StatusResult> {
-    this.host.ensureReady();
+    this.ensureReadyToSend();
     this.warnStatusRecipientsOnce(options);
+    const client = this.clientToSend();
     // whatsapp-web.js posts a text status by messaging status@broadcast with styling in `extra`
     // (Client.js maps options.extra → page extraOptions → sendStatusTextMsgAction in Utils.js).
     // backgroundColor is a #RRGGBB hex; font is the fontStyle index 0-7.
     // Non-idempotent: report a dead page and keep the 500 (a failure WhatsApp Web threw in the page
     // gains its reason). See reportPageDeath and postOnPage.
     const msg = await this.postOnPage('postTextStatus', () =>
-      this.client().sendMessage('status@broadcast', text, {
+      client.sendMessage('status@broadcast', text, {
         extra: {
           ...(options.backgroundColor !== undefined ? { backgroundColor: options.backgroundColor } : {}),
           ...(options.font !== undefined ? { fontStyle: options.font } : {}),
@@ -245,12 +265,13 @@ export class WwebjsStatus {
     fallbackType: string,
     extra?: { sendAudioAsVoice: true },
   ): Promise<StatusResult> {
-    this.host.ensureReady();
+    this.ensureReadyToSend();
     this.warnStatusRecipientsOnce(options);
     const messageMedia = await toMessageMedia(media, this.host.config.proxy?.url, { fallbackType });
+    const client = this.clientToSend();
     // Non-idempotent: a replayed post would publish the status twice. See reportPageDeath and postOnPage.
     const msg = await this.postOnPage('postMediaStatus', () =>
-      this.client().sendMessage('status@broadcast', messageMedia, {
+      client.sendMessage('status@broadcast', messageMedia, {
         ...(options.caption !== undefined ? { caption: options.caption } : {}),
         ...extra,
       }),

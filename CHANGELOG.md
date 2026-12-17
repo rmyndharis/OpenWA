@@ -45,7 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Groups: `POST /api/sessions/:sessionId/groups` with an `Idempotency-Key` on an unstarted session now releases the key instead of settling it as failed, so a retry after starting the session succeeds.
+- API: status posts and group creation with an `Idempotency-Key` now release the key on pre-send rejections (unstarted or not-ready sessions, page reloads, missing Baileys recipients, and WhatsApp 4xx group-create refusals) instead of settling it as failed, so a subsequent retry succeeds.
 - whatsapp-web.js: fetch inbound media directly instead of giving up when WhatsApp Web has not resolved it, which dropped stickers WhatsApp could still serve; the omitted-media warning now names the exit (its `answer` field becomes `exit`).
 - whatsapp-web.js: inbound media WhatsApp Web had not resolved yet is now measured against `MEDIA_DOWNLOAD_MAX_BYTES` by the gateway's own first transfer, and WhatsApp Web's own resolve step runs only after that transfer fails, at most `INBOUND_MEDIA_CONCURRENCY` at once.
 - Sessions: keep edits, reactions and received statuses restored from the recovery journal for up to one lease TTL after a restart under a new node id, instead of dropping them.

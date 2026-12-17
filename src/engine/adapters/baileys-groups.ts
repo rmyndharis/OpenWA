@@ -15,6 +15,7 @@ import { assertReadableImage, resolveMediaBuffer } from './baileys-messaging';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
 import { EngineThrottledError } from '../../common/errors/engine-throttled.error';
+import { markNothingSent } from '../../common/errors/engine-not-sent.error';
 import { InvalidInviteCodeError } from '../../common/errors/invalid-invite-code.error';
 import { type createLogger } from '../../common/services/logger.service';
 import { BAILEYS_QUERY_BUDGET_MS, confirmedWrite, withQueryDeadline } from './baileys-query-deadline';
@@ -259,15 +260,26 @@ export class BaileysGroups {
    * does WA code 408: a server timeout does not say whether the group was created.
    */
   async createGroup(name: string, participants: string[]): Promise<Group> {
-    this.host.ensureReady();
+    let sock: WASocket;
+    let engineParticipants: string[];
+    try {
+      this.host.ensureReady();
+      sock = this.sock();
+      engineParticipants = this.toEngineParticipants(participants);
+    } catch (error) {
+      throw markNothingSent(error);
+    }
     const metadata = await mapServerRefusal(
       'Creating the group',
-      () => this.sock().groupCreate(name, this.toEngineParticipants(participants)),
+      () => sock.groupCreate(name, engineParticipants),
       error => {
         const code = refusedStatusCode(error);
         return code === 408 ? undefined : code;
       },
-    );
+    ).catch((error: unknown) => {
+      // A server 4xx IQ refusal (excluding 408 timeout) created no group, matching GroupService.contactedNobody.
+      throw error instanceof EngineRefusedError ? markNothingSent(error) : error;
+    });
     return mapBaileysGroup(metadata, this.host.normalizedSelfJid(), jid => this.host.toNeutralJid(jid));
   }
 

@@ -18,7 +18,7 @@ import { EnginePageReloadingError } from '../../common/errors/engine-page-reload
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
 import { EngineThrottledError } from '../../common/errors/engine-throttled.error';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
-import { EngineNotSentError } from '../../common/errors/engine-not-sent.error';
+import { EngineNotSentError, markNothingSent } from '../../common/errors/engine-not-sent.error';
 import { EngineNotSupportedError } from '../../common/errors/engine-not-supported.error';
 import { GroupNotFoundError } from '../../common/errors/group-not-found.error';
 import { InvalidInviteCodeError } from '../../common/errors/invalid-invite-code.error';
@@ -733,11 +733,12 @@ export class WwebjsGroups {
    * failure too. The count is of the members WhatsApp added, the account included, as Baileys counts them.
    */
   async createGroup(name: string, participants: string[]): Promise<Group> {
-    this.host.ensureReady();
+    this.ensureReadyToSend();
     const participantIds = participants.map(toParticipantWid);
     await this.ensureGroupCreateJob();
+    const client = this.clientToSend();
     const result = await reportPageDeath(this.host, 'createGroup', () =>
-      this.client().createGroup(name, participantIds, { autoSendInviteV4: false }),
+      client.createGroup(name, participantIds, { autoSendInviteV4: false }),
     );
     if (typeof result === 'string') {
       throw new Error(result);
@@ -762,17 +763,37 @@ export class WwebjsGroups {
    */
   private async ensureGroupCreateJob(): Promise<void> {
     const since = navigationsSeen(this.host);
-    const outcome = await this.readBeforeWrite('createGroup', async () => {
-      const page = this.page();
-      if (await page.evaluate(hasGroupCreateJobInPage)) return 'ready';
-      const load = await page.evaluate(loadBundleInPage, NEW_GROUP_BUNDLE, BUNDLE_LOAD_MS);
-      if (load === 'failed') return 'unloaded';
-      return load === 'loaded' && (await page.evaluate(hasGroupCreateJobInPage)) ? 'ready' : 'missing';
-    });
-    if (outcome === 'ready') return;
-    if (outcome === 'unloaded') throw this.bundleNotLoaded(since, 'new group');
-    throwIfNavigatedSince(this.host, since);
+    try {
+      const outcome = await this.readBeforeWrite('createGroup', async () => {
+        const page = this.page();
+        if (await page.evaluate(hasGroupCreateJobInPage)) return 'ready';
+        const load = await page.evaluate(loadBundleInPage, NEW_GROUP_BUNDLE, BUNDLE_LOAD_MS);
+        if (load === 'failed') return 'unloaded';
+        return load === 'loaded' && (await page.evaluate(hasGroupCreateJobInPage)) ? 'ready' : 'missing';
+      });
+      if (outcome === 'ready') return;
+      if (outcome === 'unloaded') throw this.bundleNotLoaded(since, 'new group');
+      throwIfNavigatedSince(this.host, since);
+    } catch (error) {
+      throw markNothingSent(error);
+    }
     throw new EngineNotSupportedError('createGroup(no create job on this build)');
+  }
+
+  private ensureReadyToSend(): void {
+    try {
+      this.host.ensureReady();
+    } catch (error) {
+      throw markNothingSent(error);
+    }
+  }
+
+  private clientToSend(): Client {
+    try {
+      return this.client();
+    } catch (error) {
+      throw markNothingSent(error);
+    }
   }
 
   async addParticipants(groupId: string, participants: string[]): Promise<ParticipantOperationResult[]> {
