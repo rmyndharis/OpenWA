@@ -720,18 +720,55 @@ test('authApi.deleteSession uses keepalive and authApi.createSession waits for i
   assert.deepEqual(order, ['delete:start', 'delete:end', 'create:start']);
 });
 
-test('authApi.deleteSession treats 2xx, 401, and 404 as signed out without retrying', async () => {
+test('authApi.deleteSession confirms sign-out only on 200 { ok: true } and does not retry proxy or refusal statuses', async () => {
   const { authApi } = await import('./api.ts');
-  for (const status of [200, 204, 401, 404]) {
+  const cases = [
+    {
+      label: '200 { ok: true }',
+      reply: () =>
+        new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+      expected: { ok: true, status: 200 },
+    },
+    {
+      label: '200 HTML page',
+      reply: () =>
+        new Response('<!doctype html><html><body>Sign in</body></html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html' },
+        }),
+      expected: { ok: false, status: 200 },
+    },
+    {
+      label: '401',
+      reply: () => new Response('Unauthorized', { status: 401 }),
+      expected: { ok: false, status: 401 },
+    },
+    {
+      label: '404',
+      reply: () => new Response('Not Found', { status: 404 }),
+      expected: { ok: false, status: 404 },
+    },
+    {
+      label: '403',
+      reply: () =>
+        new Response(JSON.stringify({ message: 'CSRF check failed' }), {
+          status: 403,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      expected: { ok: false, status: 403 },
+    },
+  ] as const;
+
+  for (const { label, reply, expected } of cases) {
     let calls = 0;
     globalThis.fetch = (() => {
       calls++;
-      return Promise.resolve(new Response(null, { status }));
+      return Promise.resolve(reply());
     }) as typeof fetch;
 
     const result = await authApi.deleteSession({ retryDelayMs: 0 });
-    assert.deepEqual(result, { ok: true, status });
-    assert.equal(calls, 1, `status ${status} should not trigger a retry`);
+    assert.deepEqual(result, expected, label);
+    assert.equal(calls, 1, `${label} should not trigger a retry`);
   }
 });
 

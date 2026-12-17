@@ -605,8 +605,8 @@ key, as does an answer that rejects the key (409 `IDEMPOTENCY_OUTCOME_UNKNOWN`, 
 shown as uncertain, and the message stays pending.
 
 Sign-out sends `DELETE /api/auth/session` and waits at most 5 s, retrying once after a network failure, a 408, a
-429 or a 5xx. A 2xx, 401 or 404 counts as signed out; any other outcome shows a notice on the login page that the
-sign-out did not reach the gateway and the session cookie may still be valid.
+429 or a 5xx. Only the gateway's own answer (`{ "ok": true }`) counts as signed out; any other outcome shows a
+notice on the login page that the sign-out did not reach the gateway and the session cookie may still be valid.
 
 ```typescript
 // src/services/api.ts (abridged)

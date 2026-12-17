@@ -1134,12 +1134,11 @@ function attemptDeleteSession(timeoutMs: number): Promise<DeleteSessionResult> {
     );
   });
   return Promise.race([req, timeout])
-    .then((response): DeleteSessionResult => {
-      // 401/404 confirm the cookie session is already gone on the gateway.
-      if (response.ok || response.status === 401 || response.status === 404) {
-        return { ok: true, status: response.status };
-      }
-      return { ok: false, status: response.status };
+    .then(async (response): Promise<DeleteSessionResult> => {
+      // Only the gateway's own answer signs out: when reached, it answers 200 with { ok: true }.
+      // A proxy's status or page does not revoke the cookie.
+      const body: unknown = response.ok ? await response.json().catch(() => null) : null;
+      return { ok: (body as { ok?: unknown } | null)?.ok === true, status: response.status };
     })
     .catch((): DeleteSessionResult => ({ ok: false }))
     .finally(() => {
