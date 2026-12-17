@@ -42,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Webhooks: the delivery-failure redrive pages past held rows without a timestamp cursor.
 - CI: the engine smoke refuses an arm64 image whose chromium major differs from the Dockerfile pin.
 - CI: `docs-governance.spec.ts` requires a docs/14 hazards row for every new database migration.
+- Image (amd64): update Chrome for Testing from 159.0.8154.59 to 159.0.8154.107, for the browser security fixes released since.
 
 ### Fixed
 

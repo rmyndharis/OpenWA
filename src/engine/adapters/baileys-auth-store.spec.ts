@@ -1165,9 +1165,14 @@ describe('useAtomicMultiFileAuthState', () => {
       await opened.state.keys.set({ 'message-secret': { a: record(1) } });
       expect(armedWindows(timers)).toHaveLength(1);
       const rename = jest.spyOn(fs.promises, 'rename').mockRejectedValue(errno('EROFS'));
+      const logged = new Promise<void>(resolve => {
+        logger.warn.mockImplementationOnce(() => {
+          resolve();
+        });
+      });
       armedWindows(timers)[0][0]();
+      await logged;
       await new Promise(resolve => setImmediate(resolve));
-      await new Promise(resolve => setTimeout(resolve, 20));
       expect(logger.warn).toHaveBeenCalledTimes(1);
       expect(armedWindows(timers)).toHaveLength(1);
 
