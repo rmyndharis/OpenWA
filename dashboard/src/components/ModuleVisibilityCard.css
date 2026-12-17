@@ -1,0 +1,126 @@
+/* Dashboard-menus (module visibility) card on the Settings page. */
+.module-visibility-card {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-white);
+  box-shadow: var(--shadow-sm);
+  padding: 1.5rem;
+  margin-bottom: 1.25rem;
+}
+
+.module-visibility-card .mvc-card-head {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+  padding-bottom: 1rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.module-visibility-card .mvc-card-head svg {
+  color: var(--primary);
+  flex-shrink: 0;
+}
+
+.module-visibility-card .mvc-section-title {
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  margin: 0;
+}
+
+.module-visibility-card .mvc-hint {
+  color: var(--text-muted);
+  font-size: 0.8125rem;
+  margin: 0;
+}
+
+.module-visibility-card .mvc-env-note {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 1rem 0 0;
+  font-size: 0.8125rem;
+  color: var(--warning);
+}
+
+.module-visibility-card .mvc-env-note svg {
+  flex-shrink: 0;
+}
+
+.module-visibility-card .mvc-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  border-radius: 8px;
+  padding: 0.75rem 0.875rem;
+  font-size: 0.875rem;
+  margin-top: 1rem;
+}
+
+.module-visibility-card .mvc-alert.error {
+  background: rgba(220, 38, 38, 0.08);
+  color: var(--danger, #dc2626);
+  border: 1px solid rgba(220, 38, 38, 0.3);
+}
+
+.module-visibility-card .mvc-alert svg {
+  flex-shrink: 0;
+  margin-top: 0.1rem;
+}
+
+.module-visibility-card .mvc-modules-loading {
+  display: flex;
+  justify-content: center;
+  padding: 1.5rem 0;
+}
+
+.module-visibility-card .mvc-modules-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 0.5rem 1rem;
+  margin: 1rem 0;
+}
+
+.module-visibility-card .mvc-module-check {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  cursor: pointer;
+  color: var(--text-primary);
+  font-size: 0.875rem;
+}
+
+.module-visibility-card .mvc-module-check input {
+  width: 1rem;
+  height: 1rem;
+  accent-color: var(--primary);
+  flex-shrink: 0;
+}
+
+.module-visibility-card .mvc-module-check.is-core {
+  cursor: default;
+  color: var(--text-muted);
+}
+
+.module-visibility-card .mvc-module-check small {
+  margin-inline-start: auto;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+.module-visibility-card .mvc-actions {
+  display: flex;
+  gap: 0.625rem;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 768px) {
+  .module-visibility-card {
+    padding: 1rem;
+  }
+}

@@ -241,3 +241,45 @@
     max-width: 100%;
   }
 }
+
+/* Advanced settings: closed by default so the modal opens with only the common controls. */
+.ds-advanced {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-light);
+}
+
+.ds-advanced > summary {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 1rem;
+  color: var(--text-primary);
+  font-size: 0.9375rem;
+  font-weight: 600;
+  cursor: pointer;
+  list-style: none;
+}
+
+.ds-advanced > summary::-webkit-details-marker {
+  display: none;
+}
+
+.ds-advanced > summary::after {
+  content: '▾';
+  align-self: flex-end;
+  margin-top: -1.5rem;
+  color: var(--text-muted);
+  transition: transform 0.15s ease;
+}
+
+.ds-advanced[open] > summary::after {
+  transform: rotate(180deg);
+}
+
+.ds-advanced-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  padding: 0 1rem 1rem;
+}

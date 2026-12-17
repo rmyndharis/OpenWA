@@ -147,7 +147,7 @@ For any deployment where ethical, legal, or regulatory compliance matters (healt
 | Onboarding Wizard         | ✅     | Guided first setup (connect session → email alerts → AI knowledge → test message) with friendly errors and guided empty states                |
 | Durable Send Queue        | ✅     | Sends survive restarts and resume, with observability stats and persisted failure alerts                                                      |
 | Beacon Email Alerts       | ✅     | Beacon-branded SMTP notification email (simple Gmail/Outlook/Yahoo presets, hosted logo URL, disconnect + send failure-rate alerts)           |
-| Dashboard Menu Visibility | ✅     | Admins choose which sidebar menus are shown (Settings → Email → Dashboard menus; `GET`/`PUT /settings/ui`, `UI_ENABLED_MODULES` env override) |
+| Dashboard Menu Visibility | ✅     | Admins choose which sidebar menus are shown (Settings → Dashboard menus; `GET`/`PUT /settings/ui`, `UI_ENABLED_MODULES` env override) |
 | Message History           | ✅     | Live-updating send/receive history with delivery tracking                                                                                     |
 | Invoices & Packages       | ✅     | Billing packages and invoice management                                                                                                       |
 

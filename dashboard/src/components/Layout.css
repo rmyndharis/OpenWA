@@ -126,10 +126,10 @@
 
 .sidebar-nav {
   flex: 1;
-  padding: 1rem 0.75rem;
+  padding: 0.85rem 0.75rem;
   display: flex;
   flex-direction: column;
-  gap: 0.25rem;
+  gap: 0.15rem;
   overflow-y: auto;
 }
 
@@ -140,21 +140,30 @@
 .nav-item {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
-  padding: 0.7rem 1rem;
+  gap: 0.7rem;
+  padding: 0.6rem 0.85rem;
   color: var(--text-secondary);
   text-decoration: none;
   border-radius: var(--radius);
   font-size: 0.875rem;
   font-weight: 500;
+  line-height: 1.35;
   transition: all 0.2s;
   white-space: nowrap;
   overflow: hidden;
 }
 
+.nav-item svg {
+  flex-shrink: 0;
+}
+
 .sidebar.collapsed .nav-item {
   justify-content: center;
-  padding: 0.7rem;
+  padding: 0.6rem;
+}
+
+.sidebar.collapsed .nav-divider {
+  margin-inline: 0.5rem;
 }
 
 .nav-item:hover {
@@ -166,6 +175,12 @@
 .nav-item.active {
   background: var(--primary-soft);
   color: var(--primary);
+  font-weight: 600;
+  box-shadow: inset 3px 0 0 var(--primary);
+}
+
+[dir='rtl'] .nav-item.active {
+  box-shadow: inset -3px 0 0 var(--primary);
 }
 
 .nav-item.active svg {
@@ -507,12 +522,19 @@
 }
 
 [data-theme='beacon'] .nav-item.active {
-  background: #a9cd38; /* logo lime */
-  color: #0b2a35;
+  /* Soft lime wash + lime edge instead of a solid lime block, so the active
+     item reads as selected without shouting over the rest of the menu. */
+  background: rgba(169, 205, 56, 0.22);
+  color: #ffffff;
+  box-shadow: inset 3px 0 0 #a9cd38;
+}
+
+[dir='rtl'][data-theme='beacon'] .nav-item.active {
+  box-shadow: inset -3px 0 0 #a9cd38;
 }
 
 [data-theme='beacon'] .nav-item.active svg {
-  color: #0b2a35;
+  color: #c6e265;
 }
 
 [data-theme='beacon'] .sidebar-footer {
@@ -560,4 +582,76 @@
 
 [data-theme='beacon'] .mobile-header .mobile-menu-btn:hover {
   background: rgba(255, 255, 255, 0.14) !important;
+}
+
+/* Settings parent menu + submenu */
+.nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+/* Separates the operational items from the Settings group below them. */
+.nav-divider {
+  height: 1px;
+  margin: 0.55rem 0.85rem;
+  background: var(--border);
+}
+
+[data-theme='beacon'] .nav-divider {
+  background: rgba(255, 255, 255, 0.35);
+}
+
+/* Parent row stays quieter than the active child inside its submenu. */
+.nav-parent.active {
+  background: rgba(127, 127, 127, 0.14);
+  box-shadow: none;
+}
+
+[data-theme='beacon'] .nav-parent.active {
+  background: rgba(255, 255, 255, 0.12);
+  box-shadow: none;
+}
+
+.nav-parent {
+  width: 100%;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  /* font-family only: `font: inherit` also inherited the 16px base size and
+     made this row taller than every link row, so the spacing around
+     Pengaturan looked loose. Size/weight/line-height come from .nav-item. */
+  font-family: inherit;
+  text-align: left;
+}
+
+.nav-parent-label {
+  flex: 1;
+}
+
+.nav-chevron {
+  flex-shrink: 0;
+  transition: transform 0.2s ease;
+}
+
+.nav-chevron.open {
+  transform: rotate(180deg);
+}
+
+.nav-submenu {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  margin-inline-start: 1.3rem;
+  padding-inline-start: 0.6rem;
+  border-inline-start: 1px solid var(--border);
+}
+
+.nav-child {
+  padding: 0.5rem 0.75rem;
+  font-size: 0.84rem;
+}
+
+[data-theme='beacon'] .nav-submenu {
+  border-inline-start-color: rgba(255, 255, 255, 0.25);
 }

@@ -32,6 +32,7 @@ const AiPage = lazy(() => import('./pages/Ai').then(m => ({ default: m.AiPage })
 const MessagesHistory = lazy(() => import('./pages/MessagesHistory').then(m => ({ default: m.MessagesHistory })));
 const Infrastructure = lazy(() => import('./pages/Infrastructure').then(m => ({ default: m.Infrastructure })));
 const EmailSettings = lazy(() => import('./pages/EmailSettings').then(m => ({ default: m.EmailSettings })));
+const Settings = lazy(() => import('./pages/Settings').then(m => ({ default: m.Settings })));
 const Plugins = lazy(() => import('./pages/Plugins'));
 const Invoices = lazy(() => import('./pages/Invoices').then(m => ({ default: m.Invoices })));
 const Packages = lazy(() => import('./pages/Packages').then(m => ({ default: m.Packages })));
@@ -195,6 +196,7 @@ function AppContent() {
               {role === 'admin' && !scoped && (
                 <Route path="infrastructure" element={gate('infrastructure', <Infrastructure />)} />
               )}
+              {role === 'admin' && !scoped && <Route path="settings" element={<Settings />} />}
               {role === 'admin' && !scoped && (
                 <Route path="settings/email" element={gate('emailSettings', <EmailSettings />)} />
               )}

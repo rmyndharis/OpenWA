@@ -45,6 +45,7 @@ export function DeviceSettingsModal({ session, onClose }: DeviceSettingsModalPro
   const deleteQuickReplyMutation = useDeleteQuickReplyMutation();
 
   const [form, setForm] = useState<DeviceSettingsFormState | null>(null);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
 
@@ -56,7 +57,21 @@ export function DeviceSettingsModal({ session, onClose }: DeviceSettingsModalPro
   // Hydrate once per open (the modal remounts per session); later refetches must not clobber edits.
   useEffect(() => {
     if (settingsQuery.data && form === null) {
-      setForm(deviceSettingsFormFromSettings(settingsQuery.data));
+      const initial = deviceSettingsFormFromSettings(settingsQuery.data);
+      setForm(initial);
+      // A device already using an advanced option must not hide that fact behind a
+      // closed section: open it once on load when any advanced value is non-default.
+      if (
+        initial.silentRead ||
+        initial.responseSource !== 'autoreply' ||
+        !initial.webhookOnConnect ||
+        !initial.webhookOnStatus ||
+        initial.forwardAttachment ||
+        initial.autodelete ||
+        initial.ownerNotificationEnabled
+      ) {
+        setAdvancedOpen(true);
+      }
     }
   }, [settingsQuery.data, form]);
 
@@ -212,217 +227,234 @@ export function DeviceSettingsModal({ session, onClose }: DeviceSettingsModalPro
               </p>
             )}
 
+            {/* Simple first: the four controls most owners actually touch. Everything
+                else lives in the closed advanced section below — nothing is removed. */}
             <section className="ds-section">
-              <h3>{t('deviceSettings.sections.reading')}</h3>
               {renderToggle('autoread', t('deviceSettings.autoread'), t('deviceSettings.autoreadHint'))}
-              {renderToggle('silentRead', t('deviceSettings.silentRead'), t('deviceSettings.silentReadHint'))}
-            </section>
-
-            <section className="ds-section">
-              <h3>{t('deviceSettings.sections.autoreply')}</h3>
-              <div className="ds-grid two">
-                <div className="ds-field">
-                  <label htmlFor="ds-scope">{t('deviceSettings.autoreplyScope')}</label>
-                  <select
-                    id="ds-scope"
-                    value={form.autoreplyScope}
-                    onChange={event => patchForm({ autoreplyScope: event.target.value as AutoreplyScope })}
-                    disabled={!canWrite}
-                  >
-                    <option value="personal">{t('deviceSettings.scopePersonal')}</option>
-                    <option value="group">{t('deviceSettings.scopeGroup')}</option>
-                    <option value="both">{t('deviceSettings.scopeBoth')}</option>
-                  </select>
-                </div>
-                <div className="ds-field">
-                  <label htmlFor="ds-source">{t('deviceSettings.responseSource')}</label>
-                  <select
-                    id="ds-source"
-                    value={form.responseSource}
-                    onChange={event => patchForm({ responseSource: event.target.value as ResponseSource })}
-                    disabled={!canWrite}
-                  >
-                    <option value="autoreply">{t('deviceSettings.sourceAutoreply')}</option>
-                    <option value="spreadsheet">{t('deviceSettings.sourceSpreadsheet')}</option>
-                    <option value="flow">{t('deviceSettings.sourceFlow')}</option>
-                    <option value="ai">{t('deviceSettings.sourceAi')}</option>
-                  </select>
-                  {form.responseSource !== 'autoreply' && (
-                    <p className="ds-hint">{t('deviceSettings.sourceFase4Note')}</p>
-                  )}
-                </div>
-              </div>
-            </section>
-
-            <section className="ds-section">
-              <h3>{t('deviceSettings.sections.webhooks')}</h3>
-              {renderToggle(
-                'webhookOnConnect',
-                t('deviceSettings.webhookOnConnect'),
-                t('deviceSettings.webhookOnConnectHint'),
-              )}
-              {renderToggle(
-                'webhookOnStatus',
-                t('deviceSettings.webhookOnStatus'),
-                t('deviceSettings.webhookOnStatusHint'),
-              )}
-            </section>
-
-            <section className="ds-section">
-              <h3>{t('deviceSettings.sections.messages')}</h3>
-              {renderToggle(
-                'forwardAttachment',
-                t('deviceSettings.forwardAttachment'),
-                t('deviceSettings.forwardAttachmentHint'),
-              )}
-              {renderToggle('autodelete', t('deviceSettings.autodelete'), t('deviceSettings.autodeleteHint'))}
               {renderToggle('inboxEnabled', t('deviceSettings.inboxEnabled'), t('deviceSettings.inboxEnabledHint'))}
-            </section>
-
-            <section className="ds-section">
-              <h3>{t('deviceSettings.defaultReply.title')}</h3>
+              <div className="ds-field">
+                <label htmlFor="ds-scope">{t('deviceSettings.autoreplyScope')}</label>
+                <select
+                  id="ds-scope"
+                  value={form.autoreplyScope}
+                  onChange={event => patchForm({ autoreplyScope: event.target.value as AutoreplyScope })}
+                  disabled={!canWrite}
+                >
+                  <option value="personal">{t('deviceSettings.scopePersonal')}</option>
+                  <option value="group">{t('deviceSettings.scopeGroup')}</option>
+                  <option value="both">{t('deviceSettings.scopeBoth')}</option>
+                </select>
+              </div>
               {renderToggle('defaultReplyEnabled', t('deviceSettings.defaultReply.enabled'))}
-              <div className="ds-field">
-                <label htmlFor="ds-default-reply">{t('deviceSettings.defaultReply.text')}</label>
-                <textarea
-                  id="ds-default-reply"
-                  value={form.defaultReplyText}
-                  onChange={event => patchForm({ defaultReplyText: event.target.value })}
-                  placeholder={t('autoreply.defaultReply.textPlaceholder')}
-                  rows={3}
-                  disabled={!canWrite}
-                />
-                <p className="ds-hint">{t('deviceSettings.defaultReply.hint')}</p>
-              </div>
-            </section>
-
-            <section className="ds-section">
-              <h3>{t('deviceSettings.sections.owner')}</h3>
-              {renderToggle(
-                'ownerNotificationEnabled',
-                t('deviceSettings.ownerNotification'),
-                t('deviceSettings.ownerNotificationHint'),
-              )}
-              <div className="ds-field">
-                <label htmlFor="ds-owner-phone">{t('deviceSettings.ownerPhone')}</label>
-                <input
-                  id="ds-owner-phone"
-                  value={form.ownerPhone}
-                  onChange={event => patchForm({ ownerPhone: event.target.value })}
-                  placeholder={t('deviceSettings.ownerPhonePlaceholder')}
-                  disabled={!canWrite}
-                />
-              </div>
-            </section>
-
-            <section className="ds-section">
-              <h3>{t('deviceSettings.quickReplies.title')}</h3>
-              <p className="ds-hint">{t('deviceSettings.quickReplies.hint')}</p>
-
-              {quickRepliesQuery.isError ? (
-                <div className="ds-alert error" role="alert">
-                  <AlertTriangle size={18} />
-                  <span>
-                    {quickRepliesQuery.error instanceof Error
-                      ? quickRepliesQuery.error.message
-                      : t('common.unknownError')}
-                  </span>
-                </div>
-              ) : quickReplies.length === 0 ? (
-                <p className="ds-hint">{t('deviceSettings.quickReplies.empty')}</p>
-              ) : (
-                <div className="ds-quick-list">
-                  {quickReplies.map(quickReply => (
-                    <div key={quickReply.id} className="ds-quick-row">
-                      <div className="ds-quick-text">
-                        <span className="ds-quick-label">{quickReply.label}</span>
-                        <span className="ds-quick-preview" title={quickReply.text}>
-                          {quickReply.text}
-                        </span>
-                      </div>
-                      <div className="ds-inline-actions">
-                        <button
-                          type="button"
-                          className="btn-secondary"
-                          onClick={() => {
-                            setEditingQuickReply(quickReply);
-                            setQuickReplyLabel(quickReply.label);
-                            setQuickReplyText(quickReply.text);
-                            setQuickReplyError(null);
-                          }}
-                          disabled={!canWrite}
-                        >
-                          <Pencil size={14} />
-                          {t('deviceSettings.quickReplies.edit')}
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-danger"
-                          onClick={() => void handleDeleteQuickReply(quickReply)}
-                          disabled={!canWrite || deleteQuickReplyMutation.isPending}
-                          aria-label={`${t('common.delete')} ${quickReply.label}`}
-                        >
-                          <Trash2 size={14} />
-                          {t('common.delete')}
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              <div className="ds-quick-editor">
-                {quickReplyError && (
-                  <div className="ds-alert error" role="alert">
-                    <AlertTriangle size={18} />
-                    <span>{quickReplyError}</span>
-                  </div>
-                )}
+              {form.defaultReplyEnabled && (
                 <div className="ds-field">
-                  <label htmlFor="ds-quick-label">{t('deviceSettings.quickReplies.label')}</label>
-                  <input
-                    id="ds-quick-label"
-                    value={quickReplyLabel}
-                    onChange={event => setQuickReplyLabel(event.target.value)}
-                    placeholder={t('deviceSettings.quickReplies.labelPlaceholder')}
-                    maxLength={100}
-                    disabled={!canWrite}
-                  />
-                </div>
-                <div className="ds-field">
-                  <label htmlFor="ds-quick-text">{t('deviceSettings.quickReplies.text')}</label>
+                  <label htmlFor="ds-default-reply">{t('deviceSettings.defaultReply.text')}</label>
                   <textarea
-                    id="ds-quick-text"
-                    value={quickReplyText}
-                    onChange={event => setQuickReplyText(event.target.value)}
-                    placeholder={t('deviceSettings.quickReplies.textPlaceholder')}
+                    id="ds-default-reply"
+                    value={form.defaultReplyText}
+                    onChange={event => patchForm({ defaultReplyText: event.target.value })}
+                    placeholder={t('autoreply.defaultReply.textPlaceholder')}
                     rows={3}
                     disabled={!canWrite}
                   />
+                  <p className="ds-hint">{t('deviceSettings.defaultReply.hint')}</p>
                 </div>
-                <div className="ds-inline-actions">
-                  <button
-                    type="button"
-                    className="btn-primary"
-                    onClick={() => void handleSaveQuickReply()}
-                    disabled={!canWrite || isSavingQuickReply}
-                  >
-                    {isSavingQuickReply ? <Loader2 size={16} className="animate-spin" /> : <Plus size={16} />}
-                    {editingQuickReply ? t('deviceSettings.quickReplies.save') : t('deviceSettings.quickReplies.add')}
-                  </button>
-                  {editingQuickReply && (
-                    <button
-                      type="button"
-                      className="btn-secondary"
-                      onClick={resetQuickReplyEditor}
+              )}
+            </section>
+
+            <details
+              className="ds-advanced"
+              open={advancedOpen}
+              onToggle={event => setAdvancedOpen((event.target as HTMLDetailsElement).open)}
+            >
+              <summary>
+                <span>{t('deviceSettings.sections.advanced')}</span>
+                <span className="ds-hint">{t('deviceSettings.advancedHint')}</span>
+              </summary>
+              <div className="ds-advanced-body">
+                <section className="ds-section">
+                  <h3>{t('deviceSettings.sections.reading')}</h3>
+                  {renderToggle('silentRead', t('deviceSettings.silentRead'), t('deviceSettings.silentReadHint'))}
+                </section>
+
+                <section className="ds-section">
+                  <h3>{t('deviceSettings.sections.autoreply')}</h3>
+                  <div className="ds-field">
+                    <label htmlFor="ds-source">{t('deviceSettings.responseSource')}</label>
+                    <select
+                      id="ds-source"
+                      value={form.responseSource}
+                      onChange={event => patchForm({ responseSource: event.target.value as ResponseSource })}
                       disabled={!canWrite}
                     >
-                      {t('deviceSettings.quickReplies.cancelEdit')}
-                    </button>
+                      <option value="autoreply">{t('deviceSettings.sourceAutoreply')}</option>
+                      <option value="spreadsheet">{t('deviceSettings.sourceSpreadsheet')}</option>
+                      <option value="flow">{t('deviceSettings.sourceFlow')}</option>
+                      <option value="ai">{t('deviceSettings.sourceAi')}</option>
+                    </select>
+                    {form.responseSource === 'spreadsheet' && (
+                      <p className="ds-hint">{t('deviceSettings.sourceSpreadsheetNote')}</p>
+                    )}
+                    {form.responseSource === 'flow' && <p className="ds-hint">{t('deviceSettings.sourceFlowNote')}</p>}
+                    {form.responseSource === 'ai' && <p className="ds-hint">{t('deviceSettings.sourceAiNote')}</p>}
+                  </div>
+                </section>
+
+                <section className="ds-section">
+                  <h3>{t('deviceSettings.sections.webhooks')}</h3>
+                  {renderToggle(
+                    'webhookOnConnect',
+                    t('deviceSettings.webhookOnConnect'),
+                    t('deviceSettings.webhookOnConnectHint'),
                   )}
-                </div>
+                  {renderToggle(
+                    'webhookOnStatus',
+                    t('deviceSettings.webhookOnStatus'),
+                    t('deviceSettings.webhookOnStatusHint'),
+                  )}
+                </section>
+
+                <section className="ds-section">
+                  <h3>{t('deviceSettings.sections.messages')}</h3>
+                  {renderToggle(
+                    'forwardAttachment',
+                    t('deviceSettings.forwardAttachment'),
+                    t('deviceSettings.forwardAttachmentHint'),
+                  )}
+                  {renderToggle('autodelete', t('deviceSettings.autodelete'), t('deviceSettings.autodeleteHint'))}
+                </section>
+
+                <section className="ds-section">
+                  <h3>{t('deviceSettings.sections.owner')}</h3>
+                  {renderToggle(
+                    'ownerNotificationEnabled',
+                    t('deviceSettings.ownerNotification'),
+                    t('deviceSettings.ownerNotificationHint'),
+                  )}
+                  <div className="ds-field">
+                    <label htmlFor="ds-owner-phone">{t('deviceSettings.ownerPhone')}</label>
+                    <input
+                      id="ds-owner-phone"
+                      value={form.ownerPhone}
+                      onChange={event => patchForm({ ownerPhone: event.target.value })}
+                      placeholder={t('deviceSettings.ownerPhonePlaceholder')}
+                      disabled={!canWrite}
+                    />
+                  </div>
+                </section>
+
+                <section className="ds-section">
+                  <h3>{t('deviceSettings.quickReplies.title')}</h3>
+                  <p className="ds-hint">{t('deviceSettings.quickReplies.hint')}</p>
+
+                  {quickRepliesQuery.isError ? (
+                    <div className="ds-alert error" role="alert">
+                      <AlertTriangle size={18} />
+                      <span>
+                        {quickRepliesQuery.error instanceof Error
+                          ? quickRepliesQuery.error.message
+                          : t('common.unknownError')}
+                      </span>
+                    </div>
+                  ) : quickReplies.length === 0 ? (
+                    <p className="ds-hint">{t('deviceSettings.quickReplies.empty')}</p>
+                  ) : (
+                    <div className="ds-quick-list">
+                      {quickReplies.map(quickReply => (
+                        <div key={quickReply.id} className="ds-quick-row">
+                          <div className="ds-quick-text">
+                            <span className="ds-quick-label">{quickReply.label}</span>
+                            <span className="ds-quick-preview" title={quickReply.text}>
+                              {quickReply.text}
+                            </span>
+                          </div>
+                          <div className="ds-inline-actions">
+                            <button
+                              type="button"
+                              className="btn-secondary"
+                              onClick={() => {
+                                setEditingQuickReply(quickReply);
+                                setQuickReplyLabel(quickReply.label);
+                                setQuickReplyText(quickReply.text);
+                                setQuickReplyError(null);
+                              }}
+                              disabled={!canWrite}
+                            >
+                              <Pencil size={14} />
+                              {t('deviceSettings.quickReplies.edit')}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-danger"
+                              onClick={() => void handleDeleteQuickReply(quickReply)}
+                              disabled={!canWrite || deleteQuickReplyMutation.isPending}
+                              aria-label={`${t('common.delete')} ${quickReply.label}`}
+                            >
+                              <Trash2 size={14} />
+                              {t('common.delete')}
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="ds-quick-editor">
+                    {quickReplyError && (
+                      <div className="ds-alert error" role="alert">
+                        <AlertTriangle size={18} />
+                        <span>{quickReplyError}</span>
+                      </div>
+                    )}
+                    <div className="ds-field">
+                      <label htmlFor="ds-quick-label">{t('deviceSettings.quickReplies.label')}</label>
+                      <input
+                        id="ds-quick-label"
+                        value={quickReplyLabel}
+                        onChange={event => setQuickReplyLabel(event.target.value)}
+                        placeholder={t('deviceSettings.quickReplies.labelPlaceholder')}
+                        maxLength={100}
+                        disabled={!canWrite}
+                      />
+                    </div>
+                    <div className="ds-field">
+                      <label htmlFor="ds-quick-text">{t('deviceSettings.quickReplies.text')}</label>
+                      <textarea
+                        id="ds-quick-text"
+                        value={quickReplyText}
+                        onChange={event => setQuickReplyText(event.target.value)}
+                        placeholder={t('deviceSettings.quickReplies.textPlaceholder')}
+                        rows={3}
+                        disabled={!canWrite}
+                      />
+                    </div>
+                    <div className="ds-inline-actions">
+                      <button
+                        type="button"
+                        className="btn-primary"
+                        onClick={() => void handleSaveQuickReply()}
+                        disabled={!canWrite || isSavingQuickReply}
+                      >
+                        {isSavingQuickReply ? <Loader2 size={16} className="animate-spin" /> : <Plus size={16} />}
+                        {editingQuickReply
+                          ? t('deviceSettings.quickReplies.save')
+                          : t('deviceSettings.quickReplies.add')}
+                      </button>
+                      {editingQuickReply && (
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          onClick={resetQuickReplyEditor}
+                          disabled={!canWrite}
+                        >
+                          {t('deviceSettings.quickReplies.cancelEdit')}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </section>
               </div>
-            </section>
+            </details>
           </>
         )}
       </div>

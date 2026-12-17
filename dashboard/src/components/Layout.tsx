@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { NavLink, Outlet } from 'react-router-dom';
+import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   LayoutDashboard,
@@ -19,6 +19,8 @@ import {
   X,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
+  LayoutGrid,
   Languages,
   BookUser,
   Users,
@@ -33,6 +35,7 @@ import {
   Bot,
   Mail,
   Rocket,
+  Settings as SettingsIcon,
 } from 'lucide-react';
 import { useTheme, type Theme } from '../hooks/useTheme';
 import { type UserRole } from '../hooks/useRole';
@@ -56,7 +59,6 @@ const allNavItems = [
   { to: '/sessions', icon: Smartphone, key: 'sessions' as const, adminOnly: false, scopedHidden: false },
   { to: '/webhooks', icon: Webhook, key: 'webhooks' as const, adminOnly: true, scopedHidden: false },
   { to: '/templates', icon: ClipboardList, key: 'templates' as const, adminOnly: false, scopedHidden: false },
-  { to: '/users', icon: Users, key: 'users' as const, adminOnly: true, scopedHidden: true },
   { to: '/send', icon: Send, key: 'send' as const, adminOnly: false, scopedHidden: false },
   { to: '/phonebook', icon: BookUser, key: 'phonebook' as const, adminOnly: false, scopedHidden: false },
   { to: '/autoreply', icon: MessagesSquare, key: 'autoreply' as const, adminOnly: false, scopedHidden: false },
@@ -67,13 +69,30 @@ const allNavItems = [
   { to: '/ai', icon: Bot, key: 'ai' as const, adminOnly: false, scopedHidden: false },
   { to: '/message-history', icon: History, key: 'messageHistory' as const, adminOnly: false, scopedHidden: false },
   { to: '/invoices', icon: Receipt, key: 'invoices' as const, adminOnly: false, scopedHidden: false },
-  { to: '/packages', icon: Package, key: 'packages' as const, adminOnly: true, scopedHidden: true },
-  // Backend /infra/* is ADMIN-only; hide the nav item from non-admins (UX + defense-in-depth).
-  { to: '/infrastructure', icon: Server, key: 'infrastructure' as const, adminOnly: true, scopedHidden: true },
-  // Backend /settings/email is ADMIN-only; hide the nav item like the other admin settings surfaces.
-  { to: '/settings/email', icon: Mail, key: 'emailSettings' as const, adminOnly: true, scopedHidden: true },
-  { to: '/plugins', icon: Puzzle, key: 'plugins' as const, adminOnly: true, scopedHidden: true },
+  // Logs is an operational page, so it sits with the operational items above
+  // the Settings group — not underneath it, where it read as a submenu child.
   { to: '/logs', icon: FileText, key: 'logs' as const, adminOnly: true, scopedHidden: false },
+  // Users and Packages are account/billing management, not system settings,
+  // so they stay top-level with the operational group above the divider.
+  { to: '/users', icon: Users, key: 'users' as const, adminOnly: true, scopedHidden: true },
+  { to: '/packages', icon: Package, key: 'packages' as const, adminOnly: true, scopedHidden: true },
+  // Settings is a parent menu for system configuration only (dashboard
+  // menus, email, infrastructure, plugins). The parent itself is admin-only
+  // and never hidden by module visibility, so the toggles stay reachable to
+  // undo a change; each child still follows its own module-visibility key.
+  {
+    to: '/settings',
+    icon: SettingsIcon,
+    key: 'settings' as const,
+    adminOnly: true,
+    scopedHidden: true,
+    children: [
+      { to: '/settings', icon: LayoutGrid, key: 'dashboardMenus' as const, adminOnly: true, scopedHidden: true },
+      { to: '/settings/email', icon: Mail, key: 'emailSettings' as const, adminOnly: true, scopedHidden: true },
+      { to: '/infrastructure', icon: Server, key: 'infrastructure' as const, adminOnly: true, scopedHidden: true },
+      { to: '/plugins', icon: Puzzle, key: 'plugins' as const, adminOnly: true, scopedHidden: true },
+    ],
+  },
 ];
 
 const themeIcons = { light: Sun, dark: Moon, beacon: Palette, system: Monitor };
@@ -91,16 +110,33 @@ export function Layout({ onLogout, userRole, scoped }: LayoutProps) {
   const ThemeIcon = themeIcons[theme];
   const themeLabel = t(`theme.${theme}`);
 
-  // Admin-chosen module visibility (Settings → Email → Dashboard menus).
+  // Admin-chosen module visibility (Settings → Dashboard menus).
   // Missing data (loading or a failed fetch) means "all enabled" — a transient
   // error must never lock menus away.
   const uiSettingsQuery = useUiSettingsQuery();
   const enabledModules = uiSettingsQuery.data?.enabledModules ?? null;
 
+  const visibleByRole = <T extends { adminOnly: boolean; scopedHidden: boolean }>(item: T) =>
+    (!item.adminOnly || userRole === 'admin') && !(item.scopedHidden && scoped);
   const navItems = filterNavItemsByModules(
-    allNavItems.filter(item => (!item.adminOnly || userRole === 'admin') && !(item.scopedHidden && scoped)),
+    allNavItems
+      .filter(visibleByRole)
+      .map(item =>
+        'children' in item && item.children
+          ? { ...item, children: filterNavItemsByModules(item.children.filter(visibleByRole), enabledModules) }
+          : item,
+      ),
     enabledModules,
   );
+
+  // Settings submenu: open by default when the current route is one of its
+  // children, toggleable otherwise. Collapsed sidebar expands on click so
+  // the submenu labels stay reachable.
+  const location = useLocation();
+  const settingsChildPaths = ['/settings', '/settings/email', '/infrastructure', '/plugins'];
+  const inSettings = settingsChildPaths.some(path => location.pathname === path);
+  const [settingsOpen, setSettingsOpen] = useState<boolean | null>(null);
+  const isSettingsOpen = settingsOpen ?? inSettings;
 
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [isMobileOpen, setIsMobileOpen] = useState(false);
@@ -239,8 +275,56 @@ export function Layout({ onLogout, userRole, scoped }: LayoutProps) {
         )}
 
         <nav className="sidebar-nav">
-          {navItems.map(({ to, icon: Icon, key }) => {
+          {navItems.map(item => {
+            const { to, icon: Icon, key } = item;
             const label = t(`nav.${key}`);
+            const children = 'children' in item ? item.children : undefined;
+            if (children) {
+              return (
+                <div key={key} className="nav-group">
+                  <div className="nav-divider" aria-hidden="true" />
+                  <button
+                    type="button"
+                    className={`nav-item nav-parent ${inSettings ? 'active' : ''}`}
+                    aria-expanded={isSettingsOpen && !isCollapsed}
+                    onClick={() => {
+                      if (isCollapsed) {
+                        setIsCollapsed(false);
+                        setSettingsOpen(true);
+                      } else {
+                        setSettingsOpen(!isSettingsOpen);
+                      }
+                    }}
+                    title={isCollapsed ? label : undefined}
+                  >
+                    <Icon size={20} />
+                    {!isCollapsed && <span className="nav-parent-label">{label}</span>}
+                    {!isCollapsed && (
+                      <ChevronDown size={16} className={`nav-chevron ${isSettingsOpen ? 'open' : ''}`} />
+                    )}
+                  </button>
+                  {!isCollapsed && isSettingsOpen && (
+                    <div className="nav-submenu">
+                      {children.map(child => {
+                        const ChildIcon = child.icon;
+                        return (
+                          <NavLink
+                            key={child.to}
+                            to={child.to}
+                            className={({ isActive }) => `nav-item nav-child ${isActive ? 'active' : ''}`}
+                            end={child.to === '/settings'}
+                            onClick={handleNavClick}
+                          >
+                            <ChildIcon size={18} />
+                            <span>{t(`nav.${child.key}`)}</span>
+                          </NavLink>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            }
             return (
               <NavLink
                 key={to}

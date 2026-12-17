@@ -1,7 +1,8 @@
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { CheckCircle2, Circle, Rocket, SkipForward, X } from 'lucide-react';
-import { useOnboardingQuery, useUpdateOnboardingMutation } from '../hooks/queries';
+import { useOnboardingQuery, useUiSettingsQuery, useUpdateOnboardingMutation } from '../hooks/queries';
+import { isModuleEnabled } from '../utils/moduleVisibility';
 import { shouldShowOnboardingPrompts, type OnboardingStepStatus } from '../utils/onboarding';
 import './OnboardingChecklistCard.css';
 
@@ -21,8 +22,14 @@ export function OnboardingChecklistCard() {
   const navigate = useNavigate();
   const { data: progress } = useOnboardingQuery();
   const updateMutation = useUpdateOnboardingMutation();
+  // Closing the Setup guide menu (module visibility) hides this card too.
+  // While the settings load we don't know yet, so stay hidden rather than
+  // flash a card the admin turned off; a failed fetch falls back to enabled.
+  const uiSettingsQuery = useUiSettingsQuery();
+  const onboardingEnabled =
+    !uiSettingsQuery.isLoading && isModuleEnabled('onboarding', uiSettingsQuery.data?.enabledModules ?? null);
 
-  if (!shouldShowOnboardingPrompts(progress) || !progress) return null;
+  if (!shouldShowOnboardingPrompts(progress, onboardingEnabled) || !progress) return null;
 
   return (
     <section className="obc-card" aria-label={t('onboarding.title')}>
