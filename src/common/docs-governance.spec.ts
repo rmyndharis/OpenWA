@@ -126,6 +126,113 @@ function declaredGlobals(files: Array<[path: string, text: string]>): {
   return { declared, unresolved, ambiguous };
 }
 
+const MIGRATION_DIRS = ['src/database/migrations', 'src/database/migrations-main'] as const;
+
+/**
+ * Migrations that shipped before `0.37.0` without a per-migration row in docs/14's Known Upgrade
+ * Hazards table. Kept as a frozen set rather than a timestamp floor because `migrations-main/`
+ * timestamps interleave with `migrations/`. Every migration added from `0.37.0` onward must have a
+ * row in that table explaining its schema impact and rollback behavior.
+ */
+const SHIPPED_WITHOUT_A_NOTE = new Set([
+  'AddMessageStatus1770108659848',
+  'NormalizeSynchronizeUuidColumns1770200000000',
+  'AddUuidDefaultsForPostgres1779235200000',
+  'AddTemplates1779840000000',
+  'AddMessageSessionWaIndex1779900100000',
+  'AddBaileysStoredMessages1781000000000',
+  'AddTemplateNameUnique1781100000000',
+  'AddLidMappings1781200000000',
+  'AddMessagesWaMessageIdUnique1781300000000',
+  'AddWebhookFilters1781500000000',
+  'DropRedundantMessagesSessionIdIndex1781600000000',
+  'AddWebhookDeliveryFailures1781700000000',
+  'ScopeBatchIdUniqueToSession1781800000000',
+  'AddIntegrationFabric1781900000000',
+  'AddMessageChatName1782000000000',
+  'WidenIngressDedupKey1782100000000',
+  'AddWebhooksSessionIdIndex1782200000000',
+  'AddIntegrationUuidDefaults1782300000000',
+  'AddMessagesFts1782400000000',
+  'CreateStatusUpdates1784822470680',
+  'AddMessageAuthor1784908800000',
+  'AddIngressEventDispatchState1785112230000',
+  'AddMessagesCreatedAtIndex1785123853000',
+  'SlimIngressEventPayload1785600000000',
+  'AddMessageMediaArchive1785700000000',
+  'AddSessionOwnership1785800000000',
+  'AddAutomationRules1785900000000',
+  'AddSessionNodeUrl1786000000000',
+  'AddMessageMediaPathIndex1786100000000',
+  'AddWebhookOutboxEvents1786200000000',
+  'AddWebhookDeliveryFailureLookupIndex1786300000000',
+  'AddChatStates1786400000000',
+  'ReKeyChatStatesBySessionId1786500000000',
+  'AddSessionDesiredState1786600000000',
+  'AddChatStateObserved1786650000000',
+  'AddMessagesSessionChatCreatedAtIndex1786700000000',
+  'AddBaileysStoredMessagesSessionCreatedIdIndex1786800000000',
+  'ScrubRevokedMessageContent1786900000000',
+  'ScrubNonPhoneLidMappings1786950000000',
+  'AddWebhookDeliveryFailurePayload1787000000000',
+  'AddSendIdempotencyKeys1787100000000',
+  'DeduplicateTerminalWebhookFailures1787200000000',
+  'AddMessageWindowIndexes1790812800000',
+  'AddIntegrationDeliveryFailureDeliveryIndex1791100000000',
+  'AddWebhookOutboxSessionIndex1791200000000',
+  'BackfillLegacyMessageTypes1791300000000',
+  'AddLidMappingReportSource1791400000000',
+  'RepairSqliteMessageFts1791600000000',
+  'AddChatStateDeletedAt1791700000000',
+  'AddStatusMediaPathIndex1791800000000',
+  'AddHighVolumeQueryIndexes1791900000000',
+  'AddMessageEngineRef1792000000000',
+  'AddWebhookOutboxEngineRef1792100000000',
+  'AddMessageEchoOf1792200000000',
+  'AddIntegrationDeliveryFailureClaimedAt1792300000000',
+  'AddPacingChatSpellings1792400000000',
+  'CreateAuthAuditTables1779900000000',
+  'AddApiKeyAllowedChats1786600000000',
+  'DropSynchronizeIndexDuplicates1786610000000',
+  'CreateBrowserSessions1792000000000',
+  'AddApiKeyDeniedPermissions1794000000000',
+]);
+
+function migrationClassName(dir: string, file: string, source: string): string {
+  const match = /^(\d+)-(\w+)\.ts$/.exec(file);
+  if (!match) {
+    throw new Error(`Unexpected migration filename format: ${dir}/${file}`);
+  }
+  const expected = `${match[2]}${match[1]}`;
+  const exported = /export\s+class\s+(\w+)/.exec(source)?.[1];
+  if (exported !== expected) {
+    throw new Error(`Migration class ${exported ?? '(missing)'} in ${dir}/${file} does not match ${expected}`);
+  }
+  return expected;
+}
+
+function migrationNames(): string[] {
+  return MIGRATION_DIRS.flatMap(dir =>
+    readdirSync(join(root, dir), { withFileTypes: true })
+      .filter(
+        entry =>
+          entry.isFile() &&
+          entry.name.endsWith('.ts') &&
+          !entry.name.endsWith('.spec.ts') &&
+          !entry.name.endsWith('.d.ts'),
+      )
+      .map(entry => migrationClassName(dir, entry.name, read(dir, entry.name))),
+  );
+}
+
+function hazardChangeCells(guide: string): string[] {
+  const table = between(guide, '### Known Upgrade Hazards', '## 14.6');
+  return table
+    .split('\n')
+    .filter(line => /^\|\s*`[^`]+`\s*\|/.test(line))
+    .map(line => line.split('|')[2] ?? '');
+}
+
 type Trigger = { branches?: string[] };
 type Workflow = { on?: { push?: Trigger; pull_request?: Trigger } };
 
@@ -589,5 +696,43 @@ describe('governance docs match the repository', () => {
     const section = between(read('README.md'), '## Disclaimer', '\n## ');
     expect(section).toMatch(/not affiliated/);
     expect(section).toMatch(/WhatsApp LLC/);
+  });
+
+  it('documents every database migration since 0.37.0 in the docs/14 hazards table', () => {
+    const allMigrations = migrationNames();
+    const checkedMigrations = allMigrations.filter(name => !SHIPPED_WITHOUT_A_NOTE.has(name));
+    const changeCells = hazardChangeCells(read('docs/14-migration-guide.md'));
+
+    // Vacuity guards: both inputs must parse real entries before checking the difference.
+    expect(allMigrations.length).toBeGreaterThanOrEqual(66);
+    expect(checkedMigrations.length).toBeGreaterThanOrEqual(5);
+    expect(changeCells.length).toBeGreaterThan(10);
+
+    const missing = checkedMigrations.filter(name => !changeCells.some(cell => new RegExp(`\\b${name}\\b`).test(cell)));
+    expect(missing).toEqual([]);
+  });
+
+  it('rejects malformed migration filenames and ignores prose outside the hazards table', () => {
+    expect(() => migrationClassName('src/database/migrations', 'bad-name.ts', 'export class BadName {}')).toThrow(
+      /Unexpected migration filename format/,
+    );
+    expect(() =>
+      migrationClassName('src/database/migrations', '1799900000000-Foo.ts', 'export class Bar1799900000000 {}'),
+    ).toThrow(/does not match Foo1799900000000/);
+
+    const sample = [
+      '### Known Upgrade Hazards',
+      '| Release | Change | Action |',
+      '| --- | --- | --- |',
+      '| `0.39.0` | `RealMigration1792700000000` | Mentions `ActionOnly1799900000000` in Action only |',
+      '### Notes outside the table',
+      'Mentioning `ProseOnly1799900000000` outside a table row does not count.',
+      '## 14.6 Rollback Procedures',
+      '| `0.39.2` | `OutsideHazards1799900000000` | Should not be read |',
+    ].join('\n');
+    const changeCells = hazardChangeCells(sample);
+    expect(changeCells).toHaveLength(1);
+    expect(changeCells[0]).toContain('RealMigration1792700000000');
+    expect(changeCells[0]).not.toContain('ActionOnly1799900000000');
   });
 });
