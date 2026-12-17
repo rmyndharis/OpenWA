@@ -10,7 +10,7 @@ describe('feature-flags', () => {
         autoStartSessions: false, // opt-in
         storeEphemeralMessages: true, // opt-out
         resolveLidToPhone: false, // opt-in
-        simulateTyping: true, // opt-out
+        simulateTyping: true, // always on (anti-ban, no opt-out)
         simulateTypingMaxMs: 5000,
       });
     });
@@ -25,14 +25,19 @@ describe('feature-flags', () => {
       }
     });
 
-    it('treats opt-out flags (storeEphemeral, simulateTyping) as OFF only for the exact string "false"', () => {
+    it('treats the opt-out flag (storeEphemeral) as OFF only for the exact string "false"', () => {
       expect(computeFeatureFlags({ STORE_EPHEMERAL_MESSAGES: 'false' }).storeEphemeralMessages).toBe(false);
-      expect(computeFeatureFlags({ SIMULATE_TYPING: 'false' }).simulateTyping).toBe(false);
       // Anything else stays ON.
       for (const v of ['true', 'FALSE', '0', 'no', '']) {
         expect(computeFeatureFlags({ STORE_EPHEMERAL_MESSAGES: v }).storeEphemeralMessages).toBe(true);
+      }
+    });
+
+    it('keeps simulateTyping ALWAYS on — SIMULATE_TYPING=false cannot disable it (anti-ban)', () => {
+      for (const v of ['false', 'true', 'FALSE', '0', 'no', '']) {
         expect(computeFeatureFlags({ SIMULATE_TYPING: v }).simulateTyping).toBe(true);
       }
+      expect(computeFeatureFlags({}).simulateTyping).toBe(true);
     });
 
     it('parses simulateTypingMaxMs with Number()||5000 semantics (0/negative/non-numeric fall back)', () => {

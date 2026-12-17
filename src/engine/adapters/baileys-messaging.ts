@@ -11,6 +11,7 @@ import {
   MediaInput,
   MessageResult,
   PollInput,
+  ButtonsInput,
   Product,
 } from '../interfaces/whatsapp-engine.interface';
 import { toEngineParticipants } from './baileys-groups';
@@ -280,6 +281,18 @@ export class BaileysMessaging {
         name: poll.name,
         values: poll.options,
         selectableCount: poll.allowMultipleAnswers ? 0 : 1,
+      },
+    });
+  }
+
+  async sendButtonsMessage(chatId: string, input: ButtonsInput): Promise<MessageResult> {
+    this.host.ensureReady();
+    // Baileys >= 7.2 replyButtons -> buttonsMessage with the <biz> node WhatsApp requires.
+    return this.sendContent(chatId, {
+      replyButtons: {
+        body: input.body,
+        footer: input.footer,
+        buttons: input.buttons.map(b => ({ id: b.id, text: b.text })),
       },
     });
   }

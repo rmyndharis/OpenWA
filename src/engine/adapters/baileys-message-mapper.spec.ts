@@ -24,6 +24,9 @@ describe('mapBaileysMessageType (baileys content-type -> neutral MessageType)', 
     ['buttonsMessage', false, 'text'],
     ['templateMessage', false, 'text'],
     ['interactiveResponseMessage', false, 'text'],
+    // A tapped quick-reply button surfaces as text carrying the chosen label.
+    ['buttonsResponseMessage', false, 'text'],
+    ['templateButtonReplyMessage', false, 'text'],
     // Meta masks high-security business messages (enterprise OTPs) on linked/companion devices,
     // delivering a bodyless `placeholderMessage` (PlaceholderType MASK_LINKED_DEVICES). Surface it as
     // its own `masked` type so it is distinguishable from a genuinely unparseable message (#574).
@@ -100,6 +103,16 @@ describe('extractBaileysBody (inbound text/caption + interactive shapes)', () =>
   it('extracts interactiveResponseMessage body text', () => {
     expect(extractBaileysBody({ interactiveResponseMessage: { body: { text: 'Selected: Yes' } } })).toBe(
       'Selected: Yes',
+    );
+  });
+
+  it('extracts the tapped button label from buttonsResponseMessage, falling back to its id', () => {
+    expect(
+      extractBaileysBody({ buttonsResponseMessage: { selectedDisplayText: 'Kelihatan', selectedButtonId: 'yes' } }),
+    ).toBe('Kelihatan');
+    expect(extractBaileysBody({ buttonsResponseMessage: { selectedButtonId: 'yes' } })).toBe('yes');
+    expect(extractBaileysBody({ templateButtonReplyMessage: { selectedDisplayText: 'Ya', selectedId: 'y' } })).toBe(
+      'Ya',
     );
   });
 

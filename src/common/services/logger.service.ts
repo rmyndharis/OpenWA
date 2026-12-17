@@ -158,7 +158,7 @@ export class LoggerService implements NestLoggerService {
 
     const levelColor = LEVEL_COLOR[level];
     const label = LEVEL_LABEL[level].padStart(7);
-    const timestamp = new Date(String(entry.timestamp)).toLocaleString();
+    const timestamp = new Date(String(entry.timestamp)).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' });
     const contextName = String(entry.context);
     const message = String(entry.message);
 

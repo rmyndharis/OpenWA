@@ -42,6 +42,8 @@ export function mapBaileysMessageType(contentType: string | undefined, isPtt = f
     case 'buttonsMessage':
     case 'templateMessage':
     case 'interactiveResponseMessage':
+    case 'buttonsResponseMessage':
+    case 'templateButtonReplyMessage':
       // WhatsApp Business interactive shapes (OTP/verification codes, button/template prompts). They
       // carry display text that {@link extractBaileysBody} flattens into `body`, so they surface as
       // `text` instead of being dropped as `unknown` with an empty body (#562).
@@ -76,6 +78,8 @@ export interface BaileysBodyContent {
     hydratedFourRowTemplate?: { hydratedContentText?: string | null } | null;
   } | null;
   interactiveResponseMessage?: { body?: { text?: string | null } | null } | null;
+  buttonsResponseMessage?: { selectedDisplayText?: string | null; selectedButtonId?: string | null } | null;
+  templateButtonReplyMessage?: { selectedDisplayText?: string | null; selectedId?: string | null } | null;
 }
 
 /**
@@ -97,6 +101,12 @@ export function extractBaileysBody(content: BaileysBodyContent): string {
     content.templateMessage?.hydratedTemplate?.hydratedContentText ??
     content.templateMessage?.hydratedFourRowTemplate?.hydratedContentText ??
     content.interactiveResponseMessage?.body?.text ??
+    // A tapped quick-reply button: surface the label the recipient chose (falling back to its id)
+    // so the reply is readable in history instead of an empty unknown bubble.
+    content.buttonsResponseMessage?.selectedDisplayText ??
+    content.buttonsResponseMessage?.selectedButtonId ??
+    content.templateButtonReplyMessage?.selectedDisplayText ??
+    content.templateButtonReplyMessage?.selectedId ??
     ''
   );
 }

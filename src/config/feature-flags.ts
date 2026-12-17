@@ -13,7 +13,11 @@ export interface FeatureFlags {
   storeEphemeralMessages: boolean;
   /** Inline @lid -> phone resolution for inbound privacy-id senders. Opt-in — default OFF. */
   resolveLidToPhone: boolean;
-  /** Humanising typing indicator before single (non-bulk) sends. Default ON. */
+  /**
+   * Humanising typing indicator before sends. ALWAYS ON (anti-ban): there is deliberately no
+   * opt-out — neither `SIMULATE_TYPING=false` nor a per-request `simulateTyping: false` may
+   * disable it, so automated sends never go out without a typing presence first.
+   */
   simulateTyping: boolean;
   /** Upper bound (ms) on the humanising typing pause. Default 5000. */
   simulateTypingMaxMs: number;
@@ -33,7 +37,8 @@ export function computeFeatureFlags(env: NodeJS.ProcessEnv = process.env): Featu
     autoStartSessions: env.AUTO_START_SESSIONS === 'true',
     storeEphemeralMessages: env.STORE_EPHEMERAL_MESSAGES !== 'false',
     resolveLidToPhone: env.RESOLVE_LID_TO_PHONE === 'true',
-    simulateTyping: env.SIMULATE_TYPING !== 'false',
+    // Always on (anti-ban): SIMULATE_TYPING is intentionally ignored — no off switch.
+    simulateTyping: true,
     simulateTypingMaxMs: Number(env.SIMULATE_TYPING_MAX_MS) || 5000,
   };
 }

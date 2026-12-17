@@ -126,12 +126,83 @@ export class BaileysLifecycle {
   private lastConnectionCloseAt = 0;
   /** Lazily loaded @whiskeysockets/baileys module (ESM-only; loaded on first connect, not at boot). */
   private lib?: typeof BaileysLib;
+  /** Closes the SQLite auth-state handle opened by the current connectInner (undefined on the
+   *  legacy multi-file fallback). Called before a reconnect reopens the store and on teardown, so
+   *  the better-sqlite3 handle/WAL lock never leaks across sockets. */
+  private closeAuthState?: () => void;
 
   constructor(private readonly host: BaileysLifecycleHost) {}
 
   /** Lazily loaded @whiskeysockets/baileys module (ESM-only; loaded on first connect, not at boot). */
   async loadLib(): Promise<typeof BaileysLib> {
     return (this.lib ??= await import('@whiskeysockets/baileys'));
+  }
+
+  /** SQLite auth-state file, sibling of the legacy multi-file auth dir (`<authDir>/<sessionId>.sqlite`). */
+  private get authDbPath(): string {
+    return `${this.host.authPath}.sqlite`;
+  }
+
+  /**
+   * Open this session's Baileys auth state (Baileys >= 7.1: `useMultiFileAuthState` is deprecated in
+   * favour of the SQLite store). Migration is deliberately conservative so a stored session can
+   * never be lost silently:
+   *  - SQLite file already present -> open it (the steady state after first migration).
+   *  - Only a legacy multi-file folder with creds -> open both, `migrateAuthState` copies every
+   *    record (including the 7.2 `message-secret` type), then the destination `saveCreds()` is
+   *    awaited (the migrator copies creds in memory only; skipping this can force a re-pair). The
+   *    legacy folder is left untouched as a backup. If migration throws or verification fails, the
+   *    partial SQLite file is removed and the session continues on the legacy folder for this
+   *    connect (migration retries on the next connect) instead of starting from empty creds.
+   *  - Neither present (fresh session) -> new SQLite store.
+   */
+  private async openAuthState(
+    b: typeof BaileysLib,
+  ): Promise<{ state: BaileysLib.AuthenticationState; saveCreds: () => Promise<void> }> {
+    // A reconnect reopens the store; close the previous handle first (same dbPath).
+    this.closeAuthState?.();
+    this.closeAuthState = undefined;
+
+    const sqliteExists = fs.existsSync(this.authDbPath);
+    const legacyCredsExist = fs.existsSync(`${this.host.authPath}/creds.json`);
+
+    if (!sqliteExists && legacyCredsExist) {
+      const legacy = await b.useMultiFileAuthState(this.host.authPath);
+      try {
+        const sqlite = await b.useSqliteAuthState({ dbPath: this.authDbPath });
+        try {
+          const result = await b.migrateAuthState({ from: legacy.state, to: sqlite.state });
+          await sqlite.saveCreds();
+          if (!result.verified) {
+            throw new Error(`auth-state migration verification failed: ${result.warnings.join('; ')}`);
+          }
+          this.host.logger.log('Migrated Baileys auth state to SQLite store (legacy folder kept as backup)', {
+            sessionId: this.host.config.sessionId,
+            counts: result.counts,
+          });
+          this.closeAuthState = sqlite.close;
+          return { state: sqlite.state, saveCreds: sqlite.saveCreds };
+        } catch (err) {
+          sqlite.close();
+          throw err;
+        }
+      } catch (err) {
+        // Never lose the session over a migration failure: drop the partial SQLite file and keep
+        // running on the untouched legacy folder; the next connect retries the migration.
+        this.host.logger.warn('Baileys auth-state migration to SQLite failed; continuing on legacy folder', {
+          sessionId: this.host.config.sessionId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        await fs.promises.rm(this.authDbPath, { force: true }).catch(() => undefined);
+        await fs.promises.rm(`${this.authDbPath}-wal`, { force: true }).catch(() => undefined);
+        await fs.promises.rm(`${this.authDbPath}-shm`, { force: true }).catch(() => undefined);
+        return legacy;
+      }
+    }
+
+    const sqlite = await b.useSqliteAuthState({ dbPath: this.authDbPath });
+    this.closeAuthState = sqlite.close;
+    return { state: sqlite.state, saveCreds: sqlite.saveCreds };
   }
 
   async initialize(): Promise<void> {
@@ -178,7 +249,7 @@ export class BaileysLifecycle {
       this.host.logger.log(`Using proxy: ${protocol}//${host}`, { sessionId: this.host.config.sessionId });
     }
     const b = await this.loadLib();
-    const { state, saveCreds } = await b.useMultiFileAuthState(this.host.authPath);
+    const { state, saveCreds } = await this.openAuthState(b);
     // Try fetching version from WhatsApp Web directly first, fallback to Baileys GitHub version
     let version: [number, number, number] | undefined;
     try {
@@ -282,7 +353,14 @@ export class BaileysLifecycle {
           return undefined;
         }
         const stored = await this.host.config.messageStore?.getMessage(this.host.config.dbSessionId, key.id);
-        return stored?.message ?? undefined;
+        // Baileys 7.2 stores message secrets itself; getMessage is the fallback for messages it did
+        // not see and for retry resends. The migration guide requires returning a stored message
+        // only when its fromMe matches the requested key (a same-id message from the other side
+        // must not be handed back as ours or vice versa).
+        if (!stored || stored.key?.fromMe !== key.fromMe) {
+          return undefined;
+        }
+        return stored.message ?? undefined;
       },
       logger: baileysLogger,
     });
@@ -564,6 +642,8 @@ export class BaileysLifecycle {
     }
     void this.sock?.end(undefined);
     this.sock = null;
+    this.closeAuthState?.();
+    this.closeAuthState = undefined;
     // Cached call handles die with the socket — drop them so a later rejectCall() reports
     // not-found instead of acting on a closed connection.
     this.host.liveCalls.clear();
@@ -650,6 +730,8 @@ export class BaileysLifecycle {
     // Cached call handles die with the connection — drop them so a later rejectCall() reports
     // not-found (404) instead of acting on a dead socket (mirrors disconnect/destroy).
     this.host.liveCalls.clear();
+    this.closeAuthState?.();
+    this.closeAuthState = undefined;
     if (this.sock === sourceSock) {
       this.sock = null;
     }
@@ -711,7 +793,12 @@ export class BaileysLifecycle {
    */
   private async clearAuthState(): Promise<void> {
     try {
+      this.closeAuthState?.();
+      this.closeAuthState = undefined;
       await fs.promises.rm(this.host.authPath, { recursive: true, force: true });
+      await fs.promises.rm(this.authDbPath, { force: true });
+      await fs.promises.rm(`${this.authDbPath}-wal`, { force: true });
+      await fs.promises.rm(`${this.authDbPath}-shm`, { force: true });
       this.host.logger.log('Cleared Baileys auth state', { authPath: this.host.authPath });
     } catch (err) {
       this.host.logger.warn('Failed to clear Baileys auth state', {
@@ -729,6 +816,8 @@ export class BaileysLifecycle {
     }
     void this.sock?.end(undefined);
     this.sock = null;
+    this.closeAuthState?.();
+    this.closeAuthState = undefined;
     this.host.liveCalls.clear();
     this.setStatus(EngineStatus.DISCONNECTED);
     return Promise.resolve();
