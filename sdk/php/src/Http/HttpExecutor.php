@@ -54,24 +54,28 @@ class HttpExecutor
         ?ClientInterface $httpClient = null,
         #[\SensitiveParameter] array $defaultHeaders = []
     ) {
-        $timeout = self::normalizeTimeout($timeout);
-        self::checkDefaultHeaders($defaultHeaders);
-        $defaultHeaders = array_map(
-            static fn ($value) => is_array($value) ? array_map('strval', array_values($value)) : (string) $value,
-            $defaultHeaders
-        );
-        $this->timeout = $timeout;
-        self::$secrets ??= new \WeakMap();
-        self::$secrets[$this] = ['apiKey' => $apiKey, 'headers' => $defaultHeaders];
-        $this->baseUrl = rtrim($baseUrl, '/');
-        $this->headerNames = array_map('strval', array_keys($defaultHeaders));
-        // Auth/JSON headers are applied per-request (in request()). Request URLs
-        // are built absolute (baseUrl . path) so a base path prefix (e.g. /v1
-        // behind a reverse proxy) is preserved; base_uri is intentionally unset,
-        // because an absolute request path would otherwise replace it.
-        $this->http = $httpClient ?? new \GuzzleHttp\Client([
-            'timeout' => $timeout,
-        ]);
+        try {
+            $timeout = self::normalizeTimeout($timeout);
+            self::checkDefaultHeaders($defaultHeaders);
+            $defaultHeaders = array_map(
+                static fn ($value) => is_array($value) ? array_map('strval', array_values($value)) : (string) $value,
+                $defaultHeaders
+            );
+            $this->timeout = $timeout;
+            self::$secrets ??= new \WeakMap();
+            self::$secrets[$this] = ['apiKey' => $apiKey, 'headers' => $defaultHeaders];
+            $this->baseUrl = rtrim($baseUrl, '/');
+            $this->headerNames = array_map('strval', array_keys($defaultHeaders));
+            // Auth/JSON headers are applied per-request (in request()). Request URLs
+            // are built absolute (baseUrl . path) so a base path prefix (e.g. /v1
+            // behind a reverse proxy) is preserved; base_uri is intentionally unset,
+            // because an absolute request path would otherwise replace it.
+            $this->http = $httpClient ?? new \GuzzleHttp\Client([
+                'timeout' => $timeout,
+            ]);
+        } catch (\Throwable $e) {
+            throw self::withoutTraceArgs($e);
+        }
     }
 
     /**
@@ -109,27 +113,69 @@ class HttpExecutor
      */
     public static function checkDefaultHeaders(#[\SensitiveParameter] array $headers): void
     {
-        foreach ($headers as $name => $value) {
-            if (!is_string($name) || preg_match('/\A[!#$%&\'*+\-.^_`|~0-9A-Za-z]+\z/', $name) !== 1) {
-                throw new OpenWAException(
-                    'OpenWA Client: defaultHeaders has a header name that is not a valid HTTP token'
-                );
-            }
-            if ($value === []) {
-                throw new OpenWAException(sprintf('OpenWA Client: defaultHeaders value for "%s" must be text or a non-empty list', $name));
-            }
-            foreach (is_array($value) ? $value : [$value] as $each) {
-                if (is_scalar($each) || $each === null) {
-                    if (preg_match('/\A[\t\x20-\x7e]*\z/', (string) $each) === 1) {
-                        continue;
-                    }
-                    $reason = 'must be text without control or non-ASCII characters; check for a stray newline';
-                } else {
-                    $reason = 'must be text';
+        try {
+            foreach ($headers as $name => $value) {
+                if (!is_string($name) || preg_match('/\A[!#$%&\'*+\-.^_`|~0-9A-Za-z]+\z/', $name) !== 1) {
+                    throw new OpenWAException(
+                        'OpenWA Client: defaultHeaders has a header name that is not a valid HTTP token'
+                    );
                 }
-                throw new OpenWAException(sprintf('OpenWA Client: defaultHeaders value for "%s" %s', $name, $reason));
+                if ($value === []) {
+                    throw new OpenWAException(sprintf('OpenWA Client: defaultHeaders value for "%s" must be text or a non-empty list', $name));
+                }
+                foreach (is_array($value) ? $value : [$value] as $each) {
+                    if (is_scalar($each) || $each === null) {
+                        if (preg_match('/\A[\t\x20-\x7e]*\z/', (string) $each) === 1) {
+                            continue;
+                        }
+                        $reason = 'must be text without control or non-ASCII characters; check for a stray newline';
+                    } else {
+                        $reason = 'must be text';
+                    }
+                    throw new OpenWAException(sprintf('OpenWA Client: defaultHeaders value for "%s" %s', $name, $reason));
+                }
             }
+        } catch (\Throwable $e) {
+            throw self::withoutTraceArgs($e);
         }
+    }
+
+    /**
+     * Drop call arguments from every trace frame of an exception and its previous chain while
+     * preserving frame locations and callers.
+     *
+     * @internal Used by the SDK entry points; not part of the public API.
+     */
+    public static function withoutTraceArgs(#[\SensitiveParameter] \Throwable $e): \Throwable
+    {
+        $visited = [];
+        $curr = $e;
+        while ($curr !== null) {
+            $id = spl_object_id($curr);
+            if (isset($visited[$id])) {
+                break;
+            }
+            $visited[$id] = true;
+            $base = $curr instanceof \Exception
+                ? \Exception::class
+                : ($curr instanceof \Error ? \Error::class : null);
+            if ($base !== null) {
+                try {
+                    $prop = new \ReflectionProperty($base, 'trace');
+                    $prop->setValue(
+                        $curr,
+                        array_map(
+                            static fn (array $frame): array => array_diff_key($frame, ['args' => true]),
+                            $curr->getTrace()
+                        )
+                    );
+                } catch (\Throwable) {
+                    // Leave the trace alone if a runtime or subclass prevents updating it.
+                }
+            }
+            $curr = $curr->getPrevious();
+        }
+        return $e;
     }
 
     /**
@@ -167,10 +213,14 @@ class HttpExecutor
      */
     public function encodeSegment(string $segment): string
     {
-        if ($segment === '' || $segment === '.' || $segment === '..') {
-            throw new \InvalidArgumentException(sprintf('OpenWA: empty or dot path segment "%s"', $segment));
+        try {
+            if ($segment === '' || $segment === '.' || $segment === '..') {
+                throw new \InvalidArgumentException(sprintf('OpenWA: empty or dot path segment "%s"', $segment));
+            }
+            return str_replace(['%40', '%3A', '%2B'], ['@', ':', '+'], rawurlencode($segment));
+        } catch (\Throwable $e) {
+            throw self::withoutTraceArgs($e);
         }
-        return str_replace(['%40', '%3A', '%2B'], ['@', ':', '+'], rawurlencode($segment));
     }
 
     /**
@@ -216,66 +266,78 @@ class HttpExecutor
     public function request(
         string $method,
         string $path,
-        array $query = [],
+        #[\SensitiveParameter] array $query = [],
         mixed $body = null,
         ?string $idempotencyKey = null,
         bool $allowText = false
     ): mixed {
-        $response = $this->send($method, $path, $query, $body, $idempotencyKey);
+        try {
+            $response = $this->send($method, $path, $query, $body, $idempotencyKey);
 
-        $text = (string) $response->getBody();
-        if ($response->getStatusCode() === 204 || $text === '') {
-            return null;
-        }
-
-        $decoded = json_decode($text, true);
-        if ($decoded === null && json_last_error() !== JSON_ERROR_NONE) {
-            if (!$allowText) {
-                throw new OpenWAException("OpenWA: non-JSON response for {$method} " . self::stripQueryAndFragment($path));
+            $text = (string) $response->getBody();
+            if ($response->getStatusCode() === 204 || $text === '') {
+                return null;
             }
-            return $text;
+
+            $decoded = json_decode($text, true);
+            if ($decoded === null && json_last_error() !== JSON_ERROR_NONE) {
+                if (!$allowText) {
+                    throw new OpenWAException("OpenWA: non-JSON response for {$method} " . self::stripQueryAndFragment($path));
+                }
+                return $text;
+            }
+            return $decoded;
+        } catch (\Throwable $e) {
+            throw self::withoutTraceArgs($e);
         }
-        return $decoded;
     }
 
     /** @return array<mixed> */
     public function requestArray(
         string $method,
         string $path,
-        array $query = [],
+        #[\SensitiveParameter] array $query = [],
         mixed $body = null,
         ?string $idempotencyKey = null,
         bool $emptyOnNull = false
     ): array {
-        $decoded = $this->request($method, $path, $query, $body, $idempotencyKey);
-        if ($decoded === null) {
-            if ($emptyOnNull) {
-                return [];
+        try {
+            $decoded = $this->request($method, $path, $query, $body, $idempotencyKey);
+            if ($decoded === null) {
+                if ($emptyOnNull) {
+                    return [];
+                }
+                throw new OpenWAException("OpenWA: expected JSON object/array response for {$method} " . self::stripQueryAndFragment($path));
             }
-            throw new OpenWAException("OpenWA: expected JSON object/array response for {$method} " . self::stripQueryAndFragment($path));
+            if (!is_array($decoded)) {
+                throw new OpenWAException("OpenWA: expected JSON object/array response for {$method} " . self::stripQueryAndFragment($path));
+            }
+            return $decoded;
+        } catch (\Throwable $e) {
+            throw self::withoutTraceArgs($e);
         }
-        if (!is_array($decoded)) {
-            throw new OpenWAException("OpenWA: expected JSON object/array response for {$method} " . self::stripQueryAndFragment($path));
-        }
-        return $decoded;
     }
 
     /** @return array<mixed>|null */
     public function requestNullableArray(
         string $method,
         string $path,
-        array $query = [],
+        #[\SensitiveParameter] array $query = [],
         mixed $body = null,
         ?string $idempotencyKey = null
     ): ?array {
-        $decoded = $this->request($method, $path, $query, $body, $idempotencyKey);
-        if ($decoded === null) {
-            return null;
+        try {
+            $decoded = $this->request($method, $path, $query, $body, $idempotencyKey);
+            if ($decoded === null) {
+                return null;
+            }
+            if (!is_array($decoded)) {
+                throw new OpenWAException("OpenWA: expected JSON object/array response for {$method} " . self::stripQueryAndFragment($path));
+            }
+            return $decoded;
+        } catch (\Throwable $e) {
+            throw self::withoutTraceArgs($e);
         }
-        if (!is_array($decoded)) {
-            throw new OpenWAException("OpenWA: expected JSON object/array response for {$method} " . self::stripQueryAndFragment($path));
-        }
-        return $decoded;
     }
 
     /**
@@ -292,14 +354,18 @@ class HttpExecutor
      * @throws OpenWAApiException  On any non-2xx response (typed subclass).
      * @throws OpenWATimeoutException On timeout.
      */
-    public function requestBinary(string $method, string $path, array $query = []): array
+    public function requestBinary(string $method, string $path, #[\SensitiveParameter] array $query = []): array
     {
-        $response = $this->send($method, $path, $query, null);
-        if ($response->getStatusCode() === 204) {
-            return ['data' => '', 'contentType' => null];
+        try {
+            $response = $this->send($method, $path, $query, null);
+            if ($response->getStatusCode() === 204) {
+                return ['data' => '', 'contentType' => null];
+            }
+            $contentType = $response->getHeaderLine('Content-Type');
+            return ['data' => (string) $response->getBody(), 'contentType' => $contentType === '' ? null : $contentType];
+        } catch (\Throwable $e) {
+            throw self::withoutTraceArgs($e);
         }
-        $contentType = $response->getHeaderLine('Content-Type');
-        return ['data' => (string) $response->getBody(), 'contentType' => $contentType === '' ? null : $contentType];
     }
 
     /**
@@ -313,7 +379,7 @@ class HttpExecutor
     private function send(
         string $method,
         string $path,
-        array $query,
+        #[\SensitiveParameter] array $query,
         mixed $body,
         ?string $idempotencyKey = null
     ): ResponseInterface {
@@ -513,7 +579,7 @@ class HttpExecutor
     /**
      * Strip credentials, query string, and fragment from a URL before including it in exceptions.
      */
-    private static function redactUrl(string $url): string
+    private static function redactUrl(#[\SensitiveParameter] string $url): string
     {
         if ($url === '') {
             return '';
@@ -927,7 +993,7 @@ class HttpExecutor
         return null;
     }
 
-    private static function redactMessageUrls(string $message, string $rawUrl): string
+    private static function redactMessageUrls(string $message, #[\SensitiveParameter] string $rawUrl): string
     {
         [$out] = self::redactMessageUrlsCounted($message, $rawUrl);
         return $out;
@@ -936,7 +1002,7 @@ class HttpExecutor
     /**
      * @return array{0: string, 1: int}
      */
-    private static function redactMessageUrlsCounted(string $message, string $rawUrl): array
+    private static function redactMessageUrlsCounted(string $message, #[\SensitiveParameter] string $rawUrl): array
     {
         if ($message === '') {
             return [$message, 0];
@@ -1168,20 +1234,98 @@ class HttpExecutor
     }
 
     /**
+     * @param list<string> $names
      * @return array{0: \Psr\Http\Message\RequestInterface, 1: bool}
      */
-    private static function sanitizeRequest(\Psr\Http\Message\RequestInterface $request, string $rawUrl): array
-    {
+    private static function withoutCredentialHeaders(
+        #[\SensitiveParameter] \Psr\Http\Message\RequestInterface $request,
+        array $names
+    ): array {
+        $removed = false;
+        foreach (array_merge(['X-API-Key'], $names) as $name) {
+            if ($request->hasHeader($name)) {
+                $request = $request->withoutHeader($name);
+                $removed = true;
+            }
+        }
+        return [$request, $removed];
+    }
+
+    private static function replaceRequest(
+        #[\SensitiveParameter] \Throwable $e,
+        #[\SensitiveParameter] \Psr\Http\Message\RequestInterface $clean
+    ): bool {
+        $updated = [];
+        for ($rc = new \ReflectionClass($e); $rc !== false; $rc = $rc->getParentClass()) {
+            if (!$rc->hasProperty('request')) {
+                continue;
+            }
+            $prop = $rc->getProperty('request');
+            if ($prop->getDeclaringClass()->getName() !== $rc->getName()) {
+                continue;
+            }
+            if ($prop->isStatic() || $prop->isReadOnly()) {
+                foreach ($updated as [$p, $wasInit, $oldVal]) {
+                    if ($wasInit) {
+                        $p->setValue($e, $oldVal);
+                    }
+                }
+                return false;
+            }
+            try {
+                $wasInit = $prop->isInitialized($e);
+                $oldVal = $wasInit ? $prop->getValue($e) : null;
+                $prop->setValue($e, $clean);
+                $updated[] = [$prop, $wasInit, $oldVal];
+            } catch (\Throwable) {
+                foreach ($updated as [$p, $wasInit, $oldVal]) {
+                    if ($wasInit) {
+                        $p->setValue($e, $oldVal);
+                    }
+                }
+                return false;
+            }
+        }
+        if ($updated === [] || !self::isPublicMethod($e, 'getRequest')) {
+            return false;
+        }
         try {
+            if ($e->getRequest() === $clean) {
+                return true;
+            }
+        } catch (\Throwable) {
+        }
+        foreach ($updated as [$p, $wasInit, $oldVal]) {
+            if ($wasInit) {
+                $p->setValue($e, $oldVal);
+            }
+        }
+        return false;
+    }
+
+    /**
+     * @param list<string> $names
+     * @return array{0: \Psr\Http\Message\RequestInterface, 1: bool, 2: bool}
+     */
+    private static function sanitizeRequestParts(
+        #[\SensitiveParameter] \Psr\Http\Message\RequestInterface $request,
+        #[\SensitiveParameter] string $rawUrl,
+        array $names = []
+    ): array {
+        $headersRemoved = false;
+        try {
+            [$request, $headersRemoved] = self::withoutCredentialHeaders($request, $names);
             $uri = $request->getUri();
             $uriPartsDirty = $uri->getUserInfo() !== '' || $uri->getQuery() !== '' || $uri->getFragment() !== '';
             $baseUri = $uriPartsDirty ? $uri->withUserInfo('')->withQuery('')->withFragment('') : $uri;
             $baseStr = (string) $baseUri;
         } catch (\Throwable) {
             try {
-                return [$request->withUri(new \GuzzleHttp\Psr7\Uri('')), true];
+                $clean = $request->withUri(new \GuzzleHttp\Psr7\Uri(''));
+                [$clean] = self::withoutCredentialHeaders($clean, $names);
+                return [$clean, true, true];
             } catch (\Throwable) {
-                return [new Request('GET', ''), true];
+                return [new Request('GET', ''), true, true];
             }
         }
         $redactedStr = self::redactMessageUrls(self::redactUrl($baseStr), $rawUrl);
@@ -1191,26 +1335,41 @@ class HttpExecutor
             } catch (\Throwable) {
                 $newUri = new \GuzzleHttp\Psr7\Uri('');
             }
-            return [$request->withUri($newUri), true];
+            return [$request->withUri($newUri), true, $headersRemoved];
         }
         if ($uriPartsDirty) {
-            return [$request->withUri($baseUri), true];
+            return [$request->withUri($baseUri), true, $headersRemoved];
         }
-        return [$request, false];
+        return [$request, false, $headersRemoved];
+    }
+
+    /**
+     * @param list<string> $names
+     * @return array{0: \Psr\Http\Message\RequestInterface, 1: bool}
+     */
+    private static function sanitizeRequest(
+        #[\SensitiveParameter] \Psr\Http\Message\RequestInterface $request,
+        #[\SensitiveParameter] string $rawUrl,
+        array $names = []
+    ): array {
+        [$cleanRequest, $uriDirty, $headersRemoved] = self::sanitizeRequestParts($request, $rawUrl, $names);
+        return [$cleanRequest, $uriDirty || $headersRemoved];
     }
 
     /**
      * @param array<mixed> $ctx
      * @param array<string, bool> $inProgressRefs
      * @param array<int, bool> $inProgressObjects
+     * @param list<string> $names
      * @return array{0: array<mixed>, 1: bool}
      */
     private static function sanitizeHandlerContext(
         array $ctx,
-        string $rawUrl,
+        #[\SensitiveParameter] string $rawUrl,
         int $depth = 0,
         array $inProgressRefs = [],
-        array $inProgressObjects = []
+        array $inProgressObjects = [],
+        array $names = []
     ): array {
         $changed = false;
         $clean = [];
@@ -1238,7 +1397,8 @@ class HttpExecutor
                         $rawUrl,
                         $depth + 1,
                         $nextRefs,
-                        $inProgressObjects
+                        $inProgressObjects,
+                        $names
                     );
                     if ($subChanged) {
                         $changed = true;
@@ -1266,7 +1426,7 @@ class HttpExecutor
                     $clean[$key] = $value;
                 }
             } elseif ($value instanceof \Psr\Http\Message\RequestInterface) {
-                [$cleanReq, $reqDirty] = self::sanitizeRequest($value, $rawUrl);
+                [$cleanReq, $reqDirty] = self::sanitizeRequest($value, $rawUrl, $names);
                 if ($reqDirty) {
                     $changed = true;
                 }
@@ -1294,7 +1454,8 @@ class HttpExecutor
                             $rawUrl,
                             $depth + 1,
                             $inProgressRefs,
-                            $nextObjects
+                            $nextObjects,
+                            $names
                         );
                         if ($capChanged) {
                             $changed = true;
@@ -1335,7 +1496,8 @@ class HttpExecutor
                                 $rawUrl,
                                 $depth + 1,
                                 $inProgressRefs,
-                                $nextObjects
+                                $nextObjects,
+                                $names
                             );
                             if ($varsChanged) {
                                 $changed = true;
@@ -1367,7 +1529,8 @@ class HttpExecutor
                             $rawUrl,
                             $depth + 1,
                             $inProgressRefs,
-                            $nextObjects
+                            $nextObjects,
+                            $names
                         );
                         if ($varsChanged) {
                             $changed = true;
@@ -1388,8 +1551,12 @@ class HttpExecutor
         return [$changed ? $clean : $ctx, $changed];
     }
 
-    private static function hasDirtyPreviousChain(\Throwable $e, string $rawUrl): bool
-    {
+    /** @param list<string> $names */
+    private static function hasDirtyPreviousChain(
+        #[\SensitiveParameter] \Throwable $e,
+        #[\SensitiveParameter] string $rawUrl,
+        array $names = []
+    ): bool {
         $visited = [spl_object_id($e) => true];
         $curr = $e->getPrevious();
         while ($curr !== null) {
@@ -1409,7 +1576,7 @@ class HttpExecutor
                     return true;
                 }
                 if ($req instanceof \Psr\Http\Message\RequestInterface) {
-                    [, $reqDirty] = self::sanitizeRequest($req, $rawUrl);
+                    [, $reqDirty] = self::sanitizeRequest($req, $rawUrl, $names);
                     if ($reqDirty) {
                         return true;
                     }
@@ -1422,7 +1589,7 @@ class HttpExecutor
                     return true;
                 }
                 if (is_array($ctx)) {
-                    [, $ctxDirty] = self::sanitizeHandlerContext($ctx, $rawUrl);
+                    [, $ctxDirty] = self::sanitizeHandlerContext($ctx, $rawUrl, 0, [], [], $names);
                     if ($ctxDirty) {
                         return true;
                     }
@@ -1467,14 +1634,17 @@ class HttpExecutor
         return false;
     }
 
-    private function sanitizeConnectException(ConnectException $e, string $rawUrl): ConnectException
-    {
+    private function sanitizeConnectException(
+        #[\SensitiveParameter] ConnectException $e,
+        #[\SensitiveParameter] string $rawUrl
+    ): ConnectException {
         try {
             $request = $e->getRequest();
-            [$cleanRequest, $uriNeedsRedaction] = self::sanitizeRequest($request, $rawUrl);
+            [$cleanRequest, $uriNeedsRedaction, $headersRemoved] = self::sanitizeRequestParts($request, $rawUrl, $this->headerNames);
         } catch (\Throwable) {
             $cleanRequest = self::makeFallbackRequest($rawUrl);
             $uriNeedsRedaction = true;
+            $headersRemoved = false;
         }
         $cleanMessage = self::redactMessageUrls($e->getMessage(), $rawUrl);
         $ctxFailed = false;
@@ -1487,26 +1657,31 @@ class HttpExecutor
                 $ctxFailed = true;
             }
         }
-        [$cleanCtx, $ctxChanged] = self::sanitizeHandlerContext($ctx, $rawUrl);
+        [$cleanCtx, $ctxChanged] = self::sanitizeHandlerContext($ctx, $rawUrl, 0, [], [], $this->headerNames);
         if ($ctxFailed) {
             $ctxChanged = true;
         }
-        $prevDirty = self::hasDirtyPreviousChain($e, $rawUrl);
+        $prevDirty = self::hasDirtyPreviousChain($e, $rawUrl, $this->headerNames);
         if (!$uriNeedsRedaction && $cleanMessage === $e->getMessage() && !$ctxChanged && !$prevDirty) {
-            return $e;
+            if (!$headersRemoved || self::replaceRequest($e, $cleanRequest)) {
+                return $e;
+            }
         }
         $cleanPrevious = $prevDirty ? null : $e->getPrevious();
         return new ConnectException($cleanMessage, $cleanRequest, $cleanPrevious, $cleanCtx);
     }
 
-    private function sanitizeRequestException(RequestException $e, string $rawUrl): RequestException
-    {
+    private function sanitizeRequestException(
+        #[\SensitiveParameter] RequestException $e,
+        #[\SensitiveParameter] string $rawUrl
+    ): RequestException {
         try {
             $request = $e->getRequest();
-            [$cleanRequest, $uriNeedsRedaction] = self::sanitizeRequest($request, $rawUrl);
+            [$cleanRequest, $uriNeedsRedaction, $headersRemoved] = self::sanitizeRequestParts($request, $rawUrl, $this->headerNames);
         } catch (\Throwable) {
             $cleanRequest = self::makeFallbackRequest($rawUrl);
             $uriNeedsRedaction = true;
+            $headersRemoved = false;
         }
         $cleanMessage = self::redactMessageUrls($e->getMessage(), $rawUrl);
         $ctxFailed = false;
@@ -1519,7 +1694,7 @@ class HttpExecutor
                 $ctxFailed = true;
             }
         }
-        [$cleanCtx, $ctxChanged] = self::sanitizeHandlerContext($ctx, $rawUrl);
+        [$cleanCtx, $ctxChanged] = self::sanitizeHandlerContext($ctx, $rawUrl, 0, [], [], $this->headerNames);
         if ($ctxFailed) {
             $ctxChanged = true;
         }
@@ -1537,9 +1712,11 @@ class HttpExecutor
                 $responseFailed = true;
             }
         }
-        $prevDirty = self::hasDirtyPreviousChain($e, $rawUrl);
+        $prevDirty = self::hasDirtyPreviousChain($e, $rawUrl, $this->headerNames);
         if (!$uriNeedsRedaction && $cleanMessage === $e->getMessage() && !$ctxChanged && !$responseFailed && !$prevDirty) {
-            return $e;
+            if (!$headersRemoved || self::replaceRequest($e, $cleanRequest)) {
+                return $e;
+            }
         }
         $cleanPrevious = $prevDirty ? null : $e->getPrevious();
         $hasGuzzle7Signature = method_exists(RequestException::class, 'getResponse');
@@ -1619,8 +1796,10 @@ class HttpExecutor
         return new RequestException($cleanMessage, $cleanRequest, (int) $e->getCode(), $cleanPrevious);
     }
 
-    private function sanitizeTransferException(TransferException $e, string $rawUrl): TransferException
-    {
+    private function sanitizeTransferException(
+        #[\SensitiveParameter] TransferException $e,
+        #[\SensitiveParameter] string $rawUrl
+    ): TransferException {
         $request = null;
         $reqFailed = false;
         if (self::isPublicMethod($e, 'getRequest')) {
@@ -1632,8 +1811,9 @@ class HttpExecutor
         }
         $cleanRequest = null;
         $uriNeedsRedaction = $reqFailed;
+        $headersRemoved = false;
         if ($request instanceof \Psr\Http\Message\RequestInterface) {
-            [$cleanRequest, $uriNeedsRedaction] = self::sanitizeRequest($request, $rawUrl);
+            [$cleanRequest, $uriNeedsRedaction, $headersRemoved] = self::sanitizeRequestParts($request, $rawUrl, $this->headerNames);
         } elseif ($reqFailed && method_exists(TransferException::class, 'getRequest')) {
             $cleanRequest = self::makeFallbackRequest($rawUrl);
         }
@@ -1648,13 +1828,15 @@ class HttpExecutor
                 $ctxFailed = true;
             }
         }
-        [$cleanCtx, $ctxChanged] = self::sanitizeHandlerContext($ctx, $rawUrl);
+        [$cleanCtx, $ctxChanged] = self::sanitizeHandlerContext($ctx, $rawUrl, 0, [], [], $this->headerNames);
         if ($ctxFailed) {
             $ctxChanged = true;
         }
-        $prevDirty = self::hasDirtyPreviousChain($e, $rawUrl);
+        $prevDirty = self::hasDirtyPreviousChain($e, $rawUrl, $this->headerNames);
         if (!$uriNeedsRedaction && $cleanMessage === $e->getMessage() && !$ctxChanged && !$prevDirty) {
-            return $e;
+            if (!$headersRemoved || ($cleanRequest !== null && self::replaceRequest($e, $cleanRequest))) {
+                return $e;
+            }
         }
         $cleanPrevious = $prevDirty ? null : $e->getPrevious();
         $cls = get_class($e);

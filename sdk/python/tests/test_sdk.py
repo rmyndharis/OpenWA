@@ -1323,6 +1323,128 @@ class TestClientCore:
             clean_generic_client.sessions.list()
         assert caught_clean_generic.value is clean_os_err
 
+    def test_transport_errors_strip_credential_headers_across_exception_graph(self) -> None:
+        secret_key = "APIKEY-SECRET-123"
+        proxy_secret = "PROXY-SECRET"
+        trace_secret = "TRACE-SECRET"
+
+        # Single-use generator for default_headers must be consumed once while recording credential names.
+        def make_client(handler: Callable[[httpx.Request], httpx.Response], timeout: float = 30.0) -> OpenWAClient:
+            header_gen = (pair for pair in [("X-Proxy-Auth", proxy_secret), ("X-Trace", trace_secret)])
+            return OpenWAClient(
+                base_url="https://api.example.com",
+                api_key=secret_key,
+                timeout=timeout,
+                default_headers=header_gen,  # type: ignore[arg-type]
+                transport=httpx.MockTransport(handler),
+            )
+
+        def assert_no_cred_headers(req: httpx.Request) -> None:
+            for name in ("x-api-key", "x-proxy-auth", "x-trace"):
+                assert name not in req.headers
+
+        # Positive control: headers are sent on the wire before stripping on error.
+        seen_headers: list[httpx.Headers] = []
+
+        def ok_handler(req: httpx.Request) -> httpx.Response:
+            seen_headers.append(req.headers.copy())
+            return httpx.Response(200, json=[])
+
+        make_client(ok_handler).sessions.list()
+        assert seen_headers[0]["x-api-key"] == secret_key
+        assert seen_headers[0]["x-proxy-auth"] == proxy_secret
+        assert seen_headers[0]["x-trace"] == trace_secret
+
+        # (1) ConnectError without query preserves identity and strips request + _request headers.
+        thrown_no_query: list[httpx.ConnectError] = []
+
+        def raise_no_query(req: httpx.Request) -> httpx.Response:
+            err = httpx.ConnectError("refused", request=req)
+            thrown_no_query.append(err)
+            raise err
+
+        with pytest.raises(httpx.ConnectError) as caught_no_query:
+            make_client(raise_no_query).sessions.list()
+        assert caught_no_query.value is thrown_no_query[0]
+        assert_no_cred_headers(caught_no_query.value.request)
+        assert caught_no_query.value._request is not None
+        assert_no_cred_headers(caught_no_query.value._request)
+
+        # (2) ConnectError with query rebuilds with clean URL and no credential headers.
+        def raise_with_query(req: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("refused", request=req)
+
+        with pytest.raises(httpx.ConnectError) as caught_query:
+            make_client(raise_with_query).request("GET", "/api/sessions", query={"limit": 5})
+        assert str(caught_query.value.request.url) == "https://api.example.com/api/sessions"
+        assert_no_cred_headers(caught_query.value.request)
+
+        # (3) ReadTimeout wraps sanitized cause in OpenWATimeoutError.__cause__ without credential headers.
+        def raise_timeout(req: httpx.Request) -> httpx.Response:
+            raise httpx.ReadTimeout("timed out", request=req)
+
+        with pytest.raises(OpenWATimeoutError) as caught_timeout:
+            make_client(raise_timeout, timeout=1.5).sessions.list()
+        assert isinstance(caught_timeout.value.__cause__, httpx.ReadTimeout)
+        assert_no_cred_headers(caught_timeout.value.__cause__.request)
+
+        # (4) Clean-URL __cause__, __context__, and .exceptions carrying request/_request are all stripped.
+        def raise_cause_with_req(req: httpx.Request) -> httpx.Response:
+            clean_outer_req = httpx.Request("GET", "https://api.example.com/api/sessions")
+            inner = httpx.ConnectError("inner", request=req)
+            raise httpx.ConnectError("outer", request=clean_outer_req) from inner
+
+        with pytest.raises(httpx.ConnectError) as caught_cause_req:
+            make_client(raise_cause_with_req).sessions.list()
+        assert caught_cause_req.value.__cause__ is not None
+        assert_no_cred_headers(caught_cause_req.value.__cause__.request)  # type: ignore[attr-defined]
+
+        def raise_context_with_req(req: httpx.Request) -> httpx.Response:
+            clean_outer_req = httpx.Request("GET", "https://api.example.com/api/sessions")
+            try:
+                raise httpx.ConnectError("ctx", request=req)
+            except httpx.ConnectError:
+                raise httpx.ConnectError("outer", request=clean_outer_req)
+
+        with pytest.raises(httpx.ConnectError) as caught_ctx_req:
+            make_client(raise_context_with_req).sessions.list()
+        assert caught_ctx_req.value.__context__ is not None
+        assert_no_cred_headers(caught_ctx_req.value.__context__.request)  # type: ignore[attr-defined]
+
+        class GroupWrapperError(Exception):
+            def __init__(self, msg: str, exceptions: tuple[BaseException, ...]) -> None:
+                super().__init__(msg)
+                self.exceptions = exceptions
+
+        def raise_group_with_req(req: httpx.Request) -> httpx.Response:
+            sub = httpx.ConnectError("sub", request=req)
+            outer = GroupWrapperError("group", (sub,))
+            sub.__cause__ = outer  # Cycle to exercise cycle guard.
+            raise outer
+
+        with pytest.raises(GroupWrapperError) as caught_group_req:
+            make_client(raise_group_with_req).sessions.list()
+        assert_no_cred_headers(caught_group_req.value.exceptions[0].request)  # type: ignore[attr-defined]
+
+        # (5) HTTPStatusError (non-RequestError) strips both .request and .response.request headers.
+        def raise_status_error(req: httpx.Request) -> httpx.Response:
+            resp_req = httpx.Request("GET", req.url, headers=req.headers.copy())
+            resp = httpx.Response(502, request=resp_req)
+            raise httpx.HTTPStatusError("bad gateway", request=req, response=resp)
+
+        with pytest.raises(httpx.HTTPStatusError) as caught_status:
+            make_client(raise_status_error).sessions.list()
+        assert_no_cred_headers(caught_status.value.request)
+        assert_no_cred_headers(caught_status.value.response.request)
+
+        # (6) RequestError with _request=None does not raise RuntimeError during graph stripping.
+        def raise_unset_request(_req: httpx.Request) -> httpx.Response:
+            raise httpx.RequestError("no request attached")
+
+        with pytest.raises(httpx.RequestError) as caught_unset:
+            make_client(raise_unset_request).sessions.list()
+        assert str(caught_unset.value) == "no request attached"
+
 
 # ── Messages (the critical send-text fix) ──────────────────────────
 

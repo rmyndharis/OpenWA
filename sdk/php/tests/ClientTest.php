@@ -1120,4 +1120,30 @@ PHP;
         $this->expectExceptionMessage('apiKey is required');
         new \OpenWA\Client(['baseUrl' => 'http://localhost:2785', 'apiKey' => 0]);
     }
+
+    public function testConstructorRefusalDropsCredentialsFromExceptionTrace(): void
+    {
+        $previous = ini_set('zend.exception_ignore_args', '0');
+        try {
+            try {
+                new \OpenWA\Client([
+                    'baseUrl' => 'https://user:PASS-SECRET@:8080',
+                    'apiKey' => 'APIKEY-SECRET-123',
+                    'defaultHeaders' => ['X-Proxy-Auth' => 'PROXY-SECRET'],
+                ]);
+                $this->fail('Expected OpenWAException for invalid baseUrl');
+            } catch (\OpenWA\Exceptions\OpenWAException $e) {
+                $dump = print_r($e, true);
+                $this->assertStringNotContainsString('APIKEY-SECRET', $dump);
+                $this->assertStringNotContainsString('PASS-SECRET', $dump);
+                $this->assertStringNotContainsString('PROXY-SECRET', $dump);
+                $this->assertGreaterThan(0, count($e->getTrace()));
+                foreach ($e->getTrace() as $frame) {
+                    $this->assertArrayNotHasKey('args', $frame);
+                }
+            }
+        } finally {
+            ini_set('zend.exception_ignore_args', $previous === false ? '0' : $previous);
+        }
+    }
 }

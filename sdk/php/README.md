@@ -115,7 +115,7 @@ still returns two cut bodies without an error, because neither carries a length 
 chunked body (the gateway sends a `Content-Length` with media whenever the store reports a size) and a
 compressed body the application asked for with its own `Accept-Encoding` default header.
 
-When a transport error's text or request holds a URL credential or query, the SDK raises a redacted copy instead, of the same class where it can (in Go, for PHP's `ConnectException` subclasses, for a Python class that cannot be built from a message, and for a JavaScript class with getters or setters, of a base type); the cause chain is kept unless it holds such a URL too.
+When a transport error's text or request holds a URL credential or query, the SDK raises a redacted copy instead, of the same class where it can (in Go, for PHP's `ConnectException` subclasses, for a Python class that cannot be built from a message, and for a JavaScript class with getters or setters, of a base type); the cause chain is kept unless it holds such a URL too. The request attached to an SDK transport exception never keeps `X-API-Key` or configured default headers, and exceptions thrown or rethrown by the SDK drop call arguments from their stack trace frames.
 
 ```php
 use OpenWA\Exceptions\OpenWANotFoundException;

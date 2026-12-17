@@ -541,6 +541,11 @@ def _has_dirty_notes(exc: BaseException, raw_url: str) -> bool:
 def _inspect_exception_requests(exc: BaseException) -> tuple[list[httpx.Request], bool]:
     reqs: list[httpx.Request] = []
     failed = False
+
+    def _add_req(candidate: Any) -> None:
+        if isinstance(candidate, httpx.Request) and not any(existing is candidate for existing in reqs):
+            reqs.append(candidate)
+
     try:
         req_attr = getattr(exc, "_request", None)
     except Exception:
@@ -549,18 +554,74 @@ def _inspect_exception_requests(exc: BaseException) -> tuple[list[httpx.Request]
     try:
         req_prop = getattr(exc, "request", None)
     except RuntimeError:
-        # httpx.RequestError.request raises RuntimeError when _request is None.
+        # httpx.HTTPError.request raises RuntimeError when _request is None.
         req_prop = None
-        if req_attr is not None or not isinstance(exc, httpx.RequestError):
+        if req_attr is not None or not isinstance(exc, httpx.HTTPError):
             failed = True
     except Exception:
         req_prop = None
         failed = True
-    if isinstance(req_prop, httpx.Request):
-        reqs.append(req_prop)
-    if isinstance(req_attr, httpx.Request) and req_attr is not req_prop:
-        reqs.append(req_attr)
+    _add_req(req_prop)
+    _add_req(req_attr)
+    try:
+        resp = getattr(exc, "response", None)
+    except Exception:
+        resp = None
+        failed = True
+    if isinstance(resp, httpx.Response):
+        try:
+            resp_req_attr = getattr(resp, "_request", None)
+        except Exception:
+            resp_req_attr = None
+            failed = True
+        try:
+            resp_req_prop = getattr(resp, "request", None)
+        except RuntimeError:
+            resp_req_prop = None
+            if resp_req_attr is not None:
+                failed = True
+        except Exception:
+            resp_req_prop = None
+            failed = True
+        _add_req(resp_req_prop)
+        _add_req(resp_req_attr)
     return reqs, failed
+
+
+def _strip_credential_headers_from_graph(
+    root: BaseException,
+    credential_header_names: tuple[str, ...],
+) -> None:
+    if not credential_header_names:
+        return
+    seen: set[int] = set()
+    stack: list[BaseException] = [root]
+    while stack:
+        current = stack.pop()
+        obj_id = id(current)
+        if obj_id in seen:
+            continue
+        seen.add(obj_id)
+        reqs, _ = _inspect_exception_requests(current)
+        for req in reqs:
+            try:
+                headers = req.headers
+                for name in credential_header_names:
+                    headers.pop(name, None)
+            except Exception:
+                pass
+        if current.__cause__ is not None:
+            stack.append(current.__cause__)
+        if current.__context__ is not None:
+            stack.append(current.__context__)
+        try:
+            sub_excs = getattr(current, "exceptions", None)
+        except Exception:
+            sub_excs = None
+        if isinstance(sub_excs, (tuple, list)):
+            for sub in sub_excs:
+                if isinstance(sub, BaseException):
+                    stack.append(sub)
 
 
 def _has_dirty_exception_chain(root: BaseException, raw_url: str) -> bool:
@@ -880,6 +941,14 @@ class HttpExecutor:
         # httpx.Headers matches names case-insensitively, so a lowercase copy is
         # replaced instead of being sent alongside ours.
         headers = clean_default_headers(default_headers)
+        cred_names: list[str] = ["x-api-key"]
+        seen_cred: set[str] = {"x-api-key"}
+        for name, _ in headers.multi_items():
+            lower = name.lower()
+            if lower not in seen_cred:
+                seen_cred.add(lower)
+                cred_names.append(lower)
+        self._credential_header_names: tuple[str, ...] = tuple(cred_names)
         headers["Content-Type"] = "application/json"
         headers["X-API-Key"] = api_key
         client_kwargs: dict[str, Any] = {
@@ -970,13 +1039,16 @@ class HttpExecutor:
             res = self._client.request(method, url, json=body if body is not None else None, headers=headers)
         except httpx.TimeoutException as e:
             timeout_cause = _sanitize_transport_error(e, url)
+            _strip_credential_headers_from_graph(timeout_cause, self._credential_header_names)
         except httpx.RequestError as e:
             sanitized = _sanitize_transport_error(e, url)
+            _strip_credential_headers_from_graph(sanitized, self._credential_header_names)
             if sanitized is e:
                 raise
             sanitized_error = sanitized
         except Exception as e:
             sanitized_exc = _sanitize_generic_transport_error(e, url)
+            _strip_credential_headers_from_graph(sanitized_exc, self._credential_header_names)
             if sanitized_exc is e:
                 raise
             sanitized_error = sanitized_exc

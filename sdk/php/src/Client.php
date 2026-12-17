@@ -90,76 +90,80 @@ class Client
      */
     public function __construct(#[\SensitiveParameter] array $config)
     {
-        $rawBaseUrl = $config['baseUrl'] ?? null;
-        if (!is_string($rawBaseUrl) || trim($rawBaseUrl) === '') {
-            throw new OpenWAException('OpenWA Client: baseUrl is required');
-        }
-        $baseUrl = trim($rawBaseUrl);
-        if (preg_match('/[\x00-\x20\x7f]/', $baseUrl) === 1) {
-            throw new OpenWAException(
-                'OpenWA Client: baseUrl must be an absolute URL with a host, such as https://gateway.example (the value is not repeated here because it may hold credentials)'
-            );
-        }
-        $parts = parse_url($baseUrl);
-        if (!is_array($parts) || !isset($parts['scheme'], $parts['host']) || $parts['scheme'] === '' || $parts['host'] === '') {
-            throw new OpenWAException(
-                'OpenWA Client: baseUrl must be an absolute URL with a host, such as https://gateway.example (the value is not repeated here because it may hold credentials)'
-            );
-        }
         try {
-            new \GuzzleHttp\Psr7\Uri($baseUrl);
-        } catch (\Throwable) {
-            throw new OpenWAException(
-                'OpenWA Client: baseUrl must be an absolute URL with a host, such as https://gateway.example (the value is not repeated here because it may hold credentials)'
+            $rawBaseUrl = $config['baseUrl'] ?? null;
+            if (!is_string($rawBaseUrl) || trim($rawBaseUrl) === '') {
+                throw new OpenWAException('OpenWA Client: baseUrl is required');
+            }
+            $baseUrl = trim($rawBaseUrl);
+            if (preg_match('/[\x00-\x20\x7f]/', $baseUrl) === 1) {
+                throw new OpenWAException(
+                    'OpenWA Client: baseUrl must be an absolute URL with a host, such as https://gateway.example (the value is not repeated here because it may hold credentials)'
+                );
+            }
+            $parts = parse_url($baseUrl);
+            if (!is_array($parts) || !isset($parts['scheme'], $parts['host']) || $parts['scheme'] === '' || $parts['host'] === '') {
+                throw new OpenWAException(
+                    'OpenWA Client: baseUrl must be an absolute URL with a host, such as https://gateway.example (the value is not repeated here because it may hold credentials)'
+                );
+            }
+            try {
+                new \GuzzleHttp\Psr7\Uri($baseUrl);
+            } catch (\Throwable) {
+                throw new OpenWAException(
+                    'OpenWA Client: baseUrl must be an absolute URL with a host, such as https://gateway.example (the value is not repeated here because it may hold credentials)'
+                );
+            }
+            // A key read from a secret file usually ends in a newline, which the HTTP layer refuses with an error
+            // that quotes the whole key. Trim it, and refuse a control or non-ASCII character left inside: the
+            // gateway takes any printable ASCII, a space included, and the other clients send it as it is.
+            $rawApiKey = $config['apiKey'] ?? null;
+            if (!is_string($rawApiKey) || trim($rawApiKey) === '') {
+                throw new OpenWAException('OpenWA Client: apiKey is required');
+            }
+            $apiKey = trim($rawApiKey);
+            if (preg_match('/\A[\x20-\x7e]+\z/', $apiKey) !== 1) {
+                throw new OpenWAException(
+                    'OpenWA Client: apiKey contains a control or non-ASCII character; check for a stray newline'
+                );
+            }
+
+            if (empty($config['allowInsecureHttp'])) {
+                self::warnIfInsecureHttp($baseUrl);
+            }
+
+            // Before the executor exists: its constructor frame holds the key, which a trace shows in part on
+            // PHP before 8.2, where #[\SensitiveParameter] does nothing.
+            $timeout = HttpExecutor::normalizeTimeout($config['timeout'] ?? 30.0);
+            HttpExecutor::checkDefaultHeaders(is_array($config['defaultHeaders'] ?? null) ? $config['defaultHeaders'] : []);
+
+            $this->http = new HttpExecutor(
+                $baseUrl,
+                $apiKey,
+                $timeout,
+                $config['httpClient'] ?? null,
+                $config['defaultHeaders'] ?? [],
             );
-        }
-        // A key read from a secret file usually ends in a newline, which the HTTP layer refuses with an error
-        // that quotes the whole key. Trim it, and refuse a control or non-ASCII character left inside: the
-        // gateway takes any printable ASCII, a space included, and the other clients send it as it is.
-        $rawApiKey = $config['apiKey'] ?? null;
-        if (!is_string($rawApiKey) || trim($rawApiKey) === '') {
-            throw new OpenWAException('OpenWA Client: apiKey is required');
-        }
-        $apiKey = trim($rawApiKey);
-        if (preg_match('/\A[\x20-\x7e]+\z/', $apiKey) !== 1) {
-            throw new OpenWAException(
-                'OpenWA Client: apiKey contains a control or non-ASCII character; check for a stray newline'
-            );
-        }
 
-        if (empty($config['allowInsecureHttp'])) {
-            self::warnIfInsecureHttp($baseUrl);
+            $this->sessions = new SessionsResource($this->http);
+            $this->messages = new MessagesResource($this->http);
+            $this->search = new SearchResource($this->http);
+            $this->contacts = new ContactsResource($this->http);
+            $this->groups = new GroupsResource($this->http);
+            $this->webhooks = new WebhooksResource($this->http);
+            $this->chats = new ChatsResource($this->http);
+            $this->status = new StatusResource($this->http);
+            $this->health = new HealthResource($this->http);
+            $this->labels = new LabelsResource($this->http);
+            $this->channels = new ChannelsResource($this->http);
+            $this->catalog = new CatalogResource($this->http);
+            $this->templates = new TemplatesResource($this->http);
+            $this->profile = new ProfileResource($this->http);
+            $this->calls = new CallsResource($this->http);
+            $this->media = new MediaResource($this->http);
+        } catch (\Throwable $e) {
+            throw HttpExecutor::withoutTraceArgs($e);
         }
-
-        // Before the executor exists: its constructor frame holds the key, which a trace shows in part on
-        // PHP before 8.2, where #[\SensitiveParameter] does nothing.
-        $timeout = HttpExecutor::normalizeTimeout($config['timeout'] ?? 30.0);
-        HttpExecutor::checkDefaultHeaders(is_array($config['defaultHeaders'] ?? null) ? $config['defaultHeaders'] : []);
-
-        $this->http = new HttpExecutor(
-            $baseUrl,
-            $apiKey,
-            $timeout,
-            $config['httpClient'] ?? null,
-            $config['defaultHeaders'] ?? [],
-        );
-
-        $this->sessions = new SessionsResource($this->http);
-        $this->messages = new MessagesResource($this->http);
-        $this->search = new SearchResource($this->http);
-        $this->contacts = new ContactsResource($this->http);
-        $this->groups = new GroupsResource($this->http);
-        $this->webhooks = new WebhooksResource($this->http);
-        $this->chats = new ChatsResource($this->http);
-        $this->status = new StatusResource($this->http);
-        $this->health = new HealthResource($this->http);
-        $this->labels = new LabelsResource($this->http);
-        $this->channels = new ChannelsResource($this->http);
-        $this->catalog = new CatalogResource($this->http);
-        $this->templates = new TemplatesResource($this->http);
-        $this->profile = new ProfileResource($this->http);
-        $this->calls = new CallsResource($this->http);
-        $this->media = new MediaResource($this->http);
     }
 
     /**
