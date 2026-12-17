@@ -85,20 +85,33 @@
 > **Credential-aware placement and failover on per-pod volumes.** Each StatefulSet replica owns its
 > own `ReadWriteOnce` auth volume (`sessions/`, `baileys/`), so WhatsApp credentials live on the pod
 > where the session was paired. When a linked session reaches `READY`, OpenWA records `pairedNodeId`
-> and `pairedNodeUrl` on the `sessions` row (cleared on logout or terminal unlink). Boot auto-start
+> and `pairedNodeUrl` (normalized) on the `sessions` row (cleared on logout or terminal unlink), and at
+> boot a routed node refreshes `pairedNodeUrl` on rows paired to it so a changed `NODE_URL` is
+> followed. Boot auto-start
 > and the periodic takeover sweep (default every 30s, `SESSION_TAKEOVER_SWEEP_MS`) check local
 > credentials before adopting a linked session and skip sessions whose credentials are not present on
 > the local volume instead of hijacking them into `qr_ready` on a peer pod. When `POST /api/sessions/:sessionId/start`
 > or `DELETE /api/sessions/:sessionId` lands on a non-owner while the session is stopped or unowned,
-> OpenWA forwards the request to `pairedNodeUrl` if reachable. When `NODE_URL` is set on the node,
+> OpenWA forwards the request to `pairedNodeUrl` if reachable. A forwarded paired request runs on the
+> receiving node only when its hop signature verifies (with `SESSION_PROXY_SECRET` set), the stored
+> `pairedNodeUrl` matches that node's own `NODE_URL` (normalized), and the node holds local
+> credentials for the session; otherwise it answers `421` with nothing done, and the sender treats
+> `421` like a refused connection. When `NODE_URL` is set on the node,
 > if local credentials are absent and this node does not own the pairing (the paired pod is
 > unavailable, credentials belong to another node, or no pairing node is recorded yet), `POST /start`
 > refuses with `409 Conflict` (`code: SESSION_CREDENTIALS_ON_OTHER_NODE`) rather than silently
 > dropping the link; pass explicit `POST /api/sessions/:sessionId/start?relink=true` to intentionally
-> start fresh QR re-pairing on a replacement pod. Without `NODE_URL` (for example on a single-node
+> start fresh QR re-pairing on a replacement pod. If the paired pod is unreachable (or answers `421`)
+> on `DELETE /api/sessions/:sessionId`, OpenWA answers `503` and deletes nothing so the stored
+> WhatsApp login is not left behind on that pod; if the paired pod is gone for good, start the
+> session with `POST /api/sessions/:sessionId/start?relink=true` on a live node, then delete it, and
+> remove the gone pod's session directory (or retained volume) and the old linked device by hand.
+> Without `NODE_URL` (for example on a single-node
 > install whose hostname changes on container recreate, or an unsupported multi-node install without
 > routing), an explicit `POST /start` pairs fresh locally when local credentials are missing instead
-> of returning `409`.
+> of returning `409`. A node with `NODE_URL` and no `SESSION_PROXY_SECRET` logs a warning at boot
+> (`session_proxy_secret_missing`) because paired-node forwards carry the caller's credentials without
+> checking which server answers there.
 >
 > **Takeover sweep and stale-claim recovery.** The periodic takeover sweep adopts eligible lapsed
 > sessions that hold local credentials (for example on a pod recreated against the same PVC or a
@@ -154,13 +167,18 @@
 > `metadata.name` automatically when `replicaCount > 1`).
 >
 > **Request routing now exists, opt-in via `NODE_URL`.** When every node sets its own
-> reachable URL (e.g. `NODE_URL=http://10.0.0.5:2785`), a session-scoped request landing on
+> reachable URL (e.g. `NODE_URL=http://openwa-0.openwa-headless.default.svc.cluster.local:2785`), a session-scoped request landing on
 > a non-owner is forwarded to the live owner and the owner's response is relayed back
-> (`x-openwa-served-by` names it). The forward happens after API-key auth, carries the
+> (`x-openwa-served-by` names it). `NODE_URL` must be a name for this node alone that stops
+> resolving when the node is gone; sharing one URL across multiple nodes lets a paired-node forward
+> land on whichever replica answers, and never reuse an address across nodes that no longer hold the
+> old node's sessions because paired-node forwards carry the caller's credentials. The forward happens after API-key auth, carries the
 > caller's credentials, is bounded by
 > `SESSION_PROXY_TIMEOUT_MS` (default 60s), and is one hop only — a forwarded request is
 > never forwarded again; one that still lands on a live non-owner (stale ownership, or a
-> client-forged hop marker) is refused with a retryable 409 rather than executed there. A
+> client-forged hop marker) is refused with a retryable 409 rather than executed there (on a paired-node
+> route it runs only when verified, its normalized `NODE_URL` matches `pairedNodeUrl`, and local
+> credentials exist, otherwise answering `421`). A
 > lapsed owner is deliberately NOT forwarded to: the local node handles the request,
 > which is exactly how a takeover begins. Without `NODE_URL` the whole path is inert and
 > single-node deployments pay nothing.

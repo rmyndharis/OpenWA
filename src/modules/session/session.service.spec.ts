@@ -11608,6 +11608,56 @@ describe('SessionService', () => {
       const where = calls[0][0][0];
       expect(where.status.value).toEqual(expect.arrayContaining([SessionStatus.ACTION_REQUIRED]));
     });
+
+    it('refreshes pairedNodeUrl on startup when routed and logs without failing if the update throws, and skips secret warning when configured', async () => {
+      const routedUpdate = jest.fn().mockResolvedValueOnce({ affected: 1 }).mockRejectedValueOnce(new Error('db down'));
+      const routedRepo = { update: routedUpdate } as unknown as Repository<Session>;
+      const ownership = {
+        nodeId: 'node-a',
+        nodeUrl: 'http://node-a:2785',
+        claimableWhere: () => [{ nodeId: 'node-a' }],
+      } as unknown as SessionOwnershipService;
+      const secretConfig = {
+        get: jest.fn((key: string, def?: unknown) =>
+          key === 'session.proxySecret' ? 'secret-must-be-at-least-16-chars' : def,
+        ),
+      } as unknown as ConfigService;
+
+      const routedService = new SessionService(
+        routedRepo,
+        messageRepository as Repository<Message>,
+        dataSource as DataSource,
+        registry,
+        {} as SessionLivenessWatchdog,
+        new SessionErrorStore(),
+        new SessionRestrictionStore(),
+        {} as PresenceStore,
+        hookManager as HookManager,
+        lifecycle,
+        lidMappingStore as LidMappingStoreService,
+        secretConfig,
+        ownership,
+      );
+      const warn = jest
+        .spyOn((routedService as unknown as { logger: { warn: jest.Mock } }).logger, 'warn')
+        .mockImplementation(() => undefined);
+
+      await expect(routedService.onModuleInit()).resolves.toBeUndefined();
+
+      expect(routedUpdate).toHaveBeenNthCalledWith(
+        2,
+        { pairedNodeId: 'node-a', pairedNodeUrl: Or(IsNull(), Not('http://node-a:2785/')) },
+        { pairedNodeUrl: 'http://node-a:2785/' },
+      );
+      expect(warn).toHaveBeenCalledWith(
+        'Failed to refresh paired node URL at startup',
+        expect.objectContaining({ action: 'session_paired_url_refresh_failed', nodeId: 'node-a' }),
+      );
+      expect(warn).not.toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ action: 'session_proxy_secret_missing' }),
+      );
+    });
   });
 
   // ── onModuleDestroy ───────────────────────────────────────────────

@@ -82,7 +82,12 @@ class SessionsResource:
         return self._http.request("POST", "/api/sessions", body=body)
 
     def delete(self, session_id: str) -> None:
-        """Remove a session."""
+        """Remove a session.
+
+        Raises on HTTP 503, deleting nothing, while the node that holds the session's
+        stored credentials cannot be reached; retry later, or start the session with
+        ``relink=True``, then delete it.
+        """
         self._http.request("DELETE", f"/api/sessions/{quote_segment(session_id)}")
 
     def start(self, session_id: str, *, relink: bool | None = None) -> SessionResponse:
