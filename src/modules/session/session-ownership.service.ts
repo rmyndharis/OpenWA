@@ -29,6 +29,20 @@ const RELEASE_RETRY_MAX_MS = 30_000;
 /** Maximum number of involuntary lease-loss session IDs retained in memory per node. */
 export const MAX_LEASE_LOST_TRACKED = 10_000;
 
+/**
+ * Canonicalize a configured `NODE_URL` so trailing slashes or host case differences do not split an
+ * identical endpoint across comparisons or stored `pairedNodeUrl` values.
+ */
+export function normalizeNodeUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  try {
+    return new URL(trimmed).href;
+  } catch {
+    return trimmed;
+  }
+}
+
 /** What a captured release asks before it hands a claim back; see SessionOwnershipService.release. */
 export interface CapturedReleaseChecks {
   /** Whether something runs under the claim now. */
@@ -153,6 +167,10 @@ export class SessionOwnershipService {
   private readonly lastSeenLease = new Map<string, number>();
   private readonly foreignStreak = new Map<string, number>();
   private duplicateReported = false;
+  /** Monotonic clock in ms (a seam for tests). */
+  private readonly now = (): number => performance.now();
+  /** When this process's ownership began, on {@link now}. */
+  private readonly startedAt = this.now();
 
   constructor(
     @InjectRepository(Session, 'data')
@@ -183,6 +201,16 @@ export class SessionOwnershipService {
   /** Public because the takeover sweep sizes its "this holder is really gone" cutoff against it. */
   get leaseTtlMs(): number {
     return this.configService?.get<number>('session.leaseTtlMs') ?? 60_000;
+  }
+
+  /**
+   * Whether a live lease another node id holds on `sessionId` may still be this node's own, written under the id it had
+   * before this process started (the default id is the hostname, which a container recreate changes). Only within one lease
+   * TTL of this process's start, after which every lease a stopped process wrote has lapsed, and never once this process
+   * has seen the session's lease taken.
+   */
+  mayHoldUnderPreviousId(sessionId: string): boolean {
+    return this.now() - this.startedAt < this.leaseTtlMs && !this.leaseLost.has(sessionId);
   }
 
   private get heartbeatMs(): number {
@@ -1059,13 +1087,30 @@ export class SessionOwnershipService {
    * Look up which node holds a session's stored auth credentials, used to route stopped/unowned
    * start and delete requests to the pairing node's volume.
    */
-  async findPairedNode(sessionId: string): Promise<Pick<Session, 'id' | 'pairedNodeId' | 'pairedNodeUrl'> | null> {
+  async findPairedNode(
+    sessionId: string,
+  ): Promise<Pick<
+    Session,
+    'id' | 'pairedNodeId' | 'pairedNodeUrl' | 'pairedCredential' | 'pairedCredentialAt' | 'connectedAt'
+  > | null> {
     const row = await this.sessions.findOne({
       where: { id: sessionId, phone: Not(IsNull()) },
-      select: { id: true, pairedNodeId: true, pairedNodeUrl: true },
+      select: {
+        id: true,
+        pairedNodeId: true,
+        pairedNodeUrl: true,
+        pairedCredential: true,
+        pairedCredentialAt: true,
+        connectedAt: true,
+      },
     });
     if (!row?.pairedNodeId) return null;
     return row;
+  }
+
+  /** Whether a linked row's credentials are this node's to hold. Without NODE_URL no peer can hold them. */
+  ownsPairing(row: Pick<Session, 'pairedNodeId'>): boolean {
+    return !this.nodeUrl || row.pairedNodeId === this.nodeId;
   }
 
   /**

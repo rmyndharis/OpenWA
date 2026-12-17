@@ -258,11 +258,18 @@ export class BaileysAdapter implements IWhatsAppEngine {
         this.config.messageStore
           ?.getMessage(this.config.dbSessionId, messageId)
           .then(stored => (stored ? this.events.withServerId(stored) : stored)),
-      keepUnreadInbound: (msg, targetId) => {
+      keepUnreadInbound: (msg, targetId, teardown) => {
         const lib = this.lifecycle.loadedLib;
         const callback = this.callbacks.onInboundUnreadable;
         if (!lib || !callback || !msg.key.id) return;
-        callback({ messageId: msg.key.id, raw: keptInboundRaw(lib, msg), ...(targetId ? { targetId } : {}) });
+        const account = userPart(this.lifecycle.getPhoneNumber() ?? '') || undefined;
+        callback({
+          messageId: msg.key.id,
+          raw: keptInboundRaw(lib, msg),
+          ...(targetId ? { targetId } : {}),
+          ...(account ? { account } : {}),
+          ...(teardown ? { teardown: true as const } : {}),
+        });
       },
       isChangeKept: targetId => this.callbacks.isChangeKept?.(targetId) === true,
       isStoredCopyKept: messageId => this.callbacks.isStoredCopyKept?.(messageId) === true,

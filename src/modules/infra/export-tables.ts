@@ -160,8 +160,9 @@ function redactSessionProxyCredentials(rows: SessionRow[]): void {
 
 /**
  * Strip cluster runtime ownership (`nodeId`, `claimedAt`, `leaseExpiresAt`, `nodeUrl`) and
- * per-node credential affinity (`pairedNodeId`, `pairedNodeUrl`) from exported session rows so
- * backups never leak internal pod URLs or carry stale node affinity to another cluster.
+ * per-node credential affinity (`pairedNodeId`, `pairedNodeUrl`, `pairedCredential`,
+ * `pairedCredentialAt`) from exported session rows so backups never leak internal pod URLs or
+ * carry stale node/credential affinity to another cluster.
  */
 function stripSessionClusterState(rows: SessionRow[]): void {
   for (const row of rows) {
@@ -172,6 +173,8 @@ function stripSessionClusterState(rows: SessionRow[]): void {
     delete mutable.nodeUrl;
     delete mutable.pairedNodeId;
     delete mutable.pairedNodeUrl;
+    delete mutable.pairedCredential;
+    delete mutable.pairedCredentialAt;
   }
 }
 
@@ -465,7 +468,12 @@ export const EXPORT_TABLES: AnyExportTable[] = [
     afterRead: redactPluginInstanceSecrets,
   }),
   defineExportTable({ key: 'conversationMappings', table: 'conversation_mappings', optional: true }),
-  defineExportTable({ key: 'ingressEvents', table: 'ingress_events', optional: true }),
+  defineExportTable({
+    key: 'ingressEvents',
+    table: 'ingress_events',
+    optional: true,
+    chunkByPayloadColumn: 'payload',
+  }),
   defineExportTable({
     key: 'webhookDeliveryFailures',
     table: 'webhook_delivery_failures',
@@ -495,6 +503,7 @@ export const EXPORT_TABLES: AnyExportTable[] = [
     key: 'integrationDeliveryFailures',
     table: 'integration_delivery_failures',
     optional: true,
+    chunkByPayloadColumn: 'payload',
   }),
 
   // status_updates has no FK to sessions (plain columns), so the sessions DELETE never clears it —

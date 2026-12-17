@@ -136,6 +136,60 @@ describePostgres('webhook and media recovery on PostgreSQL', () => {
     expect(await service.redrive({ sessionId: 'outside' }, [sessionId])).toMatchObject({ redriven: 0 });
   });
 
+  it('walks past held rows across pages on PostgreSQL', async () => {
+    const held = new Set<string>();
+    const heldRows = [];
+    const base = Date.now() - 10_000;
+    for (let i = 0; i < 3; i++) {
+      const key = `msg_${sessionId}_held-${i}_${input.webhookId}`;
+      held.add(key);
+      heldRows.push(
+        await failures.save({
+          ...input,
+          attempts: 1,
+          idempotencyKey: key,
+          payload: { id: `held-${i}` },
+          createdAt: new Date(base + i * 1000),
+        }),
+      );
+    }
+    const unheldKeys: string[] = [];
+    for (let i = 0; i < 2; i++) {
+      const key = `msg_${sessionId}_unheld-${i}_${input.webhookId}`;
+      unheldKeys.push(key);
+      await failures.save({
+        ...input,
+        attempts: 1,
+        idempotencyKey: key,
+        payload: { id: `unheld-${i}` },
+        createdAt: new Date(base + (3 + i) * 1000),
+      });
+    }
+    const delivery = {
+      isMessageHeld: jest.fn((key: string) => held.has(key)),
+      redeliver: jest.fn(async (_webhook: Webhook, _session: string, _event: string, key: string) => {
+        await failures.delete({ idempotencyKey: key });
+        return 'delivered';
+      }),
+    };
+    const service = new WebhookRedriveService(webhooks, failures, delivery as never, config);
+
+    expect(await service.redrive({ limit: 2 }, [sessionId])).toMatchObject({
+      delivered: 2,
+      skipped: 3,
+      remaining: 0,
+    });
+    expect(delivery.redeliver.mock.calls.map(call => call[3])).toEqual(unheldKeys);
+    for (const row of heldRows) {
+      expect((await failures.findOneByOrFail({ id: row.id })).attempts).toBe(1);
+    }
+    expect(await service.redrive({ limit: 2 }, [sessionId])).toMatchObject({
+      redriven: 0,
+      skipped: 3,
+      remaining: 0,
+    });
+  });
+
   // The replay skips an opt-in event for a webhook that only subscribes to '*' without spending an
   // attempt, so a row selected for one would sit at the head of every batch for good.
   it('leaves an opt-in event out of the batch of a webhook that only subscribes to *', async () => {

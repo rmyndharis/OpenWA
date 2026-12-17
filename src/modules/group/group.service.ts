@@ -12,6 +12,8 @@ import { createLogger } from '../../common/services/logger.service';
 import { EngineNotSupportedError } from '../../common/errors/engine-not-supported.error';
 import { EngineThrottledError } from '../../common/errors/engine-throttled.error';
 import { provesNothingSent } from '../../common/errors/engine-not-sent.error';
+import { markEngineSendFailure } from '../../common/errors/engine-send-failure';
+import { handOverSend } from '../message/idempotency/run-idempotent-send';
 
 /**
  * Whether a failed paced write provably contacted nobody, so its reserved budget can go back: a
@@ -103,6 +105,7 @@ export class GroupService {
     this.assertAddressableParticipants(participants);
     const reservation = await this.pacing.assertReachoutAllowed(sessionId, participants);
     try {
+      await handOverSend();
       return await this.getEngine(sessionId)
         .createGroup(name, participants)
         .finally(() => this.engines.groupListings.drop(sessionId));
@@ -111,7 +114,7 @@ export class GroupService {
       // without the create job or a 503 for a page that did not load its bundle. An outcome-unknown failure stays
       // charged.
       if (contactedNobody(error)) this.pacing.refundGroupReachouts(sessionId, reservation);
-      throw error;
+      throw provesNothingSent(error) || error instanceof EngineNotSupportedError ? error : markEngineSendFailure(error);
     }
   }
 

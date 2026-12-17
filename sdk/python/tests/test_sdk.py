@@ -55,10 +55,46 @@ from conftest import MockBackend, make_client
 
 class TestClientCore:
     def test_requires_base_url_and_api_key(self):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="base_url is required"):
             OpenWAClient(base_url="", api_key="k")
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="base_url is required"):
+            OpenWAClient(base_url="   \n\t", api_key="k")
+        with pytest.raises(ValueError, match="api_key is required"):
             OpenWAClient(base_url="http://x", api_key="")
+
+    def test_refuses_hostless_or_unparseable_base_url_without_repeating_it(self):
+        for bad in [
+            "//h.example",
+            "https:/h.invalid",
+            "https:\\h",
+            "https:\\\\u:SECRET@h.invalid",
+            "https://u:SE/CRET@h.invalid",
+            "https://u:SE\\CRET@h.invalid",
+            "https://:8080",
+            "http://my host:2785",
+            "unix:/run/gw.sock",
+            "file:///etc/passwd",
+            "mailto:a@b.com",
+        ]:
+            with pytest.raises(ValueError, match="must be an absolute URL with a host") as raised:
+                OpenWAClient(base_url=bad, api_key="k")
+            assert raised.value.__cause__ is None
+            assert raised.value.__context__ is None
+            msg = str(raised.value)
+            for secret in ("SECRET", "CRET", "u:SE", "h.invalid", "h.example", "8080", "my host", "gw.sock", "passwd", "a@b.com"):
+                assert secret not in msg
+
+        backend = MockBackend().on("GET", "/api/sessions", body=[])
+        trimmed = OpenWAClient(base_url=" https://gw.example \n", api_key="k", transport=backend.as_transport())
+        trimmed.sessions.list()
+        assert backend.last_call.url == "https://gw.example/api/sessions"
+
+        for valid in [
+            "http://localhost:2785/openwa",
+            "https://u:p@gw.example",
+            "HTTP://openwa:2785",
+        ]:
+            OpenWAClient(base_url=valid, api_key="k")
 
     def test_sends_api_key_header(self):
         backend = MockBackend().on("GET", "/api/sessions", body=[])
@@ -809,6 +845,61 @@ class TestClientCore:
         assert caught_context.value.__cause__ is None
         assert caught_context.value.__context__ is None
 
+    def test_keeps_clean_cause_chain_when_only_request_url_is_redacted(self) -> None:
+        orig_cause = OSError("[Errno 61] Connection refused")
+
+        def raise_clean_cause(req: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("connection failed", request=req) from orig_cause
+
+        client = OpenWAClient(
+            base_url="https://api.example.com",
+            api_key="k",
+            transport=httpx.MockTransport(raise_clean_cause),
+        )
+        with pytest.raises(httpx.ConnectError) as caught:
+            client.request("GET", "/api/sessions", query={"limit": 5})
+        assert type(caught.value) is httpx.ConnectError
+        assert caught.value.__cause__ is orig_cause
+        assert "limit" not in str(caught.value.request.url)
+
+        # Clean implicit __context__ and __traceback__ are also kept when only the request URL is redacted.
+        orig_ctx = ValueError("lookup failed")
+
+        def raise_clean_context(req: httpx.Request) -> httpx.Response:
+            try:
+                raise orig_ctx
+            except ValueError:
+                raise httpx.ConnectError("connection failed", request=req)
+
+        ctx_client = OpenWAClient(
+            base_url="https://api.example.com",
+            api_key="k",
+            transport=httpx.MockTransport(raise_clean_context),
+        )
+        with pytest.raises(httpx.ConnectError) as caught_ctx:
+            ctx_client.request("GET", "/api/sessions", query={"limit": 5})
+        assert type(caught_ctx.value) is httpx.ConnectError
+        assert caught_ctx.value.__context__ is orig_ctx
+        assert caught_ctx.value.__suppress_context__ is False
+        assert caught_ctx.value.__traceback__ is not None
+        assert "limit" not in str(caught_ctx.value.request.url)
+
+        # Generic non-RequestError transport exception with clean __cause__ keeps it when message is redacted.
+        generic_cause = OSError("socket reset")
+
+        def raise_clean_cause_generic(_req: httpx.Request) -> httpx.Response:
+            raise RuntimeError("boom https://u:SECRET@proxy.local/a?k=1") from generic_cause
+
+        generic_client = OpenWAClient(
+            base_url="https://api.example.com",
+            api_key="k",
+            transport=httpx.MockTransport(raise_clean_cause_generic),
+        )
+        with pytest.raises(RuntimeError) as caught_generic:
+            generic_client.sessions.list()
+        assert "SECRET" not in str(caught_generic.value)
+        assert caught_generic.value.__cause__ is generic_cause
+
     def test_redact_message_urls_handles_adjacent_and_nested_urls(self) -> None:
         assert _redact_message_urls("https://u:p@h/a,https://u2:p2@h2/b") == "https://h/a,https://h2/b"
         assert _redact_message_urls("https://u:p@h/a;https://u2:p2@h2/b") == "https://h/a;https://h2/b"
@@ -1111,7 +1202,7 @@ class TestClientCore:
             == "err /a(1)/sub\x01other?keep=1"
         )
 
-        # Repeated delimiter-bearing scheme-less raw_url stays linear and strips trailing query.
+        # Repeated delimiter-bearing scheme-less raw_url strips trailing query (step-count scaling is checked in test_redaction_vectors.py).
         repeated = "/a(1)" * 4000 + "?token=SECRET"
         got_rep = _redact_message_urls(repeated, "/a(1)")
         assert "SECRET" not in got_rep
@@ -1231,6 +1322,128 @@ class TestClientCore:
         with pytest.raises(OSError) as caught_clean_generic:
             clean_generic_client.sessions.list()
         assert caught_clean_generic.value is clean_os_err
+
+    def test_transport_errors_strip_credential_headers_across_exception_graph(self) -> None:
+        secret_key = "APIKEY-SECRET-123"
+        proxy_secret = "PROXY-SECRET"
+        trace_secret = "TRACE-SECRET"
+
+        # Single-use generator for default_headers must be consumed once while recording credential names.
+        def make_client(handler: Callable[[httpx.Request], httpx.Response], timeout: float = 30.0) -> OpenWAClient:
+            header_gen = (pair for pair in [("X-Proxy-Auth", proxy_secret), ("X-Trace", trace_secret)])
+            return OpenWAClient(
+                base_url="https://api.example.com",
+                api_key=secret_key,
+                timeout=timeout,
+                default_headers=header_gen,  # type: ignore[arg-type]
+                transport=httpx.MockTransport(handler),
+            )
+
+        def assert_no_cred_headers(req: httpx.Request) -> None:
+            for name in ("x-api-key", "x-proxy-auth", "x-trace"):
+                assert name not in req.headers
+
+        # Positive control: headers are sent on the wire before stripping on error.
+        seen_headers: list[httpx.Headers] = []
+
+        def ok_handler(req: httpx.Request) -> httpx.Response:
+            seen_headers.append(req.headers.copy())
+            return httpx.Response(200, json=[])
+
+        make_client(ok_handler).sessions.list()
+        assert seen_headers[0]["x-api-key"] == secret_key
+        assert seen_headers[0]["x-proxy-auth"] == proxy_secret
+        assert seen_headers[0]["x-trace"] == trace_secret
+
+        # (1) ConnectError without query preserves identity and strips request + _request headers.
+        thrown_no_query: list[httpx.ConnectError] = []
+
+        def raise_no_query(req: httpx.Request) -> httpx.Response:
+            err = httpx.ConnectError("refused", request=req)
+            thrown_no_query.append(err)
+            raise err
+
+        with pytest.raises(httpx.ConnectError) as caught_no_query:
+            make_client(raise_no_query).sessions.list()
+        assert caught_no_query.value is thrown_no_query[0]
+        assert_no_cred_headers(caught_no_query.value.request)
+        assert caught_no_query.value._request is not None
+        assert_no_cred_headers(caught_no_query.value._request)
+
+        # (2) ConnectError with query rebuilds with clean URL and no credential headers.
+        def raise_with_query(req: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("refused", request=req)
+
+        with pytest.raises(httpx.ConnectError) as caught_query:
+            make_client(raise_with_query).request("GET", "/api/sessions", query={"limit": 5})
+        assert str(caught_query.value.request.url) == "https://api.example.com/api/sessions"
+        assert_no_cred_headers(caught_query.value.request)
+
+        # (3) ReadTimeout wraps sanitized cause in OpenWATimeoutError.__cause__ without credential headers.
+        def raise_timeout(req: httpx.Request) -> httpx.Response:
+            raise httpx.ReadTimeout("timed out", request=req)
+
+        with pytest.raises(OpenWATimeoutError) as caught_timeout:
+            make_client(raise_timeout, timeout=1.5).sessions.list()
+        assert isinstance(caught_timeout.value.__cause__, httpx.ReadTimeout)
+        assert_no_cred_headers(caught_timeout.value.__cause__.request)
+
+        # (4) Clean-URL __cause__, __context__, and .exceptions carrying request/_request are all stripped.
+        def raise_cause_with_req(req: httpx.Request) -> httpx.Response:
+            clean_outer_req = httpx.Request("GET", "https://api.example.com/api/sessions")
+            inner = httpx.ConnectError("inner", request=req)
+            raise httpx.ConnectError("outer", request=clean_outer_req) from inner
+
+        with pytest.raises(httpx.ConnectError) as caught_cause_req:
+            make_client(raise_cause_with_req).sessions.list()
+        assert caught_cause_req.value.__cause__ is not None
+        assert_no_cred_headers(caught_cause_req.value.__cause__.request)  # type: ignore[attr-defined]
+
+        def raise_context_with_req(req: httpx.Request) -> httpx.Response:
+            clean_outer_req = httpx.Request("GET", "https://api.example.com/api/sessions")
+            try:
+                raise httpx.ConnectError("ctx", request=req)
+            except httpx.ConnectError:
+                raise httpx.ConnectError("outer", request=clean_outer_req)
+
+        with pytest.raises(httpx.ConnectError) as caught_ctx_req:
+            make_client(raise_context_with_req).sessions.list()
+        assert caught_ctx_req.value.__context__ is not None
+        assert_no_cred_headers(caught_ctx_req.value.__context__.request)  # type: ignore[attr-defined]
+
+        class GroupWrapperError(Exception):
+            def __init__(self, msg: str, exceptions: tuple[BaseException, ...]) -> None:
+                super().__init__(msg)
+                self.exceptions = exceptions
+
+        def raise_group_with_req(req: httpx.Request) -> httpx.Response:
+            sub = httpx.ConnectError("sub", request=req)
+            outer = GroupWrapperError("group", (sub,))
+            sub.__cause__ = outer  # Cycle to exercise cycle guard.
+            raise outer
+
+        with pytest.raises(GroupWrapperError) as caught_group_req:
+            make_client(raise_group_with_req).sessions.list()
+        assert_no_cred_headers(caught_group_req.value.exceptions[0].request)  # type: ignore[attr-defined]
+
+        # (5) HTTPStatusError (non-RequestError) strips both .request and .response.request headers.
+        def raise_status_error(req: httpx.Request) -> httpx.Response:
+            resp_req = httpx.Request("GET", req.url, headers=req.headers.copy())
+            resp = httpx.Response(502, request=resp_req)
+            raise httpx.HTTPStatusError("bad gateway", request=req, response=resp)
+
+        with pytest.raises(httpx.HTTPStatusError) as caught_status:
+            make_client(raise_status_error).sessions.list()
+        assert_no_cred_headers(caught_status.value.request)
+        assert_no_cred_headers(caught_status.value.response.request)
+
+        # (6) RequestError with _request=None does not raise RuntimeError during graph stripping.
+        def raise_unset_request(_req: httpx.Request) -> httpx.Response:
+            raise httpx.RequestError("no request attached")
+
+        with pytest.raises(httpx.RequestError) as caught_unset:
+            make_client(raise_unset_request).sessions.list()
+        assert str(caught_unset.value) == "no request attached"
 
 
 # ── Messages (the critical send-text fix) ──────────────────────────
@@ -2360,3 +2573,50 @@ class TestRoutesNoOtherTestCalls:
         assert backend.last_call.method == method
         assert backend.last_call.url == url
         assert backend.last_call.body == body
+
+
+class TestStatusAndGroupCreateIdempotency:
+    @pytest.mark.parametrize(
+        ("label", "call", "expected_url"),
+        [
+            (
+                "status.send_text",
+                lambda c, key: c.status.send_text("s", {"text": "hi"}, idempotency_key=key),
+                f"{_BASE}/api/sessions/s/status/send-text",
+            ),
+            (
+                "status.send_image",
+                lambda c, key: c.status.send_image("s", {"image": {"url": "http://img"}}, idempotency_key=key),
+                f"{_BASE}/api/sessions/s/status/send-image",
+            ),
+            (
+                "status.send_video",
+                lambda c, key: c.status.send_video("s", {"video": {"url": "http://vid"}}, idempotency_key=key),
+                f"{_BASE}/api/sessions/s/status/send-video",
+            ),
+            (
+                "status.send_voice",
+                lambda c, key: c.status.send_voice("s", {"audio": {"base64": "T2dnUw=="}}, idempotency_key=key),
+                f"{_BASE}/api/sessions/s/status/send-voice",
+            ),
+            (
+                "groups.create",
+                lambda c, key: c.groups.create("s", {"name": "Team", "participants": ["a@c.us"]}, idempotency_key=key),
+                f"{_BASE}/api/sessions/s/groups",
+            ),
+        ],
+    )
+    def test_forwards_optional_idempotency_key(
+        self, label: str, call: Callable[[OpenWAClient, str | None], object], expected_url: str
+    ) -> None:
+        backend = MockBackend(
+            fallback=lambda _: httpx.Response(201, content=b'{"id":"ok"}', headers={"content-type": "application/json"})
+        )
+        client = make_client(backend)
+        call(client, None)
+        assert backend.last_call.headers.get("idempotency-key") is None
+        call(client, "idem-1")
+        assert backend.last_call.url == expected_url
+        assert backend.last_call.headers.get("idempotency-key") == "idem-1"
+        call(client, None)
+        assert backend.last_call.headers.get("idempotency-key") is None

@@ -85,6 +85,10 @@ export interface StagedAttachment {
   base64: string;
   mimetype: string;
   filename: string;
+  /** Given back by a send that failed: resending it unchanged reuses that send's Idempotency-Key. */
+  retry?: PendingRetryKey;
+  /** True when restored by a failed send; any text edit drops the attachment so new text goes alone. */
+  givenBack?: true;
 }
 
 /** Retry key retained for a restored draft so resending unchanged text deduplicates at the gateway. */
@@ -166,6 +170,11 @@ function ChatComposer({
   const queryClient = useQueryClient();
   const localRetryKeysRef = useRef(new Map<string, PendingRetryKey>());
   const activeRetryKeysRef = retryKeysRef ?? localRetryKeysRef;
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  // Monotonic token invalidating an in-flight attachment FileReader: picking a second file (or
+  // removing the attachment) before `onload` fires must win over the late-arriving bytes;
+  // otherwise the slower read overwrites the newer pick. Same pattern as composeImageReadSeq.
+  const attachmentReadSeq = useRef(0);
 
   const [sendingByThread, setSendingByThread] = useState<Record<string, number>>({});
   const sendingThreadsRef = useRef(new Set<string>());
@@ -220,11 +229,20 @@ function ChatComposer({
     [draftsRef],
   );
 
+  const handleRemoveAttachment = useCallback(() => {
+    attachmentReadSeq.current += 1; // an in-flight read must not resurrect the removed attachment
+    setAttachment(null);
+    setPreviewUrl(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  }, [setAttachment, setPreviewUrl]);
+
   const setMessageInput = useCallback<Dispatch<SetStateAction<string>>>(
     value => {
       const threadKey = activeThreadKeyRef.current;
       // Editing or clearing a draft invalidates any saved retry Idempotency-Key for that thread.
       if (threadKey) activeRetryKeysRef.current.delete(threadKey);
+      // A file given back after a failed send belongs to the text it was sent with: an edit lets the new text go alone.
+      if (attachment?.givenBack) handleRemoveAttachment();
       if (controlled) {
         controlledSetInput(value);
         return;
@@ -234,7 +252,7 @@ function ChatComposer({
       writeDraft(threadKey, next);
       setDraftState(prev => (prev.threadKey === threadKey && prev.text === next ? prev : { threadKey, text: next }));
     },
-    [activeRetryKeysRef, controlled, controlledSetInput, writeDraft],
+    [activeRetryKeysRef, attachment, controlled, controlledSetInput, handleRemoveAttachment, writeDraft],
   );
 
   useImperativeHandle(
@@ -283,10 +301,6 @@ function ChatComposer({
   // The picker belongs to the field: its keys are handled there, so it is offered only while the field has focus.
   const [fieldFocused, setFieldFocused] = useState(false);
   const slashListId = useId();
-  // Monotonic token invalidating an in-flight attachment FileReader: picking a second file (or
-  // removing the attachment) before `onload` fires must win over the late-arriving bytes —
-  // otherwise the slower read overwrites the newer pick. Same pattern as composeImageReadSeq.
-  const attachmentReadSeq = useRef(0);
   const tempSeqRef = useRef(0);
 
   // Session templates power `/hola`-style shortcuts in the composer (Templates page is the editor). A key blocked from
@@ -361,7 +375,6 @@ function ChatComposer({
   }, [showEmojiPicker]);
 
   // References
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const textInputRef = useRef<HTMLTextAreaElement | null>(null);
   // How a button of the composer was last pressed: the pointerdown's pointerType ('touch' for a tap), '' after a key.
   const pressRef = useRef('');
@@ -482,13 +495,6 @@ function ChatComposer({
     reader.readAsDataURL(file);
   };
 
-  const handleRemoveAttachment = () => {
-    attachmentReadSeq.current += 1; // an in-flight read must not resurrect the removed attachment
-    setAttachment(null);
-    setPreviewUrl(null);
-    if (fileInputRef.current) fileInputRef.current.value = '';
-  };
-
   const triggerFileSelect = () => {
     fileInputRef.current?.click();
   };
@@ -549,17 +555,15 @@ function ChatComposer({
     const currentAttachment = attachment;
     const currentReplyingTo = replyingTo;
     const currentQuotedId = quotedIdOf(currentReplyingTo);
-    const savedRetry = activeRetryKeysRef.current.get(threadKey);
+    const savedRetry = currentAttachment ? currentAttachment.retry : activeRetryKeysRef.current.get(threadKey);
     const idempotencyKey =
-      savedRetry &&
-      !currentAttachment &&
-      savedRetry.text === messageInput &&
-      savedRetry.quotedMessageId === currentQuotedId
+      savedRetry && savedRetry.text === messageInput && savedRetry.quotedMessageId === currentQuotedId
         ? savedRetry.key
         : mintIdempotencyKey();
     activeRetryKeysRef.current.delete(threadKey);
 
     const tempId = `temp_${Date.now()}_${++tempSeqRef.current}`;
+    let clearedSeq: number | undefined;
     sendingThreadsRef.current.add(threadKey);
     try {
       if (!attachmentIsAudio) setMessageInput('');
@@ -592,7 +596,10 @@ function ChatComposer({
 
       // Clear only a file that is being sent: a pick still being read stages once it lands, so it is not
       // silently dropped by text sent in the meantime.
-      if (currentAttachment) handleRemoveAttachment();
+      if (currentAttachment) {
+        handleRemoveAttachment();
+        clearedSeq = attachmentReadSeq.current;
+      }
       setReplyingTo(null);
 
       let result;
@@ -658,12 +665,36 @@ function ChatComposer({
       const sentAt = Math.floor(Date.now() / 1000);
       onSent(selectedSessionId, activeChat.id, snippet, sentAt);
     } catch (err) {
-      if (isUncertainSendOutcome(err)) {
+      const uncertain = isUncertainSendOutcome(err);
+      if (uncertain) {
         showWarningToast(t('chats.errors.sendUncertainTitle'), t('chats.errors.sendUncertain'));
       } else {
         showErrorToast(t('chats.errors.send'), err instanceof Error ? err.message : undefined);
       }
-      updateMessage(selectedSessionId, activeChat.id, tempId, { status: 'failed' });
+      // An unsettled outcome stays pending: the message may have gone out.
+      if (!uncertain) updateMessage(selectedSessionId, activeChat.id, tempId, { status: 'failed' });
+      // The file goes back to the slot it was sent from, unless a pick, a removal or a move to another chat came since.
+      // Same thread, field as the send left it: text typed during the upload must not become this file's caption.
+      if (
+        currentAttachment &&
+        attachmentReadSeq.current === clearedSeq &&
+        activeThreadKeyRef.current === threadKey &&
+        currentInputRef.current === (attachmentIsAudio ? messageInput : '')
+      ) {
+        setAttachment({
+          ...currentAttachment,
+          givenBack: true,
+          retry: shouldRetainRetryKey(err)
+            ? {
+                text: !attachmentIsAudio && !textToSend ? '' : messageInput,
+                quotedMessageId: currentQuotedId,
+                key: idempotencyKey,
+              }
+            : undefined,
+        });
+        if (currentAttachment.mimetype.startsWith('image/')) setPreviewUrl(URL.createObjectURL(currentAttachment.file));
+        if (currentReplyingTo) setReplyingTo(prev => prev ?? currentReplyingTo);
+      }
       // The field was emptied as Send was pressed (text next to audio was left in it).
       if (textToSend && !attachmentIsAudio) {
         const sameEmptyThread = activeThreadKeyRef.current === threadKey && currentInputRef.current === '';

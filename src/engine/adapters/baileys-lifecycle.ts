@@ -1396,7 +1396,8 @@ export class BaileysLifecycle {
         // Another live instance took over this account. Reconnecting
         // would fight it — two instances endlessly replacing each other — so this is terminal:
         // the operator stops the other instance, then starts this session again (onError = terminal
-        // + evict in the session service). Auth state is NOT cleared: the link itself is still valid.
+        // + evict in the session service). Auth state is NOT cleared: the link itself is still valid,
+        // and teardownTerminalClose hands on any buffered events before fencing and detaching.
         this.teardownTerminalClose();
         this.host.getOnError()?.(
           `${CONNECTION_REPLACED_REASON} — stop the other instance, then start this session again`,
@@ -1409,7 +1410,8 @@ export class BaileysLifecycle {
         // refusal that must not be retried). Retrying forever is pointless and risks worsening
         // the account's standing, so this is terminal like 440. Auth state is NOT cleared (unlike
         // 401): this is an account-level refusal, not dead credentials — the operator keeps the auth
-        // files for inspection and can retry manually once the account issue is resolved.
+        // files for inspection and can retry manually once the account issue is resolved, and
+        // teardownTerminalClose hands on any buffered events before fencing and detaching.
         this.teardownTerminalClose();
         this.host.getOnError()?.(
           `${ACCOUNT_REJECTED_REASON} — the number is likely banned or blocked; reconnecting will not help`,
@@ -1422,18 +1424,8 @@ export class BaileysLifecycle {
       // Baileys end() (used under autoConnect: true) emits connection.update('close') and then calls
       // ev.destroy() without flushing buffered events, unlike closeConnection(). Release any events
       // buffered during post-connect catch-up before ev.destroy() discards them and before status leaves READY.
-      if (sock.ev.isBuffering?.()) {
-        try {
-          sock.ev.flush?.();
-        } catch (error) {
-          this.host.logger.warn('Failed to flush buffered Baileys events on transient close', {
-            sessionId: this.host.config.sessionId,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
-        if (this.intentionalClose || this.sock !== sock) {
-          return;
-        }
+      if (this.releaseBufferedEvents(sock, 'transient close') && (this.intentionalClose || this.sock !== sock)) {
+        return;
       }
 
       // The counter resets on a scan, when a QR window runs out, and via the stability window below.
@@ -1650,7 +1642,22 @@ export class BaileysLifecycle {
     this.resetHeldChats();
   }
 
+  /** Hand on what the socket's event buffer holds while this lifecycle still listens: end() destroys it unheard. */
+  private releaseBufferedEvents(sock: WASocket | null | undefined, on: 'transient close' | 'teardown'): boolean {
+    if (!sock?.ev?.isBuffering?.()) return false;
+    try {
+      sock.ev.flush?.();
+    } catch (error) {
+      this.host.logger.warn(`Failed to flush buffered Baileys events on ${on}`, {
+        sessionId: this.host.config.sessionId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    return true;
+  }
+
   disconnect(): Promise<void> {
+    this.releaseBufferedEvents(this.sock, 'teardown');
     this.teardown.abort();
     this.fenceAuthStates();
     this.host.fenceStoredWrites?.();
@@ -1701,6 +1708,7 @@ export class BaileysLifecycle {
       this.setStatus(EngineStatus.DISCONNECTED);
     }
 
+    let acknowledged = false;
     try {
       // Completion of an engine-native unlink requires a tagged IQ result from WhatsApp — Baileys'
       // own sock.logout() resolves on a WebSocket write flush (NOT an IQ ack) and transmits nothing
@@ -1738,6 +1746,7 @@ export class BaileysLifecycle {
         // query(), a timeout rejects instead and reaches the catch below; this guards any other empty answer.
         throw new Error('WhatsApp did not acknowledge the unlink request');
       }
+      acknowledged = true;
 
       // Acknowledged. Fence pending inbound work, end/null the captured socket, clear live call
       // handles, and drop to DISCONNECTED before the awaited cleanup so no send/path observes a
@@ -1755,8 +1764,8 @@ export class BaileysLifecycle {
       // auth removal failure) still stops sourceSock locally so no engine/socket orphan is left in
       // the service map after it evicts the engine on 502. Failure before acknowledgement must NOT
       // remove auth state — the link may still be valid server-side, and the creds are needed to
-      // retry. localSocketShutdown is identity-safe: it only nulls this.sock if it still points at
-      // sourceSock (a concurrent reconnect may have already swapped in a fresh socket).
+      // retry. Hand on any buffered events before fencing when WhatsApp did not acknowledge the unlink.
+      if (!acknowledged && !options.refusedLink) this.releaseBufferedEvents(sourceSock, 'teardown');
       this.localSocketShutdown(sourceSock, { settle: !options.refusedLink });
       // Not a refused link's credentials: kept, they would link that account again at the next start, and an unlink
       // WhatsApp sent it later would clear the session's stores, which are the bound account's. That phone may list the
@@ -1824,11 +1833,12 @@ export class BaileysLifecycle {
 
   /**
    * Synchronous teardown for terminal non-logout closes (440 connectionReplaced, 403 forbidden):
-   * aborts any in-flight connect, clears pending timers, detaches socket listeners before ending
-   * the dead socket, tears down proxy/dispatcher resources, drops connection-scoped caches, and
-   * transitions to FAILED before onError is emitted.
+   * hands on any buffered events first, aborts any in-flight connect, clears pending timers, detaches
+   * socket listeners before ending the dead socket, tears down proxy/dispatcher resources, drops
+   * connection-scoped caches, and transitions to FAILED before onError is emitted.
    */
   private teardownTerminalClose(): void {
+    this.releaseBufferedEvents(this.sock, 'teardown');
     this.teardown.abort();
     this.fenceAuthStates();
     this.host.fenceStoredWrites?.();
@@ -2083,6 +2093,7 @@ export class BaileysLifecycle {
   }
 
   destroy(): Promise<void> {
+    this.releaseBufferedEvents(this.sock, 'teardown');
     this.teardown.abort();
     this.fenceAuthStates();
     this.host.fenceStoredWrites?.();

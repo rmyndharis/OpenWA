@@ -128,6 +128,22 @@ export class Session {
   @Column({ type: 'varchar', length: 2048, nullable: true })
   pairedNodeUrl!: string | null;
 
+  /**
+   * SHA-256 hex fingerprint of the active local credential set recorded at `READY`, cleared with
+   * `pairedNodeId` on logout, terminal unlink, or relink. Lets nodes with per-pod volumes detect
+   * local credentials that were superseded by a later pairing elsewhere.
+   */
+  @Column({ type: 'varchar', length: 64, nullable: true })
+  pairedCredential!: string | null;
+
+  /**
+   * Timestamp from the same `READY` update that wrote `pairedCredential`. The recorded fingerprint
+   * is trusted only while `pairedCredentialAt` equals `connectedAt`, so a `READY` from an older
+   * release turns the comparison into unknown instead of using a stale fingerprint.
+   */
+  @Column({ type: dateColumnType(), nullable: true, transformer: DateTransformer })
+  pairedCredentialAt!: Date | null;
+
   @CreateDateColumn()
   createdAt!: Date;
 

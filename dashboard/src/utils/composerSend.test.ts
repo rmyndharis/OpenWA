@@ -1,6 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { quotedIdOf, buildMediaSendPayload, buildOptimisticMetadata, shouldRetainRetryKey } from './composerSend.ts';
+import {
+  quotedIdOf,
+  buildMediaSendPayload,
+  buildOptimisticMetadata,
+  isUncertainSendOutcome,
+  shouldRetainRetryKey,
+} from './composerSend.ts';
 
 /**
  * Replying with an attachment used to drop the quote silently.
@@ -85,4 +91,48 @@ test('shouldRetainRetryKey rejects non-reusable gateway idempotency codes and al
   assert.equal(shouldRetainRetryKey(new DOMException('Timed out', 'TimeoutError')), true);
   assert.equal(shouldRetainRetryKey(null), true);
   assert.equal(shouldRetainRetryKey(undefined), true);
+});
+
+test('isUncertainSendOutcome flags unsettled HTTP, idempotency, timeout, and fetch connection errors', () => {
+  const uncertainCases: Array<[string, unknown]> = [
+    ['HTTP 503', Object.assign(new Error('Service Unavailable'), { status: 503 })],
+    ['HTTP 408', Object.assign(new Error('Request Timeout'), { status: 408 })],
+    ['HTTP 504', Object.assign(new Error('Gateway Timeout'), { status: 504 })],
+    ['HTTP 502 without code', Object.assign(new Error('HTTP 502'), { status: 502 })],
+    ['TypeError Failed to fetch', new TypeError('Failed to fetch')],
+    ['TypeError NetworkError', new TypeError('NetworkError when attempting to fetch resource.')],
+    ['TypeError Load failed', new TypeError('Load failed')],
+    ['TimeoutError', new DOMException('Timed out', 'TimeoutError')],
+    [
+      '409 IDEMPOTENCY_OUTCOME_UNKNOWN',
+      Object.assign(new Error('Outcome unknown'), { status: 409, code: 'IDEMPOTENCY_OUTCOME_UNKNOWN' }),
+    ],
+    [
+      '409 IDEMPOTENCY_KEY_IN_PROGRESS',
+      Object.assign(new Error('In progress'), { status: 409, code: 'IDEMPOTENCY_KEY_IN_PROGRESS' }),
+    ],
+  ];
+  for (const [labelName, err] of uncertainCases) {
+    assert.equal(isUncertainSendOutcome(err), true, `expected ${labelName} to be uncertain`);
+  }
+
+  const settledCases: Array<[string, unknown]> = [
+    [
+      '502 with code',
+      Object.assign(new Error('Logout incomplete'), { status: 502, code: 'SESSION_LOGOUT_INCOMPLETE' }),
+    ],
+    ['HTTP 500', Object.assign(new Error('Internal Server Error'), { status: 500 })],
+    ['HTTP 400', Object.assign(new Error('Bad Request'), { status: 400 })],
+    ['409 without code', Object.assign(new Error('Conflict'), { status: 409 })],
+    ['422 IDEMPOTENCY_KEY_REUSED', Object.assign(new Error('Reused'), { status: 422, code: 'IDEMPOTENCY_KEY_REUSED' })],
+    ['in-page TypeError', new TypeError("Cannot read properties of undefined (reading 'id')")],
+    ['plain Error', new Error('unexpected error')],
+    ['null', null],
+    ['undefined', undefined],
+    ['plain object', { status: 504 }],
+    ['string', 'Failed to fetch'],
+  ];
+  for (const [labelName, err] of settledCases) {
+    assert.equal(isUncertainSendOutcome(err), false, `expected ${labelName} not to be uncertain`);
+  }
 });

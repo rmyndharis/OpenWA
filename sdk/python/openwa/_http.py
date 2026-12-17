@@ -9,9 +9,10 @@ consumers intercept/observability-wrap outbound calls.
 
 from __future__ import annotations
 
+from array import array
 import math
 from typing import Any, Mapping
-from urllib.parse import quote, unquote, urlsplit, urlunsplit
+from urllib.parse import quote, unquote
 
 import httpx
 
@@ -117,28 +118,39 @@ def _strip_authority_userinfo(cleaned: str) -> str:
 def _redact_url(raw: str) -> str:
     if not raw:
         return ""
-    cleaned = _strip_query_and_fragment(raw)
-    scheme_idx = cleaned.find("://")
-    if scheme_idx == 0 or (scheme_idx > 0 and cleaned.find("://", scheme_idx + 3) != -1):
-        return _strip_authority_userinfo(cleaned)
-    try:
-        parts = urlsplit(raw)
-        # Access port to validate numeric port values; malformed ports fall through to fallback.
-        _ = parts.port
-    except ValueError:
-        return _strip_authority_userinfo(cleaned)
-    if (
-        scheme_idx > 0
-        and len(parts.scheme) == scheme_idx
-        and parts.netloc != ""
-        and "://" not in parts.netloc
-        and "://" not in parts.path
-    ):
-        netloc = parts.netloc
-        if "@" in netloc:
-            netloc = netloc.rsplit("@", 1)[1]
-        return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
-    return _strip_authority_userinfo(cleaned)
+    return _strip_authority_userinfo(_strip_query_and_fragment(raw))
+
+
+def _is_query_tail_stop(s: str, i: int) -> bool:
+    ch = s[i]
+    if ch not in (":", ",", ";", "`"):
+        return False
+    return i + 1 >= len(s) or _is_hard_url_delimiter(s[i + 1])
+
+
+def _advance_raw_url_query_end(message: str, start: int, open_wrapper: str) -> int:
+    end = start
+    paren_depth = 0
+    length = len(message)
+    while end < length:
+        ch = message[end]
+        if _is_url_delimiter(ch):
+            if _is_hard_url_delimiter(ch):
+                break
+            if ch == "'" and open_wrapper == "'":
+                break
+            if ch == ")" and open_wrapper == "(" and paren_depth == 0:
+                break
+            if ch == "(":
+                paren_depth += 1
+            elif ch == ")" and paren_depth > 0:
+                paren_depth -= 1
+            end += 1
+            continue
+        if _is_query_tail_stop(message, end):
+            break
+        end += 1
+    return end
 
 
 def _replace_raw_url(message: str, raw_url: str, clean_raw: str) -> str:
@@ -152,18 +164,17 @@ def _replace_raw_url(message: str, raw_url: str, clean_raw: str) -> str:
     parts: list[str] = []
     pos = 0
     while idx != -1:
+        open_wrapper = message[idx - 1] if idx > 0 and message[idx - 1] in ("(", "'") else ""
         end = idx + raw_len
         next_idx = -1
         has_next_idx = False
         if raw_has_qf:
-            while end < length and not _is_url_delimiter(message[end]):
-                end += 1
+            end = _advance_raw_url_query_end(message, end, open_wrapper)
             parts.append(message[pos:idx])
             parts.append(clean_raw)
             pos = end
         elif end < length and (message[end] == "?" or message[end] == "#"):
-            while end < length and not _is_url_delimiter(message[end]):
-                end += 1
+            end = _advance_raw_url_query_end(message, end, open_wrapper)
             parts.append(message[pos:idx])
             parts.append(clean_raw)
             pos = end
@@ -186,9 +197,7 @@ def _replace_raw_url(message: str, raw_url: str, clean_raw: str) -> str:
                     break
                 p += 1
             if qf != -1:
-                q_end = qf
-                while q_end < length and not _is_url_delimiter(message[q_end]):
-                    q_end += 1
+                q_end = _advance_raw_url_query_end(message, qf, open_wrapper)
                 parts.append(message[pos:idx])
                 parts.append(clean_raw)
                 parts.append(message[end:qf])
@@ -214,17 +223,128 @@ def _replace_raw_url(message: str, raw_url: str, clean_raw: str) -> str:
     return "".join(parts)
 
 
-def _find_next_url_sep(message: str, start: int, floor: int) -> tuple[int, int, bool]:
+_MAX_REDACTION_UNITS = 65536
+
+
+def _cap_redaction_input(s: str) -> str:
+    length = len(s)
+    if length <= _MAX_REDACTION_UNITS:
+        return s
+    cut = 0
+    for i in range(_MAX_REDACTION_UNITS - 1, -1, -1):
+        if _is_hard_url_delimiter(s[i]):
+            cut = i + 1
+            break
+    return f"{s[:cut]} [truncated {length - cut} bytes]"
+
+
+class _UrlScan:
+    __slots__ = ("s", "sep_from", "sep_at", "run_from", "run_end", "at_below", "paren_to", "steps")
+
+    def __init__(self, s: str) -> None:
+        self.s = s
+        self.sep_from = -1
+        self.sep_at = -1
+        self.run_from = -1
+        self.run_end = -1
+        self.at_below = array("i")
+        self.paren_to = array("i")
+        self.steps = 0
+
+    def scheme_sep(self, start: int) -> int:
+        length = len(self.s)
+        if start >= length:
+            return -1
+        if self.sep_from >= 0 and start >= self.sep_from and (self.sep_at < 0 or start <= self.sep_at):
+            self.steps += 1
+            return self.sep_at
+        idx = self.s.find("://", start)
+        self.sep_from = start
+        self.sep_at = idx
+        self.steps += (length - start) if idx < 0 else (idx - start + 3)
+        return idx
+
+    def authority_last_at(self, start: int, open_wrapper: str) -> int:
+        # Assumes paren_depth == 0 at entry: _redact_message_urls calls this once per token before updating paren_depth.
+        if start < self.run_from or start >= self.run_end:
+            s = self.s
+            length = len(s)
+            run_from = start
+            k = start
+            while k < length:
+                if s[k] == ":" and k + 2 < length and s[k + 1] == "/" and s[k + 2] == "/":
+                    k += 3
+                    self.steps += 1
+                    continue
+                ch = s[k]
+                if _is_hard_url_delimiter(ch) or ch in "/?#":
+                    break
+                self.steps += 1
+                k += 1
+            run_end = k
+            run_len = run_end - run_from
+            at_below = array("i", [-1]) * (run_len + 1)
+            paren_to = array("i", [run_end]) * (run_len + 1)
+            last_at = -1
+            i = run_from
+            while i < run_end:
+                self.steps += 1
+                if s[i] == ":" and i + 2 < length and s[i + 1] == "/" and s[i + 2] == "/":
+                    idx = i - run_from
+                    at_below[idx + 1] = last_at
+                    at_below[idx + 2] = last_at
+                    at_below[idx + 3] = last_at
+                    i += 3
+                    continue
+                if s[i] == "@":
+                    last_at = i
+                at_below[i - run_from + 1] = last_at
+                i += 1
+            for idx in range(run_len - 1, -1, -1):
+                self.steps += 1
+                ch = s[run_from + idx]
+                if ch == ")":
+                    paren_to[idx] = run_from + idx
+                elif ch == "(":
+                    m = paren_to[idx + 1]
+                    paren_to[idx] = run_end if m >= run_end else paren_to[m + 1 - run_from]
+                else:
+                    paren_to[idx] = paren_to[idx + 1]
+            self.run_from = run_from
+            self.run_end = run_end
+            self.at_below = at_below
+            self.paren_to = paren_to
+        else:
+            self.steps += 1
+
+        stop = self.run_end
+        if open_wrapper == "(":
+            stop = self.paren_to[start - self.run_from]
+        elif open_wrapper == "'":
+            for k in range(start, self.run_end):
+                self.steps += 1
+                if self.s[k] == "'":
+                    stop = k
+                    break
+        last_at = self.at_below[stop - self.run_from]
+        return -1 if last_at < start else last_at
+
+
+def _find_next_url_sep(sc: _UrlScan, start: int, floor: int) -> tuple[int, int, bool]:
+    message = sc.s
     length = len(message)
     if start >= length:
         return -1, 0, False
-    scheme_sep = message.find("://", start)
+    scheme_sep = sc.scheme_sep(start)
     limit = scheme_sep if scheme_sep != -1 else length
     search = start
     while search < limit:
+        sc.steps += 1
         j = message.find("//", search, limit)
         if j == -1:
+            sc.steps += limit - search
             break
+        sc.steps += j - search + 2
         valid_boundary = j == 0 or (
             message[j - 1] != ":"
             and message[j - 1] != "/"
@@ -233,6 +353,7 @@ def _find_next_url_sep(message: str, start: int, floor: int) -> tuple[int, int, 
         if valid_boundary:
             k = j + 2
             while k < length and message[k] == "/":
+                sc.steps += 1
                 k += 1
             if k < length and not _is_hard_url_delimiter(message[k]):
                 return j, 2, True
@@ -242,53 +363,38 @@ def _find_next_url_sep(message: str, start: int, floor: int) -> tuple[int, int, 
     return -1, 0, False
 
 
-def _find_authority_last_at(message: str, start: int, open_wrapper: str, paren_depth: int) -> int:
-    last_at = -1
-    depth = paren_depth
-    k = start
-    length = len(message)
-    while k < length:
-        if message.startswith("://", k):
-            k += 3
-            continue
-        ch = message[k]
-        if _is_hard_url_delimiter(ch) or ch in "/?#":
-            break
-        if ch == "'" and open_wrapper == "'":
-            break
-        if open_wrapper == "(":
-            if ch == "(":
-                depth += 1
-            elif ch == ")":
-                if depth == 0:
-                    break
-                depth -= 1
-        if ch == "@":
-            last_at = k
-        k += 1
-    return last_at
-
-
 def _redact_message_urls(message: str, raw_url: str = "") -> str:
+    out, _ = _redact_message_urls_counted(message, raw_url)
+    return out
+
+
+def _redact_message_urls_counted(message: str, raw_url: str = "") -> tuple[str, int]:
+    if not message:
+        return message, 0
+    message = _cap_redaction_input(message)
     if raw_url:
         clean_raw = _redact_url(raw_url)
         if clean_raw != raw_url or _has_url_delimiter(raw_url):
             message = _replace_raw_url(message, raw_url, clean_raw)
-    sep, sep_len, is_proto_rel = _find_next_url_sep(message, 0, 0)
+    sc = _UrlScan(message)
+    sep, sep_len, is_proto_rel = _find_next_url_sep(sc, 0, 0)
     if sep == -1:
-        return message
+        return message, sc.steps
     parts: list[str] = []
     emitted = 0
     floor = 0
     length = len(message)
     while sep != -1:
+        sc.steps += 1
         raw_scheme_start = sep
         scheme_start = sep
         if not is_proto_rel:
             while raw_scheme_start > floor and _is_scheme_char(message[raw_scheme_start - 1]):
+                sc.steps += 1
                 raw_scheme_start -= 1
             scheme_start = raw_scheme_start
             while scheme_start < sep and not _is_ascii_alpha(message[scheme_start]):
+                sc.steps += 1
                 scheme_start += 1
         open_wrapper = (
             message[raw_scheme_start - 1]
@@ -297,8 +403,9 @@ def _redact_message_urls(message: str, raw_url: str = "") -> str:
         )
         auth_start = sep + sep_len
         while auth_start < length and message[auth_start] == "/":
+            sc.steps += 1
             auth_start += 1
-        cur_next_sep, cur_next_sep_len, cur_next_is_proto_rel = _find_next_url_sep(message, auth_start, auth_start)
+        cur_next_sep, cur_next_sep_len, cur_next_is_proto_rel = _find_next_url_sep(sc, auth_start, auth_start)
         url_end = auth_start
         has_query_or_fragment = False
         has_slash = False
@@ -309,32 +416,38 @@ def _redact_message_urls(message: str, raw_url: str = "") -> str:
         paren_depth = 0
         authority_last_at = -2
         while url_end < length:
+            sc.steps += 1
             ch = message[url_end]
             if _is_url_delimiter(ch):
-                if _is_hard_url_delimiter(ch) or has_slash or has_query_or_fragment:
+                if _is_hard_url_delimiter(ch):
                     break
                 if ch == "'" and open_wrapper == "'":
                     break
                 if ch == ")" and open_wrapper == "(" and paren_depth == 0:
                     break
-                if authority_last_at == -2:
-                    authority_last_at = _find_authority_last_at(message, url_end, open_wrapper, paren_depth)
-                if url_end >= authority_last_at:
-                    break
+                if not has_slash and not has_query_or_fragment:
+                    if authority_last_at == -2:
+                        authority_last_at = sc.authority_last_at(url_end, open_wrapper)
+                    if url_end >= authority_last_at:
+                        break
                 if ch == "(":
                     paren_depth += 1
                 elif ch == ")" and paren_depth > 0:
                     paren_depth -= 1
                 url_end += 1
                 continue
+            if has_query_or_fragment and _is_query_tail_stop(message, url_end):
+                break
             if ch == "?" or ch == "#":
                 has_query_or_fragment = True
             if not has_query_or_fragment and cur_next_sep != -1 and url_end == cur_next_sep:
                 next_scheme_start = cur_next_sep
                 if not cur_next_is_proto_rel:
                     while next_scheme_start > auth_start and _is_scheme_char(message[next_scheme_start - 1]):
+                        sc.steps += 1
                         next_scheme_start -= 1
                     while next_scheme_start < cur_next_sep and not _is_ascii_alpha(message[next_scheme_start]):
+                        sc.steps += 1
                         next_scheme_start += 1
                 can_split = False
                 split_end = next_scheme_start
@@ -360,7 +473,7 @@ def _redact_message_urls(message: str, raw_url: str = "") -> str:
                     first_non_digit_after_colon = url_end
                 url_end += cur_next_sep_len
                 cur_next_sep, cur_next_sep_len, cur_next_is_proto_rel = _find_next_url_sep(
-                    message, cur_next_sep + cur_next_sep_len, auth_start
+                    sc, cur_next_sep + cur_next_sep_len, auth_start
                 )
                 continue
             if not has_slash:
@@ -393,13 +506,13 @@ def _redact_message_urls(message: str, raw_url: str = "") -> str:
             if cur_next_sep != -1 and cur_next_sep >= url_end:
                 sep, sep_len, is_proto_rel = cur_next_sep, cur_next_sep_len, cur_next_is_proto_rel
             else:
-                sep, sep_len, is_proto_rel = _find_next_url_sep(message, url_end, floor)
+                sep, sep_len, is_proto_rel = _find_next_url_sep(sc, url_end, floor)
             continue
         sep, sep_len, is_proto_rel = cur_next_sep, cur_next_sep_len, cur_next_is_proto_rel
     if emitted == 0:
-        return message
+        return message, sc.steps
     parts.append(message[emitted:])
-    return "".join(parts)
+    return "".join(parts), sc.steps
 
 
 def _has_dirty_notes(exc: BaseException, raw_url: str) -> bool:
@@ -428,6 +541,11 @@ def _has_dirty_notes(exc: BaseException, raw_url: str) -> bool:
 def _inspect_exception_requests(exc: BaseException) -> tuple[list[httpx.Request], bool]:
     reqs: list[httpx.Request] = []
     failed = False
+
+    def _add_req(candidate: Any) -> None:
+        if isinstance(candidate, httpx.Request) and not any(existing is candidate for existing in reqs):
+            reqs.append(candidate)
+
     try:
         req_attr = getattr(exc, "_request", None)
     except Exception:
@@ -436,18 +554,74 @@ def _inspect_exception_requests(exc: BaseException) -> tuple[list[httpx.Request]
     try:
         req_prop = getattr(exc, "request", None)
     except RuntimeError:
-        # httpx.RequestError.request raises RuntimeError when _request is None.
+        # httpx.HTTPError.request raises RuntimeError when _request is None.
         req_prop = None
-        if req_attr is not None or not isinstance(exc, httpx.RequestError):
+        if req_attr is not None or not isinstance(exc, httpx.HTTPError):
             failed = True
     except Exception:
         req_prop = None
         failed = True
-    if isinstance(req_prop, httpx.Request):
-        reqs.append(req_prop)
-    if isinstance(req_attr, httpx.Request) and req_attr is not req_prop:
-        reqs.append(req_attr)
+    _add_req(req_prop)
+    _add_req(req_attr)
+    try:
+        resp = getattr(exc, "response", None)
+    except Exception:
+        resp = None
+        failed = True
+    if isinstance(resp, httpx.Response):
+        try:
+            resp_req_attr = getattr(resp, "_request", None)
+        except Exception:
+            resp_req_attr = None
+            failed = True
+        try:
+            resp_req_prop = getattr(resp, "request", None)
+        except RuntimeError:
+            resp_req_prop = None
+            if resp_req_attr is not None:
+                failed = True
+        except Exception:
+            resp_req_prop = None
+            failed = True
+        _add_req(resp_req_prop)
+        _add_req(resp_req_attr)
     return reqs, failed
+
+
+def _strip_credential_headers_from_graph(
+    root: BaseException,
+    credential_header_names: tuple[str, ...],
+) -> None:
+    if not credential_header_names:
+        return
+    seen: set[int] = set()
+    stack: list[BaseException] = [root]
+    while stack:
+        current = stack.pop()
+        obj_id = id(current)
+        if obj_id in seen:
+            continue
+        seen.add(obj_id)
+        reqs, _ = _inspect_exception_requests(current)
+        for req in reqs:
+            try:
+                headers = req.headers
+                for name in credential_header_names:
+                    headers.pop(name, None)
+            except Exception:
+                pass
+        if current.__cause__ is not None:
+            stack.append(current.__cause__)
+        if current.__context__ is not None:
+            stack.append(current.__context__)
+        try:
+            sub_excs = getattr(current, "exceptions", None)
+        except Exception:
+            sub_excs = None
+        if isinstance(sub_excs, (tuple, list)):
+            for sub in sub_excs:
+                if isinstance(sub, BaseException):
+                    stack.append(sub)
 
 
 def _has_dirty_exception_chain(root: BaseException, raw_url: str) -> bool:
@@ -560,12 +734,19 @@ def _sanitize_transport_error(exc: httpx.RequestError, raw_url: str) -> httpx.Re
     except Exception:
         rebuilt = None
     if rebuilt is not None and _is_rebuilt_exception_clean(rebuilt, raw_url):
-        return rebuilt
-    if isinstance(exc, httpx.TimeoutException):
-        return httpx.TimeoutException(clean_msg, request=clean_req)
-    if isinstance(exc, httpx.TransportError):
-        return httpx.TransportError(clean_msg, request=clean_req)
-    return httpx.RequestError(clean_msg, request=clean_req)
+        result: httpx.RequestError = rebuilt
+    elif isinstance(exc, httpx.TimeoutException):
+        result = httpx.TimeoutException(clean_msg, request=clean_req)
+    elif isinstance(exc, httpx.TransportError):
+        result = httpx.TransportError(clean_msg, request=clean_req)
+    else:
+        result = httpx.RequestError(clean_msg, request=clean_req)
+    if not chain_dirty:
+        result.__cause__ = exc.__cause__
+        result.__context__ = exc.__context__
+        result.__suppress_context__ = exc.__suppress_context__
+        result = result.with_traceback(exc.__traceback__)
+    return result
 
 
 def _sanitize_generic_transport_error(exc: Exception, raw_url: str) -> Exception:
@@ -595,18 +776,25 @@ def _sanitize_generic_transport_error(exc: Exception, raw_url: str) -> Exception
     except Exception:
         rebuilt = None
     if rebuilt is not None and _is_rebuilt_exception_clean(rebuilt, raw_url):
-        return rebuilt
-    if isinstance(exc, httpx.InvalidURL):
-        return httpx.InvalidURL(clean_msg)
-    if isinstance(exc, httpx.StreamError):
-        return httpx.StreamError(clean_msg)
-    if isinstance(exc, httpx.HTTPError):
-        return httpx.HTTPError(clean_msg)
-    if isinstance(exc, OSError):
-        return OSError(clean_msg)
-    if isinstance(exc, ValueError):
-        return ValueError(clean_msg)
-    return RuntimeError(clean_msg)
+        result: Exception = rebuilt
+    elif isinstance(exc, httpx.InvalidURL):
+        result = httpx.InvalidURL(clean_msg)
+    elif isinstance(exc, httpx.StreamError):
+        result = httpx.StreamError(clean_msg)
+    elif isinstance(exc, httpx.HTTPError):
+        result = httpx.HTTPError(clean_msg)
+    elif isinstance(exc, OSError):
+        result = OSError(clean_msg)
+    elif isinstance(exc, ValueError):
+        result = ValueError(clean_msg)
+    else:
+        result = RuntimeError(clean_msg)
+    if not chain_dirty:
+        result.__cause__ = exc.__cause__
+        result.__context__ = exc.__context__
+        result.__suppress_context__ = exc.__suppress_context__
+        result = result.with_traceback(exc.__traceback__)
+    return result
 
 
 def build_url(base_url: str, path: str, query: Mapping[str, Any] | None = None) -> str:
@@ -753,6 +941,14 @@ class HttpExecutor:
         # httpx.Headers matches names case-insensitively, so a lowercase copy is
         # replaced instead of being sent alongside ours.
         headers = clean_default_headers(default_headers)
+        cred_names: list[str] = ["x-api-key"]
+        seen_cred: set[str] = {"x-api-key"}
+        for name, _ in headers.multi_items():
+            lower = name.lower()
+            if lower not in seen_cred:
+                seen_cred.add(lower)
+                cred_names.append(lower)
+        self._credential_header_names: tuple[str, ...] = tuple(cred_names)
         headers["Content-Type"] = "application/json"
         headers["X-API-Key"] = api_key
         client_kwargs: dict[str, Any] = {
@@ -766,7 +962,16 @@ class HttpExecutor:
         }
         if transport is not None:
             client_kwargs["transport"] = transport
-        self._client = httpx.Client(**client_kwargs)
+        invalid_client_url = False
+        try:
+            self._client = httpx.Client(**client_kwargs)
+        except httpx.InvalidURL:
+            invalid_client_url = True
+        if invalid_client_url:
+            raise ValueError(
+                "OpenWAClient: base_url must be an absolute URL with a host, such as https://gateway.example "
+                "(the value is not repeated here because it may hold credentials)"
+            )
         # The seconds a timeout error reports: the one number given, or for an httpx.Timeout the longest
         # of its operations that has a limit.
         if isinstance(timeout, httpx.Timeout):
@@ -834,20 +1039,23 @@ class HttpExecutor:
             res = self._client.request(method, url, json=body if body is not None else None, headers=headers)
         except httpx.TimeoutException as e:
             timeout_cause = _sanitize_transport_error(e, url)
+            _strip_credential_headers_from_graph(timeout_cause, self._credential_header_names)
         except httpx.RequestError as e:
             sanitized = _sanitize_transport_error(e, url)
+            _strip_credential_headers_from_graph(sanitized, self._credential_header_names)
             if sanitized is e:
                 raise
             sanitized_error = sanitized
         except Exception as e:
             sanitized_exc = _sanitize_generic_transport_error(e, url)
+            _strip_credential_headers_from_graph(sanitized_exc, self._credential_header_names)
             if sanitized_exc is e:
                 raise
             sanitized_error = sanitized_exc
         if timeout_cause is not None:
             raise OpenWATimeoutError(self._timeout or 0) from timeout_cause
         if sanitized_error is not None:
-            raise sanitized_error from None
+            raise sanitized_error
         assert res is not None
         # Treat any non-2xx as an error, including 3xx: redirects are deliberately not followed
         # (so the API key is never re-sent to the target), which makes an unfollowed 3xx unusable

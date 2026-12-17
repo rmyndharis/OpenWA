@@ -10,6 +10,7 @@ import { sendFailureProvesNothingSent } from '../../modules/message/idempotency/
 import { countsTowardSendBreaker, sentNothing } from '../../modules/message/send-pacing.service';
 import * as ffmpegModule from '../../modules/media/ffmpeg';
 import { FfmpegConversionError, FfmpegSpawnError } from '../../modules/media/ffmpeg';
+import * as loadRemoteMediaModule from '../../common/media/load-remote-media';
 
 const { Client } = wwebjs as unknown as {
   Client: { prototype: { sendMessage: (...args: unknown[]) => Promise<unknown> } };
@@ -23,7 +24,6 @@ const { Client } = wwebjs as unknown as {
  */
 describe('bounded video sticker conversion on whatsapp-web.js', () => {
   const PHONE = '628123456789@c.us';
-  const LID = '159442138038327@lid';
   const WEBP_BYTES = Buffer.from('RIFF\x10\x00\x00\x00WEBPVP8 ');
 
   beforeEach(() => {
@@ -210,52 +210,7 @@ describe('bounded video sticker conversion on whatsapp-web.js', () => {
     });
   });
 
-  describe('fallback sendMessage error classification', () => {
-    const INPUT_REFUSED: Array<[string, string]> = [
-      ['an input ffmpeg cannot decode', 'ffmpeg exited with code 1: pipe:0: Invalid data found when processing input'],
-      ['a truncated input', 'ffmpeg exited with code 183: pipe:0: moov atom not found'],
-      ['a declared type with no ffmpeg format', 'Input format quicktime is not available'],
-      [
-        'an audio-only video container',
-        'ffmpeg exited with code 234: [out#0/webp @ 0x1] Output file does not contain any stream\nError opening output file out.webp.',
-      ],
-    ];
-    const HOST_CANNOT_RUN: Array<[string, string]> = [
-      [
-        'a host whose ffmpeg no longer reads -vsync',
-        "ffmpeg exited with code 8: Unrecognized option 'vsync'.\nError splitting the argument list: Option not found",
-      ],
-      ['a build without the webp encoder', "ffmpeg exited with code 1: Unknown encoder 'libwebp'"],
-      ['an output ffmpeg cannot open', 'ffmpeg exited with code 254: Error opening output file /tmp/x.webp.'],
-      ['a host with no ffmpeg', 'Cannot find ffmpeg'],
-      ['a host that cannot start ffmpeg', 'spawn ffmpeg ENOENT'],
-      ['an ffmpeg the host killed', 'ffmpeg was killed with signal SIGKILL'],
-      ['an ffmpeg with no webp muxer', 'Output format webp is not available'],
-    ];
-
-    describe.each([
-      ['refused', INPUT_REFUSED, BadRequestException, 400],
-      ['unusable', HOST_CANNOT_RUN, EngineNotSentError, 503],
-    ] as const)('fallback ffmpeg %s', (_kind, cases, expected, status) => {
-      it.each(cases)(
-        'answers %i for %s, which was never sent and does not count toward the breaker',
-        async (_case, text) => {
-          jest.spyOn(ffmpegModule, 'convertVideoToWebpSticker').mockResolvedValue(WEBP_BYTES);
-          const sendMessage = jest.fn().mockRejectedValue(new Error(text));
-          const error = (await failureOf(build(sendMessage).sendStickerMessage(PHONE, video()))) as {
-            getStatus(): number;
-          };
-
-          expect(sendMessage).toHaveBeenCalledTimes(1);
-          expect(error).toBeInstanceOf(expected);
-          expect(error.getStatus()).toBe(status);
-          expect(sentNothing(error)).toBe(true);
-          expect(countsTowardSendBreaker(error)).toBe(false);
-          expect(sendFailureProvesNothingSent(markEngineSendFailure(error))).toBe(true);
-        },
-      );
-    });
-
+  describe('passes a send error of whatsapp-web.js through as the engine error it is', () => {
     it.each([
       ['a plain engine error', new Error('boom')],
       ['an error of the page', new Error('Evaluation failed: TypeError: x is not a function')],
@@ -278,24 +233,51 @@ describe('bounded video sticker conversion on whatsapp-web.js', () => {
       expect(error).toBeInstanceOf(EnginePageError);
       expect(countsTowardSendBreaker(error)).toBe(true);
     });
+  });
 
-    it('leaves the outcome unknown when a fallback conversion error lands only on the retry', async () => {
+  describe('hands whatsapp-web.js only an image sticker', () => {
+    const CASES: Array<[string, { data: string; mimetype: string }, string | undefined]> = [
+      ['image/png', { data: Buffer.from('bytes').toString('base64'), mimetype: 'image/png' }, undefined],
+      ['image/webp', { data: Buffer.from('bytes').toString('base64'), mimetype: 'image/webp' }, undefined],
+      ['IMAGE/GIF', { data: Buffer.from('bytes').toString('base64'), mimetype: 'IMAGE/GIF' }, undefined],
+      [
+        'image/png; charset=binary',
+        { data: Buffer.from('bytes').toString('base64'), mimetype: 'image/png; charset=binary' },
+        undefined,
+      ],
+      ['video/mp4', { data: Buffer.from('bytes').toString('base64'), mimetype: 'video/mp4' }, undefined],
+      ['VIDEO/MP4', { data: Buffer.from('bytes').toString('base64'), mimetype: 'VIDEO/MP4' }, undefined],
+      [
+        'video/mp4; codecs=avc1',
+        { data: Buffer.from('bytes').toString('base64'), mimetype: 'video/mp4; codecs=avc1' },
+        undefined,
+      ],
+      ['video/webm', { data: Buffer.from('bytes').toString('base64'), mimetype: 'video/webm' }, undefined],
+      ['video/quicktime', { data: Buffer.from('bytes').toString('base64'), mimetype: 'video/quicktime' }, undefined],
+      [
+        'remote URL returning video/mp4',
+        { data: 'https://files.example.com/clip.mp4', mimetype: 'application/octet-stream' },
+        'video/mp4',
+      ],
+    ];
+
+    it.each(CASES)('%s', async (_label, media, fetchedMimetype) => {
+      if (fetchedMimetype) {
+        jest
+          .spyOn(loadRemoteMediaModule, 'loadRemoteMediaBuffer')
+          .mockResolvedValue({ data: Buffer.from('bytes'), mimetype: fetchedMimetype });
+      }
       jest.spyOn(ffmpegModule, 'convertVideoToWebpSticker').mockResolvedValue(WEBP_BYTES);
       const sendMessage = jest
         .fn()
-        .mockRejectedValueOnce(new Error('No LID for user'))
-        .mockRejectedValueOnce(
-          new Error('ffmpeg exited with code 1: pipe:0: Invalid data found when processing input'),
-        );
-      const getNumberId = jest.fn().mockResolvedValueOnce(found(PHONE)).mockResolvedValueOnce(found(LID));
+        .mockResolvedValue({ id: { _serialized: 'true_628123456789@c.us_GUARD' }, timestamp: 13 });
 
-      const error = await failureOf(build(sendMessage, getNumberId).sendStickerMessage(PHONE, video()));
+      await build(sendMessage).sendStickerMessage(PHONE, media);
 
-      expect(sendMessage).toHaveBeenCalledTimes(2);
-      expect(error).toBeInstanceOf(BadRequestException);
-      expect(sentNothing(error)).toBe(false);
-      expect(sendFailureProvesNothingSent(markEngineSendFailure(error))).toBe(false);
-      expect(countsTowardSendBreaker(error)).toBe(false);
+      const handed = (sendMessage.mock.calls as Array<[string, { mimetype: string }]>)[0][1].mimetype;
+      // Util.formatToWebpSticker (whatsapp-web.js) tests `includes('image')` first and only enters its
+      // fluent-ffmpeg branch when `!includes('image') && includes('video')`.
+      expect(handed.includes('image')).toBe(true);
     });
   });
 

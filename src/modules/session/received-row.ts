@@ -83,6 +83,9 @@ export function restoredReceivedRow(
   return { sessionId: v.s, row: v.r, direction: v.d === 'outgoing' ? 'outgoing' : 'incoming', since: v.t };
 }
 
+/** How long a message kept because a teardown cut it short stays in the receive lane (seven days). */
+export const TEARDOWN_KEPT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
 /** What a kept inbound message runs, through the projector: its hand-back to the engine, and the log of a loss. */
 export interface KeptInboundSteps {
   /** Hand the message back to its session's engine; true once it was read, false while the engine cannot take it. */
@@ -92,10 +95,11 @@ export interface KeptInboundSteps {
 
 /**
  * A message the engine could not read because a stored message it needs (the secret an encrypted edit, reaction, poll
- * vote or RSVP is read with) could not be read, kept as the engine handed it over to be handed back once the database
- * answers, and read then as it would have been on arrival (see InboundRedelivery). Or, as a `copy`, the engine's copy
- * of a message the database refused, holding that secret, to be written back; its target is its own message, so a
- * change of the message waits behind it.
+ * vote or RSVP is read with) could not be read, or a received message, edit, reaction, vote, RSVP or revoke a teardown
+ * cut short, kept as the engine handed it over to be handed back once the session's engine is ready again (and the
+ * database answers), and read then as it would have been on arrival (see InboundRedelivery). Or, as a `copy`, the
+ * engine's copy of a message the database refused, holding that secret, to be written back; its target is its own
+ * message, so a change of the message waits behind it.
  */
 export class KeptInbound implements RecoveryRecord {
   readonly lane = 'receive' as const;
@@ -103,6 +107,10 @@ export class KeptInbound implements RecoveryRecord {
   restored = false;
   /** Newly ingested status row cached in memory so a retry after a post-ingest check failure still dispatches it. */
   ingestedRow?: StatusUpdate;
+  /** User part of the linked phone number that received it, when known; held back if another number runs. */
+  account?: string;
+  /** True when kept because a teardown cut processing short (uses the seven-day age bound). */
+  keptAtTeardown?: boolean;
 
   constructor(
     readonly key: string,
@@ -123,6 +131,10 @@ export class KeptInbound implements RecoveryRecord {
   ageCapped(): boolean {
     // A clear of an unlinked account is kept, however old: the next account would see what it leaves.
     return this.kind !== 'wipe';
+  }
+
+  maxAgeMs(): number | undefined {
+    return this.keptAtTeardown ? TEARDOWN_KEPT_MAX_AGE_MS : undefined;
   }
 
   /** The clear of an unlinked account is never given up for count or bytes; there is one per session at most. */
@@ -194,6 +206,8 @@ interface JournaledInbound {
   c?: Exclude<KeptInboundKind, 'message'>;
   g?: string;
   t: number;
+  a?: string;
+  h?: 1;
 }
 
 export const journalKeptInbound = (record: KeptInbound): JournaledInbound => ({
@@ -203,13 +217,22 @@ export const journalKeptInbound = (record: KeptInbound): JournaledInbound => ({
   ...(record.kind === 'message' ? {} : { c: record.kind }),
   ...(record.targetId ? { g: record.targetId } : {}),
   t: record.since,
+  ...(record.account ? { a: record.account } : {}),
+  ...(record.keptAtTeardown ? { h: 1 as const } : {}),
 });
 
 /** The message a journal entry holds, or undefined for one that holds none. */
-export function restoredKeptInbound(
-  value: unknown,
-):
-  | { sessionId: string; messageId: string; raw: string; kind: KeptInboundKind; targetId?: string; since: number }
+export function restoredKeptInbound(value: unknown):
+  | {
+      sessionId: string;
+      messageId: string;
+      raw: string;
+      kind: KeptInboundKind;
+      targetId?: string;
+      since: number;
+      account?: string;
+      keptAtTeardown?: boolean;
+    }
   | undefined {
   const v = value as Partial<JournaledInbound> | null;
   if (!v || typeof v.s !== 'string' || typeof v.i !== 'string' || typeof v.m !== 'string' || typeof v.t !== 'number') {
@@ -229,7 +252,18 @@ export function restoredKeptInbound(
     'chat-state',
   ];
   const kind = kinds.includes(v.c) ? (v.c as KeptInboundKind) : 'message';
-  return { sessionId: v.s, messageId: v.i, raw: v.m, kind, targetId, since: v.t };
+  const account = typeof v.a === 'string' && v.a.length > 0 ? v.a : undefined;
+  const keptAtTeardown = v.h === 1 ? true : undefined;
+  return {
+    sessionId: v.s,
+    messageId: v.i,
+    raw: v.m,
+    kind,
+    targetId,
+    since: v.t,
+    ...(account ? { account } : {}),
+    ...(keptAtTeardown ? { keptAtTeardown } : {}),
+  };
 }
 
 /** What a kept batch of history messages runs, through the projector: its insert, and the log of a loss. */

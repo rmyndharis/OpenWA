@@ -3,7 +3,8 @@
     "connectionLost": {
       "title": "服务器连接已断开",
       "message": "无法连接到后端服务器。请检查服务器是否正在运行。"
-    }
+    },
+    "requestTimeout": "网关未及时响应。更改可能仍已应用：重试前请先检查。"
   },
   "common": {
     "appName": "OpenWA",
@@ -164,6 +165,7 @@
       "itemCount_other": "{{count}} 条更新",
       "empty": "没有联系人有活跃的状态。",
       "loadError": "无法加载状态。",
+      "readBlocked": "此密钥无法读取状态，但仍可发布状态。",
       "mediaUnavailable": "媒体不可用",
       "compose": "发布状态",
       "composeText": "文字",
@@ -189,6 +191,7 @@
       "post": "发布",
       "posted": "状态已发布",
       "postFailed": "无法发布状态",
+      "postUncertain": "状态可能已发布。再次发布前请先检查您的状态。",
       "imageFile": "状态图片",
       "manualRecipientPlaceholder": "手机号或 JID（例如 +628123456789）",
       "manualRecipientsEmpty": "请至少添加一个手机号或 JID。",
@@ -274,6 +277,7 @@
       "create": "创建群组",
       "created": "已创建群组“{{name}}”",
       "createFailed": "无法创建群组",
+      "createUncertain": "群组可能已创建。重试前请先检查您的聊天列表。",
       "removeParticipant": "移除 {{name}}"
     },
     "sessionPicker": {
@@ -623,8 +627,8 @@
     },
     "relink": {
       "title": "在此节点重新关联会话",
-      "message": "会话 <strong>\"{{name}}\"</strong> 的已存储凭据位于其他节点上。",
-      "warning": "重新关联将在此节点开始新的配对，需要扫描新的二维码或输入配对码。",
+      "message": "此节点没有会话 <strong>\"{{name}}\"</strong> 可用的已存储凭据。它们可能位于其他节点上。",
+      "warning": "重新关联将在此节点使用新的二维码或配对码开始新的配对。存储在其他节点上的凭据不会被删除，从该节点关联的设备也会保留在手机上，直到您在“已关联设备”中将其移除。",
       "confirm": "重新关联会话"
     },
     "restriction": {
@@ -1346,7 +1350,8 @@
       "importConfirm": "导入操作将用备份数据替换（REPLACE）当前所有数据（{{rows}} 行）。此操作无法撤销。是否继续？",
       "invalidFile": "该文件不是有效的 OpenWA 数据备份。",
       "importTooLarge": "备份超出请求大小限制。请在服务器上调高 BODY_SIZE_LIMIT 后重试。",
-      "importStopped": "导入期间服务器已停止，导入已回滚，数据未发生变化。服务器恢复运行后，请重新导入同一文件。"
+      "importStopped": "导入期间服务器已停止，导入已回滚，数据未发生变化。服务器恢复运行后，请重新导入同一文件。",
+      "importUnknown": "导入结果未知"
     },
     "statusLoadError": "无法加载当前基础设施状态。请刷新重试。",
     "configLoadError": "无法加载已保存的配置，因此无法在此编辑。请刷新重试。"

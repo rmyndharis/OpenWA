@@ -57,32 +57,47 @@ public final class StatusResource {
 
     /** Post a text status update. */
     public StatusResult sendText(String sessionId, SendTextStatusRequest body) {
+        return sendText(sessionId, body, null);
+    }
+
+    public StatusResult sendText(String sessionId, SendTextStatusRequest body, String idempotencyKey) {
         return client.request(
             HttpMethod.POST,
             "/api/sessions/" + encodeSegment(sessionId) + "/status/send-text",
             null,
             body,
-            StatusResult.class);
+            StatusResult.class,
+            idempotencyKey);
     }
 
     /** Post an image status update. */
     public StatusResult sendImage(String sessionId, SendImageStatusRequest body) {
+        return sendImage(sessionId, body, null);
+    }
+
+    public StatusResult sendImage(String sessionId, SendImageStatusRequest body, String idempotencyKey) {
         return client.request(
             HttpMethod.POST,
             "/api/sessions/" + encodeSegment(sessionId) + "/status/send-image",
             null,
             body,
-            StatusResult.class);
+            StatusResult.class,
+            idempotencyKey);
     }
 
     /** Post a video status update. */
     public StatusResult sendVideo(String sessionId, SendVideoStatusRequest body) {
+        return sendVideo(sessionId, body, null);
+    }
+
+    public StatusResult sendVideo(String sessionId, SendVideoStatusRequest body, String idempotencyKey) {
         return client.request(
             HttpMethod.POST,
             "/api/sessions/" + encodeSegment(sessionId) + "/status/send-video",
             null,
             body,
-            StatusResult.class);
+            StatusResult.class,
+            idempotencyKey);
     }
 
     /**
@@ -90,12 +105,17 @@ public final class StatusResource {
      * transcodes, so convert first with {@code MediaResource.convertVoice}. Requires an OPERATOR key.
      */
     public StatusResult sendVoice(String sessionId, SendVoiceStatusRequest body) {
+        return sendVoice(sessionId, body, null);
+    }
+
+    public StatusResult sendVoice(String sessionId, SendVoiceStatusRequest body, String idempotencyKey) {
         return client.request(
             HttpMethod.POST,
             "/api/sessions/" + encodeSegment(sessionId) + "/status/send-voice",
             null,
             body,
-            StatusResult.class);
+            StatusResult.class,
+            idempotencyKey);
     }
 
     /** Delete a status update by id. */

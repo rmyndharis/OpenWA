@@ -40,22 +40,22 @@ class StatusResource:
         )
         return {"data": data, "contentType": content_type}
 
-    def send_text(self, session_id: str, body: SendTextStatusRequest) -> StatusResult:
-        return self._http.request("POST", f"/api/sessions/{quote_segment(session_id)}/status/send-text", body=body)
+    def send_text(self, session_id: str, body: SendTextStatusRequest, *, idempotency_key: str | None = None) -> StatusResult:
+        return self._http.request("POST", f"/api/sessions/{quote_segment(session_id)}/status/send-text", body=body, idempotency_key=idempotency_key)
 
-    def send_image(self, session_id: str, body: SendImageStatusRequest) -> StatusResult:
-        return self._http.request("POST", f"/api/sessions/{quote_segment(session_id)}/status/send-image", body=body)
+    def send_image(self, session_id: str, body: SendImageStatusRequest, *, idempotency_key: str | None = None) -> StatusResult:
+        return self._http.request("POST", f"/api/sessions/{quote_segment(session_id)}/status/send-image", body=body, idempotency_key=idempotency_key)
 
-    def send_video(self, session_id: str, body: SendVideoStatusRequest) -> StatusResult:
-        return self._http.request("POST", f"/api/sessions/{quote_segment(session_id)}/status/send-video", body=body)
+    def send_video(self, session_id: str, body: SendVideoStatusRequest, *, idempotency_key: str | None = None) -> StatusResult:
+        return self._http.request("POST", f"/api/sessions/{quote_segment(session_id)}/status/send-video", body=body, idempotency_key=idempotency_key)
 
-    def send_voice(self, session_id: str, body: SendVoiceStatusRequest) -> StatusResult:
+    def send_voice(self, session_id: str, body: SendVoiceStatusRequest, *, idempotency_key: str | None = None) -> StatusResult:
         """Post an audio status as a voice note (OPERATOR).
 
         WhatsApp plays a status voice note only as Ogg/Opus and neither engine transcodes, so
         convert first with ``media.convert_voice`` and post the base64 it returns.
         """
-        return self._http.request("POST", f"/api/sessions/{quote_segment(session_id)}/status/send-voice", body=body)
+        return self._http.request("POST", f"/api/sessions/{quote_segment(session_id)}/status/send-voice", body=body, idempotency_key=idempotency_key)
 
     def delete(self, session_id: str, status_id: str) -> None:
         self._http.request("DELETE", f"/api/sessions/{quote_segment(session_id)}/status/{quote_segment(status_id)}")

@@ -43,6 +43,55 @@ describe('MessagesResource idempotency keys', () => {
     ['forward', (c, key) => c.messages.forward('s', { fromChatId: 'a@c.us', toChatId: 'b@c.us', messageId: 'm' }, key)],
   ];
 
+  const statusAndGroupSends: Array<[string, RegExp, string, (c: OpenWAClient, key?: string) => Promise<unknown>]> = [
+    [
+      'status/send-text',
+      /\/status\/send-text$/,
+      'http://localhost/api/sessions/s/status/send-text',
+      (c, key) => c.status.sendText('s', { text: 'hello' }, key),
+    ],
+    [
+      'status/send-image',
+      /\/status\/send-image$/,
+      'http://localhost/api/sessions/s/status/send-image',
+      (c, key) => c.status.sendImage('s', { image: { url: 'http://img' } }, key),
+    ],
+    [
+      'status/send-video',
+      /\/status\/send-video$/,
+      'http://localhost/api/sessions/s/status/send-video',
+      (c, key) => c.status.sendVideo('s', { video: { url: 'http://vid' } }, key),
+    ],
+    [
+      'status/send-voice',
+      /\/status\/send-voice$/,
+      'http://localhost/api/sessions/s/status/send-voice',
+      (c, key) => c.status.sendVoice('s', { audio: { base64: 'T2dnUw==' } }, key),
+    ],
+    [
+      'groups',
+      /\/groups$/,
+      'http://localhost/api/sessions/s/groups',
+      (c, key) => c.groups.create('s', { name: 'Team', participants: ['628123@c.us'] }, key),
+    ],
+  ];
+
+  it.each(statusAndGroupSends)('%s forwards optional idempotency keys without mutating the body', async (_label, pattern, url, send) => {
+    const t = new MockTransport().on('POST', pattern, { body: { id: 'ok' } });
+    const c = new OpenWAClient({ baseUrl: 'http://localhost', apiKey: 'k', fetch: t.asFetch() });
+    await send(c);
+    const originalBody = t.lastCall!.body;
+    expect(t.lastCall!.headers['idempotency-key']).toBeUndefined();
+
+    await send(c, 'key-1');
+    expect(t.lastCall!.url).toBe(url);
+    expect(t.lastCall!.headers['idempotency-key']).toBe('key-1');
+    expect(t.lastCall!.body).toEqual(originalBody);
+
+    await send(c);
+    expect(t.lastCall!.headers['idempotency-key']).toBeUndefined();
+  });
+
   it.each(sends)('%s keeps keys local to each call and preserves JSON', async (route, send) => {
     const t = new MockTransport().on('POST', new RegExp(`/messages/${route}$`), { body: { messageId: 'm', timestamp: 1 } });
     const c = new OpenWAClient({ baseUrl: 'http://localhost', apiKey: 'k', fetch: t.asFetch() });

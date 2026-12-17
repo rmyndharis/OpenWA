@@ -108,7 +108,7 @@ export function Chats() {
   }
   if (!canReadStatus) {
     if (activeStatusContactId !== null) setActiveStatusContactId(null);
-    if (activeTab === 'status') setActiveTab('chats');
+    if (activeTab === 'status' && !canSendStatus) setActiveTab('chats');
   }
   if (!canReadContacts && chatFilter === 'unknown') {
     setChatFilter('all');

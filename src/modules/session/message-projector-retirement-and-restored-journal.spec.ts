@@ -490,14 +490,17 @@ describe('announced revokes across engine replacement, keepsRetired parking, and
       fs.rmSync(tmpDir, { recursive: true, force: true });
     });
 
-    const buildBootedProjector = (journalPath: string, opts: { nodeId: string; statusStoreIngest?: jest.Mock }) => {
+    const buildBootedProjector = (
+      journalPath: string,
+      opts: { nodeId: string; leaseTtlMs?: number; statusStoreIngest?: jest.Mock },
+    ) => {
       const journal = new RecoveryJournal(journalPath);
       const recovery = new RecoveryQueue({ ...recoveryQueueOptions(false, 0), journal });
       const engines = new EngineRegistry();
       const sessions = ds.getRepository(Session);
       const messages = ds.getRepository(Message);
       const ownership = new SessionOwnershipService(sessions, {
-        get: (k: string) => ({ 'session.nodeId': opts.nodeId, 'session.leaseTtlMs': 60_000 })[k],
+        get: (k: string) => ({ 'session.nodeId': opts.nodeId, 'session.leaseTtlMs': opts.leaseTtlMs ?? 60_000 })[k],
       } as never);
       const eventsGateway = {
         emitMessageEdited: jest.fn(),
@@ -659,6 +662,7 @@ describe('announced revokes across engine replacement, keepsRetired parking, and
         .update({ id: SESSION_ID }, { nodeId: 'node-b', leaseExpiresAt: new Date(Date.now() + 60_000) });
 
       const restarted = buildBootedProjector(journalPath, { nodeId: 'node-a' });
+      (restarted.ownership as unknown as { now: () => number }).now = () => performance.now() + 60_001;
       restarted.recovery.ready();
       await restarted.recovery.drain(5_000);
 
@@ -675,6 +679,309 @@ describe('announced revokes across engine replacement, keepsRetired parking, and
         'status.received',
         expect.anything(),
       );
+      restarted.journal.close();
+    });
+
+    it('keeps restored edits, reactions, and stories in the queue inside the first lease TTL when a live peer holds the session', async () => {
+      const journalPath = path.join(tmpDir, 'recovery-takeover-inside-window.sqlite');
+      await seedJournalFromCrash(journalPath);
+
+      await ds
+        .getRepository(Session)
+        .update({ id: SESSION_ID }, { nodeId: 'node-b', leaseExpiresAt: new Date(Date.now() + 60_000) });
+
+      const restarted = buildBootedProjector(journalPath, { nodeId: 'node-a' });
+      restarted.recovery.ready();
+      await restarted.recovery.flush();
+
+      const edited = await ds.getRepository(Message).findOneByOrFail({ sessionId: SESSION_ID, waMessageId: 'M-EDIT' });
+      expect(edited.body).toBe('before edit');
+      const reacted = await ds
+        .getRepository(Message)
+        .findOneByOrFail({ sessionId: SESSION_ID, waMessageId: 'M-REACT' });
+      expect((reacted.metadata as { reactions?: Record<string, string> }).reactions).toBeUndefined();
+      expect(restarted.statusStore.ingest).not.toHaveBeenCalled();
+      expect(restarted.eventsGateway.emitStatusReceived).not.toHaveBeenCalled();
+      expect([...restarted.recovery.records('change')]).toHaveLength(2);
+      expect([...restarted.recovery.records('receive')]).toHaveLength(1);
+
+      await restarted.recovery.drain(0);
+      restarted.journal.close();
+    });
+
+    it('keeps restored edits, reactions, and stories across a new node id while the previous lease is live and applies them once it lapses', async () => {
+      const journalPath = path.join(tmpDir, 'recovery-new-node-id.sqlite');
+      await seedJournalFromCrash(journalPath);
+
+      // Previous identity's lease is still live after an abrupt stop / recreate under a new hostname.
+      await ds
+        .getRepository(Session)
+        .update({ id: SESSION_ID }, { nodeId: 'node-a', leaseExpiresAt: new Date(Date.now() + 60_000) });
+
+      const restarted = buildBootedProjector(journalPath, { nodeId: 'node-a-recreated' });
+      restarted.recovery.ready();
+      await restarted.recovery.flush();
+
+      // First pass inside the window keeps all restored items queued without applying or dropping them.
+      expect(
+        (await ds.getRepository(Message).findOneByOrFail({ sessionId: SESSION_ID, waMessageId: 'M-EDIT' })).body,
+      ).toBe('before edit');
+      expect(
+        (
+          (await ds.getRepository(Message).findOneByOrFail({ sessionId: SESSION_ID, waMessageId: 'M-REACT' }))
+            .metadata as { reactions?: Record<string, string> }
+        ).reactions,
+      ).toBeUndefined();
+      expect(restarted.eventsGateway.emitStatusReceived).not.toHaveBeenCalled();
+      expect([...restarted.recovery.records('change')]).toHaveLength(2);
+      expect([...restarted.recovery.records('receive')]).toHaveLength(1);
+
+      // Once the old lease lapses and the startup window expires, the restored changes and story land.
+      await ds.getRepository(Session).update({ id: SESSION_ID }, { leaseExpiresAt: new Date(Date.now() - 1_000) });
+      (restarted.ownership as unknown as { now: () => number }).now = () => performance.now() + 60_001;
+      await restarted.recovery.flush();
+
+      const edited = await ds.getRepository(Message).findOneByOrFail({ sessionId: SESSION_ID, waMessageId: 'M-EDIT' });
+      expect(edited.body).toBe('after edit');
+      const reacted = await ds
+        .getRepository(Message)
+        .findOneByOrFail({ sessionId: SESSION_ID, waMessageId: 'M-REACT' });
+      expect((reacted.metadata as { reactions?: Record<string, string> }).reactions).toEqual({ [CHAT_ID]: 'yes' });
+      expect(restarted.eventsGateway.emitStatusReceived).toHaveBeenCalledTimes(1);
+      expect(restarted.webhookService.dispatch).toHaveBeenCalledWith(
+        SESSION_ID,
+        'status.received',
+        expect.objectContaining({ statusId: 'ST-BOOT' }),
+      );
+      expect([...restarted.recovery.records('change')]).toHaveLength(0);
+      expect([...restarted.recovery.records('receive')]).toHaveLength(0);
+
+      await restarted.recovery.drain(0);
+      restarted.journal.close();
+    });
+
+    it('applies restored edits, reactions, and stories at the first pass when restarted with the same node id while its lease is live', async () => {
+      const journalPath = path.join(tmpDir, 'recovery-same-node-id.sqlite');
+      await seedJournalFromCrash(journalPath);
+
+      await ds
+        .getRepository(Session)
+        .update({ id: SESSION_ID }, { nodeId: 'node-a', leaseExpiresAt: new Date(Date.now() + 60_000) });
+
+      const restarted = buildBootedProjector(journalPath, { nodeId: 'node-a' });
+      restarted.recovery.ready();
+      await restarted.recovery.flush();
+
+      const edited = await ds.getRepository(Message).findOneByOrFail({ sessionId: SESSION_ID, waMessageId: 'M-EDIT' });
+      expect(edited.body).toBe('after edit');
+      const reacted = await ds
+        .getRepository(Message)
+        .findOneByOrFail({ sessionId: SESSION_ID, waMessageId: 'M-REACT' });
+      expect((reacted.metadata as { reactions?: Record<string, string> }).reactions).toEqual({ [CHAT_ID]: 'yes' });
+      expect(restarted.eventsGateway.emitStatusReceived).toHaveBeenCalledTimes(1);
+
+      await restarted.recovery.drain(0);
+      restarted.journal.close();
+    });
+
+    it('applies deferred restored changes and stories once this node claims the session after the previous lease lapses', async () => {
+      const journalPath = path.join(tmpDir, 'recovery-claim-after-lapse.sqlite');
+      await seedJournalFromCrash(journalPath);
+
+      await ds
+        .getRepository(Session)
+        .update({ id: SESSION_ID }, { nodeId: 'node-a', leaseExpiresAt: new Date(Date.now() + 60_000) });
+
+      const restarted = buildBootedProjector(journalPath, { nodeId: 'node-a-recreated' });
+      restarted.recovery.ready();
+      await restarted.recovery.flush();
+      expect([...restarted.recovery.records('change')]).toHaveLength(2);
+      expect([...restarted.recovery.records('receive')]).toHaveLength(1);
+
+      await ds.getRepository(Session).update({ id: SESSION_ID }, { leaseExpiresAt: new Date(Date.now() - 1_000) });
+      expect(await restarted.ownership.claim(SESSION_ID)).toBe(true);
+      await restarted.recovery.flush();
+
+      const edited = await ds.getRepository(Message).findOneByOrFail({ sessionId: SESSION_ID, waMessageId: 'M-EDIT' });
+      expect(edited.body).toBe('after edit');
+      const reacted = await ds
+        .getRepository(Message)
+        .findOneByOrFail({ sessionId: SESSION_ID, waMessageId: 'M-REACT' });
+      expect((reacted.metadata as { reactions?: Record<string, string> }).reactions).toEqual({ [CHAT_ID]: 'yes' });
+      expect(restarted.eventsGateway.emitStatusReceived).toHaveBeenCalledTimes(1);
+
+      await restarted.recovery.drain(0);
+      restarted.journal.close();
+    });
+
+    it('drops deferred restored changes and stories at the end of the startup window when a peer adopts after the previous lease lapses', async () => {
+      const journalPath = path.join(tmpDir, 'recovery-peer-adopts-inside-window.sqlite');
+      await seedJournalFromCrash(journalPath);
+
+      await ds
+        .getRepository(Session)
+        .update({ id: SESSION_ID }, { nodeId: 'node-a', leaseExpiresAt: new Date(Date.now() + 60_000) });
+
+      const restarted = buildBootedProjector(journalPath, { nodeId: 'node-a-recreated' });
+      restarted.recovery.ready();
+      await restarted.recovery.flush();
+      expect([...restarted.recovery.records('change')]).toHaveLength(2);
+      expect([...restarted.recovery.records('receive')]).toHaveLength(1);
+
+      // Previous lease lapses and a peer claims the session before the window ends.
+      await ds
+        .getRepository(Session)
+        .update({ id: SESSION_ID }, { nodeId: 'node-b', leaseExpiresAt: new Date(Date.now() + 60_000) });
+      await restarted.recovery.flush();
+      expect([...restarted.recovery.records('change')]).toHaveLength(2);
+      expect([...restarted.recovery.records('receive')]).toHaveLength(1);
+
+      // Once the window expires, the peer's live lease causes them to drop.
+      (restarted.ownership as unknown as { now: () => number }).now = () => performance.now() + 60_001;
+      await restarted.recovery.drain(5_000);
+
+      expect(
+        (await ds.getRepository(Message).findOneByOrFail({ sessionId: SESSION_ID, waMessageId: 'M-EDIT' })).body,
+      ).toBe('before edit');
+      expect(
+        (
+          (await ds.getRepository(Message).findOneByOrFail({ sessionId: SESSION_ID, waMessageId: 'M-REACT' }))
+            .metadata as { reactions?: Record<string, string> }
+        ).reactions,
+      ).toBeUndefined();
+      expect(restarted.statusStore.ingest).not.toHaveBeenCalled();
+      expect([...restarted.recovery.records('change')]).toHaveLength(0);
+      expect([...restarted.recovery.records('receive')]).toHaveLength(0);
+      restarted.journal.close();
+    });
+
+    it('drops restored changes and suppresses restored stories immediately when this process observed lease loss inside the startup window', async () => {
+      const journalPath = path.join(tmpDir, 'recovery-restored-lease-loss-in-window.sqlite');
+      await seedJournalFromCrash(journalPath);
+
+      const restarted = buildBootedProjector(journalPath, { nodeId: 'node-a-recreated' });
+      expect(await restarted.ownership.claim(SESSION_ID)).toBe(true);
+
+      // A peer steals the session and this node's heartbeat observes the involuntary loss inside the window.
+      await ds
+        .getRepository(Session)
+        .update({ id: SESSION_ID }, { nodeId: 'node-b', leaseExpiresAt: new Date(Date.now() + 60_000) });
+      await restarted.ownership.renew();
+      expect(restarted.ownership.hasLostLease(SESSION_ID)).toBe(true);
+
+      restarted.recovery.ready();
+      await restarted.recovery.drain(5_000);
+
+      expect(
+        (await ds.getRepository(Message).findOneByOrFail({ sessionId: SESSION_ID, waMessageId: 'M-EDIT' })).body,
+      ).toBe('before edit');
+      expect(
+        (
+          (await ds.getRepository(Message).findOneByOrFail({ sessionId: SESSION_ID, waMessageId: 'M-REACT' }))
+            .metadata as { reactions?: Record<string, string> }
+        ).reactions,
+      ).toBeUndefined();
+      expect(restarted.statusStore.ingest).not.toHaveBeenCalled();
+      expect(restarted.eventsGateway.emitStatusReceived).not.toHaveBeenCalled();
+      expect([...restarted.recovery.records('change')]).toHaveLength(0);
+      expect([...restarted.recovery.records('receive')]).toHaveLength(0);
+      restarted.journal.close();
+    });
+
+    it('drops live-parked edits, reactions, and stories immediately when a peer holds a live lease inside the startup window', async () => {
+      const journalPath = path.join(tmpDir, 'recovery-live-parked-peer-in-window.sqlite');
+      const node = buildBootedProjector(journalPath, { nodeId: 'node-a' });
+      const engine = { id: 'live-peer' } as unknown as IWhatsAppEngine;
+      node.engines.set(SESSION_ID, engine);
+      await node.ownership.claim(SESSION_ID);
+
+      const dbErr = Object.assign(new Error('SQLITE_BUSY: database is locked'), { code: 'SQLITE_BUSY' });
+      const findSpy = jest.spyOn(ds.getRepository(Message), 'findOne').mockRejectedValue(dbErr);
+      node.statusStore.ingest.mockRejectedValueOnce(dbErr);
+
+      node.projector.applyMessageEditQueued(SESSION_ID, {
+        messageId: 'M-EDIT',
+        chatId: CHAT_ID,
+        body: 'live edit before release',
+        fromMe: false,
+        timestamp: 25,
+      } as never);
+      node.projector.applyReactionQueued(SESSION_ID, {
+        messageId: 'M-REACT',
+        chatId: CHAT_ID,
+        senderId: CHAT_ID,
+        reaction: 'live',
+      });
+      node.projector.handleInboundMessage(SESSION_ID, engine, {
+        id: 'ST-LIVE-PEER',
+        chatId: 'status@broadcast',
+        from: 'status@broadcast',
+        author: CHAT_ID,
+        to: '628999@c.us',
+        body: 'live story before release',
+        type: 'text',
+        timestamp: Math.floor(Date.now() / 1000),
+        fromMe: false,
+        isGroup: false,
+        isStatusBroadcast: true,
+        kind: 'status',
+      });
+
+      await waitUntil(() => [...node.recovery.records('change')].length === 2);
+      await waitUntil(() => [...node.recovery.records('receive')].length === 1);
+      findSpy.mockRestore();
+      node.statusStore.ingest.mockClear();
+
+      // Voluntary release leaves leaseLost false, and a peer holds a live lease while still inside the startup window.
+      node.engines.delete(SESSION_ID);
+      await node.ownership.release(SESSION_ID);
+      await ds
+        .getRepository(Session)
+        .update({ id: SESSION_ID }, { nodeId: 'node-b', leaseExpiresAt: new Date(Date.now() + 60_000) });
+
+      await node.projector.retryParkedChanges();
+      await flush();
+
+      expect(
+        (await ds.getRepository(Message).findOneByOrFail({ sessionId: SESSION_ID, waMessageId: 'M-EDIT' })).body,
+      ).toBe('before edit');
+      expect(
+        (
+          (await ds.getRepository(Message).findOneByOrFail({ sessionId: SESSION_ID, waMessageId: 'M-REACT' }))
+            .metadata as { reactions?: Record<string, string> }
+        ).reactions,
+      ).toBeUndefined();
+      expect(node.statusStore.ingest).not.toHaveBeenCalled();
+      expect([...node.recovery.records('change')]).toHaveLength(0);
+      expect([...node.recovery.records('receive')]).toHaveLength(0);
+
+      await node.recovery.drain(0);
+      node.journal.close();
+    });
+
+    it('bounds the startup wait to the restarted node leaseTtlMs when SESSION_LEASE_TTL_MS is lowered across a restart', async () => {
+      const journalPath = path.join(tmpDir, 'recovery-lowered-ttl.sqlite');
+      await seedJournalFromCrash(journalPath);
+
+      await ds
+        .getRepository(Session)
+        .update({ id: SESSION_ID }, { nodeId: 'node-a', leaseExpiresAt: new Date(Date.now() + 60_000) });
+
+      const restarted = buildBootedProjector(journalPath, { nodeId: 'node-a-recreated', leaseTtlMs: 10_000 });
+      restarted.recovery.ready();
+      await restarted.recovery.flush();
+      expect([...restarted.recovery.records('change')]).toHaveLength(2);
+      expect([...restarted.recovery.records('receive')]).toHaveLength(1);
+
+      // Stepping past the new shorter TTL ends the window even though the previous 60s lease has not lapsed yet.
+      (restarted.ownership as unknown as { now: () => number }).now = () => performance.now() + 10_001;
+      await restarted.recovery.drain(5_000);
+
+      expect(
+        (await ds.getRepository(Message).findOneByOrFail({ sessionId: SESSION_ID, waMessageId: 'M-EDIT' })).body,
+      ).toBe('before edit');
+      expect([...restarted.recovery.records('change')]).toHaveLength(0);
+      expect([...restarted.recovery.records('receive')]).toHaveLength(0);
       restarted.journal.close();
     });
 

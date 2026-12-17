@@ -335,13 +335,19 @@ export class SessionController {
       'remove nothing. Ownership loss stops later deletion units; earlier batches may already be committed.',
   })
   @ApiResponse({
+    status: 421,
+    description:
+      "This node does not hold the session's stored credentials; sent by a node to a peer during " +
+      'paired-node routing, and seen by a client only while an older node relays it during an upgrade; retry.',
+  })
+  @ApiResponse({
     status: 503,
     description:
       'The session could not be read, checked, claimed or recorded for the delete because the database did not ' +
       'answer (nothing is deleted; a delete whose record the database did not confirm may have been recorded, and ' +
       'repeating it is safe), or, on SQLite, another database transaction stayed open for 10 s before a delete ' +
       'transaction (no further rows are removed), or, on PostgreSQL, a restore is replacing the database (nothing is ' +
-      'torn down or removed). Retry the delete.',
+      "torn down or removed), or the node holding this session's stored credentials could not be reached (nothing is deleted). Retry the delete.",
   })
   async delete(@Param('sessionId', SessionIdPipe) id: string): Promise<void> {
     const session = await this.sessionService.findOneForDelete(id);
@@ -390,13 +396,22 @@ export class SessionController {
       'effect runs before this refusal. Also returned when another node currently holds this ' +
       "session's engine: only the owner may start it, and the claim is refused before any engine " +
       'is launched, so no second connection to the account is opened. Also returned with `code: ' +
-      "SESSION_CREDENTIALS_ON_OTHER_NODE` when this session's stored credentials live on another node " +
-      'and `relink=true` was not passed. Also returned, with no `code`, ' +
+      "SESSION_CREDENTIALS_ON_OTHER_NODE` only on a node with `NODE_URL` set when this session's stored " +
+      'credentials are absent locally and not owned by this node (paired on another node or not yet ' +
+      'recorded on a pairing node) and `relink=true` was not passed, or with `code: ' +
+      'SESSION_CREDENTIALS_SUPERSEDED` when local credentials differ from the set recorded at the ' +
+      "session's last `READY` on another node. Also returned, with no `code`, " +
       'when a stop, a logout or force-kill that found a running engine, or a data import (`stopOrphans`) ' +
       'of this session began or finished while the start was waiting, or a delete of it was still ' +
       'running: the start yields and launches nothing. After a stop or force-kill, a new POST /start ' +
       'clears it and starts the session; after a delete, or an import that removed the session, the ' +
       'retry answers 404.',
+  })
+  @ApiResponse({
+    status: 421,
+    description:
+      "This node does not hold the session's stored credentials; sent by a node to a peer during " +
+      'paired-node routing, and seen by a client only while an older node relays it during an upgrade; retry.',
   })
   @ApiResponse({
     status: 503,

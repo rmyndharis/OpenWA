@@ -17,6 +17,7 @@ import {
 import { resolveSqliteJournalMode } from '../database/sqlite-pragmas';
 import { resolveBrowserSessionTtlMs } from '../modules/auth/browser-session.util';
 import { parsePuppeteerArgs } from './puppeteer-args';
+import { resolveEnvPath } from '../common/utils/env-path';
 
 /**
  * Root of the host's persistent state. Relative on purpose: the image sets WORKDIR /app and mounts
@@ -281,11 +282,11 @@ export default () => ({
       // why a huge one is not either.
       protocolTimeoutMs: resolvePositiveIntEnv(process.env.PUPPETEER_PROTOCOL_TIMEOUT_MS, 0, MAX_TIMER_MS) || undefined,
     },
-    sessionDataPath: process.env.SESSION_DATA_PATH?.trim() || './data/sessions',
+    sessionDataPath: resolveEnvPath('SESSION_DATA_PATH', process.env.SESSION_DATA_PATH, './data/sessions'),
     // Baileys engine (used when ENGINE_TYPE=baileys). Multi-file auth state base dir; each session
     // gets its own subdirectory. Read by the Baileys plugin from the opaque engine config blob.
     baileys: {
-      authDir: process.env.BAILEYS_AUTH_DIR?.trim() || './data/baileys',
+      authDir: resolveEnvPath('BAILEYS_AUTH_DIR', process.env.BAILEYS_AUTH_DIR, './data/baileys'),
     },
   },
 
@@ -548,10 +549,9 @@ export default () => ({
     // Cap on the CONVERTED bytes (default 50 MiB, matching the inbound media cap). Transcoding can
     // inflate as well as shrink, so the output needs its own ceiling and not just the input's.
     maxOutputBytes: resolvePositiveIntEnv(process.env.MEDIA_CONVERSION_MAX_OUTPUT_BYTES, 50 * 1024 * 1024),
-    // At most this many ffmpeg processes at once (default 2). Each conversion spawns an external
-    // process and holds its input in heap; without a bound, requests inside the rate-limit window
-    // can stack processes for as long as each one runs. A short queue absorbs bursts; beyond it
-    // the endpoint answers 503 rather than piling on.
+    // At most this many ffmpeg runs at once (default 2) for the conversion endpoints, and
+    // separately for whatsapp-web.js video stickers. Each pool queues four times as many for bursts
+    // and answers 503 beyond that rather than piling processes on.
     concurrency: resolvePositiveIntEnv(process.env.MEDIA_CONVERSION_CONCURRENCY, 2),
   },
 

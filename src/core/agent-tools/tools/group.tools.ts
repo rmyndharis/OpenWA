@@ -11,11 +11,17 @@ import { CHAT_ID_MAX_LENGTH } from '../../../modules/message/dto/send-message.dt
 import { listLimitSchema } from '../list-limit-schema';
 import { defineTool, sessionIdSchema, type AnyToolDescriptor } from '../tool-descriptor';
 import { paginate } from '../../../common/utils/paginate';
+import type { SendIdempotencyService } from '../../../modules/message/idempotency/send-idempotency.service';
+import { idempotencyKeySchema, withSendIdempotency } from './message.tools';
 
 const sessionId = sessionIdSchema;
 const participantSchema = z.string().min(1).max(CHAT_ID_MAX_LENGTH);
 
-export function groupTools(group: GroupService, session: Pick<SessionService, 'findOne'>): AnyToolDescriptor[] {
+export function groupTools(
+  group: GroupService,
+  session: Pick<SessionService, 'findOne'>,
+  idempotency?: SendIdempotencyService,
+): AnyToolDescriptor[] {
   return [
     defineTool({
       name: 'GroupFindAll',
@@ -73,25 +79,29 @@ export function groupTools(group: GroupService, session: Pick<SessionService, 'f
         return { inviteCode, inviteLink: `https://chat.whatsapp.com/${inviteCode}` };
       },
     }),
-    defineTool({
-      name: 'GroupCreate',
-      description:
-        'Create a new WhatsApp group with a name and initial participants. ' +
-        'A participant whose privacy settings refuse the add is left out and not invited. Requires OPERATOR role.',
-      tier: 'write',
-      requiredRole: ApiKeyRole.OPERATOR,
-      sessionScoped: true,
-      inputSchema: z.object({
-        sessionId,
-        name: z.string().min(1).max(GROUP_NAME_MAX_LENGTH).describe('Group subject/name'),
-        participants: z
-          .array(participantSchema)
-          .min(1)
-          .max(GROUP_PARTICIPANTS_MAX)
-          .describe('Participant WhatsApp JIDs (e.g. 628123456789@c.us)'),
+    withSendIdempotency(
+      defineTool({
+        name: 'GroupCreate',
+        description:
+          'Create a new WhatsApp group with a name and initial participants. ' +
+          'A participant whose privacy settings refuse the add is left out and not invited. Requires OPERATOR role.',
+        tier: 'write',
+        requiredRole: ApiKeyRole.OPERATOR,
+        sessionScoped: true,
+        inputSchema: z.object({
+          sessionId,
+          name: z.string().min(1).max(GROUP_NAME_MAX_LENGTH).describe('Group subject/name'),
+          participants: z
+            .array(participantSchema)
+            .min(1)
+            .max(GROUP_PARTICIPANTS_MAX)
+            .describe('Participant WhatsApp JIDs (e.g. 628123456789@c.us)'),
+          idempotencyKey: idempotencyKeySchema,
+        }),
+        handler: input => group.createGroup(input.sessionId, input.name, input.participants),
       }),
-      handler: input => group.createGroup(input.sessionId, input.name, input.participants),
-    }),
+      idempotency,
+    ),
     defineTool({
       name: 'GroupAddParticipants',
       description:

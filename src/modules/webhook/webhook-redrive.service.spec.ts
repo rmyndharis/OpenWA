@@ -305,7 +305,7 @@ describe('WebhookRedriveService', () => {
     }
   });
 
-  it('breaks keyset ties on (attempts, createdAt, id) across held and unheld rows and handles concurrent cursor deletion', async () => {
+  it('breaks ties on (attempts, createdAt, id) across held and unheld rows and handles a held row deleted mid-call', async () => {
     const sameTime = new Date(Date.now() - 90_000);
     const held1Key = `msg_${primary.sessionId}_tie-1_${primary.id}`;
     const held2Key = `msg_${primary.sessionId}_tie-2_${primary.id}`;
@@ -331,7 +331,7 @@ describe('WebhookRedriveService', () => {
     });
     delivery.isMessageHeld.mockImplementation(key => {
       if (key === held1Key) {
-        // Delete the cursor row concurrently right after it is skipped to exercise the NOT EXISTS fallback.
+        // Delete the held row concurrently right after it is skipped.
         void failures.delete({ id: held1.id });
         return true;
       }
@@ -353,7 +353,7 @@ describe('WebhookRedriveService', () => {
     expect((await failures.findOneByOrFail({ id: held2.id })).attempts).toBe(2);
   });
 
-  it('finds same-second rows stored with SQLite default datetime format after the held cursor row is deleted', async () => {
+  it('finds same-second rows stored with SQLite default datetime format after the held row is deleted', async () => {
     const heldId = '00000000-0000-4000-8000-000000000011';
     const unheldId = '00000000-0000-4000-8000-000000000012';
     const heldKey = `msg_${primary.sessionId}_sqlite-sec-1_${primary.id}`;
@@ -438,7 +438,7 @@ describe('WebhookRedriveService', () => {
     expect(delivery.redeliver.mock.calls[0][3]).toBe(unheldKey);
   });
 
-  it('does not skip remaining attempts=1 rows when a held cursor row has its attempts bumped concurrently', async () => {
+  it('does not skip remaining attempts=1 rows when a held row has its attempts bumped concurrently', async () => {
     const baseTime = Date.now() - 90_000;
     const held1Key = `msg_${primary.sessionId}_bump-1_${primary.id}`;
     const held2Key = `msg_${primary.sessionId}_bump-2_${primary.id}`;
@@ -506,6 +506,29 @@ describe('WebhookRedriveService', () => {
       unheld2.idempotencyKey,
     ]);
     expect((await failures.findOneByOrFail({ id: held2.id })).attempts).toBe(2);
+  });
+
+  it('replays a failed row once per call when a held row forces a second page', async () => {
+    const t = Date.now() - 60_000;
+    const heldKey = `msg_${primary.sessionId}_m-held-page_${primary.id}`;
+    await addFailure({
+      idempotencyKey: heldKey,
+      attempts: 1,
+      createdAt: new Date(t),
+      payload: { id: 'm-held-page' },
+    });
+    const failed = await addFailure({
+      attempts: 1,
+      createdAt: new Date(t + 1000),
+      payload: { id: 'm-failed-page', fail: true },
+    });
+    delivery.isMessageHeld.mockImplementation(key => key === heldKey);
+
+    const res = await service.redrive({ limit: 2 });
+
+    expect(delivery.redeliver).toHaveBeenCalledTimes(1);
+    expect(delivery.redeliver.mock.calls[0][3]).toBe(failed.idempotencyKey);
+    expect(res).toMatchObject({ failed: 1, skipped: 1, remaining: 1 });
   });
 
   it('selects eligible subscriptions before the batch limit, past more than 100 old unavailable rows', async () => {
@@ -700,88 +723,6 @@ describe('WebhookRedriveService', () => {
     expect(re.test('\u00a0["message.received"]')).toBe(false);
     expect(re.test('["bad\\escape"]')).toBe(false);
     expect(re.test('["bad\nctrl"]')).toBe(false);
-  });
-
-  it('uses an immutable microsecond to_char snapshot cursor on PostgreSQL without a live subquery', async () => {
-    const heldId = '00000000-0000-4000-8000-000000000031';
-    const heldKey = `msg_${primary.sessionId}_pg-cursor-1_${primary.id}`;
-    const heldRow = failures.create({
-      id: heldId,
-      webhookId: primary.id,
-      sessionId: primary.sessionId,
-      event: 'message.received',
-      url: primary.url,
-      idempotencyKey: heldKey,
-      deliveryId: randomUUID(),
-      attempts: 1,
-      lastStatusCode: 503,
-      lastError: 'HTTP 503',
-      createdAt: new Date('2026-12-15T06:44:02.123Z'),
-    });
-    const addSelectCalls: Array<[string, string | undefined]> = [];
-    const andWhereCalls: Array<{ sql: string; params?: Record<string, unknown> }> = [];
-    let pageCalls = 0;
-    const qb: Record<string, jest.Mock> = {
-      innerJoin: jest.fn().mockReturnThis(),
-      select: jest.fn().mockReturnThis(),
-      addSelect: jest.fn((selection: string, alias?: string) => {
-        addSelectCalls.push([selection, alias]);
-        return qb;
-      }),
-      where: jest.fn().mockReturnThis(),
-      andWhere: jest.fn((sql: string, params?: Record<string, unknown>) => {
-        andWhereCalls.push({ sql, params });
-        return qb;
-      }),
-      clone: jest.fn().mockReturnThis(),
-      orderBy: jest.fn().mockReturnThis(),
-      addOrderBy: jest.fn().mockReturnThis(),
-      take: jest.fn().mockReturnThis(),
-      getRawAndEntities: jest.fn(() => {
-        pageCalls++;
-        if (pageCalls === 1) {
-          return Promise.resolve({
-            entities: [heldRow],
-            raw: [{ failure_id: heldId, cursor_created_at: '2026-12-15T06:44:02.123456' }],
-          });
-        }
-        return Promise.resolve({ entities: [], raw: [] });
-      }),
-      getOne: jest.fn().mockResolvedValue({ id: heldId, payload: { id: 'pg-cursor-1' } }),
-      getCount: jest.fn().mockResolvedValue(0),
-    };
-    const pgFailures = {
-      manager: { connection: { options: { type: 'postgres' } } },
-      createQueryBuilder: jest.fn(() => qb),
-    } as unknown as Repository<WebhookDeliveryFailure>;
-    delivery.isMessageHeld.mockImplementation(key => key === heldKey);
-    const pgService = new WebhookRedriveService(
-      webhooks,
-      pgFailures,
-      delivery as unknown as WebhookDeliveryService,
-      {
-        get: (key: string) => (key === 'webhook.shutdownDrainMs' ? drainMs : retentionHours),
-      } as unknown as ConfigService,
-    );
-
-    const res = await pgService.redrive({ limit: 1 });
-
-    expect(res).toMatchObject({ delivered: 0, skipped: 1, remaining: 0 });
-    expect(pageCalls).toBe(2);
-    expect(addSelectCalls).toContainEqual([
-      `to_char(failure."createdAt", 'YYYY-MM-DD"T"HH24:MI:SS.US')`,
-      'cursor_created_at',
-    ]);
-    const cursorCall = andWhereCalls.find(({ params }) => params?.cursorId === heldId);
-    expect(cursorCall).toBeDefined();
-    expect(cursorCall?.sql).toContain('CAST(:cursorCreatedAt AS timestamp)');
-    expect(cursorCall?.sql).not.toContain('NOT EXISTS');
-    expect(cursorCall?.sql).not.toContain('SELECT');
-    expect(cursorCall?.params).toEqual({
-      cursorId: heldId,
-      cursorAttempts: 1,
-      cursorCreatedAt: '2026-12-15T06:44:02.123456',
-    });
   });
 
   it('supports unrestricted redrive with more than 1000 active webhooks', async () => {

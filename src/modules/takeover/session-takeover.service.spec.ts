@@ -1,6 +1,11 @@
 import { ConflictException } from '@nestjs/common';
 import { SessionTakeoverService } from './session-takeover.service';
-import { ServerShuttingDownException, SessionStoppedException } from '../session/session-engine-controls';
+import {
+  ServerShuttingDownException,
+  SessionCredentialsMissingException,
+  SessionCredentialsSupersededException,
+  SessionStoppedException,
+} from '../session/session-engine-controls';
 import { Session, SessionStatus } from '../session/entities/session.entity';
 import type { SessionService } from '../session/session.service';
 import type { SessionOwnershipService } from '../session/session-ownership.service';
@@ -429,5 +434,132 @@ describe('SessionTakeoverService', () => {
     await svc.sweep();
 
     expect(ownershipCalls).not.toHaveBeenCalled();
+  });
+
+  it('skips superseded credentials once per streak and resumes after leaving the lapsed set', async () => {
+    let rows = [lapsed({ name: 'relocated', pairedNodeId: 'node-b' })];
+    let state: 'superseded' | 'current' = 'superseded';
+    const start = jest.fn().mockResolvedValue({});
+    const markLapsedDisconnected = jest.fn().mockResolvedValue([]);
+    const noteSessionsLeftDown = jest.fn().mockResolvedValue(undefined);
+    const config = {
+      get: (key: string, def?: unknown) =>
+        ({ features: { autoStartSessions: true }, 'session.takeoverSweepMs': 30_000 })[key as 'features'] ?? def,
+    } as unknown as ConfigService;
+    const svc = new SessionTakeoverService(
+      {
+        start,
+        markLapsedDisconnected,
+        noteSessionsLeftDown,
+        hasStartCapacity: jest.fn().mockReturnValue(true),
+        hasLocalCredentials: jest.fn().mockReturnValue(true),
+        credentialState: jest.fn(() => state),
+      } as unknown as SessionService,
+      {
+        lapsedHeldByOthers: jest.fn(() => Promise.resolve(rows)),
+        leaseTtlMs: 60_000,
+      } as unknown as SessionOwnershipService,
+      config,
+    );
+    const warnSpy = jest.spyOn((svc as unknown as { logger: { warn: jest.Mock } }).logger, 'warn').mockImplementation();
+
+    await svc.sweep();
+    await svc.sweep();
+    expect(start).not.toHaveBeenCalled();
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(warnSpy.mock.calls[0]?.[1]).toMatchObject({
+      sessionId: 'id-relocated',
+      pairedNodeId: 'node-b',
+      action: 'credentials_superseded',
+    });
+
+    rows = [];
+    await svc.sweep();
+
+    rows = [lapsed({ name: 'relocated', pairedNodeId: 'node-b' })];
+    await svc.sweep();
+    expect(warnSpy).toHaveBeenCalledTimes(2);
+
+    state = 'current';
+    await svc.sweep();
+    expect(start).toHaveBeenCalledTimes(1);
+  });
+
+  it('catches SessionCredentialsMissingException and SessionCredentialsSupersededException thrown by start()', async () => {
+    const start = jest
+      .fn()
+      .mockRejectedValueOnce(new SessionCredentialsMissingException('missing'))
+      .mockRejectedValueOnce(new SessionCredentialsSupersededException('superseded'))
+      .mockResolvedValueOnce({});
+    const { svc } = build(
+      [
+        lapsed({ name: 'a', pairedNodeId: 'node-a' }),
+        lapsed({ name: 'b', pairedNodeId: 'node-b' }),
+        lapsed({ name: 'c' }),
+      ],
+      { startImpl: start },
+    );
+    const warnSpy = jest.spyOn((svc as unknown as { logger: { warn: jest.Mock } }).logger, 'warn').mockImplementation();
+
+    await svc.sweep();
+
+    expect(start).toHaveBeenCalledTimes(3);
+    expect(warnSpy).toHaveBeenCalledTimes(2);
+    expect(warnSpy.mock.calls[0]?.[1]).toMatchObject({
+      sessionId: 'id-a',
+      pairedNodeId: 'node-a',
+      action: 'takeover_skipped_no_credentials',
+    });
+    expect(warnSpy.mock.calls[1]?.[1]).toMatchObject({
+      sessionId: 'id-b',
+      pairedNodeId: 'node-b',
+      action: 'credentials_superseded',
+    });
+  });
+
+  it('skips absent credentials once per streak and clears the warning when the session leaves the lapsed set', async () => {
+    let rows = [lapsed({ name: 'elsewhere', pairedNodeId: 'node-b' })];
+    let hasCreds = false;
+    const start = jest.fn().mockResolvedValue({});
+    const config = {
+      get: (key: string, def?: unknown) =>
+        ({ features: { autoStartSessions: true }, 'session.takeoverSweepMs': 30_000 })[key as 'features'] ?? def,
+    } as unknown as ConfigService;
+    const svc = new SessionTakeoverService(
+      {
+        start,
+        markLapsedDisconnected: jest.fn().mockResolvedValue([]),
+        noteSessionsLeftDown: jest.fn().mockResolvedValue(undefined),
+        hasStartCapacity: jest.fn().mockReturnValue(true),
+        hasLocalCredentials: jest.fn(() => hasCreds),
+      } as unknown as SessionService,
+      {
+        lapsedHeldByOthers: jest.fn(() => Promise.resolve(rows)),
+        leaseTtlMs: 60_000,
+      } as unknown as SessionOwnershipService,
+      config,
+    );
+    const warnSpy = jest.spyOn((svc as unknown as { logger: { warn: jest.Mock } }).logger, 'warn').mockImplementation();
+
+    await svc.sweep();
+    await svc.sweep();
+    expect(start).not.toHaveBeenCalled();
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(warnSpy.mock.calls[0]?.[1]).toMatchObject({
+      sessionId: 'id-elsewhere',
+      pairedNodeId: 'node-b',
+      action: 'takeover_skipped_no_credentials',
+    });
+
+    rows = [];
+    await svc.sweep();
+
+    rows = [lapsed({ name: 'elsewhere', pairedNodeId: 'node-b' })];
+    await svc.sweep();
+    expect(warnSpy).toHaveBeenCalledTimes(2);
+
+    hasCreds = true;
+    await svc.sweep();
+    expect(start).toHaveBeenCalledTimes(1);
   });
 });

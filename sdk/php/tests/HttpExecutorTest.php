@@ -927,6 +927,62 @@ class HttpExecutorTest extends TestCase
         }
     }
 
+    public function testKeepsCleanPreviousExceptionWhenOnlyUriOrMessageIsRedacted(): void
+    {
+        $dirtyReq = new \GuzzleHttp\Psr7\Request('GET', 'https://api.example.com/api/sessions?limit=5');
+        $cleanPrev = new \RuntimeException('cert');
+
+        $connectMock = new \GuzzleHttp\Handler\MockHandler([
+            new \GuzzleHttp\Exception\ConnectException('refused', $dirtyReq, $cleanPrev),
+        ]);
+        $connectClient = new \OpenWA\Client([
+            'baseUrl' => 'https://api.example.com',
+            'apiKey' => 'fixture-key',
+            'httpClient' => new \GuzzleHttp\Client(['handler' => \GuzzleHttp\HandlerStack::create($connectMock)]),
+        ]);
+        try {
+            $connectClient->request('GET', '/api/sessions', ['limit' => 5]);
+            $this->fail('Expected ConnectException');
+        } catch (\GuzzleHttp\Exception\ConnectException $e) {
+            $this->assertSame('https://api.example.com/api/sessions', (string) $e->getRequest()->getUri());
+            $this->assertSame($cleanPrev, $e->getPrevious());
+        }
+
+        $reqEx = method_exists(\GuzzleHttp\Exception\RequestException::class, 'getResponse')
+            ? new \GuzzleHttp\Exception\RequestException('failed https://u:SECRET@proxy.local/a?k=1', $dirtyReq, null, $cleanPrev)
+            : new \GuzzleHttp\Exception\RequestException('failed https://u:SECRET@proxy.local/a?k=1', $dirtyReq, 0, $cleanPrev);
+        $reqMock = new \GuzzleHttp\Handler\MockHandler([$reqEx]);
+        $reqClient = new \OpenWA\Client([
+            'baseUrl' => 'https://api.example.com',
+            'apiKey' => 'fixture-key',
+            'httpClient' => new \GuzzleHttp\Client(['handler' => \GuzzleHttp\HandlerStack::create($reqMock)]),
+        ]);
+        try {
+            $reqClient->request('GET', '/api/sessions', ['limit' => 5]);
+            $this->fail('Expected RequestException');
+        } catch (\GuzzleHttp\Exception\RequestException $e) {
+            $this->assertStringNotContainsString('SECRET', $e->getMessage());
+            $this->assertSame($cleanPrev, $e->getPrevious());
+        }
+
+        $transferEx = method_exists(\GuzzleHttp\Exception\TransferException::class, 'getRequest')
+            ? new \GuzzleHttp\Exception\TransferException('failed https://u:SECRET@proxy.local/a?k=1', $dirtyReq, 0, $cleanPrev)
+            : new \GuzzleHttp\Exception\TransferException('failed https://u:SECRET@proxy.local/a?k=1', 0, $cleanPrev);
+        $transferMock = new \GuzzleHttp\Handler\MockHandler([$transferEx]);
+        $transferClient = new \OpenWA\Client([
+            'baseUrl' => 'https://api.example.com',
+            'apiKey' => 'fixture-key',
+            'httpClient' => new \GuzzleHttp\Client(['handler' => \GuzzleHttp\HandlerStack::create($transferMock)]),
+        ]);
+        try {
+            $transferClient->request('GET', '/api/sessions', ['limit' => 5]);
+            $this->fail('Expected TransferException');
+        } catch (\GuzzleHttp\Exception\TransferException $e) {
+            $this->assertStringNotContainsString('SECRET', $e->getMessage());
+            $this->assertSame($cleanPrev, $e->getPrevious());
+        }
+    }
+
     public function testSanitizeHandlerContextHandlesPrefixedUrlsUrisStringablesAndCycles(): void
     {
         $sanitizeCtx = new \ReflectionMethod(\OpenWA\Http\HttpExecutor::class, 'sanitizeHandlerContext');
@@ -1256,7 +1312,7 @@ class HttpExecutorTest extends TestCase
             $this->assertSame($expected, $redactUrl->invoke(null, $raw), "Failed raw URL case: {$raw}");
         }
 
-        // Repeated delimiter-bearing scheme-less rawUrl stays linear and strips trailing query.
+        // Repeated delimiter-bearing scheme-less rawUrl strips trailing query (step-count scaling is checked in RedactionVectorsTest.php).
         $repeated = str_repeat('/a(1)', 4000);
         $gotRep = (string) $redactMsg->invoke(null, $repeated . '?token=SECRET', '/a(1)');
         $this->assertStringNotContainsString('SECRET', $gotRep);
@@ -1416,6 +1472,267 @@ class HttpExecutorTest extends TestCase
             $this->assertStringNotContainsString('SECRET', $e->getMessage());
             $this->assertStringNotContainsString('TOPSECRET', $e->getMessage());
             $this->assertSame('Invalid URI https://proxy.local:8080/p', $e->getMessage());
+        }
+    }
+
+    public function testRemovesCredentialHeadersFromRethrownAndRebuiltTransportExceptions(): void
+    {
+        $makeClient = static function (callable $handler, array $defaultHeaders = ['X-Proxy-Auth' => 'PROXY-SECRET']): \OpenWA\Client {
+            return new \OpenWA\Client([
+                'baseUrl' => 'https://api.example.com',
+                'apiKey' => 'APIKEY-SECRET-123',
+                'defaultHeaders' => $defaultHeaders,
+                'httpClient' => new \GuzzleHttp\Client(['handler' => \GuzzleHttp\HandlerStack::create($handler)]),
+            ]);
+        };
+
+        // Without query: original ConnectException keeps identity and loses credential headers.
+        $thrownConnect = null;
+        $connectClient = $makeClient(static function (\Psr\Http\Message\RequestInterface $req) use (&$thrownConnect) {
+            $thrownConnect = new \GuzzleHttp\Exception\ConnectException('refused', $req);
+            return \GuzzleHttp\Promise\Create::rejectionFor($thrownConnect);
+        });
+        try {
+            $connectClient->request('GET', '/api/sessions');
+            $this->fail('Expected ConnectException');
+        } catch (\GuzzleHttp\Exception\ConnectException $e) {
+            $this->assertSame($thrownConnect, $e);
+            $this->assertFalse($e->getRequest()->hasHeader('X-API-Key'));
+            $this->assertFalse($e->getRequest()->hasHeader('X-Proxy-Auth'));
+        }
+
+        // With query: rebuilt ConnectException has clean URI and no credential headers.
+        $thrownConnectQuery = null;
+        $connectQueryClient = $makeClient(static function (\Psr\Http\Message\RequestInterface $req) use (&$thrownConnectQuery) {
+            $thrownConnectQuery = new \GuzzleHttp\Exception\ConnectException('refused', $req);
+            return \GuzzleHttp\Promise\Create::rejectionFor($thrownConnectQuery);
+        });
+        try {
+            $connectQueryClient->request('GET', '/api/sessions', ['limit' => 5]);
+            $this->fail('Expected ConnectException');
+        } catch (\GuzzleHttp\Exception\ConnectException $e) {
+            $this->assertNotSame($thrownConnectQuery, $e);
+            $this->assertFalse($e->getRequest()->hasHeader('X-API-Key'));
+            $this->assertFalse($e->getRequest()->hasHeader('X-Proxy-Auth'));
+            $this->assertSame('https://api.example.com/api/sessions', (string) $e->getRequest()->getUri());
+        }
+
+        // RequestException without query keeps identity and drops credential headers.
+        $thrownReqEx = null;
+        $reqExClient = $makeClient(static function (\Psr\Http\Message\RequestInterface $req) use (&$thrownReqEx) {
+            $thrownReqEx = new \GuzzleHttp\Exception\RequestException('request failed', $req);
+            return \GuzzleHttp\Promise\Create::rejectionFor($thrownReqEx);
+        });
+        try {
+            $reqExClient->request('GET', '/api/sessions');
+            $this->fail('Expected RequestException');
+        } catch (\GuzzleHttp\Exception\RequestException $e) {
+            $this->assertSame($thrownReqEx, $e);
+            $this->assertFalse($e->getRequest()->hasHeader('X-API-Key'));
+            $this->assertFalse($e->getRequest()->hasHeader('X-Proxy-Auth'));
+        }
+
+        // Subclass with shadowing private $request property must not keep credentials in parent TransferException::$request.
+        $shadowedConnect = null;
+        $shadowedClient = $makeClient(static function (\Psr\Http\Message\RequestInterface $req) use (&$shadowedConnect) {
+            $shadowedConnect = new class('shadowed', $req) extends \GuzzleHttp\Exception\ConnectException {
+                private \Psr\Http\Message\RequestInterface $request;
+
+                public function __construct(string $message, \Psr\Http\Message\RequestInterface $request)
+                {
+                    parent::__construct($message, $request);
+                    $this->request = $request;
+                }
+
+                public function getRequest(): \Psr\Http\Message\RequestInterface
+                {
+                    return $this->request;
+                }
+            };
+            return \GuzzleHttp\Promise\Create::rejectionFor($shadowedConnect);
+        });
+        try {
+            $shadowedClient->request('GET', '/api/sessions');
+            $this->fail('Expected ConnectException');
+        } catch (\GuzzleHttp\Exception\ConnectException $e) {
+            $this->assertFalse($e->getRequest()->hasHeader('X-API-Key'));
+            $this->assertFalse($e->getRequest()->hasHeader('X-Proxy-Auth'));
+            $dump = print_r($e, true);
+            $this->assertStringNotContainsString('APIKEY-SECRET', $dump);
+            $this->assertStringNotContainsString('PROXY-SECRET', $dump);
+        }
+
+        // Subclass overriding getRequest() via a differently named property falls back to rebuilding without credentials.
+        $overriddenClient = $makeClient(static function (\Psr\Http\Message\RequestInterface $req) {
+            $ex = new class('overridden', $req) extends \GuzzleHttp\Exception\ConnectException {
+                private \Psr\Http\Message\RequestInterface $customReq;
+
+                public function __construct(string $message, \Psr\Http\Message\RequestInterface $request)
+                {
+                    parent::__construct($message, $request);
+                    $this->customReq = $request;
+                }
+
+                public function getRequest(): \Psr\Http\Message\RequestInterface
+                {
+                    return $this->customReq;
+                }
+            };
+            return \GuzzleHttp\Promise\Create::rejectionFor($ex);
+        });
+        try {
+            $overriddenClient->request('GET', '/api/sessions');
+            $this->fail('Expected ConnectException');
+        } catch (\GuzzleHttp\Exception\ConnectException $e) {
+            $this->assertFalse($e->getRequest()->hasHeader('X-API-Key'));
+            $this->assertFalse($e->getRequest()->hasHeader('X-Proxy-Auth'));
+        }
+
+        // Throwing getUri() on RequestInterface must still strip credential headers in sanitizeRequest fallback.
+        $throwingUriClient = $makeClient(static function (\Psr\Http\Message\RequestInterface $req) {
+            $badReq = new class($req) implements \Psr\Http\Message\RequestInterface {
+                public function __construct(private \Psr\Http\Message\RequestInterface $inner) {}
+                public function getProtocolVersion(): string { return $this->inner->getProtocolVersion(); }
+                public function withProtocolVersion(string $version): \Psr\Http\Message\MessageInterface { return new self($this->inner->withProtocolVersion($version)); }
+                public function getHeaders(): array { return $this->inner->getHeaders(); }
+                public function hasHeader(string $name): bool { return $this->inner->hasHeader($name); }
+                public function getHeader(string $name): array { return $this->inner->getHeader($name); }
+                public function getHeaderLine(string $name): string { return $this->inner->getHeaderLine($name); }
+                public function withHeader(string $name, $value): \Psr\Http\Message\MessageInterface { return new self($this->inner->withHeader($name, $value)); }
+                public function withAddedHeader(string $name, $value): \Psr\Http\Message\MessageInterface { return new self($this->inner->withAddedHeader($name, $value)); }
+                public function withoutHeader(string $name): \Psr\Http\Message\MessageInterface { return new self($this->inner->withoutHeader($name)); }
+                public function getBody(): \Psr\Http\Message\StreamInterface { return $this->inner->getBody(); }
+                public function withBody(\Psr\Http\Message\StreamInterface $body): \Psr\Http\Message\MessageInterface { return new self($this->inner->withBody($body)); }
+                public function getRequestTarget(): string { return $this->inner->getRequestTarget(); }
+                public function withRequestTarget(string $requestTarget): \Psr\Http\Message\RequestInterface { return new self($this->inner->withRequestTarget($requestTarget)); }
+                public function getMethod(): string { return $this->inner->getMethod(); }
+                public function withMethod(string $method): \Psr\Http\Message\RequestInterface { return new self($this->inner->withMethod($method)); }
+                public function getUri(): \Psr\Http\Message\UriInterface { throw new \RuntimeException('broken uri'); }
+                public function withUri(\Psr\Http\Message\UriInterface $uri, bool $preserveHost = false): \Psr\Http\Message\RequestInterface { return $this->inner->withUri($uri, $preserveHost); }
+            };
+            return \GuzzleHttp\Promise\Create::rejectionFor(new \GuzzleHttp\Exception\ConnectException('bad uri', $badReq));
+        });
+        try {
+            $throwingUriClient->request('GET', '/api/sessions');
+            $this->fail('Expected ConnectException');
+        } catch (\GuzzleHttp\Exception\ConnectException $e) {
+            $this->assertFalse($e->getRequest()->hasHeader('X-API-Key'));
+            $this->assertFalse($e->getRequest()->hasHeader('X-Proxy-Auth'));
+        }
+    }
+
+    public function testTransportAndApiExceptionsShowNoCredentialOrQueryInPrintR(): void
+    {
+        $previous = ini_set('zend.exception_ignore_args', '0');
+        try {
+            $makeClient = static function ($handlerOrMock): \OpenWA\Client {
+                return new \OpenWA\Client([
+                    'baseUrl' => 'https://api.example.com',
+                    'apiKey' => 'APIKEY-SECRET-123',
+                    'defaultHeaders' => ['X-Proxy-Auth' => 'PROXY-SECRET'],
+                    'httpClient' => new \GuzzleHttp\Client(['handler' => \GuzzleHttp\HandlerStack::create($handlerOrMock)]),
+                ]);
+            };
+
+            $assertCleanDump = function (\Throwable $e, string $expectedFrame): void {
+                $dump = print_r($e, true);
+                foreach (['APIKEY-SECRET', 'PROXY-SECRET', 'INVITE-SECRET'] as $secret) {
+                    $this->assertStringNotContainsString($secret, $dump, "print_r leaked {$secret}");
+                }
+                $this->assertGreaterThan(0, count($e->getTrace()));
+                $this->assertStringContainsString($expectedFrame, $e->getTraceAsString());
+            };
+
+            // (1) ConnectException with previous and query.
+            $c1 = $makeClient(static function (\Psr\Http\Message\RequestInterface $req) {
+                return \GuzzleHttp\Promise\Create::rejectionFor(
+                    new \GuzzleHttp\Exception\ConnectException('refused', $req, new \RuntimeException('cert'))
+                );
+            });
+            try {
+                $c1->groups->joinInfo('s1', 'INVITE-SECRET');
+                $this->fail('Expected ConnectException');
+            } catch (\GuzzleHttp\Exception\ConnectException $e) {
+                $assertCleanDump($e, 'send(');
+            }
+
+            // (2) ConnectException without query.
+            $c2 = $makeClient(static function (\Psr\Http\Message\RequestInterface $req) {
+                return \GuzzleHttp\Promise\Create::rejectionFor(
+                    new \GuzzleHttp\Exception\ConnectException('refused', $req, new \RuntimeException('cert'))
+                );
+            });
+            try {
+                $c2->sessions->list();
+                $this->fail('Expected ConnectException');
+            } catch (\GuzzleHttp\Exception\ConnectException $e) {
+                $assertCleanDump($e, 'send(');
+            }
+
+            // (3) 404 OpenWAApiException on joinInfo.
+            $c3 = $makeClient(new \GuzzleHttp\Handler\MockHandler([
+                new \GuzzleHttp\Psr7\Response(404, ['Content-Type' => 'application/json'], '{"statusCode":404,"message":"not found"}'),
+            ]));
+            try {
+                $c3->groups->joinInfo('s1', 'INVITE-SECRET');
+                $this->fail('Expected OpenWAApiException');
+            } catch (\OpenWA\Exceptions\OpenWAApiException $e) {
+                $assertCleanDump($e, 'send(');
+            }
+
+            // (4) 200 text/html on joinInfo (requestArray).
+            $c4 = $makeClient(new \GuzzleHttp\Handler\MockHandler([
+                new \GuzzleHttp\Psr7\Response(200, ['Content-Type' => 'text/html'], '<html>portal</html>'),
+            ]));
+            try {
+                $c4->groups->joinInfo('s1', 'INVITE-SECRET');
+                $this->fail('Expected OpenWAException');
+            } catch (\OpenWA\Exceptions\OpenWAException $e) {
+                $assertCleanDump($e, 'request(');
+            }
+
+            // (5) 200 text/html on HttpExecutor::request(..., allowText: false).
+            $mock5 = new \GuzzleHttp\Handler\MockHandler([
+                new \GuzzleHttp\Psr7\Response(200, ['Content-Type' => 'text/html'], '<html>portal</html>'),
+            ]);
+            $exec5 = new \OpenWA\Http\HttpExecutor(
+                'https://api.example.com',
+                'APIKEY-SECRET-123',
+                30.0,
+                new \GuzzleHttp\Client(['handler' => \GuzzleHttp\HandlerStack::create($mock5)]),
+                ['X-Proxy-Auth' => 'PROXY-SECRET']
+            );
+            try {
+                $exec5->request('GET', '/api/sessions/s1/groups/join-info', ['code' => 'INVITE-SECRET'], null, null, false);
+                $this->fail('Expected OpenWAException');
+            } catch (\OpenWA\Exceptions\OpenWAException $e) {
+                $assertCleanDump($e, 'request(');
+            }
+
+            // (6) Empty id on joinInfo (encodeSegment).
+            $c6 = $makeClient(new \GuzzleHttp\Handler\MockHandler([]));
+            try {
+                $c6->groups->joinInfo('', 'INVITE-SECRET');
+                $this->fail('Expected InvalidArgumentException');
+            } catch (\InvalidArgumentException $e) {
+                $assertCleanDump($e, 'encodeSegment(');
+            }
+
+            // (7) Direct HttpExecutor::__construct failure leaves API key and defaultHeaders out of trace.
+            try {
+                new \OpenWA\Http\HttpExecutor(
+                    'https://api.example.com',
+                    'APIKEY-SECRET-123',
+                    -1.0,
+                    null,
+                    ['X-Proxy-Auth' => 'PROXY-SECRET']
+                );
+                $this->fail('Expected OpenWAException');
+            } catch (\OpenWA\Exceptions\OpenWAException $e) {
+                $assertCleanDump($e, 'normalizeTimeout(');
+            }
+        } finally {
+            ini_set('zend.exception_ignore_args', $previous === false ? '0' : $previous);
         }
     }
 }

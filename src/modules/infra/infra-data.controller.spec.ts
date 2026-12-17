@@ -188,6 +188,7 @@ describe('InfraDataController.importData round-trips export-data (no silent mess
     await seedSession('unpaired');
 
     const leaseExpiresAt = new Date(Date.now() + 60_000);
+    const credAt = new Date('2026-08-06T10:00:00.000Z');
     await ds.getRepository(Session).update(
       { id: 'live-paired' },
       {
@@ -197,6 +198,8 @@ describe('InfraDataController.importData round-trips export-data (no silent mess
         nodeUrl: 'http://10.0.0.5:2785',
         pairedNodeId: 'pod-a',
         pairedNodeUrl: 'http://10.0.0.5:2785',
+        pairedCredential: 'a'.repeat(64),
+        pairedCredentialAt: credAt,
       },
     );
     await ds.getRepository(Session).update(
@@ -208,6 +211,8 @@ describe('InfraDataController.importData round-trips export-data (no silent mess
         nodeUrl: null,
         pairedNodeId: 'pod-b',
         pairedNodeUrl: 'http://10.0.0.6:2785',
+        pairedCredential: 'b'.repeat(64),
+        pairedCredentialAt: credAt,
       },
     );
 
@@ -219,12 +224,16 @@ describe('InfraDataController.importData round-trips export-data (no silent mess
       expect(exported).not.toHaveProperty('nodeUrl');
       expect(exported).not.toHaveProperty('pairedNodeId');
       expect(exported).not.toHaveProperty('pairedNodeUrl');
+      expect(exported).not.toHaveProperty('pairedCredential');
+      expect(exported).not.toHaveProperty('pairedCredentialAt');
     }
 
     // Inject foreign cluster affinity into the archive payload to prove import ignores it.
     for (const row of dump.tables.sessions as unknown as Record<string, unknown>[]) {
       row.pairedNodeId = 'foreign-cluster-pod';
       row.pairedNodeUrl = 'http://198.51.100.77:2785';
+      row.pairedCredential = 'c'.repeat(64);
+      row.pairedCredentialAt = '2026-08-06T09:00:00.000Z';
     }
 
     const res = await controller.importData({ tables: dump.tables });
@@ -235,15 +244,21 @@ describe('InfraDataController.importData round-trips export-data (no silent mess
     expect(liveRestored.nodeId).toBe('pod-a');
     expect(liveRestored.pairedNodeId).toBe('pod-a');
     expect(liveRestored.pairedNodeUrl).toBe('http://10.0.0.5:2785');
+    expect(liveRestored.pairedCredential).toBe('a'.repeat(64));
+    expect(liveRestored.pairedCredentialAt?.getTime()).toBe(credAt.getTime());
 
     const stoppedRestored = await ds.getRepository(Session).findOneByOrFail({ id: 'stopped-paired' });
     expect(stoppedRestored.nodeId).toBeNull();
     expect(stoppedRestored.pairedNodeId).toBe('pod-b');
     expect(stoppedRestored.pairedNodeUrl).toBe('http://10.0.0.6:2785');
+    expect(stoppedRestored.pairedCredential).toBe('b'.repeat(64));
+    expect(stoppedRestored.pairedCredentialAt?.getTime()).toBe(credAt.getTime());
 
     const unpairedRestored = await ds.getRepository(Session).findOneByOrFail({ id: 'unpaired' });
     expect(unpairedRestored.pairedNodeId).toBeNull();
     expect(unpairedRestored.pairedNodeUrl).toBeNull();
+    expect(unpairedRestored.pairedCredential).toBeNull();
+    expect(unpairedRestored.pairedCredentialAt).toBeNull();
   });
 
   it('keeps a stopped session stopped across an export and import', async () => {
@@ -3685,6 +3700,8 @@ describe('restoreSessionOwnership', () => {
           nodeUrl: null,
           pairedNodeId: 'pod-a',
           pairedNodeUrl: 'http://10.0.0.5:2785',
+          pairedCredential: 'a'.repeat(64),
+          pairedCredentialAt: '2026-08-06T10:00:00.000Z',
         },
       ],
       insert,
@@ -3693,7 +3710,11 @@ describe('restoreSessionOwnership', () => {
 
     expect(statements[0]).toContain('"pairedNodeId" = $5');
     expect(statements[0]).toContain('"pairedNodeUrl" = $6');
-    expect(bound).toEqual([[null, null, null, null, 'pod-a', 'http://10.0.0.5:2785', 's1']]);
+    expect(statements[0]).toContain('"pairedCredential" = $7');
+    expect(statements[0]).toContain('"pairedCredentialAt" = $8');
+    expect(bound).toEqual([
+      [null, null, null, null, 'pod-a', 'http://10.0.0.5:2785', 'a'.repeat(64), '2026-08-06T10:00:00.000Z', 's1'],
+    ]);
   });
 });
 

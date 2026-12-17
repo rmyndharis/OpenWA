@@ -1,0 +1,562 @@
+{
+  "version": 1,
+  "maxInputUnits": 65536,
+  "maxStepsPerUnit": 8,
+  "cases": [
+    {
+      "id": "E1",
+      "text": "Get \"https://gw.example/api/sessions/s1/groups/join-info?code=SECRET\": dial tcp 10.0.0.1:443: i/o timeout",
+      "requestUrl": "https://gw.example/api/sessions/s1/groups/join-info?code=SECRET",
+      "expect": "Get \"https://gw.example/api/sessions/s1/groups/join-info\": dial tcp 10.0.0.1:443: i/o timeout",
+      "absent": ["SECRET", "code="]
+    },
+    {
+      "id": "E2",
+      "text": "Get \"https://u:SECRET@gw.example/api/sessions\": EOF",
+      "requestUrl": "https://u:SECRET@gw.example/api/sessions",
+      "expect": "Get \"https://gw.example/api/sessions\": EOF",
+      "absent": ["SECRET", "u:"]
+    },
+    {
+      "id": "E3",
+      "text": "proxy https://u:SECRET@proxy.example:3128 refused",
+      "requestUrl": "",
+      "expect": "proxy https://proxy.example:3128 refused",
+      "absent": ["SECRET", "u:"]
+    },
+    {
+      "id": "E4",
+      "text": "socks5://u:SECRET@proxy.example:1080 unreachable",
+      "requestUrl": "",
+      "expect": "socks5://proxy.example:1080 unreachable",
+      "absent": ["SECRET", "u:"]
+    },
+    {
+      "id": "E5",
+      "text": "err https://h.example/x?k=SECRET",
+      "requestUrl": "",
+      "expect": "err https://h.example/x",
+      "absent": ["SECRET", "k="]
+    },
+    {
+      "id": "E6",
+      "text": "err https://h.example/x?SECRET=1",
+      "requestUrl": "",
+      "expect": "err https://h.example/x",
+      "absent": ["SECRET"]
+    },
+    {
+      "id": "E7",
+      "text": "err https://h.example/x#SECRET",
+      "requestUrl": "",
+      "expect": "err https://h.example/x",
+      "absent": ["SECRET"]
+    },
+    {
+      "id": "E8",
+      "text": "err https://h.example/x?k=1&k=SECRET",
+      "requestUrl": "",
+      "expect": "err https://h.example/x",
+      "absent": ["SECRET", "k="]
+    },
+    {
+      "id": "E9",
+      "text": "HTTPS://U:SECRET@H.EXAMPLE/X?TOKEN=SECRET",
+      "requestUrl": "",
+      "expect": "HTTPS://H.EXAMPLE/X",
+      "absent": ["SECRET", "TOKEN="]
+    },
+    {
+      "id": "E10",
+      "text": "https://u:SEC%40RET@h.example/x",
+      "requestUrl": "",
+      "expect": "https://h.example/x",
+      "absent": ["SEC%40RET", "u:"]
+    },
+    {
+      "id": "E11",
+      "text": "next=https%3A%2F%2Fu%3ASECRET%40h.example%2Fx%3Fk%3DSECRET",
+      "requestUrl": "",
+      "expect": "next=https%3A%2F%2Fu%3ASECRET%40h.example%2Fx%3Fk%3DSECRET",
+      "absent": []
+    },
+    {
+      "id": "E12",
+      "text": "https://h.example/x?next=https://u:SECRET@e.example/y",
+      "requestUrl": "",
+      "expect": "https://h.example/x",
+      "absent": ["SECRET", "u:", "next="]
+    },
+    {
+      "id": "E13",
+      "text": "https://h.example/https://u:SECRET@e.example/y",
+      "requestUrl": "",
+      "expect": "https://h.example/https://e.example/y",
+      "absent": ["SECRET", "u:"]
+    },
+    {
+      "id": "E14",
+      "text": "at https://u:SECRET",
+      "requestUrl": "",
+      "expect": "at https://u:SECRET",
+      "absent": []
+    },
+    {
+      "id": "E15",
+      "text": "line \"https://h.example/x?k=SECRET",
+      "requestUrl": "",
+      "expect": "line \"https://h.example/x",
+      "absent": ["SECRET", "k="]
+    },
+    {
+      "id": "E16",
+      "text": "https://\u00fc:SECRET@h\u00f6st.example/\u00e9?k=SECRET",
+      "requestUrl": "",
+      "expect": "https://h\u00f6st.example/\u00e9",
+      "absent": ["SECRET", "k="]
+    },
+    {
+      "id": "E17",
+      "text": "https://u:p/SECRET@h.example/x",
+      "requestUrl": "",
+      "expect": "https://u:p/SECRET@h.example/x",
+      "absent": []
+    },
+    {
+      "id": "E18",
+      "text": "POST /api/login?token=SECRET failed",
+      "requestUrl": "",
+      "expect": "POST /api/login?token=SECRET failed",
+      "absent": []
+    },
+    {
+      "id": "E18b",
+      "text": "POST /api/login?token=SECRET failed",
+      "requestUrl": "/api/login?token=SECRET",
+      "expect": "POST /api/login failed",
+      "absent": ["SECRET", "token="]
+    },
+    {
+      "id": "E19",
+      "text": "proxy user:SECRET@10.0.0.1:3128 refused",
+      "requestUrl": "",
+      "expect": "proxy user:SECRET@10.0.0.1:3128 refused",
+      "absent": []
+    },
+    {
+      "id": "E20",
+      "text": "at https:/h.example/x?k=SECRET end",
+      "requestUrl": "",
+      "expect": "at https:/h.example/x end",
+      "absent": ["SECRET", "k="],
+      "expectBy": {
+        "go": "at https:/h.example/x?k=SECRET end",
+        "python": "at https:/h.example/x?k=SECRET end",
+        "php": "at https:/h.example/x?k=SECRET end",
+        "java": "at https:/h.example/x?k=SECRET end"
+      }
+    },
+    {
+      "id": "E21",
+      "text": "at https:\\\\h.example\\x?k=SECRET end",
+      "requestUrl": "",
+      "expect": "at https:\\\\h.example\\x end",
+      "absent": ["SECRET", "k="],
+      "expectBy": {
+        "go": "at https:\\\\h.example\\x?k=SECRET end",
+        "python": "at https:\\\\h.example\\x?k=SECRET end",
+        "php": "at https:\\\\h.example\\x?k=SECRET end",
+        "java": "at https:\\\\h.example\\x?k=SECRET end"
+      }
+    },
+    {
+      "id": "E21b",
+      "text": "at https:\\h.example\\x?k=SECRET end",
+      "requestUrl": "",
+      "expect": "at https:\\h.example\\x end",
+      "absent": ["SECRET", "k="],
+      "expectBy": {
+        "go": "at https:\\h.example\\x?k=SECRET end",
+        "python": "at https:\\h.example\\x?k=SECRET end",
+        "php": "at https:\\h.example\\x?k=SECRET end",
+        "java": "at https:\\h.example\\x?k=SECRET end"
+      }
+    },
+    {
+      "id": "E22",
+      "text": "at https://h.example/x?k='SECRET' end",
+      "requestUrl": "",
+      "expect": "at https://h.example/x end",
+      "absent": ["SECRET", "k="]
+    },
+    {
+      "id": "E23",
+      "text": "sent X-API-Key: SECRET",
+      "requestUrl": "",
+      "expect": "sent X-API-Key: SECRET",
+      "absent": []
+    },
+    {
+      "id": "E24",
+      "text": "//u:SECRET@h.example/x?k=SECRET",
+      "requestUrl": "",
+      "expect": "//h.example/x",
+      "absent": ["SECRET", "u:", "k="]
+    },
+    {
+      "id": "E25",
+      "text": "GET https://h.example/api/x?limit=5: boom",
+      "requestUrl": "",
+      "expect": "GET https://h.example/api/x: boom",
+      "absent": ["limit=5"]
+    },
+    {
+      "id": "E26",
+      "text": "`GET https://h.example/api/x?limit=5` resulted in a `500` response",
+      "requestUrl": "",
+      "expect": "`GET https://h.example/api/x` resulted in a `500` response",
+      "absent": ["limit=5"]
+    },
+    {
+      "id": "E27",
+      "text": "GET https://h.example:443/api/x failed",
+      "requestUrl": "",
+      "expect": "GET https://h.example:443/api/x failed",
+      "absent": []
+    },
+    {
+      "id": "E28",
+      "text": "at send (http://localhost:5173/node_modules/.vite/deps/x.js?v=9f2e1a:1771:20)",
+      "requestUrl": "",
+      "expect": "at send (http://localhost:5173/node_modules/.vite/deps/x.js)",
+      "absent": ["9f2e1a"]
+    },
+    {
+      "id": "E29",
+      "text": "proxy https://u:p(a\\SECRET@h/x refused",
+      "requestUrl": "",
+      "expect": "proxy https://h/x refused",
+      "absent": ["SECRET", "u:"]
+    },
+    {
+      "id": "E30",
+      "text": "proxy https://user:pa\\SECRET@host/x refused",
+      "requestUrl": "",
+      "expect": "proxy https://host/x refused",
+      "absent": ["SECRET", "user:"]
+    },
+    {
+      "id": "E31",
+      "text": "Get \"https://u:SEC\\RET@gw.example/api?code=X\": EOF",
+      "requestUrl": "https://u:SEC\\RET@gw.example/api?code=X",
+      "expect": "Get \"https://gw.example/api\": EOF",
+      "absent": ["SECRET", "SEC\\RET", "code="]
+    },
+    {
+      "id": "E32",
+      "text": "at https:\\\\u:SECRET@h\\x?k=1 end",
+      "requestUrl": "",
+      "expect": "at https:\\\\h\\x end",
+      "absent": ["SECRET", "u:", "k=1"],
+      "expectBy": {
+        "go": "at https:\\\\u:SECRET@h\\x?k=1 end",
+        "python": "at https:\\\\u:SECRET@h\\x?k=1 end",
+        "php": "at https:\\\\u:SECRET@h\\x?k=1 end",
+        "java": "at https:\\\\u:SECRET@h\\x?k=1 end"
+      }
+    },
+    {
+      "id": "E33",
+      "text": "at //u:pa\\SECRET@h/x end",
+      "requestUrl": "",
+      "expect": "at //h/x end",
+      "absent": ["SECRET", "u:"]
+    },
+    {
+      "id": "E34",
+      "text": "at https://h\\path@x/y end",
+      "requestUrl": "",
+      "expect": "at https://x/y end",
+      "absent": ["path@"]
+    },
+    {
+      "id": "EDGE1",
+      "text": "'https://(https://'SECRET@h'",
+      "requestUrl": "",
+      "expect": "'https://(https://h'",
+      "absent": ["SECRET"]
+    },
+    {
+      "id": "EDGE2",
+      "text": "(https://a(b)c://)SECRET@h)",
+      "requestUrl": "",
+      "expect": "(https://a(b)c://h)",
+      "absent": ["SECRET"]
+    },
+    {
+      "id": "EDGE3",
+      "text": "https://u:p(a://b@h/x",
+      "requestUrl": "",
+      "expect": "https://h/x",
+      "absent": ["u:p"]
+    },
+    {
+      "id": "EDGE4",
+      "text": "(://'://)@",
+      "requestUrl": "",
+      "expect": "(://'://",
+      "absent": []
+    },
+    {
+      "id": "EDGE5",
+      "text": "'://(://'@",
+      "requestUrl": "",
+      "expect": "'://(://",
+      "absent": []
+    },
+    {
+      "id": "EDGE6",
+      "text": "'://)://'@",
+      "requestUrl": "",
+      "expect": "'://)://",
+      "absent": []
+    },
+    {
+      "id": "EDGE7",
+      "text": "err (https://user:p(a)s's@api.example.com/v1?token=SECRET)",
+      "requestUrl": "",
+      "expect": "err (https://api.example.com/v1)",
+      "absent": ["SECRET", "user:"]
+    },
+    {
+      "id": "EDGE8",
+      "text": "err 'https://user:p(1)@api.example.com'",
+      "requestUrl": "",
+      "expect": "err 'https://api.example.com'",
+      "absent": ["user:"]
+    },
+    {
+      "id": "EDGE9",
+      "text": "err (https://api.example.com)@after",
+      "requestUrl": "",
+      "expect": "err (https://api.example.com)@after",
+      "absent": []
+    },
+    {
+      "id": "EDGE10",
+      "text": "err 'https://api.example.com'@after",
+      "requestUrl": "",
+      "expect": "err 'https://api.example.com'@after",
+      "absent": []
+    },
+    {
+      "id": "EDGE11",
+      "text": "err ://user:SECRET@host/a?token=1",
+      "requestUrl": "",
+      "expect": "err ://host/a",
+      "absent": ["SECRET", "user:", "token=1"]
+    },
+    {
+      "id": "EDGE12",
+      "text": "https://u1:p1@h1/a,//u2:p2@h2/b?s=1",
+      "requestUrl": "",
+      "expect": "https://h1/a,//h2/b",
+      "absent": ["p1", "p2", "s=1"]
+    },
+    {
+      "id": "EDGE13",
+      "text": "https://///user:SECRET@api.example:badport/v1?token=1",
+      "requestUrl": "",
+      "expect": "https://///api.example:badport/v1",
+      "absent": ["SECRET", "user:", "token=1"]
+    },
+    {
+      "id": "EDGE14",
+      "text": "// this is a comment ? keep @ keep",
+      "requestUrl": "",
+      "expect": "// this is a comment ? keep @ keep",
+      "absent": []
+    },
+    {
+      "id": "EDGE15",
+      "text": "upstream failed for http://api.example.com/api/items(1)?token=SECRET",
+      "requestUrl": "http://api.example.com/api/items(1)",
+      "expect": "upstream failed for http://api.example.com/api/items(1)",
+      "absent": ["SECRET", "token="]
+    },
+    {
+      "id": "EDGE16",
+      "text": "err /a(1)/sub\u0001other?keep=1",
+      "requestUrl": "/a(1)",
+      "expect": "err /a(1)/sub\u0001other?keep=1",
+      "absent": []
+    },
+    {
+      "id": "EDGE17",
+      "text": "err https://u:SECRET@host/a?k=1\u0000tail",
+      "requestUrl": "",
+      "expect": "err https://host/a\u0000tail",
+      "absent": ["SECRET", "u:", "k=1"]
+    },
+    {
+      "id": "EDGE18",
+      "text": "(https://h/a(b)c?k=SECRET)@x",
+      "requestUrl": "",
+      "expect": "(https://h/a(b)c)@x",
+      "absent": ["SECRET", "k="]
+    },
+    {
+      "id": "EDGE19",
+      "text": "https://h/a(1)?k=SECRET",
+      "requestUrl": "",
+      "expect": "https://h/a(1)",
+      "absent": ["SECRET", "k="]
+    },
+    {
+      "id": "EDGE20",
+      "text": "err https://user:p(a)s's@api.example.com/v1?token=SECRET",
+      "requestUrl": "",
+      "expect": "err https://api.example.com/v1",
+      "absent": ["SECRET", "user:"]
+    },
+    {
+      "id": "EDGE21",
+      "text": "parse \"//user:secretpass@api.example:badport/api/sessions?token=SECRET\": invalid port",
+      "requestUrl": "",
+      "expect": "parse \"//api.example:badport/api/sessions\": invalid port",
+      "absent": ["SECRET", "secretpass", "user:"]
+    },
+    {
+      "id": "EDGE22",
+      "text": "redirect //api.example/v1?token=SECRET#frag",
+      "requestUrl": "",
+      "expect": "redirect //api.example/v1",
+      "absent": ["SECRET", "token="]
+    },
+    {
+      "id": "EDGE23",
+      "text": "//plain/path/628123@c.us",
+      "requestUrl": "",
+      "expect": "//plain/path/628123@c.us",
+      "absent": []
+    },
+    {
+      "id": "EDGE24",
+      "text": "err 123://user:SECRET@host/a?token=1",
+      "requestUrl": "",
+      "expect": "err 123://host/a",
+      "absent": ["SECRET", "user:", "token=1"]
+    },
+    {
+      "id": "EDGE25",
+      "text": "err foo_://user:SECRET@host/a?token=1",
+      "requestUrl": "",
+      "expect": "err foo_://host/a",
+      "absent": ["SECRET", "user:", "token=1"]
+    },
+    {
+      "id": "EDGE26",
+      "text": "err ://",
+      "requestUrl": "",
+      "expect": "err ://",
+      "absent": []
+    },
+    {
+      "id": "EDGE27",
+      "text": "https:///user:SECRET@api.example/v1?token=1#frag",
+      "requestUrl": "",
+      "expect": "https:///api.example/v1",
+      "absent": ["SECRET", "user:", "token=1"]
+    },
+    {
+      "id": "EDGE28",
+      "text": "C:\\Users\\admin\\file",
+      "requestUrl": "",
+      "expect": "C:\\Users\\admin\\file",
+      "absent": []
+    },
+    {
+      "id": "EDGE29",
+      "text": "err https://h.example/x?k=SECRET, next",
+      "requestUrl": "",
+      "expect": "err https://h.example/x, next",
+      "absent": ["SECRET", "k="]
+    },
+    {
+      "id": "EDGE30",
+      "text": "err https://h.example/x?k=SECRET;",
+      "requestUrl": "",
+      "expect": "err https://h.example/x;",
+      "absent": ["SECRET", "k="]
+    },
+    {
+      "id": "EDGE31",
+      "text": "err https://h.example/x?k=a:b,c;d",
+      "requestUrl": "",
+      "expect": "err https://h.example/x",
+      "absent": ["a:b", "c;d"]
+    }
+  ],
+  "scaling": [
+    {
+      "id": "Q1",
+      "unit": "x://a(",
+      "bytes": 65536
+    },
+    {
+      "id": "Q2",
+      "unit": "x://a)",
+      "bytes": 65536
+    },
+    {
+      "id": "Q3",
+      "unit": "(x://a",
+      "bytes": 65536
+    },
+    {
+      "id": "Q4",
+      "unit": " //a:",
+      "bytes": 65536
+    },
+    {
+      "id": "Q5",
+      "unit": " //a",
+      "bytes": 65536
+    }
+  ],
+  "cap": [
+    {
+      "id": "CAP1",
+      "description": "token well before 65536 cut is redacted and truncation marker appended",
+      "totalBytes": 1048576,
+      "fillUnit": "x ",
+      "token": "https://u:SECRET@h/x?k=SECRET",
+      "insertAt": 100,
+      "expectPresent": ["https://h/x"],
+      "absent": ["SECRET", "u:"],
+      "expectMarkerOnly": false
+    },
+    {
+      "id": "CAP2",
+      "description": "token straddling unit 65536 is dropped cleanly at preceding hard delimiter",
+      "totalBytes": 1048576,
+      "fillUnit": "x ",
+      "token": "https://u:SECRET@h/x?k=SECRET",
+      "insertAt": 65526,
+      "expectPresent": [],
+      "absent": ["SECRET", "u:", "h/x", "https://"],
+      "expectMarkerOnly": false
+    },
+    {
+      "id": "CAP3",
+      "description": "no hard delimiter in first 65536 units yields marker alone",
+      "totalBytes": 1048576,
+      "fillUnit": "a",
+      "token": " https://u:SECRET@h/x?k=SECRET",
+      "insertAt": 70000,
+      "expectPresent": [],
+      "absent": ["SECRET", "u:", "h/x", "https://", "aaaa"],
+      "expectMarkerOnly": true
+    }
+  ]
+}

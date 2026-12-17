@@ -1,11 +1,25 @@
+import express from 'express';
 import http from 'http';
 import { AddressInfo } from 'net';
 import { DataSource } from 'typeorm';
-import { lastValueFrom, of } from 'rxjs';
+import { Observable, lastValueFrom, of } from 'rxjs';
 import { BadRequestException, ConflictException, type CallHandler, type ExecutionContext } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
+import { signForwardedHop } from '../../common/security/inter-node-proxy-auth';
 import { Session, SessionStatus } from './entities/session.entity';
 import { Message } from '../message/entities/message.entity';
+import { MessageBatch } from '../message/entities/message-batch.entity';
+import { SendIdempotencyKey } from '../message/entities/send-idempotency-key.entity';
+import { PacingChatSpelling } from '../message/entities/pacing-chat-spelling.entity';
+import { Webhook } from '../webhook/entities/webhook.entity';
+import { WebhookOutboxEvent } from '../webhook/entities/webhook-outbox-event.entity';
+import { WebhookDeliveryFailure } from '../webhook/entities/webhook-delivery-failure.entity';
+import { IntegrationDeliveryFailure } from '../integration/entities/integration-delivery-failure.entity';
+import { Template } from '../template/entities/template.entity';
+import { AutomationRule } from '../automation/entities/automation-rule.entity';
+import { BaileysStoredMessage } from '../../engine';
+import { ChatState } from '../../engine/adapters/baileys-chat-state.entity';
+import { StatusUpdate } from '../status-store/entities/status-update.entity';
 import { SessionOwnershipService } from './session-ownership.service';
 import { SessionEngineLifecycle } from './session-engine-lifecycle.service';
 import { SessionService } from './session.service';
@@ -29,7 +43,22 @@ describe('Credential-aware HA session placement', () => {
     ds = await new DataSource({
       type: 'better-sqlite3',
       database: ':memory:',
-      entities: [Session, Message],
+      entities: [
+        Session,
+        Message,
+        MessageBatch,
+        SendIdempotencyKey,
+        PacingChatSpelling,
+        Webhook,
+        WebhookOutboxEvent,
+        WebhookDeliveryFailure,
+        IntegrationDeliveryFailure,
+        Template,
+        AutomationRule,
+        BaileysStoredMessage,
+        ChatState,
+        StatusUpdate,
+      ],
       synchronize: true,
     }).initialize();
   });
@@ -48,6 +77,7 @@ describe('Credential-aware HA session placement', () => {
     nodeId: string;
     nodeUrl?: string;
     hasCreds: (id: string) => boolean;
+    credentialFingerprint?: (id: string) => string | null;
     autoStart?: boolean;
   }) {
     const sessions = ds.getRepository(Session);
@@ -91,6 +121,9 @@ describe('Credential-aware HA session placement', () => {
       create: jest.fn(() => engine),
       purgeSessionData: jest.fn().mockResolvedValue(undefined),
       hasAuthCredentials: jest.fn((id: string) => opts.hasCreds(id)),
+      ...(opts.credentialFingerprint
+        ? { credentialFingerprint: jest.fn((id: string) => opts.credentialFingerprint!(id)) }
+        : {}),
     };
     const watchdog = { start: jest.fn(), stop: jest.fn(), clear: jest.fn() };
     const presence = { clear: jest.fn(), getOwnIntent: jest.fn() };
@@ -175,7 +208,7 @@ describe('Credential-aware HA session placement', () => {
         status: SessionStatus.READY,
         phone: '628111',
         pairedNodeId: 'pod-a',
-        pairedNodeUrl: 'http://pod-a:2785',
+        pairedNodeUrl: 'http://pod-a:2785/',
       });
 
       await nodeA.service.logout(SID);
@@ -366,7 +399,7 @@ describe('Credential-aware HA session placement', () => {
       await waitUntil(async () => (await nodeB.sessions.findOneByOrFail({ id: SID })).pairedNodeId === 'pod-b');
       expect(await nodeB.sessions.findOneByOrFail({ id: SID })).toMatchObject({
         pairedNodeId: 'pod-b',
-        pairedNodeUrl: 'http://pod-b:2785',
+        pairedNodeUrl: 'http://pod-b:2785/',
       });
     });
 
@@ -451,11 +484,11 @@ describe('Credential-aware HA session placement', () => {
       const returned = await nodeB.service.start(SID, { explicit: true, relink: true });
       expect(returned).toMatchObject({
         pairedNodeId: 'pod-b',
-        pairedNodeUrl: 'http://pod-b:2785',
+        pairedNodeUrl: 'http://pod-b:2785/',
       });
       expect(await nodeB.sessions.findOneByOrFail({ id: SID })).toMatchObject({
         pairedNodeId: 'pod-b',
-        pairedNodeUrl: 'http://pod-b:2785',
+        pairedNodeUrl: 'http://pod-b:2785/',
       });
     });
 
@@ -496,7 +529,7 @@ describe('Credential-aware HA session placement', () => {
       const returned = await nodeA.service.start(SID, { explicit: true, relink: true });
       expect(returned).toMatchObject({
         pairedNodeId: 'pod-a',
-        pairedNodeUrl: 'http://pod-a:2785',
+        pairedNodeUrl: 'http://pod-a:2785/',
       });
 
       releaseStatusWrite();
@@ -504,7 +537,7 @@ describe('Credential-aware HA session placement', () => {
       expect(await nodeA.sessions.findOneByOrFail({ id: SID })).toMatchObject({
         status: SessionStatus.READY,
         pairedNodeId: 'pod-a',
-        pairedNodeUrl: 'http://pod-a:2785',
+        pairedNodeUrl: 'http://pod-a:2785/',
       });
     });
 
@@ -549,6 +582,131 @@ describe('Credential-aware HA session placement', () => {
 
       await expect(nodeA.service.start(SID, { explicit: true })).resolves.toMatchObject({ id: SID });
       expect(nodeA.factory.create).toHaveBeenCalledTimes(1);
+    });
+
+    describe('placement matrix (explicit POST /start, no relink, no local credentials)', () => {
+      // nodeUrl '' = single node; pairedNodeUrl null = paired by an unrouted node
+      it.each([
+        // row  node      nodeUrl              pairedNodeId   pairedNodeUrl          expected
+        ['S3', 'new-host', '', 'old-host', null, 'started'],
+        ['S6', 'pod-a', 'http://pod-a:2785', 'pod-a', 'http://pod-a:2785', 'started'],
+        ['S7', 'pod-a', '', null, null, 'started'],
+        ['H2', 'pod-b', 'http://pod-b:2785', 'pod-a', 'http://pod-a:2785', 'refused:pod-a'],
+        ['H4', 'pod-b', 'http://pod-b:2785', null, null, 'refused'],
+        ['H6b', 'pod-a2', 'http://pod-a:2785', 'pod-a', 'http://pod-a:2785', 'refused:pod-a'],
+        ['H22', 'pod-1', 'http://svc:2785', 'pod-0', 'http://svc:2785', 'refused:pod-0'],
+        ['U1', 'pod-b', '', 'pod-a', null, 'started'],
+      ] as const)('%s', async (_row, nodeId, nodeUrl, pairedNodeId, pairedNodeUrl, expected) => {
+        const node = buildNode({ nodeId, nodeUrl, hasCreds: () => false });
+        await node.sessions.save(
+          node.sessions.create({
+            id: SID,
+            name: 'm',
+            status: SessionStatus.DISCONNECTED,
+            phone: '628111',
+            pairedNodeId,
+            pairedNodeUrl,
+            config: {},
+          }),
+        );
+        const outcome = await node.service.start(SID, { explicit: true }).then(
+          () => 'started',
+          (e: { response?: { code?: string; pairedNodeId?: string } }) =>
+            e.response?.code === 'SESSION_CREDENTIALS_ON_OTHER_NODE'
+              ? `refused${e.response.pairedNodeId ? `:${e.response.pairedNodeId}` : ''}`
+              : `other:${e instanceof Error ? e.message : JSON.stringify(e)}`,
+        );
+        expect(outcome).toBe(expected);
+        expect(node.factory.create).toHaveBeenCalledTimes(expected === 'started' ? 1 : 0);
+      });
+
+      it('H5: allows explicit POST /start on a routed node with local credentials when pairedNodeId is null', async () => {
+        const nodeA = buildNode({
+          nodeId: 'pod-a',
+          nodeUrl: 'http://pod-a:2785',
+          hasCreds: () => true,
+        });
+        await nodeA.sessions.save(
+          nodeA.sessions.create({
+            id: SID,
+            name: 'legacy-routed-with-creds',
+            status: SessionStatus.DISCONNECTED,
+            phone: '628111',
+            pairedNodeId: null,
+            pairedNodeUrl: null,
+            config: {},
+          }),
+        );
+
+        await expect(nodeA.service.start(SID, { explicit: true })).resolves.toMatchObject({ id: SID });
+        expect(nodeA.factory.create).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it('returns 400 already started instead of 409 when a second explicit POST /start arrives for a running engine lacking local credentials', async () => {
+      let creds = true;
+      const node = buildNode({
+        nodeId: 'new-host',
+        nodeUrl: 'http://new-host:2785',
+        hasCreds: () => creds,
+      });
+      await node.sessions.save(
+        node.sessions.create({
+          id: SID,
+          name: 'running-foreign-affinity',
+          status: SessionStatus.DISCONNECTED,
+          phone: '628111',
+          pairedNodeId: 'old-host',
+          pairedNodeUrl: 'http://old-host:2785',
+          config: {},
+        }),
+      );
+
+      await node.service.start(SID, { explicit: true });
+      creds = false;
+
+      await expect(node.service.start(SID, { explicit: true })).rejects.toThrow(
+        new BadRequestException('Session is already started'),
+      );
+      expect(node.factory.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('returns 400 already starting instead of 409 when a second explicit POST /start arrives while a start is still initializing', async () => {
+      const nodeB = buildNode({
+        nodeId: 'pod-b',
+        nodeUrl: 'http://pod-b:2785',
+        hasCreds: () => false,
+      });
+      await nodeB.sessions.save(
+        nodeB.sessions.create({
+          id: SID,
+          name: 'starting-relink',
+          status: SessionStatus.DISCONNECTED,
+          phone: '628111',
+          pairedNodeId: 'pod-a',
+          pairedNodeUrl: 'http://pod-a:2785',
+          config: {},
+        }),
+      );
+      let releaseHook!: () => void;
+      const hookHeld = new Promise<void>(resolve => {
+        releaseHook = resolve;
+      });
+      nodeB.hooks.execute.mockImplementationOnce(async () => {
+        await hookHeld;
+        return { continue: true };
+      });
+
+      const firstStart = nodeB.service.start(SID, { explicit: true, relink: true });
+      await waitUntil(() => nodeB.hooks.execute.mock.calls.length === 1);
+
+      await expect(nodeB.service.start(SID, { explicit: true })).rejects.toThrow(
+        new BadRequestException('Session is already starting'),
+      );
+
+      releaseHook();
+      await expect(firstStart).resolves.toMatchObject({ id: SID });
+      expect(nodeB.factory.create).toHaveBeenCalledTimes(1);
     });
 
     it('SessionController.start parses relink query parameter and rejects invalid values', async () => {
@@ -618,26 +776,61 @@ describe('Credential-aware HA session placement', () => {
     };
 
     const makeInterceptor = (
-      pairedNode: { id: string; pairedNodeId: string | null; pairedNodeUrl: string | null } | null,
+      pairedNode: {
+        id: string;
+        pairedNodeId: string | null;
+        pairedNodeUrl: string | null;
+        pairedCredential?: string | null;
+        pairedCredentialAt?: Date | null;
+        connectedAt?: Date | null;
+      } | null,
+      opts: {
+        nodeId?: string;
+        nodeUrl?: string;
+        proxySecret?: string;
+        hasAuthCredentials?: (id: string) => boolean;
+        credentialFingerprint?: (id: string) => string | null;
+        liveOwner?: { id: string; nodeId: string | null; nodeUrl: string | null; leaseExpiresAt: Date | null } | null;
+        sessionExists?: boolean | (() => Promise<boolean>);
+      } = {},
     ) => {
       const ownership = {
-        nodeId: 'pod-b',
-        nodeUrl: 'http://127.0.0.1:2785',
-        findLiveOwner: jest.fn().mockResolvedValue(null),
+        nodeId: opts.nodeId ?? 'pod-b',
+        nodeUrl: opts.nodeUrl ?? 'http://127.0.0.1:2785',
+        findLiveOwner: jest.fn().mockResolvedValue(opts.liveOwner ?? null),
         findPairedNode: jest.fn().mockResolvedValue(pairedNode),
       };
       const config = makeConfig({
         'session.proxyTimeoutMs': 5000,
-        'session.proxySecret': '',
+        'session.proxySecret': opts.proxySecret ?? '',
         'database.type': 'sqlite',
       });
+      const engineFactory = {
+        hasAuthCredentials: jest.fn((id: string) => opts.hasAuthCredentials?.(id) ?? false),
+        purgeSessionData: jest.fn().mockResolvedValue(undefined),
+        ...(opts.credentialFingerprint
+          ? { credentialFingerprint: jest.fn((id: string) => opts.credentialFingerprint!(id)) }
+          : {}),
+      };
+      const sessionsRepo =
+        opts.sessionExists !== undefined
+          ? {
+              exists: jest.fn(() =>
+                typeof opts.sessionExists === 'function' ? opts.sessionExists() : Promise.resolve(opts.sessionExists),
+              ),
+            }
+          : {};
       const interceptor = new SessionProxyInterceptor(
         { getAllAndOverride: jest.fn().mockReturnValue(true) } as never,
-        {} as never,
+        sessionsRepo as never,
         ownership as never,
         config,
+        engineFactory as never,
       );
-      return { interceptor, ownership };
+      const warn = jest
+        .spyOn((interceptor as unknown as { logger: { warn: jest.Mock } }).logger, 'warn')
+        .mockImplementation(() => undefined);
+      return { interceptor, ownership, engineFactory, sessionsRepo, warn };
     };
 
     const run = async (
@@ -726,7 +919,7 @@ describe('Credential-aware HA session placement', () => {
       }
     });
 
-    it('refuses a paired-node forward with 409 when the one-hop forwarded header is already present', async () => {
+    it('refuses a paired-node forward with 421 when the one-hop forwarded header lands on a node not hosting it', async () => {
       const peer = await startPeer();
       try {
         const { interceptor } = makeInterceptor({ id: SID, pairedNodeId: 'pod-a', pairedNodeUrl: peer.url });
@@ -736,14 +929,14 @@ describe('Credential-aware HA session placement', () => {
             originalUrl: `/api/sessions/${SID}/start`,
             headers: { [FORWARDED_HEADER]: 'pod-c' },
           }),
-        ).rejects.toMatchObject({ status: 409 });
+        ).rejects.toMatchObject({ status: 421 });
         expect(peer.seen).toEqual([]);
       } finally {
         await peer.close();
       }
     });
 
-    it('falls back cleanly to local handling when pairedNodeUrl is unreachable at connect time', async () => {
+    it('falls back cleanly to local handling on POST /start and refuses DELETE with 503 when pairedNodeUrl is unreachable at connect time', async () => {
       const deadPort = await closedPort();
       const { interceptor } = makeInterceptor({
         id: SID,
@@ -756,10 +949,722 @@ describe('Credential-aware HA session placement', () => {
       expect(startRes.handle).toHaveBeenCalledTimes(1);
       expect(startRes.res.status).not.toHaveBeenCalled();
 
-      const delRes = await run(interceptor, { method: 'DELETE', originalUrl: `/api/sessions/${SID}` });
+      await expect(run(interceptor, { method: 'DELETE', originalUrl: `/api/sessions/${SID}` })).rejects.toMatchObject({
+        status: 503,
+        message: expect.stringContaining('pod-a') as string,
+      });
+    });
+
+    it('serves a renamed node own stopped session through one hop to its own URL', async () => {
+      const secret = 'x'.repeat(32);
+      const app = express();
+      let receiver!: SessionProxyInterceptor;
+      app.all('/api/sessions/*path', (req, res, next) => {
+        const context = {
+          getType: () => 'http',
+          getHandler: () => undefined,
+          getClass: () => undefined,
+          switchToHttp: () => ({ getRequest: () => req, getResponse: () => res }),
+        } as unknown as ExecutionContext;
+        const handle = () => {
+          if (req.method === 'DELETE') {
+            res.status(204).end();
+            return of(undefined);
+          }
+          res.status(200).json({ started: true });
+          return of({ started: true });
+        };
+        receiver.intercept(context, { handle }).then(
+          obs => {
+            lastValueFrom(obs, { defaultValue: undefined }).catch(next);
+          },
+          (err: unknown) => {
+            const status = (err as { status?: number }).status ?? 500;
+            res.status(status).json({ statusCode: status, message: (err as Error).message });
+          },
+        );
+      });
+      const server = http.createServer(app);
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      const serverUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      try {
+        const row = { id: SID, pairedNodeId: 'pod-a', pairedNodeUrl: serverUrl };
+        receiver = makeInterceptor(row, {
+          nodeId: 'pod-a2',
+          nodeUrl: serverUrl,
+          proxySecret: secret,
+          hasAuthCredentials: () => true,
+        }).interceptor;
+        const sender = makeInterceptor(row, {
+          nodeId: 'pod-a2',
+          nodeUrl: serverUrl,
+          proxySecret: secret,
+          hasAuthCredentials: () => true,
+        }).interceptor;
+
+        const startRes = await run(sender, { method: 'POST', originalUrl: `/api/sessions/${SID}/start` });
+        expect(startRes.handle).not.toHaveBeenCalled();
+        expect(startRes.res.status).toHaveBeenCalledWith(200);
+
+        const delRes = await run(sender, { method: 'DELETE', originalUrl: `/api/sessions/${SID}` });
+        expect(delRes.handle).not.toHaveBeenCalled();
+        expect(delRes.res.status).toHaveBeenCalledWith(204);
+      } finally {
+        server.closeAllConnections();
+        await new Promise<void>(resolve => server.close(() => resolve()));
+      }
+    });
+
+    it('runs a hop-marked paired request locally when normalized NODE_URL matches pairedNodeUrl and local credentials exist', async () => {
+      const { interceptor } = makeInterceptor(
+        { id: SID, pairedNodeId: 'pod-a', pairedNodeUrl: 'HTTP://POD-A:2785' },
+        { nodeId: 'pod-a2', nodeUrl: 'http://pod-a:2785/', hasAuthCredentials: () => true },
+      );
+
+      const startRes = await run(interceptor, {
+        method: 'POST',
+        originalUrl: `/api/sessions/${SID}/start`,
+        headers: { [FORWARDED_HEADER]: 'pod-b' },
+      });
+      expect(startRes.value).toBe('local');
+      expect(startRes.handle).toHaveBeenCalledTimes(1);
+
+      const delRes = await run(interceptor, {
+        method: 'DELETE',
+        originalUrl: `/api/sessions/${SID}`,
+        headers: { [FORWARDED_HEADER]: 'pod-b' },
+      });
       expect(delRes.value).toBe('local');
       expect(delRes.handle).toHaveBeenCalledTimes(1);
-      expect(delRes.res.status).not.toHaveBeenCalled();
+    });
+
+    it('answers 421 to a hop-marked paired request without local credentials', async () => {
+      const { interceptor } = makeInterceptor(
+        { id: SID, pairedNodeId: 'pod-a', pairedNodeUrl: 'http://pod-a:2785' },
+        { nodeId: 'pod-a2', nodeUrl: 'http://pod-a:2785', hasAuthCredentials: () => false },
+      );
+
+      await expect(
+        run(interceptor, {
+          method: 'POST',
+          originalUrl: `/api/sessions/${SID}/start`,
+          headers: { [FORWARDED_HEADER]: 'pod-b' },
+        }),
+      ).rejects.toMatchObject({ status: 421 });
+
+      await expect(
+        run(interceptor, {
+          method: 'DELETE',
+          originalUrl: `/api/sessions/${SID}`,
+          headers: { [FORWARDED_HEADER]: 'pod-b' },
+        }),
+      ).rejects.toMatchObject({ status: 421 });
+    });
+
+    it('answers 421 when the receiver holds credentials but stored pairedNodeUrl is not its own NODE_URL', async () => {
+      const { interceptor } = makeInterceptor(
+        { id: SID, pairedNodeId: 'pod-a', pairedNodeUrl: 'http://pod-a:2785' },
+        { nodeId: 'pod-c', nodeUrl: 'http://pod-c:2785', hasAuthCredentials: () => true },
+      );
+
+      await expect(
+        run(interceptor, {
+          method: 'POST',
+          originalUrl: `/api/sessions/${SID}/start`,
+          headers: { [FORWARDED_HEADER]: 'pod-b' },
+        }),
+      ).rejects.toMatchObject({ status: 421 });
+
+      await expect(
+        run(interceptor, {
+          method: 'DELETE',
+          originalUrl: `/api/sessions/${SID}`,
+          headers: { [FORWARDED_HEADER]: 'pod-b' },
+        }),
+      ).rejects.toMatchObject({ status: 421 });
+    });
+
+    it('keeps 409 and logs session_forward_hop_unverified for unverified or skewed hops when SESSION_PROXY_SECRET is set, and runs valid signed hops', async () => {
+      const secret = 'x'.repeat(32);
+      const { interceptor, warn } = makeInterceptor(
+        { id: SID, pairedNodeId: 'pod-a', pairedNodeUrl: 'http://pod-a:2785' },
+        { nodeId: 'pod-a2', nodeUrl: 'http://pod-a:2785', proxySecret: secret, hasAuthCredentials: () => true },
+      );
+
+      await expect(
+        run(interceptor, {
+          method: 'POST',
+          originalUrl: `/api/sessions/${SID}/start`,
+          headers: { [FORWARDED_HEADER]: 'pod-b' },
+        }),
+      ).rejects.toMatchObject({ status: 409 });
+      expect(warn).toHaveBeenLastCalledWith(
+        expect.any(String),
+        expect.objectContaining({ action: 'session_forward_hop_unverified', reason: 'signature' }),
+      );
+
+      await expect(
+        run(interceptor, {
+          method: 'DELETE',
+          originalUrl: `/api/sessions/${SID}`,
+          headers: { [FORWARDED_HEADER]: 'pod-b' },
+        }),
+      ).rejects.toMatchObject({ status: 409 });
+
+      const skewedHeaders = signForwardedHop({
+        secret,
+        nodeId: 'pod-b',
+        method: 'POST',
+        path: `/api/sessions/${SID}/start`,
+        nowMs: Date.now() - 60_000,
+      });
+      await expect(
+        run(interceptor, {
+          method: 'POST',
+          originalUrl: `/api/sessions/${SID}/start`,
+          headers: skewedHeaders,
+        }),
+      ).rejects.toMatchObject({ status: 409 });
+      expect(warn).toHaveBeenLastCalledWith(
+        expect.any(String),
+        expect.objectContaining({ action: 'session_forward_hop_unverified', reason: 'skew' }),
+      );
+
+      const signedHeaders = signForwardedHop({
+        secret,
+        nodeId: 'pod-b',
+        method: 'POST',
+        path: `/api/sessions/${SID}/start`,
+      });
+      const res = await run(interceptor, {
+        method: 'POST',
+        originalUrl: `/api/sessions/${SID}/start`,
+        headers: signedHeaders,
+      });
+      expect(res.value).toBe('local');
+      expect(res.handle).toHaveBeenCalledTimes(1);
+    });
+
+    it('falls back when the paired target answers 421: POST /start handles locally and DELETE answers 503', async () => {
+      const server = http.createServer((_req, res) => {
+        res.statusCode = 421;
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ statusCode: 421, message: 'Misdirected' }));
+      });
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      const targetUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      try {
+        const { interceptor } = makeInterceptor({ id: SID, pairedNodeId: 'pod-a', pairedNodeUrl: targetUrl });
+
+        const startRes = await run(interceptor, { method: 'POST', originalUrl: `/api/sessions/${SID}/start` });
+        expect(startRes.value).toBe('local');
+        expect(startRes.handle).toHaveBeenCalledTimes(1);
+
+        await expect(run(interceptor, { method: 'DELETE', originalUrl: `/api/sessions/${SID}` })).rejects.toMatchObject(
+          {
+            status: 503,
+            message: expect.stringContaining('pod-a') as string,
+          },
+        );
+      } finally {
+        server.closeAllConnections();
+        await new Promise<void>(resolve => server.close(() => resolve()));
+      }
+    });
+
+    it('allows relink=true then DELETE to remove a session whose paired node is gone for good', async () => {
+      const deadPort = await closedPort();
+      const nodeB = buildNode({
+        nodeId: 'pod-b',
+        nodeUrl: 'http://pod-b:2785',
+        hasCreds: () => false,
+      });
+      await nodeB.sessions.save(
+        nodeB.sessions.create({
+          id: SID,
+          name: 'gone-pod-session',
+          status: SessionStatus.DISCONNECTED,
+          phone: '628111',
+          pairedNodeId: 'pod-a',
+          pairedNodeUrl: `http://127.0.0.1:${deadPort}`,
+          config: {},
+        }),
+      );
+
+      const interceptor = new SessionProxyInterceptor(
+        { getAllAndOverride: jest.fn().mockReturnValue(true) } as never,
+        nodeB.sessions,
+        nodeB.ownership,
+        makeConfig({ 'session.proxyTimeoutMs': 5000, 'session.proxySecret': '', 'database.type': 'sqlite' }),
+        nodeB.factory as never,
+      );
+
+      const runWithHandler = async (
+        method: string,
+        originalUrl: string,
+        handler: () => Promise<unknown>,
+      ): Promise<unknown> => {
+        const res = {
+          status: jest.fn().mockReturnThis(),
+          setHeader: jest.fn(),
+          send: jest.fn(),
+          end: jest.fn(),
+          json: jest.fn(),
+        };
+        const context = {
+          getType: () => 'http',
+          getHandler: () => undefined,
+          getClass: () => undefined,
+          switchToHttp: () => ({
+            getRequest: () => ({
+              headers: { 'x-api-key': 'k', 'content-type': 'application/json' },
+              params: { sessionId: SID },
+              method,
+              originalUrl,
+              body: {},
+            }),
+            getResponse: () => res,
+          }),
+        } as unknown as ExecutionContext;
+        const obs = await interceptor.intercept(context, {
+          handle: () =>
+            new Observable(sub => {
+              handler().then(
+                v => {
+                  sub.next(v);
+                  sub.complete();
+                },
+                e => sub.error(e),
+              );
+            }),
+        });
+        return lastValueFrom(obs, { defaultValue: undefined });
+      };
+
+      await expect(
+        runWithHandler('DELETE', `/api/sessions/${SID}`, () => nodeB.service.delete(SID)),
+      ).rejects.toMatchObject({ status: 503 });
+      expect(await nodeB.sessions.findOneBy({ id: SID })).not.toBeNull();
+
+      await expect(
+        runWithHandler('POST', `/api/sessions/${SID}/start?relink=true`, () =>
+          nodeB.service.start(SID, { explicit: true, relink: true }),
+        ),
+      ).resolves.toMatchObject({ id: SID });
+
+      await expect(
+        runWithHandler('DELETE', `/api/sessions/${SID}`, () => nodeB.service.delete(SID)),
+      ).resolves.toBeUndefined();
+      expect(await nodeB.sessions.findOneBy({ id: SID })).toBeNull();
+      expect(nodeB.factory.purgeSessionData).toHaveBeenCalledWith(SID, 'gone-pod-session');
+    });
+
+    it('rewrites pairedNodeUrl of this node rows at boot and logs session_proxy_secret_missing when secret is unset', async () => {
+      const OTHER_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+      const nodeA = buildNode({
+        nodeId: 'pod-a',
+        nodeUrl: 'http://pod-a:2785',
+        hasCreds: () => false,
+      });
+      await nodeA.sessions.save([
+        nodeA.sessions.create({
+          id: SID,
+          name: 'own-row',
+          status: SessionStatus.DISCONNECTED,
+          phone: '628111',
+          pairedNodeId: 'pod-a',
+          pairedNodeUrl: 'http://old:2785',
+          config: {},
+        }),
+        nodeA.sessions.create({
+          id: OTHER_ID,
+          name: 'peer-row',
+          status: SessionStatus.DISCONNECTED,
+          phone: '628222',
+          pairedNodeId: 'pod-c',
+          pairedNodeUrl: 'http://pod-c:2785/',
+          config: {},
+        }),
+      ]);
+      const warn = jest
+        .spyOn((nodeA.service as unknown as { logger: { warn: jest.Mock } }).logger, 'warn')
+        .mockImplementation(() => undefined);
+
+      await nodeA.service.onModuleInit();
+
+      expect((await nodeA.sessions.findOneByOrFail({ id: SID })).pairedNodeUrl).toBe('http://pod-a:2785/');
+      expect((await nodeA.sessions.findOneByOrFail({ id: OTHER_ID })).pairedNodeUrl).toBe('http://pod-c:2785/');
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('without checking which server answers there'),
+        expect.objectContaining({ action: 'session_proxy_secret_missing', nodeId: 'pod-a' }),
+      );
+
+      // Unrouted node does not rewrite rows or emit the proxy secret warning.
+      const unrouted = buildNode({ nodeId: 'pod-c', nodeUrl: '', hasCreds: () => false });
+      const unroutedWarn = jest
+        .spyOn((unrouted.service as unknown as { logger: { warn: jest.Mock } }).logger, 'warn')
+        .mockImplementation(() => undefined);
+      await unrouted.service.onModuleInit();
+      expect((await unrouted.sessions.findOneByOrFail({ id: OTHER_ID })).pairedNodeUrl).toBe('http://pod-c:2785/');
+      expect(unroutedWarn).not.toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ action: 'session_proxy_secret_missing' }),
+      );
+    });
+
+    it('deletes locally on a shared volume when the paired node is down and local credentials match, and refuses 503 when unknown', async () => {
+      const deadPort = await closedPort();
+      const connectedAt = new Date('2026-12-16T10:00:00.000Z');
+      const current = makeInterceptor(
+        {
+          id: SID,
+          pairedNodeId: 'pod-a',
+          pairedNodeUrl: `http://127.0.0.1:${deadPort}`,
+          pairedCredential: 'fp-shared',
+          pairedCredentialAt: connectedAt,
+          connectedAt,
+        },
+        {
+          hasAuthCredentials: () => true,
+          credentialFingerprint: () => 'fp-shared',
+        },
+      );
+      const resCurrent = await run(current.interceptor, { method: 'DELETE', originalUrl: `/api/sessions/${SID}` });
+      expect(resCurrent.value).toBe('local');
+      expect(resCurrent.handle).toHaveBeenCalledTimes(1);
+
+      const unknown = makeInterceptor(
+        {
+          id: SID,
+          pairedNodeId: 'pod-a',
+          pairedNodeUrl: `http://127.0.0.1:${deadPort}`,
+          pairedCredential: null,
+          pairedCredentialAt: null,
+          connectedAt,
+        },
+        {
+          hasAuthCredentials: () => true,
+          credentialFingerprint: () => 'fp-shared',
+        },
+      );
+      await expect(
+        run(unknown.interceptor, { method: 'DELETE', originalUrl: `/api/sessions/${SID}` }),
+      ).rejects.toMatchObject({ status: 503 });
+    });
+
+    it('purges local auth directories only after a forwarded session DELETE succeeds and the row is gone', async () => {
+      const peer = await startPeer();
+      try {
+        const deleted = makeInterceptor(
+          { id: SID, pairedNodeId: 'pod-a', pairedNodeUrl: peer.url },
+          { sessionExists: false },
+        );
+        await run(deleted.interceptor, { method: 'DELETE', originalUrl: `/api/sessions/${SID}` });
+        expect(deleted.engineFactory.purgeSessionData).toHaveBeenCalledTimes(1);
+        expect(deleted.engineFactory.purgeSessionData).toHaveBeenCalledWith(SID);
+
+        const stillThere = makeInterceptor(
+          { id: SID, pairedNodeId: 'pod-a', pairedNodeUrl: peer.url },
+          { sessionExists: true },
+        );
+        await run(stillThere.interceptor, { method: 'DELETE', originalUrl: `/api/sessions/${SID}` });
+        expect(stillThere.engineFactory.purgeSessionData).not.toHaveBeenCalled();
+
+        const subResource = makeInterceptor(null, {
+          liveOwner: {
+            id: SID,
+            nodeId: 'pod-a',
+            nodeUrl: peer.url,
+            leaseExpiresAt: new Date(Date.now() + 60_000),
+          },
+          sessionExists: false,
+        });
+        await run(subResource.interceptor, { method: 'DELETE', originalUrl: `/api/sessions/${SID}/labels/l1` });
+        expect(subResource.engineFactory.purgeSessionData).not.toHaveBeenCalled();
+      } finally {
+        await peer.close();
+      }
+    });
+  });
+
+  describe('superseded credential guard and fingerprint checks', () => {
+    it('refuses a credential set a later pairing superseded on explicit start, takeover sweep, and boot auto-start', async () => {
+      const connectedAt = new Date('2026-12-16T10:00:00.000Z');
+      const nodeA = buildNode({
+        nodeId: 'pod-a',
+        nodeUrl: 'http://pod-a:2785',
+        hasCreds: () => true,
+        credentialFingerprint: () => 'fp-old',
+        autoStart: true,
+      });
+      await nodeA.sessions.save(
+        nodeA.sessions.create({
+          id: SID,
+          name: 'superseded-session',
+          status: SessionStatus.READY,
+          phone: '628111',
+          connectedAt,
+          nodeId: 'pod-b',
+          nodeUrl: 'http://pod-b:2785',
+          leaseExpiresAt: new Date(Date.now() - 5 * 60_000),
+          pairedNodeId: 'pod-b',
+          pairedNodeUrl: 'http://pod-b:2785',
+          pairedCredential: 'fp-new',
+          pairedCredentialAt: connectedAt,
+          config: {},
+        } as Partial<Session>),
+      );
+
+      await expect(nodeA.service.start(SID, { explicit: true })).rejects.toMatchObject({
+        status: 409,
+        response: expect.objectContaining({
+          code: 'SESSION_CREDENTIALS_SUPERSEDED',
+          pairedNodeId: 'pod-b',
+        }) as unknown,
+      });
+      expect(nodeA.factory.create).not.toHaveBeenCalled();
+      expect(nodeA.ownership.owns(SID)).toBe(false);
+      expect((await nodeA.sessions.findOneByOrFail({ id: SID })).nodeId).toBe('pod-b');
+
+      const takeoverWarn = jest.spyOn((nodeA.takeover as unknown as { logger: { warn: jest.Mock } }).logger, 'warn');
+      await nodeA.takeover.sweep();
+      await nodeA.takeover.sweep();
+      expect(nodeA.factory.create).not.toHaveBeenCalled();
+      const supersededWarns = takeoverWarn.mock.calls.filter(
+        ([, meta]) => (meta as { action?: string } | undefined)?.action === 'credentials_superseded',
+      );
+      expect(supersededWarns).toHaveLength(1);
+
+      const autoWarn = jest.spyOn((nodeA.service as unknown as { logger: { warn: jest.Mock } }).logger, 'warn');
+      await (nodeA.service as unknown as { autoStartSessions(): Promise<void> }).autoStartSessions();
+      expect(nodeA.factory.create).not.toHaveBeenCalled();
+      expect(autoWarn).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ action: 'auto_start_skipped_credentials_superseded', sessionId: SID }),
+      );
+    });
+
+    it('refuses an empty or absent whatsapp-web.js marker against a trusted record as superseded', async () => {
+      const connectedAt = new Date('2026-12-16T10:00:00.000Z');
+      const nodeA = buildNode({
+        nodeId: 'pod-a',
+        nodeUrl: 'http://pod-a:2785',
+        hasCreds: () => true,
+        credentialFingerprint: () => '',
+        autoStart: true,
+      });
+      await nodeA.sessions.save(
+        nodeA.sessions.create({
+          id: SID,
+          name: 'empty-marker-trusted',
+          status: SessionStatus.READY,
+          phone: '628111',
+          connectedAt,
+          nodeId: 'pod-b',
+          nodeUrl: 'http://pod-b:2785',
+          leaseExpiresAt: new Date(Date.now() - 5 * 60_000),
+          pairedNodeId: 'pod-b',
+          pairedNodeUrl: 'http://pod-b:2785',
+          pairedCredential: 'fp-new',
+          pairedCredentialAt: connectedAt,
+          config: {},
+        } as Partial<Session>),
+      );
+
+      await expect(nodeA.service.start(SID, { explicit: true })).rejects.toMatchObject({
+        status: 409,
+        response: expect.objectContaining({ code: 'SESSION_CREDENTIALS_SUPERSEDED' }) as unknown,
+      });
+      await nodeA.takeover.sweep();
+      expect(nodeA.factory.create).not.toHaveBeenCalled();
+    });
+
+    it('admits a session whose record an older release made stale or whose local fingerprint is unreadable, and admits an empty marker against an untrusted record', async () => {
+      const connectedAt = new Date('2026-12-16T10:00:00.000Z');
+      const stalePairedAt = new Date(connectedAt.getTime() - 1000);
+      const nodeA = buildNode({
+        nodeId: 'pod-a',
+        nodeUrl: 'http://pod-a:2785',
+        hasCreds: () => true,
+        credentialFingerprint: () => 'fp-other',
+        autoStart: true,
+      });
+      await nodeA.sessions.save(
+        nodeA.sessions.create({
+          id: SID,
+          name: 'stale-record',
+          status: SessionStatus.READY,
+          phone: '628111',
+          connectedAt,
+          nodeId: 'pod-b',
+          leaseExpiresAt: new Date(Date.now() - 10_000),
+          pairedNodeId: 'pod-b',
+          pairedNodeUrl: 'http://pod-b:2785',
+          pairedCredential: 'fp-new',
+          pairedCredentialAt: stalePairedAt,
+          config: {},
+        } as Partial<Session>),
+      );
+      await nodeA.takeover.sweep();
+      expect(nodeA.factory.create).toHaveBeenCalledTimes(1);
+
+      const SID2 = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+      const nodeEmptyUntrusted = buildNode({
+        nodeId: 'pod-c',
+        nodeUrl: 'http://pod-c:2785',
+        hasCreds: () => true,
+        credentialFingerprint: () => '',
+        autoStart: true,
+      });
+      await nodeEmptyUntrusted.sessions.save(
+        nodeEmptyUntrusted.sessions.create({
+          id: SID2,
+          name: 'empty-marker-untrusted',
+          status: SessionStatus.DISCONNECTED,
+          phone: '628111',
+          connectedAt,
+          pairedNodeId: 'pod-b',
+          pairedNodeUrl: 'http://pod-b:2785',
+          pairedCredential: 'fp-new',
+          pairedCredentialAt: stalePairedAt,
+          config: {},
+        } as Partial<Session>),
+      );
+      await expect(nodeEmptyUntrusted.service.start(SID2, { explicit: true })).resolves.toMatchObject({ id: SID2 });
+
+      const SID3 = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+      const nodeUnreadable = buildNode({
+        nodeId: 'pod-d',
+        nodeUrl: 'http://pod-d:2785',
+        hasCreds: () => true,
+        credentialFingerprint: () => null,
+      });
+      await nodeUnreadable.sessions.save(
+        nodeUnreadable.sessions.create({
+          id: SID3,
+          name: 'unreadable-trusted',
+          status: SessionStatus.DISCONNECTED,
+          phone: '628111',
+          connectedAt,
+          pairedNodeId: 'pod-b',
+          pairedNodeUrl: 'http://pod-b:2785',
+          pairedCredential: 'fp-new',
+          pairedCredentialAt: connectedAt,
+          config: {},
+        } as Partial<Session>),
+      );
+      await expect(nodeUnreadable.service.start(SID3, { explicit: true })).resolves.toMatchObject({ id: SID3 });
+    });
+
+    it('records pairedCredential and pairedCredentialAt on READY and clears them on logout, unlink, and relink', async () => {
+      const nodeA = buildNode({
+        nodeId: 'pod-a',
+        nodeUrl: 'http://pod-a:2785',
+        hasCreds: () => true,
+        credentialFingerprint: () => 'a'.repeat(64),
+      });
+      await nodeA.sessions.save(
+        nodeA.sessions.create({
+          id: SID,
+          name: 'fp-lifecycle',
+          status: SessionStatus.CREATED,
+          phone: null,
+          config: {},
+        }),
+      );
+
+      await nodeA.service.start(SID, { explicit: true });
+      nodeA.callbacks()?.onReady?.('628111', 'Alice');
+      await waitUntil(async () => {
+        const r = (await nodeA.sessions.findOneByOrFail({ id: SID })) as Session & {
+          pairedCredential?: string | null;
+        };
+        return r.pairedCredential === 'a'.repeat(64);
+      });
+      const readyRow = (await nodeA.sessions.findOneByOrFail({ id: SID })) as Session & {
+        pairedCredential?: string | null;
+        pairedCredentialAt?: Date | null;
+      };
+      expect(readyRow.pairedCredential).toBe('a'.repeat(64));
+      expect(readyRow.pairedCredentialAt).toBeInstanceOf(Date);
+      expect(readyRow.pairedCredentialAt?.getTime()).toBe(readyRow.connectedAt?.getTime());
+
+      await nodeA.service.logout(SID);
+      const afterLogout = (await nodeA.sessions.findOneByOrFail({ id: SID })) as Session & {
+        pairedCredential?: string | null;
+        pairedCredentialAt?: Date | null;
+      };
+      expect(afterLogout.pairedCredential).toBeNull();
+      expect(afterLogout.pairedCredentialAt).toBeNull();
+
+      // Re-pair then unlink from WhatsApp (LOGOUT disconnect) clears pairedCredential and pairedCredentialAt.
+      await nodeA.service.start(SID, { explicit: true });
+      nodeA.callbacks()?.onReady?.('628111', 'Alice');
+      await waitUntil(
+        async () => (await nodeA.sessions.findOneByOrFail({ id: SID })).pairedCredential === 'a'.repeat(64),
+      );
+      nodeA.callbacks()?.onDisconnected?.('LOGOUT');
+      await waitUntil(async () => (await nodeA.sessions.findOneByOrFail({ id: SID })).pairedCredential === null);
+      expect(await nodeA.sessions.findOneByOrFail({ id: SID })).toMatchObject({
+        pairedCredential: null,
+        pairedCredentialAt: null,
+      });
+    });
+
+    it('answers 421 on a hop-marked paired request when local credentials are superseded even if NODE_URL matches', async () => {
+      const connectedAt = new Date('2026-12-16T10:00:00.000Z');
+      const { interceptor, handle } = (() => {
+        const ownership = {
+          nodeId: 'pod-1',
+          nodeUrl: 'http://svc:2785',
+          findLiveOwner: jest.fn().mockResolvedValue(null),
+          findPairedNode: jest.fn().mockResolvedValue({
+            id: SID,
+            pairedNodeId: 'pod-0',
+            pairedNodeUrl: 'http://svc:2785',
+            pairedCredential: 'fp-new',
+            pairedCredentialAt: connectedAt,
+            connectedAt,
+          }),
+        };
+        const config = makeConfig({
+          'session.proxyTimeoutMs': 5000,
+          'session.proxySecret': '',
+          'database.type': 'sqlite',
+        });
+        const engineFactory = {
+          hasAuthCredentials: jest.fn().mockReturnValue(true),
+          credentialFingerprint: jest.fn().mockReturnValue('fp-old'),
+        };
+        const instance = new SessionProxyInterceptor(
+          { getAllAndOverride: jest.fn().mockReturnValue(true) } as never,
+          {} as never,
+          ownership as never,
+          config,
+          engineFactory as never,
+        );
+        const h = jest.fn(() => of('local'));
+        return { interceptor: instance, handle: h };
+      })();
+
+      const context = {
+        getType: () => 'http',
+        getHandler: () => undefined,
+        getClass: () => undefined,
+        switchToHttp: () => ({
+          getRequest: () => ({
+            headers: { 'x-api-key': 'k', [FORWARDED_HEADER]: 'pod-0' },
+            params: { sessionId: SID },
+            method: 'POST',
+            originalUrl: `/api/sessions/${SID}/start`,
+            body: {},
+          }),
+          getResponse: () => ({ status: jest.fn().mockReturnThis(), setHeader: jest.fn(), json: jest.fn() }),
+        }),
+      } as unknown as ExecutionContext;
+
+      await expect(interceptor.intercept(context, { handle })).rejects.toMatchObject({ status: 421 });
+      expect(handle).not.toHaveBeenCalled();
     });
   });
 });

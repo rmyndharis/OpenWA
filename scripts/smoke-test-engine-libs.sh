@@ -11,7 +11,8 @@
 # as the openwa user with the directories the entrypoint prepares.
 #
 # Two more checks close the script: the image carries no TypeScript toolchain, and the migration CLI
-# the runbooks drive still runs without one.
+# the runbooks drive still runs without one. On linux/arm64, it also verifies that Debian's chromium
+# major matches Dockerfile's EXPECTED_ARM64_CHROMIUM_MAJOR pin.
 set -e
 
 IMAGE="${OPENWA_SMOKE_IMAGE:?set OPENWA_SMOKE_IMAGE to the image under test}"
@@ -150,6 +151,17 @@ if ! printf '%s\n' "$MIGRATIONS" | grep -q '\[ \] '; then
   exit 1
 fi
 echo "PASS: the migration CLI lists the compiled migrations without ts-node or npm"
+
+if [ "${OPENWA_SMOKE_PLATFORM:-$NATIVE}" = linux/arm64 ]; then
+  echo "==> [$LABEL] Checking arm64 chromium major against Dockerfile pin..."
+  PINNED=$(sed -n 's/^ARG EXPECTED_ARM64_CHROMIUM_MAJOR=\([0-9][0-9]*\)$/\1/p' "$(dirname "$0")/../Dockerfile")
+  ACTUAL=$(docker run --rm "$@" "$IMAGE" dpkg-query -W -f='${Version}' chromium | sed -E 's/^[0-9]+://; s/\..*//')
+  if [ -z "$PINNED" ] || [ "$ACTUAL" != "$PINNED" ]; then
+    echo "FAIL: [$LABEL] chromium major is '${ACTUAL:-unknown}', the Dockerfile pins '${PINNED:-none}': bump EXPECTED_ARM64_CHROMIUM_MAJOR with a CHANGELOG upgrade note" >&2
+    exit 1
+  fi
+  echo "PASS: [$LABEL] chromium major $ACTUAL matches the Dockerfile pin"
+fi
 
 echo ""
 echo "Engine library smoke passed on $LABEL"

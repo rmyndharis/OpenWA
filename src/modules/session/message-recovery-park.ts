@@ -14,6 +14,7 @@ import { LoggerService } from '../../common/services/logger.service';
 import { isUniqueViolation } from '../../common/utils/db-errors';
 import { ackStatusTransitionFrom } from '../message/message-status.util';
 import { handsBackInbound } from '../../engine/interfaces/inbound-redelivery';
+import { userPart } from '../../engine/identity/wa-id';
 import { IncomingMessage, IWhatsAppEngine } from '../../engine/interfaces/whatsapp-engine.interface';
 import {
   ParkedChange,
@@ -98,7 +99,11 @@ export class MessageRecoveryPark {
 
   private readonly parkSteps: ParkedChangeSteps = {
     outbox: change => this.parkedOutboxSteps(change),
-    pending: change => this.rowPending(change.sessionId, change.waMessageId),
+    pending: change =>
+      this.rowPending(change.sessionId, change.waMessageId) ||
+      (change.deferred === true &&
+        !nodeOwnsSession(this.ownership, change.sessionId) &&
+        Boolean(this.ownership?.mayHoldUnderPreviousId?.(change.sessionId))),
     apply: change =>
       this.onChain(change.sessionId, change.waMessageId, async () => {
         // Right after a restart (especially with AUTO_START_SESSIONS=false) or after a voluntary
@@ -109,12 +114,16 @@ export class MessageRecoveryPark {
         const owned = nodeOwnsSession(this.ownership, change.sessionId)
           ? true
           : await nodeOwnsOrUncontested(this.ownership, change.sessionId);
+        const later = !owned && change.restored && Boolean(this.ownership?.mayHoldUnderPreviousId?.(change.sessionId));
+        if (later) change.deferred = true;
+        else delete change.deferred;
         return this.runSlots(change.sessionId, change.waMessageId, change.slots, {
           // One the journal restored announces its row whether or not the engine runs yet: the one it came from is
           // gone, and the plugins it reaches are back before it is tried.
           announce:
             change.restored || (change.engine !== undefined && this.engines.isLive(change.sessionId, change.engine)),
           owned,
+          later,
         });
       }).finally(() => this.holdCopies(change.sessionId, change.waMessageId)),
     released: (change, reason) => this.releaseParked(change, reason),
@@ -165,7 +174,12 @@ export class MessageRecoveryPark {
       // Kept until the session's engine runs here again (after a restart, or a reconnect), and behind an older change of
       // the same message still kept (one that failed for a reason of its own), so they land in the order they came in.
       if (!engine || !handsBackInbound(engine) || this.keptBefore(kept)) return false;
-      if (kept.kind === 'message') return engine.redeliverInbound(kept.raw);
+      if (kept.kind === 'message') {
+        const now = userPart(engine.getPhoneNumber?.() ?? '');
+        // Kept for the account that received it: held while the session runs another number, until its age bound.
+        if (kept.account && now && now !== kept.account) return false;
+        return engine.redeliverInbound(kept.raw);
+      }
       // A change of a copy comes after the copy and the older changes kept of it (keptBefore), so a delete wins over an
       // edit in either order: an edit finds nothing to set in a blank copy.
       if (kept.kind !== 'copy') return engine.restoreStoredChange(kept.raw);
@@ -256,11 +270,13 @@ export class MessageRecoveryPark {
       decode: (key, value) => {
         const inbound = restoredKeptInbound(value);
         if (inbound) {
-          const { sessionId, messageId, raw, kind, targetId, since } = inbound;
+          const { sessionId, messageId, raw, kind, targetId, since, account, keptAtTeardown } = inbound;
           // Before any read of the stores: what the last process hid of an unlinked account stays hidden here.
           if (kind === 'wipe') this.hideUnlinked(sessionId, raw);
           const record = new KeptInbound(key, sessionId, messageId, raw, kind, targetId, since, this.inboundSteps);
           record.restored = true;
+          if (account) record.account = account;
+          if (keptAtTeardown) record.keptAtTeardown = true;
           return record;
         }
         const restored = restoredReceivedRow(value);
@@ -303,11 +319,14 @@ export class MessageRecoveryPark {
 
   /**
    * Keep a message the engine could not read because a stored message it needs could not be read (the database
-   * failing), to hand it back to the engine once the database answers (see KeptInbound).
+   * failing), or a message cut short by a teardown, to hand it back to the engine once ready (see KeptInbound).
    */
-  keepUnreadInbound(sessionId: string, kept: { messageId: string; raw: string; targetId?: string }): void {
+  keepUnreadInbound(
+    sessionId: string,
+    kept: { messageId: string; raw: string; targetId?: string; account?: string; teardown?: true },
+  ): void {
     const key = keptInboundKey(sessionId, kept.messageId, 'message');
-    this.keepInbound(key, sessionId, kept.messageId, kept.raw, 'message', kept.targetId);
+    this.keepInbound(key, sessionId, kept.messageId, kept.raw, 'message', kept.targetId, kept.account, kept.teardown);
   }
 
   /** Keep a batch of history messages the database refused, to store it once it answers (see KeptHistory). */
@@ -398,11 +417,13 @@ export class MessageRecoveryPark {
     raw: string,
     kind: KeptInboundKind,
     targetId: string | undefined,
+    account?: string,
+    keptAtTeardown?: boolean,
   ): void {
-    this.recovery.park(
-      key,
-      new KeptInbound(key, sessionId, messageId, raw, kind, targetId, Date.now(), this.inboundSteps),
-    );
+    const record = new KeptInbound(key, sessionId, messageId, raw, kind, targetId, Date.now(), this.inboundSteps);
+    if (account) record.account = account;
+    if (keptAtTeardown) record.keptAtTeardown = true;
+    this.recovery.park(key, record);
   }
 
   /**
@@ -879,13 +900,13 @@ export class MessageRecoveryPark {
     sessionId: string,
     waMessageId: string,
     slots: ChangeSlots,
-    opts: { announce: boolean; owned: boolean },
+    opts: { announce: boolean; owned: boolean; later?: boolean },
   ): Promise<void> {
     if (slots.revoke) {
       await this.runtime.applyRevoke(sessionId, waMessageId, slots.revoke, opts.announce);
       delete slots.revoke;
     }
-    if (!opts.owned && (slots.edit || slots.reactions?.size)) {
+    if (!opts.owned && !opts.later && (slots.edit || slots.reactions?.size)) {
       this.logger.error('A kept change of a session this node no longer owns is dropped', undefined, {
         sessionId,
         messageId: waMessageId,
@@ -896,12 +917,12 @@ export class MessageRecoveryPark {
       delete slots.edit;
       delete slots.reactions;
     }
-    if (slots.edit) {
+    if (opts.owned && slots.edit) {
       await this.runtime.writeEdit(sessionId, waMessageId, slots.edit, opts.announce);
       delete slots.edit;
     }
     // One write for the reactions judged alike (those held for a message in flight are), one per judgement else.
-    while (slots.reactions?.size) {
+    while (opts.owned && slots.reactions?.size) {
       const [, first] = slots.reactions.entries().next().value!;
       const alike = [...slots.reactions].filter(
         ([, r]) => r.judge.chatId === first.judge.chatId && r.own?.rowId === first.own?.rowId,

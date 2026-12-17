@@ -16,6 +16,7 @@ import * as path from 'node:path';
 import { createRequire } from 'node:module';
 import {
   FakeChatStateStore,
+  deliverTogether,
   lib,
   memoryMessageStore,
   quiet,
@@ -446,4 +447,85 @@ test('buffered offline messages survive a transient close through real makeWASoc
   assert.equal(createdSock.ev.isBuffering(), false);
   assert.equal(delivered[0].id, 'OFFLINE-TRANSIENT-CLOSE-1');
   assert.equal(delivered[0].body, 'survived transient drop');
+});
+
+test('a message buffered when the session stops is kept, and the next engine delivers it', async t => {
+  const kept = [];
+  const delivered = [];
+  const messageStore = memoryMessageStore();
+  const { adapter, sock } = await startSession(t, {
+    messageStore,
+    callbacks: {
+      onInboundUnreadable: entry => kept.push(entry),
+      onMessage: msg => delivered.push(msg),
+    },
+  });
+
+  await deliverTogether(
+    sock,
+    [wireMessage({ id: 'OFFLINE-STOP-1', at: 1_700_000_000, message: { conversation: 'kept across a stop' } })],
+    { flush: false },
+  );
+  assert.equal(sock.ev.isBuffering(), true);
+  assert.equal(delivered.length, 0);
+
+  await adapter.disconnect();
+  sock.ev.destroy();
+
+  assert.deepEqual(
+    kept.map(k => k.messageId),
+    ['OFFLINE-STOP-1'],
+  );
+  assert.equal(kept[0].targetId, 'OFFLINE-STOP-1');
+  assert.equal(kept[0].teardown, true);
+  assert.equal(kept[0].account, '6280000000000');
+  assert.equal(delivered.length, 0);
+  assert.equal(messageStore.rows.has('OFFLINE-STOP-1'), false);
+
+  const delivered2 = [];
+  const second = await startSession(t, {
+    messageStore,
+    callbacks: { onMessage: msg => delivered2.push(msg) },
+  });
+  assert.equal(await second.adapter.redeliverInbound(kept[0].raw), true);
+  assert.equal(delivered2.length, 1);
+  assert.equal(delivered2[0].id, 'OFFLINE-STOP-1');
+  assert.equal(delivered2[0].body, 'kept across a stop');
+});
+
+test('a message buffered when the connection is replaced (440) is kept', async t => {
+  const kept = [];
+  const delivered = [];
+  const messageStore = memoryMessageStore();
+  const { adapter, sock } = await startSession(t, {
+    messageStore,
+    callbacks: {
+      onInboundUnreadable: entry => kept.push(entry),
+      onMessage: msg => delivered.push(msg),
+    },
+  });
+
+  await deliverTogether(
+    sock,
+    [wireMessage({ id: 'OFFLINE-440-1', at: 1_700_000_000, message: { conversation: 'kept across 440' } })],
+    { flush: false },
+  );
+  assert.equal(sock.ev.isBuffering(), true);
+  assert.equal(delivered.length, 0);
+
+  sock.ev.emit('connection.update', {
+    connection: 'close',
+    lastDisconnect: { error: { output: { statusCode: 440 } } },
+  });
+  sock.ev.destroy();
+
+  assert.equal(adapter.getStatus(), 'failed');
+  await until(() => kept.length >= 1, 'kept message after 440');
+  await settled();
+  assert.deepEqual(
+    kept.map(k => k.messageId),
+    ['OFFLINE-440-1'],
+  );
+  assert.equal(kept[0].teardown, true);
+  assert.equal(delivered.length, 0);
 });

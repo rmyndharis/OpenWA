@@ -77,7 +77,9 @@ func (s *SessionsService) Create(ctx context.Context, body CreateSessionRequest)
 	return &out, nil
 }
 
-// Delete removes a session.
+// Delete removes a session. Returns an HTTP 503 error, deleting nothing, while the node
+// that holds the session's stored credentials cannot be reached; retry later, or start the
+// session with Relink: Ptr(true), then delete it.
 func (s *SessionsService) Delete(ctx context.Context, sessionID string) error {
 	return s.client.do(ctx, "DELETE", "/api/sessions/"+pathEscape(sessionID), nil, nil, nil)
 }

@@ -92,6 +92,8 @@ describe('export redaction', () => {
           nodeUrl: 'http://10.0.0.5:2785',
           pairedNodeId: 'pod-a',
           pairedNodeUrl: 'http://10.0.0.5:2785',
+          pairedCredential: 'a'.repeat(64),
+          pairedCredentialAt: '2026-08-06T10:00:00.000Z',
         } as unknown as SessionRow,
       ]);
 
@@ -101,6 +103,8 @@ describe('export redaction', () => {
       expect(row).not.toHaveProperty('nodeUrl');
       expect(row).not.toHaveProperty('pairedNodeId');
       expect(row).not.toHaveProperty('pairedNodeUrl');
+      expect(row).not.toHaveProperty('pairedCredential');
+      expect(row).not.toHaveProperty('pairedCredentialAt');
       expect(row.id).toBe('s1');
       expect(row.proxyUrl).toBe('http://proxy.example.com:8080');
     });

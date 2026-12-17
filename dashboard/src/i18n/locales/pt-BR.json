@@ -3,7 +3,8 @@
     "connectionLost": {
       "title": "Conexão com o servidor perdida",
       "message": "Não foi possível acessar o servidor backend. Verifique se o servidor está em execução."
-    }
+    },
+    "requestTimeout": "O gateway não respondeu a tempo. Uma alteração pode ter sido aplicada mesmo assim: verifique antes de tentar novamente."
   },
   "common": {
     "appName": "OpenWA",
@@ -168,6 +169,7 @@
       "itemCount_many": "{{count}} atualizações",
       "empty": "Nenhum contato tem um status ativo.",
       "loadError": "Falha ao carregar os status.",
+      "readBlocked": "Esta chave não pode ler status. Ela ainda pode publicar um.",
       "mediaUnavailable": "Mídia indisponível",
       "compose": "Publicar um status",
       "composeText": "Texto",
@@ -193,6 +195,7 @@
       "post": "Publicar",
       "posted": "Status publicado",
       "postFailed": "Não foi possível publicar o status",
+      "postUncertain": "O status pode ter sido publicado. Verifique seu status antes de publicar novamente.",
       "imageFile": "Imagem do status",
       "manualRecipientPlaceholder": "Número de telefone ou JID (ex. +628123456789)",
       "manualRecipientsEmpty": "Adicione pelo menos um número de telefone ou JID.",
@@ -279,6 +282,7 @@
       "create": "Criar grupo",
       "created": "Grupo \"{{name}}\" criado",
       "createFailed": "Não foi possível criar o grupo",
+      "createUncertain": "O grupo pode ter sido criado. Verifique suas conversas antes de tentar novamente.",
       "removeParticipant": "Remover {{name}}"
     },
     "sessionPicker": {
@@ -628,8 +632,8 @@
     },
     "relink": {
       "title": "Revincular sessão neste nó",
-      "message": "As credenciais salvas da sessão <strong>\"{{name}}\"</strong> estão em outro nó.",
-      "warning": "Revincular inicia um novo pareamento neste nó e exige escanear um novo código QR ou informar um código de pareamento.",
+      "message": "Este nó não tem credenciais salvas utilizáveis para a sessão <strong>\"{{name}}\"</strong>. Elas podem estar em outro nó.",
+      "warning": "Revincular inicia um novo pareamento neste nó com um novo código QR ou código de pareamento. As credenciais salvas em outro nó não são removidas lá, e o dispositivo conectado a partir de lá permanece no telefone até você removê-lo em Dispositivos conectados.",
       "confirm": "Revincular sessão"
     },
     "restriction": {
@@ -1355,7 +1359,8 @@
       "importConfirm": "A importação IRÁ SUBSTITUIR todos os dados atuais pelo backup ({{rows}} linhas). Isso não pode ser desfeito. Continuar?",
       "invalidFile": "Esse arquivo não é um backup de dados válido do OpenWA.",
       "importTooLarge": "O backup excede o limite da requisição. Aumente BODY_SIZE_LIMIT no servidor e tente novamente.",
-      "importStopped": "O servidor parou durante a importação e a desfez, então seus dados não mudaram. Importe o mesmo arquivo novamente quando o servidor voltar."
+      "importStopped": "O servidor parou durante a importação e a desfez, então seus dados não mudaram. Importe o mesmo arquivo novamente quando o servidor voltar.",
+      "importUnknown": "Resultado da importação desconhecido"
     },
     "statusLoadError": "Não foi possível carregar o status atual da infraestrutura. Atualize para tentar novamente.",
     "configLoadError": "Não foi possível carregar a configuração salva, então ela não pode ser editada aqui. Atualize para tentar novamente."

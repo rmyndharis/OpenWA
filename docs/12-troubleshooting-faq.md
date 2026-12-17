@@ -1605,6 +1605,8 @@ server {
 }
 ```
 
+An import whose restore runs longer than `proxy_read_timeout` is answered `504` by nginx while the restore keeps running on the gateway, so raise `proxy_read_timeout` (for example to `3600`) for a large restore.
+
 **Then set `TRUSTED_PROXIES` in your `.env`.** With it empty, OpenWA correctly refuses to trust the
 spoofable `X-Forwarded-For` header, which has a side effect worth knowing: every client appears as
 the proxy's address, so ALL traffic shares one rate-limit bucket (a single abuser rate-limits

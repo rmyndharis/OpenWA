@@ -1430,17 +1430,26 @@ adapter boundary — none silently stubs.
   counterpart: the page keeps the member list itself.
 - **Baileys auth-store message secrets, event-buffer flush, and confirmed-only LID routing.**
   Message secrets (`message-secret` auth keys) are consolidated into a single bounded
-  `message-secrets.json` per session (default 10,000-entry LRU / 30-day TTL with coalesced debounced
-  atomic writes flushed on close/drain); on startup, any legacy `message-secret-*.json` files are
-  migrated into the consolidated file and unlinked after it is written safely. On transient
+  `message-secrets.json` per session (default 10,000-entry LRU / 30-day TTL), rewritten at most
+  every 15 minutes and on stop, drain and the next connect; on startup, any legacy
+  `message-secret-*.json` files are migrated into it and unlinked after it is written safely, a
+  volume that refuses those writes no longer fails the connect, and a file that cannot be read at
+  connect is left for the next connect to read. On transient
   connection closes (excluding intentional close and terminal `401`/`440`/`403`), the adapter
   flushes `sock.ev` before leaving `READY` so buffered offline catch-up messages are not dropped
-  when `ev.destroy()` runs. Chat-state routing and deletion marks resolve `@lid` to phone only
+  when `ev.destroy()` runs; on a stop, a shutdown, a handover, a terminal `440`/`403` and a logout
+  WhatsApp did not acknowledge it flushes before its teardown, and every received message, edit,
+  reaction and vote the teardown cuts short (not a buffered history sync, which the history path
+  drops on the fence), buffered or still being processed, is kept in the recovery journal and read
+  by the session's next engine once it is `READY` (up to seven days, within the receive lane's
+  bounds); a `401` or a completed logout keeps nothing. Chat-state routing and deletion marks resolve `@lid` to phone only
   through confirmed/reported mappings (`resolveConfirmedPhone`), keeping unreported display-only
   pairs strictly for display.
 - **whatsapp-web.js group filtering, inbound media bounds, and IndexedDB startup logging.**
-  `getGroups` filters out left groups whose loaded participant roster is empty or does not include
-  the session account (matching Baileys `groupFetchAllParticipating`, while retaining groups whose
+  `getGroups` leaves out a group whose loaded roster is empty, or is complete and names none of the
+  account's ids while the account's id is known in every form the roster uses (phone and lid); any
+  other group is listed, with `isAdmin` absent when the account is not found in its roster (matching
+  Baileys `groupFetchAllParticipating` for every left group it can prove, and keeping groups whose
   metadata has not loaded yet). Inbound media downloads fetch directly first under
   `MEDIA_DOWNLOAD_MAX_BYTES` and `MEDIA_DOWNLOAD_TIMEOUT_MS` (passing an `AbortController` signal
   and `onProgress` cap to `downloadAndMaybeDecrypt`, measuring decrypted bytes before base64

@@ -46,30 +46,39 @@ export class StatusResource {
   }
 
   /** Post a text status update. */
-  sendText(sessionId: string, body: SendTextStatusRequest): Promise<StatusResult> {
-    return this.client.request<StatusResult>({
-      method: 'POST',
-      path: `/api/sessions/${encodeSegment(sessionId)}/status/send-text`,
-      body,
-    });
+  sendText(sessionId: string, body: SendTextStatusRequest, idempotencyKey?: string): Promise<StatusResult> {
+    return this.client.request<StatusResult>(
+      {
+        method: 'POST',
+        path: `/api/sessions/${encodeSegment(sessionId)}/status/send-text`,
+        body,
+      },
+      idempotencyKey,
+    );
   }
 
   /** Post an image status update. */
-  sendImage(sessionId: string, body: SendImageStatusRequest): Promise<StatusResult> {
-    return this.client.request<StatusResult>({
-      method: 'POST',
-      path: `/api/sessions/${encodeSegment(sessionId)}/status/send-image`,
-      body,
-    });
+  sendImage(sessionId: string, body: SendImageStatusRequest, idempotencyKey?: string): Promise<StatusResult> {
+    return this.client.request<StatusResult>(
+      {
+        method: 'POST',
+        path: `/api/sessions/${encodeSegment(sessionId)}/status/send-image`,
+        body,
+      },
+      idempotencyKey,
+    );
   }
 
   /** Post a video status update. */
-  sendVideo(sessionId: string, body: SendVideoStatusRequest): Promise<StatusResult> {
-    return this.client.request<StatusResult>({
-      method: 'POST',
-      path: `/api/sessions/${encodeSegment(sessionId)}/status/send-video`,
-      body,
-    });
+  sendVideo(sessionId: string, body: SendVideoStatusRequest, idempotencyKey?: string): Promise<StatusResult> {
+    return this.client.request<StatusResult>(
+      {
+        method: 'POST',
+        path: `/api/sessions/${encodeSegment(sessionId)}/status/send-video`,
+        body,
+      },
+      idempotencyKey,
+    );
   }
 
   /**
@@ -78,12 +87,15 @@ export class StatusResource {
    * WhatsApp plays a status voice note only as Ogg/Opus and neither engine transcodes, so convert
    * first with `media.convertVoice` and post the base64 it returns. Requires an OPERATOR key.
    */
-  sendVoice(sessionId: string, body: SendVoiceStatusRequest): Promise<StatusResult> {
-    return this.client.request<StatusResult>({
-      method: 'POST',
-      path: `/api/sessions/${encodeSegment(sessionId)}/status/send-voice`,
-      body,
-    });
+  sendVoice(sessionId: string, body: SendVoiceStatusRequest, idempotencyKey?: string): Promise<StatusResult> {
+    return this.client.request<StatusResult>(
+      {
+        method: 'POST',
+        path: `/api/sessions/${encodeSegment(sessionId)}/status/send-voice`,
+        body,
+      },
+      idempotencyKey,
+    );
   }
 
   /** Delete a status update by id. */

@@ -711,39 +711,193 @@ describe('BaileysLifecycle socket fencing, one-shot remote logout, held chats, a
   it.each([
     ['intentionalClose', 'intentional'],
     ['401 loggedOut', 401],
+    ['acknowledged logout()', 'logout'],
+    ['logout({ refusedLink: true })', 'refusedLink'],
+  ] as const)('does not flush buffered events on %s', async (_label, cause) => {
+    const rmSpy = jest.spyOn(fs.promises, 'rm').mockResolvedValue(undefined);
+    try {
+      const sock = makeFakeSock();
+      const handleMessagesUpsert = jest.fn();
+      const { engine } = await initLifecycleWithSocks([sock], { handleMessagesUpsert });
+      sock.ev.emit('connection.update', { connection: 'open' });
+
+      const flush = jest.fn(() => {
+        sock.ev.emit('messages.upsert', {
+          type: 'append',
+          messages: [{ key: { id: 'SHOULD-NOT-FLUSH', remoteJid: '628111@s.whatsapp.net', fromMe: false } }],
+        });
+        return true;
+      });
+      Object.assign(sock.ev, { isBuffering: jest.fn(() => true), flush });
+
+      if (cause === 'intentional') {
+        (engine as unknown as { teardown: AbortController }).teardown.abort();
+        sock.ev.emit('connection.update', {
+          connection: 'close',
+          lastDisconnect: { error: { output: { statusCode: 428 } } },
+        });
+      } else if (cause === 'logout' || cause === 'refusedLink') {
+        Object.assign(sock, {
+          authState: { creds: { me: { id: '628999:1@s.whatsapp.net' }, account: {} } },
+          query: jest.fn().mockResolvedValue({ tag: 'iq' }),
+          generateMessageTag: () => 'tag-1',
+        });
+        await engine.logout(cause === 'refusedLink' ? { refusedLink: true } : {});
+      } else {
+        sock.ev.emit('connection.update', {
+          connection: 'close',
+          lastDisconnect: { error: { output: { statusCode: cause } } },
+        });
+      }
+
+      expect(flush).not.toHaveBeenCalled();
+      expect(handleMessagesUpsert).not.toHaveBeenCalled();
+      await engine.destroy();
+    } finally {
+      rmSpy.mockRestore();
+    }
+  });
+
+  it.each([
     ['440 connectionReplaced', 440],
     ['403 forbidden', 403],
-  ] as const)('does not flush buffered events on %s', async (_label, cause) => {
+  ] as const)('flushes buffered events before tearing down on terminal %s', async (_label, statusCode) => {
     const sock = makeFakeSock();
-    const handleMessagesUpsert = jest.fn();
-    const { engine } = await initLifecycleWithSocks([sock], { handleMessagesUpsert });
+    const calls: string[] = [];
+    const onError = jest.fn();
+    const bufferedEvent = {
+      type: 'append',
+      messages: [{ key: { id: `TERM-${statusCode}`, remoteJid: '628111@s.whatsapp.net', fromMe: false } }],
+    };
+    const handleMessagesUpsert = jest.fn(() => calls.push('upsert'));
+    const { engine, fenceStoredWrites } = await initLifecycleWithSocks([sock], {
+      handleMessagesUpsert,
+      getOnError: () => onError,
+    });
+    fenceStoredWrites.mockImplementation(() => calls.push('fence'));
     sock.ev.emit('connection.update', { connection: 'open' });
 
     const flush = jest.fn(() => {
-      sock.ev.emit('messages.upsert', {
-        type: 'append',
-        messages: [{ key: { id: 'SHOULD-NOT-FLUSH', remoteJid: '628111@s.whatsapp.net', fromMe: false } }],
-      });
+      sock.ev.emit('messages.upsert', bufferedEvent);
       return true;
     });
     Object.assign(sock.ev, { isBuffering: jest.fn(() => true), flush });
 
-    if (cause === 'intentional') {
-      (engine as unknown as { teardown: AbortController }).teardown.abort();
-      sock.ev.emit('connection.update', {
-        connection: 'close',
-        lastDisconnect: { error: { output: { statusCode: 428 } } },
-      });
-    } else {
-      sock.ev.emit('connection.update', {
-        connection: 'close',
-        lastDisconnect: { error: { output: { statusCode: cause } } },
-      });
-    }
+    sock.ev.emit('connection.update', {
+      connection: 'close',
+      lastDisconnect: { error: { output: { statusCode } } },
+    });
 
-    expect(flush).not.toHaveBeenCalled();
-    expect(handleMessagesUpsert).not.toHaveBeenCalled();
+    expect(flush).toHaveBeenCalledTimes(1);
+    expect(handleMessagesUpsert).toHaveBeenCalledWith(bufferedEvent);
+    expect(calls).toEqual(['upsert', 'fence']);
+    expect(engine.getStatus()).toBe(EngineStatus.FAILED);
+    expect(onError).toHaveBeenCalledTimes(1);
     await engine.destroy();
+  });
+
+  it.each([
+    ['disconnect()', (engine: BaileysLifecycle) => engine.disconnect()],
+    ['destroy()', (engine: BaileysLifecycle) => engine.destroy()],
+  ] as const)('%s hands the buffered batch on before it fences stored writes', async (_label, teardown) => {
+    const sock = makeFakeSock();
+    const calls: string[] = [];
+    const bufferedEvent = {
+      type: 'append',
+      messages: [{ key: { id: 'TEARDOWN-1', remoteJid: '628111@s.whatsapp.net', fromMe: false } }],
+    };
+    const { engine, fenceStoredWrites } = await initLifecycleWithSocks([sock], {
+      handleMessagesUpsert: () => calls.push('upsert'),
+    });
+    fenceStoredWrites.mockImplementation(() => calls.push('fence'));
+    sock.ev.emit('connection.update', { connection: 'open' });
+    Object.assign(sock.ev, {
+      isBuffering: jest.fn(() => true),
+      flush: jest.fn(() => {
+        sock.ev.emit('messages.upsert', bufferedEvent);
+        return true;
+      }),
+    });
+
+    await teardown(engine);
+
+    expect(calls).toEqual(['upsert', 'fence']);
+  });
+
+  it('logs with teardown context and continues if flushing buffered events throws on disconnect()', async () => {
+    const sock = makeFakeSock();
+    const warn = jest.fn();
+    const logger = { log: jest.fn(), warn, error: jest.fn(), debug: jest.fn() };
+    const { engine, fenceStoredWrites } = await initLifecycleWithSocks([sock], {
+      logger,
+    } as unknown as Partial<BaileysLifecycleHost>);
+    sock.ev.emit('connection.update', { connection: 'open' });
+    Object.assign(sock.ev, {
+      isBuffering: jest.fn(() => true),
+      flush: jest.fn(() => {
+        throw new Error('flush exploded');
+      }),
+    });
+
+    await engine.disconnect();
+
+    expect(warn).toHaveBeenCalledWith(
+      'Failed to flush buffered Baileys events on teardown',
+      expect.objectContaining({ error: 'flush exploded' }),
+    );
+    expect(fenceStoredWrites).toHaveBeenCalledTimes(1);
+    expect(engine.getStatus()).toBe(EngineStatus.DISCONNECTED);
+  });
+
+  it('a logout WhatsApp does not acknowledge hands the buffered batch on before it fences', async () => {
+    const sock = makeFakeSock();
+    Object.assign(sock, {
+      authState: { creds: { me: { id: '628999:1@s.whatsapp.net' }, account: {} } },
+      query: jest.fn().mockRejectedValue(new Error('unlink timed out')),
+      generateMessageTag: () => 'tag-1',
+    });
+    const calls: string[] = [];
+    const { engine, fenceStoredWrites } = await initLifecycleWithSocks([sock], {
+      handleMessagesUpsert: () => calls.push('upsert'),
+    });
+    fenceStoredWrites.mockImplementation(() => calls.push('fence'));
+    sock.ev.emit('connection.update', { connection: 'open' });
+    Object.assign(sock.ev, {
+      isBuffering: jest.fn(() => true),
+      flush: jest.fn(() => {
+        sock.ev.emit('messages.upsert', {
+          type: 'append',
+          messages: [{ key: { id: 'LOGOUT-FAIL-1', remoteJid: '628111@s.whatsapp.net', fromMe: false } }],
+        });
+        return true;
+      }),
+    });
+
+    await expect(engine.logout()).rejects.toThrow('unlink timed out');
+
+    expect(calls).toEqual(['upsert', 'fence']);
+  });
+
+  it('an acknowledged unlink whose cleanup fails does not flush', async () => {
+    const rmSpy = jest.spyOn(fs.promises, 'rm').mockRejectedValueOnce(new Error('EACCES'));
+    try {
+      const sock = makeFakeSock();
+      Object.assign(sock, {
+        authState: { creds: { me: { id: '628999:1@s.whatsapp.net' }, account: {} } },
+        query: jest.fn().mockResolvedValue({ tag: 'iq' }),
+        generateMessageTag: () => 'tag-1',
+      });
+      const flush = jest.fn();
+      const { engine } = await initLifecycleWithSocks([sock]);
+      sock.ev.emit('connection.update', { connection: 'open' });
+      Object.assign(sock.ev, { isBuffering: jest.fn(() => true), flush });
+
+      await expect(engine.logout()).rejects.toThrow('EACCES');
+
+      expect(flush).not.toHaveBeenCalled();
+    } finally {
+      rmSpy.mockRestore();
+    }
   });
 
   it('logs and still reconnects if flushing buffered events throws on a transient close', async () => {

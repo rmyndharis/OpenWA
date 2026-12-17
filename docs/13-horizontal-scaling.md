@@ -31,8 +31,8 @@
 > `X-Requested-With` CSRF header). Existing single-node PostgreSQL installs keep
 > `MAIN_DATABASE_TYPE=sqlite` by default; when migrating an existing SQLite `main.sqlite` install onto
 > `MAIN_DATABASE_TYPE=postgres`, run `npm run migrate:main-to-postgres` (or
-> `node --run migrate:main-to-postgres:prod` in the container image) first so existing API keys,
-> audit logs, plugin registry entries, and plugin KV are copied idempotently with `API_KEY_PEPPER`
+> `node --run migrate:main-to-postgres:prod` in the container image) before any node boots on the PostgreSQL main so existing API keys,
+> audit logs, plugin registry entries, and plugin KV are copied without overwriting rows already present (differences are reported; see [docs/11](./11-operational-runbooks.md#runbook-migrate-main-database-sqlite-to-postgresql)) with `API_KEY_PEPPER`
 > preserved.
 >
 > **What now exists.** Sessions carry an owner (`nodeId`) and a renewed lease
@@ -61,8 +61,11 @@
 > Changes a node keeps while the database is away follow the same limit. They hold that node's
 > deliveries of their messages, and once the database answers again every sweep waits one grace period
 > (`WEBHOOK_RECONCILE_GRACE_MS`) so they land first. A node partitioned from the database cannot hold
-> a healthy peer's sweep, which may replay a delivery of a message the partitioned node is about to
-> withdraw. The recovery journal (`RECOVERY_JOURNAL_PATH`) belongs to one process: never share the file.
+> a healthy peer: the peer's sweep, a delivery-failure redrive the peer answers, or a queued attempt
+> its worker runs may send a delivery of a message the partitioned node is about to withdraw. A
+> redrive or a queued attempt on a peer can do the same in the seconds after a database outage,
+> before the node that keeps the change has written it; the sweep waits one grace period for that.
+> The recovery journal (`RECOVERY_JOURNAL_PATH`) belongs to one process: never share the file.
 > A delivery queued while its outbox row could not be written has its copy only in the memory of the node that
 > queued it, which writes what a worker of another node needs into the job itself: the copy as a change left it
 > (withdrawn, the placeholder of a delete through the API, or the edited text, or dropped by its bound, which stops
@@ -84,21 +87,57 @@
 >
 > **Credential-aware placement and failover on per-pod volumes.** Each StatefulSet replica owns its
 > own `ReadWriteOnce` auth volume (`sessions/`, `baileys/`), so WhatsApp credentials live on the pod
-> where the session was paired. When a linked session reaches `READY`, OpenWA records `pairedNodeId`
-> and `pairedNodeUrl` on the `sessions` row (cleared on logout or terminal unlink). Boot auto-start
+> where the session was paired. When a linked session reaches `READY`, OpenWA records `pairedNodeId`,
+> `pairedNodeUrl` (normalized), a SHA-256 fingerprint of the active credential set (`pairedCredential`),
+> and that `READY` timestamp (`pairedCredentialAt`, cleared together on logout, terminal unlink, or
+> relink), and at boot a routed node refreshes `pairedNodeUrl` on rows paired to it so a changed
+> `NODE_URL` is followed. The recorded fingerprint is trusted only while `pairedCredentialAt` equals
+> `connectedAt`, so a `READY` written by an earlier release turns the check into unknown instead of
+> blocking on a stale fingerprint. Boot auto-start
 > and the periodic takeover sweep (default every 30s, `SESSION_TAKEOVER_SWEEP_MS`) check local
-> credentials before adopting a linked session and skip sessions whose credentials are not present on
-> the local volume instead of hijacking them into `qr_ready` on a peer pod. When `POST /api/sessions/:sessionId/start`
+> credentials before adopting a linked session and skip sessions whose credentials are absent or
+> differ from the recorded `READY` set (including an untokened `whatsapp-web.js` profile against a
+> current record) instead of hijacking them into `qr_ready` or reconnecting a superseded device on a
+> peer pod. When `POST /api/sessions/:sessionId/start`
 > or `DELETE /api/sessions/:sessionId` lands on a non-owner while the session is stopped or unowned,
-> OpenWA forwards the request to `pairedNodeUrl` if reachable. If the paired pod is unavailable (or
-> credentials belong to another node), `POST /start` refuses with `409 Conflict`
-> (`code: SESSION_CREDENTIALS_ON_OTHER_NODE`) rather than silently dropping the link; pass explicit
-> `POST /api/sessions/:sessionId/start?relink=true` to intentionally start fresh QR re-pairing on a
-> replacement pod.
+> OpenWA forwards the request to `pairedNodeUrl` if reachable. A forwarded paired request runs on the
+> receiving node only when its hop signature verifies (with `SESSION_PROXY_SECRET` set), the stored
+> `pairedNodeUrl` matches that node's own `NODE_URL` (normalized), and the node holds current local
+> credentials for the session; otherwise it answers `421` with nothing done, and the sender treats
+> `421` like a refused connection. After a forwarded `DELETE /api/sessions/:sessionId` succeeds and
+> the row is gone, the forwarding node also purges its own local auth directories for that session.
+> When `NODE_URL` is set on the node,
+> if local credentials are absent and this node does not own the pairing (the paired pod is
+> unavailable, credentials belong to another node, or no pairing node is recorded yet), `POST /start`
+> refuses with `409 Conflict` (`code: SESSION_CREDENTIALS_ON_OTHER_NODE`) rather than silently
+> dropping the link; pass explicit `POST /api/sessions/:sessionId/start?relink=true` to intentionally
+> start fresh QR re-pairing on a replacement pod. When local credentials differ from the recorded
+> `READY` fingerprint on a node with `NODE_URL` set that did not pair the session, `POST /start`
+> refuses with `409 Conflict` (`code: SESSION_CREDENTIALS_SUPERSEDED`). If the paired pod is
+> unreachable (or answers `421`) on `DELETE /api/sessions/:sessionId`, OpenWA deletes locally when
+> this node holds the current recorded credential set (a shared auth volume), and otherwise answers
+> `503` and deletes nothing so the stored WhatsApp login is not left behind on that pod; if the
+> paired pod is gone for good, start the session with `POST /api/sessions/:sessionId/start?relink=true`
+> on a live node, then delete it, and remove the gone pod's session directory (or retained volume)
+> and the old linked device by hand.
+>
+> Per-pod volumes give a linked session no failover. Its credentials exist only on the pod that
+> paired it, so when that pod is down the session stays down: the other pods skip it at boot and in
+> the takeover sweep, `POST /start` answers `409 SESSION_CREDENTIALS_ON_OTHER_NODE`, and `DELETE`
+> answers `503` (nothing is deleted). It comes back when its pod returns, or after
+> `POST /start?relink=true` pairs it again on another pod. A relink leaves the old credentials on the
+> previous pod and the old device linked on the phone; that pod refuses to start the session from
+> them (`409 SESSION_CREDENTIALS_SUPERSEDED`), and both should be removed (see
+> [the operational runbooks](./11-operational-runbooks.md)). Failover without a new pairing needs a
+> volume every pod shares. All of this needs `NODE_URL` on every node: without it a node cannot tell
+> a peer's pairing from its own under an earlier hostname, and a plain start pairs the session fresh
+> on whichever node receives it. A node with `NODE_URL` and no `SESSION_PROXY_SECRET` logs a warning
+> at boot (`session_proxy_secret_missing`) because paired-node forwards carry the caller's credentials
+> without checking which server answers there.
 >
 > **Takeover sweep and stale-claim recovery.** The periodic takeover sweep adopts eligible lapsed
-> sessions that hold local credentials (for example on a pod recreated against the same PVC or a
-> shared-auth setup). Only authenticated
+> sessions that hold current local credentials (a pod recreated against the same volume, or a
+> shared-auth volume). Only authenticated
 > sessions in a running-or-should-be state are adopted; mid-pairing and operator-`failed`
 > ones are left alone, and a cleanly stopped session releases its claim so it is never
 > "lapsed". Adopting a session fails its stuck in-flight batches (no auto-resume, because the dead
@@ -150,13 +189,18 @@
 > `metadata.name` automatically when `replicaCount > 1`).
 >
 > **Request routing now exists, opt-in via `NODE_URL`.** When every node sets its own
-> reachable URL (e.g. `NODE_URL=http://10.0.0.5:2785`), a session-scoped request landing on
+> reachable URL (e.g. `NODE_URL=http://openwa-0.openwa-headless.default.svc.cluster.local:2785`), a session-scoped request landing on
 > a non-owner is forwarded to the live owner and the owner's response is relayed back
-> (`x-openwa-served-by` names it). The forward happens after API-key auth, carries the
+> (`x-openwa-served-by` names it). `NODE_URL` must be a name for this node alone that stops
+> resolving when the node is gone; sharing one URL across multiple nodes lets a paired-node forward
+> land on whichever replica answers, and never reuse an address across nodes that no longer hold the
+> old node's sessions because paired-node forwards carry the caller's credentials. The forward happens after API-key auth, carries the
 > caller's credentials, is bounded by
 > `SESSION_PROXY_TIMEOUT_MS` (default 60s), and is one hop only — a forwarded request is
 > never forwarded again; one that still lands on a live non-owner (stale ownership, or a
-> client-forged hop marker) is refused with a retryable 409 rather than executed there. A
+> client-forged hop marker) is refused with a retryable 409 rather than executed there (on a paired-node
+> route it runs only when verified, its normalized `NODE_URL` matches `pairedNodeUrl`, and local
+> credentials exist, otherwise answering `421`). A
 > lapsed owner is deliberately NOT forwarded to: the local node handles the request,
 > which is exactly how a takeover begins. Without `NODE_URL` the whole path is inert and
 > single-node deployments pay nothing.
@@ -346,9 +390,9 @@
 >   its local directory). Bake custom plugins into your image or mount an identical read-only plugin
 >   bundle across all replicas rather than uploading a `.zip` to only one pod, and remove the
 >   pod-local bundle on peers or roll out an image without it when retiring a plugin so `scanAtBoot()`
->   does not rediscover it on restart. When moving an existing single-node SQLite install to HA, run `node --run migrate:main-to-postgres:prod`
+>   does not rediscover it on restart. A node's first boot on the PostgreSQL main imports only its own `plugins/registry.json` and only into an empty table; `ctx.storage` values move only through the helper. When moving an existing single-node SQLite install to HA, run `node --run migrate:main-to-postgres:prod`
 >   (or `npm run migrate:main-to-postgres`) before first HA boot so existing API keys, audit logs,
->   plugin registry entries, and plugin KV are migrated idempotently.
+>   plugin registry entries, and plugin KV are migrated without overwriting rows already present (differences are reported; see [docs/11](./11-operational-runbooks.md#runbook-migrate-main-database-sqlite-to-postgresql)).
 > - **Per-process runtime state.** WebSocket per-key rate-limit buckets, engine liveness watchdogs
 >   and reconnect timers, in-flight `BulkMessageService` batch drivers (a takeover fails an interrupted
 >   batch rather than resuming it), and MCP/agent tool invocations remain process-local. A key

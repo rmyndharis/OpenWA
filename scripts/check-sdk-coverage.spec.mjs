@@ -706,6 +706,13 @@ test('Idempotency-Key drift in any SDK or in openapi.json fails check-sdk-covera
     reports(result, 'POST /api/sessions/*/messages/click-button: declares Idempotency-Key in the contract, not forwarded by go');
     restore();
 
+    // Go missing an entry from idempotentStatusSegments
+    restore = edit('sdk/go/client.go', '"send-voice": true,', '');
+    result = run();
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    reports(result, 'POST /api/sessions/*/status/send-voice: declares Idempotency-Key in the contract, not forwarded by go');
+    restore();
+
     // Go forwarding Idempotency-Key on an undeclared route
     restore = edit('sdk/go/client.go', '"forward": true,', '"forward": true, "react": true,');
     result = run();

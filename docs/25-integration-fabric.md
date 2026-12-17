@@ -54,9 +54,9 @@ correctness properties (its own pending map, a bounded timeout, and a drain in t
 come for free. A timeout resolves `504` and a mid-dispatch crash resolves `502`; the ingress job treats
 either as a failed delivery and retries or dead-letters it.
 
-The status a handler returns is not read on this path. Only a handler that throws, a timeout or a worker
-crash fails a delivery, so a handler that wants a retry has to throw; returning `{ status: 500 }` completes
-the job.
+The status, headers and body a handler returns are not read on this path; a value of another type is
+ignored. Only a handler that throws, a timeout or a worker crash fails a delivery, so a handler that wants
+a retry has to throw; returning `{ status: 500 }` completes the job.
 
 ## 25.3 Architecture
 

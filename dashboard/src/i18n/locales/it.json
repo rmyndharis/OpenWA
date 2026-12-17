@@ -3,7 +3,8 @@
     "connectionLost": {
       "title": "Connessione al server persa",
       "message": "Il server backend non è raggiungibile. Verifica che il server sia in esecuzione."
-    }
+    },
+    "requestTimeout": "Il gateway non ha risposto in tempo. Una modifica potrebbe comunque essere stata applicata: controlla prima di riprovare."
   },
   "common": {
     "appName": "OpenWA",
@@ -168,6 +169,7 @@
       "itemCount_many": "{{count}} aggiornamenti",
       "empty": "Nessun contatto ha uno stato attivo.",
       "loadError": "Impossibile caricare gli stati.",
+      "readBlocked": "Questa chiave non può leggere gli stati. Può comunque pubblicarne uno.",
       "mediaUnavailable": "Contenuto multimediale non disponibile",
       "compose": "Pubblica uno stato",
       "composeText": "Testo",
@@ -193,6 +195,7 @@
       "post": "Pubblica",
       "posted": "Stato pubblicato",
       "postFailed": "Impossibile pubblicare lo stato",
+      "postUncertain": "Lo stato potrebbe essere stato pubblicato. Controlla il tuo stato prima di pubblicare di nuovo.",
       "imageFile": "Immagine di stato",
       "manualRecipientPlaceholder": "Numero di telefono o JID (es. +628123456789)",
       "manualRecipientsEmpty": "Aggiungi almeno un numero di telefono o JID.",
@@ -279,6 +282,7 @@
       "create": "Crea gruppo",
       "created": "Gruppo \"{{name}}\" creato",
       "createFailed": "Impossibile creare il gruppo",
+      "createUncertain": "Il gruppo potrebbe essere stato creato. Controlla le tue chat prima di riprovare.",
       "removeParticipant": "Rimuovi {{name}}"
     },
     "sessionPicker": {
@@ -628,8 +632,8 @@
     },
     "relink": {
       "title": "Ricollega sessione su questo nodo",
-      "message": "Le credenziali salvate per la sessione <strong>\"{{name}}\"</strong> si trovano su un altro nodo.",
-      "warning": "Il ricollegamento avvia una nuova associazione su questo nodo e richiede la scansione di un nuovo codice QR o l'inserimento di un codice di associazione.",
+      "message": "Questo nodo non ha credenziali salvate utilizzabili per la sessione <strong>\"{{name}}\"</strong>. Potrebbero trovarsi su un altro nodo.",
+      "warning": "Il ricollegamento avvia una nuova associazione su questo nodo con un nuovo codice QR o un codice di associazione. Le credenziali salvate su un altro nodo non vengono rimosse lì, e il dispositivo collegato da lì rimane sul telefono finché non lo rimuovi in Dispositivi collegati.",
       "confirm": "Ricollega sessione"
     },
     "restriction": {
@@ -1355,7 +1359,8 @@
       "importConfirm": "L'importazione SOSTITUIRÀ tutti i dati attuali con il backup ({{rows}} righe). Questa operazione non può essere annullata. Continuare?",
       "invalidFile": "Questo file non è un backup dati valido di OpenWA.",
       "importTooLarge": "Il backup supera il limite della richiesta. Aumenta BODY_SIZE_LIMIT sul server e riprova.",
-      "importStopped": "Il server si è arrestato durante l'importazione e l'ha annullata, quindi i tuoi dati non sono cambiati. Importa di nuovo lo stesso file quando il server sarà tornato disponibile."
+      "importStopped": "Il server si è arrestato durante l'importazione e l'ha annullata, quindi i tuoi dati non sono cambiati. Importa di nuovo lo stesso file quando il server sarà tornato disponibile.",
+      "importUnknown": "Esito dell'importazione sconosciuto"
     },
     "statusLoadError": "Impossibile caricare lo stato attuale dell'infrastruttura. Aggiorna per riprovare.",
     "configLoadError": "Impossibile caricare la configurazione salvata, quindi non è modificabile qui. Aggiorna per riprovare."
