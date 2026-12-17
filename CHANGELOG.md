@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Infra: stop engines started during a data import for sessions the backup does not contain, instead of leaving them running without a row.
+
 ## [0.39.2] - 2026-12-16
 
 ### Added
