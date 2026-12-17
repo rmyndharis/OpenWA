@@ -78,8 +78,8 @@ describe('Webhook outbox recovery (e2e)', () => {
 
   afterAll(async () => {
     hold = false;
-    release();
-    await new Promise<void>(resolve => receiver.close(() => resolve()));
+    release?.();
+    if (receiver) await new Promise<void>(resolve => receiver.close(() => resolve()));
     await app?.close();
     if (prevSsrf === undefined) delete process.env.WEBHOOK_SSRF_PROTECT;
     else process.env.WEBHOOK_SSRF_PROTECT = prevSsrf;

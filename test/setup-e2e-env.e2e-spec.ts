@@ -11,6 +11,8 @@ import { NestFactory } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
 import { Server } from 'http';
 import { AddressInfo } from 'net';
+import { tmpdir } from 'os';
+import { dirname, join } from 'path';
 import request from 'supertest';
 
 describe('e2e boot environment', () => {
@@ -23,6 +25,26 @@ describe('e2e boot environment', () => {
   // this many milliseconds old, so an age past the current epoch time deletes none.
   it('boots with an export sweep that deletes no archive from the checkout', () => {
     expect(Number(process.env.STORAGE_EXPORT_SWEEP_MAX_AGE_MS)).toBeGreaterThan(Date.now());
+  });
+
+  it('isolates SQLite databases and bootstrap key file to unique per-run paths under tmpdir', () => {
+    const tmp = tmpdir();
+    const dataDb = process.env.DATABASE_NAME ?? '';
+    const mainDb = process.env.MAIN_DATABASE_NAME ?? '';
+    const keyFile = process.env.BOOTSTRAP_KEY_FILE ?? '';
+
+    expect(dirname(dataDb)).toBe(tmp);
+    expect(dirname(mainDb)).toBe(tmp);
+    expect(dirname(keyFile)).toBe(tmp);
+
+    expect(dataDb).toMatch(new RegExp(`openwa-e2e-${process.pid}-[^/\\\\]+\\.sqlite$`));
+    expect(mainDb).toMatch(new RegExp(`openwa-e2e-main-${process.pid}-[^/\\\\]+\\.sqlite$`));
+    expect(keyFile).toMatch(new RegExp(`openwa-e2e-key-${process.pid}-[^/\\\\]+$`));
+
+    expect(dataDb).not.toBe(join(tmp, `openwa-e2e-${process.pid}.sqlite`));
+    expect(mainDb).not.toBe(join(tmp, `openwa-e2e-main-${process.pid}.sqlite`));
+    expect(keyFile).not.toBe(join(tmp, `openwa-e2e-key-${process.pid}`));
+    expect(new Set([dataDb, mainDb, keyFile]).size).toBe(3);
   });
 });
 
