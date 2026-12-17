@@ -660,10 +660,12 @@ PR, and pushing the tag from `main` hands everything else to `.github/workflows/
 - The amd64 image's Chrome for Testing pin (the version in the `Dockerfile`'s download URL) is the
   current Stable in `last-known-good-versions.json`. Nothing else refreshes it and no image scan sees
   it, so bump it on `main` first, as the comment above that install describes.
-- The arm64 image installs Debian's `chromium` package and guards its major version with
-  `EXPECTED_ARM64_CHROMIUM_MAJOR` in the `Dockerfile` (checked weekly by `chrome-drift` against
-  Debian `bookworm-security/main/binary-arm64/Packages.xz`). Because the release workflow rebuilds
-  that layer without cache, verify whether Debian moved to a new major (`docker run --rm --platform linux/arm64 docker.io/node:22-slim sh -c 'apt-get update -qq >/dev/null; apt-cache policy chromium'`)
+- The arm64 image installs Debian's `chromium` package and pins its major version with
+  `EXPECTED_ARM64_CHROMIUM_MAJOR` in the `Dockerfile`. A source build only warns on a mismatch, while
+  `scripts/smoke-test-engine-libs.sh` fails project CI and release builds on drift and `chrome-drift`
+  checks the pin weekly against Debian `bookworm-security/main/binary-arm64/Packages.xz`. Because the
+  release workflow rebuilds that layer without cache, verify whether Debian moved to a new major
+  (`docker run --rm --platform linux/arm64 docker.io/node:22-slim sh -c 'apt-get update -qq >/dev/null; apt-cache policy chromium'`)
   and, when bumping `EXPECTED_ARM64_CHROMIUM_MAJOR`, give the release the same browser-major Upgrade
   note as an amd64 pin bump.
 - The Node base image pin (one digest shared by both `FROM` lines of the `Dockerfile`) equals what

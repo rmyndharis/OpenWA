@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- CI: the engine smoke refuses an arm64 image whose chromium major differs from the Dockerfile pin.
+
+### Fixed
+
+- Docker: an arm64 build from source warns instead of failing when Debian ships a new chromium major.
+
 ## [0.39.2] - 2026-12-16
 
 ### Added
