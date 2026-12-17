@@ -317,15 +317,16 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
 
   /**
    * Download inbound media safely: (1) pre-gate on the sender-declared size and skip the download
-   * entirely when it exceeds the cap, (2) let downloadMediaInPage refuse over-cap media before full
-   * decrypt, drop any over-cap decrypted payload before encoding, and abort on deadline via
-   * AbortController, and (3) run the download through the concurrency limiter for backpressure.
+   * entirely when it exceeds the cap, (2) let downloadMediaInPage fetch directly first under the
+   * size cap and deadline, falling back to WhatsApp Web's own resolve step only after a failed
+   * fetch for unresolved media (capped in active page steps) before fetching again, and (3) run
+   * the download through the concurrency limiter for backpressure.
    * Resolves an envelope whenever it has one to build: the payload, or the declared-only marker when
    * no blob is available. With a ticket (PostgreSQL), the download waits for a slot of the session's
    * room first, and that slot is still held until the page download settles in case a WhatsApp Web
-   * build ignores `signal`. A read that walks a page (history, statuses) passes `endsRead`: a
-   * download failure it accepts, a page that died, is thrown for the read to answer, where live
-   * delivery emits the message with the marker.
+   * build ignores `signal` or a fallback resolve step stalls. A read that walks a page (history,
+   * statuses) passes `endsRead`: a download failure it accepts, a page that died, is thrown for the
+   * read to answer, where live delivery emits the message with the marker.
    */
   private async capInboundMediaFor(
     msg: Message,
@@ -368,7 +369,7 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
     // emits the message without media. boundedReady adopts the timeout-bounded race (a Promise resolving
     // a Promise flattens), so awaiting it unblocks the caller once the task is admitted AND the
     // deadline-or-download settles, yielding the media or null on timeout.
-    type Download = PageMediaDownload | null | undefined;
+    type Download = PageMediaDownload | null;
     let resolveBounded: (value: Download | PromiseLike<Download>) => void = () => undefined;
     const boundedReady = new Promise<Download>(resolve => {
       resolveBounded = resolve;
@@ -412,15 +413,22 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
       // leaving every call site to emit with no media field at all. It is the same "no usable media"
       // outcome as the timeout below, so it takes the same null sentinel.
       const download = downloadCappedMedia(msg, maxBytes, remainingMs)
-        .then(result => {
-          // The page answers null or undefined for media it cannot serve (re-uploading, a failed resolve, a
-          // 404), and the omitted marker alone gives nobody a line to post.
-          if (!result) {
+        .then((result): Download => {
+          // The page answers an unavailable exit (or undefined if an unserialisable value came back) when
+          // it has no media to hand over, so the warning names the exit instead of leaving a generic marker.
+          if (!result || 'unavailable' in result) {
             recordOutcome('omitted_error');
             this.logger.warn('Inbound media download returned nothing; emitting the omitted marker', {
               msgId,
-              answer: String(result),
+              fromMe: Boolean(msg.fromMe),
+              exit: result ? result.unavailable : 'no_answer',
+              ...(result?.stageAtEntry !== undefined ? { stageAtEntry: result.stageAtEntry } : {}),
+              ...(result?.stageAfterResolve !== undefined ? { stageAfterResolve: result.stageAfterResolve } : {}),
+              ...(result?.status !== undefined ? { status: result.status } : {}),
+              ...(result?.resolveSkipped !== undefined ? { resolveSkipped: result.resolveSkipped } : {}),
+              ...(result ? { elapsedMs: result.elapsedMs } : {}),
             });
+            return null;
           }
           return result;
         })
@@ -523,6 +531,14 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
       });
     } else {
       recordOutcome('ok');
+      if (media.stageAtEntry) {
+        this.logger.debug('Inbound media fetched while WhatsApp Web had not resolved it', {
+          msgId,
+          fromMe: Boolean(msg.fromMe),
+          stageAtEntry: media.stageAtEntry,
+          via: media.via ?? 'first_fetch',
+        });
+      }
     }
     return capped;
   }
