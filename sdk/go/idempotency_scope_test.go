@@ -31,6 +31,15 @@ func TestIdempotencyKeyReachesOnlyRoutesThatHonorIt(t *testing.T) {
 		{"do on a keyed route", func() error {
 			return c.Do(ctx, "POST", "/api/sessions/s/messages/send-text", nil, map[string]string{}, nil)
 		}, "order-1"},
+		{"do on a keyed route with trailing slash", func() error {
+			return c.Do(ctx, "POST", "/api/sessions/s/messages/send-text/", nil, map[string]string{}, nil)
+		}, "order-1"},
+		{"do on groups create with trailing slash", func() error {
+			return c.Do(ctx, "POST", "/api/sessions/s/groups/", nil, map[string]string{}, nil)
+		}, "order-1"},
+		{"do on a keyed route with trailing slash and query/fragment", func() error {
+			return c.Do(ctx, "POST", "/api/sessions/s/messages/send-text/?x=1#client", nil, map[string]string{}, nil)
+		}, "order-1"},
 		{"do with a query in the path", func() error {
 			return c.Do(ctx, "POST", "/api/sessions/s/messages/send-text?x=1", nil, map[string]string{}, nil)
 		}, "order-1"},

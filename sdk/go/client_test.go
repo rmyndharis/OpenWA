@@ -135,13 +135,25 @@ func TestNewTrimsTheKeyAndRefusesAControlCharacterWithoutRepeatingIt(t *testing.
 	if _, err := New("https://x", "correct horse battery"); err != nil {
 		t.Fatalf("a key with an inner space: %v", err)
 	}
-	for _, bad := range []string{"owa_k1_se\ncret", "owa_k1_se\x00cret", "owa_k1_se\x7fcret"} {
-		_, err := New("https://x", bad)
+	for _, tc := range []struct {
+		bad    string
+		leaked string
+	}{
+		{"owa_k1_se\ncret", "cret"},
+		{"owa_k1_se\x00cret", "cret"},
+		{"owa_k1_se\x7fcret", "cret"},
+		{"key\t1", "key"},
+		{"key\u00e9", "key"},
+	} {
+		_, err := New("https://x", tc.bad)
 		if err == nil {
-			t.Fatalf("expected an error for %q", bad)
+			t.Fatalf("expected an error for %q", tc.bad)
 		}
-		if strings.Contains(err.Error(), "cret") {
-			t.Fatalf("the error repeats the key: %v", err)
+		if !strings.Contains(err.Error(), "apiKey") {
+			t.Fatalf("expected error to name apiKey for %q, got: %v", tc.bad, err)
+		}
+		if strings.Contains(err.Error(), tc.leaked) || strings.Contains(err.Error(), tc.bad) {
+			t.Fatalf("the error repeats the key for %q: %v", tc.bad, err)
 		}
 	}
 }

@@ -41,7 +41,6 @@ import java.util.ArrayDeque;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.IdentityHashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -273,8 +272,6 @@ public final class OpenWAClient {
             if (!valid) {
                 throw new IllegalArgumentException("OpenWA: idempotencyKey must be 1-255 visible ASCII characters");
             }
-            defaults = new LinkedHashMap<>(defaults);
-            defaults.keySet().removeIf(name -> name.equalsIgnoreCase("Idempotency-Key"));
         }
         String url = Http.buildUrl(config.baseUrl, path, query, gson);
         String safePath = Http.stripQueryAndFragment(path);

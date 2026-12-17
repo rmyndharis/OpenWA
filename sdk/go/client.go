@@ -93,15 +93,15 @@ func New(baseURL, apiKey string, opts ...Option) (*Client, error) {
 	if err != nil || u.Opaque != "" || u.Scheme == "" || u.Hostname() == "" {
 		return nil, errors.New("openwa: baseURL must be an absolute URL with a host, such as https://gateway.example (the value is not repeated here because it may hold credentials)")
 	}
-	// A key read from a secret file usually ends in a newline: trimmed, as the other clients do. A control
-	// character left inside is refused here, by the key's name and without repeating it.
+	// A key read from a secret file usually ends in a newline: trimmed, as the other clients do. Any control
+	// or non-ASCII character left inside is refused here, by the key's name and without repeating it.
 	apiKey = strings.TrimSpace(apiKey)
 	if apiKey == "" {
 		return nil, errors.New("openwa: apiKey is required")
 	}
 	for _, r := range apiKey {
-		if r < 0x20 || r == 0x7f {
-			return nil, errors.New("openwa: apiKey contains a control character; check for a stray newline")
+		if r < 0x20 || r > 0x7e {
+			return nil, errors.New("openwa: apiKey contains a control or non-ASCII character; check for a stray newline")
 		}
 	}
 
@@ -279,6 +279,7 @@ func isIdempotentSendPath(path string) bool {
 	if i := strings.IndexAny(path, "?#"); i >= 0 {
 		path = path[:i]
 	}
+	path = strings.TrimRight(path, "/")
 	parts := strings.Split(path, "/")
 	if len(parts) == 5 && parts[1] == "api" && parts[2] == "sessions" && parts[4] == "groups" {
 		return true

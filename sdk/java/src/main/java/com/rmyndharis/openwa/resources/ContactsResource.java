@@ -69,9 +69,13 @@ public final class ContactsResource {
      * Returns a map of contact id → URL (null when a lookup fails). An id skipped after a lookup timed out is absent from the map; ask for it again.
      */
     public ProfilePicturesResponse profilePictures(String sessionId, List<String> ids) {
+        String path = "/api/sessions/" + encodeSegment(sessionId) + "/contacts/profile-pictures";
+        if (ids == null) {
+            return client.request(HttpMethod.GET, path, null, null, ProfilePicturesResponse.class);
+        }
         return client.request(
             HttpMethod.GET,
-            "/api/sessions/" + encodeSegment(sessionId) + "/contacts/profile-pictures",
+            path,
             Map.of("ids", String.join(",", ids)),
             null,
             ProfilePicturesResponse.class);

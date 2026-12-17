@@ -128,6 +128,25 @@ class HttpTest {
         assertEquals(Map.of("Content-Type", "application/json", "X-API-Key", "owa_k1_secret"), out);
     }
 
+    @Test
+    void mergeHeadersFoldsCustomHeadersCaseInsensitively() {
+        Map<String, String> customOut = Http.mergeHeaders(
+            Map.of("x-custom", "1", "X-Keep", "a"),
+            Map.of("X-Custom", "2"),
+            "owa_k1_secret");
+        assertEquals(
+            Map.of("X-Custom", "2", "X-Keep", "a", "Content-Type", "application/json", "X-API-Key", "owa_k1_secret"),
+            customOut);
+
+        Map<String, String> idemOut = Http.mergeHeaders(
+            Map.of("idempotency-key", "old"),
+            Map.of("Idempotency-Key", "new"),
+            "owa_k1_secret");
+        assertEquals(
+            Map.of("Idempotency-Key", "new", "Content-Type", "application/json", "X-API-Key", "owa_k1_secret"),
+            idemOut);
+    }
+
     private record Query(String chatId, Integer limit, String cursor) {}
 
     @Test
