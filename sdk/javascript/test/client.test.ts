@@ -44,8 +44,51 @@ describe('OpenWAClient', () => {
   });
 
   it('requires baseUrl and apiKey', () => {
-    expect(() => new OpenWAClient({ baseUrl: '', apiKey: 'x' })).toThrow();
-    expect(() => new OpenWAClient({ baseUrl: 'http://x', apiKey: '' })).toThrow();
+    expect(() => new OpenWAClient({ baseUrl: '', apiKey: 'x' })).toThrow(/baseUrl is required/);
+    expect(() => new OpenWAClient({ baseUrl: '   \n\t', apiKey: 'x' })).toThrow(/baseUrl is required/);
+    expect(() => new OpenWAClient({ baseUrl: 'http://x', apiKey: '' })).toThrow(/apiKey is required/);
+  });
+
+  it('refuses unparseable or hostless baseUrl without repeating it and trims surrounding spaces', async () => {
+    for (const bad of [
+      '//h.example',
+      'https://:8080',
+      'https://u:SE/CRET@h.invalid',
+      'https://u:SE\\CRET@h.invalid',
+      'http://my host:2785',
+      'unix:/run/gw.sock',
+      'file:///etc/passwd',
+      'mailto:a@b.com',
+    ]) {
+      let caught: unknown;
+      try {
+        new OpenWAClient({ baseUrl: bad, apiKey: 'k' });
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught, bad).toBeInstanceOf(Error);
+      const err = caught as Error & { cause?: unknown };
+      expect(err.message).toContain('must be an absolute URL with a host');
+      expect(err.cause).toBeUndefined();
+      const rendered = `${err.message}\n${String(err)}`;
+      for (const secret of ['CRET', 'u:SE', 'h.invalid', 'h.example', '8080', 'my host', 'gw.sock', 'passwd', 'a@b.com']) {
+        expect(rendered, `${bad} leaked ${secret}`).not.toContain(secret);
+      }
+    }
+
+    const t = new MockTransport().on('GET', '/api/sessions', { body: [] });
+    const trimmed = new OpenWAClient({ baseUrl: ' https://gw.example \n', apiKey: 'k', fetch: t.asFetch() });
+    await trimmed.sessions.list();
+    expect(t.lastCall!.url).toBe('https://gw.example/api/sessions');
+
+    for (const valid of [
+      'http://localhost:2785/openwa',
+      'https://u:p@gw.example',
+      'HTTP://openwa:2785',
+      'https:\\\\u:S@h',
+    ]) {
+      expect(() => new OpenWAClient({ baseUrl: valid, apiKey: 'k' }), valid).not.toThrow();
+    }
   });
 
   it('sends the API key as X-API-Key and JSON content type', async () => {
@@ -1436,11 +1479,11 @@ describe('OpenWAClient', () => {
         'parse "//api.example:badport/api/sessions": invalid port',
       ],
       ['redirect //api.example/v1?token=SECRET#frag', 'redirect //api.example/v1'],
-      ['https:///user:SECRET@api.example/v1?token=1#frag', 'https://api.example/v1'],
+      ['https:///user:SECRET@api.example/v1?token=1#frag', 'https:///api.example/v1'],
       ['https://///user:SECRET@api.example:badport/v1?token=1', 'https://///api.example:badport/v1'],
       ['https://u1:p1@h1/a,//u2:p2@h2/b?s=1', 'https://h1/a,//h2/b'],
-      ['https:/user:SECRET@api.example/v1?token=1#frag', 'https://api.example/v1'],
-      ['https:\\user:SECRET@api.example/v1?token=1#frag', 'https://api.example/v1'],
+      ['https:/user:SECRET@api.example/v1?token=1#frag', 'https:/api.example/v1'],
+      ['https:\\user:SECRET@api.example/v1?token=1#frag', 'https:\\api.example/v1'],
       ['https:\\\\user:SECRET@api.example:badport/v1?token=1', 'https:\\\\api.example:badport/v1'],
       ['// this is a comment ? keep @ keep', '// this is a comment ? keep @ keep'],
       ['//plain/path/628123@c.us', '//plain/path/628123@c.us'],
@@ -1452,6 +1495,13 @@ describe('OpenWAClient', () => {
       ["err 'https://user:p(1)@api.example.com'", "err 'https://api.example.com'"],
       ['err (https://api.example.com)@after', 'err (https://api.example.com)@after'],
       ["err 'https://api.example.com'@after", "err 'https://api.example.com'@after"],
+      ['(https://h/a(b)c?k=SECRET)@x', '(https://h/a(b)c)@x'],
+      ['https://h/a(1)?k=SECRET', 'https://h/a(1)'],
+      ["at https://h.example/x?k='SECRET' end", 'at https://h.example/x end'],
+      ['GET https://h.example/api/x?limit=5: boom', 'GET https://h.example/api/x: boom'],
+      ['`GET https://h.example/api/x?limit=5` resulted in a `500` response', '`GET https://h.example/api/x` resulted in a `500` response'],
+      ['HTTPS://U:SECRET@H.EXAMPLE/X?TOKEN=SECRET', 'HTTPS://H.EXAMPLE/X'],
+      ['https://\u00fc:SECRET@h\u00f6st.example/\u00e9?k=SECRET', 'https://h\u00f6st.example/\u00e9'],
     ] as const) {
       expect(redactMessageUrls(input), input).toBe(expected);
     }
@@ -1459,17 +1509,30 @@ describe('OpenWAClient', () => {
     for (const [raw, expected] of [
       ['//user:SECRET@host:8080/p?k=1#f', '//host:8080/p'],
       ['//user:p@ss@host:badport/p?k=1', '//host:badport/p'],
-      ['https:///user:SECRET@host/p?k=1#f', 'https://host/p'],
+      ['https:///user:SECRET@host/p?k=1#f', 'https:///host/p'],
       ['https://///user:SECRET@host:badport/p?k=1', 'https://///host:badport/p'],
-      ['https:/user:SECRET@host/p?k=1#f', 'https://host/p'],
-      ['https:\\user:SECRET@host/p?k=1#f', 'https://host/p'],
-      ['https:/user:SECRET@host?k=1', 'https://host'],
-      ['https:/host/p?k=1', 'https://host/p'],
+      ['https:/user:SECRET@host/p?k=1#f', 'https:/host/p'],
+      ['https:\\user:SECRET@host/p?k=1#f', 'https:\\host/p'],
+      ['https:/user:SECRET@host?k=1', 'https:/host'],
+      ['https:/host/p?k=1', 'https:/host/p'],
       ['https:/host/p', 'https:/host/p'],
       ['https:\\user:SECRET@host:badport/p?k=1', 'https:\\host:badport/p'],
     ] as const) {
       expect(redactUrl(raw), raw).toBe(expected);
     }
+
+    expect(
+      redactMessageUrls(
+        'GET https://h.example/api/x?limit=5: boom',
+        'https://h.example/api/x',
+      ),
+    ).toBe('GET https://h.example/api/x: boom');
+    expect(
+      redactMessageUrls(
+        "at https://h.example/x?k='SECRET' end",
+        'https://h.example/x',
+      ),
+    ).toBe('at https://h.example/x end');
 
     // Repeated scheme-less delimiter rawUrl strips trailing query (step-count scaling is checked in redaction-vectors.test.ts).
     const repeated = '/a(1)'.repeat(4000) + '?token=SECRET';

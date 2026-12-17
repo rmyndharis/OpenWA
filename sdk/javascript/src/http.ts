@@ -247,7 +247,7 @@ function stripAuthorityUserinfo(cleaned: string): string {
       const code = cleaned.charCodeAt(p);
       if (code === 0x40 /* @ */) {
         lastAt = p;
-      } else if (code === 0x2f /* / */ || code === 0x5c /* \ */) {
+      } else if (code === 0x2f /* / */) {
         break;
       }
       p++;
@@ -265,58 +265,7 @@ function stripAuthorityUserinfo(cleaned: string): string {
 /** Strip credentials, query string, and fragment from a URL before including it in errors. */
 export function redactUrl(raw: string): string {
   if (!raw) return '';
-  const cleaned = stripQueryAndFragment(raw);
-  const schemeIdx = cleaned.indexOf('://');
-  if (schemeIdx === 0 || (schemeIdx > 0 && cleaned.indexOf('://', schemeIdx + 3) !== -1)) {
-    return stripAuthorityUserinfo(cleaned);
-  }
-  try {
-    const parsed = new URL(raw);
-    const scheme = parsed.protocol.endsWith(':') ? parsed.protocol.slice(0, -1) : parsed.protocol;
-    const matchesSchemeSep = schemeIdx > 0 && scheme.length === schemeIdx;
-    const matchesWhatwgNoSep =
-      schemeIdx === -1 && cleaned.slice(0, scheme.length + 1).toLowerCase() === `${scheme.toLowerCase()}:`;
-    if (
-      (matchesSchemeSep || matchesWhatwgNoSep) &&
-      parsed.host !== '' &&
-      !parsed.host.includes('://') &&
-      !parsed.pathname.includes('://')
-    ) {
-      if (
-        cleaned === raw &&
-        !parsed.username &&
-        !parsed.password &&
-        !parsed.search &&
-        !parsed.hash &&
-        stripAuthorityUserinfo(cleaned) === cleaned
-      ) {
-        return raw;
-      }
-      parsed.username = '';
-      parsed.password = '';
-      parsed.search = '';
-      parsed.hash = '';
-      let serialized = parsed.toString();
-      let afterScheme = scheme.length + 1;
-      while (
-        afterScheme < cleaned.length &&
-        (cleaned.charCodeAt(afterScheme) === 0x2f /* / */ || cleaned.charCodeAt(afterScheme) === 0x5c /* \ */)
-      ) {
-        afterScheme++;
-      }
-      if (
-        serialized.endsWith('/') &&
-        cleaned.indexOf('/', afterScheme) === -1 &&
-        cleaned.indexOf('\\', afterScheme) === -1
-      ) {
-        serialized = serialized.slice(0, -1);
-      }
-      return serialized;
-    }
-  } catch {
-    // Fall through to string-based fallback below.
-  }
-  return stripAuthorityUserinfo(cleaned);
+  return stripAuthorityUserinfo(stripQueryAndFragment(raw));
 }
 
 function isAsciiAlpha(code: number): boolean {
@@ -360,6 +309,46 @@ function hasUrlDelimiter(value: string): boolean {
   return false;
 }
 
+function isQueryTailStop(s: string, i: number): boolean {
+  const code = s.charCodeAt(i);
+  if (code !== 0x3a /* : */ && code !== 0x2c /* , */ && code !== 0x3b /* ; */ && code !== 0x60 /* ` */) {
+    return false;
+  }
+  return i + 1 >= s.length || isHardUrlDelimiter(s.charCodeAt(i + 1));
+}
+
+function advanceRawUrlQueryEnd(message: string, start: number, openWrapper: number): number {
+  let end = start;
+  let parenDepth = 0;
+  const len = message.length;
+  while (end < len) {
+    const code = message.charCodeAt(end);
+    if (isUrlDelimiter(code)) {
+      if (isHardUrlDelimiter(code)) {
+        break;
+      }
+      if (code === 0x27 /* ' */ && openWrapper === 0x27) {
+        break;
+      }
+      if (code === 0x29 /* ) */ && openWrapper === 0x28 && parenDepth === 0) {
+        break;
+      }
+      if (code === 0x28 /* ( */) {
+        parenDepth++;
+      } else if (code === 0x29 /* ) */ && parenDepth > 0) {
+        parenDepth--;
+      }
+      end++;
+      continue;
+    }
+    if (isQueryTailStop(message, end)) {
+      break;
+    }
+    end++;
+  }
+  return end;
+}
+
 function isRawUrlSubpathStop(code: number, stopOnSingleQuote: boolean): boolean {
   return (
     code <= 0x20 ||
@@ -382,19 +371,17 @@ function replaceRawUrl(message: string, rawUrl: string, cleanRaw: string): strin
   let out = '';
   let pos = 0;
   while (idx !== -1) {
+    const prev = idx > 0 ? message.charCodeAt(idx - 1) : 0;
+    const openWrapper = prev === 0x28 /* ( */ || prev === 0x27 /* ' */ ? prev : 0;
     let end = idx + rawLen;
     let nextIdx = -1;
     let hasNextIdx = false;
     if (rawHasQF) {
-      while (end < len && !isUrlDelimiter(message.charCodeAt(end))) {
-        end++;
-      }
+      end = advanceRawUrlQueryEnd(message, end, openWrapper);
       out += message.slice(pos, idx) + cleanRaw;
       pos = end;
     } else if (end < len && (message.charCodeAt(end) === 0x3f /* ? */ || message.charCodeAt(end) === 0x23) /* # */) {
-      while (end < len && !isUrlDelimiter(message.charCodeAt(end))) {
-        end++;
-      }
+      end = advanceRawUrlQueryEnd(message, end, openWrapper);
       out += message.slice(pos, idx) + cleanRaw;
       pos = end;
     } else if (rawHasDelim) {
@@ -427,10 +414,7 @@ function replaceRawUrl(message: string, rawUrl: string, cleanRaw: string): strin
         p++;
       }
       if (qf !== -1) {
-        let qEnd = qf;
-        while (qEnd < len && !isUrlDelimiter(message.charCodeAt(qEnd))) {
-          qEnd++;
-        }
+        const qEnd = advanceRawUrlQueryEnd(message, qf, openWrapper);
         out += message.slice(pos, idx) + cleanRaw + message.slice(end, qf);
         pos = qEnd;
       } else {
@@ -582,7 +566,6 @@ class UrlScan {
         if (
           isHardUrlDelimiter(c) ||
           c === 0x2f /* / */ ||
-          c === 0x5c /* \ */ ||
           c === 0x3f /* ? */ ||
           c === 0x23 /* # */
         ) {
@@ -788,7 +771,7 @@ export function redactMessageUrlsCounted(message: string, rawUrl?: string): { te
       sc.steps++;
       const code = out.charCodeAt(urlEnd);
       if (isUrlDelimiter(code)) {
-        if (isHardUrlDelimiter(code) || hasSlash || hasQueryOrFragment) {
+        if (isHardUrlDelimiter(code)) {
           break;
         }
         if (code === 0x27 /* ' */ && openWrapper === 0x27) {
@@ -797,11 +780,13 @@ export function redactMessageUrlsCounted(message: string, rawUrl?: string): { te
         if (code === 0x29 /* ) */ && openWrapper === 0x28 && parenDepth === 0) {
           break;
         }
-        if (authorityLastAt === -2) {
-          authorityLastAt = sc.authorityLastAt(urlEnd, openWrapper);
-        }
-        if (urlEnd >= authorityLastAt) {
-          break;
+        if (!hasSlash && !hasQueryOrFragment) {
+          if (authorityLastAt === -2) {
+            authorityLastAt = sc.authorityLastAt(urlEnd, openWrapper);
+          }
+          if (urlEnd >= authorityLastAt) {
+            break;
+          }
         }
         if (code === 0x28 /* ( */) {
           parenDepth++;
@@ -810,6 +795,9 @@ export function redactMessageUrlsCounted(message: string, rawUrl?: string): { te
         }
         urlEnd++;
         continue;
+      }
+      if (hasQueryOrFragment && isQueryTailStop(out, urlEnd)) {
+        break;
       }
       if (code === 0x3f /* ? */ || code === 0x23 /* # */) {
         hasQueryOrFragment = true;

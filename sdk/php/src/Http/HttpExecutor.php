@@ -510,17 +510,6 @@ class HttpExecutor
         return $emitted === 0 ? $cleaned : $out . substr($cleaned, $emitted);
     }
 
-    private static function hasNonAsciiByte(string $value): bool
-    {
-        $len = strlen($value);
-        for ($i = 0; $i < $len; $i++) {
-            if (ord($value[$i]) >= 0x80) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     /**
      * Strip credentials, query string, and fragment from a URL before including it in exceptions.
      */
@@ -529,32 +518,7 @@ class HttpExecutor
         if ($url === '') {
             return '';
         }
-        $cleaned = self::stripQueryAndFragment($url);
-        $schemePos = strpos($cleaned, '://');
-        if ($schemePos === 0 || ($schemePos !== false && strpos($cleaned, '://', $schemePos + 3) !== false)) {
-            return self::stripAuthorityUserinfo($cleaned);
-        }
-        if (self::hasNonAsciiByte($cleaned)) {
-            return self::stripAuthorityUserinfo($cleaned);
-        }
-        $parts = parse_url($cleaned);
-        if (
-            $parts === false
-            || $schemePos === false
-            || !isset($parts['scheme'], $parts['host'])
-            || strlen($parts['scheme']) !== $schemePos
-            || $parts['host'] === ''
-            || str_contains($parts['host'], '://')
-            || (isset($parts['path']) && str_contains($parts['path'], '://'))
-        ) {
-            return self::stripAuthorityUserinfo($cleaned);
-        }
-        $out = $parts['scheme'] . '://' . $parts['host'];
-        if (isset($parts['port'])) {
-            $out .= ':' . $parts['port'];
-        }
-        $out .= $parts['path'] ?? '';
-        return $out;
+        return self::stripAuthorityUserinfo(self::stripQueryAndFragment($url));
     }
 
     private static function stripQueryAndFragment(string $path): string
@@ -629,6 +593,48 @@ class HttpExecutor
         return true;
     }
 
+    private static function isQueryTailStop(string $s, int $i, int $len): bool
+    {
+        $ch = $s[$i];
+        if ($ch !== ':' && $ch !== ',' && $ch !== ';' && $ch !== '`') {
+            return false;
+        }
+        return $i + 1 >= $len || self::isHardUrlDelimiter($s[$i + 1]);
+    }
+
+    private static function advanceRawUrlQueryEnd(string $message, int $start, string $openWrapper): int
+    {
+        $end = $start;
+        $parenDepth = 0;
+        $len = strlen($message);
+        while ($end < $len) {
+            $ch = $message[$end];
+            if (self::isUrlDelimiter($ch)) {
+                if (self::isHardUrlDelimiter($ch)) {
+                    break;
+                }
+                if ($ch === '\'' && $openWrapper === '\'') {
+                    break;
+                }
+                if ($ch === ')' && $openWrapper === '(' && $parenDepth === 0) {
+                    break;
+                }
+                if ($ch === '(') {
+                    $parenDepth++;
+                } elseif ($ch === ')' && $parenDepth > 0) {
+                    $parenDepth--;
+                }
+                $end++;
+                continue;
+            }
+            if (self::isQueryTailStop($message, $end, $len)) {
+                break;
+            }
+            $end++;
+        }
+        return $end;
+    }
+
     private static function isRawUrlSubpathStop(string $ch, bool $stopOnSingleQuote): bool
     {
         return ord($ch) <= 0x20
@@ -653,19 +659,18 @@ class HttpExecutor
         $out = '';
         $pos = 0;
         while ($idx !== false) {
+            $openWrapper = ($idx > 0 && ($message[$idx - 1] === '(' || $message[$idx - 1] === '\''))
+                ? $message[$idx - 1]
+                : '';
             $end = $idx + $rawLen;
             $nextIdx = false;
             $hasNextIdx = false;
             if ($rawHasQF) {
-                while ($end < $len && !self::isUrlDelimiter($message[$end])) {
-                    $end++;
-                }
+                $end = self::advanceRawUrlQueryEnd($message, $end, $openWrapper);
                 $out .= substr($message, $pos, $idx - $pos) . $cleanRaw;
                 $pos = $end;
             } elseif ($end < $len && ($message[$end] === '?' || $message[$end] === '#')) {
-                while ($end < $len && !self::isUrlDelimiter($message[$end])) {
-                    $end++;
-                }
+                $end = self::advanceRawUrlQueryEnd($message, $end, $openWrapper);
                 $out .= substr($message, $pos, $idx - $pos) . $cleanRaw;
                 $pos = $end;
             } elseif ($rawHasDelim) {
@@ -695,10 +700,7 @@ class HttpExecutor
                     $p++;
                 }
                 if ($qf !== -1) {
-                    $qEnd = $qf;
-                    while ($qEnd < $len && !self::isUrlDelimiter($message[$qEnd])) {
-                        $qEnd++;
-                    }
+                    $qEnd = self::advanceRawUrlQueryEnd($message, $qf, $openWrapper);
                     $out .= substr($message, $pos, $idx - $pos) . $cleanRaw . substr($message, $end, $qf - $end);
                     $pos = $qEnd;
                 } else {
@@ -1003,7 +1005,7 @@ class HttpExecutor
                 $sc['steps']++;
                 $ch = $message[$urlEnd];
                 if (self::isUrlDelimiter($ch)) {
-                    if (self::isHardUrlDelimiter($ch) || $hasSlash || $hasQueryOrFragment) {
+                    if (self::isHardUrlDelimiter($ch)) {
                         break;
                     }
                     if ($ch === '\'' && $openWrapper === '\'') {
@@ -1012,11 +1014,13 @@ class HttpExecutor
                     if ($ch === ')' && $openWrapper === '(' && $parenDepth === 0) {
                         break;
                     }
-                    if ($authorityLastAt === -2) {
-                        $authorityLastAt = self::scanAuthorityLastAt($sc, $urlEnd, $openWrapper);
-                    }
-                    if ($urlEnd >= $authorityLastAt) {
-                        break;
+                    if (!$hasSlash && !$hasQueryOrFragment) {
+                        if ($authorityLastAt === -2) {
+                            $authorityLastAt = self::scanAuthorityLastAt($sc, $urlEnd, $openWrapper);
+                        }
+                        if ($urlEnd >= $authorityLastAt) {
+                            break;
+                        }
                     }
                     if ($ch === '(') {
                         $parenDepth++;
@@ -1025,6 +1029,9 @@ class HttpExecutor
                     }
                     $urlEnd++;
                     continue;
+                }
+                if ($hasQueryOrFragment && self::isQueryTailStop($message, $urlEnd, $len)) {
+                    break;
                 }
                 if ($ch === '?' || $ch === '#') {
                     $hasQueryOrFragment = true;

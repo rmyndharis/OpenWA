@@ -55,10 +55,46 @@ from conftest import MockBackend, make_client
 
 class TestClientCore:
     def test_requires_base_url_and_api_key(self):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="base_url is required"):
             OpenWAClient(base_url="", api_key="k")
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="base_url is required"):
+            OpenWAClient(base_url="   \n\t", api_key="k")
+        with pytest.raises(ValueError, match="api_key is required"):
             OpenWAClient(base_url="http://x", api_key="")
+
+    def test_refuses_hostless_or_unparseable_base_url_without_repeating_it(self):
+        for bad in [
+            "//h.example",
+            "https:/h.invalid",
+            "https:\\h",
+            "https:\\\\u:SECRET@h.invalid",
+            "https://u:SE/CRET@h.invalid",
+            "https://u:SE\\CRET@h.invalid",
+            "https://:8080",
+            "http://my host:2785",
+            "unix:/run/gw.sock",
+            "file:///etc/passwd",
+            "mailto:a@b.com",
+        ]:
+            with pytest.raises(ValueError, match="must be an absolute URL with a host") as raised:
+                OpenWAClient(base_url=bad, api_key="k")
+            assert raised.value.__cause__ is None
+            assert raised.value.__context__ is None
+            msg = str(raised.value)
+            for secret in ("SECRET", "CRET", "u:SE", "h.invalid", "h.example", "8080", "my host", "gw.sock", "passwd", "a@b.com"):
+                assert secret not in msg
+
+        backend = MockBackend().on("GET", "/api/sessions", body=[])
+        trimmed = OpenWAClient(base_url=" https://gw.example \n", api_key="k", transport=backend.as_transport())
+        trimmed.sessions.list()
+        assert backend.last_call.url == "https://gw.example/api/sessions"
+
+        for valid in [
+            "http://localhost:2785/openwa",
+            "https://u:p@gw.example",
+            "HTTP://openwa:2785",
+        ]:
+            OpenWAClient(base_url=valid, api_key="k")
 
     def test_sends_api_key_header(self):
         backend = MockBackend().on("GET", "/api/sessions", body=[])

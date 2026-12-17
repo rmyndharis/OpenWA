@@ -12,7 +12,7 @@ from __future__ import annotations
 from array import array
 import math
 from typing import Any, Mapping
-from urllib.parse import quote, unquote, urlsplit, urlunsplit
+from urllib.parse import quote, unquote
 
 import httpx
 
@@ -118,28 +118,39 @@ def _strip_authority_userinfo(cleaned: str) -> str:
 def _redact_url(raw: str) -> str:
     if not raw:
         return ""
-    cleaned = _strip_query_and_fragment(raw)
-    scheme_idx = cleaned.find("://")
-    if scheme_idx == 0 or (scheme_idx > 0 and cleaned.find("://", scheme_idx + 3) != -1):
-        return _strip_authority_userinfo(cleaned)
-    try:
-        parts = urlsplit(raw)
-        # Access port to validate numeric port values; malformed ports fall through to fallback.
-        _ = parts.port
-    except ValueError:
-        return _strip_authority_userinfo(cleaned)
-    if (
-        scheme_idx > 0
-        and len(parts.scheme) == scheme_idx
-        and parts.netloc != ""
-        and "://" not in parts.netloc
-        and "://" not in parts.path
-    ):
-        netloc = parts.netloc
-        if "@" in netloc:
-            netloc = netloc.rsplit("@", 1)[1]
-        return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
-    return _strip_authority_userinfo(cleaned)
+    return _strip_authority_userinfo(_strip_query_and_fragment(raw))
+
+
+def _is_query_tail_stop(s: str, i: int) -> bool:
+    ch = s[i]
+    if ch not in (":", ",", ";", "`"):
+        return False
+    return i + 1 >= len(s) or _is_hard_url_delimiter(s[i + 1])
+
+
+def _advance_raw_url_query_end(message: str, start: int, open_wrapper: str) -> int:
+    end = start
+    paren_depth = 0
+    length = len(message)
+    while end < length:
+        ch = message[end]
+        if _is_url_delimiter(ch):
+            if _is_hard_url_delimiter(ch):
+                break
+            if ch == "'" and open_wrapper == "'":
+                break
+            if ch == ")" and open_wrapper == "(" and paren_depth == 0:
+                break
+            if ch == "(":
+                paren_depth += 1
+            elif ch == ")" and paren_depth > 0:
+                paren_depth -= 1
+            end += 1
+            continue
+        if _is_query_tail_stop(message, end):
+            break
+        end += 1
+    return end
 
 
 def _replace_raw_url(message: str, raw_url: str, clean_raw: str) -> str:
@@ -153,18 +164,17 @@ def _replace_raw_url(message: str, raw_url: str, clean_raw: str) -> str:
     parts: list[str] = []
     pos = 0
     while idx != -1:
+        open_wrapper = message[idx - 1] if idx > 0 and message[idx - 1] in ("(", "'") else ""
         end = idx + raw_len
         next_idx = -1
         has_next_idx = False
         if raw_has_qf:
-            while end < length and not _is_url_delimiter(message[end]):
-                end += 1
+            end = _advance_raw_url_query_end(message, end, open_wrapper)
             parts.append(message[pos:idx])
             parts.append(clean_raw)
             pos = end
         elif end < length and (message[end] == "?" or message[end] == "#"):
-            while end < length and not _is_url_delimiter(message[end]):
-                end += 1
+            end = _advance_raw_url_query_end(message, end, open_wrapper)
             parts.append(message[pos:idx])
             parts.append(clean_raw)
             pos = end
@@ -187,9 +197,7 @@ def _replace_raw_url(message: str, raw_url: str, clean_raw: str) -> str:
                     break
                 p += 1
             if qf != -1:
-                q_end = qf
-                while q_end < length and not _is_url_delimiter(message[q_end]):
-                    q_end += 1
+                q_end = _advance_raw_url_query_end(message, qf, open_wrapper)
                 parts.append(message[pos:idx])
                 parts.append(clean_raw)
                 parts.append(message[end:qf])
@@ -411,22 +419,25 @@ def _redact_message_urls_counted(message: str, raw_url: str = "") -> tuple[str, 
             sc.steps += 1
             ch = message[url_end]
             if _is_url_delimiter(ch):
-                if _is_hard_url_delimiter(ch) or has_slash or has_query_or_fragment:
+                if _is_hard_url_delimiter(ch):
                     break
                 if ch == "'" and open_wrapper == "'":
                     break
                 if ch == ")" and open_wrapper == "(" and paren_depth == 0:
                     break
-                if authority_last_at == -2:
-                    authority_last_at = sc.authority_last_at(url_end, open_wrapper)
-                if url_end >= authority_last_at:
-                    break
+                if not has_slash and not has_query_or_fragment:
+                    if authority_last_at == -2:
+                        authority_last_at = sc.authority_last_at(url_end, open_wrapper)
+                    if url_end >= authority_last_at:
+                        break
                 if ch == "(":
                     paren_depth += 1
                 elif ch == ")" and paren_depth > 0:
                     paren_depth -= 1
                 url_end += 1
                 continue
+            if has_query_or_fragment and _is_query_tail_stop(message, url_end):
+                break
             if ch == "?" or ch == "#":
                 has_query_or_fragment = True
             if not has_query_or_fragment and cur_next_sep != -1 and url_end == cur_next_sep:
@@ -882,7 +893,16 @@ class HttpExecutor:
         }
         if transport is not None:
             client_kwargs["transport"] = transport
-        self._client = httpx.Client(**client_kwargs)
+        invalid_client_url = False
+        try:
+            self._client = httpx.Client(**client_kwargs)
+        except httpx.InvalidURL:
+            invalid_client_url = True
+        if invalid_client_url:
+            raise ValueError(
+                "OpenWAClient: base_url must be an absolute URL with a host, such as https://gateway.example "
+                "(the value is not repeated here because it may hold credentials)"
+            )
         # The seconds a timeout error reports: the one number given, or for an httpx.Timeout the longest
         # of its operations that has a limit.
         if isinstance(timeout, httpx.Timeout):
