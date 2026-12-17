@@ -9,8 +9,10 @@ import { SessionService } from '../session/session.service';
 import {
   ServerShuttingDownException,
   SessionCredentialsMissingException,
+  SessionCredentialsSupersededException,
   SessionStoppedException,
 } from '../session/session-engine-controls';
+import type { CredentialState } from '../session/session-credential-state';
 import { resolveMaxConcurrentSessions } from '../session/session-engine-lifecycle.service';
 
 /**
@@ -80,6 +82,8 @@ export class SessionTakeoverService implements OnApplicationBootstrap, OnModuleD
   private shuttingDown = false;
   /** Sessions already warned about absent local auth credentials, pruned when they leave the lapsed set. */
   private readonly missingCredsWarned = new Set<string>();
+  /** Sessions already warned about superseded local auth credentials, pruned when they leave the lapsed set. */
+  private readonly supersededCredsWarned = new Set<string>();
 
   constructor(
     private readonly sessionService: SessionService,
@@ -171,9 +175,13 @@ export class SessionTakeoverService implements OnApplicationBootstrap, OnModuleD
     for (const id of [...this.missingCredsWarned]) {
       if (!lapsedIds.has(id)) this.missingCredsWarned.delete(id);
     }
+    for (const id of [...this.supersededCredsWarned]) {
+      if (!lapsedIds.has(id)) this.supersededCredsWarned.delete(id);
+    }
     const eligible = lapsed.filter(session => {
       if (!this.isEligible(session)) return false;
-      if (!this.sessionService.hasLocalCredentials(session.id)) {
+      const credState = this.sessionCredentialState(session);
+      if (credState === 'absent') {
         if (!this.missingCredsWarned.has(session.id)) {
           this.missingCredsWarned.add(session.id);
           this.logger.warn(
@@ -188,7 +196,23 @@ export class SessionTakeoverService implements OnApplicationBootstrap, OnModuleD
         }
         return false;
       }
+      if (credState === 'superseded') {
+        if (!this.supersededCredsWarned.has(session.id)) {
+          this.supersededCredsWarned.add(session.id);
+          this.logger.warn(
+            `Takeover skipped for session ${session.name}: local auth credentials differ from the recorded pairing`,
+            {
+              sessionId: session.id,
+              fromNode: session.nodeId,
+              pairedNodeId: session.pairedNodeId ?? undefined,
+              action: 'credentials_superseded',
+            },
+          );
+        }
+        return false;
+      }
       this.missingCredsWarned.delete(session.id);
+      this.supersededCredsWarned.delete(session.id);
       return true;
     });
     if (eligible.length === 0) return;
@@ -228,6 +252,19 @@ export class SessionTakeoverService implements OnApplicationBootstrap, OnModuleD
               },
             );
           }
+        } else if (error instanceof SessionCredentialsSupersededException) {
+          if (!this.supersededCredsWarned.has(session.id)) {
+            this.supersededCredsWarned.add(session.id);
+            this.logger.warn(
+              `Takeover skipped for session ${session.name}: local auth credentials differ from the recorded pairing`,
+              {
+                sessionId: session.id,
+                fromNode: session.nodeId,
+                pairedNodeId: session.pairedNodeId ?? undefined,
+                action: 'credentials_superseded',
+              },
+            );
+          }
         } else if (error instanceof SessionStoppedException) {
           // Stopped between the sweep's read and this start; the start refused it, as it should.
           this.logger.debug(`Session ${session.name} skipped: stopped by an operator`, { sessionId: session.id });
@@ -249,6 +286,13 @@ export class SessionTakeoverService implements OnApplicationBootstrap, OnModuleD
         await new Promise(resolve => setTimeout(resolve, TAKEOVER_START_STAGGER_MS));
       }
     }
+  }
+
+  private sessionCredentialState(session: Session): CredentialState {
+    if (typeof this.sessionService.credentialState === 'function') {
+      return this.sessionService.credentialState(session.id, session);
+    }
+    return this.sessionService.hasLocalCredentials(session.id) ? 'unknown' : 'absent';
   }
 
   /** The same count the start path's MAX_CONCURRENT_SESSIONS check uses. */

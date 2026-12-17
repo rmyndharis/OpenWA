@@ -20,6 +20,7 @@ import {
   DELETED_FOR_EVERYONE_LIMIT,
   SERVER_ID_LIMIT,
   differentWaIds,
+  keepCutFor,
   keepUnreadFor,
   keptBehindFor,
   keptInboundRaw,
@@ -30,6 +31,7 @@ import {
   type BaileysEventsHost,
   type BaileysMessageUpdate,
   type GroupMember,
+  type InboundOutcome,
   type RawPresence,
   type Redelivery,
   type StoredChange,
@@ -160,15 +162,16 @@ export class BaileysEvents {
   }
 
   /**
-   * A message kept because the stored message it needs could not be read (see keepUnreadInbound), handed back once the
-   * store answers: processed as it would have been on arrival. Throws the store's failure when it still cannot read the
-   * target, so the caller keeps it, rather than keeping it again here. False when a stop or another teardown cut the
-   * processing before what it carries went out, or the engine left READY before it could, so the caller keeps it for
-   * the session's next engine, and when it would have to wait for the message it changes, still being processed, so the
-   * caller hands it back on a later pass; true otherwise: once it went out (kept, it would be announced twice), and
-   * once an unlink came, as the session dropped what it kept for that account.
+   * A message kept because the stored message it needs could not be read, or because a teardown cut processing short
+   * (see keepUnreadInbound), handed back once ready: processed as it would have been on arrival. Returns false when
+   * a live copy of the same id is already in flight, when a stop or another teardown cut the processing before what it
+   * carries went out, when the engine left READY before it could, or when it would have to wait for the message it
+   * changes (still being processed); throws when a needed stored target still cannot be read; true otherwise (and
+   * replays any delivery/read ack merged into a phone-typed message).
    */
   async redeliverInbound(msg: WAMessage): Promise<boolean> {
+    if (msg.key.id && this.inboundInFlight.has(msg.key.id)) return false;
+    const ack = this.mergedAck(msg);
     const generation = this.guard.getStoredWriteGeneration();
     const clears = this.host.accountClears?.();
     const redelivery: Redelivery = {};
@@ -178,7 +181,9 @@ export class BaileysEvents {
     }
     if (clears !== this.host.accountClears?.()) return true;
     if (redelivery.held) return false;
-    return generation === this.guard.getStoredWriteGeneration() || redelivery.announced === true;
+    const done = generation === this.guard.getStoredWriteGeneration() || redelivery.announced === true;
+    if (done && ack) this.handleMessagesUpdate([ack]);
+    return done;
   }
 
   /** Note a stored message key the library failed to read while decrypting an RSVP. */
@@ -245,14 +250,18 @@ export class BaileysEvents {
       // store keeps the newest by timestamp. The catch below is a safety net for a closed or bounded
       // limiter so the message is still emitted rather than lost to an unhandled rejection.
       const generation = this.guard.getStoredWriteGeneration();
+      const clears = this.host.accountClears?.();
+      const out: InboundOutcome = {};
       const order = this.host.nextMessageOrder?.();
       // Where the session holds a message until its row is written (PostgreSQL), admit it now, in
       // arrival order: its chat's order, and a slot of the session's room when it downloads media.
       const ticket = this.admitInbound(msg);
       const processed = this.host.inboundLimiter
-        .run(yieldSlot => this.processInboundMessage(msg, { generation, order, ticket, yieldSlot }))
+        .run(yieldSlot => this.processInboundMessage(msg, { generation, order, ticket, yieldSlot, clears, out }))
         .catch((error: unknown) => {
-          if (generation !== this.guard.getStoredWriteGeneration()) return;
+          if (generation !== this.guard.getStoredWriteGeneration()) {
+            return keepCutFor(this.host, msg, { clears });
+          }
           const closed = error instanceof Error && error.message.startsWith('ConcurrencyLimiter closed');
           this.host.logger.warn(
             closed
@@ -260,7 +269,7 @@ export class BaileysEvents {
               : 'Inbound media download failed; emitting message without media',
             { msgId: msg.key?.id ?? 'unknown', ...(closed ? {} : { error: String(error) }) },
           );
-          return this.processInboundMessage(msg, { generation, order, skipMedia: true, ticket });
+          return this.processInboundMessage(msg, { generation, order, skipMedia: true, ticket, clears, out });
         });
       // The room stays held until the processing settles too, and a message never emitted drops its turn.
       ticket?.holdUntil(processed);
@@ -527,8 +536,13 @@ export class BaileysEvents {
       yieldSlot?: <R>(fn: () => Promise<R>) => Promise<R>;
       // Set for a message kept because its stored target could not be read, handed back (see redeliverInbound).
       redelivery?: Redelivery;
+      clears?: number;
+      out?: InboundOutcome;
     },
   ): Promise<void> {
+    const clears = opts.clears ?? this.host.accountClears?.();
+    const out: InboundOutcome = opts.out ?? {};
+    const stepOpts = { ...opts, clears, out };
     try {
       const b = await this.host.loadLib();
       if (opts.generation !== this.guard.getStoredWriteGeneration()) return;
@@ -553,13 +567,13 @@ export class BaileysEvents {
         let handled = false;
         await this.prepareMessageChange(
           encrypted?.targetMessageKey?.id,
-          opts,
+          stepOpts,
           async (releasePreparation, yieldSlot) => {
-            if (keptBehindFor(this.host, msg, encrypted?.targetMessageKey?.id, opts)) {
+            if (keptBehindFor(this.host, msg, encrypted?.targetMessageKey?.id, stepOpts)) {
               handled = true;
               return;
             }
-            const clears = this.host.accountClears?.();
+            const clearCount = this.host.accountClears?.();
             const revealed = await this.changes.revealEncryptedModification(
               b,
               msg,
@@ -571,20 +585,26 @@ export class BaileysEvents {
             // The target could not be read: kept to be read once the store answers, not dropped for good. Across a
             // stop or another teardown too, which leaves the account linked, but not once an unlink cleared it.
             if ('unread' in revealed) {
-              if (clears !== this.host.accountClears?.()) return;
+              if (clearCount !== this.host.accountClears?.()) return;
               handled = true;
-              return keepUnreadFor(this.host, msg, opts, revealed.unread, encrypted?.targetMessageKey?.id ?? undefined);
+              return keepUnreadFor(
+                this.host,
+                msg,
+                stepOpts,
+                revealed.unread,
+                encrypted?.targetMessageKey?.id ?? undefined,
+              );
             }
             if (opts.generation !== this.guard.getStoredWriteGeneration()) return;
             handled = true;
             await this.changes.processMessageChange(b, msg, revealed.content, revealed.contentType, {
-              ...opts,
+              ...stepOpts,
               yieldSlot,
               releasePreparation,
             });
           },
         );
-        if (handled) return;
+        if (handled || opts.generation !== this.guard.getStoredWriteGeneration()) return;
       }
 
       if (contentType === 'protocolMessage' || contentType === 'reactionMessage') {
@@ -593,10 +613,10 @@ export class BaileysEvents {
         const overwrites =
           contentType === 'reactionMessage' ||
           normalizedRoot?.protocolMessage?.type === b.proto.Message.ProtocolMessage.Type.MESSAGE_EDIT;
-        await this.prepareMessageChange(targetId, opts, async (releasePreparation, yieldSlot) => {
-          if (overwrites && keptBehindFor(this.host, msg, targetId, opts)) return;
+        await this.prepareMessageChange(targetId, stepOpts, async (releasePreparation, yieldSlot) => {
+          if (overwrites && keptBehindFor(this.host, msg, targetId, stepOpts)) return;
           await this.changes.processMessageChange(b, msg, normalizedRoot, contentType, {
-            ...opts,
+            ...stepOpts,
             yieldSlot,
             releasePreparation,
           });
@@ -608,13 +628,21 @@ export class BaileysEvents {
       if (contentType && BAILEYS_NON_CONTENT_TYPES.has(contentType)) {
         if (contentType === 'pollUpdateMessage') {
           const pollId = normalizedRoot?.pollUpdateMessage?.pollCreationMessageKey?.id;
-          await this.prepareMessageChange(pollId, opts, async () => {
-            if (keptBehindFor(this.host, msg, pollId, opts)) return;
-            await this.pollEvents.processPollVote(b, msg, remoteJid, chatJid, normalizedRoot, opts.generation, opts);
+          await this.prepareMessageChange(pollId, stepOpts, async () => {
+            if (keptBehindFor(this.host, msg, pollId, stepOpts)) return;
+            await this.pollEvents.processPollVote(
+              b,
+              msg,
+              remoteJid,
+              chatJid,
+              normalizedRoot,
+              opts.generation,
+              stepOpts,
+            );
           });
         }
         if (contentType === 'encEventResponseMessage') {
-          await this.pollEvents.handleEncEventResponse(b, msg, normalizedRoot, opts);
+          await this.pollEvents.handleEncEventResponse(b, msg, normalizedRoot, stepOpts);
         }
         this.host.logger.debug('Dropping a message that carries no content of its own', {
           action: 'baileys_drop_non_content',
@@ -685,9 +713,12 @@ export class BaileysEvents {
       }
       if (!deleted || opts.ticket?.revoked) {
         const emit = msg.key.fromMe === true ? this.host.getOnMessageCreate() : this.host.getOnMessage();
+        out.done = true;
         // The ticket goes along only where one was issued, so elsewhere the call is unchanged.
         const receipt = opts.ticket ? emit?.(incoming, opts.ticket) : emit?.(incoming);
         this.guard.watchOutcome(msg.key, receipt, opts.generation);
+      } else {
+        out.done = true;
       }
       this.host.recordMessage(msg, deleted ? 'revoked' : incoming.type, opts.order, dropped);
       if (deleted) {
@@ -702,6 +733,10 @@ export class BaileysEvents {
         err instanceof Error ? err.message : String(err),
       );
     } finally {
+      // Cut by a teardown before it went out: kept for the session's next engine, ahead of the changes that waited for it.
+      if (!out.done && opts.generation !== this.guard.getStoredWriteGeneration()) {
+        keepCutFor(this.host, msg, stepOpts);
+      }
       // Emitted by now, or never to be: what waited for this message goes to the session in the same turn, so
       // it reaches the message before its row is written.
       this.guard.handOverChanges(msg.key?.id);

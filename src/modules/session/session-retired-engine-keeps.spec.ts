@@ -431,4 +431,30 @@ describe('a store write a Baileys engine hands on once the session retired it', 
 
     expect(f.kept()).toEqual([]);
   });
+
+  it('ignores onInboundUnreadable once this node has lost its lease', async () => {
+    const f = await fixture();
+    const first = await f.start();
+    await f.loseClaim();
+
+    f.callbacksOf(first).onInboundUnreadable?.({ messageId: 'MSG-LEASE', raw: 'raw', targetId: 'MSG-LEASE' });
+
+    expect(f.kept()).toEqual([]);
+  });
+
+  it('keeps a late cut after a failed API logout through retireKeeping, for the next engine', async () => {
+    const f = await fixture();
+    const first = await f.start();
+    first.logout.mockRejectedValueOnce(new Error('unlink timed out'));
+
+    await expect(f.lifecycle.logout(ID)).rejects.toThrow(/logout operation is incomplete/);
+    expect(f.registry.isLive(ID, first as never)).toBe(false);
+
+    f.handOn(first);
+    expect(f.kept()).toEqual(['copy M1', 'blank REV-1', 'message VOTE-1']);
+
+    await f.start();
+    expect(await f.landed()).toEqual([[], ['copy of M1', 'delete of M1', 'vote on POLL1']]);
+    expect(f.kept()).toEqual([]);
+  });
 });

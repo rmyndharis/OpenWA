@@ -55,8 +55,9 @@ import { openExportSnapshot, sweepExportSnapshotCopies, type ExportSnapshot } fr
 
 /**
  * Cluster runtime state on `sessions`: the active ownership quartet maintained by
- * SessionOwnershipService plus per-node credential affinity (`pairedNodeId`/`pairedNodeUrl`).
- * It belongs to the machines currently running, never to a backup payload.
+ * SessionOwnershipService plus per-node credential affinity (`pairedNodeId`/`pairedNodeUrl`/
+ * `pairedCredential`/`pairedCredentialAt`). It belongs to the machines currently running, never to
+ * a backup payload.
  */
 export interface SessionOwnershipRow {
   id: string;
@@ -66,6 +67,8 @@ export interface SessionOwnershipRow {
   nodeUrl: string | null;
   pairedNodeId?: string | null;
   pairedNodeUrl?: string | null;
+  pairedCredential?: string | null;
+  pairedCredentialAt?: unknown;
 }
 
 /**
@@ -79,7 +82,11 @@ async function readSessionOwnership(queryRunner: QueryRunner): Promise<SessionOw
   const hasNodeId = await queryRunner.hasColumn('sessions', 'nodeId');
   const hasPairedNodeId = await queryRunner.hasColumn('sessions', 'pairedNodeId');
   const hasPairedNodeUrl = await queryRunner.hasColumn('sessions', 'pairedNodeUrl');
-  if (!hasNodeId && !hasPairedNodeId && !hasPairedNodeUrl) return null;
+  const hasPairedCredential = await queryRunner.hasColumn('sessions', 'pairedCredential');
+  const hasPairedCredentialAt = await queryRunner.hasColumn('sessions', 'pairedCredentialAt');
+  if (!hasNodeId && !hasPairedNodeId && !hasPairedNodeUrl && !hasPairedCredential && !hasPairedCredentialAt) {
+    return null;
+  }
   const columns = ['id'];
   const predicates: string[] = [];
   if (hasNodeId) {
@@ -93,6 +100,14 @@ async function readSessionOwnership(queryRunner: QueryRunner): Promise<SessionOw
   if (hasPairedNodeUrl) {
     columns.push('"pairedNodeUrl"');
     predicates.push('"pairedNodeUrl" IS NOT NULL');
+  }
+  if (hasPairedCredential) {
+    columns.push('"pairedCredential"');
+    predicates.push('"pairedCredential" IS NOT NULL');
+  }
+  if (hasPairedCredentialAt) {
+    columns.push('"pairedCredentialAt"');
+    predicates.push('"pairedCredentialAt" IS NOT NULL');
   }
   return (await queryRunner.query(
     `SELECT ${columns.join(', ')} FROM sessions WHERE ${predicates.join(' OR ')}`,
@@ -175,6 +190,12 @@ export async function restoreSessionOwnership(
     }
     if ('pairedNodeUrl' in row && row.pairedNodeUrl !== undefined) {
       push('pairedNodeUrl', row.pairedNodeUrl);
+    }
+    if ('pairedCredential' in row && row.pairedCredential !== undefined) {
+      push('pairedCredential', row.pairedCredential);
+    }
+    if ('pairedCredentialAt' in row && row.pairedCredentialAt !== undefined) {
+      push('pairedCredentialAt', row.pairedCredentialAt);
     }
     if (sets.length === 0) continue;
     params.push(row.id);
@@ -512,7 +533,7 @@ export interface InfraImportDataResult {
   notices: string[];
   /**
    * True when an engine may still be writing into the restored tables, from any of three causes:
-   * orphans deliberately left running (`force`), a `stopOrphans` teardown that failed, or sessions
+   * orphans deliberately left running (`force`), an orphan teardown that failed, or sessions
    * held by another node, which this request has no channel to stop. Restart to reconcile those.
    * Also true when the post-commit plugin binding re-sync failed; a restart does not repair that
    * one, so its notice names the manual check instead.
@@ -520,7 +541,10 @@ export interface InfraImportDataResult {
   restartRequired: boolean;
   /** Session ids with a running engine that the restored data no longer contains. */
   orphanedEngines: string[];
-  /** Orphan engines stopped inside this request (only populated when stopOrphans=true was passed). */
+  /**
+   * Orphan engines stopped inside this request (stopped by `stopOrphans` before the replace, or
+   * after the commit for a session started while the restore ran).
+   */
   stoppedOrphanEngines: string[];
   /** Orphan engines whose teardown threw or timed out (Map reconciled regardless; investigate). */
   failedOrphanEngines: string[];
@@ -1279,14 +1303,20 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
       );
     }
 
-    if (orphanedEngines.length > 0 && data.stopOrphans && this.sessionService) {
-      // Stop the orphans inside this request, BEFORE the transaction opens. Two 10s deadlines per
-      // engine (destroy, then forceDestroy), run in parallel, bound the worst case (a stuck Chromium
-      // cannot wedge the import); the engines are reconciled from the Map regardless of teardown outcome.
-      const result = await this.sessionService.stopOrphanEngines(orphanedEngines);
-      stoppedOrphanEngines = result.stopped;
-      failedOrphanEngines = result.failed;
-      cancelledOrphanEngines = result.notRunning;
+    const stopAndRecordOrphans = async (
+      ids: string[],
+    ): Promise<{ stopped: string[]; notRunning: string[]; failed: string[] }> => {
+      if (!this.sessionService || ids.length === 0) {
+        return { stopped: [], notRunning: [], failed: [] };
+      }
+      const result = await this.sessionService.stopOrphanEngines(ids);
+      for (const id of ids) {
+        if (!orphanedEngines.includes(id)) orphanedEngines.push(id);
+      }
+      stoppedOrphanEngines = [
+        ...new Set([...stoppedOrphanEngines.filter(id => !result.failed.includes(id)), ...result.stopped]),
+      ];
+      failedOrphanEngines = [...new Set([...failedOrphanEngines, ...result.failed])];
       // The teardown cannot be rolled back, and the import's own audit row is written only for a committed
       // restore, so each stopped session is recorded here: a refused or failed restore would leave no trace.
       for (const sessionId of result.stopped) {
@@ -1295,17 +1325,26 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
           metadata: { via: 'infra_import_data' },
         });
       }
-      if (failedOrphanEngines.length > 0) {
+      if (result.failed.length > 0) {
         // Teardown failed for at least one orphan. The Map entry is removed regardless (see
         // stopOrphanEngines), so the engine no longer holds a concurrency slot — but its underlying
         // Chromium/socket may still be alive and writing into restored tables. Surface the ids and
         // flag restartRequired so the operator does not read a clean response as "engines stopped".
         restartRequired = true;
         notices.push(
-          `Teardown failed for ${failedOrphanEngines.length} orphan engine(s): ${failedOrphanEngines.join(', ')} ` +
+          `Teardown failed for ${result.failed.length} orphan engine(s): ${result.failed.join(', ')} ` +
             `(removed from the engine registry; a process restart guarantees cleanup).`,
         );
       }
+      return result;
+    };
+
+    if (orphanedEngines.length > 0 && data.stopOrphans && this.sessionService) {
+      // Stop the orphans inside this request, BEFORE the transaction opens. Two 10s deadlines per
+      // engine (destroy, then forceDestroy), run in parallel, bound the worst case (a stuck Chromium
+      // cannot wedge the import); the engines are reconciled from the Map regardless of teardown outcome.
+      const result = await stopAndRecordOrphans(orphanedEngines);
+      cancelledOrphanEngines = result.notRunning;
       // Sessions with no engine yet are reported in notRunning: one still initializing aborts its start()
       // on the stop mark, and one waiting to relaunch after a failed reconnect had its relaunch cancelled.
       // Neither is counted as stopped here.
@@ -1914,6 +1953,15 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
       if (rolledBack) return rolledBack;
 
       return await asOwner(async () => {
+        // Stop any engine this node started for a removed session after the pre-flight read (or after
+        // pre-flight orphan teardown settled) before forgetting its ownership claim below; left
+        // unstopped, forgetSession() would drop the claim and hide the missing row from the heartbeat.
+        const startedMeanwhile = (this.sessionService?.getActiveSessionIds() ?? []).filter(id =>
+          retired.some(removed => removed.id === id),
+        );
+        if (this.sessionService && startedMeanwhile.length > 0) {
+          await stopAndRecordOrphans(startedMeanwhile);
+        }
         // Ahead of the callers the restore held: a session row write kept from before the import is about the row it
         // replaced.
         this.sessionService?.forgetRestoredRows?.(importedSessionIds);
@@ -1971,11 +2019,10 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
         // only the per-table counts.
         await this.auditService?.logInfo(AuditAction.INFRA_DATA_IMPORTED, { metadata: { counts } });
 
-        // restartRequired was computed in the pre-flight, from three independent causes: orphans left
-        // running (force=true legacy path), a stopOrphans teardown that failed for at least one
-        // engine, and sessions held by another node, which this request cannot reach to stop. It is
-        // also set above when the post-commit plugin binding re-sync fails; a restart does not repair
-        // that one, so its notice names the manual check instead.
+        // restartRequired was set from four independent causes: orphans left running (force=true legacy
+        // path), an orphan teardown that failed (pre-flight or post-commit), sessions held by another node
+        // (which this request cannot reach to stop), and a post-commit plugin binding re-sync failure (a
+        // restart does not repair that one, so its notice names the manual check instead).
         return {
           imported: true,
           counts,

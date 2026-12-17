@@ -46,6 +46,8 @@ const session = (overrides: Partial<Session> = {}): Session => ({
   desiredState: null,
   pairedNodeId: null,
   pairedNodeUrl: null,
+  pairedCredential: null,
+  pairedCredentialAt: null,
   nodeUrl: null,
   createdAt: new Date(),
   updatedAt: new Date(),

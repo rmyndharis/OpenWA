@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import * as qrcode from 'qrcode';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -1581,8 +1582,17 @@ export class WwebjsLifecycle {
     } catch {
       return;
     }
+    const markerPath = path.join(dir, OPENWA_WWEBJS_PAIRED_MARKER);
     try {
-      fs.writeFileSync(path.join(dir, OPENWA_WWEBJS_PAIRED_MARKER), '', { mode: 0o600 });
+      let token = '';
+      try {
+        token = fs.readFileSync(markerPath, 'utf8').trim();
+      } catch {
+        // Marker absent or unreadable; mint a fresh token below.
+      }
+      if (!token) {
+        fs.writeFileSync(markerPath, randomUUID(), { mode: 0o600 });
+      }
     } catch {
       // Best-effort: profile directory may be unavailable or already being removed.
     }

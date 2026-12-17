@@ -97,6 +97,11 @@ class SessionsResource
         return $this->http->requestArray('POST', '/api/sessions', [], $body);
     }
 
+    /**
+     * Delete a session. Throws on HTTP 503, deleting nothing, while the node that holds the
+     * session's stored credentials cannot be reached; retry later, or start the session with
+     * `$relink = true`, then delete it.
+     */
     public function delete(string $id): void
     {
         $this->http->request('DELETE', "/api/sessions/{$this->http->encodeSegment($id)}");

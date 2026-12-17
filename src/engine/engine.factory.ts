@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { Injectable, OnModuleInit } from '@nestjs/common';
@@ -219,6 +220,77 @@ export class EngineFactory implements OnModuleInit {
     }
     // Custom out-of-tree engine plugins manage their own credential storage.
     return true;
+  }
+
+  /**
+   * Derive a 64-character SHA-256 hex fingerprint for the active local credentials of `sessionId`,
+   * `''` when a whatsapp-web.js profile has an empty or absent pairing marker, or `null` when the
+   * store cannot be read or the engine does not expose a fingerprint.
+   */
+  credentialFingerprint(sessionId: string): string | null {
+    if (!isSafeSessionName(sessionId)) return null;
+    if (this.engineType === 'baileys') {
+      const root = path.resolve(this.baileysAuthBase());
+      const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep;
+      const dir = path.resolve(root, sessionId);
+      if (dir === root || !dir.startsWith(rootPrefix) || !this.authDirExists(dir)) return null;
+      const credsPath = path.resolve(dir, 'creds.json');
+      if (!credsPath.startsWith(dir + path.sep)) return null;
+      try {
+        const stat = fs.statSync(credsPath);
+        if (!stat.isFile() || stat.size === 0 || stat.size > MAX_BAILEYS_CREDS_BYTES) return null;
+        const parsed: unknown = JSON.parse(fs.readFileSync(credsPath, 'utf8'));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+        const { me, account, signedIdentityKey } = parsed as {
+          me?: unknown;
+          account?: unknown;
+          signedIdentityKey?: unknown;
+        };
+        if (!me || typeof me !== 'object' || Array.isArray(me)) return null;
+        const meId = (me as { id?: unknown }).id;
+        if (typeof meId !== 'string' || meId.trim().length === 0) return null;
+        if (account === null || typeof account !== 'object' || Array.isArray(account)) return null;
+        if (!signedIdentityKey || typeof signedIdentityKey !== 'object' || Array.isArray(signedIdentityKey)) {
+          return null;
+        }
+        const pub = (signedIdentityKey as { public?: unknown }).public;
+        if (!pub || typeof pub !== 'object' || Array.isArray(pub)) return null;
+        const { type, data } = pub as { type?: unknown; data?: unknown };
+        if (type !== 'Buffer') return null;
+        let keyBytes: Buffer | undefined;
+        if (typeof data === 'string' && data.length > 0) {
+          keyBytes = Buffer.from(data, 'base64');
+        } else if (Array.isArray(data) && data.length > 0 && data.every(b => typeof b === 'number')) {
+          keyBytes = Buffer.from(data);
+        }
+        if (!keyBytes || keyBytes.length === 0) return null;
+        return createHash('sha256').update(keyBytes).digest('hex');
+      } catch {
+        return null;
+      }
+    }
+    if (this.engineType === 'whatsapp-web.js') {
+      const root = path.resolve(this.sessionDataPath());
+      const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep;
+      const dir = path.resolve(root, `session-${sessionId}`);
+      if (dir === root || !dir.startsWith(rootPrefix) || !this.authDirExists(dir)) return null;
+      const pairedMarker = path.resolve(dir, OPENWA_WWEBJS_PAIRED_MARKER);
+      if (!pairedMarker.startsWith(dir + path.sep)) return null;
+      try {
+        const stat = fs.statSync(pairedMarker);
+        if (!stat.isFile()) return null;
+      } catch (error) {
+        return (error as NodeJS.ErrnoException).code === 'ENOENT' ? '' : null;
+      }
+      try {
+        const token = fs.readFileSync(pairedMarker, 'utf8').trim();
+        if (token.length === 0) return '';
+        return createHash('sha256').update(token, 'utf8').digest('hex');
+      } catch {
+        return null;
+      }
+    }
+    return null;
   }
 
   /**

@@ -60,6 +60,7 @@ describe('RecoveryQueue', () => {
     over: Partial<{
       bytes: number;
       ageCapped: boolean;
+      maxAgeMs: number;
       retry: () => Promise<boolean>;
       prepare: () => Promise<void>;
       expendable: boolean;
@@ -73,6 +74,7 @@ describe('RecoveryQueue', () => {
       since: now++,
       bytes: () => over.bytes ?? 1,
       ageCapped: () => over.ageCapped ?? true,
+      ...(over.maxAgeMs !== undefined ? { maxAgeMs: () => over.maxAgeMs } : {}),
       retry: over.retry ?? (() => (log.push(`retry ${name}`), Promise.resolve(true))),
       ...(over.prepare ? { prepare: over.prepare } : {}),
       ...(over.expendable !== undefined ? { expendable: () => over.expendable! } : {}),
@@ -1316,6 +1318,49 @@ describe('RecoveryQueue', () => {
     ['nothing', null, false],
   ])('reads %s as the database being away: %s', (_label, error, expected) => {
     expect(isDatabaseUnavailable(error)).toBe(expected);
+  });
+
+  it('keeps a record with a per-record maxAgeMs past the lane bound, evicting it past its own bound and within the byte budget', async () => {
+    const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
+    const queue = new RecoveryQueue(options({ maxBytes: 1000 }));
+    const kept = record('kept', 'receive', { bytes: 800, maxAgeMs: sevenDaysMs, retry: () => Promise.resolve(false) });
+    const kept2 = record('kept2', 'receive', {
+      bytes: 800,
+      maxAgeMs: sevenDaysMs,
+      retry: () => Promise.resolve(false),
+    });
+    const oversized = record('oversized', 'receive', {
+      bytes: 5000,
+      maxAgeMs: sevenDaysMs,
+      retry: () => Promise.resolve(false),
+    });
+    const dispatch = record('webhookEvent', 'dispatch', { bytes: 500, retry: () => Promise.resolve(false) });
+
+    queue.park('kept', kept);
+    queue.park('kept2', kept2);
+    queue.park('oversized', oversized);
+    queue.park('webhookEvent', dispatch);
+
+    expect(oversized.lostAs).toBe('bytes');
+    expect(kept.lostAs).toBe('bytes');
+    expect(kept2.lostAs).toBe('bytes');
+    expect(dispatch.lostAs).toBeUndefined();
+
+    // A record with maxAgeMs survives past the lane's 60s age bound and is evicted past its own 7-day bound.
+    const longKept = record('longKept', 'receive', {
+      bytes: 100,
+      maxAgeMs: sevenDaysMs,
+      retry: () => Promise.resolve(false),
+    });
+    queue.park('longKept', longKept);
+    now += 2 * 60 * 60 * 1000;
+    await queue.flush();
+    expect(longKept.lostAs).toBeUndefined();
+    expect(dispatch.lostAs).toBe('age');
+
+    now += sevenDaysMs;
+    await queue.flush();
+    expect(longKept.lostAs).toBe('age');
   });
 });
 

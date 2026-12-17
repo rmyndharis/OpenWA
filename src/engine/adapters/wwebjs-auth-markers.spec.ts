@@ -302,4 +302,35 @@ describe('whatsapp-web.js pairing markers', () => {
     expect(fs.existsSync(path.join(profileDir, OPENWA_WWEBJS_PAIRED_MARKER))).toBe(true);
     expect(fs.existsSync(path.join(profileDir, OPENWA_WWEBJS_UNPAIRED_MARKER))).toBe(false);
   });
+
+  it('mints a non-empty token in .openwa-paired, keeps it across repeated authenticated/ready events, and mints a new token after unlink', async () => {
+    const adapter = createAdapter();
+    await adapter.initialize({});
+    const client = (adapter as unknown as { client: EventEmitter & { info?: unknown; eventsAttached?: boolean } })
+      .client;
+    client.eventsAttached = true;
+    client.info = { wid: { _serialized: '628111@c.us', user: '628111', server: 'c.us' }, pushname: 'Alice' };
+
+    client.emit('authenticated');
+    const markerPath = path.join(profileDir, OPENWA_WWEBJS_PAIRED_MARKER);
+    const token1 = fs.readFileSync(markerPath, 'utf8').trim();
+    expect(token1.length).toBeGreaterThan(0);
+
+    client.emit('ready');
+    expect(fs.readFileSync(markerPath, 'utf8').trim()).toBe(token1);
+
+    client.emit('disconnected', 'UNPAIRED');
+    expect(fs.existsSync(markerPath)).toBe(false);
+    await adapter.destroy();
+
+    const relinkAdapter = createAdapter();
+    await relinkAdapter.initialize({});
+    const relinkClient = (relinkAdapter as unknown as { client: EventEmitter }).client;
+    relinkClient.emit('authenticated');
+    const token2 = fs.readFileSync(markerPath, 'utf8').trim();
+    expect(token2.length).toBeGreaterThan(0);
+    expect(token2).not.toBe(token1);
+
+    await relinkAdapter.destroy();
+  });
 });

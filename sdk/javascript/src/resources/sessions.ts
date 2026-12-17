@@ -98,7 +98,11 @@ export class SessionsResource {
     return this.client.request<SessionResponse>({ method: 'POST', path: '/api/sessions', body });
   }
 
-  /** Delete a session. Requires an OPERATOR-level key. */
+  /**
+   * Delete a session. Requires an OPERATOR-level key. Rejects with HTTP `503`, deleting nothing,
+   * while the node that holds the session's stored credentials cannot be reached; retry later, or
+   * start the session with `relink: true`, then delete it.
+   */
   delete(id: string): Promise<void> {
     return this.client.request<void>({ method: 'DELETE', path: `/api/sessions/${encodeSegment(id)}` });
   }

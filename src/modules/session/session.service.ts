@@ -30,6 +30,7 @@ import {
   Repository,
   In,
   Not,
+  Or,
   IsNull,
   LessThan,
   LessThanOrEqual,
@@ -64,7 +65,8 @@ import {
   resolveMaxConcurrentSessions,
   resolveReconnectConfig,
 } from './session-engine-lifecycle.service';
-import { SessionOwnershipService } from './session-ownership.service';
+import { SessionOwnershipService, normalizeNodeUrl } from './session-ownership.service';
+import { type CredentialState, type CredentialStateRow } from './session-credential-state';
 import { sessionNotFound } from './session-id.pipe';
 import { paginate, ListOptions, resolveListWindow } from '../../common/utils/paginate';
 import { ListingMemo } from '../../common/utils/listing-memo';
@@ -89,6 +91,7 @@ import {
   refuseLostDeleteClaim,
   ServerShuttingDownException,
   SessionCredentialsMissingException,
+  SessionCredentialsSupersededException,
   SessionStoppedException,
 } from './session-engine-controls';
 import { phoneKey } from './message-mutation-guard';
@@ -348,6 +351,35 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
         nodeId: this.ownership?.nodeId,
       });
     }
+
+    const ownership = this.ownership;
+    if (ownership?.nodeUrl) {
+      const normalizedUrl = normalizeNodeUrl(ownership.nodeUrl);
+      const nodeId = ownership.nodeId;
+      try {
+        await this.sessionRepository.update(
+          { pairedNodeId: nodeId, pairedNodeUrl: Or(IsNull(), Not(normalizedUrl)) },
+          { pairedNodeUrl: normalizedUrl },
+        );
+      } catch (error) {
+        this.logger.warn('Failed to refresh paired node URL at startup', {
+          nodeId,
+          action: 'session_paired_url_refresh_failed',
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      const rawSecret = this.configService?.get<unknown>('session.proxySecret');
+      const hasSecret = typeof rawSecret === 'string' && rawSecret.trim().length > 0;
+      if (!hasSecret) {
+        this.logger.warn(
+          'Paired-node forwards carry the caller credentials to the stored URL without checking which server answers there because SESSION_PROXY_SECRET is not set',
+          {
+            nodeId,
+            action: 'session_proxy_secret_missing',
+          },
+        );
+      }
+    }
   }
 
   onApplicationBootstrap(): void {
@@ -460,13 +492,26 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
     const sessions = await this.sessionRepository.find({ where: this.autoStartWhere() });
 
     const eligible = sessions.filter(session => {
-      if (session.phone && !this.hasLocalCredentials(session.id)) {
+      if (!session.phone) return true;
+      const credState = this.credentialState(session.id, session);
+      if (credState === 'absent') {
         this.logger.warn(
           `Auto-start skipped for session ${session.name}: stored auth credentials are not present on this node`,
           {
             sessionId: session.id,
             pairedNodeId: session.pairedNodeId ?? undefined,
             action: 'auto_start_skipped_no_credentials',
+          },
+        );
+        return false;
+      }
+      if (credState === 'superseded') {
+        this.logger.warn(
+          `Auto-start skipped for session ${session.name}: local auth credentials differ from the recorded pairing`,
+          {
+            sessionId: session.id,
+            pairedNodeId: session.pairedNodeId ?? undefined,
+            action: 'auto_start_skipped_credentials_superseded',
           },
         );
         return false;
@@ -525,6 +570,15 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
               sessionId: session.id,
               pairedNodeId: session.pairedNodeId ?? undefined,
               action: 'auto_start_skipped_no_credentials',
+            },
+          );
+        } else if (error instanceof SessionCredentialsSupersededException) {
+          this.logger.warn(
+            `Auto-start skipped for session ${session.name}: local auth credentials differ from the recorded pairing`,
+            {
+              sessionId: session.id,
+              pairedNodeId: session.pairedNodeId ?? undefined,
+              action: 'auto_start_skipped_credentials_superseded',
             },
           );
         } else if (error instanceof SessionStoppedException) {
@@ -1182,24 +1236,40 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
     // Refused before the claim, the stop clear and the session:starting hook: none of them should run
     // for a start the exiting process will not keep.
     this.refuseIfShuttingDown();
-    // Refuse starting a linked session whose stored credentials belong to another node BEFORE
-    // claiming its row, so a peer pod never steals a lapsed lease or fires adoption side effects
-    // only to reject the launch. Skipped when local credentials exist (zero extra query on the
-    // normal path) or when the operator explicitly passed relink=true.
-    if (this.ownership && !relink && !this.hasLocalCredentials(id)) {
+    // Refuse starting a linked session whose stored credentials belong to another node or were
+    // superseded by a later pairing BEFORE claiming its row, so a peer pod never steals a lapsed
+    // lease or fires adoption side effects only to reject the launch. Skipped when an engine is
+    // already running or starting on this node, or when relink=true.
+    if (
+      this.ownership &&
+      !relink &&
+      (!this.hasLocalCredentials(id) || this.canFingerprintCredentials()) &&
+      !this.isActive(id) &&
+      !this.startReservations.has(id)
+    ) {
       const ownership = this.ownership;
       await this.checkedBefore('start', id, async () => {
         const row = await this.sessionRepository.findOne({
           where: { id },
-          select: { id: true, phone: true, pairedNodeId: true },
+          select: {
+            id: true,
+            phone: true,
+            pairedNodeId: true,
+            pairedCredential: true,
+            pairedCredentialAt: true,
+            connectedAt: true,
+          },
         });
         if (!row?.phone) return;
-        const foreignPaired = row.pairedNodeId != null && row.pairedNodeId !== ownership.nodeId;
-        if (!explicit || foreignPaired) {
+        const credState = this.credentialState(id, row);
+        if (credState !== 'absent' && credState !== 'superseded') return;
+        if (!explicit || !ownership.ownsPairing(row)) {
           if (await ownership.isHeldByOtherNode(id)) {
             throw new ConflictException(`Session ${id} is running on another node`);
           }
-          throw new SessionCredentialsMissingException(id, row.pairedNodeId);
+          throw credState === 'superseded'
+            ? new SessionCredentialsSupersededException(id, row.pairedNodeId)
+            : new SessionCredentialsMissingException(id, row.pairedNodeId);
         }
       });
     }
@@ -2523,6 +2593,20 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
   /** Whether this node's local auth volume holds persisted credentials for `id` under the active engine. */
   hasLocalCredentials(id: string): boolean {
     return this.engineLifecycle.hasLocalCredentials(id);
+  }
+
+  /** Classify local credentials for `id` against the session row's recorded pairing fingerprint. */
+  credentialState(id: string, row: CredentialStateRow): CredentialState {
+    if (typeof this.engineLifecycle.credentialState === 'function') {
+      return this.engineLifecycle.credentialState(id, row);
+    }
+    return this.hasLocalCredentials(id) ? 'unknown' : 'absent';
+  }
+
+  private canFingerprintCredentials(): boolean {
+    return typeof this.engineLifecycle.hasCredentialFingerprint === 'function'
+      ? this.engineLifecycle.hasCredentialFingerprint()
+      : false;
   }
 
   /** Whether this node has a MAX_CONCURRENT_SESSIONS slot free, counted exactly as the engine's cap check counts it. */

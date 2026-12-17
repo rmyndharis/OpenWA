@@ -79,7 +79,11 @@ public final class SessionsResource {
         return client.request(HttpMethod.POST, "/api/sessions", null, body, SessionResponse.class);
     }
 
-    /** Delete a session. Requires an OPERATOR-level key. */
+    /**
+     * Delete a session. Requires an OPERATOR-level key. Throws on HTTP {@code 503}, deleting
+     * nothing, while the node that holds the session's stored credentials cannot be reached; retry
+     * later, or start the session with {@code relink = true}, then delete it.
+     */
     public void delete(String id) {
         client.requestVoid(HttpMethod.DELETE, "/api/sessions/" + encodeSegment(id), null, null);
     }

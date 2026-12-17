@@ -35,6 +35,8 @@ describe('SessionController — create() response contract', () => {
     desiredState: null,
     pairedNodeId: null,
     pairedNodeUrl: null,
+    pairedCredential: null,
+    pairedCredentialAt: null,
     createdAt: new Date('2026-01-01T00:00:00Z'),
     updatedAt: new Date('2026-01-01T00:00:00Z'),
   };
@@ -200,6 +202,8 @@ describe('SessionController — logout() audit + error forwarding contract', () 
     desiredState: null,
     pairedNodeId: null,
     pairedNodeUrl: null,
+    pairedCredential: null,
+    pairedCredentialAt: null,
     createdAt: new Date('2026-01-01T00:00:00Z'),
     updatedAt: new Date('2026-01-01T00:00:00Z'),
   };
@@ -268,6 +272,8 @@ describe('SessionController — start/stop lifecycle', () => {
     desiredState: null,
     pairedNodeId: null,
     pairedNodeUrl: null,
+    pairedCredential: null,
+    pairedCredentialAt: null,
     createdAt: new Date('2026-01-01T00:00:00Z'),
     updatedAt: new Date('2026-01-01T01:00:00Z'),
   };
@@ -490,6 +496,8 @@ describe('SessionController findAll name filter', () => {
       desiredState: null,
       pairedNodeId: null,
       pairedNodeUrl: null,
+      pairedCredential: null,
+      pairedCredentialAt: null,
       createdAt: dbNow,
       updatedAt: dbNow,
     };

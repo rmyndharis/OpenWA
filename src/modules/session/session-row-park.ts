@@ -32,6 +32,8 @@ export interface SessionRowWrite {
     pushName?: string;
     pairedNodeId?: string | null;
     pairedNodeUrl?: string | null;
+    pairedCredential?: string | null;
+    pairedCredentialAt?: string | null;
   };
   owners?: Array<string | null>;
 }
@@ -364,16 +366,26 @@ export class SessionRows {
 
   /**
    * Paired-node affinity was written (or superseded by a relink start) since `superseded` was kept:
-   * strip `pairedNodeId` and `pairedNodeUrl` from `superseded` when it is still the kept phone write,
-   * settling the record only if no phone transition or remaining `with` columns are left.
+   * strip `pairedNodeId`, `pairedNodeUrl`, `pairedCredential`, and `pairedCredentialAt` from
+   * `superseded` when it is still the kept phone write, settling the record only if no phone
+   * transition or remaining `with` columns are left.
    */
   pairedNodeWritten(sessionId: string, superseded: KeptRowWrite | undefined): void {
     if (!superseded || this.kept(sessionId, 'phone') !== superseded) return;
     const withCols = superseded.write.with;
-    if (withCols?.pairedNodeId === undefined && withCols?.pairedNodeUrl === undefined) return;
+    if (
+      withCols?.pairedNodeId === undefined &&
+      withCols?.pairedNodeUrl === undefined &&
+      withCols?.pairedCredential === undefined &&
+      withCols?.pairedCredentialAt === undefined
+    ) {
+      return;
+    }
     const rest = { ...withCols };
     delete rest.pairedNodeId;
     delete rest.pairedNodeUrl;
+    delete rest.pairedCredential;
+    delete rest.pairedCredentialAt;
     const nextWith = Object.keys(rest).length > 0 ? rest : undefined;
     if (!nextWith && superseded.write.moves.every(([from, to]) => from === to)) {
       this.deps.queue?.settle('session', superseded.key, superseded);
@@ -399,7 +411,12 @@ export class SessionRows {
    */
   keepPairedAffinity(
     sessionId: string,
-    affinity: { pairedNodeId: string | null; pairedNodeUrl: string | null },
+    affinity: {
+      pairedNodeId: string | null;
+      pairedNodeUrl: string | null;
+      pairedCredential?: string | null;
+      pairedCredentialAt?: string | null;
+    },
     error: unknown,
     rest: Pick<SessionRowWrite, 'owners'> = {},
   ): boolean {
@@ -530,13 +547,18 @@ export class SessionRows {
     const owners: FindOptionsWhere<Session>[] = effectiveOwners?.map(nodeId => ({ nodeId: nodeId ?? IsNull() })) ?? [
       {},
     ];
-    const { connectedAt, lastActiveAt, pushName, pairedNodeId, pairedNodeUrl } = write.with ?? {};
+    const { connectedAt, lastActiveAt, pushName, pairedNodeId, pairedNodeUrl, pairedCredential, pairedCredentialAt } =
+      write.with ?? {};
     const columns: QueryDeepPartialEntity<Session> = {
       ...(connectedAt !== undefined && { connectedAt: new Date(connectedAt) }),
       ...(lastActiveAt !== undefined && { lastActiveAt: new Date(lastActiveAt) }),
       ...(pushName !== undefined && { pushName: clampCodePoints(pushName, SESSION_PUSH_NAME_MAX_LENGTH) }),
       ...(pairedNodeId !== undefined && { pairedNodeId }),
       ...(pairedNodeUrl !== undefined && { pairedNodeUrl }),
+      ...(pairedCredential !== undefined && { pairedCredential }),
+      ...(pairedCredentialAt !== undefined && {
+        pairedCredentialAt: pairedCredentialAt === null ? null : new Date(pairedCredentialAt),
+      }),
     };
     for (const [from, to] of write.moves) {
       const { affected } = await this.deps.repository.update(

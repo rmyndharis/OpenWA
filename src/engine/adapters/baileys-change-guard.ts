@@ -12,12 +12,14 @@ import {
   OUTCOME_HOLD_MS,
   StoreUnreadable,
   differentWaIds,
+  keepCutFor,
   keyChatIds,
   sameDelivery,
   type AuthoredChange,
   type AwaitingEmitEntry,
   type BaileysEventsHost,
   type InboundInFlightEntry,
+  type InboundOutcome,
   type OutcomeHoldEntry,
   type PendingEditEntry,
   type Redelivery,
@@ -74,6 +76,9 @@ export class BaileysChangeGuard {
    */
   readonly changesAwaitingEmit = new Map<string, AwaitingEmitEntry>();
 
+  /** Changes moved out of changesAwaitingEmit when fenced, kept right after their target ends in handOverChanges. */
+  private readonly cutChanges = new Map<string, Array<{ msg: WAMessage; clears?: number }>>();
+
   /** How many changes wait for a delivery or its outcome (see parkUntil); the rest are judged at once. */
   changesParked = 0;
 
@@ -122,7 +127,17 @@ export class BaileysChangeGuard {
   /** Drop the store writes of every message that arrived before now; call before wiping the store. */
   fenceStoredWrites(): void {
     this.storeGeneration++;
-    for (const waiting of this.changesAwaitingEmit.values()) clearTimeout(waiting.timer);
+    for (const [messageId, waiting] of this.changesAwaitingEmit) {
+      clearTimeout(waiting.timer);
+      const parked = waiting.announce.flatMap(entry =>
+        entry.change ? [{ msg: entry.change.msg, clears: entry.change.clears }] : [],
+      );
+      if (parked.length) {
+        const existing = this.cutChanges.get(messageId);
+        if (existing) existing.push(...parked);
+        else this.cutChanges.set(messageId, parked);
+      }
+    }
     this.changesAwaitingEmit.clear();
     this.changesAwaiting = 0;
     const pendingOutcomes = [...this.outcomesPending.values()];
@@ -292,6 +307,7 @@ export class BaileysChangeGuard {
     announce: () => void,
     behindChangesOnly = false,
     redelivery?: Redelivery,
+    change?: { msg: WAMessage; clears?: number; out?: InboundOutcome },
   ): void {
     const waiting = messageId && !ticket ? this.changesAwaitingEmit.get(messageId) : undefined;
     const waits = !!waiting || (!behindChangesOnly && !ticket && !!messageId && this.inboundInFlight.has(messageId));
@@ -309,27 +325,36 @@ export class BaileysChangeGuard {
       redelivery.held = true;
       return;
     }
+    if (change?.out) change.out.done = true;
     this.changesAwaiting++;
+    const entry = { announce, change };
     if (waiting) {
-      waiting.announce.push(announce);
+      waiting.announce.push(entry);
       return;
     }
     const timer = setTimeout(() => this.handOverChanges(messageId), 3 * inboundMediaTimeoutMs());
     timer.unref();
-    this.changesAwaitingEmit.set(messageId, { announce: [announce], timer, generation: this.storeGeneration });
+    this.changesAwaitingEmit.set(messageId, { announce: [entry], timer, generation: this.storeGeneration });
   }
 
   /** Announce, in order, what waited for message `id` to be handed on (see announceWhenHandedOn). */
   handOverChanges(messageId: string | null | undefined): void {
+    const cut = messageId ? this.cutChanges.get(messageId) : undefined;
+    if (messageId && cut) {
+      this.cutChanges.delete(messageId);
+      for (const item of cut) {
+        keepCutFor(this.host, item.msg, { clears: item.clears });
+      }
+    }
     const waiting = messageId ? this.changesAwaitingEmit.get(messageId) : undefined;
     if (!messageId || !waiting) return;
     this.changesAwaitingEmit.delete(messageId);
     clearTimeout(waiting.timer);
     this.changesAwaiting -= waiting.announce.length;
     if (waiting.generation !== this.storeGeneration) return;
-    for (const announce of waiting.announce) {
+    for (const entry of waiting.announce) {
       try {
-        announce();
+        entry.announce();
       } catch (err) {
         this.host.logger.warn('Failed to announce a change that waited for its message', {
           msgId: messageId,

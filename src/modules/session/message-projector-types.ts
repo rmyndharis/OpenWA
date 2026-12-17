@@ -103,10 +103,7 @@ export const FORGOTTEN_AT_UNLINK: ReadonlySet<KeptInboundKind> = new Set([
 
 /** The log line and action of each kind of kept inbound record given up. */
 export const KEPT_INBOUND_LOSS: Readonly<Record<KeptInboundKind, [string, string]>> = {
-  message: [
-    'A message kept until its stored target could be read could not be kept any longer',
-    'message_inbound_lost',
-  ],
+  message: ["A received message kept for the session's engine could not be kept any longer", 'message_inbound_lost'],
   copy: ['The stored copy of a message the database refused could not be kept any longer', 'message_copy_lost'],
   blank: [
     'A delete of the stored copy of a message could not be kept any longer: its deleted text may survive in the copy',

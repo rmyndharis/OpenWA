@@ -38,6 +38,12 @@ import { EventsGateway } from '../events/events.gateway';
 import { StatusStoreService } from '../status-store/status-store.service';
 import { SessionLidResolver } from '../session/session-lid-resolver.service';
 import { RECOVERY_MAX_RECORDS } from '../../common/utils/recovery-queue';
+import {
+  KeptInbound,
+  TEARDOWN_KEPT_MAX_AGE_MS,
+  journalKeptInbound,
+  restoredKeptInbound,
+} from '../session/received-row';
 import type { BaileysMessageStoreService } from '../../engine/adapters/baileys-message-store.service';
 import type { ChatStateStoreService } from '../../engine/adapters/baileys-chat-state-store.service';
 import { LoggerService } from '../../common/services/logger.service';
@@ -1842,6 +1848,131 @@ describe('Webhook events the database refused, kept until it answers (SQLite)', 
       for (let i = 0; i < 3; i++) await recover();
 
       expect(losses()).toEqual([expect.objectContaining({ messageId: 'ENV-A', reason: 'failures' })]);
+    });
+
+    it('keeps a teardown-cut message past an hour and gives it up at seven days with reason age', async () => {
+      const now = Date.now();
+      const dateSpy = jest.spyOn(Date, 'now');
+      try {
+        dateSpy.mockReturnValue(now - 2 * 60 * 60 * 1000);
+        projector.keepUnreadInbound(sessionId, { messageId: 'TD-2H', raw: '{"key":{"id":"TD-2H"}}', teardown: true });
+        projector.keepUnreadInbound(sessionId, { messageId: 'UNREAD-2H', raw: '{"key":{"id":"UNREAD-2H"}}' });
+
+        dateSpy.mockReturnValue(now - TEARDOWN_KEPT_MAX_AGE_MS - 1);
+        projector.keepUnreadInbound(sessionId, { messageId: 'TD-7D', raw: '{"key":{"id":"TD-7D"}}', teardown: true });
+
+        dateSpy.mockReturnValue(now);
+        engines.delete(sessionId);
+        await recover();
+
+        // UNREAD-2H (1 h cap) was evicted; TD-7D (7 day cap) was evicted; TD-2H survived without an engine.
+        expect(losses().map(l => ({ action: l?.action, reason: l?.reason }))).toEqual([
+          { action: 'message_inbound_lost', reason: 'age' },
+          { action: 'message_inbound_lost', reason: 'age' },
+        ]);
+
+        const redeliverInbound = jest.fn().mockResolvedValue(true);
+        Object.assign(engine, { redeliverInbound });
+        engines.set(sessionId, engine);
+        await recover();
+
+        expect(redeliverInbound.mock.calls).toEqual([['{"key":{"id":"TD-2H"}}']]);
+      } finally {
+        dateSpy.mockRestore();
+      }
+    });
+
+    it('holds a kept message when the engine runs another account, hands back on matching or unlabelled account', async () => {
+      const redeliverInbound = jest.fn().mockResolvedValue(true);
+      let phone = '6282222';
+      Object.assign(engine, { redeliverInbound, getPhoneNumber: () => phone });
+      projector.keepUnreadInbound(sessionId, {
+        messageId: 'ACCT-1',
+        raw: '{"key":{"id":"ACCT-1"}}',
+        account: '6281111',
+        teardown: true,
+      });
+
+      await recover();
+      expect(redeliverInbound).not.toHaveBeenCalled();
+      expect(losses()).toEqual([]);
+      expect(projector.recoveryQueue().get('receive', `${sessionId}:inbound:ACCT-1`)).toBeDefined();
+
+      // Same account links again -> handed back
+      phone = '6281111:1@s.whatsapp.net';
+      await recover();
+      expect(redeliverInbound.mock.calls).toEqual([['{"key":{"id":"ACCT-1"}}']]);
+
+      // Record without account (from earlier version) -> handed back regardless
+      redeliverInbound.mockClear();
+      phone = '6283333';
+      projector.keepUnreadInbound(sessionId, { messageId: 'LEGACY-1', raw: '{"key":{"id":"LEGACY-1"}}' });
+      await recover();
+      expect(redeliverInbound.mock.calls).toEqual([['{"key":{"id":"LEGACY-1"}}']]);
+
+      // Mismatched account held until seven-day age bound -> given up with reason age
+      redeliverInbound.mockClear();
+      const now = Date.now();
+      const dateSpy = jest.spyOn(Date, 'now').mockReturnValue(now - TEARDOWN_KEPT_MAX_AGE_MS - 1);
+      try {
+        projector.keepUnreadInbound(sessionId, {
+          messageId: 'ACCT-AGED',
+          raw: '{"key":{"id":"ACCT-AGED"}}',
+          account: '6281111',
+          teardown: true,
+        });
+      } finally {
+        dateSpy.mockRestore();
+      }
+      await recover();
+      expect(redeliverInbound).not.toHaveBeenCalled();
+      expect(losses()).toEqual([expect.objectContaining({ messageId: 'ACCT-AGED', reason: 'age' })]);
+    });
+
+    it('codec preserves account and teardown flag on KeptInbound and restores legacy records cleanly', () => {
+      const steps = { redeliver: jest.fn(), released: jest.fn() };
+      const full = new KeptInbound('k1', sessionId, 'M-1', '{"a":1}', 'message', 'M-1', 12345, steps);
+      full.account = '6281111';
+      full.keptAtTeardown = true;
+      expect(full.ageCapped()).toBe(true);
+      expect(full.maxAgeMs()).toBe(TEARDOWN_KEPT_MAX_AGE_MS);
+      const encoded = journalKeptInbound(full);
+      expect(encoded).toEqual({ s: sessionId, i: 'M-1', m: '{"a":1}', g: 'M-1', t: 12345, a: '6281111', h: 1 });
+      expect(restoredKeptInbound(encoded)).toEqual({
+        sessionId,
+        messageId: 'M-1',
+        raw: '{"a":1}',
+        kind: 'message',
+        targetId: 'M-1',
+        since: 12345,
+        account: '6281111',
+        keptAtTeardown: true,
+      });
+
+      const legacy = new KeptInbound('k2', sessionId, 'M-2', '{"a":2}', 'message', undefined, 23456, steps);
+      const legacyEncoded = journalKeptInbound(legacy);
+      expect(restoredKeptInbound(legacyEncoded)).toEqual({
+        sessionId,
+        messageId: 'M-2',
+        raw: '{"a":2}',
+        kind: 'message',
+        targetId: undefined,
+        since: 23456,
+      });
+    });
+
+    it('drops a kept message silently when forgetSession runs', async () => {
+      projector.keepUnreadInbound(sessionId, {
+        messageId: 'DEL-1',
+        raw: '{"key":{"id":"DEL-1"}}',
+        account: '6281111',
+        teardown: true,
+      });
+      projector.forgetSession(sessionId);
+      await recover();
+
+      expect(losses()).toEqual([]);
+      expect(projector.recoveryQueue().get('receive', `${sessionId}:inbound:DEL-1`)).toBeUndefined();
     });
   });
 });

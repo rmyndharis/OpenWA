@@ -1,6 +1,6 @@
 import { hostname } from 'node:os';
 import { DataSource, Repository } from 'typeorm';
-import { MAX_LEASE_LOST_TRACKED, SessionOwnershipService } from './session-ownership.service';
+import { MAX_LEASE_LOST_TRACKED, normalizeNodeUrl, SessionOwnershipService } from './session-ownership.service';
 import { Session } from './entities/session.entity';
 import { SessionStatus } from './entities/session.entity';
 
@@ -1622,6 +1622,35 @@ describe('SessionOwnershipService', () => {
       });
     });
 
+    it.each([
+      ['unrouted node with foreign pairedNodeId', '', 'pod-a', null, true],
+      ['unrouted node with null pairedNodeId', '', null, null, true],
+      ['unrouted node with matching pairedNodeId', '', 'pod-b', null, true],
+      ['routed node with matching pairedNodeId', 'http://pod-b:2785', 'pod-b', 'http://pod-b:2785', true],
+      ['routed node with foreign pairedNodeId', 'http://pod-b:2785', 'pod-a', 'http://pod-a:2785', false],
+      ['routed node with null pairedNodeId', 'http://pod-b:2785', null, null, false],
+      [
+        'routed node whose URL matches pairedNodeUrl under a foreign pairedNodeId',
+        'http://pod-b:2785',
+        'pod-a',
+        'http://pod-b:2785',
+        false,
+      ],
+    ] as const)('ownsPairing returns %s', (_label, nodeUrl, pairedNodeId, pairedNodeUrl, expected) => {
+      const prevUrl = process.env.NODE_URL;
+      try {
+        delete process.env.NODE_URL;
+        const owner = new SessionOwnershipService(sessions, {
+          get: (key: string) =>
+            ({ 'session.nodeId': 'pod-b', 'session.nodeUrl': nodeUrl, 'session.leaseTtlMs': 60_000 })[key],
+        } as never);
+        expect(owner.ownsPairing({ pairedNodeId, pairedNodeUrl } as Session)).toBe(expected);
+      } finally {
+        if (prevUrl === undefined) delete process.env.NODE_URL;
+        else process.env.NODE_URL = prevUrl;
+      }
+    });
+
     it('bounds leaseLost to MAX_LEASE_LOST_TRACKED entries while retaining recently touched and latest IDs', async () => {
       const qb = {
         select: jest.fn().mockReturnThis(),
@@ -1698,6 +1727,33 @@ describe('SessionOwnershipService', () => {
         if (prevUrl === undefined) delete process.env.NODE_URL;
         else process.env.NODE_URL = prevUrl;
       }
+    });
+
+    it.each([
+      ['http://pod-a:2785', 'http://pod-a:2785/'],
+      ['http://pod-a:2785/', 'http://pod-a:2785/'],
+      ['  HTTP://POD-A:2785  ', 'http://pod-a:2785/'],
+      ['https://gw.example.com/node-a', 'https://gw.example.com/node-a'],
+      ['http://10.0.0.5:80/', 'http://10.0.0.5/'],
+      ['not a url', 'not a url'],
+      ['   ', ''],
+    ] as const)('normalizeNodeUrl(%j) returns %j', (raw, expected) => {
+      expect(normalizeNodeUrl(raw)).toBe(expected);
+    });
+
+    it('mayHoldUnderPreviousId stays true for one leaseTtlMs from startup unless lease loss was observed', async () => {
+      const session = await seed();
+      const owner = service('node-a', 15_000);
+      expect(owner.mayHoldUnderPreviousId(session.id)).toBe(true);
+
+      await owner.claim(session.id);
+      await sessions.update({ id: session.id }, { nodeId: 'node-b', leaseExpiresAt: new Date(Date.now() + 60_000) });
+      await owner.renew();
+      expect(owner.mayHoldUnderPreviousId(session.id)).toBe(false);
+
+      expect(owner.mayHoldUnderPreviousId('other-session')).toBe(true);
+      (owner as unknown as { now: () => number }).now = () => performance.now() + 15_001;
+      expect(owner.mayHoldUnderPreviousId('other-session')).toBe(false);
     });
   });
 });

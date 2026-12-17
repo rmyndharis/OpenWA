@@ -597,6 +597,9 @@ export class WwebjsGroups {
             findPersistedLids,
             pageLookupState,
           );
+          // Leave a group out only when its loaded roster is empty (above) or complete while selfIds
+          // covers every ID form present (phone and LID); otherwise keep it with isAdmin undefined.
+          // Absence must be proven because hiding active groups (as in 0.39.0) costs more than listing left ones.
           const isMember = participantIds.some(id => matchesSelfId(id, selfIds));
           if (!isMember) {
             let hasLidParticipant = false;

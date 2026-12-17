@@ -41,6 +41,7 @@ import { SessionLifecycleFences } from './session-lifecycle-fences';
 import { SessionStatusBroadcaster } from './session-status-broadcaster';
 import type { MessageProjector } from './message-projector.service';
 import { STOP_MOVES, type SessionRows } from './session-row-park';
+import { credentialState, hasCurrentCredentials } from './session-credential-state';
 import { sessionNotFound } from './session-id.pipe';
 // The two pure config resolvers stay exported from the lifecycle module (its export surface is
 // unchanged — session.service re-exports them from there), so this unit imports them back. The
@@ -141,6 +142,26 @@ export class SessionCredentialsMissingException extends ConflictException {
       code: 'SESSION_CREDENTIALS_ON_OTHER_NODE',
       ...(pairedNodeId ? { pairedNodeId } : {}),
       message: `Session ${sessionId} has stored credentials ${location}; route the request to that node or pass relink=true to pair fresh on this node`,
+    });
+  }
+}
+
+/**
+ * A start refused because the session's local auth directory holds credentials that differ from the
+ * set recorded at its last READY. Prevents a peer holding an earlier pairing's credentials from
+ * connecting on a superseded device or clearing the shared phone on logout.
+ */
+export class SessionCredentialsSupersededException extends ConflictException {
+  constructor(sessionId: string, pairedNodeId?: string | null) {
+    const target = pairedNodeId
+      ? ` on node '${pairedNodeId}'; start it there`
+      : '; start it on the node that paired it';
+    super({
+      statusCode: HttpStatus.CONFLICT,
+      error: 'Conflict',
+      code: 'SESSION_CREDENTIALS_SUPERSEDED',
+      ...(pairedNodeId ? { pairedNodeId } : {}),
+      message: `Session ${sessionId}: the credentials on this node differ from the set recorded at its last READY${target}`,
     });
   }
 }
@@ -299,6 +320,7 @@ export interface SessionEngineControlsHost {
   hookManager: HookManager;
   configService?: ConfigService;
   nodeId?: string;
+  ownsPairing?: (row: Pick<Session, 'pairedNodeId'>) => boolean;
   /** Same contract as SessionEngineWiringHost.bindingEpoch. */
   bindingEpoch(id: string): number;
   forgetBindingEpoch?(id: string): void;
@@ -515,16 +537,20 @@ export class SessionEngineControls {
         throw new SessionStoppedException(`Session ${id} was stopped`);
       }
 
-      if (session.phone && !relink && !this.engineFactory.hasAuthCredentials(id)) {
-        const foreignPairedNode =
-          this.host.nodeId !== undefined && session.pairedNodeId != null && session.pairedNodeId !== this.host.nodeId;
-        if (!explicit || foreignPairedNode) {
-          throw new SessionCredentialsMissingException(id, session.pairedNodeId);
-        }
-      }
-
       if (this.engines.has(id)) {
         throw new BadRequestException('Session is already started');
+      }
+
+      if (session.phone && !relink) {
+        const credState = credentialState(this.engineFactory, id, session);
+        if (credState === 'absent' || credState === 'superseded') {
+          const foreignPairedNode = !(this.host.ownsPairing?.(session) ?? true);
+          if (!explicit || foreignPairedNode) {
+            throw credState === 'superseded'
+              ? new SessionCredentialsSupersededException(id, session.pairedNodeId)
+              : new SessionCredentialsMissingException(id, session.pairedNodeId);
+          }
+        }
       }
       const maxConcurrentSessions = resolveMaxConcurrentSessions(this.configService);
       if (maxConcurrentSessions !== null) {
@@ -676,7 +702,12 @@ export class SessionEngineControls {
       // onto a QR session or trip alreadyPairedHere during post-init cleanup.
       if (relink) {
         const preRelink = this.host.rows?.kept(id, 'phone');
-        if (preRelink?.write.with?.pairedNodeId != null || preRelink?.write.with?.pairedNodeUrl != null) {
+        if (
+          preRelink?.write.with?.pairedNodeId != null ||
+          preRelink?.write.with?.pairedNodeUrl != null ||
+          preRelink?.write.with?.pairedCredential != null ||
+          preRelink?.write.with?.pairedCredentialAt != null
+        ) {
           this.host.rows?.pairedNodeWritten(id, preRelink);
         }
       }
@@ -758,7 +789,13 @@ export class SessionEngineControls {
         // engine it caught mid-start. Either way the session is not kept, so this is no success. A
         // start retired above answers as the stop or delete that retired it instead.
         throw new ServerShuttingDownException();
-      } else if (relink && (current.pairedNodeId != null || current.pairedNodeUrl != null)) {
+      } else if (
+        relink &&
+        (current.pairedNodeId != null ||
+          current.pairedNodeUrl != null ||
+          current.pairedCredential != null ||
+          current.pairedCredentialAt != null)
+      ) {
         await this.clearPairedNodeAfterRelink(id, current, mine);
       }
       try {
@@ -793,6 +830,8 @@ export class SessionEngineControls {
           : [
               { id, nodeId, pairedNodeId: Not(nodeId) },
               { id, nodeId, pairedNodeId: IsNull(), pairedNodeUrl: Not(IsNull()) },
+              { id, nodeId, pairedNodeId: IsNull(), pairedCredential: Not(IsNull()) },
+              { id, nodeId, pairedNodeId: IsNull(), pairedCredentialAt: Not(IsNull()) },
             ];
     const readyOrReplaced = (): boolean =>
       Boolean(
@@ -806,7 +845,12 @@ export class SessionEngineControls {
       if (live?.wait) await live.wait;
       try {
         if (readyOrReplaced()) return;
-        await this.sessionRepository.update(where, { pairedNodeId: null, pairedNodeUrl: null });
+        await this.sessionRepository.update(where, {
+          pairedNodeId: null,
+          pairedNodeUrl: null,
+          pairedCredential: null,
+          pairedCredentialAt: null,
+        });
       } catch (error) {
         const alreadyPairedHere =
           nodeId !== undefined && this.host.rows?.kept(id, 'phone')?.write.with?.pairedNodeId === nodeId;
@@ -817,7 +861,7 @@ export class SessionEngineControls {
             {
               field: 'phone',
               moves: [[heldPhone, heldPhone]],
-              with: { pairedNodeId: null, pairedNodeUrl: null },
+              with: { pairedNodeId: null, pairedNodeUrl: null, pairedCredential: null, pairedCredentialAt: null },
               owners: this.host.rows?.owners(),
             },
             error,
@@ -1064,6 +1108,7 @@ export class SessionEngineControls {
         'logout',
         session.name,
       );
+      if (!unlinked) this.host.retireKeeping?.(id, engine);
       this.engines.deleteIfLive(id, engine);
       // Clear `phone` AFTER the attempt, whatever its outcome, to take the session out of the boot
       // auto-start query (phone IS NOT NULL). A completed engine-backed unlink wipes the stored
@@ -1088,7 +1133,15 @@ export class SessionEngineControls {
         const superseded = this.host.rows?.kept(id, 'phone');
         try {
           const patch =
-            nodeId !== undefined ? { phone: null, pairedNodeId: null, pairedNodeUrl: null } : { phone: null };
+            nodeId !== undefined
+              ? {
+                  phone: null,
+                  pairedNodeId: null,
+                  pairedNodeUrl: null,
+                  pairedCredential: null,
+                  pairedCredentialAt: null,
+                }
+              : { phone: null };
           const result = await this.sessionRepository.update(phoneWhere, patch);
           live?.end();
           const landed = (result as { affected?: number } | undefined)?.affected !== 0;
@@ -1097,7 +1150,9 @@ export class SessionEngineControls {
         } catch (error) {
           this.host.rows?.keepSet(id, 'phone', null, error, {
             owners: this.host.rows?.owners(true),
-            ...(nodeId !== undefined ? { with: { pairedNodeId: null, pairedNodeUrl: null } } : {}),
+            ...(nodeId !== undefined
+              ? { with: { pairedNodeId: null, pairedNodeUrl: null, pairedCredential: null, pairedCredentialAt: null } }
+              : {}),
           });
           throw error;
         } finally {
@@ -1384,10 +1439,9 @@ export class SessionEngineControls {
           : session.name;
       const nameIsAnId = await this.sessionRepository.exists({ where: { id: legacyId } }).catch(() => true);
       if (
-        this.host.nodeId !== undefined &&
         session.pairedNodeId != null &&
-        session.pairedNodeId !== this.host.nodeId &&
-        !this.engineFactory.hasAuthCredentials(id)
+        !(this.host.ownsPairing?.(session) ?? true) &&
+        !hasCurrentCredentials(this.engineFactory, id, session)
       ) {
         this.logger.warn(
           `Session ${session.name} was deleted on node '${this.host.nodeId}' while its auth credentials were paired on node '${session.pairedNodeId}'; local purge cannot remove credentials on that node's volume`,

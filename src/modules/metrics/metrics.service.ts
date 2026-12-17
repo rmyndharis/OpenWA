@@ -269,7 +269,7 @@ export class MetricsService implements OnModuleDestroy {
 
     const mediaDownloads = getInboundMediaDownloads();
     lines.push(
-      '# HELP openwa_inbound_media_downloads_total Inbound media download outcomes recorded since process start.',
+      '# HELP openwa_inbound_media_downloads_total Inbound media download outcomes of the whatsapp-web.js engine since process start; always 0 on Baileys.',
     );
     lines.push('# TYPE openwa_inbound_media_downloads_total counter');
     lines.push(`openwa_inbound_media_downloads_total{outcome="ok"} ${mediaDownloads.ok}`);

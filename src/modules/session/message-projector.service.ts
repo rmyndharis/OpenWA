@@ -283,9 +283,12 @@ export class MessageProjector implements OnModuleDestroy {
 
   /**
    * Keep a message the engine could not read because a stored message it needs could not be read (the database
-   * failing), to hand it back to the engine once the database answers (see KeptInbound).
+   * failing), or a message cut short by a teardown, to hand it back to the engine once ready (see KeptInbound).
    */
-  keepUnreadInbound(sessionId: string, kept: { messageId: string; raw: string; targetId?: string }): void {
+  keepUnreadInbound(
+    sessionId: string,
+    kept: { messageId: string; raw: string; targetId?: string; account?: string; teardown?: true },
+  ): void {
     this.recoveryPark.keepUnreadInbound(sessionId, kept);
   }
 
@@ -322,8 +325,10 @@ export class MessageProjector implements OnModuleDestroy {
     raw: string,
     kind: KeptInboundKind,
     targetId: string | undefined,
+    account?: string,
+    keptAtTeardown?: boolean,
   ): void {
-    this.recoveryPark.keepInbound(key, sessionId, messageId, raw, kind, targetId);
+    this.recoveryPark.keepInbound(key, sessionId, messageId, raw, kind, targetId, account, keptAtTeardown);
   }
 
   /**

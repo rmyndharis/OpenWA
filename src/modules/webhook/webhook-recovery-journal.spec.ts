@@ -890,4 +890,58 @@ describe('What the database refused, across a restart', () => {
 
     expect(readFileSync(join(dir, 'recovery-journal.jsonl'), 'utf8')).toBe('');
   });
+
+  it('journals a teardown-kept message across a shutdown and crash with its account and seven-day bound', async () => {
+    outage = 'on';
+    const now = Date.now();
+    const dateSpy = jest.spyOn(Date, 'now').mockReturnValue(now - 2 * 60 * 60 * 1000);
+    try {
+      node.projector.keepUnreadInbound(sessionId, {
+        messageId: 'TD-JOURNAL-1',
+        raw: '{"key":{"id":"TD-JOURNAL-1"}}',
+        targetId: 'TD-JOURNAL-1',
+        account: '6281111',
+        teardown: true,
+      });
+    } finally {
+      dateSpy.mockRestore();
+    }
+    await settle();
+
+    // Even after shutdown pass, parking another message keeps it in the journal.
+    await shutdown();
+    node.projector.keepUnreadInbound(sessionId, {
+      messageId: 'TD-AFTER-SHUTDOWN',
+      raw: '{"key":{"id":"TD-AFTER-SHUTDOWN"}}',
+      targetId: 'TD-AFTER-SHUTDOWN',
+      account: '6281111',
+      teardown: true,
+    });
+    await settle();
+    expect(readFileSync(join(dir, 'recovery-journal.jsonl'), 'utf8')).toContain('TD-JOURNAL-1');
+    expect(readFileSync(join(dir, 'recovery-journal.jsonl'), 'utf8')).toContain('TD-AFTER-SHUTDOWN');
+
+    // Boot under another number -> held, not handed back and not lost at two hours.
+    node = boot({ engine: false });
+    const redeliverOther = jest.fn().mockResolvedValue(true);
+    node.engines.set(sessionId, {
+      redeliverInbound: redeliverOther,
+      getPhoneNumber: () => '6289999',
+    } as unknown as IWhatsAppEngine);
+    await recover();
+    expect(redeliverOther).not.toHaveBeenCalled();
+
+    // Same account -> both delivered.
+    const redeliverSame = jest.fn().mockResolvedValue(true);
+    node.engines.set(sessionId, {
+      redeliverInbound: redeliverSame,
+      getPhoneNumber: () => '6281111:1@s.whatsapp.net',
+    } as unknown as IWhatsAppEngine);
+    await recover();
+    await recover();
+    expect(redeliverSame.mock.calls).toEqual([
+      ['{"key":{"id":"TD-JOURNAL-1"}}'],
+      ['{"key":{"id":"TD-AFTER-SHUTDOWN"}}'],
+    ]);
+  });
 });
