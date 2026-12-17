@@ -58,6 +58,8 @@ const MAX_IPC_RESULT_BYTES = 4 * 1024 * 1024;
 
 /** Budgets bounding worker-initiated capability request arguments before routing or digesting. */
 const MAX_CAP_ARGS_NODES = 50_000;
+/** Wider node budget for storage.set: bounds host synchronous work per stored value while holding large plugin buffers. */
+const MAX_STORAGE_SET_ARGS_NODES = 100_000;
 const MAX_CAP_ARGS_DEPTH = 32;
 const MAX_CAP_ARGS_BYTES = 4 * 1024 * 1024;
 /** Wider byte ceiling for capability verbs that legitimately carry binary or base64 media payloads. */
@@ -2081,6 +2083,7 @@ export class PluginWorkerHost {
       this.postCapError(message.id, 'capability call rejected: arguments must be an array');
       return;
     }
+    const maxCapNodes = message.verb === 'storage.set' ? MAX_STORAGE_SET_ARGS_NODES : MAX_CAP_ARGS_NODES;
     const maxCapBytes =
       message.verb === 'storage.set'
         ? Infinity
@@ -2089,7 +2092,7 @@ export class PluginWorkerHost {
           : MAX_CAP_ARGS_BYTES;
     try {
       const argsError = checkExpandedPayloadBounds(message.args, {
-        maxNodes: MAX_CAP_ARGS_NODES,
+        maxNodes: maxCapNodes,
         maxDepth: MAX_CAP_ARGS_DEPTH,
         maxBytes: maxCapBytes,
       });

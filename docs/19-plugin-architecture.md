@@ -936,6 +936,13 @@ Two further checks apply on top of the permission:
 - **Storage serialization.** `ctx.storage.set` serializes plain JSON-serializable values host-side as
   compact JSON, rejecting binary payloads (`TypedArray`, `Buffer`, `ArrayBuffer`, `SharedArrayBuffer`,
   `DataView`) and enforcing `PLUGIN_STORAGE_MAX_BYTES` before `JSON.stringify` runs.
+- **Capability argument limits.** On the sandboxed worker-to-host bridge, every capability call is refused
+  with `capability arguments rejected: ...` when its arguments expand to more than **50,000** values or nest
+  deeper than **32** levels (every visit to a shared reference counts as a value; property keys are not
+  counted), or exceed **4 MiB** (**128 MiB** for `ctx.net.fetch` and `ctx.conversations.send`).
+  `ctx.storage.set` admits up to **100,000** expanded values and depth **32**, and is bounded in bytes by
+  `PLUGIN_STORAGE_MAX_BYTES` instead of the IPC byte cap. Capability results returned from the host are not
+  subject to these argument budgets.
 
 ### Sandboxed execution
 
