@@ -6901,6 +6901,80 @@
         ]
       }
     },
+    "/api/sessions/{sessionId}/messages/send-buttons": {
+      "post": {
+        "description": "Sends a buttonsMessage with 1-3 quick-reply buttons (Baileys >= 7.2). PROTOTYPE: WhatsApp does not guarantee phone rendering for non-business senders — iOS may disable the buttons and some clients show only the body text. A 201 means accepted for sending, not rendered. Tapping a button replies with a buttonsResponseMessage carrying the button id.",
+        "operationId": "MessageController_sendButtons",
+        "parameters": [
+          {
+            "name": "sessionId",
+            "required": true,
+            "in": "path",
+            "description": "Session ID",
+            "schema": {
+              "example": "my-session",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SendButtonsDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Buttons message sent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageResponseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed, session not active, engine does not support buttons, or blocked by a plugin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponseDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "API key missing/invalid, or the key is not authorized for this session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponseDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "API key role below OPERATOR",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponseDto"
+                }
+              }
+            }
+          }
+        },
+        "summary": "Send a quick-reply buttons message (prototype, Baileys engine only)",
+        "tags": [
+          "messages"
+        ]
+      }
+    },
     "/api/sessions/{sessionId}/messages/reply": {
       "post": {
         "description": "Sends a text reply quoting quotedMessageId in the same chat. The quoted message must exist in that chat; the reply text follows the same 4096-char cap as send-text.",
@@ -20473,6 +20547,109 @@
         ]
       }
     },
+    "/api/phonebook/contacts/parse": {
+      "post": {
+        "description": "Same file formats as contacts/import, but nothing is stored: the response carries the normalized targets (phone, name, variables) so the caller can send straight to the numbers in the file, Fonnte-style, without a phonebook group. Invalid rows return as per-row errors.",
+        "operationId": "PhonebookController_parseContacts",
+        "parameters": [
+          {
+            "name": "countryCode",
+            "required": false,
+            "in": "query",
+            "description": "Country code for numbers without one (default 62; alternative to the multipart field)",
+            "schema": {
+              "example": "62",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "file"
+                ],
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "XLSX or CSV file (max 5 MiB), same layouts as contacts/import."
+                  },
+                  "countryCode": {
+                    "type": "string",
+                    "description": "Country code for numbers without one (default 62; or pass ?countryCode=)",
+                    "example": "62"
+                  }
+                },
+                "example": {
+                  "file": "(binary XLSX/CSV upload)",
+                  "countryCode": "62"
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Parsed targets and per-row errors",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PhonebookParseContactsResultDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No file uploaded, no contact rows, or an XLSX-claiming file is not a valid XLSX",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponseDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "API key missing or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponseDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "API key role below OPERATOR",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponseDto"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The uploaded file exceeds the 5 MiB import limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponseDto"
+                }
+              }
+            }
+          }
+        },
+        "summary": "Parse an XLSX/CSV file into send targets without saving contacts (group-less Excel send)",
+        "tags": [
+          "phonebook"
+        ]
+      }
+    },
     "/api/phonebook/import-from-whatsapp": {
       "post": {
         "description": "Copies the address-book contacts (isMyContact) of one connected WhatsApp session into the caller's phonebook. Contacts are scoped to the chosen session only — contacts from other sessions are never mixed in. Numbers already present in the phonebook are skipped, never overwritten, and the response reports created/skipped/total counts. Imported contacts carry a `waSource` variable marker naming the source session. The session must be inside the caller's session fence and connected.",
@@ -26270,7 +26447,7 @@
           },
           "responseSource": {
             "type": "string",
-            "description": "Automated response source (spreadsheet/flow/ai are reserved and currently no-op)",
+            "description": "Automated response source (spreadsheet is not built yet and stays silent)",
             "enum": [
               "autoreply",
               "spreadsheet",
@@ -26372,7 +26549,7 @@
           },
           "responseSource": {
             "type": "string",
-            "description": "Automated response source. spreadsheet/flow/ai are reserved for the Fase 4 engines and currently no-op",
+            "description": "Automated response source: autoreply rules, Flow triggers, or AI replies; spreadsheet is not built yet and stays silent",
             "enum": [
               "autoreply",
               "spreadsheet",
@@ -27112,6 +27289,60 @@
           "options"
         ]
       },
+      "SendButtonsButtonDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Button id returned in the buttonsResponseMessage when tapped",
+            "maxLength": 100,
+            "example": "yes"
+          },
+          "text": {
+            "type": "string",
+            "description": "Button label",
+            "maxLength": 25,
+            "example": "Ya"
+          }
+        },
+        "required": [
+          "id",
+          "text"
+        ]
+      },
+      "SendButtonsDto": {
+        "type": "object",
+        "properties": {
+          "chatId": {
+            "type": "string",
+            "description": "WhatsApp chat ID (phone@c.us for individual, groupId@g.us for groups)",
+            "example": "628123456789@c.us"
+          },
+          "body": {
+            "type": "string",
+            "description": "Main text above the buttons",
+            "maxLength": 1024,
+            "example": "Lanjut?"
+          },
+          "footer": {
+            "type": "string",
+            "description": "Small footer text under the body",
+            "maxLength": 60
+          },
+          "buttons": {
+            "description": "Quick-reply buttons (1-3)",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SendButtonsButtonDto"
+            }
+          }
+        },
+        "required": [
+          "chatId",
+          "body",
+          "buttons"
+        ]
+      },
       "ReplyMessageDto": {
         "type": "object",
         "properties": {
@@ -27426,6 +27657,54 @@
           "choices"
         ]
       },
+      "BulkButtonDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Button id returned when tapped",
+            "maxLength": 100,
+            "example": "yes"
+          },
+          "text": {
+            "type": "string",
+            "description": "Button label. Supports template variables ({{key}}) from the message `variables` map.",
+            "maxLength": 25,
+            "example": "Ya, lanjut"
+          }
+        },
+        "required": [
+          "id",
+          "text"
+        ]
+      },
+      "BulkButtonsDto": {
+        "type": "object",
+        "properties": {
+          "body": {
+            "type": "string",
+            "description": "Main text above the buttons. Supports template variables ({{key}}).",
+            "maxLength": 1024,
+            "example": "Halo {{name}}, lanjut?"
+          },
+          "footer": {
+            "type": "string",
+            "description": "Small footer text. Supports template variables ({{key}}).",
+            "maxLength": 60
+          },
+          "buttons": {
+            "description": "Quick-reply buttons (1-3, Baileys engine only)",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BulkButtonDto"
+            }
+          }
+        },
+        "required": [
+          "body",
+          "buttons"
+        ]
+      },
       "BulkPdfDto": {
         "type": "object",
         "properties": {
@@ -27501,6 +27780,14 @@
               }
             ]
           },
+          "buttons": {
+            "description": "Buttons content (type buttons, Baileys engine only)",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/BulkButtonsDto"
+              }
+            ]
+          },
           "pdf": {
             "description": "Generate a PDF from text and send it as the document (type document, Fonnte ImakePDF)",
             "allOf": [
@@ -27528,7 +27815,8 @@
               "video",
               "audio",
               "document",
-              "poll"
+              "poll",
+              "buttons"
             ],
             "example": "text"
           },
@@ -27614,9 +27902,9 @@
           },
           "simulateTyping": {
             "type": "boolean",
-            "description": "Fonnte \"Typing\": show a typing indicator before each text/captioned-media send",
-            "default": false,
-            "example": false
+            "description": "Fonnte \"Typing\": typing indicator before each send. ALWAYS on (anti-ban) — false is ignored",
+            "default": true,
+            "example": true
           }
         }
       },
@@ -30204,6 +30492,55 @@
           }
         }
       },
+      "ParsedImportTargetDto": {
+        "type": "object",
+        "properties": {
+          "phone": {
+            "type": "string",
+            "description": "Normalized phone number (digits, with country code)",
+            "example": "6281234567890"
+          },
+          "name": {
+            "type": "string",
+            "description": "Contact name from the file (fills {{name}})",
+            "example": "Budi Santoso"
+          },
+          "variables": {
+            "type": "object",
+            "description": "Template variables from the extra columns (var1, var2, … or named headers)",
+            "example": {
+              "var1": "Jakarta",
+              "var2": "Premium"
+            }
+          }
+        },
+        "required": [
+          "phone"
+        ]
+      },
+      "PhonebookParseContactsResultDto": {
+        "type": "object",
+        "properties": {
+          "targets": {
+            "description": "Send-ready targets parsed from the file (nothing saved)",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ParsedImportTargetDto"
+            }
+          },
+          "errors": {
+            "description": "Rows that could not be parsed, with the reason each",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PhonebookImportErrorDto"
+            }
+          }
+        },
+        "required": [
+          "targets",
+          "errors"
+        ]
+      },
       "ImportFromWhatsAppDto": {
         "type": "object",
         "properties": {
@@ -30321,6 +30658,27 @@
           "contactIds"
         ]
       },
+      "SendButtonDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Button id returned when the recipient taps it (buttonsResponseMessage). Optional: derived from the label when omitted.",
+            "maxLength": 100,
+            "example": "yes"
+          },
+          "text": {
+            "type": "string",
+            "description": "Button label; supports {{key}} placeholders per recipient",
+            "maxLength": 25,
+            "example": "Ya, lanjut"
+          }
+        },
+        "required": [
+          "id",
+          "text"
+        ]
+      },
       "SendMessageDto": {
         "type": "object",
         "properties": {
@@ -30357,6 +30715,18 @@
                 "$ref": "#/components/schemas/SendPollDto"
               }
             ]
+          },
+          "buttons": {
+            "description": "Quick-reply buttons (1-3, Baileys engine only) attached to the input text; the text becomes the buttons body. Cannot be combined with a file, template, or poll. Labels support {{key}} placeholders per recipient.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SendButtonDto"
+            }
+          },
+          "footer": {
+            "type": "string",
+            "description": "Small footer text under the buttons body (only with buttons); supports {{key}} placeholders",
+            "maxLength": 60
           }
         },
         "required": [
@@ -30368,12 +30738,23 @@
         "properties": {
           "source": {
             "type": "string",
-            "description": "File origin: a URL, or a PDF generated from text (Fonnte ImakePDF)",
+            "description": "File origin: an uploaded file (base64), a URL, or a PDF generated from text (Fonnte ImakePDF)",
             "enum": [
+              "upload",
               "url",
               "pdf"
             ],
-            "example": "pdf"
+            "example": "upload"
+          },
+          "base64": {
+            "type": "string",
+            "description": "Base64-encoded file data (source upload; a data: URI prefix is accepted and stripped). Media type is picked from mimetype. Capped by MEDIA_DOWNLOAD_MAX_BYTES (413 above it) and by the request body limit."
+          },
+          "mimetype": {
+            "type": "string",
+            "description": "MIME type of the uploaded file (required for source upload)",
+            "example": "image/jpeg",
+            "maxLength": 255
           },
           "url": {
             "type": "string",
@@ -30617,29 +30998,29 @@
           },
           "limitation": {
             "type": "number",
-            "description": "Max recipients after dedupe (Fonnte Limitation)",
+            "description": "Max recipients after target resolution (Fonnte Limitation)",
             "minimum": 1,
             "example": 500
           },
           "delayMs": {
             "type": "number",
-            "description": "Delay between messages in ms (Fonnte Delay; default 3000)",
+            "description": "Delay between messages in ms (Fonnte Delay; default 10000, values below the 10000 anti-ban floor are raised to it)",
             "minimum": 1000,
             "maximum": 600000,
-            "example": 3000
+            "example": 10000
           },
           "delayToMs": {
             "type": "number",
             "description": "Upper bound of the random delay (Fonnte \"Delay To\"); must be ≥ delayMs",
             "minimum": 1000,
             "maximum": 600000,
-            "example": 5000
+            "example": 20000
           },
           "simulateTyping": {
             "type": "boolean",
-            "description": "Fonnte \"Typing\": show a typing indicator before each send",
-            "default": false,
-            "example": false
+            "description": "Fonnte \"Typing\": typing indicator before each send. ALWAYS on (anti-ban) — false is ignored",
+            "default": true,
+            "example": true
           },
           "schedule": {
             "description": "Schedule the send (Fonnte schedule + split)",
@@ -30742,7 +31123,7 @@
           },
           "totalTargets": {
             "type": "number",
-            "description": "Recipients resolved (after dedupe and limitation)",
+            "description": "Recipients resolved (after limitation)",
             "example": 120
           }
         },
