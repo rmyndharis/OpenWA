@@ -32,6 +32,8 @@ export interface RecoveryRecord {
   bytes(): number;
   /** Whether the lane's age cap applies; a record holding only a revoke is kept until the count cap. */
   ageCapped(): boolean;
+  /** Per-record age bound in ms; when absent, the lane's `maxAgeMs` applies. */
+  maxAgeMs?(): number | undefined;
   /**
    * Whether it goes first once its lane is full or the byte budget is spent (a status ack, a received status with its
    * media), ahead of older records that matter more.
@@ -720,7 +722,7 @@ export class RecoveryQueue {
   private evictAged(): void {
     const now = this.now();
     for (const [key, record] of this.entries(this.live())) {
-      if (record.ageCapped() && now - record.since > this.options.maxAgeMs[record.lane]) {
+      if (record.ageCapped() && now - record.since > (record.maxAgeMs?.() ?? this.options.maxAgeMs[record.lane])) {
         this.giveUp(key, record, 'age');
       }
     }

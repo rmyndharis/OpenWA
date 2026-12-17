@@ -15231,6 +15231,52 @@ describe('a message whose stored target the store fails to read', () => {
     expect(onInboundUnreadable).toHaveBeenCalledTimes(1);
   });
 
+  it('carries the linked account user part on onInboundUnreadable, and still does after disconnect()', async () => {
+    const onInboundUnreadable = jest.fn();
+    const adapter = newAdapter();
+    await adapter.initialize({ onInboundUnreadable });
+    fakeSock.fire('connection.update', { connection: 'open' });
+
+    const edit = {
+      key: { remoteJid: chat, fromMe: false, id: 'ENV-ACCT' },
+      message: {
+        secretEncryptedMessage: {
+          targetMessageKey: { id: 'M1', remoteJid: chat, fromMe: false },
+          encPayload: 'eA==',
+          encIv: 'eA==',
+          secretEncType: 2,
+        },
+      },
+      messageTimestamp: 1700000060,
+    };
+    fakeSock.fire('messages.upsert', { type: 'notify', messages: [edit] });
+    await turns();
+    expect(onInboundUnreadable).toHaveBeenLastCalledWith({
+      messageId: 'ENV-ACCT',
+      raw: JSON.stringify(edit),
+      targetId: 'M1',
+      account: '628999',
+    });
+
+    // Cut mid-read by disconnect() still carries account and marks teardown: true
+    let releaseRead!: (v: unknown) => void;
+    fakeStore.getMessage.mockImplementationOnce(() => new Promise(resolve => (releaseRead = resolve)));
+    const cutEdit = { ...edit, key: { ...edit.key, id: 'ENV-CUT' } };
+    fakeSock.fire('messages.upsert', { type: 'notify', messages: [cutEdit] });
+    await turns();
+    await adapter.disconnect();
+    releaseRead(null);
+    await turns();
+
+    expect(onInboundUnreadable).toHaveBeenLastCalledWith({
+      messageId: 'ENV-CUT',
+      raw: JSON.stringify(cutEdit),
+      targetId: 'M1',
+      account: '628999',
+      teardown: true,
+    });
+  });
+
   it.each([
     ['its read of the event failed', false],
     ['the store does not hold its event yet, its copy kept to be written', true],
@@ -15561,12 +15607,12 @@ describe('a message whose stored target the store fails to read', () => {
           return read;
         },
       };
-    const kept: Record<string, string> = {
-      'a delete of a stored copy': 'change M1 REV-1 blank',
-      'a delete waiting for its message, still downloading': 'change M1 REV-1 blank',
-      'a delete the store reaches after the teardown': 'change M1 REV-1 blank',
-      'an encrypted edit whose message could not be read': 'message ENV-A M1',
-      'a poll vote whose poll could not be read': 'message VOTE-1 POLL1',
+    const kept: Record<string, string[]> = {
+      'a delete of a stored copy': ['change M1 REV-1 blank'],
+      'a delete waiting for its message, still downloading': ['change M1 REV-1 blank', 'message M1 M1'],
+      'a delete the store reaches after the teardown': ['change M1 REV-1 blank'],
+      'an encrypted edit whose message could not be read': ['message ENV-A M1'],
+      'a poll vote whose poll could not be read': ['message VOTE-1 POLL1'],
     };
     type Teardown = (adapter: BaileysAdapter, cleanup: () => Promise<void>) => Promise<unknown>;
     const close = (statusCode: number): void =>
@@ -15636,7 +15682,7 @@ describe('a message whose stored target the store fails to read', () => {
 
     describe.each(linked)('across %s', (_l, teardown) => {
       it.each(Object.keys(writes))('keeps %s', async write => {
-        expect(await keptAcross(write, teardown, true)).toEqual([kept[write]]);
+        expect(await keptAcross(write, teardown, true)).toEqual(kept[write]);
       });
     });
 

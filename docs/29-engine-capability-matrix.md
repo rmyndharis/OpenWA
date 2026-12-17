@@ -1437,7 +1437,12 @@ adapter boundary — none silently stubs.
   connect is left for the next connect to read. On transient
   connection closes (excluding intentional close and terminal `401`/`440`/`403`), the adapter
   flushes `sock.ev` before leaving `READY` so buffered offline catch-up messages are not dropped
-  when `ev.destroy()` runs. Chat-state routing and deletion marks resolve `@lid` to phone only
+  when `ev.destroy()` runs; on a stop, a shutdown, a handover, a terminal `440`/`403` and a logout
+  WhatsApp did not acknowledge it flushes before its teardown, and every received message, edit,
+  reaction and vote the teardown cuts short (not a buffered history sync, which the history path
+  drops on the fence), buffered or still being processed, is kept in the recovery journal and read
+  by the session's next engine once it is `READY` (up to seven days, within the receive lane's
+  bounds); a `401` or a completed logout keeps nothing. Chat-state routing and deletion marks resolve `@lid` to phone only
   through confirmed/reported mappings (`resolveConfirmedPhone`), keeping unreported display-only
   pairs strictly for display.
 - **whatsapp-web.js group filtering, inbound media bounds, and IndexedDB startup logging.**

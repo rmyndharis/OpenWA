@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Baileys: messages and their edits, reactions and votes received during reconnect catch-up or still being processed when a session stops, restarts or gets a 440/403 close are kept and delivered once it is ready again, for up to seven days.
 - Baileys: stop failing a connect when the auth volume refuses the message-secret cleanup or migration, or the session folder cannot be listed; the upkeep is logged and retried by the next write.
 - Baileys: never overwrite `message-secrets.json` from a connection that could not read it (EMFILE, EIO); the next connect reads it again.
 - Baileys: rewrite `message-secrets.json` at most once every 15 minutes instead of after every message, and on stop.

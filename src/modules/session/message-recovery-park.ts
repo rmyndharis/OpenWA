@@ -14,6 +14,7 @@ import { LoggerService } from '../../common/services/logger.service';
 import { isUniqueViolation } from '../../common/utils/db-errors';
 import { ackStatusTransitionFrom } from '../message/message-status.util';
 import { handsBackInbound } from '../../engine/interfaces/inbound-redelivery';
+import { userPart } from '../../engine/identity/wa-id';
 import { IncomingMessage, IWhatsAppEngine } from '../../engine/interfaces/whatsapp-engine.interface';
 import {
   ParkedChange,
@@ -165,7 +166,12 @@ export class MessageRecoveryPark {
       // Kept until the session's engine runs here again (after a restart, or a reconnect), and behind an older change of
       // the same message still kept (one that failed for a reason of its own), so they land in the order they came in.
       if (!engine || !handsBackInbound(engine) || this.keptBefore(kept)) return false;
-      if (kept.kind === 'message') return engine.redeliverInbound(kept.raw);
+      if (kept.kind === 'message') {
+        const now = userPart(engine.getPhoneNumber?.() ?? '');
+        // Kept for the account that received it: held while the session runs another number, until its age bound.
+        if (kept.account && now && now !== kept.account) return false;
+        return engine.redeliverInbound(kept.raw);
+      }
       // A change of a copy comes after the copy and the older changes kept of it (keptBefore), so a delete wins over an
       // edit in either order: an edit finds nothing to set in a blank copy.
       if (kept.kind !== 'copy') return engine.restoreStoredChange(kept.raw);
@@ -256,11 +262,13 @@ export class MessageRecoveryPark {
       decode: (key, value) => {
         const inbound = restoredKeptInbound(value);
         if (inbound) {
-          const { sessionId, messageId, raw, kind, targetId, since } = inbound;
+          const { sessionId, messageId, raw, kind, targetId, since, account, keptAtTeardown } = inbound;
           // Before any read of the stores: what the last process hid of an unlinked account stays hidden here.
           if (kind === 'wipe') this.hideUnlinked(sessionId, raw);
           const record = new KeptInbound(key, sessionId, messageId, raw, kind, targetId, since, this.inboundSteps);
           record.restored = true;
+          if (account) record.account = account;
+          if (keptAtTeardown) record.keptAtTeardown = true;
           return record;
         }
         const restored = restoredReceivedRow(value);
@@ -303,11 +311,14 @@ export class MessageRecoveryPark {
 
   /**
    * Keep a message the engine could not read because a stored message it needs could not be read (the database
-   * failing), to hand it back to the engine once the database answers (see KeptInbound).
+   * failing), or a message cut short by a teardown, to hand it back to the engine once ready (see KeptInbound).
    */
-  keepUnreadInbound(sessionId: string, kept: { messageId: string; raw: string; targetId?: string }): void {
+  keepUnreadInbound(
+    sessionId: string,
+    kept: { messageId: string; raw: string; targetId?: string; account?: string; teardown?: true },
+  ): void {
     const key = keptInboundKey(sessionId, kept.messageId, 'message');
-    this.keepInbound(key, sessionId, kept.messageId, kept.raw, 'message', kept.targetId);
+    this.keepInbound(key, sessionId, kept.messageId, kept.raw, 'message', kept.targetId, kept.account, kept.teardown);
   }
 
   /** Keep a batch of history messages the database refused, to store it once it answers (see KeptHistory). */
@@ -398,11 +409,13 @@ export class MessageRecoveryPark {
     raw: string,
     kind: KeptInboundKind,
     targetId: string | undefined,
+    account?: string,
+    keptAtTeardown?: boolean,
   ): void {
-    this.recovery.park(
-      key,
-      new KeptInbound(key, sessionId, messageId, raw, kind, targetId, Date.now(), this.inboundSteps),
-    );
+    const record = new KeptInbound(key, sessionId, messageId, raw, kind, targetId, Date.now(), this.inboundSteps);
+    if (account) record.account = account;
+    if (keptAtTeardown) record.keptAtTeardown = true;
+    this.recovery.park(key, record);
   }
 
   /**

@@ -1064,6 +1064,7 @@ export class SessionEngineControls {
         'logout',
         session.name,
       );
+      if (!unlinked) this.host.retireKeeping?.(id, engine);
       this.engines.deleteIfLive(id, engine);
       // Clear `phone` AFTER the attempt, whatever its outcome, to take the session out of the boot
       // auto-start query (phone IS NOT NULL). A completed engine-backed unlink wipes the stored

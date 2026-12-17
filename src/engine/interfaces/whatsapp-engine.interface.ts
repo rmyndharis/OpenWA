@@ -1180,12 +1180,20 @@ export interface EngineEventCallbacks {
   onMessageEdited?: (message: EditedMessage) => void;
   /**
    * Fired for a message the engine could not read because the stored message it needs (the secret an encrypted edit,
-   * reaction, poll vote or RSVP is read with) could not be read: the store failed, not answered that it holds none.
-   * `raw` is the message as the engine keeps it, for the session to keep and hand back once the store answers, through
-   * the engine's InboundRedelivery (inbound-redelivery.ts). Fired after a stop, a replaced connection or a destroy
-   * overtook the read too, as they leave the account linked; not for one an unlink overtook. Baileys only.
+   * reaction, poll vote or RSVP is read with) could not be read: the store failed, not answered that it holds none, or
+   * because a teardown (stop, shutdown, terminal close, or unacknowledged logout) cut processing short while the account
+   * remained linked. `raw` is the message as the engine keeps it, for the session to keep and hand back once ready,
+   * through the engine's InboundRedelivery (inbound-redelivery.ts). `account` carries the user part of the linked
+   * number when known, and `teardown` is set when a teardown cut the message short. Not fired after an unlink.
+   * Baileys only.
    */
-  onInboundUnreadable?: (kept: { messageId: string; raw: string; targetId?: string }) => void;
+  onInboundUnreadable?: (kept: {
+    messageId: string;
+    raw: string;
+    targetId?: string;
+    account?: string;
+    teardown?: true;
+  }) => void;
   /**
    * Whether the session keeps a message that changes `targetId` (see onInboundUnreadable): a later edit, reaction,
    * poll vote or RSVP of that message is kept behind it, so the older one, handed back later, does not undo it.
