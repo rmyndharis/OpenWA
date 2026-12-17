@@ -632,8 +632,8 @@
     },
     "relink": {
       "title": "Réassocier la session sur ce nœud",
-      "message": "Les identifiants enregistrés de la session <strong>\"{{name}}\"</strong> se trouvent sur un autre nœud.",
-      "warning": "La réassociation démarre un nouvel appairage sur ce nœud et nécessite de scanner un nouveau code QR ou de saisir un code d'appairage.",
+      "message": "Ce nœud ne dispose d'aucun identifiant enregistré utilisable pour la session <strong>\"{{name}}\"</strong>. Ils se trouvent peut-être sur un autre nœud.",
+      "warning": "La réassociation démarre un nouvel appairage sur ce nœud avec un nouveau code QR ou un code d'appairage. Les identifiants enregistrés sur un autre nœud n'y sont pas supprimés, et l'appareil associé depuis ce nœud reste sur le téléphone jusqu'à ce que vous le supprimiez dans Appareils connectés.",
       "confirm": "Réassocier la session"
     },
     "restriction": {

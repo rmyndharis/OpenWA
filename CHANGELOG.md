@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dashboard: warn on sign-out unless the gateway itself confirmed it, since a proxy's 401, 404 or own page leaves the session cookie valid.
 - Dashboard: show an uncertain status post or group creation as possibly done, and resend an unconfirmed bulk batch under its batch ID so the gateway refuses a duplicate.
 - Dashboard: let a key that may post statuses but not read them reach the status composer.
+- Dashboard: the relink confirmation says the credentials may be elsewhere and what relinking leaves behind.
 
 ## [0.39.2] - 2026-12-16
 

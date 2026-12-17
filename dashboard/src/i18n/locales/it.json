@@ -632,8 +632,8 @@
     },
     "relink": {
       "title": "Ricollega sessione su questo nodo",
-      "message": "Le credenziali salvate per la sessione <strong>\"{{name}}\"</strong> si trovano su un altro nodo.",
-      "warning": "Il ricollegamento avvia una nuova associazione su questo nodo e richiede la scansione di un nuovo codice QR o l'inserimento di un codice di associazione.",
+      "message": "Questo nodo non ha credenziali salvate utilizzabili per la sessione <strong>\"{{name}}\"</strong>. Potrebbero trovarsi su un altro nodo.",
+      "warning": "Il ricollegamento avvia una nuova associazione su questo nodo con un nuovo codice QR o un codice di associazione. Le credenziali salvate su un altro nodo non vengono rimosse lì, e il dispositivo collegato da lì rimane sul telefono finché non lo rimuovi in Dispositivi collegati.",
       "confirm": "Ricollega sessione"
     },
     "restriction": {

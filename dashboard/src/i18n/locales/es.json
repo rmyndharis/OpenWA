@@ -632,8 +632,8 @@
     },
     "relink": {
       "title": "Volver a vincular sesión en este nodo",
-      "message": "Las credenciales guardadas de la sesión <strong>\"{{name}}\"</strong> están en otro nodo.",
-      "warning": "Volver a vincular inicia un emparejamiento nuevo en este nodo y requiere escanear un código QR nuevo o introducir un código de vinculación.",
+      "message": "Este nodo no tiene credenciales guardadas utilizables para la sesión <strong>\"{{name}}\"</strong>. Pueden estar en otro nodo.",
+      "warning": "Volver a vincular inicia un emparejamiento nuevo en este nodo con un código QR nuevo o un código de vinculación. Las credenciales guardadas en otro nodo no se eliminan allí, y el dispositivo vinculado desde allí permanece en el teléfono hasta que lo elimines en Dispositivos vinculados.",
       "confirm": "Volver a vincular"
     },
     "restriction": {

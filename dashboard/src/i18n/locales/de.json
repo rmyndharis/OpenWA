@@ -627,8 +627,8 @@
     },
     "relink": {
       "title": "Sitzung auf diesem Knoten neu verknüpfen",
-      "message": "Gespeicherte Anmeldedaten für die Sitzung <strong>\"{{name}}\"</strong> befinden sich auf einem anderen Knoten.",
-      "warning": "Beim erneuten Verknüpfen wird auf diesem Knoten eine neue Kopplung gestartet; dazu muss ein neuer QR-Code gescannt oder ein Kopplungscode eingegeben werden.",
+      "message": "Dieser Knoten hat keine verwendbaren gespeicherten Anmeldedaten für die Sitzung <strong>\"{{name}}\"</strong>. Möglicherweise befinden sie sich auf einem anderen Knoten.",
+      "warning": "Beim erneuten Verknüpfen wird auf diesem Knoten eine neue Kopplung mit einem neuen QR-Code oder Kopplungscode gestartet. Auf einem anderen Knoten gespeicherte Anmeldedaten werden dort nicht entfernt, und das von dort verknüpfte Gerät bleibt auf dem Telefon, bis du es unter Verknüpfte Geräte entfernst.",
       "confirm": "Sitzung neu verknüpfen"
     },
     "restriction": {

@@ -516,8 +516,8 @@
     },
     "relink": {
       "title": "Relink Session on This Node",
-      "message": "Stored credentials for session <strong>\"{{name}}\"</strong> are on another node.",
-      "warning": "Relinking starts a fresh pairing on this node and requires scanning a new QR code or entering a pairing code.",
+      "message": "This node has no usable stored credentials for session <strong>\"{{name}}\"</strong>. They may be on another node.",
+      "warning": "Relinking starts a fresh pairing on this node with a new QR code or pairing code. Credentials stored on another node are not removed there, and the device linked from there stays on the phone until you remove it under Linked devices.",
       "confirm": "Relink Session"
     },
     "qr": {

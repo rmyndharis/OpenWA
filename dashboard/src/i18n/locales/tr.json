@@ -516,8 +516,8 @@
     },
     "relink": {
       "title": "Oturumu Bu Düğümde Yeniden Bağla",
-      "message": "<strong>\"{{name}}\"</strong> oturumu için kayıtlı kimlik bilgileri başka bir düğümde bulunuyor.",
-      "warning": "Yeniden bağlama bu düğümde yeni bir eşleştirme başlatır ve yeni bir QR kodu taramayı veya eşleştirme kodu girmeyi gerektirir.",
+      "message": "Bu düğümde <strong>\"{{name}}\"</strong> oturumu için kullanılabilir kayıtlı kimlik bilgisi yok. Başka bir düğümde olabilir.",
+      "warning": "Yeniden bağlama bu düğümde yeni bir QR kodu veya eşleştirme koduyla yeni bir eşleştirme başlatır. Başka bir düğümde kayıtlı kimlik bilgileri oradan silinmez ve oradan bağlanan cihaz, Bağlı Cihazlar altından kaldırana kadar telefonda kalır.",
       "confirm": "Oturumu Yeniden Bağla"
     },
     "qr": {

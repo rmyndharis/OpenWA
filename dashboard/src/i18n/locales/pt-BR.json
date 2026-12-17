@@ -632,8 +632,8 @@
     },
     "relink": {
       "title": "Revincular sessão neste nó",
-      "message": "As credenciais salvas da sessão <strong>\"{{name}}\"</strong> estão em outro nó.",
-      "warning": "Revincular inicia um novo pareamento neste nó e exige escanear um novo código QR ou informar um código de pareamento.",
+      "message": "Este nó não tem credenciais salvas utilizáveis para a sessão <strong>\"{{name}}\"</strong>. Elas podem estar em outro nó.",
+      "warning": "Revincular inicia um novo pareamento neste nó com um novo código QR ou código de pareamento. As credenciais salvas em outro nó não são removidas lá, e o dispositivo conectado a partir de lá permanece no telefone até você removê-lo em Dispositivos conectados.",
       "confirm": "Revincular sessão"
     },
     "restriction": {

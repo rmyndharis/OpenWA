@@ -516,8 +516,8 @@
     },
     "relink": {
       "title": "Tautkan Ulang Sesi di Node Ini",
-      "message": "Kredensial tersimpan untuk sesi <strong>\"{{name}}\"</strong> berada di node lain.",
-      "warning": "Menautkan ulang akan memulai pemasangan baru di node ini dan memerlukan pemindaian kode QR baru atau memasukkan kode pemasangan.",
+      "message": "Node ini tidak memiliki kredensial tersimpan yang dapat digunakan untuk sesi <strong>\"{{name}}\"</strong>. Kredensial tersebut mungkin berada di node lain.",
+      "warning": "Menautkan ulang akan memulai pemasangan baru di node ini dengan kode QR atau kode pemasangan baru. Kredensial yang tersimpan di node lain tidak dihapus di sana, dan perangkat yang tertaut dari node tersebut tetap ada di ponsel sampai Anda menghapusnya di Perangkat Tertaut.",
       "confirm": "Tautkan Ulang Sesi"
     },
     "qr": {
