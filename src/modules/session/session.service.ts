@@ -1184,9 +1184,15 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
     this.refuseIfShuttingDown();
     // Refuse starting a linked session whose stored credentials belong to another node BEFORE
     // claiming its row, so a peer pod never steals a lapsed lease or fires adoption side effects
-    // only to reject the launch. Skipped when local credentials exist (zero extra query on the
-    // normal path) or when the operator explicitly passed relink=true.
-    if (this.ownership && !relink && !this.hasLocalCredentials(id)) {
+    // only to reject the launch. Skipped when an engine is already running or starting on this node,
+    // when local credentials exist (zero extra query on the normal path), or when relink=true.
+    if (
+      this.ownership &&
+      !relink &&
+      !this.hasLocalCredentials(id) &&
+      !this.isActive(id) &&
+      !this.startReservations.has(id)
+    ) {
       const ownership = this.ownership;
       await this.checkedBefore('start', id, async () => {
         const row = await this.sessionRepository.findOne({
@@ -1194,8 +1200,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
           select: { id: true, phone: true, pairedNodeId: true },
         });
         if (!row?.phone) return;
-        const foreignPaired = row.pairedNodeId != null && row.pairedNodeId !== ownership.nodeId;
-        if (!explicit || foreignPaired) {
+        if (!explicit || !ownership.ownsPairing(row)) {
           if (await ownership.isHeldByOtherNode(id)) {
             throw new ConflictException(`Session ${id} is running on another node`);
           }

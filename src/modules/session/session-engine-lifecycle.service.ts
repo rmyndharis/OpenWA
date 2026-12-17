@@ -528,6 +528,7 @@ export class SessionEngineLifecycle {
       initializeEngine: (id, session) => this.initializeEngine(id, session),
       isSessionRetired: id => this.isSessionRetired(id),
       nodeId: this.ownership?.nodeId,
+      ownsPairing: this.ownership ? row => this.ownership!.ownsPairing(row) : undefined,
       bindingEpoch: id => this.bindingEpochs.get(id) ?? 0,
       forgetBindingEpoch: id => {
         this.bindingEpochs.delete(id);
