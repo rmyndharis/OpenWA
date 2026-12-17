@@ -117,7 +117,7 @@ describeQueueOn('Webhook delivery of messages whose id could not be read, throug
   }, 60000);
 
   afterAll(async () => {
-    await new Promise<void>(resolve => receiver?.close(() => resolve()));
+    if (receiver) await new Promise<void>(resolve => receiver.close(() => resolve()));
     if (prevSsrf === undefined) delete process.env.WEBHOOK_SSRF_PROTECT;
     else process.env.WEBHOOK_SSRF_PROTECT = prevSsrf;
     await webhookHandle?.close();

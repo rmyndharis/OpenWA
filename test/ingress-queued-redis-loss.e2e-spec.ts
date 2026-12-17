@@ -154,6 +154,10 @@ describeQueueOn('An acknowledged ingress delivery whose job Redis loses (e2e, QU
     await app?.close();
   });
 
+  afterEach(() => {
+    dispatchWebhookForInstance?.mockReset().mockResolvedValue(undefined);
+  });
+
   const deliver = (deliveryId: string) =>
     request(app.getHttpServer())
       .post(INGRESS_PATH)
@@ -275,35 +279,42 @@ describeQueueOn('An acknowledged ingress delivery whose job Redis loses (e2e, QU
   // retires its payload as soon as the plugin has it. No job is left in Redis.
   it('dispatches inline and settles the row at once when the queue add fails', async () => {
     const deliveryId = `add-fails-${Date.now()}`;
-    jest.spyOn(ingressQueue, 'add').mockRejectedValueOnce(new Error('Connection is closed'));
+    const addSpy = jest.spyOn(ingressQueue, 'add').mockRejectedValueOnce(new Error('Connection is closed'));
+    try {
+      expect((await deliver(deliveryId)).status).toBe(202);
 
-    expect((await deliver(deliveryId)).status).toBe(202);
-
-    expect(dispatchesOf(deliveryId)).toBe(1);
-    expect(await rowOf(deliveryId)).toMatchObject({ dispatchState: 'dispatched', payload: null });
-    expect(await ingressHandle.getJobState(jobIdOf(deliveryId))).toBe('unknown');
+      expect(dispatchesOf(deliveryId)).toBe(1);
+      expect(await rowOf(deliveryId)).toMatchObject({ dispatchState: 'dispatched', payload: null });
+      expect(await ingressHandle.getJobState(jobIdOf(deliveryId))).toBe('unknown');
+    } finally {
+      addSpy.mockRestore();
+    }
   }, 30000);
 
   // The inline fallback fails too: the row stays pending with its payload and a dead letter is filed. Once Redis is
   // back the sweep replays the delivery through the queue, closes the dead letter, and the worker settles the row.
   it('replays through the queue a delivery whose inline fallback failed, and closes its dead letter', async () => {
     const deliveryId = `inline-fails-${Date.now()}`;
-    jest.spyOn(ingressQueue, 'add').mockRejectedValueOnce(new Error('Connection is closed'));
-    dispatchWebhookForInstance.mockRejectedValueOnce(new Error('sandbox down'));
+    const addSpy = jest.spyOn(ingressQueue, 'add').mockRejectedValueOnce(new Error('Connection is closed'));
+    try {
+      dispatchWebhookForInstance.mockRejectedValueOnce(new Error('sandbox down'));
 
-    expect((await deliver(deliveryId)).status).toBe(202);
+      expect((await deliver(deliveryId)).status).toBe(202);
 
-    const failed = await rowOf(deliveryId);
-    expect(failed).toMatchObject({ dispatchState: 'pending', dispatchAttempts: 1 });
-    expect(failed.payload).not.toBeNull();
-    expect(await failureRepo.countBy({ deliveryId, redriven: false })).toBe(1);
+      const failed = await rowOf(deliveryId);
+      expect(failed).toMatchObject({ dispatchState: 'pending', dispatchAttempts: 1 });
+      expect(failed.payload).not.toBeNull();
+      expect(await failureRepo.countBy({ deliveryId, redriven: false })).toBe(1);
 
-    await app.get(IngressReconcilerService).sweep(sweepOptions, new Date(Date.now() + 1000));
+      await app.get(IngressReconcilerService).sweep(sweepOptions, new Date(Date.now() + 1000));
 
-    await waitFor('the row to settle', async () => (await rowOf(deliveryId)).dispatchState === 'dispatched');
-    expect(await rowOf(deliveryId)).toMatchObject({ dispatchState: 'dispatched', payload: null });
-    expect(dispatchesOf(deliveryId)).toBe(2);
-    expect(await failureRepo.countBy({ deliveryId, redriven: false })).toBe(0);
+      await waitFor('the row to settle', async () => (await rowOf(deliveryId)).dispatchState === 'dispatched');
+      expect(await rowOf(deliveryId)).toMatchObject({ dispatchState: 'dispatched', payload: null });
+      expect(dispatchesOf(deliveryId)).toBe(2);
+      expect(await failureRepo.countBy({ deliveryId, redriven: false })).toBe(0);
+    } finally {
+      addSpy.mockRestore();
+    }
   }, 30000);
 
   it('dead-letters a delivery whose job keeps vanishing once the replay budget is spent', async () => {

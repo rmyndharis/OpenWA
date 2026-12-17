@@ -604,10 +604,10 @@ The shipped `better-sqlite3` Linux x64/arm64 glibc prebuild requires glibc 2.34+
 - pgAdmin or DBeaver
 ```
 
-> Dependency installation patches whatsapp-web.js for the WhatsApp Web 2.3000.x message-id rename.
-> It applies the patch with GNU `patch`, falling back to `git apply` — so Git alone is enough,
-> including on Windows outside Git Bash. With neither available the install still succeeds, but the
-> whatsapp-web.js engine then fails on every send; see `docs/12-troubleshooting-faq.md`.
+> Dependency installation runs `scripts/postinstall.js`, which applies the `whatsapp-web.js` and
+> `@whiskeysockets/baileys` Node.js transforms (`scripts/patch-*.js`) with no external `patch` or
+> `git apply` tool required. All engine patchers except `scripts/patch-wwebjs-puppeteer.js` run
+> with `--best-effort`; see `docs/12-troubleshooting-faq.md#issue-startup-logs-say-install-time-patches-are-missing`.
 >
 > The committed lockfile resolves dependencies from the npm registry and works with npm 12's default
 > Git-dependency block. Do not work around `EALLOWGIT` by changing npm or Git configuration globally;

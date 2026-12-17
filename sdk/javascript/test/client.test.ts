@@ -784,15 +784,22 @@ describe('OpenWAClient', () => {
     await spaced.sessions.list();
     expect(t.lastCall!.headers['x-api-key']).toBe('correct horse battery');
 
-    for (const bad of ['owa_k1_se\ncret', 'owa_k1_se\u0000cret', 'owa_k1_s\u2603cret']) {
+    for (const [bad, leaked] of [
+      ['owa_k1_se\ncret', 'cret'],
+      ['owa_k1_se\u0000cret', 'cret'],
+      ['owa_k1_s\u2603cret', 'cret'],
+      ['key\t1', 'key'],
+      ['key\u00e9', 'key'],
+    ]) {
       let message = '';
       try {
         new OpenWAClient({ baseUrl: 'http://x', apiKey: bad });
       } catch (error) {
         message = String((error as Error).message);
       }
-      expect(message).toContain('apiKey');
-      expect(message).not.toContain('cret');
+      expect(message, bad).toContain('apiKey');
+      expect(message, bad).not.toContain(leaked);
+      expect(message, bad).not.toContain(bad);
     }
     expect(() => new OpenWAClient({ baseUrl: 'http://x', apiKey: '  \n' })).toThrow('apiKey is required');
   });
@@ -1062,7 +1069,7 @@ describe('OpenWAClient', () => {
   });
 
   it('redacts URL credentials, query strings, and causes on transport errors while preserving clean error identity', async () => {
-    const rawUrl = 'https://proxyuser:proxypass@api.example.com/api/sessions?token=topsecret&q=private#frag';
+    const rawUrl = 'https://proxyuser:proxypass@api.example.com/api/sessions?token=topsecret&q=querysecret#frag';
     const proxyUrl = 'socks5h://socksuser:sockspass@proxy.internal:1080/tunnel?auth=hidden#f';
     const malformedUrl = 'http://baduser:p@ss@api.example.com:notaport/api/sessions?token=malformedsecret#badfrag';
 
@@ -1076,13 +1083,13 @@ describe('OpenWAClient', () => {
       fetch: failingFetch,
     });
     const err = (await c
-      .request({ method: 'GET', path: '/api/sessions?token=topsecret#frag', query: { q: 'private' } })
+      .request({ method: 'GET', path: '/api/sessions?token=topsecret#frag', query: { q: 'querysecret' } })
       .catch((e: unknown) => e)) as TypeError & { cause?: Error };
 
     expect(err).toBeInstanceOf(TypeError);
     for (const secret of [
       'topsecret',
-      'private',
+      'querysecret',
       'proxyuser',
       'proxypass',
       'frag',
@@ -1113,7 +1120,7 @@ describe('OpenWAClient', () => {
       fetch: objCauseFetch,
     });
     const err2 = (await c2
-      .request({ method: 'GET', path: '/api/sessions?token=topsecret#frag', query: { q: 'private' } })
+      .request({ method: 'GET', path: '/api/sessions?token=topsecret#frag', query: { q: 'querysecret' } })
       .catch((e: unknown) => e)) as TypeError & { cause?: { input?: string; code?: string } };
     expect(err2).toBeInstanceOf(TypeError);
     expect(err2.cause?.input).toBe('https://api.example.com/api/sessions');

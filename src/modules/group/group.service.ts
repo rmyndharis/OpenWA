@@ -103,12 +103,11 @@ export class GroupService {
    */
   async createGroup(sessionId: string, name: string, participants: string[]) {
     this.assertAddressableParticipants(participants);
+    const engine = this.getEngine(sessionId);
     const reservation = await this.pacing.assertReachoutAllowed(sessionId, participants);
     try {
       await handOverSend();
-      return await this.getEngine(sessionId)
-        .createGroup(name, participants)
-        .finally(() => this.engines.groupListings.drop(sessionId));
+      return await engine.createGroup(name, participants).finally(() => this.engines.groupListings.drop(sessionId));
     } catch (error) {
       // A refusal invited nobody, so the reserved budget goes back, as does a 501 for a whatsapp-web.js build
       // without the create job or a 503 for a page that did not load its bundle. An outcome-unknown failure stays

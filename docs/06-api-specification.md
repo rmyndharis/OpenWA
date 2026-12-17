@@ -96,32 +96,34 @@ Errors use the NestJS default shape, published in `openapi.json` as the `ErrorRe
 
 A few refusals add a stable machine-readable `code`, so a client can branch without parsing `message`:
 
-| `code`                          | Status | Meaning                                                                                                                                       |
-| ------------------------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `SESSION_NAME_TEARDOWN_PENDING` | `409`  | The previous session's credential teardown under that name is still in flight; retry once it settles                                          |
-| `SESSION_STOP_INCOMPLETE`       | `502`  | The engine did not confirm the stop; retryable                                                                                                |
-| `SESSION_LOGOUT_INCOMPLETE`     | `502`  | The engine did not confirm the logout; retryable                                                                                              |
-| `SESSION_FORCE_KILL_INCOMPLETE` | `502`  | The engine did not confirm the force-kill; its process may still be running                                                                   |
-| `SEND_PACING_LIMITED`           | `429`  | Send pacing refused the send; the body also carries `retryAfterSeconds`                                                                       |
-| `ENGINE_PAGE_ERROR`             | `500`  | whatsapp-web.js: WhatsApp Web rejected the operation in the page; the body also carries `pageError` and, when the page could read it, `build` |
-| `ENGINE_PAGE_RELOADING`         | `409`  | whatsapp-web.js: WhatsApp Web is reloading its page; the request is safe to repeat, and the body also carries `retryAfterSeconds`             |
-| `RESTART_DATABASE_NOT_STARTED`  | `409`  | The built-in PostgreSQL the restart starts did not start; nothing was stopped, and a configuration saved since boot was put back              |
-| `RESTART_ALREADY_RUNNING`       | `409`  | Another restart request is running, or the server is already restarting                                                                       |
-| `IMPORT_ALREADY_RUNNING`        | `409`  | Another data import is in progress                                                                                                            |
-| `IMPORT_WOULD_ORPHAN_ENGINES`   | `409`  | The backup lacks sessions running, starting or waiting to relaunch here; retry with `stopOrphans=true` or `force=true`                        |
-| `IMPORT_NESTED_TRANSACTION`     | `409`  | Another database transaction is open on the connection; retry with no other data operation in flight                                          |
-| `IMPORT_SESSION_DELETE_RUNNING` | `409`  | On PostgreSQL, a session is being deleted, or the database stayed held past the lock wait; retry once it has ended                            |
-| `EXPORT_IN_PROGRESS`            | `409`  | A data export is in progress; retry the import, or start the next export, after it finishes                                                   |
-| `IMPORT_TOO_LARGE`              | `413`  | The backup is more than this process can restore, or above 25 MiB from a caller the route refuses                                             |
-| `EXPORT_STOPPED`                | `503`  | The gateway stopped before the export sent its first byte; export again once it is back                                                       |
-| `IMPORT_STOPPED`                | `503`  | The gateway stopped during a SQLite restore, which was rolled back; restore again once it is back                                             |
-| `EXPORT_NO_ROOM_FOR_SNAPSHOT`   | `507`  | A SQLite database not in WAL mode is exported from a copy, and the volume has no room for it                                                  |
-| `IDEMPOTENCY_KEY_INVALID`       | `400`  | The `Idempotency-Key` header is not 1-255 visible ASCII characters                                                                            |
-| `IDEMPOTENCY_KEY_REUSED`        | `422`  | The key was already used for another route or body                                                                                            |
-| `IDEMPOTENCY_KEY_IN_PROGRESS`   | `409`  | The first request with this key is still running; retry later with the same key                                                               |
-| `IDEMPOTENCY_OUTCOME_UNKNOWN`   | `409`  | A failure may have sent the message; check the chat before sending again with a new key                                                       |
-| `ALBUM_PARTIALLY_SENT`          | `409`  | `send-album` failed after the album header went out; the body carries `albumId` and `sent`. Check the chat; do not resend the whole album     |
-| `POLL_OPTION_NOT_FOUND`         | `400`  | None of the option texts match the poll; the body also carries `validOptions`, the texts it offers                                            |
+| `code`                              | Status | Meaning                                                                                                                                              |
+| ----------------------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SESSION_NAME_TEARDOWN_PENDING`     | `409`  | The previous session's credential teardown under that name is still in flight; retry once it settles                                                 |
+| `SESSION_CREDENTIALS_ON_OTHER_NODE` | `409`  | Local credentials are absent on a node with `NODE_URL` set and another node (or a pre-0.39.0 pairing) holds them; pass `relink=true` to re-pair here |
+| `SESSION_CREDENTIALS_SUPERSEDED`    | `409`  | Local credentials differ from the credential fingerprint recorded at the session's last `READY` on another node; start it on the node that paired it |
+| `SESSION_STOP_INCOMPLETE`           | `502`  | The engine did not confirm the stop; retryable                                                                                                       |
+| `SESSION_LOGOUT_INCOMPLETE`         | `502`  | The engine did not confirm the logout; retryable                                                                                                     |
+| `SESSION_FORCE_KILL_INCOMPLETE`     | `502`  | The engine did not confirm the force-kill; its process may still be running                                                                          |
+| `SEND_PACING_LIMITED`               | `429`  | Send pacing refused the send; the body also carries `retryAfterSeconds`                                                                              |
+| `ENGINE_PAGE_ERROR`                 | `500`  | whatsapp-web.js: WhatsApp Web rejected the operation in the page; the body also carries `pageError` and, when the page could read it, `build`        |
+| `ENGINE_PAGE_RELOADING`             | `409`  | whatsapp-web.js: WhatsApp Web is reloading its page; the request is safe to repeat, and the body also carries `retryAfterSeconds`                    |
+| `RESTART_DATABASE_NOT_STARTED`      | `409`  | The built-in PostgreSQL the restart starts did not start; nothing was stopped, and a configuration saved since boot was put back                     |
+| `RESTART_ALREADY_RUNNING`           | `409`  | Another restart request is running, or the server is already restarting                                                                              |
+| `IMPORT_ALREADY_RUNNING`            | `409`  | Another data import is in progress                                                                                                                   |
+| `IMPORT_WOULD_ORPHAN_ENGINES`       | `409`  | The backup lacks sessions running, starting or waiting to relaunch here; retry with `stopOrphans=true` or `force=true`                               |
+| `IMPORT_NESTED_TRANSACTION`         | `409`  | Another database transaction is open on the connection; retry with no other data operation in flight                                                 |
+| `IMPORT_SESSION_DELETE_RUNNING`     | `409`  | On PostgreSQL, a session is being deleted, or the database stayed held past the lock wait; retry once it has ended                                   |
+| `EXPORT_IN_PROGRESS`                | `409`  | A data export is in progress; retry the import, or start the next export, after it finishes                                                          |
+| `IMPORT_TOO_LARGE`                  | `413`  | The backup is more than this process can restore, or above 25 MiB from a caller the route refuses                                                    |
+| `EXPORT_STOPPED`                    | `503`  | The gateway stopped before the export sent its first byte; export again once it is back                                                              |
+| `IMPORT_STOPPED`                    | `503`  | The gateway stopped during a SQLite restore, which was rolled back; restore again once it is back                                                    |
+| `EXPORT_NO_ROOM_FOR_SNAPSHOT`       | `507`  | A SQLite database not in WAL mode is exported from a copy, and the volume has no room for it                                                         |
+| `IDEMPOTENCY_KEY_INVALID`           | `400`  | The `Idempotency-Key` header is not 1-255 visible ASCII characters                                                                                   |
+| `IDEMPOTENCY_KEY_REUSED`            | `422`  | The key was already used for another route or body                                                                                                   |
+| `IDEMPOTENCY_KEY_IN_PROGRESS`       | `409`  | The first request with this key is still running; retry later with the same key                                                                      |
+| `IDEMPOTENCY_OUTCOME_UNKNOWN`       | `409`  | A failure may have sent the message; check the chat before sending again with a new key                                                              |
+| `ALBUM_PARTIALLY_SENT`              | `409`  | `send-album` failed after the album header went out; the body carries `albumId` and `sent`. Check the chat; do not resend the whole album            |
+| `POLL_OPTION_NOT_FOUND`             | `400`  | None of the option texts match the poll; the body also carries `validOptions`, the texts it offers                                                   |
 
 `ENGINE_PAGE_RELOADING` on a channel delete or a channel unsubscription does not rule out that the call was applied before the reload cut it. A repeated delete or unsubscription of what the first attempt already removed answers `403`.
 

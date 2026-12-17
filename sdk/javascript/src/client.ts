@@ -85,12 +85,13 @@ export class OpenWAClient {
         'OpenWAClient: baseUrl must be an absolute URL with a host, such as https://gateway.example (the value is not repeated here because it may hold credentials)',
       );
     }
-    // A key read from a secret file usually ends in a newline: trimmed, as the other clients do. A control or
-    // non-Latin-1 character left inside is refused here, because fetch's own error quotes the whole value.
+    // A key read from a secret file usually ends in a newline: trimmed, as the other clients do. Any control
+    // or non-ASCII character left inside is refused here so all SDKs validate identically and fetch's own error
+    // never sees or quotes the value.
     const apiKey = typeof options.apiKey === 'string' ? options.apiKey.trim() : options.apiKey;
     if (!apiKey) throw new Error('OpenWAClient: apiKey is required');
-    if (typeof apiKey !== 'string' || hasUnsendableChar(apiKey)) {
-      throw new Error('OpenWAClient: apiKey contains a control or non-Latin-1 character; check for a stray newline');
+    if (typeof apiKey !== 'string' || /[^\x20-\x7e]/.test(apiKey)) {
+      throw new Error('OpenWAClient: apiKey contains a control or non-ASCII character; check for a stray newline');
     }
     for (const [name, value] of Object.entries(options.defaultHeaders ?? {})) {
       // fetch trims spaces, tabs and line breaks at both ends of a value, so only what is left can be refused.

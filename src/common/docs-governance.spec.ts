@@ -735,4 +735,22 @@ describe('governance docs match the repository', () => {
     expect(changeCells[0]).toContain('RealMigration1792700000000');
     expect(changeCells[0]).not.toContain('ActionOnly1799900000000');
   });
+
+  it('documents every ErrorResponse.code from swagger.config.ts in docs/06 section 6.2', () => {
+    const codeBlock = between(read('src/config/swagger.config.ts'), '\n    code: {', '\n    },');
+    const swaggerCodes = [...new Set(codeBlock.match(/\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/g) ?? [])];
+
+    const table = between(read('docs/06-api-specification.md'), '### Error Response', '### General Error Codes');
+    const docCodes = new Set(
+      table
+        .split('\n')
+        .map(line => /^\|\s*`([A-Z0-9_]+)`\s*\|/.exec(line)?.[1])
+        .filter((code): code is string => Boolean(code)),
+    );
+
+    // Vacuity guards: both parsers must extract real codes before diffing.
+    expect(swaggerCodes.length).toBeGreaterThanOrEqual(25);
+    expect(docCodes.size).toBeGreaterThanOrEqual(25);
+    expect(swaggerCodes.filter(code => !docCodes.has(code))).toEqual([]);
+  });
 });

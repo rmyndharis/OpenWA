@@ -5,6 +5,7 @@ import com.google.gson.JsonElement;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.StringJoiner;
 
@@ -692,18 +693,35 @@ public final class Http {
 
     /** Merge headers so auth + JSON content-type always win over caller-supplied headers. */
     public static Map<String, String> mergeHeaders(Map<String, String> defaults, Map<String, String> perRequest, String apiKey) {
-        Map<String, String> out = new LinkedHashMap<>();
-        if (defaults != null) {
-            out.putAll(defaults);
+        // Header names are case-insensitive, and the transport sends every entry: fold by lowercased
+        // name so perRequest replaces any case-variant in defaults, and drop caller copies of
+        // Content-Type / X-API-Key in any case before setting ours.
+        Map<String, String[]> folded = new LinkedHashMap<>();
+        putFolded(folded, defaults);
+        putFolded(folded, perRequest);
+        Map<String, String> out = new LinkedHashMap<>(folded.size() + 2);
+        for (String[] entry : folded.values()) {
+            out.put(entry[0], entry[1]);
         }
-        if (perRequest != null) {
-            out.putAll(perRequest);
-        }
-        // Header names are case-insensitive, and the transport sends every entry: drop a caller's
-        // copy in any case, or a lowercase "x-api-key" would travel alongside ours.
-        out.keySet().removeIf(k -> k.equalsIgnoreCase("Content-Type") || k.equalsIgnoreCase("X-API-Key"));
         out.put("Content-Type", "application/json");
         out.put("X-API-Key", apiKey);
         return out;
+    }
+
+    private static void putFolded(Map<String, String[]> folded, Map<String, String> source) {
+        if (source == null) {
+            return;
+        }
+        for (Map.Entry<String, String> entry : source.entrySet()) {
+            String key = entry.getKey();
+            if (key == null) {
+                continue;
+            }
+            String lower = key.toLowerCase(Locale.ROOT);
+            if (lower.equals("content-type") || lower.equals("x-api-key")) {
+                continue;
+            }
+            folded.put(lower, new String[] {key, entry.getValue()});
+        }
     }
 }

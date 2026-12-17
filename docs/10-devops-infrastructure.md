@@ -624,27 +624,26 @@ export default () => ({
   // key, and the top-level `session` (ownership leases) and `sessions` (concurrency cap) blocks do
   // not hold the data path.
   engine: {
-    type: process.env.ENGINE_TYPE || 'whatsapp-web.js',
-    sessionDataPath: process.env.SESSION_DATA_PATH || './data/sessions',
+    type: process.env.ENGINE_TYPE?.trim() || 'whatsapp-web.js',
+    sessionDataPath: resolveEnvPath('SESSION_DATA_PATH', process.env.SESSION_DATA_PATH, './data/sessions'),
     puppeteer: {
-      executablePath: process.env.PUPPETEER_EXECUTABLE_PATH || undefined,
+      executablePath: process.env.PUPPETEER_EXECUTABLE_PATH?.trim() || undefined,
       headless: process.env.PUPPETEER_HEADLESS !== 'false',
-      // Split on whitespace, and on a comma only before the next flag, so a flag value keeps its
-      // commas (--disable-features=A,B). The default is a four-flag string, not an empty list, and
-      // --lang=en-US is appended unless a --lang flag is already present.
-      args: withPinnedBrowserLocale(
-        (process.env.PUPPETEER_ARGS || '--no-sandbox,--disable-setuid-sandbox,--disable-dev-shm-usage,--disable-gpu')
-          .split(/\s+|,+(?=-)/)
-          .map(arg => arg.replace(/^,+|,+$/g, ''))
-          .filter(Boolean),
-      ),
+      // Accept either comma-delimited (.env/compose) or space-delimited (dashboard) flags, splitting
+      // on a comma only before the next flag so flag values keep their commas (--disable-features=A,B).
+      // Falls back to DEFAULT_PUPPETEER_ARGS and appends --lang=en-US unless a --lang flag is present.
+      args: (() => {
+        const parsed = parsePuppeteerArgs(process.env.PUPPETEER_ARGS ?? '');
+        return withPinnedBrowserLocale(parsed.length > 0 ? parsed : DEFAULT_PUPPETEER_ARGS);
+      })(),
+      protocolTimeoutMs: resolvePositiveIntEnv(process.env.PUPPETEER_PROTOCOL_TIMEOUT_MS, 0, MAX_TIMER_MS) || undefined,
     },
   },
   webhook: {
-    timeout: parseInt(process.env.WEBHOOK_TIMEOUT || '10000', 10),
-    retryDelay: parseInt(process.env.WEBHOOK_RETRY_DELAY || '5000', 10),
-    dispatchConcurrency: parseInt(process.env.WEBHOOK_DISPATCH_CONCURRENCY || '16', 10),
-    dispatchMaxQueued: parseInt(process.env.WEBHOOK_DISPATCH_MAX_QUEUED || '1000', 10),
+    timeout: resolvePositiveIntEnv(process.env.WEBHOOK_TIMEOUT, 10000, MAX_TIMER_MS),
+    retryDelay: resolveNonNegativeIntEnv(process.env.WEBHOOK_RETRY_DELAY, 5000, Math.floor(MAX_TIMER_MS / 8)),
+    dispatchConcurrency: resolvePositiveIntEnv(process.env.WEBHOOK_DISPATCH_CONCURRENCY, 16),
+    dispatchMaxQueued: resolveNonNegativeIntEnv(process.env.WEBHOOK_DISPATCH_MAX_QUEUED, 1000),
   },
   // Rate limits are nested under `api` — read them as `api.rateLimit.*`
   api: {

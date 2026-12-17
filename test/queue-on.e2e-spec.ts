@@ -241,7 +241,7 @@ describeQueueOn('Queued dispatch paths (e2e, QUEUE_ENABLED=true)', () => {
   }, 60000);
 
   afterAll(async () => {
-    await new Promise<void>(resolve => receiver?.close(() => resolve()));
+    if (receiver) await new Promise<void>(resolve => receiver.close(() => resolve()));
     if (prevSsrf === undefined) delete process.env.WEBHOOK_SSRF_PROTECT;
     else process.env.WEBHOOK_SSRF_PROTECT = prevSsrf;
     await ingressHandle?.close();
@@ -349,12 +349,16 @@ describeQueueOn('Queued dispatch paths (e2e, QUEUE_ENABLED=true)', () => {
     // dispatch() awaits its delivery tasks, so a resolved dispatch with add() called once means the
     // job was accepted by the queue — the direct-delivery fallback never calls add().
     const addSpy = jest.spyOn(webhookQueue, 'add');
-    await webhookService.dispatch(session.id, 'message.received', {
-      id: 'wamid.queue-on-1',
-      from: '15551234567@c.us',
-      body: 'queued end-to-end',
-    });
-    expect(addSpy).toHaveBeenCalledTimes(1);
+    try {
+      await webhookService.dispatch(session.id, 'message.received', {
+        id: 'wamid.queue-on-1',
+        from: '15551234567@c.us',
+        body: 'queued end-to-end',
+      });
+      expect(addSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      addSpy.mockRestore();
+    }
 
     // The WebhookProcessor worker picked the job up and delivered it over HTTP.
     await waitFor(() => received.length >= 1);
@@ -486,6 +490,7 @@ describeQueueOn('An ingress job waiting in Redis when the gateway starts (e2e, Q
     failures = app.get(getRepositoryToken(IntegrationDeliveryFailure, 'data'));
     // init() waits for the restore, so it settles only once the test has ended the restore.
     booting = app.init();
+    void booting.catch(() => undefined);
   }, 60000);
 
   afterAll(async () => {

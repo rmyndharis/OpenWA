@@ -59,7 +59,7 @@ describeWithRedis('WebSocket Redis presence Lua and RedisIoAdapter against real 
   };
 
   const cleanupCreatedRedisState = async (): Promise<void> => {
-    if (createdMembers.size === 0) return;
+    if (!redis || createdMembers.size === 0) return;
     const members = [...createdMembers];
     createdMembers.clear();
     await redis.srem(WS_RESTRICTED_NODES_KEY, ...members);
@@ -75,38 +75,45 @@ describeWithRedis('WebSocket Redis presence Lua and RedisIoAdapter against real 
   });
 
   afterEach(async () => {
-    for (const ws of socketsToTerminate.splice(0)) {
-      ws.terminate();
+    try {
+      for (const ws of socketsToTerminate.splice(0)) {
+        ws?.terminate();
+      }
+      for (const tracker of trackersToDestroy.splice(0)) {
+        await tracker?.destroy();
+      }
+      for (const app of appsToClose.splice(0)) {
+        await app?.close();
+      }
+      await cleanupCreatedRedisState();
+    } finally {
+      process.env.REDIS_ENABLED = 'true';
+      process.env.REDIS_HOST = REDIS_HOST;
+      process.env.REDIS_PORT = String(REDIS_PORT);
     }
-    for (const tracker of trackersToDestroy.splice(0)) {
-      await tracker.destroy();
-    }
-    for (const app of appsToClose.splice(0)) {
-      await app.close();
-    }
-    await cleanupCreatedRedisState();
-    process.env.REDIS_ENABLED = 'true';
-    process.env.REDIS_HOST = REDIS_HOST;
-    process.env.REDIS_PORT = String(REDIS_PORT);
   });
 
   afterAll(async () => {
-    await cleanupCreatedRedisState();
-    await redis?.quit().catch(() => undefined);
-    if (redis && redis.status !== 'end') {
-      redis.disconnect();
+    try {
+      await cleanupCreatedRedisState().catch(() => undefined);
+      await redis?.quit().catch(() => undefined);
+      if (redis && redis.status !== 'end') {
+        redis.disconnect();
+      }
+      // ioredis's AbstractConnector.disconnect() called after quit() arms a 2000 ms disconnectTimeout
+      // on the already-closed stream inside RedisIoAdapter/WsRestrictedPresenceTracker; let it settle
+      // so Jest exits cleanly without an open-handle warning.
+      if (redis) {
+        await new Promise(resolve => setTimeout(resolve, 2100));
+      }
+    } finally {
+      if (prevRedisEnabled === undefined) delete process.env.REDIS_ENABLED;
+      else process.env.REDIS_ENABLED = prevRedisEnabled;
+      if (prevRedisHost === undefined) delete process.env.REDIS_HOST;
+      else process.env.REDIS_HOST = prevRedisHost;
+      if (prevRedisPort === undefined) delete process.env.REDIS_PORT;
+      else process.env.REDIS_PORT = prevRedisPort;
     }
-    // ioredis's AbstractConnector.disconnect() called after quit() arms a 2000 ms disconnectTimeout
-    // on the already-closed stream inside RedisIoAdapter/WsRestrictedPresenceTracker; let it settle
-    // so Jest exits cleanly without an open-handle warning.
-    await new Promise(resolve => setTimeout(resolve, 2100));
-
-    if (prevRedisEnabled === undefined) delete process.env.REDIS_ENABLED;
-    else process.env.REDIS_ENABLED = prevRedisEnabled;
-    if (prevRedisHost === undefined) delete process.env.REDIS_HOST;
-    else process.env.REDIS_HOST = prevRedisHost;
-    if (prevRedisPort === undefined) delete process.env.REDIS_PORT;
-    else process.env.REDIS_PORT = prevRedisPort;
   });
 
   describe('WsRestrictedPresenceTracker and PRUNE_STALE_MEMBERS_LUA', () => {

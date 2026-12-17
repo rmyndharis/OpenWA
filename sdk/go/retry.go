@@ -76,9 +76,9 @@ func retryableForMethod(req *http.Request, resp *http.Response) bool {
 // only when the request carries an idempotency key from WithIdempotencyKey or
 // the 503 carries Retry-After. A 503 can follow a send WhatsApp may have
 // delivered, and only a keyed send lets the gateway refuse the duplicate (409
-// IDEMPOTENCY_OUTCOME_UNKNOWN). The key reaches the gateway's keyed send routes
-// only, so a status post or any other POST answered 503 is returned at once.
-// Idempotent methods retry the full policy.
+// IDEMPOTENCY_OUTCOME_UNKNOWN). The key reaches the gateway's keyed send,
+// status, and group-create routes only, so any other POST answered 503 is
+// returned at once. Idempotent methods retry the full policy.
 //
 // A 429 whose body carries code SEND_PACING_LIMITED is never retried, whatever
 // the method: it has no Retry-After, and its delay (body.retryAfterSeconds)
