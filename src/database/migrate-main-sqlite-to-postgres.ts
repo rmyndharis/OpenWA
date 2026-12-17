@@ -56,7 +56,11 @@ export interface MigrateMainSqliteToPostgresOptions {
   sqlitePath?: string;
   /** Root directory containing `plugins/registry.json` and `plugins/<id>/key-*.json` (default: PLUGIN_STATE_DIR or ./data). */
   dataDir?: string;
-  /** Target PostgreSQL query executor (DataSource or QueryRunner). */
+  /**
+   * Target PostgreSQL query executor. Pass a single-connection QueryRunner (not a pooled DataSource)
+   * when replacePluginIds is non-empty, because replacements run explicit BEGIN/LOCK TABLE/COMMIT
+   * statements on target.query.
+   */
   target: PostgresQueryTarget;
   /** Plugin IDs whose PostgreSQL registry row should be replaced by the source entry when operator state differs. */
   replacePluginIds?: readonly string[];

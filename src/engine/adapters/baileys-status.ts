@@ -13,6 +13,7 @@ import {
 import { describeAudio, describeVideo } from './baileys-audio-probe';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
+import { markNothingSent } from '../../common/errors/engine-not-sent.error';
 import { BAILEYS_QUERY_BUDGET_MS } from './baileys-query-deadline';
 
 /** How long WhatsApp keeps a status up. */
@@ -45,11 +46,19 @@ export class BaileysStatus {
 
   constructor(private readonly host: BaileysStatusHost) {}
 
-  /** Post-ensureReady socket handle. */
+  /**
+   * Post-ensureReady socket handle. Read before the write, so its 409 (the socket torn down, or
+   * replaced since `expected` was read) carries markNothingSent.
+   */
   private sock(expected?: WASocket): WASocket {
-    this.host.ensureReady();
-    const socket = this.host.getSocket();
-    if (expected && socket !== expected) throw new EngineNotReadyError();
+    let socket: WASocket;
+    try {
+      this.host.ensureReady();
+      socket = this.host.getSocket();
+    } catch (error) {
+      throw markNothingSent(error);
+    }
+    if (expected && socket !== expected) throw markNothingSent(new EngineNotReadyError());
     return socket;
   }
 
@@ -126,7 +135,7 @@ export class BaileysStatus {
   /** Baileys posts to exactly the statusJidList allow-list, so a status without recipients is a client error. */
   private requireRecipients(options: StatusPostOptions): string[] {
     if (!options.recipients?.length) {
-      throw new BadRequestException('recipients is required to post a status on the Baileys engine');
+      throw markNothingSent(new BadRequestException('recipients is required to post a status on the Baileys engine'));
     }
     return options.recipients;
   }
@@ -177,7 +186,7 @@ export class BaileysStatus {
     options: StatusPostOptions,
     expected?: WASocket,
   ): Promise<StatusResult> {
-    this.host.ensureReady();
+    const socket = this.sock(expected);
     // Baileys posts to exactly the statusJidList allow-list, so unlike whatsapp-web.js (which
     // broadcasts) an absent/empty recipients list would publish to nobody — reject it as a client
     // error here rather than send a status no contact can see.
@@ -189,7 +198,7 @@ export class BaileysStatus {
         backgroundColor: options.backgroundColor,
         font: options.font,
       },
-      expected,
+      socket,
     );
     this.host.rememberOwnSend(sent?.key?.id);
     const now = Date.now();
