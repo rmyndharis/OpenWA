@@ -13,13 +13,13 @@ export interface MessageSecretStoreOptions {
   maxEntries?: number;
   /** Maximum age in milliseconds before a `message-secret` entry expires. Defaults to 30 days. */
   maxAgeMs?: number;
-  /** Debounce window in milliseconds for coalescing `message-secret` writes. Defaults to 250 ms. */
+  /** Longest wait in milliseconds before a changed `message-secret` map is rewritten. Defaults to 15 minutes. */
   flushDebounceMs?: number;
 }
 
 export const DEFAULT_MESSAGE_SECRET_MAX_ENTRIES = 10_000;
 export const DEFAULT_MESSAGE_SECRET_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
-export const DEFAULT_MESSAGE_SECRET_FLUSH_DEBOUNCE_MS = 250;
+export const DEFAULT_MESSAGE_SECRET_FLUSH_DEBOUNCE_MS = 15 * 60 * 1000;
 
 const MESSAGE_SECRETS_FILE = 'message-secrets.json';
 const LEGACY_SECRET_PREFIX = 'message-secret-';
@@ -238,6 +238,8 @@ export async function useAtomicMultiFileAuthState(
   const secretsFile = filePath(MESSAGE_SECRETS_FILE);
   const secrets = new Map<string, StoredMessageSecret>();
   let secretsDirty = false;
+  // Set when message-secrets.json exists but could not be read: this store then never writes it.
+  let secretsUnread = false;
   let secretsFlushTimer: ReturnType<typeof setTimeout> | undefined;
 
   const pruneSecrets = (now: number): boolean => {
@@ -311,7 +313,7 @@ export async function useAtomicMultiFileAuthState(
   };
 
   const scheduleSecretsFlush = (): void => {
-    if (closed) return;
+    if (closed || secretsUnread) return;
     secretsDirty = true;
     pendingFlushers.add(flusher);
     if (secretsFlushTimer !== undefined) return;
@@ -448,8 +450,9 @@ export async function useAtomicMultiFileAuthState(
   await serialized(secretsFile, async () => {
     const now = Date.now();
     let hadSecretsFile = false;
+    let raw: string | undefined;
     try {
-      const raw = await fsp.readFile(secretsFile, 'utf-8');
+      raw = await fsp.readFile(secretsFile, 'utf-8');
       hadSecretsFile = true;
       const parsed = JSON.parse(raw, BufferJSON.reviver) as { entries?: unknown } | null;
       if (parsed && typeof parsed === 'object' && Array.isArray(parsed.entries)) {
@@ -467,13 +470,21 @@ export async function useAtomicMultiFileAuthState(
       }
     } catch (err) {
       if (!isMissing(err)) {
+        // Unparseable content is replaced by the next flush; a file that could not be read (EMFILE, EIO) is kept.
+        secretsUnread = raw === undefined;
         logger.warn('Unreadable Baileys message secrets file ignored', { file: secretsFile });
       }
     }
 
+    // The secrets are a cache the library can do without, so nothing from here on may fail the connect.
     const dirEntries = await fsp.readdir(folder).catch((err: unknown): string[] => {
-      if (isMissing(err)) return [];
-      throw err;
+      if (!isMissing(err)) {
+        logger.warn('Could not look for legacy Baileys message secret files', {
+          folder,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return [];
     });
     const legacyFiles = dirEntries.filter(name => name.startsWith(LEGACY_SECRET_PREFIX) && name.endsWith('.json'));
 
@@ -534,21 +545,30 @@ export async function useAtomicMultiFileAuthState(
       for (const [id, entry] of ordered) secrets.set(id, entry);
       pruneSecrets(now);
 
+      // The merge stays in memory: writing it would replace a secrets file that could not be read.
+      if (secretsUnread) return;
       // Persist consolidated file BEFORE removing legacy files so a crash mid-migration loses nothing.
-      if (secrets.size > 0) {
-        await writeFileAtomic(secretsFile, serializeSecrets());
-      } else if (hadSecretsFile) {
-        await fsp.rm(secretsFile, { force: true });
+      try {
+        if (secrets.size > 0) {
+          await writeFileAtomic(secretsFile, serializeSecrets());
+        } else if (hadSecretsFile) {
+          await fsp.rm(secretsFile, { force: true });
+        }
+      } catch (err) {
+        // The legacy files stay for the next open to migrate again; what was merged is written by the next flush.
+        logger.warn('Failed to persist Baileys message secrets', {
+          file: secretsFile,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        scheduleSecretsFlush();
+        return;
       }
       await runBatched(legacyFiles, LEGACY_MIGRATION_CONCURRENCY, async name => {
         await fsp.rm(path.join(folder, name), { force: true }).catch(() => undefined);
       });
     } else if (pruneSecrets(now) && hadSecretsFile) {
-      if (secrets.size > 0) {
-        await writeFileAtomic(secretsFile, serializeSecrets());
-      } else {
-        await fsp.rm(secretsFile, { force: true });
-      }
+      // Not written while opening: the next flush drops what expired, and its failure is logged, not thrown.
+      scheduleSecretsFlush();
     }
   });
 

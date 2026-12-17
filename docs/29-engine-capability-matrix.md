@@ -1430,9 +1430,11 @@ adapter boundary — none silently stubs.
   counterpart: the page keeps the member list itself.
 - **Baileys auth-store message secrets, event-buffer flush, and confirmed-only LID routing.**
   Message secrets (`message-secret` auth keys) are consolidated into a single bounded
-  `message-secrets.json` per session (default 10,000-entry LRU / 30-day TTL with coalesced debounced
-  atomic writes flushed on close/drain); on startup, any legacy `message-secret-*.json` files are
-  migrated into the consolidated file and unlinked after it is written safely. On transient
+  `message-secrets.json` per session (default 10,000-entry LRU / 30-day TTL), rewritten at most
+  every 15 minutes and on stop, drain and the next connect; on startup, any legacy
+  `message-secret-*.json` files are migrated into it and unlinked after it is written safely, a
+  volume that refuses those writes no longer fails the connect, and a file that cannot be read at
+  connect is left for the next connect to read. On transient
   connection closes (excluding intentional close and terminal `401`/`440`/`403`), the adapter
   flushes `sock.ev` before leaving `READY` so buffered offline catch-up messages are not dropped
   when `ev.destroy()` runs. Chat-state routing and deletion marks resolve `@lid` to phone only

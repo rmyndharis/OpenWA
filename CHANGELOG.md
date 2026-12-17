@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Baileys: stop failing a connect when the auth volume refuses the message-secret cleanup or migration, or the session folder cannot be listed; the upkeep is logged and retried by the next write.
+- Baileys: never overwrite `message-secrets.json` from a connection that could not read it (EMFILE, EIO); the next connect reads it again.
+- Baileys: rewrite `message-secrets.json` at most once every 15 minutes instead of after every message, and on stop.
 - Docs: describe when the whatsapp-web.js group list leaves a group out, and that `isAdmin` is absent when the account cannot be found in its roster.
 - Docs: say that `MEDIA_CONVERSION_CONCURRENCY` sizes the conversion endpoints and whatsapp-web.js video stickers separately, that a full sticker queue answers 503, and that a video sticker no longer needs an ffmpeg that takes `-vsync`.
 - Metrics: say in the help text and docs/10 that `openwa_inbound_media_downloads_total` counts whatsapp-web.js downloads only and stays 0 on Baileys.
