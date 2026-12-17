@@ -14,7 +14,12 @@ import {
   markOutcomeUnknown,
   provesNothingSent,
 } from '../../common/errors/engine-not-sent.error';
-import { runIdempotentSend } from '../message/idempotency/run-idempotent-send';
+import { isEngineSendFailure } from '../../common/errors/engine-send-failure';
+import {
+  runClaimedSend,
+  runIdempotentSend,
+  sendFailureProvesNothingSent,
+} from '../message/idempotency/run-idempotent-send';
 import type { SendIdempotencyService } from '../message/idempotency/send-idempotency.service';
 import { SSRF_BLOCKED_CLIENT_MESSAGE } from '../../common/security/ssrf-guard';
 import { resolveMediaBuffer } from '../../engine/adapters/baileys-messaging';
@@ -1032,5 +1037,80 @@ describe('GroupService: createGroup send idempotency hand-over and failure class
       expect(mocks.release).toHaveBeenCalledWith('claim-1');
       expect(mocks.markFailed).not.toHaveBeenCalled();
     }
+  });
+
+  it('releases the Idempotency-Key when the session is not started so a retry after starting succeeds', async () => {
+    const records = new Map<string, { status: 'pending' | 'completed' | 'failed'; body?: unknown }>();
+    const mocks = {
+      claim: jest.fn(({ sessionId, key }: { sessionId: string; key: string }) => {
+        const composite = `${sessionId}:${key}`;
+        const existing = records.get(composite);
+        if (!existing) {
+          records.set(composite, { status: 'pending' });
+          return Promise.resolve({ kind: 'claimed' as const, id: composite });
+        }
+        if (existing.status === 'completed') return Promise.resolve({ kind: 'replay' as const, body: existing.body });
+        if (existing.status === 'failed') return Promise.resolve({ kind: 'outcome_unknown' as const });
+        return Promise.resolve({ kind: 'in_progress' as const });
+      }),
+      handOver: jest.fn().mockResolvedValue(undefined),
+      complete: jest.fn((id: string, body: unknown) => {
+        records.set(id, { status: 'completed', body });
+        return Promise.resolve();
+      }),
+      release: jest.fn((id: string) => {
+        records.delete(id);
+        return Promise.resolve();
+      }),
+      markFailed: jest.fn((id: string) => {
+        records.set(id, { status: 'failed' });
+        return Promise.resolve();
+      }),
+    };
+    const store = mocks as unknown as SendIdempotencyService;
+    const pacing = {
+      assertReachoutAllowed: jest.fn().mockResolvedValue({ coldCount: 1, dayStartMs: 0 }),
+      refundGroupReachouts: jest.fn(),
+    };
+    const engines = new EngineRegistry();
+    const svc = new GroupService(engines, pacing as unknown as SendPacingService);
+
+    let caught: unknown;
+    try {
+      await runClaimedSend(store, 's1:k-unstarted', () => svc.createGroup('s1', 'Ops Team', [MEMBER]));
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(BadRequestException);
+    expect((caught as BadRequestException).message).toBe('Session is not started');
+    expect(isEngineSendFailure(caught)).toBe(false);
+    expect(sendFailureProvesNothingSent(caught)).toBe(true);
+    expect(pacing.assertReachoutAllowed).not.toHaveBeenCalled();
+    expect(pacing.refundGroupReachouts).not.toHaveBeenCalled();
+    expect(mocks.handOver).not.toHaveBeenCalled();
+    expect(mocks.release).toHaveBeenCalledWith('s1:k-unstarted');
+    expect(mocks.markFailed).not.toHaveBeenCalled();
+
+    await expect(
+      runIdempotentSend(store, { sessionId: 's1', key: 'k-unstarted', route: 'create', body: {} }, () =>
+        svc.createGroup('s1', 'Ops Team', [MEMBER]),
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(mocks.release).toHaveBeenCalledTimes(2);
+    expect(mocks.markFailed).not.toHaveBeenCalled();
+
+    const created = { id: G1, name: 'Ops Team' };
+    const createGroup = jest.fn().mockResolvedValue(created);
+    engines.set('s1', { createGroup } as unknown as IWhatsAppEngine);
+
+    const retry = await runIdempotentSend(
+      store,
+      { sessionId: 's1', key: 'k-unstarted', route: 'create', body: {} },
+      () => svc.createGroup('s1', 'Ops Team', [MEMBER]),
+    );
+    expect(retry).toEqual({ replayed: false, body: created });
+    expect(createGroup).toHaveBeenCalledTimes(1);
+    expect(mocks.complete).toHaveBeenCalledWith('s1:k-unstarted', created);
   });
 });
