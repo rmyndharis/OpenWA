@@ -1496,6 +1496,7 @@ describe('Credential-aware HA session placement', () => {
         proxySecret: secret,
       });
       const relaySeen: Array<{ url?: string; hasKey: boolean }> = [];
+      const relayErrors: unknown[] = [];
       const relay = http.createServer((req, res) => {
         void (async () => {
           relaySeen.push({ url: req.url, hasKey: Boolean(req.headers['x-api-key']) });
@@ -1524,9 +1525,10 @@ describe('Credential-aware HA session placement', () => {
           }
           res.statusCode = 200;
           res.end(JSON.stringify({ status: 'ok' }));
-        })().catch(err => {
+        })().catch((err: unknown) => {
+          relayErrors.push(err);
           res.statusCode = 500;
-          res.end(String(err));
+          res.end();
         });
       });
       await new Promise<void>(resolve => relay.listen(0, '127.0.0.1', resolve));
@@ -1544,6 +1546,7 @@ describe('Credential-aware HA session placement', () => {
           { status: 503 },
         );
 
+        expect(relayErrors).toEqual([]);
         expect(relaySeen).toEqual([
           { url: '/api/health/live', hasKey: false },
           { url: '/api/health/live', hasKey: false },
