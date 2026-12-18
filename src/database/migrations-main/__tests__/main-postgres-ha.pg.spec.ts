@@ -340,6 +340,7 @@ async function waitForCondition(predicate: () => boolean, timeoutMs = 5000): Pro
     );
 
     const seenOnPeer: Array<{ cookie?: string; csrf?: string; resolvedApiKeyId?: string }> = [];
+    const peerErrors: unknown[] = [];
     const peer = http.createServer((req, res) => {
       const rawCookie = typeof req.headers.cookie === 'string' ? req.headers.cookie : '';
       const tokenMatch = new RegExp(`(?:^|;\\s*)${BROWSER_SESSION_COOKIE_NAME}=([^;]+)`).exec(rawCookie);
@@ -354,9 +355,10 @@ async function waitForCondition(predicate: () => boolean, timeoutMs = 5000): Pro
           res.writeHead(validated ? 200 : 401, { 'content-type': 'application/json' });
           res.end(JSON.stringify({ authenticated: Boolean(validated), apiKeyId: validated?.apiKey.id ?? null }));
         },
-        err => {
+        (err: unknown) => {
+          peerErrors.push(err);
           res.writeHead(500, { 'content-type': 'application/json' });
-          res.end(JSON.stringify({ error: String(err) }));
+          res.end();
         },
       );
     });
@@ -412,6 +414,7 @@ async function waitForCondition(predicate: () => boolean, timeoutMs = 5000): Pro
 
       await lastValueFrom(await interceptor.intercept(context, next), { defaultValue: undefined });
 
+      expect(peerErrors).toEqual([]);
       expect(res.status).toHaveBeenCalledWith(200);
       expect(seenOnPeer).toHaveLength(1);
       expect(seenOnPeer[0].cookie).toBe(`${BROWSER_SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`);

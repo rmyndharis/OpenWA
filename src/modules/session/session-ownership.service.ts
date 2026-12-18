@@ -37,7 +37,13 @@ export function normalizeNodeUrl(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
   try {
-    return new URL(trimmed).href;
+    const parsed = new URL(trimmed);
+    if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.pathname.length > 1) {
+      let end = parsed.pathname.length;
+      while (end > 1 && parsed.pathname.charCodeAt(end - 1) === 0x2f) end--;
+      if (end !== parsed.pathname.length) parsed.pathname = parsed.pathname.slice(0, end);
+    }
+    return parsed.href;
   } catch {
     return trimmed;
   }

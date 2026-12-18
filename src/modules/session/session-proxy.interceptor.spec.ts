@@ -1220,6 +1220,7 @@ describe('SessionProxyInterceptor', () => {
       class MessagesController {}
       const sendText = function sendText(): void {};
 
+      const serverErrors: unknown[] = [];
       const prefixedServer = http.createServer((req, res) => {
         // Simulate a path-stripping reverse proxy in front of Node B that strips `/openwa`.
         const strippedUrl = (req.url ?? '/').replace(/^\/openwa/, '') || '/';
@@ -1245,9 +1246,10 @@ describe('SessionProxyInterceptor', () => {
             res.writeHead(200, { 'content-type': 'application/json' });
             res.end(JSON.stringify({ allowed, strippedUrl }));
           },
-          err => {
+          (err: unknown) => {
+            serverErrors.push(err);
             res.writeHead(429, { 'content-type': 'application/json' });
-            res.end(JSON.stringify({ error: String(err) }));
+            res.end();
           },
         );
       });
@@ -1264,6 +1266,7 @@ describe('SessionProxyInterceptor', () => {
           });
           const built = build({ req, row: row({ nodeUrl: prefixedBase }), proxySecret: secret });
           await built.interceptor.intercept(built.context, built.next);
+          expect(serverErrors).toEqual([]);
           expect(built.res.status).toHaveBeenCalledWith(200);
         }
 
@@ -1434,6 +1437,9 @@ describe('forwardTarget', () => {
       'https://node-a.example.com/openwa/api/sessions/s1?x=1',
     );
     expect(forwardTarget('/api/sessions/s1', 'https://node-a.example.com/openwa')).toBe(
+      'https://node-a.example.com/openwa/api/sessions/s1',
+    );
+    expect(forwardTarget('/api/sessions/s1', 'https://node-a.example.com/openwa///')).toBe(
       'https://node-a.example.com/openwa/api/sessions/s1',
     );
   });
