@@ -279,8 +279,10 @@ export function forwardTarget(originalUrl: string, ownerNodeUrl: string): string
   }
   const requested = new URL(originalUrl, base);
   const target = new URL(base.toString());
+  let baseEnd = base.pathname.length;
+  while (baseEnd > 0 && base.pathname.charCodeAt(baseEnd - 1) === 0x2f) baseEnd--;
   // Joined, not replaced: an owner behind a path-prefixed reverse proxy is reachable only under it.
-  target.pathname = base.pathname.replace(/\/$/, '') + requested.pathname;
+  target.pathname = base.pathname.slice(0, baseEnd) + requested.pathname;
   target.search = requested.search;
   return target.toString();
 }

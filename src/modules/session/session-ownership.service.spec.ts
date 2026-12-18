@@ -1732,8 +1732,11 @@ describe('SessionOwnershipService', () => {
     it.each([
       ['http://pod-a:2785', 'http://pod-a:2785/'],
       ['http://pod-a:2785/', 'http://pod-a:2785/'],
+      ['http://pod-a:2785///', 'http://pod-a:2785/'],
       ['  HTTP://POD-A:2785  ', 'http://pod-a:2785/'],
       ['https://gw.example.com/node-a', 'https://gw.example.com/node-a'],
+      ['https://gw.example.com/node-a/', 'https://gw.example.com/node-a'],
+      ['https://gw.example.com/node-a///', 'https://gw.example.com/node-a'],
       ['http://10.0.0.5:80/', 'http://10.0.0.5/'],
       ['not a url', 'not a url'],
       ['   ', ''],

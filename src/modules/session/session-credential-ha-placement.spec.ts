@@ -25,7 +25,7 @@ import { AutomationRule } from '../automation/entities/automation-rule.entity';
 import { BaileysStoredMessage } from '../../engine';
 import { ChatState } from '../../engine/adapters/baileys-chat-state.entity';
 import { StatusUpdate } from '../status-store/entities/status-update.entity';
-import { SessionOwnershipService } from './session-ownership.service';
+import { SessionOwnershipService, normalizeNodeUrl } from './session-ownership.service';
 import { SessionEngineLifecycle } from './session-engine-lifecycle.service';
 import { SessionService } from './session.service';
 import { SessionController } from './session.controller';
@@ -1048,6 +1048,67 @@ describe('Credential-aware HA session placement', () => {
       expect(delRes.handle).toHaveBeenCalledTimes(1);
     });
 
+    it('matches path-prefixed NODE_URL across trailing-slash differences on both membership probes and hop-marked paired requests', async () => {
+      const secret = 'x'.repeat(32);
+      const { interceptor } = makeInterceptor(
+        { id: SID, pairedNodeId: 'pod-a', pairedNodeUrl: 'https://gw.example.com/node-a/' },
+        {
+          nodeId: 'pod-a2',
+          nodeUrl: 'https://gw.example.com/node-a',
+          proxySecret: secret,
+          hasAuthCredentials: () => true,
+        },
+      );
+
+      // Probe signed by node configured without trailing slash verifies against stored URL with trailing slash:
+      const setHeader = jest.fn<void, [string, string]>();
+      const probeRes = { status: jest.fn().mockReturnThis(), setHeader, json: jest.fn() };
+      const challenge = 'e'.repeat(64);
+      await lastValueFrom(
+        await interceptor.intercept(
+          {
+            getType: () => 'http',
+            getHandler: () => undefined,
+            getClass: () => undefined,
+            switchToHttp: () => ({
+              getRequest: () => ({
+                method: 'GET',
+                originalUrl: '/api/health/live',
+                headers: { [NODE_PROOF_CHALLENGE_HEADER]: challenge },
+                params: {},
+              }),
+              getResponse: () => probeRes,
+            }),
+          } as unknown as ExecutionContext,
+          { handle: () => of({ status: 'ok' }) },
+        ),
+      );
+      const proof = setHeader.mock.calls.find(([header]) => header === NODE_PROOF_HEADER)?.[1];
+      expect(
+        verifyNodeProof({
+          secret,
+          challenge,
+          nodeUrl: normalizeNodeUrl('https://gw.example.com/node-a/'),
+          proof,
+        }),
+      ).toBe(true);
+
+      // Hop-marked paired request also runs locally when only the path-prefix trailing slash differs:
+      const signed = signForwardedHop({
+        secret,
+        nodeId: 'pod-b',
+        method: 'POST',
+        path: `/api/sessions/${SID}/start`,
+      });
+      const startRes = await run(interceptor, {
+        method: 'POST',
+        originalUrl: `/api/sessions/${SID}/start`,
+        headers: signed,
+      });
+      expect(startRes.value).toBe('local');
+      expect(startRes.handle).toHaveBeenCalledTimes(1);
+    });
+
     it('answers 421 to a hop-marked paired request without local credentials', async () => {
       const { interceptor } = makeInterceptor(
         { id: SID, pairedNodeId: 'pod-a', pairedNodeUrl: 'http://pod-a:2785' },
@@ -1495,11 +1556,10 @@ describe('Credential-aware HA session placement', () => {
         nodeUrl: otherMemberUrl,
         proxySecret: secret,
       });
-      const relaySeen: Array<{ url?: string; hasKey: boolean }> = [];
+      const relaySeen: Array<{ url?: string; hasKey: boolean; relayedValidOtherProof: boolean }> = [];
       const relayErrors: unknown[] = [];
       const relay = http.createServer((req, res) => {
         void (async () => {
-          relaySeen.push({ url: req.url, hasKey: Boolean(req.headers['x-api-key']) });
           const setHeader = jest.fn<void, [string, string]>();
           const probeRes = { setHeader, status: jest.fn().mockReturnThis() };
           const obs = await otherMember.intercept(
@@ -1520,6 +1580,21 @@ describe('Credential-aware HA session placement', () => {
             { handle: () => of({ status: 'ok' }) },
           );
           await lastValueFrom(obs, { defaultValue: undefined });
+          const challenge =
+            typeof req.headers[NODE_PROOF_CHALLENGE_HEADER] === 'string'
+              ? req.headers[NODE_PROOF_CHALLENGE_HEADER]
+              : undefined;
+          const proof = setHeader.mock.calls.find(([header]) => header === NODE_PROOF_HEADER)?.[1];
+          relaySeen.push({
+            url: req.url,
+            hasKey: Boolean(req.headers['x-api-key']),
+            relayedValidOtherProof: verifyNodeProof({
+              secret,
+              challenge,
+              nodeUrl: normalizeNodeUrl(otherMemberUrl),
+              proof,
+            }),
+          });
           for (const [header, value] of setHeader.mock.calls) {
             res.setHeader(header, value);
           }
@@ -1548,8 +1623,8 @@ describe('Credential-aware HA session placement', () => {
 
         expect(relayErrors).toEqual([]);
         expect(relaySeen).toEqual([
-          { url: '/api/health/live', hasKey: false },
-          { url: '/api/health/live', hasKey: false },
+          { url: '/api/health/live', hasKey: false, relayedValidOtherProof: true },
+          { url: '/api/health/live', hasKey: false, relayedValidOtherProof: true },
         ]);
         expect(warn).toHaveBeenCalledWith(
           expect.any(String),
