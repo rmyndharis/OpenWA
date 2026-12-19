@@ -633,6 +633,7 @@ CREATE INDEX "IDX_messages_session_direction_timestamp_id" ON messages("sessionI
 CREATE INDEX "IDX_messages_sessionId_status" ON messages("sessionId", status);   -- per-session status counts
 CREATE INDEX "IDX_messages_sessionId_direction_createdAt" ON messages("sessionId", direction, "createdAt");   -- send-pacing daily outgoing counts
 CREATE INDEX "IDX_messages_status_createdAt" ON messages(status, "createdAt");   -- pending-message reaper sweep (also covers status-only lookups)
+CREATE INDEX "IDX_messages_sessionId_chatId_direction_createdAt" ON messages("sessionId", "chatId", direction, "createdAt");   -- per-chat direction-filtered message history
 CREATE INDEX "IDX_messages_createdAt_direction_sessionId" ON messages("createdAt", direction, "sessionId");   -- overview, time-series, and message-stats aggregates (standalone IDX_messages_createdAt dropped in 1793300000000)
 CREATE INDEX "IDX_messages_mediaPath" ON messages("mediaPath") WHERE "mediaPath" IS NOT NULL;   -- partial; chat-media orphan sweep
 CREATE INDEX "IDX_messages_mediaPath_createdAt_id" ON messages("createdAt", id) WHERE "mediaPath" IS NOT NULL;   -- partial; archived-media cursor scans

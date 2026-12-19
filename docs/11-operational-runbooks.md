@@ -1009,13 +1009,13 @@ OPENWA_DATA_DIR=/srv/openwa/data \
 > #         && kubectl exec <pod> -- sh -c 'rm -f /app/data/backups/openwa-backup-*.tar.gz'
 > ```
 >
-> The script stages a full copy of the data in `TMPDIR` before archiving it. The compose file mounts
-> `/tmp` as a tmpfs charged to the container's memory limit, so the compose line points `TMPDIR` at
-> the data volume, which then needs free space for about the size of the data plus the archive;
-> staging in the tmpfs gets the running gateway OOM-killed. The Helm chart's `/tmp` is an `emptyDir`
-> capped at `tmpVolumeSizeLimit` (`512Mi` by default), and the kubelet evicts the pod once it outgrows
-> that, so the Helm line points `TMPDIR` at the data volume too. A run killed outright, such as by a
-> container restart mid-backup, leaves its `tmp.*` staging directory behind in `TMPDIR`; delete it.
+> The script stages a full copy of the data in `${TMPDIR:-$BACKUP_DIR}` before archiving it, so when
+> `TMPDIR` is unset it stages under `BACKUP_DIR` instead of `/tmp` (where the compose tmpfs can get
+> the gateway OOM-killed and the Helm chart's `/tmp` `emptyDir` is capped at `tmpVolumeSizeLimit`,
+> `512Mi` by default). Setting `TMPDIR` explicitly still overrides the staging root; in either case
+> the staging filesystem needs free space for about the size of the data plus the archive. A run
+> killed outright, such as by a container restart mid-backup, leaves its `openwa-stage.*` staging
+> directory behind in `${TMPDIR:-$BACKUP_DIR}`; delete it.
 >
 > The scripts resolve every other path the way the application does: an explicit environment value
 > first, then `./.env`, then `<data dir>/.env.generated`. Settings made through Dashboard >
