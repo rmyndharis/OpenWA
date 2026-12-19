@@ -1759,8 +1759,9 @@ export class MessageSendService {
       if (twin.timestamp != null) await this.messageRepository.update(where, { timestamp: twin.timestamp });
       if (twin.engineRef?.addressed) await this.moveEchoRow(sessionId, echoOf, twin.chatId, twin.engineRef);
       const deleted = await this.messageRepository.delete({ id: twin.id, echoOf });
-      // Only for a row that is gone (#906): a delete that failed or found nothing leaves the provider's copy right.
-      if (deleted?.affected && announced) {
+      // Only for a row that is gone (#906): if nothing was deleted, another writer already settled or removed it.
+      if (!deleted?.affected) return undefined;
+      if (announced) {
         void this.hookManager
           .execute('message:deleted', { sessionId, message: announced }, { sessionId, source: 'MessageService' })
           .catch(() => undefined);

@@ -36,7 +36,7 @@ module.exports = {
   coverageThreshold: {
     global: {
       branches: 66,
-      functions: 74,
+      functions: 80,
       lines: 77,
       statements: 77,
     },
@@ -210,7 +210,7 @@ module.exports = {
     },
     './src/modules/events/': {
       branches: 84,
-      functions: 87,
+      functions: 94,
       lines: 93,
       statements: 93,
     },

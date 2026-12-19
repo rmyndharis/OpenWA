@@ -3,6 +3,7 @@ import { IngressEvent } from './entities/ingress-event.entity';
 import { IntegrationDeliveryFailure } from './entities/integration-delivery-failure.entity';
 import { DAILY_INGRESS_RETENTION_JITTER_MS, IntegrationRetentionService } from './integration-retention.service';
 import { IngressReconcilerService } from './ingress-reconciler.service';
+import { ConversationMappingService } from './conversation-mapping.service';
 import { IngressEnqueueService } from './ingress-enqueue.service';
 import { INGRESS_SHUTDOWN_WAIT_MS } from './integration.constants';
 import { PluginInstanceService } from './plugin-instance.service';
@@ -174,6 +175,47 @@ describe('IntegrationRetentionService.pruneOlderThan', () => {
 
   // Note: the "deletes only rows older than the window" case above is itself the bounded-delete proof —
   // an unbounded DELETE would have removed all rows (counts of 4/4), not just the aged subset.
+
+  it('invokes ConversationMappingService.cleanupDeletedTargets with the dedup olderThan cutoff', async () => {
+    const cleanupDeletedTargets = jest.fn<Promise<number>, [{ olderThan?: Date }]>().mockResolvedValue(2);
+    const svc = new IntegrationRetentionService(
+      ds.getRepository(IngressEvent),
+      ds.getRepository(IntegrationDeliveryFailure),
+      { deadLetterAgedPending: jest.fn().mockResolvedValue(0) } as unknown as IngressReconcilerService,
+      { cleanupDeletedTargets } as unknown as ConversationMappingService,
+    );
+
+    const before = Date.now();
+    const result = await svc.pruneOlderThan(7, 10);
+    const after = Date.now();
+
+    expect(result).toEqual({ events: 2, failures: 2 });
+    expect(cleanupDeletedTargets).toHaveBeenCalledTimes(1);
+    const [[arg]] = cleanupDeletedTargets.mock.calls;
+    expect(arg.olderThan).toBeInstanceOf(Date);
+    const expectedMs = 7 * 24 * 60 * 60 * 1000;
+    expect(arg.olderThan!.getTime()).toBeGreaterThanOrEqual(before - expectedMs - 60_000);
+    expect(arg.olderThan!.getTime()).toBeLessThanOrEqual(after - expectedMs + 60_000);
+  });
+
+  it('catches and logs ConversationMappingService.cleanupDeletedTargets failures without failing pruneOlderThan', async () => {
+    const cleanupDeletedTargets = jest.fn().mockRejectedValue(new Error('mapping cleanup failed'));
+    const svc = new IntegrationRetentionService(
+      ds.getRepository(IngressEvent),
+      ds.getRepository(IntegrationDeliveryFailure),
+      { deadLetterAgedPending: jest.fn().mockResolvedValue(0) } as unknown as IngressReconcilerService,
+      { cleanupDeletedTargets } as unknown as ConversationMappingService,
+    );
+    const errorSpy = jest
+      .spyOn((svc as unknown as { logger: { error: jest.Mock } }).logger, 'error')
+      .mockImplementation(() => undefined);
+
+    await expect(svc.pruneOlderThan(7, 10)).resolves.toEqual({ events: 2, failures: 2 });
+    expect(errorSpy).toHaveBeenCalledWith(
+      expect.stringContaining('conversation-mapping cleanup failed'),
+      expect.stringContaining('mapping cleanup failed'),
+    );
+  });
 });
 
 describe('IntegrationRetentionService.onModuleInit (retention scheduling)', () => {

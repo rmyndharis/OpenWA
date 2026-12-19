@@ -1,9 +1,10 @@
-import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Injectable, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { IsNull, LessThan, Not, Repository } from 'typeorm';
 import { IngressEvent } from './entities/ingress-event.entity';
 import { IntegrationDeliveryFailure } from './entities/integration-delivery-failure.entity';
 import { IngressReconcilerService } from './ingress-reconciler.service';
+import { ConversationMappingService } from './conversation-mapping.service';
 import { createLogger } from '../../common/services/logger.service';
 import { SHUTDOWN_MAINTENANCE_WAIT_MS } from '../../common/services/shutdown-budget';
 import { pruneInBatches } from '../../common/utils/batched-prune';
@@ -48,6 +49,7 @@ export class IntegrationRetentionService implements OnModuleInit, OnModuleDestro
     @InjectRepository(IntegrationDeliveryFailure, 'data')
     private readonly failureRepository: Repository<IntegrationDeliveryFailure>,
     private readonly reconciler: IngressReconcilerService,
+    @Optional() private readonly conversationMapping?: ConversationMappingService,
   ) {}
 
   onModuleInit(): void {
@@ -163,6 +165,11 @@ export class IntegrationRetentionService implements OnModuleInit, OnModuleDestro
       stopped: () => this.stopped,
     }).catch(logFailure('dedup prune'));
     await this.reconciler.deadLetterAgedPending(eventsCutoff).catch(logFailure('undispatched event hand-off'));
+    if (this.conversationMapping) {
+      await this.conversationMapping
+        .cleanupDeletedTargets({ olderThan: eventsCutoff })
+        .catch(logFailure('conversation-mapping cleanup'));
+    }
     return { events, failures };
   }
 }

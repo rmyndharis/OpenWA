@@ -695,5 +695,96 @@ describe('WsRestrictedPresenceTracker', () => {
     // A follow-up check must NOT reuse the stale false cache from the invalidated epoch.
     expect(await nodeA.hasRestrictedNodes()).toBe(true);
     expect(mocks.smembers).toHaveBeenCalledTimes(2);
+    await nodeA.destroy();
+  });
+
+  it('handles subscriber ready re-subscription, heartbeat ping, publish errors, and createDefault duplicate errors', async () => {
+    jest.useFakeTimers();
+    try {
+      const { client, mocks } = createFakeRedis();
+      const handlers: Record<string, (...args: unknown[]) => void> = {};
+      const subscribe = jest
+        .fn()
+        .mockRejectedValueOnce(new Error('init-sub-failed'))
+        .mockRejectedValueOnce(new Error('resubscribe-failed'));
+      const ping = jest.fn().mockResolvedValueOnce('PONG').mockRejectedValueOnce(new Error('ping-failed'));
+      const subscriber: RestrictedPresenceSubscriberClient = {
+        status: 'ready',
+        subscribe,
+        ping,
+        on: jest.fn((event: string, listener: (...args: unknown[]) => void) => {
+          handlers[event] = listener;
+          return subscriber;
+        }),
+      };
+
+      const publish = jest.fn().mockRejectedValueOnce(new Error('publish-err')).mockRejectedValueOnce('publish-str');
+      client.publish = publish;
+
+      const tracker = new WsRestrictedPresenceTracker(client, {
+        nodeId: 'node-sub',
+        cacheTtlMs: 2_000,
+        heartbeatMs: 1_000,
+        subscriber,
+        hasLocalRestricted: () => false,
+      });
+
+      // Prime the 2s negative cache, then fire subscriber ready: invalidates cache and re-subscribes.
+      expect(await tracker.hasRestrictedNodes()).toBe(false);
+      handlers.ready?.();
+      await Promise.resolve();
+      expect(subscribe).toHaveBeenCalledTimes(2);
+      expect(await tracker.hasRestrictedNodes()).toBe(false);
+      expect(mocks.smembers).toHaveBeenCalledTimes(2);
+
+      // Start heartbeat: first tick succeeds on ping, second tick swallows ping failure.
+      tracker.start();
+      await jest.advanceTimersByTimeAsync(1_000);
+      await jest.advanceTimersByTimeAsync(1_000);
+      expect(ping).toHaveBeenCalledTimes(2);
+
+      // 0 -> 1 publish errors (Error and non-Error) are logged at debug without failing registration.
+      await tracker.syncLocal(true);
+      await tracker.syncLocal(false);
+      await tracker.syncLocal(true);
+      expect(publish).toHaveBeenCalledTimes(2);
+
+      await tracker.destroy();
+      // Ready event after destroy is ignored.
+      handlers.ready?.();
+      expect(subscribe).toHaveBeenCalledTimes(2);
+    } finally {
+      jest.useRealTimers();
+    }
+
+    // Exercise createDefault() subscriber creation and error handler when ioredis provides duplicate().
+    const subHandlers: Record<string, (...args: unknown[]) => void> = {};
+    const duplicatedSub: RestrictedPresenceSubscriberClient & {
+      connect: jest.Mock<Promise<void>, []>;
+    } = {
+      status: 'connecting',
+      on: jest.fn((event: string, handler: (...args: unknown[]) => void) => {
+        subHandlers[event] = handler;
+        return duplicatedSub;
+      }),
+      subscribe: jest.fn().mockResolvedValue(1),
+      connect: jest.fn<Promise<void>, []>().mockRejectedValue(new Error('sub-connect-failed')),
+      quit: jest.fn().mockRejectedValue(new Error('sub-quit-failed')),
+      disconnect: jest.fn(),
+    };
+    const proto = MockIoredis.prototype as unknown as {
+      duplicate?: jest.Mock<RestrictedPresenceSubscriberClient, []>;
+    };
+    proto.duplicate = jest.fn<RestrictedPresenceSubscriberClient, []>(() => duplicatedSub);
+    try {
+      const tracker = WsRestrictedPresenceTracker.createDefault('node-dup', () => false);
+      redisInstances[redisInstances.length - 1].quit.mockRejectedValueOnce(new Error('pub-quit-failed'));
+      expect(proto.duplicate).toHaveBeenCalledTimes(1);
+      expect(() => subHandlers.error?.(new Error('sub-reset'))).not.toThrow();
+      expect(() => subHandlers.error?.('sub-reset-string')).not.toThrow();
+      await tracker.destroy();
+    } finally {
+      delete proto.duplicate;
+    }
   });
 });

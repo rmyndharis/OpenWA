@@ -188,7 +188,7 @@ authoritative gate. Current policy:
 
 | Scope                       | Branches | Functions | Lines | Statements |
 | --------------------------- | -------- | --------- | ----- | ---------- |
-| Global                      | 66%      | 74%       | 77%   | 77%        |
+| Global                      | 66%      | 80%       | 77%   | 77%        |
 | `src/common/errors/`        | 85%      | 91%       | 95%   | 95%        |
 | `src/common/filters/`       | 87%      | 33%       | 91%   | 92%        |
 | `src/common/interceptors/`  | 72%      | 60%       | 90%   | 92%        |
@@ -220,7 +220,7 @@ authoritative gate. Current policy:
 | `src/modules/chat-media/`   | 84%      | 87%       | 95%   | 93%        |
 | `src/modules/contact/`      | 83%      | 92%       | 93%   | 93%        |
 | `src/modules/docker/`       | 87%      | 93%       | 94%   | 93%        |
-| `src/modules/events/`       | 84%      | 87%       | 93%   | 93%        |
+| `src/modules/events/`       | 84%      | 94%       | 93%   | 93%        |
 | `src/modules/group/`        | 80%      | 70%       | 86%   | 86%        |
 | `src/modules/health/`       | 77%      | 81%       | 95%   | 95%        |
 | `src/modules/infra/`        | 84%      | 83%       | 92%   | 91%        |
