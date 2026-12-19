@@ -12,7 +12,10 @@ import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.
 import { SessionOwnershipService } from './session-ownership.service';
 import { IsNull, Not, Or, type Repository } from 'typeorm';
 import { Message, MessageDirection, MessageStatus } from '../message/entities/message.entity';
-import { Session } from './entities/session.entity';
+import { Session, SessionStatus } from './entities/session.entity';
+import { SessionEngineControls, StopMarks } from './session-engine-controls';
+import { SessionLifecycleFences } from './session-lifecycle-fences';
+import { createLogger } from '../../common/services/logger.service';
 import { EventsGateway } from '../events/events.gateway';
 import { WebhookService } from '../webhook/webhook.service';
 import { HookManager } from '../../core/hooks';
@@ -3298,5 +3301,451 @@ describe('MessageProjector (ownership loss fences on async ack and revoke paths)
       'status.received',
       expect.objectContaining({ statusId: 'ST-kept-retry' }),
     );
+  });
+});
+
+describe('MessageProjector (bounded inbound drain and retirement warn logs)', () => {
+  const SESSION_ID = 'session-drain';
+  const CHAT_ID = '15550001111@c.us';
+  const flush = async (): Promise<void> => {
+    for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve));
+  };
+
+  let engines: EngineRegistry;
+  let engine: IWhatsAppEngine;
+  let messageRepository: { create: jest.Mock; insert: jest.Mock; findOne: jest.Mock; update: jest.Mock };
+  let sessionRepository: { update: jest.Mock; findOne: jest.Mock };
+  let eventsGateway: {
+    emitMessage: jest.Mock;
+    emitMessageSent: jest.Mock;
+    emitMessageAck: jest.Mock;
+    emitMessageRevoked: jest.Mock;
+    emitStatusReceived: jest.Mock;
+  };
+  let statusStore: { ingest: jest.Mock; removeRevoked: jest.Mock };
+  let webhookService: { dispatch: jest.Mock };
+  let hookManager: { execute: jest.Mock };
+  let projector: MessageProjector;
+  let warnSpy: jest.SpyInstance;
+
+  const makeIncoming = (over: Partial<IncomingMessage> = {}): IncomingMessage => ({
+    id: 'WAM-1',
+    chatId: CHAT_ID,
+    from: CHAT_ID,
+    to: 'me',
+    body: 'sensitive-body-text',
+    type: 'text',
+    timestamp: 1_700_000_000,
+    fromMe: false,
+    isGroup: false,
+    kind: 'individual',
+    ...over,
+  });
+
+  beforeEach(async () => {
+    messageRepository = {
+      create: jest.fn((row: unknown) => row),
+      insert: jest.fn().mockResolvedValue({ identifiers: [{ id: 1 }], generatedMaps: [{}] }),
+      findOne: jest.fn().mockResolvedValue(null),
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
+    };
+    sessionRepository = {
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
+      findOne: jest.fn().mockResolvedValue(null),
+    };
+    eventsGateway = {
+      emitMessage: jest.fn(),
+      emitMessageSent: jest.fn(),
+      emitMessageAck: jest.fn(),
+      emitMessageRevoked: jest.fn(),
+      emitStatusReceived: jest.fn(),
+    };
+    statusStore = {
+      ingest: jest.fn().mockResolvedValue({ row: {}, created: false }),
+      removeRevoked: jest.fn().mockResolvedValue(undefined),
+    };
+    webhookService = { dispatch: jest.fn().mockResolvedValue(undefined) };
+    hookManager = { execute: jest.fn((_event: string, data: unknown) => Promise.resolve({ continue: true, data })) };
+
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        MessageProjector,
+        EngineRegistry,
+        { provide: getRepositoryToken(Message, 'data'), useValue: messageRepository },
+        { provide: getRepositoryToken(Session, 'data'), useValue: sessionRepository },
+        { provide: EventsGateway, useValue: eventsGateway },
+        { provide: WebhookService, useValue: webhookService },
+        { provide: HookManager, useValue: hookManager },
+        { provide: StatusStoreService, useValue: statusStore },
+        { provide: SessionLidResolver, useValue: { resolveSenderPhone: jest.fn().mockResolvedValue(null) } },
+        { provide: ConfigService, useValue: { get: jest.fn() } },
+      ],
+    }).compile();
+
+    projector = module.get<MessageProjector>(MessageProjector);
+    engines = module.get<EngineRegistry>(EngineRegistry);
+    engine = {
+      disconnect: jest.fn().mockResolvedValue(undefined),
+      destroy: jest.fn().mockResolvedValue(undefined),
+    } as unknown as IWhatsAppEngine;
+    engines.set(SESSION_ID, engine);
+    warnSpy = jest.spyOn((projector as unknown as { logger: { warn: (...args: unknown[]) => void } }).logger, 'warn');
+  });
+
+  afterEach(async () => {
+    jest.useRealTimers();
+    await projector.drainAllInboundCommits(0);
+    await projector.settleParkedChanges(0);
+  });
+
+  it('drains in-flight inbound commits before stop() retires and evicts the engine', async () => {
+    let releaseInsert!: () => void;
+    messageRepository.insert.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          releaseInsert = () => resolve({ identifiers: [{ id: 1 }], generatedMaps: [{}] });
+        }),
+    );
+
+    const receipt = projector.handleInboundMessage(SESSION_ID, engine, makeIncoming({ id: 'WAM-drain-stop' }));
+    await flush();
+    expect(releaseInsert).toBeDefined();
+    expect(webhookService.dispatch).not.toHaveBeenCalled();
+
+    const order: string[] = [];
+    const disconnect = jest.fn(() => {
+      order.push('disconnect');
+      return Promise.resolve();
+    });
+    (engine as unknown as { disconnect: jest.Mock }).disconnect = disconnect;
+    const retireKeeping = jest.fn(() => {
+      order.push('retireKeeping');
+    });
+    const origDeleteIfLive = engines.deleteIfLive.bind(engines);
+    jest.spyOn(engines, 'deleteIfLive').mockImplementation((id, e) => {
+      order.push('deleteIfLive');
+      return origDeleteIfLive(id, e);
+    });
+    const origDrain = projector.drainInboundCommits.bind(projector);
+    jest.spyOn(projector, 'drainInboundCommits').mockImplementation(async (id, timeoutMs) => {
+      order.push('drainStart');
+      const ok = await origDrain(id, timeoutMs);
+      order.push('drainEnd');
+      return ok;
+    });
+
+    const controls = new SessionEngineControls({
+      ownsSession: () => true,
+      isClosed: () => false,
+      sessionRepository: sessionRepository as never,
+      engineFactory: {} as never,
+      engines,
+      sessionErrors: { attachTo: (s: unknown) => s } as never,
+      sessionRestrictions: { attachTo: (s: unknown) => s } as never,
+      presence: {} as never,
+      projector,
+      hookManager: hookManager as never,
+      logger: createLogger('ControlsTest'),
+      dataSource: () => ({ options: { type: 'better-sqlite3' } }) as never,
+      fences: new SessionLifecycleFences({
+        engines,
+        pendingTeardowns: new Map(),
+        pendingInitialStatuses: new Map(),
+        logger: createLogger('FencesTest'),
+      }),
+      broadcaster: { announce: jest.fn() } as never,
+      cancelReconnect: jest.fn(),
+      initializeEngine: jest.fn(),
+      isSessionRetired: jest.fn().mockResolvedValue(false),
+      prepareStart: jest.fn().mockResolvedValue(true),
+      purgeAuthDirsIfDeleted: jest.fn().mockResolvedValue(undefined),
+      updateStatus: jest.fn().mockResolvedValue(true),
+      retireKeeping,
+      bindingEpoch: () => 0,
+      stoppingSessions: new StopMarks(),
+      operatorTeardowns: new Map(),
+      reconnectStates: new Map(),
+      stuckAuthRecoveryUsed: new Set(),
+      initializingSessions: new Set(),
+    });
+
+    sessionRepository.findOne.mockResolvedValue({
+      id: SESSION_ID,
+      name: 's-drain',
+      status: SessionStatus.READY,
+    });
+
+    const stopping = controls.stop(SESSION_ID);
+    await flush();
+    expect(retireKeeping).not.toHaveBeenCalled();
+    expect(engines.isLive(SESSION_ID, engine)).toBe(true);
+
+    releaseInsert();
+    await stopping;
+    await receipt?.settled;
+
+    expect(order).toEqual(['disconnect', 'drainStart', 'drainEnd', 'retireKeeping', 'deleteIfLive']);
+    expect(webhookService.dispatch).toHaveBeenCalledWith(
+      SESSION_ID,
+      'message.received',
+      expect.objectContaining({ id: 'WAM-drain-stop' }),
+    );
+    expect(eventsGateway.emitMessage).toHaveBeenCalledTimes(1);
+    expect(warnSpy).not.toHaveBeenCalled();
+  });
+
+  it('drains in-flight inbound commits and status ingests before shutdown() clears engines', async () => {
+    let releaseInsert!: () => void;
+    messageRepository.insert.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          releaseInsert = () => resolve({ identifiers: [{ id: 1 }], generatedMaps: [{}] });
+        }),
+    );
+    let releaseStatus!: () => void;
+    statusStore.ingest.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          releaseStatus = () =>
+            resolve({
+              created: true,
+              row: {
+                waStatusId: 'ST-drain',
+                contactJid: CHAT_ID,
+                type: 'text',
+                caption: null,
+                mediaPath: null,
+                mediaOmitted: false,
+                postedAt: Date.now(),
+                expiresAt: Date.now() + 60_000,
+              },
+            });
+        }),
+    );
+
+    projector.handleInboundMessage(SESSION_ID, engine, makeIncoming({ id: 'WAM-shutdown' }));
+    projector.handleInboundMessage(
+      SESSION_ID,
+      engine,
+      makeIncoming({
+        id: 'ST-drain',
+        chatId: 'status@broadcast',
+        from: 'status@broadcast',
+        author: CHAT_ID,
+        isStatusBroadcast: true,
+        kind: 'status',
+      }),
+    );
+    await flush();
+    expect(releaseInsert).toBeDefined();
+    expect(releaseStatus).toBeDefined();
+
+    const order: string[] = [];
+    (engine as unknown as { destroy: jest.Mock }).destroy = jest.fn(() => {
+      order.push('destroy');
+      return Promise.resolve();
+    });
+    const retireKeeping = jest.fn(() => {
+      order.push('retireKeeping');
+    });
+    const origClear = engines.clear.bind(engines);
+    jest.spyOn(engines, 'clear').mockImplementation(() => {
+      order.push('clear');
+      origClear();
+    });
+    const origDrainAll = projector.drainAllInboundCommits.bind(projector);
+    jest.spyOn(projector, 'drainAllInboundCommits').mockImplementation(async timeoutMs => {
+      order.push('drainAllStart');
+      const ok = await origDrainAll(timeoutMs);
+      order.push('drainAllEnd');
+      return ok;
+    });
+
+    const controls = new SessionEngineControls({
+      ownsSession: () => true,
+      isClosed: () => false,
+      sessionRepository: sessionRepository as never,
+      engineFactory: {} as never,
+      engines,
+      sessionErrors: { attachTo: (s: unknown) => s } as never,
+      sessionRestrictions: { attachTo: (s: unknown) => s } as never,
+      presence: {} as never,
+      projector,
+      hookManager: hookManager as never,
+      logger: createLogger('ControlsTest'),
+      dataSource: () => ({ options: { type: 'better-sqlite3' } }) as never,
+      fences: new SessionLifecycleFences({
+        engines,
+        pendingTeardowns: new Map(),
+        pendingInitialStatuses: new Map(),
+        logger: createLogger('FencesTest'),
+      }),
+      broadcaster: { announce: jest.fn() } as never,
+      cancelReconnect: jest.fn(),
+      initializeEngine: jest.fn(),
+      isSessionRetired: jest.fn().mockResolvedValue(false),
+      prepareStart: jest.fn().mockResolvedValue(true),
+      purgeAuthDirsIfDeleted: jest.fn().mockResolvedValue(undefined),
+      updateStatus: jest.fn().mockResolvedValue(true),
+      retireKeeping,
+      bindingEpoch: () => 0,
+      stoppingSessions: new StopMarks(),
+      operatorTeardowns: new Map(),
+      reconnectStates: new Map(),
+      stuckAuthRecoveryUsed: new Set(),
+      initializingSessions: new Set(),
+    });
+
+    const shuttingDown = controls.shutdown();
+    await flush();
+    expect(retireKeeping).not.toHaveBeenCalled();
+
+    releaseInsert();
+    releaseStatus();
+    await shuttingDown;
+
+    expect(order).toEqual(['destroy', 'drainAllStart', 'drainAllEnd', 'retireKeeping', 'clear']);
+    expect(webhookService.dispatch).toHaveBeenCalledWith(
+      SESSION_ID,
+      'message.received',
+      expect.objectContaining({ id: 'WAM-shutdown' }),
+    );
+    expect(webhookService.dispatch).toHaveBeenCalledWith(
+      SESSION_ID,
+      'status.received',
+      expect.objectContaining({ statusId: 'ST-drain' }),
+    );
+  });
+
+  it('bounds drainInboundCommits by timeout, cleans up timers, and logs warn on timeout', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] });
+    let releaseInsert!: () => void;
+    messageRepository.insert.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          releaseInsert = () => resolve({ identifiers: [{ id: 1 }], generatedMaps: [{}] });
+        }),
+    );
+
+    projector.handleInboundMessage(SESSION_ID, engine, makeIncoming({ id: 'WAM-slow' }));
+    await flush();
+
+    const draining = projector.drainInboundCommits(SESSION_ID, 50);
+    expect(jest.getTimerCount()).toBe(1);
+    await jest.advanceTimersByTimeAsync(50);
+
+    await expect(draining).resolves.toBe(false);
+    expect(jest.getTimerCount()).toBe(0);
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining('Timed out draining'),
+      expect.objectContaining({
+        sessionId: SESSION_ID,
+        pendingCount: 1,
+        timeoutMs: 50,
+        action: 'inbound_drain_timeout',
+      }),
+    );
+
+    // When the hung insert eventually resolves after engine eviction, retirement warn also fires without PII.
+    engines.delete(SESSION_ID);
+    releaseInsert();
+    await flush();
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining('settling without live dispatch'),
+      expect.objectContaining({
+        sessionId: SESSION_ID,
+        messageId: 'WAM-slow',
+        reason: 'engine_retired',
+        action: 'inbound_post_insert_retired',
+      }),
+    );
+    expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('sensitive-body-text');
+  });
+
+  it('emits structured warn logs on retirement drop branches across turns, persist outbox, and status projector', async () => {
+    // 1. InboundTurnCoordinator: pending turn dropped on engine retirement + retired admitInbound
+    const ticket = projector.admitInbound(SESSION_ID, engine, {
+      id: 'WAM-ticket',
+      chatId: CHAT_ID,
+      needsRoom: false,
+      status: false,
+    });
+    expect(ticket).toBeDefined();
+    engines.delete(SESSION_ID);
+    expect(
+      projector.admitInbound(SESSION_ID, engine, {
+        id: 'WAM-admit-retired',
+        chatId: CHAT_ID,
+        needsRoom: false,
+        status: false,
+      }),
+    ).toBeUndefined();
+
+    // 2. MessagePersistOutbox: receiveInbound and receiveOwnSendEcho for retired engine
+    projector.handleInboundMessage(SESSION_ID, engine, makeIncoming({ id: 'WAM-in-retired' }));
+    projector.handleOwnSendEcho(SESSION_ID, engine, makeIncoming({ id: 'WAM-echo-retired', fromMe: true }));
+
+    // 3. StatusInboundProjector: retired before ingest & retired during ingest
+    engines.set(SESSION_ID, engine);
+    let releaseStatus!: (val: unknown) => void;
+    statusStore.ingest.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          releaseStatus = resolve;
+        }),
+    );
+    projector.handleInboundMessage(
+      SESSION_ID,
+      engine,
+      makeIncoming({
+        id: 'ST-retire-mid',
+        chatId: 'status@broadcast',
+        from: 'status@broadcast',
+        author: CHAT_ID,
+        isStatusBroadcast: true,
+        kind: 'status',
+      }),
+    );
+    await flush();
+    engines.delete(SESSION_ID);
+    releaseStatus({
+      created: true,
+      row: { waStatusId: 'ST-retire-mid', expiresAt: Date.now() + 60_000 },
+    });
+    await flush();
+
+    // 4. MessagePersistOutbox: engine retired mid-hook before insert
+    const engine2 = {} as IWhatsAppEngine;
+    engines.set(SESSION_ID, engine2);
+    let releaseHook!: (val: unknown) => void;
+    hookManager.execute.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          releaseHook = resolve;
+        }),
+    );
+    const msgMid = makeIncoming({ id: 'WAM-hook-retired' });
+    projector.handleInboundMessage(SESSION_ID, engine2, msgMid);
+    await flush();
+    engines.delete(SESSION_ID);
+    releaseHook({ continue: true, data: msgMid });
+    await flush();
+
+    const actions = warnSpy.mock.calls.map(([, ctx]) => (ctx as { action?: string } | undefined)?.action);
+    expect(actions).toEqual(
+      expect.arrayContaining([
+        'inbound_turn_dropped',
+        'inbound_admit_dropped',
+        'inbound_message_dropped',
+        'outbound_echo_dropped',
+        'status_dispatch_dropped',
+        'inbound_persist_dropped',
+      ]),
+    );
+    for (const [, ctx] of warnSpy.mock.calls as Array<[string, Record<string, unknown>]>) {
+      expect(ctx.sessionId).toBe(SESSION_ID);
+      expect(ctx.reason).toBe('engine_retired');
+    }
+    expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('sensitive-body-text');
   });
 });

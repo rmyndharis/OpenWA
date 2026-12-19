@@ -1239,8 +1239,8 @@ no mapping to return. Both engines support the lookup.
 
 **Symptoms:**
 
-- Container using > 1GB RAM per session
-- OOM (Out of Memory) kills
+- Container using unexpected RAM (e.g., > 1 GB RSS per busy `whatsapp-web.js` Chromium session, or > 3 GiB on active accounts)
+- OOM (Out of Memory) kills (for example hitting the default `2g` Compose `OPENWA_MEM_LIMIT` or `2Gi` Helm limit)
 - Slow response times
 
 **Diagnostic:**
@@ -1253,8 +1253,11 @@ docker stats openwa-api --no-stream
 curl -H "Authorization: Bearer $METRICS_TOKEN" \
   http://localhost:2785/api/metrics
 
-# Expected: ~300-500MB per session (whatsapp-web.js / Chromium engine)
-# With ENGINE_TYPE=baileys the footprint is significantly lower (no Chromium)
+# Measured baselines vary sharply by engine and activity:
+# - Base process (no active sessions): ~143-188 MiB RSS
+# - Unlinked Baileys session: ~239 MiB RSS steady (browser-free, scales lightly)
+# - whatsapp-web.js (Chromium): ~300-500 MB when idle/light, higher during QR/init,
+#   and busy linked accounts can exceed 3 GiB RSS (beyond the default 2g Compose limit)
 ```
 
 **Solutions:**
@@ -1489,13 +1492,13 @@ docker exec openwa-api curl http://host.docker.internal:8080
 
 **Q: How many sessions can I run?**
 
-> A: Depends on your server resources and the engine in use. With the default `whatsapp-web.js` engine (Chromium-based), each session uses ~300-500MB RAM:
+> A: Depends on your server resources, engine, and account activity. Measured baselines show a no-session process takes `~143-188 MiB` RSS and an unlinked Baileys session sits around `~239 MiB` steady. With the default `whatsapp-web.js` engine (Chromium-based), idle or light sessions use ~300-500 MB RAM, whereas busy linked accounts can exceed `3 GiB` RSS on a single session (surpassing the default `2g` Compose `OPENWA_MEM_LIMIT` and `2Gi` Helm memory limit). As rough starting points for light `whatsapp-web.js` sessions:
 >
-> - 2GB RAM: 3-5 sessions
-> - 4GB RAM: 8-10 sessions
-> - 8GB RAM: 15-20 sessions
+> - 2GB RAM: 1-3 light sessions (raise `OPENWA_MEM_LIMIT` / `resources.limits.memory` above `2g`/`2Gi` for busy linked accounts)
+> - 4GB RAM: 4-8 light sessions
+> - 8GB RAM: 10-16 light sessions
 >
-> With `ENGINE_TYPE=baileys` (browser-free), RAM per session is significantly lower — you can run more sessions on the same hardware. Exact figures depend on message volume and group membership.
+> With `ENGINE_TYPE=baileys` (browser-free), RAM per session is much lower and avoids Chromium process overhead. Exact figures depend on chat history size, message volume, media bursts, and group membership.
 >
 > A media burst adds roughly `INBOUND_MEDIA_CONCURRENCY` x `MEDIA_DOWNLOAD_MAX_BYTES` per session on top of that (4 x 50 MiB by default; about a third more on whatsapp-web.js, which holds each payload as base64). On whatsapp-web.js Chromium also holds each file being downloaded, encrypted and decrypted, and a download starts whenever the size the sender declares is within `MEDIA_DOWNLOAD_MAX_BYTES`, so a sender that understates it can make one download exceed that cap. Set `INBOUND_MEDIA_GLOBAL_CONCURRENCY` to cap concurrent inbound media downloads across all sessions. On whatsapp-web.js a download that times out keeps its slot until Puppeteer fails the call (`PUPPETEER_PROTOCOL_TIMEOUT_MS`, 180 s by default), since it cannot be aborted.
 >
@@ -1677,6 +1680,14 @@ Once an archive is copied off, the last command removes it from `/app/data/backu
 The shipped script also covers `main.sqlite`, the selected data store, whatsapp-web.js state,
 `BAILEYS_AUTH_DIR` (default `./data/baileys`), media, plugin packages/state, and generated secrets. Apply
 retention/encryption to completed archives externally; see the [backup and restore runbooks](./11-operational-runbooks.md#runbook-database-backup).
+
+**Q: Why is disk usage growing rapidly, and why didn't SQLite shrink after enabling retention?**
+
+> A: By default `MESSAGE_RETENTION_DAYS=0` (keep forever) and `MESSAGE_INLINE_MEDIA=inline` (downloaded media stored inline as base64 at ~4/3 of file size, up to `MEDIA_DOWNLOAD_MAX_BYTES` = 50 MiB, or ~67 MiB per max-size file). On media-heavy accounts this can fill the default Helm `10Gi` PVC (`persistence.size: 10Gi`) or Compose volume rapidly (OpenWA logs an advisory warning at boot when retention is `0` while downloads are enabled).
+>
+> - Set `MESSAGE_RETENTION_DAYS` (e.g. `30` or `90`), or disable downloads with `MEDIA_DOWNLOAD_ENABLED=false` for text-only storage (~1 KB/message).
+> - To offload media to `STORAGE_TYPE` (`local` or `s3`), set both `CHAT_MEDIA_ARCHIVE_ENABLED=true` and `MESSAGE_INLINE_MEDIA=archive` (plus `CHAT_MEDIA_ARCHIVE_TTL_DAYS` to expire archive files). Note the archive-mode caveats: `CHAT_MEDIA_ARCHIVE_MAX_BYTES` defaults to `25 MiB` vs `MEDIA_DOWNLOAD_MAX_BYTES` `50 MiB` (25-50 MiB files stay inline unless raised), and `CHAT_MEDIA_ARCHIVE_OUTBOUND` defaults to `false`.
+> - **SQLite `VACUUM`:** OpenWA does not run automatic `VACUUM` after retention pruning or deletes. SQLite reuses freed pages internally; stop OpenWA and run `sqlite3 ./data/openwa.sqlite "VACUUM;"` offline to shrink the file on disk (see [Disk Space Low](./11-operational-runbooks.md#runbook-disk-space-low)).
 
 **Q: Why did my linked sessions stay `disconnected` after restarting OpenWA?**
 

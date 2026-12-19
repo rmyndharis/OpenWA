@@ -1,5 +1,8 @@
 # 02 - Requirements Specification
 
+> [!NOTE]
+> **Historical specification snapshot.** This document records early functional and non-functional requirements and may not reflect current defaults, routes, or engine parity. For current shipped behavior and contracts, consult the [Documentation Index](./README.md), [04 - Security Design](./04-security-design.md), [06 - API Specification](./06-api-specification.md), [11 - Operational Runbooks](./11-operational-runbooks.md), and [29 - Engine Capability Matrix](./29-engine-capability-matrix.md).
+
 ## 2.1 Overview
 
 This document defines the functional and non-functional requirements for OpenWA.

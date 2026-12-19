@@ -14,8 +14,28 @@ export const useMultiFileAuthState = jest.fn();
 export const fetchLatestBaileysVersion = jest.fn();
 export const getContentType = jest.fn();
 export const normalizeMessageContent = jest.fn((c: unknown) => c);
+export const extractMessageContent = jest.fn((c: unknown) => c);
 export const generateWAMessageFromContent = jest.fn();
 export const DisconnectReason = { loggedOut: 401 };
+export const isJidNewsletter = (jid?: string | null): boolean => Boolean(jid?.endsWith('@newsletter'));
+export const isWhatsAppMediaHost = (host: string): boolean => {
+  const hostname = host.toLowerCase();
+  return hostname !== 'a.whatsapp.net' && hostname.endsWith('.whatsapp.net');
+};
+export const getUrlFromDirectPath = (directPath: string, host = 'mmg.whatsapp.net'): string => {
+  if (typeof directPath !== 'string' || !directPath.startsWith('/') || directPath.startsWith('//')) {
+    throw new Error('Invalid media directPath');
+  }
+  const url = `https://${host}${directPath}`;
+  const parsed = new URL(url);
+  const expectedHost = new URL(`https://${host}`).host;
+  if (parsed.protocol !== 'https:' || parsed.host !== expectedHost) {
+    throw new Error('Invalid media URL');
+  }
+  return url;
+};
+export const getHttpStream = jest.fn();
+export const downloadMediaMessage = jest.fn();
 
 /**
  * Protocol constants the adapter reads at RUNTIME (not just as types), mirrored from

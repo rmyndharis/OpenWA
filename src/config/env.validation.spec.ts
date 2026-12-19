@@ -645,6 +645,10 @@ describe('validateEnv', () => {
     expect(() => validateEnv({ NODE_URL: 'ftp://10.0.0.5' })).toThrow(/absolute http/);
     // Embedded credentials parse as a valid URL but undici's fetch refuses them, so reject at boot.
     expect(() => validateEnv({ NODE_URL: 'http://user:pw@10.0.0.5:2785' })).toThrow(/must not embed credentials/);
+    expect(() => validateEnv({ NODE_URL: 'http://10.0.0.5:2785?foo=bar' })).toThrow(/query string or fragment/);
+    expect(() => validateEnv({ NODE_URL: 'http://10.0.0.5:2785?' })).toThrow(/query string or fragment/);
+    expect(() => validateEnv({ NODE_URL: 'http://10.0.0.5:2785#section' })).toThrow(/query string or fragment/);
+    expect(() => validateEnv({ NODE_URL: 'http://10.0.0.5:2785#' })).toThrow(/query string or fragment/);
     expect(() => validateEnv({ NODE_URL: 'http://10.0.0.5:2785' })).not.toThrow();
     expect(() => validateEnv({ NODE_URL: 'https://node-a.internal' })).not.toThrow();
   });

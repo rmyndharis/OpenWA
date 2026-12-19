@@ -10,6 +10,7 @@
 <p align="center">
   <a href="#-features">Features</a> •
   <a href="#-quick-start">Quick Start</a> •
+  <a href="#-storage">Storage</a> •
   <a href="#-documentation">Docs</a> •
   <a href="#-api-examples">API</a> •
   <a href="#-contributing">Contributing</a>
@@ -44,18 +45,18 @@
 
 Built on a **pluggable architecture**, OpenWA lets you select database engines (SQLite/PostgreSQL), media storage backends (Local/S3), and an optional Redis (queue, rate limits, WebSocket fan-out) through configuration rather than application-code changes. The storage backend is the live store for status media and, when chat-media archiving is enabled, archived chat media; other message media is returned inline to API and webhook consumers. Of the media, `scripts/backup.sh` archives only the local media directory, so an S3 bucket needs a backup of its own.
 
-|                               |                                                                                                                                          |
-| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| 🔓 **100% Open Source**       | No licensing fees, no feature locks, full source code access                                                                             |
-| 🏗️ **Pluggable Architecture** | Swap adapters for database and storage via config                                                                                        |
-| 🖥️ **Full Dashboard**         | Modern React UI for session, webhook, and API key management                                                                             |
-| 🔹 **Multi-Session Ready**    | Run multiple WhatsApp sessions concurrently on one instance                                                                              |
-| 🐳 **Docker Native**          | Production-ready with zero configuration                                                                                                 |
-| 🧩 **Official Plugins**       | Chatwoot, Typebot & more as sandboxed plugins on the Integration Fabric — [OpenWA-plugins](https://github.com/rmyndharis/OpenWA-plugins) |
-| 🔗 **n8n Integration**        | Community nodes for workflow automation                                                                                                  |
-| 🧩 **Community Adapters**     | Third-party integrations (e.g. ioBroker) — see [docs](./docs/23-community-integrations.md)                                               |
-| 🔐 **Session-scoped keys**    | Operator and viewer (reader) tokens can be limited to chosen sessions — or all sessions if none are selected                             |
-| 🔒 **Chat-scoped keys**       | Those same tokens can also be limited to chosen chats — a few groups and contacts — so an agent on a shared account sees only its own    |
+|                               |                                                                                                                                                                                                                                                                                                                                             |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 🔓 **100% Open Source**       | No licensing fees, no feature locks, full source code access                                                                                                                                                                                                                                                                                |
+| 🏗️ **Pluggable Architecture** | Swap adapters for database and storage via config                                                                                                                                                                                                                                                                                           |
+| 🖥️ **Full Dashboard**         | Modern React UI for session, webhook, and API key management                                                                                                                                                                                                                                                                                |
+| 🔹 **Multi-Session Ready**    | Run multiple WhatsApp sessions concurrently on one instance                                                                                                                                                                                                                                                                                 |
+| 🐳 **Docker Native**          | Production-ready with zero configuration                                                                                                                                                                                                                                                                                                    |
+| 🧩 **Official Plugins**       | Chatwoot, Typebot & more on the Integration Fabric (isolated in Worker Threads with a scoped capability bridge and argument/quota caps; trusted-code model, not OS/VM isolation; see [Plugin Sandboxing](./docs/30-plugin-sandboxing.md) and [SECURITY.md](./SECURITY.md)) - [OpenWA-plugins](https://github.com/rmyndharis/OpenWA-plugins) |
+| 🔗 **n8n Integration**        | Community nodes for workflow automation                                                                                                                                                                                                                                                                                                     |
+| 🧩 **Community Adapters**     | Third-party integrations (e.g. ioBroker) — see [docs](./docs/23-community-integrations.md)                                                                                                                                                                                                                                                  |
+| 🔐 **Session-scoped keys**    | Operator and viewer (reader) tokens can be limited to chosen sessions — or all sessions if none are selected                                                                                                                                                                                                                                |
+| 🔒 **Chat-scoped keys**       | Those same tokens can also be limited to chosen chats — a few groups and contacts — so an agent on a shared account sees only its own                                                                                                                                                                                                       |
 
 ### Session-scoped operator & viewer tokens
 
@@ -319,9 +320,10 @@ you enable built-in storage. To use a profile directly, set these in the `.env` 
 
 - PostgreSQL: `DATABASE_TYPE=postgres`, `DATABASE_HOST=postgres`, `DATABASE_USERNAME=openwa`,
   `DATABASE_PASSWORD=<strong password>`
-- Redis: `REDIS_ENABLED=true`, `REDIS_HOST=redis`
+- Redis: `REDIS_ENABLED=true`, `REDIS_HOST=redis` (`QUEUE_ENABLED` is managed in `Dashboard > Infrastructure` and intentionally not wired in `docker-compose.yml` `environment:` so the dashboard setting in `data/.env.generated` applies)
 - MinIO: `STORAGE_TYPE=s3`, `S3_ENDPOINT=http://minio:9000`, `S3_ACCESS_KEY_ID=<user>`,
   `S3_SECRET_ACCESS_KEY=<strong password>`
+- Backup/restore helper scripts (`scripts/lib-env.sh`): `PLUGINS_DIR`, `PLUGIN_STATE_DIR`, `BOOTSTRAP_KEY_FILE`, and `RECOVERY_JOURNAL_PATH` are preserved as-written (including surrounding spaces) to match the application's path reads, while trimmed runtime keys match app trimming.
 
 PostgreSQL refuses to initialize a new volume with an empty password, MinIO refuses to start
 without one, and a production boot rejects default credentials such as `openwa` or `minioadmin`.
@@ -359,6 +361,20 @@ builds nothing. The service keeps its `build:` section, so if the pull fails (a 
 access) Compose falls back to building from source and tags that build with the published name;
 `--no-build` makes that case fail instead. For the same reason, do not use `--build` or
 `docker compose build` with this override.
+
+## 💾 Storage
+
+By default, OpenWA keeps all messages indefinitely (`MESSAGE_RETENTION_DAYS=0`) and stores downloaded chat media inline as base64 inside the `messages` table (`MESSAGE_INLINE_MEDIA=inline`). That makes zero-config setups self-contained, but disk usage grows quickly on media-heavy accounts:
+
+- **Sizing figures:** text-only messages use roughly `~1 KB` per row (plus FTS/trigram indexes if search is enabled). With `MESSAGE_INLINE_MEDIA=inline`, each downloaded media message stores base64 (~4/3 of file size) in the database row, up to `MEDIA_DOWNLOAD_MAX_BYTES` (`50 MiB` default, ~`67 MiB` encoded per max-size file). At 1-2 MiB per attachment, 1,000 media messages add roughly `1.3-2.7 GiB` to the database; the Helm chart's default `10Gi` PVC (`persistence.size: 10Gi`) can fill rapidly on active media accounts if retention stays at `0`.
+- **Retention (`MESSAGE_RETENTION_DAYS`):** set a positive number of days (max `36500`) to prune older messages and finished bulk batches daily and at boot. Leaving `MESSAGE_RETENTION_DAYS=0` while media download is enabled logs a startup warning because inline database or archive storage grows unbounded.
+- **Offloading media (`MESSAGE_INLINE_MEDIA=archive`):** requires `CHAT_MEDIA_ARCHIVE_ENABLED=true` and writes chat media files to `STORAGE_TYPE` (`local` or `s3`), replacing the row's inline copy with an `{ omitted: true, archived: true }` marker once verified.
+  - **25 MiB vs 50 MiB cap:** `CHAT_MEDIA_ARCHIVE_MAX_BYTES` defaults to `25 MiB` while `MEDIA_DOWNLOAD_MAX_BYTES` defaults to `50 MiB`; files between 25 MiB and 50 MiB stay inline in the database unless you raise `CHAT_MEDIA_ARCHIVE_MAX_BYTES`.
+  - **Outbound media & TTL:** `CHAT_MEDIA_ARCHIVE_OUTBOUND` defaults to `false` (only inbound media are archived unless enabled), and `CHAT_MEDIA_ARCHIVE_TTL_DAYS` defaults to `0` (keep archived files forever; OpenWA warns at boot when both `MESSAGE_RETENTION_DAYS=0` and `CHAT_MEDIA_ARCHIVE_TTL_DAYS=0`).
+- **Disable media downloads (`MEDIA_DOWNLOAD_ENABLED=false`):** skips downloading inbound media entirely (rows keep `{ omitted: true }` metadata only), keeping database growth near text-only sizing and silencing the retention boot warning.
+- **SQLite space reclamation:** OpenWA does **not** run automatic `VACUUM` after retention pruning or chat deletion. SQLite reuses freed pages internally for new writes; to shrink `openwa.sqlite` on disk, stop OpenWA and run `sqlite3 ./data/openwa.sqlite "VACUUM;"` (see [Disk Space Low](./docs/11-operational-runbooks.md#runbook-disk-space-low)).
+
+---
 
 ## 🔌 Ports
 

@@ -440,7 +440,7 @@ internal and have no route.
 
 ## 29.5 Full engine method inventory — every library method, mapped to OpenWA
 
-This is the backlog view: **all 160 Baileys socket methods and all 81 whatsapp-web.js Client
+This is the backlog view: **all 165 Baileys socket methods and all 81 whatsapp-web.js Client
 methods**, each marked with where OpenWA uses it. The symbol list itself is gated:
 `check-upstream-surface.mjs` extracts the installed libraries' public surface and fails on any
 drift from `scripts/upstream-surface.snapshot.json`, so a library bump forces a review of this

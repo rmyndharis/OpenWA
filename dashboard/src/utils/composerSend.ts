@@ -101,25 +101,31 @@ export function mintIdempotencyKey(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
+const STREAM_ERROR_PATTERN =
+  /failed to fetch|networkerror|network error|^load failed$|^terminated$|^error in input stream$|^premature close$/i;
+
 /**
- * True when a send error leaves delivery uncertain (503, 408, 504, a 502 with no gateway code,
- * IDEMPOTENCY_OUTCOME_UNKNOWN, IDEMPOTENCY_KEY_IN_PROGRESS, a client timeout, or a fetch network
- * error), so the user should check the chat before resending rather than assuming the message was
- * never sent.
+ * True when a send error leaves delivery uncertain (any 5xx other than 501, except a 502 with a
+ * definite gateway code; 408; IDEMPOTENCY_OUTCOME_UNKNOWN; IDEMPOTENCY_KEY_IN_PROGRESS; a client
+ * timeout; a truncated JSON response body; or a fetch/stream network error), so the user should
+ * check the chat before resending rather than assuming the message was never sent.
  */
 export function isUncertainSendOutcome(err: unknown): boolean {
   if (!(err instanceof Error)) return false;
   const { status, code } = err as Error & { status?: number; code?: string };
-  if (status === 503 || status === 408 || status === 504) return true;
-  // A proxy (or the HA session proxy) answering 502 for a request that may have reached the engine, as useRestartFlow reads it.
-  if (status === 502 && code === undefined) return true;
-  // The first request with this key is still running.
+  if (status === 408) return true;
+  // Matches gateway idempotent-send hold semantics (5xx except 501), while keeping a gateway-coded 502 settled.
+  if (typeof status === 'number' && status >= 500 && status < 600) {
+    if (status === 501) return false;
+    if (status === 502 && code !== undefined) return false;
+    return true;
+  }
+  // The first request with this key is still running or left outcome unknown.
   if (code === 'IDEMPOTENCY_OUTCOME_UNKNOWN' || code === 'IDEMPOTENCY_KEY_IN_PROGRESS') return true;
-  // fetch's own rejection: the connection failed, possibly after the request left.
-  return (
-    err.name === 'TimeoutError' ||
-    (err.name === 'TypeError' && /failed to fetch|networkerror|^load failed$/i.test(err.message.trim()))
-  );
+  // A 2xx response whose body was cut mid-JSON (response.json() throws SyntaxError) or mid-stream.
+  if (err instanceof SyntaxError) return true;
+  // fetch/stream rejection: the connection dropped, possibly after the request left.
+  return err.name === 'TimeoutError' || (err.name === 'TypeError' && STREAM_ERROR_PATTERN.test(err.message.trim()));
 }
 
 const NON_RETRIABLE_IDEMPOTENCY_CODES = new Set([

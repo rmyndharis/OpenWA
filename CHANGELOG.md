@@ -7,10 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes (behavior changes)
+
+- Config (HA): boot validation now rejects `NODE_URL` values containing a query string (`?`) or fragment (`#`).
+- Main database: `migrate:main-to-postgres` now exits 2 on any target drift across `api_keys`, `plugin_registry` (including removed config keys), and `plugin_kv` (including target-only rows), and skips unparseable non-empty `expiresAt` values instead of writing `NULL`.
+- Sessions (HA): during a rolling upgrade from `0.40.0` on a path-prefixed `NODE_URL` with a trailing slash and `SESSION_PROXY_SECRET` set, upgraded nodes answer `503` when forwarding to `0.40.0` peers until those peers upgrade; forwards from `0.40.0` to upgraded nodes succeed after boot refresh.
+
+### Added
+
+- Baileys: download keyless WhatsApp channel (`@newsletter`) media over HTTPS through the session proxy dispatcher with Baileys URL/redirect checks, inbound size/timeout caps, and 32-byte `fileSha256` verification.
+- Storage: log a boot warning when `MESSAGE_RETENTION_DAYS=0` is combined with inline database media (unless `MEDIA_DOWNLOAD_ENABLED=false`) or with `MESSAGE_INLINE_MEDIA=archive` and `CHAT_MEDIA_ARCHIVE_TTL_DAYS=0`.
+
 ### Fixed
 
 - Sessions (HA): strip trailing slashes on path-prefixed `NODE_URL` values during normalization and forwarding so paired-node routing and membership proofs match with or without a trailing slash.
+- Sessions (HA): stop sending a second Express response after forwarding `204` or conditional `304` answers in `SessionProxyInterceptor`, eliminating `ERR_HTTP_HEADERS_SENT` error logs on forwarding nodes, and mention `NODE_URL` mismatches alongside version/secret mismatches in `503` proof-failure messages.
+- Sessions: drain in-flight inbound commits on orderly `stop()` (up to 3 s) and process `shutdown()` (up to 2 s) before retiring engines, and log a warning whenever a retired inbound turn is dropped.
+- whatsapp-web.js: clear the in-page `window.__openwaInboundResolveSteps` counter on abort or timeout so stalled fallback resolves do not block subsequent inbound media downloads until page reload.
+- Database: `migrate:main-to-postgres` now compares `api_keys` (including `id`/`keyHash` conflicts and target-only revoked or deleted keys), `plugin_kv`, and removed `plugin_registry` config keys on re-runs, skips unparseable `expiresAt` values instead of writing `NULL`, and exits 2 on any drift.
+- Dashboard: classify plain `500` responses and truncated `2xx` bodies on keyed sends as uncertain outcomes across all five send surfaces (while keeping `501` definite), and preserve composer attachments when editing a caption after definite refusals such as `413` or `400`.
 - Dashboard: reword the Arabic locale with a consistent technical glossary and fix stale and RTL-directional strings. Thanks @7odaifa-ab.
+
+### Documentation
+
+- Docs & Helm: add storage/retention guidance across `README.md`, `docs/10`-`docs/14`, and `charts/openwa/values.yaml` (10 GiB default PVC note), clarify `QUEUE_ENABLED` dashboard management in Compose and `scripts/lib-env.sh` as-written path keys, update `whatsapp-web.js` memory sizing in `docs/12` and `docs/13`, document HA status, live-owner credential/cookie forwarding, and Helm `existingSecret` limits, mark `docs/01` and `docs/02` as historical targets, and correct stale references in `docs/08`, `docs/15`, `docs/18`, `docs/29`, and `sdk/go/README.md`.
 
 ## [0.40.0] - 2026-12-17
 
@@ -19,9 +39,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sessions: boot auto-start and the takeover sweep skip a linked session whose stored credentials are missing on every install, not only in HA, with a warning in the log. `POST /api/sessions/:sessionId/start` returns `409 SESSION_CREDENTIALS_ON_OTHER_NODE` only on nodes with `NODE_URL` set, and there also for a session linked before `0.39.0` that has not reached `READY` since, on nodes without its credentials.
 - Sessions (HA): `DELETE /api/sessions/:sessionId` of a stopped session answers `503` while the node holding its credentials is unreachable; to delete a session of a node that is gone for good, start it with `relink=true` on a live node, then delete it, and remove that node's session directory (or its retained volume) and the old linked device by hand.
 - Sessions (HA): upgrade every node before relying on paired-node forwards. While versions are mixed, a node still on `0.39.2` answers `409` where an upgraded node answers `421`, and a `0.39.2` node relays an upgraded peer's `421` to the client; retry once every node runs this release.
-- Sessions (HA): migration `AddSessionPairedCredential1792900000000` adds the nullable `sessions.pairedCredential` and `pairedCredentialAt` columns. A node whose stored credentials differ from the set recorded at a session's last `READY` no longer starts it: auto-start and takeover skip it, and `POST /api/sessions/:sessionId/start` answers `409 SESSION_CREDENTIALS_SUPERSEDED` on nodes with `NODE_URL` that did not pair it. The record starts at each session's first `READY` on this release; before any failover, let each linked session reach `READY` on the node that last paired it. On a shared credential volume, a stopped session whose node is down can be deleted directly only after it has reached `READY` once on this release (until then `DELETE` answers `503`: start it with `relink=true`, then delete it). A rollback to an earlier release turns the record into unknown at that release's next `READY`, which admits the session as before.
+- Sessions: migration `AddSessionPairedCredential1792900000000` adds the nullable `sessions.pairedCredential` and `pairedCredentialAt` columns. A node whose stored credentials differ from the set recorded at a session's last `READY` no longer starts it: auto-start and takeover skip it, and `POST /api/sessions/:sessionId/start` answers `409 SESSION_CREDENTIALS_SUPERSEDED` on nodes with `NODE_URL` that did not pair it. The record starts at each session's first `READY` on this release; before any failover, let each linked session reach `READY` on the node that last paired it. On a shared credential volume, a stopped session whose node is down can be deleted directly only after it has reached `READY` once on this release (until then `DELETE` answers `503`: start it with `relink=true`, then delete it). A rollback to an earlier release turns the record into unknown at that release's next `READY`, which admits the session as before.
 - Sessions (HA): with `SESSION_PROXY_SECRET` set, `POST /api/sessions/:sessionId/start` and `DELETE /api/sessions/:sessionId` of a stopped session are forwarded to the node that paired it only after that node proves it holds the same secret; while some nodes still run an earlier release, such requests answer `503` on upgraded nodes. Without the secret, paired-node forwarding remains unverified and logs a warning at boot.
 - Main database: `migrate:main-to-postgres` now exits 2 when it keeps a PostgreSQL plugin registry row that differs from the source, and 1 when the source `main.sqlite` does not exist; both exited 0 before.
+- API (`Idempotency-Key`): five additional `POST` routes now accept the optional `Idempotency-Key` header: `POST /api/sessions/:sessionId/status/send-text`, `POST /api/sessions/:sessionId/status/send-image`, `POST /api/sessions/:sessionId/status/send-video`, `POST /api/sessions/:sessionId/status/send-voice`, and `POST /api/sessions/:sessionId/groups` (alongside the 14 existing single-recipient message send routes); reusing a key with a mismatched route or payload answers `422`.
+- SDKs (`0.20.0`): client constructors across all five SDKs (Go, PHP, Python, Java, JavaScript) now trim `baseUrl`/`apiKey` and synchronously reject empty, unparseable, or hostless `baseUrl` values (without repeating credentials/URLs in errors), as well as `apiKey` values (all five SDKs) or `defaultHeaders` values (JavaScript, Python, Java, PHP) containing control or non-ASCII / non-Latin-1 characters.
+- Plugins: capability calls from worker-threaded plugins enforce expanded argument budgets before host execution (up to `50,000` expanded nodes, nesting depth `32`, and `4 MiB`, or `128 MiB` for `ctx.net.fetch` and `ctx.conversations.send`), while `ctx.storage.set` admits up to `100,000` expanded nodes and depth `32` (bounded by `PLUGIN_STORAGE_MAX_BYTES`), rejecting larger arguments (`capability arguments rejected: ...`).
+- Baileys: `message-secrets.json` flushes on a 15-minute debounce interval (`DEFAULT_MESSAGE_SECRET_FLUSH_DEBOUNCE_MS`) and on session stop rather than after every message; unreadable files are preserved instead of overwritten, and hard process kills (`SIGKILL`) between flushes can lose recent message-secret entries.
 - Webhooks (0.39.2): migration `ScopeTerminalWebhookFailureIndexByEvent1792800000000` rebuilds an index on `webhook_delivery_failures`; reverting it deletes dead-letter rows (see `docs/14-migration-guide.md`).
 - Config (0.39.2): the boot refuses, naming the key, integers beyond 2^53, `SESSION_LEASE_TTL_MS` above 36500 days, and whitespace-only secrets in production.
 - Scripts (0.39.0): `scripts/restore.sh` needs free space for a second copy of each SQLite database.
@@ -41,7 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- API: status posts and group creation accept an Idempotency-Key header, so a retry after a timeout cannot post or create twice.
+- API: five `POST` routes (all four status post endpoints: `send-text`, `send-image`, `send-video`, `send-voice`, plus group creation `POST /api/sessions/:sessionId/groups`) accept an `Idempotency-Key` header, so a retry after a timeout cannot post or create twice.
 
 ### Changed
 
@@ -66,7 +90,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sessions (HA): refresh `pairedNodeUrl` at boot for sessions paired to this node, store normalized `pairedNodeUrl` at `READY`, and log a warning at boot (`session_proxy_secret_missing`) on a node with `NODE_URL` and no `SESSION_PROXY_SECRET`.
 - Sessions (HA): record a hashed fingerprint and `READY` timestamp for the active credential set (`pairedCredential`, `pairedCredentialAt`), refuse to start or adopt a session from a different credential set (or an untokened `whatsapp-web.js` profile against a current record), allow local `DELETE` fallback on a shared credential volume when the local set matches the recorded fingerprint, and purge the forwarding node's local auth directories after a relayed session `DELETE` removes the row.
 - Infra: stop engines started during a data import for sessions the backup does not contain, instead of leaving them running without a row.
-- Baileys: messages and their edits, reactions and votes received during reconnect catch-up or still being processed when a session stops, restarts or gets a 440/403 close are kept and delivered once it is ready again, for up to seven days.
+- Baileys: messages, edits, reactions and votes received during reconnect catch-up or still inside the adapter when a session stops, restarts or gets a 440/403 close are kept and delivered once it is ready again, for up to seven days.
 - Baileys: stop failing a connect when the auth volume refuses the message-secret cleanup or migration, or the session folder cannot be listed; the upkeep is logged and retried by the next write.
 - Baileys: never overwrite `message-secrets.json` from a connection that could not read it (EMFILE, EIO); the next connect reads it again.
 - Baileys: rewrite `message-secrets.json` at most once every 15 minutes instead of after every message, and on stop.
@@ -85,7 +109,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - SDKs: redact URLs in error messages without rewriting them (case, encoding, port) or eating the punctuation after a query.
 - SDKs: keep the transport error's class, clean cause chain, and stack frame line numbers when redacting a URL from it (JavaScript, Python, PHP).
 - SDKs: make error-text URL redaction linear across all five SDKs and truncate error text above 64 KB at a word boundary so long transport messages do not stall callers.
-- Config & scripts: a padded `SESSION_DATA_PATH` or `BAILEYS_AUTH_DIR` keeps using the directory earlier releases created while the trimmed one holds no sessions, the boot log says how to move it, and `backup.sh` and `restore.sh` read settings the way the app does.
+- Config & scripts: a padded `SESSION_DATA_PATH` or `BAILEYS_AUTH_DIR` keeps using the directory earlier releases created while the trimmed one holds no sessions, the boot log says how to move it, and `scripts/lib-env.sh` (used by `backup.sh` and `restore.sh`) preserves `PLUGINS_DIR`, `PLUGIN_STATE_DIR`, `BOOTSTRAP_KEY_FILE`, and `RECOVERY_JOURNAL_PATH` as-written (`backup.sh` still archives padded `PLUGINS_DIR`, `PLUGIN_STATE_DIR`, and `BOOTSTRAP_KEY_FILE`, while `restore.sh` handles `RECOVERY_JOURNAL_PATH`) while trimming other runtime keys the way the app does.
 - Database: `migrate:main-to-postgres` reports plugin registry rows it keeps because PostgreSQL already holds different settings, exits 2 in that case, adds `--replace-plugin <id>`, names an active Default Admin Key present only in PostgreSQL, and fails when the source `main.sqlite` is missing.
 - Database: `migrate:main-to-postgres` also copies plugin storage keys saved in the format used before v0.7.9.
 - Recovery journal: complete partial `writeSync` writes across both record appends and snapshot rewrites instead of leaving torn lines or truncated snapshots, and treat zero-byte writes as failures.
@@ -98,7 +122,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- Sessions (HA): send a caller's credentials to a session's paired node only after that node proves with `SESSION_PROXY_SECRET` that it is a member of the cluster at the stored address.
+- Sessions (HA): when `SESSION_PROXY_SECRET` is set, send a caller's credentials to a stopped session's paired node only after that node proves it is a member of the cluster at the stored address.
 
 ### Documentation
 

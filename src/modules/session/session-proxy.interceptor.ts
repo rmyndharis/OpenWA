@@ -287,6 +287,17 @@ export function forwardTarget(originalUrl: string, ownerNodeUrl: string): string
   return target.toString();
 }
 
+function markResponseHandled(response: Response): void {
+  if (!(response.headersSent || response.writableEnded || response.destroyed)) return;
+  // NestJS's RouterExecutionContext calls ExpressAdapter.reply(res, undefined, httpStatusCode)
+  // whenever an interceptor completes with of(undefined), which runs res.status(...) and
+  // res.send(). Express 5's res.send() throws ERR_HTTP_HEADERS_SENT on 204/304/req.fresh after
+  // response.end() has already sent headers.
+  const noop = () => response;
+  response.status = noop as Response['status'];
+  response.send = noop as Response['send'];
+}
+
 function sanitizeNodeUrlForLog(rawUrl: string): string {
   try {
     const parsed = new URL(rawUrl);
@@ -473,24 +484,20 @@ export class SessionProxyInterceptor implements NestInterceptor {
       );
     }
 
+    const response = context.switchToHttp().getResponse<Response>();
     let result: { outcome: 'relayed'; status?: number } | { outcome: 'fallback' };
     if (fallbackIfNotDispatched && proxySecret) {
       const probeOutcome = await this.provePairedNode(sessionId, targetNodeId, targetNodeUrl, proxySecret);
       result =
         probeOutcome === 'fallback'
           ? { outcome: 'fallback' }
-          : await this.forward(
-              request,
-              context.switchToHttp().getResponse<Response>(),
-              targetNodeId,
-              targetNodeUrl,
-              sharedMainDb && isCookieAuthenticated,
-              { fallbackIfNotDispatched },
-            );
+          : await this.forward(request, response, targetNodeId, targetNodeUrl, sharedMainDb && isCookieAuthenticated, {
+              fallbackIfNotDispatched,
+            });
     } else {
       result = await this.forward(
         request,
-        context.switchToHttp().getResponse<Response>(),
+        response,
         targetNodeId,
         targetNodeUrl,
         sharedMainDb && isCookieAuthenticated,
@@ -508,6 +515,7 @@ export class SessionProxyInterceptor implements NestInterceptor {
       }
       return next.handle();
     }
+    markResponseHandled(response);
     if (
       this.engineFactory &&
       result.status !== undefined &&
@@ -533,11 +541,10 @@ export class SessionProxyInterceptor implements NestInterceptor {
         });
       }
     }
-    // The response has been written and ended here. Emit undefined rather than completing empty:
-    // Nest resolves an interceptor's observable with `lastValueFrom`, which REJECTS on an empty one
-    // (EmptyError) — every successful forward then travelled the unknown-exception path and logged
-    // an ERROR stack, for a request that had in fact succeeded. Emitting leaves the already-sent
-    // response untouched (verified end-to-end in session-proxy.e2e-spec).
+    // The response has been written and ended here, and markResponseHandled prevents Nest's
+    // trailing ExpressAdapter.reply() from calling res.send() again. Emit undefined rather than
+    // completing empty: Nest resolves an interceptor's observable with `lastValueFrom`, which
+    // rejects on EMPTY (EmptyError) and logs an ERROR stack for a succeeded forward.
     return of(undefined);
   }
 
@@ -792,8 +799,8 @@ export class SessionProxyInterceptor implements NestInterceptor {
         response.status(503).json({
           statusCode: 503,
           message:
-            `this session is hosted on node '${ownerNodeId}', which could not be reached from this node — ` +
-            'check the owner node and its NODE_URL',
+            `this session is hosted on node '${ownerNodeId}', which could not be reached from this node; ` +
+            'check that the owner node is running and its NODE_URL is reachable by peer nodes (not localhost or 127.0.0.1 in multi-node clusters)',
           error: 'Service Unavailable',
         });
         return { outcome: 'relayed', status: 503 };
@@ -872,7 +879,8 @@ export class SessionProxyInterceptor implements NestInterceptor {
           },
         );
         throw new ServiceUnavailableException(
-          `Session ${sessionId} could not verify node '${ownerNodeId}'; nothing was done; retry once every node runs this release with the same SESSION_PROXY_SECRET`,
+          `Session ${sessionId} could not verify node '${ownerNodeId}'; nothing was done; ` +
+            'check that NODE_URL is reachable by peer nodes and every node runs this release with the same SESSION_PROXY_SECRET',
         );
       }
       return 'verified';

@@ -60,7 +60,7 @@ flowchart TB
 
 - [ ] Target environment ready
 - [ ] Network connectivity tested
-- [ ] Disk space sufficient (2x current size)
+- [ ] Disk space sufficient (2x current size; when `MESSAGE_RETENTION_DAYS=0` and `MESSAGE_INLINE_MEDIA=inline`, inline base64 media makes the DB significantly larger than text-only rows, and SQLite does not run automatic `VACUUM` after deletes/prunes)
 - [ ] New version tested in staging
 ```
 
@@ -339,7 +339,7 @@ curl -X POST 'http://localhost:2785/api/infra/import-data' \
 
 ### Storage Migration (Local ↔ S3/MinIO)
 
-OpenWA v0.2+ supports migrating media files between storage backends:
+OpenWA v0.2+ supports migrating media files between storage backends (status media and, when `CHAT_MEDIA_ARCHIVE_ENABLED=true`, archived chat media). **Archive-mode caveats:** `MESSAGE_INLINE_MEDIA=archive` requires `CHAT_MEDIA_ARCHIVE_ENABLED=true`, `CHAT_MEDIA_ARCHIVE_MAX_BYTES` defaults to `25 MiB` vs `MEDIA_DOWNLOAD_MAX_BYTES` `50 MiB` (files between 25 MiB and 50 MiB stay inline in the DB unless raised), `CHAT_MEDIA_ARCHIVE_OUTBOUND` defaults to `false`, `CHAT_MEDIA_ARCHIVE_TTL_DAYS` defaults to `0` (keep forever), and SQLite does not run automatic `VACUUM` after pruning or offloading (run `VACUUM` manually offline to shrink `openwa.sqlite` on disk). Also note the Helm chart's default `10Gi` PVC (`persistence.size: 10Gi`) can fill rapidly under default `MESSAGE_RETENTION_DAYS=0` + `MESSAGE_INLINE_MEDIA=inline` on media-heavy accounts.
 
 On an S3/MinIO backend, confirm `GET /api/infra/status` reports `storage.s3Available: true` before the
 export (S3 to Local) and before the import (Local to S3). Until the bucket has been reachable once since
@@ -1051,7 +1051,7 @@ node dist/database/migrate-main-sqlite-to-postgres.js \
   --data-dir /app/data
 ```
 
-The helper copies `api_keys`, `audit_logs`, `plugin_registry`, and `plugin_kv` without overwriting rows already present, preserves API key hashes verbatim when `API_KEY_PEPPER` is unchanged, and exits `0` when all existing plugin rows match. If a PostgreSQL `plugin_registry` row differs from the source (for example a default seeded by a node that booted first), the helper keeps the target row, warns with the differing fields, and exits `2` (`--replace-plugin <id>` replaces a listed row once every instance is stopped and the helper connects directly to PostgreSQL rather than through a pooler; a missing source `main.sqlite` exits `1`). If a node booted on the PostgreSQL main before the helper ran, it seeded a `Default Admin Key` and replaced that node's `data/.api-key`; the helper names that key. Revoke it only after you have checked that you hold the raw value of another ADMIN key (see [11.3](./11-operational-runbooks.md#runbook-migrate-main-database-sqlite-to-postgresql)).
+The helper copies `api_keys`, `audit_logs`, `plugin_registry`, and `plugin_kv` without overwriting rows already present, preserves API key hashes verbatim when `API_KEY_PEPPER` is unchanged, and exits `0` when all existing target rows match source. On re-runs it compares existing `plugin_registry` rows (including removed config keys), `api_keys` rows (`id`/`keyHash` conflicts, auth fields, target-only keys, and malformed `expiresAt` values, which are skipped rather than inserted as `NULL`), and `plugin_kv` entries against source, warning on any drift and exiting `2` (`--replace-plugin <id>` replaces a listed `plugin_registry` row once every instance is stopped and the helper connects directly to PostgreSQL rather than through a pooler; a missing source `main.sqlite` exits `1`). If a node booted on the PostgreSQL main before the helper ran, it seeded a `Default Admin Key` and replaced that node's `data/.api-key`; the helper names that key. Revoke it only after you have checked that you hold the raw value of another ADMIN key (see [11.3](./11-operational-runbooks.md#runbook-migrate-main-database-sqlite-to-postgresql) for full drift recovery steps).
 
 ### Known Upgrade Hazards
 

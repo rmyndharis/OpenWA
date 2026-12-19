@@ -44,6 +44,7 @@ export class InboundTurn implements InboundTicket {
     public entry: InFlightEntry,
     private readonly room?: InboundRoom,
     readonly s?: RoomState,
+    readonly messageId?: string,
   ) {}
 
   get revoked(): boolean {
@@ -118,6 +119,9 @@ export class InboundTurnCoordinator {
   // Admitted messages not yet committed, by session, so retiring an engine can release its own.
   readonly tickets = new Map<string, Set<InboundTurn>>();
 
+  // Accepted inbound commits and status ingests currently running per session, drained boundedly on stop/shutdown.
+  private readonly inFlightCommits = new Map<string, Set<Promise<void>>>();
+
   // Messages not yet written, by `${sessionId}:${waMessageId}`: inbound ones from the start of their
   // `message:received` chain, own-send echoes from the start of their `message:sent` chain, each until
   // its commit (which may wait behind earlier messages of the chat) ends. A handler that quotes the
@@ -150,7 +154,19 @@ export class InboundTurnCoordinator {
   }
 
   onEngineRetire(id: string, engine: IWhatsAppEngine): void {
-    for (const t of this.tickets.get(id) ?? []) if (t.engine === engine) t.drop();
+    for (const t of this.tickets.get(id) ?? []) {
+      if (t.engine === engine) {
+        if (t.state === 'pending') {
+          this.logger.warn('Dropping pending inbound turn on engine retirement', {
+            sessionId: id,
+            ...(t.messageId ? { messageId: t.messageId } : {}),
+            reason: 'engine_retired',
+            action: 'inbound_turn_dropped',
+          });
+        }
+        t.drop();
+      }
+    }
     this.deleteRoomIfIdle(id);
   }
 
@@ -166,7 +182,15 @@ export class InboundTurnCoordinator {
     engine: IWhatsAppEngine,
     a: { id: string; chatId: string; needsRoom: boolean; status: boolean; fromMe?: boolean; author?: string },
   ): InboundTicket | undefined {
-    if (!this.isOwnedLive(id, engine)) return undefined;
+    if (!this.isOwnedLive(id, engine)) {
+      this.logger.warn('Dropping inbound admission for retired or unowned engine', {
+        sessionId: id,
+        ...(a.id ? { messageId: a.id } : {}),
+        reason: this.engines.isLive(id, engine) ? 'ownership_lost' : 'engine_retired',
+        action: 'inbound_admit_dropped',
+      });
+      return undefined;
+    }
     const key = a.status || !a.id ? null : `${id}:${a.id}`;
     let entry: InFlightEntry = {};
     if (key) {
@@ -184,7 +208,7 @@ export class InboundTurnCoordinator {
     const scoped: InFlightEntry = separate
       ? { ref: a.fromMe === undefined ? undefined : refOf({ chatId: a.chatId, fromMe: a.fromMe, author: a.author }) }
       : entry;
-    const t = new InboundTurn(engine, scoped, room, room && roomState());
+    const t = new InboundTurn(engine, scoped, room, room && roomState(), a.id || undefined);
     let set = this.tickets.get(id);
     if (!set) this.tickets.set(id, (set = new Set()));
     set.add(t);
@@ -219,7 +243,20 @@ export class InboundTurnCoordinator {
     }
     if (key && separate && this.lidMappingStore) {
       const pending = this.changeInFlight(id, a.id, source, (needsRow, shared) => {
-        if (!this.isOwnedLive(id, engine) || t.state === 'dropped') return;
+        if (!this.isOwnedLive(id, engine) || t.state === 'dropped') {
+          this.logger.warn('Dropping in-flight identity resolution for retired or dropped inbound turn', {
+            sessionId: id,
+            ...(a.id ? { messageId: a.id } : {}),
+            reason:
+              t.state === 'dropped'
+                ? 'turn_dropped'
+                : this.engines.isLive(id, engine)
+                  ? 'ownership_lost'
+                  : 'engine_retired',
+            action: 'inbound_identity_dropped',
+          });
+          return;
+        }
         if (shared && !needsRow) {
           t.entry = shared;
           if (shared.revoked) t.giveUp();
@@ -292,10 +329,26 @@ export class InboundTurnCoordinator {
           });
         }
       }
-      if (!this.isOwnedLive(id, engine)) return null;
+      if (!this.isOwnedLive(id, engine)) {
+        this.logger.warn('Dropping inbound hook chain for retired or unowned engine', {
+          sessionId: id,
+          ...(data.id ? { messageId: data.id } : {}),
+          reason: this.engines.isLive(id, engine) ? 'ownership_lost' : 'engine_retired',
+          action: 'inbound_hook_dropped',
+        });
+        return null;
+      }
       let result: Promise<InboundMessageData> | null = null;
       const preparing = this.changeInFlight(id, data.id, claimOf(data), (needsRow, pending) => {
-        if (!this.isOwnedLive(id, engine)) return;
+        if (!this.isOwnedLive(id, engine)) {
+          this.logger.warn('Dropping inbound hook preparation for retired or unowned engine', {
+            sessionId: id,
+            ...(data.id ? { messageId: data.id } : {}),
+            reason: this.engines.isLive(id, engine) ? 'ownership_lost' : 'engine_retired',
+            action: 'inbound_hook_prepare_dropped',
+          });
+          return;
+        }
         // A reused id from another identity keeps its own scalar changes, never the first delivery's.
         delivery.entry = pending && !needsRow ? pending : { ref: refOf(data) };
         arrive(delivery.entry, delivery);
@@ -320,15 +373,144 @@ export class InboundTurnCoordinator {
     if (!turn) return checked();
     return turn.hookGate.promise.then(async () => {
       await this.waitForInFlightChanges(id, messageData.id);
-      if (!this.isOwnedLive(id, engine)) return null;
+      if (!this.isOwnedLive(id, engine)) {
+        this.logger.warn('Dropping queued inbound hook chain for retired or unowned engine', {
+          sessionId: id,
+          ...(messageData.id ? { messageId: messageData.id } : {}),
+          reason: this.engines.isLive(id, engine) ? 'ownership_lost' : 'engine_retired',
+          action: 'inbound_hook_gate_dropped',
+        });
+        return null;
+      }
       return checked();
     });
   }
 
+  /** Track an accepted inbound commit or status ingest promise so stop/shutdown can drain it boundedly. */
+  trackCommit(sessionId: string, promise: Promise<unknown>): void {
+    let set = this.inFlightCommits.get(sessionId);
+    if (!set) this.inFlightCommits.set(sessionId, (set = new Set()));
+    const tracked = promise.then(
+      () => undefined,
+      () => undefined,
+    );
+    set.add(tracked);
+    void tracked.finally(() => {
+      set.delete(tracked);
+      if (set.size === 0 && this.inFlightCommits.get(sessionId) === set) {
+        this.inFlightCommits.delete(sessionId);
+      }
+    });
+  }
+
+  /** Wait up to `timeoutMs` for all in-flight inbound commits of `sessionId` to settle. */
+  drainSessionCommits(sessionId: string, timeoutMs: number): Promise<boolean> {
+    return this.drainCommits(() => [...(this.inFlightCommits.get(sessionId) ?? [])], timeoutMs, sessionId);
+  }
+
+  /** Wait up to `timeoutMs` for all in-flight inbound commits across all sessions to settle. */
+  drainAllCommits(timeoutMs: number): Promise<boolean> {
+    return this.drainCommits(() => {
+      const all: Promise<void>[] = [];
+      for (const set of this.inFlightCommits.values()) all.push(...set);
+      return all;
+    }, timeoutMs);
+  }
+
+  private async drainCommits(
+    getPending: () => Promise<void>[],
+    timeoutMs: number,
+    sessionId?: string,
+  ): Promise<boolean> {
+    let pending = getPending();
+    if (pending.length === 0) return true;
+    if (timeoutMs <= 0) {
+      this.logger.warn('Timed out draining in-flight inbound commits before engine retirement', {
+        ...(sessionId ? { sessionId } : {}),
+        pendingCount: pending.length,
+        timeoutMs,
+        action: 'inbound_drain_timeout',
+      });
+      return false;
+    }
+    const deadline = Date.now() + timeoutMs;
+    while (pending.length > 0) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        this.logger.warn('Timed out draining in-flight inbound commits before engine retirement', {
+          ...(sessionId ? { sessionId } : {}),
+          pendingCount: pending.length,
+          timeoutMs,
+          action: 'inbound_drain_timeout',
+        });
+        return false;
+      }
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const settled = await Promise.race([
+        Promise.allSettled(pending).then(() => true),
+        new Promise<boolean>(resolve => {
+          timer = setTimeout(() => resolve(false), remaining);
+        }),
+      ]);
+      if (timer) clearTimeout(timer);
+      if (!settled) {
+        this.logger.warn('Timed out draining in-flight inbound commits before engine retirement', {
+          ...(sessionId ? { sessionId } : {}),
+          pendingCount: getPending().length,
+          timeoutMs,
+          action: 'inbound_drain_timeout',
+        });
+        return false;
+      }
+      pending = getPending();
+    }
+    return true;
+  }
+
   /** Queue a message's commit on its chat, or hand it to the turn admitInbound already queued. */
   commitInTurn(id: string, message: IncomingMessage, turn: InboundTurn | undefined, job: () => Promise<void>): void {
-    if (turn) turn.emit(job);
-    else this.chatCommits.enqueue(this.chatCommitKey(id, message), job);
+    if (turn) {
+      if (turn.state !== 'pending') {
+        if (turn.state === 'dropped') {
+          this.logger.warn('Dropping inbound commit for an already-dropped turn', {
+            sessionId: id,
+            ...(message.id ? { messageId: message.id } : {}),
+            reason: 'turn_dropped',
+            action: 'inbound_commit_dropped',
+          });
+        }
+        return;
+      }
+      let resolveTracked!: () => void;
+      this.trackCommit(
+        id,
+        new Promise<void>(resolve => {
+          resolveTracked = resolve;
+        }),
+      );
+      turn.emit(async () => {
+        try {
+          await job();
+        } finally {
+          resolveTracked();
+        }
+      });
+      return;
+    }
+    let resolveTracked!: () => void;
+    this.trackCommit(
+      id,
+      new Promise<void>(resolve => {
+        resolveTracked = resolve;
+      }),
+    );
+    this.chatCommits.enqueue(this.chatCommitKey(id, message), async () => {
+      try {
+        await job();
+      } finally {
+        resolveTracked();
+      }
+    });
   }
 
   /** Record a message as not yet written; a re-fire of the same id keeps the changes recorded so far. */
@@ -413,7 +595,15 @@ export class InboundTurnCoordinator {
     const engine = this.engines.get(id);
     const pending = (changes.pending ?? Promise.resolve())
       .then(async () => {
-        if (this.engines.get(id) !== engine) return;
+        if (this.engines.get(id) !== engine) {
+          this.logger.warn('Dropping in-flight change lookup for retired engine', {
+            sessionId: id,
+            ...(messageId ? { messageId } : {}),
+            reason: 'engine_retired',
+            action: 'inbound_change_dropped',
+          });
+          return;
+        }
         const current = this.inboundInFlight.get(key);
         if (current?.changes !== changes || current.ref !== ref) return;
         const reason =
@@ -427,7 +617,17 @@ export class InboundTurnCoordinator {
         // A repeated delivery may replace the entry while the lookup awaits; only its shared identity
         // and change chain may inherit the result. A new engine must never inherit an old callback.
         const target = this.inboundInFlight.get(key);
-        if (this.engines.get(id) !== engine || target?.changes !== changes || target.ref !== ref) return;
+        if (this.engines.get(id) !== engine || target?.changes !== changes || target.ref !== ref) {
+          if (this.engines.get(id) !== engine) {
+            this.logger.warn('Dropping completed in-flight change lookup for retired engine', {
+              sessionId: id,
+              ...(messageId ? { messageId } : {}),
+              reason: 'engine_retired',
+              action: 'inbound_change_dropped',
+            });
+          }
+          return;
+        }
         ready(reason !== null, target);
       })
       .catch(err => {

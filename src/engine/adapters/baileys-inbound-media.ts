@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
 import type * as BaileysLib from '@whiskeysockets/baileys';
 import type { WAMessage } from '@whiskeysockets/baileys';
 import type { InboundTicket, IncomingMessage } from '../interfaces/whatsapp-engine.interface';
@@ -47,6 +48,90 @@ const BAILEYS_MEDIA_TYPES = new Set([
   'stickerMessage',
 ]);
 
+function unwrapMediaContent(
+  b: Pick<typeof BaileysLib, 'extractMessageContent' | 'getContentType'> &
+    Partial<Pick<typeof BaileysLib, 'normalizeMessageContent'>>,
+  message: WAMessage['message'],
+): { content: NonNullable<WAMessage['message']>; type: string; node: Record<string, unknown> } | undefined {
+  let content =
+    b.extractMessageContent(message) ?? b.normalizeMessageContent?.(message ?? undefined) ?? message ?? undefined;
+  let type = content ? b.getContentType(content) : undefined;
+  if (type === 'documentWithCaptionMessage') {
+    const inner = (content as { documentWithCaptionMessage?: { message?: WAMessage['message'] } })
+      .documentWithCaptionMessage?.message;
+    if (inner) {
+      content = b.extractMessageContent(inner) ?? b.normalizeMessageContent?.(inner ?? undefined) ?? inner ?? undefined;
+      type = content ? b.getContentType(content) : undefined;
+    }
+  }
+  if (!content || !type) return undefined;
+  const media = content[type];
+  if (!media || typeof media !== 'object') return undefined;
+  return { content, type, node: media as Record<string, unknown> };
+}
+
+function hasMediaKey(mediaKey: unknown): boolean {
+  if (!mediaKey) return false;
+  if (typeof mediaKey === 'string') return mediaKey.length > 0;
+  if (mediaKey instanceof Uint8Array || Buffer.isBuffer(mediaKey)) return mediaKey.byteLength > 0;
+  if (Array.isArray(mediaKey)) return mediaKey.length > 0;
+  return true;
+}
+
+function requireValidFileSha256(raw: unknown): Buffer {
+  if (Buffer.isBuffer(raw) && raw.byteLength === 32) return raw;
+  if (raw instanceof Uint8Array && raw.byteLength === 32) {
+    return Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
+  }
+  throw new Error('Channel media is missing a valid 32-byte fileSha256; refusing unverified plaintext');
+}
+
+function resolveChannelMediaUrl(
+  b: Pick<typeof BaileysLib, 'getUrlFromDirectPath' | 'isWhatsAppMediaHost'>,
+  node: Record<string, unknown>,
+): string {
+  const urlStr = typeof node.url === 'string' && node.url.length > 0 ? node.url : undefined;
+  const directPathStr = typeof node.directPath === 'string' && node.directPath.length > 0 ? node.directPath : undefined;
+  let trustedUrl: URL | undefined;
+  if (urlStr) {
+    try {
+      const parsed = new URL(urlStr);
+      if (
+        parsed.protocol === 'https:' &&
+        !parsed.port &&
+        !parsed.username &&
+        !parsed.password &&
+        b.isWhatsAppMediaHost(parsed.hostname)
+      ) {
+        trustedUrl = parsed;
+      }
+    } catch {
+      trustedUrl = undefined;
+    }
+  }
+  if (directPathStr) {
+    return b.getUrlFromDirectPath(directPathStr, trustedUrl?.host);
+  }
+  if (trustedUrl) {
+    return trustedUrl.toString();
+  }
+  throw new Error('Channel media address is missing or not a valid WhatsApp media host; not fetched');
+}
+
+function isKeylessChannelMedia(
+  b: Pick<typeof BaileysLib, 'extractMessageContent' | 'getContentType' | 'isJidNewsletter'> &
+    Partial<Pick<typeof BaileysLib, 'normalizeMessageContent'>>,
+  msg: WAMessage,
+): { type: string; node: Record<string, unknown> } | undefined {
+  if (!msg.key?.remoteJid || typeof b.isJidNewsletter !== 'function' || !b.isJidNewsletter(msg.key.remoteJid)) {
+    return undefined;
+  }
+  const extracted = unwrapMediaContent(b, msg.message);
+  if (!extracted || !BAILEYS_MEDIA_TYPES.has(extracted.type)) return undefined;
+  if (hasMediaKey(extracted.node.mediaKey)) return undefined;
+  return { type: extracted.type, node: extracted.node };
+}
+
 /**
  * Whether the media node Baileys' downloadMediaMessage would fetch is served from WhatsApp's media
  * hosts. The address comes from the message as the sender composed it (`url`, or
@@ -59,18 +144,21 @@ export function isWhatsAppMediaSource(
   b: Pick<typeof BaileysLib, 'extractMessageContent' | 'getContentType'>,
   message: WAMessage['message'],
 ): boolean {
-  const content = b.extractMessageContent(message);
-  const type = content ? b.getContentType(content) : undefined;
-  const media: unknown = type ? content?.[type] : undefined;
+  const unwrapped = unwrapMediaContent(b, message);
   // Baileys refuses a node like this itself, before any fetch.
-  if (!media || typeof media !== 'object') return true;
+  if (!unwrapped) return true;
+  const media = unwrapped.node;
   const node = media as { url?: string | null; directPath?: string | null; thumbnailDirectPath?: string | null };
   const thumbnailOnly = 'thumbnailDirectPath' in media && !('url' in media);
   const url = thumbnailOnly ? undefined : node.url;
   const directPath = thumbnailOnly ? node.thumbnailDirectPath : node.directPath;
   let host = 'mmg.whatsapp.net';
   try {
-    if (url) host = new URL(url).host;
+    if (url) {
+      const parsedUrl = new URL(url);
+      if (parsedUrl.username || parsedUrl.password) return false;
+      host = parsedUrl.host;
+    }
   } catch {
     // Baileys falls back to its default host for an unparsable url.
   }
@@ -81,6 +169,8 @@ export function isWhatsAppMediaSource(
     return (
       parsed.protocol === 'https:' &&
       parsed.port === '' &&
+      !parsed.username &&
+      !parsed.password &&
       (parsed.hostname === 'whatsapp.net' || parsed.hostname.endsWith('.whatsapp.net'))
     );
   } catch {
@@ -107,13 +197,14 @@ function isBaileysMediaType(contentType: string | undefined): boolean {
 
 /** The media sub-message of normalized content: its mimetype and declared size. */
 function mediaSubMessage(normalized: NonNullable<WAMessage['message']>) {
+  const inner = normalized.documentWithCaptionMessage?.message ?? normalized;
   return (
-    normalized.imageMessage ??
-    normalized.videoMessage ??
-    normalized.ptvMessage ??
-    normalized.audioMessage ??
-    normalized.documentMessage ??
-    normalized.stickerMessage
+    inner.imageMessage ??
+    inner.videoMessage ??
+    inner.ptvMessage ??
+    inner.audioMessage ??
+    inner.documentMessage ??
+    inner.stickerMessage
   );
 }
 
@@ -273,51 +364,73 @@ export class BaileysInboundMedia {
       // from the nested `options`; a top-level one is ignored. Read after the socket: once the session
       // is torn down getSocket() throws, and a dispatcher built then would never be closed.
       const dispatcher = this.host.getFetchDispatcher();
-      const requestReupload = async (m: WAMessage): Promise<WAMessage> => {
-        if (abort.signal.aborted) {
-          throw abortReason();
-        }
-        let onAbort: (() => void) | undefined;
-        const unanswered = this.unansweredReuploads.get(sock) ?? 0;
-        if (unanswered >= MAX_UNANSWERED_REUPLOADS) {
-          throw new Error('Too many media re-uploads are unanswered on this connection; not asking again');
-        }
-        this.unansweredReuploads.set(sock, unanswered + 1);
-        const reupload = (async () => sock.updateMediaMessage(m))();
-        // Counted until the library gives the request up, whenever that is. Handled here, so a late rejection
-        // after abort never goes unhandled.
-        const answered = (): void => {
-          this.unansweredReuploads.set(sock, (this.unansweredReuploads.get(sock) ?? 1) - 1);
-        };
-        void reupload.then(answered, answered);
-        const updated = await new Promise<WAMessage>((resolve, reject) => {
-          onAbort = () => reject(abortReason());
-          abort.signal.addEventListener('abort', onAbort, { once: true });
-          reupload.then(resolve, reject);
-        }).finally(() => {
-          if (onAbort) abort.signal.removeEventListener('abort', onAbort);
-        });
-        if (abort.signal.aborted) {
-          throw abortReason();
-        }
-        return assertWhatsAppSource(updated);
-      };
-      // One request per download, whether Baileys makes it or the expired-address retry below does.
-      let reuploaded: Promise<WAMessage> | undefined;
-      const reuploadRequest = (m: WAMessage): Promise<WAMessage> => (reuploaded ??= requestReupload(m));
-      const fetchStream = async (m: WAMessage) =>
-        (await b.downloadMediaMessage(
-          m,
-          'stream',
-          { options: { ...(dispatcher ? { dispatcher } : {}), signal: abort.signal } },
-          { logger: createSilentLogger(), reuploadRequest },
-        )) as AsyncIterable<Buffer> & { destroy?: () => void };
+      const channelPlaintext = isKeylessChannelMedia(b, msg);
+      let expectedSha256: Buffer | undefined;
       try {
-        // Fallback retry if downloadMediaMessage rejected with 404/410 without invoking reuploadRequest.
-        stream = await fetchStream(msg).catch(async (error: unknown) => {
-          if (reuploaded || !isExpiredMediaAddress(error)) throw error;
-          return fetchStream(await reuploadRequest(msg));
-        });
+        if (channelPlaintext) {
+          expectedSha256 = requireValidFileSha256(channelPlaintext.node.fileSha256);
+          const downloadUrl = resolveChannelMediaUrl(b, channelPlaintext.node);
+          const initialHost = new URL(downloadUrl).host;
+          const isAllowedRedirect = (next: URL): boolean =>
+            next.protocol === 'https:' &&
+            !next.username &&
+            !next.password &&
+            !next.port &&
+            (next.host === initialHost || b.isWhatsAppMediaHost(next.hostname));
+          const httpOpts = {
+            ...(dispatcher ? { dispatcher } : {}),
+            signal: abort.signal,
+            isAllowedRedirect,
+          } as Parameters<typeof b.getHttpStream>[1];
+          stream = (await b.getHttpStream(downloadUrl, httpOpts)) as AsyncIterable<Buffer> & {
+            destroy?: () => void;
+          };
+        } else {
+          const requestReupload = async (m: WAMessage): Promise<WAMessage> => {
+            if (abort.signal.aborted) {
+              throw abortReason();
+            }
+            let onAbort: (() => void) | undefined;
+            const unanswered = this.unansweredReuploads.get(sock) ?? 0;
+            if (unanswered >= MAX_UNANSWERED_REUPLOADS) {
+              throw new Error('Too many media re-uploads are unanswered on this connection; not asking again');
+            }
+            this.unansweredReuploads.set(sock, unanswered + 1);
+            const reupload = (async () => sock.updateMediaMessage(m))();
+            // Counted until the library gives the request up, whenever that is. Handled here, so a late rejection
+            // after abort never goes unhandled.
+            const answered = (): void => {
+              this.unansweredReuploads.set(sock, (this.unansweredReuploads.get(sock) ?? 1) - 1);
+            };
+            void reupload.then(answered, answered);
+            const updated = await new Promise<WAMessage>((resolve, reject) => {
+              onAbort = () => reject(abortReason());
+              abort.signal.addEventListener('abort', onAbort, { once: true });
+              reupload.then(resolve, reject);
+            }).finally(() => {
+              if (onAbort) abort.signal.removeEventListener('abort', onAbort);
+            });
+            if (abort.signal.aborted) {
+              throw abortReason();
+            }
+            return assertWhatsAppSource(updated);
+          };
+          // One request per download, whether Baileys makes it or the expired-address retry below does.
+          let reuploaded: Promise<WAMessage> | undefined;
+          const reuploadRequest = (m: WAMessage): Promise<WAMessage> => (reuploaded ??= requestReupload(m));
+          const fetchStream = async (m: WAMessage) =>
+            (await b.downloadMediaMessage(
+              m,
+              'stream',
+              { options: { ...(dispatcher ? { dispatcher } : {}), signal: abort.signal } },
+              { logger: createSilentLogger(), reuploadRequest },
+            )) as AsyncIterable<Buffer> & { destroy?: () => void };
+          // Fallback retry if downloadMediaMessage rejected with 404/410 without invoking reuploadRequest.
+          stream = await fetchStream(msg).catch(async (error: unknown) => {
+            if (reuploaded || !isExpiredMediaAddress(error)) throw error;
+            return fetchStream(await reuploadRequest(msg));
+          });
+        }
         if (timedOut || abort.signal.aborted) {
           stream.destroy?.();
           return Buffer.alloc(0);
@@ -325,6 +438,7 @@ export class BaileysInboundMedia {
 
         const chunks: Buffer[] = [];
         let total = 0;
+        const sha256 = expectedSha256 ? createHash('sha256') : undefined;
         for await (const chunk of stream) {
           if (timedOut || abort.signal.aborted) {
             break;
@@ -335,7 +449,18 @@ export class BaileysInboundMedia {
             stream.destroy?.();
             return { overflowBytes: total };
           }
+          sha256?.update(chunk);
           chunks.push(chunk);
+        }
+        if (timedOut || abort.signal.aborted) {
+          stream.destroy?.();
+          return Buffer.alloc(0);
+        }
+        if (expectedSha256 && sha256) {
+          const actualSha256 = sha256.digest();
+          if (!timingSafeEqual(actualSha256, expectedSha256)) {
+            throw new Error('Channel media fileSha256 mismatch; refusing unverified plaintext');
+          }
         }
         return Buffer.concat(chunks);
       } finally {
@@ -396,7 +521,10 @@ export class BaileysInboundMedia {
       const subMessage = mediaSubMessage(normalizedContent);
       return {
         mimetype: subMessage?.mimetype ?? '',
-        filename: normalizedContent.documentMessage?.fileName ?? undefined,
+        filename:
+          normalizedContent.documentMessage?.fileName ??
+          normalizedContent.documentWithCaptionMessage?.message?.documentMessage?.fileName ??
+          undefined,
         omitted: true,
         sizeBytes: coerceDeclaredSize(subMessage?.fileLength),
       };
@@ -407,7 +535,10 @@ export class BaileysInboundMedia {
     const normalizedContent = b.normalizeMessageContent(content) ?? content;
     const subMessage = mediaSubMessage(normalizedContent);
     const mimetype = subMessage?.mimetype ?? '';
-    const filename = normalizedContent.documentMessage?.fileName ?? undefined;
+    const filename =
+      normalizedContent.documentMessage?.fileName ??
+      normalizedContent.documentWithCaptionMessage?.message?.documentMessage?.fileName ??
+      undefined;
     const maxBytes = inboundMediaMaxBytes();
     const declared = coerceDeclaredSize(subMessage?.fileLength);
 

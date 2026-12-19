@@ -683,7 +683,7 @@ function ChatComposer({
       ) {
         setAttachment({
           ...currentAttachment,
-          givenBack: true,
+          givenBack: uncertain ? true : undefined,
           retry: shouldRetainRetryKey(err)
             ? {
                 text: !attachmentIsAudio && !textToSend ? '' : messageInput,
