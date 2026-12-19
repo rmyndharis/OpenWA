@@ -245,10 +245,9 @@ export class BaileysEvents {
         });
         continue;
       }
-      // Throttle through the limiter so a burst of media messages can't run unbounded parallel
-      // downloads (each a full decrypted buffer in heap). Ordering stays correct because the message
-      // store keeps the newest by timestamp. The catch below is a safety net for a closed or bounded
-      // limiter so the message is still emitted rather than lost to an unhandled rejection.
+      // Media download concurrency is bounded inside BaileysInboundMedia.resolveInboundMedia so
+      // non-media messages (text, edits, revokes, reactions) are never head-of-line blocked behind
+      // slow downloads. The catch below is a safety net so unexpected errors still emit without media.
       const generation = this.guard.getStoredWriteGeneration();
       const clears = this.host.accountClears?.();
       const out: InboundOutcome = {};
@@ -256,21 +255,18 @@ export class BaileysEvents {
       // Where the session holds a message until its row is written (PostgreSQL), admit it now, in
       // arrival order: its chat's order, and a slot of the session's room when it downloads media.
       const ticket = this.admitInbound(msg);
-      const processed = this.host.inboundLimiter
-        .run(yieldSlot => this.processInboundMessage(msg, { generation, order, ticket, yieldSlot, clears, out }))
-        .catch((error: unknown) => {
+      const processed = this.processInboundMessage(msg, { generation, order, ticket, clears, out }).catch(
+        (error: unknown) => {
           if (generation !== this.guard.getStoredWriteGeneration()) {
             return keepCutFor(this.host, msg, { clears });
           }
-          const closed = error instanceof Error && error.message.startsWith('ConcurrencyLimiter closed');
-          this.host.logger.warn(
-            closed
-              ? 'Inbound media limiter closed during teardown; emitting message without media'
-              : 'Inbound media download failed; emitting message without media',
-            { msgId: msg.key?.id ?? 'unknown', ...(closed ? {} : { error: String(error) }) },
-          );
+          this.host.logger.warn('Inbound message processing failed; emitting message without media', {
+            msgId: msg.key?.id ?? 'unknown',
+            error: String(error),
+          });
           return this.processInboundMessage(msg, { generation, order, skipMedia: true, ticket, clears, out });
-        });
+        },
+      );
       // The room stays held until the processing settles too, and a message never emitted drops its turn.
       ticket?.holdUntil(processed);
       void processed.finally(() => ticket?.drop());

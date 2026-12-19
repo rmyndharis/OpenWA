@@ -149,6 +149,10 @@ export interface LidMappingStore {
   findPhoneForLid?(jid: string): Promise<string | null>;
   /** The lids the table maps to these phone digits, read from the database. */
   findLidsForPhone?(phone: string): Promise<string[]>;
+  /** Batched forward lookup: bare lid user-parts -> phone digits (or null). */
+  phonesForLidsPersisted?(lids: string[]): Promise<Record<string, string | null>>;
+  /** Batched reverse lookup: phone digits -> bare lid user-parts. */
+  lidsForPhonesPersisted?(phones: string[]): Promise<Record<string, string[]>>;
   /**
    * Write-through: update the cache + persist. A phone is last-write-wins. A session reporting the phone
    * this node already holds takes the row, unless this node already counted a report of it from that

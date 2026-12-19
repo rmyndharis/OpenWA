@@ -3494,3 +3494,93 @@ describe('BaileysSessionStore.toEngineJid', () => {
     expect(new BaileysSessionStore().toEngineJid(jid)).toBe(engine);
   });
 });
+
+describe('BaileysSessionStore LID persistence deduplication and batching', () => {
+  beforeEach(() => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] }).setSystemTime(1_700_000_000_000);
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('deduplicates repeated persistLidMapping writes within 5 minutes and clears on dropReadEchoes or phone change', async () => {
+    const remember = jest.fn().mockResolvedValue(true);
+    const lidStore = {
+      getCached: () => undefined,
+      resolveLid: () => null,
+      lidsForPhone: () => [],
+      remember,
+    };
+    const store = new BaileysSessionStore(lidStore, 'sess-1');
+
+    store.addLidMappings([{ lid: '111@lid', pn: '628111@s.whatsapp.net' }]);
+    store.addLidMappings([{ lid: '111@lid', pn: '628111@s.whatsapp.net' }]);
+    expect(remember).toHaveBeenCalledTimes(1);
+
+    // Past the 5-minute TTL, it re-persists.
+    jest.advanceTimersByTime(5 * 60_000);
+    store.addLidMappings([{ lid: '111@lid', pn: '628111@s.whatsapp.net' }]);
+    expect(remember).toHaveBeenCalledTimes(2);
+
+    // A changed phone bypasses the TTL immediately.
+    store.addLidMappings([{ lid: '111@lid', pn: '628222@s.whatsapp.net' }]);
+    expect(remember).toHaveBeenCalledTimes(3);
+
+    // Socket reset/disconnect via dropReadEchoes clears the cache.
+    store.dropReadEchoes();
+    store.addLidMappings([{ lid: '111@lid', pn: '628222@s.whatsapp.net' }]);
+    expect(remember).toHaveBeenCalledTimes(4);
+
+    // A failed remember() evicts the cache entry so the next message retries.
+    remember.mockResolvedValueOnce(false);
+    store.addLidMappings([{ lid: '222@lid', pn: '628333@s.whatsapp.net' }]);
+    await Promise.resolve();
+    await Promise.resolve();
+    store.addLidMappings([{ lid: '222@lid', pn: '628333@s.whatsapp.net' }]);
+    expect(remember).toHaveBeenCalledTimes(6);
+  });
+
+  it('uses phonesForLidsPersisted and lidsForPhonesPersisted in markDeleted instead of N+1 queries', async () => {
+    const phonesForLidsPersisted = jest.fn().mockResolvedValue({ '111': '628111', '222': '628222' });
+    const lidsForPhonesPersisted = jest.fn().mockResolvedValue({ '628333': ['333'] });
+    const findPhoneForLid = jest.fn();
+    const findLidsForPhone = jest.fn();
+    const chatStateStore = {
+      get: () => undefined,
+      persist: jest.fn().mockResolvedValue(undefined),
+      fold: jest.fn().mockResolvedValue(undefined),
+      forget: jest.fn().mockResolvedValue(undefined),
+      clearSession: jest.fn().mockResolvedValue(undefined),
+    };
+    const store = new BaileysSessionStore(
+      {
+        getCached: () => undefined,
+        resolveLid: () => null,
+        lidsForPhone: () => [],
+        findPhoneForLid,
+        findLidsForPhone,
+        phonesForLidsPersisted,
+        lidsForPhonesPersisted,
+        remember: jest.fn().mockResolvedValue(true),
+      },
+      'sess-1',
+      chatStateStore as never,
+    );
+
+    store.removeChats(['111@lid', '222@lid', '628333@s.whatsapp.net']);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    await new Promise<void>(resolve => setImmediate(resolve));
+
+    expect(phonesForLidsPersisted).toHaveBeenCalledTimes(1);
+    expect(phonesForLidsPersisted).toHaveBeenCalledWith(['111', '222']);
+    expect(lidsForPhonesPersisted).toHaveBeenCalledTimes(1);
+    expect(lidsForPhonesPersisted).toHaveBeenCalledWith(['628333']);
+    expect(findPhoneForLid).not.toHaveBeenCalled();
+    expect(findLidsForPhone).not.toHaveBeenCalled();
+    expect(chatStateStore.forget).toHaveBeenCalledWith(
+      'sess-1',
+      expect.arrayContaining(['628111@s.whatsapp.net', '628222@s.whatsapp.net', '333@lid']),
+    );
+  });
+});

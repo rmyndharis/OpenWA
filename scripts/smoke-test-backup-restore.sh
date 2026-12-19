@@ -4258,5 +4258,28 @@ if [ "$(resolve_bi "$BI/r12" SESSION_DATA_PATH ./data/sessions)" != "./data/sess
 fi
 pass "(bi) padded SESSION_DATA_PATH and BAILEYS_AUTH_DIR across backup, restore, and R11/R12 recovery"
 
+# ---------------------------------------------------------------------------
+# (bj) When TMPDIR is unset, backup.sh defaults its staging directory to BACKUP_DIR
+# rather than /tmp and leaves zero openwa-stage.* directories behind.
+# ---------------------------------------------------------------------------
+BJ="$WORK/bj"
+mkdir -p "$BJ/data" "$BJ/out"
+make_fixture "$BJ/data/main.sqlite" "bj-main"
+make_fixture "$BJ/data/openwa.sqlite" "bj-data"
+STRAY_TMP_BEFORE="$(ls -1d /tmp/openwa-stage.* 2>/dev/null || true)"
+(cd "$BJ" && env -u TMPDIR BACKUP_DIR="$BJ/out" "$BACKUP" >/dev/null 2>&1)
+STRAY_TMP_AFTER="$(ls -1d /tmp/openwa-stage.* 2>/dev/null || true)"
+if [ "$STRAY_TMP_BEFORE" != "$STRAY_TMP_AFTER" ]; then
+  fail "(bj) backup.sh with unset TMPDIR touched /tmp staging directories"
+fi
+if ls -d "$BJ/out"/openwa-stage.* >/dev/null 2>&1; then
+  fail "(bj) backup.sh left openwa-stage.* directory in BACKUP_DIR after completion"
+fi
+ARCHIVE_BJ="$(ls "$BJ"/out/openwa-backup-*.tar.gz)"
+if [ ! -f "$ARCHIVE_BJ" ]; then
+  fail "(bj) backup.sh with unset TMPDIR did not produce an archive in BACKUP_DIR"
+fi
+pass "(bj) backup.sh defaults staging to BACKUP_DIR when TMPDIR is unset and cleans up"
+
 echo ""
 echo "All smoke tests passed!"

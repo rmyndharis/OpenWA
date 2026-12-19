@@ -1275,3 +1275,71 @@ describe('engine library smoke export list', () => {
     expect(used.filter(name => name !== 'default' && !new RegExp(`\\b${name}\\b`).test(code))).toEqual([]);
   });
 });
+
+describe('BaileysAuthStore bounded key I/O concurrency', () => {
+  let dir: string;
+  let lib: BaileysAuthLib;
+
+  beforeEach(() => {
+    dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'baileys-auth-batch-')), 'session');
+    lib = {
+      initAuthCreds: jest.fn(() => ({ fresh: true })),
+      BufferJSON,
+      proto: { Message: { AppStateSyncKeyData: { fromObject: (o: object) => o } } },
+    } as never;
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    fs.rmSync(path.dirname(dir), { recursive: true, force: true });
+  });
+
+  it('caps concurrent file operations across large keys.set and keys.get batches', async () => {
+    const { state } = await useAtomicMultiFileAuthState(dir, lib, { warn: jest.fn(), error: jest.fn() });
+    const realOpen = fs.promises.open.bind(fs.promises);
+    const realReadFile = fs.promises.readFile.bind(fs.promises);
+    let activeOpens = 0;
+    let peakOpens = 0;
+    let activeReads = 0;
+    let peakReads = 0;
+
+    const openSpy = jest.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+      activeOpens++;
+      peakOpens = Math.max(peakOpens, activeOpens);
+      try {
+        return await realOpen(...args);
+      } finally {
+        activeOpens--;
+      }
+    });
+    const readSpy = jest.spyOn(fs.promises, 'readFile').mockImplementation(async (...args) => {
+      activeReads++;
+      peakReads = Math.max(peakReads, activeReads);
+      await new Promise(resolve => setImmediate(resolve));
+      try {
+        return await realReadFile(...args);
+      } finally {
+        activeReads--;
+      }
+    });
+
+    try {
+      const preKeys: Record<string, { id: number }> = {};
+      const ids: string[] = [];
+      for (let i = 0; i < 80; i++) {
+        const id = `k${i}`;
+        ids.push(id);
+        preKeys[id] = { id: i };
+      }
+      await state.keys.set({ 'pre-key': preKeys } as never);
+      const got = await state.keys.get('pre-key', ids);
+      expect(Object.keys(got)).toHaveLength(80);
+      expect(got.k79).toEqual({ id: 79 });
+      expect(peakOpens).toBeLessThanOrEqual(32);
+      expect(peakReads).toBeLessThanOrEqual(32);
+    } finally {
+      openSpy.mockRestore();
+      readSpy.mockRestore();
+    }
+  });
+});

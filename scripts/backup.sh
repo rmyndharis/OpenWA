@@ -159,11 +159,11 @@ if ! mkdir -p "$BACKUP_DIR" 2>/dev/null || [ ! -w "$BACKUP_DIR" ]; then
   exit 1
 fi
 
-# The staging copy goes to TMPDIR. Under docker compose that is a tmpfs charged to the container's
-# memory limit, and the Helm chart caps its /tmp emptyDir (the kubelet evicts the pod past it), so an
-# in-container run points TMPDIR at the data volume (docs/11); staging the data in the tmpfs gets the
-# running gateway OOM-killed once the data outgrows its headroom.
-STAGE="$(mktemp -d)"
+# Stage inside TMPDIR if the operator set one; otherwise default to BACKUP_DIR (already verified
+# writable above) so an unconfigured container run never spills a full dataset into /tmp (tmpfs in
+# docker compose or capped emptyDir in Kubernetes) and OOM-kills/evicts the running gateway.
+STAGE_ROOT="${TMPDIR:-$BACKUP_DIR}"
+STAGE="$(mktemp -d "${STAGE_ROOT%/}/openwa-stage.XXXXXX")"
 # The archive is written under a name no restore, listing or retention glob matches and renamed once the
 # min-content check passes: a tar that fails part way (the volume fills) must not leave a truncated
 # archive that reads as the newest backup.

@@ -1210,6 +1210,11 @@ export class PluginWorkerHost {
         waiting.bytes -= bytes;
         // The room this makes goes to those waiting for it, oldest first, each one that fits.
         waiting.roomWaiters = waiting.roomWaiters.filter(waiter => !waiter.letIn());
+        if (this.dead || this.terminated) {
+          payload = undefined;
+          endTurn();
+          return Promise.resolve({ continue: true, error: 'plugin worker is no longer running' });
+        }
         // A Buffer in a payload comes back as a view over the whole serialized copy (no emitter sends one today).
         const copy = deserialize(payload!) as Pick<HookDispatchOptions, 'data' | 'config'>;
         payload = undefined; // posted from here on: the copy is not kept either

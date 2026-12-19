@@ -406,41 +406,79 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
   /** Why the last probe failed. The fallback warning names it: a store refusing the create is not an outage. */
   private lastS3Error = '';
   private s3CheckInFlight: Promise<void> | null = null;
+  private lastS3LiveCheck = 0;
+  private lastS3LiveHealthy = true;
+  private s3LiveCheckInFlight: Promise<boolean> | null = null;
 
   /**
-   * Re-probe S3/MinIO reachability when it's currently marked unavailable — e.g. a bundled MinIO that
-   * came up AFTER the app booted (the init HeadBucket raced and latched false). Throttled (10s) and
-   * in-flight-deduped so the status endpoint and the periodic re-probe can call it cheaply. Once
-   * available it stays available (no need to re-probe a healthy backend here).
+   * Re-probe S3/MinIO reachability for status/readiness callers and boot-time recovery.
+   *
+   * While `s3Available` is false, probes `ensureS3Bucket()` (throttled 10s, deduped) and flips the
+   * one-way `s3Available` write latch to true once the bucket becomes reachable.
+   *
+   * Once `s3Available` is true, the write latch stays permanently true (so runtime outages never fall
+   * back to local disk and cause multi-pod media split-brain), while this method still runs a
+   * separate throttled (10s) live `HeadBucket` probe so `/api/infra/status` and
+   * `assertStorageBackendReady()` report current bucket reachability truthfully.
    */
   async refreshS3Availability(): Promise<boolean> {
-    if (this.storageType !== 's3' || !this.s3Client || this.s3Available) return this.s3Available;
-    if (this.s3CheckInFlight) {
+    if (this.storageType !== 's3' || !this.s3Client) return false;
+    if (this.s3InitPromise) await this.s3InitPromise;
+    if (!this.s3Available) {
+      if (this.s3CheckInFlight) {
+        await this.s3CheckInFlight;
+        return this.s3Available;
+      }
+      const now = Date.now();
+      if (now - this.lastS3Check < 10_000) return this.s3Available;
+      this.lastS3Check = now;
+      this.s3CheckInFlight = (async () => {
+        try {
+          await this.ensureS3Bucket();
+          this.s3Available = true;
+          this.lastS3LiveHealthy = true;
+          this.lastS3LiveCheck = Date.now();
+          this.mayHaveLocalFallback = true;
+          this.logger.warn(
+            `S3 bucket '${this.s3Bucket}' recovered: media storage is back on S3; syncing any files ` +
+              `written to local fallback dir '${this.localPath}' during the outage.`,
+          );
+          this.scheduleLocalFallbackSync();
+        } catch (error: unknown) {
+          // still unavailable: leave s3Available false; a later poll retries after the throttle window
+          this.lastS3Error = String(error);
+        } finally {
+          this.s3CheckInFlight = null;
+        }
+      })();
       await this.s3CheckInFlight;
       return this.s3Available;
     }
+
+    if (this.s3LiveCheckInFlight) {
+      return this.s3LiveCheckInFlight;
+    }
     const now = Date.now();
-    if (now - this.lastS3Check < 10_000) return this.s3Available;
-    this.lastS3Check = now;
-    this.s3CheckInFlight = (async () => {
+    if (now - this.lastS3LiveCheck < 10_000) {
+      return this.lastS3LiveHealthy;
+    }
+    this.lastS3LiveCheck = now;
+    this.s3LiveCheckInFlight = (async () => {
       try {
-        await this.ensureS3Bucket();
-        this.s3Available = true;
-        this.mayHaveLocalFallback = true;
-        this.logger.warn(
-          `S3 bucket '${this.s3Bucket}' recovered: media storage is back on S3; syncing any files ` +
-            `written to local fallback dir '${this.localPath}' during the outage.`,
-        );
-        this.scheduleLocalFallbackSync();
+        await this.s3Client!.send(new HeadBucketCommand({ Bucket: this.s3Bucket }), {
+          abortSignal: AbortSignal.timeout(S3_PROBE_TIMEOUT_MS),
+        });
+        this.lastS3LiveHealthy = true;
+        return true;
       } catch (error: unknown) {
-        // still unavailable: leave s3Available false; a later poll retries after the throttle window
+        this.lastS3LiveHealthy = false;
         this.lastS3Error = String(error);
+        return false;
       } finally {
-        this.s3CheckInFlight = null;
+        this.s3LiveCheckInFlight = null;
       }
     })();
-    await this.s3CheckInFlight;
-    return this.s3Available;
+    return this.s3LiveCheckInFlight;
   }
 
   /**
@@ -670,9 +708,13 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
   // Export/Import - tar.gz streams (implemented in storage-transfer.ts)
   // ============================================================================
 
+  getTransferTmpRoot(): string {
+    return path.join(path.dirname(path.resolve(this.localPath)), '.openwa-transfer-tmp');
+  }
+
   createExportStream(): Promise<PassThrough> {
     // The whole store is enumerated (iterateFiles): an export exists to be complete, and a short one
-    // would leave media behind on the old backend silently after the documented local→S3 migration
+    // would leave media behind on the old backend silently after the documented local->S3 migration
     // (export, repoint STORAGE_TYPE, import).
     // A listed key openFile would refuse (an S3 object named `..`, or one sitting exactly at the key
     // root) is left out here: the export fails on any open error other than a missing object, and a
@@ -683,6 +725,7 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
       () => this.listExportableFiles(),
       filePath => this.openStoredFile(filePath, this.s3Client),
       this.logger,
+      { tmpRoot: this.getTransferTmpRoot() },
     );
   }
 
@@ -712,6 +755,7 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
   importFromStream(inputStream: Readable): Promise<{ imported: number; failed: number }> {
     return importFromStream(inputStream, (filePath, data) => this.putFile(filePath, data), this.logger, {
       putStream: (filePath, stream, sizeBytes) => this.putStream(filePath, stream, sizeBytes),
+      tmpRoot: this.getTransferTmpRoot(),
     });
   }
 

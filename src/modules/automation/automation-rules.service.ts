@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, NotFoundException, Optional } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -8,7 +8,13 @@ import { EngineRegistry } from '../../engine/engine-registry.service';
 import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.service';
 import { chatKind, parseWaId, toNeutralJid } from '../../engine/identity/wa-id';
 import { evaluateFilters, prepareFilterLidResolver } from '../webhook/filters/filter-evaluator';
-import { PLUGIN_MESSAGE_PORT, type PluginMessagePort } from '../../core/plugins/plugin-host-ports';
+import {
+  PLUGIN_CONVERSATION_MAPPING_PORT,
+  PLUGIN_MESSAGE_PORT,
+  type PluginConversationMappingPort,
+  type PluginMessagePort,
+} from '../../core/plugins/plugin-host-ports';
+import { PluginLoaderService } from '../../core/plugins/plugin-loader.service';
 import { AutomationRule } from './entities/automation-rule.entity';
 import { Session } from '../session/entities/session.entity';
 import {
@@ -106,6 +112,11 @@ export class AutomationRulesService {
     private readonly configService?: ConfigService,
     @Optional()
     private readonly engines?: EngineRegistry,
+    @Optional()
+    @Inject(PLUGIN_CONVERSATION_MAPPING_PORT)
+    private readonly conversationMappingPort?: PluginConversationMappingPort,
+    @Optional()
+    private readonly pluginLoader?: PluginLoaderService,
   ) {
     if (typeof this.engines?.onRetire === 'function') {
       this.engines.onRetire(id => {
@@ -348,6 +359,8 @@ export class AutomationRulesService {
       const cooldownChatId = rule.cooldownSeconds ? await this.canonicalCooldownChatId(chatId, resolveLid) : chatId;
       if (token.invalidated) return;
       if (this.inCooldown(sessionId, rule, cooldownChatId)) return;
+      if (await this.isChatHandedOver(sessionId, chatId)) return;
+      if (token.invalidated) return;
       // Enter the cooldown BEFORE the send: a burst of matching messages must collapse to one reply
       // even while the first send is still in flight.
       this.enterCooldown(sessionId, rule, cooldownChatId);
@@ -371,6 +384,58 @@ export class AutomationRulesService {
         chatId,
         error: error instanceof Error ? error.message : String(error),
       });
+    }
+  }
+
+  private resolveConversationMappingPort(): PluginConversationMappingPort | undefined {
+    if (typeof this.conversationMappingPort?.findHandoverForChat === 'function') {
+      return this.conversationMappingPort;
+    }
+    if (!this.moduleRef) return undefined;
+    try {
+      const resolved = this.moduleRef.get<typeof PLUGIN_CONVERSATION_MAPPING_PORT, PluginConversationMappingPort>(
+        PLUGIN_CONVERSATION_MAPPING_PORT,
+        { strict: false },
+      );
+      return typeof resolved?.findHandoverForChat === 'function' ? resolved : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private resolvePluginLoader(): PluginLoaderService | undefined {
+    if (
+      typeof this.pluginLoader?.getPlugin === 'function' ||
+      typeof this.pluginLoader?.getRegistryEntry === 'function'
+    ) {
+      return this.pluginLoader;
+    }
+    if (!this.moduleRef) return undefined;
+    try {
+      const resolved = this.moduleRef.get(PluginLoaderService, { strict: false });
+      return typeof resolved?.getPlugin === 'function' || typeof resolved?.getRegistryEntry === 'function'
+        ? resolved
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async isChatHandedOver(sessionId: string, chatId: string): Promise<boolean> {
+    const port = this.resolveConversationMappingPort();
+    if (!port) return false;
+    const loader = this.resolvePluginLoader();
+    const isHolderInstalled = loader
+      ? (holder: string) => Boolean(loader.getPlugin?.(holder) || loader.getRegistryEntry?.(holder))
+      : undefined;
+    try {
+      const handover = await port.findHandoverForChat(sessionId, chatId, isHolderInstalled);
+      return handover !== null && handover.handoverState !== 'bot';
+    } catch (error) {
+      this.logger.warn(
+        `Handover gate lookup failed for automation rule session=${sessionId} chat=${chatId}; evaluating normally: ${(error as Error).message}`,
+      );
+      return false;
     }
   }
 

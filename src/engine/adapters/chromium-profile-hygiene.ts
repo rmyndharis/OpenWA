@@ -35,10 +35,16 @@ const HYGIENE_DEADLINE_MS = 5_000;
  * the unknown flag; it is purely a `ps` label). Best-effort: never throws — a `ps` failure only
  * logs at debug, so the sweep can never block an engine start.
  */
+function extractUserDataDir(args: string): string | undefined {
+  const match = /(?:^|\s)--user-data-dir=(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(args);
+  return match ? (match[1] ?? match[2] ?? match[3]) : undefined;
+}
+
 export async function killOrphanedChromiumProcesses(
   sessionId: string,
   logger: HygieneLogger,
   deadlineMs = HYGIENE_DEADLINE_MS,
+  sessionDataPath?: string,
 ): Promise<void> {
   if (process.platform !== 'darwin' && process.platform !== 'linux') {
     logger.debug(`Skipping orphaned Chromium sweep: unsupported platform ${process.platform}`);
@@ -74,6 +80,9 @@ export async function killOrphanedChromiumProcesses(
     // Token-exact marker match: the marker is a single argv token, so it must appear delimited by
     // whitespace or string boundaries. A plain substring test would let restarting session
     // `sales` SIGKILL the LIVE browser of sibling `sales2` (their markers share a prefix).
+    const resolvedDataPath = sessionDataPath?.trim() || process.env.SESSION_DATA_PATH?.trim() || './data/sessions';
+    const expectedProfileDir = wwjsAuthDir(resolvedDataPath, sessionId);
+    const expectedProfileResolved = path.resolve(expectedProfileDir);
     const marker = `--openwa-session=${sessionId}`;
     const markerRe = new RegExp('(?:^|\\s)' + marker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?=\\s|$)');
     const killedPids: number[] = [];
@@ -82,7 +91,13 @@ export async function killOrphanedChromiumProcesses(
       if (!match) continue;
       const pid = Number(match[1]);
       const args = match[2];
-      if (pid === process.pid || !markerRe.test(args)) continue;
+      if (pid === process.pid) continue;
+      const userDataDir = extractUserDataDir(args);
+      const userDataDirMatches =
+        userDataDir !== undefined &&
+        (userDataDir === expectedProfileDir || path.resolve(userDataDir) === expectedProfileResolved);
+      if (userDataDir !== undefined && !userDataDirMatches) continue;
+      if (!userDataDirMatches && !markerRe.test(args)) continue;
       // Never kill a non-browser process that happens to carry the marker string
       // (e.g. a `grep --openwa-session=…` probing the process table).
       if (!/chrome|chromium|headless/i.test(args)) continue;

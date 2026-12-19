@@ -129,6 +129,8 @@ interface Admission {
   until: number;
   /** An untilSettled caller still has no engine outcome to count in the persisted day. */
   unsettled: boolean;
+  /** True once settle(true) has been called (cannot be handed back via settle() anymore). */
+  settledSent: boolean;
   /** Epoch ms it stops being held, so only its row counts from then on; refreshed by heldAdmissions. */
   heldUntil: number;
   /** Reset at UTC rollover, then filled from the first current-day count. */
@@ -480,6 +482,7 @@ export class SendPacingService {
       const admission: Admission = {
         until,
         unsettled: opts.untilSettled === true,
+        settledSent: false,
         heldUntil: until,
         sentToday,
         cold: coldAdmission,
@@ -493,6 +496,7 @@ export class SendPacingService {
         settled = true;
         admission.unsettled = false;
         if (mayHaveSent) {
+          admission.settledSent = true;
           admission.until = Date.now() + ADMISSION_WINDOW_MS;
           return;
         }
@@ -549,6 +553,34 @@ export class SendPacingService {
     // wrote no row counted for as long as warm sends keep arriving. Cleared rather than skipped, so a cold
     // admission taken later cannot bring them back.
     if (!hold.admissions.some(a => a.cold && a.until > now)) for (const a of hold.admissions) a.cold = null;
+    // Prune dominated prefix entries once expired, cold-cleared, and dominated by a later settled
+    // admission whose persisted count already accounts for this prefix plus all intervening entries.
+    const admissions = hold.admissions;
+    if (
+      admissions.length > 1 &&
+      admissions[0].until <= now &&
+      admissions[0].cold === null &&
+      admissions[0].sentToday !== null
+    ) {
+      let maxDominator = -Infinity;
+      const suffixDominator = new Array<number>(admissions.length);
+      for (let j = admissions.length - 1; j >= 0; j--) {
+        suffixDominator[j] = maxDominator;
+        const candidate = admissions[j];
+        const candidateSettled = candidate.settledSent || (!candidate.unsettled && candidate.until <= now);
+        if (candidateSettled && candidate.sentToday !== null) {
+          maxDominator = Math.max(maxDominator, candidate.sentToday - j);
+        }
+      }
+      let pruneCount = 0;
+      while (pruneCount < admissions.length - 1) {
+        const head = admissions[pruneCount];
+        if (head.until > now || head.cold !== null || head.sentToday === null) break;
+        if (suffixDominator[pruneCount] < head.sentToday - pruneCount) break;
+        pruneCount++;
+      }
+      if (pruneCount > 0) admissions.splice(0, pruneCount);
+    }
     // Newest first: an admission stays held while the next one is. Each one taken after it may have read
     // its count before this one's row landed, and its own term counts this one and each later one once, on
     // a count read before any of their rows.

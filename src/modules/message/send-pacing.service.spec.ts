@@ -760,3 +760,61 @@ describe('sentNothing', () => {
     expect(sentNothing(new BadRequestException('recipients is required'))).toBe(true);
   });
 });
+
+describe('SendPacingService dominated-prefix pruning', () => {
+  beforeEach(() => {
+    jest
+      .useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] })
+      .setSystemTime(new Date('2026-08-03T12:00:00.000Z'));
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('bounds heldAdmissions in O(1) across continuous < 10s sends without premature daily-cap refusals', async () => {
+    let persisted = 0;
+    const messageRepository = {
+      count: jest.fn(() => Promise.resolve(persisted)),
+    };
+    const sessionRepository = {
+      findOne: jest.fn(() => Promise.resolve({ id: 's1', createdAt: new Date('2026-06-01T00:00:00.000Z') })),
+    };
+    const configService = {
+      get: (key: string) =>
+        key === 'sendPacing'
+          ? {
+              enabled: true,
+              warmupSchedule: [500],
+              coldSchedule: [],
+              breakerThreshold: 5,
+              breakerCooldownMs: 300_000,
+            }
+          : undefined,
+    };
+    const service = new SendPacingService(
+      messageRepository as never,
+      sessionRepository as never,
+      configService as never,
+    );
+    const holds = (service as unknown as { holds: Map<string, { admissions: unknown[] }> }).holds;
+
+    let maxAdmissions = 0;
+    for (let i = 0; i < 500; i++) {
+      const settle = await service.assertSendAllowed('s1', 'known@c.us', { whilePreparing: true });
+      settle?.(true);
+      persisted += 1;
+      maxAdmissions = Math.max(maxAdmissions, holds.get('s1')?.admissions.length ?? 0);
+      jest.advanceTimersByTime(3_000);
+    }
+
+    expect(persisted).toBe(500);
+    // 10s window / 3s cadence holds at most 4-5 overlapping entries at any point instead of 500.
+    expect(maxAdmissions).toBeLessThanOrEqual(5);
+    expect(holds.get('s1')?.admissions.length ?? 0).toBeLessThanOrEqual(5);
+
+    const refusal = await service.assertSendAllowed('s1', 'known@c.us').catch((err: unknown) => err);
+    expect(refusal).toBeInstanceOf(HttpException);
+    expect((refusal as HttpException).getStatus()).toBe(429);
+  });
+});

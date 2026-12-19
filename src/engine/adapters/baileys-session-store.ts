@@ -76,6 +76,8 @@ const ownWriteKey = (field: string, jid: string): string => `${field}:${jid}`;
 
 /** How many of the latest writes of one field of one chat keep their start time. */
 const OWN_WRITES_KEPT = 8;
+/** Minimum interval before re-persisting an unchanged (lid, phone, isReported) mapping in the hot path. */
+const LID_RECHECK_INTERVAL_MS = 5 * 60_000;
 
 /**
  * A first-sync update as the account's state: without its condition, a function the chat record must not keep, and a
@@ -608,6 +610,8 @@ export class BaileysSessionStore {
    * with the state from before both.
    */
   private readonly reportedStates: LruMap<string, ReportedState>;
+  /** Recent (lid -> { phone, isReported, at }) writes persisted to lidStore, deduplicated within LID_RECHECK_INTERVAL_MS. */
+  private readonly persistedLidWrites: LruMap<string, { phone: string; isReported: boolean; at: number }>;
   /** When WhatsApp linked this device, epoch ms (see {@link setLinkedAt}). */
   private linkedAt?: number;
 
@@ -658,6 +662,7 @@ export class BaileysSessionStore {
     this.readEchoes = new LruMap(maxEntries);
     this.ownWrites = new LruMap(maxEntries);
     this.reportedStates = new LruMap(maxEntries);
+    this.persistedLidWrites = new LruMap(maxEntries);
   }
 
   upsertContacts(records: Partial<BaileysContact>[] = []): void {
@@ -1221,26 +1226,7 @@ export class BaileysSessionStore {
         return folded;
       }),
     );
-    // Each chat's lookup is its own, so they run at once.
-    const found = await Promise.all(
-      ids.map(async (id): Promise<string[]> => {
-        const parsed = parseWaId(id);
-        try {
-          // A phone mapped to more than one lid is no one holder's chat: its row and the other lid's are not this one's.
-          if (parsed.kind === 'lid') {
-            const phone = await this.lidStore?.findPhoneForLid?.(id);
-            if (phone && !this.mapsManyLids(userPart(phone))) return [`${userPart(phone)}@s.whatsapp.net`];
-          } else if (parsed.kind === 'user') {
-            const lids = (await this.lidStore?.findLidsForPhone?.(parsed.userPart)) ?? [];
-            if (lids.length === 1 && !this.mapsManyLids(parsed.userPart)) return [`${lids[0]}@lid`];
-          }
-        } catch {
-          // The table cannot be read; the keys the caches knew are already going.
-        }
-        return [];
-      }),
-    );
-    const extra = new Set(found.flat());
+    const extra = await this.persistedExtraKeys(ids);
     await marked;
     if ((this.accountClears?.() ?? 0) !== clearCount) return;
     const missed = [...extra].filter(k => !keys.has(k) && !twinsOf.has(k));
@@ -1446,27 +1432,114 @@ export class BaileysSessionStore {
    * not pair: the phone of a lid chat, the lids of a phone chat ({@link markDeleted} forgets the rows under them the same
    * way). A table that cannot be read leaves the spellings the session knows.
    */
+  /** Batch-lookup persisted cross-dialect keys for markDeleted. */
+  private async persistedExtraKeys(ids: string[]): Promise<Set<string>> {
+    const lidIds: string[] = [];
+    const userParts: string[] = [];
+    for (const id of ids) {
+      const parsed = parseWaId(id);
+      if (parsed.kind === 'lid') lidIds.push(id);
+      else if (parsed.kind === 'user') userParts.push(parsed.userPart);
+    }
+    const { phonesByLid, lidsByPhone } = await this.batchPersistedLidLookups(lidIds, userParts);
+    const extra = new Set<string>();
+    for (const id of lidIds) {
+      const phone = phonesByLid.get(userPart(id));
+      if (phone && !this.mapsManyLids(userPart(phone))) extra.add(`${userPart(phone)}@s.whatsapp.net`);
+    }
+    for (const phone of userParts) {
+      const lids = lidsByPhone.get(phone) ?? [];
+      if (lids.length === 1 && !this.mapsManyLids(phone)) extra.add(`${lids[0]}@lid`);
+    }
+    return extra;
+  }
+
+  private async batchPersistedLidLookups(
+    lidJids: string[],
+    phoneParts: string[],
+  ): Promise<{ phonesByLid: Map<string, string | null>; lidsByPhone: Map<string, string[]> }> {
+    const phonesByLid = new Map<string, string | null>();
+    const lidsByPhone = new Map<string, string[]>();
+    const uniqueLids = [...new Set(lidJids.map(userPart))];
+    const uniquePhones = [...new Set(phoneParts)];
+    const store = this.lidStore;
+    if (!store) return { phonesByLid, lidsByPhone };
+
+    const lidTask =
+      uniqueLids.length === 0
+        ? Promise.resolve()
+        : store.phonesForLidsPersisted
+          ? store
+              .phonesForLidsPersisted(uniqueLids)
+              .then(map => {
+                for (const lid of uniqueLids) phonesByLid.set(lid, map[lid] ?? null);
+              })
+              .catch(() => undefined)
+          : Promise.all(
+              lidJids.map(async jid => {
+                try {
+                  const phone = (await store.findPhoneForLid?.(jid)) ?? null;
+                  phonesByLid.set(userPart(jid), phone);
+                } catch {
+                  // The table cannot be read; fall back to the session cache.
+                }
+              }),
+            );
+
+    const phoneTask =
+      uniquePhones.length === 0
+        ? Promise.resolve()
+        : store.lidsForPhonesPersisted
+          ? store
+              .lidsForPhonesPersisted(uniquePhones)
+              .then(map => {
+                for (const phone of uniquePhones) lidsByPhone.set(phone, map[phone] ?? []);
+              })
+              .catch(() => undefined)
+          : Promise.all(
+              uniquePhones.map(async phone => {
+                try {
+                  const lids = (await store.findLidsForPhone?.(phone)) ?? [];
+                  lidsByPhone.set(phone, lids);
+                } catch {
+                  // The table cannot be read; fall back to the session cache.
+                }
+              }),
+            );
+
+    await Promise.all([lidTask, phoneTask]);
+    return { phonesByLid, lidsByPhone };
+  }
+
   private async persistedSpellings(ids: string[], lidIndex: Map<string, string[]>): Promise<Map<string, string[]>> {
-    // Each chat's lookup is its own, so they run at once; the answers keep the order of the chats.
-    const found = await Promise.all(
-      ids.map(async (id): Promise<string[]> => {
-        const parsed = parseWaId(id);
-        try {
-          if (parsed.kind === 'lid' && !this.resolveConfirmedPhone(id)) {
-            const phone = await this.lidStore?.findPhoneForLid?.(id);
-            if (phone && !this.mapsManyLids(userPart(phone))) return [`${userPart(phone)}@s.whatsapp.net`];
-          } else if (parsed.kind === 'user' && !this.chatTwins(id, lidIndex).some(k => parseWaId(k).kind === 'lid')) {
-            const lids = (await this.lidStore?.findLidsForPhone?.(parsed.userPart)) ?? [];
-            // A phone the table maps to more than one lid is no one holder's chat ({@link markDeleted}).
-            if (lids.length === 1) return lids.map(lid => `${lid}@lid`);
-          }
-        } catch {
-          // The table cannot be read; the spellings the session knows are asked for.
-        }
-        return [];
-      }),
-    );
-    return new Map(ids.flatMap((id, i) => (found[i].length ? [[id, found[i]] as const] : [])));
+    const needLidPhone: string[] = [];
+    const needPhoneLids: string[] = [];
+    for (const id of ids) {
+      const parsed = parseWaId(id);
+      if (parsed.kind === 'lid' && !this.resolveConfirmedPhone(id)) {
+        needLidPhone.push(id);
+      } else if (parsed.kind === 'user' && !this.chatTwins(id, lidIndex).some(k => parseWaId(k).kind === 'lid')) {
+        needPhoneLids.push(parsed.userPart);
+      }
+    }
+    const { phonesByLid, lidsByPhone } = await this.batchPersistedLidLookups(needLidPhone, needPhoneLids);
+    const result = new Map<string, string[]>();
+    for (const id of ids) {
+      const parsed = parseWaId(id);
+      if (parsed.kind === 'lid' && !this.resolveConfirmedPhone(id)) {
+        const phone = phonesByLid.get(parsed.userPart);
+        if (phone && !this.mapsManyLids(userPart(phone))) result.set(id, [`${userPart(phone)}@s.whatsapp.net`]);
+      } else if (parsed.kind === 'user' && !this.chatTwins(id, lidIndex).some(k => parseWaId(k).kind === 'lid')) {
+        const lids = lidsByPhone.get(parsed.userPart) ?? [];
+        // A phone the table maps to more than one lid is no one holder's chat ({@link markDeleted}).
+        if (lids.length === 1)
+          result.set(
+            id,
+            lids.map(lid => `${lid}@lid`),
+          );
+      }
+    }
+    return result;
   }
 
   /**
@@ -2246,10 +2319,45 @@ export class BaileysSessionStore {
     return lid && pn && parseWaId(pn).kind === 'user' ? { lid, pn } : {};
   }
 
+  /** Clear the per-session LID persistence deduplication cache (e.g. on socket disconnect/reset). */
+  clearPersistedLidCache(): void {
+    this.persistedLidWrites.clear();
+  }
+
   /** Write a learned lid->phone pair through to the persistent table (bare digits, fire-and-forget). */
   private persistLidMapping(lidJid: string, pnJid: string, isReported: boolean): void {
-    if (isReported) void this.lidStore?.remember(userPart(lidJid), userPart(pnJid), this.sessionId);
-    else void this.lidStore?.rememberIfUnknown?.(userPart(lidJid), userPart(pnJid), this.sessionId);
+    if (!this.lidStore) return;
+    const lid = userPart(lidJid);
+    const phone = userPart(pnJid);
+    const now = Date.now();
+    const cached = this.persistedLidWrites.get(lid);
+    if (
+      cached &&
+      cached.phone === phone &&
+      (cached.isReported === isReported || (cached.isReported && !isReported)) &&
+      now - cached.at < LID_RECHECK_INTERVAL_MS
+    ) {
+      return;
+    }
+    const entry = { phone, isReported, at: now };
+    this.persistedLidWrites.set(lid, entry);
+    const pending = isReported
+      ? this.lidStore.remember(lid, phone, this.sessionId)
+      : this.lidStore.rememberIfUnknown?.(lid, phone, this.sessionId);
+    if (pending) {
+      void Promise.resolve(pending).then(
+        ok => {
+          if (ok === false && this.persistedLidWrites.get(lid) === entry) {
+            this.persistedLidWrites.delete(lid);
+          }
+        },
+        () => {
+          if (this.persistedLidWrites.get(lid) === entry) {
+            this.persistedLidWrites.delete(lid);
+          }
+        },
+      );
+    }
   }
 
   /**
@@ -2741,6 +2849,7 @@ export class BaileysSessionStore {
   /** Forget every note: the socket that held the replays is gone, and its event buffer with them. */
   dropReadEchoes(): void {
     this.readEchoes.clear();
+    this.persistedLidWrites.clear();
   }
 
   /**
@@ -3156,7 +3265,10 @@ export class BaileysSessionStore {
    */
   setLinkedAt(at: number | undefined): void {
     // The deletions kept for a chat's state a late collection brings are those of the account this link synced.
-    if (at !== this.linkedAt) this.bygoneDeletions.clear();
+    if (at !== this.linkedAt) {
+      this.bygoneDeletions.clear();
+      this.persistedLidWrites.clear();
+    }
     this.linkedAt = at;
   }
 

@@ -223,4 +223,32 @@ describe('removeStaleSingletonFiles: a removal that does not return', () => {
     expect(outcome).toBe('settled');
     expect(logger.debug).toHaveBeenCalledWith(expect.stringMatching(/took over 100 ms; starting without it/));
   });
+
+  it('kills an orphan matching --user-data-dir=<wwjsAuthDir> and ignores one pointing at another SESSION_DATA_PATH', async () => {
+    const dataPath = path.join(os.tmpdir(), 'openwa-hygiene-test-data');
+    const matchingProfile = path.resolve(dataPath, 'session-shared');
+    const otherProfile = path.resolve(os.tmpdir(), 'other-instance', 'session-shared');
+    const prevAnswer = answerAtOnce;
+    answerAtOnce = [
+      `4101 /usr/bin/chromium --headless --user-data-dir=${matchingProfile}`,
+      `4102 /usr/bin/chromium --headless --openwa-session=shared --user-data-dir=${otherProfile}`,
+      `4103 /usr/bin/chromium --headless --openwa-session=shared`,
+    ].join('\n');
+    try {
+      const killed: number[] = [];
+      jest.spyOn(process, 'kill').mockImplementation((pid: number) => {
+        killed.push(pid);
+        return true;
+      });
+      const logger = { debug: jest.fn(), log: jest.fn() };
+
+      await killOrphanedChromiumProcesses('shared', logger, 1000, dataPath);
+
+      expect(killed).toContain(4101);
+      expect(killed).toContain(4103);
+      expect(killed).not.toContain(4102);
+    } finally {
+      answerAtOnce = prevAnswer;
+    }
+  });
 });

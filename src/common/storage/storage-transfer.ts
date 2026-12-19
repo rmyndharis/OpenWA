@@ -12,8 +12,24 @@ import { positiveIntFromEnv } from '../utils/env-int';
 import { isSafeObjectStorageKey } from '../utils/path-safety';
 import { isReservedFallbackMarkerKey, isReservedTempFileKey } from './storage-local-files';
 
-/** Prefix for temporary tar-import staging directories under os.tmpdir(). */
+/** Prefix for temporary tar-import staging directories under the configured temp root. */
 export const IMPORT_TMP_DIR_PREFIX = 'owa-tar-imp-';
+
+export interface CreateExportStreamOptions {
+  tmpRoot?: string;
+}
+
+async function resolveTempRoot(tmpRoot?: string): Promise<string> {
+  if (!tmpRoot) return os.tmpdir();
+  await fs.promises.mkdir(tmpRoot, { recursive: true, mode: 0o700 });
+  return tmpRoot;
+}
+
+function resolveTempRootSync(tmpRoot?: string): string {
+  if (!tmpRoot) return os.tmpdir();
+  fs.mkdirSync(tmpRoot, { recursive: true, mode: 0o700 });
+  return tmpRoot;
+}
 
 /** Per-entry buffer cap for an import (200 MiB — 4× the inbound media cap). Bounds a decompression bomb. */
 export const DEFAULT_IMPORT_MAX_BYTES = 200 * 1024 * 1024;
@@ -104,6 +120,7 @@ export async function createExportStream(
   listFiles: () => Promise<string[]>,
   openFile: (filePath: string) => Promise<ExportFileSource>,
   logger: LoggerService,
+  options?: CreateExportStreamOptions,
 ): Promise<PassThrough> {
   const files = await listFiles();
   // The importer aborts a whole archive past STORAGE_IMPORT_MAX_ENTRIES. The export carries the whole
@@ -144,7 +161,7 @@ export async function createExportStream(
     gzip.destroy();
   });
 
-  appendEntries(files, openFile, pack, output, logger).catch((err: Error) => output.destroy(err));
+  appendEntries(files, openFile, pack, output, logger, options?.tmpRoot).catch((err: Error) => output.destroy(err));
   return output;
 }
 
@@ -179,6 +196,7 @@ function writeEntry(
   output: PassThrough,
   logger: LoggerService,
   done: () => void,
+  tmpRoot?: string,
 ): void {
   if (size !== undefined) {
     const sink = pack.entry({ ...header, size }, () => done());
@@ -189,7 +207,8 @@ function writeEntry(
   void (async () => {
     let spillDir: string | undefined;
     try {
-      spillDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'owa-tar-exp-'));
+      const rootDir = await resolveTempRoot(tmpRoot);
+      spillDir = await fs.promises.mkdtemp(path.join(rootDir, 'owa-tar-exp-'));
       const spillFile = path.join(spillDir, 'entry.bin');
       await pipelinePromise(source, fs.createWriteStream(spillFile));
       if (output.destroyed) {
@@ -221,6 +240,7 @@ async function appendEntries(
   pack: TarPack,
   output: PassThrough,
   logger: LoggerService,
+  tmpRoot?: string,
 ): Promise<void> {
   let exportedBytes = 0;
   let largest = { file: '', size: 0 };
@@ -267,7 +287,7 @@ async function appendEntries(
         resolve();
       };
       output.on('close', done);
-      writeEntry(pack, entry, { name: file, mode: 0o644, mtime: new Date() }, size, output, logger, done);
+      writeEntry(pack, entry, { name: file, mode: 0o644, mtime: new Date() }, size, output, logger, done, tmpRoot);
     });
     if (output.destroyed) {
       stream.destroy();
@@ -309,6 +329,7 @@ async function appendEntries(
 // putFile refused, so a caller can tell an import that wrote nothing from an empty archive.
 export interface ImportStreamOptions {
   putStream?: (filePath: string, stream: Readable, sizeBytes: number) => Promise<void>;
+  tmpRoot?: string;
 }
 
 export async function importFromStream(
@@ -327,7 +348,7 @@ export async function importFromStream(
   let activeUpload: Promise<unknown> | null = null;
   let tmpDir: string;
   try {
-    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), IMPORT_TMP_DIR_PREFIX));
+    tmpDir = fs.mkdtempSync(path.join(resolveTempRootSync(options?.tmpRoot), IMPORT_TMP_DIR_PREFIX));
   } catch (error) {
     // Nothing reads the archive yet, so close it here, as `fail` does once the import runs. A file still opening reports
     // a failed open after the close, and an 'error' event nothing listens for would end the process.
@@ -335,7 +356,9 @@ export async function importFromStream(
     inputStream.destroy();
     throw error;
   }
+  let cleanupPromise: Promise<void> | null = null;
   const cleanupTmpDir = (): Promise<void> => {
+    if (cleanupPromise) return cleanupPromise;
     const pending: Promise<unknown>[] = [];
     if (activeWriteStream) {
       activeWriteStream.destroy();
@@ -347,7 +370,8 @@ export async function importFromStream(
       pending.push(activeUpload);
     }
     const remove = () => fs.promises.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
-    return pending.length === 0 ? remove() : Promise.allSettled(pending).then(remove);
+    cleanupPromise = pending.length === 0 ? remove() : Promise.allSettled(pending).then(remove);
+    return cleanupPromise;
   };
   const maxEntryBytes = positiveIntFromEnv('STORAGE_IMPORT_MAX_BYTES', DEFAULT_IMPORT_MAX_BYTES);
   const maxEntries = positiveIntFromEnv('STORAGE_IMPORT_MAX_ENTRIES', DEFAULT_IMPORT_MAX_ENTRIES);
@@ -368,7 +392,8 @@ export async function importFromStream(
       gunzip.destroy();
       // Destroying the input mid-pipe stops the source; without an error arg it emits no 'error'.
       inputStream.destroy();
-      void cleanupTmpDir();
+      const cleanup = cleanupTmpDir();
+      Object.defineProperty(err, 'cleanupPromise', { value: cleanup, enumerable: false, configurable: true });
       // The counts reached so far ride on the rejection for the caller's audit row. A lower bound: a
       // putFile already in flight when a gzip or input error lands can still complete afterwards.
       reject(Object.assign(err, { imported: importedCount, failed: failedCount }));
