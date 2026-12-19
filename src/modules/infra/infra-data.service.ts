@@ -1438,7 +1438,7 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
       // The restore's own connection is closed and the callers held let through, on every path, before the shared
       // connection is used again.
       let endRestoring = (): void => undefined;
-      const endRestore = async (): Promise<void> => {
+      const closeRestoreSource = async (): Promise<void> => {
         const source = restoreSource;
         restoreSource = undefined;
         await source
@@ -1446,6 +1446,9 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
           .catch((error: unknown) =>
             this.logger.warn('Could not close the connection of a restore', { error: String(error) }),
           );
+      };
+      const endRestore = async (): Promise<void> => {
+        await closeRestoreSource();
         hold?.release();
         endRestoring();
         // Ahead of the plugin rebinding, which waits for the strips held meanwhile to finish on the restored rows.
@@ -1943,97 +1946,103 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
       };
       let rolledBack: InfraImportDataResult | undefined;
       try {
-        rolledBack = await (hold ? hold.asRestore(replace) : replace());
-        // Copied back while the callers are still held: the next commit on the shared connection would otherwise
-        // copy the whole restore on the loop.
-        if (committed && restoresAside) await this.checkpointRestore();
+        try {
+          rolledBack = await (hold ? hold.asRestore(replace) : replace());
+          // Copied back while the callers are still held: the next commit on the shared connection would otherwise
+          // copy the whole restore on the loop.
+          if (committed && restoresAside) await this.checkpointRestore();
+        } finally {
+          await closeRestoreSource();
+        }
+        if (rolledBack) return rolledBack;
+
+        await asOwner(async () => {
+          // Stop any engine this node started for a removed session after the pre-flight read (or after
+          // pre-flight orphan teardown settled) before forgetting its ownership claim below; left
+          // unstopped, forgetSession() would drop the claim and hide the missing row from the heartbeat.
+          const startedMeanwhile = (this.sessionService?.getActiveSessionIds() ?? []).filter(id =>
+            retired.some(removed => removed.id === id),
+          );
+          if (this.sessionService && startedMeanwhile.length > 0) {
+            await stopAndRecordOrphans(startedMeanwhile);
+          }
+          // Ahead of the callers the restore held: a session row write kept from before the import is about the row it
+          // replaced.
+          this.sessionService?.forgetRestoredRows?.(importedSessionIds);
+          // The replace removed these sessions without a delete, so what this process keeps for them goes here.
+          for (const { id } of retired) this.sessionService?.forgetSession(id);
+          // Retained live sessions and force-kept orphans bypass forgetSession() above, so clear all cached
+          // automation rules and pre-import cooldowns immediately after commit.
+          if (this.moduleRef) {
+            try {
+              const automationRules = this.moduleRef.get(AutomationRulesService, { strict: false });
+              if (typeof automationRules?.clearCache === 'function') automationRules.clearCache();
+            } catch {
+              // AutomationModule may be absent in minimal test harnesses; best-effort post-commit.
+            }
+          }
+
+          // Runtime reconciliation, part 2 (post-commit): the in-memory lid->phone mirror was warmed from
+          // the OLD lid_mappings rows and is write-through only, so the just-restored table would never
+          // reach it; resolution would keep serving stale entries (and miss restored ones) until the next
+          // process start. Reload from the new DB contents. Best-effort: a miss falls back to engine
+          // re-resolution, so a reload failure degrades instead of failing the (already committed) import.
+          // The chat-state mirror has the same shape: left stale, GET /chats would serve the old
+          // archived/pinned/muted flags and the next live update would write them back over the restore.
+          await this.lidMappingStore?.reload();
+          await this.chatStateStore?.reload();
+        });
       } finally {
+        // Release hold, restoring promise, and sanitization strictly BEFORE resyncAfterImport() so
+        // resyncAfterImport -> awaitAllPendingSanitizations cannot deadlock with sanitizeForBaseRedirect -> awaitNoOpenTransaction.
         await endRestore();
       }
-      if (rolledBack) return rolledBack;
 
-      return await asOwner(async () => {
-        // Stop any engine this node started for a removed session after the pre-flight read (or after
-        // pre-flight orphan teardown settled) before forgetting its ownership claim below; left
-        // unstopped, forgetSession() would drop the claim and hide the missing row from the heartbeat.
-        const startedMeanwhile = (this.sessionService?.getActiveSessionIds() ?? []).filter(id =>
-          retired.some(removed => removed.id === id),
-        );
-        if (this.sessionService && startedMeanwhile.length > 0) {
-          await stopAndRecordOrphans(startedMeanwhile);
-        }
-        // Ahead of the callers the restore held: a session row write kept from before the import is about the row it
-        // replaced.
-        this.sessionService?.forgetRestoredRows?.(importedSessionIds);
-        // The replace removed these sessions without a delete, so what this process keeps for them goes here.
-        for (const { id } of retired) this.sessionService?.forgetSession(id);
-        // Retained live sessions and force-kept orphans bypass forgetSession() above, so clear all cached
-        // automation rules and pre-import cooldowns immediately after commit.
-        if (this.moduleRef) {
-          try {
-            const automationRules = this.moduleRef.get(AutomationRulesService, { strict: false });
-            if (typeof automationRules?.clearCache === 'function') automationRules.clearCache();
-          } catch {
-            // AutomationModule may be absent in minimal test harnesses; best-effort post-commit.
-          }
-        }
-
-        // Runtime reconciliation, part 2 (post-commit): the in-memory lid->phone mirror was warmed from
-        // the OLD lid_mappings rows and is write-through only, so the just-restored table would never
-        // reach it — resolution would keep serving stale entries (and miss restored ones) until the next
-        // process start. Reload from the new DB contents. Best-effort: a miss falls back to engine
-        // re-resolution, so a reload failure degrades instead of failing the (already committed) import.
-        // The chat-state mirror has the same shape: left stale, GET /chats would serve the old
-        // archived/pinned/muted flags and the next live update would write them back over the restore.
-        await this.lidMappingStore?.reload();
-        await this.chatStateStore?.reload();
-
-        // Plugin runtime bindings are projected from plugin_instances rows and saved to the plugin
-        // registry, and the boot pass only ever adds to them. Without this resync, an instance the
-        // restore dropped keeps receiving its session's hooks with its old config, even after a
-        // restart. Best-effort: the import is already committed.
-        if (this.moduleRef) {
-          try {
-            const unreached = await this.moduleRef
-              .get(ScopeBindingService, { strict: false })
-              .resyncAfterImport(previousPluginBindings);
-            if (unreached.length > 0) {
-              restartRequired = true;
-              notices.push(
-                `Plugin instance bindings could not be re-applied after the restore for plugins that are installed ` +
-                  `but not loaded (${unreached.join(', ')}): once each is loaded, ${PLUGIN_BINDING_CHECK}`,
-              );
-            }
-          } catch (error) {
+      // Plugin runtime bindings are projected from plugin_instances rows and saved to the plugin
+      // registry, and the boot pass only ever adds to them. Without this resync, an instance the
+      // restore dropped keeps receiving its session's hooks with its old config, even after a
+      // restart. Best-effort: the import is already committed.
+      if (this.moduleRef) {
+        try {
+          const unreached = await this.moduleRef
+            .get(ScopeBindingService, { strict: false })
+            .resyncAfterImport(previousPluginBindings);
+          if (unreached.length > 0) {
             restartRequired = true;
             notices.push(
-              `Plugin instance bindings could not be re-applied after the restore ` +
-                `(${error instanceof Error ? error.message : String(error)}): ${PLUGIN_BINDING_CHECK}`,
+              `Plugin instance bindings could not be re-applied after the restore for plugins that are installed ` +
+                `but not loaded (${unreached.join(', ')}): once each is loaded, ${PLUGIN_BINDING_CHECK}`,
             );
           }
+        } catch (error) {
+          restartRequired = true;
+          notices.push(
+            `Plugin instance bindings could not be re-applied after the restore ` +
+              `(${error instanceof Error ? error.message : String(error)}): ${PLUGIN_BINDING_CHECK}`,
+          );
         }
+      }
 
-        // Audit the destructive replace-all restore, only on the committed-success path (the rollback /
-        // refused-empty branches above return without emitting, since no data actually changed). Any
-        // warnings would have taken the rollback branch, so warnings.length is always 0 here — record
-        // only the per-table counts.
-        await this.auditService?.logInfo(AuditAction.INFRA_DATA_IMPORTED, { metadata: { counts } });
+      // Audit the destructive replace-all restore, only on the committed-success path (the rollback /
+      // refused-empty branches above return without emitting, since no data actually changed). Any
+      // warnings would have taken the rollback branch, so warnings.length is always 0 here: record
+      // only the per-table counts.
+      await this.auditService?.logInfo(AuditAction.INFRA_DATA_IMPORTED, { metadata: { counts } });
 
-        // restartRequired was set from four independent causes: orphans left running (force=true legacy
-        // path), an orphan teardown that failed (pre-flight or post-commit), sessions held by another node
-        // (which this request cannot reach to stop), and a post-commit plugin binding re-sync failure (a
-        // restart does not repair that one, so its notice names the manual check instead).
-        return {
-          imported: true,
-          counts,
-          warnings,
-          notices,
-          restartRequired,
-          orphanedEngines,
-          stoppedOrphanEngines,
-          failedOrphanEngines,
-        };
-      });
+      // restartRequired was set from four independent causes: orphans left running (force=true legacy
+      // path), an orphan teardown that failed (pre-flight or post-commit), sessions held by another node
+      // (which this request cannot reach to stop), and a post-commit plugin binding re-sync failure (a
+      // restart does not repair that one, so its notice names the manual check instead).
+      return {
+        imported: true,
+        counts,
+        warnings,
+        notices,
+        restartRequired,
+        orphanedEngines,
+        stoppedOrphanEngines,
+        failedOrphanEngines,
+      };
     } finally {
       releaseSanitization();
       // A restore that did not commit keeps those sessions, but a batch run that captured their writes before

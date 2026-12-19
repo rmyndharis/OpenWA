@@ -315,4 +315,51 @@ describe('holdSharedConnection', () => {
     hold.release();
     await expect(wait.result).resolves.toBe(true);
   });
+
+  it('prefers connection.inTransaction over a stale runner.isTransactionActive when letting held callers through', async () => {
+    const hold = (await holdSharedConnection(db))!;
+    const runner = db.createQueryRunner();
+    const connection = (db.driver as unknown as { databaseConnection: { exec(sql: string): void } }).databaseConnection;
+    const order: string[] = [];
+
+    const first = db.query('SELECT 1').then(async () => {
+      // Simulate a failed BEGIN leaving runner.isTransactionActive stuck true while connection.inTransaction is false.
+      connection.exec('BEGIN');
+      await expect(runner.startTransaction()).rejects.toThrow();
+      connection.exec('ROLLBACK');
+      expect(runner.isTransactionActive).toBe(true);
+      order.push('first');
+    });
+    const second = db.query('SELECT 2').then(() => order.push('second'));
+
+    hold.release();
+    await Promise.all([first, second]);
+    expect(order).toEqual(['first', 'second']);
+  });
+
+  it('lets the next held caller through once the wall-clock wait bound expires on a wedged transaction', async () => {
+    const hold = (await holdSharedConnection(db))!;
+    const connection = (
+      db.driver as unknown as { databaseConnection: { inTransaction: boolean; exec(sql: string): void } }
+    ).databaseConnection;
+    const order: string[] = [];
+    const first = db.query('SELECT 1').then(() => {
+      connection.exec('BEGIN');
+      order.push('first');
+    });
+    const second = db.query('SELECT 2').then(() => {
+      order.push('second');
+    });
+
+    let now = 1_000_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => (now += 6_000));
+    try {
+      hold.release();
+      await Promise.all([first, second]);
+      expect(order).toEqual(['first', 'second']);
+    } finally {
+      nowSpy.mockRestore();
+      if (connection.inTransaction) connection.exec('ROLLBACK');
+    }
+  });
 });

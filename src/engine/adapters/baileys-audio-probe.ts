@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { ConcurrencyLimiter } from '../../common/utils/concurrency-limiter';
-import { runFfmpeg } from '../../modules/media/ffmpeg';
+import * as ffmpegModule from '../../modules/media/ffmpeg';
 
 /** What an outgoing audio message must carry so that Baileys reads nothing from the file itself. */
 export interface AudioDescription {
@@ -35,9 +35,41 @@ const THUMBNAIL_MAX_BYTES = 64 * 1024;
 /** Maximum queued probes per limiter so outbound media bursts shed to fallbacks instead of retaining buffers. */
 export const MEDIA_PROBE_MAX_QUEUED = 16;
 /** Reads running at once. Each is a whole child process. */
-const reads = new ConcurrencyLimiter(2, MEDIA_PROBE_MAX_QUEUED);
+let reads: ConcurrencyLimiter | undefined;
 /** Thumbnails running at once, apart from the reads: a voice note read that hangs must not hold a video send. */
-const thumbnails = new ConcurrencyLimiter(2, MEDIA_PROBE_MAX_QUEUED);
+let thumbnails: ConcurrencyLimiter | undefined;
+let limiterRegistered = false;
+
+/** Close any parked or future audio/video probe work during shutdown so queued probes shed instead of spawning children. */
+export function closeAudioProbeLimiters(): void {
+  limiterRegistered = false;
+  reads?.close();
+  reads = undefined;
+  thumbnails?.close();
+  thumbnails = undefined;
+}
+
+function ensureLimitersRegistered(): void {
+  if (limiterRegistered) return;
+  limiterRegistered = true;
+  ffmpegModule.registerFfmpegLimiter?.({ close: closeAudioProbeLimiters });
+}
+
+function getReadsLimiter(): ConcurrencyLimiter {
+  if (!reads) {
+    reads = new ConcurrencyLimiter(2, MEDIA_PROBE_MAX_QUEUED);
+    ensureLimitersRegistered();
+  }
+  return reads;
+}
+
+function getThumbnailsLimiter(): ConcurrencyLimiter {
+  if (!thumbnails) {
+    thumbnails = new ConcurrencyLimiter(2, MEDIA_PROBE_MAX_QUEUED);
+    ensureLimitersRegistered();
+  }
+  return thumbnails;
+}
 /** The directory holding node_modules, whether this file runs from src/ or from dist/. */
 const APP_ROOT = join(__dirname, '..', '..', '..');
 
@@ -128,7 +160,7 @@ function barsOf(pcm: Buffer): { waveform?: Uint8Array; samples: number } {
  */
 async function readWaveform(data: Buffer): Promise<{ waveform?: Uint8Array; samples?: number }> {
   try {
-    const pcm = await runFfmpeg(
+    const pcm = await ffmpegModule.runFfmpeg(
       data,
       'bin',
       'raw',
@@ -156,7 +188,7 @@ async function readWaveform(data: Buffer): Promise<{ waveform?: Uint8Array; samp
  * bars. Never rejects.
  */
 export async function describeAudio(data: Buffer, ptt: boolean): Promise<AudioDescription> {
-  const found = await reads
+  const found = await getReadsLimiter()
     .run(async () => {
       const [seconds, wave] = await Promise.all([
         readDuration(data),
@@ -184,9 +216,9 @@ export async function describeAudio(data: Buffer, ptt: boolean): Promise<AudioDe
  * runFfmpeg instead, under a limiter of its own. Never rejects.
  */
 export async function describeVideo(data: Buffer): Promise<{ jpegThumbnail: string }> {
-  const jpeg = await thumbnails
+  const jpeg = await getThumbnailsLimiter()
     .run(() =>
-      runFfmpeg(data, 'bin', 'jpg', ['-frames:v', '1', '-vf', 'scale=32:-1', '-f', 'image2'], {
+      ffmpegModule.runFfmpeg(data, 'bin', 'jpg', ['-frames:v', '1', '-vf', 'scale=32:-1', '-f', 'image2'], {
         ffmpegPath: process.env.FFMPEG_PATH?.trim() || 'ffmpeg',
         timeoutMs: THUMBNAIL_TIMEOUT_MS,
         maxOutputBytes: THUMBNAIL_MAX_BYTES,

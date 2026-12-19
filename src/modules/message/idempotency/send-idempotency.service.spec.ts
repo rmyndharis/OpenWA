@@ -478,10 +478,66 @@ describe('SendIdempotencyService (sqlite)', () => {
       await jest.advanceTimersByTimeAsync(1000);
       expect(del).toHaveBeenCalledTimes(2);
 
-      await service.onModuleDestroy();
+      let destroyDone = false;
+      const destroying = service.onModuleDestroy().then(() => {
+        destroyDone = true;
+      });
+      await Promise.resolve();
+      expect(destroyDone).toBe(false);
+
       refuseRunning(refused);
+      await destroying;
+      expect(destroyDone).toBe(true);
       await jest.advanceTimersByTimeAsync(60_000);
       expect(del).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not arm a duplicate retry timer while retryReleases is in flight', async () => {
+      jest.useFakeTimers();
+      const refused = new Error('Connection terminated unexpectedly');
+      let resolveInFlight!: (res: { raw: unknown[]; affected: number }) => void;
+      const del = jest
+        .spyOn(repo, 'delete')
+        .mockRejectedValueOnce(refused)
+        .mockImplementationOnce(() => new Promise(resolve => (resolveInFlight = resolve)))
+        .mockRejectedValueOnce(refused)
+        .mockResolvedValue({ raw: [], affected: 1 });
+
+      await expect(service.release('claim-a')).rejects.toBe(refused);
+      await jest.advanceTimersByTimeAsync(1000);
+      expect(del).toHaveBeenCalledTimes(2);
+
+      // A second release fails while the first retry pass is still awaiting the database.
+      await expect(service.release('claim-b')).rejects.toBe(refused);
+      expect(jest.getTimerCount()).toBe(0);
+
+      resolveInFlight({ raw: [], affected: 1 });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      // claim-b was picked up cleanly without overlapping loops; onModuleDestroy cancels any remaining timer.
+      await service.onModuleDestroy();
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('bounds owedReleases by max size and TTL', async () => {
+      jest.useFakeTimers({ now: new Date('2026-06-01T00:00:00.000Z') });
+      const refused = new Error('Connection terminated unexpectedly');
+      jest.spyOn(repo, 'delete').mockRejectedValue(refused);
+
+      await expect(service.release('oldest-claim')).rejects.toThrow();
+      jest.advanceTimersByTime(SEND_IDEMPOTENCY_TTL_MS + 1);
+      await expect(service.release('fresh-claim')).rejects.toThrow();
+      const owed = (service as unknown as { owedReleases: Map<string, number> }).owedReleases;
+      expect(owed.has('oldest-claim')).toBe(false);
+      expect(owed.has('fresh-claim')).toBe(true);
+
+      for (let i = 0; i < 10_005; i++) {
+        await expect(service.release(`bulk-${i}`)).rejects.toThrow();
+      }
+      expect(owed.size).toBe(10_000);
+      expect(owed.has('fresh-claim')).toBe(false);
+      expect(owed.has('bulk-10004')).toBe(true);
     });
 
     it('is not tried again once the module stopped', async () => {

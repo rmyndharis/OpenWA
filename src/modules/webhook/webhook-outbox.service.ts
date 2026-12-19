@@ -1278,7 +1278,15 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
     onScanned?: (lastId: string, covered: number) => void,
     stopped?: () => boolean,
   ): Promise<ReplayableDelivery[]> {
-    const pending = { state: In(['pending', 'queued']), payload: Not(IsNull()), createdAt: LessThan(olderThan) };
+    const dbType = String(this.outbox.manager?.connection?.options?.type ?? '');
+    const cooldownCutoff = dbType === 'postgres' ? olderThan : olderThan.toISOString();
+    const pending = {
+      state: In(['pending', 'queued']),
+      payload: Not(IsNull()),
+      createdAt: LessThan(olderThan),
+      // Skip rows already attempted within the cooldown window so parallel replicas do not burn maxAttempts together.
+      lastAttemptAt: Raw(alias => `(${alias} IS NULL OR ${alias} < :cooldownCutoff)`, { cooldownCutoff }),
+    };
     const stale = afterId
       ? {
           ...pending,
@@ -1367,9 +1375,9 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
   /**
    * Count one replay attempt against the row's budget.
    *
-   * Returns false when the row is no longer pending: the sweep reads its batch once, so a delivery
-   * that settled after that read must not be replayed from the stale copy. A failed write returns
-   * true, keeping the replay best-effort like every other write here.
+   * Returns false when the row is no longer pending (settled after the batch read) or when the
+   * database update fails: failing closed prevents read-only or disconnected replicas from
+   * firing parallel redeliveries.
    */
   async countAttempt(id: string, attempts: number): Promise<boolean> {
     try {
@@ -1380,7 +1388,7 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
       return (result.affected ?? 0) > 0;
     } catch (error) {
       this.logger.warn(`Could not count a replay attempt: ${String(error)}`);
-      return true;
+      return false;
     }
   }
 }

@@ -55,8 +55,8 @@ describe('WebhookOutboxService', () => {
 
     repo.update.mockRejectedValue(new Error('disk full'));
     await expect(service.close('wh-1', 'key_wh-1', 'dispatched', 'message.received')).resolves.toBeUndefined();
-    // A failed count must not block the replay: the write is best-effort like the rest.
-    await expect(service.countAttempt('row-1', 0)).resolves.toBe(true);
+    // countAttempt fails closed on DB error so disconnected/read-only replicas do not trigger parallel replays.
+    await expect(service.countAttempt('row-1', 0)).resolves.toBe(false);
   });
 
   it('retires the payload when recording an outcome, so a settled row stops carrying a message body', async () => {
@@ -147,6 +147,37 @@ describe('WebhookOutboxService', () => {
     repo.update.mockResolvedValue({ affected: 0 });
 
     await expect(service.countAttempt('row-1', 2)).resolves.toBe(false);
+  });
+
+  it('filters out rows whose lastAttemptAt is still within the cooldown window in findStale()', async () => {
+    const ds = await new DataSource({
+      type: 'better-sqlite3',
+      database: ':memory:',
+      entities: [WebhookOutboxEvent],
+      synchronize: true,
+    }).initialize();
+    try {
+      const outboxRepo = ds.getRepository(WebhookOutboxEvent);
+      const outbox = new WebhookOutboxService(outboxRepo);
+      const oldCreatedAt = '2026-01-01 00:00:00';
+      const insertRow = (id: string, key: string, lastAttemptAt: string | null): Promise<unknown> =>
+        ds.query(
+          `INSERT INTO webhook_outbox_events (id, webhookId, sessionId, event, idempotencyKey, deliveryId, payload, state, attempts, lastAttemptAt, createdAt)
+           VALUES (?, 'wh-1', 'sess-1', 'message.received', ?, ?, '{"from":"a"}', 'pending', 1, ?, ?)`,
+          [id, key, `dlv-${key}`, lastAttemptAt, oldCreatedAt],
+        );
+
+      await insertRow('00000000-0000-4000-8000-000000000001', 'never-attempted', null);
+      await insertRow('00000000-0000-4000-8000-000000000002', 'cooled-down', '2026-01-10T00:00:00.000Z');
+      await insertRow('00000000-0000-4000-8000-000000000003', 'in-cooldown', '2026-01-20T00:05:00.000Z');
+      await insertRow('00000000-0000-4000-8000-000000000004', 'at-boundary', '2026-01-20T00:00:00.000Z');
+
+      const cutoff = new Date('2026-01-20T00:00:00.000Z');
+      const stale = await outbox.findStale(cutoff, 20);
+      expect(stale.map(r => r.idempotencyKey)).toEqual(['never-attempted', 'cooled-down']);
+    } finally {
+      await ds.destroy();
+    }
   });
 });
 

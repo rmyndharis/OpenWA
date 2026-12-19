@@ -80,8 +80,8 @@ export interface SharedConnectionHold {
 /** The runner methods that reach the connection. */
 const HELD_METHODS = ['query', 'startTransaction', 'connect'] as const;
 
-/** Turns a release waits for a transaction a caller let through left open, before it lets the next one through. */
-const OPEN_TRANSACTION_TURNS = 50;
+/** Wall-clock bound a release waits for a transaction a caller let through left open, before it lets the next one through. */
+const OPEN_TRANSACTION_WAIT_MS = FOREIGN_TRANSACTION_WAIT_MS;
 
 interface Gate {
   runner: QueryRunner;
@@ -90,7 +90,7 @@ interface Gate {
   released: boolean;
   /** A caller let through runs: every statement passes until its chain of microtasks has run. */
   passing: boolean;
-  waitedTurns: number;
+  waitUntil: number | undefined;
   restoreToken: object;
   ownerToken: object;
 }
@@ -109,7 +109,7 @@ export function sharedConnectionHeld(): Promise<void> | undefined {
 }
 
 const transactionOpen = (gate: Gate): boolean =>
-  gate.connection.inTransaction === true || gate.runner.isTransactionActive;
+  typeof gate.connection?.inTransaction === 'boolean' ? gate.connection.inTransaction : gate.runner.isTransactionActive;
 
 /** Undefined when the caller goes on at once, otherwise a promise that resolves on its turn. */
 function admission(gate: Gate): Promise<void> | undefined {
@@ -155,7 +155,7 @@ function tryHold(dataSource: DataSource): SharedConnectionHold | undefined {
     queue: [],
     released: false,
     passing: false,
-    waitedTurns: 0,
+    waitUntil: undefined,
     restoreToken: {},
     ownerToken: {},
   };
@@ -174,12 +174,14 @@ function tryHold(dataSource: DataSource): SharedConnectionHold | undefined {
   closedHolds.add(closed);
 
   const nextTurn = (): void => {
-    if (transactionOpen(gate) && gate.waitedTurns < OPEN_TRANSACTION_TURNS) {
-      gate.waitedTurns++;
-      globalThis.setImmediate(nextTurn);
-      return;
+    if (transactionOpen(gate)) {
+      gate.waitUntil ??= Date.now() + OPEN_TRANSACTION_WAIT_MS;
+      if (Date.now() < gate.waitUntil) {
+        globalThis.setTimeout(nextTurn, 5);
+        return;
+      }
     }
-    gate.waitedTurns = 0;
+    gate.waitUntil = undefined;
     const next = gate.queue.shift();
     if (!next) {
       // Put back exactly what was there: an own property (a spy) stays, an inherited method is uncovered again.

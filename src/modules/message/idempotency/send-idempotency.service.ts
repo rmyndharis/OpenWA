@@ -21,6 +21,8 @@ export const SEND_IDEMPOTENCY_STALE_PENDING_MS = 10 * 60 * 1000;
 /** The first wait before a release the database refused is tried again, and the longest while it keeps refusing. */
 const RELEASE_RETRY_BASE_MS = 1000;
 const RELEASE_RETRY_CAP_MS = 30_000;
+const OWED_RELEASE_MAX_SIZE = 10_000;
+const OWED_RELEASE_TTL_MS = SEND_IDEMPOTENCY_TTL_MS;
 
 const PRUNE_INTERVAL_MS = 60 * 60 * 1000;
 
@@ -79,8 +81,9 @@ export class SendIdempotencyService implements OnModuleInit, OnModuleDestroy {
   private pruneTimer: NodeJS.Timeout | null = null;
   // Claims a send freed while the database refused the delete, written once it answers. Lost with the process: a claim
   // left behind was never handed to the engine, so it is taken over once stale.
-  private readonly owedReleases = new Set<string>();
+  private readonly owedReleases = new Map<string, number>();
   private releaseTimer: NodeJS.Timeout | null = null;
+  private releaseInFlight: Promise<void> | null = null;
   private releaseDelayMs = RELEASE_RETRY_BASE_MS;
   private pruneInFlight: Promise<number> | null = null;
   private stopped = false;
@@ -102,6 +105,7 @@ export class SendIdempotencyService implements OnModuleInit, OnModuleDestroy {
     if (this.releaseTimer) clearTimeout(this.releaseTimer);
     this.releaseTimer = null;
     await this.pruneInFlight?.catch(() => undefined);
+    await this.releaseInFlight?.catch(() => undefined);
   }
 
   /**
@@ -220,17 +224,58 @@ export class SendIdempotencyService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  private pruneOwedReleases(now: number): void {
+    for (const [id, owedAt] of this.owedReleases) {
+      if (now - owedAt <= OWED_RELEASE_TTL_MS) break;
+      this.owedReleases.delete(id);
+    }
+  }
+
   private oweRelease(id: string): void {
     if (this.stopped) return;
-    this.owedReleases.add(id);
-    if (this.releaseTimer) return;
-    this.releaseTimer = setTimeout(() => void this.retryReleases(), this.releaseDelayMs);
+    const now = Date.now();
+    this.pruneOwedReleases(now);
+    if (!this.owedReleases.has(id)) {
+      while (this.owedReleases.size >= OWED_RELEASE_MAX_SIZE) {
+        const oldest = this.owedReleases.keys().next().value;
+        if (oldest === undefined) break;
+        this.owedReleases.delete(oldest);
+      }
+      this.owedReleases.set(id, now);
+    }
+    if (this.releaseTimer || this.releaseInFlight) return;
+    this.scheduleReleaseRetry();
+  }
+
+  private scheduleReleaseRetry(): void {
+    if (this.stopped || this.releaseTimer || this.releaseInFlight || this.owedReleases.size === 0) return;
+    this.releaseTimer = setTimeout(() => {
+      this.releaseTimer = null;
+      void this.runRetryReleases();
+    }, this.releaseDelayMs);
     this.releaseTimer.unref?.();
   }
 
+  private runRetryReleases(): Promise<void> {
+    if (this.releaseInFlight) return this.releaseInFlight;
+    const run = this.retryReleases().finally(() => {
+      if (this.releaseInFlight === run) this.releaseInFlight = null;
+      if (!this.stopped && this.owedReleases.size > 0) {
+        this.scheduleReleaseRetry();
+      }
+    });
+    this.releaseInFlight = run;
+    return run;
+  }
+
   private async retryReleases(): Promise<void> {
-    this.releaseTimer = null;
-    for (const id of this.owedReleases) {
+    const now = Date.now();
+    for (const [id, owedAt] of this.owedReleases) {
+      if (this.stopped) return;
+      if (now - owedAt > OWED_RELEASE_TTL_MS) {
+        this.owedReleases.delete(id);
+        continue;
+      }
       try {
         await this.keys.delete({ id, state: In(['claimed', 'pending']) });
         this.owedReleases.delete(id);
@@ -242,11 +287,7 @@ export class SendIdempotencyService implements OnModuleInit, OnModuleDestroy {
     }
     if (this.owedReleases.size === 0) {
       this.releaseDelayMs = RELEASE_RETRY_BASE_MS;
-      return;
     }
-    if (this.stopped) return;
-    this.releaseTimer = setTimeout(() => void this.retryReleases(), this.releaseDelayMs);
-    this.releaseTimer.unref?.();
   }
 
   /** The send failed without saying whether the message went out: keep the key taken. */

@@ -115,7 +115,9 @@ describe.each<SqliteJournalMode>(['WAL', 'DELETE'])('a SQLite file restore (%s j
       entities: ENTITIES,
       synchronize: true,
     }).initialize();
-  const service = (overrides: { ownership?: object; lidMappingStore?: object } = {}): InfraDataService =>
+  const service = (
+    overrides: { ownership?: object; lidMappingStore?: object; moduleRef?: object } = {},
+  ): InfraDataService =>
     new InfraDataService(
       config as never,
       ds,
@@ -123,6 +125,8 @@ describe.each<SqliteJournalMode>(['WAL', 'DELETE'])('a SQLite file restore (%s j
       sessionsService as never,
       overrides.lidMappingStore as never,
       overrides.ownership as never,
+      undefined,
+      overrides.moduleRef as never,
     );
   const names = async (): Promise<string[]> =>
     (await ds.getRepository(Session).find()).map(session => session.name).sort();
@@ -441,10 +445,11 @@ describe.each<SqliteJournalMode>(['WAL', 'DELETE'])('a SQLite file restore (%s j
     await expectReleased();
   });
 
-  it('reloads what it caches before a caller held meanwhile reads', async () => {
+  it('reloads what it caches across macrotask turns before a caller held meanwhile reads', async () => {
     const order: string[] = [];
     const lidMappingStore = {
       reload: async () => {
+        await new Promise(resolve => setImmediate(resolve));
         await ds.query('SELECT 1');
         order.push('reload');
       },
@@ -457,6 +462,63 @@ describe.each<SqliteJournalMode>(['WAL', 'DELETE'])('a SQLite file restore (%s j
     await expectReleased();
 
     expect(order).toEqual(['reload', 'held read']);
+  });
+
+  it('releases the shared connection hold even when post-commit reload throws', async () => {
+    const lidMappingStore = {
+      reload: async () => {
+        await new Promise(resolve => setImmediate(resolve));
+        throw new Error('reload boom');
+      },
+    };
+    let heldDone = false;
+    atRestoreStatement(ds, /^INSERT INTO "?messages/i, () => {
+      void ds.query('SELECT 2').then(() => (heldDone = true));
+    });
+
+    await expect(service({ lidMappingStore }).importData({ tables: archive })).rejects.toThrow('reload boom');
+    await expectReleased();
+    await new Promise(resolve => setImmediate(resolve));
+    expect(heldDone).toBe(true);
+  });
+
+  it('releases the shared connection hold before resyncAfterImport runs so sanitization waits never deadlock', async () => {
+    const order: string[] = [];
+    const lidMappingStore = {
+      reload: async () => {
+        await new Promise(resolve => setImmediate(resolve));
+        order.push('reload');
+      },
+    };
+    let sanitizedReleased = false;
+    const holdSanitization = jest.fn(() =>
+      Promise.resolve(() => {
+        sanitizedReleased = true;
+      }),
+    );
+    const resyncAfterImport = jest.fn(async () => {
+      expect(sanitizedReleased).toBe(true);
+      // If hold were still active here, querying ds directly outside asOwner would hang forever.
+      await ds.query('SELECT 1');
+      order.push('resync');
+      return [];
+    });
+    const moduleRef = {
+      get: (token: { name?: string }) => {
+        if (token?.name === 'ScopeBindingService') {
+          return { holdChanges: () => Promise.resolve(() => undefined), resyncAfterImport };
+        }
+        if (token?.name === 'PluginInstanceService') {
+          return { holdSanitization };
+        }
+        return undefined;
+      },
+    };
+
+    const result = await service({ lidMappingStore, moduleRef }).importData({ tables: archive });
+    expect(result.imported).toBe(true);
+    expect(order).toEqual(['reload', 'resync']);
+    await expectReleased();
   });
 
   it.each([

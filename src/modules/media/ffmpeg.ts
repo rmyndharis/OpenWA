@@ -1,4 +1,5 @@
-import { spawn } from 'node:child_process';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { spawn, type ChildProcess } from 'node:child_process';
 import type { Dirent } from 'node:fs';
 import { lstat, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -146,8 +147,12 @@ export function voiceEncodeArgs(): string[] {
  * macroblock rate, which is 1280x720 at 30 fps, so `-fpsmax` lowers a faster source to 30 fps and
  * leaves a slower one as it is.
  */
+const DEFAULT_FFMPEG_THREADS = '2';
+
 export function videoEncodeArgs(): string[] {
   return [
+    '-threads',
+    DEFAULT_FFMPEG_THREADS,
     '-c:v',
     'libx264',
     '-profile:v',
@@ -178,6 +183,8 @@ export function videoEncodeArgs(): string[] {
  */
 export function videoStickerEncodeArgs(): string[] {
   return [
+    '-threads',
+    DEFAULT_FFMPEG_THREADS,
     '-c:v',
     'libwebp',
     '-vf',
@@ -204,6 +211,26 @@ const DEFAULT_VIDEO_STICKER_MAX_OUTPUT_BYTES = 50 * 1024 * 1024;
 
 let videoStickerLimiter: ConcurrencyLimiter | undefined;
 let videoStickerLimiterConcurrency: number | undefined;
+const activeLimiters = new Set<{ close(): void }>();
+const inVideoStickerGate = new AsyncLocalStorage<ConcurrencyLimiter>();
+
+/** Register a module-scoped limiter so shutdown closes parked work before running ffmpeg children are killed. */
+export function registerFfmpegLimiter(limiter: { close(): void }): () => void {
+  activeLimiters.add(limiter);
+  return () => {
+    activeLimiters.delete(limiter);
+  };
+}
+
+/** Close all tracked ffmpeg limiters (rejecting parked tasks) and reset the shared sticker limiter slot. */
+export function closeFfmpegLimiters(): void {
+  for (const limiter of [...activeLimiters]) {
+    limiter.close();
+  }
+  activeLimiters.clear();
+  videoStickerLimiter = undefined;
+  videoStickerLimiterConcurrency = undefined;
+}
 
 function getVideoStickerLimiter(): ConcurrencyLimiter {
   const concurrency = resolvePositiveIntEnv(
@@ -216,8 +243,10 @@ function getVideoStickerLimiter(): ConcurrencyLimiter {
       videoStickerLimiter.activeCount === 0 &&
       videoStickerLimiter.queuedCount === 0)
   ) {
+    if (videoStickerLimiter) activeLimiters.delete(videoStickerLimiter);
     videoStickerLimiter = new ConcurrencyLimiter(concurrency, concurrency * 4);
     videoStickerLimiterConcurrency = concurrency;
+    activeLimiters.add(videoStickerLimiter);
   }
   return videoStickerLimiter;
 }
@@ -225,6 +254,21 @@ function getVideoStickerLimiter(): ConcurrencyLimiter {
 export interface VideoStickerConvertOptions extends Partial<FfmpegRunOptions> {
   /** Optional concurrency gate override (defaults to the shared process-wide sticker limiter). */
   limiter?: ConcurrencyLimiter;
+}
+
+/**
+ * Run a video-sticker preparation + conversion task inside the sticker concurrency gate so base64
+ * decoding and large input buffers are only allocated once a concurrency slot is granted.
+ */
+export function runWithVideoStickerLimiter<T>(
+  task: () => Promise<T>,
+  options: { limiter?: ConcurrencyLimiter } = {},
+): Promise<T> {
+  const limiter = options.limiter ?? getVideoStickerLimiter();
+  if (inVideoStickerGate.getStore() === limiter) {
+    return task();
+  }
+  return limiter.run(() => inVideoStickerGate.run(limiter, task));
 }
 
 /**
@@ -244,7 +288,11 @@ export function convertVideoToWebpSticker(input: Buffer, options: VideoStickerCo
       resolvePositiveIntEnv(process.env.MEDIA_CONVERSION_MAX_OUTPUT_BYTES, DEFAULT_VIDEO_STICKER_MAX_OUTPUT_BYTES),
     ...(options.signal ? { signal: options.signal } : {}),
   };
-  return limiter.run(() => runFfmpeg(input, 'bin', 'webp', videoStickerEncodeArgs(), runOptions));
+  const exec = (): Promise<Buffer> => runFfmpeg(input, 'bin', 'webp', videoStickerEncodeArgs(), runOptions);
+  if (inVideoStickerGate.getStore() === limiter) {
+    return exec();
+  }
+  return limiter.run(() => inVideoStickerGate.run(limiter, exec));
 }
 
 /**
@@ -335,25 +383,31 @@ export async function removeStaleConversionDirs(
   return removed;
 }
 
-/** Process groups of the ffmpeg runs still in flight, so they can be killed when the gateway exits. */
-const runningGroups = new Set<number>();
+/** Active ffmpeg child processes still in flight, so they can be killed when the gateway exits. */
+const runningChildren = new Set<ChildProcess>();
 
 /**
- * SIGKILL every ffmpeg process group still running. Each run is detached into its own group, so a
- * Ctrl-C or a signal to the gateway's group no longer reaches it, and its timeout dies with this
- * process. Called from the media service's shutdown hook, which runs on `app.close()`, and registered
- * on `exit` for every path that ends in `process.exit`; `process.kill` is synchronous, so it still
- * runs there.
+ * Close tracked conversion/probe limiters and SIGKILL every ffmpeg process group still running. Each
+ * run is detached into its own group, so a Ctrl-C or a signal to the gateway's group no longer
+ * reaches it, and its timeout dies with this process. Closing limiters first rejects parked waiters
+ * so killing active children cannot wake queued work mid-teardown. Falls back to `child.kill('SIGKILL')`
+ * on platforms without POSIX process groups.
  */
 export function killRunningConversions(): void {
-  for (const pid of runningGroups) {
+  closeFfmpegLimiters();
+  for (const child of runningChildren) {
     try {
-      process.kill(-pid, 'SIGKILL');
+      if (child.pid !== undefined) process.kill(-child.pid, 'SIGKILL');
+      else child.kill('SIGKILL');
     } catch {
-      // Already gone.
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // Already gone.
+      }
     }
   }
-  runningGroups.clear();
+  runningChildren.clear();
 }
 process.on('exit', killRunningConversions);
 
@@ -396,8 +450,7 @@ function execute(args: string[], options: FfmpegRunOptions): Promise<void> {
       detached: true,
       env: ffmpegEnv(),
     });
-    const pid = child.pid;
-    if (pid !== undefined) runningGroups.add(pid);
+    runningChildren.add(child);
 
     let stderr = '';
     let timedOut = false;
@@ -423,7 +476,7 @@ function execute(args: string[], options: FfmpegRunOptions): Promise<void> {
       // wrapper script) can still hold the inherited stderr, and the open pipe would keep this
       // process alive until that descendant exits.
       child.stderr.destroy();
-      if (pid !== undefined) runningGroups.delete(pid);
+      runningChildren.delete(child);
       // Reject as soon as the signal is sent rather than waiting for `close`. `close` fires when the
       // stdio pipes close, not when the process dies, so anything still holding the inherited stderr
       // keeps it pending — which would leave the timeout bounding nothing at all.
@@ -432,14 +485,14 @@ function execute(args: string[], options: FfmpegRunOptions): Promise<void> {
 
     child.on('error', err => {
       clearTimeout(timer);
-      if (pid !== undefined) runningGroups.delete(pid);
+      runningChildren.delete(child);
       // Spawn itself failed — almost always a missing binary, which is worth saying plainly.
       reject(new FfmpegSpawnError(`Could not run ffmpeg: ${err instanceof Error ? err.message : String(err)}`));
     });
 
     child.on('close', code => {
       clearTimeout(timer);
-      if (pid !== undefined) runningGroups.delete(pid);
+      runningChildren.delete(child);
       // Already rejected by the timer; a late close has nothing left to report.
       if (timedOut) return;
       if (code !== 0) {

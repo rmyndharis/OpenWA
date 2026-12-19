@@ -1,4 +1,10 @@
+import { EventEmitter } from 'node:events';
 import childProcess from 'node:child_process';
+
+jest.mock('node:child_process', () => {
+  const actual = jest.requireActual<typeof import('node:child_process')>('node:child_process');
+  return { ...actual, spawn: jest.fn(actual.spawn) };
+});
 import files from 'node:fs/promises';
 import { ConfigService } from '@nestjs/config';
 import { Repository } from 'typeorm';
@@ -115,5 +121,101 @@ describe('conversion process cancellation', () => {
       }),
     ).rejects.toMatchObject({ name: 'AbortError' });
     expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it('closes videoStickerLimiter during killRunningConversions so parked sticker jobs reject without spawning', async () => {
+    const prevConc = process.env.MEDIA_CONVERSION_CONCURRENCY;
+    process.env.MEDIA_CONVERSION_CONCURRENCY = '1';
+    const spawned: Array<
+      EventEmitter & { pid: number; kill: jest.Mock; stderr: { on: jest.Mock; destroy: jest.Mock } }
+    > = [];
+    let notifySpawned!: () => void;
+    const spawnedOnce = new Promise<void>(resolve => (notifySpawned = resolve));
+    const spawnMock = jest.mocked(childProcess.spawn);
+    spawnMock.mockImplementation(() => {
+      const emitter = new EventEmitter();
+      const child = Object.assign(emitter, {
+        pid: 424242,
+        kill: jest.fn(),
+        stderr: { on: jest.fn(), destroy: jest.fn() },
+      });
+      spawned.push(child);
+      notifySpawned();
+      return child as never;
+    });
+    const killSpy = jest.spyOn(process, 'kill').mockImplementation((() => true) as never);
+    try {
+      const first = ffmpeg.convertVideoToWebpSticker(Buffer.from('v1'), {
+        ffmpegPath: 'ffmpeg',
+        timeoutMs: 10_000,
+        maxOutputBytes: 1024,
+      });
+      await spawnedOnce;
+      expect(spawned).toHaveLength(1);
+
+      const parkedDecode = jest.fn();
+      const parked = ffmpeg.runWithVideoStickerLimiter(async () => {
+        parkedDecode();
+        return ffmpeg.convertVideoToWebpSticker(Buffer.from('v2'), {
+          ffmpegPath: 'ffmpeg',
+          timeoutMs: 10_000,
+          maxOutputBytes: 1024,
+        });
+      });
+      const parkedErr = parked.catch(error => error as Error);
+
+      ffmpeg.killRunningConversions();
+      expect(await parkedErr).toMatchObject({ message: 'ConcurrencyLimiter closed' });
+      // Parked job rejected before decoding/allocating or spawning a second child process.
+      expect(parkedDecode).not.toHaveBeenCalled();
+      expect(spawned).toHaveLength(1);
+
+      // Simulate active child closing after kill.
+      spawned[0].emit('close', null);
+      await expect(first).rejects.toBeInstanceOf(ffmpeg.FfmpegConversionError);
+      expect(spawned).toHaveLength(1);
+    } finally {
+      spawnMock.mockReset();
+      killSpy.mockRestore();
+      if (prevConc === undefined) delete process.env.MEDIA_CONVERSION_CONCURRENCY;
+      else process.env.MEDIA_CONVERSION_CONCURRENCY = prevConc;
+    }
+  });
+
+  it('falls back to child.kill(SIGKILL) when process-group kill throws on non-POSIX platforms', async () => {
+    const emitter = new EventEmitter();
+    const child = Object.assign(emitter, {
+      pid: 515151,
+      kill: jest.fn(),
+      stderr: { on: jest.fn(), destroy: jest.fn() },
+    });
+    let notifySpawned!: () => void;
+    const spawnedOnce = new Promise<void>(resolve => (notifySpawned = resolve));
+    const spawnMock = jest.mocked(childProcess.spawn);
+    spawnMock.mockImplementation(() => {
+      notifySpawned();
+      return child as never;
+    });
+    const killSpy = jest.spyOn(process, 'kill').mockImplementation(() => {
+      throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' });
+    });
+
+    try {
+      const pending = ffmpeg.runFfmpeg(Buffer.from('tiny'), 'bin', 'raw', [], {
+        ffmpegPath: 'ffmpeg',
+        timeoutMs: 10_000,
+        maxOutputBytes: 1024,
+      });
+      await spawnedOnce;
+
+      ffmpeg.killRunningConversions();
+      expect(killSpy).toHaveBeenCalledWith(-515151, 'SIGKILL');
+      expect(child.kill).toHaveBeenCalledWith('SIGKILL');
+
+      emitter.emit('close', null);
+      await expect(pending).rejects.toBeInstanceOf(ffmpeg.FfmpegConversionError);
+    } finally {
+      spawnMock.mockReset();
+    }
   });
 });

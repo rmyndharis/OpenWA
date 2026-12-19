@@ -582,6 +582,114 @@ describe('createBootDataSource (postgres boot migrations)', () => {
     expect(calls.filter(c => c === 'initialize')).toHaveLength(1);
   });
 
+  it('cancels active migrator backend PIDs via a short-timeout control connection before destroying migrator on lock loss', async () => {
+    let finishChain: () => void = () => undefined;
+    const chain = new Promise<void>(resolve => (finishChain = resolve));
+    const { calls, dataSource, deps } = makeFakes(() => chain);
+    const pool = new EventEmitter();
+    (dataSource as unknown as { driver: { master: EventEmitter } }).driver.master = pool;
+
+    let onLost: (error: Error) => void = () => undefined;
+    const createLockClient = deps.createLockClient as jest.Mock;
+    const lockClient = createLockClient.getMockImplementation()!() as AdvisoryLockClient;
+    createLockClient.mockImplementation((_config: ClientConfig, lost: (error: Error) => void) => {
+      onLost = lost;
+      return lockClient;
+    });
+
+    const cancelCalls: Array<{ text: string; values?: unknown[] }> = [];
+    const cancelClient: AdvisoryLockClient = {
+      connect: jest.fn(() => {
+        calls.push('cancel-connect');
+        return Promise.resolve();
+      }),
+      query: jest.fn((text: string, values?: unknown[]) => {
+        calls.push(`cancel:${text}`);
+        cancelCalls.push({ text, values });
+        return Promise.resolve();
+      }),
+      end: jest.fn(() => {
+        calls.push('cancel-end');
+        return Promise.resolve();
+      }),
+    };
+    const createCancelClient = jest.fn(() => cancelClient);
+
+    const boot = createBootDataSource(PG_OPTIONS, { ...deps, createCancelClient });
+    await new Promise(resolve => setImmediate(resolve));
+
+    // Simulate one released connection (ignored) and one active connection still running DDL.
+    pool.emit('acquire', { processID: 11111 });
+    pool.emit('release', undefined, { processID: 11111 });
+    pool.emit('acquire', { processID: 22222 });
+
+    onLost(new Error('Connection terminated unexpectedly'));
+    await new Promise(resolve => setImmediate(resolve));
+    await new Promise(resolve => setImmediate(resolve));
+
+    expect(createCancelClient).toHaveBeenCalledWith(
+      expect.objectContaining({ connectionTimeoutMillis: 2000 }),
+      expect.any(Function),
+    );
+    expect(cancelCalls).toEqual([
+      { text: 'SET statement_timeout = 2000', values: undefined },
+      { text: 'SELECT pg_cancel_backend($1)', values: [22222] },
+    ]);
+    // Control cancel finished BEFORE migrator.destroy() ran.
+    const cancelIdx = calls.indexOf('cancel:SELECT pg_cancel_backend($1)');
+    const destroyIdx = calls.indexOf('destroy');
+    expect(cancelIdx).toBeGreaterThan(-1);
+    expect(destroyIdx).toBeGreaterThan(cancelIdx);
+
+    finishChain();
+    await expect(boot).rejects.toThrow(/lock connection lost while migrating/);
+  });
+
+  it('still destroys migrator when pg_cancel_backend stalls past the short timeout', async () => {
+    jest.useFakeTimers();
+    try {
+      let finishChain: () => void = () => undefined;
+      const chain = new Promise<void>(resolve => (finishChain = resolve));
+      const { calls, dataSource, deps } = makeFakes(() => chain);
+      const pool = new EventEmitter();
+      (dataSource as unknown as { driver: { master: EventEmitter } }).driver.master = pool;
+
+      let onLost: (error: Error) => void = () => undefined;
+      const createLockClient = deps.createLockClient as jest.Mock;
+      const lockClient = createLockClient.getMockImplementation()!() as AdvisoryLockClient;
+      createLockClient.mockImplementation((_config: ClientConfig, lost: (error: Error) => void) => {
+        onLost = lost;
+        return lockClient;
+      });
+
+      const cancelClient: AdvisoryLockClient = {
+        connect: jest.fn(() => new Promise(() => undefined)),
+        query: jest.fn(() => Promise.resolve()),
+        end: jest.fn(() => Promise.resolve()),
+      };
+
+      const boot = createBootDataSource(PG_OPTIONS, {
+        ...deps,
+        createCancelClient: () => cancelClient,
+      });
+      await jest.advanceTimersByTimeAsync(0);
+      pool.emit('acquire', { processID: 33333 });
+
+      onLost(new Error('Connection terminated unexpectedly'));
+      await jest.advanceTimersByTimeAsync(1999);
+      expect(calls.filter(c => c === 'destroy')).toHaveLength(0);
+
+      await jest.advanceTimersByTimeAsync(1);
+      expect(calls.filter(c => c === 'destroy')).toHaveLength(1);
+      expect(cancelClient.end).toHaveBeenCalledTimes(1);
+
+      finishChain();
+      await expect(boot).rejects.toThrow(/lock connection lost while migrating/);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('refuses to migrate on a connection whose session is not on UTC', async () => {
     // A pin that did not take (a pooler dropping the SET, a server-side default re-applied after it)
     // would have the driver read every naive timestamp as UTC while the server keeps writing its own
