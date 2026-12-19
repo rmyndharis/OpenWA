@@ -2,12 +2,14 @@
 
 > ## Multi-Replica HA (Opt-In via `MAIN_DATABASE_TYPE=postgres`)
 >
-> **Single-replica remains the default (`replicaCount: 1` on SQLite).** Multi-replica HA is
-> supported when all replicas share PostgreSQL for both `data` and `main` (`DATABASE_TYPE=postgres`,
+> **Single-replica remains the default (`replicaCount: 1` on SQLite).** Multi-replica HA is an
+> opt-in topology supported when all replicas share PostgreSQL for both `data` and `main` (`DATABASE_TYPE=postgres`,
 > `MAIN_DATABASE_TYPE=postgres`), Redis (`REDIS_ENABLED=true`), and a shared `SESSION_PROXY_SECRET`
 > plus per-replica `NODE_ID` and `NODE_URL` (injected automatically by the Helm chart via Downward
 > API and headless Service when `replicaCount > 1`). Every replica must also share the same
-> `API_KEY_PEPPER`.
+> `API_KEY_PEPPER`. Note that with default per-pod `ReadWriteOnce` PVCs, multi-replica HA provides
+> cross-node request routing and lease isolation rather than automatic session-auth failover (see
+> per-pod volume limits and remaining process-local components below).
 >
 > **Shared control plane (`MAIN_DATABASE_TYPE=postgres`).** Opting into `MAIN_DATABASE_TYPE=postgres`
 > stores `api_keys`, `audit_logs`, `browser_sessions`, `plugin_registry`, and `plugin_kv` in
@@ -105,9 +107,14 @@
 > 64-hex `x-openwa-node-challenge` header and forwards only after the answering node returns
 > `x-openwa-node-proof` (with `Cache-Control: no-store`), an HMAC-SHA256 bound to that challenge
 > and the normalized stored `pairedNodeUrl`. If a reachable server answers without a valid proof
-> (for example an older node during a rolling upgrade or a node with a different secret), OpenWA
+> (for example an older `0.39.2` node during a rolling upgrade or a node with a different secret), OpenWA
 > logs `paired_node_proof_failed` on the sender and answers `503` without sending the caller's
-> credentials; a connect-stage failure still falls back as below. A forwarded paired request runs on the
+> credentials; a connect-stage failure still falls back as below. **Mixed-version asymmetry during
+> rolling upgrades:** while some replicas are still on `0.39.2`, an upgraded node answers `503` to
+> paired-node forwards targeting a `0.39.2` node (no proof endpoint) when `SESSION_PROXY_SECRET` is
+> set, a `0.39.2` node answers `409` where an upgraded node answers `421`, and a `0.39.2` node relays
+> an upgraded peer's `421` to the client; finish rolling all replicas before relying on paired-node
+> forwarding. A forwarded paired request runs on the
 > receiving node only when its hop signature verifies (with `SESSION_PROXY_SECRET` set), the stored
 > `pairedNodeUrl` matches that node's own `NODE_URL` (normalized), and the node holds current local
 > credentials for the session; otherwise it answers `421` with nothing done, and the sender treats
@@ -318,7 +325,14 @@
 > credentials, the sender probes `GET /api/health/live` with `x-openwa-node-challenge` and requires
 > an `x-openwa-node-proof` response header (`Cache-Control: no-store`) bound to the challenge and the
 > normalized stored `pairedNodeUrl`. Unproven reachable targets fail with `503` without receiving
-> credentials. Use `https` or a private network for inter-node traffic.
+> credentials. **Live-owner forwarding limits:** by contrast, forwarding for a session with an active
+> lease trusts `sessions.nodeUrl` from the shared database without running the challenge/proof probe,
+> forwarding the caller's `X-API-Key`/`Authorization` (or, when `MAIN_DATABASE_TYPE=postgres`, the
+> dashboard `openwa_session` cookie and `X-Requested-With` CSRF header; cookie-only dashboard
+> forwarding returns `409` when `MAIN_DATABASE_TYPE=sqlite`). `SESSION_PROXY_SECRET` is required by
+> the Helm chart when `replicaCount > 1` (note the `existingSecret` caveat below), and remains
+> optional in Compose/bare-metal deployments (boot logs `session_proxy_secret_missing` when `NODE_URL`
+> is set without it). Use `https` or a private network for inter-node traffic.
 >
 > Forwards carry the client address in `x-forwarded-for` (inbound chain preserved, the
 > observed peer appended). For an `allowedIps`-restricted key or the per-IP throttler to see
@@ -787,6 +801,7 @@ spec:
         accessModes: ['ReadWriteOnce']
         resources:
           requests:
+            # 10Gi assumes auth + light traffic; MESSAGE_RETENTION_DAYS=0 + MESSAGE_INLINE_MEDIA=inline can fill it rapidly on media-heavy accounts.
             storage: 10Gi
 ```
 
@@ -862,8 +877,12 @@ The maintained chart is [`charts/openwa`](../charts/openwa), a StatefulSet defau
 `replicaCount: 1` with opt-in multi-replica HA (validating `DATABASE_TYPE=postgres`,
 `MAIN_DATABASE_TYPE=postgres`, `REDIS_ENABLED=true`, and `SESSION_PROXY_SECRET`, and automatically
 injecting Downward-API `POD_NAME`/`NODE_ID` plus headless `NODE_URL` when `replicaCount > 1`);
-prefer it over hand-applied manifests. The raw manifests here stay for operators who do not use
-Helm.
+prefer it over hand-applied manifests. **Helm `existingSecret` caveat:** when `replicaCount > 1` and
+`existingSecret` is set, `charts/openwa/templates/statefulset.yaml` ignores `secretEnv` and checks
+only that `existingSecret` is non-empty, so Helm cannot verify at render time that the externally
+managed Secret defines `SESSION_PROXY_SECRET`, `API_KEY_PEPPER`, or database credentials; ensure
+those keys exist in that Secret before deploying. The raw manifests here stay for operators who do
+not use Helm.
 
 ```bash
 # Apply the namespace first: a directory is applied in file-name order, and the other files name it
@@ -970,12 +989,21 @@ server {
 
 ### Resource Requirements per Node
 
-| Sessions | Memory | CPU      | Disk  |
-| -------- | ------ | -------- | ----- |
-| 1-5      | 1 GB   | 0.5 vCPU | 5 GB  |
-| 5-10     | 2 GB   | 1 vCPU   | 10 GB |
-| 10-25    | 4 GB   | 2 vCPU   | 25 GB |
-| 25-50    | 8 GB   | 4 vCPU   | 50 GB |
+Measured process baselines show `~143-188 MiB` RSS with no active sessions and `~239 MiB` steady
+RSS for an unlinked Baileys session (browser-free). By contrast, `whatsapp-web.js` spawns a Chromium
+process per session (`~300-500 MB` when light/idle, higher during QR/init), and **busy linked
+`whatsapp-web.js` accounts can exceed `3 GiB` RSS on a single session**, outgrowing the default `2g`
+Compose (`OPENWA_MEM_LIMIT`) and `2Gi` Helm (`resources.limits.memory`) limits. Treat the table below
+as light-traffic starting guidance for Baileys or idle sessions (not a hard guarantee for busy
+`whatsapp-web.js` accounts), and raise memory limits above `2 GiB` or switch to `ENGINE_TYPE=baileys`
+for active multi-session workloads:
+
+| Sessions (light / Baileys) | Memory | CPU      | Disk  |
+| -------------------------- | ------ | -------- | ----- |
+| 1-5                        | 1 GB   | 0.5 vCPU | 5 GB  |
+| 5-10                       | 2 GB   | 1 vCPU   | 10 GB |
+| 10-25                      | 4 GB   | 2 vCPU   | 25 GB |
+| 25-50                      | 8 GB   | 4 vCPU   | 50 GB |
 
 ### Scaling Guidelines
 

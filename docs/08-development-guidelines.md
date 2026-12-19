@@ -475,7 +475,7 @@ npm run test:e2e -- --runInBand
 npm run lint
 ```
 
-Coverage thresholds are enforced by Jest in `package.json`. Security-sensitive code under
+Coverage thresholds are enforced by Jest in `jest.config.cjs`. Security-sensitive code under
 `src/common/security/` has stricter thresholds than the global baseline.
 
 ## 8.6 Documentation Standards
