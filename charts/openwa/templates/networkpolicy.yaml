@@ -31,6 +31,13 @@ spec:
     {{- end }}
   {{- with $np.egress }}
   egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "openwa.selectorLabels" $ | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 2785
     {{- toYaml . | nindent 4 }}
   {{- end }}
 {{- end }}

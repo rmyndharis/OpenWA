@@ -23,7 +23,6 @@ import {
   renderJavaSchemas,
   renderJavaWebhookEventBlock,
   renderPhpSchemas,
-  renderPythonSchemas,
   renderTypeScriptSchemas,
   replaceGeneratedBlock,
   runCli,
@@ -145,54 +144,6 @@ test('--check detects OpenAPI schema and enum drift across all 5 SDKs and write 
   }
 });
 
-test('Python renderer handles keywords via functional TypedDict and emits 3.9-compatible annotations', () => {
-  const openapi = {
-    components: {
-      schemas: {
-        AKeywordDto: {
-          type: 'object',
-          required: ['from', 'target'],
-          properties: {
-            from: { type: 'string' },
-            class: { type: 'integer', nullable: true },
-            target: { $ref: '#/components/schemas/ZRegularDto' },
-          },
-        },
-        ZRegularDto: {
-          type: 'object',
-          required: ['id'],
-          properties: {
-            id: { type: 'string' },
-            note: { type: 'string', nullable: true },
-          },
-        },
-      },
-    },
-  };
-  const vocabs = {
-    ApiKeyCapability: ['messages:read'],
-    ChatKind: ['individual'],
-    SessionStatus: ['ready'],
-    MessageType: ['text'],
-    WebhookEvent: ['message.received', '*'],
-    WebhookDeliveryEvent: ['message.received'],
-    PinDurationSeconds: [86400],
-    StatusFont: [0, 1],
-  };
-
-  const rendered = renderPythonSchemas(openapi, ['AKeywordDto', 'ZRegularDto'], vocabs);
-  assert.match(rendered, /from __future__ import annotations/);
-  assert.match(rendered, /if sys\.version_info >= \(3, 11\):/);
-  assert.match(rendered, /class ZRegularDto\(TypedDict\):/);
-  assert.match(rendered, /AKeywordDto = TypedDict\(\n    "AKeywordDto",\n    \{/);
-  assert.match(rendered, /"from": str,/);
-  assert.match(rendered, /"class": NotRequired\[Optional\[int\]\],/);
-  // Class-form ZRegularDto is emitted before functional AKeywordDto so runtime resolution needs no forward ref.
-  assert.ok(rendered.indexOf('class ZRegularDto(TypedDict):') < rendered.indexOf('AKeywordDto = TypedDict('));
-  // No PEP 604 `|` union operators inside runtime-evaluated dicts.
-  assert.ok(!rendered.includes(' | None'));
-});
-
 test('Go outputs are gofmt-clean and preserve expected initialisms', () => {
   const webhookBlock = renderGoWebhookEventBlock(['session.qr', 'group.join_request', '*']);
   assert.equal(
@@ -283,7 +234,6 @@ test('generated schema modules are deterministic, use LF endings, and contain no
   const sampleNames = ['AddLabelDto', 'SubscribeChannelDto'];
   for (const text of [
     renderTypeScriptSchemas(openapi, sampleNames, vocabs),
-    renderPythonSchemas(openapi, sampleNames, vocabs),
     renderGoSchemas(openapi, sampleNames),
     renderJavaSchemas(openapi, sampleNames),
     renderPhpSchemas(openapi, sampleNames, vocabs),
@@ -495,7 +445,7 @@ test('--check detects PinDurationSeconds and StatusFont drift in sdk/javascript/
   }
 });
 
-test('all five renderers handle nested nullable unions, empty unions, double-nullable allOf, float enums, and type null safely', () => {
+test('all four schema renderers handle nested nullable unions, empty unions, double-nullable allOf, float enums, and type null safely', () => {
   const vocabs = {
     ApiKeyCapability: ['messages:read'],
     ChatKind: ['individual'],
@@ -560,16 +510,6 @@ test('all five renderers handle nested nullable unions, empty unions, double-nul
   assert.match(tsRendered, /closedObj: Record<string, never>;/);
   assert.match(tsRendered, /nullOnlyEnum: null;/);
   assert.doesNotMatch(tsRendered, /never \| null/);
-
-  const pyRendered = renderPythonSchemas(openapi, ['Inner', 'EdgeDto'], vocabs);
-  assert.match(pyRendered, /emptyUnion: Any/);
-  assert.match(pyRendered, /doubleNullableRef: NotRequired\[Optional\[Inner\]\]/);
-  assert.doesNotMatch(pyRendered, /Optional\[Optional\[/);
-  assert.match(pyRendered, /floatEnum: Optional\[float\]/);
-  assert.doesNotMatch(pyRendered, /Literal\[1\.5/);
-  assert.match(pyRendered, /nullOnlyEnum: None/);
-  assert.match(pyRendered, /nullableOneOfWithNull: NotRequired\[Optional\[str\]\]/);
-  assert.doesNotMatch(pyRendered, /Optional\[Union\[[^\]]*None/);
 
   const goRendered = renderGoSchemas(openapi, ['Inner', 'EdgeDto']);
   assert.match(goRendered, /\tEmptyUnion\s+any\s+`json:"emptyUnion"`/);

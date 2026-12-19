@@ -74,9 +74,11 @@ jobs:
 
       - name: Security audit (Python SDK)
         run: |
-          pip install --no-cache-dir pip-audit
-          pip install --no-cache-dir -e ./sdk/python
-          pip-audit
+          python -m venv "$RUNNER_TEMP/pip-audit-venv"
+          "$RUNNER_TEMP/pip-audit-venv/bin/pip" install --no-cache-dir pip-audit==2.10.1
+          python -m venv "$RUNNER_TEMP/sdk-venv"
+          "$RUNNER_TEMP/sdk-venv/bin/pip" install --no-cache-dir ./sdk/python
+          "$RUNNER_TEMP/sdk-venv/bin/pip" freeze | grep -v ' @ file://' | "$RUNNER_TEMP/pip-audit-venv/bin/pip-audit" -r /dev/stdin --no-deps
 
       - name: Setup PHP
         uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2

@@ -34,6 +34,7 @@
         "null"
       ],
       "not": {
+        "type": "object",
         "required": [
           "PORT"
         ]
@@ -53,6 +54,7 @@
         "null"
       ],
       "not": {
+        "type": "object",
         "required": [
           "PORT"
         ]
@@ -152,7 +154,8 @@
             "string",
             "null"
           ],
-          "minimum": 0
+          "minimum": 0,
+          "pattern": "^(100|[1-9]?[0-9])%$"
         },
         "maxUnavailable": {
           "type": [
@@ -160,7 +163,8 @@
             "string",
             "null"
           ],
-          "minimum": 0
+          "minimum": 0,
+          "pattern": "^(100|[1-9]?[0-9])%$"
         }
       }
     },

@@ -121,7 +121,7 @@ test('renders login screen when unauthenticated with zero uncaught page errors',
   await mockDashboardApis(page, { authenticated: false });
 
   await page.goto('/');
-  await expect(page.locator('input[type="password"], input[name="apiKey"], input')).toBeVisible();
+  await expect(page.locator('#apiKey')).toBeVisible();
   await expect(page.locator('button[type="submit"]')).toBeVisible();
   expect(pageErrors).toEqual([]);
 });
@@ -132,7 +132,7 @@ test('signs in, renders overview, and navigates to Chats list cleanly', async ({
   await mockDashboardApis(page, { authenticated: false });
 
   await page.goto('/');
-  await page.locator('input[type="password"], input').first().fill('owa_smoke_test_key');
+  await page.locator('#apiKey').fill('owa_smoke_test_key');
   await page.locator('button[type="submit"]').click();
 
   await expect(page.locator('nav')).toBeVisible();

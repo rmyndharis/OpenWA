@@ -205,7 +205,9 @@ podDisruptionBudget:
 # Opt-in Kubernetes NetworkPolicy restricting pod ingress to the gateway HTTP port (2785) and
 # optional egress rules. When ingressFrom is empty, port 2785 is open to all sources; when
 # ingressFrom is non-empty, port 2785 is allowed from same-release pods (for HA session-proxy
-# forwarding) plus the listed sources.
+# forwarding) plus the listed sources. Setting egress enables Kubernetes default-deny egress
+# (automatically allowing same-release pod egress on TCP 2785 for HA session-proxy forwarding),
+# so include rules for DNS (UDP/TCP 53), PostgreSQL, Redis, S3, and WhatsApp (TCP 443/5222).
 networkPolicy:
   enabled: false
   ingressFrom: []

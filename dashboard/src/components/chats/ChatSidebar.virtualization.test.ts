@@ -116,14 +116,110 @@ test('windows large chat lists and slides visible rows on scroll', () => {
     assert.ok(rtl.screen.queryByText('Chat 0'));
     assert.equal(rtl.screen.queryByText('Chat 300'), null);
 
-    // Simulate scrolling down to item 300.
-    Object.defineProperty(list, 'scrollTop', { value: 300 * 66, writable: true, configurable: true });
+    // Simulate scrolling down to item 300 (row height 72px).
+    Object.defineProperty(list, 'scrollTop', { value: 300 * 72, writable: true, configurable: true });
     rtl.fireEvent.scroll(list);
 
     assert.equal(rtl.screen.queryByText('Chat 0'), null);
     assert.ok(rtl.screen.getByText('Chat 300'));
     assert.ok(container.querySelector('.chats-list-spacer-top'));
     assert.ok(container.querySelector('.chats-list-spacer-bottom'));
+  } finally {
+    globalThis.ResizeObserver = origResizeObserver;
+  }
+});
+
+test('re-attaches ResizeObserver and resets scroll state cleanly across tab switches and filter changes', () => {
+  const origResizeObserver = globalThis.ResizeObserver;
+  let observeCalls = 0;
+  let disconnectCalls = 0;
+  let observedCallback: (() => void) | undefined;
+  globalThis.ResizeObserver = class {
+    constructor(cb: () => void) {
+      observedCallback = cb;
+    }
+    observe() {
+      observeCalls++;
+    }
+    disconnect() {
+      disconnectCalls++;
+    }
+    unobserve() {}
+  } as unknown as typeof ResizeObserver;
+
+  try {
+    const role = {
+      role: 'operator' as const,
+      setRole: noop,
+      isAdmin: false,
+      isOperator: true,
+      isViewer: false,
+      canWrite: true,
+      engineType: 'whatsapp-web.js',
+      setEngineType: noop,
+      scoped: false,
+      setScoped: noop,
+    };
+    const query = { isLoading: false, error: null, data: [] } as unknown as UseQueryResult<Channel[], Error>;
+    const chats = makeChats(500);
+
+    const buildTree = (activeTab: 'chats' | 'channels', filter: 'all' | 'unread') =>
+      createElement(
+        RoleContext.Provider,
+        { value: role },
+        createElement(ChatSidebar, {
+          sessions: [],
+          selectedSessionId: 's1',
+          onSelectSession: noop,
+          activeTab,
+          onSwitchTab: noop,
+          searchQuery: '',
+          onSearchQueryChange: noop,
+          onComposeStatus: noop,
+          formatChatTime: () => '',
+          chatsTab: {
+            loading: false,
+            chats: filter === 'all' ? chats : chats.slice(0, 100),
+            filter,
+            onFilterChange: noop,
+            onSelectChat: noop,
+          },
+          channelsTab: { engineLoading: false, supported: true, query, channels: [], onSelectChannel: noop },
+          statusTab: { loading: false, error: false, groups: [], activeContactId: null, onSelectContact: noop },
+        }),
+      );
+
+    const { container, rerender } = rtl.render(buildTree('chats', 'all'));
+    let list = container.querySelector('.chats-list') as HTMLElement;
+    Object.defineProperty(list, 'clientHeight', { value: 360, configurable: true });
+    Object.defineProperty(list, 'scrollTop', { value: 300 * 72, writable: true, configurable: true });
+    rtl.act(() => {
+      observedCallback?.();
+    });
+    rtl.fireEvent.scroll(list);
+    assert.ok(rtl.screen.getByText('Chat 300'));
+    assert.equal(observeCalls, 1);
+
+    // Switch to Channels tab -> unmounts chat cards and disconnects old ResizeObserver.
+    const prevList = list;
+    rerender(buildTree('channels', 'all'));
+    assert.equal(container.querySelectorAll('.chat-item-card').length, 0);
+    assert.equal(disconnectCalls, 1);
+
+    // Switch back to Chats tab -> remounts .chats-list at scrollTop=0 (Chat 0 visible, never blank!)
+    rerender(buildTree('chats', 'all'));
+    assert.equal(observeCalls, 2);
+    list = container.querySelector('.chats-list') as HTMLElement;
+    assert.ok(list);
+    assert.notEqual(list, prevList);
+    assert.ok(rtl.screen.queryByText('Chat 0'));
+
+    // Scroll down then change filter -> scrollTop resets to 0 so the filtered list is not scrolled into empty space.
+    Object.defineProperty(list, 'scrollTop', { value: 80 * 72, writable: true, configurable: true });
+    rtl.fireEvent.scroll(list);
+    rerender(buildTree('chats', 'unread'));
+    assert.equal(list.scrollTop, 0);
+    assert.ok(rtl.screen.queryByText('Chat 0'));
   } finally {
     globalThis.ResizeObserver = origResizeObserver;
   }

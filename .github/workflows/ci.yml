@@ -385,6 +385,10 @@ jobs:
         timeout-minutes: 10
         run: cd dashboard && npm run test:cov
 
+      - name: Install Playwright Chromium
+        timeout-minutes: 5
+        run: cd dashboard && npx playwright install --with-deps chromium
+
       - name: Run dashboard browser smoke tests
         timeout-minutes: 10
         run: cd dashboard && npm run test:e2e

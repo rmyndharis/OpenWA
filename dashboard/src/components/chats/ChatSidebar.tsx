@@ -32,7 +32,7 @@ export type ChatsTab = 'chats' | 'channels' | 'status';
 
 // Uniform-row windowing kicks in above 40 rows so small lists render directly without scroll-container math.
 const CHAT_LIST_VIRTUALIZE_THRESHOLD = 40;
-const CHAT_ROW_HEIGHT_PX = 66;
+const CHAT_ROW_HEIGHT_PX = 72;
 const CHAT_LIST_OVERSCAN = 6;
 
 interface ChatSidebarProps {
@@ -278,22 +278,38 @@ function ChatSidebar({
     scrollTop: 0,
     viewportHeight: 0,
   });
+  const [rowHeight, setRowHeight] = useState<number>(CHAT_ROW_HEIGHT_PX);
+  const showChatsList = !newChatPanel && activeTab === 'chats';
 
   useEffect(() => {
     const el = chatsListRef.current;
-    if (!el || activeTab !== 'chats') return;
-    const syncHeight = () => {
+    if (!el || !showChatsList) return;
+    const syncLayout = () => {
+      const nextTop = el.scrollTop;
       const nextHeight = el.clientHeight;
       setScrollWindow(prev =>
-        prev.viewportHeight === nextHeight ? prev : { scrollTop: el.scrollTop, viewportHeight: nextHeight },
+        prev.viewportHeight === nextHeight && prev.scrollTop === nextTop
+          ? prev
+          : { scrollTop: nextTop, viewportHeight: nextHeight },
       );
+      const firstRow = el.querySelector<HTMLElement>('.chat-item-wrap, .chat-item-card');
+      const measured = firstRow ? Math.round(firstRow.getBoundingClientRect().height) : 0;
+      if (measured > 0) {
+        setRowHeight(prev => (prev === measured ? prev : measured));
+      }
     };
-    syncHeight();
+    syncLayout();
     if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(syncHeight);
+    const observer = new ResizeObserver(syncLayout);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [activeTab]);
+  }, [showChatsList]);
+
+  useEffect(() => {
+    const el = chatsListRef.current;
+    if (el) el.scrollTop = 0;
+    setScrollWindow(prev => (prev.scrollTop === 0 ? prev : { ...prev, scrollTop: 0 }));
+  }, [selectedSessionId, searchQuery, chatsTab.filter, chatsTab.archive?.showing]);
 
   const onChatsListScroll = useCallback((e: UIEvent<HTMLDivElement>) => {
     const el = e.currentTarget;
@@ -317,15 +333,15 @@ function ChatSidebar({
   let bottomSpacerHeight = 0;
   if (virtualized) {
     const viewport = scrollWindow.viewportHeight;
-    const maxScrollTop = Math.max(0, totalChats * CHAT_ROW_HEIGHT_PX - viewport);
+    const maxScrollTop = Math.max(0, totalChats * rowHeight - viewport);
     const clampedTop = Math.min(Math.max(0, scrollWindow.scrollTop), maxScrollTop);
-    const firstVisible = Math.floor(clampedTop / CHAT_ROW_HEIGHT_PX);
-    const visibleCount = Math.ceil(viewport / CHAT_ROW_HEIGHT_PX);
+    const firstVisible = Math.floor(clampedTop / rowHeight);
+    const visibleCount = Math.ceil(viewport / rowHeight);
     const startIndex = Math.max(0, firstVisible - CHAT_LIST_OVERSCAN);
     const endIndex = Math.min(totalChats, firstVisible + visibleCount + CHAT_LIST_OVERSCAN);
     visibleChats = chatsTab.chats.slice(startIndex, endIndex);
-    topSpacerHeight = startIndex * CHAT_ROW_HEIGHT_PX;
-    bottomSpacerHeight = Math.max(0, (totalChats - endIndex) * CHAT_ROW_HEIGHT_PX);
+    topSpacerHeight = startIndex * rowHeight;
+    bottomSpacerHeight = Math.max(0, (totalChats - endIndex) * rowHeight);
   }
 
   // The one row whose menu is open (opening another closes it), drawn again as the page's actions change.
@@ -334,6 +350,10 @@ function ChatSidebar({
     (chatId: string, open: boolean) => setMenuChatId(current => (open ? chatId : current === chatId ? null : current)),
     [],
   );
+  // Clear an open row menu when its chat leaves the rendered window so scrolling back does not reopen it.
+  if (menuChatId !== null && !visibleChats.some(chat => chat.id === menuChatId)) {
+    setMenuChatId(null);
+  }
   // Read on every render of the list, so the rows' Today and Yesterday move on with the first render of a new day.
   const today = new Date().toDateString();
 

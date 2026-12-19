@@ -949,10 +949,36 @@ for (const [label, args] of [
   if (!/^\s*maxUnavailable:\s*0\b/m.test(pdb) || /^\s*minAvailable:/m.test(pdb)) {
     problems.push('PodDisruptionBudget with maxUnavailable=0 did not emit maxUnavailable without minAvailable');
   }
+  if (!np.includes('app.kubernetes.io/instance: ci') || !/egress:[\s\S]*port: 2785/.test(np)) {
+    problems.push('NetworkPolicy with egress did not auto-inject same-release pod egress on TCP 2785');
+  }
+  try {
+    renderValues('env: null\nsecretEnv: null\n');
+  } catch (error) {
+    problems.push(`env: null / secretEnv: null failed schema validation: ${String(error.stderr ?? error.message).split('\n')[0]}`);
+  }
+  const pctPdb = byKind(
+    renderValues('podDisruptionBudget:\n  enabled: true\n  maxUnavailable: "50%"\n'),
+    'PodDisruptionBudget',
+  )[0] ?? '';
+  if (!/^\s*maxUnavailable:\s*"?50%"?\s*$/m.test(pctPdb) || /^\s*minAvailable:/m.test(pctPdb)) {
+    problems.push('PodDisruptionBudget with maxUnavailable="50%" did not emit maxUnavailable without minAvailable');
+  }
+  for (const bad of ['""', '"not-a-percent"']) {
+    let rejected = false;
+    try {
+      renderValues(`podDisruptionBudget:\n  enabled: true\n  maxUnavailable: ${bad}\n`);
+    } catch {
+      rejected = true;
+    }
+    if (!rejected) {
+      problems.push(`values.schema.json accepted invalid podDisruptionBudget.maxUnavailable=${bad}`);
+    }
+  }
   check(
     'networkpolicy-updatestrategy-topologyspread-and-pdb-maxunavailable',
     problems.length === 0,
-    problems.length ? problems.join('; ') : 'NetworkPolicy, updateStrategy, topologySpreadConstraints, and PDB maxUnavailable render cleanly',
+    problems.length ? problems.join('; ') : 'NetworkPolicy (including same-release egress), env/secretEnv null handling, updateStrategy, topologySpreadConstraints, and PDB validation render cleanly',
   );
 }
 
