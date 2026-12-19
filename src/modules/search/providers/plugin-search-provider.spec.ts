@@ -144,6 +144,18 @@ describe('PluginSearchProvider', () => {
     expect(res.total).toBe(500); // preserved — not overwritten to the page count (2)
   });
 
+  it('discards total when a scoped first-page response returns zero hits alongside total > 0', async () => {
+    const results: SearchResults = { hits: [], total: 42, tookMs: 2, provider: 'plugin:p' };
+    const dispatchSearch = jest.fn().mockResolvedValue({ ok: true, results });
+    const p = new PluginSearchProvider('p', 'P', fakeTransport({ dispatchSearch }), 1000);
+
+    const firstPage = await p.search({ q: 'hi', sessionIds: ['s1'], limit: 20, offset: 0 });
+    expect(firstPage).toEqual({ hits: [], total: 0, tookMs: 2, provider: 'plugin:p' });
+
+    const laterPage = await p.search({ q: 'hi', sessionIds: ['s1'], limit: 20, offset: 500 });
+    expect(laterPage).toEqual({ hits: [], total: 42, tookMs: 2, provider: 'plugin:p' });
+  });
+
   it('does not re-filter when sessionIds is unset (admin / unrestricted key)', async () => {
     const h1 = mkHit({ messageId: 'm1', sessionId: 's1' });
     const h2 = mkHit({ messageId: 'm2', sessionId: 'sX' });

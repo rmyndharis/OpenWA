@@ -157,9 +157,10 @@ export class PluginSearchProvider implements SearchProvider {
         leaked++;
       }
     }
+    const anomalousEmptyPage = (query.offset ?? 0) === 0 && limit > 0 && scoped.length === 0 && total > 0;
     return {
       hits: scoped,
-      total: leaked > 0 ? inScopeCount : total,
+      total: leaked > 0 || anomalousEmptyPage ? inScopeCount : total,
       tookMs,
       provider,
     };

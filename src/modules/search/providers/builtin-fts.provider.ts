@@ -1099,7 +1099,7 @@ export class BuiltInFtsProvider implements SearchProvider, OnModuleInit, OnAppli
     const params: unknown[] = [];
     const ftsParam = ph();
     params.push(q.q);
-    const where: string[] = [`m.body_ts @@ fts_query.query`];
+    const where: string[] = [`m.body_ts @@ fts_query.query`, `NOT (''::tsvector @@ fts_query.query)`];
     this.applyFilters(where, params, q, 'm.', ph);
     const limitPh = ph();
     const offsetPh = ph();
@@ -1227,9 +1227,9 @@ export class BuiltInFtsProvider implements SearchProvider, OnModuleInit, OnAppli
     const params: unknown[] = [];
     if (isPostgres) {
       const ph = this.pgPlaceholder();
-      const ftsTerm = `websearch_to_tsquery('simple', ${ph()}) AS q(query)`;
+      const ftsTerm = `websearch_to_tsquery('simple', ${ph()}) AS fts_query(query)`;
       params.push(q.q);
-      where.push(`m.body_ts @@ q.query`);
+      where.push(`m.body_ts @@ fts_query.query`, `NOT (''::tsvector @@ fts_query.query)`);
       this.applyFilters(where, params, q, 'm.', ph);
       const sql = `SELECT count(*)::int AS n FROM messages m, ${ftsTerm} WHERE ${where.join(' AND ')}`;
       const rows = await this.dataSource.query<CountRow[]>(sql, params);

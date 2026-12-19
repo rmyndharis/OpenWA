@@ -215,6 +215,10 @@ export interface SecretCheckEnv {
   redisPassword?: string;
   /** METRICS_TOKEN: optional (unset disables the scrape endpoint), so only a known placeholder is rejected. */
   metricsToken?: string;
+  /** SESSION_PROXY_SECRET: optional shared HMAC secret for inter-node forwarding, so only a known placeholder is rejected. */
+  sessionProxySecret?: string;
+  /** API_KEY_PEPPER: optional HMAC pepper for API-key hashing, so only a known placeholder is rejected. */
+  apiKeyPepper?: string;
 }
 
 /**
@@ -298,6 +302,17 @@ export function assertNoDefaultSecretsInProduction(env: SecretCheckEnv): void {
   const metricsToken = env.metricsToken?.trim().toLowerCase();
   if (metricsToken && (metricsToken === METRICS_TOKEN_PLACEHOLDER || FORBIDDEN_PROD_SECRETS.has(metricsToken))) {
     problems.push('METRICS_TOKEN');
+  }
+  const sessionProxySecret = env.sessionProxySecret?.trim().toLowerCase();
+  if (
+    sessionProxySecret &&
+    (sessionProxySecret === METRICS_TOKEN_PLACEHOLDER || FORBIDDEN_PROD_SECRETS.has(sessionProxySecret))
+  ) {
+    problems.push('SESSION_PROXY_SECRET');
+  }
+  const apiKeyPepper = env.apiKeyPepper?.trim().toLowerCase();
+  if (apiKeyPepper && (apiKeyPepper === METRICS_TOKEN_PLACEHOLDER || FORBIDDEN_PROD_SECRETS.has(apiKeyPepper))) {
+    problems.push('API_KEY_PEPPER');
   }
   // ALLOW_DEV_API_KEY=true seeds the publicly-documented `dev-admin-key` as an ADMIN credential
   // (when no API_MASTER_KEY is set) — never allow that opt-in to be carried into production.

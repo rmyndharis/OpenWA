@@ -5167,7 +5167,7 @@ Each replay reuses the row's stored `idempotencyKey` (sent as `X-OpenWA-Idempote
 Choose a batch limit that fits the client's timeout, especially for unavailable receivers. A client
 timeout does not cancel the batch; inspect the failure log before retrying it.
 
-**Auth:** API key (ADMIN) · **Scope:** rows are confined to the calling key's `allowedSessions`; the body's `sessionId` can only narrow that. A row is replayed only to the webhook it was recorded for, and only while that webhook still belongs to the row's session.
+**Auth:** API key (ADMIN) · **Scope:** rows are confined to the calling key's `allowedSessions`; the body's `sessionId` can only narrow that (passing a `sessionId` outside `allowedSessions` returns `403`). A row is replayed only to the webhook it was recorded for, and only while that webhook still belongs to the row's session.
 
 **Request body** (every field optional; an empty body `{}` takes the eligible rows with the fewest attempts)
 
@@ -5193,7 +5193,7 @@ timeout does not cancel the batch; inspect the failure log before retrying it.
 
 `redriven` equals `delivered`; `enqueued` is retained for response compatibility and is always `0`. A row is excluded before applying the limit when it has `attempts: 0`, holds no event data, is past the retention window or out of scope, or its webhook is removed, disabled, unsubscribed from the event or no longer in the row's session. `skipped` counts selected rows cancelled by a hook or invalidated during the call. `skipped` also counts a row whose message has a delete or an edit that is still waiting to be stored: the row is left as it is and is not counted in `remaining`. Once the change is stored, an announced revoke (`message.revoked`) removes the row's event data (it is then listed with `replayable: false` and no call replays it), while a delete through the API or an edit may keep a changed copy (`replayable: true`). On more than one node that hold is known only to the node that keeps the change: a redrive another node answers replays such a row. `remaining` counts eligible rows in the same requested session, webhook and IDs after the call. A replay a hook cancels counts as an attempt on its row, like a failed one, and keeps its payload, so cancelled rows move behind rows with fewer attempts instead of leading every batch. Retry another batch only after resolving persistent failures or hook cancellations; `remaining > 0` alone does not mean another call will succeed.
 
-**Errors:** `400` body fails validation · `401` missing/invalid API key · `403` key role below ADMIN
+**Errors:** `400` body fails validation · `401` missing/invalid API key · `403` key role below ADMIN, or `sessionId` outside `allowedSessions`
 
 #### POST /api/sessions/:sessionId/webhooks
 

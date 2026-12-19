@@ -334,6 +334,21 @@ export function createInflightBodyBudget(budgetBytes: number, options?: Inflight
       return;
     }
 
+    // Refuse uncompressed bodies with a Content-Length above Number.MAX_SAFE_INTEGER (which llhttp
+    // accepts as uint64 while parseDeclaredLength returns undefined) or any declared body without
+    // Transfer-Encoding whose declared length could not be parsed safely, so they cannot bypass
+    // budget reservation, per-client shares, and stall reaping with reserved === 0.
+    const rawContentLength = req.headers['content-length'];
+    const parsedRawLength = rawContentLength !== undefined ? Number(rawContentLength.trim()) : NaN;
+    const oversizeDeclared = !Number.isNaN(parsedRawLength) && parsedRawLength > Number.MAX_SAFE_INTEGER;
+    if (
+      oversizeDeclared ||
+      (bodyIndicated && req.headers['transfer-encoding'] === undefined && declared === undefined)
+    ) {
+      rejectTooLarge(req, res);
+      return;
+    }
+
     // Nothing to reserve, so nothing to refuse, track or reap. This must stay BELOW the encoding
     // guard: a compressed body with a zero or unusable Content-Length reserves 0 yet still gets 415.
     if (reserved === 0) {

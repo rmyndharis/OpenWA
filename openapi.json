@@ -4011,7 +4011,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
+            "description": "Key role is below ADMIN, or the requested sessionId is outside the key's allowedSessions. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {

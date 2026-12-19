@@ -501,6 +501,37 @@ describe('assertNoDefaultSecretsInProduction', () => {
     }
   });
 
+  it('refuses prod with placeholder SESSION_PROXY_SECRET or API_KEY_PEPPER, while keeping them optional when unset', () => {
+    for (const weak of ['your-secure-password', 'changeme', 'secret', 'change-me-to-a-long-random-string']) {
+      expect(() => assertNoDefaultSecretsInProduction({ nodeEnv: 'production', sessionProxySecret: weak })).toThrow(
+        /SESSION_PROXY_SECRET/,
+      );
+      expect(() => assertNoDefaultSecretsInProduction({ nodeEnv: 'production', apiKeyPepper: weak })).toThrow(
+        /API_KEY_PEPPER/,
+      );
+    }
+
+    for (const optional of [undefined, '', '   ', 'a-strong-unique-random-secret-012345']) {
+      expect(() =>
+        assertNoDefaultSecretsInProduction({
+          nodeEnv: 'production',
+          sessionProxySecret: optional,
+          apiKeyPepper: optional,
+        }),
+      ).not.toThrow();
+    }
+
+    for (const nodeEnv of ['development', 'test', undefined]) {
+      expect(() =>
+        assertNoDefaultSecretsInProduction({
+          nodeEnv,
+          sessionProxySecret: 'changeme',
+          apiKeyPepper: 'changeme',
+        }),
+      ).not.toThrow();
+    }
+  });
+
   it('allows the default sqlite + local-storage prod setup (no secrets needed)', () => {
     expect(() =>
       assertNoDefaultSecretsInProduction({ nodeEnv: 'production', databaseType: 'sqlite', storageType: 'local' }),

@@ -1,4 +1,14 @@
-import { BadRequestException, Body, Controller, Get, HttpCode, HttpStatus, Post, Query } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  ForbiddenException,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Post,
+  Query,
+} from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiQuery } from '@nestjs/swagger';
 import { WebhookService } from './webhook.service';
 import { WebhookRedriveResult, WebhookRedriveService, emptyWebhookRedriveResult } from './webhook-redrive.service';
@@ -14,6 +24,7 @@ import { ApiKeyCapability } from '../auth/api-key-permissions';
 import { ApiKey, ApiKeyRole } from '../auth/entities/api-key.entity';
 import { AuditService } from '../audit/audit.service';
 import { AuditAction } from '../audit/entities/audit-log.entity';
+import { resolveSessionScope } from '../../common/security/session-scope';
 
 @ApiTags('webhooks')
 @Controller('webhooks')
@@ -86,10 +97,21 @@ export class WebhooksListController {
       'never touched.',
     type: WebhookRedriveResultDto,
   })
+  @ApiResponse({
+    status: 403,
+    description: "Key role is below ADMIN, or the requested sessionId is outside the key's allowedSessions",
+  })
   async redriveDeliveryFailures(
     @Body() dto: RedriveWebhookDeliveriesDto,
     @CurrentApiKey() apiKey?: ApiKey,
   ): Promise<WebhookRedriveResult> {
+    if (
+      dto.sessionId !== undefined &&
+      (resolveSessionScope(apiKey?.allowedSessions, dto.sessionId)?.length === 0 ||
+        (Boolean(apiKey?.allowedSessions?.length) && !apiKey!.allowedSessions!.includes(dto.sessionId)))
+    ) {
+      throw new ForbiddenException(`API key is not permitted to redrive deliveries for session "${dto.sessionId}"`);
+    }
     // A redrive sends real events, so every batch is audited with its counts (no payload content): one that fails part
     // way with what it sent before, and the error.
     const progress = emptyWebhookRedriveResult();

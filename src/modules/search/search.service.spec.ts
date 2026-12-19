@@ -43,6 +43,36 @@ describe('SearchService', () => {
     expect(search).toHaveBeenCalledWith(expect.objectContaining({ sessionIds: ['s1'] }));
   });
 
+  it('intersects query.sessionId with callerSessionIds and short-circuits empty when disjoint', async () => {
+    const reg = new SearchProviderRegistry();
+    const search = jest.fn().mockResolvedValue({ hits: [], total: 99, tookMs: 2, provider: 'plugin:meili' });
+    reg.register(mkProvider('plugin:meili', search));
+    const svc = new SearchService(reg);
+
+    // Out-of-scope sessionId must never reach the provider.
+    await expect(svc.search({ q: 'x', sessionId: 's2', offset: 1000 }, ['s1'])).resolves.toEqual({
+      hits: [],
+      total: 0,
+      tookMs: 0,
+      provider: 'plugin:meili',
+    });
+    await expect(svc.search({ q: 'x', sessionId: '' }, ['s1'])).resolves.toEqual({
+      hits: [],
+      total: 0,
+      tookMs: 0,
+      provider: 'plugin:meili',
+    });
+    expect(search).not.toHaveBeenCalled();
+
+    // In-scope narrowing preserves the intersected single-element scope.
+    await svc.search({ q: 'x', sessionId: 's2' }, ['s1', 's2']);
+    expect(search).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 's2', sessionIds: ['s2'] }));
+
+    // Unrestricted caller narrowing via query.sessionId also propagates to sessionIds.
+    await svc.search({ q: 'x', sessionId: 's1' });
+    expect(search).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 's1', sessionIds: ['s1'] }));
+  });
+
   it('injects the caller chat scope and does not let a caller override chatIds either', async () => {
     const reg = new SearchProviderRegistry();
     const search = jest.fn().mockResolvedValue(emptyResults);

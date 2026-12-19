@@ -56,6 +56,27 @@ describe('the thread the SQLite search reads on', () => {
     expect(statements.filter(sql => /JOIN messages m\b/.test(sql))).toEqual([]);
   });
 
+  it('keeps websearch_to_tsquery and guards against empty-tsvector matches in postgres search and count queries', async () => {
+    const query = jest.fn((sql: string) => {
+      if (/to_regclass\('messages'\)/.test(sql)) return Promise.resolve([{ attname: 'body_ts' }]);
+      if (/AS n\b/.test(sql)) return Promise.resolve([{ n: 0 }]);
+      return Promise.resolve([]);
+    });
+    const pgDs = { options: { type: 'postgres' }, query } as unknown as DataSource;
+    const pgProvider = new BuiltInFtsProvider(pgDs);
+
+    await pgProvider.search({ q: '-zzzzzz', limit: 10, offset: 5 });
+
+    const ftsQueries = query.mock.calls
+      .map(call => String((call as unknown[])[0]))
+      .filter(sql => /websearch_to_tsquery/.test(sql));
+    expect(ftsQueries).toHaveLength(2);
+    for (const sql of ftsQueries) {
+      expect(sql).toContain("websearch_to_tsquery('simple',");
+      expect(sql).toContain("NOT (''::tsvector @@ fts_query.query)");
+    }
+  });
+
   it('still refuses a query FTS5 cannot read', async () => {
     await expect(provider.search({ q: 'hello', match: 'word' })).resolves.toMatchObject({ total: 2 });
     const statics = BuiltInFtsProvider as unknown as { toFts5Query: (raw: string) => string };
