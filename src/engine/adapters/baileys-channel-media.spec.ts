@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { WAMessage, WASocket } from '@whiskeysockets/baileys';
 import { BaileysEvents, type BaileysEventsHost } from './baileys-events';
+import { isWhatsAppMediaSource } from './baileys-inbound-media';
 import { ConcurrencyLimiter } from '../../common/utils/concurrency-limiter';
 import { createLogger } from '../../common/services/logger.service';
 
@@ -192,7 +193,7 @@ describe('BaileysEvents keyless newsletter/channel plaintext media download', ()
     },
   );
 
-  it('uses standard downloadMediaMessage when @newsletter message has a non-empty mediaKey', async () => {
+  it('uses standard downloadMediaMessage when @newsletter message has both mediaKey and fileEncSha256', async () => {
     const encryptedOut = Buffer.from('decrypted-bytes');
     const { events } = build();
     downloadMediaMessage.mockResolvedValue(makeStream([encryptedOut]));
@@ -200,6 +201,7 @@ describe('BaileysEvents keyless newsletter/channel plaintext media download', ()
     const incoming = await events.mapMessage(
       channelImageMsg({
         mediaKey: Buffer.alloc(32, 9),
+        fileEncSha256: Buffer.alloc(32, 7),
         fileSha256: sha256(Buffer.from('other')),
         fileLength: encryptedOut.length,
       }),
@@ -209,6 +211,156 @@ describe('BaileysEvents keyless newsletter/channel plaintext media download', ()
     expect(getHttpStream).not.toHaveBeenCalled();
     expect(downloadMediaMessage).toHaveBeenCalledTimes(1);
     expect(incoming.media).toMatchObject({ data: encryptedOut.toString('base64') });
+  });
+
+  it('downloads plaintext when @newsletter audioStickerMessage carries a stale mediaKey without fileEncSha256', async () => {
+    const payload = Buffer.from('RIFF....WEBP-audio-sticker');
+    const { events } = build();
+    getHttpStream.mockResolvedValue(makeStream([payload]));
+
+    const msg = {
+      key: { id: 'CH-AS-KEY', remoteJid: '120363000000000001@newsletter', fromMe: false },
+      messageTimestamp: 1_700_000_000,
+      message: {
+        audioStickerMessage: {
+          message: {
+            stickerMessage: {
+              mimetype: 'image/webp',
+              url: 'https://mmg.whatsapp.net/m1/v/t24/url-copy',
+              directPath: '/m1/v/t24/direct-copy',
+              mediaKey: Buffer.alloc(32, 9),
+              fileSha256: sha256(payload),
+              fileLength: payload.length,
+              contextInfo: { isForwarded: true, forwardingScore: 1 },
+            },
+          },
+        },
+      },
+    } as unknown as WAMessage;
+
+    const incoming = await events.mapMessage(msg, 'stickerMessage');
+
+    expect(downloadMediaMessage).not.toHaveBeenCalled();
+    expect(getHttpStream).toHaveBeenCalledWith(
+      'https://mmg.whatsapp.net/m1/v/t24/direct-copy',
+      expect.objectContaining({ signal: expect.any(AbortSignal) as AbortSignal }),
+    );
+    expect(incoming.type).toBe('sticker');
+    expect(incoming.isForwarded).toBe(true);
+    expect(incoming.forwardingScore).toBe(1);
+    expect(incoming.media).toEqual({
+      mimetype: 'image/webp',
+      filename: undefined,
+      data: payload.toString('base64'),
+    });
+  });
+
+  it('falls back to trusted url when @newsletter directPath returns 404 and verifies fileSha256', async () => {
+    const payload = Buffer.from('RIFF....WEBP-url-fallback');
+    const { events } = build();
+    const notFound = Object.assign(new Error('Failed to fetch stream'), { output: { statusCode: 404 } });
+    getHttpStream.mockRejectedValueOnce(notFound).mockResolvedValueOnce(makeStream([payload]));
+
+    const msg = {
+      key: { id: 'CH-AS-404', remoteJid: '120363000000000001@newsletter', fromMe: false },
+      messageTimestamp: 1_700_000_000,
+      message: {
+        audioStickerMessage: {
+          message: {
+            stickerMessage: {
+              mimetype: 'image/webp',
+              url: 'https://mmg.whatsapp.net/m1/v/t24/valid-url',
+              directPath: '/m1/v/t24/stale-direct-path',
+              fileSha256: sha256(payload),
+              fileLength: payload.length,
+            },
+          },
+        },
+      },
+    } as unknown as WAMessage;
+
+    const incoming = await events.mapMessage(msg, 'stickerMessage');
+
+    expect(getHttpStream).toHaveBeenNthCalledWith(
+      1,
+      'https://mmg.whatsapp.net/m1/v/t24/stale-direct-path',
+      expect.objectContaining({ signal: expect.any(AbortSignal) as AbortSignal }),
+    );
+    expect(getHttpStream).toHaveBeenNthCalledWith(
+      2,
+      'https://mmg.whatsapp.net/m1/v/t24/valid-url',
+      expect.objectContaining({ signal: expect.any(AbortSignal) as AbortSignal }),
+    );
+    expect(incoming.media).toEqual({
+      mimetype: 'image/webp',
+      filename: undefined,
+      data: payload.toString('base64'),
+    });
+  });
+
+  it('does not fall back to url on non-404/410 directPath failure', async () => {
+    const payload = Buffer.from('RIFF....WEBP-500');
+    const { events } = build();
+    const serverErr = Object.assign(new Error('Internal error'), { output: { statusCode: 500 } });
+    getHttpStream.mockRejectedValueOnce(serverErr);
+
+    const incoming = await events.mapMessage(
+      channelImageMsg({
+        url: 'https://mmg.whatsapp.net/m1/v/t24/other-url',
+        directPath: '/m1/v/t24/failing-direct',
+        fileSha256: sha256(payload),
+        fileLength: payload.length,
+      }),
+      'imageMessage',
+    );
+
+    expect(getHttpStream).toHaveBeenCalledTimes(1);
+    expect(incoming.media).toMatchObject({ omitted: true, sizeBytes: payload.length });
+  });
+
+  it('unwraps audioStickerMessage before calling downloadMediaMessage for E2EE chats and validates its host', async () => {
+    const decrypted = Buffer.from('RIFF....WEBP-e2ee');
+    const { events } = build();
+    downloadMediaMessage.mockResolvedValue(makeStream([decrypted]));
+
+    const stickerNode = {
+      mimetype: 'image/webp',
+      url: 'https://mmg.whatsapp.net/v/t62.15575-24/sticker.enc',
+      directPath: '/v/t62.15575-24/sticker.enc',
+      mediaKey: Buffer.alloc(32, 4),
+      fileEncSha256: Buffer.alloc(32, 5),
+      fileSha256: sha256(decrypted),
+      fileLength: decrypted.length,
+    };
+    const msg = {
+      key: { id: 'DM-AS-1', remoteJid: '6281111111111@s.whatsapp.net', fromMe: false },
+      messageTimestamp: 1_700_000_000,
+      message: { audioStickerMessage: { message: { stickerMessage: stickerNode } } },
+    } as unknown as WAMessage;
+
+    const incoming = await events.mapMessage(msg, 'stickerMessage');
+
+    expect(getHttpStream).not.toHaveBeenCalled();
+    expect(downloadMediaMessage).toHaveBeenCalledTimes(1);
+    const [passedMsg] = downloadMediaMessage.mock.calls[0] as [WAMessage];
+    expect(passedMsg.message).toEqual({ stickerMessage: stickerNode });
+    expect(incoming.media).toEqual({
+      mimetype: 'image/webp',
+      filename: undefined,
+      data: decrypted.toString('base64'),
+    });
+
+    const evilLib = {
+      extractMessageContent: (c: unknown) => c,
+      getContentType: (c: Record<string, unknown> | undefined) => Object.keys(c ?? {})[0],
+    } as unknown as Parameters<typeof isWhatsAppMediaSource>[0];
+    expect(
+      isWhatsAppMediaSource(evilLib, {
+        audioStickerMessage: {
+          message: { stickerMessage: { url: 'https://evil.example/sticker.webp' } },
+        },
+      }),
+    ).toBe(false);
   });
 
   it('treats an empty Buffer mediaKey on @newsletter as keyless', async () => {
