@@ -725,6 +725,8 @@ export function validateEnv(config: EnvConfig): EnvConfig {
       errors.push(`NODE_URL must be an absolute http(s) URL (got "${nodeUrl}")`);
     } else if (parsed.username || parsed.password) {
       errors.push('NODE_URL must not embed credentials — the forwarder cannot send a URL with a userinfo component');
+    } else if (parsed.search || parsed.hash || nodeUrl.includes('?') || nodeUrl.includes('#')) {
+      errors.push('NODE_URL must not include a query string or fragment');
     }
   }
 

@@ -11660,6 +11660,45 @@ describe('SessionService', () => {
         expect.objectContaining({ action: 'session_proxy_secret_missing' }),
       );
     });
+
+    it('warns at startup when NODE_URL is configured without SESSION_PROXY_SECRET', async () => {
+      const routedUpdate = jest.fn().mockResolvedValue({ affected: 0 });
+      const routedRepo = { update: routedUpdate } as unknown as Repository<Session>;
+      const ownership = {
+        nodeId: 'node-a',
+        nodeUrl: 'http://node-a:2785',
+        claimableWhere: () => [{ nodeId: 'node-a' }],
+      } as unknown as SessionOwnershipService;
+      const missingSecretConfig = {
+        get: jest.fn((key: string, def?: unknown) => (key === 'session.proxySecret' ? '' : def)),
+      } as unknown as ConfigService;
+
+      const routedService = new SessionService(
+        routedRepo,
+        messageRepository as Repository<Message>,
+        dataSource as DataSource,
+        registry,
+        {} as SessionLivenessWatchdog,
+        new SessionErrorStore(),
+        new SessionRestrictionStore(),
+        {} as PresenceStore,
+        hookManager as HookManager,
+        lifecycle,
+        lidMappingStore as LidMappingStoreService,
+        missingSecretConfig,
+        ownership,
+      );
+      const warn = jest
+        .spyOn((routedService as unknown as { logger: { warn: jest.Mock } }).logger, 'warn')
+        .mockImplementation(() => undefined);
+
+      await routedService.onModuleInit();
+
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringMatching(/SESSION_PROXY_SECRET.*paired-node.*caller credentials/i),
+        expect.objectContaining({ action: 'session_proxy_secret_missing', nodeId: 'node-a' }),
+      );
+    });
   });
 
   // ── onModuleDestroy ───────────────────────────────────────────────

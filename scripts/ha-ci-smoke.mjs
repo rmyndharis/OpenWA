@@ -27,6 +27,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import { createRequire } from 'node:module';
 import net from 'node:net';
 import os from 'node:os';
@@ -81,8 +82,27 @@ async function waitUntil(label, fn, timeoutMs = 30_000, intervalMs = 150) {
   throw new Error(`Timed out waiting for ${label} after ${timeoutMs}ms${detail}`);
 }
 
+function httpGet(url, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(url, { method: 'GET', headers }, res => {
+      const chunks = [];
+      res.on('data', chunk => chunks.push(chunk));
+      res.on('end', () => {
+        resolve({
+          status: res.statusCode ?? 0,
+          headers: res.headers,
+          body: Buffer.concat(chunks).toString('utf8'),
+        });
+      });
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
 function spawnNode(name, env) {
   const logs = [];
+  const jsonLogs = [];
   const child = spawn(process.execPath, [MAIN_ENTRY], {
     cwd: REPO_ROOT,
     env: {
@@ -98,11 +118,34 @@ function spawnNode(name, env) {
     for (const line of lines) {
       logs.push(line);
       if (logs.length > 200) logs.shift();
+      if (line.startsWith('{')) {
+        try {
+          jsonLogs.push(JSON.parse(line));
+        } catch {
+          /* non-JSON line */
+        }
+      }
     }
   };
   child.stdout.on('data', append);
   child.stderr.on('data', append);
-  return { name, child, logs };
+  return { name, child, logs, jsonLogs };
+}
+
+function assertNoErrorLogs(procsToCheck, stageLabel) {
+  const errorEntries = [];
+  for (const proc of procsToCheck) {
+    for (const entry of proc.jsonLogs) {
+      if (entry?.level === 'error') {
+        errorEntries.push({ node: proc.name, ...entry });
+      }
+    }
+  }
+  assert.equal(
+    errorEntries.length,
+    0,
+    `Expected zero level==="error" JSON log entries during ${stageLabel}, got: ${JSON.stringify(errorEntries)}`,
+  );
 }
 
 async function stopNode(proc) {
@@ -255,7 +298,7 @@ async function main() {
       SESSION_PROXY_SECRET: proxySecret,
     };
 
-    const nodeA = spawnNode('node-a', {
+    const nodeAEnv = {
       ...sharedEnv,
       PORT: String(portA),
       NODE_ID: 'ha-smoke-node-a',
@@ -266,7 +309,8 @@ async function main() {
       SESSION_DATA_PATH: path.join(dataDirA, 'sessions'),
       BAILEYS_AUTH_DIR: path.join(dataDirA, 'baileys'),
       BOOTSTRAP_KEY_FILE: path.join(dataDirA, '.api-key'),
-    });
+    };
+    const nodeA = spawnNode('node-a', nodeAEnv);
     procs.push(nodeA);
 
     const nodeB = spawnNode('node-b', {
@@ -489,7 +533,174 @@ async function main() {
     }
     console.log('PASS: Browser-session cookie forwarding and cross-replica logout revocation verified');
 
-    // 6. Credential-aware placement: refuse blind QR takeover on peer when paired node is down,
+    // 6. Live paired-node membership proof, forwarded 200/304/204, and secret-mismatch 503 check.
+    const probeChallenge = randomBytes(32).toString('hex');
+    const liveProbeRes = await fetch(`${urlA}/api/health/live`, {
+      headers: { 'x-openwa-node-challenge': probeChallenge },
+    });
+    assert.equal(liveProbeRes.status, 200, `node-a /api/health/live expected 200, got ${liveProbeRes.status}`);
+    assert.ok(
+      liveProbeRes.headers.get('x-openwa-node-proof'),
+      'node-a /api/health/live must emit x-openwa-node-proof when challenge and secret are provided',
+    );
+
+    // Conditional GET (304) via node:http so fetch() does not inject Cache-Control: no-cache.
+    const firstGet = await httpGet(`${urlB}/api/sessions/${session.id}`, { 'x-api-key': masterKey });
+    assert.equal(firstGet.status, 200, `node:http GET expected 200, got ${firstGet.status}`);
+    assert.equal(firstGet.headers['x-openwa-served-by'], 'ha-smoke-node-a');
+    const etag = firstGet.headers.etag;
+    assert.ok(typeof etag === 'string' && etag.length > 0, 'GET /api/sessions/:id must return an ETag header');
+
+    const condGet = await httpGet(`${urlB}/api/sessions/${session.id}`, {
+      'x-api-key': masterKey,
+      'if-none-match': etag,
+    });
+    assert.equal(condGet.status, 304, `Conditional GET with If-None-Match expected 304, got ${condGet.status}`);
+    assert.equal(
+      condGet.headers['x-openwa-served-by'],
+      'ha-smoke-node-a',
+      'Conditional GET 304 must carry x-openwa-served-by of owner node-a',
+    );
+
+    const livePairedPort = await getFreePort();
+    const createPairedSession = async (tag, phone) => {
+      const res = await fetch(`${urlA}/api/sessions`, {
+        method: 'POST',
+        headers: {
+          'x-api-key': masterKey,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          name: `ha-smoke-${tag}-${randomUUID().slice(0, 8)}`,
+          proxyUrl: `http://127.0.0.1:${livePairedPort}`,
+        }),
+      });
+      assert.equal(res.status, 201, `Create paired session ${tag} expected 201, got ${res.status}`);
+      const created = await res.json();
+      const credsDir = path.join(dataDirA, 'baileys', created.id);
+      fs.mkdirSync(credsDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(credsDir, 'creds.json'),
+        JSON.stringify({ me: { id: `${phone}:1@s.whatsapp.net` }, account: {} }),
+      );
+      await admin.query(
+        `UPDATE "${schema}"."sessions"
+         SET status = 'disconnected',
+             phone = $1,
+             "nodeId" = NULL,
+             "nodeUrl" = NULL,
+             "claimedAt" = NULL,
+             "leaseExpiresAt" = NULL,
+             "pairedNodeId" = $2,
+             "pairedNodeUrl" = $3
+         WHERE id = $4`,
+        [phone, 'ha-smoke-node-a', urlA, created.id],
+      );
+      return created;
+    };
+
+    const pairedStartSession = await createPairedSession('paired-start', '6281234567891');
+    const pairedStartRes = await fetch(`${urlB}/api/sessions/${pairedStartSession.id}/start`, {
+      method: 'POST',
+      headers: { 'x-api-key': masterKey },
+    });
+    assert.equal(
+      pairedStartRes.status,
+      200,
+      `Live paired POST /start on node-b expected 200, got ${pairedStartRes.status}`,
+    );
+    assert.equal(
+      pairedStartRes.headers.get('x-openwa-served-by'),
+      'ha-smoke-node-a',
+      'Live paired POST /start must be served by node-a',
+    );
+    const pairedStopRes = await fetch(`${urlB}/api/sessions/${pairedStartSession.id}/stop`, {
+      method: 'POST',
+      headers: { 'x-api-key': masterKey },
+    });
+    assert.equal(pairedStopRes.status, 200, `POST /stop expected 200, got ${pairedStopRes.status}`);
+
+    const pairedDeleteSession = await createPairedSession('paired-delete', '6281234567892');
+    const pairedDeleteRes = await fetch(`${urlB}/api/sessions/${pairedDeleteSession.id}`, {
+      method: 'DELETE',
+      headers: { 'x-api-key': masterKey },
+    });
+    assert.equal(
+      pairedDeleteRes.status,
+      204,
+      `Live paired DELETE on node-b expected 204, got ${pairedDeleteRes.status}`,
+    );
+    assert.equal(
+      pairedDeleteRes.headers.get('x-openwa-served-by'),
+      'ha-smoke-node-a',
+      'Live paired DELETE 204 must carry x-openwa-served-by of node-a',
+    );
+
+    // Assert zero error-level JSON log lines across both nodes across the entire positive flow.
+    assertNoErrorLogs([nodeA, nodeB], 'positive 2-node HA flow');
+    console.log('PASS: Live paired-node 200/304/204 forwarding and zero error logs verified');
+
+    // Negative check: live paired node-a with a mismatched SESSION_PROXY_SECRET must refuse with 503
+    // and leave node-a credentials and DB state untouched.
+    const mismatchSession = await createPairedSession('paired-mismatch', '6281234567893');
+    const mismatchCredsPath = path.join(dataDirA, 'baileys', mismatchSession.id, 'creds.json');
+    await stopNode(nodeA);
+
+    const nodeAMismatch = spawnNode('node-a-mismatch', {
+      ...nodeAEnv,
+      SESSION_PROXY_SECRET: randomBytes(32).toString('hex'),
+    });
+    procs.push(nodeAMismatch);
+    await waitUntil(
+      'node-a-mismatch /api/health/ready',
+      async () => {
+        if (nodeAMismatch.child.exitCode !== null) {
+          throw new Error(`node-a-mismatch exited early with code ${nodeAMismatch.child.exitCode}`);
+        }
+        const res = await fetch(`${urlA}/api/health/ready`);
+        return res.status === 200;
+      },
+      45_000,
+      250,
+    );
+
+    for (const [label, method, suffixPath] of [
+      ['POST /start', 'POST', '/start'],
+      ['DELETE', 'DELETE', ''],
+    ]) {
+      const mismatchRes = await fetch(`${urlB}/api/sessions/${mismatchSession.id}${suffixPath}`, {
+        method,
+        headers: { 'x-api-key': masterKey },
+      });
+      assert.equal(
+        mismatchRes.status,
+        503,
+        `Secret-mismatch ${label} expected 503, got ${mismatchRes.status}`,
+      );
+      const mismatchBody = await mismatchRes.json();
+      assert.ok(
+        typeof mismatchBody?.message === 'string' && mismatchBody.message.includes('could not verify node'),
+        `Secret-mismatch ${label} 503 must mention "could not verify node", got ${JSON.stringify(mismatchBody)}`,
+      );
+    }
+    assert.ok(
+      nodeB.jsonLogs.some(
+        entry => entry?.action === 'paired_node_proof_failed' && entry?.sessionId === mismatchSession.id,
+      ),
+      'node-b must log paired_node_proof_failed when live paired node proof fails',
+    );
+    const mismatchRow = await admin.query(
+      `SELECT status, "nodeId", "pairedNodeId" FROM "${schema}"."sessions" WHERE id = $1`,
+      [mismatchSession.id],
+    );
+    assert.equal(mismatchRow.rows[0]?.status, 'disconnected');
+    assert.equal(mismatchRow.rows[0]?.nodeId, null);
+    assert.equal(mismatchRow.rows[0]?.pairedNodeId, 'ha-smoke-node-a');
+    assert.ok(fs.existsSync(mismatchCredsPath), 'node-a credentials must remain untouched after 503 refusal');
+    assertNoErrorLogs([nodeA, nodeAMismatch, nodeB], 'negative paired-node secret-mismatch check');
+    console.log('PASS: Secret-mismatch paired-node refusal (503 + paired_node_proof_failed) verified');
+
+    // 7. Credential-aware placement: refuse blind QR takeover on peer when paired node is down,
     // and allow explicit relink=true past the placement guard.
     const deadProxyPort = await getFreePort();
     const placementName = `ha-smoke-placed-${randomUUID().slice(0, 8)}`;
@@ -508,7 +719,7 @@ async function main() {
     const placedSession = await createPlacedRes.json();
 
     // Stop node-a so pairedNodeUrl (urlA) is unreachable and node-b must handle start locally.
-    await stopNode(nodeA);
+    await stopNode(nodeAMismatch);
 
     await admin.query(
       `UPDATE "${schema}"."sessions"
