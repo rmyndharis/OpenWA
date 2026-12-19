@@ -35,7 +35,7 @@ jobs:
   audit:
     name: Security audit
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -66,6 +66,41 @@ jobs:
         env:
           CHECK_AUDIT_REQUIRED: '1'
         run: cd sdk/javascript && node ../../scripts/check-audit.mjs
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.12'
+
+      - name: Security audit (Python SDK)
+        run: |
+          pip install --no-cache-dir pip-audit
+          pip install --no-cache-dir -e ./sdk/python
+          pip-audit
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
+        with:
+          php-version: '8.2'
+
+      - name: Security audit (PHP SDK)
+        run: cd sdk/php && composer audit --locked --no-interaction
+
+      - name: Install Trivy
+        run: ./scripts/install-trivy.sh
+
+      - name: Trivy filesystem scan
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          skip-setup-trivy: 'true'
+          scan-type: fs
+          scan-ref: .
+          format: table
+          vuln-type: library
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: '1'
+          trivyignores: .trivyignore
 
   # Dependabot proposes refreshed node:22-slim digests, yet the pin has trailed the tag for weeks
   # (a refresh that is late or left unmerged), and a stale base ages silently: Node patch releases

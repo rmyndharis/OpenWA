@@ -7,7 +7,11 @@ metadata:
   labels:
     {{- include "openwa.labels" . | nindent 4 }}
 spec:
+  {{- if and (hasKey $pdb "maxUnavailable") (not (kindIs "invalid" $pdb.maxUnavailable)) }}
+  maxUnavailable: {{ $pdb.maxUnavailable }}
+  {{- else }}
   minAvailable: {{ ternary 1 $pdb.minAvailable (kindIs "invalid" $pdb.minAvailable) }}
+  {{- end }}
   selector:
     matchLabels:
       {{- include "openwa.selectorLabels" . | nindent 6 }}

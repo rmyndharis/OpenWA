@@ -1269,10 +1269,6 @@ export function computeOutputs(rootDir = REPO_ROOT) {
         content: renderTypeScriptSchemas(openapi, schemaNames, vocabs),
       },
       {
-        path: 'sdk/python/openwa/_generated_schemas.py',
-        content: renderPythonSchemas(openapi, schemaNames, vocabs),
-      },
-      {
         path: 'sdk/go/openapi_schemas_gen.go',
         content: renderGoSchemas(openapi, schemaNames),
       },

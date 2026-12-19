@@ -1,8 +1,10 @@
 # Multi-replica HA (replicaCount > 1) requires shared PostgreSQL for BOTH data and main
 # stores (env.DATABASE_TYPE=postgres and env.MAIN_DATABASE_TYPE=postgres), Redis
-# (env.REDIS_ENABLED=true), and SESSION_PROXY_SECRET (via secretEnv.SESSION_PROXY_SECRET
-# or existingSecret). When replicaCount > 1 the chart automatically injects Downward-API
-# NODE_ID and headless-Service NODE_URL unless explicitly overridden in env.
+# (env.REDIS_ENABLED=true), shared media storage (env.STORAGE_TYPE=s3, unless explicitly
+# opted out via storage.allowLocalWithMultipleReplicas=true), and SESSION_PROXY_SECRET
+# (via secretEnv.SESSION_PROXY_SECRET or existingSecret). When replicaCount > 1 the chart
+# automatically injects Downward-API NODE_ID and headless-Service NODE_URL unless
+# explicitly overridden in env.
 # Per-pod credential affinity: session auth files stay on each StatefulSet pod's own PVC
 # (/app/data/sessions and /app/data/baileys), so sessions remain pinned to the pod that paired them. Cross-pod
 # start/delete requests forward while the pairing pod is alive; when the pairing pod is down,
@@ -35,6 +37,10 @@ imagePullSecrets: []
 # dashboard renders blank over http.
 # AUTO_START_SESSIONS defaults to "false": linked sessions remain disconnected after a pod
 # restart until started via API or opted in with AUTO_START_SESSIONS: "true".
+# TRUSTED_PROXIES: when running behind an ingress or reverse proxy, set env.TRUSTED_PROXIES
+# (e.g. "loopback, linklocal, uniquelocal" or specific proxy CIDRs) so Express trusts
+# X-Forwarded-For / X-Forwarded-Proto for rate limiting and IP allowlists; leave unset when
+# exposed directly without a trusted proxy.
 env:
   NODE_ENV: production
   LOG_LEVEL: info
@@ -74,6 +80,12 @@ persistence:
   storageClass: ""
   accessModes:
     - ReadWriteOnce
+
+storage:
+  # Multi-replica HA (replicaCount > 1) requires env.STORAGE_TYPE=s3 so media is shared across
+  # replicas instead of stranded on a single pod's PVC. Set allowLocalWithMultipleReplicas: true
+  # only if you explicitly accept pod-local media storage across replicas.
+  allowLocalWithMultipleReplicas: false
 
 # Size cap for the /tmp emptyDir volume used by Chromium caches, media conversion, and export/import
 # staging. Kubelet evicts the pod if /tmp exceeds this limit; raise it for large media or many
@@ -183,9 +195,22 @@ serviceAccount:
 
 # With replicaCount 1, minAvailable: 1 blocks voluntary eviction (node drains hang
 # until the pod is rescheduled). Opt in only with a matching runbook.
+# You may set maxUnavailable instead of minAvailable (for example maxUnavailable: 1); when
+# maxUnavailable is set, minAvailable is omitted from the rendered PodDisruptionBudget.
 podDisruptionBudget:
   enabled: false
   minAvailable: 1
+  # maxUnavailable: 1
+
+# Opt-in Kubernetes NetworkPolicy restricting pod ingress to the gateway HTTP port (2785) and
+# optional egress rules. When ingressFrom is empty, port 2785 is open to all sources; when
+# ingressFrom is non-empty, port 2785 is allowed from same-release pods (for HA session-proxy
+# forwarding) plus the listed sources.
+networkPolicy:
+  enabled: false
+  ingressFrom: []
+  extraIngress: []
+  egress: []
 
 # Requires METRICS_TOKEN set on the app (via secretEnv); without it /api/metrics
 # returns 404. A production boot refuses the placeholder from .env.example and
@@ -212,6 +237,10 @@ serviceMonitor:
     name: ""
     key: token
 
+# StatefulSet updateStrategy (for example type: RollingUpdate or type: OnDelete).
+updateStrategy: {}
+
 nodeSelector: {}
 tolerations: []
 affinity: {}
+topologySpreadConstraints: []

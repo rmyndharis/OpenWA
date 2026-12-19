@@ -7,61 +7,240 @@
       "type": "integer",
       "minimum": 0
     },
+    "clusterDomain": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "storage": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "allowLocalWithMultipleReplicas": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      }
+    },
     "env": {
-      "type": ["object", "null"],
+      "type": [
+        "object",
+        "null"
+      ],
       "not": {
-        "required": ["PORT"]
+        "required": [
+          "PORT"
+        ]
       },
       "additionalProperties": {
-        "type": ["string", "number", "boolean", "null"]
+        "type": [
+          "string",
+          "number",
+          "boolean",
+          "null"
+        ]
       }
     },
     "secretEnv": {
-      "type": ["object", "null"],
+      "type": [
+        "object",
+        "null"
+      ],
       "not": {
-        "required": ["PORT"]
+        "required": [
+          "PORT"
+        ]
       },
       "additionalProperties": {
-        "type": ["string", "number", "boolean", "null"]
+        "type": [
+          "string",
+          "number",
+          "boolean",
+          "null"
+        ]
       }
     },
     "secretChecksumAnnotation": {
-      "type": ["boolean", "null"]
+      "type": [
+        "boolean",
+        "null"
+      ]
     },
     "existingSecret": {
-      "type": ["string", "null"]
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "tmpVolumeSizeLimit": {
-      "type": ["string", "null"]
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "terminationGracePeriodSeconds": {
-      "type": ["integer", "null"],
+      "type": [
+        "integer",
+        "null"
+      ],
       "minimum": 0
     },
     "startupProbe": {
-      "type": ["object", "null"]
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "periodSeconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "failureThreshold": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        }
+      }
     },
     "podSecurityContext": {
-      "type": ["object", "null"]
+      "type": [
+        "object",
+        "null"
+      ]
     },
     "containerSecurityContext": {
-      "type": ["object", "null"]
+      "type": [
+        "object",
+        "null"
+      ]
     },
     "ingress": {
-      "type": ["object", "null"],
+      "type": [
+        "object",
+        "null"
+      ],
       "additionalProperties": true
     },
     "podDisruptionBudget": {
-      "type": ["object", "null"],
-      "additionalProperties": true
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "minAvailable": {
+          "type": [
+            "integer",
+            "string",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "maxUnavailable": {
+          "type": [
+            "integer",
+            "string",
+            "null"
+          ],
+          "minimum": 0
+        }
+      }
+    },
+    "networkPolicy": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "ingressFrom": {
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "extraIngress": {
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "egress": {
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      }
     },
     "serviceMonitor": {
-      "type": ["object", "null"],
+      "type": [
+        "object",
+        "null"
+      ],
       "additionalProperties": true
     },
     "serviceAccount": {
-      "type": ["object", "null"],
+      "type": [
+        "object",
+        "null"
+      ],
       "additionalProperties": true
+    },
+    "updateStrategy": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": true
+    },
+    "nodeSelector": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "tolerations": {
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "affinity": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "topologySpreadConstraints": {
+      "type": [
+        "array",
+        "null"
+      ]
     }
   }
 }

@@ -37,7 +37,6 @@ const COPY_FILES = [
   'sdk/javascript/src/types.ts',
   'sdk/javascript/src/generated/openapi-schemas.ts',
   'sdk/python/openwa/types.py',
-  'sdk/python/openwa/_generated_schemas.py',
   'sdk/go/types_webhook.go',
   'sdk/go/openapi_schemas_gen.go',
   'sdk/java/src/main/java/com/rmyndharis/openwa/model/WebhookEvent.java',
@@ -77,7 +76,7 @@ test('--check exits 0 on the committed repository', () => {
     encoding: 'utf8',
   });
   assert.equal(res.status, 0, res.stdout + res.stderr);
-  assert.match(res.stdout, /SDK generated types OK \(\d+ exposed schemas across 5 SDKs, 14 files\)/);
+  assert.match(res.stdout, /SDK generated types OK \(\d+ exposed schemas across 5 SDKs, 13 files\)/);
 });
 
 test('--check exits 1 and names drifted or missing generated outputs', () => {
@@ -123,7 +122,6 @@ test('--check detects OpenAPI schema and enum drift across all 5 SDKs and write 
       'sdk/go/types_webhook.go',
       'sdk/java/src/main/java/com/rmyndharis/openwa/model/WebhookEvent.java',
       'sdk/javascript/src/generated/openapi-schemas.ts',
-      'sdk/python/openwa/_generated_schemas.py',
       'sdk/go/openapi_schemas_gen.go',
       'sdk/java/src/main/java/com/rmyndharis/openwa/schema/OpenApiSchemas.java',
       'sdk/php/src/Generated/OpenApiSchemas.php',
@@ -294,11 +292,11 @@ test('generated schema modules are deterministic, use LF endings, and contain no
     assert.ok(!/[\u2013\u2014\u2015]/.test(text));
   }
 
-  for (const output of first.outputs.slice(4, 9)) {
+  for (const output of first.outputs.slice(4, 8)) {
     assert.ok(!output.content.includes('\r\n'), `${output.path} should use LF line endings`);
     assert.ok(!/[\u2013\u2014\u2015]/.test(output.content), `${output.path} should not contain unicode dashes`);
   }
-  for (const output of first.outputs.slice(9)) {
+  for (const output of first.outputs.slice(8)) {
     assert.ok(!output.content.includes('\r\n'), `${output.path} should use LF line endings`);
     assert.ok(!/[\u2013\u2014\u2015]/.test(output.content), `${output.path} should not contain unicode dashes`);
   }
@@ -421,7 +419,7 @@ test('direct CLI invocation works through a symlinked path', () => {
     const linkedScript = join(linkedRepo, 'scripts', 'generate-sdk-types.mjs');
     const res = spawnSync(process.execPath, [linkedScript, '--check'], { encoding: 'utf8' });
     assert.equal(res.status, 0, res.stdout + res.stderr);
-    assert.match(res.stdout, /SDK generated types OK \(\d+ exposed schemas across 5 SDKs, 14 files\)/);
+    assert.match(res.stdout, /SDK generated types OK \(\d+ exposed schemas across 5 SDKs, 13 files\)/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

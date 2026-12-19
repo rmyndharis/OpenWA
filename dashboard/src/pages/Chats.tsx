@@ -121,9 +121,10 @@ export function Chats() {
   }
 
   // Leaving a conversation closes its in-chat search.
-  const roomSearchChatRef = useRef<string | null>(null);
-  if (roomSearchChatRef.current !== (activeChat?.id ?? null)) {
-    roomSearchChatRef.current = activeChat?.id ?? null;
+  const [roomSearchChatId, setRoomSearchChatId] = useState<string | null>(null);
+  const currentActiveChatId = activeChat?.id ?? null;
+  if (roomSearchChatId !== currentActiveChatId) {
+    setRoomSearchChatId(currentActiveChatId);
     if (roomSearchOpen) setRoomSearchOpen(false);
   }
 

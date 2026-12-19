@@ -18,8 +18,14 @@
 {{- if not $hasProxySecret }}
 {{- $missing = append $missing "SESSION_PROXY_SECRET (via secretEnv.SESSION_PROXY_SECRET or existingSecret)" }}
 {{- end }}
+{{- $storage := .Values.storage | default dict }}
+{{- $allowLocalMulti := eq (toString ($storage.allowLocalWithMultipleReplicas | default false)) "true" }}
+{{- $storageType := toString (get $env "STORAGE_TYPE" | default "") }}
+{{- if and (ne $storageType "s3") (not $allowLocalMulti) }}
+{{- $missing = append $missing "env.STORAGE_TYPE=s3 (or storage.allowLocalWithMultipleReplicas=true)" }}
+{{- end }}
 {{- if gt (len $missing) 0 }}
-{{- fail (printf "replicaCount > 1 requires shared PostgreSQL (data + main), Redis, and SESSION_PROXY_SECRET; missing: %s (see docs/13-horizontal-scaling.md)" (join ", " $missing)) }}
+{{- fail (printf "replicaCount > 1 requires shared PostgreSQL (data + main), Redis, S3 storage (unless opted out), and SESSION_PROXY_SECRET; missing: %s (see docs/13-horizontal-scaling.md)" (join ", " $missing)) }}
 {{- end }}
 {{- end }}
 apiVersion: apps/v1
@@ -31,6 +37,10 @@ metadata:
 spec:
   serviceName: {{ include "openwa.headlessServiceName" . }}
   replicas: {{ .Values.replicaCount }}
+  {{- with .Values.updateStrategy }}
+  updateStrategy:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
   selector:
     matchLabels:
       {{- include "openwa.selectorLabels" . | nindent 6 }}
@@ -177,6 +187,10 @@ spec:
       {{- end }}
       {{- with .Values.tolerations }}
       tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.topologySpreadConstraints }}
+      topologySpreadConstraints:
         {{- toYaml . | nindent 8 }}
       {{- end }}
   volumeClaimTemplates:

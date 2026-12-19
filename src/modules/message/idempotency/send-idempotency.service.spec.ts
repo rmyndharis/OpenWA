@@ -46,9 +46,25 @@ describe('SendIdempotencyService (sqlite)', () => {
     expect(results.filter(r => r.kind === 'in_progress')).toHaveLength(1);
   });
 
-  it('scopes keys per session', async () => {
+  it('scopes keys per session and per apiKeyId', async () => {
     expect((await service.claim(input)).kind).toBe('claimed');
     expect((await service.claim({ ...input, sessionId: 's2' })).kind).toBe('claimed');
+    expect((await service.claim({ ...input, apiKeyId: 'key-a' })).kind).toBe('claimed');
+    expect((await service.claim({ ...input, apiKeyId: 'key-b' })).kind).toBe('claimed');
+    expect(await service.claim({ ...input, apiKeyId: 'key-a' })).toEqual({ kind: 'in_progress' });
+  });
+
+  it('isolates completed replays and body mismatches across apiKeyId on the same session', async () => {
+    const claimA = await service.claim({ ...input, apiKeyId: 'key-a' });
+    if (claimA.kind !== 'claimed') throw new Error('expected a claim');
+    await service.complete(claimA.id, { messageId: 'm-a' });
+
+    expect(await service.claim({ ...input, apiKeyId: 'key-a' })).toEqual({
+      kind: 'replay',
+      body: { messageId: 'm-a' },
+    });
+    const claimB = await service.claim({ ...input, apiKeyId: 'key-b', requestHash: 'different-hash' });
+    expect(claimB.kind).toBe('claimed');
   });
 
   it('replays the stored body once the send completed', async () => {

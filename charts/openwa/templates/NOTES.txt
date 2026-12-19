@@ -1,5 +1,6 @@
 OpenWA has been installed as release "{{ .Release.Name }}".
 
+{{- $env := .Values.env | default dict }}
 {{- if gt (int .Values.replicaCount) 1 }}
   Multi-replica HA mode is enabled ({{ .Values.replicaCount }} replicas) with shared PostgreSQL
   (data + main), Redis, Downward-API NODE_ID, and headless-Service NODE_URL.
@@ -9,11 +10,18 @@ OpenWA has been installed as release "{{ .Release.Name }}".
   AUTO_START_SESSIONS defaults to false (set env.AUTO_START_SESSIONS="true" to reconnect paired
   sessions automatically on pod restart). Ensure any third-party .zip plugin code bundles are
   deployed or mounted identically across pods. See docs/13-horizontal-scaling.md.
+{{- if ne (toString (get $env "STORAGE_TYPE" | default "")) "s3" }}
+
+  WARNING: replicaCount > 1 is running with storage.allowLocalWithMultipleReplicas=true and
+  env.STORAGE_TYPE is not "s3". Media and downloads stay on pod-local storage and will not be
+  shared across replicas. Set env.STORAGE_TYPE="s3" for shared HA media storage.
+{{- end }}
 {{- else }}
   Single-replica mode is active (replicaCount: {{ .Values.replicaCount }}).
   AUTO_START_SESSIONS defaults to false (set env.AUTO_START_SESSIONS="true" to reconnect paired
   sessions automatically on pod restart). Multi-replica HA (replicaCount > 1) requires
-  env.DATABASE_TYPE=postgres, env.MAIN_DATABASE_TYPE=postgres, env.REDIS_ENABLED=true, and
+  env.DATABASE_TYPE=postgres, env.MAIN_DATABASE_TYPE=postgres, env.REDIS_ENABLED=true,
+  env.STORAGE_TYPE=s3 (or explicit storage.allowLocalWithMultipleReplicas=true opt-out), and
   SESSION_PROXY_SECRET. See docs/13-horizontal-scaling.md.
 {{- end }}
 
@@ -32,7 +40,12 @@ OpenWA has been installed as release "{{ .Release.Name }}".
 {{- $ingress := .Values.ingress | default dict }}
 {{- if $ingress.enabled }}
    Or via the ingress host: http{{ if $ingress.tls }}s{{ end }}://{{ $ingress.host }}
-{{- $env := .Values.env | default dict }}
+{{- if eq (toString (get $env "TRUSTED_PROXIES" | default "")) "" }}
+
+   NOTE: ingress is enabled and env.TRUSTED_PROXIES is unset. Set env.TRUSTED_PROXIES (for example
+   "loopback, linklocal, uniquelocal" or your ingress controller CIDR) so Express reads
+   X-Forwarded-For / X-Forwarded-Proto for IP allowlists and rate limiting.
+{{- end }}
 {{- $csp := toString (get $env "CSP_UPGRADE_INSECURE_REQUESTS") }}
 {{- /* An absent or null NODE_ENV leaves the image's NODE_ENV=production in effect; an empty string overrides it. */}}
 {{- $hasNodeEnv := and (hasKey $env "NODE_ENV") (not (kindIs "invalid" (get $env "NODE_ENV"))) }}

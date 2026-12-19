@@ -1,0 +1,57 @@
+parameters:
+    level: 8
+    paths:
+        - src
+        - tests
+    excludePaths:
+        # Mock anonymous/fixture subclasses override Guzzle 7 constructors marked final in Guzzle 8.
+        - tests/Fixtures/NonPublicBadResponseException.php
+        - tests/HttpExecutorTest.php
+    reportUnmatchedIgnoredErrors: false
+    ignoreErrors:
+        # Existing SDK resource/test signatures use untyped array parameters and returns
+        # to preserve array<string, mixed> wire compatibility across PHP/Guzzle consumers.
+        - identifier: missingType.iterableValue
+          paths:
+              - src/Client.php
+              - src/Http/HttpExecutor.php
+              - src/Resources/*
+              - tests/*
+
+        - identifier: return.type
+          paths:
+              - src/Resources/*
+
+        - identifier: phpDoc.parseError
+          path: src/Client.php
+
+        # HttpExecutor and its tests handle both Guzzle 7 and Guzzle 8 exception classes/signatures
+        # and PHP version branches at runtime.
+        - identifiers:
+              - arguments.count
+              - argument.type
+              - class.notFound
+              - method.notFound
+              - function.alreadyNarrowedType
+              - greaterOrEqual.alwaysTrue
+              - greaterOrEqual.alwaysFalse
+              - instanceof.alwaysTrue
+              - notIdentical.alwaysTrue
+              - notIdentical.alwaysFalse
+              - if.alwaysTrue
+              - return.type
+          paths:
+              - src/Http/HttpExecutor.php
+              - tests/ClientTest.php
+              - tests/Fixtures/*
+
+        - identifiers:
+              - method.alreadyNarrowedType
+              - offsetAccess.notFound
+          path: tests/MessagesTest.php
+
+        - identifier: match.unhandled
+          path: tests/ResourcesTest.php
+
+        - identifier: assign.propertyType
+          path: tests/TruncatedMediaBodyTest.php

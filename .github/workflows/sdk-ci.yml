@@ -85,6 +85,10 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: pip install -e '.[dev]'
+      - name: Security audit (Python SDK)
+        run: |
+          pip install pip-audit
+          pip-audit
       # Before pytest: this package ships py.typed, so its annotations are a published contract,
       # and pytest cannot see a mistake in them — TypedDict keys are not enforced at runtime, so a
       # request type missing a field passes every test here while a typed caller is told the field
@@ -126,8 +130,12 @@ jobs:
       - run: composer install --no-interaction --no-progress
       - run: composer update 'guzzlehttp/guzzle:^7.9' --with-all-dependencies --no-interaction --no-progress
         if: matrix.guzzle == '7'
+      - name: Security audit (PHP SDK)
+        run: composer audit --no-interaction
       - name: Syntax check PHP files
         run: find src tests -name '*.php' -print0 | xargs -0 -n1 php -l
+      - name: Run PHPStan static analysis
+        run: ./vendor/bin/phpstan analyse --no-progress
       - run: ./vendor/bin/phpunit
 
   java:
@@ -168,3 +176,26 @@ jobs:
           fi
       - run: go vet ./...
       - run: go test -race ./...
+
+  security:
+    name: SDK filesystem security scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install Trivy
+        run: ./scripts/install-trivy.sh
+
+      - name: Trivy filesystem scan (SDKs)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          skip-setup-trivy: 'true'
+          scan-type: fs
+          scan-ref: sdk
+          format: table
+          vuln-type: library
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: '1'
+          trivyignores: .trivyignore

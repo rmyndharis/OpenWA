@@ -72,9 +72,9 @@ export type SendIdempotencyClaim =
 
 /**
  * Storage side of the opt-in `Idempotency-Key` header on the send routes (see
- * SendIdempotencyInterceptor). The claim is a plain INSERT against UNIQUE(sessionId, idempotencyKey),
- * so two concurrent requests with one key, on one node or several sharing the database, cannot both
- * run the send.
+ * SendIdempotencyInterceptor). The claim is a plain INSERT against
+ * UNIQUE(sessionId, apiKeyId, idempotencyKey), so two concurrent requests with one key under the
+ * same caller key, on one node or several sharing the database, cannot both run the send.
  */
 @Injectable()
 export class SendIdempotencyService implements OnModuleInit, OnModuleDestroy {
@@ -134,10 +134,12 @@ export class SendIdempotencyService implements OnModuleInit, OnModuleDestroy {
 
   async claim(input: {
     sessionId: string;
+    apiKeyId?: string;
     key: string;
     route: string;
     requestHash: string;
   }): Promise<SendIdempotencyClaim> {
+    const apiKeyId = input.apiKeyId ?? '';
     // Two rounds at most: the second only runs after this call removed an expired row or a stale claim that never
     // reached the engine, and a request that wins the freed key in between is then simply the holder.
     for (let round = 0; round < 2; round++) {
@@ -147,6 +149,7 @@ export class SendIdempotencyService implements OnModuleInit, OnModuleDestroy {
         // statement inside one poisons it; the unique violation is the expected answer here.
         const result = await this.keys.insert({
           sessionId: input.sessionId,
+          apiKeyId,
           idempotencyKey: input.key,
           route: input.route,
           requestHash: input.requestHash,
@@ -159,7 +162,7 @@ export class SendIdempotencyService implements OnModuleInit, OnModuleDestroy {
       }
 
       const existing = await this.keys.findOne({
-        where: { sessionId: input.sessionId, idempotencyKey: input.key },
+        where: { sessionId: input.sessionId, apiKeyId, idempotencyKey: input.key },
       });
       // Released between our insert and this read: take another round at the insert.
       if (!existing) continue;

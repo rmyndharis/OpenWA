@@ -31,6 +31,7 @@ export function sendFailureProvesNothingSent(error: unknown): boolean {
 /** One send to run under a key: the session, the key, the route that names the operation and its arguments. */
 export interface IdempotentSend {
   sessionId: string;
+  apiKeyId?: string;
   key: string;
   route: string;
   body: unknown;
@@ -52,10 +53,16 @@ export type IdempotentSendClaim =
  */
 export async function claimIdempotentSend(
   store: SendIdempotencyService,
-  { sessionId, key, route, body }: IdempotentSend,
+  { sessionId, apiKeyId, key, route, body }: IdempotentSend,
 ): Promise<IdempotentSendClaim> {
   if (sessionId.length > CLAIMABLE_SESSION_ID_MAX_LENGTH) return { kind: 'unclaimed' };
-  const claim = await store.claim({ sessionId, key, route, requestHash: hashSendRequest(route, body) });
+  const claim = await store.claim({
+    sessionId,
+    ...(apiKeyId !== undefined ? { apiKeyId } : {}),
+    key,
+    route,
+    requestHash: hashSendRequest(route, body),
+  });
   switch (claim.kind) {
     case 'replay':
       return { kind: 'replay', body: claim.body };
