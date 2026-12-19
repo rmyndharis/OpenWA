@@ -208,7 +208,19 @@ jobs:
         run: npm ci
 
       - name: Run unit tests
-        run: npm test -- --coverage
+        shell: bash
+        run: |
+          if ! npm test -- --coverage 2>&1 | tee "$RUNNER_TEMP/unit-tests.log"; then
+            # Report only test paths and coverage totals, never raw test output or payloads.
+            awk '
+              { gsub(/\033\[[0-9;]*m/, "") }
+              $1 == "FAIL" && $2 ~ /^src\/[[:alnum:]_.\/-]+\.spec\.ts$/ && !seen[$2]++ {
+                print "::error file=" $2 "::Failed test suite: " $2
+              }
+              /^Jest: Coverage for [[:alnum:]_.\/"() %-]+ threshold \([0-9.]+%\)$/ { print "::error::" $0 }
+            ' "$RUNNER_TEMP/unit-tests.log"
+            exit 1
+          fi
 
       # Repo-file drift gates (docs, manifests, compose, workflows vs the code they describe). They
       # read files and assert content (no runtime behavior), so they run as their own jest selection
