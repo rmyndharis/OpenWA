@@ -76,14 +76,7 @@ export type ChatKind = 'individual' | 'group' | 'channel' | 'status' | 'broadcas
 /** Session lifecycle status. */
 // BEGIN GENERATED: SessionStatus
 export type SessionStatus =
-  | 'created'
-  | 'initializing'
-  | 'qr_ready'
-  | 'authenticating'
-  | 'ready'
-  | 'disconnected'
-  | 'action_required'
-  | 'failed';
+  'created' | 'initializing' | 'qr_ready' | 'authenticating' | 'ready' | 'disconnected' | 'action_required' | 'failed';
 // END GENERATED: SessionStatus
 
 /** Minimal success envelope returned by some state-changing endpoints. */
@@ -243,6 +236,22 @@ export interface SessionConfig {
   reconnectBaseDelay: number;
   /** Link preview of a `send-text` or `send-template` that sets none; `null` keeps the engine's default. */
   linkPreview: boolean | null;
+  /**
+   * This session's own quiet hours: a window, `false` for none even when `SEND_QUIET_HOURS` sets one, or
+   * `null` when it follows `SEND_QUIET_HOURS`.
+   */
+  quietHours: QuietHoursSetting | false | null;
+}
+
+/**
+ * A quiet-hours window in whole local hours: `start` inclusive, `end` exclusive (0-23, not equal), wrapping
+ * midnight when `start > end`. Sends inside it are refused with `429 SEND_PACING_LIMITED`.
+ */
+export interface QuietHoursSetting {
+  start: number;
+  end: number;
+  /** IANA zone; defaults to `SEND_QUIET_HOURS_TZ`, or UTC. */
+  timeZone?: string;
 }
 
 /**
@@ -260,6 +269,8 @@ export interface UpdateSessionConfigRequest {
    * `null` restores the engine's default.
    */
   linkPreview?: boolean | null;
+  /** Quiet hours of this session: a window, `false` to opt out of `SEND_QUIET_HOURS`, `null` to follow it again. */
+  quietHours?: QuietHoursSetting | false | null;
 }
 
 /** Masked per-session proxy configuration — credentials are never returned. */

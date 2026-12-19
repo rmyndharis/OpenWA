@@ -813,6 +813,12 @@ export interface QRCodeResponseDto {
   status: 'created' | 'initializing' | 'qr_ready' | 'authenticating' | 'ready' | 'disconnected' | 'action_required' | 'failed';
 }
 
+export interface QuietHoursSettingDto {
+  start: number;
+  end: number;
+  timeZone?: string;
+}
+
 export interface ReactMessageDto {
   chatId: string;
   messageId: string;
@@ -989,6 +995,7 @@ export interface SessionConfigResponseDto {
   maxReconnectAttempts: number | null;
   reconnectBaseDelay: number;
   linkPreview: boolean | null;
+  quietHours: QuietHoursSettingDto | false | null;
 }
 
 export interface SessionGroupSummaryDto {
@@ -1135,6 +1142,7 @@ export interface UpdateSessionConfigDto {
   maxReconnectAttempts?: number | null;
   reconnectBaseDelay?: number | null;
   linkPreview?: boolean | null;
+  quietHours?: QuietHoursSettingDto | false | null;
 }
 
 export interface UpdateSessionProxyDto {

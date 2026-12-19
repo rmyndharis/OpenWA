@@ -1851,6 +1851,9 @@ func TestUpdateSessionConfigEmitsThreeStates(t *testing.T) {
 		{"clear wins over a value", UpdateSessionConfigRequest{MaxReconnectAttempts: Ptr(5), ClearMaxReconnectAttempts: true}, `{"maxReconnectAttempts":null}`},
 		{"a link preview default is sent", UpdateSessionConfigRequest{LinkPreview: Ptr(false)}, `{"linkPreview":false}`},
 		{"clearing the link preview sends null", UpdateSessionConfigRequest{ClearLinkPreview: true}, `{"linkPreview":null}`},
+		{"quiet hours are sent", UpdateSessionConfigRequest{QuietHours: &QuietHoursSetting{Start: 22, End: 7}}, `{"quietHours":{"start":22,"end":7}}`},
+		{"disabling quiet hours sends false", UpdateSessionConfigRequest{DisableQuietHours: true}, `{"quietHours":false}`},
+		{"clearing quiet hours sends null and wins", UpdateSessionConfigRequest{ClearQuietHours: true, DisableQuietHours: true}, `{"quietHours":null}`},
 	}
 	for _, c := range cases {
 		b, err := json.Marshal(c.req)

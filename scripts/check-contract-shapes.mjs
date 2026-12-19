@@ -203,6 +203,7 @@ const MAPPINGS = {
     ReactionRecord: 'MessageReactionDto',
     ReactionSender: 'MessageReactionSenderDto',
     SearchResults: 'SearchResultsResponseDto',
+    QuietHoursSetting: 'QuietHoursSettingDto',
     SessionConfig: 'SessionConfigResponseDto',
     SessionStatsOverview: 'SessionsOverviewResponseDto',
     StatusMediaInput: 'StatusMediaInput',
@@ -246,11 +247,11 @@ const MAPPINGS = {
  * not: a floor left below its mapping let that many pairs be dropped with nothing failing.
  */
 const MINIMUM_MAPPED = {
-  'sdk/javascript/src/types.ts': 128,
+  'sdk/javascript/src/types.ts': 129,
   'dashboard/src/services/api.ts': 22,
-  'sdk/python/openwa/types.py': 139,
-  'sdk/go': 144,
-  'sdk/java': 145,
+  'sdk/python/openwa/types.py': 140,
+  'sdk/go': 145,
+  'sdk/java': 146,
 };
 
 /** Known drift, deliberately not gated yet — each line is a to-adjudicate follow-up. */
@@ -516,6 +517,7 @@ const PYTHON_MAPPING = {
   ReactionRecord: 'MessageReactionDto',
   ReactionSender: 'MessageReactionSenderDto',
   SearchResults: 'SearchResultsResponseDto',
+  QuietHoursSetting: 'QuietHoursSettingDto',
   SessionConfig: 'SessionConfigResponseDto',
   SessionStatsOverview: 'SessionsOverviewResponseDto',
   StatusContact: 'StatusContactDto',
@@ -664,6 +666,7 @@ const GO_MAPPING = {
   ReactionRecord: 'MessageReactionDto',
   ReactionSender: 'MessageReactionSenderDto',
   SearchResults: 'SearchResultsResponseDto',
+  QuietHoursSetting: 'QuietHoursSettingDto',
   SessionConfig: 'SessionConfigResponseDto',
   SessionStatsOverview: 'SessionsOverviewResponseDto',
   StatusContact: 'StatusContactDto',
@@ -814,6 +817,7 @@ const JAVA_MAPPING = {
   ReactionRecord: 'MessageReactionDto',
   ReactionSender: 'MessageReactionSenderDto',
   SearchResults: 'SearchResultsResponseDto',
+  QuietHoursSetting: 'QuietHoursSettingDto',
   SessionConfig: 'SessionConfigResponseDto',
   SessionStatsOverview: 'SessionsOverviewResponseDto',
   StatusContact: 'StatusContactDto',
@@ -2217,10 +2221,7 @@ function checkUnmappedContractType(raw, contractSpec, lang) {
         ? null
         : `expected HealthResponse for ${contractName}, got ${raw}`;
     }
-    const ok =
-      parsed.name === '{ status: string }' ||
-      /^dict\[/.test(parsed.name) ||
-      /^map\[/.test(parsed.name);
+    const ok = parsed.name === '{ status: string }' || /^dict\[/.test(parsed.name) || /^map\[/.test(parsed.name);
     return ok ? null : `expected inline liveness map for ${contractName}, got ${raw}`;
   }
   return null;
@@ -2272,7 +2273,12 @@ export function operationBindingProblems(openapi, rootDir, unexposed, clientMapp
   const ops = openApiOperationBindings(openapi, unexposed);
   const problems = [];
   const extractors = [
-    { lang: 'javascript', label: 'sdk/javascript', extract: extractJsOperationBindings, mapping: clientMappings.javascript },
+    {
+      lang: 'javascript',
+      label: 'sdk/javascript',
+      extract: extractJsOperationBindings,
+      mapping: clientMappings.javascript,
+    },
     { lang: 'python', label: 'sdk/python', extract: extractPythonOperationBindings, mapping: clientMappings.python },
     { lang: 'go', label: 'sdk/go', extract: extractGoOperationBindings, mapping: clientMappings.go },
     { lang: 'java', label: 'sdk/java', extract: extractJavaOperationBindings, mapping: clientMappings.java },

@@ -46,8 +46,8 @@ public final class SessionsResource {
 
     /**
      * Update a session's configuration, in any state, without a restart or re-linking the account.
-     * {@code autoRejectCalls} and {@code linkPreview} apply immediately; {@code maxReconnectAttempts}
-     * and {@code reconnectBaseDelay} apply on the next start.
+     * {@code autoRejectCalls}, {@code linkPreview} and {@code quietHours} apply immediately;
+     * {@code maxReconnectAttempts} and {@code reconnectBaseDelay} apply on the next start.
      */
     public SessionConfig updateConfig(String id, UpdateSessionConfigRequest body) {
         return client.request(

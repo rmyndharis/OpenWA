@@ -210,6 +210,8 @@ namespace OpenWA\Generated;
  * @psalm-type ProfilePicturesResponseDto = array{pictures: array<string, string|null>}
  * @phpstan-type QRCodeResponseDto array{qrCode: string, status: 'created'|'initializing'|'qr_ready'|'authenticating'|'ready'|'disconnected'|'action_required'|'failed'}
  * @psalm-type QRCodeResponseDto = array{qrCode: string, status: 'created'|'initializing'|'qr_ready'|'authenticating'|'ready'|'disconnected'|'action_required'|'failed'}
+ * @phpstan-type QuietHoursSettingDto array{start: int, end: int, timeZone?: string}
+ * @psalm-type QuietHoursSettingDto = array{start: int, end: int, timeZone?: string}
  * @phpstan-type ReactMessageDto array{chatId: string, messageId: string, emoji: string}
  * @psalm-type ReactMessageDto = array{chatId: string, messageId: string, emoji: string}
  * @phpstan-type ReadinessResponseDto array{status: string, details: array<string, array<string, mixed>>}
@@ -258,8 +260,8 @@ namespace OpenWA\Generated;
  * @psalm-type SendVoiceStatusDto = array{audio: StatusMediaInput, backgroundColor?: string, recipients?: list<string>}
  * @phpstan-type SessionActionResponseDto array{success: bool}
  * @psalm-type SessionActionResponseDto = array{success: bool}
- * @phpstan-type SessionConfigResponseDto array{autoRejectCalls: bool, maxReconnectAttempts: int|float|null, reconnectBaseDelay: int|float, linkPreview: bool|null}
- * @psalm-type SessionConfigResponseDto = array{autoRejectCalls: bool, maxReconnectAttempts: int|float|null, reconnectBaseDelay: int|float, linkPreview: bool|null}
+ * @phpstan-type SessionConfigResponseDto array{autoRejectCalls: bool, maxReconnectAttempts: int|float|null, reconnectBaseDelay: int|float, linkPreview: bool|null, quietHours: QuietHoursSettingDto|false|null}
+ * @psalm-type SessionConfigResponseDto = array{autoRejectCalls: bool, maxReconnectAttempts: int|float|null, reconnectBaseDelay: int|float, linkPreview: bool|null, quietHours: QuietHoursSettingDto|false|null}
  * @phpstan-type SessionGroupSummaryDto array{id: string, name: string, linkedParentJID?: string|null}
  * @psalm-type SessionGroupSummaryDto = array{id: string, name: string, linkedParentJID?: string|null}
  * @phpstan-type SessionMemoryUsageDto array{heapUsed: int|float, heapTotal: int|float, rss: int|float}
@@ -304,8 +306,8 @@ namespace OpenWA\Generated;
  * @psalm-type TransferChannelOwnershipDto = array{newOwnerId: string}
  * @phpstan-type UnpinMessageDto array{chatId: string, messageId: string}
  * @psalm-type UnpinMessageDto = array{chatId: string, messageId: string}
- * @phpstan-type UpdateSessionConfigDto array{autoRejectCalls?: bool|null, maxReconnectAttempts?: int|null, reconnectBaseDelay?: int|null, linkPreview?: bool|null}
- * @psalm-type UpdateSessionConfigDto = array{autoRejectCalls?: bool|null, maxReconnectAttempts?: int|null, reconnectBaseDelay?: int|null, linkPreview?: bool|null}
+ * @phpstan-type UpdateSessionConfigDto array{autoRejectCalls?: bool|null, maxReconnectAttempts?: int|null, reconnectBaseDelay?: int|null, linkPreview?: bool|null, quietHours?: QuietHoursSettingDto|false|null}
+ * @psalm-type UpdateSessionConfigDto = array{autoRejectCalls?: bool|null, maxReconnectAttempts?: int|null, reconnectBaseDelay?: int|null, linkPreview?: bool|null, quietHours?: QuietHoursSettingDto|false|null}
  * @phpstan-type UpdateSessionProxyDto array{proxyUrl?: string|null}
  * @psalm-type UpdateSessionProxyDto = array{proxyUrl?: string|null}
  * @phpstan-type UpdateTemplateDto array{name?: string, body?: string, header?: string, footer?: string}

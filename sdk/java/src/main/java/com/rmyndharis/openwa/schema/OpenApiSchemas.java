@@ -681,6 +681,12 @@ public final class OpenApiSchemas {
         String status
     ) {}
 
+    public record QuietHoursSettingDto(
+        Long start,
+        Long end,
+        String timeZone
+    ) {}
+
     public record ReactMessageDto(
         String chatId,
         String messageId,
@@ -856,7 +862,8 @@ public final class OpenApiSchemas {
         Boolean autoRejectCalls,
         Double maxReconnectAttempts,
         Double reconnectBaseDelay,
-        Boolean linkPreview
+        Boolean linkPreview,
+        Object quietHours
     ) {}
 
     public record SessionGroupSummaryDto(
@@ -1002,7 +1009,8 @@ public final class OpenApiSchemas {
         Boolean autoRejectCalls,
         Long maxReconnectAttempts,
         Long reconnectBaseDelay,
-        Boolean linkPreview
+        Boolean linkPreview,
+        Object quietHours
     ) {}
 
     public record UpdateSessionProxyDto(
