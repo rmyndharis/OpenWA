@@ -76,7 +76,14 @@ export type ChatKind = 'individual' | 'group' | 'channel' | 'status' | 'broadcas
 /** Session lifecycle status. */
 // BEGIN GENERATED: SessionStatus
 export type SessionStatus =
-  'created' | 'initializing' | 'qr_ready' | 'authenticating' | 'ready' | 'disconnected' | 'action_required' | 'failed';
+  | 'created'
+  | 'initializing'
+  | 'qr_ready'
+  | 'authenticating'
+  | 'ready'
+  | 'disconnected'
+  | 'action_required'
+  | 'failed';
 // END GENERATED: SessionStatus
 
 /** Minimal success envelope returned by some state-changing endpoints. */
