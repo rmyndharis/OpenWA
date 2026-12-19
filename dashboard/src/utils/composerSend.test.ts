@@ -93,15 +93,24 @@ test('shouldRetainRetryKey rejects non-reusable gateway idempotency codes and al
   assert.equal(shouldRetainRetryKey(undefined), true);
 });
 
-test('isUncertainSendOutcome flags unsettled HTTP, idempotency, timeout, and fetch connection errors', () => {
+test('isUncertainSendOutcome flags unsettled HTTP, idempotency, timeout, truncated-body, and fetch/stream errors', () => {
   const uncertainCases: Array<[string, unknown]> = [
+    ['HTTP 500', Object.assign(new Error('Internal Server Error'), { status: 500 })],
+    [
+      'HTTP 500 ENGINE_PAGE_ERROR',
+      Object.assign(new Error('WhatsApp Web rejected'), { status: 500, code: 'ENGINE_PAGE_ERROR' }),
+    ],
     ['HTTP 503', Object.assign(new Error('Service Unavailable'), { status: 503 })],
     ['HTTP 408', Object.assign(new Error('Request Timeout'), { status: 408 })],
     ['HTTP 504', Object.assign(new Error('Gateway Timeout'), { status: 504 })],
     ['HTTP 502 without code', Object.assign(new Error('HTTP 502'), { status: 502 })],
+    ['SyntaxError truncated JSON body', new SyntaxError('Unexpected end of JSON input')],
     ['TypeError Failed to fetch', new TypeError('Failed to fetch')],
     ['TypeError NetworkError', new TypeError('NetworkError when attempting to fetch resource.')],
     ['TypeError Load failed', new TypeError('Load failed')],
+    ['TypeError terminated stream', new TypeError('terminated')],
+    ['TypeError network error', new TypeError('network error')],
+    ['TypeError Premature close', new TypeError('Premature close')],
     ['TimeoutError', new DOMException('Timed out', 'TimeoutError')],
     [
       '409 IDEMPOTENCY_OUTCOME_UNKNOWN',
@@ -117,12 +126,13 @@ test('isUncertainSendOutcome flags unsettled HTTP, idempotency, timeout, and fet
   }
 
   const settledCases: Array<[string, unknown]> = [
+    ['HTTP 501', Object.assign(new Error('Not Implemented'), { status: 501 })],
     [
       '502 with code',
       Object.assign(new Error('Logout incomplete'), { status: 502, code: 'SESSION_LOGOUT_INCOMPLETE' }),
     ],
-    ['HTTP 500', Object.assign(new Error('Internal Server Error'), { status: 500 })],
     ['HTTP 400', Object.assign(new Error('Bad Request'), { status: 400 })],
+    ['HTTP 413', Object.assign(new Error('Payload Too Large'), { status: 413 })],
     ['409 without code', Object.assign(new Error('Conflict'), { status: 409 })],
     ['422 IDEMPOTENCY_KEY_REUSED', Object.assign(new Error('Reused'), { status: 422, code: 'IDEMPOTENCY_KEY_REUSED' })],
     ['in-page TypeError', new TypeError("Cannot read properties of undefined (reading 'id')")],

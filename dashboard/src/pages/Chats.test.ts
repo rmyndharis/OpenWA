@@ -444,7 +444,7 @@ function installFetchStub(): void {
     if (method === 'POST' && path === `/api/sessions/${SESSION.id}/messages/send-image`) {
       const send = () =>
         sendImageFails
-          ? jsonResponse({ message: 'boom' }, 500)
+          ? jsonResponse({ message: 'boom' }, 400)
           : jsonResponse({ messageId: sendImageId, timestamp: 1_700_000_100 });
       return sendGate ? sendGate.then(send) : Promise.resolve(send());
     }
@@ -4019,39 +4019,42 @@ test('two media downloads in flight do not clobber each other', async () => {
 
   // Hold BOTH responses so the two fetches overlap, then settle them out of order.
   const releaseA = holdMedia(MEDIA_PATH);
-  holdMedia(MEDIA_PATH_2);
+  const releaseB = holdMedia(MEDIA_PATH_2);
+  try {
+    const { container } = renderChats();
+    fireEvent.click(await screen.findByText('Alice'));
+    const thread = container.querySelector('.room-messages') as HTMLElement;
+    await within(thread).findAllByRole('button', { name: /Media/ });
 
-  const { container } = renderChats();
-  fireEvent.click(await screen.findByText('Alice'));
-  const thread = container.querySelector('.room-messages') as HTMLElement;
-  await within(thread).findAllByRole('button', { name: /Media/ });
+    // Addressed by message id, not by position: the thread's ordering is not this test's subject.
+    const buttonFor = (waMessageId: string): HTMLButtonElement =>
+      thread.querySelector(`[data-wa-message-id="${waMessageId}"] .message-media-omitted`) as HTMLButtonElement;
+    const a = buttonFor(OMITTED_MEDIA_MESSAGE.waMessageId as string);
+    const b = buttonFor(OMITTED_MEDIA_MESSAGE_2.waMessageId as string);
 
-  // Addressed by message id, not by position: the thread's ordering is not this test's subject.
-  const buttonFor = (waMessageId: string): HTMLButtonElement =>
-    thread.querySelector(`[data-wa-message-id="${waMessageId}"] .message-media-omitted`) as HTMLButtonElement;
-  const a = buttonFor(OMITTED_MEDIA_MESSAGE.waMessageId as string);
-  const b = buttonFor(OMITTED_MEDIA_MESSAGE_2.waMessageId as string);
+    fireEvent.click(a);
+    fireEvent.click(b);
+    await waitFor(() => {
+      assert.equal(countFetchCalls('GET', MEDIA_PATH), 1, 'A should have been requested');
+      assert.equal(countFetchCalls('GET', MEDIA_PATH_2), 1, 'B should have been requested');
+    });
 
-  fireEvent.click(a);
-  fireEvent.click(b);
-  await waitFor(() => {
-    assert.equal(countFetchCalls('GET', MEDIA_PATH), 1, 'A should have been requested');
-    assert.equal(countFetchCalls('GET', MEDIA_PATH_2), 1, 'B should have been requested');
-  });
+    // Settle A while B is still open.
+    releaseA();
+    await waitFor(() => {
+      assert.equal(createdUrls.length, 1, "A's blob should have been handed to the download link");
+    });
 
-  // Settle A while B is still open.
-  releaseA();
-  await waitFor(() => {
-    assert.equal(createdUrls.length, 1, "A's blob should have been handed to the download link");
-  });
-
-  // B is still fetching, so its button must still be disabled. With a shared slot A's completion
-  // cleared it here and B became clickable again mid-download.
-  assert.equal(
-    buttonFor(OMITTED_MEDIA_MESSAGE_2.waMessageId as string).disabled,
-    true,
-    "B's download was still open — A settling must not re-enable it",
-  );
+    // B is still fetching, so its button must still be disabled. With a shared slot A's completion
+    // cleared it here and B became clickable again mid-download.
+    assert.equal(
+      buttonFor(OMITTED_MEDIA_MESSAGE_2.waMessageId as string).disabled,
+      true,
+      "B's download was still open — A settling must not re-enable it",
+    );
+  } finally {
+    releaseB();
+  }
 });
 
 // ── Paging, and realtime over a paged cache ──────────────────────────────────

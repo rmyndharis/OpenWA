@@ -1376,8 +1376,8 @@ for (const [caseName, status, bodyPayload] of [
 
       fireEvent.change(field(), { target: { value: 'Sent you the video' } });
       assert.equal(
-        container.querySelector('.attachment-preview-banner'),
-        null,
+        container.querySelector('.attachment-preview-banner') === null,
+        true,
         'editing the caption must drop the given-back attachment',
       );
 
@@ -1385,6 +1385,99 @@ for (const [caseName, status, bodyPayload] of [
       await waitFor(() => assert.equal(calls.length, 2));
       assert.ok(calls[1].path.endsWith('/messages/send-text'));
       assert.equal('base64' in calls[1].body, false);
+    } finally {
+      globalThis.fetch = fetchOriginal;
+    }
+  });
+}
+
+for (const [caseName, status, bodyPayload] of [
+  ['413 Payload Too Large', 413, { message: 'Payload Too Large' }],
+  ['400 Bad Request', 400, { message: 'Invalid caption' }],
+] as const) {
+  test(`editing the caption after a definite refusal (${caseName}) preserves the attachment for resend`, async () => {
+    const { fireEvent, waitFor } = rtl;
+    const fetchOriginal = globalThis.fetch;
+    const calls: Array<{ path: string; body: Record<string, unknown> }> = [];
+    let failFirst = true;
+
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(typeof input === 'string' ? input : input.toString(), 'http://localhost').pathname;
+      if (path.includes('/templates')) {
+        return Promise.resolve(new Response('[]', { headers: { 'Content-Type': 'application/json' } }));
+      }
+      calls.push({ path, body: JSON.parse(String(init?.body ?? '{}')) });
+      if (failFirst) {
+        failFirst = false;
+        return Promise.resolve(
+          new Response(JSON.stringify(bodyPayload), {
+            status,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ messageId: 'img-after-edit', timestamp: 12 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+    }) as typeof fetch;
+
+    try {
+      const draftsRef: RefObject<Map<string, string>> = { current: new Map<string, string>() };
+      const composerHandleRef = createRef<ChatComposerHandle | null>();
+      function EditAfterDefiniteRefusalHarness() {
+        const [attachment, setAttachment] = useState<StagedAttachment | null>({
+          file: new File(['img'], 'photo.png', { type: 'image/png' }),
+          base64: 'iVBORw0KGgo=',
+          mimetype: 'image/png',
+          filename: 'photo.png',
+        });
+        const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+        const [replyingTo, setReplyingTo] = useState<ChatMessageView | null>(null);
+        return createElement(ChatComposer, {
+          selectedSessionId: 'sess-1',
+          activeChat: chat,
+          replyingTo,
+          setReplyingTo,
+          onMessageAppended: () => undefined,
+          onSent: () => undefined,
+          onSendFailed: (sessionId, chatId, text, idempotencyKey) => {
+            composerHandleRef.current?.restoreDraftIfEmpty(`${sessionId}\u0000${chatId}`, text, idempotencyKey);
+          },
+          initialDraft: '',
+          draftsRef,
+          composerHandleRef,
+          attachment,
+          setAttachment,
+          previewUrl,
+          setPreviewUrl,
+        });
+      }
+
+      const { container } = rtl.render(wrap(createElement(EditAfterDefiniteRefusalHarness)));
+      const field = () => container.querySelector('.message-text-input') as HTMLTextAreaElement;
+
+      fireEvent.change(field(), { target: { value: 'A' } });
+      fireEvent.keyDown(field(), { key: 'Enter' });
+
+      await waitFor(() => assert.equal(calls.length, 1));
+      await waitFor(() => assert.equal(field().value, 'A'));
+      assert.equal(container.querySelector('.attachment-preview-banner') !== null, true);
+
+      fireEvent.change(field(), { target: { value: 'Shorter caption' } });
+      assert.equal(
+        container.querySelector('.attachment-preview-banner') !== null,
+        true,
+        'editing the caption after a definite refusal must preserve the attachment',
+      );
+
+      fireEvent.keyDown(field(), { key: 'Enter' });
+      await waitFor(() => assert.equal(calls.length, 2));
+      assert.ok(calls[1].path.endsWith('/messages/send-image'));
+      assert.equal(calls[1].body.base64, 'iVBORw0KGgo=');
+      assert.equal(calls[1].body.caption, 'Shorter caption');
     } finally {
       globalThis.fetch = fetchOriginal;
     }
