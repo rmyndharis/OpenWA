@@ -71,13 +71,11 @@ const STRANDED_LEASE_TTL_MULTIPLE = 2;
 export class SessionTakeoverService implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = createLogger('SessionTakeoverService');
   private sweepTimer?: ReturnType<typeof setInterval>;
-  private sweepInFlight = false;
+  private sweepPromise: Promise<void> | null = null;
+  private staggerAbort: AbortController | null = null;
   /**
-   * Set by onModuleDestroy. Clearing the interval stops the NEXT sweep; it does nothing about one
-   * already running, which is neither aborted nor awaited. Without this signal a sweep mid-flight
-   * during a rolling restart could construct and register an engine after the shutdown path had
-   * already emptied the registry — nothing would tear it down — and claim the ownership lease for a
-   * process about to exit, pinning the session to a dead node until the lease lapsed.
+   * Set by onModuleDestroy. Clearing the interval stops the NEXT sweep and signals any active
+   * sweep/stagger to abort while onModuleDestroy awaits the active sweep promise.
    */
   private shuttingDown = false;
   /** Sessions already warned about absent local auth credentials, pruned when they leave the lapsed set. */
@@ -111,30 +109,29 @@ export class SessionTakeoverService implements OnApplicationBootstrap, OnModuleD
     // process holds. The adopt loop below is still behind the flag: an operator who disabled
     // auto-start asked for no spontaneous engine starts, not for a dashboard that lies.
     const sweepMs = this.configService?.get<number>('session.takeoverSweepMs', 30_000) ?? 30_000;
+    const jitterCap = Math.min(5_000, Math.floor(sweepMs / 4));
+    const jitterMs = jitterCap > 0 ? Math.floor(Math.random() * jitterCap) : 0;
     this.sweepTimer = setInterval(() => {
       // At most one sweep at a time: a slow start (Chromium launch) must not stack a second sweep
-      // on top of the first — the claim would refuse, but the log noise and DB churn are pointless.
-      if (this.sweepInFlight) return;
-      this.sweepInFlight = true;
-      void this.sweep()
-        .catch(error =>
-          this.logger.warn('Takeover sweep failed', {
-            error: error instanceof Error ? error.message : String(error),
-          }),
-        )
-        .finally(() => {
-          this.sweepInFlight = false;
-        });
-    }, sweepMs);
+      // on top of the first (the claim would refuse, making the log noise and DB churn pointless).
+      if (this.sweepPromise) return;
+      void this.sweep().catch(error =>
+        this.logger.warn('Takeover sweep failed', {
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
+    }, sweepMs + jitterMs);
     this.sweepTimer.unref?.();
   }
 
-  onModuleDestroy(): void {
+  async onModuleDestroy(): Promise<void> {
     this.shuttingDown = true;
     if (this.sweepTimer) {
       clearInterval(this.sweepTimer);
       this.sweepTimer = undefined;
     }
+    this.staggerAbort?.abort();
+    await this.sweepPromise?.catch(() => undefined);
   }
 
   /**
@@ -145,7 +142,19 @@ export class SessionTakeoverService implements OnApplicationBootstrap, OnModuleD
    */
   async sweep(): Promise<void> {
     if (this.stopping) return;
+    const run = this.runSweep();
+    this.sweepPromise = run;
+    try {
+      await run;
+    } finally {
+      if (this.sweepPromise === run) this.sweepPromise = null;
+    }
+  }
+
+  private async runSweep(): Promise<void> {
+    if (this.stopping) return;
     const lapsed = await this.ownership.lapsedHeldByOthers();
+    if (this.stopping) return;
 
     // Correct the stale statuses BEFORE adopting: a row this pass goes on to start gets its
     // INITIALIZING written by start() afterwards, so the correction can never land on a live engine.
@@ -216,6 +225,11 @@ export class SessionTakeoverService implements OnApplicationBootstrap, OnModuleD
       return true;
     });
     if (eligible.length === 0) return;
+    // Shuffle eligible sessions per sweep so competing replicas do not walk identical IDs in lockstep.
+    for (let i = eligible.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [eligible[i], eligible[j]] = [eligible[j], eligible[i]];
+    }
 
     for (let i = 0; i < eligible.length; i++) {
       const session = eligible[i];
@@ -231,6 +245,7 @@ export class SessionTakeoverService implements OnApplicationBootstrap, OnModuleD
         });
         return;
       }
+      let lostRace = false;
       try {
         await this.sessionService.start(session.id);
         this.logger.log(`Adopted session ${session.name} from lapsed node ${session.nodeId ?? '?'}`, {
@@ -273,7 +288,8 @@ export class SessionTakeoverService implements OnApplicationBootstrap, OnModuleD
           this.logger.debug(`Takeover of session ${session.name} abandoned: shutting down`, { sessionId: session.id });
           return;
         } else if (error instanceof ConflictException) {
-          // A peer won the race — exactly the claim doing its job.
+          // A peer won the race: nothing launched locally, so move to the next candidate without staggering.
+          lostRace = true;
           this.logger.debug(`Session ${session.name} was adopted by another node first`, { sessionId: session.id });
         } else {
           this.logger.warn(`Takeover start failed for session ${session.name}`, {
@@ -282,10 +298,34 @@ export class SessionTakeoverService implements OnApplicationBootstrap, OnModuleD
           });
         }
       }
-      if (i < eligible.length - 1) {
-        await new Promise(resolve => setTimeout(resolve, TAKEOVER_START_STAGGER_MS));
+      if (!lostRace && i < eligible.length - 1) {
+        if (!(await this.waitStagger(TAKEOVER_START_STAGGER_MS))) return;
       }
     }
+  }
+
+  private waitStagger(ms: number): Promise<boolean> {
+    if (this.stopping || ms <= 0) return Promise.resolve(!this.stopping);
+    const ac = new AbortController();
+    this.staggerAbort = ac;
+    return new Promise<boolean>(resolve => {
+      const onAbort = () => {
+        clearTimeout(timer);
+        if (this.staggerAbort === ac) this.staggerAbort = null;
+        resolve(false);
+      };
+      const timer = setTimeout(() => {
+        ac.signal.removeEventListener('abort', onAbort);
+        if (this.staggerAbort === ac) this.staggerAbort = null;
+        resolve(!this.stopping);
+      }, ms);
+      timer.unref?.();
+      if (ac.signal.aborted) {
+        onAbort();
+        return;
+      }
+      ac.signal.addEventListener('abort', onAbort, { once: true });
+    });
   }
 
   private sessionCredentialState(session: Session): CredentialState {

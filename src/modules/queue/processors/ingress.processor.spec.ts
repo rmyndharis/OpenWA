@@ -932,6 +932,52 @@ describe('IngressProcessor busy-key deferral (head-of-line slot isolation)', () 
     }
   });
 
+  it('applies exponential backoff with jitter on repeated busy-key deferrals while starting at 250ms on bounce 0', async () => {
+    let releaseFirst!: () => void;
+    let markFirstStarted!: () => void;
+    const firstInFlight = new Promise<void>(resolve => (markFirstStarted = resolve));
+
+    const loader = {
+      isRestorePending: () => false,
+      dispatchWebhookForInstance: jest.fn(async (d: { deliveryId: string }) => {
+        if (d.deliveryId === 'c1-1') {
+          markFirstStarted();
+          await new Promise<void>(resolve => (releaseFirst = resolve));
+        }
+      }),
+    };
+    const proc = new IngressProcessor(
+      loader as never,
+      { save: jest.fn() } as never,
+      { execute: jest.fn() } as never,
+      {} as never,
+      { update: jest.fn().mockResolvedValue(undefined) } as never,
+    );
+
+    const first = proc.process(mkJob('c1-1', 'c1', { moveToDelayed: jest.fn() }) as never, 'tok-1');
+    await firstInFlight;
+
+    const rand = jest.spyOn(Math, 'random').mockReturnValue(0.5);
+    try {
+      const moveBounce2 = jest.fn().mockResolvedValue(undefined);
+      const before = Date.now();
+      await expect(
+        // attemptsStarted=3, attemptsMade=0 => bounces = 2 => baseDelay = 250 * 4 = 1000, jitter = 500
+        proc.process(
+          mkJob('c1-2', 'c1', { attemptsStarted: 3, attemptsMade: 0, moveToDelayed: moveBounce2 }) as never,
+          'tok-b2',
+        ),
+      ).rejects.toBeInstanceOf(DelayedError);
+      const [when] = moveBounce2.mock.calls[0] as [number, string];
+      expect(when).toBeGreaterThanOrEqual(before + 1500);
+      expect(when).toBeLessThanOrEqual(Date.now() + 1500);
+    } finally {
+      rand.mockRestore();
+      releaseFirst();
+      await first;
+    }
+  });
+
   it('executes a concurrent job for an unrelated key immediately in parallel', async () => {
     let releaseC1!: () => void;
     let markC1Started!: () => void;

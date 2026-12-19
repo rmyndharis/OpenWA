@@ -3,6 +3,7 @@ import { SendIdempotencyKey } from '../entities/send-idempotency-key.entity';
 import {
   hashSendRequest,
   isValidIdempotencyKey,
+  PRUNE_JITTER_MS,
   SEND_IDEMPOTENCY_STALE_PENDING_MS,
   SEND_IDEMPOTENCY_TTL_MS,
   SendIdempotencyService,
@@ -572,6 +573,7 @@ describe('SendIdempotencyService (sqlite)', () => {
     });
 
     it('starts at module init, runs every hour, and stops at module destroy', async () => {
+      const rand = jest.spyOn(Math, 'random').mockReturnValue(0);
       jest.useFakeTimers();
       const prune = jest.spyOn(service, 'pruneExpired').mockResolvedValue(0);
 
@@ -586,6 +588,20 @@ describe('SendIdempotencyService (sqlite)', () => {
       await service.onModuleDestroy();
       jest.advanceTimersByTime(2 * hour);
       expect(prune).toHaveBeenCalledTimes(2);
+      rand.mockRestore();
+    });
+
+    it('adds randomized jitter to the hourly prune interval across replicas', async () => {
+      const rand = jest.spyOn(Math, 'random').mockReturnValue(0.5);
+      const setIntervalSpy = jest.spyOn(global, 'setInterval');
+      try {
+        service.onModuleInit();
+        expect(setIntervalSpy).toHaveBeenCalledWith(expect.any(Function), hour + Math.floor(0.5 * PRUNE_JITTER_MS));
+        await service.onModuleDestroy();
+      } finally {
+        setIntervalSpy.mockRestore();
+        rand.mockRestore();
+      }
     });
   });
 });

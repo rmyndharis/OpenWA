@@ -437,13 +437,8 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
           }
           const authorization = apiKeyAuthorizationFingerprint(liveKey!);
           // Per socket, not per key: sockets under one key connected at different moments, so one can hold
-          // a stale snapshot while another already carries the new authorization. A socket that subscribed
-          // under something other than its snapshot goes too, even when the row matches that snapshot
-          // again: the rooms that subscribe granted are never revisited, so a widening reverted before this
-          // tick would otherwise leave them joined for the life of the connection.
-          const stale = Array.from(sockets).filter(
-            client => this.snapshotFingerprint(client) !== authorization || this.hasDivergentGrant(client),
-          );
+          // a stale snapshot while another already carries the new authorization.
+          const stale = Array.from(sockets).filter(client => this.snapshotFingerprint(client) !== authorization);
           if (stale.length > 0) {
             this.evictApiKeySocketsLocal(keyId, stale, 'authorization_changed');
           }
@@ -547,11 +542,6 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
     if (expiresAt === undefined || expiresAt === null) return false;
     const expiry = apiKeyExpiryTime(expiresAt);
     return expiry !== null && expiry <= now;
-  }
-
-  /** Whether a subscribe ever granted this socket something under a key other than its snapshot. */
-  private hasDivergentGrant(client: Socket): boolean {
-    return (client.data as { authorizationDiverged?: boolean } | undefined)?.authorizationDiverged === true;
   }
 
   /**
@@ -1117,27 +1107,14 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
       return refusal;
     }
 
-    const snapshot = (client.data as { apiKey?: ApiKey }).apiKey;
     const chatRestricted = this.chatScope.isRestricted(subscriberKey);
-    // A changed chat fence cannot reuse rooms granted under the previous authorization.
-    if (
-      (chatRestricted || this.chatScope.isRestricted(snapshot)) &&
-      apiKeyAuthorizationFingerprint(subscriberKey) !== this.snapshotFingerprint(client)
-    ) {
+    // Any authorization divergence since connect cannot reuse rooms granted under the previous snapshot.
+    if (apiKeyAuthorizationFingerprint(subscriberKey) !== this.snapshotFingerprint(client)) {
       const refusal = this.createError('UNAUTHORIZED', EVICTION_MESSAGES.authorization_changed, requestId);
       this.auditAuthorizationRefusal(subscriberKey, clientIp, refusal.message);
       client.emit('message', refusal);
       client.disconnect(true);
       return refusal;
-    }
-
-    // The fresh key decides THIS subscribe, and is deliberately not written back over the connect-time
-    // snapshot in client.data: rooms joined earlier are never revisited, so a socket that refreshed its
-    // snapshot here would look current to the sweep while still holding rooms its key has since lost.
-    // What it does record is that the two diverged, since everything granted below outlives the key
-    // state that granted it, and the row can be back to the snapshot by the time the sweep reads it.
-    if (apiKeyAuthorizationFingerprint(subscriberKey) !== this.snapshotFingerprint(client)) {
-      (client.data as { authorizationDiverged?: boolean }).authorizationDiverged = true;
     }
     this.syncQrAccess(client, subscriberKey);
 

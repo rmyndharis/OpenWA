@@ -2,7 +2,7 @@ import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { isUUID } from 'class-validator';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, IsNull, LessThan, Not, Raw, Repository, UpdateResult } from 'typeorm';
+import { In, IsNull, LessThan, LessThanOrEqual, Not, Raw, Repository, UpdateResult } from 'typeorm';
 import { warmFind } from '../../database/off-thread-reads';
 import { IngressDispatchState, IngressEvent } from './entities/ingress-event.entity';
 import { IntegrationDeliveryFailure } from './entities/integration-delivery-failure.entity';
@@ -21,7 +21,7 @@ import { PluginInstanceService } from './plugin-instance.service';
 import { PluginLoaderService } from '../../core/plugins/plugin-loader.service';
 import { IngressJobData } from '../queue/processors/ingress.processor';
 import { createLogger } from '../../common/services/logger.service';
-import { isTransientDbError } from '../../common/utils/db-errors';
+import { isTransientDbError, isUniqueViolation } from '../../common/utils/db-errors';
 import {
   MAX_RETENTION_MS,
   MAX_TIMER_MS,
@@ -311,7 +311,7 @@ export class IngressReconcilerService implements OnModuleInit, OnModuleDestroy {
             continue;
           }
           stats.scanned++;
-          const outcome = await this.reconcileRow(row, opts.maxAttempts, now);
+          const outcome = await this.reconcileRow(row, opts.maxAttempts, now, cutoff);
           if (outcome === 'replayed') stats.replayed++;
           else if (outcome === 'failed') stats.failed++;
           else stats.skipped++;
@@ -587,6 +587,7 @@ export class IngressReconcilerService implements OnModuleInit, OnModuleDestroy {
     row: IngressEvent & { payload: NonNullable<IngressEvent['payload']> },
     maxAttempts: number,
     now: Date,
+    cutoff: Date,
   ): Promise<'replayed' | 'failed' | 'interrupted' | 'unreachable'> {
     const jobData = this.jobDataFor(row);
     // jobId = the ORIGINAL deliveryId, so the replay lands on any job the live path did enqueue before
@@ -670,6 +671,28 @@ export class IngressReconcilerService implements OnModuleInit, OnModuleDestroy {
     // gets that replay, as before, before its failure goes terminal below.
     if (this.ingressEnqueue.isQueueActive() && (row.dispatchAttempts ?? 0) >= maxAttempts) {
       return this.deadLetterExhausted(row, jobData, row.dispatchAttempts, 'ingress queue job lost', now);
+    }
+    // In inline mode (no BullMQ queue), atomically claim the dispatch window via CAS before invoking
+    // the plugin handler so concurrent replicas cannot both pass the pending read and double-dispatch.
+    if (!this.ingressEnqueue.isQueueActive()) {
+      const lastDispatchPredicate =
+        row.lastDispatchAt === null
+          ? { lastDispatchAt: IsNull() }
+          : cutoff.getTime() < now.getTime()
+            ? { lastDispatchAt: LessThanOrEqual(cutoff) }
+            : { lastDispatchAt: LessThan(now) };
+      const claimed = await this.events.update(
+        {
+          id: row.id,
+          dispatchState: 'pending',
+          dispatchAttempts: row.dispatchAttempts ?? 0,
+          ...lastDispatchPredicate,
+        },
+        { lastDispatchAt: now },
+      );
+      if ((claimed.affected ?? 0) === 0) {
+        return 'interrupted';
+      }
     }
     // The add can also outlast destroy's wait (see onModuleDestroy). Given the stop signal, enqueue()
     // throws instead of dispatching inline once it has aborted, and the row is left as above.
@@ -817,7 +840,12 @@ export class IngressReconcilerService implements OnModuleInit, OnModuleDestroy {
     if (existing > 0) return undefined;
     // No implicit transaction: on SQLite's shared connection its rollback would undo other callers' writes.
     const row = { ...buildIngressDeadLetterRow(data, error), attempts };
-    return (await this.failures.save(row, { transaction: false })).id;
+    try {
+      return (await this.failures.save(row, { transaction: false })).id;
+    } catch (err) {
+      if (isUniqueViolation(err)) return undefined;
+      throw err;
+    }
   }
 }
 

@@ -4019,6 +4019,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Webhook redrive queue is saturated; retry after active batches drain",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         },
         "summary": "Replay recorded webhook deliveries that still hold their event data",

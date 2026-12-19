@@ -23,6 +23,7 @@ const DEFAULT_OUTBOX_PRUNE_MAX_ROWS = 100_000;
 const CAPPED_PRUNE_FOLLOW_UP_MS = 60_000;
 /** Upper bound on waiting for an active outbox prune pass during shutdown. */
 const OUTBOX_PRUNE_SHUTDOWN_WAIT_MS = SHUTDOWN_MAINTENANCE_WAIT_MS;
+export const DAILY_OUTBOX_PRUNE_JITTER_MS = 60 * 60 * 1000;
 /**
  * Maximum outbox rows inserted per statement: 10 bound parameters per row yields at most 900
  * variables per query, safely below SQLite's 999 bind limit and PostgreSQL's 65535 limit.
@@ -409,7 +410,8 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
         this.pruneFollowUp.unref?.();
       }
     };
-    this.stopPruneInterval = startGuardedInterval(run, 24 * 60 * 60 * 1000, onError);
+    const jitterMs = Math.floor(Math.random() * DAILY_OUTBOX_PRUNE_JITTER_MS);
+    this.stopPruneInterval = startGuardedInterval(run, 24 * 60 * 60 * 1000 + jitterMs, onError);
   }
 
   async onModuleDestroy(): Promise<void> {

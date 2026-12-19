@@ -101,6 +101,10 @@ export class WebhooksListController {
     status: 403,
     description: "Key role is below ADMIN, or the requested sessionId is outside the key's allowedSessions",
   })
+  @ApiResponse({
+    status: 503,
+    description: 'Webhook redrive queue is saturated; retry after active batches drain',
+  })
   async redriveDeliveryFailures(
     @Body() dto: RedriveWebhookDeliveriesDto,
     @CurrentApiKey() apiKey?: ApiKey,

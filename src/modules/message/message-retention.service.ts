@@ -8,6 +8,7 @@ import { PRUNE_BATCH_SIZE, pruneInBatches } from '../../common/utils/batched-pru
 import { MAX_RETENTION_DAYS, resolveNonNegativeIntEnv } from '../../config/configuration';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+export const DAILY_MESSAGE_RETENTION_JITTER_MS = 60 * 60 * 1000;
 
 /**
  * Rows removed per run and table: 200 statements of PRUNE_BATCH_SIZE rows. The statements are short and give up
@@ -99,7 +100,8 @@ export class MessageRetentionService implements OnModuleInit, OnModuleDestroy {
         );
     };
     run();
-    this.timer = setInterval(run, DAY_MS);
+    const jitterMs = Math.floor(Math.random() * DAILY_MESSAGE_RETENTION_JITTER_MS);
+    this.timer = setInterval(run, DAY_MS + jitterMs);
     this.timer.unref?.();
   }
 

@@ -5,7 +5,13 @@ import { Session, SessionStatus } from '../session/entities/session.entity';
 import { Webhook } from './entities/webhook.entity';
 import { WebhookDeliveryFailure } from './entities/webhook-delivery-failure.entity';
 import { WebhookDeliveryService } from './webhook-delivery.service';
-import { MAX_WEBHOOK_REDRIVE_LIMIT, WebhookRedriveService } from './webhook-redrive.service';
+import { ServiceUnavailableException } from '@nestjs/common';
+import {
+  MAX_CONCURRENT_WEBHOOK_REDRIVES,
+  MAX_QUEUED_WEBHOOK_REDRIVES,
+  MAX_WEBHOOK_REDRIVE_LIMIT,
+  WebhookRedriveService,
+} from './webhook-redrive.service';
 import { MAX_TIMER_MS } from '../../common/services/shutdown-budget';
 import * as offThreadReads from '../../database/off-thread-reads';
 import { recordWebhookDeliveryFailure } from './utils/record-delivery-failure';
@@ -978,6 +984,159 @@ describe('WebhookRedriveService', () => {
       await destroy;
 
       expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('waits for all concurrent in-flight session batches during destroy', async () => {
+      await addFailure({ sessionId: primary.sessionId, webhookId: primary.id });
+      await addFailure({ sessionId: otherSession.sessionId, webhookId: otherSession.id });
+      const deliver = delivery.redeliver.getMockImplementation()!;
+      const releases = new Map<string, () => void>();
+      const gates = new Map<string, Promise<void>>();
+      for (const sid of [primary.sessionId, otherSession.sessionId]) {
+        gates.set(sid, new Promise<void>(resolve => releases.set(sid, resolve)));
+      }
+      delivery.redeliver.mockImplementation(async (webhook, sessionId, ...rest) => {
+        await gates.get(sessionId);
+        return deliver(webhook, sessionId, ...rest);
+      });
+
+      const p1 = service.redrive({ sessionId: primary.sessionId }, [primary.sessionId]);
+      const p2 = service.redrive({ sessionId: otherSession.sessionId }, [otherSession.sessionId]);
+      await new Promise(resolve => setImmediate(resolve));
+      expect(delivery.redeliver).toHaveBeenCalledTimes(2);
+
+      let destroyed = false;
+      const destroy = service.onModuleDestroy().then(() => {
+        destroyed = true;
+      });
+      releases.get(primary.sessionId)!();
+      await p1;
+      for (let i = 0; i < 4; i++) await new Promise(resolve => setImmediate(resolve));
+      expect(destroyed).toBe(false);
+
+      releases.get(otherSession.sessionId)!();
+      await destroy;
+      expect(destroyed).toBe(true);
+      await p2;
+    });
+  });
+
+  describe('per-session locking, unscoped barriers, and saturation caps', () => {
+    it('runs disjoint session scopes concurrently while serializing overlapping sessions', async () => {
+      await addFailure({ sessionId: primary.sessionId, webhookId: primary.id });
+      await addFailure({ sessionId: otherSession.sessionId, webhookId: otherSession.id });
+      const deliver = delivery.redeliver.getMockImplementation()!;
+      const order: string[] = [];
+      let release1!: () => void;
+      let release2!: () => void;
+      const gate1 = new Promise<void>(r => (release1 = r));
+      const gate2 = new Promise<void>(r => (release2 = r));
+      delivery.redeliver.mockImplementation(async (webhook, sessionId, ...rest) => {
+        order.push(`start:${sessionId}`);
+        if (sessionId === primary.sessionId && order.filter(x => x === `start:${primary.sessionId}`).length === 1) {
+          await gate1;
+        } else if (sessionId === otherSession.sessionId) {
+          await gate2;
+        }
+        const out = await deliver(webhook, sessionId, ...rest);
+        order.push(`end:${sessionId}`);
+        return out;
+      });
+
+      const r1 = service.redrive({ sessionId: primary.sessionId }, [primary.sessionId]);
+      const r2 = service.redrive({ sessionId: otherSession.sessionId }, [otherSession.sessionId]);
+      await new Promise(resolve => setImmediate(resolve));
+      // Both disjoint sessions entered redeliver concurrently.
+      expect(order).toEqual([`start:${primary.sessionId}`, `start:${otherSession.sessionId}`]);
+
+      // Overlapping multi-session scope waits on both active sessions without deadlocking.
+      const rOverlap = service.redrive({}, [otherSession.sessionId, primary.sessionId]);
+      await new Promise(resolve => setImmediate(resolve));
+      expect(delivery.redeliver).toHaveBeenCalledTimes(2);
+
+      release1();
+      release2();
+      await Promise.all([r1, r2, rOverlap]);
+    });
+
+    it('treats an unscoped call as an exclusive barrier across all sessions', async () => {
+      await addFailure({ sessionId: primary.sessionId, webhookId: primary.id });
+      await addFailure({ sessionId: otherSession.sessionId, webhookId: otherSession.id });
+      const deliver = delivery.redeliver.getMockImplementation()!;
+      const events: string[] = [];
+      let releaseScoped!: () => void;
+      const scopedGate = new Promise<void>(r => (releaseScoped = r));
+      delivery.redeliver.mockImplementation(async (webhook, sessionId, ...rest) => {
+        events.push(`deliver:${sessionId}`);
+        if (events.length === 1) await scopedGate;
+        return deliver(webhook, sessionId, ...rest);
+      });
+
+      const scoped = service.redrive({ sessionId: primary.sessionId }, [primary.sessionId]);
+      await new Promise(resolve => setImmediate(resolve));
+      expect(events).toEqual([`deliver:${primary.sessionId}`]);
+
+      let barrierEntered = false;
+      const origQb = failures.createQueryBuilder.bind(failures);
+      jest.spyOn(failures, 'createQueryBuilder').mockImplementation((...args) => {
+        barrierEntered = true;
+        return origQb(...args);
+      });
+
+      const barrier = service.redrive({});
+      const afterBarrier = service.redrive({ sessionId: otherSession.sessionId }, [otherSession.sessionId]);
+      await new Promise(resolve => setImmediate(resolve));
+      expect(barrierEntered).toBe(false);
+
+      releaseScoped();
+      const [rScoped, rBarrier, rAfter] = await Promise.all([scoped, barrier, afterBarrier]);
+      expect(rScoped).toMatchObject({ delivered: 1 });
+      expect(rBarrier).toMatchObject({ delivered: 1 });
+      expect(rAfter).toMatchObject({ delivered: 0, remaining: 0 });
+    });
+
+    it('rejects excess queued requests with 503 ServiceUnavailableException when saturated', async () => {
+      for (let i = 0; i < MAX_CONCURRENT_WEBHOOK_REDRIVES; i++) {
+        const sid = `sat-${i}`;
+        await ds.getRepository(Session).save({ id: sid, name: sid, status: SessionStatus.READY, config: {} });
+        const wh = await webhooks.save(
+          webhooks.create({
+            sessionId: sid,
+            url: `https://${sid}.example/h`,
+            events: ['message.received'],
+            active: true,
+            retryCount: 3,
+          }),
+        );
+        await addFailure({ sessionId: sid, webhookId: wh.id });
+      }
+      const deliver = delivery.redeliver.getMockImplementation()!;
+      let releaseAll!: () => void;
+      const gate = new Promise<void>(r => (releaseAll = r));
+      delivery.redeliver.mockImplementation(async (...args) => {
+        await gate;
+        return deliver(...args);
+      });
+
+      const active = Array.from({ length: MAX_CONCURRENT_WEBHOOK_REDRIVES }, (_, i) =>
+        service.redrive({ sessionId: `sat-${i}` }, [`sat-${i}`]),
+      );
+      await new Promise(resolve => setImmediate(resolve));
+      expect(delivery.redeliver).toHaveBeenCalledTimes(MAX_CONCURRENT_WEBHOOK_REDRIVES);
+
+      const queued = Array.from({ length: MAX_QUEUED_WEBHOOK_REDRIVES }, () =>
+        service.redrive({ sessionId: 'sat-0' }, ['sat-0']),
+      );
+      await expect(service.redrive({ sessionId: 'sat-0' }, ['sat-0'])).rejects.toBeInstanceOf(
+        ServiceUnavailableException,
+      );
+
+      releaseAll();
+      await Promise.all([...active, ...queued]);
+      await expect(service.redrive({ sessionId: 'sat-0' }, ['sat-0'])).resolves.toMatchObject({
+        delivered: 0,
+        remaining: 0,
+      });
     });
   });
 });

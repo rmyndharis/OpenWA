@@ -375,7 +375,7 @@ export class SessionOwnershipService {
               nodeId: this.nodeId,
               claimedAt: () => `CASE WHEN "nodeId" = :me THEN "claimedAt" ELSE ${PG_NOW_UTC} END`,
               leaseExpiresAt: () => PG_EXPIRY_UTC,
-              nodeUrl: this.nodeUrl || null,
+              nodeUrl: this.nodeUrl ? normalizeNodeUrl(this.nodeUrl) : null,
             })
             .where('id = :id', { id: sessionId })
             .andWhere(`("nodeId" IS NULL OR "nodeId" = :me OR "leaseExpiresAt" < ${PG_NOW_UTC})`, {
@@ -391,7 +391,7 @@ export class SessionOwnershipService {
               nodeId: this.nodeId,
               claimedAt: () => 'CASE WHEN "nodeId" = :me THEN "claimedAt" ELSE :now END',
               leaseExpiresAt,
-              nodeUrl: this.nodeUrl || null,
+              nodeUrl: this.nodeUrl ? normalizeNodeUrl(this.nodeUrl) : null,
             })
             .where('id = :id', { id: sessionId })
             .andWhere('("nodeId" IS NULL OR "nodeId" = :me OR "leaseExpiresAt" < :now)', {
@@ -1069,8 +1069,9 @@ export class SessionOwnershipService {
   async findLiveOwner(
     sessionId: string,
   ): Promise<Pick<Session, 'id' | 'nodeId' | 'nodeUrl' | 'leaseExpiresAt'> | null> {
+    let owner: Pick<Session, 'id' | 'nodeId' | 'nodeUrl' | 'leaseExpiresAt'> | null;
     if (this.isPostgres) {
-      return this.sessions.findOne({
+      owner = await this.sessions.findOne({
         where: {
           id: sessionId,
           nodeId: Not(IsNull()),
@@ -1078,13 +1079,17 @@ export class SessionOwnershipService {
         },
         select: { id: true, nodeId: true, nodeUrl: true, leaseExpiresAt: true },
       });
+    } else {
+      owner = await this.sessions.findOne({
+        where: { id: sessionId },
+        select: { id: true, nodeId: true, nodeUrl: true, leaseExpiresAt: true },
+      });
+      if (!owner?.nodeId || owner.leaseExpiresAt == null || owner.leaseExpiresAt <= new Date()) {
+        return null;
+      }
     }
-    const owner = await this.sessions.findOne({
-      where: { id: sessionId },
-      select: { id: true, nodeId: true, nodeUrl: true, leaseExpiresAt: true },
-    });
-    if (!owner?.nodeId || owner.leaseExpiresAt == null || owner.leaseExpiresAt <= new Date()) {
-      return null;
+    if (owner?.nodeUrl) {
+      owner.nodeUrl = normalizeNodeUrl(owner.nodeUrl);
     }
     return owner;
   }

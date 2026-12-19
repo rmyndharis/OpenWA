@@ -25,6 +25,7 @@ const OWED_RELEASE_MAX_SIZE = 10_000;
 const OWED_RELEASE_TTL_MS = SEND_IDEMPOTENCY_TTL_MS;
 
 const PRUNE_INTERVAL_MS = 60 * 60 * 1000;
+export const PRUNE_JITTER_MS = 5 * 60 * 1000;
 
 /** RFC-draft key syntax, kept strict so a key is safe to log and store verbatim: 1-255 visible ASCII. */
 export const IDEMPOTENCY_KEY_PATTERN = /^[\x21-\x7E]{1,255}$/;
@@ -94,7 +95,8 @@ export class SendIdempotencyService implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   onModuleInit(): void {
-    this.pruneTimer = setInterval(() => void this.pruneExpired(), PRUNE_INTERVAL_MS);
+    const jitterMs = Math.floor(Math.random() * PRUNE_JITTER_MS);
+    this.pruneTimer = setInterval(() => void this.pruneExpired(), PRUNE_INTERVAL_MS + jitterMs);
     this.pruneTimer.unref?.();
   }
 

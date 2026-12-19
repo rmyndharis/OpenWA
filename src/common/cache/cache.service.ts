@@ -425,6 +425,11 @@ export class CacheService implements OnModuleDestroy {
     // the connection is live right now — false during an outage (caller bypasses to the DB), true again
     // once ioredis has reconnected.
     this.ensureClient();
+    if (!this.redis) return false;
+    if (this.redis.status === 'connecting' || this.redis.status === 'connect') {
+      const ready = await this.waitForClientReady(this.redis, CACHE_COMMAND_TIMEOUT_MS);
+      if (!ready || this.destroyed) return false;
+    }
     return this.ping();
   }
 }

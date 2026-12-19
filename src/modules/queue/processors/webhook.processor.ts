@@ -8,7 +8,8 @@ import { warmFind } from '../../../database/off-thread-reads';
 import { createLogger } from '../../../common/services/logger.service';
 import { QUEUE_NAMES } from '../queue-names';
 import { workerConnectionOptions, webhookWorkerConcurrency } from '../redis-connection';
-import { closeWorkerIfStarted } from './close-worker';
+import { closeWorkerIfStarted, startedWorker } from './close-worker';
+import { ShutdownService } from '../../../common/services/shutdown.service';
 import { WebhookJobData, WebhookPayload } from '../../webhook/webhook.service';
 import { Webhook } from '../../webhook/entities/webhook.entity';
 import {
@@ -113,6 +114,7 @@ export class WebhookProcessor extends WorkerHost {
     @Optional()
     @InjectQueue(QUEUE_NAMES.WEBHOOK)
     private readonly webhookQueue?: Queue<WebhookJobData>,
+    @Optional() shutdown?: ShutdownService,
   ) {
     super();
     // WEBHOOK_DEGRADED_SESSION_CONCURRENCY, else a quarter of the worker pool.
@@ -120,6 +122,11 @@ export class WebhookProcessor extends WorkerHost {
       this.configService.get<number | undefined>('webhook.degradedSessionConcurrency') ??
       Math.max(1, Math.floor(webhookWorkerConcurrency() / 4));
     this.preflight = new DeliveryPreflight(failureRepository, configService, hookManager, this.logger);
+    // Stop pulling new jobs as soon as graceful shutdown begins so teardown does not race in-flight deliveries.
+    shutdown?.onShutdown(() => {
+      const worker = startedWorker(this);
+      void worker?.close().catch(() => undefined);
+    });
   }
 
   // Stop taking jobs before the plugins are torn down, so a final attempt's webhook:error hook still

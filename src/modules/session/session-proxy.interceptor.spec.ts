@@ -2,17 +2,31 @@ import http from 'http';
 import { AddressInfo } from 'net';
 import express from 'express';
 import { of, lastValueFrom } from 'rxjs';
-import { BadRequestException, type CallHandler, type ExecutionContext } from '@nestjs/common';
+import {
+  BadRequestException,
+  ServiceUnavailableException,
+  type CallHandler,
+  type ExecutionContext,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Reflector } from '@nestjs/core';
 import { ThrottlerException, ThrottlerStorageService } from '@nestjs/throttler';
 import configuration from '../../config/configuration';
-import { SessionProxyInterceptor, FORWARDED_HEADER, forwardTarget } from './session-proxy.interceptor';
+import {
+  NODE_PROOF_CACHE_TTL_MS,
+  SessionProxyInterceptor,
+  FORWARDED_HEADER,
+  forwardTarget,
+} from './session-proxy.interceptor';
+import { normalizeNodeUrl } from './session-ownership.service';
 import type { Session } from './entities/session.entity';
 import { runWithRequestId } from '../../common/services/request-context';
 import {
   FORWARDED_HOP_SIG_HEADER,
   FORWARDED_HOP_TS_HEADER,
+  NODE_PROOF_HEADER,
+  extractNodeProofChallenge,
+  signNodeProof,
   verifyForwardedHop,
 } from '../../common/security/inter-node-proxy-auth';
 import { ProxyAwareThrottlerGuard } from '../../common/security/proxy-aware-throttler.guard';
@@ -299,6 +313,20 @@ describe('SessionProxyInterceptor', () => {
     beforeAll(async () => {
       seen = [];
       server = http.createServer((req, res) => {
+        const challenge = extractNodeProofChallenge(req.headers);
+        if (req.method === 'GET' && req.url === '/api/health/live' && challenge) {
+          res.writeHead(200, {
+            'content-type': 'application/json',
+            [NODE_PROOF_HEADER]: signNodeProof({
+              secret: 'shared-inter-node-secret-32chars!',
+              challenge,
+              nodeUrl: normalizeNodeUrl(serverUrl),
+            }),
+            'cache-control': 'no-store',
+          });
+          res.end(JSON.stringify({ status: 'ok' }));
+          return;
+        }
         let body = '';
         req.on('data', c => (body += c));
         req.on('end', () => {
@@ -881,14 +909,29 @@ describe('SessionProxyInterceptor', () => {
         row: row({ nodeUrl: 'not-a-valid-url' }),
         proxySecret: 'shared-inter-node-secret-32chars!',
       });
-      await signed.interceptor.intercept(signed.context, signed.next);
-
-      expect(signed.res.status).toHaveBeenCalledWith(503);
+      await expect(signed.interceptor.intercept(signed.context, signed.next)).rejects.toBeInstanceOf(
+        ServiceUnavailableException,
+      );
+      expect(signed.handle).not.toHaveBeenCalled();
     });
 
     it('preserves Node A rate-limit headers when the owner skips throttling and emits none', async () => {
       await withOwner(
-        (_req, res) => {
+        (req, res) => {
+          const challenge = extractNodeProofChallenge(req.headers);
+          if (req.method === 'GET' && req.url === '/api/health/live' && challenge) {
+            res.writeHead(200, {
+              'content-type': 'application/json',
+              [NODE_PROOF_HEADER]: signNodeProof({
+                secret: 'shared-inter-node-secret-32chars!',
+                challenge,
+                nodeUrl: normalizeNodeUrl(`http://${req.headers.host}`),
+              }),
+              'cache-control': 'no-store',
+            });
+            res.end(JSON.stringify({ status: 'ok' }));
+            return;
+          }
           res.writeHead(200, { 'content-type': 'application/json' });
           res.end(JSON.stringify({ ok: true }));
         },
@@ -957,8 +1000,17 @@ describe('SessionProxyInterceptor', () => {
       const guardB = await makeNodeGuard();
 
       let ownerCalls = 0;
+      let urlB = '';
       const appB = express();
       appB.use(express.json());
+      appB.get('/api/health/live', (req, res) => {
+        const challenge = extractNodeProofChallenge(req.headers);
+        if (challenge) {
+          res.setHeader(NODE_PROOF_HEADER, signNodeProof({ secret, challenge, nodeUrl: normalizeNodeUrl(urlB) }));
+          res.setHeader('Cache-Control', 'no-store');
+        }
+        res.status(200).json({ status: 'ok' });
+      });
       appB.post('/api/sessions/:sessionId/messages/send-text', async (req, res) => {
         const ctx = {
           getType: () => 'http',
@@ -981,7 +1033,7 @@ describe('SessionProxyInterceptor', () => {
 
       const serverB = http.createServer(appB);
       await new Promise<void>(resolve => serverB.listen(0, '127.0.0.1', resolve));
-      const urlB = `http://127.0.0.1:${(serverB.address() as AddressInfo).port}`;
+      urlB = `http://127.0.0.1:${(serverB.address() as AddressInfo).port}`;
 
       const { interceptor: interceptorA } = build({
         row: row({ nodeId: 'node-b', nodeUrl: urlB }),
@@ -1221,9 +1273,24 @@ describe('SessionProxyInterceptor', () => {
       const sendText = function sendText(): void {};
 
       const serverErrors: unknown[] = [];
+      let prefixedBase = '';
       const prefixedServer = http.createServer((req, res) => {
         // Simulate a path-stripping reverse proxy in front of Node B that strips `/openwa`.
         const strippedUrl = (req.url ?? '/').replace(/^\/openwa/, '') || '/';
+        const challenge = extractNodeProofChallenge(req.headers);
+        if (req.method === 'GET' && strippedUrl === '/api/health/live' && challenge) {
+          res.writeHead(200, {
+            'content-type': 'application/json',
+            [NODE_PROOF_HEADER]: signNodeProof({
+              secret,
+              challenge,
+              nodeUrl: normalizeNodeUrl(prefixedBase),
+            }),
+            'cache-control': 'no-store',
+          });
+          res.end(JSON.stringify({ status: 'ok' }));
+          return;
+        }
         seen.push({ method: req.method, url: req.url, headers: req.headers, body: '' });
         const ownerReq = {
           ip: '203.0.113.55',
@@ -1254,7 +1321,7 @@ describe('SessionProxyInterceptor', () => {
         );
       });
       await new Promise<void>(resolve => prefixedServer.listen(0, '127.0.0.1', resolve));
-      const prefixedBase = `http://127.0.0.1:${(prefixedServer.address() as AddressInfo).port}/openwa`;
+      prefixedBase = `http://127.0.0.1:${(prefixedServer.address() as AddressInfo).port}/openwa`;
 
       try {
         for (let i = 0; i < 2; i++) {
@@ -1393,6 +1460,102 @@ describe('SessionProxyInterceptor', () => {
         }
       },
     );
+  });
+
+  describe('live-owner peer membership proof cache and 503 enforcement', () => {
+    it('caches live-owner proof within TTL, deduplicates concurrent probes, and invalidates on 5xx', async () => {
+      const secret = 'shared-inter-node-secret-32chars!';
+      let probeCount = 0;
+      let forwardStatus = 200;
+      let peerUrl = '';
+      const peer = http.createServer((req, res) => {
+        const challenge = extractNodeProofChallenge(req.headers);
+        if (req.method === 'GET' && req.url === '/api/health/live' && challenge) {
+          probeCount++;
+          res.writeHead(200, {
+            'content-type': 'application/json',
+            [NODE_PROOF_HEADER]: signNodeProof({
+              secret,
+              challenge,
+              nodeUrl: normalizeNodeUrl(peerUrl),
+            }),
+            'cache-control': 'no-store',
+          });
+          res.end(JSON.stringify({ status: 'ok' }));
+          return;
+        }
+        res.writeHead(forwardStatus, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: forwardStatus < 500 }));
+      });
+      await new Promise<void>(resolve => peer.listen(0, '127.0.0.1', resolve));
+      peerUrl = `http://127.0.0.1:${(peer.address() as AddressInfo).port}`;
+
+      let fakeNow = Date.now();
+      const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+      try {
+        const { interceptor } = build({ row: row({ nodeUrl: peerUrl }), proxySecret: secret });
+        const sendOne = () => {
+          const b = build({ row: row({ nodeUrl: peerUrl }), proxySecret: secret });
+          return interceptor.intercept(b.context, b.next);
+        };
+
+        // Concurrent calls share one single-flight probe.
+        await Promise.all([sendOne(), sendOne(), sendOne()]);
+        expect(probeCount).toBe(1);
+
+        // Subsequent call inside TTL reuses cached proof.
+        fakeNow += NODE_PROOF_CACHE_TTL_MS - 1;
+        await sendOne();
+        expect(probeCount).toBe(1);
+
+        // After TTL expires, probe runs again.
+        fakeNow += 2;
+        await sendOne();
+        expect(probeCount).toBe(2);
+
+        // A 5xx response from the peer invalidates the cached proof immediately.
+        forwardStatus = 502;
+        await sendOne();
+        expect(probeCount).toBe(2);
+        forwardStatus = 200;
+        await sendOne();
+        expect(probeCount).toBe(3);
+      } finally {
+        nowSpy.mockRestore();
+        peer.closeAllConnections();
+        await new Promise<void>(resolve => peer.close(() => resolve()));
+      }
+    });
+
+    it('rejects live-owner forwards with 503 immediately on failed or unreachable proof without calling next.handle()', async () => {
+      const secret = 'shared-inter-node-secret-32chars!';
+      const deadPort = await closedPort();
+      const unreachable = build({
+        row: row({ nodeUrl: `http://127.0.0.1:${deadPort}` }),
+        proxySecret: secret,
+      });
+      await expect(unreachable.interceptor.intercept(unreachable.context, unreachable.next)).rejects.toBeInstanceOf(
+        ServiceUnavailableException,
+      );
+      expect(unreachable.handle).not.toHaveBeenCalled();
+
+      const unverified = http.createServer((_req, res) => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ status: 'ok' }));
+      });
+      await new Promise<void>(resolve => unverified.listen(0, '127.0.0.1', resolve));
+      const badUrl = `http://127.0.0.1:${(unverified.address() as AddressInfo).port}`;
+      try {
+        const badPeer = build({ row: row({ nodeUrl: badUrl }), proxySecret: secret });
+        await expect(badPeer.interceptor.intercept(badPeer.context, badPeer.next)).rejects.toBeInstanceOf(
+          ServiceUnavailableException,
+        );
+        expect(badPeer.handle).not.toHaveBeenCalled();
+      } finally {
+        unverified.closeAllConnections();
+        await new Promise<void>(resolve => unverified.close(() => resolve()));
+      }
+    });
   });
 });
 

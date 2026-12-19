@@ -1,7 +1,7 @@
 import { DataSource, Repository } from 'typeorm';
 import { IngressEvent } from './entities/ingress-event.entity';
 import { IntegrationDeliveryFailure } from './entities/integration-delivery-failure.entity';
-import { IntegrationRetentionService } from './integration-retention.service';
+import { DAILY_INGRESS_RETENTION_JITTER_MS, IntegrationRetentionService } from './integration-retention.service';
 import { IngressReconcilerService } from './ingress-reconciler.service';
 import { IngressEnqueueService } from './ingress-enqueue.service';
 import { INGRESS_SHUTDOWN_WAIT_MS } from './integration.constants';
@@ -237,6 +237,7 @@ describe('IntegrationRetentionService.onModuleInit (retention scheduling)', () =
     const repos = mockRepos();
     const svc = new IntegrationRetentionService(repos.events, repos.failures, repos.reconciler);
 
+    const rand = jest.spyOn(Math, 'random').mockReturnValue(0);
     jest.useFakeTimers();
     try {
       const pruneSpy = jest.spyOn(svc, 'pruneOlderThan');
@@ -253,7 +254,28 @@ describe('IntegrationRetentionService.onModuleInit (retention scheduling)', () =
       jest.advanceTimersByTime(24 * 60 * 60 * 1000);
       expect(pruneSpy).not.toHaveBeenCalled();
     } finally {
+      rand.mockRestore();
       jest.useRealTimers();
+    }
+  });
+
+  it('adds randomized jitter to the daily interval across replicas', () => {
+    delete process.env.INGRESS_RETENTION_DAYS;
+    delete process.env.INGRESS_DEDUP_RETENTION_DAYS;
+    const repos = mockRepos();
+    const svc = new IntegrationRetentionService(repos.events, repos.failures, repos.reconciler);
+    const rand = jest.spyOn(Math, 'random').mockReturnValue(0.5);
+    const intervalSpy = jest.spyOn(global, 'setInterval');
+    try {
+      svc.onModuleInit();
+      expect(intervalSpy).toHaveBeenCalledWith(
+        expect.any(Function),
+        24 * 60 * 60 * 1000 + Math.floor(0.5 * DAILY_INGRESS_RETENTION_JITTER_MS),
+      );
+      void svc.onModuleDestroy();
+    } finally {
+      intervalSpy.mockRestore();
+      rand.mockRestore();
     }
   });
 
@@ -597,10 +619,14 @@ describe('IntegrationRetentionService.pruneOlderThan with undispatched events', 
     const openIds = async () =>
       (await failures.find({ where: { deliveryId: 'd-raced', redriven: false } })).map(f => f.id);
 
-    it('retires its own dead letter when it loses the failure mark to a node with a lower-id row', async () => {
+    it('keeps the winning open dead letter when another node races DLQ insert and wins the failure mark', async () => {
       await insertEvent('raced', {});
-      jest.spyOn(events, 'update').mockImplementationOnce(async () => {
+      const origSave = failures.save.bind(failures) as (entity: unknown, options?: unknown) => Promise<unknown>;
+      jest.spyOn(failures, 'save').mockImplementationOnce((async (entity: unknown, options?: unknown) => {
         await otherNodeDeadLetter(LOW_ID);
+        return origSave(entity, options);
+      }) as never);
+      jest.spyOn(events, 'update').mockImplementationOnce(async () => {
         await events.query(`UPDATE ingress_events SET "dispatchState" = 'failed', payload = NULL WHERE id = 'raced'`);
         return { affected: 0, raw: [], generatedMaps: [] };
       });
@@ -608,16 +634,16 @@ describe('IntegrationRetentionService.pruneOlderThan with undispatched events', 
       await service.pruneOlderThan(7, 90);
 
       expect(await openIds()).toEqual([LOW_ID]);
-      expect(await failures.count()).toBe(2);
+      expect(await failures.count()).toBe(1);
     });
 
-    it('retires its own dead letter when it wins the failure mark but a lower-id row exists', async () => {
+    it('marks the event failed while preserving the single open dead letter inserted by a concurrent node', async () => {
       await insertEvent('raced', {});
-      const update = events.update.bind(events);
-      jest.spyOn(events, 'update').mockImplementationOnce(async (criteria, partial) => {
+      const origSave = failures.save.bind(failures) as (entity: unknown, options?: unknown) => Promise<unknown>;
+      jest.spyOn(failures, 'save').mockImplementationOnce((async (entity: unknown, options?: unknown) => {
         await otherNodeDeadLetter(LOW_ID);
-        return update(criteria, partial);
-      });
+        return origSave(entity, options);
+      }) as never);
 
       await service.pruneOlderThan(7, 90);
 
@@ -625,20 +651,18 @@ describe('IntegrationRetentionService.pruneOlderThan with undispatched events', 
       expect(await events.findOneByOrFail({ id: 'raced' })).toMatchObject({ dispatchState: 'failed', payload: null });
     });
 
-    it('keeps its own dead letter when the other node holds the higher id', async () => {
+    it('rejects a second concurrent unclaimed open dead letter at the unique index regardless of UUID order', async () => {
       await insertEvent('raced', {});
-      jest.spyOn(events, 'update').mockImplementationOnce(async () => {
+      const origSave = failures.save.bind(failures) as (entity: unknown, options?: unknown) => Promise<unknown>;
+      jest.spyOn(failures, 'save').mockImplementationOnce((async (entity: unknown, options?: unknown) => {
         await otherNodeDeadLetter(HIGH_ID);
-        await events.query(`UPDATE ingress_events SET "dispatchState" = 'failed', payload = NULL WHERE id = 'raced'`);
-        return { affected: 0, raw: [], generatedMaps: [] };
-      });
+        return origSave(entity, options);
+      }) as never);
 
       await service.pruneOlderThan(7, 90);
 
-      // The other writer, a hand-off or a sweep, retires its own row once its check sees this one.
       const open = await openIds();
-      expect(open).toHaveLength(2);
-      expect(open).toContain(HIGH_ID);
+      expect(open).toEqual([HIGH_ID]);
     });
   });
 

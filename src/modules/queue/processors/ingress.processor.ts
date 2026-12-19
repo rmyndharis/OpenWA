@@ -131,7 +131,13 @@ export class IngressProcessor extends WorkerHost {
     if (this.activeKeys.has(key) && token !== undefined && typeof job.moveToDelayed === 'function') {
       // Another delivery for this ordering key is currently executing: release this worker slot
       // immediately back to BullMQ's delayed set without spending an attempt or triggering DLQ.
-      await job.moveToDelayed(Date.now() + BUSY_KEY_REQUEUE_DELAY_MS, token);
+      // Bounce 0 uses exact BUSY_KEY_REQUEUE_DELAY_MS (250ms); repeated bounces back off
+      // exponentially with jitter to prevent hot-looping on a congested key.
+      const attemptsStarted = typeof job.attemptsStarted === 'number' ? job.attemptsStarted : 1;
+      const bounces = Math.max(0, attemptsStarted - (job.attemptsMade ?? 0) - 1);
+      const baseDelay = BUSY_KEY_REQUEUE_DELAY_MS * 2 ** Math.min(bounces, 6);
+      const jitter = bounces > 0 ? Math.floor(Math.random() * baseDelay) : 0;
+      await job.moveToDelayed(Date.now() + baseDelay + jitter, token);
       throw new DelayedError();
     }
 

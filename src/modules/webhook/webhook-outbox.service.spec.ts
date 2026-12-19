@@ -3,7 +3,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DataSource, In } from 'typeorm';
 import { RecoveryJournal } from '../../common/utils/recovery-journal';
-import { type MessageCopyChange, redactedMessagePayload, WebhookOutboxService } from './webhook-outbox.service';
+import {
+  DAILY_OUTBOX_PRUNE_JITTER_MS,
+  type MessageCopyChange,
+  redactedMessagePayload,
+  WebhookOutboxService,
+} from './webhook-outbox.service';
 import { WebhookOutboxEvent } from './entities/webhook-outbox-event.entity';
 import { WebhookDeliveryFailure } from './entities/webhook-delivery-failure.entity';
 import { LoggerService } from '../../common/services/logger.service';
@@ -357,6 +362,7 @@ describe('WebhookOutboxService retention', () => {
    * caught up while the next pass waited a whole day, and the table grew without bound.
    */
   it('runs again a minute later while a pass keeps hitting its cap, then waits a day', async () => {
+    const rand = jest.spyOn(Math, 'random').mockReturnValue(0);
     jest.useFakeTimers();
     try {
       const prune = jest
@@ -378,6 +384,7 @@ describe('WebhookOutboxService retention', () => {
       await jest.advanceTimersByTimeAsync(1);
       expect(prune).toHaveBeenCalledTimes(4);
     } finally {
+      rand.mockRestore();
       await service.onModuleDestroy();
       jest.useRealTimers();
     }
@@ -401,6 +408,7 @@ describe('WebhookOutboxService retention', () => {
   });
 
   it('does not follow a failed pass with another one before the next day', async () => {
+    const rand = jest.spyOn(Math, 'random').mockReturnValue(0);
     jest.useFakeTimers();
     try {
       const prune = jest
@@ -419,8 +427,25 @@ describe('WebhookOutboxService retention', () => {
       await jest.advanceTimersByTimeAsync(1);
       expect(prune).toHaveBeenCalledTimes(3);
     } finally {
+      rand.mockRestore();
       await service.onModuleDestroy();
       jest.useRealTimers();
+    }
+  });
+
+  it('adds randomized jitter to the daily outbox prune interval across replicas', async () => {
+    const rand = jest.spyOn(Math, 'random').mockReturnValue(0.5);
+    const setIntervalSpy = jest.spyOn(global, 'setInterval');
+    try {
+      service.onModuleInit();
+      expect(setIntervalSpy).toHaveBeenCalledWith(
+        expect.any(Function),
+        DAY_MS + Math.floor(0.5 * DAILY_OUTBOX_PRUNE_JITTER_MS),
+      );
+      await service.onModuleDestroy();
+    } finally {
+      setIntervalSpy.mockRestore();
+      rand.mockRestore();
     }
   });
 

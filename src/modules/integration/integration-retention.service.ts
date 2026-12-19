@@ -14,6 +14,7 @@ import { MAX_RETENTION_DAYS, resolveSignedIntEnv } from '../../common/utils/env-
 // redrive payload and have audit value, so they keep the longer INGRESS_RETENTION_DAYS window.
 const DEFAULT_DEDUP_RETENTION_DAYS = 7;
 const DEFAULT_FAILURE_RETENTION_DAYS = 90;
+export const DAILY_INGRESS_RETENTION_JITTER_MS = 60 * 60 * 1000;
 
 /**
  * Bounds the growth of two append-only integration-fabric tables that otherwise grow without bound:
@@ -86,7 +87,8 @@ export class IntegrationRetentionService implements OnModuleInit, OnModuleDestro
       void run.finally(() => this.inFlight.delete(run));
     };
     runPrune(); // prune once at startup
-    this.cleanupTimer = setInterval(runPrune, 24 * 60 * 60 * 1000);
+    const jitterMs = Math.floor(Math.random() * DAILY_INGRESS_RETENTION_JITTER_MS);
+    this.cleanupTimer = setInterval(runPrune, 24 * 60 * 60 * 1000 + jitterMs);
     this.cleanupTimer.unref?.();
   }
 

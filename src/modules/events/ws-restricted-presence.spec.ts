@@ -29,6 +29,8 @@ jest.mock('ioredis', () => ({ __esModule: true, default: MockIoredis }));
 import { WS_REDIS_COMMAND_TIMEOUT_MS, WS_REDIS_QUIT_TIMEOUT_MS, WS_REDIS_SOCKET_TIMEOUT_MS } from './redis-io.adapter';
 import {
   type RestrictedPresenceRedisClient,
+  type RestrictedPresenceSubscriberClient,
+  WS_RESTRICTED_INVALIDATE_CHANNEL,
   WS_RESTRICTED_NODES_KEY,
   WS_RESTRICTED_NODE_KEY_PREFIX,
   WsRestrictedPresenceTracker,
@@ -590,5 +592,108 @@ describe('WsRestrictedPresenceTracker', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it('publishes an invalidation signal on 0 -> 1 transitions and clears peer negative caches immediately', async () => {
+    const { client, mocks, strings, sets } = createFakeRedis();
+    const subscribers: Array<{
+      handlers: Record<string, (...args: unknown[]) => void>;
+      sub: RestrictedPresenceSubscriberClient;
+    }> = [];
+    const makeSubscriber = (): RestrictedPresenceSubscriberClient => {
+      const handlers: Record<string, (...args: unknown[]) => void> = {};
+      const sub: RestrictedPresenceSubscriberClient = {
+        status: 'ready',
+        subscribe: jest.fn().mockResolvedValue(1),
+        ping: jest.fn().mockResolvedValue('PONG'),
+        on: jest.fn((event: string, listener: (...args: unknown[]) => void) => {
+          handlers[event] = listener;
+          return sub;
+        }),
+      };
+      subscribers.push({ handlers, sub });
+      return sub;
+    };
+
+    const publish = jest.fn((channel: string, message: string) => {
+      for (const entry of subscribers) {
+        entry.handlers.message?.(channel, message);
+      }
+      return Promise.resolve(subscribers.length);
+    });
+    client.publish = publish;
+
+    const nodeA = new WsRestrictedPresenceTracker(client, {
+      nodeId: 'node-a',
+      cacheTtlMs: 2_000,
+      subscriber: makeSubscriber(),
+    });
+    const nodeB = new WsRestrictedPresenceTracker(client, {
+      nodeId: 'node-b',
+      cacheTtlMs: 2_000,
+      subscriber: makeSubscriber(),
+    });
+
+    // Node A caches a negative result (0 restricted nodes).
+    expect(await nodeA.hasRestrictedNodes()).toBe(false);
+    expect(await nodeA.hasRestrictedNodes()).toBe(false);
+    expect(mocks.smembers).toHaveBeenCalledTimes(1);
+
+    // Node B transitions 0 -> 1: publishes invalidation so Node A drops its 2s negative cache immediately.
+    await nodeB.syncLocal(true);
+    expect(publish).toHaveBeenCalledTimes(1);
+    expect(publish).toHaveBeenCalledWith(WS_RESTRICTED_INVALIDATE_CHANNEL, nodeB.nodeKey);
+
+    expect(await nodeA.hasRestrictedNodes()).toBe(true);
+    expect(mocks.smembers).toHaveBeenCalledTimes(2);
+
+    // Routine heartbeat renewal while already registered does not re-publish invalidation.
+    await nodeB.syncLocal(true);
+    expect(publish).toHaveBeenCalledTimes(1);
+
+    // Going 1 -> 0 and back 0 -> 1 publishes again.
+    await nodeB.syncLocal(false);
+    expect(strings.has(`${WS_RESTRICTED_NODE_KEY_PREFIX}${nodeB.nodeKey}`)).toBe(false);
+    expect(sets.get(WS_RESTRICTED_NODES_KEY)?.has(nodeB.nodeKey)).toBeFalsy();
+    await nodeB.syncLocal(true);
+    expect(publish).toHaveBeenCalledTimes(2);
+
+    await nodeA.destroy();
+    await nodeB.destroy();
+  });
+
+  it('invalidates in-flight negative checks when a peer invalidation message arrives mid-query', async () => {
+    const { client, mocks, strings, sets } = createFakeRedis();
+    let onMessage: ((channel: string, message: string) => void) | undefined;
+    const subscriber: RestrictedPresenceSubscriberClient = {
+      status: 'ready',
+      subscribe: jest.fn().mockResolvedValue(1),
+      on: jest.fn((event: string, listener: (...args: unknown[]) => void) => {
+        if (event === 'message') onMessage = listener;
+        return subscriber;
+      }),
+    };
+
+    const smembersGate = deferred<string[]>();
+    mocks.smembers.mockImplementationOnce(() => smembersGate.promise);
+
+    const nodeA = new WsRestrictedPresenceTracker(client, {
+      nodeId: 'node-a',
+      cacheTtlMs: 2_000,
+      subscriber,
+    });
+
+    const firstCheck = nodeA.hasRestrictedNodes();
+    // Peer registers and invalidates while nodeA's SMEMBERS is still in flight.
+    strings.set(`${WS_RESTRICTED_NODE_KEY_PREFIX}node-b:1111`, '1');
+    sets.set(WS_RESTRICTED_NODES_KEY, new Set(['node-b:1111']));
+    onMessage?.(WS_RESTRICTED_INVALIDATE_CHANNEL, 'node-b:1111');
+
+    smembersGate.resolve([]);
+    await firstCheck;
+
+    // A follow-up check must NOT reuse the stale false cache from the invalidated epoch.
+    expect(await nodeA.hasRestrictedNodes()).toBe(true);
+    expect(mocks.smembers).toHaveBeenCalledTimes(2);
   });
 });

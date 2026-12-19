@@ -3,6 +3,7 @@ import { IngressEvent } from './entities/ingress-event.entity';
 import { IntegrationDeliveryFailure } from './entities/integration-delivery-failure.entity';
 import { PluginInstance } from './entities/plugin-instance.entity';
 import { IngressReconcilerService, IngressReconcilerOptions } from './ingress-reconciler.service';
+import { AddOpenIntegrationDeliveryFailureUniqueIndex1793000000000 } from '../../database/migrations/1793000000000-AddOpenIntegrationDeliveryFailureUniqueIndex';
 import { IngressEnqueueService, sanitizeIngressJobId } from './ingress-enqueue.service';
 import { PluginInstanceService } from './plugin-instance.service';
 import { PluginLoaderService } from '../../core/plugins/plugin-loader.service';
@@ -426,8 +427,11 @@ describe('IngressReconcilerService.sweep', () => {
     await service.sweep(OPTS);
 
     expect(saveSpy).toHaveBeenCalledTimes(1);
-    expect(updateSpy).toHaveBeenCalledTimes(1);
-    expect(saveSpy.mock.invocationCallOrder[0]).toBeLessThan(updateSpy.mock.invocationCallOrder[0]);
+    const failedUpdateCallIndex = updateSpy.mock.calls.findIndex(
+      ([, partial]) => (partial as { dispatchState?: string }).dispatchState === 'failed',
+    );
+    expect(failedUpdateCallIndex).toBeGreaterThanOrEqual(0);
+    expect(saveSpy.mock.invocationCallOrder[0]).toBeLessThan(updateSpy.mock.invocationCallOrder[failedUpdateCallIndex]);
     saveSpy.mockRestore();
     updateSpy.mockRestore();
   });
@@ -580,28 +584,37 @@ describe('IngressReconcilerService.sweep', () => {
 
     beforeEach(() => enqueue.mockResolvedValue({ outcome: 'failed', error: 'still down' }));
 
-    it('retires its own dead letter when it loses the failure mark to a writer with a lower-id row', async () => {
+    it('handles a concurrent dead-letter insert cleanly via the partial unique index and failure mark loss', async () => {
       const id = await insertEvent({ dispatchAttempts: 4 });
-      jest.spyOn(events, 'update').mockImplementationOnce(async () => {
+      const origSave = failures.save.bind(failures) as (entity: unknown, options?: unknown) => Promise<unknown>;
+      jest.spyOn(failures, 'save').mockImplementationOnce((async (entity: unknown, options?: unknown) => {
+        // Peer inserts open row between our count() check and save(); unique index rejects duplicate.
         await otherDeadLetter();
-        await events.query(`UPDATE ingress_events SET "dispatchState" = 'failed', payload = NULL WHERE id = '${id}'`);
-        return { affected: 0, raw: [], generatedMaps: [] };
+        return origSave(entity, options);
+      }) as never);
+      const origUpdate = events.update.bind(events);
+      jest.spyOn(events, 'update').mockImplementation(async (criteria, partial) => {
+        if ((partial as { dispatchState?: string }).dispatchState === 'failed') {
+          await events.query(`UPDATE ingress_events SET "dispatchState" = 'failed', payload = NULL WHERE id = '${id}'`);
+          return { affected: 0, raw: [], generatedMaps: [] };
+        }
+        return origUpdate(criteria, partial);
       });
 
       const stats = await service.sweep(OPTS);
 
       expect(stats).toMatchObject({ replayed: 0, failed: 1 });
       expect(await openIds()).toEqual([LOW_ID]);
-      expect(await failures.count()).toBe(2);
+      expect(await failures.count()).toBe(1);
     });
 
-    it('retires its own dead letter when it wins the failure mark but a lower-id row exists', async () => {
+    it('preserves the single open dead letter when it wins the failure mark after a concurrent peer DLQ insert', async () => {
       const id = await insertEvent({ dispatchAttempts: 4 });
-      const update = events.update.bind(events);
-      jest.spyOn(events, 'update').mockImplementationOnce(async (criteria, partial) => {
+      const origSave = failures.save.bind(failures) as (entity: unknown, options?: unknown) => Promise<unknown>;
+      jest.spyOn(failures, 'save').mockImplementationOnce((async (entity: unknown, options?: unknown) => {
         await otherDeadLetter();
-        return update(criteria, partial);
-      });
+        return origSave(entity, options);
+      }) as never);
 
       await service.sweep(OPTS);
 
@@ -1246,11 +1259,16 @@ describe('IngressReconcilerService.sweep', () => {
   it('keeps the batch alive when one row throws during bookkeeping', async () => {
     await insertEvent();
     await insertEvent();
-    // First row's state update blows up; the second row must still be replayed.
-    const updateSpy = jest
-      .spyOn(events, 'update')
-      .mockRejectedValueOnce(new Error('db hiccup'))
-      .mockResolvedValue({ affected: 1, raw: {}, generatedMaps: [] });
+    // First row's post-dispatch state update blows up; the second row must still be replayed.
+    const origUpdate = events.update.bind(events);
+    let failNextDispatched = true;
+    const updateSpy = jest.spyOn(events, 'update').mockImplementation(async (criteria, partial) => {
+      if (failNextDispatched && (partial as { dispatchState?: string }).dispatchState === 'dispatched') {
+        failNextDispatched = false;
+        throw new Error('db hiccup');
+      }
+      return origUpdate(criteria, partial);
+    });
 
     const stats = await service.sweep(OPTS);
 
@@ -1437,6 +1455,105 @@ describe('IngressReconcilerService.sweep', () => {
       dispatchAttempts: 2,
       payload: null,
     });
+  });
+
+  it('prevents concurrent replicas from double-dispatching the same pending row inline via pre-dispatch CAS', async () => {
+    const id = await insertEvent();
+    const peerEnqueue = jest.fn().mockResolvedValue({ outcome: 'dispatched' });
+    const peer = new IngressReconcilerService(
+      events,
+      failures,
+      {
+        enqueue: peerEnqueue,
+        existingJobState: jest.fn().mockResolvedValue(undefined),
+        isQueueActive: jest.fn().mockReturnValue(false),
+      } as unknown as IngressEnqueueService,
+      loaderDouble(),
+      { resolve: resolveInstance } as unknown as PluginInstanceService,
+    );
+
+    let pauseBeforeCas!: () => void;
+    const atCas = new Promise<void>(resolve => (pauseBeforeCas = resolve));
+    let allowPeer!: () => void;
+    const peerAllowed = new Promise<void>(resolve => (allowPeer = resolve));
+    const now = new Date();
+
+    let swapped = false;
+    const origUpdate = events.update.bind(events);
+    jest.spyOn(events, 'update').mockImplementation(async (criteria, partial) => {
+      if (!swapped && 'lastDispatchAt' in (partial as object) && !('dispatchState' in (partial as object))) {
+        swapped = true;
+        pauseBeforeCas();
+        await peerAllowed;
+      }
+      return origUpdate(criteria, partial);
+    });
+
+    const firstRun = service.sweep(OPTS, now);
+    await atCas;
+    // Peer sweeps and wins the CAS while firstRun is paused right before its CAS write.
+    const secondStats = await peer.sweep(OPTS, now);
+    allowPeer();
+    const firstStats = await firstRun;
+    await peer.onModuleDestroy();
+
+    expect(secondStats).toMatchObject({ scanned: 1, replayed: 1 });
+    expect(firstStats).toMatchObject({ scanned: 1, replayed: 0, skipped: 1 });
+    expect(peerEnqueue).toHaveBeenCalledTimes(1);
+    expect(enqueue).not.toHaveBeenCalled();
+    expect((await stored(id)).dispatchState).toBe('dispatched');
+  });
+
+  it('handles unique-violation cleanly on open DLQ insert and enforces partial unique index in migration', async () => {
+    const runner = ds.createQueryRunner();
+    // Drop synchronize-created index, seed legacy duplicate open rows, then run migration 1793000000000.
+    await runner.query('DROP INDEX IF EXISTS "UQ_integration_delivery_failures_open_delivery"');
+    await failures.save([
+      {
+        direction: 'inbound',
+        pluginId: 'plug',
+        instanceId: 'inst',
+        deliveryId: 'dup-1',
+        attempts: 1,
+        lastError: 'err-1',
+        redriven: false,
+      },
+      {
+        direction: 'inbound',
+        pluginId: 'plug',
+        instanceId: 'inst',
+        deliveryId: 'dup-1',
+        attempts: 3,
+        lastError: 'err-2',
+        payload: { route: 'r', ingress: {} },
+        redriven: false,
+      },
+      {
+        direction: 'inbound',
+        pluginId: 'plug',
+        instanceId: 'inst',
+        deliveryId: 'dup-1',
+        attempts: 1,
+        lastError: 'closed',
+        redriven: true,
+      },
+    ]);
+    const migration = new AddOpenIntegrationDeliveryFailureUniqueIndex1793000000000();
+    await migration.up(runner);
+    await migration.up(runner); // idempotent
+
+    const openRows = await failures.find({ where: { deliveryId: 'dup-1', redriven: false } });
+    expect(openRows).toHaveLength(1);
+    expect(openRows[0].attempts).toBe(3);
+
+    // Reconciler ignores unique violation when an open row already exists for the delivery.
+    await insertEvent({ providerDeliveryId: 'dup-1', dispatchAttempts: 5 });
+    enqueue.mockResolvedValue({ outcome: 'failed', error: 'still failing' });
+    jest.spyOn(failures, 'count').mockResolvedValueOnce(0);
+    await expect(service.sweep(OPTS)).resolves.toMatchObject({ scanned: 1, failed: 1 });
+
+    await migration.down(runner);
+    await runner.release();
   });
 });
 
