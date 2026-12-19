@@ -112,6 +112,10 @@ describe('CreateSessionDto config keys through the global pipe', () => {
     [{ reconnectBaseDelay: 500 }, 'config.reconnectBaseDelay must not be less than 1000'],
     [{ autoRejectCalls: 'yes' }, 'config.autoRejectCalls must be a boolean value'],
     [{ linkPreview: 'no' }, 'config.linkPreview must be a boolean value'],
+    // A nested value is judged as one property, so its error reaches the 400 (configErrors reads only top-level constraints).
+    [{ quietHours: { start: 5, end: 5 } }, 'config.quietHours.start and quietHours.end must differ'],
+    [{ quietHours: { start: 22, end: 7, timeZone: 'Mars/Olympus' } }, 'config.quietHours.timeZone must be an IANA'],
+    [{ quietHours: true }, 'config.quietHours must be false or an object'],
   ])('refuses %j with a 400 naming the key', async (config, message) => {
     const error = await create(config).then(
       () => undefined,
@@ -136,6 +140,12 @@ describe('CreateSessionDto config keys through the global pipe', () => {
       reconnectBaseDelay: 2000,
       linkPreview: false,
     });
+  });
+
+  it('stores quiet hours as sent', async () => {
+    const dto = await create({ quietHours: { start: 22, end: 7, timeZone: 'Asia/Riyadh' } });
+    expect(dto.config).toEqual({ quietHours: { start: 22, end: 7, timeZone: 'Asia/Riyadh' } });
+    expect((await create({ quietHours: false })).config).toEqual({ quietHours: false });
   });
 
   it('keeps unknown keys and leaves absent ones absent', async () => {

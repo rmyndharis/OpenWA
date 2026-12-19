@@ -1,4 +1,12 @@
-import { BadRequestException, HttpException, HttpStatus, Injectable, Optional } from '@nestjs/common';
+import {
+  BadRequestException,
+  HttpException,
+  HttpStatus,
+  Injectable,
+  OnApplicationBootstrap,
+  OnModuleDestroy,
+  Optional,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, MoreThanOrEqual, Raw, Repository } from 'typeorm';
@@ -7,6 +15,12 @@ import { PacingChatSpelling } from './entities/pacing-chat-spelling.entity';
 import { Session } from '../session/entities/session.entity';
 import { phoneKey, phoneSpellings } from '../session/message-mutation-guard';
 import { resolveSendPacingConfig, type SendPacingConfig } from './send-pacing.config';
+import {
+  onSessionQuietHoursChanged,
+  secondsUntilQuietHoursEnd,
+  sessionQuietHours,
+} from '../../common/utils/quiet-hours';
+import { startGuardedInterval } from '../../common/utils/guarded-interval';
 import { incrementSendPacingRefusals, type SendPacingRefusalReason } from '../../common/metrics/send-pacing-metrics';
 import { createLogger } from '../../common/services/logger.service';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
@@ -321,7 +335,7 @@ class SpellingRecord implements RecoveryRecord {
  * clearing it is the correct behaviour.
  */
 @Injectable()
-export class SendPacingService {
+export class SendPacingService implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = createLogger('SendPacingService');
   private readonly breakers = new Map<string, BreakerState>();
   /**
@@ -337,6 +351,17 @@ export class SendPacingService {
   private readonly groupReachoutTally = new Map<string, { dayStartMs: number; count: number }>();
   private readonly holds = new Map<string, AdmissionHold>();
   private readonly refusalSamples = new Map<string, RefusalSample>();
+  /**
+   * The stored `config.quietHours` of every session that has one, so a send reads no row to learn it.
+   * Loaded at bootstrap and reloaded every QUIET_HOURS_RELOAD_MS; create and PATCH /config update it at
+   * once (onSessionQuietHoursChanged). The reload bounds how long a change made any other way (a restore,
+   * a write on another node) takes to apply.
+   */
+  private quietHoursIndex = new Map<string, unknown>();
+  /** Changes notified while a reload is in flight, laid over its result so a stale read cannot undo them. */
+  private quietHoursChangedDuringReload: Map<string, unknown> | null = null;
+  private stopQuietHoursReload?: () => void;
+  private readonly stopListeningForQuietHours: () => void;
   /** Chat spellings not stored yet, per session by written id (see saveSpelling); the cold rule reads them too. */
   private readonly unstored = new Map<string, Map<string, SpellingRecord>>();
   /** Spelling writes sends have in flight, each holding a database connection. */
@@ -372,20 +397,24 @@ export class SendPacingService {
       decode: (_key, value) => (isSpelling(value) ? this.holdSpelling(value) : undefined),
     });
     messageProjector?.onForgetSession?.(sessionId => this.forgetSession(sessionId));
+    this.stopListeningForQuietHours = onSessionQuietHoursChanged((sessionId, config) =>
+      this.indexQuietHours(sessionId, config),
+    );
   }
 
-  /** Drop what this process keeps for a session whose row is gone: its breaker, admission hold and group tally. */
+  /** Drop what this process keeps for a session whose row is gone: its breaker, admission hold, group tally and quiet hours. */
   private forgetSession(sessionId: string): void {
     this.breakers.delete(sessionId);
     this.holds.delete(sessionId);
     this.groupReachoutTally.delete(sessionId);
+    this.quietHoursIndex.delete(sessionId);
   }
 
   /**
    * Throw unless this session may send right now. Called at the top of every outbound send path.
    *
-   * When the feature is off this returns before doing anything at all — no query, no map lookup — so
-   * a deployment that has not opted in behaves exactly as it did before the governor existed.
+   * When the feature is off this does no query and no counting. Quiet hours are judged either way, from
+   * memory (see quietHoursIndex); with none set anywhere, they refuse nothing.
    *
    * `hold: false` judges the send without holding it in the admission window, for a gated send that
    * never writes a row (an edit): holding it would charge the caps for a message that is never sent.
@@ -410,6 +439,8 @@ export class SendPacingService {
     opts: { hold?: boolean; untilSettled?: boolean; whilePreparing?: boolean; writtenAs?: string } = {},
   ): Promise<SettleAdmission | undefined> {
     const config = resolveSendPacingConfig(this.configService);
+    // Quiet hours are their own opt-in, judged whether or not the caps are on.
+    this.assertOutsideQuietHours(sessionId, config);
     if (!config.enabled) return;
 
     this.assertBreakerClosed(sessionId, config);
@@ -754,6 +785,69 @@ export class SendPacingService {
     const created: BreakerState = { consecutiveFailures: 0, openedAt: null };
     this.breakers.set(sessionId, created);
     return created;
+  }
+
+  onApplicationBootstrap(): void {
+    this.stopQuietHoursReload = startGuardedInterval(
+      () => this.reloadQuietHoursIndex(),
+      QUIET_HOURS_RELOAD_MS,
+      error =>
+        this.logger.warn(
+          `Reloading session quiet hours failed: ${error instanceof Error ? error.message : String(error)}`,
+        ),
+    );
+  }
+
+  onModuleDestroy(): void {
+    this.stopQuietHoursReload?.();
+    this.stopListeningForQuietHours();
+  }
+
+  /**
+   * Refuse while the session is inside its quiet hours: its own `config.quietHours` when it has one
+   * (`false` lifts them for that session), otherwise `SEND_QUIET_HOURS`. Checked before every other rule,
+   * with no query, because the answer is the same for every send until the window ends, which is what
+   * `retryAfterSeconds` reports. Public so a bulk batch can be refused before it is accepted.
+   */
+  assertOutsideQuietHours(sessionId: string, config = resolveSendPacingConfig(this.configService)): void {
+    const own = sessionQuietHours({ quietHours: this.quietHoursIndex.get(sessionId) }, config.quietHoursTimeZone);
+    const window = own === undefined ? config.quietHours : own;
+    if (!window) return;
+    const wait = secondsUntilQuietHoursEnd(new Date(), window);
+    if (wait === 0) return;
+    const { startHour, endHour, timeZone } = window;
+    this.refuse('quiet_hours', sessionId, wait, {
+      reason: `Sends are paused during quiet hours (${startHour}:00-${endHour}:00 ${timeZone})`,
+    });
+  }
+
+  /** Read every session's stored quiet hours into the index. One query per reload, none per send. */
+  async reloadQuietHoursIndex(): Promise<void> {
+    const changed = new Map<string, unknown>();
+    this.quietHoursChangedDuringReload = changed;
+    try {
+      const rows = await this.sessionRepository.find({ select: { id: true, config: true } });
+      const index = new Map<string, unknown>();
+      for (const row of rows) {
+        const value = (row.config as Record<string, unknown> | null)?.quietHours;
+        if (value !== undefined && value !== null) index.set(row.id, value);
+      }
+      for (const [sessionId, value] of changed) {
+        if (value === undefined) index.delete(sessionId);
+        else index.set(sessionId, value);
+      }
+      this.quietHoursIndex = index;
+    } finally {
+      if (this.quietHoursChangedDuringReload === changed) this.quietHoursChangedDuringReload = null;
+    }
+  }
+
+  private indexQuietHours(sessionId: string, config: unknown): void {
+    const raw = (config as Record<string, unknown> | null | undefined)?.quietHours;
+    const value = raw === null ? undefined : raw;
+    if (value === undefined) this.quietHoursIndex.delete(sessionId);
+    else this.quietHoursIndex.set(sessionId, value);
+    this.quietHoursChangedDuringReload?.set(sessionId, value);
   }
 
   private assertBreakerClosed(sessionId: string, config: SendPacingConfig): void {
@@ -1403,6 +1497,7 @@ export class SendPacingService {
 }
 
 const DAY_MS = 86_400_000;
+const QUIET_HOURS_RELOAD_MS = 60_000;
 
 /**
  * A chat id with the other spelling of its number as a phone id beside it, where the code base treats two

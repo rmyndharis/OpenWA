@@ -1,3 +1,4 @@
+import { quietHoursEnvError } from '../common/utils/quiet-hours';
 import { resolve } from 'path';
 import { normalizeS3KeyPrefix } from '../common/storage/s3-key-prefix';
 import { MAX_RETENTION_DAYS, MAX_RETENTION_HOURS, MAX_RETENTION_MS } from '../common/utils/env-int';
@@ -855,6 +856,14 @@ export function validateEnv(config: EnvConfig): EnvConfig {
   ]) {
     checkBool(key);
   }
+
+  // A malformed SEND_QUIET_HOURS or unknown SEND_QUIET_HOURS_TZ would otherwise read as "no quiet
+  // hours" and send through the night the operator set it to protect.
+  const quietHoursError = quietHoursEnvError(
+    config.SEND_QUIET_HOURS as string | undefined,
+    config.SEND_QUIET_HOURS_TZ as string | undefined,
+  );
+  if (quietHoursError) errors.push(quietHoursError);
 
   // MEDIA_DOWNLOAD_ENABLED is the one boolean whose read site NORMALISES before comparing
   // (`inbound-media-cap.ts` trims and lowercases, then treats 'false'/'0'/'no' as off), so the strict

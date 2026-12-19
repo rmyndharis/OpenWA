@@ -75,6 +75,8 @@ export const BLANK_SHADOWED_ENV_KEYS: string[] = [
   'SEND_PACING_COLD_DAILY_CAP',
   'SEND_PACING_BREAKER_THRESHOLD',
   'SEND_PACING_BREAKER_COOLDOWN_MS',
+  'SEND_QUIET_HOURS',
+  'SEND_QUIET_HOURS_TZ',
   // Server-side media conversion, same arrangement.
   'MEDIA_CONVERSION_ENABLED',
   'FFMPEG_PATH',

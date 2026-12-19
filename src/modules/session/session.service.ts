@@ -46,8 +46,10 @@ import { randomUUID } from 'node:crypto';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
 import { ACTIVE_STATUSES, Session, SessionStatus } from './entities/session.entity';
 import { STOP_MOVES, type SessionRowWrite } from './session-row-park';
+import { notifySessionQuietHoursChanged, sessionQuietHoursError } from '../../common/utils/quiet-hours';
 import {
   CreateSessionDto,
+  QuietHoursSettingDto,
   SessionConfigResponseDto,
   UpdateSessionConfigDto,
   SessionProxyResponseDto,
@@ -133,6 +135,17 @@ const LIFECYCLE_DONE = {
   'force-kill': 'killed',
 } as const;
 type LifecycleVerb = keyof typeof LIFECYCLE_DONE;
+
+/**
+ * `config.quietHours` as stored, when it is one the gateway would honour: the window object or `false`.
+ * Anything else (absent, or a value written around the validator) is reported as `null`, inheriting
+ * `SEND_QUIET_HOURS`, which is how the pacing governor reads it too (see sessionQuietHours).
+ */
+export function storedQuietHours(config: unknown): QuietHoursSettingDto | false | null {
+  const value = (config as Record<string, unknown> | null)?.quietHours;
+  if (value === undefined || value === null || sessionQuietHoursError(value)) return null;
+  return value as QuietHoursSettingDto | false;
+}
 
 /** `config.linkPreview` when it is a boolean; anything else left in the opaque blob means no default. */
 export function linkPreviewDefault(config: unknown): boolean | null {
@@ -703,6 +716,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
       sessionId: saved.id,
       action: 'create',
     });
+    if (saved.config?.quietHours !== undefined) notifySessionQuietHoursChanged(saved.id, saved.config);
 
     // Execute hook after session created (outside transaction since hooks do external I/O). Plugins get
     // the session as the REST API returns it, not the entity: the entity carries proxyUrl (credentials
@@ -777,6 +791,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
       maxReconnectAttempts: Number.isFinite(maxAttempts) ? maxAttempts : null,
       reconnectBaseDelay: baseDelay,
       linkPreview: linkPreviewDefault(config),
+      quietHours: storedQuietHours(config),
     };
   }
 
@@ -821,7 +836,13 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
       const config: Record<string, unknown> =
         typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? { ...parsed } : {};
 
-      for (const key of ['autoRejectCalls', 'maxReconnectAttempts', 'reconnectBaseDelay', 'linkPreview'] as const) {
+      for (const key of [
+        'autoRejectCalls',
+        'maxReconnectAttempts',
+        'reconnectBaseDelay',
+        'linkPreview',
+        'quietHours',
+      ] as const) {
         const value = dto[key];
         if (value === undefined) continue;
         if (value === null) {
@@ -838,6 +859,9 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
         { config: config as QueryDeepPartialEntity<Record<string, unknown>> },
       );
       if (affected !== 0) {
+        // The pacing governor keeps each session's quiet hours in memory; update its copy so the change
+        // applies from the next send rather than at its next reload.
+        if (dto.quietHours !== undefined) notifySessionQuietHoursChanged(id, config);
         return this.projectConfig(config);
       }
       if (attempt >= 5) {

@@ -594,6 +594,10 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     const initiatedDuringMessageSent = this.hookManager?.isEventInFlight?.('message:sent') === true;
     // Validate the session is started (guard only — the batch is sent later, by drainBatch).
     this.engines.require(sessionId, () => new BadRequestException(`Session '${sessionId}' is not active`));
+    // A batch started inside quiet hours is refused whole, with the wait until they end: accepting it
+    // would only fail every item. One that runs into them fails its items one by one (see executeBatch),
+    // honouring stopOnError, like every other pacing refusal.
+    this.pacing.assertOutsideQuietHours(sessionId);
 
     // Collapse exact duplicate entries — same chatId, type, content, and variables; first
     // occurrence wins, order preserved. A true repeat would only re-run the engine (and the

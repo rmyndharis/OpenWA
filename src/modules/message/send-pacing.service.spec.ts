@@ -18,6 +18,7 @@ import { EngineThrottledError } from '../../common/errors/engine-throttled.error
 import { SsrfBlockedError } from '../../common/security/ssrf-guard';
 import { computeSendPacingConfig, type SendPacingConfig } from './send-pacing.config';
 import { getSendPacingRefusals, resetSendPacingRefusals } from '../../common/metrics/send-pacing-metrics';
+import { notifySessionQuietHoursChanged } from '../../common/utils/quiet-hours';
 import { MessageDirection, type Message } from './entities/message.entity';
 import type { Session } from '../session/entities/session.entity';
 import type { Repository } from 'typeorm';
@@ -40,6 +41,7 @@ interface Harness {
   findOne: jest.Mock;
   exists: jest.Mock;
   audit: { logWarn: jest.Mock; logInfo: jest.Mock };
+  sessionFind: jest.Mock;
 }
 
 const build = (
@@ -51,6 +53,7 @@ const build = (
 ): Harness => {
   const count = jest.fn().mockResolvedValue(sentToday);
   const findOne = jest.fn().mockResolvedValue(session);
+  const sessionFind = jest.fn().mockResolvedValue([]);
   // Default to a chat with history: most tests are about the overall cap, and a warm chat keeps the
   // cold rule out of their way.
   const exists = jest.fn().mockResolvedValue(chat.hasHistory ?? true);
@@ -83,13 +86,13 @@ const build = (
   };
   const service = new SendPacingService(
     { count, exists, createQueryBuilder, manager } as unknown as Repository<Message>,
-    { findOne } as unknown as Repository<Session>,
+    { findOne, find: sessionFind } as unknown as Repository<Session>,
     configService,
     audit as unknown as ConstructorParameters<typeof SendPacingService>[3],
     undefined,
     projector as ConstructorParameters<typeof SendPacingService>[5],
   );
-  return { service, count, findOne, audit, exists };
+  return { service, count, findOne, audit, exists, sessionFind };
 };
 
 /** The (action, context) pair of one audit call, typed so assertions do not fall back to `any`. */
@@ -233,6 +236,106 @@ describe('SendPacingService', () => {
       expect([...kept.groupReachoutTally.keys()]).toEqual(['s2']);
       await expect(service.assertSendAllowed('s1')).resolves.toBeUndefined();
       await expectPacingRefusal(service.assertSendAllowed('s2'));
+    });
+  });
+
+  describe('quiet hours', () => {
+    const night = { startHour: 22, endHour: 7, timeZone: 'UTC' };
+    const at = (iso: string) => jest.useFakeTimers({ now: new Date(iso), doNotFake: ['nextTick', 'setImmediate'] });
+    afterEach(() => jest.useRealTimers());
+
+    it('refuses every send inside the window, before any cap query, until it ends', async () => {
+      at('2026-03-10T23:00:00Z');
+      const { service, count, audit } = build({ quietHours: night });
+
+      const body = await expectPacingRefusal(service.assertSendAllowed('s1', 'a@c.us'));
+
+      expect(body.code).toBe(SEND_PACING_LIMITED);
+      expect(body.retryAfterSeconds).toBe(8 * 3600);
+      expect(body.message).toContain('quiet hours');
+      expect(getSendPacingRefusals().get('quiet_hours')).toBe(1);
+      expect(auditCall(audit.logWarn)[1].metadata?.rule).toBe('quiet_hours');
+      expect(count).not.toHaveBeenCalled();
+    });
+
+    it('lets the send through outside the window', async () => {
+      at('2026-03-10T12:00:00Z');
+      const { service } = build({ quietHours: night });
+
+      await expect(service.assertSendAllowed('s1')).resolves.toBeUndefined();
+    });
+
+    // Its own opt-in: an operator can keep nights quiet without turning on the daily caps.
+    it('applies with the caps off, and leaves them off', async () => {
+      at('2026-03-10T23:00:00Z');
+      const { service, count } = build({ enabled: false, quietHours: night });
+      await expectPacingRefusal(service.assertSendAllowed('s1'));
+
+      at('2026-03-10T12:00:00Z');
+      await expect(service.assertSendAllowed('s1')).resolves.toBeUndefined();
+      expect(count).not.toHaveBeenCalled();
+    });
+
+    it("follows the session's own window over the environment's", async () => {
+      at('2026-03-10T12:00:00Z');
+      const { service, findOne } = build({ enabled: false, quietHours: night });
+      notifySessionQuietHoursChanged('s1', { quietHours: { start: 11, end: 13 } });
+
+      const body = await expectPacingRefusal(service.assertSendAllowed('s1'));
+      expect(body.retryAfterSeconds).toBe(3600);
+      // From memory: a send reads no row to learn it.
+      expect(findOne).not.toHaveBeenCalled();
+    });
+
+    it("reads a session window with no zone in the environment's zone", async () => {
+      // 09:00 UTC is 12:00 in Riyadh.
+      at('2026-03-10T09:00:00Z');
+      const { service } = build({ enabled: false, quietHoursTimeZone: 'Asia/Riyadh' });
+      notifySessionQuietHoursChanged('s1', { quietHours: { start: 11, end: 13 } });
+
+      await expectPacingRefusal(service.assertSendAllowed('s1'));
+    });
+
+    it('lets a session opt out of the environment window with false, and back in with null', async () => {
+      at('2026-03-10T23:00:00Z');
+      const { service } = build({ enabled: false, quietHours: night });
+      notifySessionQuietHoursChanged('s1', { quietHours: false });
+      await expect(service.assertSendAllowed('s1')).resolves.toBeUndefined();
+
+      notifySessionQuietHoursChanged('s1', {});
+      await expectPacingRefusal(service.assertSendAllowed('s1'));
+    });
+
+    it('loads every stored setting on reload, keeping a change notified while it ran', async () => {
+      at('2026-03-10T12:00:00Z');
+      const { service, sessionFind } = build({ enabled: false });
+      let answer!: (rows: unknown[]) => void;
+      sessionFind.mockReturnValueOnce(new Promise(resolve => (answer = resolve)));
+
+      const reload = service.reloadQuietHoursIndex();
+      // PATCH /config lands while the reload's read is in flight; the stale row must not undo it.
+      notifySessionQuietHoursChanged('s2', { quietHours: false });
+      answer([
+        { id: 's1', config: { quietHours: { start: 11, end: 13 } } },
+        { id: 's2', config: { quietHours: { start: 11, end: 13 } } },
+        { id: 's3', config: {} },
+      ]);
+      await reload;
+
+      await expectPacingRefusal(service.assertSendAllowed('s1'));
+      await expect(service.assertSendAllowed('s2')).resolves.toBeUndefined();
+      await expect(service.assertSendAllowed('s3')).resolves.toBeUndefined();
+    });
+
+    it('forgets the setting of a session whose row is gone', async () => {
+      at('2026-03-10T12:00:00Z');
+      let forget!: (sessionId: string) => void;
+      const projector = { onForgetSession: (fn: (sessionId: string) => void) => (forget = fn) };
+      const { service } = build({ enabled: false }, 0, sessionAged(0), {}, projector);
+      notifySessionQuietHoursChanged('s1', { quietHours: { start: 11, end: 13 } });
+
+      forget('s1');
+      await expect(service.assertSendAllowed('s1')).resolves.toBeUndefined();
     });
   });
 
