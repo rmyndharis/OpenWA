@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Sessions (HA): strip trailing slashes on path-prefixed `NODE_URL` values during normalization and forwarding so paired-node routing and membership proofs match with or without a trailing slash.
+- Dashboard: reword the Arabic locale with a consistent technical glossary and fix stale and RTL-directional strings. Thanks @7odaifa-ab.
 
 ## [0.40.0] - 2026-12-17
 

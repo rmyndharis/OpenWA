@@ -14,7 +14,7 @@ const descriptionsOf = (file: string): Record<string, string> =>
 
 // The phrase the note of message.receipt opens with, in whatever parentheses and script the catalogue writes it.
 const engineNote = (receipt: string): string | undefined =>
-  /[(（]([^;；,，؛)）]*Baileys[^;；,，؛)）]*)/.exec(receipt)?.[1].trim();
+  /[(（]([^;；,，،؛)）]*Baileys[^;；,，،؛)）]*)/.exec(receipt)?.[1].trim();
 
 const SILENT = ['event.response', 'call.accepted', 'call.rejected', 'call.missed'];
 

@@ -122,7 +122,7 @@ test('count badges resolve to a non-key, interpolated string in every locale', (
 test('Hebrew dual + Arabic plural categories resolve for the filter badge', () => {
   assert.equal(i18n.t('webhooks.filters.badge', { lng: 'he', count: 2 }), 'שני מסננים');
   assert.equal(i18n.t('webhooks.filters.badge', { lng: 'he', count: 5 }), '5 מסננים');
-  assert.equal(i18n.t('webhooks.filters.badge', { lng: 'ar', count: 3 }), '3 عوامل تصفية');
+  assert.equal(i18n.t('webhooks.filters.badge', { lng: 'ar', count: 3 }), '3 فلاتر');
 });
 
 test('Arabic takes the singular noun from 100 up and the plural from 3 to 10', () => {
