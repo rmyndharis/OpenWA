@@ -161,7 +161,7 @@ export const idempotencyKeySchema = z
     'Makes the send safe to retry: pass a string that is unique to this intended send. A retry with the same ' +
       'key and the same arguments returns the first result and sends nothing. The same key with other arguments ' +
       'is refused, and so is a retry while the first call still runs or after a failure that may have sent the ' +
-      'message (check the chat, then send again with a new key). A key lasts 24 hours and belongs to its session.',
+      'message (check the chat, then send again with a new key). A key lasts 24 hours and belongs to its session and API key.',
   );
 
 /** The tools that carry `idempotencyKey`: the REST send routes with an `Idempotency-Key` header, minus poll. */

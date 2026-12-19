@@ -295,10 +295,11 @@ environments and no auto-deploy on merge.
 
 `.github/workflows/security-scan.yml` (`name: Scheduled Security Scan`) complements the merge-time
 gates with a weekly run (Wednesdays 03:00 UTC, plus `workflow_dispatch`): it re-runs the `audit`
-job's checks against the current dependency trees, failing rather than skipping when npm's audit
-endpoint cannot answer (`CHECK_AUDIT_REQUIRED=1`), and the release workflow's `image-scan` against
-the published `latest` image on both architectures. A newly published advisory therefore turns
-something red within days instead of waiting for the next push or release. A third job,
+job's checks against the current npm dependency trees (failing rather than skipping when npm's audit
+endpoint cannot answer via `CHECK_AUDIT_REQUIRED=1`), audits the Python SDK (`pip-audit`) and PHP
+SDK (`composer audit --locked`), runs a repository-wide Trivy filesystem scan, and runs the release
+workflow's `image-scan` against the published `latest` image on both architectures. A newly published
+advisory therefore turns something red within days instead of waiting for the next push or release. A third job,
 `base-image-drift`, fails when the two `node:22-slim` FROM lines in the `Dockerfile` pin different
 digests, or when the pin differs from what the tag serves today and either the tag has served that
 image for 7 or more days, or for 3 or more days with the pin last changed 28 or more days ago; merge

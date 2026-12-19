@@ -322,8 +322,8 @@
 > `x-openwa-node-proof` response header (`Cache-Control: no-store`) bound to the challenge and the
 > normalized target URL. Verified proofs are cached in a bounded in-memory LRU cache (20-second
 > TTL, max 256 entries, keyed by normalized `nodeUrl`, `nodeId`, and secret digest) with
-> single-flight deduplication per peer and immediate invalidation on transport errors or 5xx
-> responses. If a live owner fails or cannot prove cluster membership, the forwarding node fails
+> single-flight deduplication per peer and immediate invalidation on transport errors, 5xx,
+> `401`, `409`, or `421` responses. If a live owner fails or cannot prove cluster membership, the forwarding node fails
 > closed with `503` without sending credentials or falling back to local execution. Upgrade every
 > node to `>= 0.40.0` (which serves `x-openwa-node-proof` on `/api/health/live`) before enabling
 > `SESSION_PROXY_SECRET`, because older nodes lack the proof header and fail verification with
@@ -891,7 +891,8 @@ and automatically injecting Downward-API `POD_NAME`/`NODE_ID` plus headless `NOD
 reverse proxy, set `env.TRUSTED_PROXIES` (such as `"loopback, linklocal, uniquelocal"` or your
 proxy CIDRs) so `allowedIps` and per-IP rate limiting evaluate the forwarded client IP across
 hops. The chart also supports opt-in `networkPolicy` (`charts/openwa/templates/networkpolicy.yaml`,
-admitting same-release pod traffic on port 2785 when `ingressFrom` is configured), `updateStrategy`,
+admitting same-release pod ingress on port 2785 when `ingressFrom` is configured and auto-injecting
+same-release pod egress on TCP 2785 when `egress` is configured), `updateStrategy`,
 `topologySpreadConstraints`, and `podDisruptionBudget.maxUnavailable` (mutually exclusive with
 `minAvailable`). The raw manifests here stay for operators who do not use
 Helm.

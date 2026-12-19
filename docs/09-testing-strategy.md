@@ -304,7 +304,7 @@ re-runs the SDK suites. It runs:
 - SDK security audits (`pip-audit`, `composer audit`, and Trivy filesystem scan).
 
 Release tags run `.github/workflows/release.yml`, which mirrors the CI gate rather than running a
-lighter one: the same lint job (including all four SDK contract checks), the same test, PostgreSQL,
+lighter one: the same lint job (including all six SDK contract and type checks), the same test, PostgreSQL,
 dashboard, shell-script and chart jobs. It additionally verifies the tag matches `package.json`, and
 publishes the GitHub Release only after the Docker image has built and pushed successfully. Nothing in
 it packages or publishes the Helm chart: operators install that from the tagged ref, so the tag is the

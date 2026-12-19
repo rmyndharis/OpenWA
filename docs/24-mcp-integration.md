@@ -262,15 +262,15 @@ A tool error carries the `code` its REST answer has, and its `retryAfterSeconds`
 
 Each send tool (`MessageSendText`, `MessageSendImage`, `MessageSendAlbum`, `MessageSendVideo`, `MessageSendAudio`,
 `MessageSendDocument`, `MessageSendLocation`, `MessageSendContact`, `MessageSendSticker`,
-`MessageSendTemplate`, `MessageReply`, `MessageForward`) takes an optional `idempotencyKey`, 1 to 255
+`MessageSendTemplate`, `MessageReply`, `MessageForward`, `GroupCreate`) takes an optional `idempotencyKey`, 1 to 255
 visible ASCII characters, which works as the `Idempotency-Key` header does on the matching REST route. The
 first call with a key sends and keeps its result for 24 hours. A retry with the same key and the same
 arguments returns that result and sends nothing, with nothing in the answer to tell it from a first send (REST sets
 `Idempotent-Replayed: true`). The same key with other arguments is refused, and so is a
 retry while the first call still runs or after a failure that may have sent the message. Each refusal
 carries a `code` (`IDEMPOTENCY_KEY_REUSED`, `IDEMPOTENCY_KEY_IN_PROGRESS` or `IDEMPOTENCY_OUTCOME_UNKNOWN`)
-beside its message. A send refused before it reached WhatsApp frees the key. A key belongs to its session, and
-a key used over REST is not matched by a tool call: it is refused as reused. A call without a key behaves as
+beside its message. A send refused before it reached WhatsApp frees the key. A key belongs to its session and API key,
+and a key used over REST is not matched by a tool call: it is refused as reused. A call without a key behaves as
 before.
 
 ## 24.5 Authentication & Security

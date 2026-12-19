@@ -1001,10 +1001,10 @@ OPENWA_DATA_DIR=/srv/openwa/data \
 > volume as the data does not survive losing that volume:
 >
 > ```bash
-> docker exec -e BACKUP_DIR=/app/data/backups -e TMPDIR=/app/data/backups openwa-api ./scripts/backup.sh
+> docker exec -e BACKUP_DIR=/app/data/backups openwa-api ./scripts/backup.sh
 > docker cp openwa-api:/app/data/backups/. ./backups/ \
 >   && docker exec openwa-api sh -c 'rm -f /app/data/backups/openwa-backup-*.tar.gz'   # do not let archives pile up on the volume
-> # Helm: kubectl exec <pod> -- env BACKUP_DIR=/app/data/backups TMPDIR=/app/data/backups ./scripts/backup.sh
+> # Helm: kubectl exec <pod> -- env BACKUP_DIR=/app/data/backups ./scripts/backup.sh
 > #       kubectl cp <pod>:/app/data/backups ./backups \
 > #         && kubectl exec <pod> -- sh -c 'rm -f /app/data/backups/openwa-backup-*.tar.gz'
 > ```
