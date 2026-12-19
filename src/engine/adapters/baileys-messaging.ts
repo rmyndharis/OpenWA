@@ -38,6 +38,7 @@ import {
   isBaileysAlbumHeader,
   isBaileysCatalogShare,
   mapBaileysMessageType,
+  normalizeBaileysContent,
   resolveBaileysButtonClick,
   setBaileysText,
   storedKeyInChatPersisted,
@@ -558,6 +559,7 @@ const FORWARD_MESSAGE_WRAPPERS = [
   'pollCreationOptionImageMessage',
   'groupStatusMessage',
   'groupStatusMessageV2',
+  'audioStickerMessage',
 ] as const;
 
 /**
@@ -1255,7 +1257,7 @@ export class BaileysMessaging {
     await this.assertStoredInChat(quoted, chatId, messageId, socket);
 
     const b = await this.host.loadLib();
-    const normalized = b.normalizeMessageContent(quoted.message ?? undefined) ?? quoted.message ?? {};
+    const normalized = normalizeBaileysContent(quoted.message, b.normalizeMessageContent) ?? {};
     const contentType = b.getContentType(normalized);
     const resolved = resolveBaileysButtonClick(normalized, contentType, buttonId, text);
     if (!resolved.ok) {
@@ -1430,7 +1432,7 @@ export class BaileysMessaging {
     // edit of anything else resolved all the same, and the stored body took the new text while recipients kept
     // the original. whatsapp-web.js refuses it from the page.
     const b = await this.host.loadLib();
-    const content = b.normalizeMessageContent(target.message ?? undefined);
+    const content = normalizeBaileysContent(target.message, b.normalizeMessageContent);
     if (
       typeof content?.conversation !== 'string' &&
       !(content?.extendedTextMessage ?? content?.imageMessage ?? content?.videoMessage ?? content?.documentMessage)
@@ -1457,7 +1459,7 @@ export class BaileysMessaging {
       messageId,
       sent?.key?.id,
       stored => {
-        const content = b.normalizeMessageContent(stored.message ?? undefined);
+        const content = normalizeBaileysContent(stored.message, b.normalizeMessageContent);
         return content && setBaileysText(content, body) ? stored : null;
       },
       { kind: 'text', envelope: target.key, anyAuthor: false, body },
@@ -1675,7 +1677,7 @@ export class BaileysMessaging {
       let contentType: string | undefined;
       try {
         if (sent.message) {
-          const normalized = b.normalizeMessageContent(sent.message) ?? sent.message;
+          const normalized = normalizeBaileysContent(sent.message, b.normalizeMessageContent) ?? sent.message;
           contentType = b.getContentType(normalized);
           type = mapBaileysMessageType(
             contentType,
@@ -1834,7 +1836,7 @@ export class BaileysMessaging {
     try {
       const b = await this.host.loadLib();
       if (!sent.message || !sent.key?.remoteJid) return;
-      const normalizedRoot = b.normalizeMessageContent(sent.message) ?? sent.message;
+      const normalizedRoot = normalizeBaileysContent(sent.message, b.normalizeMessageContent) ?? sent.message;
       const contentType = b.getContentType(normalizedRoot);
       // protocol / reaction / empty own messages carry no neutral "sent" content.
       if (!contentType || contentType === 'protocolMessage' || contentType === 'reactionMessage') return;
@@ -1891,7 +1893,7 @@ export class BaileysMessaging {
     if (edited === undefined) return found;
     const b = await this.host.loadLib();
     const copy = JSON.parse(JSON.stringify(found, b.BufferJSON.replacer), b.BufferJSON.reviver) as WAMessage;
-    const content = b.normalizeMessageContent(copy.message ?? undefined);
+    const content = normalizeBaileysContent(copy.message, b.normalizeMessageContent);
     if (content) setBaileysText(content, edited);
     return copy;
   }

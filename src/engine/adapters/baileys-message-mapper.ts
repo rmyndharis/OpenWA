@@ -65,6 +65,25 @@ export function isNoiseOnly(content: object | null | undefined, ciphertextStub =
 }
 
 /**
+ * Unwrap a Baileys message's protobuf envelopes, including `FutureProofMessage` wrappers
+ * (`audioStickerMessage`) that Baileys' `normalizeMessageContent` does not yet open.
+ * Bounded to five passes like Baileys' own `normalizeMessageContent`.
+ */
+export function normalizeBaileysContent(
+  message: proto.IMessage | null | undefined,
+  normalizeMessageContent?: ContentTypeLib['normalizeMessageContent'],
+): proto.IMessage | undefined {
+  let current: proto.IMessage | undefined = message ?? undefined;
+  for (let depth = 0; depth < 5 && current; depth++) {
+    const normalized: proto.IMessage = normalizeMessageContent?.(current) ?? current;
+    const inner = normalized.audioStickerMessage?.message ?? undefined;
+    if (!inner) return normalized;
+    current = inner;
+  }
+  return current;
+}
+
+/**
  * The key of the content a normalized message carries, as Baileys' `getContentType` names it, except that the noise keys
  * are passed over. Baileys passes over the plain sender-key distribution by name, but the fast-ratchet one contains
  * `Message` too, and Baileys merges the decrypted parts of a stanza in the order the stanza lists them: a real message
@@ -201,7 +220,7 @@ export function countedMessageKind(message: WAMessage, lib: CountedMessageLib): 
     return undefined;
   // A comment decrypted by the library replaces its encrypted original under the same key, and is dropped as it is.
   if (message.commentMetadata) return 'noContent';
-  return isNonContent(lib.normalizeMessageContent(message.message) ?? message.message, lib.getContentType)
+  return isNonContent(normalizeBaileysContent(message.message, lib.normalizeMessageContent), lib.getContentType)
     ? 'noContent'
     : 'content';
 }
@@ -271,7 +290,9 @@ export function droppedMessageTime(chat: object): number | undefined {
 function nonContentLast(chat: Partial<Chat>, lib: ContentTypeLib | undefined): proto.IWebMessageInfo | undefined {
   const last = chat.messages?.[0]?.message;
   if (!lib || !last?.message || last.messageStubType) return undefined;
-  return isNonContent(lib.normalizeMessageContent(last.message) ?? last.message, lib.getContentType) ? last : undefined;
+  return isNonContent(normalizeBaileysContent(last.message, lib.normalizeMessageContent), lib.getContentType)
+    ? last
+    : undefined;
 }
 
 /**
@@ -506,6 +527,7 @@ const CONTENT_WRAPPERS = [
   'associatedChildMessage',
   'groupStatusMessage',
   'groupStatusMessageV2',
+  'audioStickerMessage',
 ] as const;
 
 /**

@@ -16,6 +16,7 @@ import {
   extractBaileysPoll,
   isBaileysCatalogShare,
   keyParticipant,
+  normalizeBaileysContent,
 } from './baileys-message-mapper';
 import { BAILEYS_QUERY_BUDGET_MS, withQueryDeadline } from './baileys-query-deadline';
 import { isDroppedEphemeral } from './inbound-media-cap';
@@ -188,7 +189,7 @@ export class BaileysHistory {
         mapped.push(incoming);
         sources.set(incoming, msg);
       } else if (msg.key?.remoteJid) {
-        const content = b.normalizeMessageContent(msg.message) ?? msg.message;
+        const content = normalizeBaileysContent(msg.message, b.normalizeMessageContent);
         const protocol = content?.protocolMessage;
         if (protocol && protocol.type === b.proto.Message.ProtocolMessage.Type.REVOKE && protocol.key?.id) {
           revokes.push({ message: msg, target: protocol.key });
@@ -414,7 +415,7 @@ export class BaileysHistory {
     // else a disappearing-chat message maps to type 'unknown' with an empty body. Identity no-op when
     // already unwrapped. Derive ONE contentType from the normalized content for both the skip-filter and
     // the type mapping, and reuse extractBaileysBody (the same body extraction the live path uses).
-    const content = b.normalizeMessageContent(raw) ?? raw;
+    const content = normalizeBaileysContent(raw, b.normalizeMessageContent) ?? raw;
     const contentType = contentTypeOf(content, b.getContentType);
     if (
       !contentType ||

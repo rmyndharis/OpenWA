@@ -892,6 +892,35 @@ describe('BaileysMessaging.forwardMessage strips messageContextInfo', () => {
     expect(origLeaf?.messageContextInfo).toBeDefined();
   });
 
+  it('strips protocol noise keys inside audioStickerMessage on forward without mutating the stored copy', async () => {
+    const sock = makeFakeSock();
+    const stored = {
+      key: { remoteJid: '628111@s.whatsapp.net', fromMe: false, id: 'AUDIO-STICKER-FWD-1' },
+      message: {
+        audioStickerMessage: {
+          message: {
+            stickerMessage: { mimetype: 'image/webp' },
+            messageContextInfo: { messageSecret: Buffer.alloc(32, 3) },
+          },
+        },
+      },
+    } as unknown as WAMessage;
+
+    const host: BaileysMessagingHost = {
+      ...makeHost(() => sock),
+      getStoredMessage: () => Promise.resolve(stored),
+    };
+    const messaging = new BaileysMessaging(host);
+
+    await messaging.forwardMessage('628111@c.us', '628222@c.us', 'AUDIO-STICKER-FWD-1');
+
+    const [, payload] = sock.sendMessage.mock.calls[0] as [string, { forward: WAMessage }];
+    const leaf = payload.forward.message?.audioStickerMessage?.message ?? {};
+    expect('messageContextInfo' in leaf).toBe(false);
+    expect(leaf.stickerMessage).toEqual({ mimetype: 'image/webp' });
+    expect(stored.message?.audioStickerMessage?.message?.messageContextInfo).toBeDefined();
+  });
+
   it('strips senderKeyDistributionMessage and other protocol noise keys for conversation and non-conversation messages without mutating stored copies', async () => {
     const sock = makeFakeSock();
     const senderKeyDist = {
