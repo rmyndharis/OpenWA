@@ -59,6 +59,11 @@ describe('concurrent template edits', () => {
   it.each<[UpdateTemplateDto, UpdateTemplateDto, Partial<Template>]>([
     [{ body: 'new-body' }, { footer: 'new-footer' }, { body: 'new-body', footer: 'new-footer' }],
     [{ name: 'renamed' }, { body: 'new-body' }, { name: 'renamed', body: 'new-body' }],
+    [
+      { type: 'image', mediaUrl: 'https://example.com/{{id}}.jpg' },
+      { body: 'Order {{id}}' },
+      { type: 'image', mediaUrl: 'https://example.com/{{id}}.jpg', body: 'Order {{id}}' },
+    ],
     [{}, { body: 'new-body' }, { name: 'greeting', body: 'new-body' }],
   ])('preserves independently supplied fields: %j / %j', async (slowPatch, fastPatch, expected) => {
     const gate = stallRead();
