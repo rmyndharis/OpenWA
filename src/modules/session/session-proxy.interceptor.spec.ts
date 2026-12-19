@@ -1822,4 +1822,119 @@ describe('SessionProxyInterceptor URL defense-in-depth and paired-node 409 wordi
       await new Promise<void>(resolve => peer.close(() => resolve()));
     }
   });
+
+  it('does not leak peer caller sessionId across coalesced single-flight probe failures and invalidates proofCache on 401/409/421', async () => {
+    const SECRET = 'shared-cluster-secret-for-proof-tests';
+    let liveCalls = 0;
+    let prove = false;
+    let upstreamStatus = 200;
+    let releaseProbe!: () => void;
+    let probeStarted!: () => void;
+    const probeInFlight = new Promise<void>(r => (probeStarted = r));
+
+    let peerUrl = '';
+    const peer = http.createServer((req, res) => {
+      if (req.url === '/api/health/live') {
+        liveCalls++;
+        if (!prove) {
+          probeStarted();
+          void new Promise<void>(r => (releaseProbe = r)).then(() => {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ status: 'ok' }));
+          });
+          return;
+        }
+        const challenge = extractNodeProofChallenge(req.headers) ?? '';
+        const proof = signNodeProof({ secret: SECRET, challenge, nodeUrl: normalizeNodeUrl(peerUrl) });
+        res.writeHead(200, { 'content-type': 'application/json', [NODE_PROOF_HEADER]: proof });
+        res.end(JSON.stringify({ status: 'ok' }));
+        return;
+      }
+      res.writeHead(upstreamStatus, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ statusCode: upstreamStatus }));
+    });
+    await new Promise<void>(resolve => peer.listen(0, '127.0.0.1', resolve));
+    peerUrl = `http://127.0.0.1:${(peer.address() as AddressInfo).port}`;
+
+    try {
+      const sidA = '11111111-1111-4111-8111-111111111111';
+      const sidB = '22222222-2222-4222-8222-222222222222';
+      const interceptor = new SessionProxyInterceptor(
+        { getAllAndOverride: jest.fn().mockReturnValue(true) } as never,
+        {} as never,
+        {
+          nodeId: 'pod-b',
+          nodeUrl: 'http://pod-b:2785',
+          findLiveOwner: jest.fn((id: string) => Promise.resolve({ id, nodeId: 'pod-a', nodeUrl: peerUrl })),
+          findPairedNode: jest.fn().mockResolvedValue(null),
+        } as never,
+        {
+          get: jest.fn((k: string, d?: unknown) => {
+            if (k === 'session.proxySecret') return SECRET;
+            if (k === 'session.proxyTimeoutMs') return 5000;
+            return d;
+          }),
+        } as never,
+      );
+
+      const mkCtx = (id: string) => {
+        const res = {
+          status: jest.fn().mockReturnThis(),
+          setHeader: jest.fn().mockReturnThis(),
+          json: jest.fn().mockReturnThis(),
+          send: jest.fn().mockReturnThis(),
+          end: jest.fn().mockReturnThis(),
+        };
+        const req = {
+          method: 'GET',
+          originalUrl: `/api/sessions/${id}`,
+          url: `/api/sessions/${id}`,
+          params: { sessionId: id },
+          headers: { 'x-api-key': 'k-1' },
+        };
+        const ctx = {
+          getType: () => 'http',
+          getHandler: () => undefined,
+          getClass: () => undefined,
+          switchToHttp: () => ({ getRequest: () => req, getResponse: () => res }),
+        } as unknown as ExecutionContext;
+        return { ctx, res, next: { handle: jest.fn(() => of('local')) } };
+      };
+
+      const callA = mkCtx(sidA);
+      const callB = mkCtx(sidB);
+      const pA = interceptor.intercept(callA.ctx, callA.next).catch((err: unknown) => err);
+      await probeInFlight;
+      const pB = interceptor.intercept(callB.ctx, callB.next).catch((err: unknown) => err);
+      releaseProbe();
+
+      const [errA, errB] = await Promise.all([pA, pB]);
+      // Single-flight probed once, and each caller got a 503 naming ONLY its own sessionId.
+      expect(liveCalls).toBe(1);
+      expect(errA).toMatchObject({ status: 503, message: expect.stringContaining(sidA) as string });
+      expect((errA as Error).message).not.toContain(sidB);
+      expect(errB).toMatchObject({ status: 503, message: expect.stringContaining(sidB) as string });
+      expect((errB as Error).message).not.toContain(sidA);
+
+      // Now enable valid proofs and verify 401/409/421 invalidate proofCache (forcing a fresh probe).
+      prove = true;
+      for (const status of [401, 409, 421]) {
+        upstreamStatus = status;
+        const before = liveCalls;
+        const c1 = mkCtx(sidA);
+        await interceptor.intercept(c1.ctx, c1.next);
+        expect(c1.res.status).toHaveBeenCalledWith(status);
+        expect(liveCalls).toBe(before + 1);
+      }
+      // Next call after 421 must re-probe because proofCache was invalidated.
+      upstreamStatus = 200;
+      const beforeFinal = liveCalls;
+      const c2 = mkCtx(sidA);
+      await interceptor.intercept(c2.ctx, c2.next);
+      expect(liveCalls).toBe(beforeFinal + 1);
+    } finally {
+      peer.closeAllConnections();
+      await new Promise<void>(resolve => peer.close(() => resolve()));
+    }
+  });
 });

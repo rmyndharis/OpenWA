@@ -14,21 +14,49 @@ import { isReservedFallbackMarkerKey, isReservedTempFileKey } from './storage-lo
 
 /** Prefix for temporary tar-import staging directories under the configured temp root. */
 export const IMPORT_TMP_DIR_PREFIX = 'owa-tar-imp-';
+/** Prefix for temporary unsized tar-export staging directories under the configured temp root. */
+export const EXPORT_TMP_DIR_PREFIX = 'owa-tar-exp-';
 
 export interface CreateExportStreamOptions {
   tmpRoot?: string;
 }
 
-async function resolveTempRoot(tmpRoot?: string): Promise<string> {
+const READONLY_FS_CODES = new Set(['EROFS', 'EACCES', 'EPERM']);
+
+async function resolveTempRoot(tmpRoot?: string, logger?: LoggerService): Promise<string> {
   if (!tmpRoot) return os.tmpdir();
-  await fs.promises.mkdir(tmpRoot, { recursive: true, mode: 0o700 });
-  return tmpRoot;
+  try {
+    await fs.promises.mkdir(tmpRoot, { recursive: true, mode: 0o700 });
+    return tmpRoot;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null | undefined)?.code;
+    if (code && READONLY_FS_CODES.has(code)) {
+      logger?.warn('Storage transfer temp root is not writable; falling back to os.tmpdir()', {
+        tmpRoot,
+        code,
+      });
+      return os.tmpdir();
+    }
+    throw error;
+  }
 }
 
-function resolveTempRootSync(tmpRoot?: string): string {
+function resolveTempRootSync(tmpRoot?: string, logger?: LoggerService): string {
   if (!tmpRoot) return os.tmpdir();
-  fs.mkdirSync(tmpRoot, { recursive: true, mode: 0o700 });
-  return tmpRoot;
+  try {
+    fs.mkdirSync(tmpRoot, { recursive: true, mode: 0o700 });
+    return tmpRoot;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null | undefined)?.code;
+    if (code && READONLY_FS_CODES.has(code)) {
+      logger?.warn('Storage transfer temp root is not writable; falling back to os.tmpdir()', {
+        tmpRoot,
+        code,
+      });
+      return os.tmpdir();
+    }
+    throw error;
+  }
 }
 
 /** Per-entry buffer cap for an import (200 MiB — 4× the inbound media cap). Bounds a decompression bomb. */
@@ -207,8 +235,8 @@ function writeEntry(
   void (async () => {
     let spillDir: string | undefined;
     try {
-      const rootDir = await resolveTempRoot(tmpRoot);
-      spillDir = await fs.promises.mkdtemp(path.join(rootDir, 'owa-tar-exp-'));
+      const rootDir = await resolveTempRoot(tmpRoot, logger);
+      spillDir = await fs.promises.mkdtemp(path.join(rootDir, EXPORT_TMP_DIR_PREFIX));
       const spillFile = path.join(spillDir, 'entry.bin');
       await pipelinePromise(source, fs.createWriteStream(spillFile));
       if (output.destroyed) {
@@ -348,7 +376,7 @@ export async function importFromStream(
   let activeUpload: Promise<unknown> | null = null;
   let tmpDir: string;
   try {
-    tmpDir = fs.mkdtempSync(path.join(resolveTempRootSync(options?.tmpRoot), IMPORT_TMP_DIR_PREFIX));
+    tmpDir = fs.mkdtempSync(path.join(resolveTempRootSync(options?.tmpRoot, logger), IMPORT_TMP_DIR_PREFIX));
   } catch (error) {
     // Nothing reads the archive yet, so close it here, as `fail` does once the import runs. A file still opening reports
     // a failed open after the close, and an 'error' event nothing listens for would end the process.
@@ -604,8 +632,8 @@ export async function importFromStream(
 }
 
 /**
- * Remove orphaned `owa-tar-imp-*` staging directories left under `tmpRoot` after an abrupt process kill.
- * Leaves recent directories intact so an active import is never disturbed.
+ * Remove orphaned `owa-tar-imp-*` and `owa-tar-exp-*` staging directories left under `tmpRoot` after an abrupt process kill.
+ * Leaves recent directories intact so an active transfer is never disturbed.
  */
 export async function sweepStaleImportTempDirs(
   tmpRoot = os.tmpdir(),
@@ -621,7 +649,12 @@ export async function sweepStaleImportTempDirs(
   const cutoff = Date.now() - maxAgeMs;
   let removed = 0;
   for (const entry of entries) {
-    if (!entry.isDirectory() || !entry.name.startsWith(IMPORT_TMP_DIR_PREFIX)) continue;
+    if (
+      !entry.isDirectory() ||
+      (!entry.name.startsWith(IMPORT_TMP_DIR_PREFIX) && !entry.name.startsWith(EXPORT_TMP_DIR_PREFIX))
+    ) {
+      continue;
+    }
     const target = path.join(tmpRoot, entry.name);
     try {
       const stat = await fs.promises.lstat(target);

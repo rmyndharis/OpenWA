@@ -144,7 +144,7 @@ describe('PluginSearchProvider', () => {
     expect(res.total).toBe(500); // preserved — not overwritten to the page count (2)
   });
 
-  it('discards total when a scoped first-page response returns zero hits alongside total > 0', async () => {
+  it('discards total when a scoped response returns zero hits at any offset below total', async () => {
     const results: SearchResults = { hits: [], total: 42, tookMs: 2, provider: 'plugin:p' };
     const dispatchSearch = jest.fn().mockResolvedValue({ ok: true, results });
     const p = new PluginSearchProvider('p', 'P', fakeTransport({ dispatchSearch }), 1000);
@@ -152,8 +152,13 @@ describe('PluginSearchProvider', () => {
     const firstPage = await p.search({ q: 'hi', sessionIds: ['s1'], limit: 20, offset: 0 });
     expect(firstPage).toEqual({ hits: [], total: 0, tookMs: 2, provider: 'plugin:p' });
 
-    const laterPage = await p.search({ q: 'hi', sessionIds: ['s1'], limit: 20, offset: 500 });
-    expect(laterPage).toEqual({ hits: [], total: 42, tookMs: 2, provider: 'plugin:p' });
+    // Any 0 < offset < total with zero hits is equally anomalous (plugin returned foreign-session count).
+    const midPage = await p.search({ q: 'hi', sessionIds: ['s1'], limit: 20, offset: 1 });
+    expect(midPage).toEqual({ hits: [], total: 0, tookMs: 2, provider: 'plugin:p' });
+
+    // Beyond total (offset >= total) legitimately returns an empty page.
+    const pastEnd = await p.search({ q: 'hi', sessionIds: ['s1'], limit: 20, offset: 500 });
+    expect(pastEnd).toEqual({ hits: [], total: 42, tookMs: 2, provider: 'plugin:p' });
   });
 
   it('does not re-filter when sessionIds is unset (admin / unrestricted key)', async () => {

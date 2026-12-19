@@ -60,8 +60,9 @@ describe('WebhookOutboxService', () => {
 
     repo.update.mockRejectedValue(new Error('disk full'));
     await expect(service.close('wh-1', 'key_wh-1', 'dispatched', 'message.received')).resolves.toBeUndefined();
-    // countAttempt fails closed on DB error so disconnected/read-only replicas do not trigger parallel replays.
-    await expect(service.countAttempt('row-1', 0)).resolves.toBe(false);
+    // countAttempt propagates DB errors so WebhookReconcilerService fails closed, preserves its
+    // cursor, and triggers post-outage recovery grace instead of silently skipping rows.
+    await expect(service.countAttempt('row-1', 0)).rejects.toThrow('disk full');
   });
 
   it('retires the payload when recording an outcome, so a settled row stops carrying a message body', async () => {
@@ -175,11 +176,12 @@ describe('WebhookOutboxService', () => {
       await insertRow('00000000-0000-4000-8000-000000000001', 'never-attempted', null);
       await insertRow('00000000-0000-4000-8000-000000000002', 'cooled-down', '2026-01-10T00:00:00.000Z');
       await insertRow('00000000-0000-4000-8000-000000000003', 'in-cooldown', '2026-01-20T00:05:00.000Z');
-      await insertRow('00000000-0000-4000-8000-000000000004', 'at-boundary', '2026-01-20T00:00:00.000Z');
+      await insertRow('00000000-0000-4000-8000-000000000004', 'just-after-boundary', '2026-01-20T00:00:00.001Z');
+      await insertRow('00000000-0000-4000-8000-000000000005', 'at-boundary', '2026-01-20T00:00:00.000Z');
 
       const cutoff = new Date('2026-01-20T00:00:00.000Z');
       const stale = await outbox.findStale(cutoff, 20);
-      expect(stale.map(r => r.idempotencyKey)).toEqual(['never-attempted', 'cooled-down']);
+      expect(stale.map(r => r.idempotencyKey)).toEqual(['never-attempted', 'cooled-down', 'at-boundary']);
     } finally {
       await ds.destroy();
     }

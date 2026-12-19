@@ -11,7 +11,7 @@ export class AddOpenIntegrationDeliveryFailureUniqueIndex1793000000000 implement
 
   async up(queryRunner: QueryRunner): Promise<void> {
     if (!(await queryRunner.hasTable('integration_delivery_failures'))) return;
-    if (queryRunner.dataSource?.options?.type === 'postgres') {
+    if ((queryRunner.dataSource ?? queryRunner.connection)?.options?.type === 'postgres') {
       await queryRunner.query('SET LOCAL statement_timeout = 0');
     }
     const payloadOrder = (await queryRunner.hasColumn('integration_delivery_failures', 'payload'))
@@ -39,7 +39,7 @@ export class AddOpenIntegrationDeliveryFailureUniqueIndex1793000000000 implement
 
   async down(queryRunner: QueryRunner): Promise<void> {
     if (!(await queryRunner.hasTable('integration_delivery_failures'))) return;
-    if (queryRunner.dataSource?.options?.type === 'postgres') {
+    if ((queryRunner.dataSource ?? queryRunner.connection)?.options?.type === 'postgres') {
       await queryRunner.query('SET LOCAL statement_timeout = 0');
     }
     await dropIndexIfExists(queryRunner, 'UQ_integration_delivery_failures_open_delivery');

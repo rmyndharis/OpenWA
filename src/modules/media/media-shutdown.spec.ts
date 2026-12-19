@@ -100,7 +100,10 @@ describe('media conversion shutdown', () => {
 });
 
 describe('conversion process cancellation', () => {
-  afterEach(() => jest.restoreAllMocks());
+  afterEach(() => {
+    ffmpeg.resetFfmpegLimiters();
+    jest.restoreAllMocks();
+  });
 
   it('checks cancellation after input preparation and before spawning', async () => {
     const cancellation = new AbortController();
@@ -174,7 +177,21 @@ describe('conversion process cancellation', () => {
       spawned[0].emit('close', null);
       await expect(first).rejects.toBeInstanceOf(ffmpeg.FfmpegConversionError);
       expect(spawned).toHaveLength(1);
+
+      // Post-shutdown arrivals must stay sealed instead of lazily creating a fresh open limiter.
+      await expect(ffmpeg.runWithVideoStickerLimiter(() => Promise.resolve('should-not-run'))).rejects.toMatchObject({
+        message: 'ConcurrencyLimiter closed',
+      });
+      await expect(
+        ffmpeg.convertVideoToWebpSticker(Buffer.from('v3'), {
+          ffmpegPath: 'ffmpeg',
+          timeoutMs: 10_000,
+          maxOutputBytes: 1024,
+        }),
+      ).rejects.toMatchObject({ message: 'ConcurrencyLimiter closed' });
+      expect(spawned).toHaveLength(1);
     } finally {
+      ffmpeg.resetFfmpegLimiters();
       spawnMock.mockReset();
       killSpy.mockRestore();
       if (prevConc === undefined) delete process.env.MEDIA_CONVERSION_CONCURRENCY;

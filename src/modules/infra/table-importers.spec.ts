@@ -1,4 +1,8 @@
-import { TABLE_IMPORTERS, deduplicateArchivedWebhookFailures } from './table-importers';
+import {
+  TABLE_IMPORTERS,
+  deduplicateArchivedIntegrationFailures,
+  deduplicateArchivedWebhookFailures,
+} from './table-importers';
 
 /**
  * The sessions importer is the one restore path that writes a value later used to build an on-disk
@@ -347,5 +351,99 @@ describe('deduplicateArchivedWebhookFailures', () => {
     });
     const kept = deduplicateArchivedWebhookFailures([olderWithoutPayload, newerWithPayload] as never);
     expect(kept.map(r => r.id)).toEqual(['wf-2']);
+  });
+});
+
+describe('deduplicateArchivedIntegrationFailures', () => {
+  const row = (overrides: Record<string, unknown>) => ({
+    id: 'df-1',
+    direction: 'ingress',
+    pluginId: 'chatwoot',
+    instanceId: 'acct-1',
+    deliveryId: 'dlv-1',
+    attempts: 2,
+    lastError: 'timeout',
+    payload: '{"body":"hi"}',
+    redriven: false,
+    claimedAt: null,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    ...overrides,
+  });
+
+  it('keeps the preferred open unclaimed row matching 1793000000000 ranking (payload, attempts, UTC createdAt, id)', () => {
+    const noPayloadHighAttempts = row({
+      id: 'df-1',
+      payload: null,
+      attempts: 9,
+      createdAt: '2026-01-02T00:00:00.000Z',
+    });
+    const withPayloadLowerAttempts = row({
+      id: 'df-2',
+      payload: '{"ok":1}',
+      attempts: 1,
+      createdAt: '2026-01-01T00:00:00.000Z',
+    });
+    const withPayloadHigherAttemptsOlder = row({
+      id: 'df-3',
+      payload: '{"ok":2}',
+      attempts: 3,
+      createdAt: '2026-01-01T00:00:00.000Z',
+    });
+    const withPayloadHigherAttemptsNewer = row({
+      id: 'df-4',
+      payload: '{"ok":3}',
+      attempts: 3,
+      createdAt: '2026-01-01T01:00:00.000Z',
+    });
+    const kept = deduplicateArchivedIntegrationFailures([
+      noPayloadHighAttempts,
+      withPayloadLowerAttempts,
+      withPayloadHigherAttemptsOlder,
+      withPayloadHigherAttemptsNewer,
+    ] as never);
+    expect(kept.map(r => r.id)).toEqual(['df-4']);
+  });
+
+  it('preserves redriven rows, distinct claimed rows, null deliveryId rows, and deduplicates claimed+unclaimed collisions on the same key', () => {
+    const open = row({ id: 'df-open' });
+    const dupOpen = row({ id: 'df-open-dup', payload: null });
+    const redriven = row({ id: 'df-redriven', redriven: true });
+    const redrivenNum = row({ id: 'df-redriven-1', redriven: 1 });
+    // Importer resets claimedAt to NULL on restore, so an open claimed row colliding on the same
+    // (direction, pluginId, instanceId, deliveryId) must be collapsed with the open row, while one
+    // on a distinct deliveryId survives.
+    const claimedCollision = row({
+      id: 'df-claimed-collision',
+      claimedAt: '2026-01-01T00:05:00.000Z',
+      payload: null,
+    });
+    const claimedDistinct = row({
+      id: 'df-claimed-distinct',
+      deliveryId: 'dlv-claimed-2',
+      claimedAt: '2026-01-01T00:05:00.000Z',
+    });
+    const noDelivery = row({ id: 'df-null', deliveryId: null });
+    const noDelivery2 = row({ id: 'df-null-2', deliveryId: null });
+    const otherDir = row({ id: 'df-egress', direction: 'egress' });
+    const kept = deduplicateArchivedIntegrationFailures([
+      open,
+      dupOpen,
+      redriven,
+      redrivenNum,
+      claimedCollision,
+      claimedDistinct,
+      noDelivery,
+      noDelivery2,
+      otherDir,
+    ] as never);
+    expect(kept.map(r => r.id)).toEqual([
+      'df-open',
+      'df-redriven',
+      'df-redriven-1',
+      'df-claimed-distinct',
+      'df-null',
+      'df-null-2',
+      'df-egress',
+    ]);
   });
 });

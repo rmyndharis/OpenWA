@@ -1116,6 +1116,7 @@ export class SessionOwnershipService {
       },
     });
     if (!row?.pairedNodeId) return null;
+    if (row.pairedNodeUrl) row.pairedNodeUrl = normalizeNodeUrl(row.pairedNodeUrl);
     return row;
   }
 

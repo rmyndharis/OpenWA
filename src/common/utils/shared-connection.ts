@@ -108,6 +108,18 @@ export function sharedConnectionHeld(): Promise<void> | undefined {
   return closedHolds.size > 0 ? Promise.all(closedHolds).then(() => undefined) : undefined;
 }
 
+/**
+ * Authoritative open-transaction check for a shared-connection DataSource. Prefers the native
+ * better-sqlite3 `connection.inTransaction` boolean (which clears accurately even after a failed
+ * `BEGIN` leaves TypeORM's `runner.isTransactionActive` stuck `true`), falling back to
+ * `runner.isTransactionActive` when the underlying driver does not expose a boolean handle.
+ */
+export function isSharedTransactionOpen(dataSource: DataSource, runner?: QueryRunner): boolean {
+  const connection = sharedConnectionOf(dataSource);
+  if (typeof connection?.inTransaction === 'boolean') return connection.inTransaction;
+  return runner?.isTransactionActive ?? false;
+}
+
 const transactionOpen = (gate: Gate): boolean =>
   typeof gate.connection?.inTransaction === 'boolean' ? gate.connection.inTransaction : gate.runner.isTransactionActive;
 
@@ -147,8 +159,10 @@ export async function holdSharedConnection(
 function tryHold(dataSource: DataSource): SharedConnectionHold | undefined {
   const connection = sharedConnectionOf(dataSource);
   const runner = dataSource.createQueryRunner();
-  // A hold still letting callers through is waited out like a transaction.
-  if (gates.has(dataSource) || connection?.inTransaction !== false || runner.isTransactionActive) return undefined;
+  // A hold still letting callers through is waited out like a transaction. Rely on the driver's
+  // native `inTransaction` boolean rather than TypeORM's `runner.isTransactionActive` (which stays
+  // stuck `true` after a failed `BEGIN`), because this hold never calls `runner.startTransaction()`.
+  if (gates.has(dataSource) || connection?.inTransaction !== false) return undefined;
   const gate: Gate = {
     runner,
     connection,

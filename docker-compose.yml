@@ -510,7 +510,7 @@ services:
       # on an already-initialized volume (see the note in scripts/postgres-init-schema.sh).
       - ./scripts/postgres-init-schema.sh:/docker-entrypoint-initdb.d/01-create-schema.sh:ro
     healthcheck:
-      test: ['CMD-SHELL', 'pg_isready -U ${DATABASE_USERNAME:-${MAIN_DATABASE_USERNAME:-openwa}}']
+      test: ['CMD-SHELL', 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
       interval: 5s
       timeout: 3s
       retries: 5

@@ -12,6 +12,9 @@ export class ScopeSendIdempotencyKeyByApiKey1793200000000 implements MigrationIn
 
   public async up(queryRunner: QueryRunner): Promise<void> {
     if (!(await queryRunner.hasTable('send_idempotency_keys'))) return;
+    if ((queryRunner.dataSource ?? queryRunner.connection)?.options?.type === 'postgres') {
+      await queryRunner.query('SET LOCAL statement_timeout = 0');
+    }
     if (!(await queryRunner.hasColumn('send_idempotency_keys', 'apiKeyId'))) {
       await queryRunner.query(`ALTER TABLE "send_idempotency_keys" ADD COLUMN "apiKeyId" varchar NOT NULL DEFAULT ''`);
     }
@@ -24,6 +27,9 @@ export class ScopeSendIdempotencyKeyByApiKey1793200000000 implements MigrationIn
 
   public async down(queryRunner: QueryRunner): Promise<void> {
     if (!(await queryRunner.hasTable('send_idempotency_keys'))) return;
+    if ((queryRunner.dataSource ?? queryRunner.connection)?.options?.type === 'postgres') {
+      await queryRunner.query('SET LOCAL statement_timeout = 0');
+    }
     await dropIndexIfExists(queryRunner, 'UQ_send_idempotency_keys_session_apikey_key');
     // Collapse any cross-apiKeyId duplicates before restoring the 2-column unique index.
     await queryRunner.query(`DELETE FROM "send_idempotency_keys" WHERE "id" IN (

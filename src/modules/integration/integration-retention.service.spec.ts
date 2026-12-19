@@ -176,7 +176,7 @@ describe('IntegrationRetentionService.pruneOlderThan', () => {
   // Note: the "deletes only rows older than the window" case above is itself the bounded-delete proof —
   // an unbounded DELETE would have removed all rows (counts of 4/4), not just the aged subset.
 
-  it('invokes ConversationMappingService.cleanupDeletedTargets with the dedup olderThan cutoff', async () => {
+  it('invokes ConversationMappingService.cleanupDeletedTargets with the failures olderThan cutoff', async () => {
     const cleanupDeletedTargets = jest.fn<Promise<number>, [{ olderThan?: Date }]>().mockResolvedValue(2);
     const svc = new IntegrationRetentionService(
       ds.getRepository(IngressEvent),
@@ -193,9 +193,23 @@ describe('IntegrationRetentionService.pruneOlderThan', () => {
     expect(cleanupDeletedTargets).toHaveBeenCalledTimes(1);
     const [[arg]] = cleanupDeletedTargets.mock.calls;
     expect(arg.olderThan).toBeInstanceOf(Date);
-    const expectedMs = 7 * 24 * 60 * 60 * 1000;
+    const expectedMs = 10 * 24 * 60 * 60 * 1000;
     expect(arg.olderThan!.getTime()).toBeGreaterThanOrEqual(before - expectedMs - 60_000);
     expect(arg.olderThan!.getTime()).toBeLessThanOrEqual(after - expectedMs + 60_000);
+  });
+
+  it('skips ConversationMappingService.cleanupDeletedTargets after onModuleDestroy stops the service', async () => {
+    const cleanupDeletedTargets = jest.fn<Promise<number>, [{ olderThan?: Date }]>().mockResolvedValue(0);
+    const svc = new IntegrationRetentionService(
+      ds.getRepository(IngressEvent),
+      ds.getRepository(IntegrationDeliveryFailure),
+      { deadLetterAgedPending: jest.fn().mockResolvedValue(0) } as unknown as IngressReconcilerService,
+      { cleanupDeletedTargets } as unknown as ConversationMappingService,
+    );
+    await svc.onModuleDestroy();
+
+    await svc.pruneOlderThan(7, 10);
+    expect(cleanupDeletedTargets).not.toHaveBeenCalled();
   });
 
   it('catches and logs ConversationMappingService.cleanupDeletedTargets failures without failing pruneOlderThan', async () => {

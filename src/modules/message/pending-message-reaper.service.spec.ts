@@ -554,4 +554,19 @@ describe('PendingMessageReaperService PG DB clock', () => {
     const findArg = firstCall?.[0];
     expect(findArg.where.createdAt._value.toISOString()).toBe(new Date(dbNow.getTime() - 60_000).toISOString());
   });
+
+  it('normalizes naive PostgreSQL timestamp strings as UTC rather than host local time', async () => {
+    const query = jest.fn().mockResolvedValue([{ now: '2030-01-01 12:00:00.250' }]);
+    const find = jest.fn().mockResolvedValue([]);
+    const repo = {
+      find,
+      manager: { connection: { options: { type: 'postgres' } }, query },
+    } as unknown as Repository<Message>;
+    const svc = new PendingMessageReaperService(repo, { execute: jest.fn() } as unknown as HookManager);
+
+    await svc.sweep({ intervalMs: 600_000, graceMs: 60_000, batchSize: 10 });
+
+    const firstCall = (find.mock.calls as Array<[{ where: { createdAt: { _value: Date } } }]>)[0];
+    expect(firstCall?.[0].where.createdAt._value.toISOString()).toBe('2030-01-01T11:59:00.250Z');
+  });
 });

@@ -243,6 +243,9 @@ export class WsRestrictedPresenceTracker {
     this.invalidateCheckCache();
     if (this.localCheck) this.desiredLocal = this.localCheck();
     if (this.desiredLocal) {
+      // A brief Redis restart/failover can wipe the presence set while `this.registered` stayed true;
+      // resetting forces `registerLocal()` to publish an invalidation signal to clear peer negative caches.
+      this.registered = false;
       void this.scheduleSync(true);
     } else if (this.registered || this.dirty) {
       void this.scheduleSync(false);

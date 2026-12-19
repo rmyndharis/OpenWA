@@ -492,7 +492,7 @@ export class SendPacingService {
       else this.holds.set(sessionId, { dayStartMs: dayStart.getTime(), admissions: [admission] });
       let settled = false;
       return (mayHaveSent = false) => {
-        if (settled) return;
+        if (settled || admission.settledSent) return;
         settled = true;
         admission.unsettled = false;
         if (mayHaveSent) {
@@ -567,8 +567,10 @@ export class SendPacingService {
       for (let j = admissions.length - 1; j >= 0; j--) {
         suffixDominator[j] = maxDominator;
         const candidate = admissions[j];
-        const candidateSettled = candidate.settledSent || (!candidate.unsettled && candidate.until <= now);
-        if (candidateSettled && candidate.sentToday !== null) {
+        if (!candidate.settledSent && !candidate.unsettled && candidate.until <= now) {
+          candidate.settledSent = true;
+        }
+        if (candidate.settledSent && candidate.sentToday !== null) {
           maxDominator = Math.max(maxDominator, candidate.sentToday - j);
         }
       }

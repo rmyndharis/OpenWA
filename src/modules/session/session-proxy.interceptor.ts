@@ -334,7 +334,7 @@ function sanitizeNodeUrlForLog(rawUrl: string): string {
 export class SessionProxyInterceptor implements NestInterceptor {
   private readonly logger = createLogger('SessionProxyInterceptor');
   private readonly proofCache = new Map<string, number>();
-  private readonly proofInFlight = new Map<string, Promise<'verified' | 'fallback'>>();
+  private readonly proofInFlight = new Map<string, Promise<'verified' | 'fallback' | 'unverified'>>();
 
   constructor(
     private readonly reflector: Reflector,
@@ -728,7 +728,10 @@ export class SessionProxyInterceptor implements NestInterceptor {
         signal: abort.signal,
         redirect: 'manual',
       });
-      if (proxySecret && upstream.status >= 500) {
+      if (
+        proxySecret &&
+        (upstream.status >= 500 || upstream.status === 401 || upstream.status === 409 || upstream.status === 421)
+      ) {
         this.invalidateNodeProof(ownerNodeId, ownerNodeUrl, proxySecret);
       }
       if (options.fallbackIfNotDispatched && upstream.status === 421) {
@@ -903,10 +906,16 @@ export class SessionProxyInterceptor implements NestInterceptor {
 
     const existingProbe = this.proofInFlight.get(cacheKey);
     if (existingProbe) {
-      return existingProbe;
+      const outcome = await existingProbe;
+      if (outcome === 'unverified') {
+        throw new ServiceUnavailableException(
+          `Session ${sessionId} could not verify node '${ownerNodeId}'; nothing was done; retry once every node runs this release with the same SESSION_PROXY_SECRET`,
+        );
+      }
+      return outcome;
     }
 
-    const probePromise = (async (): Promise<'verified' | 'fallback'> => {
+    const probePromise = (async (): Promise<'verified' | 'fallback' | 'unverified'> => {
       const configuredTimeout = this.configService?.get<number>('session.proxyTimeoutMs', 60_000) ?? 60_000;
       const timeoutMs = Math.min(configuredTimeout, NODE_PROOF_TIMEOUT_MS, MAX_TIMER_MS);
       const challenge = randomBytes(32).toString('hex');
@@ -945,15 +954,12 @@ export class SessionProxyInterceptor implements NestInterceptor {
               ownerNodeUrl: sanitizeNodeUrlForLog(normalizedUrl),
             },
           );
-          throw new ServiceUnavailableException(
-            `Session ${sessionId} could not verify node '${ownerNodeId}'; nothing was done; retry once every node runs this release with the same SESSION_PROXY_SECRET`,
-          );
+          return 'unverified';
         }
         this.cacheNodeProof(cacheKey);
         return 'verified';
       } catch (error) {
         this.proofCache.delete(cacheKey);
-        if (error instanceof ServiceUnavailableException) throw error;
         const failure = (error ?? {}) as { name?: unknown; code?: unknown; cause?: { code?: unknown } };
         const code =
           typeof failure.cause?.code === 'string'
@@ -982,22 +988,27 @@ export class SessionProxyInterceptor implements NestInterceptor {
             cause: code,
           },
         );
-        throw new ServiceUnavailableException(
-          `Session ${sessionId} could not verify node '${ownerNodeId}'; nothing was done; retry once every node runs this release with the same SESSION_PROXY_SECRET`,
-        );
+        return 'unverified';
       } finally {
         clearTimeout(timer);
       }
     })();
 
     this.proofInFlight.set(cacheKey, probePromise);
+    let outcome: 'verified' | 'fallback' | 'unverified';
     try {
-      return await probePromise;
+      outcome = await probePromise;
     } finally {
       if (this.proofInFlight.get(cacheKey) === probePromise) {
         this.proofInFlight.delete(cacheKey);
       }
     }
+    if (outcome === 'unverified') {
+      throw new ServiceUnavailableException(
+        `Session ${sessionId} could not verify node '${ownerNodeId}'; nothing was done; retry once every node runs this release with the same SESSION_PROXY_SECRET`,
+      );
+    }
+    return outcome;
   }
 
   private resolveProxySecret(): string | undefined {

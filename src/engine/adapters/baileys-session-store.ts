@@ -76,8 +76,6 @@ const ownWriteKey = (field: string, jid: string): string => `${field}:${jid}`;
 
 /** How many of the latest writes of one field of one chat keep their start time. */
 const OWN_WRITES_KEPT = 8;
-/** Minimum interval before re-persisting an unchanged (lid, phone, isReported) mapping in the hot path. */
-const LID_RECHECK_INTERVAL_MS = 5 * 60_000;
 
 /**
  * A first-sync update as the account's state: without its condition, a function the chat record must not keep, and a
@@ -610,8 +608,8 @@ export class BaileysSessionStore {
    * with the state from before both.
    */
   private readonly reportedStates: LruMap<string, ReportedState>;
-  /** Recent (lid -> { phone, isReported, at }) writes persisted to lidStore, deduplicated within LID_RECHECK_INTERVAL_MS. */
-  private readonly persistedLidWrites: LruMap<string, { phone: string; isReported: boolean; at: number }>;
+  /** In-flight (lid -> { phone, isReported }) writes to lidStore, coalescing concurrent burst duplicates without stale TTL suppression. */
+  private readonly inFlightLidWrites = new Map<string, { phone: string; isReported: boolean }>();
   /** When WhatsApp linked this device, epoch ms (see {@link setLinkedAt}). */
   private linkedAt?: number;
 
@@ -662,7 +660,6 @@ export class BaileysSessionStore {
     this.readEchoes = new LruMap(maxEntries);
     this.ownWrites = new LruMap(maxEntries);
     this.reportedStates = new LruMap(maxEntries);
-    this.persistedLidWrites = new LruMap(maxEntries);
   }
 
   upsertContacts(records: Partial<BaileysContact>[] = []): void {
@@ -2319,44 +2316,26 @@ export class BaileysSessionStore {
     return lid && pn && parseWaId(pn).kind === 'user' ? { lid, pn } : {};
   }
 
-  /** Clear the per-session LID persistence deduplication cache (e.g. on socket disconnect/reset). */
-  clearPersistedLidCache(): void {
-    this.persistedLidWrites.clear();
-  }
-
   /** Write a learned lid->phone pair through to the persistent table (bare digits, fire-and-forget). */
   private persistLidMapping(lidJid: string, pnJid: string, isReported: boolean): void {
     if (!this.lidStore) return;
     const lid = userPart(lidJid);
     const phone = userPart(pnJid);
-    const now = Date.now();
-    const cached = this.persistedLidWrites.get(lid);
-    if (
-      cached &&
-      cached.phone === phone &&
-      (cached.isReported === isReported || (cached.isReported && !isReported)) &&
-      now - cached.at < LID_RECHECK_INTERVAL_MS
-    ) {
+    const active = this.inFlightLidWrites.get(lid);
+    if (active && active.phone === phone && active.isReported === isReported) {
       return;
     }
-    const entry = { phone, isReported, at: now };
-    this.persistedLidWrites.set(lid, entry);
+    const entry = { phone, isReported };
     const pending = isReported
       ? this.lidStore.remember(lid, phone, this.sessionId)
       : this.lidStore.rememberIfUnknown?.(lid, phone, this.sessionId);
-    if (pending) {
-      void Promise.resolve(pending).then(
-        ok => {
-          if (ok === false && this.persistedLidWrites.get(lid) === entry) {
-            this.persistedLidWrites.delete(lid);
-          }
-        },
-        () => {
-          if (this.persistedLidWrites.get(lid) === entry) {
-            this.persistedLidWrites.delete(lid);
-          }
-        },
-      );
+    if (pending && typeof (pending as PromiseLike<unknown>).then === 'function') {
+      this.inFlightLidWrites.set(lid, entry);
+      void Promise.resolve(pending).finally(() => {
+        if (this.inFlightLidWrites.get(lid) === entry) {
+          this.inFlightLidWrites.delete(lid);
+        }
+      });
     }
   }
 
@@ -2849,7 +2828,7 @@ export class BaileysSessionStore {
   /** Forget every note: the socket that held the replays is gone, and its event buffer with them. */
   dropReadEchoes(): void {
     this.readEchoes.clear();
-    this.persistedLidWrites.clear();
+    this.inFlightLidWrites.clear();
   }
 
   /**
@@ -3267,7 +3246,6 @@ export class BaileysSessionStore {
     // The deletions kept for a chat's state a late collection brings are those of the account this link synced.
     if (at !== this.linkedAt) {
       this.bygoneDeletions.clear();
-      this.persistedLidWrites.clear();
     }
     this.linkedAt = at;
   }

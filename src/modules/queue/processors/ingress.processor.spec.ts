@@ -1341,4 +1341,44 @@ describe('IngressProcessor dead letter beside other writes on one SQLite connect
       await ds.destroy();
     }
   });
+
+  it('treats unique-violation on concurrent DLQ insert as already dead-lettered and retires the event without requeuing', async () => {
+    const uniqueErr = Object.assign(new Error('duplicate key value violates unique constraint'), { code: '23505' });
+    const failures = {
+      save: jest.fn().mockRejectedValue(uniqueErr),
+      count: jest.fn().mockResolvedValue(0),
+    };
+    const events = { update: jest.fn().mockResolvedValue({ affected: 1 }) };
+    const queue = {
+      waitUntilReady: jest.fn().mockResolvedValue(undefined),
+      add: jest.fn().mockResolvedValue(undefined),
+      remove: jest.fn().mockResolvedValue(1),
+    };
+    const proc = new IngressProcessor(
+      {
+        isRestorePending: () => false,
+        dispatchWebhookForInstance: jest.fn().mockRejectedValue(new Error('boom')),
+      } as never,
+      failures as never,
+      { execute: jest.fn().mockResolvedValue({ continue: true }) } as never,
+      queue as never,
+      events as never,
+    );
+
+    await expect(
+      proc.process(job({ id: 'ing-race-1', name: 'ingress', attemptsMade: 2, opts: { attempts: 3 } })),
+    ).rejects.toThrow('boom');
+
+    expect(failures.save).toHaveBeenCalledTimes(1);
+    expect(queue.add).not.toHaveBeenCalled();
+    expect(events.update).toHaveBeenCalledWith(
+      {
+        pluginId: 'chatwoot',
+        instanceId: 'acct1',
+        providerDeliveryId: 'd1',
+        dispatchState: In(['pending', 'dispatched']),
+      },
+      { dispatchState: 'failed', payload: null },
+    );
+  });
 });

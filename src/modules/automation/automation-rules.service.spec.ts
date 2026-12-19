@@ -1109,5 +1109,34 @@ describe('AutomationRulesService', () => {
       await wired.evaluateInbound('sessA', inbound({ id: 'm1' }));
       expect(sends).toHaveLength(1);
     });
+
+    it('re-checks cooldown after awaiting handover lookup so concurrent burst messages send only one autoreply', async () => {
+      let releaseHandover!: () => void;
+      const handoverGate = new Promise<void>(resolve => {
+        releaseHandover = resolve;
+      });
+      const findHandoverForChat = jest.fn(async () => {
+        await handoverGate;
+        return null;
+      });
+      const wired = new AutomationRulesService(
+        ds.getRepository(AutomationRule),
+        ds.getRepository(Session),
+        { get: () => ({ sendText: (s: string, d: { chatId: string; text: string }) => sendImpl(s, d) }) } as never,
+        undefined,
+        undefined,
+        undefined,
+        { findHandoverForChat } as never,
+      );
+      await wired.create('sessA', { name: 'greet', replyText: 'hello', cooldownSeconds: 60 });
+
+      const first = wired.evaluateInbound('sessA', inbound({ id: 'm-burst-1' }));
+      const second = wired.evaluateInbound('sessA', inbound({ id: 'm-burst-2' }));
+      await new Promise<void>(resolve => setImmediate(resolve));
+      releaseHandover();
+      await Promise.all([first, second]);
+
+      expect(sends).toHaveLength(1);
+    });
   });
 });

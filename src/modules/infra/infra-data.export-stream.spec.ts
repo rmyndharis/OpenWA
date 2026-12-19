@@ -907,4 +907,37 @@ describe('InfraDataController.exportData and a reader that stops', () => {
       else process.env.EXPORT_INLINE_MEDIA_BUDGET_BYTES = prev;
     }
   });
+
+  it('closes PostgreSQL cursors when scan().return() is called before the first next()', async () => {
+    const queries: string[] = [];
+    const runner = {
+      connect: jest.fn().mockResolvedValue(undefined),
+      startTransaction: jest.fn().mockResolvedValue(undefined),
+      commitTransaction: jest.fn().mockResolvedValue(undefined),
+      rollbackTransaction: jest.fn().mockResolvedValue(undefined),
+      query: jest.fn((sql: string) => {
+        queries.push(sql);
+        return Promise.resolve([]);
+      }),
+      release: jest.fn().mockResolvedValue(undefined),
+    };
+    const fakePg = {
+      options: { type: 'postgres' },
+      createQueryRunner: () => runner,
+    } as unknown as DataSource;
+
+    const snapshot = await exportSnapshot.openExportSnapshot(fakePg);
+    try {
+      const scan = await snapshot.scan('SELECT * FROM messages', 100);
+      await scan.return(undefined);
+      // Calling return() twice is idempotent and issues CLOSE exactly once.
+      await scan.return(undefined);
+    } finally {
+      await snapshot.close(true);
+    }
+
+    expect(queries.filter(q => q.startsWith('DECLARE infra_export_cursor_'))).toHaveLength(1);
+    expect(queries.filter(q => q.startsWith('CLOSE infra_export_cursor_'))).toHaveLength(1);
+    expect(queries.filter(q => q.startsWith('FETCH '))).toHaveLength(0);
+  });
 });

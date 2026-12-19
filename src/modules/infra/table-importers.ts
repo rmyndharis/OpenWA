@@ -113,6 +113,43 @@ export function isRedactedPluginSecret(secret: unknown): boolean {
   return trimmed.length === 0 || trimmed === SECRET_SENTINEL;
 }
 
+/** Apply the open-delivery partial unique index's keeper order to archives created before that index existed (or carrying a claimed + unclaimed pair). */
+export function deduplicateArchivedIntegrationFailures(
+  rows: IntegrationDeliveryFailureRow[],
+): IntegrationDeliveryFailureRow[] {
+  const owners = new Map<string, IntegrationDeliveryFailureRow>();
+  const identity = (row: IntegrationDeliveryFailureRow): string =>
+    JSON.stringify([row.direction, row.pluginId, row.instanceId, row.deliveryId]);
+  const timestamp = (value: string): number =>
+    new Date(
+      /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$/.test(value) ? `${value.replace(' ', 'T')}Z` : value,
+    ).getTime();
+  const isRedriven = (value: unknown): boolean => value === true || value === 1;
+  // Malformed archive rows must still reach the normal all-or-nothing restore checks.
+  const eligible = (row: IntegrationDeliveryFailureRow): boolean =>
+    !isRedriven(row.redriven) &&
+    row.deliveryId != null &&
+    [row.id, row.direction, row.pluginId, row.instanceId, row.attempts, row.lastError, row.createdAt].every(
+      value => value != null,
+    );
+  for (const row of rows) {
+    if (!eligible(row)) continue;
+    const key = identity(row);
+    const previous = owners.get(key);
+    if (!previous) {
+      owners.set(key, row);
+      continue;
+    }
+    const rank =
+      Number(row.payload == null) - Number(previous.payload == null) ||
+      previous.attempts - row.attempts ||
+      timestamp(previous.createdAt) - timestamp(row.createdAt) ||
+      (row.id === previous.id ? 0 : row.id < previous.id ? -1 : 1);
+    if (rank < 0) owners.set(key, row);
+  }
+  return rows.filter(row => !eligible(row) || owners.get(identity(row)) === row);
+}
+
 /** Apply the terminal index's keeper order to archives created before that index existed. */
 export function deduplicateArchivedWebhookFailures(rows: WebhookDeliveryFailureRow[]): WebhookDeliveryFailureRow[] {
   const owners = new Map<string, WebhookDeliveryFailureRow>();

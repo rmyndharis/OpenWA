@@ -817,4 +817,43 @@ describe('SendPacingService dominated-prefix pruning', () => {
     expect(refusal).toBeInstanceOf(HttpException);
     expect((refusal as HttpException).getStatus()).toBe(429);
   });
+
+  it('does not allow a late settle(false) to release an expired dominator that was already promoted', async () => {
+    const messageRepository = {
+      count: jest.fn(() => Promise.resolve(0)),
+    };
+    const sessionRepository = {
+      findOne: jest.fn(() => Promise.resolve({ id: 's1', createdAt: new Date('2026-06-01T00:00:00.000Z') })),
+    };
+    const configService = {
+      get: (key: string) =>
+        key === 'sendPacing'
+          ? {
+              enabled: true,
+              warmupSchedule: [2],
+              coldSchedule: [],
+              breakerThreshold: 5,
+              breakerCooldownMs: 300_000,
+            }
+          : undefined,
+    };
+    const service = new SendPacingService(
+      messageRepository as never,
+      sessionRepository as never,
+      configService as never,
+    );
+
+    // Admission #1 holds a settle handle (untilSettled: false) that expires after 10s.
+    const settleFirst = await service.assertSendAllowed('s1', 'known@c.us');
+    jest.advanceTimersByTime(11_000);
+
+    // Admission #2 settles as sent; pruning promotes #1 (expired) as settled before dropping it.
+    const settleSecond = await service.assertSendAllowed('s1', 'known@c.us', { whilePreparing: true });
+    settleSecond?.(true);
+
+    // Calling settleFirst(false) late must be a no-op and must not splice an unrelated hold.
+    settleFirst?.(false);
+    const holds = (service as unknown as { holds: Map<string, { admissions: unknown[] }> }).holds;
+    expect(holds.get('s1')?.admissions.length ?? 0).toBe(1);
+  });
 });

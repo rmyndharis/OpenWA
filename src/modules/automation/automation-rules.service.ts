@@ -361,6 +361,9 @@ export class AutomationRulesService {
       if (this.inCooldown(sessionId, rule, cooldownChatId)) return;
       if (await this.isChatHandedOver(sessionId, chatId)) return;
       if (token.invalidated) return;
+      // Re-check cooldown after awaiting handover lookup so concurrent burst messages cannot
+      // both pass inCooldown() while the first lookup is in flight and send duplicate auto-replies.
+      if (this.inCooldown(sessionId, rule, cooldownChatId)) return;
       // Enter the cooldown BEFORE the send: a burst of matching messages must collapse to one reply
       // even while the first send is still in flight.
       this.enterCooldown(sessionId, rule, cooldownChatId);

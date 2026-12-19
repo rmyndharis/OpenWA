@@ -1287,7 +1287,7 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
       payload: Not(IsNull()),
       createdAt: LessThan(olderThan),
       // Skip rows already attempted within the cooldown window so parallel replicas do not burn maxAttempts together.
-      lastAttemptAt: Raw(alias => `(${alias} IS NULL OR ${alias} < :cooldownCutoff)`, { cooldownCutoff }),
+      lastAttemptAt: Raw(alias => `(${alias} IS NULL OR ${alias} <= :cooldownCutoff)`, { cooldownCutoff }),
     };
     const stale = afterId
       ? {
@@ -1377,9 +1377,9 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
   /**
    * Count one replay attempt against the row's budget.
    *
-   * Returns false when the row is no longer pending (settled after the batch read) or when the
-   * database update fails: failing closed prevents read-only or disconnected replicas from
-   * firing parallel redeliveries.
+   * Returns false when the row is no longer pending (settled after the batch read) and rethrows on
+   * database failure so the reconciler fails closed (no parallel redelivery on disconnected or
+   * read-only replicas), preserves its cursor, and enters post-outage recovery hold once healthy.
    */
   async countAttempt(id: string, attempts: number): Promise<boolean> {
     try {
@@ -1390,7 +1390,7 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
       return (result.affected ?? 0) > 0;
     } catch (error) {
       this.logger.warn(`Could not count a replay attempt: ${String(error)}`);
-      return false;
+      throw error;
     }
   }
 }

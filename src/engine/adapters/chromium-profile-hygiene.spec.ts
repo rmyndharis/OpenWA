@@ -251,4 +251,29 @@ describe('removeStaleSingletonFiles: a removal that does not return', () => {
       answerAtOnce = prevAnswer;
     }
   });
+
+  it('matches unquoted --user-data-dir paths containing spaces', async () => {
+    const dataPath = path.join(os.tmpdir(), 'openwa data with spaces');
+    const matchingProfile = path.resolve(dataPath, 'session-spaced');
+    const otherProfile = path.resolve(os.tmpdir(), 'other dir with spaces', 'session-spaced');
+    const prevAnswer = answerAtOnce;
+    answerAtOnce = [
+      `4201 /usr/bin/chromium --headless --user-data-dir=${matchingProfile} --no-sandbox`,
+      `4202 /usr/bin/chromium --headless --user-data-dir=${otherProfile} --no-sandbox`,
+    ].join('\n');
+    try {
+      const killed: number[] = [];
+      jest.spyOn(process, 'kill').mockImplementation((pid: number) => {
+        killed.push(pid);
+        return true;
+      });
+      const logger = { debug: jest.fn(), log: jest.fn() };
+
+      await killOrphanedChromiumProcesses('spaced', logger, 1000, dataPath);
+
+      expect(killed).toEqual([4201]);
+    } finally {
+      answerAtOnce = prevAnswer;
+    }
+  });
 });

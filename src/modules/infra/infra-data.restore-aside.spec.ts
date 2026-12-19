@@ -610,6 +610,42 @@ describe.each<SqliteJournalMode>(['WAL', 'DELETE'])('a SQLite file restore (%s j
     expect(await ds.getRepository(Message).count()).toBe(1);
     await expectReleased();
   });
+
+  it('releases stopped orphans inside the hold BEFORE releasing queued callers when a restore rolls back', async () => {
+    const order: string[] = [];
+    const customSessions = {
+      ...sessionsService,
+      getActiveSessionIds: () => ['s-before'],
+      stopOrphanEngines: jest.fn().mockResolvedValue({ stopped: ['s-before'], notRunning: [], failed: [] }),
+      releaseStoppedOrphans: jest.fn().mockImplementation(async () => {
+        await ds.query('SELECT 1');
+        order.push('release-orphans');
+      }),
+    };
+    const svc = new InfraDataService(config as never, ds, undefined, customSessions as never);
+    // Corrupt last message row to force rollback after the hold is acquired and work has started.
+    const badTables = {
+      ...archive,
+      messages: [...(archive.messages ?? []), { id: 'bad', sessionId: 's1' } as never],
+    };
+    let heldCaller!: Promise<unknown>;
+    atRestoreStatement(ds, /^INSERT INTO "?messages/i, () => {
+      heldCaller = ds
+        .getRepository(Session)
+        .count()
+        .then(() => {
+          order.push('held-caller');
+        });
+    });
+
+    const result = await svc.importData({ tables: badTables, stopOrphans: true });
+    await heldCaller;
+
+    expect(result.imported).toBe(false);
+    expect(customSessions.releaseStoppedOrphans).toHaveBeenCalledWith(['s-before']);
+    expect(order).toEqual(['release-orphans', 'held-caller']);
+    await expectReleased();
+  });
 });
 
 describe('a restore into a database the second connection cannot reach', () => {

@@ -450,6 +450,7 @@ export class BaileysEvents {
       skipMediaDownload?: boolean;
       ticket?: InboundTicket;
       yieldSlot?: <R>(fn: () => Promise<R>) => Promise<R>;
+      isFenced?: () => boolean;
     },
   ): Promise<IncomingMessage> {
     return this.media.mapMessage(msg, contentType, opts);
@@ -682,6 +683,7 @@ export class BaileysEvents {
         skipMediaDownload: opts.skipMedia || ownStatusPost,
         ticket: opts.ticket,
         yieldSlot: opts.yieldSlot,
+        isFenced: () => opts.generation !== this.guard.getStoredWriteGeneration(),
       });
       if (opts.generation !== this.guard.getStoredWriteGeneration()) return;
       // Stored before it is announced: a message deleted for everyone or edited while it was being

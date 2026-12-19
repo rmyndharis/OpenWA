@@ -471,5 +471,73 @@ describe('ConversationMappingService', () => {
       expect(cleaned).toBe(2);
       expect(await service.get(baseKey)).not.toBeNull();
     });
+
+    it('cleanupDeletedTargets queries sessions and plugin_instances tables directly when explicit lists are omitted', async () => {
+      await ds.query(`CREATE TABLE IF NOT EXISTS "sessions" ("id" varchar PRIMARY KEY)`);
+      await ds.query(`INSERT INTO "sessions" ("id") VALUES ('sess-live')`);
+      await ds.query(
+        `INSERT INTO "plugin_instances" ("id", "pluginId", "instanceId", "secret", "enabled")
+         VALUES ('chatwoot:inst-live', 'chatwoot', 'inst-live', 'sec', 1)`,
+      );
+
+      // 1) Live session + live plugin_instance (even when old) -> MUST be preserved.
+      await service.upsert(
+        { sessionId: 'sess-live', chatId: '1@c.us', pluginId: 'chatwoot', instanceId: 'inst-live' },
+        'conv-live',
+      );
+      // 2) Deleted session + live instance (aged) -> MUST be pruned.
+      await service.upsert(
+        { sessionId: 'sess-deleted', chatId: '2@c.us', pluginId: 'chatwoot', instanceId: 'inst-live' },
+        'conv-dead-sess',
+      );
+      // 3) Live session + deleted instance (aged) -> MUST be pruned.
+      await service.upsert(
+        { sessionId: 'sess-live', chatId: '3@c.us', pluginId: 'chatwoot', instanceId: 'inst-deleted' },
+        'conv-dead-inst',
+      );
+      // 4) Deleted session + fresh updatedAt newer than cutoff -> MUST be preserved for re-pair window.
+      await service.upsert(
+        { sessionId: 'sess-deleted-recent', chatId: '4@c.us', pluginId: 'chatwoot', instanceId: 'inst-live' },
+        'conv-recent-dead',
+      );
+
+      const oldIso = new Date('2025-01-01T00:00:00.000Z').toISOString();
+      await ds.query(
+        `UPDATE "conversation_mappings" SET "updatedAt" = ? WHERE "providerConversationId" IN ('conv-live', 'conv-dead-sess', 'conv-dead-inst')`,
+        [oldIso],
+      );
+
+      const deleted = await service.cleanupDeletedTargets({
+        olderThan: new Date('2026-01-01T00:00:00.000Z'),
+      });
+      expect(deleted).toBe(2);
+      expect(
+        await service.get({ sessionId: 'sess-live', chatId: '1@c.us', pluginId: 'chatwoot', instanceId: 'inst-live' }),
+      ).not.toBeNull();
+      expect(
+        await service.get({
+          sessionId: 'sess-deleted',
+          chatId: '2@c.us',
+          pluginId: 'chatwoot',
+          instanceId: 'inst-live',
+        }),
+      ).toBeNull();
+      expect(
+        await service.get({
+          sessionId: 'sess-live',
+          chatId: '3@c.us',
+          pluginId: 'chatwoot',
+          instanceId: 'inst-deleted',
+        }),
+      ).toBeNull();
+      expect(
+        await service.get({
+          sessionId: 'sess-deleted-recent',
+          chatId: '4@c.us',
+          pluginId: 'chatwoot',
+          instanceId: 'inst-live',
+        }),
+      ).not.toBeNull();
+    });
   });
 });

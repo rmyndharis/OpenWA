@@ -1610,7 +1610,7 @@ describe('SessionOwnershipService', () => {
       const linked = await seed({
         phone: '628111',
         pairedNodeId: 'pod-a',
-        pairedNodeUrl: 'http://pod-a:2785',
+        pairedNodeUrl: 'HTTP://POD-A:2785///',
       });
       const owner = service('pod-b');
 
@@ -1618,7 +1618,7 @@ describe('SessionOwnershipService', () => {
       await expect(owner.findPairedNode(linked.id)).resolves.toMatchObject({
         id: linked.id,
         pairedNodeId: 'pod-a',
-        pairedNodeUrl: 'http://pod-a:2785',
+        pairedNodeUrl: 'http://pod-a:2785/',
       });
     });
 

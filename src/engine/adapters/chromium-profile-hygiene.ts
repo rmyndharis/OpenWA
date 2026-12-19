@@ -36,8 +36,9 @@ const HYGIENE_DEADLINE_MS = 5_000;
  * logs at debug, so the sweep can never block an engine start.
  */
 function extractUserDataDir(args: string): string | undefined {
-  const match = /(?:^|\s)--user-data-dir=(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(args);
-  return match ? (match[1] ?? match[2] ?? match[3]) : undefined;
+  const match = /(?:^|\s)--user-data-dir=(?:"([^"]+)"|'([^']+)'|(.+?)(?=\s--|\s*$))/.exec(args);
+  const raw = match ? (match[1] ?? match[2] ?? match[3]?.trim()) : undefined;
+  return raw || undefined;
 }
 
 export async function killOrphanedChromiumProcesses(

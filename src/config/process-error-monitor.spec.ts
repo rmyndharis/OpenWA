@@ -178,6 +178,25 @@ describe('registerUnhandledRejectionHandler', () => {
     expect(() => handler(new Error('boom'))).not.toThrow();
     expect(() => handler(new Error('Execution context was destroyed'))).not.toThrow();
   });
+
+  it('still increments unhandled rejection metrics and logs safely when an Error getter throws', () => {
+    const { handler, errors } = register();
+    const poisoned = new Error('boom');
+    Object.defineProperty(poisoned, 'message', {
+      get() {
+        throw new Error('poisoned message getter');
+      },
+    });
+    Object.defineProperty(poisoned, 'stack', {
+      get() {
+        throw new Error('poisoned stack getter');
+      },
+    });
+    const before = getUnhandledRejections();
+    expect(() => handler(poisoned)).not.toThrow();
+    expect(getUnhandledRejections().other).toBe(before.other + 1);
+    expect(errors).toHaveLength(1);
+  });
 });
 
 describe('ignoreLostOutput', () => {

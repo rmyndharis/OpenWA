@@ -11,6 +11,7 @@ import {
   DEFAULT_IMPORT_MAX_BYTES,
   DEFAULT_IMPORT_MAX_ENTRIES,
   DEFAULT_IMPORT_MAX_TOTAL_BYTES,
+  EXPORT_TMP_DIR_PREFIX,
   ExportFileSource,
   IMPORT_TMP_DIR_PREFIX,
   importFromStream,
@@ -1092,6 +1093,55 @@ describe('importFromStream directory entries', () => {
       expect(fs.readdirSync(tmpRoot)).toEqual([]);
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('sweeps both stale import and export staging directories in sweepStaleImportTempDirs', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'owa-sweep-both-'));
+    try {
+      const impDir = fs.mkdtempSync(path.join(root, IMPORT_TMP_DIR_PREFIX));
+      const expDir = fs.mkdtempSync(path.join(root, EXPORT_TMP_DIR_PREFIX));
+      const freshImpDir = fs.mkdtempSync(path.join(root, IMPORT_TMP_DIR_PREFIX));
+      const keepDir = fs.mkdtempSync(path.join(root, 'unrelated-'));
+      const past = new Date(Date.now() - 10_000);
+      fs.utimesSync(impDir, past, past);
+      fs.utimesSync(expDir, past, past);
+      fs.utimesSync(keepDir, past, past);
+      const removed = await sweepStaleImportTempDirs(root, 1_000, makeLogger() as never);
+      expect(removed).toBe(2);
+      expect(fs.existsSync(impDir)).toBe(false);
+      expect(fs.existsSync(expDir)).toBe(false);
+      expect(fs.existsSync(freshImpDir)).toBe(true);
+      expect(fs.existsSync(keepDir)).toBe(true);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('falls back to os.tmpdir() when tmpRoot mkdir fails with EROFS or EACCES', async () => {
+    const realFs = jest.requireActual<typeof import('fs')>('fs');
+    const origMkdir = realFs.promises.mkdir.bind(realFs.promises);
+    const mkdirSpy = jest.spyOn(realFs.promises, 'mkdir').mockImplementation(((
+      target: fs.PathLike,
+      options?: fs.MakeDirectoryOptions,
+    ) => {
+      if (String(target) === '/readonly-volume/tmp') {
+        return Promise.reject(Object.assign(new Error('EROFS: read-only file system'), { code: 'EROFS' }));
+      }
+      return origMkdir(target, options);
+    }) as typeof fs.promises.mkdir);
+    try {
+      const stream = await createExportStream(
+        () => Promise.resolve(['nested/no-size.bin']),
+        () => Promise.resolve({ stream: Readable.from([Buffer.from('payload')]) }),
+        makeLogger() as never,
+        { tmpRoot: '/readonly-volume/tmp' },
+      );
+      const chunks: Buffer[] = [];
+      for await (const chunk of stream) chunks.push(chunk as Buffer);
+      expect(Buffer.concat(chunks).length).toBeGreaterThan(0);
+    } finally {
+      mkdirSpy.mockRestore();
     }
   });
 });

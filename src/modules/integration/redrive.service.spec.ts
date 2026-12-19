@@ -1001,5 +1001,30 @@ describe('RedriveService', () => {
       expect(ingressEnqueue.enqueue).not.toHaveBeenCalled();
       expect(repo.update).toHaveBeenLastCalledWith({ id: 'f-guard' }, { redriven: true, claimedAt: null });
     });
+
+    it('retires duplicate row and restores held event when putBack hits a unique-constraint collision', async () => {
+      const uniqueErr = Object.assign(new Error('UNIQUE constraint failed'), { code: 'SQLITE_CONSTRAINT_UNIQUE' });
+      const enqueueErr = new Error('redis unreachable');
+      setRows([makeRow()]);
+      (ingressEnqueue.enqueue as jest.Mock).mockRejectedValueOnce(enqueueErr);
+      (repo.update as jest.Mock)
+        .mockResolvedValueOnce({ affected: 1 }) // claim
+        .mockRejectedValueOnce(uniqueErr) // putBack claimedAt: null hits UQ_integration_delivery_failures_open_delivery
+        .mockResolvedValueOnce({ affected: 1 }); // retire duplicate with redriven: true, claimedAt: null
+
+      await expect(makeSvc().redriveInstance('p', 'i', null)).rejects.toBe(enqueueErr);
+
+      expect(repo.update).toHaveBeenNthCalledWith(3, { id: 'f-guard' }, { redriven: true, claimedAt: null });
+      expect(events.update).toHaveBeenLastCalledWith(
+        {
+          pluginId: 'p',
+          instanceId: 'i',
+          providerDeliveryId: 'd-guard',
+          dispatchState: 'dispatched',
+          payload: Not(IsNull()),
+        },
+        { dispatchState: 'pending' },
+      );
+    });
   });
 });

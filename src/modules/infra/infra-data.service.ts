@@ -20,6 +20,7 @@ import { closeSessionWrites } from '../../common/utils/session-write-scope';
 import {
   awaitNoOpenTransaction,
   holdSharedConnection,
+  isSharedTransactionOpen,
   SHARED_CONNECTION_DIALECTS,
   type SharedConnectionHold,
 } from '../../common/utils/shared-connection';
@@ -50,7 +51,12 @@ import { cutRunsByBytes } from '../../common/utils/batched-prune';
 import { DateUtils } from 'typeorm/util/DateUtils';
 import type { MigrationTables, PluginInstanceRow, TableCounts } from './migration-tables.types';
 import { EXPORT_TABLES, EXPORT_TABLE_EXCLUSIONS, type AnyExportTable, type ExportReadContext } from './export-tables';
-import { TABLE_IMPORTERS, deduplicateArchivedWebhookFailures, isRedactedPluginSecret } from './table-importers';
+import {
+  TABLE_IMPORTERS,
+  deduplicateArchivedIntegrationFailures,
+  deduplicateArchivedWebhookFailures,
+  isRedactedPluginSecret,
+} from './table-importers';
 import { openExportSnapshot, sweepExportSnapshotCopies, type ExportSnapshot } from './export-snapshot';
 
 /**
@@ -1433,6 +1439,43 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
     let hold: SharedConnectionHold | undefined;
     // What runs on the shared connection after the restore goes ahead of the callers it held.
     const asOwner = <T>(work: () => Promise<T>): Promise<T> => (hold ? hold.asOwner(work) : work());
+    let uncommittedCleaned = false;
+    const cleanupUncommitted = async (): Promise<void> => {
+      if (uncommittedCleaned || committed) return;
+      uncommittedCleaned = true;
+      const orphansToRelease = [...stoppedOrphanEngines, ...failedOrphanEngines, ...cancelledOrphanEngines];
+      if (
+        foreignTransaction &&
+        (retired.length > 0 || orphansToRelease.length > 0) &&
+        !(await awaitNoOpenTransaction(this.dataDataSource))
+      ) {
+        this.logger.warn('Failing the unfinished batches of a refused import inside another open transaction', {
+          action: 'infra_import_foreign_transaction_open',
+          sessionIds: retired.map(({ id }) => id),
+        });
+      }
+      for (const { id } of retired) {
+        await failUnfinishedSessionBatches(this.dataDataSource, id).catch((error: unknown) =>
+          this.logger.warn(
+            `Could not fail the unfinished batches of session ${id} after an import that did not commit`,
+            {
+              sessionId: id,
+              action: 'infra_import_batch_fail_failed',
+              error: error instanceof Error ? error.message : String(error),
+            },
+          ),
+        );
+      }
+      if (orphansToRelease.length > 0) {
+        await this.sessionService?.releaseStoppedOrphans?.(orphansToRelease).catch((error: unknown) =>
+          this.logger.warn('Could not release ownership for orphan sessions stopped before a rolled-back import', {
+            sessionIds: orphansToRelease,
+            action: 'infra_import_orphan_release_failed',
+            error: error instanceof Error ? error.message : String(error),
+          }),
+        );
+      }
+    };
 
     // Everything from here is wrapped so the token cannot outlive this request. It is not enough to
     // release it in the transaction's own finally: createQueryRunner/connect/startTransaction sit
@@ -1490,7 +1533,10 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
           ...engineStateAfterRefusal,
         });
       const refuseNestedTransaction = (): void => {
-        if (sharedRunner.isTransactionActive) throw nestedTransaction();
+        const active = restoresAside
+          ? isSharedTransactionOpen(this.dataDataSource, sharedRunner)
+          : sharedRunner.isTransactionActive;
+        if (active) throw nestedTransaction();
       };
       try {
         refuseNestedTransaction();
@@ -1527,6 +1573,10 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
         await queryRunner.startTransaction();
       } catch (error) {
         await queryRunner.release().catch(() => undefined);
+        await closeRestoreSource();
+        if (hold) {
+          await asOwner(cleanupUncommitted);
+        }
         await endRestore();
         throw error;
       }
@@ -1754,7 +1804,9 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
             const rows =
               importer.key === 'webhookDeliveryFailures'
                 ? deduplicateArchivedWebhookFailures(data.tables.webhookDeliveryFailures ?? [])
-                : data.tables[importer.key];
+                : importer.key === 'integrationDeliveryFailures'
+                  ? deduplicateArchivedIntegrationFailures(data.tables.integrationDeliveryFailures ?? [])
+                  : data.tables[importer.key];
             if (!rows?.length) continue;
             const dateColumns = datetimeColumns?.get(importer.key) ?? [];
             for (const archivedRow of rows) {
@@ -2002,6 +2054,12 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
           await this.chatStateStore?.reload();
         });
       } finally {
+        // On a rolled-back or failed restore, run batch failure + orphan release under the active
+        // hold BEFORE releasing queued callers so those writes never nest into another transaction.
+        if (!committed && hold) {
+          await closeRestoreSource();
+          await asOwner(cleanupUncommitted);
+        }
         // Release hold, restoring promise, and sanitization strictly BEFORE resyncAfterImport() so
         // resyncAfterImport -> awaitAllPendingSanitizations cannot deadlock with sanitizeForBaseRedirect -> awaitNoOpenTransaction.
         await endRestore();
@@ -2058,42 +2116,9 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
       // the close stays stopped, so its row is failed before the release, as a failed delete does. Their
       // engines are gone, so the batch could not have sent anyway. Not inside a transaction another caller
       // opened on the shared connection while the writes drained: the fail would roll back with it.
-      await asOwner(async () => {
-        const orphansToRelease = committed
-          ? []
-          : [...stoppedOrphanEngines, ...failedOrphanEngines, ...cancelledOrphanEngines];
-        if (
-          foreignTransaction &&
-          (retired.length > 0 || orphansToRelease.length > 0) &&
-          !(await awaitNoOpenTransaction(this.dataDataSource))
-        ) {
-          this.logger.warn('Failing the unfinished batches of a refused import inside another open transaction', {
-            action: 'infra_import_foreign_transaction_open',
-            sessionIds: retired.map(({ id }) => id),
-          });
-        }
-        for (const { id } of committed ? [] : retired) {
-          await failUnfinishedSessionBatches(this.dataDataSource, id).catch((error: unknown) =>
-            this.logger.warn(
-              `Could not fail the unfinished batches of session ${id} after an import that did not commit`,
-              {
-                sessionId: id,
-                action: 'infra_import_batch_fail_failed',
-                error: error instanceof Error ? error.message : String(error),
-              },
-            ),
-          );
-        }
-        if (orphansToRelease.length > 0) {
-          await this.sessionService?.releaseStoppedOrphans?.(orphansToRelease).catch((error: unknown) =>
-            this.logger.warn('Could not release ownership for orphan sessions stopped before a rolled-back import', {
-              sessionIds: orphansToRelease,
-              action: 'infra_import_orphan_release_failed',
-              error: error instanceof Error ? error.message : String(error),
-            }),
-          );
-        }
-      });
+      if (!committed && !uncommittedCleaned) {
+        await asOwner(cleanupUncommitted);
+      }
       for (const { writes } of retired) writes.release();
       // Its own finally, so a throwing release() cannot strand the token either.
       resumeLossDetection?.();

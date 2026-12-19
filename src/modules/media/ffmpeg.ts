@@ -211,25 +211,37 @@ const DEFAULT_VIDEO_STICKER_MAX_OUTPUT_BYTES = 50 * 1024 * 1024;
 
 let videoStickerLimiter: ConcurrencyLimiter | undefined;
 let videoStickerLimiterConcurrency: number | undefined;
-const activeLimiters = new Set<{ close(): void }>();
+let limitersSealed = false;
+const activeLimiters = new Set<{ close(): void; reset?: () => void }>();
 const inVideoStickerGate = new AsyncLocalStorage<ConcurrencyLimiter>();
 
 /** Register a module-scoped limiter so shutdown closes parked work before running ffmpeg children are killed. */
-export function registerFfmpegLimiter(limiter: { close(): void }): () => void {
+export function registerFfmpegLimiter(limiter: { close(): void; reset?: () => void }): () => void {
   activeLimiters.add(limiter);
   return () => {
     activeLimiters.delete(limiter);
   };
 }
 
-/** Close all tracked ffmpeg limiters (rejecting parked tasks) and reset the shared sticker limiter slot. */
+/** Close all tracked ffmpeg limiters (rejecting parked and future tasks during shutdown). */
 export function closeFfmpegLimiters(): void {
+  limitersSealed = true;
   for (const limiter of [...activeLimiters]) {
     limiter.close();
   }
-  activeLimiters.clear();
-  videoStickerLimiter = undefined;
-  videoStickerLimiterConcurrency = undefined;
+  if (videoStickerLimiter) {
+    activeLimiters.delete(videoStickerLimiter);
+    videoStickerLimiter = undefined;
+    videoStickerLimiterConcurrency = undefined;
+  }
+}
+
+/** Re-open module-scoped ffmpeg limiters on a fresh module boot (or between tests in the same process). */
+export function resetFfmpegLimiters(): void {
+  limitersSealed = false;
+  for (const limiter of [...activeLimiters]) {
+    limiter.reset?.();
+  }
 }
 
 function getVideoStickerLimiter(): ConcurrencyLimiter {
@@ -264,6 +276,9 @@ export function runWithVideoStickerLimiter<T>(
   task: () => Promise<T>,
   options: { limiter?: ConcurrencyLimiter } = {},
 ): Promise<T> {
+  if (!options.limiter && limitersSealed) {
+    return Promise.reject(new Error('ConcurrencyLimiter closed'));
+  }
   const limiter = options.limiter ?? getVideoStickerLimiter();
   if (inVideoStickerGate.getStore() === limiter) {
     return task();
@@ -277,6 +292,9 @@ export function runWithVideoStickerLimiter<T>(
  * and isolated inside an `openwa-convert-*` temp directory removed in `finally`.
  */
 export function convertVideoToWebpSticker(input: Buffer, options: VideoStickerConvertOptions = {}): Promise<Buffer> {
+  if (!options.limiter && limitersSealed) {
+    return Promise.reject(new Error('ConcurrencyLimiter closed'));
+  }
   const limiter = options.limiter ?? getVideoStickerLimiter();
   const runOptions: FfmpegRunOptions = {
     ffmpegPath: options.ffmpegPath ?? (process.env.FFMPEG_PATH?.trim() || 'ffmpeg'),

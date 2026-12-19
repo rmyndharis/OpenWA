@@ -59,10 +59,6 @@ export function toStatusResult(msg: Message | undefined): StatusResult {
   };
 }
 
-/**
- * What a status post answers 409 when WhatsApp Web reloaded its page while the post was running. The post may have
- * been published, so unlike the reload refusal of a request that posted nothing, it does not say to post it again.
- */
 /** Default aggregate decoded media byte budget per collectStatuses() call (50 MiB). */
 const DEFAULT_STATUS_COLLECT_MEDIA_BUDGET_BYTES = 50 * 1024 * 1024;
 
@@ -73,6 +69,10 @@ export function statusCollectMediaBudgetBytes(): number {
   );
 }
 
+/**
+ * What a status post answers 409 when WhatsApp Web reloaded its page while the post was running. The post may have
+ * been published, so unlike the reload refusal of a request that posted nothing, it does not say to post it again.
+ */
 export const PAGE_RELOADED_DURING_STATUS_POST =
   'WhatsApp Web reloaded its page while the status was being posted, and it may or may not have been posted. ' +
   'Check your status before posting it again.';

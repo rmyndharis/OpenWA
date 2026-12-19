@@ -159,6 +159,7 @@ export class BaileysInboundMedia {
       skipMediaDownload?: boolean;
       ticket?: InboundTicket;
       yieldSlot?: <R>(fn: () => Promise<R>) => Promise<R>;
+      isFenced?: () => boolean;
     },
   ): Promise<IncomingMessage> {
     const b = await this.host.loadLib();
@@ -379,7 +380,7 @@ export class BaileysInboundMedia {
     content: NonNullable<WAMessage['message']>,
     b: typeof BaileysLib,
     skipMediaDownload: boolean,
-    room?: { ticket?: InboundTicket; yieldSlot?: <R>(fn: () => Promise<R>) => Promise<R> },
+    room?: { ticket?: InboundTicket; yieldSlot?: <R>(fn: () => Promise<R>) => Promise<R>; isFenced?: () => boolean },
   ): Promise<IncomingMessage['media']> {
     if (!isBaileysMediaType(contentType)) {
       return undefined;
@@ -479,6 +480,9 @@ export class BaileysInboundMedia {
       // present, matching the skip/pre-gate/abort exits above. The declared size is the honest number
       // here: the download never completed, so no measured size exists.
       const closed = err instanceof Error && err.message.startsWith('ConcurrencyLimiter closed');
+      if (closed && room?.isFenced?.()) {
+        return { mimetype, filename, omitted: true, sizeBytes: declared };
+      }
       this.host.logger.warn(
         closed
           ? 'Inbound media limiter closed during teardown; emitting the omitted marker'

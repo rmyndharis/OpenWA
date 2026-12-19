@@ -358,6 +358,11 @@ describe('BuiltInFtsProvider (sqlite)', () => {
     // A key stored with an empty session list is unrestricted: it searches every session and keeps its score.
     const everySession = await provider.search({ q: 'hello', sessionIds: [] });
     expect(everySession.hits.map(hit => typeof hit.score)).toEqual(['number', 'number']);
+
+    // An unrestricted caller filtering by ?sessionId=s1 (callerScoped: false) keeps its score.
+    const unrestrictedSessionFilter = await provider.search({ q: 'hello', sessionIds: ['s1'], callerScoped: false });
+    expect(unrestrictedSessionFilter.hits.map(hit => hit.sessionId)).toEqual(['s1']);
+    expect(typeof unrestrictedSessionFilter.hits[0].score).toBe('number');
   });
 
   it.each([0, 1])('returns no hits or count for an empty compiled chat scope at offset %s', async offset => {

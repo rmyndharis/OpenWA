@@ -127,7 +127,7 @@ export class ConversationMappingService implements PluginConversationMappingPort
    * Remove stale mappings whose session or plugin instance no longer exists. When `activeSessionIds`
    * or `activeInstances` are provided, prunes rows outside those live sets (optionally gated by
    * `olderThan` to preserve recent mappings during session re-pair windows). Without explicit sets,
-   * queries the `sessions` and `integration_instances` tables when available.
+   * queries the `sessions` and `plugin_instances` tables when available.
    */
   async cleanupDeletedTargets(
     options: {
@@ -138,65 +138,77 @@ export class ConversationMappingService implements PluginConversationMappingPort
   ): Promise<number> {
     let deleted = 0;
     const ageFilter = options.olderThan ? { updatedAt: LessThan(options.olderThan) } : {};
+    const CHUNK_SIZE = 500;
+    const needsDbCheck =
+      (options.activeSessionIds === undefined || options.activeInstances === undefined) &&
+      Boolean(this.repo.manager?.connection);
+    const runner = needsDbCheck ? this.repo.manager.connection.createQueryRunner() : undefined;
 
-    if (options.activeSessionIds !== undefined) {
-      const ids = [...options.activeSessionIds];
-      const result =
-        ids.length > 0
-          ? await this.repo.delete({ ...ageFilter, sessionId: Not(In(ids)) })
-          : await this.repo.delete({ ...ageFilter });
-      deleted += result.affected ?? 0;
-    } else if (this.repo.manager?.connection) {
-      const runner = this.repo.manager.connection.createQueryRunner();
-      try {
-        if (await runner.hasTable('sessions')) {
-          const qb = this.repo
-            .createQueryBuilder()
-            .delete()
-            .from(ConversationMapping)
-            .where('"sessionId" NOT IN (SELECT "id" FROM "sessions")');
-          if (options.olderThan) {
-            qb.andWhere('"updatedAt" < :olderThan', { olderThan: options.olderThan });
-          }
-          const result = await qb.execute();
+    try {
+      if (options.activeSessionIds !== undefined) {
+        const ids = [...options.activeSessionIds];
+        if (ids.length === 0) {
+          const result = await this.repo.delete({ ...ageFilter });
           deleted += result.affected ?? 0;
+        } else if (ids.length <= CHUNK_SIZE) {
+          const result = await this.repo.delete({ ...ageFilter, sessionId: Not(In(ids)) });
+          deleted += result.affected ?? 0;
+        } else {
+          const liveSessions = new Set(ids);
+          const candidates = await this.repo.find({
+            where: ageFilter,
+            select: { id: true, sessionId: true },
+          });
+          const staleIds = candidates.filter(row => !liveSessions.has(row.sessionId)).map(row => row.id);
+          for (let i = 0; i < staleIds.length; i += CHUNK_SIZE) {
+            const result = await this.repo.delete({ id: In(staleIds.slice(i, i + CHUNK_SIZE)) });
+            deleted += result.affected ?? 0;
+          }
         }
-      } finally {
-        await runner.release();
-      }
-    }
-
-    if (options.activeInstances !== undefined) {
-      const liveSet = new Set(options.activeInstances.map(i => `${i.pluginId}\0${i.instanceId}`));
-      const candidates = await this.repo.find({
-        where: options.olderThan ? { updatedAt: LessThan(options.olderThan) } : {},
-        select: { id: true, pluginId: true, instanceId: true },
-      });
-      const staleIds = candidates.filter(row => !liveSet.has(`${row.pluginId}\0${row.instanceId}`)).map(row => row.id);
-      if (staleIds.length > 0) {
-        const result = await this.repo.delete({ id: In(staleIds) });
+      } else if (runner && (await runner.hasTable('sessions'))) {
+        const qb = this.repo
+          .createQueryBuilder()
+          .delete()
+          .from(ConversationMapping)
+          .where(
+            'NOT EXISTS (SELECT 1 FROM "sessions" s WHERE CAST(s."id" AS TEXT) = "conversation_mappings"."sessionId")',
+          );
+        if (options.olderThan) {
+          qb.andWhere('"updatedAt" < :olderThan', { olderThan: options.olderThan });
+        }
+        const result = await qb.execute();
         deleted += result.affected ?? 0;
       }
-    } else if (this.repo.manager?.connection) {
-      const runner = this.repo.manager.connection.createQueryRunner();
-      try {
-        if (await runner.hasTable('integration_instances')) {
-          const qb = this.repo
-            .createQueryBuilder()
-            .delete()
-            .from(ConversationMapping)
-            .where(
-              'NOT EXISTS (SELECT 1 FROM "integration_instances" ii WHERE ii."pluginId" = "conversation_mappings"."pluginId" AND ii."id" = "conversation_mappings"."instanceId")',
-            );
-          if (options.olderThan) {
-            qb.andWhere('"updatedAt" < :olderThan', { olderThan: options.olderThan });
-          }
-          const result = await qb.execute();
+
+      if (options.activeInstances !== undefined) {
+        const liveSet = new Set(options.activeInstances.map(i => `${i.pluginId}\0${i.instanceId}`));
+        const candidates = await this.repo.find({
+          where: options.olderThan ? { updatedAt: LessThan(options.olderThan) } : {},
+          select: { id: true, pluginId: true, instanceId: true },
+        });
+        const staleIds = candidates
+          .filter(row => !liveSet.has(`${row.pluginId}\0${row.instanceId}`))
+          .map(row => row.id);
+        for (let i = 0; i < staleIds.length; i += CHUNK_SIZE) {
+          const result = await this.repo.delete({ id: In(staleIds.slice(i, i + CHUNK_SIZE)) });
           deleted += result.affected ?? 0;
         }
-      } finally {
-        await runner.release();
+      } else if (runner && (await runner.hasTable('plugin_instances'))) {
+        const qb = this.repo
+          .createQueryBuilder()
+          .delete()
+          .from(ConversationMapping)
+          .where(
+            'NOT EXISTS (SELECT 1 FROM "plugin_instances" ii WHERE ii."pluginId" = "conversation_mappings"."pluginId" AND ii."instanceId" = "conversation_mappings"."instanceId")',
+          );
+        if (options.olderThan) {
+          qb.andWhere('"updatedAt" < :olderThan', { olderThan: options.olderThan });
+        }
+        const result = await qb.execute();
+        deleted += result.affected ?? 0;
       }
+    } finally {
+      await runner?.release();
     }
 
     return deleted;

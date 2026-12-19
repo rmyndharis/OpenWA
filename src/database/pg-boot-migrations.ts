@@ -4,6 +4,7 @@ import { createLogger } from '../common/services/logger.service';
 import { markConnectFailures } from '../common/utils/db-errors';
 import { assertDataConnectionUtc, postgresUtcExtra } from './postgres-utc';
 import { ScopeTerminalWebhookFailureIndexByEvent1792800000000 } from './migrations/1792800000000-ScopeTerminalWebhookFailureIndexByEvent';
+import { AddOpenIntegrationDeliveryFailureUniqueIndex1793000000000 } from './migrations/1793000000000-AddOpenIntegrationDeliveryFailureUniqueIndex';
 import { repairSqliteMessageFts } from './sqlite-message-fts';
 
 const logger = createLogger('PgBootMigrations');
@@ -81,6 +82,9 @@ export async function createBootDataSource(
       try {
         if (await runner.hasTable('webhook_delivery_failures')) {
           await new ScopeTerminalWebhookFailureIndexByEvent1792800000000().up(runner);
+        }
+        if (await runner.hasTable('integration_delivery_failures')) {
+          await new AddOpenIntegrationDeliveryFailureUniqueIndex1793000000000().up(runner);
         }
       } finally {
         await runner.release();
@@ -170,7 +174,7 @@ export async function createLockedPostgresDataSource(
     driver?.master?.on?.('acquire', onAcquire);
     driver?.master?.on?.('release', onRelease);
     const lockClient = createLockClient(lockClientConfig(options), () => {
-      if (!holding) return;
+      if (!holding || lockLost) return;
       lockLost = true;
       const pids = collectMigratorPids(driver, activePids);
       if (pids.length === 0) {
@@ -271,6 +275,7 @@ async function cancelMigratorBackends(
       clearTimeout(timer);
       timer = undefined;
     });
+  let timedOut = false;
   try {
     await timed(
       (async () => {
@@ -282,9 +287,28 @@ async function cancelMigratorBackends(
       })(),
     );
   } catch (error) {
+    timedOut = true;
     logger.warn(`Could not cancel boot migration backend(s) on lock loss: ${String(error)}`);
   } finally {
-    await control.end().catch(() => undefined);
+    const stream = (control as { connection?: { stream?: { destroy?: () => void } } }).connection?.stream;
+    if (timedOut) {
+      stream?.destroy?.();
+    }
+    let endTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        control.end().catch(() => undefined),
+        new Promise<void>(resolve => {
+          endTimer = setTimeout(() => {
+            stream?.destroy?.();
+            resolve();
+          }, 1_000);
+          endTimer.unref?.();
+        }),
+      ]);
+    } finally {
+      clearTimeout(endTimer);
+    }
   }
 }
 

@@ -199,7 +199,13 @@ export function withSendIdempotency(
       if (!store) throw new NotImplementedException('Idempotent sends are not available on this server.');
       const { body } = await runIdempotentSend(
         store,
-        { sessionId: rest.sessionId, key: idempotencyKey, route: `mcp:${tool.name}`, body: rest },
+        {
+          sessionId: rest.sessionId,
+          apiKeyId: apiKey?.id ?? '',
+          key: idempotencyKey,
+          route: `mcp:${tool.name}`,
+          body: rest,
+        },
         () => tool.handler(rest as never, apiKey, chatScope, signal),
       );
       return body;

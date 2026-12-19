@@ -787,4 +787,31 @@ describe('WsRestrictedPresenceTracker', () => {
       delete proto.duplicate;
     }
   });
+
+  it('resets registered flag and republishes invalidation when Redis reconnects while local restricted sockets are active', async () => {
+    const { client, mocks } = createFakeRedis();
+    const publish = jest.fn().mockResolvedValue(1);
+    client.publish = publish;
+
+    const tracker = new WsRestrictedPresenceTracker(client, {
+      nodeId: 'node-reconn',
+      cacheTtlMs: 2_000,
+      hasLocalRestricted: () => true,
+    });
+    try {
+      await tracker.syncLocal(true);
+      expect(publish).toHaveBeenCalledTimes(1);
+
+      // Simulate Redis restart/reconnect while the restricted socket is still connected locally:
+      // handleRedisReady must clear `registered` so re-registration publishes invalidation again.
+      tracker.handleRedisReady();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      await new Promise<void>(resolve => setImmediate(resolve));
+
+      expect(mocks.set).toHaveBeenCalledTimes(2);
+      expect(publish).toHaveBeenCalledTimes(2);
+    } finally {
+      await tracker.destroy();
+    }
+  });
 });

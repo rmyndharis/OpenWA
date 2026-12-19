@@ -124,7 +124,13 @@ export class PendingMessageReaperService implements OnModuleInit, OnModuleDestro
       const rows = await this.messages.manager.query<Array<{ now?: unknown }>>(`SELECT ${PG_NOW_UTC} AS now`);
       const raw = rows[0]?.now;
       if (raw instanceof Date && !Number.isNaN(raw.getTime())) return raw;
-      if (typeof raw === 'string' || typeof raw === 'number') {
+      if (typeof raw === 'string') {
+        const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$/.test(raw)
+          ? `${raw.replace(' ', 'T')}Z`
+          : raw;
+        const parsed = new Date(normalized);
+        if (!Number.isNaN(parsed.getTime())) return parsed;
+      } else if (typeof raw === 'number') {
         const parsed = new Date(raw);
         if (!Number.isNaN(parsed.getTime())) return parsed;
       }

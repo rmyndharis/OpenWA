@@ -12,6 +12,7 @@ import { INGRESS_SHUTDOWN_WAIT_MS, REDRIVE_CLAIM_EXPIRY_MS } from './integration
 import { createLogger } from '../../common/services/logger.service';
 import { DateTransformer } from '../../common/transformers/date.transformer';
 import { markAfterEffect } from '../../common/filters/database-unavailable.filter';
+import { isUniqueViolation } from '../../common/utils/db-errors';
 import { isAllSessionsScope } from '../../core/plugins/plugin-activation';
 
 const REDRIVE_BATCH_SIZE = 100;
@@ -392,12 +393,18 @@ export class RedriveService implements OnModuleDestroy {
           : { claimedAt: null, attempts: Math.max(0, row.attempts ?? 0) + 1, lastError: failure },
       );
     } catch (error) {
-      this.logger.error(
-        'A redrive that did not go out could not be put back; a redrive takes it again five minutes after it was taken',
-        error instanceof Error ? error.message : String(error),
-        { id: row.id, deliveryId: row.deliveryId, action: 'ingress_redrive_put_back_failed' },
-      );
-      throw markAfterEffect(error);
+      if (isUniqueViolation(error)) {
+        // Another open unclaimed DLQ row already covers this delivery; retire the duplicate claimed row
+        // so it does not stay stuck with a stale claimedAt and re-trigger every five minutes.
+        await this.repo.update({ id: row.id }, { redriven: true, claimedAt: null }).catch(() => undefined);
+      } else {
+        this.logger.error(
+          'A redrive that did not go out could not be put back; a redrive takes it again five minutes after it was taken',
+          error instanceof Error ? error.message : String(error),
+          { id: row.id, deliveryId: row.deliveryId, action: 'ingress_redrive_put_back_failed' },
+        );
+        throw markAfterEffect(error);
+      }
     }
     if (heldEvent) await this.restoreEvent(row);
   }

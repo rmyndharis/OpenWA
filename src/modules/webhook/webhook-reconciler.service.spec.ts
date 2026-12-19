@@ -734,4 +734,76 @@ describe('WebhookReconcilerService', () => {
     expect(stats.replayed).toBe(1);
     expect(stats.skipped).toBe(1);
   });
+
+  it('restores cursor and engages outage recovery grace when countAttempt throws a DB error', async () => {
+    const t1 = new Date('2026-01-01T00:00:01.000Z');
+    const t2 = new Date('2026-01-01T00:00:02.000Z');
+    const row1 = { ...row({ id: 'ob-1', idempotencyKey: 'k1', attempts: 0 }), createdAt: t1 };
+    const row2 = { ...row({ id: 'ob-2', idempotencyKey: 'k2', attempts: 0 }), createdAt: t2 };
+    const webhooks = {
+      findOne: jest.fn().mockResolvedValue({
+        id: 'wh-1',
+        sessionId: 'sess-1',
+        active: true,
+        events: ['*'],
+        url: 'https://example.com/hook',
+      }),
+    };
+    const outbox = {
+      findStale: jest
+        .fn()
+        .mockResolvedValueOnce([row1, row2])
+        .mockResolvedValueOnce([row1, row2])
+        .mockResolvedValueOnce([row1, row2]),
+      close: jest.fn().mockResolvedValue(undefined),
+      countAttempt: jest.fn().mockRejectedValueOnce(new Error('SQLITE_BUSY')).mockResolvedValue(true),
+    };
+    const delivery = {
+      isQueueJobPending: jest.fn().mockResolvedValue(false),
+      hasQueueJobCompleted: jest.fn().mockResolvedValue(false),
+      isLocallyPending: jest.fn().mockReturnValue(false),
+      isMessageHeld: jest.fn().mockReturnValue(false),
+      redeliver: jest.fn().mockResolvedValue('delivered'),
+      recordReplayExhaustion: jest.fn().mockResolvedValue(true),
+    };
+    const svc = new WebhookReconcilerService(
+      webhooks as never,
+      outbox as never,
+      delivery as never,
+      new ConfigService(),
+    );
+
+    const t0 = new Date('2026-01-01T01:00:00.000Z');
+    // First sweep hits DB error during countAttempt: rethrows, does not replay, and restores cursor.
+    await expect(svc.sweep({ ...OPTS, batchSize: 2 }, t0)).rejects.toThrow('SQLITE_BUSY');
+    expect(delivery.redeliver).not.toHaveBeenCalled();
+
+    // Next sweep verifies DB answers from restored cursor (undefined) and engages post-outage grace hold.
+    const tRecover = new Date(t0.getTime() + 1_000);
+    const held = await svc.sweep({ ...OPTS, batchSize: 2 }, tRecover);
+    expect(held.replayed).toBe(0);
+    expect(outbox.findStale).toHaveBeenNthCalledWith(
+      2,
+      expect.any(Date),
+      2,
+      undefined,
+      expect.any(Function),
+      expect.any(Function),
+    );
+    expect(delivery.redeliver).not.toHaveBeenCalled();
+
+    // Once the recovery grace elapses, sweep replays both rows from the restored cursor.
+    const tAfterHold = new Date(tRecover.getTime() + OPTS.graceMs);
+    const resumed = await svc.sweep({ ...OPTS, batchSize: 2 }, tAfterHold);
+    expect(resumed.replayed).toBe(2);
+    expect(outbox.findStale).toHaveBeenNthCalledWith(
+      3,
+      expect.any(Date),
+      2,
+      undefined,
+      expect.any(Function),
+      expect.any(Function),
+    );
+    expect(delivery.redeliver).toHaveBeenCalledTimes(2);
+  });
 });

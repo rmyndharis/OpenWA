@@ -1860,7 +1860,7 @@ describe('DockerService service-label lookup and call timeouts', () => {
 
       const dataSpec = getSpec('postgres');
       expect(dataSpec?.env).toEqual(['POSTGRES_USER=alice', 'POSTGRES_PASSWORD=pw1', 'POSTGRES_DB=custom_db']);
-      expect(dataSpec?.healthcheck?.test).toEqual(['CMD-SHELL', 'pg_isready -U alice']);
+      expect(dataSpec?.healthcheck?.test).toEqual(['CMD-SHELL', 'pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"']);
 
       // mainOnlyBundledPostgres uses MAIN_DATABASE_* and ignores sqlite DATABASE_NAME path
       process.env.DATABASE_TYPE = 'sqlite';
@@ -1881,7 +1881,7 @@ describe('DockerService service-label lookup and call timeouts', () => {
       });
       const mainSpec = getSpec('postgres');
       expect(mainSpec?.env).toEqual(['POSTGRES_USER=main_admin', 'POSTGRES_PASSWORD=pw2', 'POSTGRES_DB=main_only_db']);
-      expect(mainSpec?.healthcheck?.test).toEqual(['CMD-SHELL', 'pg_isready -U main_admin']);
+      expect(mainSpec?.healthcheck?.test).toEqual(['CMD-SHELL', 'pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"']);
     } finally {
       for (const key of keys) {
         if (saved[key] === undefined) delete process.env[key];

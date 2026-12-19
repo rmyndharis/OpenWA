@@ -1,6 +1,11 @@
 import * as timers from 'timers/promises';
 import { Column, DataSource, Entity, PrimaryGeneratedColumn } from 'typeorm';
-import { awaitNoOpenTransaction, holdSharedConnection, sharedConnectionHeld } from './shared-connection';
+import {
+  awaitNoOpenTransaction,
+  holdSharedConnection,
+  isSharedTransactionOpen,
+  sharedConnectionHeld,
+} from './shared-connection';
 
 // Fake timers leave timers/promises alone, so the helper's waits are watched here; they still run for real.
 jest.mock('timers/promises', () => {
@@ -361,5 +366,24 @@ describe('holdSharedConnection', () => {
       nowSpy.mockRestore();
       if (connection.inTransaction) connection.exec('ROLLBACK');
     }
+  });
+
+  it('acquires holdSharedConnection despite a stale runner.isTransactionActive when connection.inTransaction is false', async () => {
+    const runner = db.createQueryRunner();
+    const connection = (
+      db.driver as unknown as { databaseConnection: { inTransaction: boolean; exec(sql: string): void } }
+    ).databaseConnection;
+
+    // Leave runner.isTransactionActive stuck true while SQLite itself is outside any transaction.
+    connection.exec('BEGIN');
+    await expect(runner.startTransaction()).rejects.toThrow();
+    connection.exec('ROLLBACK');
+    expect(runner.isTransactionActive).toBe(true);
+    expect(connection.inTransaction).toBe(false);
+    expect(isSharedTransactionOpen(db, runner)).toBe(false);
+
+    const hold = await holdSharedConnection(db, 20);
+    expect(hold).toBeDefined();
+    hold!.release();
   });
 });

@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { join } from 'node:path';
 import { ConcurrencyLimiter } from '../../common/utils/concurrency-limiter';
 import * as ffmpegModule from '../../modules/media/ffmpeg';
@@ -39,20 +39,35 @@ let reads: ConcurrencyLimiter | undefined;
 /** Thumbnails running at once, apart from the reads: a voice note read that hangs must not hold a video send. */
 let thumbnails: ConcurrencyLimiter | undefined;
 let limiterRegistered = false;
+let probesSealed = false;
+const runningDurationChildren = new Set<ChildProcess>();
 
 /** Close any parked or future audio/video probe work during shutdown so queued probes shed instead of spawning children. */
 export function closeAudioProbeLimiters(): void {
-  limiterRegistered = false;
+  probesSealed = true;
   reads?.close();
   reads = undefined;
   thumbnails?.close();
   thumbnails = undefined;
+  for (const child of runningDurationChildren) {
+    try {
+      child.kill('SIGKILL');
+    } catch {
+      // Already gone.
+    }
+  }
+  runningDurationChildren.clear();
+}
+
+/** Re-open audio/video probe limiters on a fresh module boot (or between tests in the same process). */
+export function resetAudioProbeLimiters(): void {
+  probesSealed = false;
 }
 
 function ensureLimitersRegistered(): void {
   if (limiterRegistered) return;
   limiterRegistered = true;
-  ffmpegModule.registerFfmpegLimiter?.({ close: closeAudioProbeLimiters });
+  ffmpegModule.registerFfmpegLimiter?.({ close: closeAudioProbeLimiters, reset: resetAudioProbeLimiters });
 }
 
 function getReadsLimiter(): ConcurrencyLimiter {
@@ -93,6 +108,7 @@ process.stdin.on('end', async () => {
 `;
 
 function readDuration(data: Buffer): Promise<number | undefined> {
+  if (probesSealed) return Promise.resolve(undefined);
   return new Promise(resolve => {
     let settled = false;
     let output = '';
@@ -101,10 +117,12 @@ function readDuration(data: Buffer): Promise<number | undefined> {
       env: { PATH: process.env.PATH ?? '' },
       stdio: ['pipe', 'pipe', 'ignore'],
     });
+    runningDurationChildren.add(child);
     const finish = (seconds: number | undefined): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      runningDurationChildren.delete(child);
       resolve(seconds);
     };
     const parse = (): number | undefined => {
@@ -119,6 +137,7 @@ function readDuration(data: Buffer): Promise<number | undefined> {
       child.kill('SIGKILL');
       finish(undefined);
     }, DURATION_TIMEOUT_MS);
+    timer.unref?.();
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk: string) => {
       output += chunk;
@@ -188,6 +207,12 @@ async function readWaveform(data: Buffer): Promise<{ waveform?: Uint8Array; samp
  * bars. Never rejects.
  */
 export async function describeAudio(data: Buffer, ptt: boolean): Promise<AudioDescription> {
+  if (probesSealed) {
+    return {
+      seconds: 0,
+      ...(ptt ? { waveform: new Uint8Array(WAVEFORM_BARS).fill(FLAT_BAR) } : {}),
+    };
+  }
   const found = await getReadsLimiter()
     .run(async () => {
       const [seconds, wave] = await Promise.all([
@@ -216,6 +241,9 @@ export async function describeAudio(data: Buffer, ptt: boolean): Promise<AudioDe
  * runFfmpeg instead, under a limiter of its own. Never rejects.
  */
 export async function describeVideo(data: Buffer): Promise<{ jpegThumbnail: string }> {
+  if (probesSealed) {
+    return { jpegThumbnail: null as unknown as string };
+  }
   const jpeg = await getThumbnailsLimiter()
     .run(() =>
       ffmpegModule.runFfmpeg(data, 'bin', 'jpg', ['-frames:v', '1', '-vf', 'scale=32:-1', '-f', 'image2'], {

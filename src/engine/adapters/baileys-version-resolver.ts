@@ -43,9 +43,10 @@ interface CachedVersionEntry {
 }
 
 interface InFlightLookup {
-  promise: Promise<{ version: WAVersion | null; saved: boolean }>;
+  promise: Promise<WAVersion | null>;
   controller: AbortController;
   waiters: number;
+  proxyKey: string;
 }
 
 interface LibraryCacheBucket {
@@ -66,19 +67,30 @@ function getBucket(lib: object): LibraryCacheBucket {
   return bucket;
 }
 
+function getDispatcherId(dispatcher: unknown): number | undefined {
+  if (!dispatcher || typeof dispatcher !== 'object') return undefined;
+  let id = dispatcherKeys.get(dispatcher);
+  if (id === undefined) {
+    id = nextDispatcherId++;
+    dispatcherKeys.set(dispatcher, id);
+  }
+  return id;
+}
+
 function getProxyCacheKey(proxyUrl: string | undefined, dispatcher: unknown): string {
   if (proxyUrl) {
     return `proxy:${proxyUrl}`;
   }
-  if (dispatcher && typeof dispatcher === 'object') {
-    let id = dispatcherKeys.get(dispatcher);
-    if (id === undefined) {
-      id = nextDispatcherId++;
-      dispatcherKeys.set(dispatcher, id);
-    }
-    return `dispatcher:${id}`;
+  const dispatcherId = getDispatcherId(dispatcher);
+  if (dispatcherId !== undefined) {
+    return `dispatcher:${dispatcherId}`;
   }
   return 'direct';
+}
+
+function getInFlightKey(proxyKey: string, dispatcher: unknown): string {
+  const dispatcherId = getDispatcherId(dispatcher);
+  return dispatcherId !== undefined ? `${proxyKey}|d:${dispatcherId}` : proxyKey;
 }
 
 /**
@@ -115,7 +127,11 @@ export class BaileysVersionResolver {
     const key = dispatcher !== undefined ? getProxyCacheKey(this.options.proxyUrl, dispatcher) : this.lastProxyKey;
     if (key) {
       bucket.ttlCache.delete(key);
-      bucket.inFlight.delete(key);
+      for (const [inFlightKey, entry] of bucket.inFlight) {
+        if (entry.proxyKey === key) {
+          bucket.inFlight.delete(inFlightKey);
+        }
+      }
     }
   }
 
@@ -143,15 +159,14 @@ export class BaileysVersionResolver {
       }
     }
 
-    const remote = await this.resolveRemoteCoalesced(b, bucket, proxyKey, resolveOptions);
+    const remoteVersion = await this.resolveRemoteCoalesced(b, bucket, proxyKey, resolveOptions);
     if (resolveOptions.signal?.aborted) {
       return DEFAULT_FALLBACK_WA_VERSION;
     }
-    if (remote.version) {
-      if (!remote.saved) {
-        this.saveCachedVersion(remote.version);
-      }
-      return remote.version;
+    if (remoteVersion) {
+      const versionCopy: WAVersion = [...remoteVersion] as WAVersion;
+      this.saveCachedVersion(versionCopy);
+      return versionCopy;
     }
 
     const cachedVersion = this.resolveFromDiskCache();
@@ -171,23 +186,34 @@ export class BaileysVersionResolver {
     bucket: LibraryCacheBucket,
     proxyKey: string,
     resolveOptions: ResolveOptions,
-  ): Promise<{ version: WAVersion | null; saved: boolean }> {
-    let entry = bucket.inFlight.get(proxyKey);
+  ): Promise<WAVersion | null> {
+    // Key in-flight coalescing by dispatcher identity when a session-private dispatcher is provided
+    // so tearing down one session's dispatcher never cancels another session's Tier 3 fallback.
+    const inFlightKey = getInFlightKey(proxyKey, resolveOptions.dispatcher);
+    let entry = bucket.inFlight.get(inFlightKey);
     if (!entry) {
       const controller = new AbortController();
       const created: InFlightLookup = {
         controller,
         waiters: 0,
-        promise: this.fetchRemoteVersion(b, bucket, proxyKey, resolveOptions.dispatcher, controller.signal, () => {
-          return created.waiters > 0 && !controller.signal.aborted;
-        }).finally(() => {
-          if (bucket.inFlight.get(proxyKey) === created) {
-            bucket.inFlight.delete(proxyKey);
-          }
-        }),
+        proxyKey,
+        promise: Promise.resolve(null),
       };
+      created.promise = this.fetchRemoteVersion(
+        b,
+        bucket,
+        proxyKey,
+        resolveOptions.dispatcher,
+        controller.signal,
+        () => created.waiters > 0 && !controller.signal.aborted,
+        () => bucket.inFlight.get(inFlightKey) === created,
+      ).finally(() => {
+        if (bucket.inFlight.get(inFlightKey) === created) {
+          bucket.inFlight.delete(inFlightKey);
+        }
+      });
       entry = created;
-      bucket.inFlight.set(proxyKey, created);
+      bucket.inFlight.set(inFlightKey, created);
     }
 
     entry.waiters += 1;
@@ -213,15 +239,15 @@ export class BaileysVersionResolver {
 
     if (signal.aborted) {
       releaseWaiter();
-      return { version: null, saved: false };
+      return null;
     }
 
     let onAbort: (() => void) | undefined;
     try {
-      const abortedPromise = new Promise<{ version: WAVersion | null; saved: boolean }>(resolve => {
+      const abortedPromise = new Promise<WAVersion | null>(resolve => {
         onAbort = () => {
           releaseWaiter();
-          resolve({ version: null, saved: false });
+          resolve(null);
         };
         signal.addEventListener('abort', onAbort, { once: true });
       });
@@ -242,35 +268,34 @@ export class BaileysVersionResolver {
     dispatcher: unknown,
     signal: AbortSignal,
     hasActiveWaiter: () => boolean,
-  ): Promise<{ version: WAVersion | null; saved: boolean }> {
+    isCurrent: () => boolean,
+  ): Promise<WAVersion | null> {
     const waWebVersion = await this.resolveFromWaWeb(b, { dispatcher, signal });
     if (waWebVersion) {
       if (!hasActiveWaiter()) {
-        return { version: null, saved: false };
+        return null;
       }
-      if (this.cacheTtlMs > 0) {
+      if (this.cacheTtlMs > 0 && isCurrent()) {
         bucket.ttlCache.set(proxyKey, { version: waWebVersion, fetchedAt: Date.now() });
       }
-      this.saveCachedVersion(waWebVersion);
-      return { version: waWebVersion, saved: true };
+      return waWebVersion;
     }
     if (signal.aborted || !hasActiveWaiter()) {
-      return { version: null, saved: false };
+      return null;
     }
 
     const baileysVersion = await this.resolveFromBaileys(b, { dispatcher, signal });
     if (baileysVersion) {
       if (!hasActiveWaiter()) {
-        return { version: null, saved: false };
+        return null;
       }
-      if (this.cacheTtlMs > 0) {
+      if (this.cacheTtlMs > 0 && isCurrent()) {
         bucket.ttlCache.set(proxyKey, { version: baileysVersion, fetchedAt: Date.now() });
       }
-      this.saveCachedVersion(baileysVersion);
-      return { version: baileysVersion, saved: true };
+      return baileysVersion;
     }
 
-    return { version: null, saved: false };
+    return null;
   }
 
   private resolveFromEnv(): WAVersion | null {

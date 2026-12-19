@@ -112,7 +112,15 @@ function sqliteSnapshot(reader: SqliteReader, at: Date, release: () => void): Ex
     async scan(sql: string, rows: number): Promise<AsyncGenerator<unknown[], void, undefined>> {
       const scan = ++scans;
       await reader.request('scan', { scan, sql });
-      return (async function* () {
+      let started = false;
+      let ended = false;
+      const closeScan = async (): Promise<void> => {
+        if (ended) return;
+        ended = true;
+        await reader.request('end', { scan }).catch(() => undefined);
+      };
+      const gen = (async function* () {
+        started = true;
         let done = false;
         try {
           while (!done) {
@@ -121,11 +129,19 @@ function sqliteSnapshot(reader: SqliteReader, at: Date, release: () => void): Ex
             await yieldToEventLoop();
             if (reply.rows!.length > 0) yield withBuffers(reply.rows!);
           }
+          ended = true;
         } finally {
           // A scan left early; a reader that is closing ends it itself.
-          if (!done) await reader.request('end', { scan }).catch(() => undefined);
+          if (!done) await closeScan();
         }
       })();
+      const origReturn = gen.return.bind(gen);
+      gen.return = async (value?: void | PromiseLike<void>) => {
+        // Calling .return() on a suspendedStart generator skips its body/finally block.
+        if (!started) await closeScan();
+        return origReturn(value);
+      };
+      return gen;
     },
     async close(): Promise<void> {
       await reader.close();
@@ -240,7 +256,16 @@ async function openPostgresSnapshot(dataSource: DataSource): Promise<ExportSnaps
     async scan(sql: string, rows: number): Promise<AsyncGenerator<unknown[], void, undefined>> {
       const cursor = `infra_export_cursor_${++cursors}`;
       await runner.query(`DECLARE ${cursor} NO SCROLL CURSOR FOR ${sql}`);
-      return (async function* () {
+      let started = false;
+      let closed = false;
+      const closeCursor = async (): Promise<void> => {
+        if (closed) return;
+        closed = true;
+        // Fails inside a transaction a statement has aborted, which ends with every cursor in it.
+        await runner.query(`CLOSE ${cursor}`).catch(() => undefined);
+      };
+      const gen = (async function* () {
+        started = true;
         try {
           for (;;) {
             const batch = (await runner.query(`FETCH FORWARD ${rows} FROM ${cursor}`)) as unknown[];
@@ -248,10 +273,16 @@ async function openPostgresSnapshot(dataSource: DataSource): Promise<ExportSnaps
             if (batch.length < rows) return;
           }
         } finally {
-          // Fails inside a transaction a statement has aborted, which ends with every cursor in it.
-          await runner.query(`CLOSE ${cursor}`).catch(() => undefined);
+          await closeCursor();
         }
       })();
+      const origReturn = gen.return.bind(gen);
+      gen.return = async (value?: void | PromiseLike<void>) => {
+        // Calling .return() on a suspendedStart generator skips its body/finally block.
+        if (!started) await closeCursor();
+        return origReturn(value);
+      };
+      return gen;
     },
     async close(completed: boolean): Promise<void> {
       try {

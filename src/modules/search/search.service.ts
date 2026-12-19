@@ -73,6 +73,7 @@ export class SearchService {
       fromAliases: fromAliases && [...new Set([...fromAliases, ...fromAliases.flatMap(bareUserDigits)])],
       sessionIds: resolvedSessionIds ?? callerSessionIds,
       chatIds: callerChatIds,
+      callerScoped: callerChatIds !== undefined || (callerSessionIds?.length ?? 0) > 0,
       limit: Math.min(query.limit ?? SEARCH_DEFAULT_LIMIT, SEARCH_LIMIT_MAX),
       offset: Math.min(query.offset ?? 0, SEARCH_OFFSET_MAX),
     };

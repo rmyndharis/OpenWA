@@ -172,6 +172,7 @@ export class WebhookReconcilerService implements OnModuleInit, OnModuleDestroy {
         this.cursor = undefined;
         rows = await this.outbox.findStale(cutoff, opts.batchSize, undefined, onScanned, stopped);
       }
+      const prevCursor = this.cursor;
       // Live jobs may occupy a whole page. Advance past them without spending their replay budget. A page that did not
       // fill its batch has reached the end of the stale rows, so the next pass starts at the oldest again: a row left
       // behind the cursor, whose job was live when it was read and is lost since, would otherwise wait for as long as
@@ -184,117 +185,123 @@ export class WebhookReconcilerService implements OnModuleInit, OnModuleDestroy {
       // row and hold every webhook behind it. The first failure has shown it is down: its further rows
       // make one attempt each, and the next sweep is their retry.
       const failedWebhooks = new Set<string>();
-      for (const row of rows) {
-        if (this.stop.signal.aborted) break;
-        if (this.delivery.isLocallyPending(row.idempotencyKey, row.event)) {
-          // Still owned by a dispatch on this node (parked in the limiter or mid retry loop), so it
-          // is slow rather than stranded. Replaying it would POST alongside the original and outside
-          // the dispatch concurrency bound, and would spend its budget while it is still running.
-          stats.skipped++;
-          continue;
-        }
-        if (
-          this.delivery.isMessageHeld(row.idempotencyKey, row.webhookId, {
-            sessionId: row.sessionId,
-            event: row.event,
-            data: row.payload,
-          })
-        ) {
-          // A change of the message is kept on this node until the database answers, and may still withdraw or
-          // rewrite this copy.
-          stats.skipped++;
-          continue;
-        }
-        const webhook = await this.webhooks.findOne({ where: { id: row.webhookId } });
-        if (!isDeliverableWebhook(webhook, row.event, row.sessionId)) {
-          // The subscription is gone, switched off or no longer lists this event; replaying it would
-          // deliver an event the operator has already unsubscribed from. Same test as the queue
-          // processor applies before every attempt.
-          await this.outbox.close(row.webhookId, row.idempotencyKey, 'failed', row.event);
-          stats.skipped++;
-          continue;
-        }
-        if (row.deliveryId && (await this.delivery.isQueueJobPending(row.deliveryId))) {
-          stats.skipped++;
-          continue;
-        }
-        if (row.deliveryId && (await this.delivery.hasQueueJobCompleted(row.deliveryId))) {
-          // A worker settled this job and its outbox row was left behind (a worker that never closes the
-          // outbox, or a close that failed). It is not stranded: a replay would POST an event the receiver
-          // already has, up to the budget, and then record a failure for a delivery that succeeded.
-          await this.outbox.close(row.webhookId, row.idempotencyKey, 'dispatched', row.event);
-          stats.skipped++;
-          continue;
-        }
-        if (row.state === 'queued' && this.deliveryFailures) {
-          const terminalFailure = await this.deliveryFailures.findOne({
-            select: { id: true },
-            where: {
-              webhookId: row.webhookId,
-              idempotencyKey: row.idempotencyKey,
+      try {
+        for (const row of rows) {
+          if (this.stop.signal.aborted) break;
+          if (this.delivery.isLocallyPending(row.idempotencyKey, row.event)) {
+            // Still owned by a dispatch on this node (parked in the limiter or mid retry loop), so it
+            // is slow rather than stranded. Replaying it would POST alongside the original and outside
+            // the dispatch concurrency bound, and would spend its budget while it is still running.
+            stats.skipped++;
+            continue;
+          }
+          if (
+            this.delivery.isMessageHeld(row.idempotencyKey, row.webhookId, {
+              sessionId: row.sessionId,
               event: row.event,
-              attempts: MoreThan(0),
-            },
-          });
-          if (terminalFailure) {
+              data: row.payload,
+            })
+          ) {
+            // A change of the message is kept on this node until the database answers, and may still withdraw or
+            // rewrite this copy.
+            stats.skipped++;
+            continue;
+          }
+          const webhook = await this.webhooks.findOne({ where: { id: row.webhookId } });
+          if (!isDeliverableWebhook(webhook, row.event, row.sessionId)) {
+            // The subscription is gone, switched off or no longer lists this event; replaying it would
+            // deliver an event the operator has already unsubscribed from. Same test as the queue
+            // processor applies before every attempt.
             await this.outbox.close(row.webhookId, row.idempotencyKey, 'failed', row.event);
             stats.skipped++;
             continue;
           }
-        }
-        if (row.attempts >= opts.maxAttempts) {
-          // A database fault may have prevented every terminal failure write. Keep the outbox
-          // payload until this handoff succeeds, without sending beyond the replay budget.
-          if (await this.delivery.recordReplayExhaustion(row, webhook.url)) {
-            await this.outbox.close(row.webhookId, row.idempotencyKey, 'failed', row.event);
+          if (row.deliveryId && (await this.delivery.isQueueJobPending(row.deliveryId))) {
+            stats.skipped++;
+            continue;
           }
-          stats.failed++;
-          continue;
-        }
-        // Shutdown may have begun during the lookups above; stop before spending budget or POSTing.
-        if (this.stop.signal.aborted) break;
-        if (!(await this.outbox.countAttempt(row.id, row.attempts))) {
-          // Settled since the batch was read, typically a local dispatch that finished while an
-          // earlier row in this pass was replaying. The copy in hand is stale; replaying it duplicates.
-          stats.skipped++;
-          continue;
-        }
-        try {
-          // The outcome is a RETURN VALUE, not an exception. Every delivery failure is handled in
-          // place (dead-letter row, hook, log), so redeliver resolves either way and a catch here
-          // would see nothing: retiring on resolve alone marked dead-lettered events 'dispatched'
-          // and nulled their payload, spending the whole budget on one sweep.
-          const outcome = await this.delivery.redeliver(
-            webhook,
-            row.sessionId,
-            row.event,
-            row.idempotencyKey,
-            row.payload,
-            { signal: this.stop.signal, oneDirectAttempt: failedWebhooks.has(row.webhookId) },
-          );
-          if (outcome === 'failed' || outcome === 'unrecorded') {
-            // Left 'pending' on purpose: the next sweep retries it until the budget is spent.
-            this.logger.warn(`Replay of ${row.event} to webhook ${row.webhookId} did not deliver`);
-            failedWebhooks.add(row.webhookId);
+          if (row.deliveryId && (await this.delivery.hasQueueJobCompleted(row.deliveryId))) {
+            // A worker settled this job and its outbox row was left behind (a worker that never closes the
+            // outbox, or a close that failed). It is not stranded: a replay would POST an event the receiver
+            // already has, up to the budget, and then record a failure for a delivery that succeeded.
+            await this.outbox.close(row.webhookId, row.idempotencyKey, 'dispatched', row.event);
+            stats.skipped++;
+            continue;
+          }
+          if (row.state === 'queued' && this.deliveryFailures) {
+            const terminalFailure = await this.deliveryFailures.findOne({
+              select: { id: true },
+              where: {
+                webhookId: row.webhookId,
+                idempotencyKey: row.idempotencyKey,
+                event: row.event,
+                attempts: MoreThan(0),
+              },
+            });
+            if (terminalFailure) {
+              await this.outbox.close(row.webhookId, row.idempotencyKey, 'failed', row.event);
+              stats.skipped++;
+              continue;
+            }
+          }
+          if (row.attempts >= opts.maxAttempts) {
+            // A database fault may have prevented every terminal failure write. Keep the outbox
+            // payload until this handoff succeeds, without sending beyond the replay budget.
+            if (await this.delivery.recordReplayExhaustion(row, webhook.url)) {
+              await this.outbox.close(row.webhookId, row.idempotencyKey, 'failed', row.event);
+            }
             stats.failed++;
             continue;
           }
-          // Enqueued rows retain their copy until the worker settles them, and redeliver has already
-          // retired a delivered one. A deliberate cancellation retires here.
-          if (outcome === 'cancelled')
-            await this.outbox.close(row.webhookId, row.idempotencyKey, 'dispatched', row.event);
-          stats.replayed++;
-        } catch (error) {
-          // A replay cut short in its retry backoff by shutdown was interrupted, not failed. Any other
-          // exception is an unexpected fault rather than a delivery failure. The row stays pending.
-          if (isAbortedBackoff(error, this.stop.signal)) {
-            this.logger.log(`Replay of ${row.event} to webhook ${row.webhookId} interrupted by shutdown`);
+          // Shutdown may have begun during the lookups above; stop before spending budget or POSTing.
+          if (this.stop.signal.aborted) break;
+          if (!(await this.outbox.countAttempt(row.id, row.attempts))) {
+            // Settled since the batch was read, typically a local dispatch that finished while an
+            // earlier row in this pass was replaying. The copy in hand is stale; replaying it duplicates.
             stats.skipped++;
             continue;
           }
-          this.logger.warn(`Replay of ${row.event} to webhook ${row.webhookId} failed: ${String(error)}`);
-          stats.failed++;
+          try {
+            // The outcome is a RETURN VALUE, not an exception. Every delivery failure is handled in
+            // place (dead-letter row, hook, log), so redeliver resolves either way and a catch here
+            // would see nothing: retiring on resolve alone marked dead-lettered events 'dispatched'
+            // and nulled their payload, spending the whole budget on one sweep.
+            const outcome = await this.delivery.redeliver(
+              webhook,
+              row.sessionId,
+              row.event,
+              row.idempotencyKey,
+              row.payload,
+              { signal: this.stop.signal, oneDirectAttempt: failedWebhooks.has(row.webhookId) },
+            );
+            if (outcome === 'failed' || outcome === 'unrecorded') {
+              // Left 'pending' on purpose: the next sweep retries it until the budget is spent.
+              this.logger.warn(`Replay of ${row.event} to webhook ${row.webhookId} did not deliver`);
+              failedWebhooks.add(row.webhookId);
+              stats.failed++;
+              continue;
+            }
+            // Enqueued rows retain their copy until the worker settles them, and redeliver has already
+            // retired a delivered one. A deliberate cancellation retires here.
+            if (outcome === 'cancelled')
+              await this.outbox.close(row.webhookId, row.idempotencyKey, 'dispatched', row.event);
+            stats.replayed++;
+          } catch (error) {
+            // A replay cut short in its retry backoff by shutdown was interrupted, not failed. Any other
+            // exception is an unexpected fault rather than a delivery failure. The row stays pending.
+            if (isAbortedBackoff(error, this.stop.signal)) {
+              this.logger.log(`Replay of ${row.event} to webhook ${row.webhookId} interrupted by shutdown`);
+              stats.skipped++;
+              continue;
+            }
+            this.logger.warn(`Replay of ${row.event} to webhook ${row.webhookId} failed: ${String(error)}`);
+            stats.failed++;
+          }
         }
+      } catch (rowLoopError) {
+        // Restore the pre-page cursor so unretried rows on this page are revisited once the DB recovers.
+        this.cursor = prevCursor;
+        throw rowLoopError;
       }
     } catch (error) {
       this.failedPass = true;

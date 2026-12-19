@@ -551,7 +551,7 @@ export class DockerService implements OnModuleInit {
         env: [`POSTGRES_USER=${postgresUser}`, `POSTGRES_PASSWORD=${postgresPassword}`, `POSTGRES_DB=${postgresDb}`],
         volumes: [{ name: 'openwa_postgres-data', path: '/var/lib/postgresql/data' }],
         healthcheck: {
-          test: ['CMD-SHELL', `pg_isready -U ${postgresUser}`],
+          test: ['CMD-SHELL', 'pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"'],
           interval: 5000000000,
           timeout: 3000000000,
           retries: 5,

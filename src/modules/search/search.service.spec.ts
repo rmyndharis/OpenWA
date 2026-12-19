@@ -295,5 +295,30 @@ describe('SearchService', () => {
       expect(dispatchSearch).toHaveBeenCalledTimes(1);
       expect(builtinSearch).not.toHaveBeenCalled();
     });
+
+    it('marks callerScoped=false for unrestricted ?sessionId= queries and callerScoped=true for restricted callers (stripped before plugin IPC)', async () => {
+      const reg = new SearchProviderRegistry();
+      const builtinSearch = jest.fn().mockResolvedValue(emptyResults);
+      reg.register(mkProvider('builtin-fts', builtinSearch));
+      const svc = new SearchService(reg);
+
+      await svc.search({ q: 'hello', sessionId: 's1' });
+      expect(builtinSearch).toHaveBeenLastCalledWith(
+        expect.objectContaining({ sessionIds: ['s1'], callerScoped: false }),
+      );
+
+      await svc.search({ q: 'hello', sessionId: 's1' }, ['s1', 's2']);
+      expect(builtinSearch).toHaveBeenLastCalledWith(
+        expect.objectContaining({ sessionIds: ['s1'], callerScoped: true }),
+      );
+
+      const { plugin, dispatchSearch } = mkPlugin();
+      reg.register(plugin);
+      reg.setActive(plugin.id);
+      await svc.search({ q: 'hello', sessionId: 's1' });
+      expect(dispatchSearch).toHaveBeenCalledWith(
+        expect.not.objectContaining({ callerScoped: expect.anything() as unknown }),
+      );
+    });
   });
 });

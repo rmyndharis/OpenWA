@@ -22,6 +22,7 @@ import { PLUGIN_INSTANCE_PORT } from '../../core/plugins/plugin-host-ports';
 import { EngineRegistry } from '../../engine/engine-registry.service';
 import { Session } from '../session/entities/session.entity';
 import { createLogger } from '../../common/services/logger.service';
+import { isUniqueViolation } from '../../common/utils/db-errors';
 
 /**
  * Wires the @Public ingress HTTP surface: instance/event persistence services and the fast-ack
@@ -136,11 +137,13 @@ if (process.env.QUEUE_ENABLED === 'true') {
                 // No implicit transaction: on SQLite's shared connection its rollback would undo other writes.
                 await failures.save(buildIngressDeadLetterRow(data, result.error), { transaction: false });
               } catch (err) {
-                dlqLogger.error(
-                  'Failed to persist ingress dead-letter row after inline dispatch failure',
-                  err instanceof Error ? err.message : String(err),
-                  { pluginId: data.pluginId, instanceId: data.instanceId, deliveryId: data.deliveryId },
-                );
+                if (!isUniqueViolation(err)) {
+                  dlqLogger.error(
+                    'Failed to persist ingress dead-letter row after inline dispatch failure',
+                    err instanceof Error ? err.message : String(err),
+                    { pluginId: data.pluginId, instanceId: data.instanceId, deliveryId: data.deliveryId },
+                  );
+                }
               }
             }
             return result;

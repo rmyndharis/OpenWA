@@ -672,27 +672,26 @@ export class IngressReconcilerService implements OnModuleInit, OnModuleDestroy {
     if (this.ingressEnqueue.isQueueActive() && (row.dispatchAttempts ?? 0) >= maxAttempts) {
       return this.deadLetterExhausted(row, jobData, row.dispatchAttempts, 'ingress queue job lost', now);
     }
-    // In inline mode (no BullMQ queue), atomically claim the dispatch window via CAS before invoking
-    // the plugin handler so concurrent replicas cannot both pass the pending read and double-dispatch.
-    if (!this.ingressEnqueue.isQueueActive()) {
-      const lastDispatchPredicate =
-        row.lastDispatchAt === null
-          ? { lastDispatchAt: IsNull() }
-          : cutoff.getTime() < now.getTime()
-            ? { lastDispatchAt: LessThanOrEqual(cutoff) }
-            : { lastDispatchAt: LessThan(now) };
-      const claimed = await this.events.update(
-        {
-          id: row.id,
-          dispatchState: 'pending',
-          dispatchAttempts: row.dispatchAttempts ?? 0,
-          ...lastDispatchPredicate,
-        },
-        { lastDispatchAt: now },
-      );
-      if ((claimed.affected ?? 0) === 0) {
-        return 'interrupted';
-      }
+    // Atomically claim the dispatch window via CAS before invoking enqueue() (both inline mode and
+    // queue mode, since enqueue() falls back to inline dispatch if Redis drops mid-add) so
+    // concurrent replicas cannot both pass the pending read and double-dispatch.
+    const lastDispatchPredicate =
+      row.lastDispatchAt === null
+        ? { lastDispatchAt: IsNull() }
+        : cutoff.getTime() < now.getTime()
+          ? { lastDispatchAt: LessThanOrEqual(cutoff) }
+          : { lastDispatchAt: LessThan(now) };
+    const claimed = await this.events.update(
+      {
+        id: row.id,
+        dispatchState: 'pending',
+        dispatchAttempts: row.dispatchAttempts ?? 0,
+        ...lastDispatchPredicate,
+      },
+      { lastDispatchAt: now },
+    );
+    if ((claimed.affected ?? 0) === 0) {
+      return 'interrupted';
     }
     // The add can also outlast destroy's wait (see onModuleDestroy). Given the stop signal, enqueue()
     // throws instead of dispatching inline once it has aborted, and the row is left as above.

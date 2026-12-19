@@ -3495,17 +3495,18 @@ describe('BaileysSessionStore.toEngineJid', () => {
   });
 });
 
-describe('BaileysSessionStore LID persistence deduplication and batching', () => {
-  beforeEach(() => {
-    jest.useFakeTimers({ doNotFake: ['setImmediate'] }).setSystemTime(1_700_000_000_000);
-  });
-
-  afterEach(() => {
-    jest.useRealTimers();
-  });
-
-  it('deduplicates repeated persistLidMapping writes within 5 minutes and clears on dropReadEchoes or phone change', async () => {
-    const remember = jest.fn().mockResolvedValue(true);
+describe('BaileysSessionStore LID persistence coalescing and batching', () => {
+  it('coalesces concurrent identical persistLidMapping writes without masking subsequent updates after settlement', async () => {
+    let resolveFirst!: (ok: boolean) => void;
+    const remember = jest
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<boolean>(resolve => {
+            resolveFirst = resolve;
+          }),
+      )
+      .mockResolvedValue(true);
     const lidStore = {
       getCached: () => undefined,
       resolveLid: () => null,
@@ -3514,31 +3515,27 @@ describe('BaileysSessionStore LID persistence deduplication and batching', () =>
     };
     const store = new BaileysSessionStore(lidStore, 'sess-1');
 
+    // Burst of identical mappings while the first write is still in flight coalesces to a single remember().
     store.addLidMappings([{ lid: '111@lid', pn: '628111@s.whatsapp.net' }]);
     store.addLidMappings([{ lid: '111@lid', pn: '628111@s.whatsapp.net' }]);
     expect(remember).toHaveBeenCalledTimes(1);
 
-    // Past the 5-minute TTL, it re-persists.
-    jest.advanceTimersByTime(5 * 60_000);
-    store.addLidMappings([{ lid: '111@lid', pn: '628111@s.whatsapp.net' }]);
+    // A changed phone for the same lid bypasses the in-flight key immediately.
+    store.addLidMappings([{ lid: '111@lid', pn: '628222@s.whatsapp.net' }]);
     expect(remember).toHaveBeenCalledTimes(2);
 
-    // A changed phone bypasses the TTL immediately.
-    store.addLidMappings([{ lid: '111@lid', pn: '628222@s.whatsapp.net' }]);
+    // Once the first write settles, the next observation reaches LidMappingStoreService.remember()
+    // immediately so negative-cache clears or peer updates are never masked by a stale TTL.
+    resolveFirst(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    store.addLidMappings([{ lid: '111@lid', pn: '628111@s.whatsapp.net' }]);
     expect(remember).toHaveBeenCalledTimes(3);
 
-    // Socket reset/disconnect via dropReadEchoes clears the cache.
+    // Socket reset via dropReadEchoes clears any in-flight coalescing state as well.
     store.dropReadEchoes();
-    store.addLidMappings([{ lid: '111@lid', pn: '628222@s.whatsapp.net' }]);
+    store.addLidMappings([{ lid: '111@lid', pn: '628111@s.whatsapp.net' }]);
     expect(remember).toHaveBeenCalledTimes(4);
-
-    // A failed remember() evicts the cache entry so the next message retries.
-    remember.mockResolvedValueOnce(false);
-    store.addLidMappings([{ lid: '222@lid', pn: '628333@s.whatsapp.net' }]);
-    await Promise.resolve();
-    await Promise.resolve();
-    store.addLidMappings([{ lid: '222@lid', pn: '628333@s.whatsapp.net' }]);
-    expect(remember).toHaveBeenCalledTimes(6);
   });
 
   it('uses phonesForLidsPersisted and lidsForPhonesPersisted in markDeleted instead of N+1 queries', async () => {

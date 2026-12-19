@@ -1,4 +1,4 @@
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, IsNull, Repository } from 'typeorm';
 import { IngressEvent } from './entities/ingress-event.entity';
 import { IntegrationDeliveryFailure } from './entities/integration-delivery-failure.entity';
 import { PluginInstance } from './entities/plugin-instance.entity';
@@ -517,6 +517,40 @@ describe('IngressReconcilerService.sweep', () => {
     expect(stats).toMatchObject({ scanned: 1, replayed: 1, failed: 0 });
     expect((await stored(id)).dispatchState).toBe('dispatched');
     expect(await failures.count({ where: { deliveryId: 'd-1', redriven: false } })).toBe(0);
+  });
+
+  it('still uses pre-dispatch CAS when queue mode is active so Redis-down inline fallback cannot double-dispatch', async () => {
+    const id = await insertEvent();
+    const svc = new IngressReconcilerService(
+      events,
+      failures,
+      {
+        enqueue,
+        existingJobState: jest.fn().mockResolvedValue(null),
+        isQueueActive: () => true,
+      } as unknown as IngressEnqueueService,
+      {
+        isRestorePending: () => false,
+        restorePendingIds: () => [],
+        getPlugin: () => undefined,
+      } as unknown as PluginLoaderService,
+      {
+        resolve: jest.fn().mockResolvedValue({ id: 'plug:inst', enabled: true, sessionScope: 'sess-1' }),
+      } as unknown as PluginInstanceService,
+    );
+    const updateSpy = jest.spyOn(events, 'update');
+    // Simulate a peer replica winning the CAS before this replica runs.
+    updateSpy.mockResolvedValueOnce({ affected: 0, raw: [], generatedMaps: [] });
+
+    const stats = await svc.sweep(OPTS);
+
+    expect(stats).toMatchObject({ scanned: 1, skipped: 1, replayed: 0 });
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(updateSpy).toHaveBeenCalledWith(
+      { id, dispatchState: 'pending', dispatchAttempts: 0, lastDispatchAt: IsNull() },
+      { lastDispatchAt: expect.any(Date) as Date },
+    );
+    updateSpy.mockRestore();
   });
 
   // As when shutdown begins while a reader thread reads a row ahead of its read: the row is not read, as one the pass
