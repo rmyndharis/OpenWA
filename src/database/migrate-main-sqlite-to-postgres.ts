@@ -45,6 +45,11 @@ export interface MainMigrationCounts {
   pluginRegistryKept: string[];
   pluginRegistryReplaced: string[];
   targetOnlyApiKeyIds: string[];
+  targetOnlyOtherApiKeyIds: string[];
+  apiKeyMismatches: string[];
+  apiKeyInvalidExpiresAtIds: string[];
+  pluginKvMismatches: string[];
+  targetOnlyPluginKvKeys: string[];
 }
 
 export interface PostgresQueryTarget {
@@ -271,6 +276,24 @@ function effectiveEnabled(entry: Record<string, unknown>): boolean {
   return (entry.enabledByOperator ?? entry.status === 'enabled') === true;
 }
 
+function hasNonEmptyTimestamp(raw: unknown): boolean {
+  if (raw === null || raw === undefined) return false;
+  if (typeof raw === 'string') return raw.trim().length > 0;
+  return true;
+}
+
+function normalizedEpochMs(raw: unknown): number | null | 'invalid' {
+  if (!hasNonEmptyTimestamp(raw)) return null;
+  const parsed = parseSqliteUtcTimestamp(raw);
+  return parsed ? parsed.getTime() : 'invalid';
+}
+
+function normalizeNullableText(raw: unknown): string | null {
+  if (raw === null || raw === undefined) return null;
+  if (Array.isArray(raw)) return raw.map(item => sanitizePgString(item) ?? '').join(',');
+  return sanitizePgString(raw);
+}
+
 function operatorStateDiff(source: Record<string, unknown>, target: Record<string, unknown>): string[] {
   const diffs: string[] = [];
   if (effectiveEnabled(source) !== effectiveEnabled(target)) {
@@ -278,7 +301,7 @@ function operatorStateDiff(source: Record<string, unknown>, target: Record<strin
   }
   const srcConfig = isPlainObject(source.config) ? source.config : {};
   const tgtConfig = isPlainObject(target.config) ? target.config : {};
-  for (const key of Object.keys(srcConfig)) {
+  for (const key of new Set([...Object.keys(srcConfig), ...Object.keys(tgtConfig)])) {
     if (!isDeepStrictEqual(srcConfig[key], tgtConfig[key])) {
       diffs.push(`config.${key}`);
     }
@@ -330,6 +353,88 @@ function formatReplaceRefusal(prefix: string, clients: PgStatActivityClient[], m
     `of role ${role} are open on database ${db} (${details}). ${middleSentence} ` +
     'Stop every instance and any other session of this role, connect the helper to PostgreSQL itself rather than to a pooler, and run it again.'
   );
+}
+
+interface PluginKvApplyContext {
+  writtenPluginKvKeys: Set<string>;
+  sourcePluginKvKeys: Set<string>;
+  counts: MainMigrationCounts;
+  warn: (message: string) => void;
+}
+
+async function applyPluginKvEntry(
+  target: PostgresQueryTarget,
+  pluginId: string,
+  storageKey: string,
+  valueJson: string,
+  byteSize: number,
+  updatedAt: Date,
+  ctx: PluginKvApplyContext,
+): Promise<void> {
+  const composite = `${pluginId}\u0000${storageKey}`;
+  ctx.sourcePluginKvKeys.add(composite);
+  if (ctx.writtenPluginKvKeys.has(composite)) {
+    recordOutcome(ctx.counts.pluginKv, false);
+    return;
+  }
+
+  const result = await target.query(
+    `INSERT INTO "plugin_kv" ("pluginId", "storageKey", "valueJson", "byteSize", "updatedAt")
+     VALUES ($1, $2, $3, $4, $5)
+     ON CONFLICT ("pluginId", "storageKey") DO NOTHING
+     RETURNING "storageKey"`,
+    [pluginId, storageKey, valueJson, byteSize, updatedAt],
+  );
+
+  if (wasInserted(result)) {
+    recordOutcome(ctx.counts.pluginKv, true);
+    ctx.writtenPluginKvKeys.add(composite);
+    return;
+  }
+
+  const existingRows = extractQueryRows<{ valueJson: unknown; byteSize: unknown }>(
+    await target.query(`SELECT "valueJson", "byteSize" FROM "plugin_kv" WHERE "pluginId" = $1 AND "storageKey" = $2`, [
+      pluginId,
+      storageKey,
+    ]),
+  );
+  const existing = existingRows[0];
+  const label = `${pluginId}:${storageKey}`;
+  if (!existing) {
+    ctx.counts.pluginKvMismatches.push(label);
+    ctx.warn(
+      `PostgreSQL plugin_kv row (${pluginId}, ${storageKey}) was not inserted, and no matching row was found on PostgreSQL.`,
+    );
+  } else {
+    const tgtValue = existing.valueJson;
+    let valueMatches = false;
+    let parsedBothAsJson = false;
+    if (typeof tgtValue === 'string') {
+      try {
+        const parsedSrc: unknown = JSON.parse(valueJson);
+        const parsedTgt: unknown = JSON.parse(tgtValue);
+        parsedBothAsJson = true;
+        valueMatches = isDeepStrictEqual(parsedSrc, parsedTgt);
+      } catch {
+        valueMatches = valueJson === tgtValue;
+      }
+    }
+    const byteSizeMismatch =
+      !parsedBothAsJson &&
+      valueMatches &&
+      existing.byteSize !== null &&
+      existing.byteSize !== undefined &&
+      Number(existing.byteSize) !== byteSize;
+    if (!valueMatches || byteSizeMismatch) {
+      ctx.counts.pluginKvMismatches.push(label);
+      ctx.warn(
+        `PostgreSQL plugin_kv row (${pluginId}, ${storageKey}) differs from source in ${!valueMatches ? 'valueJson' : 'byteSize'}.`,
+      );
+    }
+  }
+
+  recordOutcome(ctx.counts.pluginKv, false);
+  ctx.writtenPluginKvKeys.add(composite);
 }
 
 interface RegistryApplyContext {
@@ -523,12 +628,23 @@ export async function migrateMainSqliteToPostgres(
     pluginRegistryKept: [],
     pluginRegistryReplaced: [],
     targetOnlyApiKeyIds: [],
+    targetOnlyOtherApiKeyIds: [],
+    apiKeyMismatches: [],
+    apiKeyInvalidExpiresAtIds: [],
+    pluginKvMismatches: [],
+    targetOnlyPluginKvKeys: [],
   };
 
   const registryCtx: RegistryApplyContext = {
     writtenRegistryIds: new Set<string>(),
     replaceSet,
     pendingReplace: new Map(),
+    counts,
+    warn,
+  };
+  const pluginKvCtx: PluginKvApplyContext = {
+    writtenPluginKvKeys: new Set<string>(),
+    sourcePluginKvKeys: new Set<string>(),
     counts,
     warn,
   };
@@ -557,6 +673,21 @@ export async function migrateMainSqliteToPostgres(
         }
         sourceApiKeyIds.add(id);
         sourceApiKeyHashes.add(keyHash);
+        const expiresAt = parseSqliteUtcTimestamp(row.expiresAt);
+        if (hasNonEmptyTimestamp(row.expiresAt) && expiresAt === null) {
+          warn(`Skipping api_keys row "${id}": unparseable expiresAt value`);
+          counts.apiKeyInvalidExpiresAtIds.push(id);
+          recordOutcome(counts.apiKeys, false);
+          continue;
+        }
+        const name = sanitizePgString(row.name, 100) ?? '';
+        const keyPrefix = sanitizePgString(row.keyPrefix, 12) ?? '';
+        const role = sanitizePgString(row.role ?? 'operator', 20) || 'operator';
+        const allowedIps = sanitizePgString(row.allowedIps);
+        const allowedSessions = sanitizePgString(row.allowedSessions);
+        const allowedChats = hasAllowedChats ? sanitizePgString(row.allowedChats) : null;
+        const deniedPermissions = hasDeniedPermissions ? sanitizePgString(row.deniedPermissions) : null;
+        const isActive = parseSqliteBoolean(row.isActive);
         const createdAt = parseSqliteUtcTimestamp(row.createdAt) ?? new Date();
         const updatedAt = parseSqliteUtcTimestamp(row.updatedAt) ?? createdAt;
         const result = await target.query(
@@ -570,23 +701,72 @@ export async function migrateMainSqliteToPostgres(
            RETURNING "id"`,
           [
             id,
-            sanitizePgString(row.name, 100) ?? '',
+            name,
             keyHash,
-            sanitizePgString(row.keyPrefix, 12) ?? '',
-            sanitizePgString(row.role ?? 'operator', 20) || 'operator',
-            sanitizePgString(row.allowedIps),
-            sanitizePgString(row.allowedSessions),
-            hasAllowedChats ? sanitizePgString(row.allowedChats) : null,
-            hasDeniedPermissions ? sanitizePgString(row.deniedPermissions) : null,
-            parseSqliteBoolean(row.isActive),
-            parseSqliteUtcTimestamp(row.expiresAt),
+            keyPrefix,
+            role,
+            allowedIps,
+            allowedSessions,
+            allowedChats,
+            deniedPermissions,
+            isActive,
+            expiresAt,
             parseSqliteUtcTimestamp(row.lastUsedAt),
             coercePgInt32(row.usageCount, 0, 0),
             createdAt,
             updatedAt,
           ],
         );
-        recordOutcome(counts.apiKeys, wasInserted(result));
+        const inserted = wasInserted(result);
+        if (!inserted) {
+          const existingRows = extractQueryRows<Record<string, unknown>>(
+            await target.query(
+              `SELECT "id", "name", "keyHash", "keyPrefix", "role",
+                      "allowedIps", "allowedSessions", "allowedChats", "deniedPermissions",
+                      "isActive", "expiresAt"
+               FROM "api_keys"
+               WHERE "id" = $1 OR "keyHash" = $2`,
+              [id, keyHash],
+            ),
+          );
+          if (existingRows.length === 0) {
+            counts.apiKeyMismatches.push(id);
+            warn(`api_keys row "${id}" was not inserted, and no matching row was found on PostgreSQL.`);
+          } else {
+            let rowHasDrift = false;
+            const srcExpiresMs = expiresAt ? expiresAt.getTime() : null;
+            for (const tgtRow of existingRows) {
+              const diffs: string[] = [];
+              if ((tgtRow.id ?? null) !== id) diffs.push('id');
+              if ((tgtRow.keyHash ?? null) !== keyHash) diffs.push('keyHash');
+              if ((tgtRow.name ?? '') !== name) diffs.push('name');
+              if ((tgtRow.keyPrefix ?? '') !== keyPrefix) diffs.push('keyPrefix');
+              if ((tgtRow.role ?? '') !== role) diffs.push('role');
+              if (normalizeNullableText(tgtRow.allowedIps) !== allowedIps) diffs.push('allowedIps');
+              if (normalizeNullableText(tgtRow.allowedSessions) !== allowedSessions) diffs.push('allowedSessions');
+              if (normalizeNullableText(tgtRow.allowedChats) !== allowedChats) diffs.push('allowedChats');
+              if (normalizeNullableText(tgtRow.deniedPermissions) !== deniedPermissions) {
+                diffs.push('deniedPermissions');
+              }
+              if (parseSqliteBoolean(tgtRow.isActive) !== isActive) diffs.push('isActive');
+              const tgtExpiresMs = normalizedEpochMs(tgtRow.expiresAt);
+              if (tgtExpiresMs === 'invalid' || tgtExpiresMs !== srcExpiresMs) {
+                diffs.push('expiresAt');
+              }
+              if (diffs.length > 0) {
+                rowHasDrift = true;
+                const targetId = typeof tgtRow.id === 'string' ? tgtRow.id : '<unknown>';
+                warn(
+                  `PostgreSQL api_keys row "${targetId}" conflicts with source row "${id}" and differs in: ${diffs.join(', ')}.`,
+                );
+              }
+            }
+            if (rowHasDrift) {
+              counts.apiKeyMismatches.push(id);
+            }
+          }
+        }
+        recordOutcome(counts.apiKeys, inserted);
       }
     }
 
@@ -704,47 +884,64 @@ export async function migrateMainSqliteToPostgres(
         const computedByteSize = Math.min(Buffer.byteLength(valueJson, 'utf8'), PG_INT32_MAX);
         const valueHadNulStripped = rawValueJson !== valueJson;
         const byteSize = valueHadNulStripped ? computedByteSize : coercePgInt32(row.byteSize, computedByteSize, 0);
-        const result = await target.query(
-          `INSERT INTO "plugin_kv" ("pluginId", "storageKey", "valueJson", "byteSize", "updatedAt")
-           VALUES ($1, $2, $3, $4, $5)
-           ON CONFLICT ("pluginId", "storageKey") DO NOTHING
-           RETURNING "storageKey"`,
-          [pluginId, storageKey, valueJson, byteSize, updatedAt],
-        );
-        recordOutcome(counts.pluginKv, wasInserted(result));
+        await applyPluginKvEntry(target, pluginId, storageKey, valueJson, byteSize, updatedAt, pluginKvCtx);
       }
     }
   } finally {
     db.close();
   }
 
-  const targetAdminRows = extractQueryRows<{ id: unknown; keyHash: unknown; createdAt: unknown }>(
+  const targetApiKeyRows = extractQueryRows<{
+    id: unknown;
+    name: unknown;
+    keyHash: unknown;
+    role: unknown;
+    isActive: unknown;
+    expiresAt: unknown;
+    createdAt: unknown;
+  }>(
     await target.query(
-      `SELECT "id", "keyHash", "createdAt"
-       FROM "api_keys"
-       WHERE "name" = 'Default Admin Key'
-         AND "role" = 'admin'
-         AND "isActive" = true
-         AND ("expiresAt" IS NULL OR "expiresAt" > now())`,
+      `SELECT "id", "name", "keyHash", "role", "isActive", "expiresAt", "createdAt"
+       FROM "api_keys"`,
     ),
   );
-  for (const row of targetAdminRows) {
+  const nowMs = Date.now();
+  for (const row of targetApiKeyRows) {
     const id = typeof row.id === 'string' ? row.id : '';
     const keyHash = typeof row.keyHash === 'string' ? row.keyHash : '';
     if (!id || sourceApiKeyIds.has(id) || (keyHash && sourceApiKeyHashes.has(keyHash))) {
       continue;
     }
-    counts.targetOnlyApiKeyIds.push(id);
-    const createdAt =
-      row.createdAt instanceof Date
-        ? row.createdAt.toISOString()
-        : typeof row.createdAt === 'string'
-          ? row.createdAt
-          : 'unknown';
-    warn(
-      `PostgreSQL main holds an active "Default Admin Key" (id ${id}, created ${createdAt}) that is not in the source. ` +
-        'If a node booted on this database before the helper ran, that boot seeded it; see docs/11 before revoking it.',
-    );
+    const role = typeof row.role === 'string' ? row.role : '';
+    const isActive = parseSqliteBoolean(row.isActive);
+    const expiresMs = normalizedEpochMs(row.expiresAt);
+    const isNonExpired = expiresMs === null || (expiresMs !== 'invalid' && expiresMs > nowMs);
+    if (role === 'admin' && isActive && isNonExpired) {
+      counts.targetOnlyApiKeyIds.push(id);
+      const createdAt =
+        row.createdAt instanceof Date
+          ? row.createdAt.toISOString()
+          : typeof row.createdAt === 'string'
+            ? row.createdAt
+            : 'unknown';
+      if (row.name === 'Default Admin Key') {
+        warn(
+          `PostgreSQL main holds an active "Default Admin Key" (id ${id}, created ${createdAt}) that is not in the source. ` +
+            'If a node booted on this database before the helper ran, that boot seeded it; see docs/11 before revoking it.',
+        );
+      } else {
+        warn(
+          `PostgreSQL main holds an active admin api_keys row (id ${id}, name ${JSON.stringify(
+            typeof row.name === 'string' ? row.name : '',
+          )}, created ${createdAt}) that is not in the source.`,
+        );
+      }
+    } else {
+      counts.targetOnlyOtherApiKeyIds.push(id);
+      warn(
+        `PostgreSQL main holds an api_keys row (id ${id}, role=${role || 'unknown'}, isActive=${String(isActive)}) that is not in the source.`,
+      );
+    }
   }
 
   const pluginsDir = path.join(dataDir, 'plugins');
@@ -894,14 +1091,7 @@ export async function migrateMainSqliteToPostgres(
         }
         const byteSize = Math.min(Buffer.byteLength(valueJson, 'utf8'), PG_INT32_MAX);
         try {
-          const result = await target.query(
-            `INSERT INTO "plugin_kv" ("pluginId", "storageKey", "valueJson", "byteSize", "updatedAt")
-             VALUES ($1, $2, $3, $4, $5)
-             ON CONFLICT ("pluginId", "storageKey") DO NOTHING
-             RETURNING "storageKey"`,
-            [pluginId, storageKey, valueJson, byteSize, fileStat.mtime],
-          );
-          recordOutcome(counts.pluginKv, wasInserted(result));
+          await applyPluginKvEntry(target, pluginId, storageKey, valueJson, byteSize, fileStat.mtime, pluginKvCtx);
         } catch (error) {
           warn(
             `Failed to migrate plugin KV file ${filePath} (plugin "${pluginId}", key "${storageKey}"): ${
@@ -960,14 +1150,7 @@ export async function migrateMainSqliteToPostgres(
         }
         const byteSize = Math.min(Buffer.byteLength(valueJson, 'utf8'), PG_INT32_MAX);
         try {
-          const result = await target.query(
-            `INSERT INTO "plugin_kv" ("pluginId", "storageKey", "valueJson", "byteSize", "updatedAt")
-             VALUES ($1, $2, $3, $4, $5)
-             ON CONFLICT ("pluginId", "storageKey") DO NOTHING
-             RETURNING "storageKey"`,
-            [pluginId, storageKey, valueJson, byteSize, fileStat.mtime],
-          );
-          recordOutcome(counts.pluginKv, wasInserted(result));
+          await applyPluginKvEntry(target, pluginId, storageKey, valueJson, byteSize, fileStat.mtime, pluginKvCtx);
         } catch (error) {
           warn(
             `Failed to migrate legacy plugin KV file ${filePath} (plugin "${pluginId}", key "${storageKey}"): ${
@@ -985,6 +1168,19 @@ export async function migrateMainSqliteToPostgres(
             'If the plugin still reads one of these keys, set it again after the switch.',
         );
       }
+    }
+  }
+
+  const targetKvRows = extractQueryRows<{ pluginId: unknown; storageKey: unknown }>(
+    await target.query(`SELECT "pluginId", "storageKey" FROM "plugin_kv"`),
+  );
+  for (const row of targetKvRows) {
+    const pluginId = typeof row.pluginId === 'string' ? row.pluginId : '';
+    const storageKey = typeof row.storageKey === 'string' ? row.storageKey : '';
+    if (!pluginId || !storageKey) continue;
+    if (!pluginKvCtx.sourcePluginKvKeys.has(`${pluginId}\u0000${storageKey}`)) {
+      counts.targetOnlyPluginKvKeys.push(`${pluginId}:${storageKey}`);
+      warn(`PostgreSQL plugin_kv holds row (${pluginId}, ${storageKey}) that is not in the source.`);
     }
   }
 
@@ -1087,42 +1283,82 @@ export function parseCliArgs(argv: string[]): {
   return { sqlitePath, dataDir, replacePluginIds, help };
 }
 
-async function runCli(): Promise<void> {
-  loadCliEnv();
-  const { sqlitePath, dataDir, replacePluginIds, help } = parseCliArgs(process.argv.slice(2));
-  if (help) {
-    console.log(
-      'Usage: node dist/database/migrate-main-sqlite-to-postgres.js [--sqlite <path>] [--data-dir <path>] [--replace-plugin <id>]\n' +
-        'Migrates api_keys, audit_logs, plugin_registry, and plugin KV files from SQLite/local files to PostgreSQL main.',
-    );
-    return;
-  }
-  if ((process.env.MAIN_DATABASE_TYPE || 'sqlite').trim() !== 'postgres') {
-    throw new Error('MAIN_DATABASE_TYPE must be set to "postgres" before running migrate-main-sqlite-to-postgres');
-  }
-  const pgOptions = buildPostgresMainOptionsFromEnv(process.env);
-  const ds = await createMainDataSource(pgOptions);
-  const runner = ds.createQueryRunner();
-  await runner.connect();
+export function resolveCliExitCode(counts: MainMigrationCounts): number {
+  const hasDrift =
+    counts.pluginRegistryKept.length > 0 ||
+    counts.targetOnlyApiKeyIds.length > 0 ||
+    counts.targetOnlyOtherApiKeyIds.length > 0 ||
+    counts.apiKeyMismatches.length > 0 ||
+    counts.apiKeyInvalidExpiresAtIds.length > 0 ||
+    counts.pluginKvMismatches.length > 0 ||
+    counts.targetOnlyPluginKvKeys.length > 0;
+  return hasDrift ? 2 : 0;
+}
+
+export interface RunCliDependencies {
+  argv?: string[];
+  env?: NodeJS.ProcessEnv;
+  loadEnv?: () => void;
+  createDataSource?: typeof createMainDataSource;
+  migrate?: typeof migrateMainSqliteToPostgres;
+  log?: (message: string) => void;
+  warn?: (message: string) => void;
+  error?: (message: string) => void;
+}
+
+export async function runCli(deps: RunCliDependencies = {}): Promise<number> {
+  const argv = deps.argv ?? process.argv.slice(2);
+  const env = deps.env ?? process.env;
+  const loadEnvFn = deps.loadEnv ?? loadCliEnv;
+  const createDataSourceFn = deps.createDataSource ?? createMainDataSource;
+  const migrateFn = deps.migrate ?? migrateMainSqliteToPostgres;
+  const log = deps.log ?? ((msg: string) => console.log(msg));
+  const errorLog = deps.error ?? ((msg: string) => console.error(msg));
+
   try {
-    const counts = await migrateMainSqliteToPostgres({
-      sqlitePath,
-      dataDir,
-      replacePluginIds,
-      target: runner,
-    });
-    if (counts.pluginRegistryKept.length > 0) {
-      process.exitCode = 2;
+    loadEnvFn();
+    const { sqlitePath, dataDir, replacePluginIds, help } = parseCliArgs(argv);
+    if (help) {
+      log(
+        'Usage: node dist/database/migrate-main-sqlite-to-postgres.js [--sqlite <path>] [--data-dir <path>] [--replace-plugin <id>]\n' +
+          'Migrates api_keys, audit_logs, plugin_registry, and plugin KV files from SQLite/local files to PostgreSQL main.',
+      );
+      return 0;
     }
-  } finally {
-    await runner.release();
-    await ds.destroy();
+    if ((env.MAIN_DATABASE_TYPE || 'sqlite').trim() !== 'postgres') {
+      throw new Error('MAIN_DATABASE_TYPE must be set to "postgres" before running migrate-main-sqlite-to-postgres');
+    }
+    const pgOptions = buildPostgresMainOptionsFromEnv(env);
+    const ds = await createDataSourceFn(pgOptions);
+    const runner = ds.createQueryRunner();
+    try {
+      await runner.connect();
+      const counts = await migrateFn({
+        sqlitePath,
+        dataDir,
+        replacePluginIds,
+        target: runner,
+        ...(deps.log ? { log } : {}),
+        ...(deps.warn ? { warn: deps.warn } : {}),
+      });
+      return resolveCliExitCode(counts);
+    } finally {
+      await runner.release().catch(() => undefined);
+      await ds.destroy();
+    }
+  } catch (error: unknown) {
+    errorLog(`[migrate-main] ERROR: ${error instanceof Error ? error.message : String(error)}`);
+    return 1;
   }
 }
 
 if (require.main === module) {
-  runCli().catch((error: unknown) => {
-    console.error(`[migrate-main] ERROR: ${error instanceof Error ? error.message : String(error)}`);
-    process.exit(1);
+  void runCli().then(code => {
+    if (code === 1) {
+      process.exit(1);
+    }
+    if (code !== 0) {
+      process.exitCode = code;
+    }
   });
 }

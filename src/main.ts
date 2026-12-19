@@ -25,6 +25,7 @@ import { installStopSignalHandlers } from './config/stop-signals';
 import { s3EndpointError, validateEnv } from './config/env.validation';
 import { warnUnusableAllowedHosts } from './common/security/ssrf-guard';
 import { collectPaddedEnvWarnings } from './common/utils/env-path';
+import { resolveMediaRetentionBootWarning } from './config/retention-warning';
 import { isEnvPinned, isOsProvidedEnv } from './config/env-precedence';
 import { resolveStorageRoot } from './config/storage-root';
 import { applyHttpTimeouts, HttpTimeoutConfig, HttpTimeoutSink } from './config/http-timeouts';
@@ -106,7 +107,7 @@ export function wireBootstrapShutdown(
   };
 }
 
-async function bootstrap() {
+export async function bootstrap() {
   // The env loader already applied LOG_LEVEL to its own lines once the env files were merged; applying
   // it again here is a no-op that keeps the rule visible. Unset means INFO. A misspelling is skipped;
   // validateEnv below rejects it before the boot has any side effect.
@@ -219,6 +220,12 @@ async function bootstrap() {
     isOsProvidedEnv(key) ? 'the environment' : isEnvPinned(key) ? './.env' : 'data/.env.generated',
   )) {
     bootstrapLogger.warn(note);
+  }
+
+  // Advisory: warn when inbound media downloads are enabled with unbounded retention.
+  const retentionWarning = resolveMediaRetentionBootWarning(process.env);
+  if (retentionWarning) {
+    bootstrapLogger.warn(retentionWarning);
   }
 
   // Fail fast on a media storage root the app cannot write to, BEFORE Nest builds the module graph:
