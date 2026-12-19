@@ -469,6 +469,8 @@ export interface CreateTemplateDto {
   body: string;
   header?: string;
   footer?: string;
+  type?: 'text' | 'image';
+  mediaUrl?: string;
 }
 
 export interface CreateWebhookDto {
@@ -1117,6 +1119,8 @@ export interface TemplateResponseDto {
   body: string;
   header?: string | null;
   footer?: string | null;
+  type: 'text' | 'image';
+  mediaUrl?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -1144,8 +1148,10 @@ export interface UpdateSessionProxyDto {
 export interface UpdateTemplateDto {
   name?: string;
   body?: string;
-  header?: string;
-  footer?: string;
+  header?: string | null;
+  footer?: string | null;
+  type?: 'text' | 'image';
+  mediaUrl?: string | null;
 }
 
 export interface UpdateWebhookDto {

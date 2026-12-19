@@ -96,8 +96,8 @@ namespace OpenWA\Generated;
  * @psalm-type CreateGroupDto = array{name: string, participants: list<string>}
  * @phpstan-type CreateSessionDto array{name: string, config?: array<string, mixed>, proxyUrl?: string, proxyType?: 'http'|'https'|'socks4'|'socks5'}
  * @psalm-type CreateSessionDto = array{name: string, config?: array<string, mixed>, proxyUrl?: string, proxyType?: 'http'|'https'|'socks4'|'socks5'}
- * @phpstan-type CreateTemplateDto array{name: string, body: string, header?: string, footer?: string}
- * @psalm-type CreateTemplateDto = array{name: string, body: string, header?: string, footer?: string}
+ * @phpstan-type CreateTemplateDto array{name: string, body: string, header?: string, footer?: string, type?: 'text'|'image', mediaUrl?: string}
+ * @psalm-type CreateTemplateDto = array{name: string, body: string, header?: string, footer?: string, type?: 'text'|'image', mediaUrl?: string}
  * @phpstan-type CreateWebhookDto array{url: string, events?: list<'message.received'|'message.sent'|'message.ack'|'message.receipt'|'message.failed'|'message.revoked'|'message.reaction'|'message.edited'|'status.received'|'session.status'|'session.qr'|'session.authenticated'|'session.disconnected'|'session.reconnect_loop'|'session.restriction'|'presence.update'|'event.response'|'poll.vote'|'chat.update'|'group.join'|'group.leave'|'group.update'|'group.join_request'|'call.received'|'call.accepted'|'call.rejected'|'call.missed'|'*'>, secret?: string, headers?: array<string, mixed>, filters?: WebhookFiltersDto|null, retryCount?: int}
  * @psalm-type CreateWebhookDto = array{url: string, events?: list<'message.received'|'message.sent'|'message.ack'|'message.receipt'|'message.failed'|'message.revoked'|'message.reaction'|'message.edited'|'status.received'|'session.status'|'session.qr'|'session.authenticated'|'session.disconnected'|'session.reconnect_loop'|'session.restriction'|'presence.update'|'event.response'|'poll.vote'|'chat.update'|'group.join'|'group.leave'|'group.update'|'group.join_request'|'call.received'|'call.accepted'|'call.rejected'|'call.missed'|'*'>, secret?: string, headers?: array<string, mixed>, filters?: WebhookFiltersDto|null, retryCount?: int}
  * @phpstan-type CustomLinkPreviewDto array{url: string, title: string, description?: string, thumbnailUrl?: string, thumbnailBase64?: string}
@@ -298,8 +298,8 @@ namespace OpenWA\Generated;
  * @psalm-type SubscribeChannelDto = array{inviteCode: string}
  * @phpstan-type SubscribePresenceDto array{chatId: string}
  * @psalm-type SubscribePresenceDto = array{chatId: string}
- * @phpstan-type TemplateResponseDto array{id: string, sessionId: string, name: string, body: string, header?: string|null, footer?: string|null, createdAt: string, updatedAt: string}
- * @psalm-type TemplateResponseDto = array{id: string, sessionId: string, name: string, body: string, header?: string|null, footer?: string|null, createdAt: string, updatedAt: string}
+ * @phpstan-type TemplateResponseDto array{id: string, sessionId: string, name: string, body: string, header?: string|null, footer?: string|null, type: 'text'|'image', mediaUrl?: string|null, createdAt: string, updatedAt: string}
+ * @psalm-type TemplateResponseDto = array{id: string, sessionId: string, name: string, body: string, header?: string|null, footer?: string|null, type: 'text'|'image', mediaUrl?: string|null, createdAt: string, updatedAt: string}
  * @phpstan-type TransferChannelOwnershipDto array{newOwnerId: string}
  * @psalm-type TransferChannelOwnershipDto = array{newOwnerId: string}
  * @phpstan-type UnpinMessageDto array{chatId: string, messageId: string}
@@ -308,8 +308,8 @@ namespace OpenWA\Generated;
  * @psalm-type UpdateSessionConfigDto = array{autoRejectCalls?: bool|null, maxReconnectAttempts?: int|null, reconnectBaseDelay?: int|null, linkPreview?: bool|null}
  * @phpstan-type UpdateSessionProxyDto array{proxyUrl?: string|null}
  * @psalm-type UpdateSessionProxyDto = array{proxyUrl?: string|null}
- * @phpstan-type UpdateTemplateDto array{name?: string, body?: string, header?: string, footer?: string}
- * @psalm-type UpdateTemplateDto = array{name?: string, body?: string, header?: string, footer?: string}
+ * @phpstan-type UpdateTemplateDto array{name?: string, body?: string, header?: string|null, footer?: string|null, type?: 'text'|'image', mediaUrl?: string|null}
+ * @psalm-type UpdateTemplateDto = array{name?: string, body?: string, header?: string|null, footer?: string|null, type?: 'text'|'image', mediaUrl?: string|null}
  * @phpstan-type UpdateWebhookDto array{url?: string, events?: list<'message.received'|'message.sent'|'message.ack'|'message.receipt'|'message.failed'|'message.revoked'|'message.reaction'|'message.edited'|'status.received'|'session.status'|'session.qr'|'session.authenticated'|'session.disconnected'|'session.reconnect_loop'|'session.restriction'|'presence.update'|'event.response'|'poll.vote'|'chat.update'|'group.join'|'group.leave'|'group.update'|'group.join_request'|'call.received'|'call.accepted'|'call.rejected'|'call.missed'|'*'>, secret?: string|null, headers?: array<string, mixed>, filters?: WebhookFiltersDto|null, active?: bool, retryCount?: int}
  * @psalm-type UpdateWebhookDto = array{url?: string, events?: list<'message.received'|'message.sent'|'message.ack'|'message.receipt'|'message.failed'|'message.revoked'|'message.reaction'|'message.edited'|'status.received'|'session.status'|'session.qr'|'session.authenticated'|'session.disconnected'|'session.reconnect_loop'|'session.restriction'|'presence.update'|'event.response'|'poll.vote'|'chat.update'|'group.join'|'group.leave'|'group.update'|'group.join_request'|'call.received'|'call.accepted'|'call.rejected'|'call.missed'|'*'>, secret?: string|null, headers?: array<string, mixed>, filters?: WebhookFiltersDto|null, active?: bool, retryCount?: int}
  * @phpstan-type UpsertContactDto array{firstName: string, lastName?: string}

@@ -388,10 +388,12 @@ type OpenAPICreateSessionDto struct {
 }
 
 type OpenAPICreateTemplateDto struct {
-	Name   string  `json:"name"`
-	Body   string  `json:"body"`
-	Header *string `json:"header,omitempty"`
-	Footer *string `json:"footer,omitempty"`
+	Name     string  `json:"name"`
+	Body     string  `json:"body"`
+	Header   *string `json:"header,omitempty"`
+	Footer   *string `json:"footer,omitempty"`
+	Type     *string `json:"type,omitempty"`
+	MediaURL *string `json:"mediaUrl,omitempty"`
 }
 
 type OpenAPICreateWebhookDto struct {
@@ -1040,6 +1042,8 @@ type OpenAPITemplateResponseDto struct {
 	Body      string                  `json:"body"`
 	Header    OpenAPINullable[string] `json:"header,omitempty"`
 	Footer    OpenAPINullable[string] `json:"footer,omitempty"`
+	Type      string                  `json:"type"`
+	MediaURL  OpenAPINullable[string] `json:"mediaUrl,omitempty"`
 	CreatedAt string                  `json:"createdAt"`
 	UpdatedAt string                  `json:"updatedAt"`
 }
@@ -1065,10 +1069,12 @@ type OpenAPIUpdateSessionProxyDto struct {
 }
 
 type OpenAPIUpdateTemplateDto struct {
-	Name   *string `json:"name,omitempty"`
-	Body   *string `json:"body,omitempty"`
-	Header *string `json:"header,omitempty"`
-	Footer *string `json:"footer,omitempty"`
+	Name     *string                 `json:"name,omitempty"`
+	Body     *string                 `json:"body,omitempty"`
+	Header   OpenAPINullable[string] `json:"header,omitempty"`
+	Footer   OpenAPINullable[string] `json:"footer,omitempty"`
+	Type     *string                 `json:"type,omitempty"`
+	MediaURL OpenAPINullable[string] `json:"mediaUrl,omitempty"`
 }
 
 type OpenAPIUpdateWebhookDto struct {

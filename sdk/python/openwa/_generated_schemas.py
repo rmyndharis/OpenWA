@@ -404,6 +404,8 @@ class CreateTemplateDto(TypedDict):
     body: str
     header: NotRequired[str]
     footer: NotRequired[str]
+    type: NotRequired[Literal["text", "image"]]
+    mediaUrl: NotRequired[str]
 
 class CreateWebhookDto(TypedDict):
     url: str
@@ -919,6 +921,8 @@ class TemplateResponseDto(TypedDict):
     body: str
     header: NotRequired[Optional[str]]
     footer: NotRequired[Optional[str]]
+    type: Literal["text", "image"]
+    mediaUrl: NotRequired[Optional[str]]
     createdAt: str
     updatedAt: str
 
@@ -941,8 +945,10 @@ class UpdateSessionProxyDto(TypedDict):
 class UpdateTemplateDto(TypedDict):
     name: NotRequired[str]
     body: NotRequired[str]
-    header: NotRequired[str]
-    footer: NotRequired[str]
+    header: NotRequired[Optional[str]]
+    footer: NotRequired[Optional[str]]
+    type: NotRequired[Literal["text", "image"]]
+    mediaUrl: NotRequired[Optional[str]]
 
 class UpdateWebhookDto(TypedDict):
     url: NotRequired[str]

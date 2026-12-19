@@ -336,7 +336,9 @@ public final class OpenApiSchemas {
         String name,
         String body,
         String header,
-        String footer
+        String footer,
+        String type,
+        String mediaUrl
     ) {}
 
     public record CreateWebhookDto(
@@ -985,6 +987,8 @@ public final class OpenApiSchemas {
         String body,
         String header,
         String footer,
+        String type,
+        String mediaUrl,
         String createdAt,
         String updatedAt
     ) {}
@@ -1013,7 +1017,9 @@ public final class OpenApiSchemas {
         String name,
         String body,
         String header,
-        String footer
+        String footer,
+        String type,
+        String mediaUrl
     ) {}
 
     public record UpdateWebhookDto(
