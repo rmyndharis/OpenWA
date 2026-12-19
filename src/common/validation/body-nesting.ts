@@ -58,7 +58,31 @@ export function exceedsJsonNesting(text: Uint8Array): boolean {
  * Whether a parsed request body nests deeper than the cap. It stops descending at the cap, so the walk cannot
  * overflow. Used for a body the raw scan above cannot read, which is JSON in a charset other than UTF-8.
  */
-export const exceedsBodyNesting = (value: unknown, depth = 1): boolean =>
-  typeof value === 'object' &&
-  value !== null &&
-  (depth > MAX_BODY_NESTING || Object.values(value).some(child => exceedsBodyNesting(child, depth + 1)));
+export function exceedsBodyNesting(value: unknown, startDepth = 1): boolean {
+  if (typeof value !== 'object' || value === null) return false;
+  const stack: Array<{ node: object; depth: number }> = [{ node: value, depth: startDepth }];
+  while (stack.length > 0) {
+    const { node, depth } = stack.pop()!;
+    if (depth > MAX_BODY_NESTING) return true;
+    if (Array.isArray(node)) {
+      for (let i = 0; i < node.length; i++) {
+        const child: unknown = node[i];
+        if (typeof child === 'object' && child !== null) {
+          if (depth + 1 > MAX_BODY_NESTING) return true;
+          stack.push({ node: child, depth: depth + 1 });
+        }
+      }
+    } else {
+      const record = node as Record<string, unknown>;
+      for (const key in record) {
+        if (!Object.prototype.hasOwnProperty.call(record, key)) continue;
+        const child = record[key];
+        if (typeof child === 'object' && child !== null) {
+          if (depth + 1 > MAX_BODY_NESTING) return true;
+          stack.push({ node: child, depth: depth + 1 });
+        }
+      }
+    }
+  }
+  return false;
+}

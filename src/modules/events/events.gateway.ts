@@ -601,9 +601,14 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
   }
 
   private hasLocalRestrictedSocket(): boolean {
-    return Array.from(this.socketsByKeyId.values()).some(sockets =>
-      Array.from(sockets).some(client => this.chatScope.isRestricted((client.data as { apiKey?: ApiKey }).apiKey)),
-    );
+    for (const sockets of this.socketsByKeyId.values()) {
+      for (const client of sockets) {
+        if (this.chatScope.isRestricted((client.data as { apiKey?: ApiKey }).apiKey)) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   private syncRestrictedPresence(): Promise<void> {
@@ -1211,7 +1216,11 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
       await this.syncRestrictedPresence();
     }
 
-    this.logger.debug(`Client ${client.id} subscribed to: ${rooms.join(', ')}`);
+    if (rooms.length > 0 && (process.env.LOG_LEVEL === 'debug' || process.env.LOG_LEVEL === 'verbose')) {
+      this.logger.debug(`Client ${client.id} subscribed to: ${rooms.join(', ')}`);
+    } else if (rooms.length > 0) {
+      this.logger.debug(`Client ${client.id} subscribed to ${rooms.length} room(s)`);
+    }
 
     return {
       type: 'subscribed',

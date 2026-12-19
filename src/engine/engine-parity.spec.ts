@@ -1,8 +1,14 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import * as ts from 'typescript';
 import { BaileysAdapter } from './adapters/baileys.adapter';
 import { WhatsAppWebJsAdapter } from './adapters/whatsapp-web-js.adapter';
-import { CURATED_CAPABILITY_EXCEPTIONS, engineCapabilityMatrix } from './engine-capability-matrix';
+import {
+  CURATED_CAPABILITY_EXCEPTIONS,
+  engineCapabilityMatrix,
+  extractInterfaceMethodsFromFile,
+} from './engine-capability-matrix';
 
 /**
  * Drift invariants for the engine capability matrix. Status and throw behaviour must agree exactly:
@@ -23,29 +29,60 @@ import { CURATED_CAPABILITY_EXCEPTIONS, engineCapabilityMatrix } from './engine-
  */
 const UNSUPPORTED_RE = /this\.unsupported\(|EngineNotSupportedError|ChannelMediaNotSupportedError/;
 
-/** A member declaration, optional or not. `\??` is load-bearing — see the test below. */
-const MEMBER_RE = /^\s{2}([a-zA-Z][a-zA-Z0-9]*)\??\s*\(/;
-
 function readInterfaceMethods(): string[] {
-  const src = readFileSync(join(__dirname, 'interfaces', 'whatsapp-engine.interface.ts'), 'utf8');
+  const interfacePath = join(__dirname, 'interfaces', 'whatsapp-engine.interface.ts');
+  const program = ts.createProgram([interfacePath], {
+    noLib: true,
+    types: [],
+    target: ts.ScriptTarget.ES2022,
+    moduleResolution: ts.ModuleResolutionKind.Node10,
+    skipLibCheck: true,
+  });
+  const sourceFile = program.getSourceFile(interfacePath);
+  if (!sourceFile) throw new Error(`Failed to parse ${interfacePath}`);
+  const iface = sourceFile.statements.find(
+    (stmt): stmt is ts.InterfaceDeclaration => ts.isInterfaceDeclaration(stmt) && stmt.name.text === 'IWhatsAppEngine',
+  );
+  if (!iface) throw new Error(`IWhatsAppEngine not found in ${interfacePath}`);
+  const checker = program.getTypeChecker();
   const names = new Set<string>();
-  for (const line of src.split('\n')) {
-    const match = line.match(MEMBER_RE);
-    if (match) names.add(match[1]);
+  for (const sym of checker.getTypeAtLocation(iface).getProperties()) {
+    const isMethod =
+      (sym.flags & ts.SymbolFlags.Method) !== 0 ||
+      Boolean(sym.valueDeclaration && ts.isMethodSignature(sym.valueDeclaration));
+    if (isMethod) names.add(sym.name);
   }
   return [...names].sort();
 }
 
 describe('the interface reader sees every member', () => {
-  // An optional member is still a member. Before `\??` was added, `probeLiveness?()` did not match
-  // here, so the matrix could omit it and this whole file reported green while doing so — every
-  // optional method added to IWhatsAppEngine would have had a permanent free pass.
-  it('matches an optional declaration as well as a required one', () => {
-    expect('  probeLiveness?(): Promise<boolean>;'.match(MEMBER_RE)?.[1]).toBe('probeLiveness');
-    expect('  getStatus(): SessionStatus;'.match(MEMBER_RE)?.[1]).toBe('getStatus');
-    // And still rejects what it should: a nested member, and a property that is not a call.
-    expect('    nested(): void;'.match(MEMBER_RE)).toBeNull();
-    expect('  someProperty: string;'.match(MEMBER_RE)).toBeNull();
+  it('extracts required, optional, and inherited methods across imported files while skipping properties and nested signatures', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'owa-engine-ast-'));
+    try {
+      writeFileSync(
+        join(dir, 'sub.ts'),
+        `export interface SubCapability {
+          inheritedMethod(opts: { nested(): void }): Promise<void>;
+          someProperty: string;
+        }
+`,
+      );
+      const entry = join(dir, 'engine.ts');
+      writeFileSync(
+        entry,
+        `import type { SubCapability } from './sub';
+        interface OtherHelper { helperCall(): void; }
+        export interface IWhatsAppEngine extends SubCapability {
+          probeLiveness?(): Promise<boolean>;
+          getStatus(): string;
+          nonMethodProp: number;
+        }
+`,
+      );
+      expect(extractInterfaceMethodsFromFile(entry)).toEqual(['getStatus', 'inheritedMethod', 'probeLiveness']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

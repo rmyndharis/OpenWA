@@ -64,6 +64,8 @@ export interface MigrateMainSqliteToPostgresOptions {
   target: PostgresQueryTarget;
   /** Plugin IDs whose PostgreSQL registry row should be replaced by the source entry when operator state differs. */
   replacePluginIds?: readonly string[];
+  /** PostgreSQL role used by OpenWA runtime instances when the migration runs under a different admin role. */
+  appRole?: string;
   /** Informational output callback (defaults to console.log). */
   log?: (message: string) => void;
   /** Warning output callback (defaults to console.warn). */
@@ -301,22 +303,50 @@ interface PgStatActivityClient {
   client_addr: string | null;
   backend_start: Date | string;
   datname?: string;
+  current_user_name?: string;
 }
 
-async function otherMainClients(target: PostgresQueryTarget): Promise<PgStatActivityClient[]> {
+const SYSTEM_MONITOR_ROLES = new Set(['rdsadmin', 'postgres_exporter', 'cloudsqladmin', 'azure_superuser', 'azuresu']);
+
+async function otherMainClients(
+  target: PostgresQueryTarget,
+  appRole?: string,
+  warn?: (message: string) => void,
+): Promise<PgStatActivityClient[]> {
+  const trimmedRole = appRole?.trim() || undefined;
   const result = await target.query(
-    `SELECT pid, usename, application_name, client_addr, backend_start, current_database() AS datname
+    `SELECT pid, usename, application_name, client_addr, backend_start,
+            current_database() AS datname, current_user AS current_user_name
      FROM pg_stat_activity
      WHERE datname = current_database()
-       AND usename = current_user
        AND backend_type = 'client backend'
        AND pid <> pg_backend_pid()`,
   );
-  return extractQueryRows<PgStatActivityClient>(result);
+  const rows = extractQueryRows<PgStatActivityClient>(result);
+  const matching: PgStatActivityClient[] = [];
+  const otherRoles: PgStatActivityClient[] = [];
+  for (const row of rows) {
+    const currentUser = row.current_user_name;
+    const isCurrentOrMissing = currentUser === undefined || row.usename === currentUser;
+    const isAppRole = trimmedRole !== undefined && row.usename === trimmedRole;
+    if (trimmedRole ? isAppRole || (currentUser !== undefined && row.usename === currentUser) : isCurrentOrMissing) {
+      matching.push(row);
+    } else if (!SYSTEM_MONITOR_ROLES.has(row.usename)) {
+      otherRoles.push(row);
+    }
+  }
+  if (otherRoles.length > 0 && warn) {
+    const roleList = [...new Set(otherRoles.map(r => r.usename || '<unknown>'))].join(', ');
+    warn(
+      `Detected ${otherRoles.length} other PostgreSQL client connection(s) on this database under different role(s) (${roleList}). ` +
+        'If OpenWA runs as one of those roles, pass --app-role <role> so --replace-plugin refuses while instances are running.',
+    );
+  }
+  return matching;
 }
 
 function formatReplaceRefusal(prefix: string, clients: PgStatActivityClient[], middleSentence: string): string {
-  const role = clients[0]?.usename || '<current_user>';
+  const role = [...new Set(clients.map(c => c.usename || '<current_user>'))].join(', ') || '<current_user>';
   const db = clients[0]?.datname || '<main>';
   const details = clients
     .map(c => {
@@ -411,6 +441,7 @@ async function applyPendingReplacements(
   pending: Map<string, { entry: Record<string, unknown>; entryJson: string }>,
   counts: MainMigrationCounts,
   warn: (message: string) => void,
+  appRole?: string,
 ): Promise<Error | null> {
   if (pending.size === 0) return null;
 
@@ -433,7 +464,7 @@ async function applyPendingReplacements(
       throw error;
     }
 
-    const others = await otherMainClients(target);
+    const others = await otherMainClients(target, appRole, warn);
     if (others.length > 0) {
       await target.query('ROLLBACK');
       closed = true;
@@ -507,9 +538,10 @@ export async function migrateMainSqliteToPostgres(
     );
   }
 
+  const appRole = options.appRole?.trim() || undefined;
   const replaceSet = new Set((options.replacePluginIds ?? []).filter(Boolean));
   if (replaceSet.size > 0) {
-    const others = await otherMainClients(target);
+    const others = await otherMainClients(target, appRole, warn);
     if (others.length > 0) {
       throw new Error(formatReplaceRefusal('', others, 'Nothing was written.'));
     }
@@ -988,7 +1020,7 @@ export async function migrateMainSqliteToPostgres(
     }
   }
 
-  const refusalError = await applyPendingReplacements(target, registryCtx.pendingReplace, counts, warn);
+  const refusalError = await applyPendingReplacements(target, registryCtx.pendingReplace, counts, warn, appRole);
 
   log(
     `Migration summary: ` +
@@ -1064,11 +1096,13 @@ export function parseCliArgs(argv: string[]): {
   sqlitePath?: string;
   dataDir?: string;
   replacePluginIds: string[];
+  appRole?: string;
   help: boolean;
 } {
   let sqlitePath: string | undefined;
   let dataDir: string | undefined;
   const replacePluginIds: string[] = [];
+  let appRole: string | undefined;
   let help = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -1080,19 +1114,21 @@ export function parseCliArgs(argv: string[]): {
       dataDir = argv[++i];
     } else if (arg === '--replace-plugin' && argv[i + 1]) {
       replacePluginIds.push(argv[++i]);
+    } else if (arg === '--app-role' && argv[i + 1]) {
+      appRole = argv[++i];
     } else {
       throw new Error(`Unknown or incomplete argument: ${arg}`);
     }
   }
-  return { sqlitePath, dataDir, replacePluginIds, help };
+  return { sqlitePath, dataDir, replacePluginIds, ...(appRole !== undefined ? { appRole } : {}), help };
 }
 
 async function runCli(): Promise<void> {
   loadCliEnv();
-  const { sqlitePath, dataDir, replacePluginIds, help } = parseCliArgs(process.argv.slice(2));
+  const { sqlitePath, dataDir, replacePluginIds, appRole, help } = parseCliArgs(process.argv.slice(2));
   if (help) {
     console.log(
-      'Usage: node dist/database/migrate-main-sqlite-to-postgres.js [--sqlite <path>] [--data-dir <path>] [--replace-plugin <id>]\n' +
+      'Usage: node dist/database/migrate-main-sqlite-to-postgres.js [--sqlite <path>] [--data-dir <path>] [--replace-plugin <id>] [--app-role <role>]\n' +
         'Migrates api_keys, audit_logs, plugin_registry, and plugin KV files from SQLite/local files to PostgreSQL main.',
     );
     return;
@@ -1109,6 +1145,7 @@ async function runCli(): Promise<void> {
       sqlitePath,
       dataDir,
       replacePluginIds,
+      appRole,
       target: runner,
     });
     if (counts.pluginRegistryKept.length > 0) {

@@ -2,12 +2,11 @@ import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ConfigService } from '@nestjs/config';
-import { In, IsNull, Not, Repository } from 'typeorm';
+import { In, IsNull, Not, Raw, Repository } from 'typeorm';
 import { payloadRuns } from '../../common/utils/batched-prune';
 import { warmFind, warmQuery } from '../../database/off-thread-reads';
 import { createHash, randomUUID } from 'crypto';
 import { Message } from '../message/entities/message.entity';
-import { updateMessageMetadata } from '../message/message-metadata';
 import { StorageService } from '../../common/storage/storage.service';
 import { sweepOrphanedFiles } from '../../common/storage/orphan-sweep';
 import { ConcurrencyLimiter } from '../../common/utils/concurrency-limiter';
@@ -616,18 +615,7 @@ export class ChatMediaArchiveService implements OnModuleInit, OnModuleDestroy {
           }
           if (!(await lookup.getExists())) continue;
         }
-        await updateMessageMetadata(
-          this.repository,
-          { id },
-          metadata => {
-            const media = metadata.media as Record<string, unknown> | undefined;
-            if (!media || !('archived' in media)) return metadata;
-            const { archived: _archived, ...rest } = media;
-            void _archived;
-            return { ...metadata, media: rest };
-          },
-          stop,
-        );
+        await this.dropArchivedMarkerForRow(id, stop);
         if (stop()) kept.add(id);
       } catch (error) {
         kept.add(id);
@@ -637,6 +625,34 @@ export class ChatMediaArchiveService implements OnModuleInit, OnModuleDestroy {
       }
     }
     return kept;
+  }
+
+  private async dropArchivedMarkerForRow(id: string, stop: () => boolean): Promise<void> {
+    const target = { id, type: Not('revoked') };
+    for (let attempt = 0; attempt < ARCHIVE_CAS_MAX_ATTEMPTS; attempt++) {
+      await warmFind(this.repository, { where: target });
+      if (stop()) return;
+      const row = await this.repository.findOne({ where: target });
+      if (!row) return;
+      const snapshot = row.metadata;
+      const media = (snapshot as { media?: Record<string, unknown> } | null | undefined)?.media;
+      if (!media || !('archived' in media)) return;
+      const { archived: _archived, ...rest } = media;
+      void _archived;
+      const metadata = { ...snapshot, media: rest };
+      const result = await this.repository.update(
+        {
+          ...target,
+          metadata:
+            snapshot == null
+              ? IsNull()
+              : Raw(column => `${column} = :snapshot`, { snapshot: JSON.stringify(snapshot) }),
+        },
+        { metadata },
+      );
+      if (result.affected) return;
+    }
+    throw new Error('Message metadata changed repeatedly during update');
   }
 
   /**

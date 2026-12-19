@@ -1144,4 +1144,19 @@ describe('PluginStorageService pre-stringify size and binary guards', () => {
     await expect(storage.set('boxed-bigint', Object(1n))).rejects.toThrow(/BigInt/i);
     expect(stringifySpy).not.toHaveBeenCalled();
   });
+
+  it('throws when commitEntryChange is called with mustPersist=true in PostgreSQL mode', () => {
+    const config = { get: (k: string) => (k === 'dataDir' ? dataDir : undefined) } as unknown as ConfigService;
+    const pgService = new PluginStorageService(config);
+    jest.spyOn(pgService as unknown as { isPostgresBacked: () => boolean }, 'isPostgresBacked').mockReturnValue(true);
+
+    const commit = (
+      pgService as unknown as {
+        commitEntryChange: (id: string, change: Record<string, unknown>, opts: { mustPersist?: boolean }) => void;
+      }
+    ).commitEntryChange.bind(pgService);
+    expect(() => commit('pg-plugin', { status: PluginStatus.DISABLED }, { mustPersist: true })).toThrow(
+      /commitEntryChangeDurable/,
+    );
+  });
 });

@@ -423,4 +423,18 @@ describe('MetricsService runtime series', () => {
   it('emits no queue series when the queue is disabled', async () => {
     expect(await make().render()).not.toContain('openwa_queue_jobs');
   });
+
+  it('starts loopSampler eagerly only when METRICS_TOKEN is set and lazily starts it on first render when unset', async () => {
+    const disabledSvc = make();
+    expect((disabledSvc as unknown as { loopSampler: unknown }).loopSampler).toBeNull();
+    await disabledSvc.render();
+    expect((disabledSvc as unknown as { loopSampler: unknown }).loopSampler).not.toBeNull();
+
+    const enabledConfig = {
+      get: (k: string) => (k === 'METRICS_TOKEN' ? 'tok' : undefined),
+    } as unknown as ConfigService;
+    const enabledSvc = new MetricsService(enabledConfig, stats);
+    services.push(enabledSvc);
+    expect((enabledSvc as unknown as { loopSampler: unknown }).loopSampler).not.toBeNull();
+  });
 });

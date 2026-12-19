@@ -471,6 +471,7 @@ export class BaileysLifecycle {
       authDir: this.host.config.authDir || path.dirname(this.host.authPath),
       sessionId: this.host.config.sessionId,
       logger: this.host.logger,
+      proxyUrl: this.host.config.proxyUrl,
     });
   }
 
@@ -1419,6 +1420,10 @@ export class BaileysLifecycle {
         return;
       }
 
+      if (verdictCode === 405) {
+        this.versionResolver.invalidateCache(this.dispatcher);
+      }
+
       // Every other close (408/411/428/500/503/515/undefined) is transient: reconnect with capped
       // backoff and NO attempt ceiling, because a long network outage must not kill the session.
       // Baileys end() (used under autoConnect: true) emits connection.update('close') and then calls
@@ -1656,7 +1661,7 @@ export class BaileysLifecycle {
     return true;
   }
 
-  disconnect(): Promise<void> {
+  private teardownConnection(): Promise<void> {
     this.releaseBufferedEvents(this.sock, 'teardown');
     this.teardown.abort();
     this.fenceAuthStates();
@@ -1675,11 +1680,15 @@ export class BaileysLifecycle {
     void sock?.end(undefined);
     this.destroyProxyAgent();
     this.closeFetchDispatcher();
-    // Cached call handles die with the socket — drop them so a later rejectCall() reports
+    // Cached call handles die with the socket: drop them so a later rejectCall() reports
     // not-found instead of acting on a closed connection.
     this.dropConnectionState();
     this.setStatus(EngineStatus.DISCONNECTED);
     return this.drainAuthStates();
+  }
+
+  disconnect(): Promise<void> {
+    return this.teardownConnection();
   }
 
   async logout(options: { refusedLink?: boolean } = {}): Promise<void> {
@@ -2093,27 +2102,7 @@ export class BaileysLifecycle {
   }
 
   destroy(): Promise<void> {
-    this.releaseBufferedEvents(this.sock, 'teardown');
-    this.teardown.abort();
-    this.fenceAuthStates();
-    this.host.fenceStoredWrites?.();
-    this.host.inboundLimiter?.close();
-    if (this.reconnectTimer) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = undefined;
-    }
-    clearTimeout(this.connectingTimer);
-    this.cancelAddressbookRestore();
-    this.cancelPairingWindow();
-    const sock = this.sock;
-    this.sock = null;
-    this.detachSocketListeners(sock);
-    void sock?.end(undefined);
-    this.destroyProxyAgent();
-    this.closeFetchDispatcher();
-    this.dropConnectionState();
-    this.setStatus(EngineStatus.DISCONNECTED);
-    return this.drainAuthStates();
+    return this.teardownConnection();
   }
 
   // Baileys has no separate Chromium process to SIGKILL (destroy() already ends the socket

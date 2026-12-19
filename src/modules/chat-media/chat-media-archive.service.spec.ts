@@ -1652,5 +1652,19 @@ describe('ChatMediaArchiveService', () => {
       const dupSaved = await repository.findOneByOrFail({ id: dupRow.id });
       expect((dupSaved.metadata as { quoted: { data: string } }).quoted.data).toBe(base64);
     });
+
+    it('skips repository.update in dropArchivedMarkers when metadata has no archived marker', async () => {
+      const row = await saveRow(
+        { mimetype: 'image/png', data: 'abc' },
+        { waMessageId: 'wa-no-marker', mediaPath: 'chat-media/s1/missing.png' },
+      );
+      const svc = enabled({ 'chatMedia.inlineMode': 'archive' });
+      const updateSpy = jest.spyOn(repository, 'update');
+
+      await (svc as unknown as { dropArchivedMarkers: (ids: string[]) => Promise<Set<string>> }).dropArchivedMarkers([
+        row.id,
+      ]);
+      expect(updateSpy).not.toHaveBeenCalled();
+    });
   });
 });

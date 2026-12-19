@@ -1,6 +1,6 @@
 import { Injectable, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, QueryDeepPartialEntity, Repository } from 'typeorm';
+import { In, LessThan, Not, QueryDeepPartialEntity, Repository } from 'typeorm';
 import { ConversationMapping, HandoverState } from './entities/conversation-mapping.entity';
 import { isUniqueViolation } from '../../common/utils/db-errors';
 import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.service';
@@ -105,6 +105,103 @@ export class ConversationMappingService implements PluginConversationMappingPort
     await this.repo.delete({ pluginId });
   }
 
+  /**
+   * Delete every mapping row belonging to a deleted session. Callers only invoke this when a
+   * session is retired permanently without re-pair rebinding.
+   */
+  async deleteForSession(sessionId: string): Promise<number> {
+    const result = await this.repo.delete({ sessionId });
+    return result.affected ?? 0;
+  }
+
+  /**
+   * Delete every mapping row belonging to a deleted plugin instance, releasing any handover state
+   * or reverse-key bindings that instance held.
+   */
+  async deleteForInstance(pluginId: string, instanceId: string): Promise<number> {
+    const result = await this.repo.delete({ pluginId, instanceId });
+    return result.affected ?? 0;
+  }
+
+  /**
+   * Remove stale mappings whose session or plugin instance no longer exists. When `activeSessionIds`
+   * or `activeInstances` are provided, prunes rows outside those live sets (optionally gated by
+   * `olderThan` to preserve recent mappings during session re-pair windows). Without explicit sets,
+   * queries the `sessions` and `integration_instances` tables when available.
+   */
+  async cleanupDeletedTargets(
+    options: {
+      activeSessionIds?: ReadonlySet<string> | readonly string[];
+      activeInstances?: ReadonlyArray<{ pluginId: string; instanceId: string }>;
+      olderThan?: Date;
+    } = {},
+  ): Promise<number> {
+    let deleted = 0;
+    const ageFilter = options.olderThan ? { updatedAt: LessThan(options.olderThan) } : {};
+
+    if (options.activeSessionIds !== undefined) {
+      const ids = [...options.activeSessionIds];
+      const result =
+        ids.length > 0
+          ? await this.repo.delete({ ...ageFilter, sessionId: Not(In(ids)) })
+          : await this.repo.delete({ ...ageFilter });
+      deleted += result.affected ?? 0;
+    } else if (this.repo.manager?.connection) {
+      const runner = this.repo.manager.connection.createQueryRunner();
+      try {
+        if (await runner.hasTable('sessions')) {
+          const qb = this.repo
+            .createQueryBuilder()
+            .delete()
+            .from(ConversationMapping)
+            .where('"sessionId" NOT IN (SELECT "id" FROM "sessions")');
+          if (options.olderThan) {
+            qb.andWhere('"updatedAt" < :olderThan', { olderThan: options.olderThan });
+          }
+          const result = await qb.execute();
+          deleted += result.affected ?? 0;
+        }
+      } finally {
+        await runner.release();
+      }
+    }
+
+    if (options.activeInstances !== undefined) {
+      const liveSet = new Set(options.activeInstances.map(i => `${i.pluginId}\0${i.instanceId}`));
+      const candidates = await this.repo.find({
+        where: options.olderThan ? { updatedAt: LessThan(options.olderThan) } : {},
+        select: { id: true, pluginId: true, instanceId: true },
+      });
+      const staleIds = candidates.filter(row => !liveSet.has(`${row.pluginId}\0${row.instanceId}`)).map(row => row.id);
+      if (staleIds.length > 0) {
+        const result = await this.repo.delete({ id: In(staleIds) });
+        deleted += result.affected ?? 0;
+      }
+    } else if (this.repo.manager?.connection) {
+      const runner = this.repo.manager.connection.createQueryRunner();
+      try {
+        if (await runner.hasTable('integration_instances')) {
+          const qb = this.repo
+            .createQueryBuilder()
+            .delete()
+            .from(ConversationMapping)
+            .where(
+              'NOT EXISTS (SELECT 1 FROM "integration_instances" ii WHERE ii."pluginId" = "conversation_mappings"."pluginId" AND ii."id" = "conversation_mappings"."instanceId")',
+            );
+          if (options.olderThan) {
+            qb.andWhere('"updatedAt" < :olderThan', { olderThan: options.olderThan });
+          }
+          const result = await qb.execute();
+          deleted += result.affected ?? 0;
+        }
+      } finally {
+        await runner.release();
+      }
+    }
+
+    return deleted;
+  }
+
   get(key: MappingKey): Promise<ConversationMapping | null> {
     return this.repo.findOne({ where: key });
   }
@@ -144,7 +241,9 @@ export class ConversationMappingService implements PluginConversationMappingPort
     const others = (await this.chatIdAliases(key.chatId)).filter(id => id !== key.chatId);
     if (!others.length) return 'bot';
     const prior = await this.repo.find({ where: { ...key, chatId: In(others) } });
-    return prior.find(row => row.handoverState !== 'bot')?.handoverState ?? 'bot';
+    if (prior.some(row => row.handoverState === 'human')) return 'human';
+    if (prior.some(row => row.handoverState === 'closed')) return 'closed';
+    return 'bot';
   }
 
   /**

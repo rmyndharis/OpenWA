@@ -335,7 +335,9 @@ describe('StatsService time-series + hourly activity on SQLite (end-to-end regre
     const [sql, params] = seen[0];
     const plan = await ds.query<Array<{ detail: string }>>(`EXPLAIN QUERY PLAN ${sql}`, params);
     const details = plan.map(row => row.detail);
-    expect(details.some(d => /USING (COVERING )?INDEX IDX_messages_createdAt/.test(d))).toBe(true);
+    expect(details.some(d => /USING (COVERING )?INDEX IDX_messages_createdAt(?:_direction_sessionId)?/.test(d))).toBe(
+      true,
+    );
     expect(details.filter(d => /^SCAN (messages|m)\b/.test(d))).toEqual([]);
   });
 

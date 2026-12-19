@@ -1599,6 +1599,13 @@ describe('migrateMainSqliteToPostgres', () => {
       replacePluginIds: ['baileys', 'relay'],
       help: false,
     });
+    expect(parseCliArgs(['--app-role', 'openwa_app'])).toEqual({
+      sqlitePath: undefined,
+      dataDir: undefined,
+      replacePluginIds: [],
+      appRole: 'openwa_app',
+      help: false,
+    });
     expect(parseCliArgs(['--help'])).toEqual({
       sqlitePath: undefined,
       dataDir: undefined,
@@ -1606,6 +1613,81 @@ describe('migrateMainSqliteToPostgres', () => {
       help: true,
     });
     expect(() => parseCliArgs(['--replace-plugin'])).toThrow(/Unknown or incomplete argument/);
+  });
+
+  it('detects --app-role connections while ignoring monitor roles and warning on other unrecognized roles', async () => {
+    const db = openSqliteWrite(sqlitePath);
+    db.close();
+    fs.mkdirSync(path.join(dataDir, 'plugins'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dataDir, 'plugins', 'registry.json'),
+      JSON.stringify([{ id: 'baileys', activeSessions: ['s1'] }]),
+    );
+
+    const warns: string[] = [];
+    const pgAdminOnly = createFakePostgresTarget({
+      otherClients: () => [
+        {
+          pid: 9100,
+          usename: 'postgres_exporter',
+          application_name: 'exporter',
+          client_addr: null,
+          backend_start: new Date('2026-12-16T12:00:00.000Z'),
+          datname: 'openwa',
+          current_user_name: 'pg_admin',
+        } as never,
+        {
+          pid: 9101,
+          usename: 'analytics_reader',
+          application_name: 'psql',
+          client_addr: null,
+          backend_start: new Date('2026-12-16T12:00:00.000Z'),
+          datname: 'openwa',
+          current_user_name: 'pg_admin',
+        } as never,
+      ],
+    });
+    pgAdminOnly.pluginRegistry.set('baileys', {
+      pluginId: 'baileys',
+      entryJson: JSON.stringify({ id: 'baileys' }),
+      updatedAt: new Date(),
+    });
+
+    await migrateMainSqliteToPostgres({
+      sqlitePath,
+      dataDir,
+      target: pgAdminOnly.target,
+      replacePluginIds: ['baileys'],
+      log: () => undefined,
+      warn: m => warns.push(m),
+    });
+    expect(warns.some(w => w.includes('analytics_reader') && w.includes('--app-role'))).toBe(true);
+    expect(warns.some(w => w.includes('postgres_exporter'))).toBe(false);
+
+    const pgAppRole = createFakePostgresTarget({
+      otherClients: () => [
+        {
+          pid: 9102,
+          usename: 'openwa_app',
+          application_name: 'openwa',
+          client_addr: null,
+          backend_start: new Date('2026-12-16T12:00:00.000Z'),
+          datname: 'openwa',
+          current_user_name: 'pg_admin',
+        } as never,
+      ],
+    });
+    await expect(
+      migrateMainSqliteToPostgres({
+        sqlitePath,
+        dataDir,
+        target: pgAppRole.target,
+        replacePluginIds: ['baileys'],
+        appRole: 'openwa_app',
+        log: () => undefined,
+        warn: () => undefined,
+      }),
+    ).rejects.toThrow(/openwa_app[\s\S]*9102/);
   });
 });
 

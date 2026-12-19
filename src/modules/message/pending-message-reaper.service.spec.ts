@@ -535,3 +535,23 @@ describe('PendingMessageReaperService.onModuleInit (scheduling)', () => {
     }
   });
 });
+
+describe('PendingMessageReaperService PG DB clock', () => {
+  it('uses PostgreSQL database clock when sweep is called without an explicit now', async () => {
+    const dbNow = new Date('2030-01-01T12:00:00.000Z');
+    const query = jest.fn().mockResolvedValue([{ now: dbNow }]);
+    const find = jest.fn().mockResolvedValue([]);
+    const repo = {
+      find,
+      manager: { connection: { options: { type: 'postgres' } }, query },
+    } as unknown as Repository<Message>;
+    const svc = new PendingMessageReaperService(repo, { execute: jest.fn() } as unknown as HookManager);
+
+    await svc.sweep({ intervalMs: 600_000, graceMs: 60_000, batchSize: 10 });
+
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('AS now'));
+    const firstCall = (find.mock.calls as Array<[{ where: { createdAt: { _value: Date } } }]>)[0];
+    const findArg = firstCall?.[0];
+    expect(findArg.where.createdAt._value.toISOString()).toBe(new Date(dbNow.getTime() - 60_000).toISOString());
+  });
+});

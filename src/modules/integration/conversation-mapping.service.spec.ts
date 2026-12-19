@@ -442,5 +442,34 @@ describe('ConversationMappingService', () => {
       expect(repoFind).not.toHaveBeenCalled();
       expect(lidLookup).not.toHaveBeenCalled();
     });
+
+    it('gives human precedence over closed and bot across alias siblings', async () => {
+      await service.upsert(baseKey, 'conv-lid', { handoverState: 'bot' });
+      await service.upsert({ ...baseKey, chatId: '222@lid' }, 'conv-closed', { handoverState: 'closed' });
+      await service.upsert({ ...baseKey, chatId: '628999@c.us' }, 'conv-human', { handoverState: 'human' });
+      const requested = (await service.get(baseKey))!;
+      expect(await service.effectiveHandover(requested)).toBe('human');
+    });
+
+    it('cleans up mappings via deleteForSession, deleteForInstance, and cleanupDeletedTargets', async () => {
+      await service.upsert(baseKey, 'conv-1');
+      await service.upsert({ ...baseKey, sessionId: 'sess-2', chatId: '222@c.us' }, 'conv-2');
+      await service.upsert({ ...baseKey, instanceId: 'acct2', chatId: '333@c.us' }, 'conv-3');
+
+      expect(await service.deleteForSession('sess-2')).toBe(1);
+      expect(await service.get({ ...baseKey, sessionId: 'sess-2', chatId: '222@c.us' })).toBeNull();
+
+      expect(await service.deleteForInstance('chatwoot', 'acct2')).toBe(1);
+      expect(await service.get({ ...baseKey, instanceId: 'acct2', chatId: '333@c.us' })).toBeNull();
+
+      await service.upsert({ ...baseKey, sessionId: 'stale-sess', chatId: '444@c.us' }, 'conv-4');
+      await service.upsert({ ...baseKey, instanceId: 'stale-inst', chatId: '555@c.us' }, 'conv-5');
+      const cleaned = await service.cleanupDeletedTargets({
+        activeSessionIds: ['sess-1'],
+        activeInstances: [{ pluginId: 'chatwoot', instanceId: 'acct1' }],
+      });
+      expect(cleaned).toBe(2);
+      expect(await service.get(baseKey)).not.toBeNull();
+    });
   });
 });

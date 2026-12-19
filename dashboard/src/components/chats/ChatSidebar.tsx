@@ -1,4 +1,4 @@
-import { memo, useCallback, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useRef, useState, type ReactNode, type UIEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   AlertCircle,
@@ -29,6 +29,11 @@ import ChatRowMenu from './ChatRowMenu';
 import type { ChatRowActions } from './chatActionItems';
 
 export type ChatsTab = 'chats' | 'channels' | 'status';
+
+// Uniform-row windowing kicks in above 40 rows so small lists render directly without scroll-container math.
+const CHAT_LIST_VIRTUALIZE_THRESHOLD = 40;
+const CHAT_ROW_HEIGHT_PX = 66;
+const CHAT_LIST_OVERSCAN = 6;
 
 interface ChatSidebarProps {
   /** The ready sessions the page can open. */
@@ -268,6 +273,61 @@ function ChatSidebar({
   const [showMessageSearch, setShowMessageSearch] = useState(false);
   const searchRef = useRef<HTMLInputElement | null>(null);
 
+  const chatsListRef = useRef<HTMLDivElement | null>(null);
+  const [scrollWindow, setScrollWindow] = useState<{ scrollTop: number; viewportHeight: number }>({
+    scrollTop: 0,
+    viewportHeight: 0,
+  });
+
+  useEffect(() => {
+    const el = chatsListRef.current;
+    if (!el || activeTab !== 'chats') return;
+    const syncHeight = () => {
+      const nextHeight = el.clientHeight;
+      setScrollWindow(prev =>
+        prev.viewportHeight === nextHeight ? prev : { scrollTop: el.scrollTop, viewportHeight: nextHeight },
+      );
+    };
+    syncHeight();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(syncHeight);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [activeTab]);
+
+  const onChatsListScroll = useCallback((e: UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    const nextTop = el.scrollTop;
+    const nextHeight = el.clientHeight;
+    setScrollWindow(prev =>
+      prev.scrollTop === nextTop && prev.viewportHeight === nextHeight
+        ? prev
+        : { scrollTop: nextTop, viewportHeight: nextHeight },
+    );
+  }, []);
+
+  const totalChats = chatsTab.chats.length;
+  const virtualized =
+    !chatsTab.loading &&
+    !chatsTab.filterError &&
+    totalChats > CHAT_LIST_VIRTUALIZE_THRESHOLD &&
+    scrollWindow.viewportHeight > 0;
+  let visibleChats = chatsTab.chats;
+  let topSpacerHeight = 0;
+  let bottomSpacerHeight = 0;
+  if (virtualized) {
+    const viewport = scrollWindow.viewportHeight;
+    const maxScrollTop = Math.max(0, totalChats * CHAT_ROW_HEIGHT_PX - viewport);
+    const clampedTop = Math.min(Math.max(0, scrollWindow.scrollTop), maxScrollTop);
+    const firstVisible = Math.floor(clampedTop / CHAT_ROW_HEIGHT_PX);
+    const visibleCount = Math.ceil(viewport / CHAT_ROW_HEIGHT_PX);
+    const startIndex = Math.max(0, firstVisible - CHAT_LIST_OVERSCAN);
+    const endIndex = Math.min(totalChats, firstVisible + visibleCount + CHAT_LIST_OVERSCAN);
+    visibleChats = chatsTab.chats.slice(startIndex, endIndex);
+    topSpacerHeight = startIndex * CHAT_ROW_HEIGHT_PX;
+    bottomSpacerHeight = Math.max(0, (totalChats - endIndex) * CHAT_ROW_HEIGHT_PX);
+  }
+
   // The one row whose menu is open (opening another closes it), drawn again as the page's actions change.
   const [menuChatId, setMenuChatId] = useState<string | null>(null);
   const onMenuOpenChange = useCallback(
@@ -409,7 +469,7 @@ function ChatSidebar({
 
       {/* Chat list */}
       {activeTab === 'chats' && (
-        <div className="chats-list">
+        <div className="chats-list" ref={chatsListRef} onScroll={onChatsListScroll}>
           {/* The archive's entry heads the list, and its view says where it is and leads back. */}
           {!chatsTab.loading && chatsTab.archive && (chatsTab.archive.showing || chatsTab.archive.count > 0) && (
             <button type="button" className="chat-archive-entry" onClick={chatsTab.archive.onToggle}>
@@ -454,21 +514,37 @@ function ChatSidebar({
               </span>
             </div>
           ) : (
-            chatsTab.chats.map(chat => (
-              <ChatListRow
-                key={chat.id}
-                chat={chat}
-                active={chatsTab.activeChatId === chat.id}
-                pictureUrl={chatsTab.pictures?.[chat.id]}
-                formatChatTime={formatChatTime}
-                today={today}
-                draft={chatsTab.drafts?.[chat.id]}
-                onSelectChat={chatsTab.onSelectChat}
-                rowActions={chatsTab.rowActions}
-                menuOpen={menuChatId === chat.id}
-                onMenuOpenChange={onMenuOpenChange}
-              />
-            ))
+            <>
+              {topSpacerHeight > 0 && (
+                <div
+                  className="chats-list-spacer-top"
+                  aria-hidden="true"
+                  style={{ height: `${topSpacerHeight}px`, flexShrink: 0 }}
+                />
+              )}
+              {visibleChats.map(chat => (
+                <ChatListRow
+                  key={chat.id}
+                  chat={chat}
+                  active={chatsTab.activeChatId === chat.id}
+                  pictureUrl={chatsTab.pictures?.[chat.id]}
+                  formatChatTime={formatChatTime}
+                  today={today}
+                  draft={chatsTab.drafts?.[chat.id]}
+                  onSelectChat={chatsTab.onSelectChat}
+                  rowActions={chatsTab.rowActions}
+                  menuOpen={menuChatId === chat.id}
+                  onMenuOpenChange={onMenuOpenChange}
+                />
+              ))}
+              {bottomSpacerHeight > 0 && (
+                <div
+                  className="chats-list-spacer-bottom"
+                  aria-hidden="true"
+                  style={{ height: `${bottomSpacerHeight}px`, flexShrink: 0 }}
+                />
+              )}
+            </>
           )}
         </div>
       )}

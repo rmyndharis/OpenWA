@@ -15,11 +15,16 @@ export const DEFAULT_FALLBACK_WA_VERSION: WAVersion = [2, 3000, 1045340097];
 /** Default timeout for remote version resolution network calls (5 seconds) */
 export const VERSION_RESOLVER_TIMEOUT_MS = 5000;
 
+/** Default TTL for sharing a resolved remote version across sessions with matching proxy isolation. */
+export const VERSION_CACHE_TTL_MS = 10 * 60_000;
+
 export interface BaileysVersionResolverOptions {
   authDir: string;
   sessionId: string;
   logger: Pick<LoggerService, 'log' | 'warn'>;
   timeoutMs?: number;
+  proxyUrl?: string;
+  cacheTtlMs?: number;
 }
 
 export interface ResolveOptions {
@@ -30,6 +35,50 @@ export interface ResolveOptions {
    * without further requests or fallback warnings, and the in-flight WhatsApp Web request is cancelled.
    */
   signal?: AbortSignal;
+}
+
+interface CachedVersionEntry {
+  version: WAVersion;
+  fetchedAt: number;
+}
+
+interface InFlightLookup {
+  promise: Promise<{ version: WAVersion | null; saved: boolean }>;
+  controller: AbortController;
+  waiters: number;
+}
+
+interface LibraryCacheBucket {
+  ttlCache: Map<string, CachedVersionEntry>;
+  inFlight: Map<string, InFlightLookup>;
+}
+
+const sharedBuckets = new WeakMap<object, LibraryCacheBucket>();
+const dispatcherKeys = new WeakMap<object, number>();
+let nextDispatcherId = 1;
+
+function getBucket(lib: object): LibraryCacheBucket {
+  let bucket = sharedBuckets.get(lib);
+  if (!bucket) {
+    bucket = { ttlCache: new Map(), inFlight: new Map() };
+    sharedBuckets.set(lib, bucket);
+  }
+  return bucket;
+}
+
+function getProxyCacheKey(proxyUrl: string | undefined, dispatcher: unknown): string {
+  if (proxyUrl) {
+    return `proxy:${proxyUrl}`;
+  }
+  if (dispatcher && typeof dispatcher === 'object') {
+    let id = dispatcherKeys.get(dispatcher);
+    if (id === undefined) {
+      id = nextDispatcherId++;
+      dispatcherKeys.set(dispatcher, id);
+    }
+    return `dispatcher:${id}`;
+  }
+  return 'direct';
 }
 
 /**
@@ -45,10 +94,29 @@ export interface ResolveOptions {
 export class BaileysVersionResolver {
   private readonly cacheFilePath: string;
   private readonly timeoutMs: number;
+  private readonly cacheTtlMs: number;
+  private lastLib?: object;
+  private lastProxyKey?: string;
 
   constructor(private readonly options: BaileysVersionResolverOptions) {
     this.cacheFilePath = path.join(this.options.authDir, 'last_known_wa_version.json');
     this.timeoutMs = options.timeoutMs ?? VERSION_RESOLVER_TIMEOUT_MS;
+    this.cacheTtlMs = options.cacheTtlMs ?? VERSION_CACHE_TTL_MS;
+  }
+
+  /**
+   * Invalidate any cached version for the current proxy isolation scope (e.g. after a 405
+   * outdated-version disconnect) so the next resolve() queries upstream freshly.
+   */
+  invalidateCache(dispatcher?: unknown): void {
+    if (!this.lastLib) return;
+    const bucket = sharedBuckets.get(this.lastLib);
+    if (!bucket) return;
+    const key = dispatcher !== undefined ? getProxyCacheKey(this.options.proxyUrl, dispatcher) : this.lastProxyKey;
+    if (key) {
+      bucket.ttlCache.delete(key);
+      bucket.inFlight.delete(key);
+    }
   }
 
   async resolve(b: typeof BaileysLib, resolveOptions: ResolveOptions = {}): Promise<WAVersion> {
@@ -56,21 +124,34 @@ export class BaileysVersionResolver {
     if (envVersion) {
       return envVersion;
     }
-
-    const waWebVersion = await this.resolveFromWaWeb(b, resolveOptions);
-    if (waWebVersion) {
-      return waWebVersion;
-    }
     if (resolveOptions.signal?.aborted) {
       return DEFAULT_FALLBACK_WA_VERSION;
     }
 
-    const baileysVersion = await this.resolveFromBaileys(b, resolveOptions);
-    if (baileysVersion) {
-      return baileysVersion;
+    const proxyKey = getProxyCacheKey(this.options.proxyUrl, resolveOptions.dispatcher);
+    this.lastLib = b;
+    this.lastProxyKey = proxyKey;
+    const bucket = getBucket(b);
+
+    if (this.cacheTtlMs > 0) {
+      const cached = bucket.ttlCache.get(proxyKey);
+      if (cached && Date.now() - cached.fetchedAt < this.cacheTtlMs) {
+        return [...cached.version] as WAVersion;
+      }
+      if (cached) {
+        bucket.ttlCache.delete(proxyKey);
+      }
     }
+
+    const remote = await this.resolveRemoteCoalesced(b, bucket, proxyKey, resolveOptions);
     if (resolveOptions.signal?.aborted) {
       return DEFAULT_FALLBACK_WA_VERSION;
+    }
+    if (remote.version) {
+      if (!remote.saved) {
+        this.saveCachedVersion(remote.version);
+      }
+      return remote.version;
     }
 
     const cachedVersion = this.resolveFromDiskCache();
@@ -83,6 +164,113 @@ export class BaileysVersionResolver {
       { sessionId: this.options.sessionId },
     );
     return DEFAULT_FALLBACK_WA_VERSION;
+  }
+
+  private async resolveRemoteCoalesced(
+    b: typeof BaileysLib,
+    bucket: LibraryCacheBucket,
+    proxyKey: string,
+    resolveOptions: ResolveOptions,
+  ): Promise<{ version: WAVersion | null; saved: boolean }> {
+    let entry = bucket.inFlight.get(proxyKey);
+    if (!entry) {
+      const controller = new AbortController();
+      const created: InFlightLookup = {
+        controller,
+        waiters: 0,
+        promise: this.fetchRemoteVersion(b, bucket, proxyKey, resolveOptions.dispatcher, controller.signal, () => {
+          return created.waiters > 0 && !controller.signal.aborted;
+        }).finally(() => {
+          if (bucket.inFlight.get(proxyKey) === created) {
+            bucket.inFlight.delete(proxyKey);
+          }
+        }),
+      };
+      entry = created;
+      bucket.inFlight.set(proxyKey, created);
+    }
+
+    entry.waiters += 1;
+    let released = false;
+    const releaseWaiter = (): void => {
+      if (released) return;
+      released = true;
+      entry.waiters = Math.max(0, entry.waiters - 1);
+      if (entry.waiters === 0) {
+        entry.controller.abort();
+      }
+    };
+
+    const signal = resolveOptions.signal;
+    if (!signal) {
+      try {
+        return await entry.promise;
+      } finally {
+        released = true;
+        entry.waiters = Math.max(0, entry.waiters - 1);
+      }
+    }
+
+    if (signal.aborted) {
+      releaseWaiter();
+      return { version: null, saved: false };
+    }
+
+    let onAbort: (() => void) | undefined;
+    try {
+      const abortedPromise = new Promise<{ version: WAVersion | null; saved: boolean }>(resolve => {
+        onAbort = () => {
+          releaseWaiter();
+          resolve({ version: null, saved: false });
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+      });
+      return await Promise.race([entry.promise, abortedPromise]);
+    } finally {
+      if (onAbort) signal.removeEventListener('abort', onAbort);
+      if (!released) {
+        released = true;
+        entry.waiters = Math.max(0, entry.waiters - 1);
+      }
+    }
+  }
+
+  private async fetchRemoteVersion(
+    b: typeof BaileysLib,
+    bucket: LibraryCacheBucket,
+    proxyKey: string,
+    dispatcher: unknown,
+    signal: AbortSignal,
+    hasActiveWaiter: () => boolean,
+  ): Promise<{ version: WAVersion | null; saved: boolean }> {
+    const waWebVersion = await this.resolveFromWaWeb(b, { dispatcher, signal });
+    if (waWebVersion) {
+      if (!hasActiveWaiter()) {
+        return { version: null, saved: false };
+      }
+      if (this.cacheTtlMs > 0) {
+        bucket.ttlCache.set(proxyKey, { version: waWebVersion, fetchedAt: Date.now() });
+      }
+      this.saveCachedVersion(waWebVersion);
+      return { version: waWebVersion, saved: true };
+    }
+    if (signal.aborted || !hasActiveWaiter()) {
+      return { version: null, saved: false };
+    }
+
+    const baileysVersion = await this.resolveFromBaileys(b, { dispatcher, signal });
+    if (baileysVersion) {
+      if (!hasActiveWaiter()) {
+        return { version: null, saved: false };
+      }
+      if (this.cacheTtlMs > 0) {
+        bucket.ttlCache.set(proxyKey, { version: baileysVersion, fetchedAt: Date.now() });
+      }
+      this.saveCachedVersion(baileysVersion);
+      return { version: baileysVersion, saved: true };
+    }
+
+    return { version: null, saved: false };
   }
 
   private resolveFromEnv(): WAVersion | null {
@@ -133,9 +321,7 @@ export class BaileysVersionResolver {
         return null;
       }
       if (result?.isLatest === true && this.isValidVersion(result?.version)) {
-        const version = result.version;
-        this.saveCachedVersion(version);
-        return version;
+        return result.version;
       }
 
       this.options.logger.warn(
@@ -203,9 +389,7 @@ export class BaileysVersionResolver {
         return null;
       }
       if (result?.isLatest === true && this.isValidVersion(result?.version)) {
-        const version = result.version;
-        this.saveCachedVersion(version);
-        return version;
+        return result.version;
       }
 
       this.options.logger.warn(
@@ -250,13 +434,23 @@ export class BaileysVersionResolver {
   }
 
   private saveCachedVersion(version: WAVersion): void {
+    const dir = path.dirname(this.cacheFilePath);
+    const tmpPath = path.join(
+      dir,
+      `.last_known_wa_version.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`,
+    );
     try {
-      const dir = path.dirname(this.cacheFilePath);
       if (!fs.existsSync(dir)) {
         fs.mkdirSync(dir, { recursive: true });
       }
-      fs.writeFileSync(this.cacheFilePath, JSON.stringify(version), 'utf8');
+      fs.writeFileSync(tmpPath, JSON.stringify(version), 'utf8');
+      fs.renameSync(tmpPath, this.cacheFilePath);
     } catch {
+      try {
+        fs.rmSync(tmpPath, { force: true });
+      } catch {
+        /* best-effort temp cleanup */
+      }
       // Non-blocking best-effort caching
     }
   }

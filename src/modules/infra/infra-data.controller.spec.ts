@@ -2796,11 +2796,23 @@ describe('InfraDataController.exportData optional-table strictness', () => {
     expect(dump.omittedInlineMedia).toEqual({ messages: 1, messageBatches: 0 });
   });
 
-  it('keeps a payload of no bytes whatever the budget, without holding its row', async () => {
+  it('short-circuits planning when budget is 0 while still keeping 0-byte payloads in streaming reads', async () => {
     const rows = [photoRow('m0', 1_700_000_000, ''), photoRow('m1', 1_700_000_001, 'QUJD')];
     const query = messagesTable(rows);
 
     const dump = await withExportBudget(0, () => build(query).exportData().then(readExport));
+
+    // Planning skips reading chunks when budget is 0; only the streaming read reads the rows.
+    expect(chunkReads(query).map(([, ids]) => ids)).toEqual([['m0', 'm1']]);
+    expect(dump.tables.messages.map(row => mediaData(row as never))).toEqual(['', undefined]);
+    expect(dump.omittedInlineMedia).toEqual({ messages: 1, messageBatches: 0 });
+  });
+
+  it('keeps a payload of no bytes when budget has headroom, without holding its row', async () => {
+    const rows = [photoRow('m0', 1_700_000_000, ''), photoRow('m1', 1_700_000_001, 'QUJD')];
+    const query = messagesTable(rows);
+
+    const dump = await withExportBudget(1, () => build(query).exportData().then(readExport));
 
     // Both rows are read twice: neither kept a payload the budget had to pay for.
     expect(chunkReads(query).map(([, ids]) => ids)).toEqual([

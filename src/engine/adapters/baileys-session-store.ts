@@ -3363,25 +3363,25 @@ export class BaileysSessionStore {
     return [...twins];
   }
 
-  /** Phone digits to the lid keys this session maps to them as {@link chatTwins} finds them, raw, in one walk. */
-  private lidKeysByPhone(): Map<string, string[]> {
+  /**
+   * Project the incrementally maintained {@link lidsOfPhone} index as a Map of phone digits to lid
+   * arrays (raw when `normalize` is false, `<digits>@lid` when true), avoiding an O(N) walk over `lidToPn`.
+   */
+  private lidKeysByPhone(normalize = false): Map<string, string[]> {
     const index = new Map<string, string[]>();
-    for (const [lid, pn] of this.lidToPn.entries()) {
-      const lids = index.get(userPart(pn));
-      if (lids) lids.push(lid);
-      else index.set(userPart(pn), [lid]);
+    for (const [phone, lids] of this.lidsOfPhone) {
+      const list: string[] = [];
+      for (const lid of lids) {
+        list.push(normalize ? `${userPart(lid)}@lid` : lid);
+      }
+      index.set(phone, list);
     }
     return index;
   }
 
-  /** Phone digits to the lid JIDs this session maps to them, built once per listing. */
+  /** Phone digits to the normalized lid JIDs this session maps to them, derived from {@link lidsOfPhone}. */
   private lidsByPhone(): Map<string, string[]> {
-    const index = new Map<string, string[]>();
-    for (const [lid, pn] of [...this.lidToPn.entries()]) {
-      const phone = userPart(pn);
-      index.set(phone, [...(index.get(phone) ?? []), `${userPart(lid)}@lid`]);
-    }
-    return index;
+    return this.lidKeysByPhone(true);
   }
 
   /**

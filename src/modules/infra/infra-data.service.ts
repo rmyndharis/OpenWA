@@ -396,6 +396,7 @@ function* chunkKeys(keys: readonly InlineMediaKey[], chunkLimit: number): Genera
 interface InlineMediaBudget {
   /** The configured budget, which also sizes the export's chunked reads. */
   bytes: number;
+  remaining: () => number;
   spend: (encodedBytes: number) => boolean;
 }
 
@@ -404,6 +405,7 @@ function createInlineMediaBudget(): InlineMediaBudget {
   let spent = 0;
   return {
     bytes,
+    remaining: (): number => Math.max(0, bytes - spent),
     spend: (encodedBytes: number): boolean => {
       if (spent + encodedBytes > bytes) return false;
       spent += encodedBytes;
@@ -978,22 +980,28 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
     // Only this first statement may find the table missing.
     let opened = await open(entry, keySql, EXPORT_KEY_BATCH_ROWS);
     if (!opened) return undefined;
+    const kept: InlineMediaPlan['kept'] = new Map();
+    if (budget.remaining() === 0) {
+      await opened.return?.();
+      return { kept };
+    }
     const scanKeys = async (): Promise<AsyncIterable<unknown[]>> => {
       const scan = opened ?? (await snapshot.scan(keySql, EXPORT_KEY_BATCH_ROWS));
       opened = undefined;
       return scan;
     };
 
-    const kept: InlineMediaPlan['kept'] = new Map();
     const chunkLimit = Math.max(budget.bytes, EXPORT_READ_CHUNK_MIN_BYTES);
     const windows = newestFirstWindows(scanKeys, media.newestFirst as (key: unknown) => number, EXPORT_KEY_WINDOW);
     for await (const keys of windows) {
       for (const ids of chunkKeys(keys, chunkLimit)) {
+        if (budget.remaining() === 0) break;
         // A client that left before the first byte has nothing waiting on this pass.
         signal?.throwIfAborted();
         const byId = await this.readRowsById(snapshot, entry, ids);
         // IN returns the rows in no particular order; the budget is spent in the chunk's own order.
         for (const id of ids) {
+          if (budget.remaining() === 0) break;
           const row = byId.get(id);
           if (!row) continue;
           let fittedBytes = 0;
@@ -1009,6 +1017,7 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
           if (fittedBytes > 0) kept.set(id, { row, dropped });
         }
       }
+      if (budget.remaining() === 0) break;
     }
     return { kept };
   }

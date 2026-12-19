@@ -223,7 +223,7 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
   private readonly batchAborts = new Map<string, AbortController>();
   private readonly runningBatches = new Map<string, Promise<void>>();
   private readonly activeBatchContext = new AsyncLocalStorage<string>();
-  private readonly activeResults = new Map<string, BatchMessageResult[]>();
+  private readonly activeResults = new Map<string, { results: BatchMessageResult[]; committedLength: number }>();
   private inFlightBatches = 0; // count of batches currently in processBatch (memory bound, see cap above)
   /** Set at the top of onModuleDestroy: no batch may start sending once the shutdown fail has run. */
   private shuttingDown = false;
@@ -466,9 +466,9 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
 
   private async loadMergedBatchResults(batch: Pick<MessageBatch, 'id' | 'results'>): Promise<BatchMessageResult[]> {
     const persisted = await this.loadBatchResults(batch);
-    const liveResults = this.activeResults.get(batch.id);
-    if (liveResults && liveResults.length > persisted.length) {
-      return [...liveResults];
+    const live = this.activeResults.get(batch.id);
+    if (live && live.committedLength > persisted.length) {
+      return live.results.slice(0, live.committedLength);
     }
     return persisted;
   }
@@ -1203,6 +1203,7 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
       this.logger.warn(`Batch ${batch.batchId}: Failed message ${i + 1} to ${chatId}: ${sanitized.message}${cause}`);
 
       if (batch.options.stopOnError) {
+        stripBatchMediaPayloads([msg]);
         batch.status = BatchStatus.FAILED;
         state.stoppedOnError = true;
         results.push(result);
@@ -1213,6 +1214,9 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
       }
     }
 
+    // Release this item's base64 media payload immediately once sent/failed instead of pinning
+    // every completed item's payload on the heap across the remaining batch items and sleeps.
+    stripBatchMediaPayloads([msg]);
     lifetime.assertCurrent();
     results.push(result);
     batch.currentIndex = i + 1;
@@ -1222,7 +1226,6 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     // (avoiding O(N^2) JSON rewrites of message_batches.results) so a crash between the two writes
     // never leaves progress.sent ahead of message_batch_results. Honor a cancellation issued by any
     // process or a reap that failed the batch after another node took the session over.
-    const resultsSnapshot = [...results];
     if (this.batchResultRepository) {
       state.unpersistedResults.push({ index: i, result });
       await lifetime.write(() => this.flushUnpersistedResults(batch.id, state.unpersistedResults, true));
@@ -1232,14 +1235,14 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
         { id: batch.id, status: BatchStatus.PROCESSING },
         this.batchResultRepository
           ? { progress: batch.progress, currentIndex: batch.currentIndex }
-          : { progress: batch.progress, results: resultsSnapshot, currentIndex: batch.currentIndex },
+          : { progress: batch.progress, results: [...results], currentIndex: batch.currentIndex },
       ),
     );
     if (!progressSaved.affected) {
       await this.noteRowLeftProcessing(batch, state, `at index ${i}`);
       return false;
     }
-    this.activeResults.set(batch.id, resultsSnapshot);
+    this.activeResults.set(batch.id, { results, committedLength: results.length });
 
     // Delay before next message (except for last)
     if (i < batch.messages.length - 1 && this.processingBatches.get(batch.id)) {

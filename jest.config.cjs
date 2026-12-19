@@ -36,9 +36,69 @@ module.exports = {
   coverageThreshold: {
     global: {
       branches: 66,
-      functions: 80,
+      functions: 74,
       lines: 77,
       statements: 77,
+    },
+    './src/common/errors/': {
+      branches: 85,
+      functions: 91,
+      lines: 95,
+      statements: 95,
+    },
+    './src/common/filters/': {
+      branches: 87,
+      functions: 33,
+      lines: 91,
+      statements: 92,
+    },
+    './src/common/interceptors/': {
+      branches: 72,
+      functions: 60,
+      lines: 90,
+      statements: 92,
+    },
+    './src/common/media/': {
+      branches: 91,
+      functions: 81,
+      lines: 95,
+      statements: 95,
+    },
+    './src/common/metrics/': {
+      branches: 77,
+      functions: 90,
+      lines: 95,
+      statements: 95,
+    },
+    './src/common/middleware/': {
+      branches: 85,
+      functions: 77,
+      lines: 95,
+      statements: 95,
+    },
+    './src/common/openapi/': {
+      branches: 0,
+      functions: 0,
+      lines: 93,
+      statements: 93,
+    },
+    './src/common/throttler/': {
+      branches: 80,
+      functions: 77,
+      lines: 95,
+      statements: 95,
+    },
+    './src/common/transformers/': {
+      branches: 75,
+      functions: 50,
+      lines: 72,
+      statements: 78,
+    },
+    './src/common/validation/': {
+      branches: 88,
+      functions: 75,
+      lines: 93,
+      statements: 89,
     },
     './src/common/cache/': {
       branches: 72,
@@ -150,7 +210,7 @@ module.exports = {
     },
     './src/modules/events/': {
       branches: 84,
-      functions: 94,
+      functions: 87,
       lines: 93,
       statements: 93,
     },

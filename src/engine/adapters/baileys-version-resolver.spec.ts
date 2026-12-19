@@ -488,4 +488,48 @@ describe('BaileysVersionResolver', () => {
       );
     });
   });
+
+  describe('Coalescing, proxy-isolated TTL cache & invalidation', () => {
+    it('coalesces concurrent resolves with matching proxyKey and shares TTL cache until invalidated', async () => {
+      const dispatcherA = { proxy: 'a' };
+      const dispatcherB = { proxy: 'b' };
+      let releaseA!: (v: { isLatest: boolean; version: WAVersion }) => void;
+      const mockLib = {
+        fetchLatestWaWebVersion: jest.fn(
+          () =>
+            new Promise<{ isLatest: boolean; version: WAVersion }>(resolve => {
+              releaseA = resolve;
+            }),
+        ),
+        fetchLatestBaileysVersion: jest.fn(),
+      };
+
+      const r1 = createResolver();
+      const r2 = createResolver();
+      const p1 = r1.resolve(asBaileysLib(mockLib), { dispatcher: dispatcherA });
+      const p2 = r2.resolve(asBaileysLib(mockLib), { dispatcher: dispatcherA });
+      expect(mockLib.fetchLatestWaWebVersion).toHaveBeenCalledTimes(1);
+
+      releaseA({ isLatest: true, version: [2, 3000, 1234567] });
+      expect(await Promise.all([p1, p2])).toEqual([
+        [2, 3000, 1234567],
+        [2, 3000, 1234567],
+      ]);
+
+      // Subsequent call within TTL reuses cached value without refetching
+      expect(await r1.resolve(asBaileysLib(mockLib), { dispatcher: dispatcherA })).toEqual([2, 3000, 1234567]);
+      expect(mockLib.fetchLatestWaWebVersion).toHaveBeenCalledTimes(1);
+
+      // Different proxy dispatcher does not reuse dispatcherA cache
+      mockLib.fetchLatestWaWebVersion.mockResolvedValueOnce({ isLatest: true, version: [2, 3000, 7654321] });
+      expect(await r1.resolve(asBaileysLib(mockLib), { dispatcher: dispatcherB })).toEqual([2, 3000, 7654321]);
+      expect(mockLib.fetchLatestWaWebVersion).toHaveBeenCalledTimes(2);
+
+      // Invalidating clears TTL cache for dispatcherA
+      r1.invalidateCache(dispatcherA);
+      mockLib.fetchLatestWaWebVersion.mockResolvedValueOnce({ isLatest: true, version: [2, 3000, 9999999] });
+      expect(await r1.resolve(asBaileysLib(mockLib), { dispatcher: dispatcherA })).toEqual([2, 3000, 9999999]);
+      expect(mockLib.fetchLatestWaWebVersion).toHaveBeenCalledTimes(3);
+    });
+  });
 });

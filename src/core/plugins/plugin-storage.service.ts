@@ -1156,6 +1156,11 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
     { mustPersist = false }: RegistryWriteOptions = {},
   ): void {
     if (this.isPostgresBacked()) {
+      if (mustPersist) {
+        throw new Error(
+          'PluginStorageService.commitEntryChange with mustPersist=true is not supported on PostgreSQL; use commitEntryChangeDurable',
+        );
+      }
       this.enqueueBestEffortPostgresPatch(pluginId, change);
       return;
     }

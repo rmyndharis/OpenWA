@@ -1292,4 +1292,12 @@ describe('validateEnv pre-egress hook and browser session knobs', () => {
     expect(nonDecimalAuditMsg).toMatch(/AUDIT_RETENTION_DAYS must be an integer/);
     expect(nonDecimalAuditMsg).not.toMatch(/must be at most 36500/);
   });
+
+  it.each(['REQUEST_TIMEOUT_MS', 'HEADERS_TIMEOUT_MS', 'KEEPALIVE_TIMEOUT_MS'])(
+    'bounds %s to MAX_TIMER_MS (2147483647)',
+    key => {
+      expect(() => validateEnv({ [key]: '2147483647' })).not.toThrow();
+      expect(() => validateEnv({ [key]: '2147483648' })).toThrow(new RegExp(`${key} must not exceed 2147483647`));
+    },
+  );
 });

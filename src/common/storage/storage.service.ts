@@ -293,18 +293,21 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
     this.localFallbackSyncPending = false;
     this.clearS3Reprobe();
     this.clearFallbackSyncRetry();
-    if (!this.fallbackSyncInFlight) return;
     let timer: NodeJS.Timeout | undefined;
     try {
-      await Promise.race([
-        this.fallbackSyncInFlight,
-        new Promise<void>(resolve => {
-          timer = setTimeout(resolve, STORAGE_FALLBACK_SHUTDOWN_WAIT_MS);
-          timer.unref();
-        }),
-      ]);
+      if (this.fallbackSyncInFlight) {
+        await Promise.race([
+          this.fallbackSyncInFlight,
+          new Promise<void>(resolve => {
+            timer = setTimeout(resolve, STORAGE_FALLBACK_SHUTDOWN_WAIT_MS);
+            timer.unref();
+          }),
+        ]);
+      }
     } finally {
       clearTimeout(timer);
+      (this.s3Client as { destroy?: () => void } | null)?.destroy?.();
+      (this.s3StreamClient as { destroy?: () => void } | null)?.destroy?.();
     }
   }
 
