@@ -9004,7 +9004,9 @@ describe('WhatsAppWebJsAdapter.probeLiveness (session watchdog probe)', () => {
 
       const probe = adapter.probeLiveness();
       const assertion = expect(probe).resolves.toBe(false);
-      await jest.advanceTimersByTimeAsync(10_000);
+      // The deadline is armed synchronously. Avoid yielding to unrelated I/O while the fake clock is installed.
+      expect(jest.getTimerCount()).toBe(1);
+      jest.advanceTimersByTime(10_000);
 
       await assertion;
       expect(jest.getTimerCount()).toBe(0);

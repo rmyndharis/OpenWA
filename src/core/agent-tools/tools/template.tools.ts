@@ -7,7 +7,6 @@ import {
   HEADER_FOOTER_MAX_LENGTH,
   NAME_MAX_LENGTH,
   type TemplateResponseDto,
-  type UpdateTemplateDto,
 } from '../../../modules/template/dto/template.dto';
 import { paginate } from '../../../common/utils/paginate';
 import { listLimitSchema } from '../list-limit-schema';
@@ -131,8 +130,6 @@ export function templateTools(templates: TemplateService): AnyToolDescriptor[] {
         header: templateHeader.nullable().optional(),
         footer: templateFooter.nullable().optional(),
       }),
-      // The REST route clears header and footer on an explicit null (pinned in template.dto.spec.ts). The DTO types
-      // them as plain strings, so the cast only widens what the service already handles.
       handler: input =>
         templates
           .update(input.sessionId, input.templateId, {
@@ -140,7 +137,7 @@ export function templateTools(templates: TemplateService): AnyToolDescriptor[] {
             body: input.body,
             header: input.header,
             footer: input.footer,
-          } as UpdateTemplateDto)
+          })
           .then(toTemplate),
     }),
     defineTool({
