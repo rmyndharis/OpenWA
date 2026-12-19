@@ -42,4 +42,25 @@ describe('AddMessageStatus baseline migration', () => {
 
     await runner.release();
   });
+
+  it('down() on SQLite drops tables and indexes safely even when some objects were already dropped', async () => {
+    const runner = ds.createQueryRunner();
+    const migration = new AddMessageStatus1770108659848();
+    await migration.up(runner);
+
+    // Drop an index and a table beforehand (e.g. an index already removed by a later migration).
+    await runner.query(`DROP INDEX "IDX_066163c46cda7e8187f96bc87a"`);
+    await runner.query(`DROP TABLE "message_batches"`);
+
+    await expect(migration.down(runner)).resolves.toBeUndefined();
+    expect(await runner.hasTable('sessions')).toBe(false);
+    expect(await runner.hasTable('webhooks')).toBe(false);
+    expect(await runner.hasTable('messages')).toBe(false);
+    expect(await runner.hasTable('message_batches')).toBe(false);
+
+    // Repeating down() on an already-dropped schema remains a safe no-op.
+    await expect(migration.down(runner)).resolves.toBeUndefined();
+
+    await runner.release();
+  });
 });

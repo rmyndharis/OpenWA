@@ -1,4 +1,5 @@
-import type { IWhatsAppEngine } from '../../engine/interfaces/whatsapp-engine.interface';
+import type { IncomingMessage, IWhatsAppEngine } from '../../engine/interfaces/whatsapp-engine.interface';
+import type { ConfigLayerManifest } from './plugin-activation';
 // Type-only, on purpose: they keep the port signatures aligned with the real services without
 // creating any runtime module edge from core back into a feature module.
 import type { MessageResponseDto } from '../../modules/message/dto';
@@ -34,6 +35,8 @@ export interface PluginMessagePort {
     sessionId: string,
     dto: { chatId: string; latitude: number; longitude: number; description?: string },
   ): Promise<MessageResponseDto>;
+  /** Report the deleted messages of an engine history page under the ids their stored rows have, in place. */
+  nameDeletedByStoredId(sessionId: string, chatId: string, page: IncomingMessage[]): Promise<void>;
 }
 
 /** Live-engine resolution + the deleted-session probe the capability gates rely on. */
@@ -70,16 +73,22 @@ export interface PluginConversationMappingPort {
     instanceId: string,
     providerConversationId: string,
   ): Promise<PluginConversationMappingRow | null>;
+  /** Effective handover held by this instance across all known ID aliases (lid and phone) of the row's chat. */
+  effectiveHandover(
+    row: Pick<PluginConversationMappingRow, 'sessionId' | 'chatId' | 'pluginId' | 'instanceId' | 'handoverState'>,
+  ): Promise<HandoverState>;
   upsert(key: PluginMappingKey, providerConversationId: string): Promise<void>;
   delete(id: string): Promise<void>;
   setHandover(id: string, state: HandoverState): Promise<void>;
   rebindSession(id: string, sessionId: string): Promise<void>;
+  /** The newest takeover of the chat (human or closed) held by a plugin `has` names, across its ID aliases. */
   findHandoverForChat(
     sessionId: string,
     chatId: string,
+    has?: (pluginId: string) => boolean,
   ): Promise<{ pluginId: string; handoverState: HandoverState } | null>;
-  /** Hand every chat a plugin took over back to the bot, once the plugin is gone and nothing can. */
-  releaseTakeovers(pluginId: string): Promise<void>;
+  /** Delete every row of an uninstalled plugin, which hands each chat it took over back to the bot. */
+  deleteForPlugin(pluginId: string): Promise<void>;
 }
 
 /** A provisioned instance of an adapter plugin, as the instance-allowlist and ingress dispatch read it. */
@@ -89,10 +98,25 @@ export interface PluginInstanceRecord {
   sessionScope?: string | null;
 }
 
-/** Instance lookup verbs: the net-allowlist widening and the ingress per-instance config resolution. */
+/** Instance lookup verbs: the net-allowlist widening, ingress per-instance config resolution, and redirect cleanup. */
 export interface PluginInstancePort {
   list(pluginId: string): Promise<PluginInstanceRecord[]>;
   resolve(pluginId: string, instanceId: string): Promise<PluginInstanceRecord | null>;
+  /**
+   * Strip secrets from persisted instances of `pluginId` whose config leaves any host key
+   * redirected between `previousBase` and `nextBase` unset (inheriting the redirected base host).
+   * Pass `retryOnFailure: false` when called pre-commit so a failed write aborts the redirect
+   * cleanly without queuing a retry against an uncommitted redirect.
+   */
+  sanitizeForBaseRedirect?(
+    pluginId: string,
+    previousBase: Record<string, unknown>,
+    nextBase: Record<string, unknown>,
+    manifest: ConfigLayerManifest,
+    options?: { retryOnFailure?: boolean },
+  ): Promise<void>;
+  /** Hand back the plugin's takeovers on the sessions an activation change (`before` to `after`) left unserved. */
+  releaseLeftTakeovers?(pluginId: string, before?: string[], after?: string[]): Promise<void>;
 }
 
 /**

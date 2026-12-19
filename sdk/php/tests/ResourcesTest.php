@@ -52,6 +52,21 @@ class ResourcesTest extends TestCase
         $this->assertStringContainsString('name=my-bot', $backend->lastCall()['url']);
     }
 
+    public function testSessionStartForwardsOptionalRelinkQuery(): void
+    {
+        $backend = new MockBackend();
+        $backend->on(200, ['id' => 's1', 'status' => 'initializing']);
+        $backend->on(200, ['id' => 's1', 'status' => 'initializing']);
+        $backend->on(200, ['id' => 's1', 'status' => 'initializing']);
+        $client = $backend->makeClient();
+        $client->sessions->start('s1');
+        $this->assertSame('http://localhost:2785/api/sessions/s1/start', $backend->lastCall()['url']);
+        $client->sessions->start('s1', true);
+        $this->assertSame('http://localhost:2785/api/sessions/s1/start?relink=true', $backend->lastCall()['url']);
+        $client->sessions->start('s1', false);
+        $this->assertSame('http://localhost:2785/api/sessions/s1/start?relink=false', $backend->lastCall()['url']);
+    }
+
     public function testQrPairingStats(): void
     {
         $backend = new MockBackend();
@@ -745,6 +760,12 @@ class ResourcesTest extends TestCase
         $this->assertSame('{"ids":[]}', $backend->rawBody(0));
     }
 
+    public function testDeliveryFailuresReturnsEmptyArrayOnEmptyResponse(): void
+    {
+        $backend = (new MockBackend())->on(204, null);
+        $this->assertSame([], $backend->makeClient()->webhooks->deliveryFailures());
+    }
+
     public function testSendMethodsForwardIdempotencyKeysWithoutChangingJson(): void
     {
         $cases = [
@@ -759,6 +780,7 @@ class ResourcesTest extends TestCase
             ['sendTemplate', 'send-template', ['chatId' => 'a@c.us', 'templateId' => 't', 'vars' => []]],
             ['sendPoll', 'send-poll', ['chatId' => 'a@c.us', 'name' => 'Q', 'options' => ['A', 'B']]],
             ['reply', 'reply', ['chatId' => 'a@c.us', 'quotedMessageId' => 'q', 'text' => 'reply']],
+            ['clickButton', 'click-button', ['chatId' => 'a@c.us', 'messageId' => 'p', 'buttonId' => 'yes', 'text' => 'Yes']],
             ['forward', 'forward', ['fromChatId' => 'a@c.us', 'toChatId' => 'b@c.us', 'messageId' => 'm']],
         ];
         foreach ([null, '!', '~', 'a', str_repeat('a', 255)] as $key) {
@@ -903,5 +925,31 @@ class ResourcesTest extends TestCase
     {
         $this->assertSame($method, $backend->lastCall()['method']);
         $this->assertSame($path, $backend->lastCall()['path']);
+    }
+
+    public function testStatusAndGroupCreateForwardOptionalIdempotencyKey(): void
+    {
+        $backend = new MockBackend();
+        for ($i = 0; $i < 10; $i++) {
+            $backend->on(201, ['id' => 'ok']);
+        }
+        $client = $backend->makeClient();
+
+        $cases = [
+            ['status.sendText', fn (?string $key) => $client->status->sendText('s', ['text' => 'hi'], $key), '/api/sessions/s/status/send-text'],
+            ['status.sendImage', fn (?string $key) => $client->status->sendImage('s', ['image' => ['url' => 'http://img']], $key), '/api/sessions/s/status/send-image'],
+            ['status.sendVideo', fn (?string $key) => $client->status->sendVideo('s', ['video' => ['url' => 'http://vid']], $key), '/api/sessions/s/status/send-video'],
+            ['status.sendVoice', fn (?string $key) => $client->status->sendVoice('s', ['audio' => ['base64' => 'T2dnUw==']], $key), '/api/sessions/s/status/send-voice'],
+            ['groups.create', fn (?string $key) => $client->groups->create('s', ['name' => 'Team', 'participants' => ['a@c.us']], $key), '/api/sessions/s/groups'],
+        ];
+
+        foreach ($cases as [$label, $invoke, $expectedPath]) {
+            $invoke(null);
+            $this->assertArrayNotHasKey('idempotency-key', $backend->lastCall()['headers'], $label);
+            $invoke('idem-1');
+            $call = $backend->lastCall();
+            $this->assertSame($expectedPath, $call['path'], $label);
+            $this->assertSame('idem-1', $call['headers']['idempotency-key'] ?? null, $label);
+        }
     }
 }

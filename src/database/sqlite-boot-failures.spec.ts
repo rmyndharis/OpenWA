@@ -33,6 +33,7 @@ describe('SQLite synchronize upgrades with legacy terminal failures', () => {
         await ds.getRepository(WebhookDeliveryFailure).save([
           { ...row, id: 'a' },
           { ...row, id: 'b', attempts: 3, payload: { body: 'retained' } },
+          { ...row, id: 'b-sent', event: 'message.sent', attempts: 3 },
           { ...row, id: 'c', attempts: 0 },
           { ...row, id: 'd', idempotencyKey: undefined },
           { ...row, id: 'e', idempotencyKey: undefined },
@@ -44,11 +45,13 @@ describe('SQLite synchronize upgrades with legacy terminal failures', () => {
         const repository = ds.getRepository(WebhookDeliveryFailure);
         expect((await repository.find({ order: { id: 'ASC' } })).map(failure => failure.id)).toEqual([
           hasPayload ? 'b' : 'a',
+          'b-sent',
           'c',
           'd',
           'e',
         ]);
         await expect(repository.insert({ ...row, id: 'f' })).rejects.toThrow(/UNIQUE constraint failed/);
+        await expect(repository.insert({ ...row, id: 'g', event: 'message.updated' })).resolves.toBeDefined();
       } finally {
         if (ds?.isInitialized) await ds.destroy();
         await rm(directory, { recursive: true, force: true });

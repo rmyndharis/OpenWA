@@ -44,7 +44,7 @@ describe('StatusStoreService.removeRevoked', () => {
   afterEach(async () => {
     jest.restoreAllMocks();
     if (ds.isInitialized) await ds.destroy();
-    storage.onModuleDestroy();
+    await storage.onModuleDestroy();
     fs.rmSync(baseDir, { recursive: true, force: true });
   });
 

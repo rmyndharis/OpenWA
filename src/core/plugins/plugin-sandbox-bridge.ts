@@ -1,20 +1,33 @@
 import * as path from 'path';
 import { ConfigService } from '@nestjs/config';
 import { createLogger } from '../../common/services/logger.service';
-import { HookManager, HookEvent, KNOWN_HOOK_EVENTS, isKnownHookEvent, normalizeHookPriority } from '../hooks';
+import {
+  HOOK_BURST_SYMBOL,
+  HOOK_DISPATCH_SYMBOL,
+  HOOK_FAIL_CLOSED_SYMBOL,
+  HOOK_WAIT_FOR_ROOM_SYMBOL,
+  HookContext,
+  HookEvent,
+  HookManager,
+  KNOWN_HOOK_EVENTS,
+  PRE_EGRESS_HOOK_EVENTS,
+  isKnownHookEvent,
+  normalizeHookPriority,
+} from '../hooks';
 import { PluginCapabilityPermission, PluginContext, PluginInstance, PluginStatus } from './plugin.interfaces';
 import { PluginStorageService } from './plugin-storage.service';
 import { PluginHostServices } from './plugin-host-services';
 import { PluginCapabilityContext } from './plugin-capability-context';
 import {
+  isAllSessionsScope,
   isPluginActiveForSession,
   resolveInstanceConfig,
   resolvePluginConfig,
   sessionScopeKey,
 } from './plugin-activation';
-import { PluginWorkerHost } from './sandbox/plugin-worker-host';
+import { PACED_HOOK_EVENTS, PluginWorkerHost, type CapabilityDispatcher } from './sandbox/plugin-worker-host';
 import { dispatchCapabilityVerb } from './sandbox/capability-router';
-import { PluginLogLevel } from './sandbox/protocol';
+import { PluginLogLevel, SANDBOX_LOG_MAX_PER_WINDOW, SANDBOX_LOG_WINDOW_MS } from './sandbox/protocol';
 import { shouldDispatchToPlugin } from './handover-gate';
 import { countMetaValues, metaText } from './sandbox-log-meta';
 import { makeOnWebhookSubscribe } from './webhook-subscribe.util';
@@ -39,6 +52,8 @@ const SANDBOX_SEARCH_TIMEOUT_MS = 10000;
  * connections should still finish well under it.
  */
 const SANDBOX_LIFECYCLE_TIMEOUT_MS = 30000;
+/** Periodic idle liveness interval for production sandbox workers. */
+const SANDBOX_LIVENESS_INTERVAL_MS = 30_000;
 
 /**
  * Rate limit for the structured sandboxed-hook error log: at most one line per event per window so a
@@ -48,13 +63,12 @@ const SANDBOX_LIFECYCLE_TIMEOUT_MS = 30000;
 const SANDBOX_HOOK_ERROR_LOG_INTERVAL_MS = 60000;
 
 /**
- * Worker log-relay bounds (per sandboxed plugin): at most this many lines per window are relayed;
+ * Worker log-relay bounds (per sandboxed plugin): at most SANDBOX_LOG_MAX_PER_WINDOW lines per window are relayed;
  * excess is dropped, counted, and surfaced as one warn per window. Longer lines are truncated. The
  * worker is not a security boundary — these are robustness bounds against a chatty/buggy plugin
- * flooding the host log, not isolation.
+ * flooding the host log, not isolation. The worker applies the same per-window bound before it posts a line
+ * (WorkerLogLimiter), so this relay is the backstop for a worker that posts straight to its port.
  */
-const SANDBOX_LOG_MAX_PER_WINDOW = 200;
-const SANDBOX_LOG_WINDOW_MS = 10000;
 const SANDBOX_LOG_MAX_MESSAGE_LENGTH = 8192;
 
 /** Per-enable log-relay rate-limit window, shared by the onLog relay and the onWorkerExit final flush. */
@@ -69,7 +83,7 @@ interface SandboxLogRelayState {
  * closure and calls it exactly where enableSandboxed used to call the method.
  */
 type CreateSandboxHostFn = (
-  capDispatcher?: (verb: string, args: unknown[]) => Promise<unknown>,
+  capDispatcher?: CapabilityDispatcher,
   onHookSubscribe?: (event: string, priority?: number) => void,
   onWebhookSubscribe?: (route: string) => void,
   onLog?: (level: PluginLogLevel, message: string, meta?: Record<string, unknown>) => void,
@@ -77,6 +91,7 @@ type CreateSandboxHostFn = (
   onSearchProviderRegister?: () => void,
   onWorkerExit?: (code: number, intentional: boolean, reason?: string) => void,
   onUnresponsive?: () => void,
+  livenessIntervalMs?: number,
 ) => PluginWorkerHost;
 
 /**
@@ -251,25 +266,33 @@ export class PluginSandboxBridge {
     // sharing a scope holds the other tenant's projected value. So a sparse row was still handed a
     // sibling's live endpoint or token.
     //
-    // KNOWN RESIDUE: a WILDCARD instance is projected into the BASE config instead
-    // (scope-binding.service.ts, `updatePluginConfig`), and that merge is not separable per instance
-    // by design — its own comment says so. Attribution there needs the projection re-keyed by
-    // instance, which is a storage change, not a resolution one.
-    const scopeIsAttributable = await this.scopeHasAtMostOneInstance(d.pluginId, instance?.sessionScope ?? undefined);
+    // Wildcard instances project into the base config (`plugin.config`) rather than `sessionConfig`.
+    // When more than one enabled wildcard instance exists (or listing fails), withhold `plugin.config`
+    // from wildcard instances; when any enabled wildcard instance exists (or listing fails), withhold
+    // `plugin.config` from concrete instances too so a wildcard tenant's projected credentials or
+    // endpoints never leak into another tenant. When zero enabled wildcards exist, `plugin.config`
+    // remains intact for concrete instances.
+    const scopeKey = sessionScopeKey(instance?.sessionScope ?? undefined);
+    const isWildcard = scopeKey === '*';
+    const { scopeIsAttributable, hasEnabledWildcard } = await this.inspectScopeAttribution(d.pluginId, scopeKey);
+    const withholdBase = isWildcard ? !scopeIsAttributable : hasEnabledWildcard;
+    const baseConfig = withholdBase ? {} : (plugin?.config ?? {});
     const config = plugin
       ? resolveInstanceConfig(
-          scopeIsAttributable
-            ? resolvePluginConfig(
-                plugin.config,
-                plugin.sessionConfig,
-                instance?.sessionScope ?? undefined,
-                plugin.manifest.sessionScoped !== false,
-                plugin.manifest,
-              )
-            : plugin.config,
+          isWildcard
+            ? baseConfig
+            : scopeIsAttributable
+              ? resolvePluginConfig(
+                  baseConfig,
+                  plugin.sessionConfig,
+                  instance?.sessionScope ?? undefined,
+                  plugin.manifest.sessionScoped !== false,
+                  plugin.manifest,
+                )
+              : baseConfig,
           instance?.config,
           plugin.manifest,
-          plugin.config,
+          baseConfig,
         )
       : undefined;
     const result = await host.dispatchWebhook({
@@ -282,6 +305,7 @@ export class PluginSandboxBridge {
       rawBody: d.payload.rawBody,
       verified,
       deliveryId: d.payload.providerDeliveryId ?? d.deliveryId,
+      dedupKey: d.deliveryId,
       sessionId: d.sessionId,
       config,
       timeoutMs: options?.queued
@@ -297,31 +321,44 @@ export class PluginSandboxBridge {
   }
 
   /**
-   * Whether the scope-keyed config slice can be attributed to the instance being dispatched.
+   * Determine whether the scope-keyed config slice can be attributed to the instance being dispatched
+   * and whether any enabled wildcard instance exists for the plugin.
    *
-   * Provisioning projects each instance's config into that slice keyed by SCOPE, so with siblings it
-   * holds whichever was written last and says nothing about whose delivery this is. With one enabled
-   * instance it is either that instance's own projection or an operator's deliberate per-session
-   * override — both of which must keep applying, so a single-instance deployment is unchanged.
+   * Provisioning projects each instance's config into a shared slice keyed by SCOPE (and wildcard
+   * instances project into base `plugin.config`), so with siblings the shared slice holds whichever
+   * was written last and cannot be attributed to this delivery. With one enabled instance on a scope
+   * it is either that instance's own projection or an operator's deliberate override. When any enabled
+   * wildcard instance exists, concrete instances must also withhold `plugin.config` so wildcard-projected
+   * keys never leak into a concrete tenant.
    *
-   * A lookup failure is treated as NOT attributable: the instance's own config still applies, and the
-   * cost of being wrong that way is a missing default rather than another tenant's credential.
+   * A lookup failure fails closed: treats the scope slice as NOT attributable and assumes an enabled
+   * wildcard instance may exist (withholding both `sessionConfig` and `plugin.config` on concrete
+   * scopes, and `plugin.config` on wildcard scopes).
    */
-  private async scopeHasAtMostOneInstance(pluginId: string, scope: string | undefined): Promise<boolean> {
-    if (!scope) return false;
+  private async inspectScopeAttribution(
+    pluginId: string,
+    scope: string | undefined,
+  ): Promise<{ scopeIsAttributable: boolean; hasEnabledWildcard: boolean }> {
+    if (!scope) return { scopeIsAttributable: false, hasEnabledWildcard: true };
+    const targetScope = sessionScopeKey(scope);
     try {
       const rows = await this.hostServices.getPluginInstancePort().list(pluginId);
-      return rows.filter(row => row.enabled && row.sessionScope === scope).length <= 1;
+      const enabled = rows.filter(row => row.enabled);
+      const sameScopeCount = enabled.filter(row => sessionScopeKey(row.sessionScope) === targetScope).length;
+      const wildcardCount = enabled.filter(row => isAllSessionsScope(row.sessionScope)).length;
+      return {
+        scopeIsAttributable: sameScopeCount <= 1,
+        hasEnabledWildcard: wildcardCount > 0,
+      };
     } catch (error) {
-      // Logged rather than swallowed: this drops the operator's per-session override for the
-      // deliveries it affects, and a silent config change is exactly what made the original
-      // collapse hard to see.
-      this.logger.warn('Could not count instances on the scope; withholding the per-session config slice', {
+      // Logged rather than swallowed: this drops the operator's per-session override and shared base
+      // for the deliveries it affects, and a silent config change is what made the collapse hard to see.
+      this.logger.warn('Could not count instances on the scope; withholding shared config slices', {
         pluginId,
         scope,
         error: error instanceof Error ? error.message : String(error),
       });
-      return false;
+      return { scopeIsAttributable: false, hasEnabledWildcard: true };
     }
   }
 
@@ -330,13 +367,22 @@ export class PluginSandboxBridge {
    * calls and hooks round-trip to the host, which enforces permission + session scope. A failure
    * tears the worker back down.
    */
-  async enableSandboxed(pluginId: string, plugin: PluginInstance): Promise<void> {
+  async enableSandboxed(
+    pluginId: string,
+    plugin: PluginInstance,
+    opts?: { preserveExistingHooks?: boolean },
+  ): Promise<void> {
     // A new worker generation starts from a clean slate. disablePlugin clears this too, but a crash
     // and a failed enable both end a generation WITHOUT going through disable — so clearing only
     // there let the replacement worker inherit a dead one's hook error and report it through
     // checkPluginHealth as current. Enforced here, at the one point every generation begins, rather
     // than repeated on each way a generation can end.
     this.lastSandboxHookError.delete(pluginId);
+    // Drop any leftover hooks upfront unless the caller is preserving fail-closed ERROR shims across
+    // re-enable (PluginLifecycle removes those atomically once onEnable succeeds).
+    if (!opts?.preserveExistingHooks) {
+      this.hookManager.unregisterPlugin(pluginId);
+    }
     // Containment guard: reject a manifest.main that escapes the plugin dir.
     // Anchored to the directory the package was loaded from, which is not necessarily
     // <plugins.dir>/<id>: the loader also scans the legacy plugins directory, and the worker's
@@ -352,7 +398,7 @@ export class PluginSandboxBridge {
     // identically. The worker can only ask; the host is the gatekeeper.
     const context = this.capabilities.createPluginContext(plugin);
 
-    const onHookSubscribe = this.buildHookSubscribeHandler(pluginId, plugin);
+    const onHookSubscribe = this.buildHookSubscribeHandler(pluginId, plugin, () => host);
 
     // When the worker claims an ingress route, check the claim against the manifest-declared routes
     // and log an undeclared one (warn once). Same hardening as onHookSubscribe (the wire `route` is an
@@ -386,8 +432,27 @@ export class PluginSandboxBridge {
       void host.terminate().catch(() => undefined);
     };
 
+    const capDispatcher: CapabilityDispatcher = Object.assign(
+      (
+        verb: string,
+        args: unknown[],
+        dispatchContext?: { sessionId?: string; instanceId?: string },
+        signal?: AbortSignal,
+      ) =>
+        dispatchContext
+          ? this.capabilities.runWithDispatchContext(dispatchContext, () =>
+              dispatchCapabilityVerb(context, verb, args, signal),
+            )
+          : dispatchCapabilityVerb(context, verb, args, signal),
+      {
+        assertAuthorized: (verb: string): void => {
+          this.capabilities.assertVerbPermission(plugin.manifest, verb);
+        },
+      },
+    );
+
     const host: PluginWorkerHost = this.createHost(
-      (verb, args) => dispatchCapabilityVerb(context, verb, args),
+      capDispatcher,
       onHookSubscribe,
       onWebhookSubscribe,
       onLog,
@@ -397,6 +462,7 @@ export class PluginSandboxBridge {
       onSearchProviderRegister,
       onWorkerExit,
       onUnresponsive,
+      SANDBOX_LIVENESS_INTERVAL_MS,
     );
     this.sandboxHosts.set(pluginId, host);
     // The worker keeps this config as its base until a config-change arrives, and a save made while the
@@ -477,16 +543,23 @@ export class PluginSandboxBridge {
   private buildHookSubscribeHandler(
     pluginId: string,
     plugin: PluginInstance,
+    getExpectedHost: () => PluginWorkerHost,
   ): (event: string, priority?: number) => void {
     const subscribedEvents = new Map<HookEvent, { hookId: string; priority: number }>();
     let unknownEventWarned = false;
     return (event: string, rawPriority?: number): void => {
-      if (!isKnownHookEvent(event)) {
+      if (typeof event !== 'string' || !isKnownHookEvent(event)) {
         if (!unknownEventWarned) {
           unknownEventWarned = true; // warn at most once per plugin so a flood isn't a log-flood vector
+          const safeEvent =
+            typeof event !== 'string'
+              ? '[non-string hook event]'
+              : event.length > SANDBOX_LOG_MAX_MESSAGE_LENGTH
+                ? `${event.slice(0, SANDBOX_LOG_MAX_MESSAGE_LENGTH)}...[truncated]`
+                : event;
           this.logger.warn(`Sandboxed plugin ${pluginId} subscribed to an unknown hook event; ignoring`, {
             pluginId,
-            event,
+            event: safeEvent,
             action: 'sandbox_unknown_hook_event',
           });
         }
@@ -509,8 +582,8 @@ export class PluginSandboxBridge {
         pluginId,
         event,
         async hookCtx => {
-          const liveHost = this.sandboxHosts.get(pluginId);
-          if (!liveHost) return { continue: true };
+          const failClosed =
+            (hookCtx as HookContext & { [HOOK_FAIL_CLOSED_SYMBOL]?: boolean })[HOOK_FAIL_CLOSED_SYMBOL] === true;
           // Per-session activation gate: a session-scoped plugin only sees events for the sessions
           // it is activated for. Pass-through (don't dispatch into the worker) otherwise.
           if (
@@ -521,6 +594,14 @@ export class PluginSandboxBridge {
             )
           )
             return { continue: true };
+          const liveHost = this.sandboxHosts.get(pluginId);
+          const expectedHost = getExpectedHost();
+          if (!liveHost || liveHost !== expectedHost || plugin.status === PluginStatus.ERROR) {
+            if (failClosed && plugin.status === PluginStatus.ERROR) {
+              return { continue: true, error: new Error('plugin worker is no longer running') };
+            }
+            return { continue: true };
+          }
           // Handover gate: once a human has taken over (or closed) a conversation, the bot stops
           // seeing its inbound messages. Scoped to message:received only — every other hook event is
           // unaffected. Best-effort + fail-open: a lookup failure (or an event/mapping shape the gate
@@ -529,9 +610,14 @@ export class PluginSandboxBridge {
             try {
               const chatId = (hookCtx.data as { chatId?: string } | undefined)?.chatId;
               if (chatId && hookCtx.sessionId) {
+                // A takeover counts while its plugin is installed here, running or not: one removed serves no one.
                 const handover = await this.hostServices
                   .getConversationMappingPort()
-                  .findHandoverForChat(hookCtx.sessionId, chatId);
+                  .findHandoverForChat(
+                    hookCtx.sessionId,
+                    chatId,
+                    holder => this.plugins.has(holder) || this.pluginStorage.getPluginEntry(holder) !== undefined,
+                  );
                 if (!shouldDispatchToPlugin(handover, pluginId)) return { continue: true };
               }
             } catch (error) {
@@ -543,13 +629,24 @@ export class PluginSandboxBridge {
               });
             }
           }
-          return liveHost
+          let timedOut = false;
+          const marks = hookCtx as HookContext & {
+            [HOOK_WAIT_FOR_ROOM_SYMBOL]?: boolean;
+            [HOOK_BURST_SYMBOL]?: number;
+            [HOOK_DISPATCH_SYMBOL]?: (ended: Promise<unknown>) => void;
+          };
+          const waitForRoom = marks[HOOK_WAIT_FOR_ROOM_SYMBOL] === true;
+          let onQueued: (() => void) | undefined;
+          const queued = waitForRoom ? new Promise<void>(resolve => (onQueued = resolve)) : undefined;
+          const dispatched = liveHost
             .dispatchHook({
               event,
               data: hookCtx.data,
               sessionId: hookCtx.sessionId,
               source: hookCtx.source,
-              // The host resolves the per-session slice (real secrets — the worker is the plugin's
+              ...(waitForRoom ? { waitForRoom, onQueued } : {}),
+              burstId: marks[HOOK_BURST_SYMBOL],
+              // The host resolves the per-session slice (real secrets; the worker is the plugin's
               // trusted execution context) and ships it; the worker exposes it as ctx.config.
               config: resolvePluginConfig(
                 plugin.config,
@@ -561,24 +658,54 @@ export class PluginSandboxBridge {
               // The chain this dispatch belongs to, so a capability the handler calls is guarded
               // against re-firing any event of it (not only this one) once it returns to the host.
               inFlight: this.hookManager.currentInFlight(),
+              ...(failClosed ? { failClosed: true } : {}),
               timeoutMs: SANDBOX_HOOK_TIMEOUT_MS,
               // Rate-limited like a handler error: a plugin that times out on every message must be
               // visible (log + health) without writing one line per event.
-              onTimeout: () =>
+              onTimeout: () => {
+                timedOut = true;
                 this.recordSandboxHookError(
                   pluginId,
                   event,
                   `timed out after ${SANDBOX_HOOK_TIMEOUT_MS}ms`,
                   hookErrorLogState,
                   'sandbox_hook_timeout',
-                ),
+                );
+              },
             })
             .then(result => {
-              // The worker reports (not throws) a hook-handler failure: surface it host-side instead
-              // of failing open in silence. The chain itself still proceeds fail-open.
-              if (result.error) this.recordSandboxHookError(pluginId, event, result.error, hookErrorLogState);
-              return { continue: result.continue, data: result.data };
+              // Surface non-timeout failures host-side with rate-limiting (timeouts already recorded
+              // in onTimeout above). Propagate `error` to HookManager ONLY when fail-closed mode is
+              // active so fail-open chains keep the 60s log flood guard, avoid timeout double-logs,
+              // and preserve earlier-handler redactions within the same sandboxed plugin.
+              const hasError = result.error !== undefined;
+              if (hasError && !timedOut) {
+                this.recordSandboxHookError(pluginId, event, result.error || 'sandbox hook failed', hookErrorLogState);
+              }
+              return {
+                continue: result.continue,
+                data: result.data,
+                ...(hasError && failClosed ? { error: new Error(result.error || 'sandbox hook failed') } : {}),
+              };
             });
+          // No caller reads the result of a paced event, which may wait behind the plugin's earlier ones (see
+          // PACED_HOOK_EVENTS): the chain goes on without it, and a failure is still recorded when it settles. A chat
+          // purge's deletion holds the chain until it has joined the plugin's waiting ones or was refused, and the purge
+          // is told when the dispatch ends (HookExecuteOptions.onDispatch).
+          if (PACED_HOOK_EVENTS.has(event) && !failClosed) {
+            const recorded = dispatched.catch((error: unknown) =>
+              this.recordSandboxHookError(
+                pluginId,
+                event,
+                error instanceof Error ? error.message : String(error),
+                hookErrorLogState,
+              ),
+            );
+            marks[HOOK_DISPATCH_SYMBOL]?.(recorded);
+            if (queued) await Promise.race([queued, recorded]);
+            return { continue: true };
+          }
+          return dispatched;
         },
         priority,
       );
@@ -679,16 +806,26 @@ export class PluginSandboxBridge {
     };
   }
 
-  // Shared ERROR transition for a crashed or unresponsive worker: mark the plugin ERROR, drop its hook
-  // shims and the dead host. The exit handler releases the search provider.
+  // Shared ERROR transition for a crashed or unresponsive worker: mark the plugin ERROR, drop the
+  // dead host, and unregister its hook shims. When pre-egress fail-closed mode is enabled, retain
+  // pre-egress shims (`message:sending`, `webhook:before`) so subsequent sends and webhooks keep
+  // failing closed until the operator disables, unloads, or re-enables the plugin.
   private markWorkerFailed(pluginId: string, reason: string): void {
     const plugin = this.plugins.get(pluginId);
     if (plugin) {
       plugin.status = PluginStatus.ERROR;
       plugin.error = reason;
-      this.pluginStorage.setPluginStatus(pluginId, PluginStatus.ERROR);
+      // On PostgreSQL HA, plugin_registry is cluster-shared so a single replica's local worker
+      // crash or hang must not mark the plugin ERROR for healthy peers.
+      if (!this.pluginStorage.isPostgresBacked?.()) {
+        this.pluginStorage.setPluginStatus(pluginId, PluginStatus.ERROR);
+      }
     }
-    this.hookManager.unregisterPlugin(pluginId);
+    if (this.hookManager.isPreEgressFailClosed()) {
+      this.hookManager.unregisterPluginExcept(pluginId, PRE_EGRESS_HOOK_EVENTS);
+    } else {
+      this.hookManager.unregisterPlugin(pluginId);
+    }
     this.sandboxHosts.delete(pluginId);
   }
 

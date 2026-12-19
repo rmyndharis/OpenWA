@@ -192,6 +192,30 @@ describe('parsePluginPackage', () => {
     expect(() => parsePluginPackage(z.toBuffer())).toThrow(/unsafe path/i);
   });
 
+  it('rejects archive entries containing NUL bytes with BadRequestException', () => {
+    const z = new AdmZip();
+    z.addFile('manifest.json', Buffer.from(JSON.stringify(validManifest)));
+    z.addFile('index.js', Buffer.from('x'));
+    z.addFile('placeholder.js', Buffer.from('bad'));
+    z.getEntries().find(e => e.entryName === 'placeholder.js')!.entryName = 'place\0lder.js';
+    const buf = z.toBuffer();
+    expect(new AdmZip(buf).getEntries().map(e => e.entryName)).toContain('place\0lder.js');
+    expect(() => parsePluginPackage(buf)).toThrow(BadRequestException);
+    expect(() => parsePluginPackage(buf)).toThrow(/unsafe path/i);
+  });
+
+  it.each(['.', 'sub/..'])('rejects an archive entry normalizing to "." (%s) with BadRequestException', badName => {
+    const z = new AdmZip();
+    z.addFile('manifest.json', Buffer.from(JSON.stringify(validManifest)));
+    z.addFile('index.js', Buffer.from('x'));
+    z.addFile('placeholder.js', Buffer.from('bad'));
+    z.getEntries().find(e => e.entryName === 'placeholder.js')!.entryName = badName;
+    const buf = z.toBuffer();
+    expect(new AdmZip(buf).getEntries().map(e => e.entryName)).toContain(badName);
+    expect(() => parsePluginPackage(buf)).toThrow(BadRequestException);
+    expect(() => parsePluginPackage(buf)).toThrow(/unsafe path/i);
+  });
+
   it('rejects two entries that normalize to the same path, so the validated manifest is the one written', () => {
     const z = new AdmZip();
     z.addFile('manifest.json', Buffer.from(JSON.stringify(validManifest)));

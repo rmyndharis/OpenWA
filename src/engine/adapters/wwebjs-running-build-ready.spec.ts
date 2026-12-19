@@ -6,7 +6,10 @@ import { reportRunningWebBuild } from './wwebjs-running-build';
 import { reportMissingCallHook } from './wwebjs-call-hook-check';
 import { unappliedPatches } from './engine-patch-status';
 
-jest.mock('../wa-web-version', () => ({ resolveWebVersionPin: jest.fn() }));
+jest.mock('../wa-web-version', () => ({
+  resolveWebVersionPin: jest.fn(),
+  getVerifiedPinnedHtml: jest.fn().mockReturnValue(undefined),
+}));
 jest.mock('./wwebjs-running-build', () => ({ reportRunningWebBuild: jest.fn() }));
 jest.mock('./wwebjs-call-hook-check', () => ({ reportMissingCallHook: jest.fn().mockResolvedValue(undefined) }));
 jest.mock('./engine-patch-status', () => ({
@@ -132,5 +135,38 @@ describe('the running-build probe at READY', () => {
     promoteToReady(lc);
     expect(callHookReport).not.toHaveBeenCalled();
     expect(report).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not report LID digits as phoneNumber when client.info.wid is a @lid WID', async () => {
+    resolvePin.mockResolvedValue(undefined);
+    const lc = await initializedLifecycle();
+    (lc.client as unknown as { info: unknown; pupPage: unknown }).info = {
+      wid: { _serialized: '123456789012345@lid', user: '123456789012345', server: 'lid' },
+      pushname: 'Lid Account',
+    };
+    promoteToReady(lc);
+
+    expect(lc.getPhoneNumber()).toBeNull();
+    expect(onReady).toHaveBeenCalledWith('', 'Lid Account');
+
+    const lcServerOnly = await initializedLifecycle();
+    (lcServerOnly.client as unknown as { info: unknown; pupPage: unknown }).info = {
+      wid: { user: '123456789012345', server: 'lid' },
+      pushname: 'Lid Server Only',
+    };
+    promoteToReady(lcServerOnly);
+
+    expect(lcServerOnly.getPhoneNumber()).toBeNull();
+    expect(onReady).toHaveBeenLastCalledWith('', 'Lid Server Only');
+
+    const lcPhone = await initializedLifecycle();
+    (lcPhone.client as unknown as { info: unknown; pupPage: unknown }).info = {
+      wid: { _serialized: '628111222333@c.us', user: '628111222333', server: 'c.us' },
+      pushname: 'Phone Account',
+    };
+    promoteToReady(lcPhone);
+
+    expect(lcPhone.getPhoneNumber()).toBe('628111222333');
+    expect(onReady).toHaveBeenLastCalledWith('628111222333', 'Phone Account');
   });
 });

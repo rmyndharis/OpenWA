@@ -1,4 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
+import { dropIndexIfExists, dropTableIfExists } from '../pg-schema-ddl';
 
 /**
  * Creates `webhook_outbox_events` - the durable record of an outbound delivery, written before the
@@ -49,8 +50,8 @@ export class AddWebhookOutboxEvents1786200000000 implements MigrationInterface {
   public async down(queryRunner: QueryRunner): Promise<void> {
     // IF EXISTS so revert is idempotent on a synchronize-bootstrapped DB, where up() took the
     // hasTable early return and the named indexes were never created.
-    await queryRunner.query(`DROP INDEX IF EXISTS "IDX_webhook_outbox_events_state_createdAt"`);
-    await queryRunner.query(`DROP INDEX IF EXISTS "UQ_webhook_outbox_events_webhook_key"`);
-    await queryRunner.query(`DROP TABLE IF EXISTS "webhook_outbox_events"`);
+    await dropIndexIfExists(queryRunner, 'IDX_webhook_outbox_events_state_createdAt');
+    await dropIndexIfExists(queryRunner, 'UQ_webhook_outbox_events_webhook_key');
+    await dropTableIfExists(queryRunner, 'webhook_outbox_events');
   }
 }

@@ -159,6 +159,15 @@ describe('validateEnv', () => {
     expect(() => validateEnv({ MESSAGE_LIST_INLINE_MEDIA_BUDGET_BYTES: '0' })).not.toThrow();
   });
 
+  it('rejects a malformed MCP_MAX_RESULT_BYTES (a `100k` would silently mean no cap) and accepts 0 and a byte count', () => {
+    for (const bad of ['100k', '-1', '1.5', 'abc', '1e5']) {
+      expect(() => validateEnv({ MCP_MAX_RESULT_BYTES: bad })).toThrow(/MCP_MAX_RESULT_BYTES/);
+    }
+    expect(() => validateEnv({ MCP_MAX_RESULT_BYTES: '0' })).not.toThrow();
+    expect(() => validateEnv({ MCP_MAX_RESULT_BYTES: '100000' })).not.toThrow();
+    expect(() => validateEnv({})).not.toThrow();
+  });
+
   it('rejects a NODE_ENV typo instead of silently selecting the permissive branch', () => {
     expect(() => validateEnv({ NODE_ENV: 'prod' })).toThrow(/NODE_ENV/);
     expect(() => validateEnv({ NODE_ENV: 'staging' })).toThrow(/NODE_ENV/);
@@ -636,6 +645,10 @@ describe('validateEnv', () => {
     expect(() => validateEnv({ NODE_URL: 'ftp://10.0.0.5' })).toThrow(/absolute http/);
     // Embedded credentials parse as a valid URL but undici's fetch refuses them, so reject at boot.
     expect(() => validateEnv({ NODE_URL: 'http://user:pw@10.0.0.5:2785' })).toThrow(/must not embed credentials/);
+    expect(() => validateEnv({ NODE_URL: 'http://10.0.0.5:2785?foo=bar' })).toThrow(/query string or fragment/);
+    expect(() => validateEnv({ NODE_URL: 'http://10.0.0.5:2785?' })).toThrow(/query string or fragment/);
+    expect(() => validateEnv({ NODE_URL: 'http://10.0.0.5:2785#section' })).toThrow(/query string or fragment/);
+    expect(() => validateEnv({ NODE_URL: 'http://10.0.0.5:2785#' })).toThrow(/query string or fragment/);
     expect(() => validateEnv({ NODE_URL: 'http://10.0.0.5:2785' })).not.toThrow();
     expect(() => validateEnv({ NODE_URL: 'https://node-a.internal' })).not.toThrow();
   });
@@ -780,6 +793,7 @@ describe('validateEnv', () => {
     ['PLUGIN_DOWNLOAD_MAX_BYTES', '5mb'],
     ['PLUGIN_STORAGE_MAX_BYTES', '50mb'],
     ['PLUGIN_CAP_TIMEOUT_MS', '30s'],
+    ['PLUGIN_REGISTRY_RESYNC_INTERVAL_MS', '15s'],
     ['TEMPLATE_RENDER_MAX_CHARS', '64k'],
     ['STORAGE_IMPORT_MAX_BYTES', '200mb'],
     ['STORAGE_IMPORT_MAX_ENTRIES', '1e5'],
@@ -838,6 +852,7 @@ describe('validateEnv', () => {
     'RATE_LIMIT_MEDIUM_TTL',
     'RATE_LIMIT_LONG_TTL',
     'INGRESS_INSTANCE_TTL',
+    'PLUGIN_REGISTRY_RESYNC_INTERVAL_MS',
   ])('rejects a %s above the Node timer ceiling', key => {
     expect(() => validateEnv({ [key]: '2147483648' })).toThrow(new RegExp(`${key} must not exceed 2147483647 ms`));
     expect(() => validateEnv({ [key]: '2147483647' })).not.toThrow();
@@ -979,5 +994,306 @@ describe('validateEnv built-in Redis connection settings', () => {
       expect(() => validateEnv({ ...builtin, REDIS_BUILTIN: 'false', REDIS_USERNAME: 'worker' })).not.toThrow();
       expect(() => validateEnv({ ...builtin, REDIS_ENABLED: 'false', REDIS_USERNAME: 'worker' })).not.toThrow();
     });
+  });
+});
+
+describe('validateEnv SQLITE_JOURNAL_MODE', () => {
+  it.each([undefined, '', '   ', 'WAL', 'DELETE'])('accepts SQLITE_JOURNAL_MODE=%j', value => {
+    expect(() => validateEnv({ SQLITE_JOURNAL_MODE: value })).not.toThrow();
+  });
+
+  it.each(['wal', 'delete', 'TRUNCATE', 'MEMORY', 'OFF', ' WAL '])('rejects invalid SQLITE_JOURNAL_MODE=%j', value => {
+    expect(() => validateEnv({ SQLITE_JOURNAL_MODE: value })).toThrow(
+      /SQLITE_JOURNAL_MODE must be one of "WAL", "DELETE"/,
+    );
+  });
+});
+
+describe('validateEnv DOCKER_ALLOW_LOCAL_SOCKET', () => {
+  it.each([undefined, '', '   ', 'true', 'false'])('accepts DOCKER_ALLOW_LOCAL_SOCKET=%j', value => {
+    expect(() => validateEnv({ DOCKER_ALLOW_LOCAL_SOCKET: value })).not.toThrow();
+  });
+
+  it.each(['1', 'yes', 'TRUE', ' true '])('rejects invalid DOCKER_ALLOW_LOCAL_SOCKET=%j', value => {
+    expect(() => validateEnv({ DOCKER_ALLOW_LOCAL_SOCKET: value })).toThrow(
+      /DOCKER_ALLOW_LOCAL_SOCKET must be "true" or "false"/,
+    );
+  });
+});
+
+describe('validateEnv PUPPETEER_ARGS allowlist', () => {
+  it.each([
+    undefined,
+    '',
+    '   ',
+    '--no-sandbox,--disable-setuid-sandbox,--disable-dev-shm-usage,--disable-gpu',
+    '--no-sandbox --disable-software-rasterizer --disable-extensions --no-first-run --no-zygote --mute-audio --hide-scrollbars --headless',
+    '--lang=en-US --window-size=1280,720 --disable-features=IsolateOrigins,site-per-process --enable-features=NetworkService --disable-blink-features=AutomationControlled --headless=new --use-gl=swiftshader --force-color-profile=srgb --font-render-hinting=none',
+  ])('accepts safe PUPPETEER_ARGS=%j', value => {
+    expect(() => validateEnv({ PUPPETEER_ARGS: value })).not.toThrow();
+  });
+
+  it.each([
+    '--gpu-launcher=/bin/sh',
+    '--utility-cmd-prefix=sh',
+    '--renderer-cmd-prefix=sh',
+    '--browser-subprocess-path=/bin/sh',
+    '--load-extension=/tmp/ext',
+    '--disable-extensions-except=/tmp/ext',
+    '--remote-debugging-port=9222',
+    '--remote-debugging-address=0.0.0.0',
+    '--user-data-dir=/tmp/profile',
+    '--disk-cache-dir=/tmp/cache',
+    '--proxy-server=http://evil:8080',
+    '--proxy-pac-url=http://evil/pac',
+    '--disable-web-security',
+    '--ignore-certificate-errors',
+    '--js-flags=--expose-gc',
+    '--no-sandbox https://evil.example',
+    '--lang=en;id',
+    '--window-size=0,720',
+    '--headless=invalid',
+    '--no-sandbox\n--disable-gpu',
+  ])('rejects disallowed PUPPETEER_ARGS=%j', value => {
+    expect(() => validateEnv({ PUPPETEER_ARGS: value })).toThrow(/PUPPETEER_ARGS/);
+  });
+});
+
+describe('validateEnv WWEBJS_WEB_VERSION integrity policy', () => {
+  const VALID_SHA = 'a'.repeat(64);
+  const VALID_UPPER_SHA = 'ABCDEF0123456789'.repeat(4);
+
+  it.each([undefined, '', '   ', 'off', 'OFF'])('accepts default/native WWEBJS_WEB_VERSION=%j', value => {
+    expect(() => validateEnv({ WWEBJS_WEB_VERSION: value })).not.toThrow();
+  });
+
+  it.each(['1', 'yes', 'TRUE', ' true '])('rejects invalid WWEBJS_WEB_VERSION_ALLOW_UNVERIFIED=%j', value => {
+    expect(() => validateEnv({ WWEBJS_WEB_VERSION_ALLOW_UNVERIFIED: value })).toThrow(
+      /WWEBJS_WEB_VERSION_ALLOW_UNVERIFIED must be "true" or "false"/,
+    );
+  });
+
+  it.each(['auto', 'AUTO', 'latest', 'LATEST'])(
+    'rejects WWEBJS_WEB_VERSION=%j without WWEBJS_WEB_VERSION_ALLOW_UNVERIFIED=true',
+    value => {
+      expect(() => validateEnv({ WWEBJS_WEB_VERSION: value })).toThrow(/WWEBJS_WEB_VERSION_ALLOW_UNVERIFIED=true/);
+      expect(() => validateEnv({ WWEBJS_WEB_VERSION: value, WWEBJS_WEB_VERSION_ALLOW_UNVERIFIED: 'false' })).toThrow(
+        /WWEBJS_WEB_VERSION_ALLOW_UNVERIFIED=true/,
+      );
+      expect(() =>
+        validateEnv({ WWEBJS_WEB_VERSION: value, WWEBJS_WEB_VERSION_ALLOW_UNVERIFIED: 'true' }),
+      ).not.toThrow();
+    },
+  );
+
+  it('requires WWEBJS_WEB_VERSION_SHA256 or WWEBJS_WEB_VERSION_ALLOW_UNVERIFIED=true for an exact pinned build', () => {
+    expect(() => validateEnv({ WWEBJS_WEB_VERSION: '2.3000.1234-alpha' })).toThrow(/WWEBJS_WEB_VERSION_SHA256/);
+    expect(() =>
+      validateEnv({ WWEBJS_WEB_VERSION: '2.3000.1234-alpha', WWEBJS_WEB_VERSION_SHA256: VALID_SHA }),
+    ).not.toThrow();
+    expect(() =>
+      validateEnv({ WWEBJS_WEB_VERSION: '2.3000.1234-alpha', WWEBJS_WEB_VERSION_SHA256: VALID_UPPER_SHA }),
+    ).not.toThrow();
+    expect(() =>
+      validateEnv({ WWEBJS_WEB_VERSION: '2.3000.1234-alpha', WWEBJS_WEB_VERSION_ALLOW_UNVERIFIED: 'true' }),
+    ).not.toThrow();
+  });
+
+  it.each(['abc', 'g'.repeat(64), 'a'.repeat(63), 'a'.repeat(65)])(
+    'rejects malformed WWEBJS_WEB_VERSION_SHA256=%j',
+    badSha => {
+      expect(() => validateEnv({ WWEBJS_WEB_VERSION: '2.3000.1234-alpha', WWEBJS_WEB_VERSION_SHA256: badSha })).toThrow(
+        /WWEBJS_WEB_VERSION_SHA256/,
+      );
+    },
+  );
+
+  it.each([undefined, '', 'off', 'auto', 'latest'])(
+    'rejects WWEBJS_WEB_VERSION_SHA256 when WWEBJS_WEB_VERSION=%j is not an exact build',
+    version => {
+      expect(() =>
+        validateEnv({
+          WWEBJS_WEB_VERSION: version,
+          WWEBJS_WEB_VERSION_SHA256: VALID_SHA,
+          WWEBJS_WEB_VERSION_ALLOW_UNVERIFIED: 'true',
+        }),
+      ).toThrow(/WWEBJS_WEB_VERSION_SHA256/);
+    },
+  );
+});
+
+describe('validateEnv pre-egress hook and browser session knobs', () => {
+  it.each(['HOOK_PRE_EGRESS_FAIL_CLOSED', 'DASHBOARD_SESSION_COOKIE_SECURE'])(
+    'accepts unset, blank, "true", and "false" for %s and rejects invalid boolean spellings',
+    key => {
+      for (const ok of [undefined, '', '   ', 'true', 'false']) {
+        expect(() => validateEnv({ [key]: ok })).not.toThrow();
+      }
+      for (const bad of ['1', '0', 'yes', 'TRUE', 'False', ' true ']) {
+        expect(() => validateEnv({ [key]: bad })).toThrow(new RegExp(`${key} must be "true" or "false"`));
+      }
+    },
+  );
+
+  it('validates DASHBOARD_SESSION_TTL_MS as a positive integer within browser session bounds', () => {
+    for (const ok of [undefined, '', '   ', '300000', '43200000', '2592000000']) {
+      expect(() => validateEnv({ DASHBOARD_SESSION_TTL_MS: ok })).not.toThrow();
+    }
+    for (const badInt of ['0', '-1', '12h', 'abc', '43200000.5']) {
+      expect(() => validateEnv({ DASHBOARD_SESSION_TTL_MS: badInt })).toThrow(
+        /DASHBOARD_SESSION_TTL_MS must be a positive integer/,
+      );
+    }
+    for (const outOfRange of ['299999', '1000', '2592000001', '99999999999']) {
+      expect(() => validateEnv({ DASHBOARD_SESSION_TTL_MS: outOfRange })).toThrow(
+        /DASHBOARD_SESSION_TTL_MS must be between 300000 and 2592000000 ms/,
+      );
+    }
+  });
+
+  it('validates SESSION_PROXY_SECRET as optional and rejects whitespace-only or trivially short values', () => {
+    for (const ok of [undefined, '', '0123456789abcdef', 'a-strong-shared-secret-value-for-peers']) {
+      expect(() => validateEnv({ SESSION_PROXY_SECRET: ok })).not.toThrow();
+    }
+
+    for (const blank of [' ', '   ', '\t\n']) {
+      expect(() => validateEnv({ SESSION_PROXY_SECRET: blank })).toThrow(/SESSION_PROXY_SECRET/);
+    }
+
+    for (const tooShort of ['short', '123456789012345', '   123456789012345   ']) {
+      expect(() => validateEnv({ SESSION_PROXY_SECRET: tooShort })).toThrow(
+        /SESSION_PROXY_SECRET must be at least 16 characters/,
+      );
+      expect(() => validateEnv({ SESSION_PROXY_SECRET: tooShort })).not.toThrow(tooShort.trim());
+    }
+
+    expect(() => validateEnv({ SESSION_PROXY_SECRET: 1234567890123456 })).toThrow(
+      /SESSION_PROXY_SECRET must be a string/,
+    );
+  });
+
+  it('validates MAIN_DATABASE_TYPE=postgres, credential inheritance, synchronize rejection, and schema checks', () => {
+    expect(() => validateEnv({ MAIN_DATABASE_TYPE: 'mysql' })).toThrow(/MAIN_DATABASE_TYPE/);
+
+    // Missing Postgres credentials fails fast
+    expect(() => validateEnv({ MAIN_DATABASE_TYPE: 'postgres' })).toThrow(/DATABASE_HOST/);
+
+    // Inherits DATABASE_* credentials and skips SQLite path collision check
+    expect(() =>
+      validateEnv({
+        DATABASE_TYPE: 'postgres',
+        MAIN_DATABASE_TYPE: 'postgres',
+        DATABASE_HOST: 'postgres.internal',
+        DATABASE_USERNAME: 'openwa',
+        DATABASE_PASSWORD: 'strong-password-1234',
+        DATABASE_NAME: 'openwa',
+        MAIN_DATABASE_NAME: 'openwa',
+      }),
+    ).not.toThrow();
+
+    // Rejects MAIN_DATABASE_SYNCHRONIZE=true on PostgreSQL
+    expect(() =>
+      validateEnv({
+        MAIN_DATABASE_TYPE: 'postgres',
+        MAIN_DATABASE_SYNCHRONIZE: 'true',
+        DATABASE_HOST: 'postgres.internal',
+        DATABASE_USERNAME: 'openwa',
+        DATABASE_PASSWORD: 'strong-password-1234',
+      }),
+    ).toThrow(/MAIN_DATABASE_SYNCHRONIZE/);
+
+    // Validates MAIN_DATABASE_SCHEMA and MAIN_DATABASE_PORT
+    expect(() =>
+      validateEnv({
+        MAIN_DATABASE_TYPE: 'postgres',
+        DATABASE_HOST: 'postgres.internal',
+        DATABASE_USERNAME: 'openwa',
+        DATABASE_PASSWORD: 'strong-password-1234',
+        MAIN_DATABASE_SCHEMA: 'pg_reserved',
+      }),
+    ).toThrow(/MAIN_DATABASE_SCHEMA/);
+
+    expect(() =>
+      validateEnv({
+        MAIN_DATABASE_TYPE: 'postgres',
+        DATABASE_HOST: 'postgres.internal',
+        DATABASE_USERNAME: 'openwa',
+        DATABASE_PASSWORD: 'strong-password-1234',
+        MAIN_DATABASE_PORT: '99999',
+      }),
+    ).toThrow(/MAIN_DATABASE_PORT/);
+
+    // Rejects DATABASE_SSL=true when MAIN_DATABASE_HOST targets the built-in postgres container
+    // even if DATABASE_TYPE=postgres points at an external DATABASE_HOST
+    expect(() =>
+      validateEnv({
+        DATABASE_TYPE: 'postgres',
+        DATABASE_HOST: 'external-pg.example.com',
+        DATABASE_USERNAME: 'openwa',
+        DATABASE_PASSWORD: 'strong-password-1234',
+        MAIN_DATABASE_TYPE: 'postgres',
+        MAIN_DATABASE_HOST: 'postgres',
+        POSTGRES_BUILTIN: 'true',
+        DATABASE_SSL: 'true',
+      }),
+    ).toThrow(/DATABASE_SSL=true cannot reach the built-in PostgreSQL container.*MAIN_DATABASE_HOST=postgres/);
+
+    // Does not emit a duplicate error when both DATABASE_HOST and MAIN_DATABASE_HOST target the built-in container
+    let bothBundledMsg = '';
+    try {
+      validateEnv({
+        DATABASE_TYPE: 'postgres',
+        DATABASE_HOST: 'postgres',
+        DATABASE_USERNAME: 'openwa',
+        DATABASE_PASSWORD: 'strong-password-1234',
+        MAIN_DATABASE_TYPE: 'postgres',
+        MAIN_DATABASE_HOST: 'postgres',
+        POSTGRES_BUILTIN: 'true',
+        DATABASE_SSL: 'true',
+      });
+    } catch (err) {
+      bothBundledMsg = err instanceof Error ? err.message : String(err);
+    }
+    expect(bothBundledMsg.match(/DATABASE_SSL=true cannot reach the built-in PostgreSQL container/g)).toHaveLength(1);
+  });
+
+  it('rejects integers outside Number.MAX_SAFE_INTEGER across positive, non-negative, signed, and version checks', () => {
+    expect(() => validateEnv({ WEBHOOK_MAX_PAYLOAD_BYTES: '9007199254740992' })).toThrow(
+      /WEBHOOK_MAX_PAYLOAD_BYTES must be a positive integer/,
+    );
+    expect(() => validateEnv({ DATABASE_POOL_SIZE: '9007199254740992' })).toThrow(
+      /DATABASE_POOL_SIZE must be a non-negative integer/,
+    );
+    expect(() => validateEnv({ AUDIT_RETENTION_DAYS: '-9007199254740992' })).toThrow(
+      /AUDIT_RETENTION_DAYS must be an integer/,
+    );
+    expect(() => validateEnv({ BAILEYS_WA_VERSION: '2.3000.9007199254740992' })).toThrow(
+      /BAILEYS_WA_VERSION must be a valid WhatsApp Web version/,
+    );
+  });
+
+  it('rejects SESSION_LEASE_TTL_MS past 36500 days and avoids duplicate secondary range errors on non-decimal inputs', () => {
+    expect(() => validateEnv({ SESSION_LEASE_TTL_MS: String(36500 * 86_400_000 + 1) })).toThrow(
+      /SESSION_LEASE_TTL_MS must be at most 3153600000000 ms, 36500 days/,
+    );
+    expect(() => validateEnv({ SESSION_LEASE_TTL_MS: String(36500 * 86_400_000) })).not.toThrow();
+
+    let nonDecimalLeaseMsg = '';
+    try {
+      validateEnv({ SESSION_LEASE_TTL_MS: '1e3' });
+    } catch (err) {
+      nonDecimalLeaseMsg = err instanceof Error ? err.message : String(err);
+    }
+    expect(nonDecimalLeaseMsg).toMatch(/SESSION_LEASE_TTL_MS must be a positive integer/);
+    expect(nonDecimalLeaseMsg).not.toMatch(/less than half/);
+
+    let nonDecimalAuditMsg = '';
+    try {
+      validateEnv({ AUDIT_RETENTION_DAYS: '1e9' });
+    } catch (err) {
+      nonDecimalAuditMsg = err instanceof Error ? err.message : String(err);
+    }
+    expect(nonDecimalAuditMsg).toMatch(/AUDIT_RETENTION_DAYS must be an integer/);
+    expect(nonDecimalAuditMsg).not.toMatch(/must be at most 36500/);
   });
 });

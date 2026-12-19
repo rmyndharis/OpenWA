@@ -495,6 +495,102 @@ describe('BaileysMessageStoreService', () => {
     expect(await service.getMessage('s2', 'M2')).not.toBeNull();
   });
 
+  it('clearSession up to a time leaves the rows written after it, for an unlink cleared once the database answers', async () => {
+    await seedSession('s1');
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'], now: 1_786_000_000_000 });
+    try {
+      await service.put('s1', msg('OLD'));
+      const unlinkedAt = new Date();
+      jest.setSystemTime(1_786_000_001_000);
+      await service.put('s1', msg('NEW'));
+
+      await service.clearSession('s1', unlinkedAt);
+    } finally {
+      jest.useRealTimers();
+    }
+
+    expect(await service.getMessage('s1', 'OLD')).toBeNull();
+    expect(await service.getMessage('s1', 'NEW')).not.toBeNull();
+  });
+
+  it('clearSession up to a time that the database refused hides the rows it would delete, until it runs again', async () => {
+    await seedSession('s1');
+    await service.put('s1', msg('OLD'));
+    const del = jest
+      .spyOn(repo, 'delete')
+      .mockRejectedValueOnce(Object.assign(new Error('Connection terminated'), { code: 'ECONNREFUSED' }));
+    const unlinkedAt = new Date(Date.now() + 1);
+
+    await expect(service.clearSession('s1', unlinkedAt)).rejects.toMatchObject({ code: 'ECONNREFUSED' });
+    expect(await service.getMessage('s1', 'OLD')).toBeNull();
+    expect(await service.getMessages('s1', ['OLD'])).toEqual([]);
+    del.mockRestore();
+
+    await service.clearSession('s1', unlinkedAt);
+    expect(await repo.count({ where: { sessionId: 's1' } })).toBe(0);
+  });
+
+  it('writes a copy put back with the time it was first written: hidden by a later unlink, and deleted with it', async () => {
+    await seedSession('s1');
+    const keptAt = new Date(Date.now() - 120_000);
+    const unlinkedAt = new Date(Date.now() - 60_000);
+    service.hideUpTo('s1', unlinkedAt);
+
+    await service.put('s1', msg('OLD'), keptAt);
+
+    expect(await service.getMessage('s1', 'OLD')).toBeNull();
+    expect(await repo.findOneByOrFail({ sessionId: 's1', waMessageId: 'OLD' })).toMatchObject({ createdAt: keptAt });
+    await service.clearSession('s1', unlinkedAt);
+    expect(await repo.count({ where: { sessionId: 's1' } })).toBe(0);
+  });
+
+  // A backup reads the table raw: SQLite hands back the UTC text it stores, with no zone in it. Read in the host's zone,
+  // a stamp moves by the zone's offset, which a host in UTC cannot see, so the stamp is also held to the ORM's reading.
+  it('hides a raw row up to the unlink, its stamp read as the ORM reads its own rows', async () => {
+    await seedSession('s1');
+    const unlinkedAt = new Date('2026-11-28T00:00:00.000Z');
+    for (const [id, offset] of [
+      ['OLD', -60_000],
+      ['NEW', 60_000],
+    ] as const) {
+      await repo.insert({
+        sessionId: 's1',
+        waMessageId: id,
+        serializedMessage: '{}',
+        createdAt: new Date(unlinkedAt.getTime() + offset),
+      });
+    }
+    service.hideUpTo('s1', unlinkedAt);
+    const raw = await ds.query<Array<Record<string, unknown>>>(
+      'SELECT * FROM "baileys_stored_messages" ORDER BY "waMessageId"',
+    );
+    const hydrate = jest.spyOn(ds.driver, 'prepareHydratedValue');
+    const hides = service.watchRawRowHider()();
+
+    expect(raw.map(row => [row.waMessageId, hides(row)])).toEqual([
+      ['NEW', false],
+      ['OLD', true],
+    ]);
+    expect(hydrate.mock.calls.map(([value, column]) => [value as unknown, column.propertyName])).toEqual(
+      raw.map(row => [row.createdAt, 'createdAt']),
+    );
+  });
+
+  it('clearSession lifts the hiding once it lands, whatever Date it is handed', async () => {
+    await seedSession('s1');
+    service.hideUpTo('s1', new Date(2_000));
+    await service.clearSession('s1', new Date(2_000));
+    // A restore brings an older row of the session back afterwards: it is not hidden any more.
+    await repo.insert({
+      sessionId: 's1',
+      waMessageId: 'RESTORED',
+      serializedMessage: JSON.stringify(msg('RESTORED')),
+      createdAt: new Date(1_000),
+    });
+
+    expect(await service.getMessage('s1', 'RESTORED')).not.toBeNull();
+  });
+
   it('clearSession waits for a write of that session still in flight, so it cannot recreate the row', async () => {
     await seedSession('s1');
     await seedSession('s2');
@@ -511,5 +607,79 @@ describe('BaileysMessageStoreService', () => {
 
     expect(await repo.count({ where: { sessionId: 's1' } })).toBe(0);
     expect(await repo.count({ where: { sessionId: 's2' } })).toBe(1);
+  });
+
+  describe('forgetSession drops what is kept for a session whose row is gone', () => {
+    it('starts the trim count over, as the first write of a session checks the cap, and no other session', async () => {
+      process.env.BAILEYS_MESSAGE_STORE_LIMIT = '500';
+      await seedSession('s1');
+      await seedSession('s2');
+      const findSpy = jest.spyOn(repo, 'find');
+      await service.put('s1', msg('F-1'));
+      await service.put('s1', msg('F-2'));
+      await service.put('s2', msg('F-4'));
+      await service.put('s2', msg('F-5'));
+      const checks = findSpy.mock.calls.length;
+
+      service.forgetSession('s1');
+      await service.put('s2', msg('F-6'));
+      expect(findSpy.mock.calls.length).toBe(checks);
+      await service.put('s1', msg('F-3'));
+
+      expect(findSpy.mock.calls.length).toBe(checks + 1);
+    });
+
+    it('drops the hide of an unlink kept for later, and no other session', async () => {
+      await seedSession('s1');
+      await seedSession('s2');
+      await service.put('s1', msg('H-1'));
+      await service.put('s2', msg('H-2'));
+      const later = new Date(Date.now() + 60_000);
+      service.hideUpTo('s1', later);
+      service.hideUpTo('s2', later);
+      expect(await service.getMessage('s1', 'H-1')).toBeNull();
+      expect(await service.getMessage('s2', 'H-2')).toBeNull();
+
+      service.forgetSession('s1');
+
+      expect((await service.getMessage('s1', 'H-1'))?.key.id).toBe('H-1');
+      expect(await service.getMessage('s2', 'H-2')).toBeNull();
+    });
+  });
+
+  // The parent row is gone before the first warning, so nothing clears the entry after: the set is capped, and a
+  // session the cap evicted warns once more should its orphan write again.
+  it('keeps the orphan warning to once per session, and holds no more than a thousand sessions of them', async () => {
+    await ds.query('PRAGMA foreign_keys = ON');
+    const warn = jest.spyOn((service as unknown as { logger: { warn: (text: string) => void } }).logger, 'warn');
+    const warnedFor = (id: string): number =>
+      warn.mock.calls.filter(([text]) => String(text).includes(`"${id}"`)).length;
+
+    await service.put('orphan-0', msg('M1'));
+    await service.put('orphan-0', msg('M2'));
+    expect(warnedFor('orphan-0')).toBe(1);
+
+    for (let i = 1; i <= 1000; i++) await service.put(`orphan-${i}`, msg('M1'));
+    // The oldest of the thousand held is the second session: a limit one short would have evicted it too.
+    await service.put('orphan-1', msg('M2'));
+    expect(warnedFor('orphan-1')).toBe(1);
+    await service.put('orphan-0', msg('M3'));
+
+    expect(warnedFor('orphan-0')).toBe(2);
+    await service.put('orphan-1000', msg('M2'));
+    expect(warnedFor('orphan-1000')).toBe(1);
+  });
+
+  it('amortizes enforceLimit under high caps instead of querying on every message write', async () => {
+    process.env.BAILEYS_MESSAGE_STORE_LIMIT = '500';
+    await seedSession('s1');
+    const findSpy = jest.spyOn(repo, 'find');
+
+    for (let i = 0; i < 20; i++) {
+      await service.put('s1', msg(`AMORT-${i}`));
+    }
+
+    // Only the initial baseline check (and periodic amortized checks) should run under a 500-message cap.
+    expect(findSpy.mock.calls.length).toBeLessThanOrEqual(2);
   });
 });

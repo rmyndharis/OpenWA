@@ -7,7 +7,13 @@ import { WebhookDeliveryFailure } from './entities/webhook-delivery-failure.enti
 import { WebhookDeliveryService } from './webhook-delivery.service';
 import { MAX_WEBHOOK_REDRIVE_LIMIT, WebhookRedriveService } from './webhook-redrive.service';
 import { MAX_TIMER_MS } from '../../common/services/shutdown-budget';
+import * as offThreadReads from '../../database/off-thread-reads';
 import { recordWebhookDeliveryFailure } from './utils/record-delivery-failure';
+import { WebhooksListController } from './webhooks-list.controller';
+import { WebhookService } from './webhook.service';
+import { AuditService } from '../audit/audit.service';
+import { AuditAction } from '../audit/entities/audit-log.entity';
+import type { ApiKey } from '../auth/entities/api-key.entity';
 
 describe('WebhookRedriveService', () => {
   let ds: DataSource;
@@ -17,7 +23,10 @@ describe('WebhookRedriveService', () => {
   let otherSession: Webhook;
   let retentionHours: number;
   let drainMs: number;
-  let delivery: { redeliver: jest.MockedFunction<WebhookDeliveryService['redeliver']> };
+  let delivery: {
+    redeliver: jest.MockedFunction<WebhookDeliveryService['redeliver']>;
+    isMessageHeld: jest.MockedFunction<WebhookDeliveryService['isMessageHeld']>;
+  };
   let service: WebhookRedriveService;
 
   const addFailure = (overrides: Partial<WebhookDeliveryFailure> = {}): Promise<WebhookDeliveryFailure> =>
@@ -65,6 +74,10 @@ describe('WebhookRedriveService', () => {
     retentionHours = 24;
     drainMs = 5000;
     delivery = {
+      isMessageHeld: jest.fn<
+        ReturnType<WebhookDeliveryService['isMessageHeld']>,
+        Parameters<WebhookDeliveryService['isMessageHeld']>
+      >(() => false),
       redeliver: jest.fn<
         ReturnType<WebhookDeliveryService['redeliver']>,
         Parameters<WebhookDeliveryService['redeliver']>
@@ -126,7 +139,7 @@ describe('WebhookRedriveService', () => {
       row.event,
       row.idempotencyKey,
       row.payload,
-      { singleAttempt: true },
+      { singleAttempt: true, fromKeptCopy: true },
     );
     expect(await failures.count()).toBe(0);
     expect(await service.redrive({})).toMatchObject({ delivered: 0, remaining: 0 });
@@ -214,6 +227,408 @@ describe('WebhookRedriveService', () => {
     expect(delivery.redeliver).toHaveBeenCalledTimes(4);
     expect(delivery.redeliver.mock.calls.map(call => call[3])).not.toContain(rows[4].idempotencyKey);
   });
+
+  it('skips a row whose message is held without delivering or bumping attempts', async () => {
+    const heldKey = `msg_${primary.sessionId}_m-held_${primary.id}`;
+    const heldRow = await addFailure({
+      idempotencyKey: heldKey,
+      attempts: 3,
+      payload: { id: 'm-held', body: 'secret' },
+    });
+    const normalRow = await addFailure({ payload: { id: 'm-ok', body: 'ok' } });
+    delivery.isMessageHeld.mockImplementation(key => key === heldKey);
+
+    const res = await service.redrive({});
+
+    expect(res).toEqual({
+      redriven: 1,
+      delivered: 1,
+      enqueued: 0,
+      failed: 0,
+      skipped: 1,
+      remaining: 0,
+    });
+    expect(delivery.isMessageHeld).toHaveBeenCalledWith(heldKey, primary.id, {
+      sessionId: primary.sessionId,
+      event: 'message.received',
+      data: { id: 'm-held', body: 'secret' },
+    });
+    expect(delivery.redeliver).toHaveBeenCalledTimes(1);
+    expect(delivery.redeliver.mock.calls[0][3]).toBe(normalRow.idempotencyKey);
+    expect((await failures.findOneByOrFail({ id: heldRow.id })).attempts).toBe(3);
+  });
+
+  it('walks past multiple held rows to redrive unheld rows behind them and lets drain loops terminate cleanly', async () => {
+    const baseTime = Date.now() - 120_000;
+    const heldKeys = new Set<string>();
+    const heldIds: string[] = [];
+    for (let i = 0; i < 5; i++) {
+      const key = `msg_${primary.sessionId}_m-held-${i}_${primary.id}`;
+      heldKeys.add(key);
+      const row = await addFailure({
+        idempotencyKey: key,
+        attempts: 1,
+        createdAt: new Date(baseTime + i * 1000),
+        payload: { id: `m-held-${i}`, body: 'held' },
+      });
+      heldIds.push(row.id);
+    }
+    const unheldRows = [];
+    for (let i = 0; i < 3; i++) {
+      unheldRows.push(
+        await addFailure({
+          attempts: 1,
+          createdAt: new Date(baseTime + (5 + i) * 1000),
+          payload: { id: `m-ok-${i}`, body: 'ok' },
+        }),
+      );
+    }
+    delivery.isMessageHeld.mockImplementation(key => heldKeys.has(key));
+
+    // Drain loop with limit: 2 must deliver all 3 unheld rows behind the 5 held rows and stop at remaining: 0.
+    let iterations = 0;
+    let remaining = 1;
+    let totalDelivered = 0;
+    while (remaining > 0 && iterations < 5) {
+      iterations++;
+      const res = await service.redrive({ limit: 2 });
+      totalDelivered += res.delivered;
+      remaining = res.remaining;
+    }
+
+    expect(iterations).toBe(2);
+    expect(remaining).toBe(0);
+    expect(totalDelivered).toBe(3);
+    expect(delivery.redeliver.mock.calls.map(call => call[3])).toEqual(unheldRows.map(r => r.idempotencyKey));
+    for (const id of heldIds) {
+      expect((await failures.findOneByOrFail({ id })).attempts).toBe(1);
+    }
+  });
+
+  it('breaks ties on (attempts, createdAt, id) across held and unheld rows and handles a held row deleted mid-call', async () => {
+    const sameTime = new Date(Date.now() - 90_000);
+    const held1Key = `msg_${primary.sessionId}_tie-1_${primary.id}`;
+    const held2Key = `msg_${primary.sessionId}_tie-2_${primary.id}`;
+    const held1 = await addFailure({
+      id: '00000000-0000-4000-8000-000000000001',
+      idempotencyKey: held1Key,
+      attempts: 2,
+      createdAt: sameTime,
+      payload: { id: 'tie-1' },
+    });
+    const held2 = await addFailure({
+      id: '00000000-0000-4000-8000-000000000002',
+      idempotencyKey: held2Key,
+      attempts: 2,
+      createdAt: sameTime,
+      payload: { id: 'tie-2' },
+    });
+    const unheld = await addFailure({
+      id: '00000000-0000-4000-8000-000000000003',
+      attempts: 2,
+      createdAt: sameTime,
+      payload: { id: 'tie-3' },
+    });
+    delivery.isMessageHeld.mockImplementation(key => {
+      if (key === held1Key) {
+        // Delete the held row concurrently right after it is skipped.
+        void failures.delete({ id: held1.id });
+        return true;
+      }
+      return key === held2Key;
+    });
+
+    const res = await service.redrive({ limit: 1 });
+
+    expect(res).toEqual({
+      redriven: 1,
+      delivered: 1,
+      enqueued: 0,
+      failed: 0,
+      skipped: 2,
+      remaining: 0,
+    });
+    expect(delivery.redeliver).toHaveBeenCalledTimes(1);
+    expect(delivery.redeliver.mock.calls[0][3]).toBe(unheld.idempotencyKey);
+    expect((await failures.findOneByOrFail({ id: held2.id })).attempts).toBe(2);
+  });
+
+  it('finds same-second rows stored with SQLite default datetime format after the held row is deleted', async () => {
+    const heldId = '00000000-0000-4000-8000-000000000011';
+    const unheldId = '00000000-0000-4000-8000-000000000012';
+    const heldKey = `msg_${primary.sessionId}_sqlite-sec-1_${primary.id}`;
+    const unheldKey = `msg_${primary.sessionId}_sqlite-sec-2_${primary.id}`;
+    // Insert without createdAt so SQLite applies DEFAULT (datetime('now')) (19-char UTC text).
+    await ds.query(
+      `INSERT INTO webhook_delivery_failures ` +
+        `(id, webhookId, sessionId, event, url, idempotencyKey, deliveryId, attempts, lastStatusCode, lastError, payload) ` +
+        `VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        heldId,
+        primary.id,
+        primary.sessionId,
+        'message.received',
+        primary.url,
+        heldKey,
+        randomUUID(),
+        1,
+        503,
+        'HTTP 503: receiver unavailable',
+        JSON.stringify({ id: 'sqlite-sec-1' }),
+      ],
+    );
+    const [{ createdAt: rawCreatedAt }] = await ds.query<Array<{ createdAt: string }>>(
+      `SELECT createdAt FROM webhook_delivery_failures WHERE id = ?`,
+      [heldId],
+    );
+    expect(rawCreatedAt).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+    await ds.query(
+      `INSERT INTO webhook_delivery_failures ` +
+        `(id, webhookId, sessionId, event, url, idempotencyKey, deliveryId, attempts, lastStatusCode, lastError, payload, createdAt) ` +
+        `VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        unheldId,
+        primary.id,
+        primary.sessionId,
+        'message.received',
+        primary.url,
+        unheldKey,
+        randomUUID(),
+        1,
+        503,
+        'HTTP 503: receiver unavailable',
+        JSON.stringify({ id: 'sqlite-sec-2' }),
+        rawCreatedAt,
+      ],
+    );
+    delivery.isMessageHeld.mockImplementation(key => key === heldKey);
+    let page = 0;
+    const origCreateQb = failures.createQueryBuilder.bind(failures);
+    jest.spyOn(failures, 'createQueryBuilder').mockImplementation((...args) => {
+      const qb = origCreateQb(...args);
+      const origClone = qb.clone.bind(qb);
+      jest.spyOn(qb, 'clone').mockImplementation(() => {
+        const cloned = origClone();
+        const origGetRaw = cloned.getRawAndEntities.bind(cloned);
+        jest.spyOn(cloned, 'getRawAndEntities').mockImplementation(async () => {
+          page++;
+          if (page === 2) {
+            await failures.delete({ id: heldId });
+          }
+          return origGetRaw();
+        });
+        return cloned;
+      });
+      return qb;
+    });
+
+    const res = await service.redrive({ limit: 1 });
+
+    expect(page).toBe(2);
+    expect(delivery.isMessageHeld).toHaveBeenCalledWith(heldKey, primary.id, expect.any(Object));
+    expect(res).toEqual({
+      redriven: 1,
+      delivered: 1,
+      enqueued: 0,
+      failed: 0,
+      skipped: 1,
+      remaining: 0,
+    });
+    expect(delivery.redeliver).toHaveBeenCalledTimes(1);
+    expect(delivery.redeliver.mock.calls[0][3]).toBe(unheldKey);
+  });
+
+  it('does not skip remaining attempts=1 rows when a held row has its attempts bumped concurrently', async () => {
+    const baseTime = Date.now() - 90_000;
+    const held1Key = `msg_${primary.sessionId}_bump-1_${primary.id}`;
+    const held2Key = `msg_${primary.sessionId}_bump-2_${primary.id}`;
+    await addFailure({
+      id: '00000000-0000-4000-8000-000000000021',
+      idempotencyKey: held1Key,
+      attempts: 1,
+      createdAt: new Date(baseTime),
+      payload: { id: 'bump-1' },
+    });
+    const held2 = await addFailure({
+      id: '00000000-0000-4000-8000-000000000022',
+      idempotencyKey: held2Key,
+      attempts: 1,
+      createdAt: new Date(baseTime + 1000),
+      payload: { id: 'bump-2' },
+    });
+    const unheld1 = await addFailure({
+      id: '00000000-0000-4000-8000-000000000023',
+      attempts: 1,
+      createdAt: new Date(baseTime + 2000),
+      payload: { id: 'bump-3' },
+    });
+    const unheld2 = await addFailure({
+      id: '00000000-0000-4000-8000-000000000024',
+      attempts: 1,
+      createdAt: new Date(baseTime + 3000),
+      payload: { id: 'bump-4' },
+    });
+    delivery.isMessageHeld.mockImplementation(key => key === held1Key || key === held2Key);
+    let page = 0;
+    const origCreateQb = failures.createQueryBuilder.bind(failures);
+    jest.spyOn(failures, 'createQueryBuilder').mockImplementation((...args) => {
+      const qb = origCreateQb(...args);
+      const origClone = qb.clone.bind(qb);
+      jest.spyOn(qb, 'clone').mockImplementation(() => {
+        const cloned = origClone();
+        const origGetRaw = cloned.getRawAndEntities.bind(cloned);
+        jest.spyOn(cloned, 'getRawAndEntities').mockImplementation(async () => {
+          page++;
+          if (page === 2) {
+            await failures.update({ id: held2.id }, { attempts: 2 });
+          }
+          return origGetRaw();
+        });
+        return cloned;
+      });
+      return qb;
+    });
+
+    const res = await service.redrive({ limit: 2 });
+
+    expect(page).toBe(2);
+    expect(delivery.isMessageHeld).toHaveBeenCalledWith(held2Key, primary.id, expect.any(Object));
+    expect(res).toEqual({
+      redriven: 2,
+      delivered: 2,
+      enqueued: 0,
+      failed: 0,
+      skipped: 2,
+      remaining: 0,
+    });
+    expect(delivery.redeliver.mock.calls.map(call => call[3])).toEqual([
+      unheld1.idempotencyKey,
+      unheld2.idempotencyKey,
+    ]);
+    expect((await failures.findOneByOrFail({ id: held2.id })).attempts).toBe(2);
+  });
+
+  it('replays a failed row once per call when a held row forces a second page', async () => {
+    const t = Date.now() - 60_000;
+    const heldKey = `msg_${primary.sessionId}_m-held-page_${primary.id}`;
+    await addFailure({
+      idempotencyKey: heldKey,
+      attempts: 1,
+      createdAt: new Date(t),
+      payload: { id: 'm-held-page' },
+    });
+    const failed = await addFailure({
+      attempts: 1,
+      createdAt: new Date(t + 1000),
+      payload: { id: 'm-failed-page', fail: true },
+    });
+    delivery.isMessageHeld.mockImplementation(key => key === heldKey);
+
+    const res = await service.redrive({ limit: 2 });
+
+    expect(delivery.redeliver).toHaveBeenCalledTimes(1);
+    expect(delivery.redeliver.mock.calls[0][3]).toBe(failed.idempotencyKey);
+    expect(res).toMatchObject({ failed: 1, skipped: 1, remaining: 1 });
+  });
+
+  it('pages past held rows when earlier rows fast-fail without skipping valid rows or looping', async () => {
+    const baseTime = Date.now() - 120_000;
+    const heldKeys = new Set<string>();
+    const heldIds: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const key = `msg_${primary.sessionId}_fast-held-${i}_${primary.id}`;
+      heldKeys.add(key);
+      const row = await addFailure({
+        idempotencyKey: key,
+        attempts: 1,
+        createdAt: new Date(baseTime + i * 1000),
+        payload: { id: `fast-held-${i}`, body: 'held' },
+      });
+      heldIds.push(row.id);
+    }
+    const refused = await addFailure({
+      attempts: 1,
+      createdAt: new Date(baseTime + 3_000),
+      payload: { id: 'fast-refused', refuse: true },
+    });
+    const failed = await addFailure({
+      attempts: 1,
+      createdAt: new Date(baseTime + 4_000),
+      payload: { id: 'fast-failed', fail: true },
+    });
+    const validRows = [
+      await addFailure({
+        attempts: 1,
+        createdAt: new Date(baseTime + 5_000),
+        payload: { id: 'valid-1', body: 'ok-1' },
+      }),
+      await addFailure({
+        attempts: 1,
+        createdAt: new Date(baseTime + 6_000),
+        payload: { id: 'valid-2', body: 'ok-2' },
+      }),
+    ];
+    delivery.isMessageHeld.mockImplementation(key => heldKeys.has(key));
+
+    let pageSelects = 0;
+    const origCreateQb = failures.createQueryBuilder.bind(failures);
+    const qbSpy = jest.spyOn(failures, 'createQueryBuilder').mockImplementation((...args) => {
+      const qb = origCreateQb(...args);
+      const origClone = qb.clone.bind(qb);
+      jest.spyOn(qb, 'clone').mockImplementation(() => {
+        const cloned = origClone();
+        const origGetMany = cloned.getMany.bind(cloned);
+        jest.spyOn(cloned, 'getMany').mockImplementation(async () => {
+          pageSelects++;
+          if (pageSelects > 6) {
+            void service.onModuleDestroy();
+            throw new Error(`Redrive paged ${pageSelects} times without terminating`);
+          }
+          return origGetMany();
+        });
+        return cloned;
+      });
+      return qb;
+    });
+
+    try {
+      // First batch (limit: 2): skips all 3 held rows and processes the 2 fast-failing rows across bounded pages.
+      const first = await service.redrive({ limit: 2 });
+      expect(first).toEqual({
+        redriven: 0,
+        delivered: 0,
+        enqueued: 0,
+        failed: 2,
+        skipped: 3,
+        remaining: 4,
+      });
+      expect((await failures.findOneByOrFail({ id: refused.id })).attempts).toBe(2);
+      expect((await failures.findOneByOrFail({ id: failed.id })).attempts).toBe(2);
+
+      // Second batch (limit: 2): skips the 3 held rows again and delivers both valid rows behind them.
+      const second = await service.redrive({ limit: 2 });
+      expect(second).toEqual({
+        redriven: 2,
+        delivered: 2,
+        enqueued: 0,
+        failed: 0,
+        skipped: 3,
+        remaining: 2,
+      });
+      expect(delivery.redeliver.mock.calls.map(call => call[3])).toEqual([
+        refused.idempotencyKey,
+        failed.idempotencyKey,
+        validRows[0].idempotencyKey,
+        validRows[1].idempotencyKey,
+      ]);
+      for (const id of heldIds) {
+        expect((await failures.findOneByOrFail({ id })).attempts).toBe(1);
+      }
+      expect(pageSelects).toBe(6);
+    } finally {
+      qbSpy.mockRestore();
+    }
+  }, 2000);
 
   it('selects eligible subscriptions before the batch limit, past more than 100 old unavailable rows', async () => {
     const disabled = await webhooks.save(webhooks.create({ ...primary, id: randomUUID(), active: false }));
@@ -341,6 +756,74 @@ describe('WebhookRedriveService', () => {
     expect(delivery.redeliver.mock.calls[0][3]).toBe(exact.idempotencyKey);
   });
 
+  it('ignores a webhook row whose events column holds invalid JSON instead of failing redrive', async () => {
+    const corrupt = await webhooks.save(
+      webhooks.create({ ...primary, id: randomUUID(), events: ['message.received'] }),
+    );
+    await ds.query('UPDATE webhooks SET events = ? WHERE id = ?', ['{not-json', corrupt.id]);
+    await addFailure({ webhookId: corrupt.id });
+    const healthy = await addFailure();
+
+    expect(await service.redrive({})).toMatchObject({ delivered: 1, skipped: 0, remaining: 0 });
+    expect(delivery.redeliver).toHaveBeenCalledTimes(1);
+    expect(delivery.redeliver.mock.calls[0][3]).toBe(healthy.idempotencyKey);
+  });
+
+  it('guards PostgreSQL subscription expansion with a bound PG 12-18 RFC 8259 JSON string-array regex', async () => {
+    const andWhereCalls: Array<{ sql: string; params?: Record<string, unknown> }> = [];
+    const qb: Record<string, jest.Mock> = {
+      innerJoin: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn((sql: string, params?: Record<string, unknown>) => {
+        andWhereCalls.push({ sql, params });
+        return qb;
+      }),
+      clone: jest.fn().mockReturnThis(),
+      orderBy: jest.fn().mockReturnThis(),
+      addOrderBy: jest.fn().mockReturnThis(),
+      take: jest.fn().mockReturnThis(),
+      getMany: jest.fn().mockResolvedValue([]),
+      getCount: jest.fn().mockResolvedValue(0),
+    };
+    const pgFailures = {
+      manager: { connection: { options: { type: 'postgres' } } },
+      createQueryBuilder: jest.fn(() => qb),
+    } as unknown as Repository<WebhookDeliveryFailure>;
+    const pgService = new WebhookRedriveService(
+      webhooks,
+      pgFailures,
+      delivery as unknown as WebhookDeliveryService,
+      {
+        get: (key: string) => (key === 'webhook.shutdownDrainMs' ? drainMs : retentionHours),
+      } as unknown as ConfigService,
+    );
+
+    await pgService.redrive({});
+
+    const expectedGuard = "CASE WHEN webhook.events ~ :eventsPattern THEN webhook.events::json ELSE '[]'::json END";
+    const subCall = andWhereCalls.find(({ sql }) => sql.includes(expectedGuard));
+    expect(subCall).toBeDefined();
+    expect(andWhereCalls.some(({ sql }) => sql.includes('IS JSON ARRAY'))).toBe(false);
+    expect(andWhereCalls.some(({ sql }) => sql.includes('json_typeof(webhook.events::json)'))).toBe(false);
+
+    const pattern = subCall?.params?.eventsPattern;
+    expect(pattern).toBe(
+      String.raw`^[ \t\r\n]*\[([ \t\r\n]*"[^"\\[:cntrl:]]*"([ \t\r\n]*,[ \t\r\n]*"[^"\\[:cntrl:]]*")*)?[ \t\r\n]*\][ \t\r\n]*$`,
+    );
+    const re = new RegExp(String(pattern).replace(/\[:cntrl:\]/g, '\\x00-\\x1f\\x7f'));
+    expect(re.test('[]')).toBe(true);
+    expect(re.test('["message.received","*"]')).toBe(true);
+    expect(re.test(' \t\r\n[ "message.received" , "*" ]\r\n')).toBe(true);
+    expect(re.test('{not-json')).toBe(false);
+    expect(re.test('{"a":1}')).toBe(false);
+    expect(re.test('[123]')).toBe(false);
+    expect(re.test('\x0b[]')).toBe(false);
+    expect(re.test('\x0c["message.received"]')).toBe(false);
+    expect(re.test('\u00a0["message.received"]')).toBe(false);
+    expect(re.test('["bad\\escape"]')).toBe(false);
+    expect(re.test('["bad\nctrl"]')).toBe(false);
+  });
+
   it('supports unrestricted redrive with more than 1000 active webhooks', async () => {
     const ids = Array.from({ length: 1001 }, () => randomUUID());
     await webhooks
@@ -463,7 +946,7 @@ describe('WebhookRedriveService', () => {
     const batch = service.redrive({});
     await fourInHand;
     // The batch has read its rows; a call queued behind it must read none.
-    const select = jest.spyOn(SelectQueryBuilder.prototype, 'getMany');
+    const select = jest.spyOn(SelectQueryBuilder.prototype, 'getRawAndEntities');
     const queued = service.redrive({});
     let destroyed = false;
     const destroy = service.onModuleDestroy().then(() => (destroyed = true));
@@ -476,6 +959,55 @@ describe('WebhookRedriveService', () => {
     expect(await queued).toMatchObject({ delivered: 0, remaining: 2 });
     expect(select).not.toHaveBeenCalled();
     expect(delivery.redeliver).toHaveBeenCalledTimes(4);
+  });
+
+  // As when shutdown begins while a reader thread reads a row's payload ahead of its read: the row is left as one the
+  // batch had not reached yet, neither read nor sent nor counted.
+  it('reads and sends no row once shutdown began during the read ahead of its payload', async () => {
+    await addFailure();
+    await addFailure();
+    let destroyed: Promise<void> | undefined;
+    const warm = jest.spyOn(offThreadReads, 'warmQuery').mockImplementation(() => {
+      destroyed ??= service.onModuleDestroy();
+      return Promise.resolve();
+    });
+    const read = jest.spyOn(SelectQueryBuilder.prototype, 'getOne');
+
+    const result = await service.redrive({});
+    await destroyed;
+
+    expect(warm).toHaveBeenCalledTimes(1);
+    expect(read).not.toHaveBeenCalled();
+    expect(delivery.redeliver).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ delivered: 0, enqueued: 0, skipped: 0, failed: 0, remaining: 2 });
+  });
+
+  // A redrive sends real events, and can then fail on a later database read: its controller audits what went out.
+  it('has its controller audit what a batch sent before it failed, with the error, and still fail', async () => {
+    await addFailure();
+    const locked = new Error('SQLITE_BUSY: database is locked');
+    // The count of what is left, read once the replays are done, is refused.
+    jest.spyOn(SelectQueryBuilder.prototype, 'getCount').mockRejectedValueOnce(locked);
+    const audit = { logInfo: jest.fn() };
+    const controller = new WebhooksListController({} as WebhookService, service, audit as unknown as AuditService);
+    const apiKey = { allowedSessions: null } as unknown as ApiKey;
+
+    await expect(controller.redriveDeliveryFailures({}, apiKey)).rejects.toBe(locked);
+
+    expect(delivery.redeliver).toHaveBeenCalledTimes(1);
+    expect(audit.logInfo).toHaveBeenCalledTimes(1);
+    expect(audit.logInfo).toHaveBeenCalledWith(AuditAction.WEBHOOK_DELIVERIES_REDRIVEN, {
+      apiKey,
+      sessionId: undefined,
+      metadata: {
+        webhookId: undefined,
+        ids: undefined,
+        redriven: 1,
+        failed: 0,
+        skipped: 0,
+        error: 'SQLITE_BUSY: database is locked',
+      },
+    });
   });
 
   describe('shutdown wait bound', () => {

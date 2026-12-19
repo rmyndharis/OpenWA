@@ -1,11 +1,13 @@
 import { ConfigService } from '@nestjs/config';
 import { DataSource, QueryRunner } from 'typeorm';
 import { InfraDataService } from './infra-data.service';
+import { readExport } from '../../../test/helpers/read-export';
 import type { MigrationTables } from './migration-tables.types';
 import { Session, SessionStatus } from '../session/entities/session.entity';
 import { Webhook } from '../webhook/entities/webhook.entity';
 import { Message } from '../message/entities/message.entity';
 import { BatchStatus, MessageBatch } from '../message/entities/message-batch.entity';
+import { MessageBatchResult } from '../message/entities/message-batch-result.entity';
 import { Template } from '../template/entities/template.entity';
 import { BaileysStoredMessage } from '../../engine/adapters/baileys-stored-message.entity';
 import { LidMapping } from '../../engine/identity/lid-mapping.entity';
@@ -19,6 +21,7 @@ import { IntegrationDeliveryFailure } from '../integration/entities/integration-
 import { StatusUpdate } from '../status-store/entities/status-update.entity';
 import { SendIdempotencyKey } from '../message/entities/send-idempotency-key.entity';
 import { AutomationRule } from '../automation/entities/automation-rule.entity';
+import { PacingChatSpelling } from '../message/entities/pacing-chat-spelling.entity';
 import { EngineRegistry } from '../../engine/engine-registry.service';
 import type { IWhatsAppEngine } from '../../engine/interfaces/whatsapp-engine.interface';
 import { HookManager } from '../../core/hooks';
@@ -27,6 +30,7 @@ import { BulkMessageService } from '../message/bulk-message.service';
 import { SendPacingService } from '../message/send-pacing.service';
 import type { MessageService } from '../message/message.service';
 import type { SessionService } from '../session/session.service';
+import { AuditAction } from '../audit/entities/audit-log.entity';
 import { captureSessionWrites } from '../../common/utils/session-write-scope';
 
 const deferred = () => {
@@ -55,6 +59,7 @@ describe('import-data and the writes of the sessions it removes', () => {
       for (const id of ids) engines.delete(id);
       return Promise.resolve({ stopped: ids, notRunning: [], failed: [] });
     },
+    forgetSession: jest.fn(),
   };
   const cfg = { get: (key: string, fallback?: unknown) => (key === 'dataDatabase.type' ? 'sqlite' : fallback) };
   const newService = (ownership?: object) =>
@@ -124,6 +129,7 @@ describe('import-data and the writes of the sessions it removes', () => {
   };
 
   beforeEach(async () => {
+    sessionService.forgetSession.mockClear();
     process.env.SIMULATE_TYPING = 'false';
     engine.sendTextMessage.mockReset().mockResolvedValue({ id: 'sent-1', timestamp: 1 });
     engine.sendImageMessage.mockReset().mockResolvedValue({ id: 'sent-2', timestamp: 1 });
@@ -135,6 +141,7 @@ describe('import-data and the writes of the sessions it removes', () => {
         Webhook,
         Message,
         MessageBatch,
+        MessageBatchResult,
         Template,
         BaileysStoredMessage,
         LidMapping,
@@ -147,6 +154,7 @@ describe('import-data and the writes of the sessions it removes', () => {
         IntegrationDeliveryFailure,
         StatusUpdate,
         AutomationRule,
+        PacingChatSpelling,
         SendIdempotencyKey,
       ],
       synchronize: true,
@@ -178,7 +186,7 @@ describe('import-data and the writes of the sessions it removes', () => {
       hooks,
       pacing,
     );
-    const dump = await newService().exportData();
+    const dump = await readExport(newService().exportData());
     onlyS2 = { ...dump.tables, sessions: dump.tables.sessions?.filter(row => row.id === 's2') };
   });
 
@@ -186,6 +194,26 @@ describe('import-data and the writes of the sessions it removes', () => {
     delete process.env.SIMULATE_TYPING;
     jest.restoreAllMocks();
     await ds.destroy();
+  });
+
+  // A restriction with no expiry kept for a removed session would hold the restricted-sessions gauge up for good.
+  it.each([
+    ['a running session it stops', true],
+    ['a stopped session', false],
+  ])('forgets what this process keeps for %s once the removal commits', async (_case, running) => {
+    if (!running) engines.delete('s1');
+
+    const res = await importNow({ stopOrphans: running });
+
+    expect(res.imported).toBe(true);
+    expect(sessionService.forgetSession.mock.calls).toEqual([['s1']]);
+  });
+
+  it('forgets nothing for an import that does not commit', async () => {
+    const res = await importNow({ stopOrphans: true }, withBadRow());
+
+    expect(res.imported).toBe(false);
+    expect(sessionService.forgetSession).not.toHaveBeenCalled();
   });
 
   it('waits for a message insert in flight before replacing the session that owns it', async () => {
@@ -242,7 +270,7 @@ describe('import-data and the writes of the sessions it removes', () => {
       progress: { total: 1, sent: 0, failed: 0, pending: 1, cancelled: 0 },
       results: [],
     });
-    const dump = await newService().exportData();
+    const dump = await readExport(newService().exportData());
 
     await expect(
       importNow({ stopOrphans: true }, { ...dump.tables, sessions: dump.tables.sessions?.filter(r => r.id === 's2') }),
@@ -433,5 +461,247 @@ describe('import-data and the writes of the sessions it removes', () => {
     expect((await batchRow(running.id)).status).toBe(BatchStatus.PROCESSING);
     expect(() => before.assertCurrent()).not.toThrow();
     before.close();
+  });
+
+  describe('engines started while the import runs', () => {
+    const setupHarness = () => {
+      const calls: string[] = [];
+      const pendingReconnect = new Set<string>();
+      const marks = new Set<string>();
+      let registerAfterPreflight: string[] = [];
+      let reconnectAfterPreflight: string[] = [];
+      let afterTeardown: string[] = [];
+      let stopOutcome = (ids: string[]) => {
+        for (const id of ids) {
+          engines.delete(id);
+          pendingReconnect.delete(id);
+          marks.add(id);
+        }
+        return { stopped: ids, notRunning: [] as string[], failed: [] as string[] };
+      };
+      const runtimeSessionService = {
+        getActiveSessionIds: () => ['s1', 's2', 's3'].filter(id => engines.has(id) || pendingReconnect.has(id)),
+        stopOrphanEngines: jest.fn((ids: string[]) => {
+          calls.push(`stop:${ids.join(',')}`);
+          return Promise.resolve(stopOutcome(ids));
+        }),
+        forgetSession: jest.fn((id: string) => {
+          marks.delete(id);
+          calls.push(`forget:${id}:engineRegistered=${engines.has(id)}`);
+        }),
+      };
+      const audit = {
+        logInfo: jest.fn((action: AuditAction) => {
+          if (action === AuditAction.SESSION_STOPPED) {
+            for (const id of afterTeardown.splice(0)) engines.set(id, engine as unknown as IWhatsAppEngine);
+          }
+          return Promise.resolve();
+        }),
+      };
+      const ownership = {
+        heldByOtherNodes: () => {
+          for (const id of registerAfterPreflight.splice(0)) engines.set(id, engine as unknown as IWhatsAppEngine);
+          for (const id of reconnectAfterPreflight.splice(0)) pendingReconnect.add(id);
+          return Promise.resolve([]);
+        },
+        claimableWhere: () => [{}],
+        suspendLossDetection: () => () => undefined,
+      };
+      const runImport = (options: ImportOptions, tables: Partial<MigrationTables> = onlyS2) =>
+        new InfraDataService(
+          cfg as never,
+          ds,
+          audit as never,
+          runtimeSessionService as never,
+          undefined,
+          ownership as never,
+        ).importData({ tables, ...options });
+      return {
+        calls,
+        pendingReconnect,
+        marks,
+        runtimeSessionService,
+        audit,
+        setRegisterAfterPreflight: (ids: string[]) => {
+          registerAfterPreflight = [...ids];
+        },
+        setReconnectAfterPreflight: (ids: string[]) => {
+          reconnectAfterPreflight = [...ids];
+        },
+        setAfterTeardown: (ids: string[]) => {
+          afterTeardown = [...ids];
+        },
+        setStopOutcome: (fn: typeof stopOutcome) => {
+          stopOutcome = fn;
+        },
+        runImport,
+      };
+    };
+
+    it('stops an engine started during a default-flag import for a session the archive removes, before forgetting it', async () => {
+      engines.delete('s1');
+      const h = setupHarness();
+      h.setRegisterAfterPreflight(['s1']);
+
+      const res = await h.runImport({});
+
+      expect(res.imported).toBe(true);
+      expect(await ds.getRepository(Session).findOneBy({ id: 's1' })).toBeNull();
+      expect(engines.has('s1')).toBe(false);
+      expect(res.orphanedEngines).toEqual(['s1']);
+      expect(res.stoppedOrphanEngines).toEqual(['s1']);
+      expect(res.failedOrphanEngines).toEqual([]);
+      expect(res.restartRequired).toBe(false);
+      expect(h.calls).toEqual(['stop:s1', 'forget:s1:engineRegistered=false']);
+      expect(h.audit.logInfo).toHaveBeenCalledWith(AuditAction.SESSION_STOPPED, {
+        sessionId: 's1',
+        metadata: { via: 'infra_import_data' },
+      });
+    });
+
+    it('stops an orphan engine that started again after stopOrphans teardown settled', async () => {
+      const h = setupHarness();
+      h.setAfterTeardown(['s1']);
+
+      const res = await h.runImport({ stopOrphans: true });
+
+      expect(res.imported).toBe(true);
+      expect(await ds.getRepository(Session).findOneBy({ id: 's1' })).toBeNull();
+      expect(engines.has('s1')).toBe(false);
+      expect(res.orphanedEngines).toEqual(['s1']);
+      expect(res.stoppedOrphanEngines).toEqual(['s1']);
+      expect(res.failedOrphanEngines).toEqual([]);
+      expect(res.restartRequired).toBe(false);
+      expect(h.calls).toEqual(['stop:s1', 'stop:s1', 'forget:s1:engineRegistered=false']);
+      expect(h.audit.logInfo.mock.calls.filter(([action]) => action === AuditAction.SESSION_STOPPED)).toEqual([
+        [AuditAction.SESSION_STOPPED, { sessionId: 's1', metadata: { via: 'infra_import_data' } }],
+        [AuditAction.SESSION_STOPPED, { sessionId: 's1', metadata: { via: 'infra_import_data' } }],
+      ]);
+    });
+
+    it('keeps an engine the pre-flight saw when force=true is passed', async () => {
+      const h = setupHarness();
+
+      const res = await h.runImport({ force: true });
+
+      expect(res.imported).toBe(true);
+      expect(engines.has('s1')).toBe(true);
+      expect(res.restartRequired).toBe(true);
+      expect(res.orphanedEngines).toEqual(['s1']);
+      expect(res.stoppedOrphanEngines).toEqual([]);
+      expect(h.runtimeSessionService.stopOrphanEngines).not.toHaveBeenCalled();
+    });
+
+    it('stops nothing started during a restore that rolls back and keeps the session row', async () => {
+      engines.delete('s1');
+      const h = setupHarness();
+      h.setRegisterAfterPreflight(['s1']);
+
+      const res = await h.runImport({}, withBadRow());
+
+      expect(res.imported).toBe(false);
+      expect(await ds.getRepository(Session).findOneBy({ id: 's1' })).not.toBeNull();
+      expect(engines.has('s1')).toBe(true);
+      expect(h.runtimeSessionService.stopOrphanEngines).not.toHaveBeenCalled();
+      expect(h.runtimeSessionService.forgetSession).not.toHaveBeenCalled();
+    });
+
+    it('keeps an engine started during the restore for a session the archive holds', async () => {
+      engines.delete('s1');
+      const h = setupHarness();
+      h.setRegisterAfterPreflight(['s2']);
+
+      const res = await h.runImport({});
+
+      expect(res.imported).toBe(true);
+      expect(engines.has('s2')).toBe(true);
+      expect(res.orphanedEngines).toEqual([]);
+      expect(h.runtimeSessionService.stopOrphanEngines).not.toHaveBeenCalled();
+    });
+
+    it('leaves a session created and started after the retired snapshot alone so its claim stays owned', async () => {
+      engines.delete('s1');
+      const h = setupHarness();
+      onRunner(runner => {
+        let injected = false;
+        const query = runner.query.bind(runner);
+        runner.query = (async (...args: Parameters<typeof query>) => {
+          const rows: unknown = await query(...args);
+          if (!injected && /^SELECT id FROM sessions/.test(args[0])) {
+            injected = true;
+            await ds
+              .getRepository(Session)
+              .save(
+                ds
+                  .getRepository(Session)
+                  .create({ id: 's3', name: 'session-s3', status: SessionStatus.READY, config: {} }),
+              );
+            engines.set('s3', engine as unknown as IWhatsAppEngine);
+          }
+          return rows;
+        }) as typeof runner.query;
+      });
+
+      const res = await h.runImport({});
+
+      expect(res.imported).toBe(true);
+      expect(engines.has('s3')).toBe(true);
+      expect(h.runtimeSessionService.stopOrphanEngines).not.toHaveBeenCalled();
+      expect(h.runtimeSessionService.forgetSession).toHaveBeenCalledWith('s1');
+      expect(h.runtimeSessionService.forgetSession).not.toHaveBeenCalledWith('s3');
+    });
+
+    it('cancels a pending reconnect started after pre-flight and clears its stop mark on forget', async () => {
+      engines.delete('s1');
+      const h = setupHarness();
+      h.setReconnectAfterPreflight(['s1']);
+
+      const res = await h.runImport({});
+
+      expect(res.imported).toBe(true);
+      expect(h.pendingReconnect.has('s1')).toBe(false);
+      expect(h.marks.has('s1')).toBe(false);
+      expect(res.stoppedOrphanEngines).toEqual(['s1']);
+      expect(h.calls).toEqual(['stop:s1', 'forget:s1:engineRegistered=false']);
+    });
+
+    it('surfaces a failed late-engine teardown as restartRequired with a notice', async () => {
+      engines.delete('s1');
+      const h = setupHarness();
+      h.setRegisterAfterPreflight(['s1']);
+      h.setStopOutcome(ids => {
+        for (const id of ids) engines.delete(id);
+        return { stopped: [], notRunning: [], failed: ids };
+      });
+
+      const res = await h.runImport({});
+
+      expect(res.imported).toBe(true);
+      expect(res.orphanedEngines).toEqual(['s1']);
+      expect(res.stoppedOrphanEngines).toEqual([]);
+      expect(res.failedOrphanEngines).toEqual(['s1']);
+      expect(res.restartRequired).toBe(true);
+      expect(res.notices.some(n => n.includes('Teardown failed for 1 orphan engine(s): s1'))).toBe(true);
+      expect(h.audit.logInfo).not.toHaveBeenCalledWith(AuditAction.SESSION_STOPPED, expect.anything());
+    });
+
+    it('records a late initializing or pending session in orphanedEngines without a pre-flight notRunning notice', async () => {
+      engines.delete('s1');
+      const h = setupHarness();
+      h.setRegisterAfterPreflight(['s1']);
+      h.setStopOutcome(ids => {
+        for (const id of ids) engines.delete(id);
+        return { stopped: [], notRunning: ids, failed: [] };
+      });
+
+      const res = await h.runImport({});
+
+      expect(res.imported).toBe(true);
+      expect(res.orphanedEngines).toEqual(['s1']);
+      expect(res.stoppedOrphanEngines).toEqual([]);
+      expect(res.failedOrphanEngines).toEqual([]);
+      expect(res.restartRequired).toBe(false);
+      expect(res.notices.some(n => n.includes('had no live engine yet'))).toBe(false);
+    });
   });
 });

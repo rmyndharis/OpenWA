@@ -32,10 +32,12 @@ const PCM_RATE = 8000;
 const THUMBNAIL_TIMEOUT_MS = 10_000;
 /** A 32-pixel-wide JPEG is a few hundred bytes. */
 const THUMBNAIL_MAX_BYTES = 64 * 1024;
+/** Maximum queued probes per limiter so outbound media bursts shed to fallbacks instead of retaining buffers. */
+export const MEDIA_PROBE_MAX_QUEUED = 16;
 /** Reads running at once. Each is a whole child process. */
-const reads = new ConcurrencyLimiter(2);
+const reads = new ConcurrencyLimiter(2, MEDIA_PROBE_MAX_QUEUED);
 /** Thumbnails running at once, apart from the reads: a voice note read that hangs must not hold a video send. */
-const thumbnails = new ConcurrencyLimiter(2);
+const thumbnails = new ConcurrencyLimiter(2, MEDIA_PROBE_MAX_QUEUED);
 /** The directory holding node_modules, whether this file runs from src/ or from dist/. */
 const APP_ROOT = join(__dirname, '..', '..', '..');
 
@@ -132,7 +134,7 @@ async function readWaveform(data: Buffer): Promise<{ waveform?: Uint8Array; samp
       'raw',
       ['-vn', '-map', '0:a:0', '-ac', '1', '-ar', String(PCM_RATE), '-f', 's16le'],
       {
-        ffmpegPath: process.env.FFMPEG_PATH || 'ffmpeg',
+        ffmpegPath: process.env.FFMPEG_PATH?.trim() || 'ffmpeg',
         timeoutMs: WAVEFORM_TIMEOUT_MS,
         maxOutputBytes: WAVEFORM_MAX_PCM_BYTES,
       },
@@ -185,7 +187,7 @@ export async function describeVideo(data: Buffer): Promise<{ jpegThumbnail: stri
   const jpeg = await thumbnails
     .run(() =>
       runFfmpeg(data, 'bin', 'jpg', ['-frames:v', '1', '-vf', 'scale=32:-1', '-f', 'image2'], {
-        ffmpegPath: process.env.FFMPEG_PATH || 'ffmpeg',
+        ffmpegPath: process.env.FFMPEG_PATH?.trim() || 'ffmpeg',
         timeoutMs: THUMBNAIL_TIMEOUT_MS,
         maxOutputBytes: THUMBNAIL_MAX_BYTES,
       }),

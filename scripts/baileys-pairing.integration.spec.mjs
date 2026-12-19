@@ -10,7 +10,10 @@ const require = createRequire(process.env.BAILEYS_TEST_PROVIDER_PACKAGE || impor
 const root = path.dirname(require.resolve('@whiskeysockets/baileys/package.json'));
 const load = relative => import(pathToFileURL(path.join(root, relative)));
 const { default: makeWASocket } = await load('lib/Socket/index.js');
-const { initAuthCreds } = await load('lib/Utils/auth-utils.js');
+const { initAuthCreds, addTransactionCapability } = await load('lib/Utils/auth-utils.js');
+const { makeLibSignalRepository } = await load('lib/Signal/libsignal.js');
+const { writeRandomPadMax16 } = await load('lib/Utils/generics.js');
+const { proto } = await load('WAProto/index.js');
 const { DEF_CALLBACK_PREFIX } = await load('lib/Defaults/index.js');
 const { decodeBinaryNode } = await load('lib/WABinary/index.js');
 const { WebSocketServer } = require('ws');
@@ -40,7 +43,8 @@ const refresh = child => ({
   attrs: { id: 'fixture-refresh', from: 's.whatsapp.net', type: 'companion_reg_refresh' },
   content: child ? [{ tag: child, attrs: {} }] : [],
 });
-async function boot(t, { qrTimeout = 10000 } = {}) {
+const noKeys = { get: async () => ({}), set: async () => {} };
+async function boot(t, { qrTimeout = 10000, keys = noKeys, ...config } = {}) {
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await once(server, 'listening');
   server.on('connection', client =>
@@ -57,8 +61,8 @@ async function boot(t, { qrTimeout = 10000 } = {}) {
       debug() {},
       info() {},
       warn() {},
-      error() {
-        errors.push(true);
+      error(...args) {
+        errors.push(args);
       },
     };
   const creds = initAuthCreds();
@@ -69,11 +73,12 @@ async function boot(t, { qrTimeout = 10000 } = {}) {
     await new Promise(resolve => server.close(resolve));
   });
   sock = makeWASocket({
-    auth: { creds, keys: { get: async () => ({}), set: async () => {} } },
+    auth: { creds, keys },
     logger,
     waWebSocketUrl: `ws://127.0.0.1:${server.address().port}`,
     connectTimeoutMs: 5000,
     qrTimeout,
+    ...config,
   });
   if (!sock.ws.isOpen) await once(sock.ws, 'open');
   const qrs = [],
@@ -204,5 +209,330 @@ test(
     assert.equal(qrs.length, 1, 'a QR was rendered after the pairing code was requested');
     assert.deepEqual(closed, [], 'the socket ended when the QR refs ran out');
     assert.ok(sock.ws.isOpen);
+  },
+);
+// WhatsApp delivers some accounts' contact statuses as a top-level <status> node. Unanswered, the server ends
+// the stream about 50 minutes later ("Stream Errored (ack)") and redelivers it on every reconnect.
+const statusStanza = (attrs = {}) => ({
+  tag: 'status',
+  attrs: { id: 'fixture-status', from: '5511999999999@s.whatsapp.net', type: 'media', ...attrs },
+});
+const STATUS_ACK = { id: 'fixture-status', to: '5511999999999@s.whatsapp.net', class: 'status', type: 'media' };
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+// Wait for the first ack (or error), so a slow runner needs time rather than failing; then settle() for a second one.
+async function until(predicate, what, timeout = 5000) {
+  const deadline = Date.now() + timeout;
+  while (!predicate()) {
+    assert.ok(Date.now() < deadline, `timed out waiting for ${what}`);
+    await sleep(10);
+  }
+}
+const settle = () => sleep(100);
+const ackFailures = errors => errors.filter(args => args[1] === "unexpected error in 'acking status stanza'");
+function collectAcks(server) {
+  const acks = [];
+  server.on('fixture-frame', async frame => {
+    try {
+      const offset = frame.subarray(0, 2).toString() === 'WA' ? 7 : 3;
+      const node = await decodeBinaryNode(frame.subarray(offset));
+      if (node.tag === 'ack') acks.push(node);
+    } catch {}
+  });
+  return acks;
+}
+for (const [name, attrs] of [
+  ['a live', {}],
+  ['an offline', { offline: '1' }],
+])
+  test(`${name} <status> stanza is acknowledged once, as class status`, { timeout: 10000 }, async t => {
+    const { sock, creds, server, errors } = await boot(t);
+    creds.me = { id: 'fixture@s.whatsapp.net', name: 'fixture' };
+    const acks = collectAcks(server);
+    deliver(sock.ws, statusStanza(attrs));
+    await until(() => acks.length > 0, 'the ack');
+    await settle();
+    assert.deepEqual(
+      acks.map(ack => ack.attrs),
+      [STATUS_ACK],
+    );
+    assert.equal(errors.length, 0);
+  });
+test('a <status> stanza from an ignored JID is acknowledged on the fast path', { timeout: 10000 }, async t => {
+  const { sock, creds, server, errors } = await boot(t, { shouldIgnoreJid: () => true });
+  creds.me = { id: 'fixture@s.whatsapp.net', name: 'fixture' };
+  const acks = collectAcks(server);
+  deliver(sock.ws, statusStanza());
+  await until(() => acks.length > 0, 'the ack');
+  await settle();
+  assert.deepEqual(
+    acks.map(ack => ack.attrs),
+    [STATUS_ACK],
+  );
+  assert.equal(errors.length, 0);
+});
+for (const [name, config] of [
+  ['an ignored JID', { shouldIgnoreJid: () => true }],
+  ['a handled JID', {}],
+])
+  test(`a failed ack of <status> from ${name} is reported, not thrown`, { timeout: 10000 }, async t => {
+    const { sock, creds, errors } = await boot(t, config);
+    creds.me = { id: 'fixture@s.whatsapp.net', name: 'fixture' };
+    const unhandled = [];
+    const onUnhandled = reason => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    t.after(() => process.off('unhandledRejection', onUnhandled));
+    await sock.ws.close();
+    deliver(sock.ws, statusStanza());
+    await until(() => ackFailures(errors).length > 0, 'the reported ack failure');
+    await settle();
+    assert.equal(ackFailures(errors).length, 1);
+    assert.deepEqual(unhandled, []);
+  });
+// On the accounts observed, the <status> node is the status message itself under another tag: the poster in
+// `participant`, the content in an skmsg <enc>. The sender key travels in a <plaintext> child here, where a
+// real stanza wraps it in a pkmsg or msg <enc>; that pairwise layer is the library's own, the same for a <message>.
+const POSTER = '111111111111111@lid';
+const POSTED_ACK = { id: 'fixture-status', to: 'status@broadcast', class: 'status', participant: POSTER, type: 'text' };
+const quiet = { level: 'silent', child: () => quiet, trace() {}, debug() {}, info() {}, warn() {}, error() {} };
+function memoryKeys() {
+  const kept = {};
+  return {
+    get: async (type, ids) => Object.fromEntries(ids.filter(id => kept[type]?.[id]).map(id => [id, kept[type][id]])),
+    set: async data => {
+      for (const [type, values] of Object.entries(data)) kept[type] = { ...kept[type], ...values };
+    },
+  };
+}
+const postedAttrs = attrs => ({
+  id: 'fixture-status',
+  from: 'status@broadcast',
+  participant: POSTER,
+  participant_pn: '5511999999999@s.whatsapp.net',
+  type: 'text',
+  t: '1794529090',
+  ...attrs,
+});
+async function postedStatus(text, attrs = {}) {
+  const keys = addTransactionCapability(memoryKeys(), quiet, { maxCommitRetries: 1, delayBetweenTriesMs: 1 });
+  const poster = makeLibSignalRepository({ creds: initAuthCreds(), keys }, quiet);
+  const { ciphertext, senderKeyDistributionMessage } = await poster.encryptGroupMessage({
+    group: 'status@broadcast',
+    meId: POSTER,
+    data: writeRandomPadMax16(proto.Message.encode({ extendedTextMessage: { text } }).finish()),
+  });
+  const senderKey = proto.Message.encode({
+    senderKeyDistributionMessage: {
+      groupId: 'status@broadcast',
+      axolotlSenderKeyDistributionMessage: senderKeyDistributionMessage,
+    },
+  }).finish();
+  return {
+    tag: 'status',
+    attrs: postedAttrs(attrs),
+    content: [
+      { tag: 'plaintext', attrs: {}, content: senderKey },
+      { tag: 'enc', attrs: { v: '2', type: 'skmsg' }, content: ciphertext },
+    ],
+  };
+}
+function collectUpserts(sock) {
+  const upserts = [];
+  sock.ev.on('messages.upsert', event => upserts.push(event));
+  return upserts;
+}
+// Longer than the 100 ms the library holds a buffered upsert, so a message that was coming has arrived.
+const flushed = () => sleep(400);
+for (const [name, attrs, type] of [
+  ['a live', {}, 'notify'],
+  ['an offline', { offline: '1' }, 'append'],
+])
+  test(
+    `${name} <status> from status@broadcast is delivered as a status message, then acknowledged once`,
+    { timeout: 10000 },
+    async t => {
+      const { sock, creds, server, errors } = await boot(t, { keys: memoryKeys() });
+      creds.me = { id: 'fixture@s.whatsapp.net', name: 'fixture' };
+      const acks = collectAcks(server);
+      const upserts = collectUpserts(sock);
+      // An unkeyed call locks every chat's key at once and warns, so the status message waits for the whole
+      // message pipeline: it is taken under the status room's key, as the library's own handler takes a chat's.
+      const mutexKeys = [];
+      const lock = sock.messageMutex.mutex;
+      sock.messageMutex.mutex = (...args) => (mutexKeys.push(args[0]), lock(...args));
+      deliver(sock.ws, await postedStatus('fixture status', attrs));
+      await until(() => acks.length > 0, 'the ack');
+      await until(() => upserts.length > 0, 'the status message');
+      await settle();
+      assert.deepEqual(mutexKeys, ['status@broadcast']);
+      assert.deepEqual(
+        acks.map(ack => ack.attrs),
+        [POSTED_ACK],
+      );
+      assert.deepEqual(
+        upserts.map(event => [event.type, event.messages.length]),
+        [[type, 1]],
+      );
+      const [{ key, message }] = upserts[0].messages;
+      assert.deepEqual(
+        [key.remoteJid, key.participant, key.fromMe, key.id],
+        ['status@broadcast', POSTER, false, 'fixture-status'],
+      );
+      assert.equal(message.extendedTextMessage.text, 'fixture status');
+      // Learned from the stanza as from a <message>, so a session kept under the poster's number is found.
+      assert.equal(await sock.signalRepository.lidMapping.getPNForLID(POSTER), '5511999999999:0@s.whatsapp.net');
+      assert.equal(errors.length, 0);
+    },
+  );
+// The poster's other address is learned under handleMessage's lock for that address, and stored and migrated only when
+// the store holds another pairing. It is read from the store alone: a status is never retried, so a lookup with
+// WhatsApp that fails must not cost it. A PN-addressed status carries the number in `participant`, the lid in
+// `participant_lid`.
+const POSTER_PN = '5511999999999@s.whatsapp.net';
+const NEW_PN = '5511888888888@s.whatsapp.net';
+function pnAddressed(status, attrs = {}) {
+  const { participant_pn, ...rest } = { ...status.attrs, participant: NEW_PN, participant_lid: POSTER, ...attrs };
+  return { ...status, attrs: rest };
+}
+function countMappingWrites(sock) {
+  const calls = [];
+  const repository = sock.signalRepository;
+  const { lidMapping } = repository;
+  const store = lidMapping.storeLIDPNMappings.bind(lidMapping);
+  const migrate = repository.migrateSession.bind(repository);
+  lidMapping.storeLIDPNMappings = pairs => (calls.push(['store', pairs]), store(pairs));
+  repository.migrateSession = (...args) => (calls.push(['migrate', ...args]), migrate(...args));
+  return calls;
+}
+test('a <status> whose poster now has another number moves the stored pairing to it', { timeout: 10000 }, async t => {
+  const failedLookup = (auth, logger) =>
+    makeLibSignalRepository(auth, logger, async () => {
+      throw new Error('fixture lookup failed');
+    });
+  const { sock, creds, server, errors } = await boot(t, { keys: memoryKeys(), makeSignalRepository: failedLookup });
+  creds.me = { id: 'fixture@s.whatsapp.net', name: 'fixture' };
+  const acks = collectAcks(server);
+  const upserts = collectUpserts(sock);
+  await sock.signalRepository.lidMapping.storeLIDPNMappings([{ lid: POSTER, pn: POSTER_PN }]);
+  const calls = countMappingWrites(sock);
+  deliver(sock.ws, pnAddressed(await postedStatus('fixture status')));
+  await until(() => acks.length > 0, 'the ack');
+  await until(() => upserts.length > 0, 'the status message');
+  assert.deepEqual(calls, [
+    ['store', [{ lid: POSTER, pn: NEW_PN }]],
+    ['migrate', NEW_PN, POSTER],
+  ]);
+  assert.equal(await sock.signalRepository.lidMapping.getPNForLID(POSTER), '5511888888888:0@s.whatsapp.net');
+  assert.equal(errors.length, 0);
+});
+for (const [name, stored, address] of [
+  ['a LID-addressed', POSTER_PN, status => status],
+  ['a PN-addressed', NEW_PN, status => pnAddressed(status)],
+])
+  test(`${name} <status> whose poster pairing is already stored stores and migrates nothing`, async t => {
+    const { sock, creds, server, errors } = await boot(t, { keys: memoryKeys() });
+    creds.me = { id: 'fixture@s.whatsapp.net', name: 'fixture' };
+    const acks = collectAcks(server);
+    const upserts = collectUpserts(sock);
+    await sock.signalRepository.lidMapping.storeLIDPNMappings([{ lid: POSTER, pn: stored }]);
+    const calls = countMappingWrites(sock);
+    deliver(sock.ws, address(await postedStatus('fixture status')));
+    await until(() => acks.length > 0, 'the ack');
+    await until(() => upserts.length > 0, 'the status message');
+    assert.deepEqual(calls, []);
+    assert.equal(errors.length, 0);
+  });
+test('statuses of one poster learn its address one at a time', { timeout: 10000 }, async t => {
+  const { sock, creds, server, errors } = await boot(t, { keys: memoryKeys() });
+  creds.me = { id: 'fixture@s.whatsapp.net', name: 'fixture' };
+  const acks = collectAcks(server);
+  const { lidMapping } = sock.signalRepository;
+  const stores = [];
+  let release;
+  const gate = new Promise(resolve => (release = resolve));
+  const store = lidMapping.storeLIDPNMappings.bind(lidMapping);
+  lidMapping.storeLIDPNMappings = async pairs => {
+    stores.push(pairs);
+    if (stores.length === 1) await gate;
+    return store(pairs);
+  };
+  const first = pnAddressed(await postedStatus('first'), { id: 'fixture-status-1' });
+  const second = pnAddressed(await postedStatus('second'), { id: 'fixture-status-2' });
+  deliver(sock.ws, first);
+  deliver(sock.ws, second);
+  await until(() => stores.length > 0, 'the first store');
+  await settle();
+  assert.equal(stores.length, 1, 'the second status stored its pairing while the first was still storing');
+  release();
+  await until(() => acks.length === 2, 'both acks');
+  // The second found the pairing the first stored.
+  assert.equal(stores.length, 1);
+  assert.equal(errors.length, 0);
+});
+test(
+  'a <status> that does not decrypt is acknowledged with no error code and delivers nothing',
+  { timeout: 10000 },
+  async t => {
+    const { sock, creds, server, errors } = await boot(t, { keys: memoryKeys() });
+    creds.me = { id: 'fixture@s.whatsapp.net', name: 'fixture' };
+    const acks = collectAcks(server);
+    const upserts = collectUpserts(sock);
+    deliver(sock.ws, {
+      tag: 'status',
+      attrs: postedAttrs(),
+      content: [{ tag: 'enc', attrs: { v: '2', type: 'skmsg' }, content: Buffer.from('no sender key opens this') }],
+    });
+    await until(() => acks.length > 0, 'the ack');
+    await flushed();
+    assert.deepEqual(
+      acks.map(ack => ack.attrs),
+      [POSTED_ACK],
+    );
+    assert.deepEqual(upserts, []);
+    assert.equal(ackFailures(errors).length, 0);
+  },
+);
+test('a <status> whose decoding throws is still acknowledged once', { timeout: 10000 }, async t => {
+  const keys = memoryKeys();
+  const { sock, creds, server, errors } = await boot(t, { keys });
+  creds.me = { id: 'fixture@s.whatsapp.net', name: 'fixture' };
+  const acks = collectAcks(server);
+  const upserts = collectUpserts(sock);
+  const status = await postedStatus('fixture status');
+  keys.get = async () => {
+    throw new Error('key store is down');
+  };
+  deliver(sock.ws, status);
+  await until(() => acks.length > 0, 'the ack');
+  await flushed();
+  assert.deepEqual(
+    acks.map(ack => ack.attrs),
+    [POSTED_ACK],
+  );
+  assert.deepEqual(upserts, []);
+  assert.equal(errors.filter(args => args[1] === 'failed to decode status stanza').length, 1);
+  assert.equal(ackFailures(errors).length, 0);
+});
+test(
+  'a <status> from a contact JID is acknowledged and not delivered as a direct message',
+  { timeout: 10000 },
+  async t => {
+    const { sock, creds, server, errors } = await boot(t, { keys: memoryKeys() });
+    creds.me = { id: 'fixture@s.whatsapp.net', name: 'fixture' };
+    const acks = collectAcks(server);
+    const upserts = collectUpserts(sock);
+    // Readable without a key, so only the shape keeps it out of the contact's chat.
+    const readable = proto.Message.encode({ conversation: 'fixture status' }).finish();
+    deliver(sock.ws, {
+      ...statusStanza({ type: 'text' }),
+      content: [{ tag: 'plaintext', attrs: {}, content: readable }],
+    });
+    await until(() => acks.length > 0, 'the ack');
+    await flushed();
+    assert.deepEqual(
+      acks.map(ack => ack.attrs),
+      [{ ...STATUS_ACK, type: 'text' }],
+    );
+    assert.deepEqual(upserts, []);
+    assert.equal(errors.length, 0);
   },
 );

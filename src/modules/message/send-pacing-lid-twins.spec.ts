@@ -5,6 +5,7 @@ import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { DataSource, type Logger, type Repository } from 'typeorm';
 import { Message, MessageDirection } from './entities/message.entity';
+import { PacingChatSpelling } from './entities/pacing-chat-spelling.entity';
 import { Session } from '../session/entities/session.entity';
 import { LidMapping } from '../../engine/identity/lid-mapping.entity';
 import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.service';
@@ -158,7 +159,7 @@ describe('cold-reachout rule for a contact stored under both its phone and its l
         'hrtime',
       ],
     });
-    const entities = [Message, Session, LidMapping];
+    const entities = [Message, Session, LidMapping, PacingChatSpelling];
     if (pg) {
       schema = `pacing_lid_${randomUUID().replace(/-/g, '')}`;
       await onServer(`CREATE SCHEMA "${schema}"`);
@@ -441,27 +442,30 @@ describe('cold-reachout rule for a contact stored under both its phone and its l
     });
 
     describe('statements', () => {
-      it('reads replies to contacts with older history under the other form in three statements while the ids fit one chunk', async () => {
+      it('reads replies to contacts with older history under the other form in five statements while the ids fit one chunk', async () => {
         await seedRepliedContacts(12, YESTERDAY, MessageDirection.INCOMING);
         const service = await build();
 
-        // The chats of the day, their lids, and which of those lids have history from before today.
-        await expect(countToday(service)).resolves.toEqual({ count: 0, statements: 3 });
+        // The chats of the day, their lids, the pairings of the chats and of their forms, and which of those lids have
+        // history from before today.
+        await expect(countToday(service)).resolves.toEqual({ count: 0, statements: 5 });
       });
 
       it('splits the reads into chunks past 500 chats and still counts nothing for those replies', async () => {
         await seedRepliedContacts(501, YESTERDAY, MessageDirection.INCOMING);
         const service = await build();
 
-        // Two chunks of lids of the phones and two chunks of the history read, around the list of the chats.
-        await expect(countToday(service)).resolves.toEqual({ count: 0, statements: 5 });
+        // Two chunks of lids of the phones and two chunks of the history read, around the list of the chats, with two
+        // chunks of pairings of the chats and three of their forms.
+        await expect(countToday(service)).resolves.toEqual({ count: 0, statements: 10 });
       });
 
       it('spends one more statement on each contact that first appears today under the other form', async () => {
         await seedRepliedContacts(4, EARLY, MessageDirection.INCOMING);
         const service = await build();
 
-        await expect(countToday(service)).resolves.toEqual({ count: 0, statements: 3 + 4 });
+        // One read of which other forms received anything today, then the check of each chat that has such a form.
+        await expect(countToday(service)).resolves.toEqual({ count: 0, statements: 5 + 1 + 4 });
       });
 
       it('checks a contact reached under both forms once', async () => {
@@ -469,8 +473,10 @@ describe('cold-reachout rule for a contact stored under both its phone and its l
         await add(`${LID}@lid`, NINE);
         const service = await build();
 
-        // The chats, the lids of the phone and the phone of the lid, the history read, and one check.
-        await expect(countToday(service)).resolves.toEqual({ count: 1, statements: 5 });
+        // The chats, the lids of the phone and the phone of the lid, the pairings of the chats and of their forms, the
+        // history read, and the read of which other forms received anything today: none did, so neither chat is checked
+        // on its own.
+        await expect(countToday(service)).resolves.toEqual({ count: 1, statements: 7 });
       });
     });
 
@@ -511,6 +517,45 @@ describe('cold-reachout rule for a contact stored under both its phone and its l
       const service = await build();
 
       await expect(service.assertSendAllowed(sessionId, STRANGER)).rejects.toMatchObject({ status: 429 });
+    });
+
+    it('runs startedChatsToday derived-table query across mixed dialects on both SQLite and PostgreSQL', async () => {
+      // Cold chat started in @s.whatsapp.net, answered in @c.us, then followed up in @c.us:
+      // firstOut must be EARLY (across both dialects), so LATER incoming does not disqualify it.
+      await add('628501@s.whatsapp.net', EARLY);
+      await add('628501@c.us', LATER, MessageDirection.INCOMING);
+      await add('628501@c.us', NINE);
+      // Warm reply: incoming in @s.whatsapp.net arrived before first outgoing in @c.us.
+      await add('628502@s.whatsapp.net', MORNING, MessageDirection.INCOMING);
+      await add('628502@c.us', EARLY);
+      await add('628502@s.whatsapp.net', NINE);
+      // Prior-day history in @s.whatsapp.net excludes today's outgoing in @c.us.
+      await add('628503@s.whatsapp.net', YESTERDAY);
+      await add('628503@c.us', EARLY);
+      await add('628503@c.us', NINE);
+      // Multiple outgoing rows across both dialects collapse to a single canonical @c.us entry.
+      await add('628504@c.us', EARLY);
+      await add('628504@s.whatsapp.net', NINE);
+
+      const service = await build();
+      const started = service as unknown as {
+        startedChatsToday(session: string, dayStart: Date): Promise<string[]>;
+      };
+
+      recorded = [];
+      let chats: string[];
+      let sqls: string[];
+      try {
+        chats = await started.startedChatsToday(sessionId, new Date('2026-08-03T00:00:00.000Z'));
+        sqls = recorded;
+      } finally {
+        recorded = null;
+      }
+
+      expect(chats.sort()).toEqual(['628501@c.us', '628504@c.us']);
+      expect(sqls).toHaveLength(1);
+      expect(sqls[0]).toContain('GROUP BY');
+      expect(sqls[0]).toContain('t."firstOut"');
     });
   });
 

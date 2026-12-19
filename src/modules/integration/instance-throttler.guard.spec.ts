@@ -58,5 +58,16 @@ describe('InstanceThrottlerGuard', () => {
       process.env.INGRESS_IP_LIMIT = '9';
       expect(await resolveTiers()).toEqual([{ name: 'ingress-ip', limit: 9, ttl: 1000 }]);
     });
+
+    it('falls back to defaults on 0, non-decimal, unsafe, or timer-overflowing values', async () => {
+      for (const bad of ['0', '-5', '60s', '1e4', '9007199254740992']) {
+        process.env.INGRESS_IP_LIMIT = bad;
+        process.env.INGRESS_INSTANCE_TTL = bad;
+        expect(await resolveTiers()).toEqual([{ name: 'ingress-ip', limit: 1200, ttl: 60000 }]);
+      }
+      process.env.INGRESS_IP_LIMIT = '50';
+      process.env.INGRESS_INSTANCE_TTL = '2147483648';
+      expect(await resolveTiers()).toEqual([{ name: 'ingress-ip', limit: 50, ttl: 60000 }]);
+    });
   });
 });

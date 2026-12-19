@@ -3,11 +3,14 @@ import {
   assertSafeFetchUrl,
   assertNoRedirect,
   SsrfBlockedError,
+  RedirectRefusedError,
   isSsrfProtectionEnabled,
   redactSsrfError,
   resolveSafeFetchTarget,
   pinnedLookup,
   withSafeFetch,
+  urlCarriesCredentials,
+  URL_CREDENTIALS_MESSAGE,
 } from './ssrf-guard';
 import * as dnsPromises from 'dns/promises';
 import { getEventListeners } from 'node:events';
@@ -76,6 +79,15 @@ describe('isBlockedAddress', () => {
     ['0:0:0:0:0:ffff:7f00:1', 'fully-expanded IPv4-mapped loopback 127.0.0.1 (hex)'],
     ['0:0:0:0:0:ffff:127.0.0.1', 'fully-expanded IPv4-mapped loopback (dotted tail)'],
     ['0:0:0:0:0:ffff:a9fe:a9fe', 'fully-expanded IPv4-mapped cloud metadata 169.254.169.254'],
+    ['2001:10::1', 'ORCHID 2001:10::/28 (RFC 4843, deprecated)'],
+    ['2001:1f:ffff::1', 'ORCHID 2001:10::/28 upper bound'],
+    ['2001::', 'Teredo with inverted client 255.255.255.255'],
+    ['2001:0:808:808:0:0:80ff:fffe', 'Teredo embedding loopback client 127.0.0.1 with public server 8.8.8.8'],
+    ['2001:0::5601:5601', 'Teredo embedding cloud metadata client 169.254.169.254'],
+    ['2001:0:101:101:0:0:f5ff:fffe', 'Teredo embedding RFC1918 client 10.0.0.1 with public server 1.1.1.1'],
+    ['2001:0:7f00:1:0:0:f7f7:f7f7', 'Teredo embedding public client 8.8.8.8 with loopback server 127.0.0.1'],
+    ['2001:0:a00:1:0:0:f7f7:f7f7', 'Teredo embedding public client 8.8.8.8 with RFC1918 server 10.0.0.1'],
+    ['2001::f7f7:f7f7', 'Teredo embedding public client 8.8.8.8 with unspecified server 0.0.0.0'],
   ])('blocks %s (%s)', ip => {
     expect(isBlockedAddress(ip)).toBe(true);
   });
@@ -85,6 +97,10 @@ describe('isBlockedAddress', () => {
     ['1.1.1.1', 'public IPv4'],
     ['172.32.0.1', 'just outside 172.16/12'],
     ['2001:4860:4860::8888', 'public IPv6'],
+    ['2001:20::1', 'ORCHIDv2 2001:20::/28 stays allowed'],
+    ['2001:30::1', 'DRIP DETs 2001:30::/28 (RFC 9374, globally reachable) stays allowed'],
+    ['2001:0:101:101:0:0:f7f7:f7f7', 'Teredo with public client 8.8.8.8 and public server 1.1.1.1'],
+    ['2001:0:4136:e378:8000:63bf:f7f7:f7f7', 'Teredo with public server 65.54.227.120 and public client 8.8.8.8'],
     ['2606:4700::1111', 'public IPv6 in 2000::/3 (RFC 4291 global unicast) stays allowed'],
     ['64:ff9b::8.8.8.8', 'NAT64 of public 8.8.8.8 (dotted tail) stays allowed via the ladder'],
     ['::ffff:0808:0808', 'IPv4-mapped public 8.8.8.8 (hex)'],
@@ -169,13 +185,12 @@ describe('assertNoRedirect (redirect bypass)', () => {
     );
   });
 
-  it('throws on a 3xx status (node-fetch manual)', () => {
-    expect(() => assertNoRedirect({ status: 302 }, 'http://evil.example')).toThrow(SsrfBlockedError);
-    expect(() => assertNoRedirect({ status: 301 }, 'http://evil.example')).toThrow(SsrfBlockedError);
+  it.each([300, 301, 302, 399])('throws SsrfBlockedError on redirect status %i (node-fetch manual)', status => {
+    expect(() => assertNoRedirect({ status }, 'http://evil.example')).toThrow(SsrfBlockedError);
   });
 
-  it('passes a normal 2xx response', () => {
-    expect(() => assertNoRedirect({ status: 200, type: 'basic' }, 'http://ok.example')).not.toThrow();
+  it.each([200, 299, 400])('passes non-redirect status %i', status => {
+    expect(() => assertNoRedirect({ status, type: 'basic' }, 'http://ok.example')).not.toThrow();
   });
 });
 
@@ -258,22 +273,56 @@ describe('resolveSafeFetchTarget', () => {
     }
   }, 1000);
 
-  it('falls back to the default deadline when SSRF_DNS_TIMEOUT_MS overflows a Node timer', async () => {
-    // Node clamps a delay above 2^31-1 ms to 1 ms, which would fail every lookup at once.
+  it('falls back to the default deadline when SSRF_DNS_TIMEOUT_MS is non-decimal or overflows a Node timer', async () => {
+    // Node clamps a delay above 2^31-1 ms to 1 ms, and non-decimal spellings like 1e1 / 0x0a are rejected.
     const prev = process.env.SSRF_DNS_TIMEOUT_MS;
-    process.env.SSRF_DNS_TIMEOUT_MS = '9999999999';
-    (dnsPromises.lookup as jest.Mock).mockReturnValueOnce(
-      new Promise(resolve => setTimeout(() => resolve([{ address: '93.184.216.34', family: 4 }]), 50)),
-    );
     try {
-      await expect(resolveSafeFetchTarget('https://slow.example/hook')).resolves.toEqual([
-        { address: '93.184.216.34', family: 4 },
-      ]);
+      for (const bad of ['9999999999', '1e1', '0x0a', '10ms']) {
+        process.env.SSRF_DNS_TIMEOUT_MS = bad;
+        (dnsPromises.lookup as jest.Mock).mockReturnValueOnce(
+          new Promise(resolve => setTimeout(() => resolve([{ address: '93.184.216.34', family: 4 }]), 30)),
+        );
+        await expect(resolveSafeFetchTarget('https://slow.example/hook')).resolves.toEqual([
+          { address: '93.184.216.34', family: 4 },
+        ]);
+      }
     } finally {
       if (prev === undefined) delete process.env.SSRF_DNS_TIMEOUT_MS;
       else process.env.SSRF_DNS_TIMEOUT_MS = prev;
     }
-  }, 1000);
+  }, 2000);
+});
+
+describe('urlCarriesCredentials', () => {
+  it.each([
+    'https://ops:s3cr3t@example.com/',
+    'https://ops@example.com/',
+    'http://:s3cr3t@example.com/',
+    // Unparsable, but the refusal of the guard or of undici would name it, userinfo included.
+    'http://ops:s3cr3t@exa mple.com/',
+    'https://s3cr3t@example.com:99999/',
+    'http://:s3cr3t@example.com:abc/',
+    ' https://ops:s3cr3t@93.184.216.34:99999/hook',
+    '//ops:s3cr3t@cdn.example.com:99999/p.zip',
+    '///ops:s3cr3t@cdn.example.com:99999/p.zip',
+    'https:///ops:s3cr3t@cdn.example.com:99999/p.zip',
+    'https:\\\\ops:s3cr3t@cdn.example.com:99999/p.zip',
+    '\\\\ops:s3cr3t@cdn.example.com:99999/p.zip',
+  ])('is true for %s', url => expect(urlCarriesCredentials(url)).toBe(true));
+
+  // undici accepts an empty userinfo, and an unparsable URL with none is left to the guard, which names it.
+  it.each([
+    'http://@example.com/',
+    '//@example.com/',
+    '//:@example.com/',
+    '/path/to/a@b',
+    'https://example.com/a@b',
+    'https://example.com/?u=a:b@c',
+    'http://@exa mple.com/',
+    'http://exa mple.com/a@b',
+    'not a url',
+    '',
+  ])('is false for %p', url => expect(urlCarriesCredentials(url)).toBe(false));
 });
 
 describe('withSafeFetch (guarded + pinned fetch)', () => {
@@ -286,6 +335,31 @@ describe('withSafeFetch (guarded + pinned fetch)', () => {
     await expect(withSafeFetch('http://127.0.0.1/hook', {}, use, { guard: true })).rejects.toThrow(SsrfBlockedError);
     expect(use).not.toHaveBeenCalled();
   });
+
+  // undici refuses such a URL with a text that repeats it, credentials included, and the callers carry the text of
+  // any failure into a response body or a stored delivery failure.
+  it.each([
+    ['guarded', { guard: true }],
+    ['unguarded', { guard: false }],
+    ['download', { guard: true, followRedirects: true }],
+  ] as const)(
+    'refuses a URL with a user name or a password before any fetch, %s, naming none of it',
+    async (_mode, opts) => {
+      const use = jest.fn();
+      for (const url of [
+        'https://ops:s3cr3t@93.184.216.34/hook',
+        'https://s3cr3t@93.184.216.34/hook',
+        'https://ops:s3cr3t@93.184.216.34:99999/hook',
+      ]) {
+        const error: unknown = await withSafeFetch(url, {}, use, opts).catch((caught: unknown) => caught);
+        expect(error).toBeInstanceOf(Error);
+        expect((error as Error).message).toBe(URL_CREDENTIALS_MESSAGE);
+        expect((error as Error).message).not.toContain('s3cr3t');
+      }
+      expect(use).not.toHaveBeenCalled();
+      expect(undiciFetch).not.toHaveBeenCalled();
+    },
+  );
 
   it('pins the connection by passing a dispatcher to fetch for a hostname target', async () => {
     // The security property: for a DNS hostname the connection MUST go through a pinned dispatcher,
@@ -375,12 +449,94 @@ describe('withSafeFetch (guarded + pinned fetch)', () => {
     }
   });
 
+  it('calls onResponse for every hop that answers, a redirect included, before use runs', async () => {
+    (dnsPromises.lookup as jest.Mock)
+      .mockResolvedValueOnce([{ address: '93.184.216.34', family: 4 }])
+      .mockResolvedValueOnce([{ address: '185.199.108.153', family: 4 }]);
+    (undiciFetch as jest.Mock)
+      .mockResolvedValueOnce({
+        status: 302,
+        type: 'basic',
+        headers: new Map([['location', 'https://objects.githubusercontent.com/cdn/p.zip']]),
+      })
+      .mockResolvedValueOnce({ status: 200, type: 'basic' });
+    const order: string[] = [];
+    const onResponse = jest.fn(() => order.push('response'));
+    const use = jest.fn(() => order.push('use'));
+
+    await withSafeFetch('https://github.com/x/releases/download/v1/p.zip', {}, use, {
+      followRedirects: true,
+      onResponse,
+    });
+
+    expect(onResponse).toHaveBeenCalledTimes(2);
+    expect(order).toEqual(['response', 'response', 'use']);
+  });
+
+  it('does not call onResponse when the URL is refused before any connection', async () => {
+    const onResponse = jest.fn();
+
+    await expect(
+      withSafeFetch('http://127.0.0.1/p.zip', {}, jest.fn(), { followRedirects: true, onResponse }),
+    ).rejects.toThrow(SsrfBlockedError);
+
+    expect(onResponse).not.toHaveBeenCalled();
+  });
+
   it('still rejects an internal ORIGINAL url even with followRedirects (scheme/host validated first)', async () => {
     const use = jest.fn();
     await expect(withSafeFetch('http://127.0.0.1/p.zip', {}, use, { followRedirects: true })).rejects.toThrow(
       SsrfBlockedError,
     );
     expect(use).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['absolute Location with userinfo', 'https://ops:s3cr3t@cdn.example.com/p.zip'],
+    ['protocol-relative Location with userinfo', '//ops:s3cr3t@cdn.example.com/p.zip'],
+    ['malformed Location with whitespace and userinfo', ' https://ops:s3cr3t@cdn.example.com:99999/p.zip'],
+    ['malformed protocol-relative Location with userinfo', '//ops:s3cr3t@cdn.example.com:99999/p.zip'],
+  ])(
+    'refuses a redirect hop carrying credentials (%s) without fetching it or leaking userinfo',
+    async (_label, loc) => {
+      (dnsPromises.lookup as jest.Mock).mockResolvedValueOnce([{ address: '93.184.216.34', family: 4 }]);
+      (undiciFetch as jest.Mock).mockResolvedValueOnce({
+        status: 302,
+        type: 'basic',
+        headers: new Map([['location', loc]]),
+      });
+      const use = jest.fn();
+
+      const error: unknown = await withSafeFetch('https://github.com/x/releases/p.zip', {}, use, {
+        followRedirects: true,
+      }).catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(RedirectRefusedError);
+      expect((error as Error).message).toBe(URL_CREDENTIALS_MESSAGE);
+      expect((error as Error).message).not.toContain('s3cr3t');
+      expect(use).not.toHaveBeenCalled();
+      expect(undiciFetch as jest.Mock).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('throws SsrfBlockedError without echoing the raw header when redirect Location is malformed', async () => {
+    (dnsPromises.lookup as jest.Mock).mockResolvedValueOnce([{ address: '93.184.216.34', family: 4 }]);
+    (undiciFetch as jest.Mock).mockResolvedValueOnce({
+      status: 302,
+      type: 'basic',
+      headers: new Map([['location', 'http://[invalid-host:secret-token']]),
+    });
+    const use = jest.fn();
+
+    const error: unknown = await withSafeFetch('https://github.com/x/releases/p.zip', {}, use, {
+      followRedirects: true,
+    }).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(SsrfBlockedError);
+    expect((error as Error).message).toBe('Invalid redirect URL');
+    expect((error as Error).message).not.toContain('secret-token');
+    expect(use).not.toHaveBeenCalled();
+    expect(undiciFetch as jest.Mock).toHaveBeenCalledTimes(1);
   });
 
   it('refuses a redirect hop that downgrades from https to http', async () => {
@@ -400,9 +556,12 @@ describe('withSafeFetch (guarded + pinned fetch)', () => {
       });
       const use = jest.fn();
 
-      await expect(
-        withSafeFetch('https://github.com/x/releases/p.zip', {}, use, { followRedirects: true }),
-      ).rejects.toThrow(/downgrades from https to http/);
+      const error: unknown = await withSafeFetch('https://github.com/x/releases/p.zip', {}, use, {
+        followRedirects: true,
+      }).catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(RedirectRefusedError);
+      expect((error as Error).message).toMatch(/downgrades from https to http/);
       expect(use).not.toHaveBeenCalled();
       expect(undiciFetch as jest.Mock).toHaveBeenCalledTimes(1);
     } finally {
@@ -532,7 +691,7 @@ describe('withSafeFetch (guarded + pinned fetch)', () => {
       followRedirects: true,
     }).catch((err: unknown) => err);
 
-    expect(error).toBeInstanceOf(Error);
+    expect(error).toBeInstanceOf(RedirectRefusedError);
     expect((error as Error).message).toContain('Too many redirects');
     expect(redactSsrfError(error)).toContain('Too many redirects');
   });
@@ -923,7 +1082,43 @@ describe('redactSsrfError redacts network topology', () => {
     expect(out).not.toContain('internal.receiver.svc.local');
   });
 
+  it.each([
+    ['connect ECONNREFUSED ::1:8080', 'ECONNREFUSED', '::1'],
+    ['connect ECONNREFUSED [::1]:8080', 'ECONNREFUSED', '::1'],
+    ['connect ECONNREFUSED [fd12:3456::1]', 'ECONNREFUSED', 'fd12:3456::1'],
+    ['connect ETIMEDOUT fd12:3456::1:443', 'ETIMEDOUT', 'fd12:3456::1'],
+    ['connect EHOSTUNREACH fe80::1%eth0:443', 'EHOSTUNREACH', 'fe80::1'],
+    ['connect EHOSTUNREACH [fe80::1%eth0]:443', 'EHOSTUNREACH', 'fe80::1'],
+    ['connect EHOSTUNREACH [fe80::1%eth0:1]:443', 'EHOSTUNREACH', 'fe80::1'],
+    ['connect EHOSTUNREACH [fe80::1%veth0@if2]:443', 'EHOSTUNREACH', 'fe80::1'],
+    ['connect EHOSTUNREACH [fe80::1%12]:443', 'EHOSTUNREACH', 'fe80::1'],
+  ])('strips IPv6 address from %s', (message, code, leaked) => {
+    const out = redactSsrfError(new Error(message));
+    expect(out).toBe(`connect ${code} [redacted]`);
+    expect(out).not.toContain(leaked);
+  });
+
+  it.each([
+    ['connect ECONNREFUSED 10.0.0.1:443, retrying', 'connect ECONNREFUSED [redacted], retrying', '10.0.0.1'],
+    ['connect ECONNREFUSED 10.0.0.1:443.', 'connect ECONNREFUSED [redacted].', '10.0.0.1'],
+    ['(connect ECONNREFUSED [::1]:8080)', '(connect ECONNREFUSED [redacted])', '::1'],
+    ['failed: "connect ETIMEDOUT [fd00::1]:443"!', 'failed: "connect ETIMEDOUT [redacted]"!', 'fd00::1'],
+  ])('strips addresses followed by punctuation in %s', (message, expected, leaked) => {
+    const out = redactSsrfError(new Error(message));
+    expect(out).toBe(expected);
+    expect(out).not.toContain(leaked);
+  });
+
   it('leaves ordinary operator-actionable messages untouched', () => {
     expect(redactSsrfError(new Error('socket hang up'))).toBe('socket hang up');
   });
+});
+
+describe('isBlockedAddress zone-id fail-closed handling', () => {
+  it.each(['2002:7f00:1::%eth0', '2001:0:a9fe:a9fe::%eth0', '2606:4700:4700::1111%eth0', 'fe80::1%eth0'])(
+    'blocks scoped IPv6 address with zone id %s',
+    ip => {
+      expect(isBlockedAddress(ip)).toBe(true);
+    },
+  );
 });

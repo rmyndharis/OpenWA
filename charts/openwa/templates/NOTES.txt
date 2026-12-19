@@ -1,9 +1,21 @@
 OpenWA has been installed as release "{{ .Release.Name }}".
 
-  WARNING: replicaCount must stay 1. A session lease stops two pods from launching the
-  same session, but API keys and the audit log live in each pod's own main.sqlite, so a
-  key revoked or narrowed on one pod stays valid on the others, and socket eviction, WS
-  rate limits and bulk batches stay process-local. See docs/13-horizontal-scaling.md.
+{{- if gt (int .Values.replicaCount) 1 }}
+  Multi-replica HA mode is enabled ({{ .Values.replicaCount }} replicas) with shared PostgreSQL
+  (data + main), Redis, Downward-API NODE_ID, and headless-Service NODE_URL.
+  Per-pod credential affinity: sessions stay pinned to the StatefulSet pod whose PVC paired them;
+  cross-pod start/delete requests forward while that pod is alive, and another pod refuses blind
+  QR takeover while it is down unless relink=true is explicitly passed.
+  AUTO_START_SESSIONS defaults to false (set env.AUTO_START_SESSIONS="true" to reconnect paired
+  sessions automatically on pod restart). Ensure any third-party .zip plugin code bundles are
+  deployed or mounted identically across pods. See docs/13-horizontal-scaling.md.
+{{- else }}
+  Single-replica mode is active (replicaCount: {{ .Values.replicaCount }}).
+  AUTO_START_SESSIONS defaults to false (set env.AUTO_START_SESSIONS="true" to reconnect paired
+  sessions automatically on pod restart). Multi-replica HA (replicaCount > 1) requires
+  env.DATABASE_TYPE=postgres, env.MAIN_DATABASE_TYPE=postgres, env.REDIS_ENABLED=true, and
+  SESSION_PROXY_SECRET. See docs/13-horizontal-scaling.md.
+{{- end }}
 
 1. Wait for the pod:
      kubectl -n {{ .Release.Namespace }} rollout status statefulset/{{ include "openwa.fullname" . }}
@@ -17,14 +29,16 @@ OpenWA has been installed as release "{{ .Release.Name }}".
 3. Reach the API + dashboard:
      kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "openwa.fullname" . }} 2785:{{ .Values.service.port }}
      then open http://localhost:2785 (dashboard) or call http://localhost:2785/api.
-{{- if .Values.ingress.enabled }}
-   Or via the ingress host: http{{ if .Values.ingress.tls }}s{{ end }}://{{ .Values.ingress.host }}
+{{- $ingress := .Values.ingress | default dict }}
+{{- if $ingress.enabled }}
+   Or via the ingress host: http{{ if $ingress.tls }}s{{ end }}://{{ $ingress.host }}
 {{- $env := .Values.env | default dict }}
 {{- $csp := toString (get $env "CSP_UPGRADE_INSECURE_REQUESTS") }}
-{{- /* An absent NODE_ENV leaves the image's NODE_ENV=production in effect; an empty one overrides it. */}}
-{{- $nodeEnv := ternary (toString (get $env "NODE_ENV")) "production" (hasKey $env "NODE_ENV") }}
+{{- /* An absent or null NODE_ENV leaves the image's NODE_ENV=production in effect; an empty string overrides it. */}}
+{{- $hasNodeEnv := and (hasKey $env "NODE_ENV") (not (kindIs "invalid" (get $env "NODE_ENV"))) }}
+{{- $nodeEnv := ternary (toString (get $env "NODE_ENV")) "production" $hasNodeEnv }}
 {{- $upgrade := or (eq $csp "true") (and (ne $csp "false") (eq $nodeEnv "production")) }}
-{{- if and (not .Values.ingress.tls) $upgrade }}
+{{- if and (not $ingress.tls) $upgrade }}
 
    WARNING: this ingress has no TLS, but the app tells browsers to upgrade insecure requests, so
    over plain http the dashboard fetches its scripts over https and renders blank. Terminate TLS

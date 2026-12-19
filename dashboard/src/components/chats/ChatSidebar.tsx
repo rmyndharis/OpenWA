@@ -4,6 +4,7 @@ import {
   AlertCircle,
   Archive,
   ArrowLeft,
+  Bell,
   BellOff,
   Pin,
   CircleDashed,
@@ -17,9 +18,11 @@ import {
 } from 'lucide-react';
 import type { UseQueryResult } from '@tanstack/react-query';
 import type { Channel, Chat, ContactStatusGroup, Session } from '../../services/api';
-import { useRole } from '../../hooks/useRole';
+import { useDeniedPermissions, useRole } from '../../hooks/useRole';
 import { CHAT_LIST_FILTERS, type ChatListFilter } from '../../utils/chatFilters';
-import { chatTitle } from '../../utils/formatPhone';
+import { chatTitle, savedChatName } from '../../utils/formatPhone';
+import { onTabListKeyDown } from '../../utils/tabKeys';
+import { contactSnippet, isVCardBody } from '../../utils/vcard';
 import ChatAvatar from './ChatAvatar';
 import SessionPicker from './SessionPicker';
 import ChatRowMenu from './ChatRowMenu';
@@ -42,6 +45,8 @@ interface ChatSidebarProps {
   formatChatTime: (timestamp?: number) => string;
   /** The full-text message search, or null when this key may not search. Shown behind a header toggle. */
   messageSearch?: ReactNode;
+  /** New-message alerts (a tone and a browser notification), turned on and off from the header. */
+  messageAlerts?: { enabled: boolean; onToggle: () => void };
   /** Opens the new-chat panel; absent for a key that cannot write. */
   onNewChat?: () => void;
   /** The new-chat panel, rendered in place of the lists while it is open. */
@@ -55,7 +60,10 @@ interface ChatSidebarProps {
     onFilterChange: (filter: ChatListFilter) => void;
     activeChatId?: string;
     pictures?: Record<string, string | null>;
-    onSelectChat: (chat: Chat) => void;
+    /** Parked composer text by chat id (current session). Shown on rows that are not open. */
+    drafts?: Record<string, string>;
+    /** `byPointer` says the row was clicked with a mouse, a pen or a finger, where a key leaves it unset. */
+    onSelectChat: (chat: Chat, byPointer?: boolean) => void;
     /** The actions behind the chevron on a group or 1:1 row. */
     rowActions?: ChatRowActions;
     /** The archive: how many chats it holds, whether the list shows it, and the switch between the two. */
@@ -85,7 +93,9 @@ interface ChatListRowProps {
   formatChatTime: (timestamp?: number) => string;
   /** The day the list was drawn on (Date.toDateString), which decides Today and Yesterday in the time. */
   today: string;
-  onSelectChat: (chat: Chat) => void;
+  /** Unsent composer text parked for this chat. The row of the open chat does not show it. */
+  draft?: string;
+  onSelectChat: (chat: Chat, byPointer?: boolean) => void;
   rowActions?: ChatRowActions;
   menuOpen: boolean;
   onMenuOpenChange: (chatId: string, open: boolean) => void;
@@ -102,6 +112,7 @@ const ChatListRow = memo(
     active,
     pictureUrl,
     formatChatTime,
+    draft,
     onSelectChat,
     rowActions,
     menuOpen,
@@ -109,7 +120,14 @@ const ChatListRow = memo(
   }: ChatListRowProps) {
     const { t } = useTranslation();
     const onOpenChange = useCallback((open: boolean) => onMenuOpenChange(chat.id, open), [onMenuOpenChange, chat.id]);
-    const snippet = chat.lastMessage || '';
+    // Contact shares store the raw vCard in lastMessage; show name/phone (or a label) instead.
+    const lastSnippet =
+      chat.lastMessageType === 'contact' || isVCardBody(chat.lastMessage)
+        ? contactSnippet(chat.lastMessage, `👤 ${t('chats.media.contact')}`)
+        : chat.lastMessage || '';
+    // Text that is only whitespace is nothing to send, so it is no draft to show either.
+    const showDraft = Boolean(draft?.trim()) && !active;
+    const snippetTitle = showDraft ? draft : lastSnippet;
     const card = (
       <div
         role="button"
@@ -117,7 +135,14 @@ const ChatListRow = memo(
         data-chat-id={chat.id}
         aria-current={active ? 'true' : undefined}
         className={`chat-item-card ${active ? 'active' : ''} ${chat.unreadCount !== 0 ? 'unread' : ''}`}
-        onClick={() => onSelectChat(chat)}
+        // A double click's second press would move focus from the message field back to the row, and its click opens
+        // nothing, so nothing would return it: that press is refused.
+        onMouseDown={e => {
+          if (e.detail > 1) e.preventDefault();
+        }}
+        // A click made with a pointer has a count. One with no press behind it (assistive technology, a script) has
+        // none and, like Enter and Space below, leaves focus on the row.
+        onClick={e => onSelectChat(chat, e.detail > 0)}
         onKeyDown={e => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
@@ -129,7 +154,8 @@ const ChatListRow = memo(
 
         <div className="chat-item-info">
           <div className="chat-item-top">
-            <span className="chat-item-name" title={chat.name || chat.id}>
+            {/* The tooltip adds what the text does not say: the id of a chat with no name of its own. */}
+            <span className="chat-item-name" title={savedChatName(chat) ? chatTitle(chat) : chat.id}>
               {chatTitle(chat)}
             </span>
             {chat.kind !== 'individual' && chat.kind !== 'unknown' && (
@@ -142,9 +168,15 @@ const ChatListRow = memo(
           </div>
           <div className="chat-item-bottom">
             {/* An empty snippet with a timestamp is a message with no text (a voice note, a sticker,
-                an uncaptioned photo), not an empty chat. */}
-            <span className="chat-item-snippet" title={snippet}>
-              {snippet || (!chat.timestamp && <span className="no-message">{t('chats.noMessageYet')}</span>)}
+                an uncaptioned photo), not an empty chat. A parked draft replaces the last-message
+                preview until the room is open again. Its label stands beside the snippet, not in it:
+                inside, the label's first letter would set the direction of the whole line, and a draft
+                written the other way round would lose its start to the ellipsis. */}
+            {showDraft && <span className="chat-item-draft-label">{t('chats.draftLabel')}</span>}
+            <span className="chat-item-snippet" title={snippetTitle || undefined}>
+              {showDraft
+                ? draft
+                : lastSnippet || (!chat.timestamp && <span className="no-message">{t('chats.noMessageYet')}</span>)}
             </span>
             {(chat.muted || chat.pinned) && (
               <span className="chat-item-flags">
@@ -189,6 +221,7 @@ const ChatListRow = memo(
     a.pictureUrl === b.pictureUrl &&
     a.formatChatTime === b.formatChatTime &&
     a.today === b.today &&
+    a.draft === b.draft &&
     a.onSelectChat === b.onSelectChat &&
     a.menuOpen === b.menuOpen &&
     a.onMenuOpenChange === b.onMenuOpenChange &&
@@ -210,6 +243,7 @@ function ChatSidebar({
   onComposeStatus,
   formatChatTime,
   messageSearch,
+  messageAlerts,
   onNewChat,
   newChatPanel,
   chatsTab,
@@ -219,6 +253,18 @@ function ChatSidebar({
   const { t } = useTranslation();
   // Posting a status needs an operator key; a read-only key would only reach a 403.
   const { canWrite, scoped } = useRole();
+  // A tab whose list the key may not read (channels:read, status:read) is not offered unless the key may still post
+  // statuses (status:send on Status), nor is the Unknown filter, which the address book decides (contacts:read).
+  const deniedPermissions = useDeniedPermissions();
+  const tabs = (['chats', 'channels', 'status'] as const).filter(
+    tab =>
+      tab === 'chats' ||
+      !deniedPermissions.includes(`${tab}:read`) ||
+      (tab === 'status' && canWrite && !deniedPermissions.includes('status:send')),
+  );
+  const filters = deniedPermissions.includes('contacts:read')
+    ? CHAT_LIST_FILTERS.filter(filter => filter !== 'unknown')
+    : CHAT_LIST_FILTERS;
   const [showMessageSearch, setShowMessageSearch] = useState(false);
   const searchRef = useRef<HTMLInputElement | null>(null);
 
@@ -260,6 +306,18 @@ function ChatSidebar({
               <TextSearch size={22} />
             </button>
           )}
+          {messageAlerts && (
+            <button
+              type="button"
+              className={`icon-btn ${messageAlerts.enabled ? 'active' : ''}`}
+              onClick={messageAlerts.onToggle}
+              title={t('chats.alerts.toggle')}
+              aria-label={t('chats.alerts.toggle')}
+              aria-pressed={messageAlerts.enabled}
+            >
+              {messageAlerts.enabled ? <Bell size={22} /> : <BellOff size={22} />}
+            </button>
+          )}
           {onNewChat && (
             <button
               type="button"
@@ -280,13 +338,14 @@ function ChatSidebar({
 
       <div className="sidebar-header-box">
         {/* Chats / Channels / Status tabs */}
-        <div className="chats-tabs" role="tablist">
-          {(['chats', 'channels', 'status'] as const).map(tab => (
+        <div className="chats-tabs" role="tablist" onKeyDown={onTabListKeyDown}>
+          {tabs.map(tab => (
             <button
               key={tab}
               type="button"
               role="tab"
               aria-selected={activeTab === tab}
+              tabIndex={activeTab === tab ? 0 : -1}
               className={`chats-tab ${activeTab === tab ? 'active' : ''}`}
               onClick={() => onSwitchTab(tab)}
             >
@@ -322,8 +381,8 @@ function ChatSidebar({
           )}
         </div>
 
-        {/* Compose a new status — only meaningful on the Status tab. */}
-        {activeTab === 'status' && canWrite && (
+        {/* Compose a new status - only meaningful on the Status tab when status:send is allowed. */}
+        {activeTab === 'status' && canWrite && !deniedPermissions.includes('status:send') && (
           <button type="button" className="btn-primary status-compose-trigger" onClick={onComposeStatus}>
             <Plus size={16} />
             {t('chats.status.compose')}
@@ -334,7 +393,7 @@ function ChatSidebar({
       {/* Quick filters over the chat list. Toggle buttons, not tabs: the tab bar above already is one. */}
       {activeTab === 'chats' && (
         <div className="chat-filters" role="group" aria-label={t('chats.filters.label')}>
-          {CHAT_LIST_FILTERS.map(filter => (
+          {filters.map(filter => (
             <button
               key={filter}
               type="button"
@@ -403,6 +462,7 @@ function ChatSidebar({
                 pictureUrl={chatsTab.pictures?.[chat.id]}
                 formatChatTime={formatChatTime}
                 today={today}
+                draft={chatsTab.drafts?.[chat.id]}
                 onSelectChat={chatsTab.onSelectChat}
                 rowActions={chatsTab.rowActions}
                 menuOpen={menuChatId === chat.id}
@@ -486,7 +546,11 @@ function ChatSidebar({
           both engines now have status content. */}
       {activeTab === 'status' && (
         <div className="chats-list">
-          {statusTab.loading ? (
+          {deniedPermissions.includes('status:read') ? (
+            <div className="chats-list-empty">
+              <span>{t('chats.status.readBlocked')}</span>
+            </div>
+          ) : statusTab.loading ? (
             <div className="chats-list-loading">
               <Loader2 className="animate-spin" size={24} />
             </div>

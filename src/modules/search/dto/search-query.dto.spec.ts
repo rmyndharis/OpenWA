@@ -49,6 +49,23 @@ describe('SearchQueryDto', () => {
     expect(errors.map(e => [e.property, Object.keys(e.constraints ?? {})])).toEqual([['q', ['notContains']]]);
   });
 
+  it.each(['sessionId', 'chatId', 'from', 'type'] as const)('rejects a %s filter holding a NUL character', field => {
+    const errors = validateSync(fromQuery({ q: 'invoice', [field]: `bad${String.fromCharCode(0)}val` }));
+    expect(errors.map(e => [e.property, Object.keys(e.constraints ?? {})])).toEqual([[field, ['notContains']]]);
+  });
+
+  it.each(['q', 'sessionId', 'chatId', 'from', 'type'] as const)(
+    'rejects a non-string object on %s under enableImplicitConversion instead of coercing to [object Object]',
+    field => {
+      const dto = plainToInstance(
+        SearchQueryDto,
+        { q: 'invoice', [field]: { nested: 'value' } },
+        { enableImplicitConversion: true },
+      );
+      expect(validateSync(dto).some(e => e.property === field)).toBe(true);
+    },
+  );
+
   it('rejects limit < 1 (@Min(1))', () => {
     const dto = fromQuery({ q: 'hello', limit: '0' });
     expect(validateSync(dto).some(e => e.property === 'limit')).toBe(true);

@@ -62,6 +62,7 @@ export class SearchQueryDto {
   @IsOptional()
   @ToStrictString()
   @IsString()
+  @NoNulCharacter()
   sessionId?: string;
 
   @ApiPropertyOptional({
@@ -71,6 +72,7 @@ export class SearchQueryDto {
   @IsOptional()
   @ToStrictString()
   @IsString()
+  @NoNulCharacter()
   chatId?: string;
 
   @ApiPropertyOptional({
@@ -80,6 +82,7 @@ export class SearchQueryDto {
   @IsOptional()
   @ToStrictString()
   @IsString()
+  @NoNulCharacter()
   from?: string;
 
   @ApiPropertyOptional({ enum: MessageDirection, description: 'incoming | outgoing' })
@@ -89,7 +92,9 @@ export class SearchQueryDto {
 
   @ApiPropertyOptional({ description: 'Message type filter (compared against stored messages.type)' })
   @IsOptional()
+  @ToStrictString()
   @IsString()
+  @NoNulCharacter()
   // `MessageType` is a string-literal union type alias, not a runtime enum, so @IsEnum can't validate
   // it. @IsString() accepts any string; the provider matches it against stored messages.type values.
   type?: MessageType;

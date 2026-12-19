@@ -1,4 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
+import { dropIndexIfExists, dropTableIfExists } from '../pg-schema-ddl';
 
 export class AddMessageStatus1770108659848 implements MigrationInterface {
   name = 'AddMessageStatus1770108659848';
@@ -65,22 +66,24 @@ export class AddMessageStatus1770108659848 implements MigrationInterface {
   }
 
   private async downSqlite(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(`ALTER TABLE "webhooks" RENAME TO "temporary_webhooks"`);
-    await queryRunner.query(
-      `CREATE TABLE "webhooks" ("id" varchar PRIMARY KEY NOT NULL, "sessionId" varchar NOT NULL, "url" varchar(2048) NOT NULL, "events" text NOT NULL DEFAULT ('["message.received"]'), "secret" varchar(255), "headers" text NOT NULL DEFAULT ('{}'), "active" boolean NOT NULL DEFAULT (1), "retryCount" integer NOT NULL DEFAULT (3), "lastTriggeredAt" datetime, "createdAt" datetime NOT NULL DEFAULT (datetime('now')), "updatedAt" datetime NOT NULL DEFAULT (datetime('now')))`,
-    );
-    await queryRunner.query(
-      `INSERT INTO "webhooks"("id", "sessionId", "url", "events", "secret", "headers", "active", "retryCount", "lastTriggeredAt", "createdAt", "updatedAt") SELECT "id", "sessionId", "url", "events", "secret", "headers", "active", "retryCount", "lastTriggeredAt", "createdAt", "updatedAt" FROM "temporary_webhooks"`,
-    );
-    await queryRunner.query(`DROP TABLE "temporary_webhooks"`);
-    await queryRunner.query(`DROP TABLE "message_batches"`);
-    await queryRunner.query(`DROP INDEX "IDX_399833392126349ef0b04b9bed"`);
-    await queryRunner.query(`DROP INDEX "IDX_36bc604c820bb9adc4c75cd411"`);
-    await queryRunner.query(`DROP INDEX "IDX_befd307485dbf0559d17e4a4d2"`);
-    await queryRunner.query(`DROP INDEX "IDX_066163c46cda7e8187f96bc87a"`);
-    await queryRunner.query(`DROP TABLE "messages"`);
-    await queryRunner.query(`DROP TABLE "webhooks"`);
-    await queryRunner.query(`DROP TABLE "sessions"`);
+    if (await queryRunner.hasTable('webhooks')) {
+      await queryRunner.query(`ALTER TABLE "webhooks" RENAME TO "temporary_webhooks"`);
+      await queryRunner.query(
+        `CREATE TABLE "webhooks" ("id" varchar PRIMARY KEY NOT NULL, "sessionId" varchar NOT NULL, "url" varchar(2048) NOT NULL, "events" text NOT NULL DEFAULT ('["message.received"]'), "secret" varchar(255), "headers" text NOT NULL DEFAULT ('{}'), "active" boolean NOT NULL DEFAULT (1), "retryCount" integer NOT NULL DEFAULT (3), "lastTriggeredAt" datetime, "createdAt" datetime NOT NULL DEFAULT (datetime('now')), "updatedAt" datetime NOT NULL DEFAULT (datetime('now')))`,
+      );
+      await queryRunner.query(
+        `INSERT INTO "webhooks"("id", "sessionId", "url", "events", "secret", "headers", "active", "retryCount", "lastTriggeredAt", "createdAt", "updatedAt") SELECT "id", "sessionId", "url", "events", "secret", "headers", "active", "retryCount", "lastTriggeredAt", "createdAt", "updatedAt" FROM "temporary_webhooks"`,
+      );
+      await dropTableIfExists(queryRunner, 'temporary_webhooks');
+    }
+    await dropTableIfExists(queryRunner, 'message_batches');
+    await dropIndexIfExists(queryRunner, 'IDX_399833392126349ef0b04b9bed');
+    await dropIndexIfExists(queryRunner, 'IDX_36bc604c820bb9adc4c75cd411');
+    await dropIndexIfExists(queryRunner, 'IDX_befd307485dbf0559d17e4a4d2');
+    await dropIndexIfExists(queryRunner, 'IDX_066163c46cda7e8187f96bc87a');
+    await dropTableIfExists(queryRunner, 'messages');
+    await dropTableIfExists(queryRunner, 'webhooks');
+    await dropTableIfExists(queryRunner, 'sessions');
   }
 
   // ──────────────────────────────────────────────
@@ -107,13 +110,13 @@ export class AddMessageStatus1770108659848 implements MigrationInterface {
   }
 
   private async downPostgres(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(`DROP TABLE "message_batches"`);
-    await queryRunner.query(`DROP INDEX "IDX_399833392126349ef0b04b9bed"`);
-    await queryRunner.query(`DROP INDEX "IDX_36bc604c820bb9adc4c75cd411"`);
-    await queryRunner.query(`DROP INDEX "IDX_befd307485dbf0559d17e4a4d2"`);
-    await queryRunner.query(`DROP INDEX "IDX_066163c46cda7e8187f96bc87a"`);
-    await queryRunner.query(`DROP TABLE "messages"`);
-    await queryRunner.query(`DROP TABLE "webhooks"`);
-    await queryRunner.query(`DROP TABLE "sessions"`);
+    await dropTableIfExists(queryRunner, 'message_batches');
+    await dropIndexIfExists(queryRunner, 'IDX_399833392126349ef0b04b9bed');
+    await dropIndexIfExists(queryRunner, 'IDX_36bc604c820bb9adc4c75cd411');
+    await dropIndexIfExists(queryRunner, 'IDX_befd307485dbf0559d17e4a4d2');
+    await dropIndexIfExists(queryRunner, 'IDX_066163c46cda7e8187f96bc87a');
+    await dropTableIfExists(queryRunner, 'messages');
+    await dropTableIfExists(queryRunner, 'webhooks');
+    await dropTableIfExists(queryRunner, 'sessions');
   }
 }

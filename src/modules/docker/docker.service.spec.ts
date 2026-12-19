@@ -1,5 +1,11 @@
 import Docker from 'dockerode';
-import { DockerService, prestartBuiltinDatabase } from './docker.service';
+import {
+  DockerService,
+  builtinPostgresNeeded,
+  datastoreInUse,
+  dialsBundledService,
+  prestartBuiltinDatabase,
+} from './docker.service';
 import { recordOsEnvKeys, recordPinnedEnvKeys } from '../../config/env-precedence';
 import { HOST_SPELLINGS } from '../../../test/fixtures/builtin-mode-cases';
 
@@ -21,6 +27,10 @@ const spyOnStopLookup = (service: DockerService) =>
     service as unknown as { findContainerByService: DockerService['getContainerByService'] },
     'findContainerByService',
   );
+
+/** The pinned image reference configured on DockerService for a managed profile. */
+const pinOf = (service: DockerService, profile: string): string =>
+  (service as unknown as { getContainerSpec(p: string): { image: string } }).getContainerSpec(profile).image;
 
 describe('DockerService.getRunningBuiltinServices', () => {
   const container = (name: string, service: string, state: string, labels: Record<string, string> = {}) => ({
@@ -66,9 +76,12 @@ describe('DockerService.getRunningBuiltinServices', () => {
 describe('DockerService.buildDockerOptions', () => {
   let service: DockerService;
   const originalDockerHost = process.env.DOCKER_HOST;
+  const originalAllowLocal = process.env.DOCKER_ALLOW_LOCAL_SOCKET;
 
   beforeEach(() => {
     service = new DockerService();
+    delete process.env.DOCKER_HOST;
+    delete process.env.DOCKER_ALLOW_LOCAL_SOCKET;
   });
 
   afterEach(() => {
@@ -76,6 +89,11 @@ describe('DockerService.buildDockerOptions', () => {
       delete process.env.DOCKER_HOST;
     } else {
       process.env.DOCKER_HOST = originalDockerHost;
+    }
+    if (originalAllowLocal === undefined) {
+      delete process.env.DOCKER_ALLOW_LOCAL_SOCKET;
+    } else {
+      process.env.DOCKER_ALLOW_LOCAL_SOCKET = originalAllowLocal;
     }
   });
 
@@ -88,23 +106,49 @@ describe('DockerService.buildDockerOptions', () => {
     });
   });
 
-  it('falls back to unix socket when DOCKER_HOST is not set', () => {
-    delete process.env.DOCKER_HOST;
+  it('returns null by default when DOCKER_HOST is unset and local socket fallback is not opted in', () => {
+    expect(service.buildDockerOptions()).toBeNull();
+    process.env.DOCKER_ALLOW_LOCAL_SOCKET = 'false';
+    expect(service.buildDockerOptions()).toBeNull();
+  });
+
+  it('returns null for unix:// DOCKER_HOST unless DOCKER_ALLOW_LOCAL_SOCKET=true', () => {
+    process.env.DOCKER_HOST = 'unix:///run/docker.sock';
+    expect(service.buildDockerOptions()).toBeNull();
+  });
+
+  it('allows default /var/run/docker.sock fallback only when DOCKER_ALLOW_LOCAL_SOCKET=true', () => {
+    process.env.DOCKER_ALLOW_LOCAL_SOCKET = 'true';
     expect(service.buildDockerOptions()).toEqual({
       socketPath: '/var/run/docker.sock',
     });
   });
 
-  it('falls back to unix socket for unsupported DOCKER_HOST schemes', () => {
+  it('allows explicit unix:// socket paths when DOCKER_ALLOW_LOCAL_SOCKET=true', () => {
     process.env.DOCKER_HOST = 'unix:///run/docker.sock';
+    process.env.DOCKER_ALLOW_LOCAL_SOCKET = 'true';
     expect(service.buildDockerOptions()).toEqual({
-      socketPath: '/var/run/docker.sock',
+      socketPath: '/run/docker.sock',
     });
   });
+
+  it('returns null for unsupported DOCKER_HOST schemes even when local socket is enabled', () => {
+    process.env.DOCKER_HOST = 'ssh://root@remote-host';
+    process.env.DOCKER_ALLOW_LOCAL_SOCKET = 'true';
+    expect(service.buildDockerOptions()).toBeNull();
+  });
+
+  it.each(['tcp://docker-proxy:0', 'tcp://docker-proxy:65536', 'tcp://docker-proxy:99999999999999999999'])(
+    'returns null for out-of-range TCP port in DOCKER_HOST=%s',
+    raw => {
+      process.env.DOCKER_HOST = raw;
+      expect(service.buildDockerOptions()).toBeNull();
+    },
+  );
 });
 
 describe('DockerService.stopManagedService (stop-only teardown)', () => {
-  // Teardown is deliberately stop-only: the pinned docker-socket-proxy v0.5.0 never reads its
+  // Teardown is deliberately stop-only: the pinned docker-socket-proxy 3.4 never reads its
   // DELETE env flag (deletion is admitted only as an undocumented side effect of its POST
   // method gate), so the code must not depend on container.remove() at all.
   const makeService = (container: unknown) => {
@@ -209,10 +253,15 @@ describe('DockerService.onModuleInit', () => {
   // so no real socket is ever touched.
   const ENV_KEYS = [
     'DOCKER_HOST',
+    'DOCKER_ALLOW_LOCAL_SOCKET',
     'REDIS_BUILTIN',
     'POSTGRES_BUILTIN',
     'MINIO_BUILTIN',
     'DATABASE_TYPE',
+    'DATABASE_PASSWORD',
+    'MAIN_DATABASE_TYPE',
+    'MAIN_DATABASE_HOST',
+    'MAIN_DATABASE_PASSWORD',
     'STORAGE_TYPE',
     'REDIS_ENABLED',
     'QUEUE_ENABLED',
@@ -239,6 +288,7 @@ describe('DockerService.onModuleInit', () => {
       savedEnv[k] = process.env[k];
       delete process.env[k];
     }
+    process.env.DOCKER_HOST = 'tcp://docker-proxy:2375';
   });
 
   afterEach(() => {
@@ -250,7 +300,21 @@ describe('DockerService.onModuleInit', () => {
     DockerMock.mockReset();
   });
 
-  it('does not throw when the Docker socket is absent — orchestration is disabled and bootstrap is skipped', async () => {
+  it('disables Docker without touching dockerode or retrying when neither DOCKER_HOST nor local socket opt-in is set', async () => {
+    delete process.env.DOCKER_HOST;
+    delete process.env.DOCKER_ALLOW_LOCAL_SOCKET;
+    const service = new DockerService();
+
+    await expect(service.onModuleInit()).resolves.toBeUndefined();
+    expect(DockerMock).not.toHaveBeenCalled();
+    expect(service.isDockerAvailable()).toBe(false);
+    expect(service.isDockerAvailable()).toBe(false);
+    expect(DockerMock).not.toHaveBeenCalled();
+  });
+
+  it('does not throw when the Docker socket is absent (opted-in local socket) - orchestration is disabled and bootstrap is skipped', async () => {
+    delete process.env.DOCKER_HOST;
+    process.env.DOCKER_ALLOW_LOCAL_SOCKET = 'true';
     DockerMock.mockImplementation(() => ({
       ping: jest.fn().mockRejectedValue(new Error('connect ENOENT /var/run/docker.sock')),
     }));
@@ -344,12 +408,271 @@ describe('DockerService.onModuleInit', () => {
       expect(names.includes(container)).toBe(expected);
     });
   });
+
+  it.each<[string, Record<string, string>, boolean]>([
+    [
+      'sqlite data + postgres main targeting bundled MAIN_DATABASE_HOST=postgres',
+      {
+        DATABASE_TYPE: 'sqlite',
+        MAIN_DATABASE_TYPE: 'postgres',
+        MAIN_DATABASE_HOST: 'postgres',
+        POSTGRES_BUILTIN: 'true',
+      },
+      true,
+    ],
+    [
+      'sqlite data + postgres main targeting bundled MAIN_DATABASE_HOST=openwa-postgres',
+      {
+        DATABASE_TYPE: 'sqlite',
+        MAIN_DATABASE_TYPE: 'postgres',
+        MAIN_DATABASE_HOST: 'openwa-postgres',
+        POSTGRES_BUILTIN: 'true',
+      },
+      true,
+    ],
+    [
+      'sqlite data + postgres main inheriting bundled DATABASE_HOST=postgres',
+      {
+        DATABASE_TYPE: 'sqlite',
+        MAIN_DATABASE_TYPE: 'postgres',
+        DATABASE_HOST: 'postgres',
+        POSTGRES_BUILTIN: 'true',
+      },
+      true,
+    ],
+    [
+      'sqlite data + postgres main with unset hosts',
+      {
+        DATABASE_TYPE: 'sqlite',
+        MAIN_DATABASE_TYPE: 'postgres',
+        POSTGRES_BUILTIN: 'true',
+      },
+      true,
+    ],
+    [
+      'external postgres data + bundled postgres main',
+      {
+        DATABASE_TYPE: 'postgres',
+        DATABASE_HOST: 'external-pg.internal',
+        MAIN_DATABASE_TYPE: 'postgres',
+        MAIN_DATABASE_HOST: 'postgres',
+        POSTGRES_BUILTIN: 'true',
+      },
+      true,
+    ],
+    [
+      'sqlite data + postgres main targeting external host',
+      {
+        DATABASE_TYPE: 'sqlite',
+        MAIN_DATABASE_TYPE: 'postgres',
+        MAIN_DATABASE_HOST: 'external-pg.internal',
+        POSTGRES_BUILTIN: 'true',
+      },
+      false,
+    ],
+    [
+      'sqlite data + postgres main with POSTGRES_BUILTIN=false',
+      {
+        DATABASE_TYPE: 'sqlite',
+        MAIN_DATABASE_TYPE: 'postgres',
+        MAIN_DATABASE_HOST: 'postgres',
+        POSTGRES_BUILTIN: 'false',
+      },
+      false,
+    ],
+  ])('bootstrapOrchestration matches prestartBuiltinDatabase for %s', async (_label, env, expected) => {
+    Object.assign(process.env, env);
+    if (env.DATABASE_HOST === 'external-pg.internal') {
+      recordPinnedEnvKeys({ DATABASE_HOST: env.DATABASE_HOST });
+    }
+    const docker = happyDocker();
+    DockerMock.mockImplementation(() => docker);
+    await new DockerService().onModuleInit();
+
+    const names = docker.createContainer.mock.calls.map(([spec]) => (spec as { name: string }).name);
+    expect(builtinPostgresNeeded(env)).toBe(expected);
+    expect(names.includes('openwa-postgres')).toBe(expected);
+  });
+});
+
+describe('DockerService.getContainerSpec (postgres split-DB password)', () => {
+  const ENV_KEYS = [
+    'DATABASE_TYPE',
+    'DATABASE_HOST',
+    'DATABASE_PASSWORD',
+    'MAIN_DATABASE_TYPE',
+    'MAIN_DATABASE_HOST',
+    'MAIN_DATABASE_PASSWORD',
+  ];
+  let savedEnv: Record<string, string | undefined> = {};
+
+  const getPostgresEnv = (): string[] => {
+    const service = new DockerService();
+    const spec = (
+      service as unknown as { getContainerSpec(profile: string): { env?: string[] } | null }
+    ).getContainerSpec('postgres');
+    return spec?.env ?? [];
+  };
+
+  beforeEach(() => {
+    savedEnv = {};
+    for (const k of ENV_KEYS) {
+      savedEnv[k] = process.env[k];
+      delete process.env[k];
+    }
+    recordPinnedEnvKeys({});
+  });
+
+  afterEach(() => {
+    for (const k of ENV_KEYS) {
+      if (savedEnv[k] === undefined) delete process.env[k];
+      else process.env[k] = savedEnv[k];
+    }
+    recordPinnedEnvKeys({});
+  });
+
+  it('uses MAIN_DATABASE_PASSWORD in sqlite-data + bundled-postgres-main mode', () => {
+    process.env.DATABASE_TYPE = 'sqlite';
+    process.env.MAIN_DATABASE_TYPE = 'postgres';
+    process.env.MAIN_DATABASE_HOST = 'postgres';
+    process.env.MAIN_DATABASE_PASSWORD = 'main-only-secret';
+
+    expect(getPostgresEnv()).toEqual([
+      'POSTGRES_USER=openwa',
+      'POSTGRES_PASSWORD=main-only-secret',
+      'POSTGRES_DB=openwa',
+    ]);
+  });
+
+  it('uses MAIN_DATABASE_PASSWORD when sqlite-data + postgres-main leaves hosts unset', () => {
+    process.env.DATABASE_TYPE = 'sqlite';
+    process.env.MAIN_DATABASE_TYPE = 'postgres';
+    process.env.MAIN_DATABASE_PASSWORD = 'unset-host-main-secret';
+
+    expect(getPostgresEnv()).toEqual([
+      'POSTGRES_USER=openwa',
+      'POSTGRES_PASSWORD=unset-host-main-secret',
+      'POSTGRES_DB=openwa',
+    ]);
+  });
+
+  it('uses MAIN_DATABASE_PASSWORD in external-postgres-data + bundled-postgres-main mode without leaking external DATABASE_PASSWORD', () => {
+    process.env.DATABASE_TYPE = 'postgres';
+    process.env.DATABASE_HOST = 'external-pg.internal';
+    process.env.DATABASE_PASSWORD = 'external-data-secret';
+    process.env.MAIN_DATABASE_TYPE = 'postgres';
+    process.env.MAIN_DATABASE_HOST = 'openwa-postgres';
+    process.env.MAIN_DATABASE_PASSWORD = 'bundled-main-secret';
+
+    expect(getPostgresEnv()).toEqual([
+      'POSTGRES_USER=openwa',
+      'POSTGRES_PASSWORD=bundled-main-secret',
+      'POSTGRES_DB=openwa',
+    ]);
+  });
+
+  it('falls back to DATABASE_PASSWORD then openwa in split-DB bundled-main mode when MAIN_DATABASE_PASSWORD is unset', () => {
+    process.env.DATABASE_TYPE = 'sqlite';
+    process.env.MAIN_DATABASE_TYPE = 'postgres';
+    process.env.MAIN_DATABASE_HOST = 'postgres';
+    process.env.DATABASE_PASSWORD = 'shared-fallback-secret';
+
+    expect(getPostgresEnv()).toEqual([
+      'POSTGRES_USER=openwa',
+      'POSTGRES_PASSWORD=shared-fallback-secret',
+      'POSTGRES_DB=openwa',
+    ]);
+
+    delete process.env.DATABASE_PASSWORD;
+    expect(getPostgresEnv()).toEqual(['POSTGRES_USER=openwa', 'POSTGRES_PASSWORD=openwa', 'POSTGRES_DB=openwa']);
+  });
+
+  it('falls back to DATABASE_PASSWORD when MAIN_DATABASE_PASSWORD is whitespace-only in split-DB bundled-main mode', () => {
+    process.env.DATABASE_TYPE = 'sqlite';
+    process.env.MAIN_DATABASE_TYPE = 'postgres';
+    process.env.MAIN_DATABASE_HOST = 'postgres';
+    process.env.MAIN_DATABASE_PASSWORD = '   ';
+    process.env.DATABASE_PASSWORD = 'shared-fallback-secret';
+
+    expect(getPostgresEnv()).toEqual([
+      'POSTGRES_USER=openwa',
+      'POSTGRES_PASSWORD=shared-fallback-secret',
+      'POSTGRES_DB=openwa',
+    ]);
+  });
+
+  it('keeps DATABASE_PASSWORD when data uses bundled postgres even if MAIN_DATABASE_PASSWORD is set', () => {
+    process.env.DATABASE_TYPE = 'postgres';
+    process.env.DATABASE_HOST = 'postgres';
+    process.env.DATABASE_PASSWORD = 'bundled-data-secret';
+    process.env.MAIN_DATABASE_TYPE = 'postgres';
+    process.env.MAIN_DATABASE_HOST = 'postgres';
+    process.env.MAIN_DATABASE_PASSWORD = 'different-main-secret';
+
+    expect(getPostgresEnv()).toEqual([
+      'POSTGRES_USER=openwa',
+      'POSTGRES_PASSWORD=bundled-data-secret',
+      'POSTGRES_DB=openwa',
+    ]);
+  });
+});
+
+describe('dialsBundledService and datastoreInUse (split-DB postgres main)', () => {
+  it('treats sqlite data + MAIN_DATABASE_TYPE=postgres on bundled host as using and dialing postgres', () => {
+    const env: Record<string, string | undefined> = {
+      DATABASE_TYPE: 'sqlite',
+      MAIN_DATABASE_TYPE: 'postgres',
+      MAIN_DATABASE_HOST: 'postgres',
+    };
+    const read = (k: string) => env[k];
+    expect(datastoreInUse('postgres', read)).toBe(true);
+    expect(dialsBundledService('postgres', read)).toBe(true);
+  });
+
+  it('inherits DATABASE_HOST when MAIN_DATABASE_TYPE=postgres leaves MAIN_DATABASE_HOST blank', () => {
+    const env: Record<string, string | undefined> = {
+      DATABASE_TYPE: 'sqlite',
+      DATABASE_HOST: 'openwa-postgres',
+      MAIN_DATABASE_TYPE: 'postgres',
+    };
+    expect(dialsBundledService('postgres', k => env[k])).toBe(true);
+  });
+
+  it('returns false when both data and main point at external postgres hosts', () => {
+    const env: Record<string, string | undefined> = {
+      DATABASE_TYPE: 'postgres',
+      DATABASE_HOST: 'rds-data.internal',
+      MAIN_DATABASE_TYPE: 'postgres',
+      MAIN_DATABASE_HOST: 'rds-main.internal',
+    };
+    expect(datastoreInUse('postgres', k => env[k])).toBe(true);
+    expect(dialsBundledService('postgres', k => env[k])).toBe(false);
+  });
+
+  it('returns true when external postgres data runs beside bundled postgres main', () => {
+    const env: Record<string, string | undefined> = {
+      DATABASE_TYPE: 'postgres',
+      DATABASE_HOST: 'rds-data.internal',
+      MAIN_DATABASE_TYPE: 'postgres',
+      MAIN_DATABASE_HOST: 'postgres',
+    };
+    expect(dialsBundledService('postgres', k => env[k])).toBe(true);
+  });
 });
 
 describe('prestartBuiltinDatabase', () => {
   const builtin = { DATABASE_TYPE: 'postgres', POSTGRES_BUILTIN: 'true' };
+  const origDockerHost = process.env.DOCKER_HOST;
 
-  afterEach(() => DockerMock.mockReset());
+  beforeEach(() => {
+    process.env.DOCKER_HOST = 'tcp://docker-proxy:2375';
+  });
+
+  afterEach(() => {
+    if (origDockerHost === undefined) delete process.env.DOCKER_HOST;
+    else process.env.DOCKER_HOST = origDockerHost;
+    DockerMock.mockReset();
+  });
 
   it('starts a stopped built-in postgres container through a real DockerService', async () => {
     const container = {
@@ -377,10 +700,90 @@ describe('prestartBuiltinDatabase', () => {
     ['an sqlite deployment', { DATABASE_TYPE: 'sqlite', POSTGRES_BUILTIN: 'true' }],
     ['an external postgres', { DATABASE_TYPE: 'postgres', POSTGRES_BUILTIN: 'false' }],
     ['no built-in flag', { DATABASE_TYPE: 'postgres' }],
+    [
+      'sqlite data + postgres main targeting an external host',
+      {
+        DATABASE_TYPE: 'sqlite',
+        MAIN_DATABASE_TYPE: 'postgres',
+        MAIN_DATABASE_HOST: 'external-pg.internal',
+        POSTGRES_BUILTIN: 'true',
+      },
+    ],
+    [
+      'sqlite data + postgres main without built-in flag',
+      {
+        DATABASE_TYPE: 'sqlite',
+        MAIN_DATABASE_TYPE: 'postgres',
+        MAIN_DATABASE_HOST: 'postgres',
+        POSTGRES_BUILTIN: 'false',
+      },
+    ],
   ])('does nothing for %s', async (_label, env) => {
     const service = { startBuiltinDatabase: jest.fn().mockResolvedValue(undefined) };
     await prestartBuiltinDatabase(env, service);
     expect(service.startBuiltinDatabase).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      'sqlite data + postgres main targeting bundled MAIN_DATABASE_HOST=postgres',
+      {
+        DATABASE_TYPE: 'sqlite',
+        MAIN_DATABASE_TYPE: 'postgres',
+        MAIN_DATABASE_HOST: 'postgres',
+        POSTGRES_BUILTIN: 'true',
+      },
+    ],
+    [
+      'sqlite data + postgres main targeting bundled MAIN_DATABASE_HOST=openwa-postgres',
+      {
+        DATABASE_TYPE: 'sqlite',
+        MAIN_DATABASE_TYPE: 'postgres',
+        MAIN_DATABASE_HOST: 'openwa-postgres',
+        POSTGRES_BUILTIN: 'true',
+      },
+    ],
+    [
+      'sqlite data + postgres main inheriting bundled DATABASE_HOST=postgres',
+      {
+        DATABASE_TYPE: 'sqlite',
+        MAIN_DATABASE_TYPE: 'postgres',
+        DATABASE_HOST: 'postgres',
+        POSTGRES_BUILTIN: 'true',
+      },
+    ],
+    [
+      'sqlite data + postgres main with unset hosts',
+      {
+        DATABASE_TYPE: 'sqlite',
+        MAIN_DATABASE_TYPE: 'postgres',
+        POSTGRES_BUILTIN: 'true',
+      },
+    ],
+  ])('starts built-in postgres for %s', async (_label, env) => {
+    const service = { startBuiltinDatabase: jest.fn().mockResolvedValue(undefined) };
+    await prestartBuiltinDatabase(env, service);
+    expect(service.startBuiltinDatabase).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts built-in postgres when DATABASE_HOST is pinned externally but MAIN_DATABASE_HOST targets bundled postgres', async () => {
+    recordPinnedEnvKeys({ DATABASE_HOST: 'external-pg.internal' });
+    const service = { startBuiltinDatabase: jest.fn().mockResolvedValue(undefined) };
+    try {
+      await prestartBuiltinDatabase(
+        {
+          DATABASE_TYPE: 'postgres',
+          DATABASE_HOST: 'external-pg.internal',
+          MAIN_DATABASE_TYPE: 'postgres',
+          MAIN_DATABASE_HOST: 'postgres',
+          POSTGRES_BUILTIN: 'true',
+        },
+        service,
+      );
+    } finally {
+      recordPinnedEnvKeys({});
+    }
+    expect(service.startBuiltinDatabase).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -422,19 +825,31 @@ describe('prestartBuiltinDatabase', () => {
 
 describe('DockerService.isDockerAvailable', () => {
   const originalDockerHost = process.env.DOCKER_HOST;
+  const originalAllowLocal = process.env.DOCKER_ALLOW_LOCAL_SOCKET;
 
   afterEach(() => {
     if (originalDockerHost === undefined) delete process.env.DOCKER_HOST;
     else process.env.DOCKER_HOST = originalDockerHost;
+    if (originalAllowLocal === undefined) delete process.env.DOCKER_ALLOW_LOCAL_SOCKET;
+    else process.env.DOCKER_ALLOW_LOCAL_SOCKET = originalAllowLocal;
     DockerMock.mockReset();
   });
 
   it('returns the live availability flag', () => {
     delete process.env.DOCKER_HOST; // no re-probe: the flag is reported as-is
+    delete process.env.DOCKER_ALLOW_LOCAL_SOCKET;
     const service = new DockerService();
     expect(service.isDockerAvailable()).toBe(false);
     Object.assign(service as unknown as Record<string, unknown>, { isAvailable: true });
     expect(service.isDockerAvailable()).toBe(true);
+  });
+
+  it('does not trigger background re-probes for unix:// DOCKER_HOST when local socket access is disabled', () => {
+    process.env.DOCKER_HOST = 'unix:///var/run/docker.sock';
+    delete process.env.DOCKER_ALLOW_LOCAL_SOCKET;
+    const service = new DockerService();
+    expect(service.isDockerAvailable()).toBe(false);
+    expect(DockerMock).not.toHaveBeenCalled();
   });
 
   it('re-probes once in the background when DOCKER_HOST is set and the first probe failed', async () => {
@@ -600,7 +1015,7 @@ describe('DockerService.createService', () => {
 
     expect(docker.createVolume).toHaveBeenCalledWith({ Name: 'openwa_redis-data' });
     expect(docker.createContainer).toHaveBeenCalledWith(
-      expect.objectContaining({ name: 'openwa-redis', Image: 'redis:7-alpine' }),
+      expect.objectContaining({ name: 'openwa-redis', Image: pinOf(service, 'redis') }),
     );
     expect(start).toHaveBeenCalledTimes(1);
   });
@@ -633,7 +1048,7 @@ describe('DockerService.createService', () => {
 
     await expect(service.createService('redis')).resolves.toBe(true);
 
-    expect(getImage).toHaveBeenCalledWith('redis:7-alpine');
+    expect(getImage).toHaveBeenCalledWith(pinOf(service, 'redis'));
     expect(docker.pull).not.toHaveBeenCalled();
     expect(start).toHaveBeenCalledTimes(1);
   });
@@ -652,7 +1067,7 @@ describe('DockerService.createService', () => {
 
     await expect(service.createService('redis')).resolves.toBe(true);
     expect(pull).toHaveBeenCalledTimes(1);
-    expect(pull).toHaveBeenCalledWith('redis:7-alpine', expect.any(Function));
+    expect(pull).toHaveBeenCalledWith(pinOf(service, 'redis'), expect.any(Function));
   });
 });
 
@@ -722,8 +1137,6 @@ describe('DockerService.startService', () => {
 
 describe('DockerService image drift warning', () => {
   const OLD_IMAGE = 'minio/minio:RELEASE.2024-01-01T00-00-00Z';
-  const pinOf = (service: DockerService, profile: string): string =>
-    (service as unknown as { getContainerSpec(p: string): { image: string } }).getContainerSpec(profile).image;
   const retained = (running: boolean, image?: string) => ({
     inspect: jest.fn().mockResolvedValue({
       Name: '/openwa-minio',
@@ -740,6 +1153,39 @@ describe('DockerService image drift warning', () => {
     warn.mockImplementation(() => undefined);
     return { service, warn };
   };
+
+  // The bundled Redis got its memory ceiling in its command, so a retained container goes without it.
+  it('warns when a retained container runs another command than this release gives it', async () => {
+    const OLD_CMD = [
+      'sh',
+      '-c',
+      'exec docker-entrypoint.sh redis-server --appendonly yes --maxmemory-policy noeviction',
+    ];
+    const redisPin = pinOf(new DockerService(), 'redis');
+    const retainedRedis = (cmd: string[]) => ({
+      inspect: jest.fn().mockResolvedValue({
+        Name: '/openwa-redis',
+        State: { Running: true },
+        Config: { Image: redisPin, Cmd: cmd },
+      }),
+      start: jest.fn().mockResolvedValue(undefined),
+    });
+    const { service, warn } = setup(retainedRedis(OLD_CMD));
+
+    await expect(service.startService('cache')).resolves.toBe(true);
+
+    expect(warn).toHaveBeenCalledTimes(1);
+    const message = String((warn.mock.calls[0] as unknown[])[0]);
+    expect(message).toContain('openwa-redis');
+    expect(message).toContain('docker rm -f openwa-redis');
+    expect(message).not.toContain('redis-server');
+
+    const spec = (service as unknown as { getContainerSpec(p: string): { cmd: string[] } }).getContainerSpec('redis');
+    warn.mockClear();
+    jest.spyOn(service, 'getContainerByService').mockResolvedValue(retainedRedis(spec.cmd) as never);
+    await expect(service.startService('cache')).resolves.toBe(true);
+    expect(warn).not.toHaveBeenCalled();
+  });
 
   it('warns when a stopped retained container runs an older image, and still starts it', async () => {
     const container = retained(false, OLD_IMAGE);
@@ -794,6 +1240,56 @@ describe('DockerService image drift warning', () => {
     const bare = setup(retained(false));
     await expect(bare.service.startService('storage')).resolves.toBe(true);
     expect(bare.warn).not.toHaveBeenCalled();
+  });
+
+  // A container Docker Compose created belongs to the compose file: `docker rm -f` plus an OpenWA restart would recreate
+  // it outside Compose, under the container_name the next `docker compose up` needs, and its command is the file's.
+  describe('for a container Docker Compose created', () => {
+    const composed = (name: string, config: Record<string, unknown>, service: string) => ({
+      inspect: jest.fn().mockResolvedValue({
+        Name: `/${name}`,
+        State: { Running: true },
+        Config: {
+          ...config,
+          Labels: {
+            'com.docker.compose.project': 'openwa',
+            'com.docker.compose.service': service,
+            'com.openwa.builtin': 'true',
+          },
+        },
+      }),
+      start: jest.fn().mockResolvedValue(undefined),
+    });
+
+    it('compares no command, which the compose file sets', async () => {
+      const probe = setup(null);
+      // The memory ceiling raised next to a raised mem_limit, as the compose file invites.
+      const raised = [
+        'sh',
+        '-c',
+        'exec docker-entrypoint.sh redis-server --appendonly yes --maxmemory 768mb --maxmemory-policy noeviction',
+      ];
+      const { service, warn } = setup(
+        composed('openwa-redis', { Image: pinOf(probe.service, 'redis'), Cmd: raised }, 'redis'),
+      );
+
+      await expect(service.startService('cache')).resolves.toBe(true);
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    it("gives Compose's way out for an image that differs from the pin", async () => {
+      const { service, warn } = setup(composed('openwa-minio', { Image: OLD_IMAGE }, 'minio'));
+
+      await expect(service.startService('storage')).resolves.toBe(true);
+      expect(warn).toHaveBeenCalledTimes(1);
+      const message = String((warn.mock.calls[0] as unknown[])[0]);
+      expect(message).toContain(OLD_IMAGE);
+      expect(message).toContain(pinOf(service, 'minio'));
+      expect(message).toContain('docker-compose.yml');
+      expect(message).toContain('docker compose up -d --force-recreate minio');
+      expect(message).not.toContain('docker rm -f');
+      expect(message).not.toContain('restart OpenWA');
+    });
   });
 
   it('warns on the createService name-fallback branch too', async () => {
@@ -917,6 +1413,7 @@ describe('DockerService.orchestrateProfiles', () => {
 describe('DockerService availability recovery', () => {
   const keys = [
     'DOCKER_HOST',
+    'DOCKER_ALLOW_LOCAL_SOCKET',
     'DATABASE_TYPE',
     'STORAGE_TYPE',
     'REDIS_ENABLED',
@@ -1019,6 +1516,7 @@ describe('DockerService availability recovery', () => {
 
   it('recovers a previously reachable local socket after its inventory fails', async () => {
     delete process.env.DOCKER_HOST;
+    process.env.DOCKER_ALLOW_LOCAL_SOCKET = 'true';
     process.env.POSTGRES_BUILTIN = 'false';
     process.env.REDIS_BUILTIN = 'false';
     process.env.MINIO_BUILTIN = 'false';
@@ -1062,7 +1560,11 @@ describe('DockerService image inspection failures', () => {
     );
     const modem = { Promise, dial };
     const pull = jest.fn();
-    const service = serviceFor({ modem, getImage: () => new RealDocker.Image(modem, 'redis:7-alpine'), pull });
+    const service = serviceFor({
+      modem,
+      getImage: () => new RealDocker.Image(modem, pinOf(new DockerService(), 'redis')),
+      pull,
+    });
     jest.useFakeTimers();
     const result = service.createService('redis');
     await jest.advanceTimersByTimeAsync(80);
@@ -1158,4 +1660,169 @@ describe('DockerService existing container inspection deadlines', () => {
       await expect(work).resolves.toBe(false);
     },
   );
+});
+
+describe('DockerService service-label lookup and call timeouts', () => {
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  it('createService(postgres) finds an existing container labeled com.openwa.service=database', async () => {
+    const start = jest.fn().mockResolvedValue(undefined);
+    const getContainer = jest.fn().mockReturnValue({
+      inspect: jest.fn().mockResolvedValue({ State: { Running: false } }),
+      start,
+    });
+    const listContainers = jest.fn().mockResolvedValue([{ Id: 'pg-custom-1', Names: ['/custom-pg-name'] }]);
+    const service = new DockerService();
+    Object.assign(service as unknown as Record<string, unknown>, {
+      docker: { listContainers, getContainer },
+      isAvailable: true,
+    });
+
+    await expect(service.createService('postgres')).resolves.toBe(true);
+    expect(listContainers).toHaveBeenCalledWith({
+      all: true,
+      filters: { label: ['com.openwa.service=database'] },
+      abortSignal: expect.any(AbortSignal) as unknown,
+    });
+    expect(getContainer).toHaveBeenCalledWith('pg-custom-1');
+    expect(start).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds stalled pull, createVolume, createContainer, start, and stop calls cleanly', async () => {
+    jest.useFakeTimers();
+
+    const makeHung = () => new Promise<never>(() => undefined);
+
+    // 1. Stalled pull
+    {
+      const service = new DockerService();
+      service.callTimeoutMs = 30;
+      (service as unknown as { pullTimeoutMs?: number }).pullTimeoutMs = 50;
+      Object.assign(service as unknown as Record<string, unknown>, {
+        docker: {
+          modem: { followProgress: jest.fn() },
+          getImage: () => ({
+            inspect: jest.fn().mockRejectedValue(Object.assign(new Error('404'), { statusCode: 404 })),
+          }),
+          pull: (_img: string, cb: (err: Error | null, stream: unknown) => void) => cb(null, { destroy: jest.fn() }),
+        },
+        isAvailable: true,
+      });
+      jest.spyOn(service, 'getContainerByService').mockResolvedValue(null);
+      const p = service.createService('redis');
+      await jest.advanceTimersByTimeAsync(60);
+      await expect(p).resolves.toBe(false);
+    }
+
+    // 2. Stalled createVolume times out cleanly and proceeds to createContainer + start
+    {
+      const service = new DockerService();
+      service.callTimeoutMs = 30;
+      const start = jest.fn().mockResolvedValue(undefined);
+      const createContainer = jest.fn().mockResolvedValue({ start });
+      Object.assign(service as unknown as Record<string, unknown>, {
+        docker: {
+          modem: {},
+          getImage: () => ({ inspect: jest.fn().mockResolvedValue({ Id: 'sha256:abc' }) }),
+          createVolume: jest.fn().mockImplementation(makeHung),
+          createContainer,
+        },
+        isAvailable: true,
+      });
+      jest.spyOn(service, 'getContainerByService').mockResolvedValue(null);
+      const p = service.createService('redis');
+      await jest.advanceTimersByTimeAsync(40);
+      await expect(p).resolves.toBe(true);
+      expect(createContainer).toHaveBeenCalledTimes(1);
+      expect(start).toHaveBeenCalledTimes(1);
+    }
+
+    // 3. Stalled createContainer
+    {
+      const service = new DockerService();
+      service.callTimeoutMs = 30;
+      Object.assign(service as unknown as Record<string, unknown>, {
+        docker: {
+          modem: {},
+          getImage: () => ({ inspect: jest.fn().mockResolvedValue({ Id: 'sha256:abc' }) }),
+          createVolume: jest.fn().mockResolvedValue({}),
+          createContainer: jest.fn().mockImplementation(makeHung),
+        },
+        isAvailable: true,
+      });
+      jest.spyOn(service, 'getContainerByService').mockResolvedValue(null);
+      const p = service.createService('redis');
+      await jest.advanceTimersByTimeAsync(40);
+      await expect(p).resolves.toBe(false);
+    }
+
+    // 4. Stalled container.start()
+    {
+      const service = new DockerService();
+      service.callTimeoutMs = 30;
+      const container = { inspect: jest.fn().mockResolvedValue({ State: { Running: false } }), start: makeHung };
+      Object.assign(service as unknown as Record<string, unknown>, { docker: {}, isAvailable: true });
+      jest.spyOn(service, 'getContainerByService').mockResolvedValue(container as never);
+      const p = service.createService('redis');
+      await jest.advanceTimersByTimeAsync(40);
+      await expect(p).resolves.toBe(false);
+    }
+
+    // 5. Stalled container.stop()
+    {
+      const service = new DockerService();
+      service.callTimeoutMs = 30;
+      (service as unknown as { stopTimeoutMs?: number }).stopTimeoutMs = 45;
+      const container = { inspect: jest.fn().mockResolvedValue({ State: { Running: true } }), stop: makeHung };
+      Object.assign(service as unknown as Record<string, unknown>, { docker: {}, isAvailable: true });
+      jest
+        .spyOn(service as unknown as { findContainerByService: () => unknown }, 'findContainerByService')
+        .mockResolvedValue(container as never);
+      const p = service.stopService('cache');
+      await jest.advanceTimersByTimeAsync(50);
+      await expect(p).resolves.toBe(false);
+    }
+  });
+
+  it('ignores whitespace-only canonical S3 keys in getContainerSpec("minio") and falls back to legacy keys or defaults', () => {
+    const keys = ['S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY', 'S3_ACCESS_KEY', 'S3_SECRET_KEY'] as const;
+    const saved = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+    try {
+      process.env.S3_ACCESS_KEY_ID = '   ';
+      process.env.S3_SECRET_ACCESS_KEY = '\t  ';
+      process.env.S3_ACCESS_KEY = 'legacy-user';
+      process.env.S3_SECRET_KEY = 'legacy-pass';
+      recordPinnedEnvKeys({
+        S3_ACCESS_KEY_ID: '   ',
+        S3_SECRET_ACCESS_KEY: '\t  ',
+        S3_ACCESS_KEY: 'legacy-user',
+        S3_SECRET_KEY: 'legacy-pass',
+      });
+      const service = new DockerService();
+      const getSpec = (profile: string): { env?: string[] } | null =>
+        (service as unknown as { getContainerSpec(p: string): { env?: string[] } | null }).getContainerSpec(profile);
+      const specWithLegacy = getSpec('minio');
+      expect(specWithLegacy?.env).toEqual(['MINIO_ROOT_USER=legacy-user', 'MINIO_ROOT_PASSWORD=legacy-pass']);
+
+      process.env.S3_ACCESS_KEY = '  ';
+      process.env.S3_SECRET_KEY = '  ';
+      recordPinnedEnvKeys({
+        S3_ACCESS_KEY_ID: '   ',
+        S3_SECRET_ACCESS_KEY: '\t  ',
+        S3_ACCESS_KEY: '  ',
+        S3_SECRET_KEY: '  ',
+      });
+      const specWithDefault = getSpec('minio');
+      expect(specWithDefault?.env).toEqual(['MINIO_ROOT_USER=minioadmin', 'MINIO_ROOT_PASSWORD=minioadmin']);
+    } finally {
+      for (const key of keys) {
+        if (saved[key] === undefined) delete process.env[key];
+        else process.env[key] = saved[key];
+      }
+      recordPinnedEnvKeys({});
+    }
+  });
 });

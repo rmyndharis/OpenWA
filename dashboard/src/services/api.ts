@@ -2,7 +2,14 @@
 // Centralized API client with TypeScript types
 
 import { warnIfInsecureHttpUrl } from '../utils/urlSecurity';
-import { isKeyUnusable } from '../utils/authLifecycle';
+import {
+  broadcastAuthEvent,
+  clearSessionMetadata,
+  DASHBOARD_CSRF_HEADER,
+  DASHBOARD_CSRF_HEADER_VALUE,
+  getActiveApiKeyId,
+  isKeyUnusable,
+} from '../utils/authLifecycle';
 import { fetchAllPages } from '../utils/fetchAllPages';
 
 // Resolve the API base URL. By default this is the same-origin relative path '/api',
@@ -25,7 +32,7 @@ if (API_ORIGIN) warnIfInsecureHttpUrl(API_ORIGIN, 'VITE_API_URL');
 // =============================================================================
 
 /**
- * The three tunable keys, as the gateway resolves them — not the raw stored column, which the API
+ * The four tunable keys, as the gateway resolves them — not the raw stored column, which the API
  * never returns. `maxReconnectAttempts` is null when reconnects are unlimited, which is the default
  * and which no number in the accepted 0-20 range can express.
  */
@@ -33,6 +40,7 @@ export interface SessionConfig {
   autoRejectCalls: boolean;
   maxReconnectAttempts: number | null;
   reconnectBaseDelay: number;
+  linkPreview: boolean | null;
 }
 
 export type SessionProxyType = 'http' | 'https' | 'socks4' | 'socks5';
@@ -112,10 +120,12 @@ export interface ChatPresence {
  *
  * `reachout_timelock` leaves the session connected and existing chats working — only starting new
  * conversations is blocked — which is why it can appear on a perfectly `ready` session. `tos_block`
- * and `proxy_block` refuse the connection itself and so cannot.
+ * and `proxy_block` refuse the connection itself and so cannot. `passkey_required` is WhatsApp asking
+ * for a passkey before it completes a link, which the Baileys engine cannot answer; the session stays
+ * at its QR, so it appears on a session that is not yet linked and never on a `ready` one.
  */
 export interface AccountRestriction {
-  kind: 'reachout_timelock' | 'tos_block' | 'proxy_block';
+  kind: 'reachout_timelock' | 'tos_block' | 'proxy_block' | 'passkey_required';
   /** The engine's own token for the cause, verbatim (`TOS_BLOCK`, `BIZ_QUALITY`, …). */
   code: string;
   /** ISO timestamp when enforcement ends, when WhatsApp states one. */
@@ -128,7 +138,7 @@ export interface SessionStats {
   ready: number;
   disconnected: number;
   byStatus: Record<string, number>;
-  memoryUsage: { heapUsed: number; heapTotal: number; rss: number };
+  memoryUsage?: { heapUsed: number; heapTotal: number; rss: number };
 }
 
 export type WebhookFilterOperator = 'is' | 'isNot' | 'contains' | 'equals';
@@ -196,6 +206,59 @@ export interface TemplatePayload {
   footer?: string | null;
 }
 
+/** The capability vocabulary a key may be BLOCKED from; an empty list blocks nothing. */
+export const API_KEY_CAPABILITIES = [
+  'messages:read',
+  'messages:send',
+  'messages:edit',
+  'messages:delete',
+  'messages:moderate',
+  'chats:read',
+  'chats:manage',
+  'contacts:read',
+  'contacts:write',
+  'groups:read',
+  'groups:manage',
+  'groups:invite',
+  'sessions:read',
+  'sessions:create',
+  'sessions:lifecycle',
+  'sessions:pair',
+  'sessions:config',
+  'sessions:proxy',
+  'labels:read',
+  'labels:write',
+  'profile:write',
+  'catalog:read',
+  'catalog:send',
+  'templates:read',
+  'templates:write',
+  'webhooks:read',
+  'webhooks:write',
+  'automation:read',
+  'automation:write',
+  'channels:read',
+  'channels:write',
+  'status:read',
+  'status:send',
+  'status:delete',
+  'media:convert',
+  'calls:manage',
+  'search:read',
+  'events:read',
+  'audit:read',
+  'stats:read',
+  'settings:read',
+  'infra:read',
+  'infra:write',
+  'plugins:read',
+  'plugins:write',
+  'integrations:manage',
+  'apikeys:manage',
+] as const;
+
+export type ApiKeyCapability = (typeof API_KEY_CAPABILITIES)[number];
+
 export interface ApiKey {
   id: string;
   name: string;
@@ -204,6 +267,7 @@ export interface ApiKey {
   allowedIps?: string[];
   allowedSessions?: string[];
   allowedChats?: string[];
+  deniedPermissions?: ApiKeyCapability[];
   isActive: boolean;
   expiresAt?: string;
   lastUsedAt?: string;
@@ -250,6 +314,8 @@ export const CHAT_KINDS: readonly ChatKind[] = ['individual', 'group', 'channel'
 export interface Chat {
   id: string;
   name: string;
+  /** Baileys only: phone digits when the chat is held under a privacy id and the session can map it. */
+  phone?: string;
   isGroup: boolean;
   kind: ChatKind;
   unreadCount: number;
@@ -339,6 +405,30 @@ export interface ChatMessage {
     call?: { video: boolean; missed: boolean };
     /** Business prompt choices (Baileys). Present on inbound prompts that offer buttons. */
     buttons?: Array<{ id: string; text: string }>;
+    /** The album a photo or video belongs to (Baileys); `index` only on an album this gateway sent. */
+    album?: { id: string; index?: number };
+    /** On an HD copy (Baileys): the id of the standard-quality message it copies. */
+    hdCopyOf?: string;
+    /** The Click-to-WhatsApp ad a message was sent from (Baileys), as its sender's client reported it. */
+    adReferral?: {
+      sourceType?: string;
+      sourceId?: string;
+      sourceUrl?: string;
+      sourceApp?: string;
+      title?: string;
+      body?: string;
+      mediaType?: 'image' | 'video';
+      thumbnailUrl?: string;
+      ctwaClid?: string;
+      greetingMessageBody?: string;
+      automatedGreetingMessageShown?: boolean;
+      showAdAttribution?: boolean;
+      conversionSource?: string;
+      entryPointConversionSource?: string;
+      entryPointConversionApp?: string;
+      entryPointConversionExternalSource?: string;
+      entryPointConversionExternalMedium?: string;
+    };
   };
 }
 
@@ -813,25 +903,27 @@ export interface SearchResults {
 // stored it stays silent too rather than reloading the login form under the user. With another key
 // stored, the answer speaks for a key no longer in use and must not sign out the current one, so it
 // fails like any other error.
-async function handleErrorResponse<T>(response: Response, sentKey: string | null): Promise<T> {
+async function handleErrorResponse<T>(response: Response, sentActorId: string | null): Promise<T> {
   // On a non-JSON body (e.g. a reverse-proxy 502/503/504 HTML page) fall through to `HTTP <status>`
   // rather than statusText: the toast folds an exact `HTTP 502`/`HTTP 503` into its connection-lost
   // toast (a 504 keeps its own), and statusText is empty over HTTP/2 anyway.
   const error = await response.json().catch(() => ({}));
-  const storedKey = sessionStorage.getItem('openwa_api_key');
-  if (isKeyUnusable(response.status, error.message) && (storedKey === sentKey || storedKey === null)) {
-    sessionStorage.removeItem('openwa_api_key');
+  const storedActorId = getActiveApiKeyId();
+  if (isKeyUnusable(response.status, error.message) && (storedActorId === sentActorId || storedActorId === null)) {
+    clearSessionMetadata();
+    if (sentActorId !== null && storedActorId === sentActorId) {
+      broadcastAuthEvent({ type: 'logout' });
+    }
     if (typeof window !== 'undefined') {
-      if (sentKey !== null && storedKey === sentKey) window.location.assign('/');
+      if (sentActorId !== null && storedActorId === sentActorId) window.location.assign('/');
       return new Promise<T>(() => {});
     }
   }
   // Carry the HTTP status on the Error (message unchanged, so the toast de-dup still matches) so
   // callers can tell apart a permission 403 from a real server 5xx instead of guessing from text.
   // Carry the machine `code` too: the gateway's stable codes (SESSION_LOGOUT_INCOMPLETE,
-  // SESSION_NAME_TEARDOWN_PENDING, …) drive specific recovery UI, and a reverse-proxy 502 that
-  // never reached the gateway carries no code at all — that distinction is exactly what the unlink
-  // classifier keys on instead of fragile message heuristics.
+  // SESSION_NAME_TEARDOWN_PENDING, ...) drive specific recovery UI, and a reverse-proxy 502 that
+  // never reached the gateway carries no code at all.
   const err = new Error(error.message || `HTTP ${response.status}`) as Error & {
     status?: number;
     code?: string;
@@ -845,24 +937,106 @@ async function handleErrorResponse<T>(response: Response, sentKey: string | null
   throw err;
 }
 
-async function request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
-  const url = `${API_BASE_URL}${endpoint}`;
+export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+export const LONG_REQUEST_TIMEOUT_MS = 120_000;
+export const DATA_MIGRATION_TIMEOUT_MS = 300_000;
+// The hour the gateway gives an export (EXPORT_MAX_DURATION_MS). A restore answers once, when it has finished, and an
+// export's keepalive spaces can be held by a buffering proxy, so neither is given up on sooner.
+export const DATA_BACKUP_TIMEOUT_MS = 60 * 60_000;
 
-  // Get API key from sessionStorage for authentication
-  const apiKey = sessionStorage.getItem('openwa_api_key');
+/** What a request that got no answer in time is rejected with; the toast shows its own text for it. */
+export const REQUEST_TIMEOUT_MESSAGE = 'The gateway did not answer in time';
+
+// fetch(), given up once nothing has arrived for `timeoutMs`: no response yet, or no further piece of its body.
+// A response that keeps arriving is never cut, however long it takes. 0 means no bound.
+async function fetchWithin(
+  url: string,
+  init: RequestInit,
+  callerSignal: AbortSignal | null | undefined,
+  timeoutMs: number,
+): Promise<Response> {
+  if (!(timeoutMs > 0)) return fetch(url, { ...init, signal: callerSignal ?? undefined });
+  const quiet = new AbortController();
+  const timeout = new DOMException(REQUEST_TIMEOUT_MESSAGE, 'TimeoutError');
+  let timedOut = false;
+  // The timer runs only while this waits on the network, so none is left behind when the body ends.
+  const waitFor = async <T>(arrival: Promise<T>): Promise<T> => {
+    const timer = setTimeout(() => {
+      timedOut = true;
+      quiet.abort(timeout);
+    }, timeoutMs);
+    try {
+      return await arrival;
+    } catch (error) {
+      throw timedOut ? timeout : error;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  const leave = () => quiet.abort(callerSignal?.reason);
+  const settled = () => callerSignal?.removeEventListener('abort', leave);
+  if (callerSignal?.aborted) leave();
+  else callerSignal?.addEventListener('abort', leave, { once: true });
+  let response: Response;
+  try {
+    response = await waitFor(fetch(url, { ...init, signal: quiet.signal }));
+  } catch (error) {
+    settled();
+    throw error;
+  }
+  // Bodiless responses (204/205/304) have nothing left for the caller's abort to stop.
+  if (!response.body) {
+    if (response.status === 204 || response.status === 205 || response.status === 304) settled();
+    return response;
+  }
+  // Keep custom response readers intact when a caller/double overrides json/text/blob directly.
+  if (Object.hasOwn(response, 'json') || Object.hasOwn(response, 'text') || Object.hasOwn(response, 'blob')) {
+    return response;
+  }
+  const reader = response.body.getReader();
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await waitFor(reader.read());
+        if (done) {
+          settled();
+          controller.close();
+        } else controller.enqueue(value);
+      } catch (error) {
+        settled();
+        controller.error(error);
+      }
+    },
+    cancel: reason => {
+      settled();
+      return reader.cancel(reason);
+    },
+  });
+  return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+}
+
+async function request<T>(endpoint: string, options: RequestInit & { timeoutMs?: number } = {}): Promise<T> {
+  const url = `${API_BASE_URL}${endpoint}`;
+  const sentActorId = getActiveApiKeyId();
+  const { timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS, signal: callerSignal, ...fetchOptions } = options;
 
   // For FormData (file uploads) let the browser set multipart/form-data + boundary itself.
-  const isFormData = options.body instanceof FormData;
+  const isFormData = fetchOptions.body instanceof FormData;
   const headers: HeadersInit = {
     ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
-    ...(apiKey ? { 'X-API-Key': apiKey } : {}),
-    ...options.headers,
+    [DASHBOARD_CSRF_HEADER]: DASHBOARD_CSRF_HEADER_VALUE,
+    ...fetchOptions.headers,
   };
 
-  const response = await fetch(url, { ...options, headers });
+  const response = await fetchWithin(
+    url,
+    { ...fetchOptions, credentials: 'include', headers },
+    callerSignal,
+    timeoutMs,
+  );
 
   if (!response.ok) {
-    return handleErrorResponse<T>(response, apiKey);
+    return handleErrorResponse<T>(response, sentActorId);
   }
 
   if (response.status === 204) {
@@ -872,47 +1046,226 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
   return response.json();
 }
 
-/** Like {@link request} but returns the raw response text — e.g. a plugin's HTML config-UI bundle. */
-async function requestText(endpoint: string): Promise<string> {
-  const apiKey = sessionStorage.getItem('openwa_api_key');
-  const response = await fetch(`${API_BASE_URL}${endpoint}`, {
-    headers: { ...(apiKey ? { 'X-API-Key': apiKey } : {}) },
-  });
+/** Like {@link request} but returns the raw response text, e.g. a plugin's HTML config-UI bundle. */
+async function requestText(endpoint: string, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS): Promise<string> {
+  const sentActorId = getActiveApiKeyId();
+  const response = await fetchWithin(
+    `${API_BASE_URL}${endpoint}`,
+    {
+      credentials: 'include',
+      headers: { [DASHBOARD_CSRF_HEADER]: DASHBOARD_CSRF_HEADER_VALUE },
+    },
+    undefined,
+    timeoutMs,
+  );
 
   if (!response.ok) {
-    return handleErrorResponse<string>(response, apiKey);
+    return handleErrorResponse<string>(response, sentActorId);
   }
 
   return response.text();
 }
 
-/** Like {@link request} but returns a Blob — e.g. for status media downloads. */
-async function requestBlob(endpoint: string, signal?: AbortSignal): Promise<Blob> {
+/** Like {@link request} but returns a Blob, e.g. for status media downloads. */
+async function requestBlob(
+  endpoint: string,
+  callerSignal?: AbortSignal,
+  timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
+): Promise<Blob> {
   const url = `${API_BASE_URL}${endpoint}`;
-
-  // Get API key from sessionStorage for authentication
-  const apiKey = sessionStorage.getItem('openwa_api_key');
+  const sentActorId = getActiveApiKeyId();
 
   const headers: HeadersInit = {
-    ...(apiKey ? { 'X-API-Key': apiKey } : {}),
+    [DASHBOARD_CSRF_HEADER]: DASHBOARD_CSRF_HEADER_VALUE,
   };
 
-  const response = await fetch(url, { headers, signal });
+  const response = await fetchWithin(url, { credentials: 'include', headers }, callerSignal, timeoutMs);
 
   if (!response.ok) {
-    return handleErrorResponse<Blob>(response, apiKey);
+    return handleErrorResponse<Blob>(response, sentActorId);
   }
 
   return response.blob();
 }
 
+export const LOGOUT_TIMEOUT_MS = 5_000;
+const LOGOUT_RETRY_DELAY_MS = 150;
+
+export interface DeleteSessionResult {
+  ok: boolean;
+  status?: number;
+}
+
+function waitWithDeadline(promise: Promise<unknown>, timeoutMs: number): Promise<void> {
+  if (timeoutMs <= 0) return Promise.resolve();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    promise.then(
+      () => undefined,
+      () => undefined,
+    ),
+    new Promise<void>(resolve => {
+      timer = setTimeout(resolve, timeoutMs);
+    }),
+  ]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
+}
+
+function attemptDeleteSession(timeoutMs: number): Promise<DeleteSessionResult> {
+  const controller = new AbortController();
+  const req = fetch(`${API_BASE_URL}/auth/session`, {
+    method: 'DELETE',
+    credentials: 'include',
+    keepalive: true,
+    signal: controller.signal,
+    headers: {
+      [DASHBOARD_CSRF_HEADER]: DASHBOARD_CSRF_HEADER_VALUE,
+    },
+  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(
+      () => {
+        controller.abort();
+        reject(new DOMException('Sign-out timed out', 'TimeoutError'));
+      },
+      Math.max(0, timeoutMs),
+    );
+  });
+  return Promise.race([req, timeout])
+    .then(async (response): Promise<DeleteSessionResult> => {
+      // Only the gateway's own answer signs out: when reached, it answers 200 with { ok: true }.
+      // A proxy's status or page does not revoke the cookie.
+      const body: unknown = response.ok ? await response.json().catch(() => null) : null;
+      return { ok: (body as { ok?: unknown } | null)?.ok === true, status: response.status };
+    })
+    .catch((): DeleteSessionResult => ({ ok: false }))
+    .finally(() => {
+      if (timer !== undefined) clearTimeout(timer);
+    });
+}
+
+function isTransientDeleteFailure(result: DeleteSessionResult): boolean {
+  if (result.ok) return false;
+  return result.status === undefined || result.status >= 500 || result.status === 429 || result.status === 408;
+}
+
+let pendingLogout: Promise<void> = Promise.resolve();
+
+export const authApi = {
+  createSession: async (apiKey: string, options?: { logoutWaitMs?: number; timeoutMs?: number }) => {
+    // Wait for any in-flight logout DELETE (bounded so a hung network cannot block sign-in forever)
+    // so a slow Set-Cookie Max-Age=0 response cannot clear the freshly created session cookie on
+    // rapid logout-then-relogin.
+    await waitWithDeadline(pendingLogout, options?.logoutWaitMs ?? LOGOUT_TIMEOUT_MS);
+    return fetchWithin(
+      `${API_BASE_URL}/auth/session`,
+      {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-API-Key': apiKey,
+          [DASHBOARD_CSRF_HEADER]: DASHBOARD_CSRF_HEADER_VALUE,
+        },
+      },
+      undefined,
+      options?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
+    );
+  },
+  getSession: (options?: { timeoutMs?: number }) =>
+    fetchWithin(
+      `${API_BASE_URL}/auth/session`,
+      {
+        method: 'GET',
+        credentials: 'include',
+        headers: {
+          [DASHBOARD_CSRF_HEADER]: DASHBOARD_CSRF_HEADER_VALUE,
+        },
+      },
+      undefined,
+      options?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
+    ),
+  deleteSession: (options?: { timeoutMs?: number; retryDelayMs?: number }): Promise<DeleteSessionResult> => {
+    const timeoutMs = options?.timeoutMs ?? LOGOUT_TIMEOUT_MS;
+    const retryDelayMs = options?.retryDelayMs ?? LOGOUT_RETRY_DELAY_MS;
+    const deadline = Date.now() + timeoutMs;
+    const first = attemptDeleteSession(timeoutMs);
+    const run = (async (): Promise<DeleteSessionResult> => {
+      const result = await first;
+      if (!isTransientDeleteFailure(result)) return result;
+      const remainingBeforeWait = deadline - Date.now();
+      if (remainingBeforeWait <= 0) return result;
+      if (retryDelayMs > 0 && remainingBeforeWait > retryDelayMs) {
+        await new Promise<void>(resolve => setTimeout(resolve, retryDelayMs));
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return result;
+      return attemptDeleteSession(remaining);
+    })();
+    pendingLogout = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  },
+};
+
 // =============================================================================
 // Session API
 // =============================================================================
 
+const enc = encodeURIComponent;
+
+const idempotencyHeaders = (idempotencyKey?: string): Record<string, string> | undefined =>
+  idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined;
+
+/** Safety cap on paginated chat and contact list walks so a non-terminating server cannot loop forever. */
+export const MAX_PAGINATED_LIST_ITEMS = 50_000;
+
+/** The rows each page of a list walk reads again from the page before (see requestAllPages). */
+const PAGE_OVERLAP = 100;
+
+/**
+ * Every row of a list route that answers at most 1000 rows, the first 1000 when no window is named: the first page
+ * goes out as the plain path, and a short page is the last one. A page still throttled after the retries fails the
+ * read with its 429, as a throttled first page does, so no caller shows a list cut short.
+ */
+async function requestAllPages<T extends { id: string }>(path: string): Promise<T[]> {
+  let lastError: unknown;
+  // Where the next page starts: a row deleted ahead of it while the walk runs moves the rows after it a place up, so
+  // each page after the first starts PAGE_OVERLAP rows back.
+  let from = 0;
+  // A row added while the walk runs moves the rows after it a place down, and the pages overlap: a row read again is
+  // left out of its page, so the walk's cap counts each row once.
+  const seen = new Set<string>();
+  const { items, throttled } = await fetchAllPages<T>(
+    async (limit, offset) => {
+      try {
+        const page = await request<T[]>(from === 0 ? path : `${path}?limit=${limit}&offset=${from}`);
+        const last = page.length < limit;
+        if (!last) from += limit - PAGE_OVERLAP;
+        const data = page.filter(row => {
+          if (seen.has(row.id)) return false;
+          seen.add(row.id);
+          return true;
+        });
+        return { data, total: last ? offset + data.length : Infinity };
+      } catch (err) {
+        lastError = err;
+        throw err;
+      }
+    },
+    { pageSize: 1000, maxItems: MAX_PAGINATED_LIST_ITEMS },
+  );
+  if (throttled) throw lastError;
+  return items;
+}
+
 export const sessionApi = {
-  list: () => request<Session[]>('/sessions'),
-  get: (id: string) => request<Session>(`/sessions/${id}`),
+  list: () => requestAllPages<Session>('/sessions'),
+  get: (id: string) => request<Session>(`/sessions/${enc(id)}`),
   create: (name: string, options?: CreateSessionOptions) =>
     request<Session>('/sessions', {
       method: 'POST',
@@ -921,82 +1274,92 @@ export const sessionApi = {
         ...(options?.proxyUrl ? { proxyUrl: options.proxyUrl } : {}),
       }),
     }),
-  delete: (id: string) => request<void>(`/sessions/${id}`, { method: 'DELETE' }),
-  getConfig: (id: string) => request<SessionConfig>(`/sessions/${id}/config`),
+  delete: (id: string) =>
+    request<void>(`/sessions/${enc(id)}`, { method: 'DELETE', timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
+  getConfig: (id: string) => request<SessionConfig>(`/sessions/${enc(id)}/config`),
   // PATCH merges: only the keys sent are touched. Send null to clear one back to its default.
   updateConfig: (id: string, patch: Partial<Record<keyof SessionConfig, boolean | number | null>>) =>
-    request<SessionConfig>(`/sessions/${id}/config`, {
+    request<SessionConfig>(`/sessions/${enc(id)}/config`, {
       method: 'PATCH',
       body: JSON.stringify(patch),
     }),
-  getProxy: (id: string) => request<SessionProxy>(`/sessions/${id}/proxy`),
+  getProxy: (id: string) => request<SessionProxy>(`/sessions/${enc(id)}/proxy`),
   updateProxy: (id: string, patch: { proxyUrl?: string | null }) =>
-    request<SessionProxy>(`/sessions/${id}/proxy`, {
+    request<SessionProxy>(`/sessions/${enc(id)}/proxy`, {
       method: 'PATCH',
       body: JSON.stringify(patch),
     }),
-  start: (id: string) => request<Session>(`/sessions/${id}/start`, { method: 'POST' }),
-  stop: (id: string) => request<Session>(`/sessions/${id}/stop`, { method: 'POST' }),
-  logout: (id: string) => request<Session>(`/sessions/${id}/logout`, { method: 'POST' }),
-  forceKill: (id: string) => request<Session>(`/sessions/${id}/force-kill`, { method: 'POST' }),
-  getQR: (id: string) => request<{ qrCode: string; status: string }>(`/sessions/${id}/qr`),
+  start: (id: string, options?: { relink?: boolean }) =>
+    request<Session>(`/sessions/${enc(id)}/start${options?.relink ? '?relink=true' : ''}`, {
+      method: 'POST',
+      timeoutMs: DATA_MIGRATION_TIMEOUT_MS,
+    }),
+  stop: (id: string) =>
+    request<Session>(`/sessions/${enc(id)}/stop`, { method: 'POST', timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
+  logout: (id: string) =>
+    request<Session>(`/sessions/${enc(id)}/logout`, { method: 'POST', timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
+  forceKill: (id: string) =>
+    request<Session>(`/sessions/${enc(id)}/force-kill`, { method: 'POST', timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
+  getQR: (id: string) => request<{ qrCode: string; status: string }>(`/sessions/${enc(id)}/qr`),
   requestPairingCode: (id: string, phoneNumber: string) =>
-    request<{ pairingCode: string; status: string }>(`/sessions/${id}/pairing-code`, {
+    request<{ pairingCode: string; status: string }>(`/sessions/${enc(id)}/pairing-code`, {
       method: 'POST',
       body: JSON.stringify({ phoneNumber }),
+      timeoutMs: LONG_REQUEST_TIMEOUT_MS,
     }),
   getStats: () => request<SessionStats>('/sessions/stats/overview'),
   getGroups: (id: string) =>
-    request<{ id: string; name?: string; linkedParentJID?: string | null }[]>(`/sessions/${id}/groups`),
-  // Operator route, Baileys only: whatsapp-web.js answers 501. Participants are WhatsApp ids (`…@c.us`).
-  createGroup: (id: string, name: string, participants: string[]) =>
-    request<{ id: string; name: string }>(`/sessions/${id}/groups`, {
+    requestAllPages<{ id: string; name?: string; linkedParentJID?: string | null }>(`/sessions/${enc(id)}/groups`),
+  // Operator route, on both engines. Participants are WhatsApp ids (`…@c.us`).
+  createGroup: (id: string, name: string, participants: string[], idempotencyKey?: string) =>
+    request<{ id: string; name: string }>(`/sessions/${enc(id)}/groups`, {
       method: 'POST',
+      headers: idempotencyHeaders(idempotencyKey),
       body: JSON.stringify({ name, participants }),
     }),
-  getGroup: (id: string, groupId: string) =>
-    request<GroupInfo>(`/sessions/${id}/groups/${encodeURIComponent(groupId)}`),
+  getGroup: (id: string, groupId: string) => request<GroupInfo>(`/sessions/${enc(id)}/groups/${enc(groupId)}`),
   // The group writes below are operator routes. Whether WhatsApp lets this account make them (an admin,
   // or any member while the group's info is unlocked) is decided by WhatsApp; a refusal answers 403.
   setGroupSubject: (id: string, groupId: string, subject: string) =>
-    request<GroupAck>(`/sessions/${id}/groups/${encodeURIComponent(groupId)}/subject`, {
+    request<GroupAck>(`/sessions/${enc(id)}/groups/${enc(groupId)}/subject`, {
       method: 'PUT',
       body: JSON.stringify({ subject }),
     }),
   setGroupDescription: (id: string, groupId: string, description: string) =>
-    request<GroupAck>(`/sessions/${id}/groups/${encodeURIComponent(groupId)}/description`, {
+    request<GroupAck>(`/sessions/${enc(id)}/groups/${enc(groupId)}/description`, {
       method: 'PUT',
       body: JSON.stringify({ description }),
     }),
   setGroupPicture: (id: string, groupId: string, base64: string, mimetype: string) =>
-    request<GroupAck>(`/sessions/${id}/groups/${encodeURIComponent(groupId)}/picture`, {
+    request<GroupAck>(`/sessions/${enc(id)}/groups/${enc(groupId)}/picture`, {
       method: 'PUT',
       body: JSON.stringify({ base64, mimetype }),
+      timeoutMs: LONG_REQUEST_TIMEOUT_MS,
     }),
   addGroupParticipants: (id: string, groupId: string, participants: string[]) =>
-    request<GroupParticipantsAck>(`/sessions/${id}/groups/${encodeURIComponent(groupId)}/participants`, {
+    request<GroupParticipantsAck>(`/sessions/${enc(id)}/groups/${enc(groupId)}/participants`, {
       method: 'POST',
       body: JSON.stringify({ participants }),
     }),
   removeGroupParticipants: (id: string, groupId: string, participants: string[]) =>
-    request<GroupParticipantsAck>(`/sessions/${id}/groups/${encodeURIComponent(groupId)}/participants`, {
+    request<GroupParticipantsAck>(`/sessions/${enc(id)}/groups/${enc(groupId)}/participants`, {
       method: 'DELETE',
       body: JSON.stringify({ participants }),
     }),
   setGroupAdmins: (id: string, groupId: string, participants: string[], admin: boolean) =>
     request<GroupParticipantsAck>(
-      `/sessions/${id}/groups/${encodeURIComponent(groupId)}/participants/${admin ? 'promote' : 'demote'}`,
+      `/sessions/${enc(id)}/groups/${enc(groupId)}/participants/${admin ? 'promote' : 'demote'}`,
       { method: 'POST', body: JSON.stringify({ participants }) },
     ),
   leaveGroup: (id: string, groupId: string) =>
-    request<GroupAck>(`/sessions/${id}/groups/${encodeURIComponent(groupId)}/leave`, { method: 'POST' }),
+    request<GroupAck>(`/sessions/${enc(id)}/groups/${enc(groupId)}/leave`, { method: 'POST' }),
   getChats: async (id: string, signal?: AbortSignal) => {
     let lastError: unknown;
     const { items, throttled } = await fetchAllPages<Chat>(
       async (limit, offset) => {
         signal?.throwIfAborted();
         try {
-          const data = await request<Chat[]>(`/sessions/${id}/chats?limit=${limit}&offset=${offset}`, { signal });
+          const data = await request<Chat[]>(`/sessions/${enc(id)}/chats?limit=${limit}&offset=${offset}`, { signal });
           return { data, total: data.length < limit ? offset + data.length : Infinity };
         } catch (err) {
           lastError = err;
@@ -1005,7 +1368,7 @@ export const sessionApi = {
           signal?.throwIfAborted();
         }
       },
-      { pageSize: 1000, maxItems: Infinity },
+      { pageSize: 1000, maxItems: MAX_PAGINATED_LIST_ITEMS },
     );
     // A later throttled page must fail the load rather than present an incomplete sidebar.
     if (throttled) throw lastError;
@@ -1019,84 +1382,87 @@ export const sessionApi = {
   // `messageIds` are the messages to acknowledge. Baileys acknowledges them one by one and, without any, only the
   // newest it holds; whatsapp-web.js reads the whole chat and ignores them.
   markChatRead: (id: string, chatId: string, messageIds?: string[]) =>
-    request<{ success: boolean }>(`/sessions/${id}/chats/read`, {
+    request<{ success: boolean }>(`/sessions/${enc(id)}/chats/read`, {
       method: 'POST',
       body: JSON.stringify({ chatId, ...(messageIds?.length ? { messageIds } : {}) }),
     }),
   // Both also delete the gateway's stored copy of the chat's messages (rows, media, search entries).
   clearChatMessages: (id: string, chatId: string) =>
-    request<{ success: boolean }>(`/sessions/${id}/chats/${encodeURIComponent(chatId)}/messages`, {
+    request<{ success: boolean }>(`/sessions/${enc(id)}/chats/${enc(chatId)}/messages`, {
       method: 'DELETE',
     }),
   deleteChat: (id: string, chatId: string) =>
-    request<{ success: boolean }>(`/sessions/${id}/chats/delete`, {
+    request<{ success: boolean }>(`/sessions/${enc(id)}/chats/delete`, {
       method: 'POST',
       body: JSON.stringify({ chatId }),
     }),
   // Archive and pin answer `{ success: false }` when the engine declined to act (WhatsApp keeps at most three
   // chats pinned), which the callers treat as a failure. Mute has no declined outcome and always answers success.
   archiveChat: (id: string, chatId: string, archive: boolean) =>
-    request<{ success: boolean }>(`/sessions/${id}/chats/archive`, {
+    request<{ success: boolean }>(`/sessions/${enc(id)}/chats/archive`, {
       method: 'POST',
       body: JSON.stringify({ chatId, archive }),
     }),
   pinChat: (id: string, chatId: string, pin: boolean) =>
-    request<{ success: boolean }>(`/sessions/${id}/chats/pin`, {
+    request<{ success: boolean }>(`/sessions/${enc(id)}/chats/pin`, {
       method: 'POST',
       body: JSON.stringify({ chatId, pin }),
     }),
   /** `muteUntil` is epoch MILLISECONDS; null unmutes. */
   muteChat: (id: string, chatId: string, muteUntil: number | null) =>
-    request<{ success: boolean }>(`/sessions/${id}/chats/mute`, {
+    request<{ success: boolean }>(`/sessions/${enc(id)}/chats/mute`, {
       method: 'POST',
       body: JSON.stringify({ chatId, muteUntil }),
     }),
   markChatUnread: (id: string, chatId: string) =>
-    request<{ success: boolean }>(`/sessions/${id}/chats/unread`, {
+    request<{ success: boolean }>(`/sessions/${enc(id)}/chats/unread`, {
       method: 'POST',
       body: JSON.stringify({ chatId }),
     }),
   // `offset` counts DB rows already fetched for this chat, never rendered rows: the thread merges
   // these with engine history, so paging by the merged length would skip DB rows. `total` is not
-  // read to decide whether an older page exists — a page short of `limit` is; a chat with live
+  // read to decide whether an older page exists: a page short of `limit` is; a chat with live
   // traffic keeps growing `total` after the fact, so comparing rows-held against it stops early.
   getChatMessages: (id: string, chatId: string, limit = 100, offset = 0) =>
     request<{ messages: ChatMessage[]; total: number }>(
-      `/sessions/${id}/messages?chatId=${encodeURIComponent(chatId)}&limit=${limit}&offset=${offset}`,
+      `/sessions/${enc(id)}/messages?chatId=${enc(chatId)}&limit=${limit}&offset=${offset}`,
     ),
-  // Live history straight from WhatsApp (bypasses the DB) — backfills a thread the gateway never
+  // Live history straight from WhatsApp (bypasses the DB): backfills a thread the gateway never
   // captured, e.g. a freshly paired session whose persisted store is still empty.
   // includeMedia downloads the media payload (base64) for history messages so stickers/images/
   // video/voice render instead of collapsing to an empty timestamp-only bubble.
   getChatHistory: (id: string, chatId: string, limit = 100, includeMedia = false) =>
     request<EngineHistoryMessage[]>(
-      `/sessions/${id}/messages/${encodeURIComponent(chatId)}/history?limit=${limit}${
-        includeMedia ? '&includeMedia=true' : ''
-      }`,
+      `/sessions/${enc(id)}/messages/${enc(chatId)}/history?limit=${limit}${includeMedia ? '&includeMedia=true' : ''}`,
+      includeMedia ? { timeoutMs: LONG_REQUEST_TIMEOUT_MS } : undefined,
     ),
   // A message's stored media, fetched on demand. The message list carries its media inline only up to
   // MESSAGE_LIST_INLINE_MEDIA_BUDGET_BYTES; past that budget the payload arrives as the
   // `{ omitted: true, sizeBytes }` marker and the bytes are only reachable here. Served as an
   // attachment (Content-Disposition), so callers download it rather than rendering it inline.
-  getMessageMediaBlob: (id: string, chatId: string, messageId: string, signal?: AbortSignal) =>
-    requestBlob(
-      `/sessions/${id}/messages/${encodeURIComponent(chatId)}/${encodeURIComponent(messageId)}/media`,
-      signal,
-    ),
-  getSubscribedChannels: (id: string) => request<Channel[]>(`/sessions/${id}/channels`),
+  getMessageMediaBlob: (
+    id: string,
+    chatId: string,
+    messageId: string,
+    signal?: AbortSignal,
+    timeoutMs = LONG_REQUEST_TIMEOUT_MS,
+  ) => requestBlob(`/sessions/${enc(id)}/messages/${enc(chatId)}/${enc(messageId)}/media`, signal, timeoutMs),
+  getSubscribedChannels: (id: string) => request<Channel[]>(`/sessions/${enc(id)}/channels`),
   getChannelMessages: (id: string, channelId: string, limit = 50) =>
-    request<ChannelMessage[]>(`/sessions/${id}/channels/${encodeURIComponent(channelId)}/messages?limit=${limit}`),
-  getContactStatuses: (id: string) => request<{ statuses: StatusUpdate[] }>(`/sessions/${id}/status`),
-  getStatusMediaBlob: (id: string, statusId: string, signal?: AbortSignal) =>
-    requestBlob(`/sessions/${id}/status/${encodeURIComponent(statusId)}/media`, signal),
+    request<ChannelMessage[]>(`/sessions/${enc(id)}/channels/${enc(channelId)}/messages?limit=${limit}`),
+  getContactStatuses: (id: string) => request<{ statuses: StatusUpdate[] }>(`/sessions/${enc(id)}/status`),
+  getStatusMediaBlob: (id: string, statusId: string, signal?: AbortSignal, timeoutMs = LONG_REQUEST_TIMEOUT_MS) =>
+    requestBlob(`/sessions/${enc(id)}/status/${enc(statusId)}/media`, signal, timeoutMs),
   postTextStatus: (
     id: string,
     text: string,
     recipients?: string[],
     extra?: { backgroundColor?: string; font?: number },
+    idempotencyKey?: string,
   ) =>
-    request(`/sessions/${id}/status/send-text`, {
+    request(`/sessions/${enc(id)}/status/send-text`, {
       method: 'POST',
+      headers: idempotencyHeaders(idempotencyKey),
       body: JSON.stringify({ text, recipients, ...extra }),
     }),
   postImageStatus: (
@@ -1104,10 +1470,13 @@ export const sessionApi = {
     image: { url?: string; base64?: string; mimetype?: string },
     recipients?: string[],
     caption?: string,
+    idempotencyKey?: string,
   ) =>
-    request(`/sessions/${id}/status/send-image`, {
+    request(`/sessions/${enc(id)}/status/send-image`, {
       method: 'POST',
+      headers: idempotencyHeaders(idempotencyKey),
       body: JSON.stringify({ image, recipients, caption }),
+      timeoutMs: LONG_REQUEST_TIMEOUT_MS,
     }),
 };
 
@@ -1116,24 +1485,27 @@ export const sessionApi = {
 // =============================================================================
 
 export const webhookApi = {
-  listBySession: (sessionId: string) => request<Webhook[]>(`/sessions/${sessionId}/webhooks`),
-  listAll: () => request<Webhook[]>('/webhooks'),
+  listBySession: (sessionId: string) => request<Webhook[]>(`/sessions/${enc(sessionId)}/webhooks`),
+  listAll: () => requestAllPages<Webhook>('/webhooks'),
   create: (sessionId: string, data: CreateWebhookRequest) =>
-    request<Webhook>(`/sessions/${sessionId}/webhooks`, {
+    request<Webhook>(`/sessions/${enc(sessionId)}/webhooks`, {
       method: 'POST',
       body: JSON.stringify(data),
     }),
   update: (sessionId: string, id: string, data: UpdateWebhookRequest) =>
-    request<Webhook>(`/sessions/${sessionId}/webhooks/${id}`, {
+    request<Webhook>(`/sessions/${enc(sessionId)}/webhooks/${enc(id)}`, {
       method: 'PUT',
       body: JSON.stringify(data),
     }),
   delete: (sessionId: string, id: string) =>
-    request<void>(`/sessions/${sessionId}/webhooks/${id}`, { method: 'DELETE' }),
+    request<void>(`/sessions/${enc(sessionId)}/webhooks/${enc(id)}`, { method: 'DELETE' }),
   test: (sessionId: string, id: string) =>
-    request<{ success: boolean; statusCode?: number; error?: string }>(`/sessions/${sessionId}/webhooks/${id}/test`, {
-      method: 'POST',
-    }),
+    request<{ success: boolean; statusCode?: number; error?: string }>(
+      `/sessions/${enc(sessionId)}/webhooks/${enc(id)}/test`,
+      {
+        method: 'POST',
+      },
+    ),
 };
 
 // =============================================================================
@@ -1141,19 +1513,19 @@ export const webhookApi = {
 // =============================================================================
 
 export const templateApi = {
-  list: (sessionId: string) => request<MessageTemplate[]>(`/sessions/${sessionId}/templates`),
+  list: (sessionId: string) => request<MessageTemplate[]>(`/sessions/${enc(sessionId)}/templates`),
   create: (sessionId: string, data: TemplatePayload) =>
-    request<MessageTemplate>(`/sessions/${sessionId}/templates`, {
+    request<MessageTemplate>(`/sessions/${enc(sessionId)}/templates`, {
       method: 'POST',
       body: JSON.stringify(data),
     }),
   update: (sessionId: string, id: string, data: Partial<TemplatePayload>) =>
-    request<MessageTemplate>(`/sessions/${sessionId}/templates/${id}`, {
+    request<MessageTemplate>(`/sessions/${enc(sessionId)}/templates/${enc(id)}`, {
       method: 'PUT',
       body: JSON.stringify(data),
     }),
   delete: (sessionId: string, id: string) =>
-    request<void>(`/sessions/${sessionId}/templates/${id}`, { method: 'DELETE' }),
+    request<void>(`/sessions/${enc(sessionId)}/templates/${enc(id)}`, { method: 'DELETE' }),
 };
 
 // =============================================================================
@@ -1173,14 +1545,14 @@ export interface ProfilePictureResponse {
 }
 
 export const contactApi = {
-  // The route caps a response at 1000 contacts; walk the pages so an address book past that is complete.
-  // No item cap: the status recipient picker needs every contact, and the server's short page ends the walk.
+  // The route caps a response at 1000 contacts; walk the pages so an address book past that is complete,
+  // stopping at MAX_PAGINATED_LIST_ITEMS if the server never returns a short page.
   list: async (sessionId: string) => {
     let lastError: unknown;
     const { items, throttled } = await fetchAllPages(
       async (limit, offset) => {
         try {
-          const data = await request<Contact[]>(`/sessions/${sessionId}/contacts?limit=${limit}&offset=${offset}`);
+          const data = await request<Contact[]>(`/sessions/${enc(sessionId)}/contacts?limit=${limit}&offset=${offset}`);
           // The route answers a bare array with no total: a short page is the last one.
           return { data, total: data.length < limit ? offset + data.length : Infinity };
         } catch (err) {
@@ -1188,7 +1560,7 @@ export const contactApi = {
           throw err;
         }
       },
-      { pageSize: 1000, maxItems: Infinity },
+      { pageSize: 1000, maxItems: MAX_PAGINATED_LIST_ITEMS },
     );
     // A page still throttled after the retries would leave the picker silently short; fail the whole
     // load with that page's 429, as a throttled first page already does.
@@ -1196,43 +1568,41 @@ export const contactApi = {
     return items;
   },
   /** The ids of the contacts this account has blocked. */
-  listBlocked: (sessionId: string) => request<string[]>(`/sessions/${sessionId}/contacts/blocked`),
+  listBlocked: (sessionId: string) => request<string[]>(`/sessions/${enc(sessionId)}/contacts/blocked`),
   block: (sessionId: string, contactId: string) =>
-    request<{ success: boolean }>(`/sessions/${sessionId}/contacts/${encodeURIComponent(contactId)}/block`, {
+    request<{ success: boolean }>(`/sessions/${enc(sessionId)}/contacts/${enc(contactId)}/block`, {
       method: 'POST',
     }),
   unblock: (sessionId: string, contactId: string) =>
-    request<{ success: boolean }>(`/sessions/${sessionId}/contacts/${encodeURIComponent(contactId)}/block`, {
+    request<{ success: boolean }>(`/sessions/${enc(sessionId)}/contacts/${enc(contactId)}/block`, {
       method: 'DELETE',
     }),
   /** Save the contact to the account's address book, or rename the entry it has. */
   upsert: (sessionId: string, contactId: string, firstName: string, lastName?: string) =>
-    request<{ success: boolean }>(`/sessions/${sessionId}/contacts/${encodeURIComponent(contactId)}`, {
+    request<{ success: boolean }>(`/sessions/${enc(sessionId)}/contacts/${enc(contactId)}`, {
       method: 'PUT',
       body: JSON.stringify({ firstName, ...(lastName ? { lastName } : {}) }),
     }),
   checkNumber: (sessionId: string, number: string) =>
-    request<CheckNumberResponse>(`/sessions/${sessionId}/contacts/check/${encodeURIComponent(number)}`),
+    request<CheckNumberResponse>(`/sessions/${enc(sessionId)}/contacts/check/${enc(number)}`),
   // Returns the contact/group profile picture URL. Both engines return null when the user hid their
   // picture or has none. The URL is a signed WhatsApp CDN link that expires in a few hours, so the
   // dashboard caches it for an hour (see useProfilePicture) and re-fetches on expiry.
   profilePicture: (sessionId: string, contactId: string) =>
-    request<ProfilePictureResponse>(`/sessions/${sessionId}/contacts/${encodeURIComponent(contactId)}/profile-picture`),
+    request<ProfilePictureResponse>(`/sessions/${enc(sessionId)}/contacts/${enc(contactId)}/profile-picture`),
   // Best-effort resolution of a contact id (e.g. an @lid privacy id) to its phone number (MSISDN
   // digits), or null when the engine can't map it. Cached a day by useResolvedPhone.
   resolvePhone: (sessionId: string, contactId: string) =>
     request<{ contactId: string; phone: string | null }>(
-      `/sessions/${sessionId}/contacts/${encodeURIComponent(contactId)}/phone`,
+      `/sessions/${enc(sessionId)}/contacts/${enc(contactId)}/phone`,
     ),
-  // Batch-resolve profile picture URLs for a whole sidebar in ONE request — the per-chat burst of
+  // Batch-resolve profile picture URLs for a whole sidebar in ONE request: the per-chat burst of
   // parallel single fetches exhausts the per-IP throttle (429s). Engine lookups run 5 at a time
   // server-side; ids beyond the backend's 50-id cap are dropped client-side too.
   profilePictures: (sessionId: string, contactIds: string[]) =>
     request<{ pictures: Record<string, string | null> }>(
-      `/sessions/${sessionId}/contacts/profile-pictures?ids=${contactIds
-        .slice(0, 50)
-        .map(encodeURIComponent)
-        .join(',')}`,
+      `/sessions/${enc(sessionId)}/contacts/profile-pictures?ids=${contactIds.slice(0, 50).map(enc).join(',')}`,
+      { timeoutMs: LONG_REQUEST_TIMEOUT_MS },
     ),
 };
 
@@ -1249,6 +1619,7 @@ export const apiKeyApi = {
     allowedSessions?: string[];
     expiresAt?: string;
     allowedChats?: string[];
+    deniedPermissions?: ApiKeyCapability[];
   }) =>
     request<CreatedApiKey>('/auth/api-keys', {
       method: 'POST',
@@ -1264,14 +1635,15 @@ export const apiKeyApi = {
       /** null removes the expiry. */
       expiresAt?: string | null;
       allowedChats?: string[];
+      deniedPermissions?: ApiKeyCapability[];
     },
   ) =>
-    request<ApiKey>(`/auth/api-keys/${id}`, {
+    request<ApiKey>(`/auth/api-keys/${enc(id)}`, {
       method: 'PUT',
       body: JSON.stringify(data),
     }),
-  delete: (id: string) => request<void>(`/auth/api-keys/${id}`, { method: 'DELETE' }),
-  revoke: (id: string) => request<ApiKey>(`/auth/api-keys/${id}/revoke`, { method: 'POST' }),
+  delete: (id: string) => request<void>(`/auth/api-keys/${enc(id)}`, { method: 'DELETE' }),
+  revoke: (id: string) => request<ApiKey>(`/auth/api-keys/${enc(id)}/revoke`, { method: 'POST' }),
 };
 
 // =============================================================================
@@ -1295,9 +1667,10 @@ export const auditApi = {
 // =============================================================================
 
 export const messageApi = {
-  sendText: (sessionId: string, chatId: string, text: string) =>
-    request<MessageResponse>(`/sessions/${sessionId}/messages/send-text`, {
+  sendText: (sessionId: string, chatId: string, text: string, idempotencyKey?: string) =>
+    request<MessageResponse>(`/sessions/${enc(sessionId)}/messages/send-text`, {
       method: 'POST',
+      headers: idempotencyHeaders(idempotencyKey),
       body: JSON.stringify({ chatId, text }),
     }),
   sendMedia: (
@@ -1305,70 +1678,92 @@ export const messageApi = {
     chatId: string,
     mediaType: 'image' | 'video' | 'audio' | 'document',
     payload: SendMediaPayload,
+    idempotencyKey?: string,
   ) =>
-    request<MessageResponse>(`/sessions/${sessionId}/messages/send-${mediaType}`, {
+    request<MessageResponse>(`/sessions/${enc(sessionId)}/messages/send-${enc(mediaType)}`, {
       method: 'POST',
+      headers: idempotencyHeaders(idempotencyKey),
       body: JSON.stringify({ chatId, ...payload }),
+      timeoutMs: LONG_REQUEST_TIMEOUT_MS,
     }),
-  sendLocation: (sessionId: string, data: SendLocationPayload) =>
-    request<MessageResponse>(`/sessions/${sessionId}/messages/send-location`, {
+  sendLocation: (sessionId: string, data: SendLocationPayload, idempotencyKey?: string) =>
+    request<MessageResponse>(`/sessions/${enc(sessionId)}/messages/send-location`, {
       method: 'POST',
+      headers: idempotencyHeaders(idempotencyKey),
       body: JSON.stringify(data),
     }),
-  sendContact: (sessionId: string, data: SendContactPayload) =>
-    request<MessageResponse>(`/sessions/${sessionId}/messages/send-contact`, {
+  sendContact: (sessionId: string, data: SendContactPayload, idempotencyKey?: string) =>
+    request<MessageResponse>(`/sessions/${enc(sessionId)}/messages/send-contact`, {
       method: 'POST',
+      headers: idempotencyHeaders(idempotencyKey),
       body: JSON.stringify(data),
     }),
   // Stickers take the same media body as the other send-* endpoints (base64 XOR url + mimetype).
-  sendSticker: (sessionId: string, chatId: string, payload: SendMediaPayload) =>
-    request<MessageResponse>(`/sessions/${sessionId}/messages/send-sticker`, {
+  sendSticker: (sessionId: string, chatId: string, payload: SendMediaPayload, idempotencyKey?: string) =>
+    request<MessageResponse>(`/sessions/${enc(sessionId)}/messages/send-sticker`, {
       method: 'POST',
+      headers: idempotencyHeaders(idempotencyKey),
       body: JSON.stringify({ chatId, ...payload }),
+      timeoutMs: LONG_REQUEST_TIMEOUT_MS,
     }),
-  sendPoll: (sessionId: string, data: SendPollPayload) =>
-    request<MessageResponse>(`/sessions/${sessionId}/messages/send-poll`, {
+  sendPoll: (sessionId: string, data: SendPollPayload, idempotencyKey?: string) =>
+    request<MessageResponse>(`/sessions/${enc(sessionId)}/messages/send-poll`, {
       method: 'POST',
+      headers: idempotencyHeaders(idempotencyKey),
       body: JSON.stringify(data),
     }),
-  forward: (sessionId: string, data: ForwardMessagePayload) =>
-    request<MessageResponse>(`/sessions/${sessionId}/messages/forward`, {
+  forward: (sessionId: string, data: ForwardMessagePayload, idempotencyKey?: string) =>
+    request<MessageResponse>(`/sessions/${enc(sessionId)}/messages/forward`, {
       method: 'POST',
+      headers: idempotencyHeaders(idempotencyKey),
       body: JSON.stringify(data),
     }),
   // Async batch: returns 202 immediately; poll getBatchStatus until a terminal status.
   sendBulk: (sessionId: string, data: SendBulkPayload) =>
-    request<BulkBatchResponse>(`/sessions/${sessionId}/messages/send-bulk`, {
+    request<BulkBatchResponse>(`/sessions/${enc(sessionId)}/messages/send-bulk`, {
       method: 'POST',
       body: JSON.stringify(data),
+      timeoutMs: LONG_REQUEST_TIMEOUT_MS,
     }),
-  getBatchStatus: (sessionId: string, batchId: string) =>
-    request<BatchStatusResponse>(`/sessions/${sessionId}/messages/batch/${encodeURIComponent(batchId)}`),
+  getBatchStatus: (sessionId: string, batchId: string, options?: { timeoutMs?: number }) =>
+    request<BatchStatusResponse>(`/sessions/${enc(sessionId)}/messages/batch/${enc(batchId)}`, {
+      timeoutMs: options?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
+    }),
   cancelBatch: (sessionId: string, batchId: string) =>
-    request<BatchCancelResponse>(`/sessions/${sessionId}/messages/batch/${encodeURIComponent(batchId)}/cancel`, {
+    request<BatchCancelResponse>(`/sessions/${enc(sessionId)}/messages/batch/${enc(batchId)}/cancel`, {
       method: 'POST',
     }),
-  reply: (sessionId: string, data: { chatId: string; quotedMessageId: string; text: string }) =>
-    request<MessageResponse>(`/sessions/${sessionId}/messages/reply`, {
+  reply: (
+    sessionId: string,
+    data: { chatId: string; quotedMessageId: string; text: string },
+    idempotencyKey?: string,
+  ) =>
+    request<MessageResponse>(`/sessions/${enc(sessionId)}/messages/reply`, {
       method: 'POST',
+      headers: idempotencyHeaders(idempotencyKey),
       body: JSON.stringify(data),
     }),
   /**
    * Tap a choice on an inbound business button/list prompt (Baileys only).
    * `messageId` is the prompt's WhatsApp id; `buttonId` is `buttons[].id`.
    */
-  clickButton: (sessionId: string, data: { chatId: string; messageId: string; buttonId: string; text?: string }) =>
-    request<MessageResponse>(`/sessions/${sessionId}/messages/click-button`, {
+  clickButton: (
+    sessionId: string,
+    data: { chatId: string; messageId: string; buttonId: string; text?: string },
+    idempotencyKey?: string,
+  ) =>
+    request<MessageResponse>(`/sessions/${enc(sessionId)}/messages/click-button`, {
       method: 'POST',
+      headers: idempotencyHeaders(idempotencyKey),
       body: JSON.stringify(data),
     }),
   react: (sessionId: string, data: { chatId: string; messageId: string; emoji: string }) =>
-    request<void>(`/sessions/${sessionId}/messages/react`, {
+    request<void>(`/sessions/${enc(sessionId)}/messages/react`, {
       method: 'POST',
       body: JSON.stringify(data),
     }),
   delete: (sessionId: string, data: { chatId: string; messageId: string; forEveryone?: boolean }) =>
-    request<void>(`/sessions/${sessionId}/messages/delete`, {
+    request<void>(`/sessions/${enc(sessionId)}/messages/delete`, {
       method: 'POST',
       body: JSON.stringify(data),
     }),
@@ -1419,6 +1814,7 @@ export const infraApi = {
       method: 'POST',
       body: JSON.stringify({ profiles: profiles || [], profilesToRemove: profilesToRemove || [] }),
       signal,
+      timeoutMs: signal ? 0 : DATA_MIGRATION_TIMEOUT_MS,
     }),
   // Readiness, not the plain /infra/health ping. The restart poll must not be able to latch onto the
   // process it just asked to shut down: /infra/health answers 200 for the whole drain,
@@ -1428,26 +1824,25 @@ export const infraApi = {
     request<{ status: 'ok' | 'error'; details: Record<string, { status: string }> }>('/health/ready', { signal }),
   // Data migration: export all Data-DB tables (call while still on the OLD database, before switching),
   // then import after the switch + restart. Used by the DB-switch migration guard so data isn't lost.
-  exportData: () =>
-    request<{
-      exportedAt: string;
-      dataDbType: string;
-      tables: Record<string, unknown[]>;
-      counts: Record<string, number>;
-      // Optional tables absent from an older schema. Always present in the response; a non-empty
-      // list means the backup is partial, not that those tables were empty.
-      skippedTables: string[];
-      // Inline media payloads the export budget refused. Always present; non-zero means the rows are
-      // all there but some of their media is not — a state a restored archive cannot express, since
-      // the omitted marker is the same one media skipped on the way in gets.
-      omittedInlineMedia: { messages: number; messageBatches: number };
-    }>('/infra/export-data'),
+  // The body is the backup file itself and is handed over unparsed, since it can run to hundreds of
+  // megabytes. Its first member is `exportedAt` and its last is `omittedInlineMedia`, the inline
+  // media payloads the export budget refused: non-zero means the rows are all there but some of
+  // their media is not, a state a restored archive cannot express, since the omitted marker is the
+  // same one media skipped on the way in gets.
+  exportData: (includePluginSecrets = false) =>
+    requestBlob(
+      includePluginSecrets ? '/infra/export-data?includePluginSecrets=true' : '/infra/export-data',
+      undefined,
+      DATA_BACKUP_TIMEOUT_MS,
+    ),
   // 200 contract includes the orphan-engine reconciliation result (restartRequired / notices /
   // stopped+failed ids). 409 has several causes and the error's `code` distinguishes them:
   // IMPORT_WOULD_ORPHAN_ENGINES (live engines exist for sessions the backup would remove; the
   // message lists them) is the only one the caller retries with stopOrphans=true to stop those
-  // engines inside the request. IMPORT_ALREADY_RUNNING (another restore is in flight) and
-  // IMPORT_NESTED_TRANSACTION (another transaction holds the connection) leave nothing to retry.
+  // engines inside the request. IMPORT_ALREADY_RUNNING (another restore is in flight),
+  // IMPORT_NESTED_TRANSACTION (another transaction holds the connection) and IMPORT_SESSION_DELETE_RUNNING (a session
+  // is being deleted on PostgreSQL) leave nothing to retry with stopOrphans.
+  // 503 IMPORT_STOPPED: the gateway stopped during a SQLite restore and rolled it back.
   // force is deliberately NOT exposed: it leaves the engines writing into the restored tables until
   // a restart — the window stopOrphans exists to close.
   importData: (tables: Record<string, unknown[]>, options?: { stopOrphans?: boolean }) =>
@@ -1464,6 +1859,7 @@ export const infraApi = {
     }>('/infra/import-data', {
       method: 'POST',
       body: JSON.stringify({ tables, ...options }),
+      timeoutMs: DATA_BACKUP_TIMEOUT_MS,
     }),
 };
 
@@ -1569,43 +1965,61 @@ export interface CatalogPlugin {
 
 export const pluginsApi = {
   list: () => request<Plugin[]>('/plugins'),
-  get: (id: string) => request<Plugin>(`/plugins/${id}`),
+  get: (id: string) => request<Plugin>(`/plugins/${enc(id)}`),
   enable: (id: string) =>
-    request<{ success: boolean; message: string }>(`/plugins/${id}/enable`, {
+    request<{ success: boolean; message: string }>(`/plugins/${enc(id)}/enable`, {
       method: 'POST',
+      timeoutMs: LONG_REQUEST_TIMEOUT_MS,
     }),
   disable: (id: string) =>
-    request<{ success: boolean; message: string }>(`/plugins/${id}/disable`, {
+    request<{ success: boolean; message: string }>(`/plugins/${enc(id)}/disable`, {
       method: 'POST',
+      timeoutMs: LONG_REQUEST_TIMEOUT_MS,
     }),
   updateConfig: (id: string, config: Record<string, unknown>) =>
-    request<{ success: boolean; message: string }>(`/plugins/${id}/config`, {
+    request<{ success: boolean; message: string }>(`/plugins/${enc(id)}/config`, {
       method: 'PUT',
       body: JSON.stringify({ config }),
     }),
   /** Set which sessions a session-scoped plugin is activated for (['*'] = all). */
   setSessions: (id: string, sessions: string[]) =>
-    request<Plugin>(`/plugins/${id}/sessions`, { method: 'PUT', body: JSON.stringify({ sessions }) }),
+    request<Plugin>(`/plugins/${enc(id)}/sessions`, { method: 'PUT', body: JSON.stringify({ sessions }) }),
   /** Set (or clear, with an empty object) a plugin's config override for one session. */
   updateSessionConfig: (id: string, sessionId: string, config: Record<string, unknown>) =>
-    request<{ success: boolean; message: string }>(`/plugins/${id}/config/${encodeURIComponent(sessionId)}`, {
+    request<{ success: boolean; message: string }>(`/plugins/${enc(id)}/config/${enc(sessionId)}`, {
       method: 'PUT',
       body: JSON.stringify({ config }),
     }),
-  healthCheck: (id: string) => request<{ healthy: boolean; message?: string }>(`/plugins/${id}/health`),
+  healthCheck: (id: string) => request<{ healthy: boolean; message?: string }>(`/plugins/${enc(id)}/health`),
   install: (file: File) => {
     const form = new FormData();
     form.append('file', file);
-    return request<Plugin>('/plugins/install', { method: 'POST', body: form });
+    return request<Plugin>('/plugins/install', {
+      method: 'POST',
+      body: form,
+      timeoutMs: LONG_REQUEST_TIMEOUT_MS,
+    });
   },
   installFromUrl: (url: string) =>
-    request<Plugin>('/plugins/install-url', { method: 'POST', body: JSON.stringify({ url }) }),
+    request<Plugin>('/plugins/install-url', {
+      method: 'POST',
+      body: JSON.stringify({ url }),
+      timeoutMs: LONG_REQUEST_TIMEOUT_MS,
+    }),
   updateFromUrl: (id: string, url: string) =>
-    request<Plugin>(`/plugins/${id}/update`, { method: 'POST', body: JSON.stringify({ url }) }),
-  catalog: () => request<CatalogPlugin[]>('/plugins/catalog'),
+    request<Plugin>(`/plugins/${enc(id)}/update`, {
+      method: 'POST',
+      body: JSON.stringify({ url }),
+      timeoutMs: LONG_REQUEST_TIMEOUT_MS,
+    }),
+  catalog: () => request<CatalogPlugin[]>('/plugins/catalog', { timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
   /** Fetch a plugin's sandboxed config-UI entry HTML (the API key stays here, in the parent). */
-  getConfigUi: (id: string) => requestText(`/plugins/${id}/config-ui`),
-  uninstall: (id: string) => request<{ success: boolean; message: string }>(`/plugins/${id}`, { method: 'DELETE' }),
+  getConfigUi: (id: string) => requestText(`/plugins/${enc(id)}/config-ui`),
+  uninstall: (id: string) =>
+    request<{ success: boolean; message: string }>(`/plugins/${enc(id)}`, {
+      method: 'DELETE',
+      timeoutMs: LONG_REQUEST_TIMEOUT_MS,
+    }),
   getEngines: () => request<Engine[]>('/infra/engines'),
   getCurrentEngine: () => request<{ engineType: string }>('/infra/engines/current'),
 };
@@ -1652,23 +2066,23 @@ export interface UpdateInstanceInput {
 }
 
 export const pluginInstancesApi = {
-  list: (pluginId: string) => request<InstanceView[]>(`/integration/plugins/${pluginId}/instances`),
+  list: (pluginId: string) => request<InstanceView[]>(`/integration/plugins/${enc(pluginId)}/instances`),
   create: (pluginId: string, body: CreateInstanceInput) =>
-    request<MintedInstance>(`/integration/plugins/${pluginId}/instances`, {
+    request<MintedInstance>(`/integration/plugins/${enc(pluginId)}/instances`, {
       method: 'POST',
       body: JSON.stringify(body),
     }),
   regenerateSecret: (pluginId: string, instanceId: string) =>
-    request<MintedInstance>(`/integration/plugins/${pluginId}/instances/${instanceId}/regenerate-secret`, {
+    request<MintedInstance>(`/integration/plugins/${enc(pluginId)}/instances/${enc(instanceId)}/regenerate-secret`, {
       method: 'POST',
     }),
   update: (pluginId: string, instanceId: string, body: UpdateInstanceInput) =>
-    request<InstanceView>(`/integration/plugins/${pluginId}/instances/${instanceId}`, {
+    request<InstanceView>(`/integration/plugins/${enc(pluginId)}/instances/${enc(instanceId)}`, {
       method: 'PATCH',
       body: JSON.stringify(body),
     }),
   remove: (pluginId: string, instanceId: string) =>
-    request<void>(`/integration/plugins/${pluginId}/instances/${instanceId}`, { method: 'DELETE' }),
+    request<void>(`/integration/plugins/${enc(pluginId)}/instances/${enc(instanceId)}`, { method: 'DELETE' }),
 };
 
 // =============================================================================
@@ -1697,5 +2111,5 @@ export interface MessageStats {
 
 export const statsApi = {
   getOverview: () => request<OverviewStats>('/stats/overview'),
-  getMessages: (period: StatsPeriod) => request<MessageStats>(`/stats/messages?period=${period}`),
+  getMessages: (period: StatsPeriod) => request<MessageStats>(`/stats/messages?period=${enc(period)}`),
 };

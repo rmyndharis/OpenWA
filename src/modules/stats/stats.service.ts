@@ -1,7 +1,8 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ConfigService } from '@nestjs/config';
-import { Repository } from 'typeorm';
+import { Repository, SelectQueryBuilder } from 'typeorm';
+import { countOffThread, offThreadFile, queryOffThread, rawManyOffThread } from '../../database/off-thread-reads';
 import { Session, SessionStatus } from '../session/entities/session.entity';
 import { Message, MessageDirection, MessageStatus } from '../message/entities/message.entity';
 
@@ -114,7 +115,31 @@ export class StatsService {
 
   /** The data-connection dialect ('sqlite' | 'postgres'), used to pick portable date SQL. */
   private get dataDbType(): string {
-    return this.messageRepo.manager.dataSource.options.type;
+    return (
+      this.messageRepo.manager?.dataSource?.options?.type ??
+      this.configService.get<string>('dataDatabase.type', 'sqlite')
+    );
+  }
+
+  /**
+   * The raw rows of an aggregate, and the count of one: read on a reader thread where SQLite allows (see off-thread-reads),
+   * on a lane of their own, as the table stores inline media ahead of columns they walk row by row, for minutes on a
+   * large history, and a search or a page of messages must not wait behind them.
+   */
+  private rawMany<T>(query: SelectQueryBuilder<Message>): Promise<T[]> {
+    return rawManyOffThread<T>(query, 'stats');
+  }
+
+  private countOf(query: SelectQueryBuilder<Message>): Promise<number> {
+    return countOffThread(query, 'stats');
+  }
+
+  /** The failed messages `where` matches. */
+  private countFailed(where: { sessionId?: string } = {}): Promise<number> {
+    const failed = { ...where, status: MessageStatus.FAILED };
+    return offThreadFile(this.messageRepo.manager?.connection)
+      ? this.countOf(this.messageRepo.createQueryBuilder('m').where(failed))
+      : this.messageRepo.count({ where: failed });
   }
 
   /** Memo TTL in ms; 0 disables memoization (every request hits the DB). Read per call. */
@@ -173,20 +198,22 @@ export class StatsService {
     const todayStart = new Date();
     todayStart.setHours(0, 0, 0, 0);
 
-    const messageStats = await this.messageRepo
-      .createQueryBuilder('m')
-      .select('m.direction', 'direction')
-      .addSelect('COUNT(*)', 'count')
-      .groupBy('m.direction')
-      .getRawMany<{ direction: string; count: string }>();
+    const messageStats = await this.rawMany<{ direction: string; count: string }>(
+      this.messageRepo
+        .createQueryBuilder('m')
+        .select('m.direction', 'direction')
+        .addSelect('COUNT(*)', 'count')
+        .groupBy('m.direction'),
+    );
 
-    const todayStats = await this.messageRepo
-      .createQueryBuilder('m')
-      .select('m.direction', 'direction')
-      .addSelect('COUNT(*)', 'count')
-      .where('m.createdAt >= :todayStart', { todayStart })
-      .groupBy('m.direction')
-      .getRawMany<{ direction: string; count: string }>();
+    const todayStats = await this.rawMany<{ direction: string; count: string }>(
+      this.messageRepo
+        .createQueryBuilder('m')
+        .select('m.direction', 'direction')
+        .addSelect('COUNT(*)', 'count')
+        .where('m.createdAt >= :todayStart', { todayStart: this.toBoundaryParam(todayStart) })
+        .groupBy('m.direction'),
+    );
 
     const sent = parseInt(messageStats.find(m => m.direction === 'outgoing')?.count || '0');
     const received = parseInt(messageStats.find(m => m.direction === 'incoming')?.count || '0');
@@ -194,9 +221,7 @@ export class StatsService {
     const todayReceived = parseInt(todayStats.find(m => m.direction === 'incoming')?.count || '0');
 
     // Count failed messages
-    const failed = await this.messageRepo.count({
-      where: { status: MessageStatus.FAILED },
-    });
+    const failed = await this.countFailed();
 
     return {
       sessions: {
@@ -227,15 +252,17 @@ export class StatsService {
     // By type. Rows with no body AND no metadata are content-less system/event rows (e.g. @lid
     // privacy-user events the engine maps to `unknown`) — counting them would put a misleading
     // "unknown" slice in the by-type chart, so they're excluded from the aggregation.
-    const byTypeRaw = await this.messageRepo
-      .createQueryBuilder('m')
-      .select('m.type', 'type')
-      .addSelect('COUNT(*)', 'count')
-      .where('m.createdAt >= :since', { since })
-      // Parenthesized: TypeORM does not wrap an andWhere, so a bare OR would escape the period bound.
-      .andWhere("((m.body IS NOT NULL AND m.body != '') OR m.metadata IS NOT NULL)")
-      .groupBy('m.type')
-      .getRawMany<{ type: string; count: string }>();
+    const sinceParam = this.toBoundaryParam(since);
+    const byTypeRaw = await this.rawMany<{ type: string; count: string }>(
+      this.messageRepo
+        .createQueryBuilder('m')
+        .select('m.type', 'type')
+        .addSelect('COUNT(*)', 'count')
+        .where('m.createdAt >= :since', { since: sinceParam })
+        // Parenthesized: TypeORM does not wrap an andWhere, so a bare OR would escape the period bound.
+        .andWhere("((m.body IS NOT NULL AND m.body != '') OR m.metadata IS NOT NULL)")
+        .groupBy('m.type'),
+    );
 
     const byType: Record<string, number> = {};
     for (const row of byTypeRaw) {
@@ -243,15 +270,16 @@ export class StatsService {
     }
 
     // By session
-    const bySessionRaw = await this.messageRepo
-      .createQueryBuilder('m')
-      .select('m.sessionId', 'sessionId')
-      .addSelect('m.direction', 'direction')
-      .addSelect('COUNT(*)', 'count')
-      .where('m.createdAt >= :since', { since })
-      .groupBy('m.sessionId')
-      .addGroupBy('m.direction')
-      .getRawMany<{ sessionId: string; direction: string; count: string }>();
+    const bySessionRaw = await this.rawMany<{ sessionId: string; direction: string; count: string }>(
+      this.messageRepo
+        .createQueryBuilder('m')
+        .select('m.sessionId', 'sessionId')
+        .addSelect('m.direction', 'direction')
+        .addSelect('COUNT(*)', 'count')
+        .where('m.createdAt >= :since', { since: sinceParam })
+        .groupBy('m.sessionId')
+        .addGroupBy('m.direction'),
+    );
 
     const sessionMap = new Map<string, { sent: number; received: number }>();
     for (const row of bySessionRaw) {
@@ -317,16 +345,23 @@ export class StatsService {
       .select('m.chatId', 'chatId')
       .addSelect('m.chatName', 'chatName')
       .addSelect('m.direction', 'direction')
-      .where('m.createdAt >= :since', { since })
+      .where('m.createdAt >= :since', { since: this.toBoundaryParam(since) })
       .getQueryAndParameters();
-    return this.messageRepo.manager.query(
+    const sql =
       `WITH w AS MATERIALIZED (${window}) SELECT w.chatId AS "chatId", COUNT(*) AS "messageCount", ` +
-        `${chatLabelSql('w')} AS "chatName" FROM w GROUP BY w.chatId ORDER BY COUNT(*) DESC LIMIT 10`,
-      params,
-    );
+      `${chatLabelSql('w')} AS "chatName" FROM w GROUP BY w.chatId ORDER BY COUNT(*) DESC LIMIT 10`;
+    const connection = this.messageRepo.manager.connection;
+    return offThreadFile(connection)
+      ? queryOffThread(connection, sql, params, 'stats')
+      : this.messageRepo.manager.query(sql, params);
   }
 
   async getSessionStats(sessionId: string): Promise<SessionStats> {
+    // PostgreSQL rejects a NUL in a bound text parameter (a 500), and session ids never carry one,
+    // so none can match: answer 404 without querying.
+    if (sessionId.includes('\u0000')) {
+      throw new NotFoundException('Session not found');
+    }
     // The memo has no write-path hook, so a `session:<id>` entry can outlive its session row and
     // would keep serving a deleted session's stats until the TTL expires. Re-check existence on
     // every call — a cheap primary-key lookup next to the aggregate scans the memo exists to
@@ -350,40 +385,46 @@ export class StatsService {
     todayStart.setHours(0, 0, 0, 0);
 
     // Message counts
-    const stats = await this.messageRepo
-      .createQueryBuilder('m')
-      .select('m.direction', 'direction')
-      .addSelect('COUNT(*)', 'count')
-      .where('m.sessionId = :sessionId', { sessionId })
-      .groupBy('m.direction')
-      .getRawMany<{ direction: string; count: string }>();
+    const stats = await this.rawMany<{ direction: string; count: string }>(
+      this.messageRepo
+        .createQueryBuilder('m')
+        .select('m.direction', 'direction')
+        .addSelect('COUNT(*)', 'count')
+        .where('m.sessionId = :sessionId', { sessionId })
+        .groupBy('m.direction'),
+    );
 
-    const todayCount = await this.messageRepo
-      .createQueryBuilder('m')
-      .where('m.sessionId = :sessionId', { sessionId })
-      .andWhere('m.createdAt >= :todayStart', { todayStart })
-      .getCount();
+    const todayCount = await this.countOf(
+      this.messageRepo
+        .createQueryBuilder('m')
+        .where('m.sessionId = :sessionId', { sessionId })
+        .andWhere('m.createdAt >= :todayStart', { todayStart: this.toBoundaryParam(todayStart) }),
+    );
 
     const sent = parseInt(stats.find(s => s.direction === 'outgoing')?.count || '0');
     const received = parseInt(stats.find(s => s.direction === 'incoming')?.count || '0');
 
     // Count failed messages for this session
-    const failed = await this.messageRepo.count({
-      where: { sessionId, status: MessageStatus.FAILED },
-    });
+    const failed = await this.countFailed({ sessionId });
 
     // Top chats for this session
-    const topChats = await this.messageRepo
-      .createQueryBuilder('m')
-      .select('m.chatId', 'chatId')
-      .addSelect('COUNT(*)', 'count')
-      .addSelect(maxCreatedAtSql(this.dataDbType), 'lastActive')
-      .addSelect(chatLabelSql('m'), 'chatName')
-      .where('m.sessionId = :sessionId', { sessionId })
-      .groupBy('m.chatId')
-      .orderBy('count', 'DESC')
-      .limit(10)
-      .getRawMany<{ chatId: string; count: string; lastActive: string; chatName: string | null }>();
+    const topChats = await this.rawMany<{
+      chatId: string;
+      count: string;
+      lastActive: string;
+      chatName: string | null;
+    }>(
+      this.messageRepo
+        .createQueryBuilder('m')
+        .select('m.chatId', 'chatId')
+        .addSelect('COUNT(*)', 'count')
+        .addSelect(maxCreatedAtSql(this.dataDbType), 'lastActive')
+        .addSelect(chatLabelSql('m'), 'chatName')
+        .where('m.sessionId = :sessionId', { sessionId })
+        .groupBy('m.chatId')
+        .orderBy('count', 'DESC')
+        .limit(10),
+    );
 
     // Hourly activity (last 24h)
     const hourlyActivity = await this.getHourlyActivity(sessionId);
@@ -413,20 +454,32 @@ export class StatsService {
     }
   }
 
+  private toBoundaryParam(date: Date): Date | string {
+    if (this.dataDbType === 'postgres') return date;
+    const p2 = (n: number): string => String(n).padStart(2, '0');
+    const p3 = (n: number): string => String(n).padStart(3, '0');
+    const base =
+      `${date.getUTCFullYear()}-${p2(date.getUTCMonth() + 1)}-${p2(date.getUTCDate())} ` +
+      `${p2(date.getUTCHours())}:${p2(date.getUTCMinutes())}:${p2(date.getUTCSeconds())}`;
+    const ms = date.getUTCMilliseconds();
+    return ms === 0 ? base : `${base}.${p3(ms)}`;
+  }
+
   private async getTimeSeries(since: Date, interval: 'hour' | 'day'): Promise<TimeSeriesPoint[]> {
     // Alias the bucket as `bucket`, not `timestamp`: `timestamp` is a reserved type keyword in
     // PostgreSQL, so `GROUP BY timestamp` is not read as the output alias and the query 500s
     // ("column m.createdAt must appear in the GROUP BY"). SQLite tolerates it, hence the dialect-only
     // bug. The API field stays `timestamp` (mapped below).
-    const raw = await this.messageRepo
-      .createQueryBuilder('m')
-      .select(timeSeriesTimestampSql(this.dataDbType, interval), 'bucket')
-      .addSelect(`SUM(CASE WHEN m.direction = 'outgoing' THEN 1 ELSE 0 END)`, 'sent')
-      .addSelect(`SUM(CASE WHEN m.direction = 'incoming' THEN 1 ELSE 0 END)`, 'received')
-      .where('m.createdAt >= :since', { since })
-      .groupBy('bucket')
-      .orderBy('bucket', 'ASC')
-      .getRawMany<{ bucket: string; sent: string; received: string }>();
+    const raw = await this.rawMany<{ bucket: string; sent: string; received: string }>(
+      this.messageRepo
+        .createQueryBuilder('m')
+        .select(timeSeriesTimestampSql(this.dataDbType, interval), 'bucket')
+        .addSelect(`SUM(CASE WHEN m.direction = 'outgoing' THEN 1 ELSE 0 END)`, 'sent')
+        .addSelect(`SUM(CASE WHEN m.direction = 'incoming' THEN 1 ELSE 0 END)`, 'received')
+        .where('m.createdAt >= :since', { since: this.toBoundaryParam(since) })
+        .groupBy('bucket')
+        .orderBy('bucket', 'ASC'),
+    );
 
     return raw.map(r => ({
       timestamp: r.bucket,
@@ -438,16 +491,17 @@ export class StatsService {
   private async getHourlyActivity(sessionId: string): Promise<Array<{ hour: number; sent: number; received: number }>> {
     const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
 
-    const raw = await this.messageRepo
-      .createQueryBuilder('m')
-      .select(hourBucketSql(this.dataDbType), 'hour')
-      .addSelect(`SUM(CASE WHEN m.direction = 'outgoing' THEN 1 ELSE 0 END)`, 'sent')
-      .addSelect(`SUM(CASE WHEN m.direction = 'incoming' THEN 1 ELSE 0 END)`, 'received')
-      .where('m.sessionId = :sessionId', { sessionId })
-      .andWhere('m.createdAt >= :since', { since })
-      .groupBy('hour')
-      .orderBy('hour', 'ASC')
-      .getRawMany<{ hour: string; sent: string; received: string }>();
+    const raw = await this.rawMany<{ hour: string; sent: string; received: string }>(
+      this.messageRepo
+        .createQueryBuilder('m')
+        .select(hourBucketSql(this.dataDbType), 'hour')
+        .addSelect(`SUM(CASE WHEN m.direction = 'outgoing' THEN 1 ELSE 0 END)`, 'sent')
+        .addSelect(`SUM(CASE WHEN m.direction = 'incoming' THEN 1 ELSE 0 END)`, 'received')
+        .where('m.sessionId = :sessionId', { sessionId })
+        .andWhere('m.createdAt >= :since', { since: this.toBoundaryParam(since) })
+        .groupBy('hour')
+        .orderBy('hour', 'ASC'),
+    );
 
     // Fill in missing hours
     const result: Array<{ hour: number; sent: number; received: number }> = [];

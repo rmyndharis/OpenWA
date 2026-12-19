@@ -54,6 +54,25 @@ describe('ContactService', () => {
     await expect(svc.getContactById('s1', 'c404')).rejects.toBeInstanceOf(NotFoundException);
   });
 
+  // whatsapp-web.js refuses an id that repeats the `.0` agent suffix, a Meta-hosted id and a bare number, which the
+  // write routes take as the account they name; a picture batch still answers under the ids it was asked about.
+  it.each([' 628111.0.0@C.US', '628111@hosted', '628111'])(
+    'reads a contact and its picture under the account %p names, as the write routes do',
+    async written => {
+      const getContactById = jest.fn().mockResolvedValue({ id: '628111@c.us' });
+      const getProfilePicture = jest.fn().mockResolvedValue('https://pps.example/a.jpg');
+      const svc = makeService({ getContactById, getProfilePicture });
+
+      await svc.getContactById('s1', written);
+      await svc.getProfilePicture('s1', written);
+      const batch = await svc.getProfilePictures('s1', [written]);
+
+      expect(getContactById).toHaveBeenCalledWith('628111@c.us');
+      expect(getProfilePicture.mock.calls).toEqual([['628111@c.us'], ['628111@c.us']]);
+      expect(batch).toEqual({ [written]: 'https://pps.example/a.jpg' });
+    },
+  );
+
   it('delegates getNumberId to the engine (canonical JID resolution)', async () => {
     const getNumberId = jest.fn().mockResolvedValue('628123@c.us');
     await expect(makeService({ getNumberId }).getNumberId('s1', '628123')).resolves.toBe('628123@c.us');
@@ -100,7 +119,7 @@ describe('ContactService', () => {
       expect(getContactLid).not.toHaveBeenCalled();
     });
 
-    it.each(['628123456789', '+62 812-7000-8896', '628123456789@c.us', '628123456789@s.whatsapp.net', 'abc'])(
+    it.each(['628123456789', '+62 812-3456-7890', '628123456789@c.us', '628123456789@s.whatsapp.net', 'abc'])(
       'hands %s to the engine, which keeps its digits',
       async typed => {
         const getContactLid = jest.fn().mockResolvedValue(null);
@@ -252,6 +271,8 @@ describe('ContactService', () => {
       ['blockContact (broadcast)', (svc: ContactService) => svc.blockContact('s1', '1200000000@broadcast')],
       ['blockContact (status)', (svc: ContactService) => svc.blockContact('s1', 'status@broadcast')],
       ['blockContact (free text)', (svc: ContactService) => svc.blockContact('s1', 'hello@c.us')],
+      ['blockContact (leading 0)', (svc: ContactService) => svc.blockContact('s1', '08123456789')],
+      ['unblockContact (leading 0)', (svc: ContactService) => svc.unblockContact('s1', '08123456789@c.us')],
     ])('%s refuses the id with a 400 before the engine is called', (_name, call) => {
       const blockContact = jest.fn();
       const unblockContact = jest.fn();

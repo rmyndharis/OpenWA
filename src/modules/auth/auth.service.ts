@@ -8,24 +8,33 @@ import {
   UnauthorizedException,
   OnModuleInit,
   OnModuleDestroy,
+  OnApplicationBootstrap,
 } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository, UpdateQueryBuilder, DeleteQueryBuilder, type QueryDeepPartialEntity } from 'typeorm';
 import { randomBytes } from 'crypto';
-import { ipMatches } from '../../common/utils/ip';
+import { matchAnyIp } from '../../common/utils/ip';
+import { resolvePositiveIntEnv } from '../../common/utils/env-int';
 import { hashApiKey } from './api-key-hash';
 import { ApiKey, ApiKeyRole } from './entities/api-key.entity';
-import { CreateApiKeyDto, UpdateApiKeyDto } from './dto';
+import { ALLOWED_CHATS_MAX, ALLOWED_IPS_MAX, ALLOWED_SESSIONS_MAX, CreateApiKeyDto, UpdateApiKeyDto } from './dto';
 import { createLogger } from '../../common/services/logger.service';
 import { setRequestActor } from '../../common/services/request-context';
 import { bootstrapKeyFilePath, readBootstrapKey, removeBootstrapKey, writeBootstrapKey } from './bootstrap-key-file';
 import { ApiKeyUsageTracker } from './api-key-usage-tracker.service';
 import { ActiveKeyIndex } from './active-key-index';
 import { apiKeyAuthorizationFingerprint, normalizeScopeList } from './api-key-authorization';
+import { normalizeDeniedCapabilities } from './api-key-permissions';
 import { normalizeChatAllowList } from '../../common/security/chat-scope';
 import { EventsGateway, type ApiKeyEvictionReason } from '../events/events.gateway';
+import { BrowserSessionService } from './browser-session.service';
 import { isSwaggerEnabled } from '../../config/bootstrap-security';
+import { isSharedMainDatabase } from '../../database/main-connection';
+import {
+  inspectLocalMainSqliteApiKeys,
+  resolveLocalMainSqlitePath,
+} from '../../database/migrate-main-sqlite-to-postgres';
 
 /**
  * A 401 that names no stored key: the credential was missing or matched no row. Producing one costs
@@ -55,6 +64,13 @@ function configuredMasterKey(): string | undefined {
  * of it is secret. Exactly the 12 characters of the column.
  */
 export const MASTER_KEY_PREFIX = '(master key)';
+
+/** The lists a create or update bounds, with their limits. */
+const LIST_LIMITS = [
+  ['allowedIps', ALLOWED_IPS_MAX],
+  ['allowedSessions', ALLOWED_SESSIONS_MAX],
+  ['allowedChats', ALLOWED_CHATS_MAX],
+] as const;
 
 /**
  * Resolves the API key to seed on first boot (when no keys exist yet).
@@ -111,8 +127,11 @@ function masterKeyBannerLine(savedToFile: boolean): string {
   return `(the configured API_MASTER_KEY${savedToFile ? `; also in ${bootstrapKeyFilePath()}` : ''})`;
 }
 
+/** Transaction-scoped PostgreSQL advisory lock key serializing initial admin-key seeding ("OWA", "auth"). */
+export const POSTGRES_AUTH_BOOTSTRAP_LOCK_KEYS: readonly [number, number] = [0x4f5741, 0x61757468];
+
 @Injectable()
-export class AuthService implements OnModuleInit, OnModuleDestroy {
+export class AuthService implements OnModuleInit, OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = createLogger('AuthService');
 
   constructor(
@@ -123,48 +142,105 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
     @Optional() private readonly keyIndex?: ActiveKeyIndex,
   ) {}
 
+  private isPostgres(): boolean {
+    return isSharedMainDatabase(this.apiKeyRepository);
+  }
+
+  private warnIfLocalSqliteMainExists(): void {
+    const sqlitePath = resolveLocalMainSqlitePath();
+    const inspected = inspectLocalMainSqliteApiKeys(sqlitePath);
+    if (!inspected.exists || inspected.keyCount === 0) return;
+    const countDetail = inspected.keyCount !== undefined ? ` containing ${inspected.keyCount} API key(s)` : '';
+    this.logger.warn(
+      `PostgreSQL main database has no API keys while local SQLite file ${sqlitePath} exists${countDetail}. ` +
+        "Existing SQLite API keys, audit logs, and plugin storage values are not carried over automatically, and plugin settings only from this node's registry file; " +
+        'this boot seeds a new Default Admin Key and replaces the bootstrap key file. ' +
+        'Run `node --run migrate:main-to-postgres:prod` (or `node dist/database/migrate-main-sqlite-to-postgres.js`) ' +
+        'before any node boots on this database with the same API_KEY_PEPPER to migrate them.',
+      {
+        path: sqlitePath,
+        ...(inspected.keyCount !== undefined ? { sqliteKeyCount: inspected.keyCount } : {}),
+        action: 'main_sqlite_not_migrated_to_postgres',
+      },
+    );
+  }
+
+  private notifyKeyIndex(evictApiKeyId?: string): void {
+    if (typeof this.keyIndex?.invalidate === 'function') {
+      this.keyIndex.invalidate({ reason: 'api_key', ...(evictApiKeyId ? { evictApiKeyId } : {}) });
+    } else {
+      this.keyIndex?.refreshSoon();
+    }
+  }
+
   async onModuleInit(): Promise<void> {
-    // Seed a default API key if none exist
-    const count = await this.apiKeyRepository.count();
+    // Seed a default API key if none exist. On PostgreSQL, serialize the empty-table check and
+    // initial seed under a transaction-scoped advisory lock so two replicas booting concurrently
+    // against an empty database seed exactly one key without split-brain or unique-key crashes.
     let displayKey: string | null;
     let storedPrefix: string | undefined;
     let isNewKey = false;
+    let seeded: { seedKey: string; fromMasterKey: boolean } | null = null;
 
-    if (count === 0) {
-      const seedKey = resolveSeedApiKey();
-      const fromMasterKey = seedKey === configuredMasterKey();
+    if (this.isPostgres()) {
+      seeded = await this.apiKeyRepository.manager.transaction(async manager => {
+        await manager.query('SELECT pg_advisory_xact_lock($1, $2)', [...POSTGRES_AUTH_BOOTSTRAP_LOCK_KEYS]);
+        const repo = manager.getRepository(ApiKey);
+        const existingCount = await repo.count();
+        if (existingCount > 0) return null;
+        this.warnIfLocalSqliteMainExists();
+        const seedKey = resolveSeedApiKey();
+        const fromMasterKey = seedKey === configuredMasterKey();
+        const apiKey = repo.create({
+          name: 'Default Admin Key',
+          keyHash: this.hashKey(seedKey),
+          keyPrefix: fromMasterKey ? MASTER_KEY_PREFIX : seedKey.substring(0, 12),
+          role: ApiKeyRole.ADMIN,
+        });
+        await repo.save(apiKey);
+        return { seedKey, fromMasterKey };
+      });
+    } else {
+      const count = await this.apiKeyRepository.count();
+      if (count === 0) {
+        const seedKey = resolveSeedApiKey();
+        const fromMasterKey = seedKey === configuredMasterKey();
+        await this.seedApiKey(
+          seedKey,
+          'Default Admin Key',
+          ApiKeyRole.ADMIN,
+          fromMasterKey ? MASTER_KEY_PREFIX : undefined,
+        );
+        seeded = { seedKey, fromMasterKey };
+      }
+    }
 
-      await this.seedApiKey(
-        seedKey,
-        'Default Admin Key',
-        ApiKeyRole.ADMIN,
-        fromMasterKey ? MASTER_KEY_PREFIX : undefined,
-      );
+    if (seeded) {
       isNewKey = true;
-      this.keyIndex?.refreshSoon();
+      this.notifyKeyIndex();
 
-      // Save raw key to file for startup script to read (owner-only — it's the raw admin key).
+      // Save raw key to file for startup script to read (owner-only: it holds the raw admin key).
       let saved = true;
       try {
-        writeBootstrapKey(seedKey);
+        writeBootstrapKey(seeded.seedKey);
       } catch (err) {
         saved = false;
         this.logger.warn('Could not save API key file', { error: String(err) });
       }
       // A generated key is shown once, because the operator has no other copy of it; a key they chose is not.
-      displayKey = fromMasterKey ? masterKeyBannerLine(saved) : seedKey;
+      displayKey = seeded.fromMasterKey ? masterKeyBannerLine(saved) : seeded.seedKey;
     } else {
-      // Read the saved bootstrap key from the file — but only while it still resolves to a LIVE
-      // key; a revoked/rotated/deleted key must not be advertised in the banner.
+      // Read the saved bootstrap key from the file, only while it still resolves to a LIVE key.
       const live = await this.readLiveBootstrapKey();
       displayKey = live?.rawKey ?? null;
       storedPrefix = live?.keyPrefix;
     }
 
     // Always show the welcome banner on startup
-    const apiBaseUrl = process.env.BASE_URL || `http://localhost:${process.env.PORT || 2785}`;
+    const port = resolvePositiveIntEnv(process.env.PORT, 2785, 65535);
+    const apiBaseUrl = process.env.BASE_URL?.trim() || `http://localhost:${port}`;
     // The dashboard is served by NestJS at the same origin as the API now, so default to it.
-    const dashboardUrl = process.env.DASHBOARD_URL || apiBaseUrl;
+    const dashboardUrl = process.env.DASHBOARD_URL?.trim() || apiBaseUrl;
 
     this.logger.log('');
     this.logger.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
@@ -186,6 +262,36 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
     this.logger.log('');
     this.logger.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
     this.logger.log('');
+  }
+
+  /**
+   * Names each active key holding a list longer than a create or update takes, as one stored before its limit: the
+   * key keeps working, and nothing else tells the operator which one to trim.
+   */
+  async onApplicationBootstrap(): Promise<void> {
+    const keys = await this.apiKeyRepository
+      .find({
+        select: { id: true, name: true, allowedIps: true, allowedSessions: true, allowedChats: true },
+        where: { isActive: true },
+      })
+      // Only a note for the operator: a read that fails must not keep the gateway from starting.
+      .catch((error: unknown) => {
+        this.logger.warn('Could not read the API keys at startup to check the length of their lists', {
+          error: error instanceof Error ? error.message : String(error),
+          action: 'api_key_list_check_failed',
+        });
+        return [];
+      });
+    for (const key of keys) {
+      for (const [field, limit] of LIST_LIMITS) {
+        const entries = key[field]?.length ?? 0;
+        if (entries <= limit) continue;
+        this.logger.warn(
+          `API key "${key.name}" holds ${entries} ${field} entries, more than the ${limit} a create or update takes; an update that names ${field} must bring it within that limit`,
+          { keyId: key.id, field, entries, limit, action: 'api_key_list_over_limit' },
+        );
+      }
+    }
   }
 
   /** Flush the coalesced usage counters before the DB connection closes. See ApiKeyUsageTracker. */
@@ -261,7 +367,8 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
       role,
     });
 
-    return this.apiKeyRepository.save(apiKey);
+    // No implicit transaction: on SQLite's shared connection its rollback would undo other callers' writes.
+    return this.apiKeyRepository.save(apiKey, { transaction: false });
   }
 
   async createApiKey(dto: CreateApiKeyDto): Promise<{ apiKey: ApiKey; rawKey: string }> {
@@ -278,11 +385,13 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
       allowedIps: dto.allowedIps || null,
       allowedSessions: normalizeScopeList(dto.allowedSessions),
       allowedChats: normalizeChatAllowList(dto.allowedChats),
+      deniedPermissions: normalizeDeniedCapabilities(dto.deniedPermissions),
       expiresAt: dto.expiresAt ? AuthService.parseExpiry(dto.expiresAt) : null,
     });
 
-    const saved = await this.apiKeyRepository.save(apiKey);
-    this.keyIndex?.refreshSoon();
+    // No implicit transaction: on SQLite's shared connection its rollback would undo other callers' writes.
+    const saved = await this.apiKeyRepository.save(apiKey, { transaction: false });
+    this.notifyKeyIndex();
     this.logger.log(`API key created: ${saved.name}`, {
       keyId: saved.id,
       role: saved.role,
@@ -311,24 +420,30 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
 
     // Scoping the last unscoped admin (non-empty allowedSessions) strips key-management just as
     // surely as demoting or expiring it: @RequireUnscopedKey would then 403 every lifecycle route.
+    // A role that is null (or empty) is read as no role by the patch below, so it demotes nothing.
     const stripsAdmin =
-      (dto.role !== undefined && dto.role !== ApiKeyRole.ADMIN) ||
+      (!!dto.role && dto.role !== ApiKeyRole.ADMIN) ||
       (normalizeScopeList(dto.allowedSessions)?.length ?? 0) > 0 ||
-      (normalizeChatAllowList(dto.allowedChats)?.length ?? 0) > 0;
+      (normalizeChatAllowList(dto.allowedChats)?.length ?? 0) > 0 ||
+      // A blocked-capability list can include `apikeys:manage`, so such an admin can no longer manage
+      // keys even when it can authenticate — same lockout risk as a scope.
+      (normalizeDeniedCapabilities(dto.deniedPermissions)?.length ?? 0) > 0;
     const expiry = dto.expiresAt ? AuthService.parseExpiry(dto.expiresAt) : null;
     const setsExpiry = expiry !== null;
     const removesOrSchedulesLastAdmin = stripsAdmin || setsExpiry;
 
     // Capture the authorization-relevant fields BEFORE applying the change. Only a change to role,
-    // allowedIps, allowedSessions, allowedChats, or expiry can widen or restrict what an already-connected WebSocket
-    // socket may see, so only those trigger eviction of live /events sockets — a benign rename must
-    // NOT disconnect clients. REST enforces the new state immediately; without eviction a live socket
-    // keeps streaming events for sessions/IPs the key just lost until it resubscribes or drops.
+    // allowedIps, allowedSessions, allowedChats, deniedPermissions, or expiry can widen or restrict what an
+    // already-connected WebSocket socket may see, so only those trigger eviction of live /events
+    // sockets — a benign rename must NOT disconnect clients. REST enforces the new state immediately;
+    // without eviction a live socket keeps streaming events for sessions/IPs the key just lost until
+    // it resubscribes or drops.
     const before = {
       role: apiKey.role,
       allowedIps: apiKey.allowedIps,
       allowedSessions: apiKey.allowedSessions,
       allowedChats: apiKey.allowedChats,
+      deniedPermissions: apiKey.deniedPermissions,
       expiresAt: apiKey.expiresAt,
     };
 
@@ -338,6 +453,9 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
     if (dto.allowedIps !== undefined) patch.allowedIps = dto.allowedIps;
     if (dto.allowedSessions !== undefined) patch.allowedSessions = normalizeScopeList(dto.allowedSessions);
     if (dto.allowedChats !== undefined) patch.allowedChats = normalizeChatAllowList(dto.allowedChats);
+    if (dto.deniedPermissions !== undefined) {
+      patch.deniedPermissions = normalizeDeniedCapabilities(dto.deniedPermissions);
+    }
     if (dto.expiresAt !== undefined) patch.expiresAt = expiry;
 
     let saved: ApiKey;
@@ -347,25 +465,27 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
       // row that is not a usable admin the guard passes, so non-admin keys are unaffected.
       // An expiry pushed later on a key that already expires cannot bring a lockout closer, so the
       // guard lets it through on its own; alongside a demotion or scoping it is guarded as usual.
-      const result = await this.withLastAdminGuard(
-        this.apiKeyRepository.createQueryBuilder().update(ApiKey).set(patch),
-        id,
-        stripsAdmin ? undefined : (expiry ?? undefined),
-      ).execute();
-      await this.assertMutationApplied(id, result.affected);
-      // The row's post-write state, for the eviction comparison below.
-      saved = await this.findOne(id);
+      saved = await this.runWithAdminMutationLock(async repo => {
+        const result = await this.withLastAdminGuard(
+          repo.createQueryBuilder().update(ApiKey).set(patch),
+          id,
+          stripsAdmin ? undefined : (expiry ?? undefined),
+        ).execute();
+        await this.assertMutationApplied(id, result.affected, repo);
+        // The row's post-write state, for the eviction comparison below.
+        return this.findOneWithRepo(id, repo);
+      });
     } else {
       await this.applyUnguardedUpdate(patch, id);
       // The row's post-write state, for the eviction comparison below.
       saved = await this.findOne(id);
     }
-    this.keyIndex?.refreshSoon();
-
     // One fingerprint definition, two callers: this immediate eviction and the gateway's periodic
     // re-validation sweep. Sharing it keeps the two from disagreeing about what an authorization
     // change is (membership over order, '' and NULL alike, usage statistics ignored).
-    if (apiKeyAuthorizationFingerprint(saved) !== apiKeyAuthorizationFingerprint(before)) {
+    const authChanged = apiKeyAuthorizationFingerprint(saved) !== apiKeyAuthorizationFingerprint(before);
+    this.notifyKeyIndex(authChanged || !saved.isActive ? id : undefined);
+    if (authChanged) {
       this.evictActiveSockets(id, 'authorization_changed');
     }
     return saved;
@@ -374,16 +494,16 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
   async delete(id: string): Promise<void> {
     const apiKey = await this.findOne(id);
     // Guarded whatever role the pre-read saw, so the statement judges the live row (see update).
-    const result = await this.withLastAdminGuard(
-      this.apiKeyRepository.createQueryBuilder().delete().from(ApiKey),
-      id,
-    ).execute();
-    await this.assertMutationApplied(id, result.affected);
+    await this.runWithAdminMutationLock(async repo => {
+      const result = await this.withLastAdminGuard(repo.createQueryBuilder().delete().from(ApiKey), id).execute();
+      await this.assertMutationApplied(id, result.affected, repo);
+    });
     // Drop any un-flushed usage accumulator so a deleted key leaves nothing behind in the Map.
     this.usageTracker.forget(id);
     this.removeBootstrapKeyFileIfMatching(apiKey);
+    await this.revokeBrowserSessionsForKey(id);
     this.evictActiveSockets(id, 'deleted');
-    this.keyIndex?.refreshSoon();
+    this.notifyKeyIndex(id);
     this.logger.log(`API key deleted: ${apiKey.name}`, {
       keyId: id,
       action: 'api_key_deleted',
@@ -393,21 +513,50 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
   async revoke(id: string): Promise<ApiKey> {
     const apiKey = await this.findOne(id);
     // Guarded whatever role the pre-read saw, so the statement judges the live row (see update).
-    const result = await this.withLastAdminGuard(
-      this.apiKeyRepository.createQueryBuilder().update(ApiKey).set({ isActive: false }),
-      id,
-    ).execute();
-    await this.assertMutationApplied(id, result.affected);
-    const saved = await this.findOne(id);
+    const saved = await this.runWithAdminMutationLock(async repo => {
+      const result = await this.withLastAdminGuard(
+        repo.createQueryBuilder().update(ApiKey).set({ isActive: false }),
+        id,
+      ).execute();
+      await this.assertMutationApplied(id, result.affected, repo);
+      return this.findOneWithRepo(id, repo);
+    });
     // A revoked key fails validation before its next flush, so its accumulator would orphan —
     // drop it here.
     this.usageTracker.forget(id);
     this.removeBootstrapKeyFileIfMatching(apiKey);
+    await this.revokeBrowserSessionsForKey(id);
     // Kick any WebSocket connections already authenticated with this key: without this, a revoked
     // key keeps receiving events on already-subscribed sockets until they happen to disconnect.
     this.evictActiveSockets(id, 'revoked');
-    this.keyIndex?.refreshSoon();
+    this.notifyKeyIndex(id);
     return saved;
+  }
+
+  /**
+   * Serialize last-admin-guarded mutations on PostgreSQL with a transaction-scoped advisory lock
+   * so MVCC snapshot isolation cannot allow two concurrent revokes/deletes/demotions of the last
+   * two usable admins to both succeed and leave zero usable admins.
+   */
+  private async runWithAdminMutationLock<T>(fn: (repo: Repository<ApiKey>) => Promise<T>): Promise<T> {
+    if (!this.isPostgres()) {
+      return fn(this.apiKeyRepository);
+    }
+    return this.apiKeyRepository.manager.transaction(async manager => {
+      await manager.query('SELECT pg_advisory_xact_lock($1, $2)', [...POSTGRES_AUTH_BOOTSTRAP_LOCK_KEYS]);
+      return fn(manager.getRepository(ApiKey));
+    });
+  }
+
+  private async findOneWithRepo(id: string, repo: Repository<ApiKey>): Promise<ApiKey> {
+    if (repo === this.apiKeyRepository) {
+      return this.findOne(id);
+    }
+    const apiKey = await repo.findOne({ where: { id } });
+    if (!apiKey) {
+      throw new NotFoundException(`API key with id '${id}' not found`);
+    }
+    return apiKey;
   }
 
   /**
@@ -434,23 +583,25 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
    * prefix so one definition serves both the row being mutated (bare) and the EXISTS subquery's
    * `other` row.
    */
-  private static usableAdminCondition(prefix: string): string {
+  private static usableAdminCondition(prefix: string, isPostgres = false): string {
     const col = (name: string) => (prefix ? `"${prefix}"."${name}"` : `"${name}"`);
+    const activeLiteral = isPostgres ? 'TRUE' : '1';
     return (
-      `${col('role')} = :adminRole AND ${col('isActive')} = 1 AND ` +
+      `${col('role')} = :adminRole AND ${col('isActive')} = ${activeLiteral} AND ` +
       `(${col('expiresAt')} IS NULL OR ${col('expiresAt')} > :guardNow) AND ` +
       `(${col('allowedSessions')} = '' OR ${col('allowedSessions')} IS NULL) AND ` +
-      `(${col('allowedChats')} = '' OR ${col('allowedChats')} IS NULL)`
+      `(${col('allowedChats')} = '' OR ${col('allowedChats')} IS NULL) AND ` +
+      `(${col('deniedPermissions')} = '' OR ${col('deniedPermissions')} IS NULL)`
     );
   }
 
   /**
-   * The instant bound as :guardNow (and :extendsTo), formatted exactly as the SQLite driver persists datetime
-   * columns (UTC "YYYY-MM-DD HH:mm:ss.SSS" — what AbstractSqliteDriver writes for a Date), so the
-   * guard's comparison against stored expiresAt values is chronological.
+   * The instant bound as :guardNow (and :extendsTo). On PostgreSQL a Date binds directly to the
+   * UTC `timestamp` column; on SQLite it is formatted exactly as AbstractSqliteDriver persists
+   * datetime columns (UTC "YYYY-MM-DD HH:mm:ss.SSS") so string comparison is chronological.
    */
-  private static guardNowParam(at = new Date()): string {
-    return at.toISOString().slice(0, 23).replace('T', ' ');
+  private static guardNowParam(at = new Date(), isPostgres = false): Date | string {
+    return isPostgres ? at : at.toISOString().slice(0, 23).replace('T', ' ');
   }
 
   /**
@@ -478,19 +629,20 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
     id: string,
     extendsTo?: Date,
   ): T {
+    const isPg = this.isPostgres();
     const extension = extendsTo ? `("expiresAt" IS NOT NULL AND "expiresAt" <= :extendsTo) OR ` : '';
     // Cast: the chained this-types collapse to the union across a generic receiver.
     return qb
       .where('"id" = :id', { id })
       .andWhere(
-        `(NOT (${AuthService.usableAdminCondition('')}) OR ${extension}EXISTS (` +
-          `SELECT 1 FROM "api_keys" "other" WHERE "other"."id" <> :id AND ${AuthService.usableAdminCondition('other')} AND ` +
+        `(NOT (${AuthService.usableAdminCondition('', isPg)}) OR ${extension}EXISTS (` +
+          `SELECT 1 FROM "api_keys" "other" WHERE "other"."id" <> :id AND ${AuthService.usableAdminCondition('other', isPg)} AND ` +
           `${AuthService.OUTLASTS_TARGET}))`,
       )
       .setParameters({
         adminRole: ApiKeyRole.ADMIN,
-        guardNow: AuthService.guardNowParam(),
-        ...(extendsTo && { extendsTo: AuthService.guardNowParam(extendsTo) }),
+        guardNow: AuthService.guardNowParam(new Date(), isPg),
+        ...(extendsTo && { extendsTo: AuthService.guardNowParam(extendsTo, isPg) }),
       }) as T;
   }
 
@@ -500,9 +652,13 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
    * re-reading: findOne raises the same NotFoundException it does anywhere else, and a row that
    * still exists was refused by the guard.
    */
-  private async assertMutationApplied(id: string, affected: number | null | undefined): Promise<void> {
+  private async assertMutationApplied(
+    id: string,
+    affected: number | null | undefined,
+    repo: Repository<ApiKey> = this.apiKeyRepository,
+  ): Promise<void> {
     if (affected) return;
-    await this.findOne(id);
+    await this.findOneWithRepo(id, repo);
     throw new ConflictException('Cannot remove the last active admin key: no other admin key lasts as long');
   }
 
@@ -548,6 +704,25 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  private async revokeBrowserSessionsForKey(keyId: string): Promise<void> {
+    let sessions: BrowserSessionService | undefined;
+    try {
+      sessions = this.moduleRef.get(BrowserSessionService, { strict: false });
+    } catch {
+      return; // BrowserSessionService may be absent in minimal unit-test modules.
+    }
+    try {
+      await sessions?.revokeByApiKeyId(keyId);
+    } catch (error) {
+      // The key change itself stands, and each cookie request re-validates the key, so a session left
+      // live is still refused; the warning says which key's rows to clear.
+      this.logger.warn(`Failed to revoke browser sessions for key ${keyId}`, {
+        keyId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
   /**
    * The current rows for a set of key ids, in one statement. Feeds the WebSocket gateway's periodic
    * re-validation of the keys behind its live sockets: an id whose row is gone simply comes back
@@ -568,11 +743,32 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
     // Trim before hashing so every surface agrees on what the credential is. HTTP already strips
     // surrounding whitespace from header values, so a pasted key with a stray space/newline
     // authenticates over REST but fails on the WebSocket handshake (the CONNECT payload carries the
-    // literal string) — the dashboard then runs commands fine while never receiving events, and the
-    // session looks permanently disconnected. Whitespace is never part of a key.
+    // literal string). Whitespace is never part of a key.
     const keyHash = this.hashKey(rawKey?.trim());
     const apiKey = await this.apiKeyRepository.findOne({ where: { keyHash } });
+    return this.checkAndRecordApiKey(apiKey, clientIp, sessionId, { recordUsage });
+  }
 
+  /**
+   * Re-validate a live API key by its primary key id (used by browser session cookies so revoking,
+   * expiring, demoting, or re-scoping a key takes immediate effect without storing raw keys).
+   */
+  async validateApiKeyById(
+    apiKeyId: string,
+    clientIp?: string,
+    sessionId?: string,
+    { recordUsage = true }: { recordUsage?: boolean } = {},
+  ): Promise<ApiKey> {
+    const apiKey = await this.apiKeyRepository.findOne({ where: { id: apiKeyId } });
+    return this.checkAndRecordApiKey(apiKey, clientIp, sessionId, { recordUsage });
+  }
+
+  private async checkAndRecordApiKey(
+    apiKey: ApiKey | null,
+    clientIp?: string,
+    sessionId?: string,
+    { recordUsage = true }: { recordUsage?: boolean } = {},
+  ): Promise<ApiKey> {
     if (!apiKey) {
       throw new UnresolvedApiKeyException('Invalid API key');
     }
@@ -629,10 +825,9 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
   }
 
   private isIpAllowed(clientIp: string, allowedIps: string[]): boolean {
-    // Delegate to the shared, hardened matcher (also used by the throttler and the API-key guard's IP
-    // resolution): it handles both an exact IP entry and CIDR notation, and — unlike the previous local
-    // parser — rejects a malformed octet instead of coercing it into range.
-    return allowedIps.some(entry => ipMatches(clientIp, entry));
+    // Delegate to the shared, compiled matcher (also used by the throttler and the API-key guard's IP
+    // resolution): it handles both an exact IP entry and CIDR notation, and rejects malformed octets.
+    return matchAnyIp(clientIp, allowedIps);
   }
 
   hasPermission(apiKey: ApiKey, requiredRole: ApiKeyRole): boolean {

@@ -49,6 +49,18 @@ jobs:
               ;;
           esac
 
+      # A tag can be pushed on any commit, and a published version can never be withdrawn or used
+      # again, so only a commit main already holds is released, as release.yml does for the app. The
+      # checkout is the tag alone, one commit deep, so main's history is fetched down to the tagged commit.
+      - name: Verify the tagged commit is on main
+        run: |
+          git fetch --no-tags --quiet origin +refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::Tag '$GITHUB_REF_NAME' points at $(git rev-parse HEAD), which main does not hold. Merge it to main and tag the merged commit."
+            exit 1
+          fi
+          echo "$(git rev-parse HEAD) is on main"
+
       - name: Guard — tag version matches pom.xml version
         env:
           REF_NAME: ${{ github.ref_name }}
@@ -67,7 +79,7 @@ jobs:
           echo "Tag $REF_NAME matches pom.xml $POM_VERSION"
 
       - name: Set up JDK
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '17'
@@ -116,7 +128,7 @@ jobs:
       # local repository with the signing key and the Central token in its environment, so a restored
       # plugin jar would run with both. The plugins are resolved from Maven Central instead.
       - name: Set up JDK + signing key
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '17'

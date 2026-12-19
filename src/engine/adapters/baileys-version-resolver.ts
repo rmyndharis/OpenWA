@@ -93,11 +93,11 @@ export class BaileysVersionResolver {
 
     const match = raw.match(/^(\d+)[.,](\d+)[.,](\d+)$/);
     if (match) {
-      const major = parseInt(match[1], 10);
-      const minor = parseInt(match[2], 10);
-      const patch = parseInt(match[3], 10);
+      const major = Number(match[1]);
+      const minor = Number(match[2]);
+      const patch = Number(match[3]);
 
-      if (major === 2 && minor >= 2000 && patch >= 0) {
+      if (major === 2 && Number.isSafeInteger(minor) && minor >= 2000 && Number.isSafeInteger(patch) && patch >= 0) {
         const version: WAVersion = [major, minor, patch];
         this.options.logger.log(`Using BAILEYS_WA_VERSION override: ${version.join('.')}`, {
           sessionId: this.options.sessionId,
@@ -114,7 +114,7 @@ export class BaileysVersionResolver {
   }
 
   private async resolveFromWaWeb(b: typeof BaileysLib, resolveOptions: ResolveOptions): Promise<WAVersion | null> {
-    if (typeof b.fetchLatestWaWebVersion !== 'function') {
+    if (typeof b.fetchLatestWaWebVersion !== 'function' || resolveOptions.signal?.aborted) {
       return null;
     }
 
@@ -129,13 +129,13 @@ export class BaileysVersionResolver {
 
       const result = await b.fetchLatestWaWebVersion(fetchOptions);
 
+      if (resolveOptions.signal?.aborted) {
+        return null;
+      }
       if (result?.isLatest === true && this.isValidVersion(result?.version)) {
         const version = result.version;
         this.saveCachedVersion(version);
         return version;
-      }
-      if (resolveOptions.signal?.aborted) {
-        return null;
       }
 
       this.options.logger.warn(
@@ -155,20 +155,14 @@ export class BaileysVersionResolver {
   }
 
   private async resolveFromBaileys(b: typeof BaileysLib, resolveOptions: ResolveOptions): Promise<WAVersion | null> {
-    if (typeof b.fetchLatestBaileysVersion !== 'function') {
+    if (typeof b.fetchLatestBaileysVersion !== 'function' || resolveOptions.signal?.aborted) {
       return null;
     }
 
+    const signal = resolveOptions.signal;
+    let timeoutId: NodeJS.Timeout | undefined;
+    let onAbort: (() => void) | undefined;
     try {
-      // Baileys' fetchLatestBaileysVersion does not forward signal, so race it with a timeout
-      let timeoutId: NodeJS.Timeout | undefined;
-      const timeoutPromise = new Promise<never>((_, reject) => {
-        timeoutId = setTimeout(() => reject(new Error('fetchLatestBaileysVersion timeout')), this.timeoutMs);
-        // Same shape as withQueryDeadline: an un-unref'd timer would hold the loop open for the
-        // rest of its window if the process tried to exit mid-resolve.
-        timeoutId.unref?.();
-      });
-
       const fetchOptions = (resolveOptions.dispatcher
         ? { dispatcher: resolveOptions.dispatcher }
         : undefined) as unknown as RequestInit;
@@ -179,17 +173,39 @@ export class BaileysVersionResolver {
       // not a live bug: an abandoned rejection would otherwise surface as an unhandled rejection.
       fetchPromise.catch(() => undefined);
 
-      const result = await Promise.race([fetchPromise, timeoutPromise]).finally(() => {
-        if (timeoutId) clearTimeout(timeoutId);
-      });
+      if (signal?.aborted) {
+        return null;
+      }
 
+      // Baileys' fetchLatestBaileysVersion does not forward signal, so race it with both timeout and teardown abort.
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timeoutId = setTimeout(() => reject(new Error('fetchLatestBaileysVersion timeout')), this.timeoutMs);
+        // Same shape as withQueryDeadline: an un-unref'd timer would hold the loop open for the
+        // rest of its window if the process tried to exit mid-resolve.
+        timeoutId.unref?.();
+      });
+      const racers: Array<Promise<Awaited<ReturnType<typeof BaileysLib.fetchLatestBaileysVersion>>>> = [
+        fetchPromise,
+        timeoutPromise,
+      ];
+      if (signal) {
+        racers.push(
+          new Promise<never>((_, reject) => {
+            onAbort = () => reject(new Error('fetchLatestBaileysVersion aborted'));
+            signal.addEventListener('abort', onAbort, { once: true });
+          }),
+        );
+      }
+
+      const result = await Promise.race(racers);
+
+      if (signal?.aborted) {
+        return null;
+      }
       if (result?.isLatest === true && this.isValidVersion(result?.version)) {
         const version = result.version;
         this.saveCachedVersion(version);
         return version;
-      }
-      if (resolveOptions.signal?.aborted) {
-        return null;
       }
 
       this.options.logger.warn(
@@ -197,13 +213,16 @@ export class BaileysVersionResolver {
         { sessionId: this.options.sessionId },
       );
     } catch (err) {
-      if (resolveOptions.signal?.aborted) {
+      if (signal?.aborted) {
         return null;
       }
       this.options.logger.warn(
         `fetchLatestBaileysVersion failed: ${err instanceof Error ? err.message : String(err)}`,
         { sessionId: this.options.sessionId },
       );
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+      if (signal && onAbort) signal.removeEventListener('abort', onAbort);
     }
 
     return null;

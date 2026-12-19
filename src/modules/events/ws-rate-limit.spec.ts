@@ -29,11 +29,20 @@ describe('readWsRateLimitConfig', () => {
     });
   });
 
-  it('falls back to the default for blank, non-numeric, or non-positive values', () => {
-    const bogus = ['', '   ', 'abc', '0', '-3', '1.5x'];
+  it('falls back to the default for blank, non-numeric, fractional, non-decimal, unsafe, or non-positive values', () => {
+    const bogus = ['', '   ', 'abc', '0', '-3', '1.5x', '2.9', '1e3', '0x10', '9007199254740992'];
     for (const raw of bogus) {
-      const cfg = readWsRateLimitConfig({ WS_RATE_LIMIT_FRAME_PER_SECOND: raw, WS_MAX_SOCKETS_PER_KEY: raw });
+      const cfg = readWsRateLimitConfig({
+        WS_RATE_LIMIT_FRAME_PER_SECOND: raw,
+        WS_RATE_LIMIT_FRAME_BURST: raw,
+        WS_RATE_LIMIT_HANDSHAKE_MAX: raw,
+        WS_RATE_LIMIT_HANDSHAKE_WINDOW_MS: raw,
+        WS_MAX_SOCKETS_PER_KEY: raw,
+      });
       expect(cfg.framePerSecond).toBe(60);
+      expect(cfg.frameBurst).toBe(120);
+      expect(cfg.handshakeMax).toBe(10);
+      expect(cfg.handshakeWindowMs).toBe(60_000);
       expect(cfg.maxSocketsPerKey).toBe(16);
     }
   });

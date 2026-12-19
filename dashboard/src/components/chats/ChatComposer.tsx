@@ -1,23 +1,74 @@
-import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type Dispatch,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+  type RefObject,
+  type SetStateAction,
+} from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { Loader2, Plus, Send, Smile, X } from 'lucide-react';
 import { messageApi, type Chat, type MessageType } from '../../services/api';
 import { type ChatMessageView } from '../../utils/chatMessages';
 import { chatTitle } from '../../utils/formatPhone';
-import { buildMediaSendPayload, buildOptimisticMetadata, quotedIdOf } from '../../utils/composerSend';
+import {
+  buildMediaSendPayload,
+  buildOptimisticMetadata,
+  isUncertainSendOutcome,
+  mintIdempotencyKey,
+  quotedIdOf,
+  shouldRetainRetryKey,
+} from '../../utils/composerSend';
 import { messagesQueryKey, useChatMessagesActions, upsertCachedMessage } from '../../hooks/useChatMessages';
-import { useRole } from '../../hooks/useRole';
+import { useTemplatesQuery } from '../../hooks/queries';
+import { useDeniedPermissions, useRole } from '../../hooks/useRole';
 import { useToast } from '../../hooks/useToast';
 import type { ScrollDirection } from '../../utils/scrollDecision';
 import { MEDIA_UPLOAD_MAX_BYTES } from '../../utils/mediaUpload';
 import { BULK_CAPTION_MAX_LENGTH, captionLength } from '../../utils/bulkMedia';
 import { isComposingKey } from '../../utils/composition';
+import {
+  filterTemplatesBySlash,
+  firstPlaceholder,
+  placeholderTokens,
+  isSlashDraft,
+  normalizeTemplateName,
+  renderTemplateText,
+  slashDraftFilter,
+  type SlashTemplate,
+} from '../../utils/templateSlash';
 
 // The gateway's bound on the text of a send and of a reply, MESSAGE_TEXT_MAX_LENGTH in
 // src/modules/message/dto/send-message.dto.ts. A caption is bounded at BULK_CAPTION_MAX_LENGTH, as SendMediaMessageDto
 // bounds it.
 const MESSAGE_TEXT_MAX_LENGTH = 4096;
+
+// Rows the `/name` picker lists; past it, a line says that more templates match.
+const SLASH_ROWS = 8;
+
+// A template's text as the field holds it: a textarea reads every line break as a line feed.
+const insertedText = (template: SlashTemplate): string => renderTemplateText(template).replace(/\r\n?/g, '\n');
+
+// The message field is as tall as its draft (a template joins header, body and footer with blank lines) and stops
+// at the CSS max-height, where it scrolls. To be measured it is one line high for a moment. The pill around it keeps
+// its height meanwhile: a composer that shrank with the field would lend its room to the thread above, and a thread
+// at its bottom is clamped off it by that layout, on every key typed in a draft of several lines.
+function fitToDraft(field: HTMLTextAreaElement): void {
+  const pill = field.parentElement;
+  if (pill) pill.style.minHeight = `${pill.offsetHeight}px`;
+  field.style.height = 'auto';
+  const next = field.scrollHeight;
+  if (next > 0) field.style.height = `${next}px`;
+  if (pill) pill.style.minHeight = '';
+}
 
 // Map an attachment MIME type to the neutral MessageType for the optimistic outgoing bubble, so the
 // placeholder matches what the backend will persist (e.g. a PDF is `document`, not `application`).
@@ -34,6 +85,22 @@ export interface StagedAttachment {
   base64: string;
   mimetype: string;
   filename: string;
+  /** Given back by a send that failed: resending it unchanged reuses that send's Idempotency-Key. */
+  retry?: PendingRetryKey;
+  /** True when restored by a failed send; any text edit drops the attachment so new text goes alone. */
+  givenBack?: true;
+}
+
+/** Retry key retained for a restored draft so resending unchanged text deduplicates at the gateway. */
+export interface PendingRetryKey {
+  text: string;
+  quotedMessageId?: string;
+  key: string;
+}
+
+/** Imperative handle for restoring a refused send's text without lifting live keystroke state to the page. */
+export interface ChatComposerHandle {
+  restoreDraftIfEmpty: (threadKey: string, text: string, idempotencyKey?: string, quotedMessageId?: string) => boolean;
 }
 
 interface ChatComposerProps {
@@ -47,9 +114,24 @@ interface ChatComposerProps {
   /** A send was confirmed: the placeholder `tempId` is now the thread row keyed `key` (its waMessageId ?? id). */
   onSendConfirmed?: (tempId: string, key: string) => void;
   /** A send was refused: `text` is what it took from the field of the thread (`sessionId`, `chatId`) it was typed in. */
-  onSendFailed?: (sessionId: string, chatId: string, text: string) => void;
-  messageInput: string;
-  setMessageInput: Dispatch<SetStateAction<string>>;
+  onSendFailed?: (
+    sessionId: string,
+    chatId: string,
+    text: string,
+    idempotencyKey?: string,
+    quotedMessageId?: string,
+  ) => void;
+  /** Optional controlled input pair (used in unit tests). When omitted, drafts live locally backed by `draftsRef`. */
+  messageInput?: string;
+  setMessageInput?: Dispatch<SetStateAction<string>>;
+  /** Parked draft text for the active thread on render, avoiding a 1-commit flash or render-time ref read on chat switch. */
+  initialDraft?: string;
+  /** Shared per-thread draft map owned by the page so drafts survive room close/reopen without re-rendering the page on keystrokes. */
+  draftsRef?: RefObject<Map<string, string>>;
+  /** Shared per-thread retry key map so restored drafts keep their Idempotency-Key across room switches. */
+  retryKeysRef?: RefObject<Map<string, PendingRetryKey>>;
+  /** Imperative handle allowing the page to restore a refused send's text when the active field is empty. */
+  composerHandleRef?: RefObject<ChatComposerHandle | null>;
   attachment: StagedAttachment | null;
   setAttachment: Dispatch<SetStateAction<StagedAttachment | null>>;
   previewUrl: string | null;
@@ -58,8 +140,9 @@ interface ChatComposerProps {
 
 // The composer half of the chat room: attachment preview, emoji panel, reply banner, and the input
 // bar with the whole optimistic-send flow. `replyingTo` is shared with the thread (its reply action
-// sets it), and `messageInput` plus the staged attachment live in the page so a draft survives
-// closing the room; everything else is local.
+// sets it), and the staged attachment lives in the page so it survives closing the room. Live
+// keystroke draft state stays local (mirrored into `draftsRef`) so typing does not re-render the
+// page or thread.
 function ChatComposer({
   selectedSessionId,
   activeChat,
@@ -69,8 +152,12 @@ function ChatComposer({
   onSent,
   onSendConfirmed,
   onSendFailed,
-  messageInput,
-  setMessageInput,
+  messageInput: controlledInput,
+  setMessageInput: controlledSetInput,
+  initialDraft,
+  draftsRef,
+  retryKeysRef,
+  composerHandleRef,
   attachment,
   setAttachment,
   previewUrl,
@@ -78,13 +165,117 @@ function ChatComposer({
 }: ChatComposerProps) {
   const { t } = useTranslation();
   const { canWrite } = useRole();
-  const { error: showErrorToast } = useToast();
+  const { error: showErrorToast, warning: showWarningToast } = useToast();
   const { appendMessage, updateMessage } = useChatMessagesActions();
   const queryClient = useQueryClient();
+  const localRetryKeysRef = useRef(new Map<string, PendingRetryKey>());
+  const activeRetryKeysRef = retryKeysRef ?? localRetryKeysRef;
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  // Monotonic token invalidating an in-flight attachment FileReader: picking a second file (or
+  // removing the attachment) before `onload` fires must win over the late-arriving bytes;
+  // otherwise the slower read overwrites the newer pick. Same pattern as composeImageReadSeq.
+  const attachmentReadSeq = useRef(0);
 
   const [sendingByThread, setSendingByThread] = useState<Record<string, number>>({});
-  const activeThreadKey = selectedSessionId && activeChat?.id ? `${selectedSessionId}\0${activeChat.id}` : '';
+  const sendingThreadsRef = useRef(new Set<string>());
+  const activeThreadKey = selectedSessionId && activeChat?.id ? `${selectedSessionId}\u0000${activeChat.id}` : '';
   const sending = Boolean(activeThreadKey && (sendingByThread[activeThreadKey] ?? 0) > 0);
+
+  const controlled = controlledInput !== undefined && controlledSetInput !== undefined;
+  const [draftState, setDraftState] = useState<{ threadKey: string; text: string }>(() => ({
+    threadKey: activeThreadKey,
+    text: controlled ? '' : (initialDraft ?? ''),
+  }));
+
+  // Render-time thread-switch sync keeps ChatComposer mounted (preserving sendingByThread across
+  // chat switches) while swapping the visible draft before DOM commit so the new room never paints
+  // with the previous chat's text.
+  let localInput = draftState.text;
+  if (!controlled && draftState.threadKey !== activeThreadKey) {
+    localInput = initialDraft ?? '';
+    setDraftState({ threadKey: activeThreadKey, text: localInput });
+  }
+
+  const messageInput = controlled ? controlledInput : localInput;
+
+  const activeThreadKeyRef = useRef(activeThreadKey);
+  const currentInputRef = useRef(messageInput);
+  useLayoutEffect(() => {
+    activeThreadKeyRef.current = activeThreadKey;
+    currentInputRef.current = messageInput;
+  }, [activeThreadKey, messageInput]);
+  useEffect(
+    () => () => {
+      activeThreadKeyRef.current = '';
+    },
+    [],
+  );
+
+  // Fallback sync from `draftsRef` when switching threads without an explicit `initialDraft` prop.
+  useLayoutEffect(() => {
+    if (controlled || !draftsRef) return;
+    const stored = draftsRef.current.get(activeThreadKey) ?? '';
+    if (stored === currentInputRef.current) return;
+    currentInputRef.current = stored;
+    setDraftState({ threadKey: activeThreadKey, text: stored });
+  }, [activeThreadKey, controlled, draftsRef]);
+
+  const writeDraft = useCallback(
+    (threadKey: string, text: string) => {
+      if (!draftsRef || !threadKey) return;
+      if (text === '') draftsRef.current.delete(threadKey);
+      else draftsRef.current.set(threadKey, text);
+    },
+    [draftsRef],
+  );
+
+  const handleRemoveAttachment = useCallback(() => {
+    attachmentReadSeq.current += 1; // an in-flight read must not resurrect the removed attachment
+    setAttachment(null);
+    setPreviewUrl(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  }, [setAttachment, setPreviewUrl]);
+
+  const setMessageInput = useCallback<Dispatch<SetStateAction<string>>>(
+    value => {
+      const threadKey = activeThreadKeyRef.current;
+      // Editing or clearing a draft invalidates any saved retry Idempotency-Key for that thread.
+      if (threadKey) activeRetryKeysRef.current.delete(threadKey);
+      // A file given back after a failed send belongs to the text it was sent with: an edit lets the new text go alone.
+      if (attachment?.givenBack) handleRemoveAttachment();
+      if (controlled) {
+        controlledSetInput(value);
+        return;
+      }
+      const next = typeof value === 'function' ? value(currentInputRef.current) : value;
+      currentInputRef.current = next;
+      writeDraft(threadKey, next);
+      setDraftState(prev => (prev.threadKey === threadKey && prev.text === next ? prev : { threadKey, text: next }));
+    },
+    [activeRetryKeysRef, attachment, controlled, controlledSetInput, handleRemoveAttachment, writeDraft],
+  );
+
+  useImperativeHandle(
+    composerHandleRef,
+    () => ({
+      restoreDraftIfEmpty(threadKey: string, text: string, idempotencyKey?: string, quotedMessageId?: string): boolean {
+        if (activeThreadKeyRef.current !== threadKey) return false;
+        if (currentInputRef.current !== '') return false;
+        currentInputRef.current = text;
+        if (idempotencyKey) {
+          activeRetryKeysRef.current.set(threadKey, { text, quotedMessageId, key: idempotencyKey });
+        }
+        if (controlled) {
+          controlledSetInput(text);
+        } else {
+          writeDraft(threadKey, text);
+          setDraftState({ threadKey, text });
+        }
+        return true;
+      },
+    }),
+    [activeRetryKeysRef, controlled, controlledSetInput, writeDraft],
+  );
   // "[Image]" for a non-text message; an unexpected type still reads as itself rather than a raw key.
   // An `unknown` one quotes as "[Message]" on purpose: here it is a message, not a type category
   // (the chart and the webhook filter name it through messageTypeLabelKey instead).
@@ -98,21 +289,63 @@ function ChatComposer({
   const textTooLong = !attachmentIsAudio && textLength > textMax;
 
   const [showEmojiPicker, setShowEmojiPicker] = useState<boolean>(false);
-  // Monotonic token invalidating an in-flight attachment FileReader: picking a second file (or
-  // removing the attachment) before `onload` fires must win over the late-arriving bytes —
-  // otherwise the slower read overwrites the newer pick. Same pattern as composeImageReadSeq.
-  const attachmentReadSeq = useRef(0);
+  // Highlight in the `/name` template picker (ArrowUp/Down). Reset whenever the draft changes.
+  const [slashHighlight, setSlashHighlight] = useState(0);
+  // The draft the picker is closed for: the one Escape or its close button dismissed it on, or the text an insert
+  // left in the field. The draft itself rather than a flag, so that a template whose text is one slash word
+  // (`/start`) does not open the picker again and can be sent; any other draft opens it. A refused send gives the draft
+  // back as it went out: closed, if it had been.
+  const [slashClosedFor, setSlashClosedFor] = useState<string | null>(null);
+  // Where the first placeholder of the template just inserted is, to be selected once the field holds the text.
+  const [unfilled, setUnfilled] = useState<{ start: number; end: number } | null>(null);
+  // The picker belongs to the field: its keys are handled there, so it is offered only while the field has focus.
+  const [fieldFocused, setFieldFocused] = useState(false);
+  const slashListId = useId();
   const tempSeqRef = useRef(0);
 
-  // Leaving this conversation — switching to another chat, or unmounting when the room closes —
-  // invalidates an in-flight read, so its late `onload` drops the bytes instead of staging them
-  // against whichever chat is open by then. The attachment state itself lives in the page.
+  // Session templates power `/hola`-style shortcuts in the composer (Templates page is the editor). A key blocked from
+  // templates:read has none to offer: it is sent no read and gets no picker, so a `/word` goes out as typed.
+  const templatesDenied = useDeniedPermissions().includes('templates:read');
+  const canUseTemplates = canWrite && !templatesDenied;
+  const templatesQuery = useTemplatesQuery(selectedSessionId, canUseTemplates && !!selectedSessionId);
+  const templates = useMemo(() => templatesQuery.data ?? [], [templatesQuery.data]);
+  const templatesLoading = templatesQuery.isLoading && templates.length === 0;
+  const templatesFailed = templatesQuery.isError && templates.length === 0;
+  // A slash draft the picker was not closed for. Send acts on it wherever focus is, as a press on the Send button
+  // takes focus from the field first; the picker itself is drawn only while the field has focus.
+  const slashActive = canUseTemplates && !attachment && isSlashDraft(messageInput) && messageInput !== slashClosedFor;
+  const slashOpen = slashActive && fieldFocused;
+  const slashFound = useMemo(
+    () =>
+      slashActive && !templatesLoading && !templatesFailed
+        ? filterTemplatesBySlash(templates, slashDraftFilter(messageInput), SLASH_ROWS + 1)
+        : [],
+    [slashActive, templatesLoading, templatesFailed, templates, messageInput],
+  );
+  const slashMatches = slashFound.slice(0, SLASH_ROWS);
+  const slashIndex = slashMatches.length === 0 ? -1 : Math.min(slashHighlight, slashMatches.length - 1);
+  // The list is offered: only then is the field a combobox, as a textarea takes no role but its own otherwise.
+  const slashListed = slashOpen && slashMatches.length > 0;
+  const slashOptionId = (index: number) => `${slashListId}-opt-${index}`;
   useEffect(() => {
-    setShowEmojiPicker(false);
-    return () => {
-      attachmentReadSeq.current += 1;
-    };
-  }, [selectedSessionId, activeChat.id]);
+    setSlashHighlight(0);
+    // The picker was closed for one draft: any other drops that, so the same word typed again later is offered.
+    setSlashClosedFor(closed => (closed === messageInput ? closed : null));
+  }, [messageInput]);
+  // The session's templates as the field holds them, and every placeholder they write.
+  const templateTexts = useMemo(() => templates.map(insertedText), [templates]);
+  const templateTokens = useMemo(() => new Set(templateTexts.flatMap(placeholderTokens)), [templateTexts]);
+  // A template's placeholder is still in the text that would go out, and the composer says so. Audio carries no
+  // text. Read from the draft, not remembered from the insert, so the draft of a room closed and opened again, or
+  // of a chat come back to, is treated the same.
+  const placeholderLeft = useMemo(
+    () => !attachmentIsAudio && placeholderTokens(messageInput).some(token => templateTokens.has(token)),
+    [attachmentIsAudio, templateTokens, messageInput],
+  );
+  // A template exactly as it was inserted is not sent: the Enter that follows an insert is a slip, not a decision.
+  // Once the operator has edited it the text is theirs to send, with the notice still up while a placeholder is.
+  // Compared as the send reads the draft, trimmed: whitespace around the template edits nothing of what goes out.
+  const templateUnfilled = placeholderLeft && templateTexts.includes(messageInput.trim());
 
   // Escape dismisses the emoji picker instead of closing the conversation behind it.
   //
@@ -134,16 +367,70 @@ function ChatComposer({
       if (document.querySelector('[role="dialog"], [role="menu"]')) return;
       event.preventDefault();
       setShowEmojiPicker(false);
+      // A key pressed on an emoji button: the button leaves with the panel, and the focus goes to the field.
+      if (document.activeElement?.closest('.chats-emoji-picker')) textInputRef.current?.focus();
     };
     document.addEventListener('keydown', dismissOnEscape, true);
     return () => document.removeEventListener('keydown', dismissOnEscape, true);
   }, [showEmojiPicker]);
 
   // References
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const textInputRef = useRef<HTMLInputElement | null>(null);
-  // How the Send button was last pressed: the pointerdown's pointerType ('touch' for a tap), '' after a key on it.
-  const sendPressRef = useRef('');
+  const textInputRef = useRef<HTMLTextAreaElement | null>(null);
+  // How a button of the composer was last pressed: the pointerdown's pointerType ('touch' for a tap), '' after a key.
+  const pressRef = useRef('');
+  const press = {
+    onPointerDown: (e: ReactPointerEvent) => {
+      pressRef.current = e.pointerType;
+    },
+    onKeyDown: () => {
+      pressRef.current = '';
+    },
+  };
+  // A button that closes with the focus on it hands the focus to the field, so that what is typed next goes there. Not
+  // after a tap: a focused field raises a phone's keyboard.
+  const focusField = () => {
+    if (pressRef.current !== 'touch') textInputRef.current?.focus();
+  };
+
+  // Leaving this conversation — switching to another chat, or unmounting when the room closes —
+  // invalidates an in-flight read, so its late `onload` drops the bytes instead of staging them
+  // against whichever chat is open by then. The attachment state itself lives in the page.
+  useEffect(() => {
+    setShowEmojiPicker(false);
+    return () => {
+      attachmentReadSeq.current += 1;
+    };
+  }, [selectedSessionId, activeChat.id]);
+
+  useLayoutEffect(() => {
+    if (textInputRef.current) fitToDraft(textInputRef.current);
+  }, [messageInput]);
+
+  // The same draft wraps onto more or fewer lines when the field changes width (the window, the contact panel).
+  useEffect(() => {
+    const field = textInputRef.current;
+    if (!field || typeof ResizeObserver === 'undefined') return undefined;
+    let width = field.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (field.clientWidth === width) return;
+      width = field.clientWidth;
+      fitToDraft(field);
+    });
+    observer.observe(field);
+    return () => observer.disconnect();
+  }, []);
+
+  // A room reopened or switched onto a kept draft puts its caret at the end of the text; typing continues after it.
+  // Setting the selection moves no focus.
+  useLayoutEffect(() => {
+    const field = textInputRef.current;
+    field?.setSelectionRange(field.value.length, field.value.length);
+  }, [activeThreadKey]);
+
+  // Typing replaces the first placeholder of the template that was just inserted.
+  useLayoutEffect(() => {
+    if (unfilled) textInputRef.current?.setSelectionRange(unfilled.start, unfilled.end);
+  }, [unfilled]);
 
   // Popular emojis
   const popularEmojis = [
@@ -208,13 +495,6 @@ function ChatComposer({
     reader.readAsDataURL(file);
   };
 
-  const handleRemoveAttachment = () => {
-    attachmentReadSeq.current += 1; // an in-flight read must not resurrect the removed attachment
-    setAttachment(null);
-    setPreviewUrl(null);
-    if (fileInputRef.current) fileInputRef.current.value = '';
-  };
-
   const triggerFileSelect = () => {
     fileInputRef.current?.click();
   };
@@ -222,62 +502,106 @@ function ChatComposer({
   const handleEmojiClick = (emoji: string) => {
     setMessageInput(prev => prev + emoji);
     setShowEmojiPicker(false);
+    focusField();
+  };
+
+  const insertSlashTemplate = (template: SlashTemplate) => {
+    // The placeholder is selected by its offset in the text as the field holds it.
+    const text = insertedText(template);
+    setMessageInput(text);
+    setSlashClosedFor(text);
+    setUnfilled(firstPlaceholder(text));
+    textInputRef.current?.focus();
   };
 
   // 7. Handle sending a message / media
   const handleSend = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (!selectedSessionId || !activeChat || sending || textTooLong) return;
+    if (!selectedSessionId || !activeChat) return;
+
+    // Ahead of the in-flight guard: a slash draft is resolved while an earlier message is still on its way.
+    if (slashActive) {
+      // Until the list has loaded nobody knows whether the draft names a template, so it is neither sent nor
+      // resolved. The field takes focus, where the picker says so, when the Send button was what was pressed.
+      if (templatesLoading) {
+        textInputRef.current?.focus();
+        return;
+      }
+      // The highlighted row is the template, including after ArrowDown moved off a name that also matches the
+      // draft. Insert it; the operator sends with the next Enter or the Send button. A draft the picker does
+      // not resolve (`/start`, or a list that failed to load) is sent as typed.
+      if (slashIndex >= 0) {
+        insertSlashTemplate(slashMatches[slashIndex]);
+        return;
+      }
+    }
+
+    const threadKey = activeThreadKey;
+    if (sending || sendingThreadsRef.current.has(threadKey) || textTooLong || templateUnfilled) return;
 
     const textToSend = messageInput.trim();
     if (!textToSend && !attachment) return;
+    // The text the picker was closed for, if it goes out in this send: a refusal gives it back as it was.
+    const closedAtSend = slashClosedFor === messageInput;
 
     // With focus in the composer form, the field takes it before the Send button disables (it does once the text is
     // cleared): the browser drops focus from a disabled control to the page, and the next message would be typed
     // nowhere. Skipped when focus is outside the form, or when the Send button was last pressed by a tap: a tap focuses
     // the button in Chromium, and a focused field raises a phone's keyboard.
     const field = textInputRef.current;
-    if (sendPressRef.current !== 'touch' && field?.form?.contains(document.activeElement)) field.focus();
+    if (pressRef.current !== 'touch' && field?.form?.contains(document.activeElement)) field.focus();
 
     // Text that cannot travel with an audio file stays in the input to be sent as its own message.
-    if (!attachmentIsAudio) setMessageInput('');
-    const threadKey = activeThreadKey;
-    setSendingByThread(prev => ({ ...prev, [threadKey]: (prev[threadKey] ?? 0) + 1 }));
-
-    const tempId = `temp_${Date.now()}_${++tempSeqRef.current}`;
-    // Mirrors the body the gateway stores: image and video keep only the caption, and a document its caption
-    // or else its filename. Audio stores none; its filename stands in here because the thread hides a body
-    // equal to it.
-    const tempMessage: ChatMessageView = {
-      id: tempId,
-      chatId: activeChat.id,
-      from: 'me',
-      to: activeChat.id,
-      body: !attachment
-        ? textToSend
-        : attachment.mimetype.startsWith('image/') || attachment.mimetype.startsWith('video/')
-          ? textToSend
-          : attachment.mimetype.startsWith('audio/')
-            ? attachment.filename
-            : textToSend || attachment.filename,
-      type: attachment ? messageTypeFromMime(attachment.mimetype) : 'text',
-      direction: 'outgoing',
-      status: 'pending',
-      createdAt: new Date().toISOString(),
-      metadata: buildOptimisticMetadata(attachment, replyingTo, typeLabel),
-    };
-
-    appendMessage(selectedSessionId, activeChat.id, tempMessage);
-    onMessageAppended('outgoing');
-
     const currentAttachment = attachment;
     const currentReplyingTo = replyingTo;
-    // Clear only a file that is being sent: a pick still being read stages once it lands, so it is not
-    // silently dropped by text sent in the meantime.
-    if (currentAttachment) handleRemoveAttachment();
-    setReplyingTo(null);
+    const currentQuotedId = quotedIdOf(currentReplyingTo);
+    const savedRetry = currentAttachment ? currentAttachment.retry : activeRetryKeysRef.current.get(threadKey);
+    const idempotencyKey =
+      savedRetry && savedRetry.text === messageInput && savedRetry.quotedMessageId === currentQuotedId
+        ? savedRetry.key
+        : mintIdempotencyKey();
+    activeRetryKeysRef.current.delete(threadKey);
 
+    const tempId = `temp_${Date.now()}_${++tempSeqRef.current}`;
+    let clearedSeq: number | undefined;
+    sendingThreadsRef.current.add(threadKey);
     try {
+      if (!attachmentIsAudio) setMessageInput('');
+      setSendingByThread(prev => ({ ...prev, [threadKey]: (prev[threadKey] ?? 0) + 1 }));
+
+      // Mirrors the body the gateway stores: image and video keep only the caption, and a document its caption
+      // or else its filename. Audio stores none; its filename stands in here because the thread hides a body
+      // equal to it.
+      const tempMessage: ChatMessageView = {
+        id: tempId,
+        chatId: activeChat.id,
+        from: 'me',
+        to: activeChat.id,
+        body: !currentAttachment
+          ? textToSend
+          : currentAttachment.mimetype.startsWith('image/') || currentAttachment.mimetype.startsWith('video/')
+            ? textToSend
+            : currentAttachment.mimetype.startsWith('audio/')
+              ? currentAttachment.filename
+              : textToSend || currentAttachment.filename,
+        type: currentAttachment ? messageTypeFromMime(currentAttachment.mimetype) : 'text',
+        direction: 'outgoing',
+        status: 'pending',
+        createdAt: new Date().toISOString(),
+        metadata: buildOptimisticMetadata(currentAttachment, currentReplyingTo, typeLabel),
+      };
+
+      appendMessage(selectedSessionId, activeChat.id, tempMessage);
+      onMessageAppended('outgoing');
+
+      // Clear only a file that is being sent: a pick still being read stages once it lands, so it is not
+      // silently dropped by text sent in the meantime.
+      if (currentAttachment) {
+        handleRemoveAttachment();
+        clearedSeq = attachmentReadSeq.current;
+      }
+      setReplyingTo(null);
+
       let result;
 
       if (currentAttachment) {
@@ -294,16 +618,23 @@ function ChatComposer({
           activeChat.id,
           mediaType,
           buildMediaSendPayload(currentAttachment, mediaType !== 'audio' ? textToSend : undefined, currentReplyingTo),
+          idempotencyKey,
         );
       } else if (currentReplyingTo) {
-        result = await messageApi.reply(selectedSessionId, {
-          chatId: activeChat.id,
-          quotedMessageId: quotedIdOf(currentReplyingTo)!,
-          text: textToSend,
-        });
+        result = await messageApi.reply(
+          selectedSessionId,
+          {
+            chatId: activeChat.id,
+            quotedMessageId: currentQuotedId!,
+            text: textToSend,
+          },
+          idempotencyKey,
+        );
       } else {
-        result = await messageApi.sendText(selectedSessionId, activeChat.id, textToSend);
+        result = await messageApi.sendText(selectedSessionId, activeChat.id, textToSend, idempotencyKey);
       }
+
+      activeRetryKeysRef.current.delete(threadKey);
 
       // Race guard: the realtime `message.sent` echo can arrive before this response and already
       // append the message by its real WA id (the dedup at receive time misses because the
@@ -334,11 +665,57 @@ function ChatComposer({
       const sentAt = Math.floor(Date.now() / 1000);
       onSent(selectedSessionId, activeChat.id, snippet, sentAt);
     } catch (err) {
-      showErrorToast(t('chats.errors.send'), err instanceof Error ? err.message : undefined);
-      updateMessage(selectedSessionId, activeChat.id, tempId, { status: 'failed' });
+      const uncertain = isUncertainSendOutcome(err);
+      if (uncertain) {
+        showWarningToast(t('chats.errors.sendUncertainTitle'), t('chats.errors.sendUncertain'));
+      } else {
+        showErrorToast(t('chats.errors.send'), err instanceof Error ? err.message : undefined);
+      }
+      // An unsettled outcome stays pending: the message may have gone out.
+      if (!uncertain) updateMessage(selectedSessionId, activeChat.id, tempId, { status: 'failed' });
+      // The file goes back to the slot it was sent from, unless a pick, a removal or a move to another chat came since.
+      // Same thread, field as the send left it: text typed during the upload must not become this file's caption.
+      if (
+        currentAttachment &&
+        attachmentReadSeq.current === clearedSeq &&
+        activeThreadKeyRef.current === threadKey &&
+        currentInputRef.current === (attachmentIsAudio ? messageInput : '')
+      ) {
+        setAttachment({
+          ...currentAttachment,
+          givenBack: uncertain ? true : undefined,
+          retry: shouldRetainRetryKey(err)
+            ? {
+                text: !attachmentIsAudio && !textToSend ? '' : messageInput,
+                quotedMessageId: currentQuotedId,
+                key: idempotencyKey,
+              }
+            : undefined,
+        });
+        if (currentAttachment.mimetype.startsWith('image/')) setPreviewUrl(URL.createObjectURL(currentAttachment.file));
+        if (currentReplyingTo) setReplyingTo(prev => prev ?? currentReplyingTo);
+      }
       // The field was emptied as Send was pressed (text next to audio was left in it).
-      if (textToSend && !attachmentIsAudio) onSendFailed?.(selectedSessionId, activeChat.id, messageInput);
+      if (textToSend && !attachmentIsAudio) {
+        const sameEmptyThread = activeThreadKeyRef.current === threadKey && currentInputRef.current === '';
+        if (closedAtSend && sameEmptyThread) {
+          setSlashClosedFor(messageInput);
+        }
+        if (currentReplyingTo && !currentAttachment && sameEmptyThread) {
+          setReplyingTo(prev => prev ?? currentReplyingTo);
+        }
+        const retryKey = currentAttachment || !shouldRetainRetryKey(err) ? undefined : idempotencyKey;
+        if (retryKey && !composerHandleRef && onSendFailed && sameEmptyThread) {
+          activeRetryKeysRef.current.set(threadKey, {
+            text: messageInput,
+            quotedMessageId: currentQuotedId,
+            key: retryKey,
+          });
+        }
+        onSendFailed?.(selectedSessionId, activeChat.id, messageInput, retryKey, currentQuotedId);
+      }
     } finally {
+      sendingThreadsRef.current.delete(threadKey);
       setSendingByThread(prev => {
         const nextCount = (prev[threadKey] ?? 0) - 1;
         if (nextCount > 0) return { ...prev, [threadKey]: nextCount };
@@ -348,6 +725,40 @@ function ChatComposer({
       });
     }
   };
+
+  // Enter sends. Shift+Enter breaks the line. While the template picker is open, Escape only dismisses it.
+  // Arrow keys move the highlight; Tab does not select, so it can leave the field. A key something else took (the
+  // Escape that closed the emoji panel) is left alone.
+  const handleComposerKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+    if (isComposingKey(event.nativeEvent) || event.defaultPrevented) return;
+    if (slashOpen && event.key === 'Escape') {
+      event.preventDefault();
+      setSlashClosedFor(messageInput);
+      return;
+    }
+    if (slashListed && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+      event.preventDefault();
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      const next = (slashIndex + step + slashMatches.length) % slashMatches.length;
+      setSlashHighlight(next);
+      // The list is taller than its box: the row the keys moved to is brought into it.
+      document.getElementById(slashOptionId(next))?.scrollIntoView({ block: 'nearest' });
+      return;
+    }
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault();
+      // A key held down repeats: its first press may have inserted a template, which the repeat would send.
+      if (!event.repeat) void handleSend();
+    }
+  };
+
+  const slashStatus = templatesLoading
+    ? t('chats.slash.loading')
+    : templatesFailed
+      ? t('chats.slash.loadError')
+      : slashMatches.length === 0
+        ? t('chats.slash.empty')
+        : '';
 
   return (
     <>
@@ -365,7 +776,11 @@ function ChatComposer({
           </div>
           <button
             className="btn-banner-close btn-remove-attachment"
-            onClick={handleRemoveAttachment}
+            {...press}
+            onClick={() => {
+              handleRemoveAttachment();
+              focusField();
+            }}
             aria-label={t('messageTester.removeFile')}
           >
             <X size={18} />
@@ -380,7 +795,13 @@ function ChatComposer({
         <div className="composer-banner chats-emoji-picker">
           <div className="emoji-grid">
             {popularEmojis.map(emoji => (
-              <button key={emoji} type="button" className="emoji-btn" onClick={() => handleEmojiClick(emoji)}>
+              <button
+                key={emoji}
+                type="button"
+                className="emoji-btn"
+                {...press}
+                onClick={() => handleEmojiClick(emoji)}
+              >
                 {emoji}
               </button>
             ))}
@@ -402,11 +823,62 @@ function ChatComposer({
           </div>
           <button
             className="btn-banner-close btn-close-reply"
-            onClick={() => setReplyingTo(null)}
+            {...press}
+            onClick={() => {
+              setReplyingTo(null);
+              focusField();
+            }}
             aria-label={t('common.close')}
           >
             <X size={18} />
           </button>
+        </div>
+      )}
+
+      {/* `/name` shortcuts: the highlighted template is inserted, then sent like any other message. A press in the
+          panel leaves focus in the field, which the panel closes without. */}
+      {slashOpen && (
+        <div className="composer-banner slash-template-picker" onMouseDown={event => event.preventDefault()}>
+          <div className="slash-template-head">
+            {slashListed && (
+              <span className="slash-template-hint" id={`${slashListId}-hint`}>
+                {t('chats.slash.hint')}
+              </span>
+            )}
+            <span className={slashStatus ? 'slash-template-empty' : undefined} role="status">
+              {slashStatus}
+            </span>
+            <button
+              type="button"
+              className="btn-banner-close btn-close-slash"
+              onClick={() => setSlashClosedFor(messageInput)}
+              aria-label={t('chats.slash.close')}
+            >
+              <X size={18} />
+            </button>
+          </div>
+          {slashListed && (
+            <div className="slash-template-list" id={slashListId} role="listbox" aria-label={t('chats.slash.title')}>
+              {slashMatches.map((template, index) => (
+                <div
+                  key={template.id}
+                  id={slashOptionId(index)}
+                  role="option"
+                  aria-selected={index === slashIndex}
+                  className={`slash-template-item${index === slashIndex ? ' active' : ''}`}
+                  // Not on entering the row: a list the arrow keys scroll puts another row under a pointer at rest.
+                  onMouseMove={() => setSlashHighlight(index)}
+                  onMouseDown={event => {
+                    if (event.button === 0) insertSlashTemplate(template);
+                  }}
+                >
+                  <span className="slash-template-name">/{normalizeTemplateName(template.name)}</span>
+                  <span className="slash-template-preview">{renderTemplateText(template)}</span>
+                </div>
+              ))}
+            </div>
+          )}
+          {slashFound.length > SLASH_ROWS && <div className="slash-template-more">{t('chats.slash.more')}</div>}
         </div>
       )}
 
@@ -428,21 +900,33 @@ function ChatComposer({
 
           {/* The text field and the emoji toggle share one pill, as in WhatsApp. */}
           <div className="message-input-pill">
-            <input
-              type="text"
+            <textarea
+              rows={1}
+              role={slashListed ? 'combobox' : undefined}
+              aria-expanded={slashListed ? true : undefined}
+              aria-controls={slashListed ? slashListId : undefined}
+              aria-activedescendant={slashListed ? slashOptionId(slashIndex) : undefined}
+              aria-autocomplete={slashListed ? 'list' : undefined}
+              aria-describedby={slashListed ? `${slashListId}-hint` : undefined}
               placeholder={
                 canWrite
                   ? attachment && !attachmentIsAudio
                     ? t('chats.captionPlaceholder')
-                    : t('chats.messagePlaceholder')
+                    : !attachment && templates.length > 0
+                      ? t('chats.slash.placeholder')
+                      : t('chats.messagePlaceholder')
                   : t('chats.noPermission')
               }
               value={messageInput}
               onChange={e => setMessageInput(e.target.value)}
+              onKeyDown={handleComposerKeyDown}
+              onFocus={() => setFieldFocused(true)}
+              onBlur={() => setFieldFocused(false)}
               // Never disabled by a send: it holds focus through it, and handleSend refuses a second send meanwhile.
               disabled={!canWrite}
               ref={textInputRef}
               className="message-text-input"
+              autoComplete="off"
             />
             <button
               type="button"
@@ -451,6 +935,7 @@ function ChatComposer({
               className={`btn-input-accessory inside ${showEmojiPicker ? 'active' : ''}`}
               title={t('chats.emojiTitle')}
               aria-label={t('chats.emojiTitle')}
+              aria-expanded={showEmojiPicker}
             >
               <Smile size={22} />
             </button>
@@ -458,13 +943,8 @@ function ChatComposer({
 
           <button
             type="submit"
-            disabled={!canWrite || (!messageInput.trim() && !attachment) || sending || textTooLong}
-            onPointerDown={e => {
-              sendPressRef.current = e.pointerType;
-            }}
-            onKeyDown={() => {
-              sendPressRef.current = '';
-            }}
+            disabled={!canWrite || (!messageInput.trim() && !attachment) || sending || textTooLong || templateUnfilled}
+            {...press}
             className="btn-send-message"
             aria-label={t('chats.send')}
             title={t('chats.send')}
@@ -473,8 +953,12 @@ function ChatComposer({
           </button>
         </form>
         {/* Kept mounted, unstyled while empty: a live region inserted with its text is often not announced. */}
-        <span className={textTooLong ? 'input-hint' : undefined} role="status">
-          {textTooLong ? t('common.fieldTooLong', { max: textMax, count: textLength }) : ''}
+        <span className={textTooLong || placeholderLeft ? 'input-hint' : undefined} role="status">
+          {textTooLong
+            ? t('common.fieldTooLong', { max: textMax, count: textLength })
+            : placeholderLeft
+              ? t('chats.slash.needsVars')
+              : ''}
         </span>
       </footer>
     </>

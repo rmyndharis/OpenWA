@@ -5,6 +5,8 @@ import { EngineNotSupportedError } from '../../common/errors/engine-not-supporte
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
 import { markNothingSent, markOutcomeUnknown } from '../../common/errors/engine-not-sent.error';
+import { SSRF_BLOCKED_CLIENT_MESSAGE, SsrfBlockedError } from '../../common/security/ssrf-guard';
+import { LoggerService } from '../../common/services/logger.service';
 import type { SendPacingService } from '../message/send-pacing.service';
 import { HookManager } from '../../core/hooks';
 import type {
@@ -45,6 +47,9 @@ describe('CatalogService', () => {
       assertSendAllowed: jest.fn().mockResolvedValue(undefined),
       recordSendSuccess: jest.fn(),
       recordSendFailure: jest.fn(),
+      // The stored write of a pairing, which a send must not wait for.
+      rememberResolvedNumber: jest.fn(() => new Promise<void>(() => undefined)),
+      noteResolvedNumber: jest.fn(),
       ...pacing,
     };
     return {
@@ -128,14 +133,58 @@ describe('CatalogService', () => {
       });
       const { svc } = makeService({ sendProduct }, pacing);
 
-      await expect(svc.sendProduct('s1', '628123@c.us', 'prod-1', 'Back in stock!')).resolves.toBe(sent);
+      await expect(svc.sendProduct('s1', '628123@c.us', 'prod-1', 'Back in stock!')).resolves.toEqual(sent);
       expect(order).toEqual(['pace', 'send']);
       expect(pacing.assertSendAllowed).toHaveBeenCalledWith('s1', '628123@c.us', { untilSettled: true });
       expect(sendProduct).toHaveBeenCalledWith('628123@c.us', 'prod-1', 'Back in stock!');
     });
 
+    // Baileys reads a group by its exact server, and sent one written `@G.US` as a one-to-one message.
+    it('paces and sends a product to a group written in upper case under the id WhatsApp writes', async () => {
+      const sendProduct = jest.fn().mockResolvedValue(sent);
+      const { svc, pacing } = makeService({ sendProduct });
+
+      await svc.sendProduct('s1', '120363401234567890@G.US', 'prod-1');
+
+      // Pacing also reads the chat's history under the id as written, where an earlier version filed its sends.
+      expect(pacing.assertSendAllowed).toHaveBeenCalledWith('s1', '120363401234567890@g.us', {
+        untilSettled: true,
+        writtenAs: '120363401234567890@G.US',
+      });
+      expect(sendProduct).toHaveBeenCalledWith('120363401234567890@g.us', 'prod-1', undefined);
+    });
+
     // A product card is a chat send like any other, so a moderation plugin that polices every chat
     // send must be able to stop it too.
+    it('answers the id and the time of the message, and nothing else the engine result names', async () => {
+      // The engine names the number WhatsApp resolved for the row a send stores; this route stores none.
+      const sendProduct = jest
+        .fn()
+        .mockResolvedValue({ id: 'OUT-1', timestamp: 1_700_000_101, resolvedChatId: '551187654321@c.us' });
+      const { svc, pacing } = makeService({ sendProduct });
+
+      await expect(svc.sendProduct('s1', '5511987654321@c.us', 'prod-1')).resolves.toStrictEqual({
+        id: 'OUT-1',
+        timestamp: 1_700_000_101,
+      });
+      // Pacing is told all the same, so the next send to the written id is not read as a new conversation.
+      expect(pacing.noteResolvedNumber.mock.calls).toEqual([['s1', '5511987654321@c.us', '551187654321@c.us']]);
+    });
+
+    it('answers a delivered send while pacing is still storing the number it went to', async () => {
+      const sendProduct = jest
+        .fn()
+        .mockResolvedValue({ id: 'OUT-1', timestamp: 1_700_000_101, resolvedChatId: '551187654321@c.us' });
+      const { svc } = makeService({ sendProduct });
+      // A write a restore holds never answers here; the send's own steps all settle before the next turn.
+      const nextTurn = new Promise(resolve => setImmediate(() => resolve('still waiting')));
+
+      await expect(Promise.race([svc.sendProduct('s1', '5511987654321@c.us', 'prod-1'), nextTurn])).resolves.toEqual({
+        id: 'OUT-1',
+        timestamp: 1_700_000_101,
+      });
+    });
+
     it('offers the product send to message:sending and sends nothing when a plugin vetoes it', async () => {
       const hookManager = { execute: jest.fn().mockResolvedValue({ continue: false }) };
       const sendProduct = jest.fn().mockResolvedValue(sent);
@@ -167,7 +216,7 @@ describe('CatalogService', () => {
       const sendProduct = jest.fn().mockResolvedValue(sent);
       const { svc } = makeService({ sendProduct }, undefined, hookManager);
 
-      await expect(svc.sendProduct('s1', '628123@c.us', 'prod-1', 'Back in stock!')).resolves.toBe(sent);
+      await expect(svc.sendProduct('s1', '628123@c.us', 'prod-1', 'Back in stock!')).resolves.toEqual(sent);
       expect(sendProduct).toHaveBeenCalledWith('628123@c.us', 'prod-2', 'Rewritten');
     });
 
@@ -244,7 +293,7 @@ describe('CatalogService', () => {
       });
       const { svc } = makeService({ sendProduct }, pacing, passThroughHooks());
 
-      await expect(svc.sendProduct('s1', '628123@c.us', 'prod-1')).resolves.toBe(sent);
+      await expect(svc.sendProduct('s1', '628123@c.us', 'prod-1')).resolves.toEqual(sent);
       expect(settledDuringSend).toBe(0);
       expect(release.mock.calls).toEqual([[true]]);
     });
@@ -278,13 +327,34 @@ describe('CatalogService', () => {
       expect(pacing.recordSendFailure).not.toHaveBeenCalled();
     });
 
+    it('maps SsrfBlockedError from engine.sendProduct to a generic 400, logs the refusal, and releases pacing', async () => {
+      const detail = 'Host img.internal resolves to a blocked internal address: 169.254.169.254';
+      const warn = jest.spyOn(LoggerService.prototype, 'warn').mockImplementation(() => undefined);
+      const release = jest.fn();
+      const sendProduct = jest.fn().mockRejectedValue(new SsrfBlockedError(detail));
+      const { svc, pacing } = makeService({ sendProduct }, { assertSendAllowed: jest.fn().mockResolvedValue(release) });
+
+      try {
+        const error = await svc.sendProduct('s1', '628123@c.us', 'prod-1').catch((err: unknown) => err);
+        expect(error).toBeInstanceOf(BadRequestException);
+        expect((error as BadRequestException).getStatus()).toBe(400);
+        expect((error as BadRequestException).message).toBe(SSRF_BLOCKED_CLIENT_MESSAGE);
+        expect(JSON.stringify((error as BadRequestException).getResponse())).not.toContain('169.254.169.254');
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining(detail));
+        expect(release.mock.calls).toEqual([[false]]);
+        expect(pacing.recordSendFailure).not.toHaveBeenCalled();
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
     // A JSON null body passes the DTO (IsOptional) and, with no plugin installed, the gate hands the
     // caller's own envelope back. It must send like an absent body, not fail as a plugin's bad output.
     it('sends a null body as no body when no plugin is installed', async () => {
       const sendProduct = jest.fn().mockResolvedValue(sent);
       const { svc } = makeService({ sendProduct }, undefined, new HookManager() as never);
 
-      await expect(svc.sendProduct('s1', '628123@c.us', 'prod-1', null as unknown as string)).resolves.toBe(sent);
+      await expect(svc.sendProduct('s1', '628123@c.us', 'prod-1', null as unknown as string)).resolves.toEqual(sent);
 
       expect(sendProduct).toHaveBeenCalledWith('628123@c.us', 'prod-1', undefined);
     });

@@ -1,12 +1,92 @@
-import { Injectable, Optional } from '@nestjs/common';
+import { Injectable, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ConfigService } from '@nestjs/config';
 import { hostname } from 'node:os';
-import { In, IsNull, LessThan, LessThanOrEqual, MoreThan, Not, Or, Repository, EntityManager } from 'typeorm';
+import {
+  EntityManager,
+  FindOperator,
+  In,
+  IsNull,
+  LessThan,
+  LessThanOrEqual,
+  MoreThan,
+  Not,
+  Or,
+  Raw,
+  Repository,
+  UpdateResult,
+} from 'typeorm';
 import { Session } from './entities/session.entity';
 import { createLogger } from '../../common/services/logger.service';
 import { DateTransformer } from '../../common/transformers/date.transformer';
 import { awaitNoOpenTransaction, SHARED_CONNECTION_DIALECTS } from '../../common/utils/shared-connection';
+import { PG_NOW_UTC } from '../../database/postgres-utc';
+import { shareRestoreLock } from '../../database/postgres-restore-lock';
+
+/** How soon a claim release a PostgreSQL restore held off is tried again, and the longest wait after failed tries. */
+const RESTORE_RETRY_MS = 500;
+const RELEASE_RETRY_MAX_MS = 30_000;
+/** Maximum number of involuntary lease-loss session IDs retained in memory per node. */
+export const MAX_LEASE_LOST_TRACKED = 10_000;
+
+/**
+ * Canonicalize a configured `NODE_URL` so trailing slashes or host case differences do not split an
+ * identical endpoint across comparisons or stored `pairedNodeUrl` values.
+ */
+export function normalizeNodeUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.pathname.length > 1) {
+      let end = parsed.pathname.length;
+      while (end > 1 && parsed.pathname.charCodeAt(end - 1) === 0x2f) end--;
+      if (end !== parsed.pathname.length) parsed.pathname = parsed.pathname.slice(0, end);
+    }
+    return parsed.href;
+  } catch {
+    return trimmed;
+  }
+}
+
+/** What a captured release asks before it hands a claim back; see SessionOwnershipService.release. */
+export interface CapturedReleaseChecks {
+  /** Whether something runs under the claim now. */
+  inUse?: () => boolean;
+  /** Before a later try of a release a restore held off: false while the claim is not to be handed back yet. */
+  settle?: () => Promise<boolean>;
+}
+const PG_EXPIRY_UTC = `${PG_NOW_UTC} + (:ttlMs * interval '1 millisecond')`;
+const pgExpirySql = (ttlMs: number): string =>
+  `${PG_NOW_UTC} + (${Math.max(0, Math.trunc(ttlMs))} * interval '1 millisecond')`;
+const PG_NAIVE_TIMESTAMP = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$/;
+
+/** Parse a `Date` or UTC timestamp text returned by PostgreSQL `RETURNING` into epoch ms. */
+function toEpochMs(value: unknown): number | undefined {
+  if (value instanceof Date) {
+    const ms = value.getTime();
+    return Number.isFinite(ms) ? ms : undefined;
+  }
+  if (typeof value === 'string' && value.length > 0) {
+    const normalized = PG_NAIVE_TIMESTAMP.test(value) ? `${value.replace(' ', 'T')}Z` : value;
+    const ms = Date.parse(normalized);
+    return Number.isFinite(ms) ? ms : undefined;
+  }
+  return undefined;
+}
+
+function returnedLeaseRows(raw: unknown): Array<{ id: string; leaseExpiresAt: number }> {
+  if (!Array.isArray(raw)) return [];
+  const rows: Array<{ id: string; leaseExpiresAt: number }> = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const record = item as { id?: unknown; leaseExpiresAt?: unknown };
+    if (typeof record.id !== 'string') continue;
+    const ms = toEpochMs(record.leaseExpiresAt);
+    if (ms !== undefined) rows.push({ id: record.id, leaseExpiresAt: ms });
+  }
+  return rows;
+}
 
 /**
  * Bind a lease timestamp the way the column stores it.
@@ -19,6 +99,12 @@ function leaseParam(at: Date): string | Date {
   // `to` is declared to accept a nullable Date and so returns a nullable union; a real Date always
   // comes back as one of the two stored forms.
   return (DateTransformer.to(at) as string | Date | null) ?? at;
+}
+
+/** One call of claim(): its promise once it exists, and whether the attempt took a generation. */
+interface OwnClaim {
+  claim?: Promise<boolean>;
+  tookGeneration?: boolean;
 }
 
 /**
@@ -43,12 +129,30 @@ export class SessionOwnershipService {
   /** Sessions this process believes it owns, so the heartbeat knows what to renew. */
   private readonly owned = new Set<string>();
   /**
+   * Sessions whose lease this process involuntarily lost (observed by `renew()`) and has not
+   * reclaimed since. Voluntary `release()` / `releaseAll()` calls do not set this mark.
+   * Bounded to {@link MAX_LEASE_LOST_TRACKED} entries in LRU order so long-running nodes with high
+   * session churn and cross-node deletes never grow unboundedly.
+   */
+  private readonly leaseLost = new Set<string>();
+  /**
    * A fresh value from claimSeq on every new ownership, dropped when the claim ends, so renew() can tell a
    * claim it read from one replaced since. One sequence for all sessions: a per-session counter
    * restarting after a release could repeat the value a tick had read.
    */
   private readonly claimGen = new Map<string, number>();
   private claimSeq = 0;
+  /**
+   * The claim in flight that took a session's newest generation, dropped once it settles: a claim it superseded
+   * answers for it. Set when the generation is taken, not when the claim begins: two claims that renew while another
+   * is in flight take their generations in the order their replies arrive.
+   */
+  private readonly latestClaim = new Map<string, Promise<boolean>>();
+  /**
+   * The releases of a session that clear its row and have not ended, until they do. A claim written meanwhile names
+   * this node as the row it is about to clear does, so the release would clear the claim: claims wait for these.
+   */
+  private readonly releasing = new Map<string, Promise<unknown>>();
   /** Notified when a renewal proves this process no longer holds sessions it thought it did. */
   private onLeaseLost?: (sessionIds: string[]) => Promise<void> | void;
   /** Notified when this process takes a session over from a node whose lease lapsed. See onAdoption. */
@@ -69,6 +173,10 @@ export class SessionOwnershipService {
   private readonly lastSeenLease = new Map<string, number>();
   private readonly foreignStreak = new Map<string, number>();
   private duplicateReported = false;
+  /** Monotonic clock in ms (a seam for tests). */
+  private readonly now = (): number => performance.now();
+  /** When this process's ownership began, on {@link now}. */
+  private readonly startedAt = this.now();
 
   constructor(
     @InjectRepository(Session, 'data')
@@ -88,12 +196,12 @@ export class SessionOwnershipService {
    * sessions as its own. renew() detects that and logs `duplicate_node_id`.
    */
   get nodeId(): string {
-    return this.configService?.get<string>('session.nodeId') || process.env.NODE_ID || hostname();
+    return this.configService?.get<string>('session.nodeId')?.trim() || process.env.NODE_ID?.trim() || hostname();
   }
 
   /** Where this node answers HTTP for peers; empty when the operator has not configured routing. */
   get nodeUrl(): string {
-    return this.configService?.get<string>('session.nodeUrl') || process.env.NODE_URL || '';
+    return this.configService?.get<string>('session.nodeUrl')?.trim() || process.env.NODE_URL?.trim() || '';
   }
 
   /** Public because the takeover sweep sizes its "this holder is really gone" cutoff against it. */
@@ -101,8 +209,23 @@ export class SessionOwnershipService {
     return this.configService?.get<number>('session.leaseTtlMs') ?? 60_000;
   }
 
+  /**
+   * Whether a live lease another node id holds on `sessionId` may still be this node's own, written under the id it had
+   * before this process started (the default id is the hostname, which a container recreate changes). Only within one lease
+   * TTL of this process's start, after which every lease a stopped process wrote has lapsed, and never once this process
+   * has seen the session's lease taken.
+   */
+  mayHoldUnderPreviousId(sessionId: string): boolean {
+    return this.now() - this.startedAt < this.leaseTtlMs && !this.leaseLost.has(sessionId);
+  }
+
   private get heartbeatMs(): number {
     return this.configService?.get<number>('session.leaseHeartbeatMs') ?? 20_000;
+  }
+
+  /** True when the sessions repository runs on PostgreSQL (where DB-clock SQL evaluates leases). */
+  get isPostgres(): boolean {
+    return this.sessions.manager?.connection?.options?.type === 'postgres';
   }
 
   /**
@@ -110,8 +233,15 @@ export class SessionOwnershipService {
    * holder's lease has lapsed. Expressed as a `where` fragment so the same rule drives the boot
    * reset, the auto-start scan and the claim itself — three places that must not disagree.
    */
-  claimableWhere(now = new Date()): Array<Record<string, unknown>> {
-    return [{ nodeId: IsNull() }, { nodeId: this.nodeId }, { leaseExpiresAt: LessThan(now) }];
+  claimableWhere(now?: Date): Array<Record<string, unknown>> {
+    if (this.isPostgres && now === undefined) {
+      return [
+        { nodeId: IsNull() },
+        { nodeId: this.nodeId },
+        { leaseExpiresAt: Raw(alias => `${alias} < ${PG_NOW_UTC}`) },
+      ];
+    }
+    return [{ nodeId: IsNull() }, { nodeId: this.nodeId }, { leaseExpiresAt: LessThan(now ?? new Date()) }];
   }
 
   /** Session ids this process may take over, out of the ones given. */
@@ -125,25 +255,86 @@ export class SessionOwnershipService {
   }
 
   /**
-   * Take ownership, returning false when a live peer holds it or a newer local claim supersedes it.
+   * Take ownership, answering false when a live peer holds it (or when this call otherwise claimed nothing, below).
    *
    * The update is conditional on the same predicate the read used, so two processes racing on the
    * same free session cannot both succeed: the second one's UPDATE matches no row, because the
    * first has already written its own `nodeId` and a future expiry. Deciding on the read alone
    * would let both pass.
+   *
+   * Claims of one session on this node overlap when requests for it arrive within a few milliseconds. A claim whose
+   * renewal missed takes a new generation, which an older SQL reply must not replace. The claims it supersedes answer
+   * what the claim that took the newest generation answers, and fail with its error: that claim, not the last to
+   * begin, since renewals reply in any order. Once it has settled they answer whether a claim of this node stands. So
+   * overlap never answers false, however many claims there are: false means a peer holds the row, the row is gone, or
+   * a release or a loss ended the claim. A caller that must tell a peer from the others asks isHeldByOtherNode, and
+   * asks again when none does.
+   *
+   * A claim does not begin while a release of the session by this node is writing (release, releaseAll): the claim's
+   * write could land first, and the release would then clear the row of a claim this node holds.
    */
   async claim(sessionId: string, onClaimed?: (ownsClaim: () => boolean) => void): Promise<boolean> {
+    const own: OwnClaim = {};
+    const claim = (async (): Promise<boolean> => {
+      for (let ending = this.releasing.get(sessionId); ending; ending = this.releasing.get(sessionId)) await ending;
+      const result = await this.claimOnce(sessionId, own, onClaimed);
+      if (result !== 'superseded') return result;
+      // A release or a loss ended the claim, or the one that replaced it found a peer.
+      if (!this.claimGen.has(sessionId)) return false;
+      const holder = this.latestClaim.get(sessionId);
+      if (holder && holder !== own.claim) return holder;
+      // The claim that replaced it has settled, and stands.
+      return this.owned.has(sessionId);
+    })();
+    own.claim = claim;
+    if (own.tookGeneration) this.latestClaim.set(sessionId, claim);
+    const settled = (): void => {
+      if (this.latestClaim.get(sessionId) === claim) this.latestClaim.delete(sessionId);
+    };
+    claim.then(settled, settled);
+    return claim;
+  }
+
+  /** One claim attempt: 'superseded' when a newer claim, a release or a loss replaced its generation meanwhile. */
+  private async claimOnce(
+    sessionId: string,
+    own: OwnClaim,
+    onClaimed?: (ownsClaim: () => boolean) => void,
+  ): Promise<boolean | 'superseded'> {
+    const usePgClock = this.isPostgres;
     const now = new Date();
     const leaseExpiresAt = new Date(now.getTime() + this.leaseTtlMs);
     // A successful SQL write may still await its reply; a local overlap shares that ownership too.
     if (this.owned.has(sessionId) || this.claimGen.has(sessionId)) {
       const generation = this.claimGen.get(sessionId);
-      const renewed = await this.sessions.update({ id: sessionId, nodeId: this.nodeId }, { leaseExpiresAt });
-      if (this.claimGen.get(sessionId) !== generation) return false;
+      const inFlight = !this.owned.has(sessionId);
+      const renew = (): Promise<{ affected?: number }> =>
+        this.sessions.update(
+          { id: sessionId, nodeId: this.nodeId },
+          usePgClock ? { leaseExpiresAt: () => pgExpirySql(this.leaseTtlMs) } : { leaseExpiresAt },
+        );
+      let renewed = await renew();
+      // A claim in flight when this one began may write the row after this renewal ran. Once that claim has settled,
+      // the miss says nothing about the row: ask again rather than replace the generation it settled with.
+      if (
+        renewed.affected !== 1 &&
+        inFlight &&
+        this.owned.has(sessionId) &&
+        this.claimGen.get(sessionId) === generation
+      ) {
+        renewed = await renew();
+      }
+      if (this.claimGen.get(sessionId) !== generation) return 'superseded';
       if (renewed.affected === 1) {
         this.owned.add(sessionId);
+        this.leaseLost.delete(sessionId);
         if (!this.claimGen.has(sessionId)) this.claimGen.set(sessionId, ++this.claimSeq);
-        this.lastSeenLease.set(sessionId, leaseExpiresAt.getTime());
+        if (usePgClock) {
+          // Re-baseline duplicate-node tracking until the next renew() RETURNING records the exact DB timestamp.
+          this.lastSeenLease.delete(sessionId);
+        } else {
+          this.lastSeenLease.set(sessionId, leaseExpiresAt.getTime());
+        }
         onClaimed?.(this.captureClaim(sessionId));
         return true;
       }
@@ -151,7 +342,12 @@ export class SessionOwnershipService {
     // Allocate before the awaited write: an older SQL reply cannot replace a newer local ownership.
     const generation = ++this.claimSeq;
     this.claimGen.set(sessionId, generation);
+    own.tookGeneration = true;
+    // The claims this one supersedes answer for it. A claim that began on a free row has no promise yet: claim()
+    // registers it.
+    if (own.claim) this.latestClaim.set(sessionId, own.claim);
     let followUp = false;
+    let writtenExpiry: number | undefined = usePgClock ? undefined : leaseExpiresAt.getTime();
     const claimed = await this.withAdoption(async (sessions, manager) => {
       // Keep the previous owner, transition and SQL cleanup in one row-locked transaction.
       if (manager) {
@@ -163,31 +359,68 @@ export class SessionOwnershipService {
           .execute();
       }
       const previous = this.onAdopted
-        ? await sessions.findOne({ where: { id: sessionId }, select: { id: true, nodeId: true, leaseExpiresAt: true } })
+        ? await sessions.findOne({
+            where: { id: sessionId },
+            select: { id: true, nodeId: true, leaseExpiresAt: true },
+          })
         : null;
-      if (this.claimGen.get(sessionId) !== generation) return false;
-      const result = await sessions
-        .createQueryBuilder()
-        .update(Session)
-        .set({ nodeId: this.nodeId, claimedAt: now, leaseExpiresAt, nodeUrl: this.nodeUrl || null })
-        .where('id = :id', { id: sessionId })
-        .andWhere('("nodeId" IS NULL OR "nodeId" = :me OR "leaseExpiresAt" < :now)', {
-          me: this.nodeId,
-          now: leaseParam(now),
-        })
-        .execute();
-      if (this.claimGen.get(sessionId) !== generation) return false;
+      if (this.claimGen.get(sessionId) !== generation) return 'superseded' as const;
+      const result: UpdateResult = usePgClock
+        ? await sessions
+            .createQueryBuilder()
+            .update(Session)
+            // When this node took the row. A claim that finds the row named by this node already, as overlapping claims
+            // of one session do, leaves it: a request that read it meanwhile (a delete) still holds the claim it read.
+            .set({
+              nodeId: this.nodeId,
+              claimedAt: () => `CASE WHEN "nodeId" = :me THEN "claimedAt" ELSE ${PG_NOW_UTC} END`,
+              leaseExpiresAt: () => PG_EXPIRY_UTC,
+              nodeUrl: this.nodeUrl || null,
+            })
+            .where('id = :id', { id: sessionId })
+            .andWhere(`("nodeId" IS NULL OR "nodeId" = :me OR "leaseExpiresAt" < ${PG_NOW_UTC})`, {
+              me: this.nodeId,
+            })
+            .setParameter('ttlMs', this.leaseTtlMs)
+            .returning('"id", "leaseExpiresAt"')
+            .execute()
+        : await sessions
+            .createQueryBuilder()
+            .update(Session)
+            .set({
+              nodeId: this.nodeId,
+              claimedAt: () => 'CASE WHEN "nodeId" = :me THEN "claimedAt" ELSE :now END',
+              leaseExpiresAt,
+              nodeUrl: this.nodeUrl || null,
+            })
+            .where('id = :id', { id: sessionId })
+            .andWhere('("nodeId" IS NULL OR "nodeId" = :me OR "leaseExpiresAt" < :now)', {
+              me: this.nodeId,
+              now: leaseParam(now),
+            })
+            .execute();
       const claimed = (result.affected ?? 0) > 0;
-      const adopted =
-        claimed &&
-        previous?.nodeId != null &&
-        previous.nodeId !== this.nodeId &&
-        previous.leaseExpiresAt != null &&
-        previous.leaseExpiresAt < now;
+      if (claimed && usePgClock) {
+        writtenExpiry = returnedLeaseRows(result.raw)[0]?.leaseExpiresAt;
+      }
+      const foreignPrevious =
+        claimed && previous?.nodeId != null && previous.nodeId !== this.nodeId && previous.leaseExpiresAt != null;
+      // Under a row-locked PG transaction (manager != null), a successful UPDATE on a row previously held
+      // by another node proves `"leaseExpiresAt" < PG_NOW_UTC` on the database clock. Without a transaction,
+      // compare against the database clock directly rather than a potentially skewed local clock.
+      const previousLapsed = !foreignPrevious
+        ? false
+        : usePgClock
+          ? manager != null || previous.leaseExpiresAt! < (await this.getDbNow())
+          : previous.leaseExpiresAt! < now;
+      const adopted = foreignPrevious && previousLapsed;
+      // Decided before the check below: a later claim that replaced this one while its write was in flight reads this
+      // node as the previous holder, so a takeover this write made is followed up here or by no one.
       if (adopted) {
         if (manager) await this.followAdoption(sessionId, manager);
         else followUp = true;
       }
+      if (this.claimGen.get(sessionId) !== generation) return 'superseded' as const;
       return claimed;
     }).catch(async (error: unknown) => {
       if (this.claimGen.get(sessionId) === generation) {
@@ -196,23 +429,48 @@ export class SessionOwnershipService {
       }
       throw error;
     });
-    if (this.claimGen.get(sessionId) !== generation) return false;
+    if (claimed === 'superseded' || this.claimGen.get(sessionId) !== generation) {
+      if (followUp) void this.followAdoption(sessionId);
+      return 'superseded';
+    }
     if (claimed) {
       this.owned.add(sessionId);
-      this.lastSeenLease.set(sessionId, leaseExpiresAt.getTime());
+      this.leaseLost.delete(sessionId);
+      if (writtenExpiry !== undefined) this.lastSeenLease.set(sessionId, writtenExpiry);
       onClaimed?.(this.captureClaim(sessionId));
       if (followUp) void this.followAdoption(sessionId);
     } else {
       // Reconcile an existing claim through the heartbeat's loss checks, preserving a successful overlap.
       if (this.owned.has(sessionId)) await this.renew();
       else this.claimGen.delete(sessionId);
-      this.logger.warn('Session is held by another node', { sessionId, nodeId: this.nodeId });
     }
     return claimed;
   }
 
   /** Renew this node's claim and clear only the record this start read; never reclaim a released row. */
   async prepareStart(sessionId: string, desiredState: Session['desiredState']): Promise<boolean> {
+    if (this.isPostgres) {
+      const startedAt = performance.now();
+      const { affected } = await this.sessions.update(
+        {
+          id: sessionId,
+          nodeId: this.nodeId,
+          leaseExpiresAt: Raw(alias => `${alias} > ${PG_NOW_UTC}`),
+          desiredState: desiredState ?? IsNull(),
+        },
+        {
+          desiredState: null,
+          leaseExpiresAt: () => pgExpirySql(this.leaseTtlMs),
+        },
+      );
+      // Even a successful write can return too late to admit an engine on the renewal it wrote.
+      // Measuring monotonic elapsed duration avoids comparing DB timestamps against a skewed or
+      // NTP-stepped node wall clock.
+      if (affected !== 1 || performance.now() - startedAt >= this.leaseTtlMs) return false;
+      // Re-baseline duplicate-node tracking until the next renew() RETURNING records the exact DB timestamp.
+      this.lastSeenLease.delete(sessionId);
+      return true;
+    }
     const now = new Date();
     const leaseExpiresAt = new Date(now.getTime() + this.leaseTtlMs);
     const { affected } = await this.sessions.update(
@@ -238,10 +496,19 @@ export class SessionOwnershipService {
       desiredState: Or(IsNull(), Not(In(['deleting', 'deleting-stopped']))),
     };
     return this.withAdoption(async (sessions, manager) => {
+      // Asked before the write below, which would come to wait for a row a PostgreSQL restore has removed.
+      if (manager && !(await this.shareRestore(manager))) {
+        throw new ServiceUnavailableException(
+          `Session ${sessionId} was not stopped: a restore of the database is running. Retry once it has ended.`,
+        );
+      }
       const { affected } = await sessions.update(
         [
           { ...foreign, leaseExpiresAt: IsNull() },
-          { ...foreign, leaseExpiresAt: LessThanOrEqual(new Date()) },
+          {
+            ...foreign,
+            leaseExpiresAt: this.isPostgres ? Raw(alias => `${alias} <= ${PG_NOW_UTC}`) : LessThanOrEqual(new Date()),
+          },
         ],
         { desiredState: 'stopped', nodeId: null, claimedAt: null, leaseExpiresAt: null, nodeUrl: null },
       );
@@ -259,38 +526,101 @@ export class SessionOwnershipService {
    * it down: a row still naming the dead node reads as an abandoned orphan to the takeover sweep,
    * which would adopt and restart the session the operator just stopped. A LIVE foreign claim is
    * left alone — releasing that would strand a peer's running engine.
+   *
+   * Without a captured claim it ends the claim in memory at once and clears the row, and a claim of this node that
+   * begins before the row is clear waits for it (see claim()). With one it is fenced on that claim instead and left
+   * alone while `inUse` says something runs under it; while a PostgreSQL restore runs it is tried again later, without
+   * waiting for the restore here, and each later try first asks `settle`, putting itself off while that answers false.
    */
-  async release(sessionId: string, ownsClaim?: () => boolean): Promise<void> {
+  async release(sessionId: string, ownsClaim?: () => boolean, checks: CapturedReleaseChecks = {}): Promise<void> {
     if (ownsClaim) {
-      const dataSource = this.sessions.manager.connection;
-      if (!(await awaitNoOpenTransaction(dataSource))) throw new Error('Another database transaction stayed open');
-      await dataSource.transaction(async manager => {
-        // A delete releases only its captured ownership, even when a peer's newer lease has expired.
-        const { affected } = await manager
-          .createQueryBuilder()
-          .update(Session)
-          .set({ nodeId: this.nodeId, updatedAt: () => '"updatedAt"' })
-          .where({ id: sessionId, nodeId: this.nodeId })
-          .execute();
-        // Check after the lock: a same-node start may have completed while this statement waited.
-        if (!ownsClaim()) return;
-        if (affected === 1) {
-          await manager.update(
-            Session,
-            { id: sessionId, nodeId: this.nodeId },
-            { nodeId: null, claimedAt: null, leaseExpiresAt: null, nodeUrl: null },
-          );
-        }
-        if (ownsClaim()) {
-          this.owned.delete(sessionId);
-          this.claimGen.delete(sessionId);
-        }
-      });
+      const { inUse = () => false, settle = () => Promise.resolve(true) } = checks;
+      if ((await this.releaseCaptured(sessionId, ownsClaim, inUse)) === 'later') {
+        this.releaseLater(sessionId, ownsClaim, inUse, settle);
+      }
       return;
     }
-    const now = new Date();
     this.owned.delete(sessionId);
     this.claimGen.delete(sessionId);
+    await this.whileReleasing([sessionId], this.clearRow(sessionId, new Date()));
+  }
+
+  /** One try at releasing a captured claim: 'later' when a PostgreSQL restore held it off. */
+  private async releaseCaptured(
+    sessionId: string,
+    ownsClaim: () => boolean,
+    inUse: () => boolean,
+  ): Promise<'done' | 'later'> {
+    if (!ownsClaim()) return 'done';
+    const dataSource = this.sessions.manager.connection;
+    if (!(await awaitNoOpenTransaction(dataSource))) throw new Error('Another database transaction stayed open');
+    let restoring = false;
+    await dataSource.transaction(async manager => {
+      // A restore puts the row back with the claim it read, so a release beside one could miss that row. Asked before
+      // `inUse`: what runs under the claim may fail on the restore, handing nothing back, so a try follows it.
+      if (!(await this.shareRestore(manager))) {
+        restoring = true;
+        return;
+      }
+      // A delete releases only its captured ownership, even when a peer's newer lease has expired.
+      const { affected } = await manager
+        .createQueryBuilder()
+        .update(Session)
+        .set({ nodeId: this.nodeId, updatedAt: () => '"updatedAt"' })
+        .where({ id: sessionId, nodeId: this.nodeId })
+        .execute();
+      // Check after the lock: a same-node start may have completed while this statement waited.
+      if (!ownsClaim() || inUse()) return;
+      if (affected === 1) {
+        await manager.update(
+          Session,
+          { id: sessionId, nodeId: this.nodeId },
+          { nodeId: null, claimedAt: null, leaseExpiresAt: null, nodeUrl: null },
+        );
+      }
+      if (ownsClaim() && !inUse()) {
+        this.owned.delete(sessionId);
+        this.claimGen.delete(sessionId);
+      }
+    });
+    return restoring ? 'later' : 'done';
+  }
+
+  /**
+   * Try a release a restore held off again, holding nothing meanwhile, until a try finds no restore running and nothing
+   * to settle, or the captured claim is replaced or released, as by a shutdown. A try that fails is made again,
+   * further apart.
+   */
+  private releaseLater(
+    sessionId: string,
+    ownsClaim: () => boolean,
+    inUse: () => boolean,
+    settle: () => Promise<boolean>,
+    delayMs = RESTORE_RETRY_MS,
+  ): void {
+    const attempt = async (): Promise<'done' | 'later'> => {
+      if (ownsClaim() && !(await settle())) return 'later';
+      return this.releaseCaptured(sessionId, ownsClaim, inUse);
+    };
+    setTimeout(() => {
+      attempt().then(
+        outcome => {
+          if (outcome === 'later') this.releaseLater(sessionId, ownsClaim, inUse, settle);
+        },
+        (error: unknown) => {
+          this.logger.warn(`Could not hand back the claim of session ${sessionId} yet`, {
+            sessionId,
+            action: 'session_claim_release_failed',
+            error: error instanceof Error ? error.message : String(error),
+          });
+          this.releaseLater(sessionId, ownsClaim, inUse, settle, Math.min(delayMs * 2, RELEASE_RETRY_MAX_MS));
+        },
+      );
+    }, delayMs).unref();
+  }
+
+  /** The statements of a release that captured no claim. */
+  private async clearRow(sessionId: string, now: Date): Promise<void> {
     const cleared = { nodeId: null, claimedAt: null, leaseExpiresAt: null, nodeUrl: null };
     // Its own claim first, in one statement as before. Only when that matched nothing is a lapsed
     // claim of another node cleared, and that is a takeover like a claim: the dead holder's
@@ -307,21 +637,61 @@ export class SessionOwnershipService {
       .execute();
     if ((own.affected ?? 0) > 0) return;
     await this.withAdoption(async (sessions, manager) => {
-      const lapsed = await sessions
+      const lapsedQuery = sessions
         .createQueryBuilder()
         .update(Session)
         .set(cleared)
-        .where('id = :id', { id: sessionId })
-        .andWhere('"nodeId" IS NOT NULL AND "nodeId" <> :me AND "leaseExpiresAt" < :now', {
+        .where('id = :id', { id: sessionId });
+      if (this.isPostgres) {
+        lapsedQuery.andWhere(`"nodeId" IS NOT NULL AND "nodeId" <> :me AND "leaseExpiresAt" < ${PG_NOW_UTC}`, {
+          me: this.nodeId,
+        });
+      } else {
+        lapsedQuery.andWhere('"nodeId" IS NOT NULL AND "nodeId" <> :me AND "leaseExpiresAt" < :now', {
           me: this.nodeId,
           now: leaseParam(now),
-        })
+        });
+      }
+      const lapsed = await lapsedQuery
         .andWhere('("desiredState" IS NULL OR "desiredState" NOT IN (:...deleting))', {
           deleting: ['deleting', 'deleting-stopped'],
         })
         .execute();
       if ((lapsed.affected ?? 0) > 0) await this.followAdoption(sessionId, manager);
     });
+  }
+
+  /**
+   * Make the claims of these sessions that begin from now on wait for `release` (see claim()), and answer it once they
+   * no longer do. Called in the step that begins the release, so no claim can begin between the two.
+   */
+  private async whileReleasing(ids: string[], release: Promise<unknown>): Promise<void> {
+    const ended = release.then(
+      () => undefined,
+      () => undefined,
+    );
+    const tails = ids.map(id => {
+      // After the release still in flight, if any: a claim waits for all of them.
+      const tail: Promise<void> = Promise.all([this.releasing.get(id), ended]).then(() => {
+        if (this.releasing.get(id) === tail) this.releasing.delete(id);
+      });
+      this.releasing.set(id, tail);
+      return tail;
+    });
+    await Promise.all(tails);
+    await release;
+  }
+
+  /**
+   * End this process's claim on a session whose row has just been removed, without touching the database. Left in
+   * place, the next renew() reads the missing row as a claim a peer took and reports a loss that never happened.
+   * Only the claim `ownsClaim` captured is ended: one a later claim of the same id replaced stays.
+   */
+  forget(sessionId: string, ownsClaim?: () => boolean): void {
+    if (ownsClaim && !ownsClaim()) return;
+    this.owned.delete(sessionId);
+    this.claimGen.delete(sessionId);
+    this.leaseLost.delete(sessionId);
   }
 
   /**
@@ -336,12 +706,13 @@ export class SessionOwnershipService {
       this.claimGen.delete(id);
     }
     if (ids.length === 0) return;
-    await this.sessions
+    const cleared = this.sessions
       .createQueryBuilder()
       .update(Session)
       .set({ nodeId: null, claimedAt: null, leaseExpiresAt: null, nodeUrl: null })
       .where({ id: In(ids), nodeId: this.nodeId })
       .execute();
+    await this.whileReleasing(ids, cleared);
     this.logger.log(`Released ${ids.length} session claim(s) on shutdown`, { nodeId: this.nodeId });
   }
 
@@ -377,7 +748,8 @@ export class SessionOwnershipService {
    * claiming it (an explicit start, boot auto-start, the takeover sweep, a delete) or by releasing
    * that node's claim (a stop of such a session). Whatever that node left unfinished for the
    * session can no longer finish there. A session its holder released is not taken over: that holder
-   * may still be finishing its own work.
+   * may still be finishing its own work. With a detached handler (not `transactional`), two overlapping
+   * claims that both read the lapsed holder can each follow the takeover up, so it must be safe to run twice.
    */
   onAdoption(handler: (sessionId: string, manager?: EntityManager) => Promise<unknown>, transactional = false): void {
     this.onAdopted = { run: handler, transactional };
@@ -393,10 +765,24 @@ export class SessionOwnershipService {
     return dataSource.transaction(manager => work(manager.getRepository(Session), manager));
   }
 
+  /** Share the restore lock of a PostgreSQL database in the transaction of `manager`; false while a restore runs. */
+  private async shareRestore(manager: EntityManager): Promise<boolean> {
+    if (!this.isPostgres) return true;
+    const query = (sql: string, parameters: unknown[]): Promise<unknown> => manager.query(sql, parameters);
+    return shareRestoreLock(query, this.sessions.manager.connection.options);
+  }
+
   /** Isolate SQL errors where they abort the transaction, while keeping successful ownership changes. */
   private async followAdoption(sessionId: string, manager?: EntityManager): Promise<void> {
     const handler = this.onAdopted;
     if (!handler) return;
+    // The cleanup writes rows a PostgreSQL restore removes before sessions, while this transaction holds the session
+    // row: a takeover is refused while a restore runs, rather than let either wait for the other.
+    if (manager && handler.transactional && !(await this.shareRestore(manager))) {
+      throw new ServiceUnavailableException(
+        `Session ${sessionId} was not taken over: a restore of the database is running. Retry once it has ended.`,
+      );
+    }
     const failed = (error: unknown): void => {
       this.logger.warn('Session adoption follow-up failed', {
         sessionId,
@@ -460,7 +846,37 @@ export class SessionOwnershipService {
    * enough — after which a peer may legitimately take the session. Renewal is therefore also the
    * moment to notice, because it is the only regular contact with the row.
    */
-  async renew(): Promise<void> {
+  private renewDbInFlight?: Promise<unknown>;
+  private renewCycleQueued?: Promise<void>;
+
+  renew(): Promise<void> {
+    if (!this.renewDbInFlight && !this.renewCycleQueued) {
+      return this.launchRenewCycle();
+    }
+    if (!this.renewCycleQueued) {
+      // Chain strictly onto the active DB pass (not its onLeaseLost teardown) so a slow engine
+      // teardown never stalls a subsequent claim reconciliation or heartbeat renewal.
+      const waitForDb = this.renewDbInFlight ?? Promise.resolve();
+      const queued = waitForDb
+        .catch(() => undefined)
+        .then(() => {
+          if (this.renewCycleQueued === queued) this.renewCycleQueued = undefined;
+          return this.launchRenewCycle();
+        });
+      this.renewCycleQueued = queued;
+    }
+    return this.renewCycleQueued;
+  }
+
+  private launchRenewCycle(): Promise<void> {
+    const dbPass = this.runDbRenewPass().finally(() => {
+      if (this.renewDbInFlight === dbPass) this.renewDbInFlight = undefined;
+    });
+    this.renewDbInFlight = dbPass;
+    return dbPass.then(lost => (lost.length > 0 ? this.dispatchLeaseLost(lost) : undefined));
+  }
+
+  private async runDbRenewPass(): Promise<string[]> {
     const held = [...this.owned];
     const heldGen = new Map(held.map(id => [id, this.claimGen.get(id)]));
 
@@ -473,24 +889,45 @@ export class SessionOwnershipService {
 
     let kept: Set<string>;
     try {
+      const usePgClock = this.isPostgres;
       // Read BEFORE this tick's own write, so a lease another process renewed under this nodeId is
       // still visible. Runs even when nothing is held: a twin that never claimed must notice too.
-      const mine = await this.sessions
+      // On PostgreSQL, filter liveness against the DB clock so noteForeignRenewals compares DB
+      // timestamps only and stays immune to app/DB clock skew.
+      const mineQuery = this.sessions
         .createQueryBuilder('s')
         .select(['s.id', 's.leaseExpiresAt'])
-        .where('s.nodeId = :me', { me: this.nodeId })
-        .getMany();
-      this.noteForeignRenewals(mine);
-      if (held.length === 0) return;
+        .where('s.nodeId = :me', { me: this.nodeId });
+      if (usePgClock) {
+        mineQuery.andWhere(`s."leaseExpiresAt" > ${PG_NOW_UTC}`);
+      }
+      const mine = await mineQuery.getMany();
+      this.noteForeignRenewals(mine, !usePgClock);
+      if (held.length === 0) return [];
       if (live.length > 0) {
-        const leaseExpiresAt = new Date(Date.now() + this.leaseTtlMs);
-        await this.sessions
-          .createQueryBuilder()
-          .update(Session)
-          .set({ leaseExpiresAt })
-          .where({ id: In(live), nodeId: this.nodeId })
-          .execute();
-        for (const id of live) this.lastSeenLease.set(id, leaseExpiresAt.getTime());
+        if (usePgClock) {
+          const updated = await this.sessions
+            .createQueryBuilder()
+            .update(Session)
+            .set({ leaseExpiresAt: () => PG_EXPIRY_UTC })
+            .where('id IN (:...ids)', { ids: live })
+            .andWhere('"nodeId" = :me', { me: this.nodeId })
+            .setParameter('ttlMs', this.leaseTtlMs)
+            .returning('"id", "leaseExpiresAt"')
+            .execute();
+          for (const row of returnedLeaseRows(updated.raw)) {
+            this.lastSeenLease.set(row.id, row.leaseExpiresAt);
+          }
+        } else {
+          const leaseExpiresAt = new Date(Date.now() + this.leaseTtlMs);
+          await this.sessions
+            .createQueryBuilder()
+            .update(Session)
+            .set({ leaseExpiresAt })
+            .where({ id: In(live), nodeId: this.nodeId })
+            .execute();
+          for (const id of live) this.lastSeenLease.set(id, leaseExpiresAt.getTime());
+        }
       }
       const rows = await this.sessions.find({ where: { id: In(held), nodeId: this.nodeId }, select: { id: true } });
       kept = new Set(rows.map(row => row.id));
@@ -503,27 +940,32 @@ export class SessionOwnershipService {
         nodeId: this.nodeId,
         error: error instanceof Error ? error.message : String(error),
       });
-      return;
+      return [];
     }
 
     // Re-checked HERE, after the queries above rather than only at entry: the tick this protects
     // against is precisely one that was already in flight when the import took the token, so an
     // entry-only check would let it through. Renewing was harmless; concluding loss is not.
-    if (this.lossDetectionSuspended > 0) return;
+    if (this.lossDetectionSuspended > 0) return [];
 
     // Only a claim this tick actually read can be lost. One released during the queries (a stop) is
     // gone on purpose, and one released and claimed again (a stop, then a start) may have been read
     // in between: neither was taken by a peer.
     const lost = held.filter(id => !kept.has(id) && this.owned.has(id) && this.claimGen.get(id) === heldGen.get(id));
-    if (lost.length === 0) return;
+    if (lost.length === 0) return [];
     for (const id of lost) {
       this.owned.delete(id);
       this.claimGen.delete(id);
+      this.markLeaseLost(id);
     }
     this.logger.warn(`Lost the claim on ${lost.length} session(s); another node now holds them`, {
       nodeId: this.nodeId,
       sessionIds: lost,
     });
+    return lost;
+  }
+
+  private async dispatchLeaseLost(lost: string[]): Promise<void> {
     try {
       await this.onLeaseLost?.(lost);
     } catch (error) {
@@ -546,19 +988,19 @@ export class SessionOwnershipService {
    * resets on the next tick, and a previous incarnation's lapsed or static lease never changes.
    * Reported once per process. Detection only: nothing is refused on it.
    */
-  private noteForeignRenewals(rows: Array<Pick<Session, 'id' | 'leaseExpiresAt'>>): void {
+  private noteForeignRenewals(rows: Array<Pick<Session, 'id' | 'leaseExpiresAt'>>, checkLocalExpiry = true): void {
     if (this.lossDetectionSuspended > 0) {
       // An import is rewriting the table under this tick; start over once it is done.
       this.lastSeenLease.clear();
       this.foreignStreak.clear();
       return;
     }
-    const now = Date.now();
+    const now = checkLocalExpiry ? Date.now() : Number.NEGATIVE_INFINITY;
     const seen = new Set<string>();
     const flagged: string[] = [];
     for (const row of rows) {
       const at = row.leaseExpiresAt?.getTime();
-      if (at === undefined || at <= now) continue;
+      if (at === undefined || (checkLocalExpiry && at <= now)) continue;
       seen.add(row.id);
       const prev = this.lastSeenLease.get(row.id);
       const streak = prev !== undefined && prev !== at ? (this.foreignStreak.get(row.id) ?? 0) + 1 : 0;
@@ -586,12 +1028,16 @@ export class SessionOwnershipService {
    * recreate changes). These are the adoptable orphans the takeover sweep starts here; a
    * deliberately released session (stop, graceful shutdown) has `nodeId` NULL and is not one.
    */
-  async lapsedHeldByOthers(now = new Date()): Promise<Session[]> {
-    return this.sessions
+  async lapsedHeldByOthers(now?: Date): Promise<Session[]> {
+    const query = this.sessions
       .createQueryBuilder('session')
-      .where('"nodeId" IS NOT NULL AND "nodeId" <> :me', { me: this.nodeId })
-      .andWhere('"leaseExpiresAt" < :now', { now: leaseParam(now) })
-      .getMany();
+      .where('"nodeId" IS NOT NULL AND "nodeId" <> :me', { me: this.nodeId });
+    if (this.isPostgres && now === undefined) {
+      query.andWhere(`"leaseExpiresAt" < ${PG_NOW_UTC}`);
+    } else {
+      query.andWhere('"leaseExpiresAt" < :now', { now: leaseParam(now ?? new Date()) });
+    }
+    return query.getMany();
   }
 
   /**
@@ -602,14 +1048,172 @@ export class SessionOwnershipService {
    * deployment. A LAPSED foreign claim reads false — the holder may be gone, and taking over is
    * exactly what the claim rule allows.
    */
-  async isHeldByOtherNode(sessionId: string, now = new Date()): Promise<boolean> {
-    const count = await this.sessions
+  async isHeldByOtherNode(sessionId: string, now?: Date): Promise<boolean> {
+    const query = this.sessions
       .createQueryBuilder('session')
       .where('id = :id', { id: sessionId })
-      .andWhere('"nodeId" IS NOT NULL AND "nodeId" <> :me', { me: this.nodeId })
-      .andWhere('"leaseExpiresAt" > :now', { now: leaseParam(now) })
-      .getCount();
-    return count > 0;
+      .andWhere('"nodeId" IS NOT NULL AND "nodeId" <> :me', { me: this.nodeId });
+    if (this.isPostgres && now === undefined) {
+      query.andWhere(`"leaseExpiresAt" > ${PG_NOW_UTC}`);
+    } else {
+      query.andWhere('"leaseExpiresAt" > :now', { now: leaseParam(now ?? new Date()) });
+    }
+    return (await query.getCount()) > 0;
+  }
+
+  /**
+   * Look up a session's current live owner, evaluating lease liveness against the PostgreSQL DB
+   * clock when running on Postgres (and the process clock on SQLite). Returns null when the row
+   * is missing, unowned, or its lease has expired.
+   */
+  async findLiveOwner(
+    sessionId: string,
+  ): Promise<Pick<Session, 'id' | 'nodeId' | 'nodeUrl' | 'leaseExpiresAt'> | null> {
+    if (this.isPostgres) {
+      return this.sessions.findOne({
+        where: {
+          id: sessionId,
+          nodeId: Not(IsNull()),
+          leaseExpiresAt: Raw(alias => `${alias} > ${PG_NOW_UTC}`),
+        },
+        select: { id: true, nodeId: true, nodeUrl: true, leaseExpiresAt: true },
+      });
+    }
+    const owner = await this.sessions.findOne({
+      where: { id: sessionId },
+      select: { id: true, nodeId: true, nodeUrl: true, leaseExpiresAt: true },
+    });
+    if (!owner?.nodeId || owner.leaseExpiresAt == null || owner.leaseExpiresAt <= new Date()) {
+      return null;
+    }
+    return owner;
+  }
+
+  /**
+   * Look up which node holds a session's stored auth credentials, used to route stopped/unowned
+   * start and delete requests to the pairing node's volume.
+   */
+  async findPairedNode(
+    sessionId: string,
+  ): Promise<Pick<
+    Session,
+    'id' | 'pairedNodeId' | 'pairedNodeUrl' | 'pairedCredential' | 'pairedCredentialAt' | 'connectedAt'
+  > | null> {
+    const row = await this.sessions.findOne({
+      where: { id: sessionId, phone: Not(IsNull()) },
+      select: {
+        id: true,
+        pairedNodeId: true,
+        pairedNodeUrl: true,
+        pairedCredential: true,
+        pairedCredentialAt: true,
+        connectedAt: true,
+      },
+    });
+    if (!row?.pairedNodeId) return null;
+    return row;
+  }
+
+  /** Whether a linked row's credentials are this node's to hold. Without NODE_URL no peer can hold them. */
+  ownsPairing(row: Pick<Session, 'pairedNodeId'>): boolean {
+    return !this.nodeUrl || row.pairedNodeId === this.nodeId;
+  }
+
+  /**
+   * True when the row still exists, carries no stop/delete desiredState, and is held by THIS node
+   * on a live lease (evaluated on the DB clock on PostgreSQL).
+   */
+  async hasLiveOwnClaim(sessionId: string): Promise<boolean> {
+    if (this.isPostgres) {
+      const session = await this.sessions.findOne({
+        where: {
+          id: sessionId,
+          desiredState: IsNull(),
+          nodeId: this.nodeId,
+          leaseExpiresAt: Raw(alias => `${alias} > ${PG_NOW_UTC}`),
+        },
+        select: { id: true },
+      });
+      return session != null;
+    }
+    const session = await this.sessions.findOne({
+      where: { id: sessionId },
+      select: { id: true, desiredState: true, nodeId: true, leaseExpiresAt: true },
+    });
+    return (
+      session != null &&
+      !session.desiredState &&
+      session.nodeId === this.nodeId &&
+      session.leaseExpiresAt != null &&
+      session.leaseExpiresAt > new Date()
+    );
+  }
+
+  /**
+   * Conditionally extend this node's own lapsed lease when no peer has taken over and no stop or
+   * delete record stands (`nodeId = me AND desiredState IS NULL AND leaseExpiresAt IS NOT NULL`).
+   * Returns true when the conditional UPDATE matched and renewed the lease, false when ownership,
+   * lease presence, or desiredState changed (or this process no longer holds the session in memory).
+   */
+  async renewOwnClaimIfUncontested(sessionId: string): Promise<boolean> {
+    if (!this.owned.has(sessionId)) return false;
+    const generation = this.claimGen.get(sessionId);
+    if (generation === undefined) return false;
+    if (this.isPostgres) {
+      const updated = await this.sessions
+        .createQueryBuilder()
+        .update(Session)
+        .set({ leaseExpiresAt: () => PG_EXPIRY_UTC })
+        .where('id = :id', { id: sessionId })
+        .andWhere('"nodeId" = :me', { me: this.nodeId })
+        .andWhere('"desiredState" IS NULL')
+        .andWhere('"leaseExpiresAt" IS NOT NULL')
+        .setParameter('ttlMs', this.leaseTtlMs)
+        .returning('"id", "leaseExpiresAt"')
+        .execute();
+      if ((updated.affected ?? 0) !== 1) return false;
+      if (!this.owned.has(sessionId) || this.claimGen.get(sessionId) !== generation) return false;
+      const returned = returnedLeaseRows(updated.raw)[0]?.leaseExpiresAt;
+      if (returned !== undefined) this.lastSeenLease.set(sessionId, returned);
+      else this.lastSeenLease.delete(sessionId);
+      return true;
+    }
+    const leaseExpiresAt = new Date(Date.now() + this.leaseTtlMs);
+    const { affected } = await this.sessions.update(
+      { id: sessionId, nodeId: this.nodeId, desiredState: IsNull(), leaseExpiresAt: Not(IsNull()) },
+      { leaseExpiresAt },
+    );
+    if (affected !== 1) return false;
+    if (!this.owned.has(sessionId) || this.claimGen.get(sessionId) !== generation) return false;
+    this.lastSeenLease.set(sessionId, leaseExpiresAt.getTime());
+    return true;
+  }
+
+  /**
+   * Where-clause operator matching rows whose lease expired more than `graceMs` ago.
+   * Uses PostgreSQL DB clock on Postgres and `LessThan(goneBefore)` on SQLite.
+   */
+  expiredBeforeOperator(goneBefore: Date, graceMs?: number): FindOperator<Date> {
+    if (this.isPostgres) {
+      const effectiveGraceMs = Math.max(0, Math.trunc(graceMs ?? Date.now() - goneBefore.getTime()));
+      return Raw(alias => `${alias} < (${PG_NOW_UTC} - (:graceMs * interval '1 millisecond'))`, {
+        graceMs: effectiveGraceMs,
+      }) as FindOperator<Date>;
+    }
+    return LessThan(goneBefore);
+  }
+
+  /**
+   * Current UTC timestamp from PostgreSQL's database clock (`clock_timestamp() AT TIME ZONE 'UTC'`),
+   * or the local process clock on SQLite. Used when answering read-time liveness checks
+   * (`engineLoaded`) against already-loaded rows so list/get responses agree with DB-clock
+   * routing predicates under node-to-DB clock skew.
+   */
+  async getDbNow(): Promise<Date> {
+    if (!this.isPostgres) return new Date();
+    const rows = await this.sessions.manager.query<Array<{ now?: unknown }>>(`SELECT ${PG_NOW_UTC} AS now`);
+    const ms = toEpochMs(rows[0]?.now);
+    return ms !== undefined ? new Date(ms) : new Date();
   }
 
   /** {@link isHeldByOtherNode} for a row already loaded, so a list can answer it without a query per row. */
@@ -628,13 +1232,17 @@ export class SessionOwnershipService {
    * For operations that can only act on this process's own engines and would otherwise report
    * success over work they never touched.
    */
-  async heldByOtherNodes(now = new Date()): Promise<string[]> {
-    const rows = await this.sessions
+  async heldByOtherNodes(now?: Date): Promise<string[]> {
+    const query = this.sessions
       .createQueryBuilder('session')
       .select('session.id', 'id')
-      .where('"nodeId" IS NOT NULL AND "nodeId" <> :me', { me: this.nodeId })
-      .andWhere('"leaseExpiresAt" > :now', { now: leaseParam(now) })
-      .getRawMany<{ id: string }>();
+      .where('"nodeId" IS NOT NULL AND "nodeId" <> :me', { me: this.nodeId });
+    if (this.isPostgres && now === undefined) {
+      query.andWhere(`"leaseExpiresAt" > ${PG_NOW_UTC}`);
+    } else {
+      query.andWhere('"leaseExpiresAt" > :now', { now: leaseParam(now ?? new Date()) });
+    }
+    const rows = await query.getRawMany<{ id: string }>();
     return rows.map(row => row.id);
   }
 
@@ -665,6 +1273,29 @@ export class SessionOwnershipService {
   owns(sessionId: string): boolean {
     return this.owned.has(sessionId);
   }
+
+  /**
+   * Whether this process involuntarily lost its lease on `sessionId` and has not reclaimed it
+   * since. Distinct from a voluntary `release()` (stop/forceKill/shutdown), which leaves this
+   * false so local kept changes can still flush unless another node claims the session.
+   */
+  hasLostLease(sessionId: string): boolean {
+    if (!this.leaseLost.has(sessionId)) return false;
+    // Refresh insertion order so sessions still actively queried are not evicted before stale ones.
+    this.leaseLost.delete(sessionId);
+    this.leaseLost.add(sessionId);
+    return true;
+  }
+
+  private markLeaseLost(sessionId: string): void {
+    this.leaseLost.delete(sessionId);
+    this.leaseLost.add(sessionId);
+    while (this.leaseLost.size > MAX_LEASE_LOST_TRACKED) {
+      const oldest = this.leaseLost.values().next().value;
+      if (oldest === undefined) break;
+      this.leaseLost.delete(oldest);
+    }
+  }
 }
 
 /**
@@ -682,3 +1313,19 @@ export const nodeOwnsSession = (
   ownership: Pick<SessionOwnershipService, 'owns'> | undefined,
   sessionId: string,
 ): boolean => !ownership || ownership.owns(sessionId);
+
+/**
+ * Whether this node may flush a deferred recovery change for `sessionId`: true when no ownership
+ * service is wired or this node holds the session in memory; false after an involuntary lease loss
+ * (or on minimal ownership stubs without `isHeldByOtherNode`); otherwise checks the database to
+ * ensure no other node currently holds a live lease (propagating DB failures so recovery retries).
+ */
+export async function nodeOwnsOrUncontested(
+  ownership: Partial<Pick<SessionOwnershipService, 'owns' | 'hasLostLease' | 'isHeldByOtherNode'>> | undefined,
+  sessionId: string,
+): Promise<boolean> {
+  if (!ownership || ownership.owns?.(sessionId)) return true;
+  if (ownership.hasLostLease?.(sessionId)) return false;
+  if (typeof ownership.isHeldByOtherNode !== 'function') return false;
+  return !(await ownership.isHeldByOtherNode(sessionId));
+}

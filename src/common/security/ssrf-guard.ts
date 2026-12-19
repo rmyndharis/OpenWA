@@ -4,6 +4,7 @@ import { type LookupAddress, type LookupOptions } from 'dns';
 import { Agent, fetch as undiciFetch, Headers, type Dispatcher, type RequestInit, type Response } from 'undici';
 import { createProxyDispatcher } from './proxy-dispatcher';
 import { createLogger } from '../services/logger.service';
+import { resolvePositiveIntEnv } from '../utils/env-int';
 
 const logger = createLogger('SsrfGuard');
 
@@ -16,12 +17,45 @@ export class SsrfBlockedError extends Error {
 }
 
 /**
+ * Thrown when a guarded fetch that follows redirects refuses the chain itself: too many hops, a hop that downgrades
+ * from https to http, or a Location that carries credentials. Not an SsrfBlockedError: no address was blocked, and a
+ * plugin download shows the operator its text as it is. A media route maps it to a fixed 400, because the text repeats
+ * the URL that was fetched or the redirect target.
+ */
+export class RedirectRefusedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RedirectRefusedError';
+  }
+}
+
+/**
  * Generic, non-revealing message to return to an API caller when an outbound URL is SSRF-blocked. The
  * raw SsrfBlockedError message names the resolved internal IP ("… resolves to a blocked internal address:
  * 10.0.0.5"), which is a recon / DNS-rebind oracle, so it must never reach a client — log the detail
  * server-side and return this instead. Shared by the single-send, bulk, and webhook-registration paths.
  */
 export const SSRF_BLOCKED_CLIENT_MESSAGE = 'Destination address is not allowed';
+
+/** The text of the refusal of a URL that carries credentials: it repeats nothing of the URL. */
+export const URL_CREDENTIALS_MESSAGE = 'URL must not contain credentials (userinfo)';
+
+/**
+ * Whether a URL carries a user name or a password: the exact condition undici refuses to build a request for, with a
+ * TypeError whose text repeats the URL, credentials included. An empty userinfo (`http://@host/`) is accepted by
+ * undici. An unparsable URL is read by hand, because the guard and undici name it in their refusal too: one with a
+ * userinfo counts, and one with none is left to the guard.
+ */
+export function urlCarriesCredentials(url: string): boolean {
+  const trimmed = url.trim();
+  try {
+    const { username, password } = new URL(trimmed);
+    return username !== '' || password !== '';
+  } catch {
+    const userinfo = /^(?:[a-z][a-z0-9+.-]*:[/\\]{2,}|[/\\]{2,})([^/\\?#]*)@/i.exec(trimmed)?.[1] ?? '';
+    return userinfo !== '' && userinfo !== ':';
+  }
+}
 
 /**
  * Map an error to a client/surfaced message, redacting SSRF detail. An `SsrfBlockedError`'s message
@@ -40,7 +74,7 @@ export function redactSsrfError(error: unknown, logger?: { warn: (message: strin
   // internal topology an API consumer has no business reading out of a delivery-failure row.
   // The error code stays (actionable), the address goes.
   return (error instanceof Error ? error.message : String(error)).replace(
-    /\b(ECONNREFUSED|ENOTFOUND|ETIMEDOUT|EHOSTUNREACH|ECONNRESET|EAI_AGAIN)\s+[\w.-]+(?::\d+)?(?=\s|$)/g,
+    /\b(ECONNREFUSED|ENOTFOUND|ETIMEDOUT|EHOSTUNREACH|ECONNRESET|EAI_AGAIN)\s+(?:\[[0-9a-fA-F:.]+(?:%[^\]\s]+)?\](?::\d+)?|[\w.:%@-]*[\w:%@-])(?=$|[\s,;.)\]}>'"!])/g,
     '$1 [redacted]',
   );
 }
@@ -148,8 +182,13 @@ const BLOCKED_V4_RANGES: ReadonlyArray<readonly [string, number]> = [
   ['169.254.0.0', 16], // link-local (incl. 169.254.169.254 cloud metadata)
   ['172.16.0.0', 12], // RFC1918 private
   ['192.0.0.0', 24], // IETF protocol assignments
+  ['192.0.2.0', 24], // documentation, TEST-NET-1 (RFC 5737)
+  ['192.88.99.2', 32], // 6a44 relay anycast (RFC 6751), not globally reachable; the rest of 192.88.99.0/24 is
+  // reachable and stays allowed
   ['192.168.0.0', 16], // RFC1918 private
   ['198.18.0.0', 15], // benchmarking
+  ['198.51.100.0', 24], // documentation, TEST-NET-2 (RFC 5737)
+  ['203.0.113.0', 24], // documentation, TEST-NET-3 (RFC 5737)
   ['224.0.0.0', 4], // multicast
   ['240.0.0.0', 4], // reserved
 ];
@@ -167,6 +206,12 @@ const BLOCKED_V6_RANGES: ReadonlyArray<readonly [string, number]> = [
   ['fc00::', 7], // ULA (RFC 4193)
   ['fe80::', 10], // link-local
   ['fec0::', 10], // deprecated site-local (RFC 3879)
+  // Not globally reachable per the IANA IPv6 special-purpose registry. 2001::/23 is not blocked whole: the registry
+  // marks several allocations inside it (AMT, AS112, ORCHIDv2, the 2001:1::/32 anycast addresses) globally reachable.
+  ['2001:2::', 48], // benchmarking (RFC 5180)
+  ['2001:10::', 28], // ORCHID (RFC 4843, deprecated; not globally reachable)
+  ['2001:db8::', 32], // documentation (RFC 3849)
+  ['3fff::', 20], // documentation (RFC 9637)
 ];
 
 const BLOCKED_V4 = new BlockList();
@@ -217,7 +262,8 @@ function expandIPv6(lower: string): number[] | null {
 /**
  * Whether an IP literal points at an internal/reserved range that an outbound
  * webhook must not be allowed to reach (loopback, RFC1918, link-local/metadata,
- * CGNAT, multicast, IPv6 loopback/ULA/link-local, IPv4-mapped variants).
+ * CGNAT, multicast, documentation and benchmarking blocks, IPv6 loopback/ULA/link-local,
+ * IPv4-mapped variants).
  * Anything that isn't a recognizable public IP is treated as blocked (fail-closed).
  */
 export function isBlockedAddress(ip: string): boolean {
@@ -229,6 +275,11 @@ export function isBlockedAddress(ip: string): boolean {
 
   if (isIPv6(ip)) {
     const lower = ip.toLowerCase();
+    // Scoped/zone-ID IPv6 addresses (fe80::1%eth0, 2002:7f00:1::%eth0) are host-interface-local
+    // and never valid public destinations; fail closed before expansion or BlockList stripping.
+    if (lower.includes('%')) {
+      return true;
+    }
 
     // IPv4-mapped (::ffff:a.b.c.d or ::ffff:hhhh:hhhh) — classify by the embedded IPv4, handling
     // BOTH the dotted-decimal and the hex-hextet form (the hex form bypassed a dotted-only regex).
@@ -251,53 +302,62 @@ export function isBlockedAddress(ip: string): boolean {
     // embedded hextet (e.g. 2002:7f00:: → 127.0.0.0) is not skipped. A 6to4/NAT64/compat of a genuinely
     // public IPv4 still returns false, so legitimate IPv6 delivery is unaffected.
     const hextets = expandIPv6(lower);
-    if (hextets) {
-      if (hextets[0] === 0x2002) {
-        return isBlockedAddress(hextetsToV4(hextets[1], hextets[2])); // 6to4
-      }
-      // NAT64 /96: the well-known 64:ff9b::/96 and the local-use 64:ff9b:1::/96 (RFC 8215). Any other
-      // 64:ff9b layout (a /48 local-use prefix embeds the IPv4 in the middle hextets) falls through to
-      // the reserved-range check below and is blocked.
-      if (
-        hextets[0] === 0x64 &&
-        hextets[1] === 0xff9b &&
-        hextets[2] <= 1 &&
-        hextets[3] === 0 &&
-        hextets[4] === 0 &&
-        hextets[5] === 0
-      ) {
-        return isBlockedAddress(hextetsToV4(hextets[6], hextets[7])); // NAT64
-      }
-      if (hextets.slice(0, 6).every(h => h === 0) && (hextets[6] | hextets[7]) !== 0) {
-        return isBlockedAddress(hextetsToV4(hextets[6], hextets[7])); // IPv4-compatible ::/96
-      }
-      // RFC6052 IPv4-translatable (::ffff:0:a.b.c.d → 0:0:0:0:ffff:0:X:X): embeds an IPv4 in the
-      // low 32 bits just like the mapped/NAT64 forms, so a NAT64/SIIT translator could otherwise
-      // reach an internal IPv4 through it. Classify by the embedded address (public stays allowed).
-      if (
-        hextets[0] === 0 &&
-        hextets[1] === 0 &&
-        hextets[2] === 0 &&
-        hextets[3] === 0 &&
-        hextets[4] === 0xffff &&
-        hextets[5] === 0
-      ) {
-        return isBlockedAddress(hextetsToV4(hextets[6], hextets[7]));
-      }
-      // Fully-expanded IPv4-mapped (::ffff:0:0/96 → 0:0:0:0:0:ffff:X:X): the compressed "::ffff:"
-      // form is caught by the prefix check above, but the fully-expanded literal bypasses it.
-      // Distinct from IPv4-compat (idx5 has no 0xffff) and RFC6052 (0xffff at idx4, not idx5).
-      // Classify by the embedded IPv4 (public stays allowed).
-      if (
-        hextets[0] === 0 &&
-        hextets[1] === 0 &&
-        hextets[2] === 0 &&
-        hextets[3] === 0 &&
-        hextets[4] === 0 &&
-        hextets[5] === 0xffff
-      ) {
-        return isBlockedAddress(hextetsToV4(hextets[6], hextets[7]));
-      }
+    if (!hextets) {
+      return true;
+    }
+    if (hextets[0] === 0x2002) {
+      return isBlockedAddress(hextetsToV4(hextets[1], hextets[2])); // 6to4
+    }
+    // Teredo (2001:0000::/32, RFC 4380): hextets 2..3 hold the Teredo server IPv4 and hextets
+    // 6..7 hold the XOR-inverted client IPv4. Both must be globally routable (RFC 4380 s4/s5.1.1).
+    if (hextets[0] === 0x2001 && hextets[1] === 0) {
+      return (
+        isBlockedAddress(hextetsToV4(hextets[2], hextets[3])) ||
+        isBlockedAddress(hextetsToV4(hextets[6] ^ 0xffff, hextets[7] ^ 0xffff))
+      );
+    }
+    // NAT64 /96: the well-known 64:ff9b::/96 and the local-use 64:ff9b:1::/96 (RFC 8215). Any other
+    // 64:ff9b layout (a /48 local-use prefix embeds the IPv4 in the middle hextets) falls through to
+    // the reserved-range check below and is blocked.
+    if (
+      hextets[0] === 0x64 &&
+      hextets[1] === 0xff9b &&
+      hextets[2] <= 1 &&
+      hextets[3] === 0 &&
+      hextets[4] === 0 &&
+      hextets[5] === 0
+    ) {
+      return isBlockedAddress(hextetsToV4(hextets[6], hextets[7])); // NAT64
+    }
+    if (hextets.slice(0, 6).every(h => h === 0) && (hextets[6] | hextets[7]) !== 0) {
+      return isBlockedAddress(hextetsToV4(hextets[6], hextets[7])); // IPv4-compatible ::/96
+    }
+    // RFC6052 IPv4-translatable (::ffff:0:a.b.c.d → 0:0:0:0:ffff:0:X:X): embeds an IPv4 in the
+    // low 32 bits just like the mapped/NAT64 forms, so a NAT64/SIIT translator could otherwise
+    // reach an internal IPv4 through it. Classify by the embedded address (public stays allowed).
+    if (
+      hextets[0] === 0 &&
+      hextets[1] === 0 &&
+      hextets[2] === 0 &&
+      hextets[3] === 0 &&
+      hextets[4] === 0xffff &&
+      hextets[5] === 0
+    ) {
+      return isBlockedAddress(hextetsToV4(hextets[6], hextets[7]));
+    }
+    // Fully-expanded IPv4-mapped (::ffff:0:0/96 → 0:0:0:0:0:ffff:X:X): the compressed "::ffff:"
+    // form is caught by the prefix check above, but the fully-expanded literal bypasses it.
+    // Distinct from IPv4-compat (idx5 has no 0xffff) and RFC6052 (0xffff at idx4, not idx5).
+    // Classify by the embedded IPv4 (public stays allowed).
+    if (
+      hextets[0] === 0 &&
+      hextets[1] === 0 &&
+      hextets[2] === 0 &&
+      hextets[3] === 0 &&
+      hextets[4] === 0 &&
+      hextets[5] === 0xffff
+    ) {
+      return isBlockedAddress(hextetsToV4(hextets[6], hextets[7]));
     }
 
     // Reserved-range membership (unspecified, loopback, ULA, link-local, deprecated site-local,
@@ -316,8 +376,8 @@ export function isBlockedAddress(ip: string): boolean {
 /**
  * Reject a response obtained with `redirect: 'manual'` that turned out to be a redirect.
  * The pre-fetch SSRF check only validates the original URL, so a followed 3xx to an
- * internal host would bypass it. We never follow redirects on guarded
- * fetches; a redirect is treated as a delivery failure.
+ * internal host would bypass it. A guarded fetch that does not set `followRedirects`
+ * never follows one; a redirect is treated as a delivery failure.
  */
 export function assertNoRedirect(response: { status: number; type?: string }, url: string): void {
   if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
@@ -332,9 +392,7 @@ const DEFAULT_DNS_TIMEOUT_MS = 10000;
 const MAX_TIMER_MS = 2147483647;
 
 function resolveDnsTimeoutMs(): number {
-  const raw = process.env.SSRF_DNS_TIMEOUT_MS;
-  const n = raw !== undefined ? Number(raw) : NaN;
-  return Number.isInteger(n) && n > 0 && n <= MAX_TIMER_MS ? n : DEFAULT_DNS_TIMEOUT_MS;
+  return resolvePositiveIntEnv(process.env.SSRF_DNS_TIMEOUT_MS, DEFAULT_DNS_TIMEOUT_MS, MAX_TIMER_MS);
 }
 
 /** Redirect hops followed on the guarded download path before the chain is refused. */
@@ -493,10 +551,11 @@ async function useAndSettleBody<T>(response: Response, use: (response: Response)
 }
 
 /**
- * Escape hatch for deployments whose plugin vendor / release host legitimately redirects an https
- * URL to a plain-http hop (e.g. behind TLS-terminating infrastructure). Default OFF: an https→http
- * downgrade hop is refused because the payload on this path is executable code and an http hop
- * exposes it to on-path substitution. Set PLUGIN_DOWNLOAD_ALLOW_INSECURE_REDIRECTS=true to allow.
+ * Escape hatch for deployments whose plugin vendor / release host (or media host) legitimately redirects
+ * an https URL to a plain-http hop (e.g. behind TLS-terminating infrastructure). Default OFF: an
+ * https→http downgrade hop is refused because an http hop exposes the payload (executable code for a
+ * plugin, the media itself for a send) to on-path substitution. Set PLUGIN_DOWNLOAD_ALLOW_INSECURE_REDIRECTS=true
+ * to allow; it governs every path that follows redirects.
  */
 function isInsecureRedirectHopAllowed(): boolean {
   return process.env.PLUGIN_DOWNLOAD_ALLOW_INSECURE_REDIRECTS === 'true';
@@ -565,8 +624,8 @@ function requestDispatcher(proxyUrl: string | undefined, target: LookupAddress[]
  * TLS SNI and the Host header, so virtual hosting and certificate validation are unaffected, and ALL
  * vetted addresses are offered so A-record failover still works (behind a SOCKS proxy the same list
  * is dialled in order). Behind an HTTP/HTTPS proxy nothing is pinned: the name goes to the proxy,
- * which resolves it itself, so that path keeps the check but not the rebind protection. Redirects
- * are refused (the guard only validated the original host).
+ * which resolves it itself, so that path keeps the check but not the rebind protection. A redirect
+ * is refused (the guard only validated the original host) unless `opts.followRedirects` is set.
  *
  * `use` must read everything it needs from the response before returning — the dispatcher (and its
  * sockets) is destroyed once `use` settles, so a still-streaming body would be cut off. Unread
@@ -577,13 +636,22 @@ function requestDispatcher(proxyUrl: string | undefined, target: LookupAddress[]
  *   performs a plain redirect-following fetch. Defaults to true (always guard).
  * @param opts.proxyUrl - the egress proxy every request of this fetch must leave through; see
  *   {@link requestDispatcher} for what the guard can still enforce behind one.
+ * @param opts.followRedirects - follow up to {@link MAX_REDIRECT_HOPS} redirects, validating every hop as the first
+ *   URL is. A chain that is too long, downgrades from https to http or names credentials throws
+ *   {@link RedirectRefusedError}.
+ * @param opts.onResponse - called when a hop's response arrives (a redirect included), before anything is read from
+ *   it, and only with `followRedirects`. A caller behind a session proxy uses it to tell a failure before any answer
+ *   from a failure of a later hop, which the proxy has already shown it can reach.
  */
 export async function withSafeFetch<T>(
   rawUrl: string,
   init: RequestInit,
   use: (response: Response) => Promise<T> | T,
-  opts: { guard?: boolean; followRedirects?: boolean; proxyUrl?: string } = {},
+  opts: { guard?: boolean; followRedirects?: boolean; proxyUrl?: string; onResponse?: () => void } = {},
 ): Promise<T> {
+  // undici would refuse the URL itself, with a text that repeats the credentials, and the callers carry the text of a
+  // failure into a response body or a stored delivery failure. Refuse it first, with a text that repeats nothing.
+  if (urlCarriesCredentials(rawUrl)) throw new Error(URL_CREDENTIALS_MESSAGE);
   const guard = opts.guard ?? true;
   if (!guard) {
     // Redirect-following is a separate decision from SSRF protection: an operator who disabled the
@@ -605,9 +673,10 @@ export async function withSafeFetch<T>(
   }
 
   if (opts.followRedirects) {
-    // Download path (plugin .zip / catalog JSON): public release hosts legitimately 302 to a CDN, so
-    // refusing every redirect breaks them. Follow them manually and re-validate EVERY hop with
-    // resolveSafeFetchTarget, which rejects blocked IP literals directly.
+    // Download paths (plugin .zip / catalog JSON, link previews, media a caller names by URL): public release
+    // hosts, CDNs and attachment stores legitimately 302 to the file, so refusing every redirect breaks them.
+    // Follow them manually and re-validate EVERY hop with resolveSafeFetchTarget, which rejects blocked IP
+    // literals directly.
     //
     // Do NOT delegate hop checking to an Agent's `connect.lookup`: Node skips DNS entirely for an
     // IP-literal host, so a custom lookup is never invoked for `Location: http://127.0.0.1/` and the
@@ -621,15 +690,16 @@ export async function withSafeFetch<T>(
       // Parsed already by resolveSafeFetchTarget above, so this cannot throw.
       const current = new URL(currentUrl);
       initialOrigin ??= current.origin;
-      // A hop that downgrades https→http exposes the (executable) download to on-path substitution.
+      // A hop that downgrades https→http exposes the download (code, for a plugin) to on-path substitution.
       // Chains that STARTED on plain http are unaffected — they were never secure to begin with.
       if (current.protocol === 'http:' && sawSecureHop && !isInsecureRedirectHopAllowed()) {
-        throw new Error(`Refusing redirect that downgrades from https to http: ${currentUrl}`);
+        throw new RedirectRefusedError(`Refusing redirect that downgrades from https to http: ${currentUrl}`);
       }
       if (current.protocol === 'https:') sawSecureHop = true;
       const dispatcher = requestDispatcher(opts.proxyUrl, target);
       try {
         const response = await undiciFetch(currentUrl, { ...hopInit, redirect: 'manual', dispatcher });
+        opts.onResponse?.();
         if (!REDIRECT_STATUSES.has(response.status)) {
           return await useAndSettleBody(response, use);
         }
@@ -641,9 +711,16 @@ export async function withSafeFetch<T>(
         if (hop >= MAX_REDIRECT_HOPS) {
           // Deliberately NOT an SsrfBlockedError: this is an actionable operator error, not a
           // blocked-address rejection, so it must survive redactSsrfError verbatim.
-          throw new Error(`Too many redirects while fetching ${rawUrl}`);
+          throw new RedirectRefusedError(`Too many redirects while fetching ${rawUrl}`);
         }
-        const nextUrl = new URL(location, currentUrl).toString();
+        if (urlCarriesCredentials(location)) throw new RedirectRefusedError(URL_CREDENTIALS_MESSAGE);
+        let nextUrl: string;
+        try {
+          nextUrl = new URL(location, currentUrl).toString();
+        } catch {
+          throw new SsrfBlockedError('Invalid redirect URL');
+        }
+        if (urlCarriesCredentials(nextUrl)) throw new RedirectRefusedError(URL_CREDENTIALS_MESSAGE);
         hopInit = nextRedirectHopInit(hopInit, response.status, nextUrl, initialOrigin);
         currentUrl = nextUrl;
       } finally {

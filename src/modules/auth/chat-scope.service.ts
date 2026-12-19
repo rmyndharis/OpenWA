@@ -1,6 +1,6 @@
 import { ForbiddenException, Injectable, Optional } from '@nestjs/common';
 import { ApiKey } from './entities/api-key.entity';
-import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.service';
+import { LearnedLidMapping, LidMappingStoreService } from '../../engine/identity/lid-mapping-store.service';
 import { ContactDirectory, resolveJidCandidates } from '../../engine/identity/jid-candidates';
 import {
   ChatScope,
@@ -70,7 +70,7 @@ export class ChatScopeService {
    * it, or the phone behind a lid. The same expansion the message list applies to its `chatId` and `from`
    * filters, so a caller-supplied filter finds the same rows on every surface: the id as given is kept too,
    * because a row stored under a spelling the expansion does not fold (a group or lid id with another case or
-   * device suffix) must still match the filter that names it.
+   * device suffix, as an earlier version filed a send as written) must still match the filter that names it.
    */
   async candidatesFor(id: string): Promise<string[]> {
     return [...new Set([id, ...(await resolveJidCandidates(id, this.singleDirectory()))])];
@@ -98,6 +98,11 @@ export class ChatScopeService {
     chatIdOf: (item: T) => string | null | undefined,
   ): Promise<T[]> {
     return filterByChatScope(await this.scopeForFilter(apiKey), items, chatIdOf);
+  }
+
+  /** Subscribe to newly persisted lid->phone mappings when backed by a LidMappingStoreService. */
+  onMappingLearned(listener: (mapping: LearnedLidMapping) => void): () => void {
+    return this.lidStore?.onMappingLearned?.(listener) ?? (() => undefined);
   }
 
   private singleDirectory(): ContactDirectory | undefined {

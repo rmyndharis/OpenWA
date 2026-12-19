@@ -1,11 +1,12 @@
 import { z } from 'zod';
 import { ApiKeyRole } from '../../../modules/auth/entities/api-key.entity';
 import type { LabelService } from '../../../modules/label/label.service';
+import { CHAT_ID_MAX_LENGTH } from '../../../modules/message/dto/send-message.dto';
 import { chatIdSchema } from '../chat-id-schema';
-import { defineTool, type AnyToolDescriptor } from '../tool-descriptor';
+import { defineTool, sessionIdSchema, type AnyToolDescriptor } from '../tool-descriptor';
 
-const sessionId = z.string().min(1).describe('Session UUID (the session id, not the name)');
-const labelId = z.string().min(1).describe('Label id');
+const sessionId = sessionIdSchema;
+const labelId = z.string().min(1).max(CHAT_ID_MAX_LENGTH).describe('Label id');
 const chatId = chatIdSchema.describe('Chat JID, e.g. 628123456789@c.us or <id>@g.us');
 
 /**
@@ -44,6 +45,7 @@ export function labelTools(labels: LabelService): AnyToolDescriptor[] {
         'WhatsApp Business only, and whatsapp-web.js only — Baileys answers 501.',
       tier: 'read',
       sessionScoped: true,
+      returnsUntrustedContent: true,
       inputSchema: z.object({ sessionId, labelId }),
       handler: async (input, apiKey, chatScope) => {
         const chats = await labels.getChatsByLabel(input.sessionId, input.labelId);

@@ -8,7 +8,13 @@ import { ChatScopeService } from '../chat-scope.service';
 import { ApiKey, ApiKeyRole } from '../entities/api-key.entity';
 import { AuditService } from '../../audit/audit.service';
 import { AuditAction } from '../../audit/entities/audit-log.entity';
-import { CHAT_QUOTED_ALLOWED_KEY, CHAT_SCOPED_KEY, REQUIRED_ROLE_KEY } from '../decorators/auth.decorators';
+import {
+  CHAT_QUOTED_ALLOWED_KEY,
+  CHAT_SCOPED_KEY,
+  REQUIRED_ROLE_KEY,
+  SIGNED_OUT_PROBE_KEY,
+  UNSCOPED_KEY,
+} from '../decorators/auth.decorators';
 
 function createMockApiKey(overrides: Partial<ApiKey> = {}): ApiKey {
   return {
@@ -20,6 +26,7 @@ function createMockApiKey(overrides: Partial<ApiKey> = {}): ApiKey {
     allowedIps: null,
     allowedSessions: null,
     allowedChats: null,
+    deniedPermissions: null,
     isActive: true,
     expiresAt: null,
     lastUsedAt: null,
@@ -298,11 +305,8 @@ describe('ApiKeyGuard', () => {
   });
 
   it('rejects a session-scoped key on a @RequireUnscopedKey route, whatever its role', async () => {
-    reflector.getAllAndOverride
-      .mockReturnValueOnce(false) // not public
-      .mockReturnValueOnce(ApiKeyRole.ADMIN) // required role = ADMIN
-      .mockReturnValueOnce(undefined) // not @SessionScoped
-      .mockReturnValueOnce(true); // @RequireUnscopedKey
+    metadata[REQUIRED_ROLE_KEY] = ApiKeyRole.ADMIN;
+    metadata[UNSCOPED_KEY] = true;
 
     const apiKey = createMockApiKey({ role: ApiKeyRole.ADMIN, allowedSessions: ['sess-A'] });
     (authService.validateApiKey as jest.Mock).mockResolvedValue(apiKey);
@@ -351,11 +355,8 @@ describe('ApiKeyGuard', () => {
       (authService.hasPermission as jest.Mock).mockReturnValue(true);
 
       const actor = await actorAfterDenial(() => {
-        reflector.getAllAndOverride
-          .mockReturnValueOnce(false)
-          .mockReturnValueOnce(ApiKeyRole.ADMIN)
-          .mockReturnValueOnce(undefined)
-          .mockReturnValueOnce(true);
+        metadata[REQUIRED_ROLE_KEY] = ApiKeyRole.ADMIN;
+        metadata[UNSCOPED_KEY] = true;
       }, apiKey);
 
       expect(actor).toMatchObject({ apiKeyId: 'key-uuid-2', apiKeyName: 'Tenant A' });
@@ -384,6 +385,7 @@ describe('ApiKeyGuard', () => {
       .mockReturnValueOnce(false) // not public
       .mockReturnValueOnce(ApiKeyRole.ADMIN) // required role = ADMIN
       .mockReturnValueOnce(undefined) // not @SessionScoped
+      .mockReturnValueOnce(undefined) // no capability tag
       .mockReturnValueOnce(true); // @RequireUnscopedKey
 
     const apiKey = createMockApiKey({ role: ApiKeyRole.ADMIN, allowedSessions: null });
@@ -400,6 +402,7 @@ describe('ApiKeyGuard', () => {
       .mockReturnValueOnce(false) // not public
       .mockReturnValueOnce(undefined) // no required role
       .mockReturnValueOnce(undefined) // not @SessionScoped
+      .mockReturnValueOnce(undefined) // no capability tag
       .mockReturnValueOnce(undefined); // not @RequireUnscopedKey
 
     const apiKey = createMockApiKey({ allowedSessions: ['sess-A'] });
@@ -797,6 +800,426 @@ describe('ApiKeyGuard', () => {
         messages: [{ chatId: FORBIDDEN_CONTACT, type: 'text', content: { text: 'unrestricted' } }],
       });
       expect(await guard.canActivate(bulkContext)).toBe(true);
+    });
+  });
+
+  describe('browser session cookie authentication and CSRF defense', () => {
+    let browserSessionService: { validateSessionToken: jest.Mock };
+    let cookieGuard: ApiKeyGuard;
+    const savedEnv = { cors: process.env.CORS_ORIGINS, nodeEnv: process.env.NODE_ENV };
+
+    const makeCookieContext = (
+      method: string,
+      path: string,
+      headers: Record<string, string>,
+      params: Record<string, string> = {},
+      opts: { secure?: boolean; remoteAddress?: string } = {},
+    ): ExecutionContext => {
+      const remoteAddress = opts.remoteAddress ?? '127.0.0.1';
+      const request = {
+        method,
+        path,
+        originalUrl: path,
+        headers,
+        params,
+        query: {},
+        body: {},
+        secure: opts.secure ?? false,
+        ip: remoteAddress,
+        socket: { remoteAddress },
+      };
+      return {
+        getHandler: jest.fn(),
+        getClass: jest.fn(),
+        switchToHttp: () => ({
+          getRequest: () => request,
+        }),
+      } as unknown as ExecutionContext;
+    };
+
+    beforeEach(() => {
+      browserSessionService = { validateSessionToken: jest.fn() };
+      const GuardCtor = ApiKeyGuard as unknown as new (...args: unknown[]) => ApiKeyGuard;
+      cookieGuard = new GuardCtor(
+        authService,
+        reflector,
+        configService,
+        auditService,
+        new ChatScopeService(),
+        browserSessionService,
+      );
+      reflector.getAllAndOverride.mockImplementation(() => undefined);
+    });
+
+    afterEach(() => {
+      if (savedEnv.cors === undefined) delete process.env.CORS_ORIGINS;
+      else process.env.CORS_ORIGINS = savedEnv.cors;
+      if (savedEnv.nodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = savedEnv.nodeEnv;
+    });
+
+    it('authenticates safe GET requests using openwa_session cookie without requiring X-Requested-With', async () => {
+      const apiKey = createMockApiKey({ role: ApiKeyRole.ADMIN });
+      browserSessionService.validateSessionToken.mockResolvedValue({
+        session: { id: 'bs-1', apiKeyId: apiKey.id },
+        apiKey,
+      });
+
+      const ctx = makeCookieContext('GET', '/api/sessions', {
+        cookie: 'other=1; openwa_session=tok-abc; foo=bar',
+        host: 'wa.example.com',
+      });
+      await expect(cookieGuard.canActivate(ctx)).resolves.toBe(true);
+      expect(browserSessionService.validateSessionToken).toHaveBeenCalledWith('tok-abc', '127.0.0.1', undefined);
+      expect(authService.validateApiKey).not.toHaveBeenCalled();
+    });
+
+    it('gives X-API-Key header exclusive precedence over cookie and requires no CSRF header on POST', async () => {
+      const apiKey = createMockApiKey({ role: ApiKeyRole.ADMIN });
+      (authService.validateApiKey as jest.Mock).mockResolvedValue(apiKey);
+
+      const ctx = makeCookieContext('POST', '/api/sessions', {
+        'x-api-key': 'raw-key',
+        cookie: 'openwa_session=tok-abc',
+      });
+      await expect(cookieGuard.canActivate(ctx)).resolves.toBe(true);
+      expect(authService.validateApiKey).toHaveBeenCalledWith('raw-key', '127.0.0.1', undefined);
+      expect(browserSessionService.validateSessionToken).not.toHaveBeenCalled();
+    });
+
+    it('rejects bogus cookie POST without X-Requested-With as 401 UnresolvedApiKeyException before CSRF check', async () => {
+      browserSessionService.validateSessionToken.mockRejectedValue(new UnresolvedApiKeyException('Invalid session'));
+      const ctx = makeCookieContext('POST', '/api/sessions', {
+        cookie: 'openwa_session=bogus-tok',
+        host: 'wa.example.com',
+        origin: 'https://wa.example.com',
+      });
+      await expect(cookieGuard.canActivate(ctx)).rejects.toThrow(UnresolvedApiKeyException);
+      expect(browserSessionService.validateSessionToken).toHaveBeenCalledWith('bogus-tok', '127.0.0.1', undefined);
+    });
+
+    it('rejects valid cookie-authenticated POST without X-Requested-With: OpenWA-Dashboard with 403', async () => {
+      const apiKey = createMockApiKey({ role: ApiKeyRole.ADMIN });
+      browserSessionService.validateSessionToken.mockResolvedValue({
+        session: { id: 'bs-1', apiKeyId: apiKey.id },
+        apiKey,
+      });
+      const ctx = makeCookieContext(
+        'POST',
+        '/api/sessions',
+        {
+          cookie: 'openwa_session=tok-abc',
+          host: 'wa.example.com',
+          origin: 'https://wa.example.com',
+          'sec-fetch-site': 'same-origin',
+        },
+        {},
+        { secure: true },
+      );
+      await expect(cookieGuard.canActivate(ctx)).rejects.toThrow(ForbiddenException);
+    });
+
+    it('rejects valid cookie-authenticated POST with cross-site Origin, scheme mismatch, or bad Sec-Fetch-Site unless in explicit CORS_ORIGINS', async () => {
+      process.env.NODE_ENV = 'development';
+      delete process.env.CORS_ORIGINS;
+      const apiKey = createMockApiKey({ role: ApiKeyRole.ADMIN });
+      browserSessionService.validateSessionToken.mockResolvedValue({
+        session: { id: 'bs-1', apiKeyId: apiKey.id },
+        apiKey,
+      });
+
+      const crossSiteCtx = makeCookieContext(
+        'POST',
+        '/api/sessions',
+        {
+          cookie: 'openwa_session=tok-abc',
+          host: 'wa.example.com',
+          origin: 'https://evil.example',
+          'sec-fetch-site': 'cross-site',
+          'x-requested-with': 'OpenWA-Dashboard',
+        },
+        {},
+        { secure: true },
+      );
+      await expect(cookieGuard.canActivate(crossSiteCtx)).rejects.toThrow(ForbiddenException);
+
+      // Plain http:// Origin against an HTTPS request is rejected even on the same host.
+      const downgradeCtx = makeCookieContext(
+        'POST',
+        '/api/sessions',
+        {
+          cookie: 'openwa_session=tok-abc',
+          host: 'wa.example.com',
+          origin: 'http://wa.example.com',
+          'sec-fetch-site': 'same-origin',
+          'x-requested-with': 'OpenWA-Dashboard',
+        },
+        {},
+        { secure: true },
+      );
+      await expect(cookieGuard.canActivate(downgradeCtx)).rejects.toThrow(ForbiddenException);
+
+      process.env.CORS_ORIGINS = 'https://dash.example.com';
+      const allowedCrossOriginCtx = makeCookieContext(
+        'PATCH',
+        '/api/sessions/s1/config',
+        {
+          cookie: 'openwa_session=tok-abc',
+          host: 'api.example.com',
+          origin: 'https://dash.example.com',
+          'sec-fetch-site': 'same-site',
+          'x-requested-with': 'OpenWA-Dashboard',
+        },
+        {},
+        { secure: true },
+      );
+      await expect(cookieGuard.canActivate(allowedCrossOriginCtx)).resolves.toBe(true);
+    });
+
+    it('allows same-origin cookie-authenticated DELETE with X-Requested-With (including behind trusted X-Forwarded-Host + :443)', async () => {
+      const apiKey = createMockApiKey({ role: ApiKeyRole.ADMIN });
+      browserSessionService.validateSessionToken.mockResolvedValue({
+        session: { id: 'bs-1', apiKeyId: apiKey.id },
+        apiKey,
+      });
+
+      const ctx = makeCookieContext(
+        'DELETE',
+        '/api/sessions/s1',
+        {
+          cookie: 'openwa_session=tok-abc',
+          host: 'wa.example.com:443',
+          origin: 'https://wa.example.com',
+          'sec-fetch-site': 'same-origin',
+          'x-requested-with': 'OpenWA-Dashboard',
+        },
+        {},
+        { secure: true },
+      );
+      await expect(cookieGuard.canActivate(ctx)).resolves.toBe(true);
+
+      // Behind a trusted reverse proxy rewriting Host to internal upstream name:
+      (configService.get as jest.Mock).mockReturnValue(['10.0.0.1']);
+      const proxiedCtx = makeCookieContext(
+        'DELETE',
+        '/api/sessions/s1',
+        {
+          cookie: 'openwa_session=tok-abc',
+          host: 'openwa-backend:2785',
+          'x-forwarded-host': 'public.example.com:443',
+          'x-forwarded-proto': 'https',
+          origin: 'https://public.example.com',
+          'sec-fetch-site': 'same-origin',
+          'x-requested-with': 'OpenWA-Dashboard',
+        },
+        {},
+        { secure: false, remoteAddress: '10.0.0.1' },
+      );
+      await expect(cookieGuard.canActivate(proxiedCtx)).resolves.toBe(true);
+
+      // Standard TLS-terminating reverse proxy over plain HTTP without TRUSTED_PROXIES configured:
+      (configService.get as jest.Mock).mockReturnValue([]);
+      const untrustedTlsTerminatorCtx = makeCookieContext(
+        'POST',
+        '/api/sessions',
+        {
+          cookie: 'openwa_session=tok-abc',
+          host: 'wa.example.com',
+          origin: 'https://wa.example.com',
+          'sec-fetch-site': 'same-origin',
+          'x-requested-with': 'OpenWA-Dashboard',
+        },
+        {},
+        { secure: false, remoteAddress: '172.18.0.2' },
+      );
+      await expect(cookieGuard.canActivate(untrustedTlsTerminatorCtx)).resolves.toBe(true);
+
+      // Trusted HTTPS proxy still rejects plain http:// downgrade Origin.
+      (configService.get as jest.Mock).mockReturnValue(['10.0.0.1']);
+      const trustedProxyDowngradeCtx = makeCookieContext(
+        'POST',
+        '/api/sessions',
+        {
+          cookie: 'openwa_session=tok-abc',
+          host: 'wa.example.com',
+          'x-forwarded-proto': 'https',
+          origin: 'http://wa.example.com',
+          'sec-fetch-site': 'same-origin',
+          'x-requested-with': 'OpenWA-Dashboard',
+        },
+        {},
+        { secure: false, remoteAddress: '10.0.0.1' },
+      );
+      await expect(cookieGuard.canActivate(trustedProxyDowngradeCtx)).rejects.toThrow(ForbiddenException);
+    });
+
+    it.each([
+      '/mcp',
+      '/mcp/sse',
+      '///mcp',
+      '/api/metrics',
+      '//api///metrics',
+      '/api/%6detrics',
+      '/api/admin/queues',
+      '/api/admin/queues/api/queues',
+    ])('refuses cookie authentication on header-only surface %s with 401', async path => {
+      const ctx = makeCookieContext('GET', path, {
+        cookie: 'openwa_session=tok-abc',
+        host: 'wa.example.com',
+      });
+      await expect(cookieGuard.canActivate(ctx)).rejects.toThrow(UnauthorizedException);
+      expect(browserSessionService.validateSessionToken).not.toHaveBeenCalled();
+    });
+  });
+
+  // The dashboard asks GET /auth/session on every start; signed out, that request carries nothing.
+  // IPs here are used by no other test: the unresolved-rejection budget is a module-level singleton.
+  describe('a @SignedOutProbe route', () => {
+    const settle = () => new Promise(resolve => setImmediate(resolve));
+    let browserSessionService: { validateSessionToken: jest.Mock };
+    let probeGuard: ApiKeyGuard;
+
+    beforeEach(() => {
+      browserSessionService = { validateSessionToken: jest.fn() };
+      const GuardCtor = ApiKeyGuard as unknown as new (...args: unknown[]) => ApiKeyGuard;
+      probeGuard = new GuardCtor(
+        authService,
+        reflector,
+        configService,
+        auditService,
+        new ChatScopeService(),
+        browserSessionService,
+      );
+      metadata[SIGNED_OUT_PROBE_KEY] = true;
+    });
+
+    it.each([
+      ['no headers', {}],
+      ['only unrelated cookies', { cookie: 'theme=dark; lang=en' }],
+      ['an empty session cookie', { cookie: 'openwa_session=' }],
+      ['a quoted empty session cookie', { cookie: 'openwa_session=""' }],
+      ['an empty X-API-Key', { 'x-api-key': '' }],
+      ['a Bearer scheme with no token', { authorization: 'Bearer' }],
+      ['a non-Bearer Authorization scheme', { authorization: 'Basic dXNlcjpwYXNz' }],
+    ])('refuses a request presenting no credential (%s) with 401 and records nothing', async (_shape, headers) => {
+      await expect(probeGuard.canActivate(createMockContext(headers, {}, '198.51.100.80'))).rejects.toThrow(
+        new UnresolvedApiKeyException('API key is required'),
+      );
+      await settle();
+
+      expect(auditService.logWarn).not.toHaveBeenCalled();
+      expect(authService.validateApiKey).not.toHaveBeenCalled();
+      expect(browserSessionService.validateSessionToken).not.toHaveBeenCalled();
+    });
+
+    it('answers with the 401 every route gives, and leaves the client budget untouched', async () => {
+      const ip = '198.51.100.81';
+      const refusal = async (): Promise<UnauthorizedException> =>
+        probeGuard.canActivate(createMockContext({}, {}, ip)).then(
+          () => {
+            throw new Error('expected a 401');
+          },
+          (err: UnauthorizedException) => err,
+        );
+
+      const probeRefusals: UnauthorizedException[] = [];
+      for (let i = 0; i < 20; i++) probeRefusals.push(await refusal());
+      await settle();
+      expect(auditService.logWarn).not.toHaveBeenCalled();
+
+      // Any other route still records an anonymous request, with the full budget left.
+      delete metadata[SIGNED_OUT_PROBE_KEY];
+      const otherRefusals: UnauthorizedException[] = [];
+      for (let i = 0; i < 11; i++) otherRefusals.push(await refusal());
+      await settle();
+      expect(auditService.logWarn).toHaveBeenCalledTimes(10);
+      expect(auditService.logWarn).toHaveBeenLastCalledWith(
+        AuditAction.API_KEY_AUTH_FAILED,
+        expect.objectContaining({ ipAddress: ip, errorMessage: 'API key is required' }),
+      );
+
+      for (const err of [...probeRefusals, ...otherRefusals]) {
+        expect(err.getStatus()).toBe(401);
+        expect(err.getResponse()).toEqual(otherRefusals[0].getResponse());
+      }
+    });
+
+    it.each([
+      ['an unknown key', '198.51.100.82', { 'x-api-key': 'unknown' }, new UnresolvedApiKeyException('Invalid API key')],
+      [
+        'an unknown Bearer token',
+        '198.51.100.83',
+        { authorization: 'Bearer unknown' },
+        new UnresolvedApiKeyException('Invalid API key'),
+      ],
+      ['a revoked key', '198.51.100.84', { 'x-api-key': 'revoked' }, new UnauthorizedException('API key is revoked')],
+      ['an expired key', '198.51.100.85', { 'x-api-key': 'expired' }, new UnauthorizedException('API key has expired')],
+      [
+        'an IP-refused key',
+        '198.51.100.86',
+        { 'x-api-key': 'fenced' },
+        new ForbiddenException('IP address not allowed'),
+      ],
+    ])('records %s presented in the header', async (_shape, ip, headers, err) => {
+      (authService.validateApiKey as jest.Mock).mockRejectedValue(err);
+
+      await expect(probeGuard.canActivate(createMockContext(headers, {}, ip))).rejects.toBe(err);
+      await settle();
+
+      expect(auditService.logWarn).toHaveBeenCalledWith(
+        AuditAction.API_KEY_AUTH_FAILED,
+        expect.objectContaining({ ipAddress: ip, errorMessage: err.message }),
+      );
+    });
+
+    it.each([
+      ['an unknown session cookie', '203.0.113.81', 'openwa_session=bogus-tok', 'bogus-tok', 'Invalid session'],
+      ['a revoked session cookie', '203.0.113.82', 'openwa_session=old-tok', 'old-tok', 'Session has been revoked'],
+      ['an expired session cookie', '203.0.113.83', 'theme=dark; openwa_session=stale', 'stale', 'Session has expired'],
+      [
+        'a cookie with malformed percent-encoding',
+        '203.0.113.84',
+        'openwa_session=%E0%A4%A',
+        '%E0%A4%A',
+        'Invalid session',
+      ],
+    ])('records %s', async (_shape, ip, cookie, token, message) => {
+      browserSessionService.validateSessionToken.mockRejectedValue(new UnresolvedApiKeyException(message));
+
+      await expect(probeGuard.canActivate(createMockContext({ cookie }, {}, ip))).rejects.toThrow(message);
+      await settle();
+
+      expect(browserSessionService.validateSessionToken).toHaveBeenCalledWith(token, ip, undefined);
+      expect(auditService.logWarn).toHaveBeenCalledWith(
+        AuditAction.API_KEY_AUTH_FAILED,
+        expect.objectContaining({ ipAddress: ip, errorMessage: message }),
+      );
+    });
+
+    it('records a stored key refused after it resolves (a chat-restricted key)', async () => {
+      (authService.validateApiKey as jest.Mock).mockResolvedValue(createMockApiKey({ allowedChats: ['1@c.us'] }));
+
+      await expect(
+        probeGuard.canActivate(createMockContext({ 'x-api-key': 'chat-key' }, {}, '198.51.100.89')),
+      ).rejects.toThrow(new ForbiddenException('API key is restricted to selected chats'));
+      await settle();
+
+      expect(auditService.logWarn).toHaveBeenCalledWith(
+        AuditAction.API_KEY_AUTH_FAILED,
+        expect.objectContaining({ errorMessage: 'API key is restricted to selected chats' }),
+      );
+    });
+
+    it('admits a valid session cookie and records nothing', async () => {
+      const apiKey = createMockApiKey();
+      browserSessionService.validateSessionToken.mockResolvedValue({ session: { id: 'bs-probe' }, apiKey });
+
+      await expect(probeGuard.canActivate(createMockContext({ cookie: 'openwa_session=live-tok' }))).resolves.toBe(
+        true,
+      );
+      await settle();
+
+      expect(auditService.logWarn).not.toHaveBeenCalled();
     });
   });
 });

@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { Injectable, OnModuleInit } from '@nestjs/common';
@@ -8,12 +9,24 @@ import { WhatsAppWebJsPlugin } from './builtin/whatsapp-web-js';
 import { BaileysPlugin } from './builtin/baileys';
 import { createLogger } from '../common/services/logger.service';
 import { BaileysMessageStoreService } from './adapters/baileys-message-store.service';
+import { drainAuthFolder } from './adapters/baileys-auth-store';
 import { LidMappingStoreService } from './identity/lid-mapping-store.service';
 import { ChatStateStoreService } from './adapters/baileys-chat-state-store.service';
 import { StoredChatPreviewService } from './adapters/baileys-stored-chat-previews.service';
 import { isSafeSessionName } from '../common/utils/path-safety';
 import { ensurePrivateDir } from '../common/utils/private-dir.util';
-import { baileysAuthDir, readAuthDirEntries, wwjsAuthDir } from './auth-dir-paths';
+import {
+  baileysAuthDir,
+  OPENWA_WWEBJS_PAIRED_MARKER,
+  OPENWA_WWEBJS_UNPAIRED_MARKER,
+  readAuthDirEntries,
+  wwjsAuthDir,
+} from './auth-dir-paths';
+
+export { OPENWA_WWEBJS_PAIRED_MARKER, OPENWA_WWEBJS_UNPAIRED_MARKER };
+
+/** Safe read cap when inspecting a local Baileys creds.json file for linked credentials. */
+const MAX_BAILEYS_CREDS_BYTES = 2 * 1024 * 1024;
 
 export interface EngineCreateOptions {
   /**
@@ -46,6 +59,7 @@ export class EngineFactory implements OnModuleInit {
   }
 
   async onModuleInit(): Promise<void> {
+    await this.pluginLoader.whenStorageHydrated?.();
     // Register built-in engine plugins
     await this.registerBuiltInEngines();
   }
@@ -152,6 +166,134 @@ export class EngineFactory implements OnModuleInit {
   }
 
   /**
+   * True when this node's local auth volume holds persisted WhatsApp credentials for `sessionId`
+   * under the active engine. Called before `create()` (which pre-creates empty directories) so a
+   * peer pod on a per-pod volume does not mistake an absent or empty directory for a linkable
+   * session and hijack it into QR pairing.
+   */
+  hasAuthCredentials(sessionId: string): boolean {
+    if (!isSafeSessionName(sessionId)) return false;
+    if (this.engineType === 'baileys') {
+      const root = path.resolve(this.baileysAuthBase());
+      const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep;
+      const dir = path.resolve(root, sessionId);
+      if (dir === root || !dir.startsWith(rootPrefix) || !this.authDirExists(dir)) return false;
+      const credsPath = path.resolve(dir, 'creds.json');
+      if (!credsPath.startsWith(dir + path.sep)) return false;
+      try {
+        const stat = fs.statSync(credsPath);
+        if (!stat.isFile() || stat.size === 0 || stat.size > MAX_BAILEYS_CREDS_BYTES) return false;
+        const parsed: unknown = JSON.parse(fs.readFileSync(credsPath, 'utf8'));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+        const { me, account } = parsed as { me?: unknown; account?: unknown };
+        if (!me || typeof me !== 'object' || Array.isArray(me)) return false;
+        const meId = (me as { id?: unknown }).id;
+        if (typeof meId !== 'string' || meId.trim().length === 0) return false;
+        return account !== null && typeof account === 'object' && !Array.isArray(account);
+      } catch {
+        return false;
+      }
+    }
+    if (this.engineType === 'whatsapp-web.js') {
+      const root = path.resolve(this.sessionDataPath());
+      const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep;
+      const dir = path.resolve(root, `session-${sessionId}`);
+      if (dir === root || !dir.startsWith(rootPrefix) || !this.authDirExists(dir)) return false;
+      const pairedMarker = path.resolve(dir, OPENWA_WWEBJS_PAIRED_MARKER);
+      const unpairedMarker = path.resolve(dir, OPENWA_WWEBJS_UNPAIRED_MARKER);
+      if (!pairedMarker.startsWith(dir + path.sep) || !unpairedMarker.startsWith(dir + path.sep)) return false;
+      try {
+        if (fs.statSync(pairedMarker).isFile()) return true;
+      } catch {
+        // Marker absent or unreadable; check unpaired marker next.
+      }
+      try {
+        if (fs.statSync(unpairedMarker).isFile()) return false;
+      } catch {
+        // Marker absent or unreadable; fall back to legacy non-empty profile detection.
+      }
+      try {
+        return fs.readdirSync(dir).length > 0;
+      } catch {
+        return false;
+      }
+    }
+    // Custom out-of-tree engine plugins manage their own credential storage.
+    return true;
+  }
+
+  /**
+   * Derive a 64-character SHA-256 hex fingerprint for the active local credentials of `sessionId`,
+   * `''` when a whatsapp-web.js profile has an empty or absent pairing marker, or `null` when the
+   * store cannot be read or the engine does not expose a fingerprint.
+   */
+  credentialFingerprint(sessionId: string): string | null {
+    if (!isSafeSessionName(sessionId)) return null;
+    if (this.engineType === 'baileys') {
+      const root = path.resolve(this.baileysAuthBase());
+      const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep;
+      const dir = path.resolve(root, sessionId);
+      if (dir === root || !dir.startsWith(rootPrefix) || !this.authDirExists(dir)) return null;
+      const credsPath = path.resolve(dir, 'creds.json');
+      if (!credsPath.startsWith(dir + path.sep)) return null;
+      try {
+        const stat = fs.statSync(credsPath);
+        if (!stat.isFile() || stat.size === 0 || stat.size > MAX_BAILEYS_CREDS_BYTES) return null;
+        const parsed: unknown = JSON.parse(fs.readFileSync(credsPath, 'utf8'));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+        const { me, account, signedIdentityKey } = parsed as {
+          me?: unknown;
+          account?: unknown;
+          signedIdentityKey?: unknown;
+        };
+        if (!me || typeof me !== 'object' || Array.isArray(me)) return null;
+        const meId = (me as { id?: unknown }).id;
+        if (typeof meId !== 'string' || meId.trim().length === 0) return null;
+        if (account === null || typeof account !== 'object' || Array.isArray(account)) return null;
+        if (!signedIdentityKey || typeof signedIdentityKey !== 'object' || Array.isArray(signedIdentityKey)) {
+          return null;
+        }
+        const pub = (signedIdentityKey as { public?: unknown }).public;
+        if (!pub || typeof pub !== 'object' || Array.isArray(pub)) return null;
+        const { type, data } = pub as { type?: unknown; data?: unknown };
+        if (type !== 'Buffer') return null;
+        let keyBytes: Buffer | undefined;
+        if (typeof data === 'string' && data.length > 0) {
+          keyBytes = Buffer.from(data, 'base64');
+        } else if (Array.isArray(data) && data.length > 0 && data.every(b => typeof b === 'number')) {
+          keyBytes = Buffer.from(data);
+        }
+        if (!keyBytes || keyBytes.length === 0) return null;
+        return createHash('sha256').update(keyBytes).digest('hex');
+      } catch {
+        return null;
+      }
+    }
+    if (this.engineType === 'whatsapp-web.js') {
+      const root = path.resolve(this.sessionDataPath());
+      const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep;
+      const dir = path.resolve(root, `session-${sessionId}`);
+      if (dir === root || !dir.startsWith(rootPrefix) || !this.authDirExists(dir)) return null;
+      const pairedMarker = path.resolve(dir, OPENWA_WWEBJS_PAIRED_MARKER);
+      if (!pairedMarker.startsWith(dir + path.sep)) return null;
+      try {
+        const stat = fs.statSync(pairedMarker);
+        if (!stat.isFile()) return null;
+      } catch (error) {
+        return (error as NodeJS.ErrnoException).code === 'ENOENT' ? '' : null;
+      }
+      try {
+        const token = fs.readFileSync(pairedMarker, 'utf8').trim();
+        if (token.length === 0) return '';
+        return createHash('sha256').update(token, 'utf8').digest('hex');
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  /**
    * Remove a session's persistent on-disk auth/store directories so deleting a session fully purges
    * its footprint. The dir is keyed by session ID — the same key {@link create} uses
    * (`path.join(authDir, id)` for baileys, `session-${id}` under sessionDataPath for
@@ -193,45 +335,65 @@ export class EngineFactory implements OnModuleInit {
       return;
     }
     await this.lidMappingStore.releaseSession(sessionId);
-    const dirs: Array<{ engine: string; dir: string }> = [
-      { engine: 'whatsapp-web.js', dir: this.wwjsAuthDir(sessionId) },
-      { engine: 'baileys', dir: this.baileysAuthDir(sessionId) },
+    const wwjsRoot = path.resolve(this.sessionDataPath());
+    const baileysRoot = path.resolve(this.baileysAuthBase());
+    const dirs: Array<{ engine: string; root: string; dir: string }> = [
+      { engine: 'whatsapp-web.js', root: wwjsRoot, dir: this.wwjsAuthDir(sessionId) },
+      { engine: 'baileys', root: baileysRoot, dir: this.baileysAuthDir(sessionId) },
     ];
     // The caller withholds a name that is another session's id: the dirs it points at are then that
     // session's live id-keyed credentials, and only the caller can see the table.
     if (legacyName !== undefined && isSafeSessionName(legacyName)) {
       const legacyDirs = [
-        { engine: 'whatsapp-web.js', dir: this.wwjsAuthDir(legacyName) },
-        { engine: 'baileys', dir: this.baileysAuthDir(legacyName) },
+        { engine: 'whatsapp-web.js', root: wwjsRoot, dir: this.wwjsAuthDir(legacyName) },
+        { engine: 'baileys', root: baileysRoot, dir: this.baileysAuthDir(legacyName) },
       ];
       dirs.push(...legacyDirs.filter(({ dir }) => this.authDirExists(dir)));
     }
-    for (const { engine, dir } of dirs) {
+    for (const { engine, root, dir } of dirs) {
+      const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep;
+      const resolvedDir = path.resolve(dir);
+      if (resolvedDir === root || !resolvedDir.startsWith(rootPrefix)) {
+        this.logger.warn('Refusing to purge session auth directory outside its root', {
+          action: 'engine_purge_unsafe',
+          engine,
+          sessionId,
+        });
+        continue;
+      }
       try {
+        if (engine === 'baileys') {
+          await drainAuthFolder(resolvedDir);
+        }
         // readlink answers only for a symbolic link: a real directory or a missing one throws, and the rm
         // below treats it exactly as before.
-        const linkedTo = await fs.promises.readlink(dir).then(
-          target => path.resolve(path.dirname(dir), target),
+        const linkedTo = await fs.promises.readlink(resolvedDir).then(
+          target => path.resolve(path.dirname(resolvedDir), target),
           () => null,
         );
-        await fs.promises.rm(dir, { recursive: true, force: true });
+        await fs.promises.rm(resolvedDir, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
         if (linkedTo) {
           this.logger.warn('Removed a symlinked session auth directory; its target was left in place', {
             action: 'engine_purge_link',
             engine,
             sessionId,
-            dir,
+            dir: resolvedDir,
             target: linkedTo,
           });
         } else {
-          this.logger.log('Purged session auth directory', { action: 'engine_purge', engine, sessionId, dir });
+          this.logger.log('Purged session auth directory', {
+            action: 'engine_purge',
+            engine,
+            sessionId,
+            dir: resolvedDir,
+          });
         }
       } catch (error) {
         this.logger.warn('Failed to purge session auth directory', {
           action: 'engine_purge_failed',
           engine,
           sessionId,
-          dir,
+          dir: resolvedDir,
           error: error instanceof Error ? error.message : String(error),
         });
       }

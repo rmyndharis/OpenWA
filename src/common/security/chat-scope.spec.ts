@@ -46,6 +46,24 @@ describe('chat-scope', () => {
     expect(await chatIdAllowed(scope, '888000222@lid', single)).toBe(false);
   });
 
+  // `<n>.0@c.us` is the account `<n>` on both engines, and `<n>0@c.us` is another person.
+  it('reads a .0 agent suffix as the account it names, on both sides of the check', async () => {
+    const scope = buildChatScope([`${PHONE}@c.us`]);
+    expect(await chatIdAllowed(scope, `${PHONE}.0@c.us`, single)).toBe(true);
+    expect(await chatIdAllowed(buildChatScope([`${PHONE}0@c.us`]), `${PHONE}.0@c.us`, single)).toBe(false);
+    expect(await chatIdAllowed(scope, `${PHONE}0@c.us`, single)).toBe(false);
+    const entry = buildChatScope([`${PHONE}.0@c.us`]);
+    expect(filterByChatScope(entry, [`${PHONE}@c.us`, `${PHONE}0@c.us`], id => id)).toEqual([`${PHONE}@c.us`]);
+  });
+
+  it('reads a .0 agent suffix written more than once as the same account', async () => {
+    const scope = buildChatScope([`${PHONE}@c.us`]);
+    expect(await chatIdAllowed(scope, `${PHONE}.0.0@c.us`, single)).toBe(true);
+    expect(await chatIdAllowed(scope, `${PHONE}.0.0.0@c.us`, single)).toBe(true);
+    const entry = buildChatScope([`${PHONE}.0.0@c.us`]);
+    expect(filterByChatScope(entry, [`${PHONE}@c.us`, `${PHONE}0@c.us`], id => id)).toEqual([`${PHONE}@c.us`]);
+  });
+
   it('does NOT let a phone entry admit the @lid with the same digits', async () => {
     const scope = buildChatScope([`${PHONE}@c.us`]);
     // A lid's digits are not a phone number: `<phone>@lid` is a different entity unless the table

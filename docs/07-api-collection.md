@@ -112,7 +112,7 @@ proxy **must be a real, reachable host**; an unreachable value silently blocks t
 (no QR is ever delivered): on whatsapp-web.js `POST /api/sessions/:sessionId/start` returns `504`
 after ~30s; on Baileys the start succeeds and the session keeps retrying.
 
-Setting `proxyUrl` requires an unscoped ADMIN key; any other key gets `403`.
+Setting `proxyUrl` requires an unscoped ADMIN key not blocked from `sessions:proxy`; any other key gets `403`.
 
 ```bash
 curl -X POST "$BASE/api/sessions" \
@@ -450,6 +450,17 @@ curl -X POST "$BASE/api/sessions/$SESSION_ID/messages/send-image" \
   -d '{ "chatId": "628123456789@c.us", "url": "https://example.com/image.jpg", "caption": "Check out this image!" }'
 ```
 
+#### POST /api/sessions/:sessionId/messages/send-album
+
+Send 2 to 30 photos as one album, each by URL or base64, with its own caption, to a contact or a group. Baileys only. If it answers `409` `ALBUM_PARTIALLY_SENT`, check the chat instead of sending the whole album again.
+
+```bash
+curl -X POST "$BASE/api/sessions/$SESSION_ID/messages/send-album" \
+  -H "X-API-Key: $API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{ "chatId": "628123456789@c.us", "items": [ { "url": "https://example.com/front.jpg", "caption": "Front" }, { "url": "https://example.com/back.jpg" } ] }'
+```
+
 #### POST /api/sessions/:sessionId/messages/send-video
 
 Send a video by URL or base64 with an optional caption.
@@ -734,7 +745,7 @@ curl -X GET "$BASE/api/sessions/$SESSION_ID/groups/120363021234567890@g.us/invit
 
 #### POST /api/sessions/:sessionId/groups
 
-Create a new group with an initial set of participants (OPERATOR). Baileys only: whatsapp-web.js answers `501`.
+Create a new group with an initial set of participants (OPERATOR). On whatsapp-web.js a participant whose privacy settings refuse the add is left out and not invited, as on Baileys.
 
 ```bash
 curl -X POST "$BASE/api/sessions/$SESSION_ID/groups" \
@@ -1487,7 +1498,7 @@ curl "$BASE/api/infra/export-data" \
 
 #### POST /api/infra/import-data
 
-Replace all Data DB rows with a prior export (destructive, all-or-nothing). Every one of the 16 migration tables is emptied first, so a key you omit restores **empty** rather than untouched — send a body produced by `GET /api/infra/export-data`, not a hand-built subset. All 16 keys are shown below for that reason.
+Replace all Data DB rows with a prior export (destructive, all-or-nothing). Every one of the 18 migration tables is emptied first, so a key you omit restores **empty** rather than untouched; send a body produced by `GET /api/infra/export-data`, not a hand-built subset. All 18 keys are shown below for that reason.
 
 ```bash
 curl -X POST "$BASE/api/infra/import-data" \
@@ -1496,10 +1507,10 @@ curl -X POST "$BASE/api/infra/import-data" \
   -d '{
     "tables": {
       "sessions": [ { "id": "s1", "name": "main", "status": "ready", "phone": "15551234567", "pushName": "Me", "config": {}, "proxyUrl": null, "proxyType": null, "connectedAt": "2026-06-25T00:00:00.000Z", "lastActiveAt": "2026-06-25T00:00:00.000Z", "createdAt": "2026-06-25T00:00:00.000Z", "updatedAt": "2026-06-25T00:00:00.000Z" } ],
-      "webhooks": [], "messages": [], "messageBatches": [], "templates": [], "baileysStoredMessages": [],
+      "webhooks": [], "messages": [], "messageBatches": [], "messageBatchResults": [], "templates": [], "baileysStoredMessages": [],
       "lidMappings": [], "chatStates": [], "pluginInstances": [], "conversationMappings": [], "ingressEvents": [],
       "webhookDeliveryFailures": [], "webhookOutboxEvents": [], "integrationDeliveryFailures": [], "statusUpdates": [],
-      "automationRules": []
+      "automationRules": [], "pacingChatSpellings": []
     }
   }'
 ```
@@ -1563,7 +1574,8 @@ curl "$BASE/api/plugins/chat-flow" \
 #### GET /api/plugins/:id/config-ui
 
 Fetch a plugin's sandboxed config-UI HTML. The dashboard renders it in an opaque-origin iframe,
-uses a `postMessage` bridge for config, and retains any schema form as a fallback.
+uses a `postMessage` bridge for config, shows this editor alone in place of the generated schema form, and shows an
+error when the bridge does not initialize within 5 s.
 
 ```bash
 curl "$BASE/api/plugins/chat-flow/config-ui" \

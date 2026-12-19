@@ -23,6 +23,8 @@ let updateBody: Record<string, unknown> | undefined;
 let testCalls: string[] = [];
 let deleteCalls: string[] = [];
 let heldRequests: Promise<void> = Promise.resolve();
+// Every path the page asked for, in order.
+const requested: string[] = [];
 let releaseRequests: () => void = () => {};
 function holdRequests(): void {
   heldRequests = new Promise<void>(resolve => (releaseRequests = resolve));
@@ -36,6 +38,7 @@ function installFetchStub(): void {
   globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     const path = url.replace(/^https?:\/\/[^/]+/, '');
+    requested.push(path);
     if (path === '/api/sessions') return Promise.resolve(jsonResponse(sessionList));
     if (init?.method === 'POST' && path === '/api/sessions/sess-1/webhooks') {
       // Never answers: the create stays in flight, like one held up by the gateway's URL check.
@@ -106,7 +109,9 @@ afterEach(() => {
   releaseRequests();
   heldRequests = Promise.resolve();
   webhookReads = 0;
+  requested.length = 0;
   window.sessionStorage.setItem('openwa_user_role', 'operator');
+  window.sessionStorage.removeItem('openwa_denied_permissions');
 });
 
 function renderWebhooks(): void {
@@ -593,7 +598,7 @@ test('replacing headers sends the whole map, and no rows sends an empty map', as
 });
 
 const FILTERS_HINT =
-  'Give every filter condition a value, and use at most 20 conditions, 100 values per condition and 1000 characters of text.';
+  'Give every filter condition a value, and use at most 20 conditions, 100 values per condition, 128 characters per ID and 1000 characters of text.';
 
 // FilterBuilder starts a condition as "sender is" with no contact, and the gateway refuses an empty
 // value list and more than 20 conditions. Either would come back as raw English in a toast.
@@ -711,31 +716,44 @@ test('a second click on the delete confirm while the first delete is in flight s
 
 // A late success resets whichever modal is open by then, so a modal must not close and give way to
 // another while its own request is in flight.
-test('the edit modal stays open while its save is in flight', async () => {
-  const { screen, fireEvent, waitFor, within } = rtl;
+test('the edit modal stays open and hides Close while its save is in flight, and blocks same-tick double-save', async () => {
+  const { screen, fireEvent, waitFor, within, act } = rtl;
   const save = await openEditModal();
-  fireEvent.click(save);
+  act(() => {
+    fireEvent.click(save);
+    fireEvent.click(save);
+  });
   await waitFor(() => assert.equal(updateCalls, 1));
   const dialog = screen.getByRole('dialog');
   const cancel = within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Cancel' });
   assert.equal(cancel.disabled, true);
+  assert.equal(within(dialog).queryByRole('button', { name: 'Close' }) === null, true);
   fireEvent.keyDown(document, { key: 'Escape' });
-  fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+  fireEvent.click(cancel);
   assert.ok(screen.queryByRole('dialog'), 'the edit modal closed mid-save');
+  assert.equal(updateCalls, 1);
 });
 
-test('the create modal stays open while its create is in flight', async () => {
-  const { screen, fireEvent, waitFor, within } = rtl;
-  fireEvent.click(await openCreateModal());
+test('the create modal stays open and hides Close while its create is in flight, and blocks same-tick double-create', async () => {
+  const { screen, fireEvent, waitFor, within, act } = rtl;
+  const create = await openCreateModal();
+  act(() => {
+    fireEvent.click(create);
+    fireEvent.click(create);
+  });
   await waitFor(() => assert.equal(createCalls, 1));
   const dialog = screen.getByRole('dialog');
-  assert.equal(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Cancel' }).disabled, true);
+  const cancel = within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Cancel' });
+  assert.equal(cancel.disabled, true);
+  assert.equal(within(dialog).queryByRole('button', { name: 'Close' }) === null, true);
   fireEvent.keyDown(document, { key: 'Escape' });
+  fireEvent.click(cancel);
   assert.ok(screen.queryByRole('dialog'), 'the create modal closed mid-create');
+  assert.equal(createCalls, 1);
 });
 
-test('the delete confirmation stays open while its delete is in flight', async () => {
-  const { screen, fireEvent, waitFor, within } = rtl;
+test('the delete confirmation stays open and hides Close while its delete is in flight, and blocks same-tick double-delete', async () => {
+  const { screen, fireEvent, waitFor, within, act } = rtl;
   webhooksStatus = 200;
   webhookList = [{ id: 'w1', sessionId: 'sess-1', url: 'https://example.test/hook', events: [], active: true }];
   window.sessionStorage.setItem('openwa_user_role', 'operator');
@@ -743,11 +761,68 @@ test('the delete confirmation stays open while its delete is in flight', async (
   renderWebhooks();
   fireEvent.click(await screen.findByTitle('Delete'));
   const dialog = screen.getByRole('dialog');
-  fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+  const confirm = within(dialog).getByRole('button', { name: 'Delete' });
+  act(() => {
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+  });
   await waitFor(() => assert.equal(deleteCalls.length, 1));
-  assert.equal(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Cancel' }).disabled, true);
+  const cancel = within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Cancel' });
+  assert.equal(cancel.disabled, true);
+  assert.equal(within(dialog).queryByRole('button', { name: 'Close' }) === null, true);
   fireEvent.keyDown(document, { key: 'Escape' });
+  fireEvent.click(cancel);
   assert.ok(screen.queryByRole('dialog'), 'the delete confirmation closed mid-delete');
+  assert.equal(deleteCalls.length, 1);
   releaseRequests();
   await screen.findByText('Webhook deleted successfully');
+});
+
+const ONE_WEBHOOK = {
+  id: 'w1',
+  sessionId: 'sess-1',
+  url: 'https://example.test/hook',
+  events: ['message.received'],
+  active: true,
+};
+
+test('a key blocked from sessions:read is not sent the session list, nor offered a webhook it cannot address', async () => {
+  const { screen } = rtl;
+  webhooksStatus = 200;
+  webhookList = [ONE_WEBHOOK];
+  // The same key blocking nothing reads the sessions its Add webhook form picks from.
+  renderWebhooks();
+  await screen.findByText(ONE_WEBHOOK.url);
+  assert.ok(requested.includes('/api/sessions'), 'the session list was not requested');
+  assert.ok(screen.getByRole('button', { name: 'Add Webhook' }));
+  rtl.cleanup();
+  requested.length = 0;
+
+  window.sessionStorage.setItem('openwa_denied_permissions', JSON.stringify(['sessions:read']));
+  renderWebhooks();
+  // The session read starts in the same commit as the webhook list's, which the card has waited for.
+  await screen.findByText(ONE_WEBHOOK.url);
+  assert.ok(!requested.includes('/api/sessions'), 'the session list was requested');
+  // A webhook is created under a session picked from that list.
+  assert.equal(screen.queryByRole('button', { name: 'Add Webhook' }) === null, true, 'Add Webhook was offered');
+});
+
+test('a key blocked from chats:read is not sent the chats behind the filter suggestions', async () => {
+  const { screen, fireEvent, waitFor } = rtl;
+  webhooksStatus = 200;
+  webhookList = [ONE_WEBHOOK];
+  const chatReads = () => requested.filter(path => path.startsWith('/api/sessions/sess-1/chats'));
+  // The same key blocking nothing reads them when the edit form opens.
+  renderWebhooks();
+  fireEvent.click(await screen.findByTitle('Edit'));
+  await waitFor(() => assert.ok(chatReads().length > 0, "the session's chats were not requested"));
+  rtl.cleanup();
+  requested.length = 0;
+
+  window.sessionStorage.setItem('openwa_denied_permissions', JSON.stringify(['chats:read']));
+  renderWebhooks();
+  fireEvent.click(await screen.findByTitle('Edit'));
+  // The suggestions are read in the commit that opens the form.
+  await screen.findByRole('button', { name: 'Save Changes' });
+  assert.deepEqual(chatReads(), []);
 });

@@ -3,7 +3,8 @@
     "connectionLost": {
       "title": "Connessione al server persa",
       "message": "Il server backend non è raggiungibile. Verifica che il server sia in esecuzione."
-    }
+    },
+    "requestTimeout": "Il gateway non ha risposto in tempo. Una modifica potrebbe comunque essere stata applicata: controlla prima di riprovare."
   },
   "common": {
     "appName": "OpenWA",
@@ -51,15 +52,14 @@
     "refresh": "Aggiorna",
     "errorGeneric": "Si è verificato un errore",
     "unknownError": "Errore sconosciuto",
-    "retry": "Riprova"
+    "retry": "Riprova",
+    "copyFailed": "Impossibile copiare negli appunti",
+    "noDashboardAccess": "Questa chiave API è bloccata da tutte le pagine della dashboard."
   },
   "theme": {
     "light": "Chiaro",
     "dark": "Scuro",
     "system": "Sistema",
-    "label": "Tema: {{value}}",
-    "appearance": "Aspetto",
-    "mode": "Modalità",
     "toggleTo": "Passa a {{value}}"
   },
   "nav": {
@@ -79,6 +79,7 @@
     "edited": "Modificato",
     "media": {
       "location": "Posizione",
+      "contact": "Contatto",
       "call": "Chiamata",
       "callMissed": "Chiamata persa",
       "callVideo": "Videochiamata",
@@ -86,7 +87,6 @@
       "omitted": "Media",
       "image": "Immagine"
     },
-    "subtitle": "Invia e rispondi ai messaggi WhatsApp in tempo reale",
     "noSessionsTitle": "Nessuna sessione connessa",
     "noSessionsDesc": "Per utilizzare la funzione chat, connetti prima una sessione WhatsApp dal menu <1>Sessioni</1>.",
     "sessionLabel": "Sessione WhatsApp",
@@ -95,6 +95,7 @@
     "loadingChats": "Caricamento chat...",
     "empty": "Nessuna chat",
     "noMessageYet": "Ancora nessun messaggio",
+    "draftLabel": "Bozza:",
     "unreadBadge": "{{count}} messaggio non letto",
     "unreadBadge_other": "{{count}} messaggi non letti",
     "unreadBadge_many": "{{count}} messaggi non letti",
@@ -103,6 +104,8 @@
     "loadingOlderMessages": "Caricamento messaggi precedenti...",
     "loadOlderMessagesError": "Impossibile caricare i messaggi precedenti. Scorri verso l’alto per riprovare.",
     "loadOlderMessagesRetryHint": "Scorri verso l’alto per riprovare.",
+    "refreshMessagesError": "Impossibile aggiornare i messaggi. Tocca per riprovare.",
+    "refreshMessagesRetryHint": "Tocca per riprovare.",
     "noMessagesInChat": "Ancora nessun messaggio. Invia il primo messaggio per iniziare!",
     "downloadDocument": "Scarica documento",
     "actions": {
@@ -166,6 +169,7 @@
       "itemCount_many": "{{count}} aggiornamenti",
       "empty": "Nessun contatto ha uno stato attivo.",
       "loadError": "Impossibile caricare gli stati.",
+      "readBlocked": "Questa chiave non può leggere gli stati. Può comunque pubblicarne uno.",
       "mediaUnavailable": "Contenuto multimediale non disponibile",
       "compose": "Pubblica uno stato",
       "composeText": "Testo",
@@ -191,7 +195,13 @@
       "post": "Pubblica",
       "posted": "Stato pubblicato",
       "postFailed": "Impossibile pubblicare lo stato",
-      "imageFile": "Immagine di stato"
+      "postUncertain": "Lo stato potrebbe essere stato pubblicato. Controlla il tuo stato prima di pubblicare di nuovo.",
+      "imageFile": "Immagine di stato",
+      "manualRecipientPlaceholder": "Numero di telefono o JID (es. +628123456789)",
+      "manualRecipientsEmpty": "Aggiungi almeno un numero di telefono o JID.",
+      "invalidRecipient": "Inserisci un numero di telefono valido con prefisso internazionale o un ID WhatsApp (@c.us, @s.whatsapp.net o @lid).",
+      "addRecipient": "Aggiungi",
+      "removeRecipient": "Rimuovi {{recipient}}"
     },
     "channels": {
       "notSupported": "I canali non sono supportati sul motore Baileys.",
@@ -211,7 +221,9 @@
       "clickButton": "Impossibile cliccare il pulsante",
       "fileTooLarge": "Il file è troppo grande (max 18 MB)",
       "searchHitSessionNotReady": "La sessione di questo messaggio non è connessa",
-      "searchHitChatNotListed": "Impossibile trovare la chat di questo messaggio nell'elenco"
+      "searchHitChatNotListed": "Impossibile trovare la chat di questo messaggio nell'elenco",
+      "sendUncertainTitle": "Esito del messaggio incerto",
+      "sendUncertain": "Esito incerto. Controlla la chat prima di inviare di nuovo."
     },
     "loadMessagesError": "Impossibile caricare i messaggi. Controlla i log del server.",
     "messageStatus": {
@@ -224,6 +236,13 @@
     "today": "Oggi",
     "switchSession": "Cambia sessione",
     "searchMessages": "Cerca messaggi",
+    "alerts": {
+      "toggle": "Avvisi di nuovi messaggi per questa sessione",
+      "blocked": "Le notifiche sono bloccate per questo sito, quindi viene riprodotto solo il suono. Consentile nelle impostazioni del sito del browser per vedere chi ha scritto.",
+      "unsupported": "Questo browser non può mostrare notifiche, quindi viene riprodotto solo il suono.",
+      "insecure": "Le notifiche del browser richiedono la dashboard su HTTPS o su localhost, quindi viene riprodotto solo il suono."
+    },
+    "tooManySubscriptions": "Mancano alcuni aggiornamenti in tempo reale e avvisi: questa connessione segue troppe sessioni. Disattiva gli avvisi delle altre sessioni o riduci il numero di sessioni.",
     "clearSearch": "Cancella ricerca",
     "filters": {
       "label": "Filtra chat",
@@ -238,7 +257,6 @@
     "moreActions": "Altre azioni",
     "copyChatId": "Copia ID chat",
     "chatIdCopied": "ID chat copiato",
-    "copyFailed": "Impossibile copiare negli appunti",
     "closeChat": "Chiudi chat",
     "phone": "Numero di telefono",
     "chatId": "ID chat",
@@ -264,6 +282,7 @@
       "create": "Crea gruppo",
       "created": "Gruppo \"{{name}}\" creato",
       "createFailed": "Impossibile creare il gruppo",
+      "createUncertain": "Il gruppo potrebbe essere stato creato. Controlla le tue chat prima di riprovare.",
       "removeParticipant": "Rimuovi {{name}}"
     },
     "sessionPicker": {
@@ -286,6 +305,7 @@
       "name": "Nome del gruppo",
       "picture": "Immagine del gruppo",
       "pictureHint": "Fai clic su questo campo per scegliere una nuova immagine del gruppo.",
+      "pictureUnsupported": "Sono supportate solo immagini JPEG, PNG e WebP.",
       "readOnlyHint": "Solo gli amministratori del gruppo possono modificarlo.",
       "description": "Descrizione",
       "descriptionPlaceholder": "Descrizione del gruppo (facoltativa)",
@@ -358,6 +378,26 @@
         "always": "Sempre"
       },
       "saveContactUnavailable": "Serve un numero di telefono noto: questa chat ha solo un ID privacy (@lid)."
+    },
+    "slash": {
+      "title": "Risposte rapide",
+      "hint": "Invio inserisce il modello evidenziato. Invia quando è pronto.",
+      "placeholder": "Messaggio o /modello…",
+      "empty": "Nessun modello corrisponde",
+      "needsVars": "Compila le variabili del modello prima di inviare.",
+      "loading": "Caricamento dei modelli… Invio attende che siano caricati.",
+      "loadError": "Impossibile caricare i modelli",
+      "close": "Chiudi l'elenco dei modelli",
+      "more": "Altri modelli corrispondono. Continua a scrivere per restringere l'elenco."
+    },
+    "roomSearch": {
+      "title": "Cerca messaggi",
+      "placeholder": "Cerca",
+      "date": "Vai alla data",
+      "clearDate": "Cancella data",
+      "noDateHits": "Nessun messaggio caricato in quel giorno",
+      "notLoaded": "Precedente ai messaggi caricati in questa chat. Scorri verso l’alto nella chat per caricare i messaggi precedenti.",
+      "open": "Cerca nella chat"
     }
   },
   "errorBoundary": {
@@ -373,10 +413,12 @@
     "connecting": "Connessione in corso...",
     "invalidKey": "Chiave API non valida",
     "connectionError": "Impossibile connettersi al server. Riprova.",
+    "sessionNotKept": "La chiave è stata accettata, ma questo browser non ha conservato il cookie di sessione. La dashboard e l'API devono trovarsi sullo stesso sito o essere servite dalla stessa origine.",
     "help": "Serve aiuto?",
     "viewDocs": "Visualizza la documentazione",
     "footer": "Fatto con il ❤️ da Yudhi Armyndharis e dalla Community di OpenWA",
-    "version": "v{{version}} · {{date}}"
+    "version": "v{{version}} · {{date}}",
+    "logoutIncomplete": "La disconnessione non ha raggiunto il gateway. Il cookie di sessione del browser potrebbe restare attivo finché non accedi di nuovo o non elimini i cookie del sito."
   },
   "dashboard": {
     "title": "Dashboard",
@@ -423,9 +465,7 @@
   },
   "sessionStatus": {
     "created": "Nuova",
-    "idle": "Inattiva",
     "initializing": "Avvio in corso...",
-    "connecting": "Connessione in corso...",
     "qr_ready": "Scansiona QR",
     "ready": "Connesso",
     "disconnected": "Disconnesso",
@@ -447,7 +487,8 @@
     },
     "empty": {
       "title": "Nessuna sessione trovata",
-      "description": "Crea una nuova sessione per iniziare"
+      "description": "Crea una nuova sessione per iniziare",
+      "filtered": "Nessuna sessione corrisponde alla ricerca o al filtro di stato."
     },
     "create": {
       "title": "Crea Nuova Sessione",
@@ -483,7 +524,8 @@
       "preparing": "Preparazione del codice QR...",
       "showQr": "Mostra QR",
       "loading": "Caricamento...",
-      "scanToConnect": "Scansiona il codice QR per connetterti"
+      "scanToConnect": "Scansiona il codice QR per connetterti",
+      "refused": "Codice QR non disponibile"
     },
     "details": {
       "title": "Dettagli Sessione",
@@ -588,10 +630,18 @@
       "teardownPending": "Uno smontaggio delle credenziali per questa sessione è ancora in corso. Attendi un momento e riprova.",
       "errorTitle": "Avvio Fallito"
     },
+    "relink": {
+      "title": "Ricollega sessione su questo nodo",
+      "message": "Questo nodo non ha credenziali salvate utilizzabili per la sessione <strong>\"{{name}}\"</strong>. Potrebbero trovarsi su un altro nodo.",
+      "warning": "Il ricollegamento avvia una nuova associazione su questo nodo con un nuovo codice QR o un codice di associazione. Le credenziali salvate su un altro nodo non vengono rimosse lì, e il dispositivo collegato da lì rimane sul telefono finché non lo rimuovi in Dispositivi collegati.",
+      "confirm": "Ricollega sessione"
+    },
     "restriction": {
       "reachout_timelock": "Nuove chat bloccate",
       "tos_block": "Bloccato da WhatsApp",
       "proxy_block": "Connessione bloccata",
+      "passkey_required": "Passkey richiesta",
+      "passkey_required_note": "WhatsApp ha richiesto una passkey per completare il collegamento di questo dispositivo. OpenWA non può rispondere a questa richiesta, quindi riprovare con un nuovo codice non completerà il collegamento.",
       "until": "fino al {{date}}"
     }
   },
@@ -613,7 +663,7 @@
     "filters": {
       "title": "Filtri (opzionale)",
       "hint": "Attiva solo quando tutte le condizioni corrispondono. Si applica agli eventi dei messaggi.",
-      "incomplete": "Assegna un valore a ogni condizione di filtro e usa al massimo 20 condizioni, 100 valori per condizione e 1000 caratteri di testo.",
+      "incomplete": "Assegna un valore a ogni condizione di filtro e usa al massimo 20 condizioni, 100 valori per condizione, 128 caratteri per ID e 1000 caratteri di testo.",
       "badge": "{{count}} filtro",
       "badge_other": "{{count}} filtri",
       "badge_many": "{{count}} filtri",
@@ -693,16 +743,17 @@
       "session.reconnect_loop": "Quando una sessione continua a non riuscire a riconnettersi",
       "session.restriction": "Quando WhatsApp limita l'account o rimuove una limitazione",
       "presence.update": "Quando una chat seguita va online, scrive o va offline",
-      "event.response": "Quando un invitato risponde a un evento WhatsApp (partecipa, non partecipa, forse)",
-      "poll.vote": "Quando qualcuno seleziona o deseleziona opzioni di un sondaggio (whatsapp-web.js)",
+      "event.response": "Quando un invitato risponde a un evento WhatsApp (partecipa, non partecipa, forse) (solo Baileys)",
+      "poll.vote": "Quando qualcuno seleziona o deseleziona opzioni di un sondaggio",
+      "chat.update": "Quando una chat viene silenziata, riattivata, archiviata o rimossa dall'archivio",
       "group.join": "Quando dei partecipanti entrano in un gruppo o vengono aggiunti",
       "group.leave": "Quando dei partecipanti lasciano un gruppo o vengono rimossi",
       "group.update": "Quando cambiano il nome, la descrizione o le impostazioni di un gruppo",
       "group.join_request": "Quando qualcuno chiede di entrare in un gruppo amministrato da questa sessione",
       "call.received": "Quando una chiamata in arrivo inizia a squillare",
-      "call.accepted": "Quando si risponde a una chiamata",
-      "call.rejected": "Quando una chiamata viene rifiutata",
-      "call.missed": "Quando una chiamata resta senza risposta",
+      "call.accepted": "Quando si risponde a una chiamata (solo Baileys)",
+      "call.rejected": "Quando una chiamata viene rifiutata (solo Baileys)",
+      "call.missed": "Quando una chiamata resta senza risposta (solo Baileys)",
       "status.received": "Quando un contatto pubblica uno stato",
       "all": "Tutti gli eventi tranne message.receipt, che va indicato esplicitamente"
     },
@@ -785,6 +836,16 @@
     "sessionSelect": "Sessione"
   },
   "apiKeys": {
+    "capabilities": {
+      "accessLabel": "Accesso ai permessi",
+      "label": "Capacità bloccate",
+      "hint": "Vuoto = nulla bloccato",
+      "blockAll": "Blocca tutto",
+      "clearAll": "Cancella tutto",
+      "inherited": "Le restrizioni ereditate dalla chiave API corrente non possono essere rimosse.",
+      "selfLocked": "La chiave API in uso non può modificare le proprie restrizioni.",
+      "unknownStored": "Questa chiave è bloccata per tutto: il suo elenco salvato contiene nomi che questa versione non conosce ({{names}}). Salvare una modifica a questo elenco lo sostituisce con le capacità mostrate qui; le altre modifiche lo lasciano com'è salvato."
+    },
     "title": "Chiavi API",
     "subtitle": "Gestisci le chiavi API per l'autenticazione e il controllo degli accessi",
     "createBtn": "Crea Chiave API",
@@ -830,8 +891,9 @@
     "confirm": {
       "deleteTitle": "Elimina Chiave API",
       "revokeTitle": "Revoca Chiave API",
-      "deleteMessage": "Sei sicuro di voler eliminare permanentemente <strong>{{name}}</strong>? Questa azione non può essere annullata.",
-      "revokeMessage": "Sei sicuro di voler revocare <strong>{{name}}</strong>? Smetterà di funzionare.",
+      "deleteMessage": "Sei sicuro di voler eliminare permanentemente <name/>? Questa azione non può essere annullata.",
+      "revokeMessage": "Sei sicuro di voler revocare <name/>? Smetterà di funzionare.",
+      "signedIn": "Questa dashboard ha effettuato l'accesso con questa chiave. Revocarla o eliminarla ti disconnetterà.",
       "delete": "Elimina",
       "revoke": "Revoca"
     },
@@ -848,13 +910,16 @@
       "restricted": "{{count}} selezionate",
       "save": "Salva",
       "choose": "Scegli sessioni",
-      "leaveAll": "Lascia per tutte le sessioni"
+      "leaveAll": "Lascia per tutte le sessioni",
+      "tooMany": "Troppe sessioni ({{count}}): una chiave può elencarne al massimo {{max}}.",
+      "invalid": "Non è un ID di sessione che una chiave può contenere: {{value}}. Deselezionalo."
     },
     "edit": {
       "title": "Modifica l'accesso della chiave",
       "signedIn": "Questa dashboard ha effettuato l'accesso con questa chiave. Modificarne ruolo, indirizzi IP, chat o scadenza può disconnetterti."
     },
     "restrictions": {
+      "capabilities": "{{count}} bloccate",
       "none": "Nessuna",
       "ips": "IP: {{count}}",
       "chats": "Chat: {{count}}",
@@ -864,7 +929,12 @@
     "ips": {
       "label": "Indirizzi IP consentiti (facoltativo)",
       "hint": "Un indirizzo IP o un intervallo CIDR per riga. Lascia vuoto per accettare qualsiasi indirizzo.",
-      "invalid": "Non è un indirizzo IPv4 né un intervallo CIDR: {{value}}"
+      "invalid": "Non è un indirizzo IPv4 né un intervallo CIDR: {{value}}",
+      "ownCreateHint": "Un indirizzo IP o un intervallo CIDR per riga, compreso nell'elenco della tua chiave API corrente. Lascia vuoto per usare quell'elenco.",
+      "ownCreateNamedHint": "Un indirizzo IP o un intervallo CIDR per riga, compreso nell'elenco della tua chiave API corrente. Quell'elenco è più lungo di quanto una nuova chiave possa prendere, quindi questo campo non può restare vuoto.",
+      "ownEditHint": "Un indirizzo IP o un intervallo CIDR per riga, compreso nell'elenco della tua chiave API corrente. L'elenco di questa chiave non può restare vuoto.",
+      "outsideOwn": "Fuori dall'elenco della tua chiave API corrente: {{value}}",
+      "tooMany": "Troppi indirizzi IP e intervalli ({{count}}): una chiave può elencarne al massimo {{max}}."
     },
     "chats": {
       "label": "Accesso alle chat (facoltativo)",
@@ -877,7 +947,10 @@
       "label": "Scade il (facoltativo)",
       "hint": "Nel fuso orario di questo browser. Lascia vuoto per una chiave che non scade mai.",
       "clear": "Rimuovi scadenza",
-      "invalid": "Inserisci data e ora complete, non oltre l'anno 9999, oppure svuota il campo per una chiave che non scade mai."
+      "invalid": "Inserisci data e ora complete, non oltre l'anno 9999, oppure svuota il campo per una chiave che non scade mai.",
+      "ownCreateHint": "Nel fuso orario di questo browser, non oltre la scadenza della tua chiave API corrente. Lascia vuoto per usare quella scadenza.",
+      "ownEditHint": "Nel fuso orario di questo browser, non oltre la scadenza della tua chiave API corrente. La scadenza di questa chiave non può essere rimossa.",
+      "ownInvalid": "Inserisci data e ora complete, non oltre la scadenza della tua chiave API corrente."
     }
   },
   "logs": {
@@ -1029,8 +1102,11 @@
       },
       "progress": "Inviati {{sent}} di {{total}} · {{failed}} non riusciti · {{pending}} in attesa",
       "cancel": "Annulla batch",
-      "cancelling": "Annullamento..."
-    }
+      "cancelling": "Annullamento...",
+      "progressUnavailable": "Il polling dell'avanzamento in tempo reale richiede l'autorizzazione messages:read."
+    },
+    "uncertainLabel": "Esito incerto",
+    "sendUncertain": "Esito incerto. Controlla la chat prima di inviare di nuovo."
   },
   "numberChecker": {
     "subtitle": "Verifica in modo silenzioso se i numeri di telefono hanno un account WhatsApp attivo, senza inviare messaggi",
@@ -1133,6 +1209,7 @@
       "reason409": "La sessione non è connessa",
       "reason429": "È stato raggiunto il limite di richieste del gateway",
       "reason503": "WhatsApp non ha risposto a una verifica",
+      "reasonReloading": "WhatsApp Web sta ricaricando la sua pagina",
       "reasonOther": "Il gateway ha rifiutato una verifica",
       "partial": "{{reason}} (HTTP {{status}}). Verifica interrotta al numero {{attempted}} di {{total}}; {{count}} numero non è stato inviato. Riprova più tardi.",
       "partial_other": "{{reason}} (HTTP {{status}}). Verifica interrotta al numero {{attempted}} di {{total}}; {{count}} numeri non sono stati inviati. Riprova più tardi.",
@@ -1268,17 +1345,22 @@
       "storageWarning": "I file multimediali esistenti non vengono spostati automaticamente sul nuovo backend di archiviazione; rimarranno nella posizione precedente.",
       "downloadBackup": "Scarica prima il backup",
       "backupTitle": "Backup e ripristino dei dati",
-      "backupHint": "Esporta tutti i dati come JSON prima di cambiare database, poi importali dopo il cambio. I segreti di firma dei webhook, le intestazioni personalizzate dei webhook e le credenziali del proxy non sono inclusi; reinseriscili dopo il ripristino. I segreti e le impostazioni delle istanze di integrazione sono inclusi in chiaro: conserva il file in modo sicuro ed eliminalo dopo il ripristino.",
+      "backupHint": "Esporta tutti i dati come JSON prima di cambiare database, poi importali dopo il cambio. I segreti di firma dei webhook, le intestazioni personalizzate dei webhook e le credenziali del proxy non sono inclusi; reinseriscili dopo il ripristino. I segreti delle istanze di integrazione sono omessi per impostazione predefinita e inclusi solo se selezioni l'opzione qui sotto.",
+      "includePluginSecrets": "Includi i segreti delle istanze plugin",
+      "includePluginSecretsHint": "Include in chiaro i segreti di ingresso delle integrazioni e i campi segreti di configurazione dei plugin. Conserva il file in modo sicuro ed eliminalo dopo il ripristino.",
       "export": "Esporta dati",
       "import": "Importa dati",
       "exportFailed": "Impossibile esportare i dati",
       "exportPartialTitle": "Nel backup mancano alcuni file multimediali",
       "exportPartial": "{{count}} allegato/i ha/hanno superato il limite di spazio per l'esportazione dei file multimediali e sono stati salvati come segnaposto. I messaggi verranno ripristinati, ma non i relativi file multimediali.",
+      "exportIncomplete": "Il download è terminato prima che il backup fosse completo, quindi non è stato salvato nulla. Riprova.",
       "importFailed": "Impossibile importare i dati",
       "importOk": "Dati importati",
       "importConfirm": "L'importazione SOSTITUIRÀ tutti i dati attuali con il backup ({{rows}} righe). Questa operazione non può essere annullata. Continuare?",
       "invalidFile": "Questo file non è un backup dati valido di OpenWA.",
-      "importTooLarge": "Il backup supera il limite della richiesta. Aumenta BODY_SIZE_LIMIT sul server e riprova."
+      "importTooLarge": "Il backup supera il limite della richiesta. Aumenta BODY_SIZE_LIMIT sul server e riprova.",
+      "importStopped": "Il server si è arrestato durante l'importazione e l'ha annullata, quindi i tuoi dati non sono cambiati. Importa di nuovo lo stesso file quando il server sarà tornato disponibile.",
+      "importUnknown": "Esito dell'importazione sconosciuto"
     },
     "statusLoadError": "Impossibile caricare lo stato attuale dell'infrastruttura. Aggiorna per riprovare.",
     "configLoadError": "Impossibile caricare la configurazione salvata, quindi non è modificabile qui. Aggiorna per riprovare."

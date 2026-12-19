@@ -13,7 +13,7 @@ import {
 import { dropMalformedConfigFields, dropMalformedDisplayFields, validatePluginManifest } from './plugin-manifest';
 import { PluginStorageService } from './plugin-storage.service';
 import { seedConfigDefaults } from './config-defaults.util';
-import { resolvePluginMainPath, pluginUpdateStagingDirName } from './plugin-paths';
+import { resolvePluginMainPath, pluginUpdateStagingDirName, assertPathContainedNoSymlinkEscape } from './plugin-paths';
 
 // Plugin ids whose bundled-extension code was permanently removed (v0.7 — superseded by the
 // marketplace chat-flow / group-translate; also reserved in plugin-installer). A leftover
@@ -39,6 +39,25 @@ function hasPluginPackages(dir: string): boolean {
           !entry.name.startsWith('.') &&
           fs.existsSync(path.join(dir, entry.name, 'manifest.json')),
       );
+  } catch {
+    return false;
+  }
+}
+
+/** Whether the symbolic link at `p` leads to a directory (a dangling link, or one to a file, does not). */
+function isLinkToDirectory(p: string): boolean {
+  try {
+    return fs.statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** Whether `dir` holds the package of plugin `pluginId`: a manifest.json that names that id. */
+function holdsPackageOf(dir: string, pluginId: string): boolean {
+  try {
+    const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf-8')) as { id?: unknown } | null;
+    return manifest?.id === pluginId;
   } catch {
     return false;
   }
@@ -165,6 +184,16 @@ export class PluginPackageScanner {
       // Skip non-directories and dot-prefixed dirs (e.g. a crash-leftover `.<id>.bak` update backup or
       // `.<id>.new` staging tree), so a half-finished update can't be re-loaded as a duplicate-id
       // plugin on the next boot. recoverInterruptedUpdates has already reconciled them by this point.
+      // A symbolic link is not a directory to Dirent, so a plugin directory that is a link lands here too: it is
+      // not followed, and without a line in the log the plugin would just not appear.
+      if (entry.isSymbolicLink() && !entry.name.startsWith('.') && isLinkToDirectory(path.join(dir, entry.name))) {
+        this.logger.warn(
+          `Skipped ${entry.name}: it is a symbolic link, and a plugin directory is not followed through one. ` +
+            `Put the package itself in ${path.join(dir, entry.name)} (a copy or a bind mount).`,
+          { pluginPath: path.join(dir, entry.name), action: 'plugin_symlink_skipped' },
+        );
+        continue;
+      }
       if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
 
       // Already loaded by an earlier scan. Only reachable through the legacy-directory compatibility
@@ -237,13 +266,13 @@ export class PluginPackageScanner {
           error instanceof Error ? error.message : String(error),
           { pluginPath, action: 'plugin_load_failed' },
         );
-        // The runtime just dropped this plugin, but a registry entry from a previous successful
-        // load still claims it installed/enabled — reconcile the persisted state to ERROR so the
-        // mismatch surfaces instead of silently persisting. The entry itself (operator config,
-        // enabledByOperator) is preserved: fix the manifest/main and the next boot loads and
-        // re-enables it (ensureRegistryEntry resets the status on a successful load). No-op when
-        // no entry exists (a hand-placed dir that never loaded).
-        this.pluginStorage.setPluginStatus(entry.name, PluginStatus.ERROR);
+        // On SQLite (single-node), reconcile the persisted registry entry to ERROR so a broken local
+        // package surfaces instead of silently persisting as installed/enabled. On PostgreSQL HA,
+        // plugin_registry is cluster-shared so a single replica's local disk error must not mark the
+        // plugin ERROR for healthy peers.
+        if (!this.pluginStorage.isPostgresBacked?.()) {
+          this.pluginStorage.setPluginStatus(entry.name, PluginStatus.ERROR);
+        }
         // Keyed by folder and by manifest id, which differ for a hand-placed folder.
         failedLoads.add(entry.name);
         try {
@@ -279,9 +308,15 @@ export class PluginPackageScanner {
       if (!match) continue;
       const pluginId = match[1];
       const leftover = path.join(dir, entry.name);
+      const isStaging = entry.name === pluginUpdateStagingDirName(pluginId);
+      // The dot-name proves nothing: an operator's own `.cache.bak` fits it, and would be renamed or deleted below.
+      // Only a tree that holds the package of that plugin is an update leftover; any other is left as it is. A
+      // staging tree a crash cut short may not hold its manifest yet, so the registry entry of an installed plugin
+      // vouches for that one.
+      if (!holdsPackageOf(leftover, pluginId) && !(isStaging && this.pluginStorage.getPluginEntry(pluginId))) continue;
       const liveDir = path.join(dir, pluginId);
       try {
-        if (entry.name === pluginUpdateStagingDirName(pluginId)) {
+        if (isStaging) {
           fs.rmSync(leftover, { recursive: true, force: true });
           this.logger.warn(`Dropped stale update staging for plugin ${pluginId}`, {
             pluginId,
@@ -312,6 +347,7 @@ export class PluginPackageScanner {
 
   loadPlugin(pluginPath: string): PluginInstance {
     const manifestPath = path.join(pluginPath, 'manifest.json');
+    assertPathContainedNoSymlinkEscape(pluginPath, manifestPath, detail => new Error(`Plugin manifest path ${detail}`));
     const manifestContent = fs.readFileSync(manifestPath, 'utf-8');
     const manifest = JSON.parse(manifestContent) as unknown;
 
@@ -399,18 +435,13 @@ export class PluginPackageScanner {
    * load into a 500). Does NOT enable or run the plugin — boot never auto-executes plugin code.
    */
   ensureRegistryEntry(manifest: PluginManifest, builtIn: boolean): void {
-    // Reconcile the persisted entry with the freshly-loaded runtime: loading never runs the plugin, so
-    // the entry's status is (re)set to INSTALLED to match the runtime. Enabling is a separate step that
-    // runs the lifecycle — at bootstrap for a plugin the operator had enabled (see
-    // PluginLoaderService.onApplicationBootstrap), or on an explicit ADMIN action. The operator's
-    // persisted config and enable decision are preserved so settings/secrets and the decision itself
-    // survive. Best-effort: saveRegistry swallows fs errors, so a disk failure never turns a load
-    // into a 500.
+    const seed = (stored: Record<string, unknown>): Record<string, unknown> =>
+      seedConfigDefaults(manifest.configSchema, stored);
+    if (typeof this.pluginStorage.ensurePluginEntry === 'function') {
+      this.pluginStorage.ensurePluginEntry(manifest, builtIn, seed);
+      return;
+    }
     const existing = this.pluginStorage.getPluginEntry(manifest.id);
-    // The operator's standing enable decision (#856). `status` below is deliberately reset, so intent
-    // has to live in its own field or a restart loses it. A pre-#856 row has no such field: adopt it
-    // from a status of ENABLED, which can only have been written by an explicit enable since the last
-    // boot (every boot rewrites the status to INSTALLED), so it is a faithful record of the intent.
     const enabledByOperator = existing?.enabledByOperator ?? existing?.status === PluginStatus.ENABLED;
     this.pluginStorage.setPluginEntry({
       id: manifest.id,
@@ -418,14 +449,10 @@ export class PluginPackageScanner {
       name: manifest.name,
       version: manifest.version,
       status: PluginStatus.INSTALLED,
-      // The operator's persisted config survives, with schema-declared defaults seeded under it so
-      // the persisted entry matches the seeded runtime config (see loadPlugin).
-      config: seedConfigDefaults(manifest.configSchema, existing?.config ?? {}),
+      config: seed(existing?.config ?? {}),
       builtIn,
       installedAt: existing?.installedAt ?? new Date(),
       updatedAt: new Date(),
-      // setPluginEntry REPLACES the entry, so the operator's per-session activation + config must be
-      // carried over or every boot wipes them from disk (lost after the second restart).
       activeSessions: existing?.activeSessions,
       sessionConfig: existing?.sessionConfig,
       enabledByOperator,

@@ -40,7 +40,7 @@ describe('GET /infra/storage/files/count and GET /infra/storage/export over a st
 
   afterEach(async () => {
     await app.close();
-    storage.onModuleDestroy();
+    await storage.onModuleDestroy();
     jest.restoreAllMocks();
     fs.rmSync(tmp, { recursive: true, force: true });
   });

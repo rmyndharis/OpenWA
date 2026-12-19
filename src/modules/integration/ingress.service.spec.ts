@@ -1,5 +1,7 @@
 import { IngressService, extractConversationId, redactSensitiveHeaders } from './ingress.service';
+import { INGRESS_SHUTDOWN_WAIT_MS } from './integration.constants';
 import { EngineStatus } from '../../engine/interfaces/whatsapp-engine.interface';
+import { LoggerService } from '../../common/services/logger.service';
 import { createHmac } from 'node:crypto';
 
 function deps(overrides: Record<string, unknown> = {}) {
@@ -1246,5 +1248,134 @@ describe('IngressService per-instance rate bucket', () => {
     const res = await new IngressService(d).handle(post());
     expect(res.status).toBe(202);
     expect(res.headers).toEqual(admitted.headers);
+  });
+
+  it('tracks fire-and-forget sync-response enqueues and drains them on onModuleDestroy', async () => {
+    let finishEnqueue!: () => void;
+    const enqueuePromise = new Promise<void>(resolve => {
+      finishEnqueue = resolve;
+    });
+    const d = deps({
+      enqueue: jest.fn().mockReturnValue(enqueuePromise),
+      manifestRoute: jest.fn().mockReturnValue({
+        route: 'chatwoot',
+        mode: 'async',
+        verify: 'core',
+        maxBodyBytes: 1024,
+        signature: { scheme: 'none' },
+        response: { ack: { status: 200 } },
+      }),
+    });
+    const svc = new IngressService(d);
+    const res = await svc.handle(post());
+    expect(res.status).toBe(200);
+
+    let drained = false;
+    const drainPromise = svc.onModuleDestroy().then(() => {
+      drained = true;
+    });
+    await Promise.resolve();
+    expect(drained).toBe(false);
+    finishEnqueue();
+    await drainPromise;
+    expect(drained).toBe(true);
+  });
+
+  it('drains additional sync-response enqueues added while onModuleDestroy is waiting within the shared deadline', async () => {
+    let finishFirst!: () => void;
+    let finishSecond!: () => void;
+    const firstPromise = new Promise<void>(resolve => (finishFirst = resolve));
+    const secondPromise = new Promise<void>(resolve => (finishSecond = resolve));
+    const d = deps({
+      enqueue: jest.fn().mockReturnValueOnce(firstPromise).mockReturnValueOnce(secondPromise),
+      manifestRoute: jest.fn().mockReturnValue({
+        route: 'chatwoot',
+        mode: 'async',
+        verify: 'core',
+        maxBodyBytes: 1024,
+        signature: { scheme: 'none' },
+        response: { ack: { status: 200 } },
+      }),
+    });
+    const svc = new IngressService(d);
+    await svc.handle(post({ headers: { 'x-delivery': 'd1' } }));
+
+    let drained = false;
+    const drainPromise = svc.onModuleDestroy().then(() => {
+      drained = true;
+    });
+    await svc.handle(post({ headers: { 'x-delivery': 'd2' } }));
+    finishFirst();
+    await new Promise(resolve => setImmediate(resolve));
+    expect(drained).toBe(false);
+
+    finishSecond();
+    await drainPromise;
+    expect(drained).toBe(true);
+  });
+
+  it('survives a throwing deps.log inside the sync-response enqueue catch handler without unhandled rejection', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    const errSpy = jest.spyOn(LoggerService.prototype, 'error').mockImplementation(() => undefined);
+    try {
+      const d = deps({
+        enqueue: jest.fn().mockRejectedValue(new Error('enqueue boom')),
+        log: jest.fn(() => {
+          throw new Error('sink broken');
+        }),
+        manifestRoute: jest.fn().mockReturnValue({
+          route: 'chatwoot',
+          mode: 'async',
+          verify: 'core',
+          maxBodyBytes: 1024,
+          signature: { scheme: 'none' },
+          response: { ack: { status: 200 } },
+        }),
+      });
+      const svc = new IngressService(d);
+      const res = await svc.handle(post());
+      expect(res.status).toBe(200);
+      await svc.onModuleDestroy();
+      await new Promise(resolve => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+      expect(errSpy).toHaveBeenCalledWith('Failed to log unhandled ingress enqueue error', 'sink broken');
+    } finally {
+      errSpy.mockRestore();
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('bounds onModuleDestroy drain wait to INGRESS_SHUTDOWN_WAIT_MS when a sync-response enqueue hangs', async () => {
+    jest.useFakeTimers();
+    try {
+      const d = deps({
+        enqueue: jest.fn().mockReturnValue(new Promise<void>(() => undefined)),
+        manifestRoute: jest.fn().mockReturnValue({
+          route: 'chatwoot',
+          mode: 'async',
+          verify: 'core',
+          maxBodyBytes: 1024,
+          signature: { scheme: 'none' },
+          response: { ack: { status: 200 } },
+        }),
+      });
+      const svc = new IngressService(d);
+      await svc.handle(post());
+
+      let settled = false;
+      const destroyPromise = svc.onModuleDestroy().then(() => {
+        settled = true;
+      });
+      await jest.advanceTimersByTimeAsync(INGRESS_SHUTDOWN_WAIT_MS - 1);
+      expect(settled).toBe(false);
+
+      await jest.advanceTimersByTimeAsync(1);
+      await destroyPromise;
+      expect(settled).toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

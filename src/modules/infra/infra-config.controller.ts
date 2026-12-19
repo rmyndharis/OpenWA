@@ -14,15 +14,21 @@ import {
 import { ApiTags, ApiOperation, ApiResponse, ApiBody } from '@nestjs/swagger';
 import { InfraConfigResponseDto, InfraConfigSaveResponseDto, InfraRestartResponseDto } from './dto/infra-response.dto';
 import { RestartDto } from './dto/restart.dto';
-import { RequireRole, RequireUnscopedKey } from '../auth/decorators/auth.decorators';
+import {
+  Capability,
+  RequireRole,
+  RequireUnrestrictedKey,
+  RequireUnscopedKey,
+} from '../auth/decorators/auth.decorators';
+import { ApiKeyCapability } from '../auth/api-key-permissions';
 import { ApiKeyRole } from '../auth/entities/api-key.entity';
 import { writeSecretFile } from '../../common/utils/secret-file';
+import { resolvePositiveIntEnv } from '../../common/utils/env-int';
 import { EngineFactory } from '../../engine/engine.factory';
 import {
-  BUNDLED_SERVICE_ENV,
   DockerService,
   MANAGED_DOCKER_PROFILES,
-  datastoreInUse,
+  dialsBundledService,
   hostPinnedElsewhere,
   namesBundledContainer,
 } from '../docker';
@@ -54,6 +60,8 @@ import {
 // (src/common/utils/dto-strict-coercion.spec.ts), which controller-local classes escape, and their
 // boolean/numeric fields carry the @ToStrictBoolean / @ToStrictNumber transforms that keep a form-encoded
 // 'false' from being coerced to `true`.
+
+const nonBlank = (value?: string): string | undefined => (value?.trim() ? value : undefined);
 
 // Saved infrastructure config returned to the dashboard form for hydration. Secret
 // values are never echoed back — a `*Set` boolean indicates whether one is stored.
@@ -89,6 +97,10 @@ interface SavedConfigResponse {
 
 // Errors of replacing the overlay by rename that the in-place write v0.25.0 used can still get past.
 const IN_PLACE_FALLBACK_CODES = ['EBUSY', 'EXDEV', 'EACCES', 'EPERM', 'EROFS'];
+
+// generatedEnvPath() relative to the working directory, as the success answer gives it. A constant, so naming it in
+// the answer to a failed save cannot itself fail (the working directory may be the fault).
+const OVERLAY_PATH = path.join('data', '.env.generated');
 
 interface RestartResult {
   message: string;
@@ -128,6 +140,7 @@ export class InfraConfigController {
     private readonly auditService?: AuditService,
   ) {}
 
+  @Capability(ApiKeyCapability.INFRA_READ)
   @Get('config')
   @RequireRole(ApiKeyRole.ADMIN)
   @ApiOperation({ summary: 'Read the effective infrastructure configuration for the dashboard form' })
@@ -155,13 +168,13 @@ export class InfraConfigController {
       database: {
         type: databaseType,
         ...savedBuiltInMode('database', saved),
-        host: effective('DATABASE_HOST') || '',
-        port: effective('DATABASE_PORT') || '',
-        username: effective('DATABASE_USERNAME') || '',
+        host: effective('DATABASE_HOST')?.trim() || '',
+        port: effective('DATABASE_PORT')?.trim() || '',
+        username: effective('DATABASE_USERNAME')?.trim() || '',
         // The form sends this back for a PostgreSQL save; under SQLite the key holds a file path, not a name.
-        database: databaseType === 'postgres' ? effective('DATABASE_NAME') || '' : '',
-        schema: effective('POSTGRES_SCHEMA') || 'public',
-        poolSize: Number(effective('DATABASE_POOL_SIZE')) || 10,
+        database: databaseType === 'postgres' ? effective('DATABASE_NAME')?.trim() || '' : '',
+        schema: effective('POSTGRES_SCHEMA')?.trim() || 'public',
+        poolSize: resolvePositiveIntEnv(effective('DATABASE_POOL_SIZE'), 10),
         sslEnabled: effective('DATABASE_SSL') === 'true',
         sslRejectUnauthorized: effective('DATABASE_SSL_REJECT_UNAUTHORIZED') !== 'false',
         passwordSet: Boolean(effective('DATABASE_PASSWORD')),
@@ -169,32 +182,35 @@ export class InfraConfigController {
       redis: {
         enabled: effective('REDIS_ENABLED') === 'true',
         ...savedBuiltInMode('redis', saved),
-        host: effective('REDIS_HOST') || '',
-        port: effective('REDIS_PORT') || '',
+        host: effective('REDIS_HOST')?.trim() || '',
+        port: effective('REDIS_PORT')?.trim() || '',
         passwordSet: Boolean(effective('REDIS_PASSWORD')),
       },
       queue: { enabled: effective('QUEUE_ENABLED') === 'true' },
       storage: {
         type: effective('STORAGE_TYPE') === 's3' ? 's3' : 'local',
         ...savedBuiltInMode('storage', saved),
-        localPath: effective('STORAGE_LOCAL_PATH') || '',
-        s3Bucket: effective('S3_BUCKET') || '',
-        s3Region: effective('S3_REGION') || '',
-        s3Endpoint: effective('S3_ENDPOINT') || '',
+        localPath: effective('STORAGE_LOCAL_PATH')?.trim() || '',
+        s3Bucket: effective('S3_BUCKET')?.trim() || '',
+        s3Region: effective('S3_REGION')?.trim() || '',
+        s3Endpoint: effective('S3_ENDPOINT')?.trim() || '',
         s3CredentialsSet: Boolean(
-          (effective('S3_ACCESS_KEY_ID') || effective('S3_ACCESS_KEY')) &&
-          (effective('S3_SECRET_ACCESS_KEY') || effective('S3_SECRET_KEY')),
+          (nonBlank(effective('S3_ACCESS_KEY_ID')) || nonBlank(effective('S3_ACCESS_KEY'))) &&
+          (nonBlank(effective('S3_SECRET_ACCESS_KEY')) || nonBlank(effective('S3_SECRET_KEY'))),
         ),
       },
       engine: {
-        type: effective('ENGINE_TYPE') || 'whatsapp-web.js',
+        type: effective('ENGINE_TYPE')?.trim() || 'whatsapp-web.js',
         headless: effective('PUPPETEER_HEADLESS') !== 'false',
-        sessionDataPath: effective('SESSION_DATA_PATH') || '',
-        browserArgs: effective('PUPPETEER_ARGS') || '',
+        sessionDataPath: effective('SESSION_DATA_PATH')?.trim() || '',
+        browserArgs: effective('PUPPETEER_ARGS')?.trim() || '',
       },
     };
   }
 
+  // These settings decide where messages, queued webhook jobs and media are stored, so no restricted key may change them.
+  @Capability(ApiKeyCapability.INFRA_WRITE)
+  @RequireUnrestrictedKey()
   @Put('config')
   @RequireRole(ApiKeyRole.ADMIN)
   @ApiOperation({ summary: 'Save infrastructure configuration to .env file' })
@@ -210,8 +226,21 @@ export class InfraConfigController {
       'line break or one that cannot be stored, a configuration that would not boot in production or that the boot ' +
       'environment validation rejects, or a media storage path the app cannot write to.',
   })
+  @ApiResponse({
+    status: 409,
+    description:
+      'A restart request is in progress or the server is already restarting (`code: RESTART_ALREADY_RUNNING`); ' +
+      'nothing was written.',
+  })
   @ApiBody({ description: 'Configuration to save', type: SaveConfigDto })
   saveConfig(@Body() config: SaveConfigDto): { message: string; saved: boolean; envPath: string; profiles: string[] } {
+    if (this.restartInFlight) throw this.restartAlreadyRunning('A restart request is still running.');
+    if (this.shutdownService?.isShuttingDown?.()) {
+      throw this.restartAlreadyRunning('The server is already restarting.');
+    }
+    // True only while the overlay is being written: a failure before that point (reading the saved overlay, the
+    // engine list) must not claim the file could not be written.
+    let writing = false;
     try {
       const profiles: string[] = [];
 
@@ -239,7 +268,9 @@ export class InfraConfigController {
       this.assertBootValidates(existing, merged);
       this.assertStorageRootWritable(updates, merged);
       this.bootOverlay ??= existing;
+      writing = true;
       this.persistGeneratedEnv(envPath, merged);
+      writing = false;
       this.auditConfigSaved(config, profiles);
 
       return this.buildSaveResponse(envPath, profiles);
@@ -252,8 +283,17 @@ export class InfraConfigController {
       if (error instanceof HttpException) {
         throw error;
       }
+      // The text of a failed write names the file it was asked to open by absolute path, or by the target of a
+      // symlinked overlay, which is the host layout the success answer withholds. The answer carries the overlay
+      // relative to the working directory and the error code; the log keeps the whole error. A failure before the
+      // write says only that the save failed.
+      this.logger.error('Failed to save configuration', error);
+      const code = (error as { code?: unknown } | null | undefined)?.code;
       return {
-        message: `Failed to save configuration: ${error instanceof Error ? error.message : 'Unknown error'}`,
+        message: writing
+          ? `Failed to save configuration: ${OVERLAY_PATH} could not be written${typeof code === 'string' ? ` (${code})` : ''}. ` +
+            'The server log has the cause.'
+          : 'Failed to save configuration. The server log has the cause.',
         saved: false,
         envPath: '',
         profiles: [],
@@ -357,10 +397,13 @@ export class InfraConfigController {
         databasePassword: bootValue('DATABASE_PASSWORD'),
         postgresBuiltIn: bootValue('POSTGRES_BUILTIN'),
         databaseHost: bootValue('DATABASE_HOST'),
+        mainDatabaseType: bootValue('MAIN_DATABASE_TYPE'),
+        mainDatabaseHost: bootValue('MAIN_DATABASE_HOST'),
+        mainDatabasePassword: bootValue('MAIN_DATABASE_PASSWORD'),
         storageType: bootValue('STORAGE_TYPE'),
         // The same canonical-with-legacy fallback main.ts and storage.service apply.
-        s3AccessKey: bootValue('S3_ACCESS_KEY_ID') || bootValue('S3_ACCESS_KEY'),
-        s3SecretKey: bootValue('S3_SECRET_ACCESS_KEY') || bootValue('S3_SECRET_KEY'),
+        s3AccessKey: nonBlank(bootValue('S3_ACCESS_KEY_ID')) || nonBlank(bootValue('S3_ACCESS_KEY')),
+        s3SecretKey: nonBlank(bootValue('S3_SECRET_ACCESS_KEY')) || nonBlank(bootValue('S3_SECRET_KEY')),
         s3Endpoint: bootValue('S3_ENDPOINT'),
         minioBuiltIn: bootValue('MINIO_BUILTIN'),
         redisPassword: bootValue('REDIS_PASSWORD'),
@@ -512,6 +555,8 @@ export class InfraConfigController {
     };
   }
 
+  @Capability(ApiKeyCapability.INFRA_WRITE)
+  @RequireUnrestrictedKey()
   @Post('restart')
   @HttpCode(HttpStatus.OK)
   @RequireRole(ApiKeyRole.ADMIN)
@@ -541,30 +586,35 @@ export class InfraConfigController {
   }
 
   private async restartWithProfiles(body?: RestartDto): Promise<RestartResult> {
-    // Never start a bundled service whose host the environment pins elsewhere: the pin outranks the saved file, so
-    // the next boot dials the pinned host and the container would run with nothing using it.
-    const requestedStart = body?.profiles || [];
-    const pinnedElsewhere = requestedStart.filter(p => hostPinnedElsewhere(p));
-    const profiles = requestedStart.filter(p => !pinnedElsewhere.includes(p));
-    if (pinnedElsewhere.length > 0) {
-      this.logger.warn('Not starting profiles whose host the environment pins elsewhere', { pinnedElsewhere });
-    }
     // Never stop a bundled service the NEXT boot still dials, whatever the page asked for: the restarted
     // app would point at a stopped container and fail to boot, with the dashboard that could undo it. The
     // host it dials is the one the environment pins (e.g. the documented manual built-in Postgres with
     // DATABASE_HOST=postgres in .env, which outranks the saved config), else the one in the saved file,
     // which already holds the save that precedes this restart. Any spelling that reaches the container counts (the
     // container name, another letter case). A host moved away from the bundled name still stops its container.
+    // For PostgreSQL this also checks MAIN_DATABASE_TYPE=postgres targeting the bundled host.
     let saved: Record<string, string> | undefined;
-    const dialsBundled = (profile: string): boolean => {
-      const bundled = BUNDLED_SERVICE_ENV[profile];
-      if (!bundled) return false;
-      const [key] = bundled;
-      const bootValue = this.bootValueReader((saved ??= readGeneratedEnv()));
-      // A host that still names the container keeps it only while the next boot uses that datastore.
-      return datastoreInUse(profile, bootValue) && namesBundledContainer(profile, bootValue(key));
-    };
-    const requestedRemoval = body?.profilesToRemove || [];
+    const nextBoot = (key: string): string | undefined => this.bootValueReader((saved ??= readGeneratedEnv()))(key);
+    const dialsBundled = (profile: string): boolean => dialsBundledService(profile, nextBoot);
+    // Never start a bundled service whose host the environment pins elsewhere unless another connection
+    // (such as MAIN_DATABASE_TYPE=postgres) still dials that bundled container on the next boot.
+    // A name given twice is one profile, so Docker acts on it once.
+    const requestedStart = [...new Set(body?.profiles || [])];
+    const mainHost = process.env.MAIN_DATABASE_HOST?.trim();
+    const postgresMainPinnedElsewhere =
+      nextBoot('MAIN_DATABASE_TYPE') === 'postgres' &&
+      isEnvPinned('MAIN_DATABASE_HOST') &&
+      Boolean(mainHost) &&
+      !namesBundledContainer('postgres', mainHost);
+    const pinnedElsewhere = requestedStart.filter(
+      p => (hostPinnedElsewhere(p) || (p === 'postgres' && postgresMainPinnedElsewhere)) && !dialsBundled(p),
+    );
+    const profiles = requestedStart.filter(p => !pinnedElsewhere.includes(p));
+    const starting = new Set(profiles);
+    if (pinnedElsewhere.length > 0) {
+      this.logger.warn('Not starting profiles whose host the environment pins elsewhere', { pinnedElsewhere });
+    }
+    const requestedRemoval = [...new Set(body?.profilesToRemove || [])];
     const keptRunning = requestedRemoval.filter(dialsBundled);
     const profilesToRemove = requestedRemoval.filter(p => !keptRunning.includes(p));
     if (keptRunning.length > 0) {
@@ -592,7 +642,7 @@ export class InfraConfigController {
       // Only ever tear down OpenWA-managed services. An arbitrary profile name (or the empty string)
       // would otherwise reach stopManagedService and, via container-name matching, could stop an unrelated
       // container — so constrain teardown to the managed allowlist and drop anything else.
-      const requested = profilesToRemove.filter(p => !profiles.includes(p));
+      const requested = profilesToRemove.filter(p => !starting.has(p));
       const toRemove = requested.filter(p => MANAGED_DOCKER_PROFILES.includes(p));
       const ignored = requested.filter(p => !MANAGED_DOCKER_PROFILES.includes(p));
       if (ignored.length > 0) {
@@ -616,9 +666,7 @@ export class InfraConfigController {
         this.logger.log('Orchestration result', { orchestrationResult });
         // The next boot dials this built-in database: if it did not start, that boot fails, and so does every one after
         // it as the container restarts the app. Not when this server already runs on it: its container is up.
-        const runsOnBundled =
-          datastoreInUse('postgres', key => process.env[key]) &&
-          namesBundledContainer('postgres', process.env.DATABASE_HOST);
+        const runsOnBundled = dialsBundledService('postgres', key => process.env[key]);
         if (
           toStart.includes('postgres') &&
           dialsBundled('postgres') &&
@@ -656,7 +704,7 @@ export class InfraConfigController {
       try {
         const signalFile = path.resolve(process.cwd(), 'data', '.orchestration-request.json');
         const toStart = profiles.filter(p => MANAGED_DOCKER_PROFILES.includes(p));
-        const toRemove = profilesToRemove.filter(p => !profiles.includes(p) && MANAGED_DOCKER_PROFILES.includes(p));
+        const toRemove = profilesToRemove.filter(p => !starting.has(p) && MANAGED_DOCKER_PROFILES.includes(p));
         const ignored = [...profiles, ...profilesToRemove].filter(p => !MANAGED_DOCKER_PROFILES.includes(p));
         if (ignored.length > 0) {
           this.logger.warn('Ignoring non-managed profiles in the signal-file request', { ignored });
@@ -685,7 +733,7 @@ export class InfraConfigController {
     void this.shutdownService.shutdown();
 
     // Calculate estimated time - base 15s + additional for each service (increased for reliability).
-    // A typical healthy value, not a bound: ShutdownService force-exits teardown 67s after the grace.
+    // A typical healthy value, not a bound: ShutdownService force-exits teardown 82s after the grace.
     let estimatedTime = 15;
     if (profiles.includes('postgres')) estimatedTime += 20;
     if (profiles.includes('redis')) estimatedTime += 13;

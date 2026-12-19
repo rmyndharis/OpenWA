@@ -18,6 +18,8 @@ import { WebhookOutboxEvent } from '../webhook/entities/webhook-outbox-event.ent
 import { WebhookDeliveryFailure } from '../webhook/entities/webhook-delivery-failure.entity';
 import { IntegrationDeliveryFailure } from '../integration/entities/integration-delivery-failure.entity';
 import { Template } from '../template/entities/template.entity';
+import { AutomationRule } from '../automation/entities/automation-rule.entity';
+import { PacingChatSpelling } from '../message/entities/pacing-chat-spelling.entity';
 import { BaileysStoredMessage } from '../../engine/adapters/baileys-stored-message.entity';
 import { ChatState } from '../../engine/adapters/baileys-chat-state.entity';
 import { StatusUpdate } from '../status-store/entities/status-update.entity';
@@ -42,6 +44,8 @@ const entities = [
   WebhookDeliveryFailure,
   IntegrationDeliveryFailure,
   Template,
+  AutomationRule,
+  PacingChatSpelling,
   BaileysStoredMessage,
   ChatState,
   StatusUpdate,
@@ -72,7 +76,7 @@ describe('A session being deleted', () => {
   let service: SessionService;
   let lifecycle: SessionEngineLifecycle;
   let ownership: SessionOwnershipService;
-  let engineFactory: { create: jest.Mock; purgeSessionData: jest.Mock };
+  let engineFactory: { create: jest.Mock; purgeSessionData: jest.Mock; hasAuthCredentials: jest.Mock };
   let sessionId: string;
   let reachedBatch: ReturnType<typeof deferred>;
   let finishBatch: ReturnType<typeof deferred>;
@@ -87,6 +91,7 @@ describe('A session being deleted', () => {
     engineFactory = {
       create: jest.fn().mockImplementation(makeEngine),
       purgeSessionData: jest.fn().mockResolvedValue(undefined),
+      hasAuthCredentials: jest.fn().mockReturnValue(true),
     };
     const values: Record<string, unknown> = {
       'session.nodeId': 'node-a',

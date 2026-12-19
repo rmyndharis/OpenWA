@@ -62,8 +62,8 @@ describe('StorageService S3 key prefix', () => {
     delete process.env.S3_KEY_PREFIX;
   });
 
-  afterEach(() => {
-    svc?.onModuleDestroy();
+  afterEach(async () => {
+    await svc?.onModuleDestroy();
     svc = undefined;
     delete process.env.S3_KEY_PREFIX;
     fs.rmSync(tmpRoot, { recursive: true, force: true });

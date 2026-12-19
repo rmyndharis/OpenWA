@@ -1,4 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
+import { dropIndexIfExists, dropTableIfExists } from '../pg-schema-ddl';
 
 /**
  * Creates `send_idempotency_keys`, the claims behind the opt-in `Idempotency-Key` header on the send
@@ -41,8 +42,8 @@ export class AddSendIdempotencyKeys1787100000000 implements MigrationInterface {
   public async down(queryRunner: QueryRunner): Promise<void> {
     // IF EXISTS so revert is idempotent on a synchronize-bootstrapped DB, where up() took the
     // hasTable early return and the named indexes were never created.
-    await queryRunner.query(`DROP INDEX IF EXISTS "IDX_send_idempotency_keys_expiresAt"`);
-    await queryRunner.query(`DROP INDEX IF EXISTS "UQ_send_idempotency_keys_session_key"`);
-    await queryRunner.query(`DROP TABLE IF EXISTS "send_idempotency_keys"`);
+    await dropIndexIfExists(queryRunner, 'IDX_send_idempotency_keys_expiresAt');
+    await dropIndexIfExists(queryRunner, 'UQ_send_idempotency_keys_session_key');
+    await dropTableIfExists(queryRunner, 'send_idempotency_keys');
   }
 }

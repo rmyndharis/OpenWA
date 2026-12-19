@@ -1,32 +1,16 @@
 name: Sync Upstream
 
-# Keeps this fork in step with rmyndharis/OpenWA. The scheduled job compares the fork's main with
-# upstream main and, when upstream is ahead, merges it into a `sync/upstream` branch and opens (or
-# updates) a pull request. Scheduled runs request auto-merge, so main catches up after the repository's
-# required checks pass. The branch lives in the fork, so the repository's own CI runs on the PR exactly
-# as it would for any other change — and unlike a cross-fork PR, it needs no maintainer approval to run.
-#
-# The merge is always a real merge commit, never a squash or rebase: that keeps upstream's history
-# verbatim in the fork, which is what makes the next sync a plain fast-forward instead of a
-# recurring conflict.
-#
-# One-time setup, required before the first scheduled run:
-#   Settings -> Actions -> General -> Enable GitHub Actions for this repository. Actions are off by
-#   default on a fork, and a disabled workflow never fires its schedule. Settings -> Actions ->
-#   General -> Workflow permissions must also allow the default token to write.
-# The upstream repository is public, so reading it needs no secret; the sync uses the UPSTREAM_SYNC_TOKEN repository secret (a fine-grained PAT with Contents,
-# Workflows, and Pull requests read/write) to push upstream workflow file changes.
-
+# Enable Actions on the fork. UPSTREAM_SYNC_TOKEN needs Contents, Workflows and
+# Pull requests read/write on this fork only. See .github/upstream-sync.md.
 on:
   schedule:
-    - cron: '17 3 * * *'
+    - cron: '17 */6 * * *'
   workflow_dispatch:
     inputs:
       automerge:
-        description: Enable auto-merge on a manually triggered sync PR
+        description: Request auto-merge (requires protected main with required checks)
         type: boolean
-        required: false
-        default: true
+        default: false
 
 permissions:
   contents: read
@@ -38,18 +22,12 @@ concurrency:
 env:
   UPSTREAM_REPO: rmyndharis/OpenWA
   SYNC_BRANCH: sync/upstream
-  # The previous sync PR was squash-merged. Its sync branch had this upstream parent, but the
-  # squash commit on main did not retain that parent. The first repaired sync records it again.
-  UPSTREAM_REPAIR_BASE: e9656853d0706eede3aae3fa73315d2a9e5dcc73
 
 jobs:
   sync:
     name: Sync from upstream
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    permissions:
-      contents: write
-      pull-requests: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -57,153 +35,62 @@ jobs:
           ref: main
           token: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
 
-      - name: Merge upstream main into the sync branch
+      - name: Prepare a clean merge without overwriting pending work
         id: merge
+        shell: bash
         run: |
-          git remote add upstream "https://github.com/${UPSTREAM_REPO}.git"
-          git fetch --no-tags upstream main
+          git fetch --no-tags "https://github.com/${UPSTREAM_REPO}.git" refs/heads/main
+          tip=$(git rev-parse FETCH_HEAD)
+          behind=$(git rev-list --count "HEAD..$tip")
+          echo "Fork main is $behind commits behind $UPSTREAM_REPO at $tip." >> "$GITHUB_STEP_SUMMARY"
+          if [ "$behind" -eq 0 ]; then exit 0; fi
 
-          behind=$(git rev-list --count "HEAD..upstream/main")
-          if [ "$behind" -eq 0 ]; then
-            echo "main already contains upstream/main — nothing to sync."
-            echo "synced=false" >> "$GITHUB_OUTPUT"
+          pending="refs/remotes/origin/$SYNC_BRANCH"
+          if git show-ref --verify --quiet "$pending" && ! git merge-base --is-ancestor "$pending" HEAD; then
+            echo 'pending=true' >> "$GITHUB_OUTPUT"
+            echo "Pending $SYNC_BRANCH preserved. Merge its PR first or review the branch before deleting it." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
 
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-
-          git checkout -B "$SYNC_BRANCH"
-
-          # Reuse conflict resolutions recorded by Git. This is intentionally enabled before the
-          # merge so recurring upstream conflicts can be resolved automatically on later syncs.
-          git config rerere.enabled true
-          git config rerere.autoupdate true
-
-          # Repair the ancestry lost when the previous sync PR was squash-merged. This is a one-time
-          # ours merge: it changes no files, but makes the next merge compare against the upstream
-          # commit already represented by the current tree instead of replaying its entire history.
-          if ! git merge-base --is-ancestor "$UPSTREAM_REPAIR_BASE" HEAD; then
-            if ! git merge-base --is-ancestor "$UPSTREAM_REPAIR_BASE" upstream/main; then
-              echo "::error::Upstream repair base is not an ancestor of upstream/main."
-              exit 1
-            fi
-            git merge --no-ff --no-commit -s ours "$UPSTREAM_REPAIR_BASE"
-            git commit -m 'chore(sync): restore upstream ancestry'
-            behind=$(git rev-list --count "HEAD..upstream/main")
+          if ! git merge --no-ff --no-edit "$tip"; then
+            {
+              echo 'Merge failed. See .github/upstream-sync.md for recovery. Unresolved paths:'
+              git diff --name-only --diff-filter=U | sed 's/^/    /'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
           fi
-
-          # Keep fork-owned conflict hunks during the recovery while still taking every
-          # non-conflicting upstream change, then create a real merge commit.
-          if ! git merge --no-ff --no-commit --no-edit -X ours upstream/main; then
-            echo "::warning::Merge has conflicts; trying safe automatic resolution rules."
-
-            # package-lock.json is generated data. Regenerate it from the merged package.json
-            # instead of choosing either side wholesale.
-            if git diff --name-only --diff-filter=U | grep -qx 'package-lock.json'; then
-              git checkout --ours package-lock.json
-              npm install --package-lock-only --ignore-scripts --no-audit --no-fund
-              git add package-lock.json
-            fi
-
-            # Let rerere apply any resolution Git has learned previously.
-            git rerere || true
-
-            # Merge the append-only migration index without discarding upstream entries.
-            if git diff --name-only --diff-filter=U | grep -qx 'docs/05-database-design.md'; then
-              git checkout --theirs docs/05-database-design.md
-              python3 - <<'PY'
-          from pathlib import Path
-          import re
-          path = Path("docs/05-database-design.md")
-          content = path.read_text()
-          entry = "1790770000000-AddMediaTemplateFields.ts"
-          if entry not in content:
-              lines = content.splitlines(keepends=True)
-              candidates = [i for i, line in enumerate(lines) if re.match(r"^[├└]── \d{13}-[^\n]+\.ts", line)]
-              if not candidates:
-                  raise SystemExit("Migration index not found; manual resolution required")
-              insertion = next((i for i in candidates if int(re.search(r"\d{13}", lines[i]).group()) > 1790770000000), candidates[-1] + 1)
-              if insertion == candidates[-1] + 1:
-                  last = candidates[-1]
-                  lines[last] = lines[last].replace("└── ", "├── ", 1)
-                  prefix = "└── "
-              else:
-                  prefix = "├── "
-              lines.insert(insertion, prefix + entry + "   # adds template media fields\n")
-              path.write_text("".join(lines))
-          PY
-              git add docs/05-database-design.md
-            fi
-
-            unresolved="$(git diff --name-only --diff-filter=U)"
-            if [ -n "$unresolved" ]; then
-              echo "::error::Unsafe conflicts remain after automatic resolution:"
-              echo "$unresolved"
-              git status --short
-              git merge --abort || true
-              exit 1
-            fi
-
-          fi
-
-          # Lockfiles are generated data. Rebuild each JavaScript lockfile whenever its manifest or
-          # lockfile changed in the merge, including changes that were resolved without conflicts.
-          for package_dir in . dashboard sdk/javascript; do
-            if [ "$package_dir" = '.' ]; then
-              manifest='package.json'
-              lockfile='package-lock.json'
-            else
-              manifest="$package_dir/package.json"
-              lockfile="$package_dir/package-lock.json"
-            fi
-
-            if git diff --quiet HEAD -- "$manifest" "$lockfile"; then
-              continue
-            fi
-
-            (cd "$package_dir" && npm install --package-lock-only --ignore-scripts --no-audit --no-fund)
-            git add "$lockfile"
-          done
-
-          git commit --no-edit
-
-          # Force-push: the branch exists only to carry this PR, and upstream is the sole writer of
-          # its content, so a stale previous sync is always safe to replace.
-          git push --force-with-lease origin "$SYNC_BRANCH"
-
-          echo "Merged $behind upstream commit(s) into ${SYNC_BRANCH}."
-          echo "synced=true" >> "$GITHUB_OUTPUT"
+          git push origin "HEAD:refs/heads/$SYNC_BRANCH"
+          echo "head=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "behind=$behind" >> "$GITHUB_OUTPUT"
 
-      - name: Open or update the sync pull request
-        if: steps.merge.outputs.synced == 'true'
+      - name: Flag a pending branch with no open PR
+        if: steps.merge.outputs.pending == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
+        run: |
+          url=$(gh pr list --repo "$GITHUB_REPOSITORY" --base main --head "$SYNC_BRANCH" --state open --json url --jq '.[0].url // empty')
+          if [ -z "$url" ]; then
+            echo '::error::Review sync/upstream and open a PR to main or remove the stale branch.'
+            exit 1
+          fi
+          echo "Waiting for $url" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Open sync PR for CI and review
+        if: steps.merge.outputs.head != ''
         env:
           GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
           BEHIND: ${{ steps.merge.outputs.behind }}
         run: |
-          # A closed PR can keep the branch name from being reusable by this check. Only an open
-          # PR means the branch is already represented in the pull-request queue.
-          pr_state="$(gh pr view "$SYNC_BRANCH" --repo "$GITHUB_REPOSITORY" --json state --jq .state 2>/dev/null || true)"
-          if [ "$pr_state" = 'OPEN' ]; then
-            echo "Sync PR is already open — the force-push above moved it onto the latest upstream."
-            exit 0
-          fi
-
           gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$SYNC_BRANCH" \
-            --title "chore(sync): merge upstream main (${BEHIND} commit(s))" \
-            --body "$(cat <<EOF
-          Automated sync of \`${UPSTREAM_REPO}@main\` into the fork.
+            --title "chore(sync): merge $BEHIND upstream commits" \
+            --body "Sync from $UPSTREAM_REPO. Review changes and CI, then use Create a merge commit to preserve upstream ancestry."
 
-          - ${BEHIND} upstream commit(s) merged
-          - Merged with a merge commit, so upstream history is preserved verbatim and the next sync is a fast-forward
-
-          Merge with **Create a merge commit** to keep that guarantee. Squash or rebase would rewrite upstream's commits and make the following syncs conflict-prone.
-          EOF
-          )"
-
-      - name: Auto-merge the sync pull request
-        if: (github.event_name == 'schedule' || inputs.automerge) && steps.merge.outputs.synced == 'true'
+      - name: Request auto-merge for this new PR only
+        if: steps.merge.outputs.head != '' && (inputs.automerge || (github.event_name == 'schedule' && vars.UPSTREAM_AUTO_MERGE == 'true'))
         env:
           GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
-        run: gh pr merge "$SYNC_BRANCH" --repo "$GITHUB_REPOSITORY" --merge --auto --delete-branch
+          EXPECTED_HEAD: ${{ steps.merge.outputs.head }}
+        run: |
+          gh pr merge "$SYNC_BRANCH" --repo "$GITHUB_REPOSITORY" --merge --auto --match-head-commit "$EXPECTED_HEAD"

@@ -15,6 +15,7 @@ import { assertReadableImage, resolveMediaBuffer } from './baileys-messaging';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
 import { EngineThrottledError } from '../../common/errors/engine-throttled.error';
+import { markNothingSent } from '../../common/errors/engine-not-sent.error';
 import { InvalidInviteCodeError } from '../../common/errors/invalid-invite-code.error';
 import { type createLogger } from '../../common/services/logger.service';
 import { BAILEYS_QUERY_BUDGET_MS, confirmedWrite, withQueryDeadline } from './baileys-query-deadline';
@@ -45,13 +46,13 @@ export interface BaileysGroupsHost {
  * WA error code of a SERVER-refused Baileys query, or undefined for a transport/local failure.
  *
  * A numeric `data` is the whole discriminator, and it is sufficient: `query()` runs
- * `assertNodeErrorFree(result)` before it returns (Socket/socket.js:133-135), and that throws
- * `new Boom(text, { data: +errNode.attrs.code })` (WABinary/generic-utils.js:57). So every refusal
+ * `assertNodeErrorFree(result)` before it returns (Socket/socket.js), and that throws
+ * `new Boom(text, { data: +errNode.attrs.code })` (WABinary/generic-utils.js). So every refusal
  * that can reach a caller through `query()` already carries its WA code as a number.
  *
  * There used to be a second branch reading `output.statusCode` whenever `data !== undefined`,
  * meant for `extractGroupMetadata`'s error-node throw (Socket/groups.js). It did the opposite of
- * its purpose: Boom's constructor destructures `data = null` (@hapi/boom lib/index.js:77), so NO
+ * its purpose: Boom's constructor destructures `data = null` (@hapi/boom lib/index.js), so NO
  * Boom ever has `data === undefined` and the guard was always true. Every transport Boom therefore
  * matched — `Boom('Connection Closed', { statusCode: 428 })` returned 428, inside the 4xx window,
  * so a dead socket was reported as `403 admin rights or permissions may be missing`. The branch was
@@ -222,7 +223,7 @@ export class BaileysGroups {
     this.host.ensureReady();
     try {
       const metadata = await withQueryDeadline(
-        this.sock().groupMetadata(groupId),
+        this.sock().groupMetadata(this.host.toEngineJid(groupId)),
         this.queryBudgetMs,
         'WhatsApp did not answer the group metadata query in time',
       );
@@ -259,15 +260,26 @@ export class BaileysGroups {
    * does WA code 408: a server timeout does not say whether the group was created.
    */
   async createGroup(name: string, participants: string[]): Promise<Group> {
-    this.host.ensureReady();
+    let sock: WASocket;
+    let engineParticipants: string[];
+    try {
+      this.host.ensureReady();
+      sock = this.sock();
+      engineParticipants = this.toEngineParticipants(participants);
+    } catch (error) {
+      throw markNothingSent(error);
+    }
     const metadata = await mapServerRefusal(
       'Creating the group',
-      () => this.sock().groupCreate(name, this.toEngineParticipants(participants)),
+      () => sock.groupCreate(name, engineParticipants),
       error => {
         const code = refusedStatusCode(error);
         return code === 408 ? undefined : code;
       },
-    );
+    ).catch((error: unknown) => {
+      // A server 4xx IQ refusal (excluding 408 timeout) created no group, matching GroupService.contactedNobody.
+      throw error instanceof EngineRefusedError ? markNothingSent(error) : error;
+    });
     return mapBaileysGroup(metadata, this.host.normalizedSelfJid(), jid => this.host.toNeutralJid(jid));
   }
 
@@ -289,7 +301,7 @@ export class BaileysGroups {
 
   /**
    * Baileys `groupParticipantsUpdate` resolves a per-participant `[{status, jid}]` array where
-   * `status` is the server's error attr or '200' (Socket/groups.js:153-155) — discarding it turned
+   * `status` is the server's error attr or '200' (Socket/groups.js) — discarding it turned
    * every not-admin/not-registered/already-member refusal into a reported success. Map the entries
    * verbatim; THROW only when the operation failed for every requested participant (a refusal of
    * the operation itself → HTTP 403) or the server returned no outcome at all.
@@ -364,8 +376,8 @@ export class BaileysGroups {
    * getGroups regardless of role — so the refusal lands on ids the caller has just been handed.
    * Both failure shapes are surfaced rather than flattened into a code: a refusal rejects with a
    * Boom carrying the WA code (403, like every other admin-gated group operation), while an
-   * unanswered query resolves undefined, which coalescing to '' turned into the meaningless link
-   * "https://chat.whatsapp.com/" behind a 200.
+   * answer that carries no code resolves undefined, which coalescing to '' turned into the
+   * meaningless link "https://chat.whatsapp.com/" behind a 200.
    */
   async getGroupInviteCode(groupId: string): Promise<string> {
     this.host.ensureReady();
@@ -451,9 +463,7 @@ export class BaileysGroups {
     // Both map to a 400. A transport failure (dropped socket, timeout) is NOT a refused invite:
     // folding it into the 400 makes a dead connection look like a bad code, so it propagates.
     //
-    // That guarantee needs the deadline to hold at all. An UNANSWERED query also resolves undefined
-    // — it never reaches the catch — so without a clock of our own it lands on the same `if (!jid)`
-    // as a genuinely bad code and answers 400, which is precisely what the paragraph above forbids.
+    // An unanswered join gets its 503 from the deadline, well before Baileys gives up on it at 60 s.
     let jid: string | undefined;
     try {
       jid = await withQueryDeadline(
@@ -616,7 +626,7 @@ export class BaileysGroups {
 
   /**
    * `groupRequestParticipantsUpdate` resolves the same per-jid `[{status, jid}]` shape as the
-   * participant writes (status is the server's error attr or '200', Socket/groups.js:116-139), and
+   * participant writes (status is the server's error attr or '200', Socket/groups.js), and
    * the same guards apply — but only when the caller NAMED requesters. Baileys has no act-on-all
    * form, so an omitted list enumerates the pending queue first; an empty queue is a legitimate
    * no-op that resolves [], not a refusal.

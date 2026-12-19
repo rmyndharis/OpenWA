@@ -69,12 +69,14 @@ export function parseMessageBody(input: string): MessageNode[] {
   // The next triple backtick is searched for again only once the cursor has passed it: looking from
   // the cursor on every turn scans the whole remainder each time when none follows.
   let tripleStart = input.indexOf('```');
+  // Where the next code marker is looked for: past an empty pair, which stays in the text around it.
+  let scan = 0;
   while (cursor < input.length) {
     // Look for next ``` first (longer marker wins).
-    if (tripleStart !== -1 && tripleStart < cursor) tripleStart = input.indexOf('```', cursor);
+    if (tripleStart !== -1 && tripleStart < scan) tripleStart = input.indexOf('```', scan);
     // A single backtick only wins when it comes before the triple, so the search stops there: running
     // on to the end of the body at every turn is quadratic in a message made of code blocks.
-    const singleStart = findSingleBacktick(input, cursor, tripleStart === -1 ? input.length : tripleStart);
+    const singleStart = findSingleBacktick(input, scan, tripleStart === -1 ? input.length : tripleStart);
 
     let nextCode: 'triple' | 'single' | null = null;
     let nextIdx = Infinity;
@@ -99,10 +101,14 @@ export function parseMessageBody(input: string): MessageNode[] {
         flushText(input.length);
         break;
       }
+      if (closeIdx === nextIdx + 3) {
+        scan = closeIdx + 3;
+        continue;
+      }
       flushText(nextIdx);
       const value = input.slice(nextIdx + 3, closeIdx);
       nodes.push({ type: 'codeblock', value });
-      cursor = closeIdx + 3;
+      cursor = scan = closeIdx + 3;
       continue;
     }
 
@@ -112,10 +118,14 @@ export function parseMessageBody(input: string): MessageNode[] {
       flushText(input.length);
       break;
     }
+    if (closeIdx === nextIdx + 1) {
+      scan = closeIdx + 1;
+      continue;
+    }
     flushText(nextIdx);
     const value = input.slice(nextIdx + 1, closeIdx);
     nodes.push({ type: 'code', value });
-    cursor = closeIdx + 1;
+    cursor = scan = closeIdx + 1;
   }
 
   return nodes;
@@ -212,7 +222,8 @@ function parseFormatting(input: string, depth = 0): MessageNode[] {
  * on the outside and a non-whitespace char immediately inside, paired with the first closing
  * marker satisfying the same boundary rules. Returns the text before the span, the format, the
  * inner content, and the unconsumed remainder — or null when the segment holds no valid span
- * (unbalanced or boundary-violating markers stay literal).
+ * (unbalanced or boundary-violating markers stay literal, as does a doubled marker that would
+ * close at once into an empty span).
  *
  * `exhausted` holds the markers an earlier opener already scanned to the end without a closer. A
  * closer's validity depends only on its neighbours, so a later opener of the same marker would see
@@ -240,6 +251,8 @@ function splitFirstFormat(
     // Char immediately inside (right after the opener) must NOT be whitespace.
     const inside = input[i + 1];
     if (!inside || /\s/.test(inside)) continue;
+    // A doubled marker that could close at once would form an empty span: keep it literal.
+    if (inside === ch && (i + 2 === input.length || BOUNDARY_CHAR.test(input[i + 2]))) continue;
 
     // Find the matching closing marker.
     for (let j = i + 1; j < input.length; j++) {

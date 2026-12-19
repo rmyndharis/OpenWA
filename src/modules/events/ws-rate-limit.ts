@@ -27,7 +27,7 @@
  * distinct-key (or spoofed-IP) flood cannot grow process memory without limit.
  */
 
-import { positiveIntOrDefault } from '../../common/utils/env-int';
+import { resolvePositiveIntEnv } from '../../common/utils/env-int';
 
 const DEFAULT_FRAME_PER_SECOND = 60;
 const DEFAULT_FRAME_BURST = 120;
@@ -46,16 +46,16 @@ export interface WsRateLimitConfig {
 
 /**
  * Read the WebSocket rate-limit configuration from the environment.
- * Falls back to the default for any missing, blank, non-positive, or non-numeric value
- * (same rule as the MCP limiters).
+ * Requires plain positive safe decimal integers (matching `env.validation.ts`); unset, blank,
+ * non-positive, fractional, non-decimal, or unsafe-integer values fall back to the defaults.
  */
 export function readWsRateLimitConfig(env: NodeJS.ProcessEnv = process.env): WsRateLimitConfig {
   return {
-    framePerSecond: positiveIntOrDefault(env['WS_RATE_LIMIT_FRAME_PER_SECOND'], DEFAULT_FRAME_PER_SECOND),
-    frameBurst: positiveIntOrDefault(env['WS_RATE_LIMIT_FRAME_BURST'], DEFAULT_FRAME_BURST),
-    handshakeMax: positiveIntOrDefault(env['WS_RATE_LIMIT_HANDSHAKE_MAX'], DEFAULT_HANDSHAKE_MAX),
-    handshakeWindowMs: positiveIntOrDefault(env['WS_RATE_LIMIT_HANDSHAKE_WINDOW_MS'], DEFAULT_HANDSHAKE_WINDOW_MS),
-    maxSocketsPerKey: positiveIntOrDefault(env['WS_MAX_SOCKETS_PER_KEY'], DEFAULT_MAX_SOCKETS_PER_KEY),
+    framePerSecond: resolvePositiveIntEnv(env['WS_RATE_LIMIT_FRAME_PER_SECOND'], DEFAULT_FRAME_PER_SECOND),
+    frameBurst: resolvePositiveIntEnv(env['WS_RATE_LIMIT_FRAME_BURST'], DEFAULT_FRAME_BURST),
+    handshakeMax: resolvePositiveIntEnv(env['WS_RATE_LIMIT_HANDSHAKE_MAX'], DEFAULT_HANDSHAKE_MAX),
+    handshakeWindowMs: resolvePositiveIntEnv(env['WS_RATE_LIMIT_HANDSHAKE_WINDOW_MS'], DEFAULT_HANDSHAKE_WINDOW_MS),
+    maxSocketsPerKey: resolvePositiveIntEnv(env['WS_MAX_SOCKETS_PER_KEY'], DEFAULT_MAX_SOCKETS_PER_KEY),
   };
 }
 

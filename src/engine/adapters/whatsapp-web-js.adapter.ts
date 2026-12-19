@@ -35,11 +35,13 @@ import {
   CustomLinkPreview,
   GroupJoinInfo,
 } from '../interfaces/whatsapp-engine.interface';
+import { BadRequestException } from '@nestjs/common';
 import { EngineNotSupportedError } from '../../common/errors/engine-not-supported.error';
-import { isChannelJid } from '../identity/wa-id';
+import { isChannelJid, sendChatId, toParticipantWid, whatsappWebBuildsWid } from '../identity/wa-id';
 import { LidMappingStore } from '../identity/lid-mapping-store.service';
 import { createLogger } from '../../common/services/logger.service';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
+import { EnginePageReloadingError } from '../../common/errors/engine-page-reloading.error';
 import { ChannelMediaNotSupportedError } from '../../common/errors/channel-media-not-supported.error';
 import { markNothingSent } from '../../common/errors/engine-not-sent.error';
 import { WwebjsGroups } from './wwebjs-groups';
@@ -50,6 +52,7 @@ import {
   declaredMediaSize,
   declaredOnlyMedia,
   downloadCappedMedia,
+  isPageMediaDownloadTimeout,
   type PageMediaDownload,
 } from './wwebjs-messaging';
 import { WwebjsContacts } from './wwebjs-contacts';
@@ -60,8 +63,9 @@ import { WwebjsStatus } from './wwebjs-status';
 import { WwebjsChats } from './wwebjs-chats';
 import { WwebjsCatalog } from './wwebjs-catalog';
 import { registerWwebjsGroupEvents } from './wwebjs-group-events';
+import { registerWwebjsChatEvents } from './wwebjs-chat-events';
 import { WwebjsOnboardingWatcher } from './wwebjs-onboarding';
-import { PAGE_RELOADING_MESSAGE, WwebjsLifecycle } from './wwebjs-lifecycle';
+import { WwebjsLifecycle } from './wwebjs-lifecycle';
 import { WwebjsReadyReconcile } from './wwebjs-reconcile';
 import { WwebjsStuckAuth } from './wwebjs-stuck-auth';
 import { WwebjsCalls } from './wwebjs-calls';
@@ -76,6 +80,7 @@ import {
 } from './inbound-media-cap';
 import { ConcurrencyLimiter } from '../../common/utils/concurrency-limiter';
 import { readWid } from '../types/whatsapp-web-js.types';
+import { incrementInboundMediaDownload, type InboundMediaDownloadOutcome } from './wwebjs-inbound-media-metrics';
 
 export interface WhatsAppWebJsConfig {
   sessionId: string;
@@ -97,6 +102,51 @@ export interface WhatsAppWebJsConfig {
   lidMappingStore?: LidMappingStore;
 }
 
+/**
+ * `id` as WhatsApp Web is handed it: trimmed and in lower case, the way the gateway reads an id everywhere else. The
+ * page builds a wid from every id and throws on one its validator refuses, inside a minified bundle, so the throw
+ * reached the caller as a 500 naming only a minified error, and on a send it counted toward the send breaker. Such an
+ * id is refused here, before anything reaches WhatsApp.
+ */
+function pageId(id: string): string {
+  const handed = id.trim().toLowerCase();
+  if (!whatsappWebBuildsWid(handed)) throw unbuildableId(id, handed);
+  return handed;
+}
+
+/**
+ * {@link pageId} for the chat a send, or an action on a chat or one of its messages, addresses, in the form a send files
+ * it ({@link sendChatId}): an id such as `<n>:abc@c.us`, `<n>.0.0@c.us` or a hosted one without its `:99` reaches the
+ * chat it names, as on Baileys, so an action on a message takes the id its send was addressed with. Group, channel and
+ * contact routes keep {@link pageId}.
+ */
+function chatPageId(id: string): string {
+  const handed = sendChatId(id);
+  if (!whatsappWebBuildsWid(handed)) throw unbuildableId(id, handed);
+  return handed;
+}
+
+/**
+ * {@link pageId} for the people of a list (mentions, participants), in the form the delegates hand them on. A list or
+ * an entry that is no string is the delegates' to hand on untouched.
+ */
+function checkPageIds(ids: unknown): void {
+  if (!Array.isArray(ids)) return;
+  for (const id of ids as unknown[]) {
+    if (typeof id !== 'string') continue;
+    const handed = toParticipantWid(id);
+    if (!whatsappWebBuildsWid(handed)) throw unbuildableId(id, handed);
+  }
+}
+
+/** The refusal of `id`, which names the phone id form only when `handed`, the id as the page gets it, is a phone id. */
+function unbuildableId(id: string, handed: string): BadRequestException {
+  const at = handed.lastIndexOf('@');
+  const phone = at >= 0 && ['c.us', 's.whatsapp.net'].includes(handed.slice(at + 1).toLowerCase());
+  const hint = phone ? ': a phone id is the number with its country code in digits, as in 628123456789@c.us' : '';
+  return markNothingSent(new BadRequestException(`${id} is not an id WhatsApp accepts${hint}`));
+}
+
 // WhatsApp Web version resolution (the #488 auto-resolve) lives in a dependency-free module so infra
 // status can import it without loading whatsapp-web.js (engine lazy-loading). The lifecycle delegate
 // imports resolveWebVersionPin for use in initialize().
@@ -114,6 +164,7 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
   // waiting download, and only the download runs inside the limiter: each message awaits its own
   // capInboundMediaFor, so a parked one delays itself and a text message never enters the gate.
   private readonly inboundLimiter = new ConcurrencyLimiter(inboundMediaConcurrency());
+  private readonly warnedMediaFailureBuilds = new Set<string>();
 
   private callbacks: EngineEventCallbacks = {};
   private readonly host: WwebjsEngineHost;
@@ -188,11 +239,13 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
       isPageTransportError: error => this.isPageTransportError(error),
       reportIfPageTransportError: (error, context) => this.reportIfPageTransportError(error, context),
       reportOnceGone: (error, context) => this.lifecycle.reportOnceGone(error, context),
+      navigationCount: () => this.lifecycle.stampedNavigations(),
       ensureNotChannelRecipient: chatId => this.ensureNotChannelRecipient(chatId),
       // The raw answer, `@lid` included: the send resolver addresses a migrated contact by it, while the
       // public getNumberId reports the neutral phone id.
       getNumberId: number => this.contacts.lookupNumberId(number),
-      capInboundMediaFor: (msg, maxBytesOverride, ticket) => this.capInboundMediaFor(msg, maxBytesOverride, ticket),
+      capInboundMediaFor: (msg, maxBytesOverride, ticket, endsRead) =>
+        this.capInboundMediaFor(msg, maxBytesOverride, ticket, endsRead),
       config: this.config,
       getCallbacks: () => this.callbacks,
     };
@@ -216,6 +269,8 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
       setStatus: status => this.lifecycle.setStatus(status),
       getCallbacks: () => this.callbacks,
       markReadyFromClientInfo: () => this.lifecycle.markReadyFromClientInfo(),
+      stampedNavigations: () => this.lifecycle.stampedNavigations(),
+      closeRecoveredEpisode: navigationsBefore => this.lifecycle.closeRecoveredEpisode(navigationsBefore),
       wasFreshPairing: () => this.lifecycle.qrShown,
       recoverFromStuckAuth: () => this.recoverFromStuckAuth(),
     });
@@ -225,6 +280,10 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
       getClient: () => this.client,
       setClient: client => (this.lifecycle.client = client),
       setStatus: status => this.lifecycle.setStatus(status),
+      isTearingDown: () => this.tearingDown,
+      isDisconnectReported: () => this.disconnectReported,
+      markCredentialTeardownStarted: () => this.lifecycle.markCredentialTeardownStarted(),
+      clearTimersAndTransientState: () => this.lifecycle.clearTimersAndTransientState(),
       getCallbacks: () => this.callbacks,
     });
     this.calls = new WwebjsCalls({
@@ -257,18 +316,23 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
   }
 
   /**
-   * Download inbound media safely. The page decrypts the whole file before anything can measure it, so
-   * (1) pre-gate on the sender-declared size and skip the download entirely when it exceeds the cap,
-   * (2) let the page drop a decrypted payload over the cap before encoding it (downloadMediaInPage),
-   * and (3) run the download through the concurrency limiter for backpressure. Resolves an envelope
-   * whenever it has one to build: the payload, or the declared-only marker when no blob is available.
-   * With a ticket (PostgreSQL), the download waits for a slot of the session's room first, and that
-   * slot is held until the page download settles, since it cannot be aborted.
+   * Download inbound media safely: (1) pre-gate on the sender-declared size and skip the download
+   * entirely when it exceeds the cap, (2) let downloadMediaInPage fetch directly first under the
+   * size cap and deadline, falling back to WhatsApp Web's own resolve step only after a failed
+   * fetch for unresolved media (capped in active page steps) before fetching again, and (3) run
+   * the download through the concurrency limiter for backpressure.
+   * Resolves an envelope whenever it has one to build: the payload, or the declared-only marker when
+   * no blob is available. With a ticket (PostgreSQL), the download waits for a slot of the session's
+   * room first, and that slot is still held until the page download settles in case a WhatsApp Web
+   * build ignores `signal` or a fallback resolve step stalls. A read that walks a page (history,
+   * statuses) passes `endsRead`: a download failure it accepts, a page that died, is thrown for the
+   * read to answer, where live delivery emits the message with the marker.
    */
   private async capInboundMediaFor(
     msg: Message,
     maxBytesOverride?: number,
     ticket?: InboundTicket,
+    endsRead?: (error: unknown) => boolean,
   ): Promise<IncomingMessage['media'] | undefined> {
     if (!isMediaDownloadEnabled()) {
       return declaredOnlyMedia(msg);
@@ -282,6 +346,7 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
     const maxBytes = Math.min(maxBytesOverride ?? Number.POSITIVE_INFINITY, inboundMediaMaxBytes());
     const declared = declaredMediaSize(msg);
     if (declared > maxBytes) {
+      incrementInboundMediaDownload('omitted_cap');
       this.logger.warn('Inbound media declared size exceeds the cap; skipped download', {
         msgId,
         sizeBytes: declared,
@@ -292,18 +357,19 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
     if (ticket) {
       const granted = ticket.reserve();
       if (!(granted === true || (granted !== false && (await granted)))) {
+        incrementInboundMediaDownload('omitted_timeout');
         this.logger.warn('No room for inbound media within the wait; emitting the omitted marker', { msgId });
         return declaredOnlyMedia(msg);
       }
     }
-    // The page download can't be aborted, so freeing the slot the moment the wall-clock deadline fires
-    // would admit a fresh download while the abandoned one is still materialising in heap — letting the
-    // number of in-flight downloads exceed inboundMediaConcurrency(). Instead, HOLD the slot until the real
-    // download settles; the caller still unblocks on the timeout race and emits the message without media.
-    // boundedReady adopts the timeout-bounded race (a Promise resolving a Promise flattens), so awaiting it
-    // unblocks the caller once the task is admitted AND the deadline-or-download settles — yielding the
-    // media or null on timeout.
-    type Download = PageMediaDownload | null | undefined;
+    // The page download aborts on deadline via AbortController, yet freeing the slot before settlement
+    // would still admit a fresh download if a WhatsApp Web build ignores `signal` and keeps materialising
+    // the abandoned buffer in heap, letting in-flight downloads exceed inboundMediaConcurrency(). Keep
+    // the slot held until the page download settles; the caller still unblocks on the timeout race and
+    // emits the message without media. boundedReady adopts the timeout-bounded race (a Promise resolving
+    // a Promise flattens), so awaiting it unblocks the caller once the task is admitted AND the
+    // deadline-or-download settles, yielding the media or null on timeout.
+    type Download = PageMediaDownload | null;
     let resolveBounded: (value: Download | PromiseLike<Download>) => void = () => undefined;
     const boundedReady = new Promise<Download>(resolve => {
       resolveBounded = resolve;
@@ -312,9 +378,33 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
     // read its result, so once admitted it gives the slot straight back instead of pulling a full
     // base64 blob over CDP and holding the slot for it: after a burst, that backlog is what made
     // later messages miss their own deadline. A download that already started is unaffected.
+    const timeoutMs = inboundMediaTimeoutMs();
+    const deadlineAt = Date.now() + timeoutMs;
     let abandoned = false;
+    let timedOut = false;
+    let outcomeRecorded = false;
+    const recordOutcome = (outcome: InboundMediaDownloadOutcome): void => {
+      if (outcomeRecorded) return;
+      outcomeRecorded = true;
+      incrementInboundMediaDownload(outcome);
+    };
     const downloadInSlot = (): Promise<void> => {
       if (abandoned) {
+        resolveBounded(null);
+        return Promise.resolve();
+      }
+      const remainingMs = deadlineAt - Date.now();
+      if (remainingMs <= 0) {
+        recordOutcome('omitted_timeout');
+        if (!timedOut) {
+          timedOut = true;
+          this.logger.warn(
+            'Inbound media did not arrive within MEDIA_DOWNLOAD_TIMEOUT_MS; emitting message without media',
+            {
+              msgId,
+            },
+          );
+        }
         resolveBounded(null);
         return Promise.resolve();
       }
@@ -322,34 +412,62 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
       // as a rejection, which boundedReady adopts and rethrows past the only exit that builds the marker,
       // leaving every call site to emit with no media field at all. It is the same "no usable media"
       // outcome as the timeout below, so it takes the same null sentinel.
-      const download = downloadCappedMedia(msg, maxBytes)
-        .then(result => {
-          // The page answers null or undefined for media it cannot serve (re-uploading, a failed resolve, a
-          // 404), and the omitted marker alone gives nobody a line to post.
-          if (!result) {
+      const download = downloadCappedMedia(msg, maxBytes, remainingMs)
+        .then((result): Download => {
+          // The page answers an unavailable exit (or undefined if an unserialisable value came back) when
+          // it has no media to hand over, so the warning names the exit instead of leaving a generic marker.
+          if (!result || 'unavailable' in result) {
+            recordOutcome('omitted_error');
             this.logger.warn('Inbound media download returned nothing; emitting the omitted marker', {
               msgId,
-              answer: String(result),
+              fromMe: Boolean(msg.fromMe),
+              exit: result ? result.unavailable : 'no_answer',
+              ...(result?.stageAtEntry !== undefined ? { stageAtEntry: result.stageAtEntry } : {}),
+              ...(result?.stageAfterResolve !== undefined ? { stageAfterResolve: result.stageAfterResolve } : {}),
+              ...(result?.status !== undefined ? { status: result.status } : {}),
+              ...(result?.resolveSkipped !== undefined ? { resolveSkipped: result.resolveSkipped } : {}),
+              ...(result ? { elapsedMs: result.elapsedMs } : {}),
             });
+            return null;
           }
           return result;
         })
         .catch((error: unknown) => {
+          if (endsRead?.(error)) throw error;
+          if (isPageMediaDownloadTimeout(error)) {
+            recordOutcome('omitted_timeout');
+            if (!timedOut) {
+              timedOut = true;
+              this.logger.warn(
+                'Inbound media download timed out (MEDIA_DOWNLOAD_TIMEOUT_MS); emitting message without media',
+                {
+                  msgId,
+                },
+              );
+            }
+            return null;
+          }
+          recordOutcome('omitted_error');
           this.logger.warn('Inbound media download failed; emitting the omitted marker', {
             msgId,
             error: String(error),
           });
+          this.warnOncePerBuildMediaFailure(error, msgId);
           return null;
         });
       resolveBounded(
-        withInboundDownloadTimeout(download, inboundMediaTimeoutMs(), () =>
-          this.logger.warn(
-            'Inbound media download timed out (MEDIA_DOWNLOAD_TIMEOUT_MS); emitting message without media',
-            {
-              msgId,
-            },
-          ),
-        ),
+        withInboundDownloadTimeout(download, remainingMs, () => {
+          recordOutcome('omitted_timeout');
+          if (!timedOut) {
+            timedOut = true;
+            this.logger.warn(
+              'Inbound media download timed out (MEDIA_DOWNLOAD_TIMEOUT_MS); emitting message without media',
+              {
+                msgId,
+              },
+            );
+          }
+        }),
       );
       // Keep the slot occupied until the underlying download truly settles, not the timeout race.
       return download.then(
@@ -362,11 +480,12 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
     const slotHeld = this.inboundLimiter.run(() => runUnderGlobalMediaGate(downloadInSlot));
     // The payload can reach Node after the wait below gave up on it: keep the room until it settles.
     ticket?.holdUntil(slotHeld);
-    // Defensive only, and deliberately kept. `run()` rejects on a full queue (gone — the queue is
+    // Defensive only, and deliberately kept. `run()` rejects on a full queue (gone, since the queue is
     // unbounded) or on close(), which nothing calls on this limiter; the task itself swallows both
-    // download outcomes. So nothing is expected here — but an unhandled rejection from a
+    // download outcomes. So nothing is expected here, yet an unhandled rejection from a
     // fire-and-forget promise is not an acceptable way to find that out.
     void slotHeld.catch((error: unknown) => {
+      recordOutcome('omitted_error');
       this.logger.warn('Inbound media slot holder rejected unexpectedly; emitting message without media', {
         msgId,
         error: String(error),
@@ -374,22 +493,25 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
       resolveBounded(null);
     });
     // The caller's wait spans the QUEUE as well as the download, and BOTH are unbounded: the queue by
-    // design now, and the wait for a slot because a slot is held until its download really settles —
+    // design now, and the wait for a slot because a slot is held until its download really settles,
     // which a hung page never does. The inner race only starts once this message is admitted, so it
     // cannot cover the waiting. Without a bound here, a burst behind stuck slots parks forever and
-    // those messages are never emitted AT ALL — strictly worse than the media loss this change set
-    // out to fix. The old queue cap provided that degradation by rejecting; this restores it without
-    // shedding at a fixed batch size.
-    const media = await withInboundDownloadTimeout(boundedReady, inboundMediaTimeoutMs(), () => {
+    // those messages are never emitted AT ALL.
+    const media = await withInboundDownloadTimeout(boundedReady, timeoutMs, () => {
       abandoned = true;
-      this.logger.warn(
-        'Inbound media did not arrive within MEDIA_DOWNLOAD_TIMEOUT_MS; emitting message without media',
-        {
-          msgId,
-        },
-      );
+      recordOutcome('omitted_timeout');
+      if (!timedOut) {
+        timedOut = true;
+        this.logger.warn(
+          'Inbound media did not arrive within MEDIA_DOWNLOAD_TIMEOUT_MS; emitting message without media',
+          {
+            msgId,
+          },
+        );
+      }
     });
     if (!media) {
+      recordOutcome('omitted_error');
       return declaredOnlyMedia(msg);
     }
     // An over-cap payload arrives without data, carrying the size the page measured. Anything that did
@@ -402,12 +524,42 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
       maxBytes,
     });
     if (capped.omitted) {
+      recordOutcome('omitted_cap');
       this.logger.warn('Inbound media exceeds MEDIA_DOWNLOAD_MAX_BYTES; dropped payload, kept envelope', {
         msgId,
         sizeBytes: capped.sizeBytes,
       });
+    } else {
+      recordOutcome('ok');
+      if (media.stageAtEntry) {
+        this.logger.debug('Inbound media fetched while WhatsApp Web had not resolved it', {
+          msgId,
+          fromMe: Boolean(msg.fromMe),
+          stageAtEntry: media.stageAtEntry,
+          via: media.via ?? 'first_fetch',
+        });
+      }
     }
     return capped;
+  }
+
+  private warnOncePerBuildMediaFailure(error: unknown, msgId: string | undefined): void {
+    const text = error instanceof Error ? error.message : String(error);
+    const match = /\(WhatsApp Web ([^)]+)\)(?:\r?\n|$)/.exec(text);
+    const rawBuild = match?.[1]?.trim();
+    const build = rawBuild && rawBuild !== 'undefined' ? rawBuild : 'unknown';
+    if (this.warnedMediaFailureBuilds.has(build)) return;
+    this.warnedMediaFailureBuilds.add(build);
+    this.logger.warn(
+      `Inbound media downloads are failing on WhatsApp Web build ${build}; check openwa_inbound_media_downloads_total{outcome="omitted_error"} for rate`,
+      {
+        sessionId: this.config.sessionId,
+        action: 'inbound_media_download_build_failure',
+        build,
+        msgId,
+        error: text,
+      },
+    );
   }
 
   // ----- Lifecycle (./wwebjs-lifecycle and its sibling collaborators) -----
@@ -429,8 +581,8 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
     return this.lifecycle.disconnect();
   }
 
-  async logout(): Promise<void> {
-    return this.lifecycle.logout();
+  async logout(options?: { refusedLink?: boolean }): Promise<void> {
+    return this.lifecycle.logout(options);
   }
 
   async destroy(): Promise<void> {
@@ -482,6 +634,7 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
   private attachDomainEvents(client: Client): void {
     registerWwebjsMessageEvents(client, this.host);
     registerWwebjsGroupEvents(client, this.host);
+    registerWwebjsChatEvents(client, this.host);
     client.on('call', call => this.calls.handleIncomingCall(call));
   }
 
@@ -489,20 +642,20 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
     return this.channels.createChannel(name, description);
   }
 
-  deleteChannel(channelId: string): Promise<void> {
-    return this.channels.deleteChannel(channelId);
+  async deleteChannel(channelId: string): Promise<void> {
+    return this.channels.deleteChannel(pageId(channelId));
   }
 
-  muteChannel(channelId: string, mute: boolean): Promise<void> {
-    return this.channels.muteChannel(channelId, mute);
+  async muteChannel(channelId: string, mute: boolean): Promise<void> {
+    return this.channels.muteChannel(pageId(channelId), mute);
   }
 
-  demoteChannelAdmin(channelId: string, userId: string): Promise<void> {
-    return this.channels.demoteChannelAdmin(channelId, userId);
+  async demoteChannelAdmin(channelId: string, userId: string): Promise<void> {
+    return this.channels.demoteChannelAdmin(pageId(channelId), pageId(userId));
   }
 
-  transferChannelOwnership(channelId: string, newOwnerId: string): Promise<void> {
-    return this.channels.transferChannelOwnership(channelId, newOwnerId);
+  async transferChannelOwnership(channelId: string, newOwnerId: string): Promise<void> {
+    return this.channels.transferChannelOwnership(pageId(channelId), pageId(newOwnerId));
   }
 
   getChatsByLabel(labelId: string): Promise<ChatSummary[]> {
@@ -510,7 +663,7 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
   }
 
   /**
-   * whatsapp-web.js 1.34.7 can read labels and assign them, but cannot create, rename, recolour or
+   * whatsapp-web.js 1.34.8 can read labels and assign them, but cannot create, rename, recolour or
    * delete one — `index.d.ts` exposes getLabels / getLabelById / getChatLabels / getChatsByLabelId /
    * addOrRemoveLabels and nothing that edits the label itself.
    */
@@ -544,37 +697,42 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
     return this.calls.rejectCall(callId);
   }
 
-  sendTextMessage(
+  async sendTextMessage(
     chatId: string,
     text: string,
     mentions?: string[],
     options?: { linkPreview?: boolean; customPreview?: CustomLinkPreview },
   ): Promise<MessageResult> {
-    return this.messaging.sendTextMessage(chatId, text, mentions, options);
+    checkPageIds(mentions);
+    return this.messaging.sendTextMessage(chatPageId(chatId), text, mentions, options);
   }
 
-  sendImageMessage(chatId: string, media: MediaInput): Promise<MessageResult> {
-    return this.messaging.sendImageMessage(chatId, media);
+  async sendImageMessage(chatId: string, media: MediaInput): Promise<MessageResult> {
+    checkPageIds(media.mentions);
+    return this.messaging.sendImageMessage(chatPageId(chatId), media);
   }
 
-  sendVideoMessage(chatId: string, media: MediaInput): Promise<MessageResult> {
-    return this.messaging.sendVideoMessage(chatId, media);
+  async sendVideoMessage(chatId: string, media: MediaInput): Promise<MessageResult> {
+    checkPageIds(media.mentions);
+    return this.messaging.sendVideoMessage(chatPageId(chatId), media);
   }
 
-  sendAudioMessage(chatId: string, media: MediaInput): Promise<MessageResult> {
-    return this.messaging.sendAudioMessage(chatId, media);
+  async sendAudioMessage(chatId: string, media: MediaInput): Promise<MessageResult> {
+    checkPageIds(media.mentions);
+    return this.messaging.sendAudioMessage(chatPageId(chatId), media);
   }
 
-  sendDocumentMessage(chatId: string, media: MediaInput): Promise<MessageResult> {
-    return this.messaging.sendDocumentMessage(chatId, media);
+  async sendDocumentMessage(chatId: string, media: MediaInput): Promise<MessageResult> {
+    checkPageIds(media.mentions);
+    return this.messaging.sendDocumentMessage(chatPageId(chatId), media);
   }
 
   getContacts(): Promise<Contact[]> {
     return this.contacts.getContacts();
   }
 
-  getContactById(contactId: string): Promise<Contact | null> {
-    return this.contacts.getContactById(contactId);
+  async getContactById(contactId: string): Promise<Contact | null> {
+    return this.contacts.getContactById(pageId(contactId));
   }
 
   getNumberId(number: string): Promise<string | null> {
@@ -599,79 +757,86 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
 
   // ============= Phase 3: Extended Messaging =============
 
-  sendLocationMessage(chatId: string, location: LocationInput): Promise<MessageResult> {
-    return this.messaging.sendLocationMessage(chatId, location);
+  async sendLocationMessage(chatId: string, location: LocationInput): Promise<MessageResult> {
+    return this.messaging.sendLocationMessage(chatPageId(chatId), location);
   }
 
-  sendContactMessage(chatId: string, contact: ContactCard): Promise<MessageResult> {
-    return this.messaging.sendContactMessage(chatId, contact);
+  async sendContactMessage(chatId: string, contact: ContactCard): Promise<MessageResult> {
+    return this.messaging.sendContactMessage(chatPageId(chatId), contact);
   }
 
-  sendStickerMessage(chatId: string, media: MediaInput): Promise<MessageResult> {
-    return this.messaging.sendStickerMessage(chatId, media);
+  async sendStickerMessage(chatId: string, media: MediaInput): Promise<MessageResult> {
+    checkPageIds(media.mentions);
+    return this.messaging.sendStickerMessage(chatPageId(chatId), media);
   }
 
-  sendPollMessage(chatId: string, poll: PollInput): Promise<MessageResult> {
-    return this.messaging.sendPollMessage(chatId, poll);
+  async sendPollMessage(chatId: string, poll: PollInput): Promise<MessageResult> {
+    return this.messaging.sendPollMessage(chatPageId(chatId), poll);
   }
 
-  replyToMessage(chatId: string, quotedMsgId: string, text: string, mentions?: string[]): Promise<MessageResult> {
-    return this.messaging.replyToMessage(chatId, quotedMsgId, text, mentions);
+  async replyToMessage(chatId: string, quotedMsgId: string, text: string, mentions?: string[]): Promise<MessageResult> {
+    checkPageIds(mentions);
+    return this.messaging.replyToMessage(chatPageId(chatId), quotedMsgId, text, mentions);
   }
 
-  forwardMessage(fromChatId: string, toChatId: string, messageId: string): Promise<MessageResult> {
-    return this.messaging.forwardMessage(fromChatId, toChatId, messageId);
+  async forwardMessage(fromChatId: string, toChatId: string, messageId: string): Promise<MessageResult> {
+    return this.messaging.forwardMessage(chatPageId(fromChatId), chatPageId(toChatId), messageId);
   }
 
   // ============= Phase 3: Group Management =============
 
-  getGroupInfo(groupId: string): Promise<GroupInfo | null> {
-    return this.groups.getGroupInfo(groupId);
+  async getGroupInfo(groupId: string): Promise<GroupInfo | null> {
+    return this.groups.getGroupInfo(pageId(groupId));
   }
 
-  createGroup(name: string, participants: string[]): Promise<Group> {
+  async createGroup(name: string, participants: string[]): Promise<Group> {
+    checkPageIds(participants);
     return this.groups.createGroup(name, participants);
   }
 
-  addParticipants(groupId: string, participants: string[]): Promise<ParticipantOperationResult[]> {
-    return this.groups.addParticipants(groupId, participants);
+  async addParticipants(groupId: string, participants: string[]): Promise<ParticipantOperationResult[]> {
+    checkPageIds(participants);
+    return this.groups.addParticipants(pageId(groupId), participants);
   }
 
-  removeParticipants(groupId: string, participants: string[]): Promise<ParticipantOperationResult[]> {
-    return this.groups.removeParticipants(groupId, participants);
+  async removeParticipants(groupId: string, participants: string[]): Promise<ParticipantOperationResult[]> {
+    checkPageIds(participants);
+    return this.groups.removeParticipants(pageId(groupId), participants);
   }
 
-  promoteParticipants(groupId: string, participants: string[]): Promise<ParticipantOperationResult[]> {
-    return this.groups.promoteParticipants(groupId, participants);
+  async promoteParticipants(groupId: string, participants: string[]): Promise<ParticipantOperationResult[]> {
+    checkPageIds(participants);
+    return this.groups.promoteParticipants(pageId(groupId), participants);
   }
 
-  demoteParticipants(groupId: string, participants: string[]): Promise<ParticipantOperationResult[]> {
-    return this.groups.demoteParticipants(groupId, participants);
+  async demoteParticipants(groupId: string, participants: string[]): Promise<ParticipantOperationResult[]> {
+    checkPageIds(participants);
+    return this.groups.demoteParticipants(pageId(groupId), participants);
   }
 
-  leaveGroup(groupId: string): Promise<void> {
-    return this.groups.leaveGroup(groupId);
+  async leaveGroup(groupId: string): Promise<void> {
+    return this.groups.leaveGroup(pageId(groupId));
   }
 
-  setGroupSubject(groupId: string, subject: string): Promise<void> {
-    return this.groups.setGroupSubject(groupId, subject);
+  async setGroupSubject(groupId: string, subject: string): Promise<void> {
+    return this.groups.setGroupSubject(pageId(groupId), subject);
   }
 
-  setGroupDescription(groupId: string, description: string): Promise<void> {
-    return this.groups.setGroupDescription(groupId, description);
+  async setGroupDescription(groupId: string, description: string): Promise<void> {
+    return this.groups.setGroupDescription(pageId(groupId), description);
   }
 
   // Reactions (Phase 3)
-  reactToMessage(chatId: string, messageId: string, emoji: string): Promise<void> {
-    return this.messaging.reactToMessage(chatId, messageId, emoji);
+  async reactToMessage(chatId: string, messageId: string, emoji: string): Promise<void> {
+    return this.messaging.reactToMessage(chatPageId(chatId), messageId, emoji);
   }
 
-  getMessageReactions(chatId: string, messageId: string): Promise<MessageReaction[]> {
-    return this.messaging.getMessageReactions(chatId, messageId);
+  async getMessageReactions(chatId: string, messageId: string): Promise<MessageReaction[]> {
+    return this.messaging.getMessageReactions(chatPageId(chatId), messageId);
   }
 
-  getMessageReceipts(chatId: string, messageId: string): Promise<MessageReceipts> {
-    return this.messaging.getMessageReceipts(chatId, messageId);
+  async getMessageReceipts(chatId: string, messageId: string): Promise<MessageReceipts> {
+    return this.messaging.getMessageReceipts(chatPageId(chatId), messageId);
   }
 
   // Labels (Phase 3) - WhatsApp Business only
@@ -683,16 +848,16 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
     return this.labels.getLabelById(labelId);
   }
 
-  getChatLabels(chatId: string): Promise<Label[]> {
-    return this.labels.getChatLabels(chatId);
+  async getChatLabels(chatId: string): Promise<Label[]> {
+    return this.labels.getChatLabels(chatPageId(chatId));
   }
 
-  addLabelToChat(chatId: string, labelId: string): Promise<void> {
-    return this.labels.addLabelToChat(chatId, labelId);
+  async addLabelToChat(chatId: string, labelId: string): Promise<void> {
+    return this.labels.addLabelToChat(chatPageId(chatId), labelId);
   }
 
-  removeLabelFromChat(chatId: string, labelId: string): Promise<void> {
-    return this.labels.removeLabelFromChat(chatId, labelId);
+  async removeLabelFromChat(chatId: string, labelId: string): Promise<void> {
+    return this.labels.removeLabelFromChat(chatPageId(chatId), labelId);
   }
 
   // Channels/Newsletter (Phase 3)
@@ -700,87 +865,98 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
     return this.channels.getSubscribedChannels();
   }
 
-  getChannelById(channelId: string): Promise<Channel | null> {
-    return this.channels.getChannelById(channelId);
+  async getChannelById(channelId: string): Promise<Channel | null> {
+    return this.channels.getChannelById(pageId(channelId));
   }
 
   subscribeToChannel(_inviteCode: string): Promise<Channel> {
     return this.channels.subscribeToChannel(_inviteCode);
   }
 
-  unsubscribeFromChannel(channelId: string): Promise<void> {
-    return this.channels.unsubscribeFromChannel(channelId);
+  async unsubscribeFromChannel(channelId: string): Promise<void> {
+    return this.channels.unsubscribeFromChannel(pageId(channelId));
   }
 
-  getChannelMessages(channelId: string, limit: number = 50): Promise<ChannelMessage[]> {
-    return this.channels.getChannelMessages(channelId, limit);
+  async getChannelMessages(channelId: string, limit: number = 50): Promise<ChannelMessage[]> {
+    return this.channels.getChannelMessages(pageId(channelId), limit);
   }
 
   // ========== Gap Quick Wins Implementation ==========
 
-  getChatHistory(
+  async getChatHistory(
     chatId: string,
     limit: number = 50,
     includeMedia: boolean = false,
     mediaMaxBytes?: number,
     signal?: AbortSignal,
   ): Promise<IncomingMessage[]> {
-    return this.messaging.getChatHistory(chatId, limit, includeMedia, mediaMaxBytes, signal);
+    return this.messaging.getChatHistory(chatPageId(chatId), limit, includeMedia, mediaMaxBytes, signal);
   }
 
-  starMessage(chatId: string, messageId: string, star: boolean): Promise<void> {
-    return this.messaging.starMessage(chatId, messageId, star);
+  async starMessage(chatId: string, messageId: string, star: boolean): Promise<void> {
+    return this.messaging.starMessage(chatPageId(chatId), messageId, star);
   }
 
-  pinMessage(chatId: string, messageId: string, durationSeconds: number): Promise<void> {
-    return this.messaging.pinMessage(chatId, messageId, durationSeconds);
+  async pinMessage(chatId: string, messageId: string, durationSeconds: number): Promise<void> {
+    return this.messaging.pinMessage(chatPageId(chatId), messageId, durationSeconds);
   }
 
-  votePoll(chatId: string, pollMessageId: string, options: string[]): Promise<void> {
-    return this.messaging.votePoll(chatId, pollMessageId, options);
+  async votePoll(chatId: string, pollMessageId: string, options: string[]): Promise<void> {
+    return this.messaging.votePoll(chatPageId(chatId), pollMessageId, options);
+  }
+
+  // whatsapp-web.js 1.34.8 has no album send.
+  // eslint-disable-next-line @typescript-eslint/require-await
+  async sendAlbumMessage(): Promise<{ albumId: string }> {
+    throw markNothingSent(new EngineNotSupportedError('sendAlbumMessage'));
   }
 
   // whatsapp-web.js has no interactive button-reply send path; the parameters are not named so the
   // method reads as the 501 it is, and TypeScript accepts the narrower signature for the interface.
   // eslint-disable-next-line @typescript-eslint/require-await
   async clickButton(): Promise<MessageResult> {
-    throw new EngineNotSupportedError('clickButton');
+    throw markNothingSent(new EngineNotSupportedError('clickButton'));
   }
 
-  unpinMessage(chatId: string, messageId: string): Promise<void> {
-    return this.messaging.unpinMessage(chatId, messageId);
+  async unpinMessage(chatId: string, messageId: string): Promise<void> {
+    return this.messaging.unpinMessage(chatPageId(chatId), messageId);
   }
 
-  deleteMessage(chatId: string, messageId: string, forEveryone: boolean = true): Promise<string | void> {
-    return this.messaging.deleteMessage(chatId, messageId, forEveryone);
+  async deleteMessage(
+    chatId: string,
+    messageId: string,
+    forEveryone: boolean = true,
+  ): Promise<{ id?: string; engineChatId: string }> {
+    return this.messaging.deleteMessage(chatPageId(chatId), messageId, forEveryone);
   }
 
   // Edit Message
-  editMessage(chatId: string, messageId: string, body: string, mentions?: string[]): Promise<MessageResult> {
-    return this.messaging.editMessage(chatId, messageId, body, mentions);
+  async editMessage(chatId: string, messageId: string, body: string, mentions?: string[]): Promise<MessageResult> {
+    checkPageIds(mentions);
+    return this.messaging.editMessage(chatPageId(chatId), messageId, body, mentions);
   }
 
   // Get Profile Picture
-  getProfilePicture(contactId: string): Promise<string | null> {
-    return this.contacts.getProfilePicture(contactId);
+  async getProfilePicture(contactId: string): Promise<string | null> {
+    return this.contacts.getProfilePicture(pageId(contactId));
   }
 
   // Block Contact
-  blockContact(contactId: string): Promise<void> {
-    return this.contacts.blockContact(contactId);
+  async blockContact(contactId: string): Promise<void> {
+    return this.contacts.blockContact(pageId(contactId));
   }
 
-  upsertContact(contactId: string, firstName: string, lastName?: string): Promise<void> {
-    return this.contacts.upsertContact(contactId, firstName, lastName);
+  async upsertContact(contactId: string, firstName: string, lastName?: string): Promise<void> {
+    return this.contacts.upsertContact(pageId(contactId), firstName, lastName);
   }
 
-  deleteContact(contactId: string): Promise<void> {
-    return this.contacts.deleteContact(contactId);
+  async deleteContact(contactId: string): Promise<void> {
+    return this.contacts.deleteContact(pageId(contactId));
   }
 
   // Unblock Contact
-  unblockContact(contactId: string): Promise<void> {
-    return this.contacts.unblockContact(contactId);
+  async unblockContact(contactId: string): Promise<void> {
+    return this.contacts.unblockContact(pageId(contactId));
   }
 
   getBlockedContacts(): Promise<string[]> {
@@ -806,13 +982,13 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
   }
 
   // Get Group Invite Code
-  getGroupInviteCode(groupId: string): Promise<string> {
-    return this.groups.getGroupInviteCode(groupId);
+  async getGroupInviteCode(groupId: string): Promise<string> {
+    return this.groups.getGroupInviteCode(pageId(groupId));
   }
 
   // Revoke Group Invite Code
-  revokeGroupInviteCode(groupId: string): Promise<string> {
-    return this.groups.revokeGroupInviteCode(groupId);
+  async revokeGroupInviteCode(groupId: string): Promise<string> {
+    return this.groups.revokeGroupInviteCode(pageId(groupId));
   }
 
   // Join Group via Invite Code
@@ -825,25 +1001,25 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
   }
 
   // Set "only admins can send messages" (announce)
-  setGroupMessagesAdminsOnly(groupId: string, adminsOnly: boolean): Promise<void> {
-    return this.groups.setGroupMessagesAdminsOnly(groupId, adminsOnly);
+  async setGroupMessagesAdminsOnly(groupId: string, adminsOnly: boolean): Promise<void> {
+    return this.groups.setGroupMessagesAdminsOnly(pageId(groupId), adminsOnly);
   }
 
   // Set "only admins can edit group info" (locked/restrict)
-  setGroupInfoAdminsOnly(groupId: string, adminsOnly: boolean): Promise<void> {
-    return this.groups.setGroupInfoAdminsOnly(groupId, adminsOnly);
+  async setGroupInfoAdminsOnly(groupId: string, adminsOnly: boolean): Promise<void> {
+    return this.groups.setGroupInfoAdminsOnly(pageId(groupId), adminsOnly);
   }
 
-  setGroupMemberAddMode(groupId: string, mode: GroupMemberAddMode): Promise<void> {
-    return this.groups.setGroupMemberAddMode(groupId, mode);
+  async setGroupMemberAddMode(groupId: string, mode: GroupMemberAddMode): Promise<void> {
+    return this.groups.setGroupMemberAddMode(pageId(groupId), mode);
   }
 
-  setGroupPicture(groupId: string, media: MediaInput): Promise<void> {
-    return this.groups.setGroupPicture(groupId, media);
+  async setGroupPicture(groupId: string, media: MediaInput): Promise<void> {
+    return this.groups.setGroupPicture(pageId(groupId), media);
   }
 
-  deleteGroupPicture(groupId: string): Promise<void> {
-    return this.groups.deleteGroupPicture(groupId);
+  async deleteGroupPicture(groupId: string): Promise<void> {
+    return this.groups.deleteGroupPicture(pageId(groupId));
   }
 
   setGroupEphemeral(groupId: string, durationSec: number): Promise<void> {
@@ -854,16 +1030,21 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
     return this.groups.setGroupMemberLabel(groupId, label);
   }
 
-  getGroupMembershipRequests(groupId: string): Promise<GroupMembershipRequest[]> {
-    return this.groups.getGroupMembershipRequests(groupId);
+  async getGroupMembershipRequests(groupId: string): Promise<GroupMembershipRequest[]> {
+    return this.groups.getGroupMembershipRequests(pageId(groupId));
   }
 
-  approveGroupMembershipRequests(groupId: string, participants?: string[]): Promise<ParticipantOperationResult[]> {
-    return this.groups.approveGroupMembershipRequests(groupId, participants);
+  async approveGroupMembershipRequests(
+    groupId: string,
+    participants?: string[],
+  ): Promise<ParticipantOperationResult[]> {
+    checkPageIds(participants);
+    return this.groups.approveGroupMembershipRequests(pageId(groupId), participants);
   }
 
-  rejectGroupMembershipRequests(groupId: string, participants?: string[]): Promise<ParticipantOperationResult[]> {
-    return this.groups.rejectGroupMembershipRequests(groupId, participants);
+  async rejectGroupMembershipRequests(groupId: string, participants?: string[]): Promise<ParticipantOperationResult[]> {
+    checkPageIds(participants);
+    return this.groups.rejectGroupMembershipRequests(pageId(groupId), participants);
   }
 
   // ========== Status/Stories (Phase 3) ==========
@@ -872,8 +1053,8 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
     return this.statuses.getContactStatuses();
   }
 
-  getContactStatus(contactId: string): Promise<Status[]> {
-    return this.statuses.getContactStatus(contactId);
+  async getContactStatus(contactId: string): Promise<Status[]> {
+    return this.statuses.getContactStatus(pageId(contactId));
   }
 
   postTextStatus(text: string, options: StatusPostOptions): Promise<StatusResult> {
@@ -928,36 +1109,36 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
 
   // messageIds is dropped on purpose: whatsapp-web.js exposes only a chat-level sendSeen, which
   // already marks every message in the chat.
-  sendSeen(chatId: string): Promise<boolean> {
-    return this.chats.sendSeen(chatId);
+  async sendSeen(chatId: string): Promise<boolean> {
+    return this.chats.sendSeen(chatPageId(chatId));
   }
 
-  muteChat(chatId: string, muteUntil: number | null): Promise<void> {
-    return this.chats.muteChat(chatId, muteUntil);
+  async muteChat(chatId: string, muteUntil: number | null): Promise<void> {
+    return this.chats.muteChat(chatPageId(chatId), muteUntil);
   }
 
-  pinChat(chatId: string, pin: boolean): Promise<boolean> {
-    return this.chats.pinChat(chatId, pin);
+  async pinChat(chatId: string, pin: boolean): Promise<boolean> {
+    return this.chats.pinChat(chatPageId(chatId), pin);
   }
 
-  archiveChat(chatId: string, archive: boolean): Promise<boolean> {
-    return this.chats.archiveChat(chatId, archive);
+  async archiveChat(chatId: string, archive: boolean): Promise<boolean> {
+    return this.chats.archiveChat(chatPageId(chatId), archive);
   }
 
-  clearChatMessages(chatId: string): Promise<boolean> {
-    return this.chats.clearChatMessages(chatId);
+  async clearChatMessages(chatId: string): Promise<boolean> {
+    return this.chats.clearChatMessages(chatPageId(chatId));
   }
 
-  markUnread(chatId: string): Promise<boolean> {
-    return this.chats.markUnread(chatId);
+  async markUnread(chatId: string): Promise<boolean> {
+    return this.chats.markUnread(chatPageId(chatId));
   }
 
-  deleteChat(chatId: string): Promise<boolean> {
-    return this.chats.deleteChat(chatId);
+  async deleteChat(chatId: string): Promise<boolean> {
+    return this.chats.deleteChat(chatPageId(chatId));
   }
 
-  sendChatState(chatId: string, state: ChatState): Promise<void> {
-    return this.chats.sendChatState(chatId, state);
+  async sendChatState(chatId: string, state: ChatState): Promise<void> {
+    return this.chats.sendChatState(chatPageId(chatId), state);
   }
 
   setOnlinePresence(available: boolean): Promise<void> {
@@ -977,7 +1158,7 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
     // naming the reload so the operator can tell this state from a plain disconnect (#1081). Past the
     // window the same holds for a reloaded page a liveness probe has read without its helpers.
     if (this.lifecycle.isInNavigationReinjectWindow() || this.lifecycle.isPageWithoutHelpers()) {
-      throw new EngineNotReadyError(PAGE_RELOADING_MESSAGE);
+      throw new EnginePageReloadingError();
     }
   }
 

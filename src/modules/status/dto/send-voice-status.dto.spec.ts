@@ -24,7 +24,7 @@ describe('SendVoiceStatusDto validation', () => {
   });
 
   it('accepts @c.us and @lid recipients', async () => {
-    expect(await errorsFor({ audio, recipients: ['6281@c.us', '6281@lid'] })).toHaveLength(0);
+    expect(await errorsFor({ audio, recipients: ['6281234567890@c.us', '6281@lid'] })).toHaveLength(0);
   });
 
   it.each(['not-a-jid', '123@g.us', '@c.us', 'abc@lid'])('rejects the malformed JID %s', async jid => {
@@ -32,7 +32,7 @@ describe('SendVoiceStatusDto validation', () => {
   });
 
   it('rejects more than 256 recipients', async () => {
-    const recipients = Array.from({ length: 257 }, (_, i) => `${i}@c.us`);
+    const recipients = Array.from({ length: 257 }, (_, i) => `${6281234500000 + i}@c.us`);
     expect((await errorsFor({ audio, recipients })).some(e => e.property === 'recipients')).toBe(true);
   });
 });

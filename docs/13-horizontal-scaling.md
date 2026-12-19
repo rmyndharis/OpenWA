@@ -1,9 +1,41 @@
 # 13 - Horizontal Scaling Guide
 
-> ## ⚠️ PARTIALLY IMPLEMENTED — STILL DEPLOY `replicas: 1`
+> ## Multi-Replica HA (Opt-In via `MAIN_DATABASE_TYPE=postgres`)
 >
-> **Supported topology remains exactly one API instance per session-data volume.** Do not
-> run the multi-replica examples below yet.
+> **Single-replica remains the default (`replicaCount: 1` on SQLite).** Multi-replica HA is an
+> opt-in topology supported when all replicas share PostgreSQL for both `data` and `main` (`DATABASE_TYPE=postgres`,
+> `MAIN_DATABASE_TYPE=postgres`), Redis (`REDIS_ENABLED=true`), and a shared `SESSION_PROXY_SECRET`
+> plus per-replica `NODE_ID` and `NODE_URL` (injected automatically by the Helm chart via Downward
+> API and headless Service when `replicaCount > 1`). Every replica must also share the same
+> `API_KEY_PEPPER`. Note that with default per-pod `ReadWriteOnce` PVCs, multi-replica HA provides
+> cross-node request routing and lease isolation rather than automatic session-auth failover (see
+> per-pod volume limits and remaining process-local components below).
+>
+> **Shared control plane (`MAIN_DATABASE_TYPE=postgres`).** Opting into `MAIN_DATABASE_TYPE=postgres`
+> stores `api_keys`, `audit_logs`, `browser_sessions`, `plugin_registry`, and `plugin_kv` in
+> PostgreSQL under its own `migrations_main` ledger with a dedicated boot migration advisory lock
+> (`POSTGRES_MAIN_BOOT_MIGRATION_LOCK_KEYS`) and a transactional initial-admin bootstrap advisory
+> lock (`pg_advisory_xact_lock`) so concurrent first boots seed a single admin key without races.
+> With `REDIS_ENABLED=true`, API key and browser session mutations broadcast immediate invalidations
+> over Redis pub/sub (`openwa:auth-index:changed`) so `ActiveKeyIndex` evicts stale entries across
+> peers immediately (with a 10 s fallback refresh and full resync on Redis reconnect), and
+> `EventsGateway` broadcasts immediate cross-replica WebSocket evictions over `openwa:ws:evict`
+> (with a reconnect sweep and the 1-minute `sweepApiKeyAuthorization` sweep as fallback). Plugin
+> registry mutations (`plugin_registry`) serialize cross-replica updates with PostgreSQL
+> `SELECT ... FOR UPDATE` row locks, broadcast over `openwa:plugin-registry:changed`, and run a
+> periodic 15-second resync fallback (`PLUGIN_REGISTRY_RESYNC_INTERVAL_MS` / `plugins.registryResyncIntervalMs`, default `15000` ms) so
+> replicas converge even if a Redis notification was dropped; per-plugin `ctx.storage` KV lives in
+> `plugin_kv` with transactional quota enforcement. At boot, `PluginLoaderService` and
+> `EngineFactory` await `PluginStorageService` hydration before scanning packages or registering
+> built-in engines so a one-time legacy `registry.json` import finishes before built-in engine rows
+> are written. When `MAIN_DATABASE_TYPE=postgres`, dashboard cookie requests (`openwa_session`) are
+> forwarded across replicas to the session owner (forwarding only the `openwa_session` cookie and
+> `X-Requested-With` CSRF header). Existing single-node PostgreSQL installs keep
+> `MAIN_DATABASE_TYPE=sqlite` by default; when migrating an existing SQLite `main.sqlite` install onto
+> `MAIN_DATABASE_TYPE=postgres`, run `npm run migrate:main-to-postgres` (or
+> `node --run migrate:main-to-postgres:prod` in the container image) before any node boots on the PostgreSQL main so existing API keys,
+> audit logs, plugin registry entries, and plugin KV are copied without overwriting rows already present (differences are reported; see [docs/11](./11-operational-runbooks.md#runbook-migrate-main-database-sqlite-to-postgresql)) with `API_KEY_PEPPER`
+> preserved.
 >
 > **What now exists.** Sessions carry an owner (`nodeId`) and a renewed lease
 > (`leaseExpiresAt`). A process claims a session before starting its engine and refuses
@@ -28,18 +60,103 @@
 > lease lapses, and both engines run until the holder's first successful renewal after it
 > reconnects, so the overlap lasts as long as the outage plus up to one heartbeat.
 >
+> Changes a node keeps while the database is away follow the same limit. They hold that node's
+> deliveries of their messages, and once the database answers again every sweep waits one grace period
+> (`WEBHOOK_RECONCILE_GRACE_MS`) so they land first. A node partitioned from the database cannot hold
+> a healthy peer: the peer's sweep, a delivery-failure redrive the peer answers, or a queued attempt
+> its worker runs may send a delivery of a message the partitioned node is about to withdraw. A
+> redrive or a queued attempt on a peer can do the same in the seconds after a database outage,
+> before the node that keeps the change has written it; the sweep waits one grace period for that.
+> The recovery journal (`RECOVERY_JOURNAL_PATH`) belongs to one process: never share the file.
+> A delivery queued while its outbox row could not be written has its copy only in the memory of the node that
+> queued it, which writes what a worker of another node needs into the job itself: the copy as a change left it
+> (withdrawn, the placeholder of a delete through the API, or the edited text, or dropped by its bound, which stops
+> the job and records it as a delivery failure), and, while it keeps a change of
+> the message the database has not taken, a hold it renews every 20 s as a 60 s lease, so a node that stopped
+> holds the job no longer than that. The lease is a key Redis expires itself, so no node's clock is read against
+> another's; a worker that cannot ask Redis for it waits, spending no attempt. With
+> neither, the worker judges the job by the message's stored rows: nothing is sent once any row under the id was
+> taken back, and an edit is sent from a row judged the message's own (lid and phone of one contact only once the
+> pair is reported). Not covered: a change landing during an attempt already under way, a write Redis has not
+> taken yet (`webhook_job_mark_failed`, tried again every 20 s), and an edit of a message whose author's lid and
+> phone are not reported as a pair, whose job then sends the text from before the edit, followed by `message.edited`.
+>
 > Bulk-send batches follow the same rule. A batch is only ever driven by the process
 > holding its session's engine, so a booting replica now reaps only the batches whose
 > sessions it may claim, instead of declaring a peer's in-flight batches FAILED while they
 > are still sending. A data import likewise reports the sessions it could not reconcile
 > because another node is running them.
 >
-> **Failover now completes on its own.** A periodic takeover sweep (default every 30s,
-> `SESSION_TAKEOVER_SWEEP_MS`) adopts sessions whose holder's lease lapsed — a crashed peer, or a recreated
-> container whose new identity boots before its old lease expires. Only authenticated
+> **Credential-aware placement and failover on per-pod volumes.** Each StatefulSet replica owns its
+> own `ReadWriteOnce` auth volume (`sessions/`, `baileys/`), so WhatsApp credentials live on the pod
+> where the session was paired. When a linked session reaches `READY`, OpenWA records `pairedNodeId`,
+> `pairedNodeUrl` (normalized), a SHA-256 fingerprint of the active credential set (`pairedCredential`),
+> and that `READY` timestamp (`pairedCredentialAt`, cleared together on logout, terminal unlink, or
+> relink), and at boot a routed node refreshes `pairedNodeUrl` on rows paired to it so a changed
+> `NODE_URL` is followed. The recorded fingerprint is trusted only while `pairedCredentialAt` equals
+> `connectedAt`, so a `READY` written by an earlier release turns the check into unknown instead of
+> blocking on a stale fingerprint. Boot auto-start
+> and the periodic takeover sweep (default every 30s, `SESSION_TAKEOVER_SWEEP_MS`) check local
+> credentials before adopting a linked session and skip sessions whose credentials are absent or
+> differ from the recorded `READY` set (including an untokened `whatsapp-web.js` profile against a
+> current record) instead of hijacking them into `qr_ready` or reconnecting a superseded device on a
+> peer pod. When `POST /api/sessions/:sessionId/start`
+> or `DELETE /api/sessions/:sessionId` lands on a non-owner while the session is stopped or unowned,
+> OpenWA forwards the request to `pairedNodeUrl` if reachable. When `SESSION_PROXY_SECRET` is set,
+> the forwarding node first sends a credential-free `GET /api/health/live` probe carrying a random
+> 64-hex `x-openwa-node-challenge` header and forwards only after the answering node returns
+> `x-openwa-node-proof` (with `Cache-Control: no-store`), an HMAC-SHA256 bound to that challenge
+> and the normalized stored `pairedNodeUrl`. If a reachable server answers without a valid proof
+> (for example an older `0.39.2` node during a rolling upgrade or a node with a different secret), OpenWA
+> logs `paired_node_proof_failed` on the sender and answers `503` without sending the caller's
+> credentials; a connect-stage failure still falls back as below. **Mixed-version asymmetry during
+> rolling upgrades:** while some replicas are still on `0.39.2`, an upgraded node answers `503` to
+> paired-node forwards targeting a `0.39.2` node (no proof endpoint) when `SESSION_PROXY_SECRET` is
+> set, a `0.39.2` node answers `409` where an upgraded node answers `421`, and a `0.39.2` node relays
+> an upgraded peer's `421` to the client; finish rolling all replicas before relying on paired-node
+> forwarding. A forwarded paired request runs on the
+> receiving node only when its hop signature verifies (with `SESSION_PROXY_SECRET` set), the stored
+> `pairedNodeUrl` matches that node's own `NODE_URL` (normalized), and the node holds current local
+> credentials for the session; otherwise it answers `421` with nothing done, and the sender treats
+> `421` like a refused connection. After a forwarded `DELETE /api/sessions/:sessionId` succeeds and
+> the row is gone, the forwarding node also purges its own local auth directories for that session.
+> When `NODE_URL` is set on the node,
+> if local credentials are absent and this node does not own the pairing (the paired pod is
+> unavailable, credentials belong to another node, or no pairing node is recorded yet), `POST /start`
+> refuses with `409 Conflict` (`code: SESSION_CREDENTIALS_ON_OTHER_NODE`) rather than silently
+> dropping the link; pass explicit `POST /api/sessions/:sessionId/start?relink=true` to intentionally
+> start fresh QR re-pairing on a replacement pod. When local credentials differ from the recorded
+> `READY` fingerprint on a node with `NODE_URL` set that did not pair the session, `POST /start`
+> refuses with `409 Conflict` (`code: SESSION_CREDENTIALS_SUPERSEDED`). If the paired pod is
+> unreachable (or answers `421`) on `DELETE /api/sessions/:sessionId`, OpenWA deletes locally when
+> this node holds the current recorded credential set (a shared auth volume), and otherwise answers
+> `503` and deletes nothing so the stored WhatsApp login is not left behind on that pod; if the
+> paired pod is gone for good, start the session with `POST /api/sessions/:sessionId/start?relink=true`
+> on a live node, then delete it, and remove the gone pod's session directory (or retained volume)
+> and the old linked device by hand.
+>
+> Per-pod volumes give a linked session no failover. Its credentials exist only on the pod that
+> paired it, so when that pod is down the session stays down: the other pods skip it at boot and in
+> the takeover sweep, `POST /start` answers `409 SESSION_CREDENTIALS_ON_OTHER_NODE`, and `DELETE`
+> answers `503` (nothing is deleted). It comes back when its pod returns, or after
+> `POST /start?relink=true` pairs it again on another pod. A relink leaves the old credentials on the
+> previous pod and the old device linked on the phone; that pod refuses to start the session from
+> them (`409 SESSION_CREDENTIALS_SUPERSEDED`), and both should be removed (see
+> [the operational runbooks](./11-operational-runbooks.md)). Failover without a new pairing needs a
+> volume every pod shares. All of this needs `NODE_URL` on every node: without it a node cannot tell
+> a peer's pairing from its own under an earlier hostname, and a plain start pairs the session fresh
+> on whichever node receives it. Without `SESSION_PROXY_SECRET`, paired-node forwards stay unverified as
+> before and a node with `NODE_URL` logs a warning at boot (`session_proxy_secret_missing`) because
+> paired-node forwards carry the caller's credentials without checking which server answers there.
+> Use `https` `NODE_URL` values or a private inter-node network so forwarded credentials and proofs
+> stay encrypted in transit.
+>
+> **Takeover sweep and stale-claim recovery.** The periodic takeover sweep adopts eligible lapsed
+> sessions that hold current local credentials (a pod recreated against the same volume, or a
+> shared-auth volume). Only authenticated
 > sessions in a running-or-should-be state are adopted; mid-pairing and operator-`failed`
 > ones are left alone, and a cleanly stopped session releases its claim so it is never
-> "lapsed". Adopting a session fails its stuck in-flight batches (no auto-resume — the dead
+> "lapsed". Adopting a session fails its stuck in-flight batches (no auto-resume, because the dead
 > node's already-sent messages are unknowable), and so does an explicit `POST /start` or `POST /stop`
 > of a session whose holder's lease lapsed. The sweep's adoption is gated by the same
 > `AUTO_START_SESSIONS` flag as boot auto-start; the sweep itself is not, and runs on every node,
@@ -83,17 +200,23 @@
 > with auto-start on boot launches it under the same conditions, a start the sweep avoids by leaving such a row as it is. The reset
 > stays this broad because a single node recreated under a new hostname (`NODE_ID` unset) finds its
 > previous identity's rows foreign: narrower, a `qr_ready` row with a phone would keep its status with no
-> engine behind it, and `ready` rows would read active until the sweep corrects them minutes later. More
-> than one node is not a supported topology (see above), and the shipped chart keeps `replicaCount: 1`.
+> engine behind it, and `ready` rows would read active until the sweep corrects them minutes later.
+> In multi-replica StatefulSet deployments, pin a stable `NODE_ID` per pod (the Helm chart injects
+> `metadata.name` automatically when `replicaCount > 1`).
 >
 > **Request routing now exists, opt-in via `NODE_URL`.** When every node sets its own
-> reachable URL (e.g. `NODE_URL=http://10.0.0.5:2785`), a session-scoped request landing on
+> reachable URL (e.g. `NODE_URL=http://openwa-0.openwa-headless.default.svc.cluster.local:2785`), a session-scoped request landing on
 > a non-owner is forwarded to the live owner and the owner's response is relayed back
-> (`x-openwa-served-by` names it). The forward happens after API-key auth, carries the
+> (`x-openwa-served-by` names it). `NODE_URL` must be a name for this node alone that stops
+> resolving when the node is gone; sharing one URL across multiple nodes lets a paired-node forward
+> land on whichever replica answers, and never reuse an address across nodes that no longer hold the
+> old node's sessions because paired-node forwards carry the caller's credentials. The forward happens after API-key auth, carries the
 > caller's credentials, is bounded by
 > `SESSION_PROXY_TIMEOUT_MS` (default 60s), and is one hop only — a forwarded request is
 > never forwarded again; one that still lands on a live non-owner (stale ownership, or a
-> client-forged hop marker) is refused with a retryable 409 rather than executed there. A
+> client-forged hop marker) is refused with a retryable 409 rather than executed there (on a paired-node
+> route it runs only when verified, its normalized `NODE_URL` matches `pairedNodeUrl`, and local
+> credentials exist, otherwise answering `421`). A
 > lapsed owner is deliberately NOT forwarded to: the local node handles the request,
 > which is exactly how a takeover begins. Without `NODE_URL` the whole path is inert and
 > single-node deployments pay nothing.
@@ -104,19 +227,17 @@
 > none. A `NODE_URL` ending in `/api` forwards to `/api/api/...`, and every routed request answers
 > `404`.
 >
-> **The owner authenticates a forwarded request again, against its own key store.** API keys and the
-> audit log live in each node's main SQLite file (`MAIN_DATABASE_NAME`, default `./data/main.sqlite`),
-> not in the shared data database, and nothing replicates them. A forwarded key must therefore also
-> exist on the owner. The receiving node checks its own copy's role, `allowedIps`, `allowedSessions`
-> and `allowedChats` before forwarding, and the owner checks its copy again; a filtered list, such as
-> a session's chats, is filtered by the owner's copy alone. A missing or narrower copy on the owner
-> answers `401` or `403` (or a shorter list). A broader one is accepted and widens those lists, so
-> keep the copies identical. A key created through the API or the dashboard gets a fresh random value
-> and exists only on the node that created it. Matching keys come only from the same
-> `API_MASTER_KEY` seeded on each node's first boot (it seeds only while no key exists), or from a
-> copy of one node's `main.sqlite` taken while it is stopped (never one file shared over network
-> storage), which authenticates only on nodes with the same `API_KEY_PEPPER`, since the copied hashes
-> carry the source node's pepper. Each node's audit log records only the requests it handled.
+> **How forwarded requests authenticate on the owner.** The owner re-authenticates every forwarded
+> request against its `main` database. With `MAIN_DATABASE_TYPE=postgres` (the supported HA setup),
+> every replica shares the same `api_keys`, `browser_sessions`, and `audit_logs` tables and uses
+> Redis pub/sub invalidation (`openwa:auth-index:changed`) so API keys created, updated, revoked,
+> or deleted on one replica take effect cluster-wide, and cookie-authenticated dashboard requests
+> (`openwa_session`) forward transparently to the session owner (carrying only the `openwa_session`
+> cookie and `X-Requested-With` header, stripping unrelated domain cookies). When `MAIN_DATABASE_TYPE`
+> stays on its default `sqlite` (`MAIN_DATABASE_NAME`, default `./data/main.sqlite`), API keys,
+> browser sessions, and audit logs remain node-local: cookie-only cross-node forwarding returns `409`
+> because the forwarding node never holds the raw API key, and each node's key store must match
+> independently.
 >
 > **List and stats routes answer from the node that received them.** `GET /api/sessions` and
 > `GET /api/sessions/stats/overview` name no session, so they are never forwarded. `lastError`,
@@ -137,7 +258,9 @@
 > connection broke, possibly after the request was sent; a TLS certificate the forwarding
 > node does not trust also lands here, with the cause code in its warning log): the owner
 > may already have carried it out, so a non-idempotent call such as a message send must not
-> be repeated blindly on either.
+> be repeated blindly on either. On Baileys, a send whose recipient lookup goes unanswered, or a channel
+> message edit or delete waiting for WhatsApp's acknowledgement, can take the library's own 60 s, so with the
+> default `SESSION_PROXY_TIMEOUT_MS` the forwarding node may answer `504` before the owner's `503`.
 >
 > **The owner lookup can fail first.** A node with `NODE_URL` reads a session's owner before it routes any
 > request for the session. When the database cannot serve that read for the moment (a dropped, refused or timed-out
@@ -155,29 +278,61 @@
 > begun can no longer answer `502`: the connection to the client is cut, so a short body
 > cannot pass for the whole one, and the client should repeat the download.
 >
-> **The lease compares timestamps written by different nodes, so their clocks must agree.** Each
-> node writes `leaseExpiresAt` from its own clock and reads every other node's the same way. Just
-> before each renewal the holder's lease is only one TTL minus one heartbeat ahead, so a node whose
-> clock runs more than about `SESSION_LEASE_TTL_MS - SESSION_LEASE_HEARTBEAT_MS` ahead (40s at
-> defaults, 20s once one renewal is missed) sees healthy peers as lapsed and
-> will take their sessions over. Run NTP (or any time sync) on every node — the default on ordinary
-> server images — and treat any skew near that margin as a misconfiguration.
-> The status correction reads the same timestamps: a node whose clock runs more than three TTLs minus
-> one heartbeat ahead (160s at defaults) marks a healthy peer's sessions disconnected, even with
-> `AUTO_START_SESSIONS` off, and nothing writes them back. The zone each node runs in is no longer
-> part of this: on PostgreSQL the data connection binds, parses and defaults every timestamp in UTC
-> ([05 - Database Design](./05-database-design.md#timestamps-on-postgresql-are-utc)), so two nodes in
-> different zones, or one zone that observes daylight saving, still
-> read each other's leases as the instants they were written at. Only the clocks have to agree.
-> One exception, during an upgrade: a node still on 0.23.5 or earlier writes the lease in its own
-> local wall time, so while versions are mixed the old cross-zone error above is back for as long as
-> the older node keeps renewing. Running every node in `TZ=UTC` (the image default) removes it.
+> **On PostgreSQL, leases and expiry checks use the database clock (`clock_timestamp() AT TIME ZONE 'UTC'`).**
+> Every lease write (`claimedAt`, `leaseExpiresAt`) and every lease predicate (claiming, starting,
+> renewing, releasing, proxy owner lookup, `engineLoaded` reads, retirement checks, takeover
+> sweeps, and stranded-row status corrections) is evaluated against PostgreSQL's UTC clock
+> ([05 - Database Design](./05-database-design.md#timestamps-on-postgresql-are-utc)), and `renew()`
+> records the DB-written expiry via `UPDATE ... RETURNING` so duplicate-`NODE_ID` detection compares
+> database timestamps against database timestamps. A node whose local clock drifts ahead or behind
+> the database cannot falsely steal a healthy peer's session, mark it disconnected, or log false
+> `duplicate_node_id` alerts. SQLite remains a single-node dialect and uses the local process clock.
+> Keep ordinary NTP sync enabled on peer nodes anyway, both for mixed-version rolling upgrades
+> (older nodes write local process timestamps) and for the 30-second timestamp window of
+> `SESSION_PROXY_SECRET` inter-node hop signatures.
 >
-> **A forwarded request is throttled on both nodes.** The receiving node counts it before
-> forwarding, and the owner counts it again on arrival; with `REDIS_ENABLED=true`, and each peer
-> node listed in the owner's `TRUSTED_PROXIES` (below), both counts land in the same shared bucket.
-> Without that, the owner counts every request forwarded by a peer in one bucket keyed on that
-> peer's address. Size the rate limits with that in mind for a routed deployment.
+> **Hot-path engine status, metadata writes, and notifications are SQL-fenced on `nodeId`.** In
+> addition to checking in-memory ownership before acting, `SessionStatusBroadcaster.updateStatus`,
+> `SessionEngineControls.logout`, `SessionEngineEventWiring`, and `SessionEngineLifecycle`
+> (`handleEngineReady`, `handleEngineDisconnected`, `handleEnginePushName`, `initializeEngine`,
+> `rejectRebind`, `scheduleReconnect`, `executeReconnect`, and terminal unlink handling) fence row
+> updates on `{ id, nodeId }` (with `nodeId IS NULL` permitted only on retirement/cleanup paths
+> where a claim may already have been released) and confirm live row ownership before launching
+> reconnect engines or emitting external side effects. When a peer takes over a row mid-flight, a
+> stale node's write matches zero rows and suppresses status, QR, ready, disconnect, restriction,
+> reconnect-loop, and error webhooks, WebSocket events, audits, and hooks. A write that fails with a
+> database error proves nothing about the owner: it is logged, and the QR, ready and disconnect
+> notifications still go out while this node owns the session and the engine is the live one, as does
+> the `session:error` hook of a failed or given-up session while this node owns it. The same holds for
+> the read that confirms ownership before a restriction, an operator-action reason or a reconnect-loop
+> notice: one that fails is logged, and the notice goes out while this node owns the session.
+>
+> **Forwarded requests can be single-counted with `SESSION_PROXY_SECRET`.** Without
+> `SESSION_PROXY_SECRET`, a forwarded request is throttled on both nodes: the receiving node counts
+> it before forwarding, and the owner counts it again on arrival (with `REDIS_ENABLED=true` and each
+> peer listed in the owner's `TRUSTED_PROXIES`, both counts land in the same shared bucket; without
+> `TRUSTED_PROXIES`, the owner pools all forwarded traffic from a peer into a bucket keyed on that
+> peer's address). Setting the same `SESSION_PROXY_SECRET` (at least 16 characters) on every node
+> authenticates inter-node hops with an HMAC-SHA256 signature (`x-openwa-forwarded`,
+> `x-openwa-forwarded-ts`, `x-openwa-forwarded-sig`) bound to the forwarding node ID, HTTP method,
+> request path, and a 30-second timestamp window. When the owner verifies that signature, its
+> throttler skips the hop so each forwarded request consumes one token (on the receiving node, whose
+> `X-RateLimit-*` response headers remain intact). Missing, forged, tampered, or expired hop headers
+> fail closed and are throttled normally.
+>
+> Setting `SESSION_PROXY_SECRET` also gates paired-node forwards (`POST /api/sessions/:sessionId/start`
+> and `DELETE /api/sessions/:sessionId` on a stopped session): before forwarding the caller's
+> credentials, the sender probes `GET /api/health/live` with `x-openwa-node-challenge` and requires
+> an `x-openwa-node-proof` response header (`Cache-Control: no-store`) bound to the challenge and the
+> normalized stored `pairedNodeUrl`. Unproven reachable targets fail with `503` without receiving
+> credentials. **Live-owner forwarding limits:** by contrast, forwarding for a session with an active
+> lease trusts `sessions.nodeUrl` from the shared database without running the challenge/proof probe,
+> forwarding the caller's `X-API-Key`/`Authorization` (or, when `MAIN_DATABASE_TYPE=postgres`, the
+> dashboard `openwa_session` cookie and `X-Requested-With` CSRF header; cookie-only dashboard
+> forwarding returns `409` when `MAIN_DATABASE_TYPE=sqlite`). `SESSION_PROXY_SECRET` is required by
+> the Helm chart when `replicaCount > 1` (note the `existingSecret` caveat below), and remains
+> optional in Compose/bare-metal deployments (boot logs `session_proxy_secret_missing` when `NODE_URL`
+> is set without it). Use `https` or a private network for inter-node traffic.
 >
 > Forwards carry the client address in `x-forwarded-for` (inbound chain preserved, the
 > observed peer appended). For an `allowedIps`-restricted key or the per-IP throttler to see
@@ -191,16 +346,23 @@
 > connected to node A receives an event raised on node B. Scope honestly: this distributes event
 > **fan-out only**. The per-key WS rate-limit buckets (counted per replica) and the engine registry
 > are still process-local. Without `REDIS_ENABLED` the adapter is inert and delivery is single-node,
-> exactly as before. With it, an event of a one-to-one chat also costs the emitting node one or two
-> `lid_mappings` lookups (one for a `@lid` chat, none for a group), even when no chat-restricted key
-> exists: it cannot know whether another replica holds a restricted socket, so it names the chat in
-> every form for the rooms to match. Events about one chat of one session that are raised together
-> share a lookup, and an answer that named the chat's other identity is reused for 5 seconds (for up to
-> 1,000 chats). That reuse applies whenever the gateway expands a chat for chat-restricted delivery: with
-> Redis fan-out on, or while a chat-restricted socket is connected to the node. A mapping that arrives can
-> be seen up to 5 seconds late, and after a mapping is removed or moved, events of that chat can keep
-> reaching sockets restricted to the old identity for up to 5 seconds. A chat the table has no other
-> identity for is read again by every event.
+> exactly as before. With it, each replica holding at least one chat-restricted socket registers a
+> lightweight Redis presence lease (`openwa:ws:restricted-nodes` set plus a 30-second per-node TTL
+> key refreshed every 10 seconds and removed on disconnect or shutdown). When Redis confirms zero
+> restricted nodes exist cluster-wide, emitting nodes skip `lid_mappings` lookups and chat-room
+> fan-out completely. If the Redis presence client is absent, disconnected, or errors, or Redis
+> refuses writes (over `maxmemory`, or a read-only replica), the emitting node fails open and
+> expands the chat so restricted subscribers on peers never miss events. It also keeps expanding for
+> one heartbeat (10 seconds) after it prunes a node whose lease ran out, which a refused renewal can
+> cause unseen: that is the time the node takes to register again. When
+> chat-restricted expansion runs (because this node or a peer holds a restricted socket, or during a
+> fail-open fallback), an event of a one-to-one chat costs the emitting node one or two `lid_mappings`
+> lookups (one for a `@lid` chat, none for a group). Events about one chat of one session that are
+> raised together share an in-flight lookup, and both mapped and unmapped answers are reused for 5
+> seconds (for up to 1,000 chats). Newly learned mappings persisted locally immediately evict stale
+> negative entries for both the LID and phone JID; a mapping learned on another replica can be seen up
+> to 5 seconds late, and after a mapping is removed or moved, events of that chat can keep reaching
+> sockets restricted to the old identity for up to 5 seconds.
 >
 > **The fan-out to other replicas is best effort and keeps no replay queue.** A Redis that pauses for less
 > than 10 s (a snapshot fork, a slow fsync) answers afterwards, and every event raised meanwhile reaches the
@@ -230,37 +392,47 @@
 > written before their own 10 s deadline; a longer silence while a ping waits replaces it, and what the others
 > had published into that silence is then lost for that replica.
 >
-> **Mid-connection key eviction converges on a timer, not a broadcast, and only on one node.** The
-> node that processes a revoke, delete, or narrowing tears down that key's sockets synchronously, in
-> the same request. Nothing is published to peers. Every node re-validates the keys behind its own
-> live sockets against its own key store once a minute (`EventsGateway.sweepApiKeyAuthorization`, one
-> batched read of the key ids currently holding sockets) and evicts on a row that is gone, inactive,
-> expired, or whose role, `allowedIps`, `allowedSessions`, `allowedChats` or expiry no longer matches
-> the snapshot the socket authenticated with. That catches an expiry, and a change written to the
-> node's main database other than through its own API. Before this sweep, a revoke, delete or expiry
-> that reached a node that way waited for the client's next subscribe, and a narrowing was never
-> caught at all: it leaves the key valid, so only the new subscribe is rejected while every room
-> joined earlier stays joined. REST reads the row per request, so the node that processed a change
-> rejects the key's REST calls at once. Every other node keeps accepting the key, on REST and on its
-> sockets, until the same change is made there: repeat a revoke, delete, expiry change or narrowing
-> on every node.
+> **Mid-connection key eviction.** The node that processes a revoke, delete, narrowing, or browser
+> session logout/revocation tears down matching local sockets synchronously in the same request.
+> With `MAIN_DATABASE_TYPE=postgres` and `REDIS_ENABLED=true`, it also broadcasts an immediate
+> cross-replica WebSocket eviction over Redis pub/sub (`openwa:ws:evict`) so peer replicas disconnect
+> matching live API-key and browser-session sockets right away; on Redis reconnect, each replica
+> triggers an immediate `EventsGateway.sweepApiKeyAuthorization` sweep to catch any evictions missed
+> while disconnected. As a fallback (and when Redis is disabled or a row is changed directly in the
+> database), every node also re-validates the keys and browser sessions behind its live sockets
+> against its `main` database once a minute (`EventsGateway.sweepApiKeyAuthorization`, one batched
+> read of the key ids currently holding sockets) and evicts on a row that is gone, inactive,
+> expired, or whose role, `allowedIps`, `allowedSessions`, `allowedChats`, or expiry no longer
+> matches the snapshot the socket authenticated with. With SQLite `main`, each node checks only its
+> own `main.sqlite`.
 >
-> **What does not exist yet, and is why one replica is still the answer.** The cross-replica gap just
-> named (WS rate-limit state) remains process-local. API keys and the audit log are per node: each
-> node keeps them in its own main SQLite file, so a key created, revoked or narrowed on one node is
-> unchanged on the others (see the routing paragraph above). Leases are timed by each node's own
-> clock, not the database's (see the clock paragraph above). Not every lifecycle path is fenced: the
-> liveness watchdog and reconnect timers still act on whatever is in the local
-> registry. `BulkMessageService` keeps its live batch state in process, so a takeover cannot resume
-> a batch — only fail it. MCP/agent tool invocations execute on the node that received them rather
-> than being forwarded. A key restricted to selected chats matches a chat's `@lid` and phone forms
-> through the shared `lid_mappings` table; while a node cannot read that table, it matches with the
-> pairings it holds in memory, which another node may have changed since.
+> **Remaining pod-local limits in multi-replica HA mode.**
 >
-> Everything below (node affinity, `replicas: 3`) remains a **design sketch** until those
-> land.
+> - **Third-party `.zip` plugin code bundles are pod-local.** With `MAIN_DATABASE_TYPE=postgres`,
+>   plugin registry entries (`plugin_registry`: operator enablement, base config, session activation,
+>   per-session overrides) and plugin `ctx.storage` KV (`plugin_kv`) are shared in PostgreSQL. Boot
+>   hydration awaits `PluginStorageService` before scanning packages or registering built-in engines
+>   so a first-boot `registry.json` import lands intact; mutations serialize cross-replica updates
+>   with `SELECT ... FOR UPDATE`, broadcast over Redis pub/sub (`openwa:plugin-registry:changed`), and
+>   converge via a periodic 15-second resync fallback (`PLUGIN_REGISTRY_RESYNC_INTERVAL_MS` / `plugins.registryResyncIntervalMs`, default `15000` ms). Remote
+>   uninstall reconciliation unloads the deleted plugin's live runtime on peer pods, while on-disk
+>   package files under `PLUGINS_DIR` remain pod-local (only the pod handling the uninstall removes
+>   its local directory). Bake custom plugins into your image or mount an identical read-only plugin
+>   bundle across all replicas rather than uploading a `.zip` to only one pod, and remove the
+>   pod-local bundle on peers or roll out an image without it when retiring a plugin so `scanAtBoot()`
+>   does not rediscover it on restart. A node's first boot on the PostgreSQL main imports only its own `plugins/registry.json` and only into an empty table; `ctx.storage` values move only through the helper. When moving an existing single-node SQLite install to HA, run `node --run migrate:main-to-postgres:prod`
+>   (or `npm run migrate:main-to-postgres`) before first HA boot so existing API keys, audit logs,
+>   plugin registry entries, and plugin KV are migrated without overwriting rows already present (differences are reported; see [docs/11](./11-operational-runbooks.md#runbook-migrate-main-database-sqlite-to-postgresql)).
+> - **Per-process runtime state.** WebSocket per-key rate-limit buckets, engine liveness watchdogs
+>   and reconnect timers, in-flight `BulkMessageService` batch drivers (a takeover fails an interrupted
+>   batch rather than resuming it), and MCP/agent tool invocations remain process-local. A key
+>   restricted to selected chats matches `@lid` and phone forms through the shared `lid_mappings`
+>   table; while a node cannot read that table, it falls back to in-memory pairings.
+> - **Session auth volumes.** Each StatefulSet replica owns its own persistent volume for WhatsApp
+>   engine auth (`sessions/`, `baileys/`). Never mount a single ReadWriteMany LocalAuth/Baileys
+>   directory concurrently across replicas without session leases.
 
-This guide explains a _proposed_ design for deploying OpenWA in a horizontally scaled environment for high availability and increased capacity.
+This guide explains how to deploy OpenWA in a horizontally scaled environment for high availability and increased capacity using shared PostgreSQL (`DATABASE_TYPE=postgres` + `MAIN_DATABASE_TYPE=postgres`), Redis (`REDIS_ENABLED=true`), and the Helm chart (`replicaCount > 1`).
 
 ## 13.1 Architecture Overview
 
@@ -346,11 +518,11 @@ version: '3.8'
 services:
   openwa:
     image: ghcr.io/rmyndharis/openwa:latest
-    # Teardown takes up to 63 s with every datastore on; raise this by the amount SHUTDOWN_DELAY_MS or
+    # Teardown takes up to 77 s with every datastore on; raise this by the amount SHUTDOWN_DELAY_MS or
     # WEBHOOK_SHUTDOWN_DRAIN_MS exceeds its default, or the 10 s default kills the task mid-teardown.
-    stop_grace_period: 75s
+    stop_grace_period: 90s
     deploy:
-      replicas: 1 # MUST stay 1 until multi-replica is supported — multiple replicas on one session volume corrupt WhatsApp auth
+      replicas: 1 # Keep at 1 with the local volume below: co-located Swarm tasks share one volume and corrupt WhatsApp auth; use the Kubernetes StatefulSet (13.4) for multi-replica HA
       update_config:
         parallelism: 1
         delay: 30s
@@ -405,7 +577,12 @@ services:
     image: redis:7-alpine
     deploy:
       replicas: 1
-    command: redis-server --appendonly yes --maxmemory-policy noeviction
+      resources:
+        limits:
+          memory: 512M
+    # maxmemory at half the limit, like the bundled container: a full Redis refuses new jobs (the
+    # gateway then delivers directly) instead of being OOM-killed while an AOF rewrite copies pages.
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy noeviction
     volumes:
       - redis-data:/data
     networks:
@@ -440,12 +617,14 @@ docker service ls
 docker service ps openwa_openwa
 ```
 
-> **Do not scale the `openwa` service** (`docker service scale openwa_openwa=N`). The `openwa-data`
-> volume above is declared with the default local driver (not `external`), so Swarm creates one per
-> node: replicas co-located on a single node share that directory and corrupt the WhatsApp auth
-> state, while replicas placed on other nodes each get a fresh empty volume and start an
-> unauthenticated engine instead. Either way the deployment breaks — see the warning at the top of
-> this guide. Scaling only becomes safe once the gaps listed at the top of this guide are closed.
+> **Do not scale this single-volume Swarm service** (`docker service scale openwa_openwa=N`). The
+> `openwa-data` volume above uses the default local driver (not per-replica storage), so Swarm
+> creates one volume per node: replicas co-located on the same node share that directory and corrupt
+> WhatsApp auth state, while replicas scheduled on other nodes get an empty volume and lack the
+> shared HA control-plane configuration (`MAIN_DATABASE_TYPE=postgres`, `REDIS_ENABLED=true`,
+> `SESSION_PROXY_SECRET`, `NODE_URL`, and `API_KEY_PEPPER`). For supported multi-replica HA with
+> per-replica persistent volumes and automatic `NODE_ID`/`NODE_URL` wiring, deploy the Kubernetes
+> StatefulSet in section 13.4 (or the [`charts/openwa`](../charts/openwa) Helm chart).
 
 ## 13.4 Kubernetes Deployment
 
@@ -469,9 +648,11 @@ metadata:
 data:
   NODE_ENV: 'production'
   DATABASE_TYPE: 'postgres'
+  MAIN_DATABASE_TYPE: 'postgres'
   DATABASE_HOST: 'postgres-service'
   DATABASE_PORT: '5432'
   DATABASE_NAME: 'openwa'
+  REDIS_ENABLED: 'true'
   REDIS_HOST: 'redis-service'
   REDIS_PORT: '6379'
   QUEUE_ENABLED: 'true'
@@ -490,6 +671,8 @@ type: Opaque
 stringData:
   DATABASE_USERNAME: openwa
   DATABASE_PASSWORD: your-secure-password
+  API_KEY_PEPPER: replace-with-random-shared-pepper
+  SESSION_PROXY_SECRET: replace-with-random-proxy-secret-min-16-chars
 ```
 
 ### k8s/deployment.yaml
@@ -502,7 +685,7 @@ metadata:
   namespace: openwa
 spec:
   serviceName: openwa-headless # must match the headless Service declared in k8s/service.yaml
-  replicas: 1 # MUST stay 1 until multi-replica is supported — see the warning at the top of this guide
+  replicas: 1 # Default single replica; raise to 2+ for opt-in HA with the PostgreSQL (data + main), Redis, and SESSION_PROXY_SECRET settings above
   selector:
     matchLabels:
       app: openwa
@@ -511,9 +694,14 @@ spec:
       labels:
         app: openwa
     spec:
-      # The teardown can take up to 63 s on a clustered replica (src/common/services/shutdown-budget.ts), so
+      # The teardown can take up to 77 s on a clustered replica (src/common/services/shutdown-budget.ts), so
       # Kubernetes' default grace of 30 s would SIGKILL a slow stop half way. Match the shipped chart.
-      terminationGracePeriodSeconds: 75
+      terminationGracePeriodSeconds: 90
+      # The app never calls the Kubernetes API; do not mount a token it cannot use.
+      automountServiceAccountToken: false
+      # The app reads no Docker-link variables, and a Service named redis or database in the namespace
+      # would otherwise set REDIS_PORT or DATABASE_PORT to tcp://<ip>:<port> and fail boot validation.
+      enableServiceLinks: false
       # OS-level containment is defence in depth for the plugin sandbox (see docs/30-plugin-sandboxing.md):
       # it limits the privileges the API process holds, not what a plugin inside that process can reach.
       # Without it the API process, and every plugin loaded into it, keeps whatever the container runtime
@@ -541,15 +729,20 @@ spec:
             - secretRef:
                 name: openwa-secrets
           env:
-            # The session-ownership identity — see the compose example above. It must be STABLE
-            # across restarts, which a Deployment's pod name is NOT: use a StatefulSet (whose pod
-            # names are ordinal and stable) for a routed multi-node deployment, or pin a value per
-            # replica. A changing NODE_ID still converges (the old lease lapses and the sweep
-            # adopts), but every restart then costs one lease TTL of downtime for its sessions.
+            # Stable per-pod identity and headless-Service URL for session ownership and inter-node
+            # request forwarding. A StatefulSet gives each replica a stable ordinal name across
+            # restarts (a Deployment's pod name changes on restart and costs one lease TTL per
+            # rollout). POD_NAME must precede NODE_URL so Kubernetes expands $(POD_NAME).
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
             - name: NODE_ID
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.name
+            - name: NODE_URL
+              value: 'http://$(POD_NAME).openwa-headless.openwa.svc.cluster.local:2785'
           # Container-level hardening. readOnlyRootFilesystem requires every writable path to be an
           # explicitly mounted volume — /app/data (SQLite, sessions, media, plugin storage) and /tmp
           # (Chromium needs a writable HOME/XDG for whatsapp-web.js).
@@ -599,7 +792,8 @@ spec:
             timeoutSeconds: 5
       volumes:
         - name: tmp
-          emptyDir: {}
+          emptyDir:
+            sizeLimit: 512Mi
   volumeClaimTemplates:
     - metadata:
         name: openwa-data
@@ -607,6 +801,7 @@ spec:
         accessModes: ['ReadWriteOnce']
         resources:
           requests:
+            # 10Gi assumes auth + light traffic; MESSAGE_RETENTION_DAYS=0 + MESSAGE_INLINE_MEDIA=inline can fill it rapidly on media-heavy accounts.
             storage: 10Gi
 ```
 
@@ -634,6 +829,7 @@ metadata:
   namespace: openwa
 spec:
   clusterIP: None
+  publishNotReadyAddresses: true
   selector:
     app: openwa
   ports:
@@ -677,9 +873,16 @@ spec:
 
 ### Deploy to Kubernetes
 
-The maintained chart is [`charts/openwa`](../charts/openwa), a single-instance StatefulSet that
-already encodes the `replicaCount: 1` constraint below; prefer it over hand-applied manifests. The
-raw manifests here stay for operators who do not use Helm.
+The maintained chart is [`charts/openwa`](../charts/openwa), a StatefulSet defaulting to
+`replicaCount: 1` with opt-in multi-replica HA (validating `DATABASE_TYPE=postgres`,
+`MAIN_DATABASE_TYPE=postgres`, `REDIS_ENABLED=true`, and `SESSION_PROXY_SECRET`, and automatically
+injecting Downward-API `POD_NAME`/`NODE_ID` plus headless `NODE_URL` when `replicaCount > 1`);
+prefer it over hand-applied manifests. **Helm `existingSecret` caveat:** when `replicaCount > 1` and
+`existingSecret` is set, `charts/openwa/templates/statefulset.yaml` ignores `secretEnv` and checks
+only that `existingSecret` is non-empty, so Helm cannot verify at render time that the externally
+managed Secret defines `SESSION_PROXY_SECRET`, `API_KEY_PEPPER`, or database credentials; ensure
+those keys exist in that Secret before deploying. The raw manifests here stay for operators who do
+not use Helm.
 
 ```bash
 # Apply the namespace first: a directory is applied in file-name order, and the other files name it
@@ -695,10 +898,14 @@ kubectl get pods -n openwa
 kubectl logs -f statefulset/openwa -n openwa
 ```
 
-> **Do not raise `replicas` above 1** (`kubectl scale statefulset openwa --replicas=N`). Each pod
-> gets its own PVC, so extra replicas do not share a session directory — they each start their own
-> unauthenticated engine, and with `AUTO_START_SESSIONS=true` every pod tries to drive the same
-> configured sessions from the shared database. See the warning at the top of this guide.
+> **Multi-replica StatefulSet scaling (`kubectl scale statefulset openwa --replicas=N`).** Scaling
+> above 1 is supported when every replica shares PostgreSQL for both `data` and `main`
+> (`DATABASE_TYPE=postgres`, `MAIN_DATABASE_TYPE=postgres`), Redis (`REDIS_ENABLED=true`), a shared
+> `SESSION_PROXY_SECRET` and `API_KEY_PEPPER`, and per-pod `NODE_ID` plus `NODE_URL` (all wired in
+> the manifests above). Each pod keeps its own `ReadWriteOnce` PVC for session auth (`sessions/`,
+> `baileys/`), and PostgreSQL session leases ensure only one replica launches a given session at a
+> time; never mount a shared `ReadWriteMany` session directory without leases, and deploy or mount
+> any third-party `.zip` plugin packages identically across replicas.
 
 ## 13.5 Load Balancer Configuration
 
@@ -782,19 +989,31 @@ server {
 
 ### Resource Requirements per Node
 
-| Sessions | Memory | CPU      | Disk  |
-| -------- | ------ | -------- | ----- |
-| 1-5      | 1 GB   | 0.5 vCPU | 5 GB  |
-| 5-10     | 2 GB   | 1 vCPU   | 10 GB |
-| 10-25    | 4 GB   | 2 vCPU   | 25 GB |
-| 25-50    | 8 GB   | 4 vCPU   | 50 GB |
+Measured process baselines show `~143-188 MiB` RSS with no active sessions and `~239 MiB` steady
+RSS for an unlinked Baileys session (browser-free). By contrast, `whatsapp-web.js` spawns a Chromium
+process per session (`~300-500 MB` when light/idle, higher during QR/init), and **busy linked
+`whatsapp-web.js` accounts can exceed `3 GiB` RSS on a single session**, outgrowing the default `2g`
+Compose (`OPENWA_MEM_LIMIT`) and `2Gi` Helm (`resources.limits.memory`) limits. Treat the table below
+as light-traffic starting guidance for Baileys or idle sessions (not a hard guarantee for busy
+`whatsapp-web.js` accounts), and raise memory limits above `2 GiB` or switch to `ENGINE_TYPE=baileys`
+for active multi-session workloads:
+
+| Sessions (light / Baileys) | Memory | CPU      | Disk  |
+| -------------------------- | ------ | -------- | ----- |
+| 1-5                        | 1 GB   | 0.5 vCPU | 5 GB  |
+| 5-10                       | 2 GB   | 1 vCPU   | 10 GB |
+| 10-25                      | 4 GB   | 2 vCPU   | 25 GB |
+| 25-50                      | 8 GB   | 4 vCPU   | 50 GB |
 
 ### Scaling Guidelines
 
-The replica count stays at **1** (see 13.3 and 13.4), so the only levers available today are
-**vertical** — adjust the `resources` limits/reservations in the manifests above — or run a second
-single-instance deployment with its own session volume and split sessions between them. Horizontal
-`scale up` / `scale down` becomes an option only once the gaps listed at the top of this guide are closed.
+Single-replica deployments (`replicaCount: 1`, the default) scale **vertically** by adjusting the
+`resources` limits/reservations in the manifests above. For **horizontal** scaling (`replicaCount > 1`),
+opt into multi-replica HA on Kubernetes StatefulSets (section 13.4 or `charts/openwa`) with shared
+PostgreSQL (`DATABASE_TYPE=postgres`, `MAIN_DATABASE_TYPE=postgres`), Redis (`REDIS_ENABLED=true`),
+shared `SESSION_PROXY_SECRET` and `API_KEY_PEPPER`, and per-pod `NODE_ID`/`NODE_URL` on per-replica
+PVCs. Single-volume Docker Swarm deployments (section 13.3) remain single-replica unless you split
+sessions across independent deployments with separate volumes.
 
 On one Docker daemon, the built-in datastores Dashboard > Infrastructure starts are shared, not per
 instance: their container names (`openwa-postgres`, `openwa-redis`, `openwa-minio`), their volumes and
@@ -813,18 +1032,18 @@ datastores under names other than `postgres`, `redis` and `minio`. An instance s
 `*_BUILTIN` flags are not `true` leaves the other instance's containers running: its dashboard counts
 a container OpenWA created as its own only beside its own flag, and asks to stop none of them.
 
-| Metric                            | Threshold  | Action                                                                                                     |
-| --------------------------------- | ---------- | ---------------------------------------------------------------------------------------------------------- |
-| CPU > 80%                         | 5 minutes  | Raise `limits.cpu` (StatefulSet); the Swarm block above declares no CPU constraint, so add one             |
-| Memory > 85%                      | 5 minutes  | Raise the memory limit                                                                                     |
-| CPU < 30%                         | 15 minutes | Lower `requests.cpu` — that is what the scheduler reserves; lowering `limits.cpu` only tightens throttling |
-| Active sessions per instance > 20 | -          | Move sessions to a second instance with its own volume                                                     |
+| Metric                            | Threshold  | Action                                                                                                                  |
+| --------------------------------- | ---------- | ----------------------------------------------------------------------------------------------------------------------- |
+| CPU > 80%                         | 5 minutes  | Raise `limits.cpu` (StatefulSet); the Swarm block above declares no CPU constraint, so add one                          |
+| Memory > 85%                      | 5 minutes  | Raise the memory limit                                                                                                  |
+| CPU < 30%                         | 15 minutes | Lower `requests.cpu`: that is what the scheduler reserves; lowering `limits.cpu` only tightens throttling               |
+| Active sessions per instance > 20 | -          | Scale up StatefulSet replicas (with HA prerequisites enabled) or move sessions to a second instance with its own volume |
 
 ### Throughput Projections
 
-Design targets for 2 vCPU / 4GB RAM nodes, **not measurements** — no benchmark artifact in this
-repository backs any row, including the 1-node one, and multi-node operation is not implemented (see
-the warning at the top of this guide), so the 3- and 5-node rows could not have been run at all:
+Design targets for 2 vCPU / 4GB RAM nodes, **not measurements**: no benchmark artifact in this
+repository backs any row (single-node or multi-replica HA), so measure against your own workload
+and engine before sizing production capacity:
 
 | Nodes | Sessions | Messages/sec | p95 Latency |
 | ----- | -------- | ------------ | ----------- |

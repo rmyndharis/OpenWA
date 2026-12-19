@@ -37,8 +37,93 @@ describe('messageTools', () => {
       from: undefined,
       limit: 10,
       offset: 5,
+      inlineMedia: false,
     });
     expect(out).toEqual([{ id: 'm1' }]);
+  });
+
+  // The base64 of a media row is of no use to a model that reads the result as text, and one photo makes the page
+  // larger than an MCP client takes, so the tool leaves the payloads out unless the call asks for them. Over MCP the
+  // list is the only way to the bytes, so inlineMedia: true still reaches the service; REST inlines by default.
+  it.each([true, false])('MessageList forwards inlineMedia: %s to getMessages', async inlineMedia => {
+    const getMessages = jest.fn().mockResolvedValue({ messages: [], total: 0 });
+    const tools = makeTools({ getMessages } as unknown as MessageService);
+    await run(tools.get('MessageList')!, { sessionId: 's1', chatId: '628111@c.us', inlineMedia });
+    expect(getMessages).toHaveBeenCalledWith('s1', expect.objectContaining({ chatId: '628111@c.us', inlineMedia }));
+  });
+
+  it('MessageList asks for no inline media when inlineMedia is unset, where the service default is to inline', async () => {
+    const getMessages = jest.fn().mockResolvedValue({ messages: [], total: 0 });
+    const tools = makeTools({ getMessages } as unknown as MessageService);
+    await run(tools.get('MessageList')!, { sessionId: 's1', chatId: '628111@c.us' });
+    const options = (getMessages.mock.calls[0] as [string, Record<string, unknown>])[1];
+    expect(options.inlineMedia).toBe(false);
+  });
+
+  it('MessageList refuses a sender filter longer than a chat id, as the chat filter beside it is', async () => {
+    const getMessages = jest.fn();
+    const tools = makeTools({ getMessages } as unknown as MessageService);
+    await expect(
+      run(tools.get('MessageList')!, { sessionId: 's1', chatId: '628111@c.us', from: '6'.repeat(256) }),
+    ).rejects.toMatchObject({
+      response: { message: [expect.stringContaining('from') as unknown as string] },
+    });
+    expect(getMessages).not.toHaveBeenCalled();
+  });
+
+  it('MessageList refuses an inlineMedia that is not a boolean', async () => {
+    const getMessages = jest.fn();
+    const tools = makeTools({ getMessages } as unknown as MessageService);
+    await expect(
+      run(tools.get('MessageList')!, { sessionId: 's1', chatId: '628111@c.us', inlineMedia: 'false' }),
+    ).rejects.toMatchObject({
+      response: { message: [expect.stringContaining('inlineMedia') as unknown as string] },
+    });
+    expect(getMessages).not.toHaveBeenCalled();
+  });
+
+  // The filters the REST list takes, so an agent can window a chat the way an HTTP client does.
+  it('MessageList forwards the REST filters to getMessages', async () => {
+    const getMessages = jest.fn().mockResolvedValue({ messages: [], total: 0 });
+    const tools = makeTools({ getMessages } as unknown as MessageService);
+    const filters = {
+      after: 'row-17',
+      since: 1_700_000_000_000,
+      until: 1_700_000_100_000.5,
+      direction: 'incoming',
+      type: 'image',
+      orderBy: 'timestamp',
+      messageId: 'true_628111@c.us_3EB0ABC',
+    };
+    await run(tools.get('MessageList')!, { sessionId: 's1', chatId: '628111@c.us', ...filters });
+    expect(getMessages).toHaveBeenCalledWith('s1', { chatId: '628111@c.us', ...filters, inlineMedia: false });
+  });
+
+  it.each(['', '   '])('MessageList reads the blank cursor %p as absent, as REST does', async after => {
+    const getMessages = jest.fn().mockResolvedValue({ messages: [], total: 0 });
+    const tools = makeTools({ getMessages } as unknown as MessageService);
+    await run(tools.get('MessageList')!, { sessionId: 's1', chatId: '628111@c.us', after });
+    const options = (getMessages.mock.calls[0] as [string, Record<string, unknown>])[1];
+    expect(options.after).toBeUndefined();
+  });
+
+  it.each([
+    ['direction', 'sideways'],
+    ['orderBy', 'newest'],
+    ['since', -1],
+    ['until', 'yesterday'],
+    ['type', 'x'.repeat(51)],
+    ['messageId', 'x'.repeat(201)],
+    ['after', 'x'.repeat(129)],
+  ])('MessageList refuses %s: %p', async (field, value) => {
+    const getMessages = jest.fn();
+    const tools = makeTools({ getMessages } as unknown as MessageService);
+    await expect(
+      run(tools.get('MessageList')!, { sessionId: 's1', chatId: '628111@c.us', [field]: value }),
+    ).rejects.toMatchObject({
+      response: { message: [expect.stringContaining(field) as unknown as string] },
+    });
+    expect(getMessages).not.toHaveBeenCalled();
   });
 
   it('MessageHistory delegates to getChatHistory', async () => {
@@ -127,6 +212,38 @@ describe('messageTools', () => {
       caption: 'look',
     });
     expect(out).toEqual({ id: 'm1' });
+  });
+
+  it('MessageSendAlbum passes chatId and items to sendAlbum', async () => {
+    const sendAlbum = jest.fn().mockResolvedValue({ albumId: 'a1', messages: [] });
+    const tools = makeTools({ sendAlbum } as unknown as MessageService);
+    const items = [
+      { url: 'https://example.com/1.jpg', caption: 'one' },
+      { base64: 'QUJD', mimetype: 'image/jpeg' },
+    ];
+
+    const out = await run(tools.get('MessageSendAlbum')!, { sessionId: 's1', chatId: '628111@c.us', items });
+
+    expect(sendAlbum).toHaveBeenCalledWith('s1', { chatId: '628111@c.us', items });
+    expect(out).toEqual({ albumId: 'a1', messages: [] });
+  });
+
+  it.each([
+    ['one photo', [{ url: 'https://example.com/1.jpg' }]],
+    ['31 photos', Array.from({ length: 31 }, () => ({ url: 'https://example.com/1.jpg' }))],
+    ['a url that is not http(s)', [{ url: 'https://example.com/1.jpg' }, { url: 'ftp://example.com/2.jpg' }]],
+    [
+      'a field an album photo has not',
+      [{ url: 'https://example.com/1.jpg' }, { url: 'https://example.com/2.jpg', quotedMessageId: 'Q' }],
+    ],
+  ])('MessageSendAlbum refuses %s', async (_label, items) => {
+    const sendAlbum = jest.fn();
+    const tools = makeTools({ sendAlbum } as unknown as MessageService);
+
+    await expect(
+      run(tools.get('MessageSendAlbum')!, { sessionId: 's1', chatId: '628111@c.us', items }),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(sendAlbum).not.toHaveBeenCalled();
   });
 
   it('MessageSendVideo delegates to sendVideo with the media fields', async () => {
@@ -267,6 +384,44 @@ describe('messageTools', () => {
     expect(out).toEqual({ id: 'm1' });
   });
 
+  // The REST send-template body takes the same linkPreview as send-text, and the service hands it on to the send:
+  // without the field an agent could neither ask Baileys for a preview nor switch the whatsapp-web.js one off.
+  it.each([true, false])('MessageSendTemplate forwards linkPreview: %s', async linkPreview => {
+    const sendTemplate = jest.fn().mockResolvedValue({ id: 'm1' });
+    const tools = makeTools({ sendTemplate } as unknown as MessageService);
+    await run(tools.get('MessageSendTemplate')!, {
+      sessionId: 's1',
+      chatId: '628111@c.us',
+      templateName: 'welcome',
+      linkPreview,
+    });
+    expect(sendTemplate).toHaveBeenCalledWith('s1', expect.objectContaining({ templateName: 'welcome', linkPreview }));
+  });
+
+  it('MessageSendTemplate leaves linkPreview out of the call when it is unset', async () => {
+    const sendTemplate = jest.fn().mockResolvedValue({ id: 'm1' });
+    const tools = makeTools({ sendTemplate } as unknown as MessageService);
+    await run(tools.get('MessageSendTemplate')!, { sessionId: 's1', chatId: '628111@c.us', templateName: 'welcome' });
+    const dto = (sendTemplate.mock.calls[0] as [string, Record<string, unknown>])[1];
+    expect(Object.keys(dto)).not.toContain('linkPreview');
+  });
+
+  it('MessageSendTemplate refuses a linkPreview that is not a boolean', async () => {
+    const sendTemplate = jest.fn();
+    const tools = makeTools({ sendTemplate } as unknown as MessageService);
+    await expect(
+      run(tools.get('MessageSendTemplate')!, {
+        sessionId: 's1',
+        chatId: '628111@c.us',
+        templateName: 'welcome',
+        linkPreview: 'false',
+      }),
+    ).rejects.toMatchObject({
+      response: { message: [expect.stringContaining('linkPreview') as unknown as string] },
+    });
+    expect(sendTemplate).not.toHaveBeenCalled();
+  });
+
   it('MessageReply delegates to reply', async () => {
     const reply = jest.fn().mockResolvedValue({ id: 'm2' });
     const tools = makeTools({ reply } as unknown as MessageService);
@@ -338,7 +493,7 @@ describe('messageTools', () => {
     const service = { sendText: jest.fn(), sendLocation: jest.fn(), reactToMessage: jest.fn() };
     const tools = makeTools(service as unknown as MessageService);
 
-    await expect(run(tools.get(name)!, { sessionId: 's1', chatId: '6281270008896', ...rest })).rejects.toMatchObject({
+    await expect(run(tools.get(name)!, { sessionId: 's1', chatId: '6281234567890', ...rest })).rejects.toMatchObject({
       response: { message: [expect.stringContaining('localpart@host') as unknown as string] },
     });
     expect(service.sendText).not.toHaveBeenCalled();

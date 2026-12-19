@@ -1,7 +1,8 @@
 import 'reflect-metadata';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
-import { SendTextStatusDto } from './send-text-status.dto';
+import { STATUS_RECIPIENT_PATTERN, SendTextStatusDto } from './send-text-status.dto';
+import { canBePhoneNumber } from '../../../engine/identity/wa-id';
 
 describe('SendTextStatusDto font validation (WhatsApp font enum)', () => {
   const withFont = (font: unknown) => ({ text: 'hi', font });
@@ -22,12 +23,28 @@ describe('SendTextStatusDto font validation (WhatsApp font enum)', () => {
 });
 
 describe('SendTextStatusDto recipients validation', () => {
-  const valid = { text: 'hi', recipients: ['6281@c.us'] };
+  const valid = { text: 'hi', recipients: ['6281234567890@c.us'] };
 
   it('accepts a non-empty recipients array', async () => {
     const errors = await validate(plainToInstance(SendTextStatusDto, valid));
     expect(errors).toHaveLength(0);
   });
+
+  it.each(['0812345678@c.us', '6281@c.us', `6${'1'.repeat(20)}@c.us`, '1012345678@c.us'])(
+    'rejects %s, whose digits can be no phone number written with its country code',
+    async recipient => {
+      const errors = await validate(plainToInstance(SendTextStatusDto, { text: 'hi', recipients: [recipient] }));
+      expect(errors.some(e => e.property === 'recipients')).toBe(true);
+    },
+  );
+
+  // The pattern restates the phone rule for class-validator; this keeps the two from drifting apart.
+  it.each(['628123456789', '12345', '1'.repeat(20), '1100000000', '0812345678', '1234', '1'.repeat(21), '1012345678'])(
+    'holds a phone recipient %s to the rule every other person field follows',
+    digits => {
+      expect(STATUS_RECIPIENT_PATTERN.test(`${digits}@c.us`)).toBe(canBePhoneNumber(digits));
+    },
+  );
 
   it('accepts missing recipients (optional — whatsapp-web.js broadcasts without them)', async () => {
     const errors = await validate(plainToInstance(SendTextStatusDto, { text: 'hi' }));
@@ -45,13 +62,13 @@ describe('SendTextStatusDto recipients validation', () => {
   });
 
   it('rejects more than 256 recipients', async () => {
-    const recipients = Array.from({ length: 257 }, (_, i) => `${i}@c.us`);
+    const recipients = Array.from({ length: 257 }, (_, i) => `${6281234500000 + i}@c.us`);
     const errors = await validate(plainToInstance(SendTextStatusDto, { text: 'hi', recipients }));
     expect(errors.some(e => e.property === 'recipients')).toBe(true);
   });
 
   it('accepts exactly 256 recipients', async () => {
-    const recipients = Array.from({ length: 256 }, (_, i) => `${i}@c.us`);
+    const recipients = Array.from({ length: 256 }, (_, i) => `${6281234500000 + i}@c.us`);
     const errors = await validate(plainToInstance(SendTextStatusDto, { text: 'hi', recipients }));
     expect(errors).toHaveLength(0);
   });

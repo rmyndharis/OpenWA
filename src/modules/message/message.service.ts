@@ -3,16 +3,33 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { In, ObjectLiteral, Repository } from 'typeorm';
 import { Readable } from 'stream';
 import { EngineRegistry } from '../../engine/engine-registry.service';
+import type { IncomingMessage } from '../../engine/interfaces/whatsapp-engine.interface';
 import { MessageProjector } from '../session/message-projector.service';
-import { SendTextMessageDto, SendMediaMessageDto, SendAudioMessageDto, MessageResponseDto } from './dto';
+import {
+  SendTextMessageDto,
+  SendMediaMessageDto,
+  SendAudioMessageDto,
+  SendAlbumMessageDto,
+  MessageResponseDto,
+  AlbumResponseDto,
+} from './dto';
 import { SendTemplateMessageDto } from './dto/send-template.dto';
 import { ReplyMessageDto, ClickButtonDto } from './dto/message-actions.dto';
 import { Message } from './entities/message.entity';
 import { HookManager, applySendingGate } from '../../core/hooks';
 import { SendPacingService } from './send-pacing.service';
 import { createLogger } from '../../common/services/logger.service';
+import { resolveNonNegativeIntEnv } from '../../common/utils/env-int';
 import { resolveJidCandidates as expandJidCandidates } from '../../engine/identity/jid-candidates';
-import { parseWaId } from '../../engine/identity/wa-id';
+import {
+  SERIALIZED_MESSAGE_ID,
+  authorOfMessageId,
+  chatOfPage,
+  messageIdByAuthor,
+  messageIdInChat,
+  parseWaId,
+  sendChatId,
+} from '../../engine/identity/wa-id';
 import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.service';
 import { ChatMediaArchiveService } from '../chat-media/chat-media-archive.service';
 import { StorageService, isMissingObjectError } from '../../common/storage/storage.service';
@@ -22,9 +39,26 @@ import { SessionWriteScope } from '../../common/utils/session-write-scope';
 // TypeScript does not check, so `implements` is what keeps the two in step.
 import type { PluginMessagePort } from '../../core/plugins/plugin-host-ports';
 import { MessageWindow, messageTimeBoundarySeconds, validateMessageWindow } from './message-window';
+import { engineChatOf } from './engine-chat-of';
+import {
+  LARGE_ROW_BYTES,
+  countOffThread,
+  rawManyOffThread,
+  warmFind,
+  warmQuery,
+} from '../../database/off-thread-reads';
 
 // Re-exported for existing importers (bulk send shares the rendered-template cap with the send path).
 export { DEFAULT_TEMPLATE_RENDER_MAX_CHARS } from './message-send.service';
+
+/**
+ * What a delete or edit through the API says of the message it changed, for its stored row: the chat the engine
+ * found it in and, when the engine reports one, the chat its caller named, which the engine accepted for the
+ * message too. The engine may keep the message under another form of the caller's chat: Baileys keeps a received
+ * broadcast-list message, deleted by its list id, with its sender, and a contact named by phone number under its lid.
+ */
+const apiChangeSource = <K extends 'revoke' | 'edit'>(kind: K, callerChatId: string, engineChatId?: string) =>
+  engineChatId ? { kind, chatId: engineChatId, callerChatId } : { kind, chatId: callerChatId };
 
 export interface GetMessagesOptions extends MessageWindow {
   chatId?: string;
@@ -68,8 +102,10 @@ export interface GetMessagesOptions extends MessageWindow {
 export const DEFAULT_MESSAGE_LIST_INLINE_MEDIA_BUDGET_BYTES = 8 * 1024 * 1024;
 
 export function resolveMessageListInlineMediaBudgetBytes(): number {
-  const parsed = Number.parseInt(process.env.MESSAGE_LIST_INLINE_MEDIA_BUDGET_BYTES ?? '', 10);
-  return Number.isInteger(parsed) && parsed >= 0 ? parsed : DEFAULT_MESSAGE_LIST_INLINE_MEDIA_BUDGET_BYTES;
+  return resolveNonNegativeIntEnv(
+    process.env.MESSAGE_LIST_INLINE_MEDIA_BUDGET_BYTES,
+    DEFAULT_MESSAGE_LIST_INLINE_MEDIA_BUDGET_BYTES,
+  );
 }
 
 /** `metadata.media.data` holds `base64 || url`, so a pointer must never be mistaken for a payload. */
@@ -148,6 +184,12 @@ function bareUserDigits(id: string): string[] {
   const { kind, userPart } = parseWaId(id);
   return kind === 'user' && /^\d+$/.test(userPart) ? [userPart] : [];
 }
+
+/**
+ * How many ids one stored-row lookup of a chat history asks for. A deep page holds up to 2000 entries and each
+ * goes by one id per form of its chat, which together can pass the bind limit of a single statement.
+ */
+const STORED_ID_LOOKUP_CHUNK = 500;
 
 /** Pin window applied when the caller does not choose one — WhatsApp's own default of 24h. */
 export const DEFAULT_PIN_DURATION_SECONDS = 86400;
@@ -247,6 +289,10 @@ export class MessageService implements PluginMessagePort {
     return this.sender.sendImage(sessionId, dto);
   }
 
+  sendAlbum(sessionId: string, dto: SendAlbumMessageDto): Promise<AlbumResponseDto> {
+    return this.sender.sendAlbum(sessionId, dto);
+  }
+
   sendVideo(sessionId: string, dto: SendMediaMessageDto): Promise<MessageResponseDto> {
     return this.sender.sendVideo(sessionId, dto);
   }
@@ -326,6 +372,15 @@ export class MessageService implements PluginMessagePort {
     options: GetMessagesOptions = {},
   ): Promise<{ messages: Message[]; total: number; unknownTimestampTotal?: number }> {
     const { chatId, from, after, inlineMedia } = options;
+    if (chatId !== undefined && (typeof chatId !== 'string' || chatId.includes('\0'))) {
+      throw new BadRequestException('chatId must be a single string without NUL bytes');
+    }
+    if (from !== undefined && (typeof from !== 'string' || from.includes('\0'))) {
+      throw new BadRequestException('from must be a single string without NUL bytes');
+    }
+    if (after !== undefined && (typeof after !== 'string' || after.includes('\0'))) {
+      throw new BadRequestException('after must be a single string without NUL bytes');
+    }
     validateMessageWindow(options);
     const messageTimeOrder = options.orderBy === 'timestamp';
     // Sanitize pagination: a non-finite limit/offset — e.g. `?limit=abc` -> NaN —
@@ -376,14 +431,16 @@ export class MessageService implements PluginMessagePort {
 
     // The filters a page's rows are read against again once its ids are picked (readPageSpendingBudget). Not the
     // whole query: that also carries the order, the page bounds and the cursor, which the picked ids encode.
+    const cursorQuery = query.clone();
     const rowFilters: Array<[clause: string, parameters?: ObjectLiteral]> = [];
-    const narrow = (clause: string, parameters?: ObjectLiteral): void => {
+    const narrow = (clause: string, parameters?: ObjectLiteral, includeInCursor = true): void => {
       query.andWhere(clause, parameters);
+      if (includeInCursor) cursorQuery.andWhere(clause, parameters);
       rowFilters.push([clause, parameters]);
     };
 
     if (chatIds) {
-      narrow('message.chatId IN (:...chatIds)', { chatIds });
+      narrow('message.chatId IN (:...chatIds)', { chatIds }, false);
     }
     if (options.direction !== undefined) {
       narrow('message.direction = :direction', { direction: options.direction });
@@ -404,10 +461,14 @@ export class MessageService implements PluginMessagePort {
       // An API send stored by an earlier version names the account by its bare phone digits, so a filter on the
       // account's JID still matches those rows.
       const froms = [...new Set([...candidates, ...candidates.flatMap(bareUserDigits)])];
-      narrow('(message.from IN (:...froms) OR message.author IN (:...authorFroms))', {
-        froms,
-        authorFroms: froms,
-      });
+      narrow(
+        '(message.from IN (:...froms) OR message.author IN (:...authorFroms))',
+        {
+          froms,
+          authorFroms: froms,
+        },
+        false,
+      );
     }
 
     if (options.messageId !== undefined) {
@@ -417,7 +478,7 @@ export class MessageService implements PluginMessagePort {
     // Unknown times cannot belong to a verified time window. Count the gap within the same
     // non-time filters, before applying time bounds, without loading message bodies.
     const unknownTimestampTotal = hasTimeSelection
-      ? await query.clone().andWhere('message.timestamp IS NULL').getCount()
+      ? await countOffThread(query.clone().andWhere('message.timestamp IS NULL'))
       : undefined;
     if (messageTimeOrder) narrow('message.timestamp IS NOT NULL');
     // Integer seconds preserve both boundaries with ceil; fractional bigint parameters fail on PostgreSQL.
@@ -433,13 +494,13 @@ export class MessageService implements PluginMessagePort {
     const inlineMediaBudget = inlineMedia === false ? 0 : resolveMessageListInlineMediaBudgetBytes();
 
     // `total` keeps its documented meaning, rows matching the filters, so count before narrowing.
-    const total = await query.clone().getCount();
+    const total = await countOffThread(query.clone());
 
     if (after !== undefined) {
       // A selection cursor must name a row inside this same selection, not merely a row from the
       // session. Otherwise an unrelated time/direction/type could silently truncate a valid walk. A chat or
       // sender filter is left out: its candidate set can change between pages (a lid mapping learned or lost),
-      // and the cursor is only a position in time, so a row stored under an alias must still anchor the walk.
+      // and the cursor is only a position in time, so checking cursorQuery keeps keyset pagination valid.
       if (
         (messageTimeOrder ||
           options.since !== undefined ||
@@ -447,7 +508,7 @@ export class MessageService implements PluginMessagePort {
           options.direction !== undefined ||
           options.type !== undefined ||
           options.messageId !== undefined) &&
-        !(await query.clone().andWhere('message.id = :cursorId', { cursorId: after }).getCount())
+        !(await countOffThread(cursorQuery.clone().andWhere('message.id = :cursorId', { cursorId: after })))
       ) {
         throw new BadRequestException('Unknown cursor for this message selection');
       }
@@ -468,8 +529,9 @@ export class MessageService implements PluginMessagePort {
     // The page is picked by id only. Each row's metadata can hold a whole base64 payload, so the
     // rows themselves are read in bounded chunks below, sized from a second, id-keyed statement.
     // The size stays out of the ordered one: a sort evaluates its result columns for every matching
-    // row, so a size there would be computed across the whole chat, not just this page.
-    const pageIds = (await query.select('message.id', 'id').getRawMany<{ id: string }>()).map(r => r.id);
+    // row, so a size there would be computed across the whole chat, not just this page. On SQLite
+    // these reads, and the counts above, are made on a reader thread: they walk rows past their media.
+    const pageIds = (await rawManyOffThread<{ id: string }>(query.select('message.id', 'id'))).map(r => r.id);
     const page = await this.readMetadataSizes(sessionId, pageIds);
 
     // An anchor that does not exist (or belongs to another session) makes the row comparison NULL,
@@ -503,13 +565,14 @@ export class MessageService implements PluginMessagePort {
     pageIds: string[],
   ): Promise<Array<{ id: string; metadataLength: number | string | null }>> {
     if (pageIds.length === 0) return [];
-    const sizes = await this.messageRepository
-      .createQueryBuilder('message')
-      .select('message.id', 'id')
-      .addSelect('OCTET_LENGTH(message.metadata)', 'metadataLength')
-      .where('message.id IN (:...pageIds)', { pageIds })
-      .andWhere(`${this.byPrimaryKey('message.sessionId')} = :sessionId`, { sessionId })
-      .getRawMany<{ id: string; metadataLength: number | string | null }>();
+    const sizes = await rawManyOffThread<{ id: string; metadataLength: number | string | null }>(
+      this.messageRepository
+        .createQueryBuilder('message')
+        .select('message.id', 'id')
+        .addSelect('OCTET_LENGTH(message.metadata)', 'metadataLength')
+        .where('message.id IN (:...pageIds)', { pageIds })
+        .andWhere(`${this.byPrimaryKey('message.sessionId')} = :sessionId`, { sessionId }),
+    );
     const sizeById = new Map(sizes.map(r => [r.id, r.metadataLength]));
     return pageIds.map(id => ({ id, metadataLength: sizeById.get(id) ?? null }));
   }
@@ -540,6 +603,7 @@ export class MessageService implements PluginMessagePort {
         .where(`${this.byPrimaryKey('message.sessionId')} = :sessionId`, { sessionId })
         .andWhere('message.id IN (:...chunkIds)', { chunkIds: chunk });
       for (const [clause, parameters] of filters) query.andWhere(this.byPrimaryKey(clause), parameters);
+      if (chunkBytes >= LARGE_ROW_BYTES) await warmQuery(query);
       const rows = await query.getMany();
       const byId = new Map(rows.map(row => [row.id, row]));
       for (const id of chunk) {
@@ -589,7 +653,14 @@ export class MessageService implements PluginMessagePort {
 
   async reactToMessage(sessionId: string, dto: { chatId: string; messageId: string; emoji: string }): Promise<void> {
     const engine = this.getEngine(sessionId);
-    await engine.reactToMessage(dto.chatId, dto.messageId, dto.emoji);
+    await engine.reactToMessage(await this.engineChatOf(sessionId, dto), dto.messageId, dto.emoji);
+  }
+
+  /** The chat the engine acts on the message in (see engineChatOf). */
+  private engineChatOf(sessionId: string, dto: { chatId: string; messageId: string }): Promise<string> {
+    return engineChatOf(this.messageRepository, sessionId, dto.chatId, dto.messageId, id =>
+      this.resolveJidCandidates(id),
+    );
   }
 
   async getMessageReactions(sessionId: string, chatId: string, messageId: string) {
@@ -622,6 +693,9 @@ export class MessageService implements PluginMessagePort {
     messageId: string,
   ): Promise<{ stream: Readable; size?: number; mimetype: string }> {
     const chatIds = await this.resolveJidCandidates(chatId);
+    const where = { sessionId, chatId: In(chatIds), waMessageId: messageId };
+    // Ahead of both reads of the row below: its inline media precedes the columns they read.
+    await warmFind(this.messageRepository, { where });
     const media = await this.chatMediaArchive?.getMedia(sessionId, chatIds, messageId);
     if (media && this.storageService) {
       try {
@@ -641,9 +715,7 @@ export class MessageService implements PluginMessagePort {
     // Match across dialects like getMessages does: an outbound row stores the caller's literal
     // chatId (REST persist) or the engine-neutral form (own-send echo) depending on which writer
     // won the persist race, so a literal match would 404 on half the rows this fallback exists for.
-    const row = await this.messageRepository.findOne({
-      where: { sessionId, chatId: In(chatIds), waMessageId: messageId },
-    });
+    const row = await this.messageRepository.findOne({ where });
     const inline = (row?.metadata as { media?: { data?: unknown; mimetype?: unknown; omitted?: unknown } })?.media;
     if (
       // A revoked message's media is gone, even on a row cleared before revokes dropped it.
@@ -696,9 +768,92 @@ export class MessageService implements PluginMessagePort {
     const ceiling = deep ? MessageService.MAX_DEEP_CHAT_HISTORY_LIMIT : MessageService.MAX_CHAT_HISTORY_LIMIT;
     const safeLimit = Number.isFinite(limit) ? Math.min(Math.max(Math.trunc(limit), 1), ceiling) : 50;
     const media = deep ? false : includeMedia;
-    return signal
+    const page = await (signal
       ? engine.getChatHistory(chatId, safeLimit, media, undefined, signal)
-      : engine.getChatHistory(chatId, safeLimit, media);
+      : engine.getChatHistory(chatId, safeLimit, media));
+    await this.nameDeletedByStoredId(sessionId, chatId, page);
+    return page;
+  }
+
+  /**
+   * Report each deleted message of a history page under the id its stored row has. The engine names it as its
+   * delete notice does, and a notice can write a person's chat by phone number where the stored row has the
+   * lid, or the reverse, and in a group it can do the same to the author. The other forms tried are the ones
+   * the lid mapping knows, the one the engine holds the chat under, the ones the ids of the page itself use
+   * for the chat, and the account's own id for a message it sent and deleted. An id changes only to one a
+   * stored row has. Best effort: the page stays as the engine gave it when the store cannot be read.
+   */
+  async nameDeletedByStoredId(sessionId: string, chatId: string, page: IncomingMessage[]): Promise<void> {
+    const deleted = page.filter(message => message.type === 'revoked');
+    if (deleted.length === 0) return;
+    try {
+      const chats = new Set(await this.resolveJidCandidates(chatId));
+      const held = chatOfPage(page);
+      if (held) chats.add(held);
+      for (const message of page) {
+        const chat = SERIALIZED_MESSAGE_ID.exec(message.id)?.[2];
+        if (chat) chats.add(chat);
+      }
+      // Every other id the same message can go by, per deleted entry: a person's chat in its other form, and
+      // in a group the author in theirs, as the lid mapping knows it. A channel's ids have one form.
+      const otherForms = await this.otherFormsOfAuthors(deleted.map(message => authorOfMessageId(message.id)));
+      const others = new Map<IncomingMessage, string[]>();
+      for (const message of deleted) {
+        const forms = new Set([...chats].map(chat => messageIdInChat(message.id, chat)));
+        const author = authorOfMessageId(message.id);
+        if (author) {
+          for (const other of otherForms(author)) forms.add(messageIdByAuthor(message.id, other));
+          // The entry carries the fields of the delete notice, not of the message, so its `author` and
+          // `from` name whoever deleted it: in a group that can be an admin. Only a message the account
+          // both sent and deleted is known to be by `from`.
+          if (message.fromMe && message.id.startsWith('true_')) {
+            forms.add(messageIdByAuthor(message.id, message.from));
+          }
+        }
+        forms.delete(message.id);
+        if (forms.size > 0) others.set(message, [...forms]);
+      }
+      const wanted = [...new Set([...others].flatMap(([message, forms]) => [message.id, ...forms]))];
+      const stored = new Set<string>();
+      for (let from = 0; from < wanted.length; from += STORED_ID_LOOKUP_CHUNK) {
+        const rows = await this.messageRepository.find({
+          select: { waMessageId: true },
+          where: { sessionId, waMessageId: In(wanted.slice(from, from + STORED_ID_LOOKUP_CHUNK)) },
+        });
+        for (const row of rows) stored.add(row.waMessageId);
+      }
+      for (const [message, forms] of others) {
+        if (!stored.has(message.id)) message.id = forms.find(id => stored.has(id)) ?? message.id;
+      }
+    } catch (error) {
+      this.logger.warn('Could not match the deleted messages of a chat history to their stored rows', {
+        sessionId,
+        chatId,
+        error: String(error),
+      });
+    }
+  }
+
+  /**
+   * The other id forms of the authors given, as the lid mapping knows them: a phone number for a lid, the lids
+   * of a phone number. Two batched reads however many authors there are, so a page of a busy group costs no
+   * more than a short one.
+   */
+  private async otherFormsOfAuthors(authors: (string | undefined)[]): Promise<(author: string) => string[]> {
+    const parts = { lid: new Set<string>(), phone: new Set<string>() };
+    for (const author of authors) {
+      if (!author) continue;
+      const { kind, userPart } = parseWaId(author);
+      parts[kind === 'lid' ? 'lid' : 'phone'].add(userPart);
+    }
+    const phones = parts.lid.size > 0 ? await this.lidMappingStore.phonesForLidsPersisted([...parts.lid]) : {};
+    const lids = parts.phone.size > 0 ? await this.lidMappingStore.lidsForPhonesPersisted([...parts.phone]) : {};
+    // Looked up by the user part, so every spelling of one author (a device suffix, a hosted dialect) gets them.
+    return author => {
+      const { kind, userPart } = parseWaId(author);
+      if (kind !== 'lid') return (lids[userPart] ?? []).map(lid => `${lid}@lid`);
+      return phones[userPart] ? [`${phones[userPart]}@c.us`] : [];
+    };
   }
 
   // ========== Delete Message ==========
@@ -710,13 +865,17 @@ export class MessageService implements PluginMessagePort {
    */
   async pinMessage(sessionId: string, dto: { chatId: string; messageId: string; durationSeconds?: number }) {
     const engine = this.getEngine(sessionId);
-    await engine.pinMessage(dto.chatId, dto.messageId, dto.durationSeconds ?? DEFAULT_PIN_DURATION_SECONDS);
+    await engine.pinMessage(
+      await this.engineChatOf(sessionId, dto),
+      dto.messageId,
+      dto.durationSeconds ?? DEFAULT_PIN_DURATION_SECONDS,
+    );
     return { success: true };
   }
 
   async unpinMessage(sessionId: string, dto: { chatId: string; messageId: string }) {
     const engine = this.getEngine(sessionId);
-    await engine.unpinMessage(dto.chatId, dto.messageId);
+    await engine.unpinMessage(await this.engineChatOf(sessionId, dto), dto.messageId);
     return { success: true };
   }
 
@@ -730,7 +889,7 @@ export class MessageService implements PluginMessagePort {
    */
   async starMessage(sessionId: string, dto: { chatId: string; messageId: string; star: boolean }) {
     const engine = this.getEngine(sessionId);
-    await engine.starMessage(dto.chatId, dto.messageId, dto.star);
+    await engine.starMessage(await this.engineChatOf(sessionId, dto), dto.messageId, dto.star);
     return { success: true };
   }
 
@@ -749,7 +908,13 @@ export class MessageService implements PluginMessagePort {
     dto: { chatId: string; messageId: string; forEveryone?: boolean },
   ): Promise<void> {
     const engine = this.getEngine(sessionId);
-    const deleted = await engine.deleteMessage(dto.chatId, dto.messageId, dto.forEveryone ?? true);
+    const result = await engine.deleteMessage(
+      await this.engineChatOf(sessionId, dto),
+      dto.messageId,
+      dto.forEveryone ?? true,
+    );
+    // An engine plugin written before the chat was reported resolves the id alone.
+    const { id: deleted, engineChatId } = typeof result === 'string' ? { id: result } : (result ?? {});
 
     // Clear the stored message the same way an engine revoke does (body, media and metadata), on
     // its mutation chain. Best-effort: never rejects. No localized display string is persisted
@@ -758,7 +923,7 @@ export class MessageService implements PluginMessagePort {
     // Under the id the caller named (Baileys keys its rows by it, and so does a row an earlier engine stored) and,
     // when the engine found the message under another form of that id, under the one it keys it by: whatsapp-web.js
     // also takes the bare key id of a message it stores under the serialized id.
-    const source = { kind: 'revoke', chatId: dto.chatId } as const;
+    const source = apiChangeSource('revoke', dto.chatId, engineChatId);
     await this.messageProjector.recordRevoke(sessionId, dto.messageId, source);
     if (typeof deleted === 'string' && deleted && deleted !== dto.messageId) {
       await this.messageProjector.recordRevoke(sessionId, deleted, source);
@@ -774,18 +939,25 @@ export class MessageService implements PluginMessagePort {
     const engine = this.getEngine(sessionId);
     // An edit replaces the text the recipient sees, so it is content leaving the account and goes
     // through the same moderation chokepoint as every other sender. A plugin can rewrite `body`
-    // here exactly as it can for a first send.
-    const finalDto = await this.applySendingGate(sessionId, 'edit', dto);
+    // here exactly as it can for a first send. Pacing and plugins read the chat as a send files it, as for every other
+    // sender; the gate puts that chat back, and the edit acts on the chat its caller named.
+    const gated = await this.applySendingGate(
+      sessionId,
+      'edit',
+      { ...dto, chatId: sendChatId(dto.chatId) },
+      dto.chatId,
+    );
+    const finalDto = { ...gated, chatId: dto.chatId };
+    const chatId = await this.engineChatOf(sessionId, finalDto);
     const result = finalDto.mentions?.length
-      ? await engine.editMessage(finalDto.chatId, finalDto.messageId, finalDto.body, finalDto.mentions)
-      : await engine.editMessage(finalDto.chatId, finalDto.messageId, finalDto.body);
+      ? await engine.editMessage(chatId, finalDto.messageId, finalDto.body, finalDto.mentions)
+      : await engine.editMessage(chatId, finalDto.messageId, finalDto.body);
 
     // Best-effort: reflect the new body in the stored copy (mirrors deleteMessage's revoked flag),
     // serialized with the inbound edit/reaction writers through the session's per-message mutation
     // queue. A missing row must not fail the request — the engine edit already succeeded.
     await this.messageProjector.recordOutboundMessageEdit(sessionId, finalDto.messageId, finalDto.body, {
-      kind: 'edit',
-      chatId: finalDto.chatId,
+      ...apiChangeSource('edit', finalDto.chatId, result.engineChatId),
       fromMe: true,
     });
     return { messageId: result.id, timestamp: result.timestamp };
@@ -799,7 +971,12 @@ export class MessageService implements PluginMessagePort {
    * same core/hooks/sending-gate implementation (shared with StatusService too), so no outbound
    * sender skips moderation.
    */
-  private async applySendingGate<T extends object>(sessionId: string, type: string, input: T): Promise<T> {
+  private async applySendingGate<T extends object>(
+    sessionId: string,
+    type: string,
+    input: T,
+    writtenAs: string,
+  ): Promise<T> {
     // Pacing runs BEFORE the plugin gate, so a send that policy forbids never reaches a plugin at
     // all — plugins should not be asked to moderate, or given the chance to rewrite, traffic that is
     // not going to be sent. The consequence is deliberate and documented in the hook contract: a
@@ -810,8 +987,14 @@ export class MessageService implements PluginMessagePort {
     // its persisted row still drained the cold budget. Edit carries a chatId too; the edited
     // message's own row already makes that chat warm, so the cold rule is a no-op there. An edit
     // writes no row, so it is judged against the caps without being held as a new send.
+    // Its history is also read under the id as its caller wrote it, where an earlier version filed its sends.
     const target = input as { chatId?: string; toChatId?: string };
-    await this.pacing.assertSendAllowed(sessionId, target.chatId ?? target.toChatId, { hold: false });
+    const chatId = target.chatId ?? target.toChatId;
+    await this.pacing.assertSendAllowed(
+      sessionId,
+      chatId,
+      writtenAs === chatId ? { hold: false } : { hold: false, writtenAs },
+    );
     return applySendingGate(this.hookManager, sessionId, type, input, 'MessageService');
   }
 

@@ -1,4 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
+import { dropIndexIfExists, dropTableIfExists } from '../pg-schema-ddl';
 
 /**
  * Creates `lid_mappings` - the persisted, cross-session `lid -> phone` resolution table on the `data`
@@ -28,7 +29,7 @@ export class AddLidMappings1781200000000 implements MigrationInterface {
   public async down(queryRunner: QueryRunner): Promise<void> {
     // IF EXISTS so rollback is safe even when the table was created by the `synchronize` path (which
     // auto-names the index differently) rather than by up()'s explicit `IDX_lid_mappings_phone`.
-    await queryRunner.query(`DROP INDEX IF EXISTS "IDX_lid_mappings_phone"`);
-    await queryRunner.query(`DROP TABLE IF EXISTS "lid_mappings"`);
+    await dropIndexIfExists(queryRunner, 'IDX_lid_mappings_phone');
+    await dropTableIfExists(queryRunner, 'lid_mappings');
   }
 }

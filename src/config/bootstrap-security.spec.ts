@@ -383,6 +383,28 @@ describe('assertNoDefaultSecretsInProduction', () => {
     ).toThrow(/S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY/);
   });
 
+  it('refuses prod when required database or S3 secrets are whitespace-only', () => {
+    expect(() =>
+      assertNoDefaultSecretsInProduction({
+        nodeEnv: 'production',
+        databaseType: 'postgres',
+        databasePassword: '   \t  ',
+        storageType: 's3',
+        s3AccessKey: '   ',
+        s3SecretKey: '\t\n ',
+      }),
+    ).toThrow(/DATABASE_PASSWORD, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY/);
+
+    expect(() =>
+      assertNoDefaultSecretsInProduction({
+        nodeEnv: 'production',
+        mainDatabaseType: 'postgres',
+        mainDatabasePassword: '   ',
+        databasePassword: '  \t ',
+      }),
+    ).toThrow(/DATABASE_PASSWORD/);
+  });
+
   it('refuses prod with a placeholder API_MASTER_KEY', () => {
     expect(() => assertNoDefaultSecretsInProduction({ nodeEnv: 'production', apiMasterKey: 'dev-master-key' })).toThrow(
       /API_MASTER_KEY/,

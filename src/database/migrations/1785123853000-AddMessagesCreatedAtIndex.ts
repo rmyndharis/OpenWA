@@ -1,4 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
+import { dropIndexIfExists } from '../pg-schema-ddl';
 
 /**
  * Standalone index on messages(createdAt) for the dashboard stats aggregates. Their timeline
@@ -32,6 +33,6 @@ export class AddMessagesCreatedAtIndex1785123853000 implements MigrationInterfac
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(`DROP INDEX IF EXISTS "IDX_messages_createdAt"`);
+    await dropIndexIfExists(queryRunner, 'IDX_messages_createdAt');
   }
 }

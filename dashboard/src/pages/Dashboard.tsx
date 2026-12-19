@@ -1,4 +1,4 @@
-import { Suspense } from 'react';
+import { Suspense, useRef, useState } from 'react';
 import { lazyWithRetry as lazy } from '../utils/lazyWithRetry';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -30,9 +30,9 @@ export function Dashboard() {
   const { t } = useTranslation();
   useDocumentTitle(t('dashboard.title'));
   const navigate = useNavigate();
-  const { canWrite, isAdmin, scoped } = useRole();
-  // The cross-session statistics also refuse a session-scoped key, whatever its role.
-  const canReadStats = isAdmin && !scoped;
+  const { canWrite, isAdmin, scoped, deniedPermissions = [] } = useRole();
+  // The cross-session statistics also refuse a session-scoped key, whatever its role, and a key that blocks them.
+  const canReadStats = isAdmin && !scoped && !deniedPermissions.includes('stats:read');
   const toast = useToast();
   const {
     data: sessions = [],
@@ -41,12 +41,15 @@ export function Dashboard() {
     isLoadingError: sessionsNeverLoaded,
   } = useSessionsQuery(SESSION_REFRESH_MS);
   const { data: stats } = useSessionStatsQuery(SESSION_REFRESH_MS);
-  // GET /webhooks is OPERATOR-only and /stats/overview ADMIN-only. A key without the role is not sent
-  // them, since the gateway audits every refusal as a failed authentication; their cards show the
-  // unavailable placeholder.
-  const { data: webhooks } = useWebhooksQuery(canWrite);
+  // GET /webhooks is OPERATOR-only and /stats/overview ADMIN-only. A key without the role, or blocked from
+  // the capability, is not sent them, since the gateway audits every refusal as a failed authentication;
+  // their cards show the unavailable placeholder.
+  const canReadWebhooks = canWrite && !deniedPermissions.includes('webhooks:read');
+  const { data: webhooks } = useWebhooksQuery(canReadWebhooks);
   const { data: overview } = useStatsOverviewQuery(canReadStats);
   const stopMutation = useStopSessionMutation();
+  const [stoppingIds, setStoppingIds] = useState<ReadonlySet<string>>(new Set());
+  const stoppingIdsRef = useRef(new Set<string>());
   const unavailable = '—';
   const messagesToday = overview ? overview.messages.today.sent + overview.messages.today.received : unavailable;
   const totalMessages = overview ? overview.messages.sent + overview.messages.received : unavailable;
@@ -62,13 +65,23 @@ export function Dashboard() {
     : null;
   // A viewer is not sent the webhook read, and a pending or failed read is not zero webhooks either.
   // A failed background refetch keeps the cached list, which still counts.
-  const webhookCount = !canWrite || !webhooks ? unavailable : webhooks.length;
+  const webhookCount = !canReadWebhooks || !webhooks ? unavailable : webhooks.length;
 
   const handleDisconnect = async (id: string) => {
+    if (stoppingIdsRef.current.has(id)) return;
+    stoppingIdsRef.current.add(id);
+    setStoppingIds(current => new Set(current).add(id));
     try {
       await stopMutation.mutateAsync(id);
     } catch (err) {
       toast.error(t('dashboard.disconnectFailed'), err instanceof Error ? err.message : undefined);
+    } finally {
+      stoppingIdsRef.current.delete(id);
+      setStoppingIds(current => {
+        const next = new Set(current);
+        next.delete(id);
+        return next;
+      });
     }
   };
 
@@ -165,9 +178,7 @@ export function Dashboard() {
             <span>{t('dashboard.columns.actions')}</span>
           </div>
           {sessions.length === 0 ? (
-            <div className="table-row" style={{ justifyContent: 'center', color: 'var(--text-muted)' }}>
-              {t('dashboard.noSessions')}
-            </div>
+            <div className="table-row table-row-empty">{t('dashboard.noSessions')}</div>
           ) : (
             sessions.map(session => (
               <div key={session.id} className="table-row">
@@ -186,7 +197,12 @@ export function Dashboard() {
                   </button>
                   {/* Stopping a session is an operator write; a read-only key would only collect a 403. */}
                   {canWrite && isSessionStarted(session) && (
-                    <button className="btn-sm danger" onClick={() => handleDisconnect(session.id)}>
+                    <button
+                      className="btn-sm danger"
+                      onClick={() => void handleDisconnect(session.id)}
+                      disabled={stoppingIds.has(session.id)}
+                    >
+                      {stoppingIds.has(session.id) && <Loader2 size={14} className="animate-spin" />}
                       {t('dashboard.disconnect')}
                     </button>
                   )}

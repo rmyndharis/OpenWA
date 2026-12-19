@@ -1,7 +1,20 @@
-import { Body, Controller, Get, Post, Put, Delete, Param, Query, HttpCode, HttpStatus } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  Post,
+  Put,
+  Delete,
+  Param,
+  Query,
+  HttpCode,
+  HttpStatus,
+} from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiParam, ApiQuery } from '@nestjs/swagger';
 import { ContactService } from './contact.service';
-import { ChatScoped, CurrentApiKey, RequireRole } from '../auth/decorators/auth.decorators';
+import { Capability, ChatScoped, CurrentApiKey, RequireRole } from '../auth/decorators/auth.decorators';
+import { ApiKeyCapability } from '../auth/api-key-permissions';
 import { type ApiKey, ApiKeyRole } from '../auth/entities/api-key.entity';
 import { ChatScopeService } from '../auth/chat-scope.service';
 import { paginate } from '../../common/utils/paginate';
@@ -26,6 +39,7 @@ export class ContactController {
   ) {}
 
   @ChatScoped('filtered')
+  @Capability(ApiKeyCapability.CONTACTS_READ)
   @Get()
   @ApiOperation({ summary: 'Get all contacts for a session' })
   @ApiParam({ name: 'sessionId', description: 'Session ID' })
@@ -70,6 +84,7 @@ export class ContactController {
     return paginate(visible, limit ? parseInt(limit, 10) : undefined, skip);
   }
 
+  @Capability(ApiKeyCapability.CONTACTS_READ)
   @Get('profile-pictures')
   @ApiOperation({
     summary: 'Batch-resolve profile picture URLs for up to 50 contacts',
@@ -79,12 +94,15 @@ export class ContactController {
       'later chunks are skipped and their ids are absent from the response.',
   })
   @ApiParam({ name: 'sessionId', description: 'Session ID' })
-  @ApiQuery({ name: 'ids', required: false, description: 'Comma-separated contact ids (max 50 used)' })
+  @ApiQuery({ name: 'ids', required: false, type: String, description: 'Comma-separated contact ids (max 50 used)' })
   @ApiResponse({ status: 200, description: 'Picture URL per requested id', type: ProfilePicturesResponseDto })
   @ApiResponse({ status: 400, description: 'Session is not started' })
   @ApiResponse({ status: 409, description: ENGINE_NOT_READY_409 })
   // NOTE: declared BEFORE @Get(':contactId') so the literal segment wins over the param route.
-  async getProfilePictures(@Param('sessionId') sessionId: string, @Query('ids') ids?: string) {
+  async getProfilePictures(@Param('sessionId') sessionId: string, @Query('ids') ids?: string | string[]) {
+    if (ids !== undefined && (typeof ids !== 'string' || ids.includes('\0'))) {
+      throw new BadRequestException('ids must be a single comma-separated string without NUL bytes');
+    }
     const list = (ids ?? '')
       .split(',')
       .map(s => s.trim())
@@ -93,6 +111,7 @@ export class ContactController {
     return { pictures };
   }
 
+  @Capability(ApiKeyCapability.CONTACTS_READ)
   @Get('blocked')
   @ApiOperation({
     summary: 'List the contacts this account has blocked',
@@ -113,6 +132,7 @@ export class ContactController {
   }
 
   @ChatScoped('fenced')
+  @Capability(ApiKeyCapability.CONTACTS_READ)
   @Get(':contactId')
   @ApiOperation({ summary: 'Get a specific contact by ID' })
   @ApiParam({ name: 'sessionId', description: 'Session ID' })
@@ -139,6 +159,7 @@ export class ContactController {
 
   // OPERATOR, unlike the other reads here: each call is an outbound WhatsApp query about a third
   // party, and bulk number checks put the linked account's standing at risk.
+  @Capability(ApiKeyCapability.CONTACTS_READ)
   @Get('check/:number')
   @RequireRole(ApiKeyRole.OPERATOR)
   @ApiOperation({
@@ -146,7 +167,10 @@ export class ContactController {
     description:
       'Returns whether the number is a registered WhatsApp account and its canonical id. Use this to ' +
       'pre-validate a recipient before sending. Only the digits of `number` are queried, so a `+`, spaces ' +
-      'or an `@c.us` suffix are tolerated. Baileys also checks unmapped phone destinations before ' +
+      'or an `@c.us` suffix are tolerated. Write the number with its country code. On whatsapp-web.js, digits ' +
+      'that can be no phone number in that form (a leading 0 or 10, fewer than 5 digits or more than 20) answer ' +
+      '`exists: false` without a query, as WhatsApp Web builds no id from them; Baileys asks WhatsApp about them ' +
+      'as typed. Baileys also checks unmapped phone destinations before ' +
       'sending: a number reported as unregistered is rejected with 400. A successful check does not ' +
       'confirm message delivery. Requires an OPERATOR key.',
   })
@@ -160,8 +184,8 @@ export class ContactController {
   @ApiResponse({
     status: 400,
     description:
-      'Session is not started, or `number` is an id of another kind (a privacy id, a group or a channel) or holds ' +
-      'no digits, so it names no phone number',
+      'Session is not started, or `number` is an id of another kind (a privacy id, a group or a channel), holds ' +
+      'no digits, or names an agent other than `.0` (`<n>.1@c.us` or `<n>_1@c.us`), so it names no phone number',
   })
   @ApiResponse({
     status: 503,
@@ -184,6 +208,7 @@ export class ContactController {
 
   // OPERATOR for the same reason as the number check: it is an outbound WhatsApp query about a third party.
   // No @ChatScoped: the route names a phone number, not a chat, so a chat-restricted key is refused.
+  @Capability(ApiKeyCapability.CONTACTS_READ)
   @Get(':number/lid')
   @RequireRole(ApiKeyRole.OPERATOR)
   @ApiOperation({
@@ -191,7 +216,9 @@ export class ContactController {
     description:
       'Returns the `<lid>@lid` WhatsApp holds for a phone number, the reverse of `GET /contacts/{contactId}/phone`, ' +
       'without sending a message. A number WhatsApp holds no LID for answers `lid: null`, as does an unregistered ' +
-      'one; use `check/{number}` to tell them apart. The gateway stores nothing from the lookup. Both engines ' +
+      'one; use `check/{number}` to tell them apart. Digits that can be no phone number written with its country ' +
+      'code (a leading 0 or 10, fewer than 5 digits or more than 20) answer `lid: null` without a query. The ' +
+      'gateway stores nothing from the lookup. Both engines ' +
       'may send a query to WhatsApp, so bulk lookups put the linked account at risk. Requires an OPERATOR key.',
   })
   @ApiParam({ name: 'sessionId', description: 'Session ID' })
@@ -222,6 +249,7 @@ export class ContactController {
   // ========== Gap Quick Wins: Profile Picture, Block/Unblock ==========
 
   @ChatScoped('fenced')
+  @Capability(ApiKeyCapability.CONTACTS_READ)
   @Get(':contactId/profile-picture')
   @ApiOperation({ summary: 'Get profile picture URL for a contact' })
   @ApiParam({ name: 'sessionId', description: 'Session ID' })
@@ -246,6 +274,7 @@ export class ContactController {
   }
 
   @ChatScoped('fenced')
+  @Capability(ApiKeyCapability.CONTACTS_READ)
   @Get(':contactId/phone')
   @ApiOperation({ summary: 'Resolve a contact id (e.g. an @lid) to a phone number — best-effort' })
   @ApiParam({ name: 'sessionId', description: 'Session ID' })
@@ -263,6 +292,7 @@ export class ContactController {
   }
 
   @ChatScoped('fenced')
+  @Capability(ApiKeyCapability.CONTACTS_WRITE)
   @Put(':contactId')
   @RequireRole(ApiKeyRole.OPERATOR)
   @HttpCode(HttpStatus.OK)
@@ -293,6 +323,7 @@ export class ContactController {
   // Two path segments on the sibling route (`:contactId/block`) keep this single-segment DELETE
   // from shadowing the unblock route, whichever order they are declared in.
   @ChatScoped('fenced')
+  @Capability(ApiKeyCapability.CONTACTS_WRITE)
   @Delete(':contactId')
   @RequireRole(ApiKeyRole.OPERATOR)
   @ApiOperation({ summary: "Remove a contact from the account's addressbook" })
@@ -316,6 +347,7 @@ export class ContactController {
   }
 
   @ChatScoped('fenced')
+  @Capability(ApiKeyCapability.CONTACTS_WRITE)
   @Post(':contactId/block')
   @RequireRole(ApiKeyRole.OPERATOR)
   @HttpCode(HttpStatus.OK)
@@ -332,7 +364,7 @@ export class ContactController {
     description:
       'Session is not started, or the id does not name an individual. On Baileys also an id the session ' +
       'cannot map between phone and privacy-id form (a `@lid` with no known phone to block, a phone-based ' +
-      'id with no known `@lid`).',
+      'id with no known `@lid`). On whatsapp-web.js also a number WhatsApp, asked for it, holds no privacy id for.',
   })
   @ApiResponse({
     status: 503,
@@ -347,6 +379,7 @@ export class ContactController {
   }
 
   @ChatScoped('fenced')
+  @Capability(ApiKeyCapability.CONTACTS_WRITE)
   @Delete(':contactId/block')
   @RequireRole(ApiKeyRole.OPERATOR)
   @ApiOperation({ summary: 'Unblock a contact' })
@@ -361,7 +394,8 @@ export class ContactController {
     status: 400,
     description:
       'Session is not started, or the id does not name an individual. On Baileys also a phone-based id ' +
-      'the session cannot map to its privacy id (`@lid`).',
+      'the session cannot map to its privacy id (`@lid`). On whatsapp-web.js also a number WhatsApp, asked for ' +
+      'it, holds no privacy id for.',
   })
   @ApiResponse({
     status: 503,

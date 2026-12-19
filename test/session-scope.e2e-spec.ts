@@ -8,6 +8,7 @@ import { AppModule } from './../src/app.module';
 import { applyGlobalValidation } from './../src/config/app-validation';
 import { AuthService } from './../src/modules/auth/auth.service';
 import { ApiKey, ApiKeyRole } from './../src/modules/auth/entities/api-key.entity';
+import { ApiKeyCapability } from './../src/modules/auth/api-key-permissions';
 import { Session } from './../src/modules/session/entities/session.entity';
 import { AuditLog, AuditAction, AuditSeverity } from './../src/modules/audit/entities/audit-log.entity';
 import { WebhookDeliveryFailure } from './../src/modules/webhook/entities/webhook-delivery-failure.entity';
@@ -298,6 +299,90 @@ describe('Session-scoped query endpoints (e2e)', () => {
         if (!row) await new Promise(r => setTimeout(r, 100));
       }
       expect(row).not.toBeNull();
+    });
+  });
+
+  /**
+   * An ADMIN key that blocks a capability and keeps `apikeys:manage` is a delegate: it manages keys, but only keys
+   * that carry all of its own limits, and it cannot shed a limit of its own. Through the real guard and database.
+   */
+  describe('a capability-restricted ADMIN managing keys', () => {
+    const http = () => request(app.getHttpServer());
+    const expiresAt = new Date(Date.now() + 24 * 3600_000).toISOString();
+    let delegateKey: string;
+    let delegateId: string;
+    let plainId: string; // a key with none of the delegate's limits
+
+    beforeAll(async () => {
+      const authService = app.get(AuthService);
+      const delegate = await authService.createApiKey({
+        name: 'e2e-delegate',
+        role: ApiKeyRole.ADMIN,
+        deniedPermissions: [ApiKeyCapability.INFRA_WRITE],
+        allowedIps: ['127.0.0.1'],
+        expiresAt,
+      });
+      delegateKey = delegate.rawKey;
+      delegateId = delegate.apiKey.id;
+      plainId = (await authService.createApiKey({ name: 'e2e-plain', role: ApiKeyRole.VIEWER })).apiKey.id;
+    });
+
+    afterAll(async () => {
+      // Leave no usable admin behind for the last-admin cases below.
+      await http().delete(`/api/auth/api-keys/${delegateId}`).set('X-API-Key', adminKey);
+    });
+
+    const stored = async (id: string) =>
+      (await http().get(`/api/auth/api-keys/${id}`).set('X-API-Key', adminKey).expect(200)).body as {
+        isActive: boolean;
+        allowedIps?: string[];
+        expiresAt?: string;
+        deniedPermissions?: string[];
+      };
+
+    it('still lists keys, and is refused the capability it blocks', async () => {
+      await http().get('/api/auth/api-keys').set('X-API-Key', delegateKey).expect(200);
+      await http().put('/api/infra/config').set('X-API-Key', delegateKey).send({}).expect(403);
+    });
+
+    it('cannot revoke or delete a key that lacks its limits', async () => {
+      await http().post(`/api/auth/api-keys/${plainId}/revoke`).set('X-API-Key', delegateKey).expect(403);
+      await http().delete(`/api/auth/api-keys/${plainId}`).set('X-API-Key', delegateKey).expect(403);
+      expect((await stored(plainId)).isActive).toBe(true);
+    });
+
+    it('cannot clear its own IP list or expiry', async () => {
+      await http()
+        .put(`/api/auth/api-keys/${delegateId}`)
+        .set('X-API-Key', delegateKey)
+        .send({ allowedIps: [], expiresAt: null })
+        .expect(403);
+      const row = await stored(delegateId);
+      expect(row.allowedIps).toEqual(['127.0.0.1']);
+      expect(row.expiresAt).toBe(expiresAt);
+    });
+
+    it('cannot mint a key that outlives it or is reachable from elsewhere', async () => {
+      const send = (body: object) => http().post('/api/auth/api-keys').set('X-API-Key', delegateKey).send(body);
+      await send({ name: 'e2e-elsewhere', allowedIps: ['10.0.0.1'] }).expect(403);
+      await send({ name: 'e2e-outlives', expiresAt: new Date(Date.now() + 48 * 3600_000).toISOString() }).expect(403);
+    });
+
+    it('mints a key carrying all of its limits, and may then revoke and delete it', async () => {
+      const created = await http()
+        .post('/api/auth/api-keys')
+        .set('X-API-Key', delegateKey)
+        .send({ name: 'e2e-minted', role: 'admin' })
+        .expect(201);
+      const id = (created.body as { id: string }).id;
+      expect(await stored(id)).toMatchObject({
+        deniedPermissions: [ApiKeyCapability.INFRA_WRITE],
+        allowedIps: ['127.0.0.1'],
+        expiresAt,
+      });
+
+      await http().post(`/api/auth/api-keys/${id}/revoke`).set('X-API-Key', delegateKey).expect(200);
+      await http().delete(`/api/auth/api-keys/${id}`).set('X-API-Key', delegateKey).expect(204);
     });
   });
 

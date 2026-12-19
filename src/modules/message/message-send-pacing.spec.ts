@@ -5,7 +5,8 @@ import { EngineRegistry } from '../../engine/engine-registry.service';
 import { type IWhatsAppEngine } from '../../engine/interfaces/whatsapp-engine.interface';
 import { HookManager, type HookContext } from '../../core/hooks';
 import { Session } from '../session/entities/session.entity';
-import { Message, MessageDirection } from './entities/message.entity';
+import { Message, MessageDirection, MessageStatus } from './entities/message.entity';
+import { PacingChatSpelling } from './entities/pacing-chat-spelling.entity';
 import { MessageSendService } from './message-send.service';
 import { SEND_PACING_LIMITED, SendPacingService } from './send-pacing.service';
 import { computeSendPacingConfig } from './send-pacing.config';
@@ -60,7 +61,7 @@ describe('MessageSendService preparation pacing', () => {
     ds = new DataSource({
       type: 'better-sqlite3',
       database: ':memory:',
-      entities: [Session, Message],
+      entities: [Session, Message, PacingChatSpelling],
       synchronize: true,
     });
     await ds.initialize();
@@ -424,5 +425,94 @@ describe('MessageSendService preparation pacing', () => {
     expect(await old).toMatchObject({ status: 404 });
     expect(engine.sendTextMessage).toHaveBeenCalledTimes(1);
     expect(await messages.count()).toBe(1);
+  });
+
+  describe('a send WhatsApp files under another chat', () => {
+    /** As a caller writes the number, and as WhatsApp answered a send to it: no spelling rule folds the two. */
+    const WROTE = '6281234567890@c.us';
+    const RESOLVED = '628123456789@c.us';
+    const pairings = () => ds.getRepository(PacingChatSpelling);
+    const sendTo = (chatId: string) => sender.sendText('s1', { chatId, text: 'hi' });
+    /** Whether `promise` settles within some turns of the event loop, with no timer let run. */
+    const settles = async (promise: Promise<unknown>): Promise<boolean> => {
+      let settled = false;
+      promise.then(
+        () => (settled = true),
+        () => (settled = true),
+      );
+      for (let turn = 0; turn < 100 && !settled; turn++) await new Promise(resolve => setImmediate(resolve));
+      return settled;
+    };
+    const stored = async (): Promise<number> => {
+      for (let turn = 0; turn < 100 && (await pairings().count()) === 0; turn++) {
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      return pairings().count();
+    };
+    /** The services a restart builds again: nothing they held in memory is left. */
+    const restart = () => {
+      const sessions = ds.getRepository(Session);
+      const config = { get: (key: string) => (key === 'sendPacing' ? pacingConfig : undefined) } as ConfigService;
+      pacing = new SendPacingService(messages, sessions, config);
+      sender = new MessageSendService(
+        messages,
+        { findOne: (id: string) => sessions.findOneByOrFail({ id }) } as never,
+        engines,
+        hooks,
+        {} as never,
+        pacing,
+        config,
+      );
+    };
+
+    beforeEach(() => {
+      pacingConfig.warmupSchedule = [100];
+      pacingConfig.coldSchedule = [1];
+      let sent = 0;
+      engine.sendTextMessage.mockImplementation(() =>
+        Promise.resolve({ id: `resolved-${++sent}`, timestamp: Date.now() / 1000, resolvedChatId: RESOLVED }),
+      );
+    });
+
+    it('keeps the written number a known contact after a restart', async () => {
+      await sendTo(WROTE);
+      expect(await stored()).toBe(1);
+      expect(await messages.findOneByOrFail({ waMessageId: 'resolved-1' })).toMatchObject({ chatId: RESOLVED });
+
+      restart();
+
+      await expect(sendTo(WROTE)).resolves.toMatchObject({ messageId: 'resolved-2' });
+    });
+
+    it('charges the written number as a new contact after a restart that finds no pairing stored', async () => {
+      await sendTo(WROTE);
+      expect(await stored()).toBe(1);
+      await pairings().clear();
+
+      restart();
+
+      await expect(sendTo(WROTE)).rejects.toMatchObject({ response: { code: SEND_PACING_LIMITED } });
+    });
+
+    it('stores the send as sent while the pairing waits to be written', async () => {
+      const held = deferred();
+      jest
+        .spyOn(pacing as unknown as { upsertSpelling: () => Promise<void> }, 'upsertSpelling')
+        .mockImplementation(() => held.promise);
+
+      const pending = sendTo(WROTE);
+
+      try {
+        expect(await settles(pending)).toBe(true);
+        expect(await messages.findOneByOrFail({ waMessageId: 'resolved-1' })).toMatchObject({
+          chatId: RESOLVED,
+          status: MessageStatus.SENT,
+        });
+        expect(await pairings().count()).toBe(0);
+      } finally {
+        held.resolve();
+        await pending.catch(() => undefined);
+      }
+    });
   });
 });

@@ -1,6 +1,11 @@
 import { ConflictException } from '@nestjs/common';
 import { SessionTakeoverService } from './session-takeover.service';
-import { ServerShuttingDownException, SessionStoppedException } from '../session/session-engine-controls';
+import {
+  ServerShuttingDownException,
+  SessionCredentialsMissingException,
+  SessionCredentialsSupersededException,
+  SessionStoppedException,
+} from '../session/session-engine-controls';
 import { Session, SessionStatus } from '../session/entities/session.entity';
 import type { SessionService } from '../session/session.service';
 import type { SessionOwnershipService } from '../session/session-ownership.service';
@@ -32,9 +37,11 @@ describe('SessionTakeoverService', () => {
     svc: SessionTakeoverService;
     start: jest.Mock;
     markLapsedDisconnected: jest.Mock;
+    noteSessionsLeftDown: jest.Mock;
   } => {
     const start = opts.startImpl ?? jest.fn().mockResolvedValue({});
     const markLapsedDisconnected = jest.fn().mockResolvedValue([]);
+    const noteSessionsLeftDown = jest.fn().mockResolvedValue(undefined);
     const config = {
       get: (key: string, def?: unknown) =>
         ({
@@ -44,15 +51,22 @@ describe('SessionTakeoverService', () => {
         })[key as 'features'] ?? def,
     } as unknown as ConfigService;
     const hasStartCapacity = jest.fn((max: number) => (opts.slotHolders ?? 0) < max);
+    const hasLocalCredentials = jest.fn().mockReturnValue(true);
     const svc = new SessionTakeoverService(
-      { start, markLapsedDisconnected, hasStartCapacity } as unknown as SessionService,
+      {
+        start,
+        markLapsedDisconnected,
+        noteSessionsLeftDown,
+        hasStartCapacity,
+        hasLocalCredentials,
+      } as unknown as SessionService,
       {
         lapsedHeldByOthers: jest.fn().mockResolvedValue(rows),
         leaseTtlMs: 60_000,
       } as unknown as SessionOwnershipService,
       config,
     );
-    return { svc, start, markLapsedDisconnected };
+    return { svc, start, markLapsedDisconnected, noteSessionsLeftDown };
   };
 
   afterEach(() => {
@@ -232,6 +246,50 @@ describe('SessionTakeoverService', () => {
     expect(start).not.toHaveBeenCalled();
   });
 
+  it('with auto-start off, says so when it corrects a linked session a vanished node left behind', async () => {
+    // Such a row still looked alive when the boot made its count, so that count missed it.
+    const off = build([lapsed({ name: 'a' })], { autoStart: false });
+    off.markLapsedDisconnected.mockResolvedValue(['id-a']);
+    await off.svc.sweep();
+    expect(off.noteSessionsLeftDown).toHaveBeenCalledTimes(1);
+    expect(off.start).not.toHaveBeenCalled();
+
+    // Nothing corrected, or a correction that failed: nothing new went down, so nothing is said.
+    const quiet = build([lapsed({ name: 'a' })], { autoStart: false });
+    await quiet.svc.sweep();
+    quiet.markLapsedDisconnected.mockRejectedValue(new Error('db down'));
+    await quiet.svc.sweep();
+    expect(quiet.noteSessionsLeftDown).not.toHaveBeenCalled();
+
+    // A corrected session auto-start would not have launched is no news either: one never linked, or one an
+    // operator stopped. Saying so again would only repeat the count the boot already gave.
+    const unlinked = build(
+      [
+        lapsed({ name: 'qr', phone: null, status: SessionStatus.QR_READY }),
+        lapsed({ name: 's', desiredState: 'stopped' }),
+      ],
+      { autoStart: false },
+    );
+    unlinked.markLapsedDisconnected.mockResolvedValue(['id-qr', 'id-s']);
+    await unlinked.svc.sweep();
+    expect(unlinked.noteSessionsLeftDown).not.toHaveBeenCalled();
+
+    // With auto-start on the session is adopted instead.
+    const on = build([lapsed({ name: 'a' })]);
+    on.markLapsedDisconnected.mockResolvedValue(['id-a']);
+    await on.svc.sweep();
+    expect(on.noteSessionsLeftDown).not.toHaveBeenCalled();
+    expect(on.start).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not hold a sweep for the count behind that hint', async () => {
+    const { svc, markLapsedDisconnected, noteSessionsLeftDown } = build([lapsed({ name: 'a' })], { autoStart: false });
+    markLapsedDisconnected.mockResolvedValue(['id-a']);
+    noteSessionsLeftDown.mockReturnValue(new Promise<void>(() => undefined));
+
+    await expect(svc.sweep()).resolves.toBeUndefined();
+  });
+
   it('corrects stale statuses BEFORE adopting, so the write cannot land on a live engine', async () => {
     const order: string[] = [];
     const { svc, start, markLapsedDisconnected } = build([lapsed({ name: 'a' })]);
@@ -268,11 +326,12 @@ describe('SessionTakeoverService', () => {
     await svc.sweep();
 
     const after = Date.now();
-    const [, goneBefore] = markLapsedDisconnected.mock.calls[0] as [Session[], Date];
+    const [, goneBefore, graceMs] = markLapsedDisconnected.mock.calls[0] as [Session[], Date, number];
     // 60s TTL x 2: anything whose lease expired inside the last two minutes is still presumed alive.
     // The service reads the clock somewhere inside sweep(), so its cutoff is bounded by the readings either side.
     expect(goneBefore.getTime()).toBeGreaterThanOrEqual(before - 120_000);
     expect(goneBefore.getTime()).toBeLessThanOrEqual(after - 120_000);
+    expect(graceMs).toBe(120_000);
   });
 
   it('arms the timer when auto-start is on, and tears it down on destroy', () => {
@@ -301,7 +360,11 @@ describe('SessionTakeoverService', () => {
         ({ features: { autoStartSessions: true }, 'session.takeoverSweepMs': 1000 })[key as 'features'] ?? def,
     } as unknown as ConfigService;
     const svc = new SessionTakeoverService(
-      { start, markLapsedDisconnected: jest.fn().mockResolvedValue([]) } as unknown as SessionService,
+      {
+        start,
+        markLapsedDisconnected: jest.fn().mockResolvedValue([]),
+        hasLocalCredentials: jest.fn().mockReturnValue(true),
+      } as unknown as SessionService,
       { lapsedHeldByOthers: ownershipCalls, leaseTtlMs: 60_000 } as unknown as SessionOwnershipService,
       config,
     );
@@ -371,5 +434,132 @@ describe('SessionTakeoverService', () => {
     await svc.sweep();
 
     expect(ownershipCalls).not.toHaveBeenCalled();
+  });
+
+  it('skips superseded credentials once per streak and resumes after leaving the lapsed set', async () => {
+    let rows = [lapsed({ name: 'relocated', pairedNodeId: 'node-b' })];
+    let state: 'superseded' | 'current' = 'superseded';
+    const start = jest.fn().mockResolvedValue({});
+    const markLapsedDisconnected = jest.fn().mockResolvedValue([]);
+    const noteSessionsLeftDown = jest.fn().mockResolvedValue(undefined);
+    const config = {
+      get: (key: string, def?: unknown) =>
+        ({ features: { autoStartSessions: true }, 'session.takeoverSweepMs': 30_000 })[key as 'features'] ?? def,
+    } as unknown as ConfigService;
+    const svc = new SessionTakeoverService(
+      {
+        start,
+        markLapsedDisconnected,
+        noteSessionsLeftDown,
+        hasStartCapacity: jest.fn().mockReturnValue(true),
+        hasLocalCredentials: jest.fn().mockReturnValue(true),
+        credentialState: jest.fn(() => state),
+      } as unknown as SessionService,
+      {
+        lapsedHeldByOthers: jest.fn(() => Promise.resolve(rows)),
+        leaseTtlMs: 60_000,
+      } as unknown as SessionOwnershipService,
+      config,
+    );
+    const warnSpy = jest.spyOn((svc as unknown as { logger: { warn: jest.Mock } }).logger, 'warn').mockImplementation();
+
+    await svc.sweep();
+    await svc.sweep();
+    expect(start).not.toHaveBeenCalled();
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(warnSpy.mock.calls[0]?.[1]).toMatchObject({
+      sessionId: 'id-relocated',
+      pairedNodeId: 'node-b',
+      action: 'credentials_superseded',
+    });
+
+    rows = [];
+    await svc.sweep();
+
+    rows = [lapsed({ name: 'relocated', pairedNodeId: 'node-b' })];
+    await svc.sweep();
+    expect(warnSpy).toHaveBeenCalledTimes(2);
+
+    state = 'current';
+    await svc.sweep();
+    expect(start).toHaveBeenCalledTimes(1);
+  });
+
+  it('catches SessionCredentialsMissingException and SessionCredentialsSupersededException thrown by start()', async () => {
+    const start = jest
+      .fn()
+      .mockRejectedValueOnce(new SessionCredentialsMissingException('missing'))
+      .mockRejectedValueOnce(new SessionCredentialsSupersededException('superseded'))
+      .mockResolvedValueOnce({});
+    const { svc } = build(
+      [
+        lapsed({ name: 'a', pairedNodeId: 'node-a' }),
+        lapsed({ name: 'b', pairedNodeId: 'node-b' }),
+        lapsed({ name: 'c' }),
+      ],
+      { startImpl: start },
+    );
+    const warnSpy = jest.spyOn((svc as unknown as { logger: { warn: jest.Mock } }).logger, 'warn').mockImplementation();
+
+    await svc.sweep();
+
+    expect(start).toHaveBeenCalledTimes(3);
+    expect(warnSpy).toHaveBeenCalledTimes(2);
+    expect(warnSpy.mock.calls[0]?.[1]).toMatchObject({
+      sessionId: 'id-a',
+      pairedNodeId: 'node-a',
+      action: 'takeover_skipped_no_credentials',
+    });
+    expect(warnSpy.mock.calls[1]?.[1]).toMatchObject({
+      sessionId: 'id-b',
+      pairedNodeId: 'node-b',
+      action: 'credentials_superseded',
+    });
+  });
+
+  it('skips absent credentials once per streak and clears the warning when the session leaves the lapsed set', async () => {
+    let rows = [lapsed({ name: 'elsewhere', pairedNodeId: 'node-b' })];
+    let hasCreds = false;
+    const start = jest.fn().mockResolvedValue({});
+    const config = {
+      get: (key: string, def?: unknown) =>
+        ({ features: { autoStartSessions: true }, 'session.takeoverSweepMs': 30_000 })[key as 'features'] ?? def,
+    } as unknown as ConfigService;
+    const svc = new SessionTakeoverService(
+      {
+        start,
+        markLapsedDisconnected: jest.fn().mockResolvedValue([]),
+        noteSessionsLeftDown: jest.fn().mockResolvedValue(undefined),
+        hasStartCapacity: jest.fn().mockReturnValue(true),
+        hasLocalCredentials: jest.fn(() => hasCreds),
+      } as unknown as SessionService,
+      {
+        lapsedHeldByOthers: jest.fn(() => Promise.resolve(rows)),
+        leaseTtlMs: 60_000,
+      } as unknown as SessionOwnershipService,
+      config,
+    );
+    const warnSpy = jest.spyOn((svc as unknown as { logger: { warn: jest.Mock } }).logger, 'warn').mockImplementation();
+
+    await svc.sweep();
+    await svc.sweep();
+    expect(start).not.toHaveBeenCalled();
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(warnSpy.mock.calls[0]?.[1]).toMatchObject({
+      sessionId: 'id-elsewhere',
+      pairedNodeId: 'node-b',
+      action: 'takeover_skipped_no_credentials',
+    });
+
+    rows = [];
+    await svc.sweep();
+
+    rows = [lapsed({ name: 'elsewhere', pairedNodeId: 'node-b' })];
+    await svc.sweep();
+    expect(warnSpy).toHaveBeenCalledTimes(2);
+
+    hasCreds = true;
+    await svc.sweep();
+    expect(start).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,3 +1,5 @@
+import { resolvePositiveIntEnv } from '../common/utils/env-int';
+
 /**
  * HTTP server timeout configuration + a pure applicator.
  *
@@ -19,7 +21,7 @@ export interface HttpTimeoutConfig {
  * in-flight body budget, which paces declared bodies against the same timeout.
  */
 export function resolveRequestTimeoutMs(raw: string | undefined): number {
-  return parseInt(raw || '300000', 10);
+  return resolvePositiveIntEnv(raw, 300000);
 }
 
 /** The values actually written, after any normalization. */

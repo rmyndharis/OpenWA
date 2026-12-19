@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { contactApi } from '../services/api';
+import { useDeniedPermissions } from './useRole';
 
 // Signed CDN URLs rotate: a held picture is reused for an hour, then asked for again.
 const PICTURE_TTL_MS = 60 * 60 * 1000;
@@ -50,10 +51,12 @@ function heldFor(client: QueryClient, sessionId: string): Held {
  * picture was changed) asks for every id again, held or not.
  *
  * Caching mirrors useProfilePicture: 1h stale (signed CDN URLs rotate), 30min gc, no retry — an
- * id that comes back null just keeps the icon fallback.
+ * id that comes back null just keeps the icon fallback. Nothing is asked for a key blocking
+ * contacts:read, which the route would refuse.
  */
 export function useProfilePictures(sessionId: string | undefined, contactIds: string[]) {
   const queryClient = useQueryClient();
+  const blocked = useDeniedPermissions().includes('contacts:read');
   const requestIds = contactIds.slice(0, 50); // list order: the visible top rows win the cap
   const sortedKey = [...requestIds].sort().join(',');
   return useQuery<Record<string, string | null>, Error>({
@@ -89,7 +92,7 @@ export function useProfilePictures(sessionId: string | undefined, contactIds: st
     },
     // The previous batch's pictures stay up while the next one loads, but only within one session.
     placeholderData: (previous, previousQuery) => (previousQuery?.queryKey[1] === sessionId ? previous : undefined),
-    enabled: Boolean(sessionId && requestIds.length > 0),
+    enabled: !blocked && Boolean(sessionId && requestIds.length > 0),
     // Fresh until the oldest requested picture is an hour old. A missing one (an id the answer left out, a
     // failed top-up) or an expired one makes the query stale at once, so the next focus or mount asks again
     // for just those, instead of a failed attempt counting as a fresh hour. A null's shorter clock is for the

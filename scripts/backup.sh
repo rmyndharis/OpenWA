@@ -3,8 +3,10 @@
 # OpenWA backup.
 #
 # Captures the load-bearing state needed to restore a working install:
-#   - main.sqlite   — auth (API keys) + audit log, ALWAYS SQLite (see app.module.ts)
-#   - data store    — openwa.sqlite (SQLite) OR a pg_dump (when DATABASE_TYPE=postgres)
+#   - main.sqlite   - auth (API keys, browser sessions), audit log, and plugin tables when
+#                     MAIN_DATABASE_TYPE=sqlite (default); omitted when MAIN_DATABASE_TYPE=postgres
+#                     (captured by pg_dump when sharing PostgreSQL with DATABASE_TYPE=postgres)
+#   - data store    - openwa.sqlite (SQLite) OR a pg_dump (when DATABASE_TYPE=postgres)
 #   - sessions/     — whatsapp-web.js LocalAuth session data
 #   - baileys/      — Baileys engine authentication state
 #   - media/        — the local media dir (STORAGE_LOCAL_PATH), archived whenever it exists. Under
@@ -21,18 +23,23 @@
 # so a "successful" backup silently lost every API key and all audit history.
 #
 # Usage:
-#   ./scripts/backup.sh
+#   ./scripts/backup.sh [--allow-partial]
+# Options:
+#   --allow-partial   permit creating a partial archive when MAIN_DATABASE_TYPE=postgres targets
+#                     a separate PostgreSQL host/port/database/schema or DATABASE_TYPE is not postgres
+#                     (also enabled via OPENWA_BACKUP_ALLOW_PARTIAL=1)
 # Environment:
 #   MAIN_DATABASE_NAME  auth/audit SQLite file (default: <data dir>/main.sqlite)
 #   DATABASE_NAME       data-store SQLite file (default: <data dir>/openwa.sqlite; sqlite only)
-#                       Both resolve EXACTLY like the app: the environment first, then ./.env, then
-#                       <data dir>/.env.generated, otherwise the app's ./data default (see
-#                       lib-env.sh).
+#                       Both resolve EXACTLY like the app: the environment first (a value of only
+#                       blanks counts as unset), then ./.env, then <data dir>/.env.generated,
+#                       otherwise the app's ./data default (see lib-env.sh).
 #   OPENWA_DATA_DIR   the app's ./data directory, such as a volume's mountpoint on the host
 #                     (default: ./data); the ./data defaults, and a ./data/... path read from ./.env
 #                     or .env.generated, are taken under it
 #   BACKUP_DIR        where archives are written (default: ./backups)
 #   DATABASE_TYPE     sqlite (default) | postgres
+#   MAIN_DATABASE_TYPE sqlite (default) | postgres (when postgres, main.sqlite is skipped)
 #   SESSION_DATA_PATH, BAILEYS_AUTH_DIR, STORAGE_LOCAL_PATH, PLUGINS_DIR
 #                     override the corresponding state directories
 #   PLUGIN_STATE_DIR  root whose plugins/ holds the plugin registry and ctx.storage (default: the
@@ -62,9 +69,10 @@
 # Failure policy: a missing source database is FATAL (no silent empty backup), and the finished
 # archive must contain every configured database or it is deleted and the run fails. The archive
 # takes its final name only once complete, so a failed tar leaves no truncated
-# openwa-backup-*.tar.gz. When the sqlite3 CLI is unavailable the databases are plain-copied (possibly
-# torn if the app is live) and the archive carries a CONSISTENCY-WARNING marker that restore.sh
-# surfaces.
+# openwa-backup-*.tar.gz. When the sqlite3 CLI is unavailable, backup refuses any database carrying
+# a non-empty -wal sidecar (uncheckpointed WAL data); otherwise the databases are plain-copied
+# (possibly torn if the app is live) and the archive carries a CONSISTENCY-WARNING marker that
+# restore.sh surfaces.
 #
 # Engine authentication state (sessions/, baileys/) is copied, not snapshotted: the engines rewrite
 # it while they run, so an online backup can hold a copy torn mid-write. When a whatsapp-web.js
@@ -77,6 +85,27 @@ set -euo pipefail
 # permissive operator umask for newly-created backup artifacts.
 umask 077
 
+ALLOW_PARTIAL=0
+if [ "${OPENWA_BACKUP_ALLOW_PARTIAL:-}" = "1" ] || [ "${OPENWA_BACKUP_ALLOW_PARTIAL:-}" = "true" ]; then
+  ALLOW_PARTIAL=1
+fi
+for arg in "$@"; do
+  case "$arg" in
+    --allow-partial)
+      ALLOW_PARTIAL=1
+      ;;
+    -h | --help)
+      echo "Usage: $0 [--allow-partial]"
+      exit 0
+      ;;
+    *)
+      echo "Unknown argument: $arg" >&2
+      echo "Usage: $0 [--allow-partial]" >&2
+      exit 1
+      ;;
+  esac
+done
+
 # OPENWA_DATA_DIR and BACKUP_DIR steer the script itself and are never written to an env file, so
 # they stay environment-only. Everything below them is application configuration and must be read
 # through the same layers the app reads (see lib-env.sh).
@@ -85,13 +114,16 @@ BACKUP_DIR="${BACKUP_DIR:-./backups}"
 # shellcheck source=scripts/lib-env.sh
 . "$(dirname "$0")/lib-env.sh"
 DATABASE_TYPE="$(openwa_resolve DATABASE_TYPE sqlite)"
+MAIN_DATABASE_TYPE="$(openwa_resolve MAIN_DATABASE_TYPE sqlite)"
 TIMESTAMP="$(date +%Y%m%d-%H%M%S)"
 
 # Database paths resolve exactly like the app: an explicit environment value wins, then ./.env, then
 # the dashboard's <data dir>/.env.generated, otherwise the app's ./data default. That default, like
 # the state directories below, is relative to the app's working directory, so it is taken under
 # OPENWA_DATA_DIR: on the host, the cwd's ./data is not the one the app writes.
-MAIN_DB="$(openwa_resolve MAIN_DATABASE_NAME "${DATA_DIR%/}/main.sqlite" path)"
+if [ "$MAIN_DATABASE_TYPE" != "postgres" ]; then
+  MAIN_DB="$(openwa_resolve MAIN_DATABASE_NAME "${DATA_DIR%/}/main.sqlite" path)"
+fi
 # With DATABASE_TYPE=postgres, DATABASE_NAME names the database instead, read below only when pg_dump
 # needs it, so a line for it the scripts cannot parse stops only a backup that uses it.
 if [ "$DATABASE_TYPE" != "postgres" ]; then
@@ -109,9 +141,10 @@ PLUGIN_PACKAGES_DIR="$(openwa_resolve PLUGINS_DIR "$DATA_DIR/plugins" path)"
 # resolved here exactly like PLUGINS_DIR above. Hardcoding $DATA_DIR/plugins meant an operator who
 # moved plugin state got an archive with neither the registry nor any plugin's storage in it, and
 # a restore that put nothing back. Resolved under its own name because the knob names the ROOT,
-# not the plugins directory inside it.
+# not the plugins directory inside it. That directory is not named PLUGIN_STATE_DIR: a variable of the
+# key's name keeps the export of a key in the environment, which restore.sh reads by name.
 PLUGIN_STATE_ROOT="$(openwa_resolve PLUGIN_STATE_DIR "$DATA_DIR" path)"
-PLUGIN_STATE_DIR="$PLUGIN_STATE_ROOT/plugins"
+PLUGIN_STATE_TARGET="$PLUGIN_STATE_ROOT/plugins"
 GENERATED_ENV="$DATA_DIR/.env.generated"
 # The app writes the generated admin key to BOOTSTRAP_KEY_FILE when that is set.
 ADMIN_KEY_FILE="$(openwa_resolve BOOTSTRAP_KEY_FILE "$DATA_DIR/.api-key" path)"
@@ -122,13 +155,14 @@ log() { echo "[backup] $*"; }
 # read-only, so the default ./backups (/app/backups) cannot be created there; failing only at the
 # end would first copy every database, session and media file into the staging directory.
 if ! mkdir -p "$BACKUP_DIR" 2>/dev/null || [ ! -w "$BACKUP_DIR" ]; then
-  log "ERROR: BACKUP_DIR=$BACKUP_DIR is not writable; point BACKUP_DIR at a writable, persistent directory (inside the container use BACKUP_DIR=/app/data/backups, and under docker compose also TMPDIR=/app/data/backups: its /tmp is a tmpfs charged to the container's memory)"
+  log "ERROR: BACKUP_DIR=$BACKUP_DIR is not writable; point BACKUP_DIR at a writable, persistent directory (inside the container use BACKUP_DIR=/app/data/backups and also TMPDIR=/app/data/backups: under docker compose /tmp is a tmpfs charged to the container's memory, and the Helm chart caps it at tmpVolumeSizeLimit)"
   exit 1
 fi
 
 # The staging copy goes to TMPDIR. Under docker compose that is a tmpfs charged to the container's
-# memory limit, so an in-container run there points TMPDIR at the data volume (docs/11); staging the
-# data in the tmpfs gets the running gateway OOM-killed once the data outgrows its headroom.
+# memory limit, and the Helm chart caps its /tmp emptyDir (the kubelet evicts the pod past it), so an
+# in-container run points TMPDIR at the data volume (docs/11); staging the data in the tmpfs gets the
+# running gateway OOM-killed once the data outgrows its headroom.
 STAGE="$(mktemp -d)"
 # The archive is written under a name no restore, listing or retention glob matches and renamed once the
 # min-content check passes: a tar that fails part way (the volume fills) must not leave a truncated
@@ -140,14 +174,14 @@ trap 'rm -rf "$STAGE" "$ARCHIVE_PARTIAL"' EXIT
 CONSISTENCY_WARNING="$STAGE/CONSISTENCY-WARNING"
 
 # Marker file shipped INSIDE the archive so restore.sh can surface that the database snapshot was
-# plain-copied from a possibly-live app (rollback-journal mode) and may be torn.
+# plain-copied without sqlite3 .backup and may be torn if the app was live.
 record_consistency_warning() {
   if [ ! -f "$CONSISTENCY_WARNING" ]; then
     cat >"$CONSISTENCY_WARNING" <<'EOF'
 This archive was produced WITHOUT sqlite3 .backup (the sqlite3 CLI was not found on the backup
-host). The database file(s) listed below were plain-copied while the app may have been writing
-(SQLite rollback-journal mode), so the snapshot may be TORN (partially committed). Re-take the
-backup with sqlite3 installed — or with the app stopped — before relying on it for recovery.
+host). The database file(s) listed below were plain-copied while the app may have been writing,
+so the snapshot may be TORN (partially committed). Re-take the backup with sqlite3 installed, or
+with OpenWA stopped cleanly, before relying on it for recovery.
 EOF
   fi
   echo "plain-copied: $1" >>"$CONSISTENCY_WARNING"
@@ -193,6 +227,40 @@ copy_live_tree() {
   fi
 }
 
+# Resolve a SQLite database path through symlinks so backup_sqlite finds the real target's -wal
+# sidecar even when MAIN_DATABASE_NAME / DATABASE_NAME is a symlink (SQLite writes <target>-wal
+# beside the resolved file, not the link). Works even under a minimal PATH without node or readlink.
+resolve_sqlite_target() {
+  local cur="$1" dir base link hops=0
+  if command -v node >/dev/null 2>&1; then
+    node -e 'const fs = require("fs"); try { console.log(fs.realpathSync.native(process.argv[1])); } catch { console.log(process.argv[1]); }' "$cur"
+    return
+  fi
+  while [ -L "$cur" ] && [ "$hops" -lt 40 ]; do
+    dir="$(dirname "$cur")"
+    if command -v readlink >/dev/null 2>&1; then
+      link="$(readlink "$cur")"
+    else
+      # shellcheck disable=SC2012
+      link="$(LC_ALL=C ls -ld -- "$cur" | sed -n 's/.* -> //p')"
+    fi
+    [ -z "$link" ] && break
+    case "$link" in
+      /*) cur="$link" ;;
+      *) cur="$dir/$link" ;;
+    esac
+    hops=$((hops + 1))
+  done
+  dir="$(dirname "$cur")"
+  base="${cur##*/}"
+  if [ -d "$dir" ]; then
+    dir="$(cd -P "$dir" && pwd -P)"
+    printf '%s/%s\n' "${dir%/}" "$base"
+  else
+    printf '%s\n' "$cur"
+  fi
+}
+
 # Online SQLite backup (consistent without stopping the app) when sqlite3 is present. A missing
 # source database is FATAL: an archive without the configured databases is not a backup, and a
 # silent skip is how an empty archive gets reported as "Backup complete".
@@ -205,16 +273,35 @@ backup_sqlite() {
     exit 1
   fi
   if command -v sqlite3 >/dev/null 2>&1; then
-    # The app writes in rollback-journal mode, and a bare .backup gave up on the first lock it met and
-    # restarted after every outside write, so a busy gateway never got a backup. The read transaction
-    # lets the copy finish in one pass, but it blocks every app write, and with it the app's event
-    # loop, until the copy ends, and a write that outlasts the app's SQLite busy timeout fails. The
-    # busy timeout here waits out a commit, and -init /dev/null keeps the operator's sqlite3 rc file
-    # out of the run.
+    # Under the default WAL mode, the read transaction pins a consistent WAL snapshot without
+    # blocking concurrent app writers and .backup captures committed frames from -wal into a
+    # self-contained destination file. Under SQLITE_JOURNAL_MODE=DELETE (rollback-journal mode),
+    # the read transaction lets the copy finish in one pass while waiting out locks up to the
+    # 30 s busy timeout. -init /dev/null keeps the operator's sqlite3 rc file out of the run.
+    # Escape \ and " for sqlite3's double-quoted dot-command argument so paths containing
+    # spaces, single quotes, double quotes, or backslashes cannot break `.backup`.
+    local escaped_dest="$dest"
+    escaped_dest="${escaped_dest//\\/\\\\}"
+    escaped_dest="${escaped_dest//\"/\\\"}"
     sqlite3 -init /dev/null -cmd ".timeout 30000" "$src" \
-      "BEGIN" "SELECT count(*) FROM sqlite_master" ".backup '$dest'" "COMMIT" >/dev/null
+      "BEGIN" "SELECT count(*) FROM sqlite_master" ".backup \"$escaped_dest\"" "COMMIT" >/dev/null
   else
-    log "WARN: sqlite3 not found — plain-copying live database $src (the snapshot may be torn)"
+    local wal_found="" real_src=""
+    if [ -s "$src-wal" ]; then
+      wal_found="$src-wal"
+    elif [ -L "$src" ]; then
+      real_src="$(resolve_sqlite_target "$src")"
+      if [ -n "$real_src" ] && [ -s "$real_src-wal" ]; then
+        wal_found="$real_src-wal"
+      fi
+    fi
+    if [ -n "$wal_found" ]; then
+      log "ERROR: sqlite3 CLI is not installed and $wal_found is non-empty (uncheckpointed WAL data)"
+      log "       plain-copying $src alone would silently drop committed transactions in the WAL."
+      log "       Install sqlite3 (recommended for consistent online .backup) or stop OpenWA cleanly first so the WAL is checkpointed."
+      exit 1
+    fi
+    log "WARN: sqlite3 not found; plain-copying live database $src (the snapshot may be torn)"
     cp "$src" "$dest"
     record_consistency_warning "$src"
   fi
@@ -315,10 +402,62 @@ pg_dump_data() {
 # Members the finished archive MUST contain (relative tar paths). A run that cannot stage any of
 # them has already failed hard above; the post-archive min-content check below is the last gate
 # against shipping an archive that would "restore" into a fresh-empty install.
-REQUIRED_MEMBERS=("./main.sqlite")
+REQUIRED_MEMBERS=()
 
-log "Backing up auth/audit DB ($MAIN_DB) — the API-key + audit store"
-backup_sqlite "$MAIN_DB" "$STAGE/main.sqlite"
+if [ "$MAIN_DATABASE_TYPE" = "postgres" ]; then
+  if [ "$DATABASE_TYPE" = "postgres" ]; then
+    PG_URL="$(openwa_resolve DATABASE_URL '')"
+    MAIN_PG_HOST="$(openwa_resolve MAIN_DATABASE_HOST '')"
+    MAIN_PG_PORT="$(openwa_resolve MAIN_DATABASE_PORT '')"
+    MAIN_PG_NAME="$(openwa_resolve MAIN_DATABASE_NAME '')"
+    MAIN_PG_SCHEMA="$(openwa_resolve MAIN_DATABASE_SCHEMA '')"
+    DATA_PG_SCHEMA="$(openwa_resolve POSTGRES_SCHEMA public)"
+    MAIN_PG_SEPARATE=0
+    if [ -n "$PG_URL" ]; then
+      # Preserve the DATABASE_URL contract: do not read DATABASE_HOST/PORT/NAME when DATABASE_URL is set.
+      if [ -n "$MAIN_PG_HOST" ] || [ -n "$MAIN_PG_PORT" ] || [ -n "$MAIN_PG_NAME" ]; then
+        MAIN_PG_SEPARATE=1
+      fi
+    else
+      DATA_PG_HOST="$(openwa_resolve DATABASE_HOST localhost)"
+      DATA_PG_PORT="$(openwa_resolve DATABASE_PORT 5432)"
+      DATA_PG_NAME="$(openwa_resolve DATABASE_NAME openwa)"
+      if { [ -n "$MAIN_PG_HOST" ] && [ "$MAIN_PG_HOST" != "$DATA_PG_HOST" ]; } ||
+        { [ -n "$MAIN_PG_PORT" ] && [ "$MAIN_PG_PORT" != "$DATA_PG_PORT" ]; } ||
+        { [ -n "$MAIN_PG_NAME" ] && [ "$MAIN_PG_NAME" != "$DATA_PG_NAME" ]; }; then
+        MAIN_PG_SEPARATE=1
+      fi
+    fi
+    # pg_dump without --schema dumps all schemas when POSTGRES_SCHEMA=public, so a distinct
+    # MAIN_DATABASE_SCHEMA is only omitted when POSTGRES_SCHEMA scopes the dump to a non-public schema.
+    if [ "$DATA_PG_SCHEMA" != "public" ] && [ -n "$MAIN_PG_SCHEMA" ] && [ "$MAIN_PG_SCHEMA" != "$DATA_PG_SCHEMA" ]; then
+      MAIN_PG_SEPARATE=1
+    fi
+    if [ "$MAIN_PG_SEPARATE" -eq 1 ]; then
+      if [ "$ALLOW_PARTIAL" -eq 1 ]; then
+        log "WARN: MAIN_DATABASE_TYPE=postgres targets a separate PostgreSQL host/database/schema from DATABASE_*; skipping main.sqlite because partial backups are allowed, dump the main PostgreSQL target separately"
+      else
+        log "ERROR: MAIN_DATABASE_TYPE=postgres targets a separate PostgreSQL host/database/schema from DATABASE_*; this archive would omit auth/audit/plugin main state"
+        log "       dump the main PostgreSQL target separately, or re-run with --allow-partial (or OPENWA_BACKUP_ALLOW_PARTIAL=1) to create a partial archive"
+        exit 1
+      fi
+    else
+      log "Auth/audit/plugin main store shares PostgreSQL with the data store (MAIN_DATABASE_TYPE=postgres); captured by pg_dump, skipping main.sqlite"
+    fi
+  else
+    if [ "$ALLOW_PARTIAL" -eq 1 ]; then
+      log "WARN: MAIN_DATABASE_TYPE=postgres while DATABASE_TYPE=$DATABASE_TYPE; skipping main.sqlite because partial backups are allowed, dump the main PostgreSQL database separately"
+    else
+      log "ERROR: MAIN_DATABASE_TYPE=postgres while DATABASE_TYPE=$DATABASE_TYPE; this archive would omit auth/audit/plugin main state"
+      log "       dump the main PostgreSQL database separately, or re-run with --allow-partial (or OPENWA_BACKUP_ALLOW_PARTIAL=1) to create a partial archive"
+      exit 1
+    fi
+  fi
+else
+  REQUIRED_MEMBERS+=("./main.sqlite")
+  log "Backing up auth/audit DB ($MAIN_DB) - the API-key + audit store"
+  backup_sqlite "$MAIN_DB" "$STAGE/main.sqlite"
+fi
 
 if [ "$DATABASE_TYPE" = "postgres" ]; then
   log "Backing up data store via pg_dump"
@@ -457,9 +596,9 @@ if [ -z "$(openwa_resolve PLUGINS_DIR '')" ] &&
   log "      move them into $PLUGIN_PACKAGES_DIR, or set PLUGINS_DIR=./plugins, and back up again"
 fi
 
-if [ -d "$PLUGIN_STATE_DIR" ]; then
+if [ -d "$PLUGIN_STATE_TARGET" ]; then
   log "Backing up plugin registry and persisted state"
-  copy_live_tree "$PLUGIN_STATE_DIR" "$STAGE/plugin-state"
+  copy_live_tree "$PLUGIN_STATE_TARGET" "$STAGE/plugin-state"
 fi
 
 if [ -f "$GENERATED_ENV" ]; then

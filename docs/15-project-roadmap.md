@@ -40,7 +40,7 @@ timeline
                  : Bundled Traefik removed
                  : Bring-your-own reverse proxy
 
-    section v0.5.0-v0.29.x - Incremental Releases (Released)
+    section v0.5.0-v0.40.x - Incremental Releases (Released)
         Jun-Oct 2026 : Integration Fabric provisioning
                      : Java & Go SDKs
                      : Live message edits
@@ -82,12 +82,12 @@ timeline
 | v0.10.x | Chat `kind` discriminator, 24-hour status store, Docker Hub dual-publish                             | ✅ Released |
 | v0.11.0 | SDK poll / profile-picture / status-media coverage, security & reliability hardening                 | ✅ Released |
 | v0.12.x | Session/engine decomposition (`EngineRegistry`), plugin lifecycle and configuration-precedence fixes | ✅ Released |
-| v0.13+  | Incremental releases through v0.29.x; see `CHANGELOG.md`                                             | ✅ Released |
+| v0.13+  | Incremental releases through v0.40.x; see `CHANGELOG.md`                                             | ✅ Released |
 | v1.0.0  | Enterprise Ready (K8s Operator, multi-tenant)                                                        | 📋 Planned  |
 
 > SDK / docs-site / observability features are delivered **incrementally** as they're additive — they no
 > longer gate a single version. The five client SDKs landed this way across `0.7.3`–`0.8.19`; the docs
-> site, a Postman export, Grafana and OpenTelemetry remain open (see §15.6). The version **number**
+> site, a Postman export and OpenTelemetry remain open (see §15.6). The version **number**
 > follows SemVer (see §15.2), not the theme.
 
 ### Risk Buffer
@@ -145,8 +145,10 @@ follow the SemVer "major version zero" convention:
 > Note: `0.1.7` and `0.2.2` carried Upgrade notes, and `0.2.8` shipped one breaking change (webhook
 > `type` neutralization, #270) as a patch, all before this policy existed. Later patch releases did not hold to it either: `0.8.19`, `0.14.5` and `0.14.6`
 > carried breaking entries, and `0.23.3`, `0.23.5`, `0.23.6` and `0.23.7` carried Upgrade notes. Each
-> has its migration note in the CHANGELOG. The rule is enforced from `0.24.0`:
+> has its migration note in the CHANGELOG. The rule is enforced on CHANGELOG headings from `0.24.0`:
 > `src/common/docs-governance.spec.ts` fails a patch release whose CHANGELOG section has either.
+> `0.39.2` shipped a schema migration, boot refusals, and script and API behavior changes under Fixed;
+> those Upgrade notes are carried in `0.40.0`.
 
 ## 15.3 Phase 1: MVP (Month 1-3)
 
@@ -529,10 +531,10 @@ flowchart LR
         V020[v0.2.0 - i18n, Real-time Chats,<br/>Webhook Delivery-state & Hardening]
     end
 
-    subgraph v0.x["✅ Released (v0.3-v0.29.x)"]
+    subgraph v0.x["✅ Released (v0.3-v0.40.x)"]
         V030[v0.3.0 - Engine Pluggability<br/>Baileys engine + plugin layer]
         V040[v0.4.0 - Single-Port Deployment<br/>Dashboard on API port, no bundled Traefik]
-        V011[v0.5.0-v0.29.x - Incremental releases<br/>see the CHANGELOG]
+        V011[v0.5.0-v0.40.x - Incremental releases<br/>see the CHANGELOG]
     end
 
     subgraph v1.x["v1.x Series - Enterprise"]
@@ -591,14 +593,14 @@ in `0.2.2` and the five client SDKs across `0.7.3`–`0.8.19`; the rest remain o
 | Feature                | Priority | Status                                      | Description                      |
 | ---------------------- | -------- | ------------------------------------------- | -------------------------------- |
 | Prometheus Metrics     | P1       | ✅ Shipped (`GET /api/metrics`, `openwa_*`) | /metrics endpoint for monitoring |
-| Grafana Dashboard      | P2       | ☐ Open                                      | Pre-built monitoring dashboard   |
+| Grafana Dashboard      | P2       | ✅ Shipped (`docs/examples/grafana/`)       | Pre-built monitoring dashboard   |
 | OpenTelemetry Tracing  | P2       | ☐ Open                                      | Distributed tracing support      |
 | Performance Benchmarks | P1       | ☐ Open                                      | Documented performance metrics   |
 | Memory Optimization    | P1       | ☐ Open                                      | Reduced memory per session       |
 
 ### Integration Fabric — inbound integrations for plugins (in progress)
 
-A core substrate that lets sandboxed marketplace plugins implement bidirectional external integrations
+A core substrate that lets marketplace plugins (running in Worker Threads behind a scoped host capability bridge and quota caps under a trusted-code model, not OS/VM isolation; see [30 - Plugin Sandboxing](./30-plugin-sandboxing.md)) implement bidirectional external integrations
 (helpdesk agent inboxes, chatbot flow builders, CRMs) **without running their own server**. Until now a
 plugin could only make outbound calls; the Integration Fabric adds a governed **inbound** path — the core
 receives a signature-verified webhook, dedups and queues it, and hands it to the plugin, which replies to
@@ -657,9 +659,21 @@ PR, and pushing the tag from `main` hands everything else to `.github/workflows/
 - Pick the version per [15.2](#152-version-numbering). Pre-1.0, a release whose `[Unreleased]`
   section has **any** breaking entry or an **Upgrade notes** heading is a MINOR; patch releases
   carry neither.
-- The amd64 image's Chrome for Testing pin (`chrome@<version>` in the `Dockerfile`) is the current
-  Stable in `last-known-good-versions.json`. Nothing else refreshes it and no image scan sees it, so
-  bump it on `main` first, as the comment above that install describes.
+- The amd64 image's Chrome for Testing pin (the version in the `Dockerfile`'s download URL) is the
+  current Stable in `last-known-good-versions.json`. Nothing else refreshes it and no image scan sees
+  it, so bump it on `main` first, as the comment above that install describes.
+- The arm64 image installs Debian's `chromium` package and pins its major version with
+  `EXPECTED_ARM64_CHROMIUM_MAJOR` in the `Dockerfile`. A source build only warns on a mismatch, while
+  `scripts/smoke-test-engine-libs.sh` fails project CI and release builds on drift and `chrome-drift`
+  checks the pin weekly against Debian `bookworm-security/main/binary-arm64/Packages.xz`. Because the
+  release workflow rebuilds that layer without cache, verify whether Debian moved to a new major
+  (`docker run --rm --platform linux/arm64 docker.io/node:22-slim sh -c 'apt-get update -qq >/dev/null; apt-cache policy chromium'`)
+  and, when bumping `EXPECTED_ARM64_CHROMIUM_MAJOR`, give the release the same browser-major Upgrade
+  note as an amd64 pin bump.
+- The Node base image pin (one digest shared by both `FROM` lines of the `Dockerfile`) equals what
+  `docker buildx imagetools inspect docker.io/node:22-slim` serves, or the newer image carries no Node
+  security release. The scheduled `base-image-drift` job tolerates a newer image for up to a week, so a
+  green run does not show that the pin is current.
 - Name the version wherever the text was written before it was known, in a docs commit on `main` ahead of
   the release commit: every `next` in the Release column of the Known Upgrade Hazards table in
   `docs/14-migration-guide.md`, one for each hazard the release added, and every clause that says
@@ -700,7 +714,8 @@ Then in `CHANGELOG.md`, insert the new heading directly under the retained, now-
 
 `## [<version>]` is not cosmetic: `npm run check:versions` fails without it, and the GitHub Release
 body is extracted from this heading to the next `## [`. An absent or misspelled heading silently
-degrades the release notes to a bare `Release v<version>`.
+degrades the release notes to a bare `Release v<version>`. While `.github/release-notes-sponsor.md`
+exists, the release job appends it under a rule, so a sponsorship's note closes every release body.
 
 ### Verify, commit, tag
 
@@ -713,16 +728,16 @@ and `REDIS_PORT`, which both suites read) and check that jest reports no skipped
 npm run check:versions && npm run openapi:check && npm run lint && npm run format:check
 npx tsc --noEmit -p tsconfig.json && npm run check:dockerignore
 npm run check:sdk-routes && npm run check:sdk-coverage && npm run check:sdk-events && npm run check:sdk-docs
-npm run check:contract-shapes
-CHECK_AUDIT_REQUIRED=1 npm run check:audit && (cd dashboard && npm audit --audit-level=high)
+npm run check:contract-shapes && npm run check:sdk-types
+CHECK_AUDIT_REQUIRED=1 npm run check:audit && (cd dashboard && CHECK_AUDIT_REQUIRED=1 node ../scripts/check-audit.mjs)
 npm run test:cov && npm run test:scripts && npm run test:docs && npm run test:e2e && npm run build && npm run test:engine-real
-cd dashboard && npm run lint && npm run format:check && npm run typecheck && npm run i18n:check && npm run build && npm run test:unit
+cd dashboard && npm run lint && npm run format:check && npm run typecheck && npm run i18n:check && npm run build && npm run test:cov
 ```
 
-`build` also waits on the `scripts-smoke` job (`shellcheck docker-entrypoint.sh scripts/*.sh` and
-`./scripts/smoke-test-backup-restore.sh`, which need `shellcheck` and `sqlite3`) and the `chart` job
+`build` also waits on `audit` (lockfile vulnerability audit), `scripts-smoke` (`shellcheck docker-entrypoint.sh scripts/*.sh` and
+`./scripts/smoke-test-backup-restore.sh`, which need `shellcheck` and `sqlite3`), and `chart`
 (`helm lint`, `helm template` + `kubeconform`, `npm run check:chart` and `actionlint`, all run through
-Docker), and `docker` waits on `test-postgres`. Run those locally when the release touches their files.
+Docker), and `docker-build` waits on `test-postgres` as well. Run those locally when the release touches their files.
 
 ```bash
 # SECURITY.md and docs/15 only on a MINOR; the chart's own `version:` bumps a patch alongside `appVersion`.
@@ -736,8 +751,17 @@ git tag -a v<version> -m "v<version>"
 git push origin v<version>
 ```
 
+**Strict server-before-SDK tag order:** when a release also ships SDK updates, always push the server
+tag `v<version>` alone first and wait until `.github/workflows/release.yml` finishes green through
+`verify-published` (and the GitHub Release is published). Only after the server release is live, push
+each changed SDK tag individually, one tag per `git push origin <tag>` command (never batch multiple
+tags in one push, as GitHub can drop push-triggered workflow runs for batched tags, and never publish
+SDK versions ahead of the gateway release they target).
+
 The tag must be annotated and `v`-prefixed; `release.yml` triggers on `v*` and refuses to proceed if
-the tag string and `package.json` disagree.
+the tag string and `package.json` disagree. Its `lint` job also refuses a tag whose commit `main` does not
+hold, so a tag pushed on an unmerged branch publishes nothing. You can also rehearse a release without
+promoting tags or creating a GitHub Release by dispatching `release.yml` manually (`dry_run: true`).
 
 Release runs share one concurrency group, which holds the running release and at most one pending run.
 A tag pushed while one release runs and another waits cancels the waiting one, so push the next tag
@@ -747,14 +771,15 @@ only once the previous run has started, and re-run any release run marked cancel
 
 ```mermaid
 flowchart TB
-    A[push tag v*] --> B[lint / test / dashboard / scripts-smoke / chart]
+    A[push tag v*] --> B[lint / audit / test / dashboard / scripts-smoke / chart]
     A --> T[test-postgres]
     B --> C[build]
-    C --> D[docker: multi-arch build, staging tag only]
-    T --> D
+    C --> DB[docker-build: native amd64 + arm64 digest push]
+    T --> DB
+    DB --> D[docker: assemble multi-arch staging manifest]
     D --> E[boot-smoke: run the image on amd64 + arm64]
     D --> F[image-scan: Trivy, CRITICAL/HIGH, fixable only]
-    D --> R[release-tags: drop X.Y and latest when a newer release holds them]
+    D --> R[release-tags: drop X.Y and latest when a newer release holds them, and refuse an exact tag that serves another digest]
     E --> G[promote: apply X.Y.Z, X.Y, latest to GHCR + Docker Hub]
     F --> G
     R --> G
@@ -774,7 +799,9 @@ mutable `X.Y` and `latest` channels and is flagged prerelease on GitHub.
 
 For a stable tag, `release-tags` reads which release `X.Y` and `latest` serve on each registry and leaves
 a channel alone when it already serves a newer one, so releasing a patch to an older line or re-running an
-old tag never moves a channel backwards; the exact `X.Y.Z` tag is still applied. A channel it cannot read
+old tag never moves a channel backwards. The exact `X.Y.Z` tag, a prerelease's included, is applied only where
+it is absent or already serves the digest this run built, so a second full run of a published version fails
+before promotion while **Re-run failed jobs**, which keeps the build, still finishes. A channel or tag it cannot read
 fails the release rather than counting as absent; only the registry's own "manifest unknown" answer does.
 `verify-published` then expects only the tags `release-tags` selected. `release-tags` also decides whether
 the GitHub Release is marked Latest: only when this release took every `latest` channel, never for a
@@ -797,21 +824,22 @@ Re-using a version is safe precisely because nothing was published under it. A v
 publish before a defect was found must not be re-tagged — never move or reuse an already-pushed tag;
 supersede it with a new release instead (e.g. `v0.10.3` → `v0.10.4`).
 
-A gate that failed outside the image (a Trivy database download, a QEMU timeout) is recovered with
+A gate that failed outside the image (a Trivy database download or a transient runner/registry error) is recovered with
 **Re-run failed jobs**: the staging image of that run is kept when the build itself succeeded, and the
-re-run promotes it only after the gate passes. When a run is abandoned and the version re-tagged, its
+re-run promotes it only after the gate passes (with `promote` re-checking live `latest` and `X.Y`
+channels immediately before moving them so a re-run after a newer release cannot regress a channel). When a run is abandoned and the version re-tagged, its
 `smoke-<run_id>` tag stays in the registry; delete that package version once the new release is out,
 after confirming it carries no release tag.
 
 Two failure classes are worth anticipating because they depend on the outside world rather than on
 the change being released:
 
-- **The dependency audit** in the release gate (`npm run check:audit` for the root,
-  `npm audit --audit-level=high` for the dashboard) is time-dependent: a tree that was clean last week
-  can fail on a newly published advisory.
-- **The image scan reads the base image**, including the dependency tree bundled inside its npm CLI,
-  which `npm audit` never sees. Accepted findings live in `.trivyignore`, each with a written
-  justification and the condition for removing it.
+- **The dependency audit** in the release gate (`scripts/check-audit.mjs`, run for the root and for the
+  dashboard) is time-dependent: a tree that was clean last week can fail on a newly published advisory.
+- **The image scan reads the base image**, including OS packages and the Node runtime inside it,
+  which `npm audit` never sees (global `npm`, `npx`, and `corepack` are removed from the production
+  image). Accepted findings live in `.trivyignore`, each with a written justification and the
+  condition for removing it.
 
 ### After the release
 
@@ -848,26 +876,26 @@ build from source and tag the result with the published image name.
 
 ### Phase 2 Success Criteria
 
-| Metric                | Target       | Actual                                                                                          | Type     |
-| --------------------- | ------------ | ----------------------------------------------------------------------------------------------- | -------- |
-| Multi-session support | 10+ sessions | ✅ Achieved                                                                                     | Internal |
-| Dashboard functional  | All features | ✅ Achieved                                                                                     | Internal |
-| PostgreSQL stable     | ✅           | ✅ Achieved                                                                                     | Internal |
-| Webhook delivery rate | > 99%        | ✅ Achieved                                                                                     | Internal |
-| Test coverage         | > 70%        | ⚠️ line coverage sits well above the ratchet floors — `npm run test:cov` is the source of truth | Internal |
-| GitHub stars          | 100+         | ✅ Achieved                                                                                     | External |
+| Metric                | Target       | Actual                                                                                         | Type     |
+| --------------------- | ------------ | ---------------------------------------------------------------------------------------------- | -------- |
+| Multi-session support | 10+ sessions | ✅ Supported (capacity depends on host RAM/CPU and engine; no multi-session benchmark in repo) | Internal |
+| Dashboard functional  | All features | ✅ Shipped (bundled SPA served on the API port)                                                | Internal |
+| PostgreSQL stable     | ✅           | ✅ Shipped (verified in CI `test-postgres` and HA smoke gates; size per workload)              | Internal |
+| Webhook delivery rate | > 99%        | Not measured (depends on retry/outbox configuration and webhook receiver availability)         | Internal |
+| Test coverage         | > 70%        | ⚠️ line coverage sits well above the ratchet floors, see `npm run test:cov`                    | Internal |
+| GitHub stars          | 100+         | External metric (not tracked in repository)                                                    | External |
 
 ### Phase 3 Success Criteria
 
-| Metric                        | Target  | Actual                                                      | Type     |
-| ----------------------------- | ------- | ----------------------------------------------------------- | -------- |
-| Feature parity with WAHA Plus | 90%+    | ✅ Achieved                                                 | Internal |
-| API response time (p95)       | < 200ms | ✅ Achieved                                                 | Internal |
-| Test coverage                 | > 80%   | ⚠️ above the per-directory ratchet floors; see docs/09 §9.5 | Internal |
-| Documentation coverage        | 100%    | ✅ 95%+                                                     | Internal |
-| Production users              | 50+     | Not measured (no usage telemetry)                           | External |
-| GitHub stars                  | 500+    | ✅ Achieved                                                 | External |
-| Community contributors        | 5+      | ✅ Achieved                                                 | External |
+| Metric                        | Target  | Actual                                                                                             | Type     |
+| ----------------------------- | ------- | -------------------------------------------------------------------------------------------------- | -------- |
+| Feature parity with WAHA Plus | 90%+    | Not tracked as a percentage; see [29 - Engine Capability Matrix](./29-engine-capability-matrix.md) | Internal |
+| API response time (p95)       | < 200ms | Not measured (no latency benchmark artifact in repository)                                         | Internal |
+| Test coverage                 | > 80%   | ⚠️ above the per-directory ratchet floors; see docs/09 §9.5                                        | Internal |
+| Documentation coverage        | 100%    | ✅ 95%+                                                                                            | Internal |
+| Production users              | 50+     | Not measured (no usage telemetry)                                                                  | External |
+| GitHub stars                  | 500+    | External metric (not tracked in repository)                                                        | External |
+| Community contributors        | 5+      | External metric (see repository contributor history)                                               | External |
 
 ---
 

@@ -23,3 +23,31 @@ export async function assertPgcryptoOnSearchPath(queryRunner: QueryRunner, versi
       `restart. Anything else that calls pgcrypto as "${schema}".<function> then has to use public.`,
   );
 }
+
+/**
+ * Ensures unqualified `gen_random_uuid()` resolves on PostgreSQL before DDL sets it as a column
+ * DEFAULT. On PostgreSQL 13+ it is built in and no extension is touched; on 12 and older it ensures
+ * `pgcrypto` is installed and visible on the connection's search_path.
+ */
+export async function ensurePostgresUuidGenerator(queryRunner: QueryRunner): Promise<void> {
+  const versionRows = (await queryRunner.query(`SELECT current_setting('server_version_num')::int AS num`)) as
+    { num: number | string }[] | undefined;
+  const versionNum = Number(versionRows?.[0]?.num ?? 0);
+  if (versionNum > 0 && versionNum < 130000) {
+    const installed = (await queryRunner.query(`SELECT 1 FROM pg_extension WHERE extname = 'pgcrypto'`)) as
+      unknown[] | undefined;
+    if (!installed?.length) {
+      try {
+        await queryRunner.query(`CREATE EXTENSION IF NOT EXISTS pgcrypto`);
+      } catch (err) {
+        throw new Error(
+          `PostgreSQL ${versionNum} (< 13) needs the pgcrypto extension for gen_random_uuid(), but it is ` +
+            `not installed and this database role cannot create it. Have a superuser run ` +
+            `"CREATE EXTENSION pgcrypto;" once, then restart.`,
+          { cause: err },
+        );
+      }
+    }
+    await assertPgcryptoOnSearchPath(queryRunner, versionNum);
+  }
+}

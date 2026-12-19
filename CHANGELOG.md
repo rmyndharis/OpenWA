@@ -7,9 +7,1170 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes (behavior changes)
+
+- Config (HA): boot validation now rejects `NODE_URL` values containing a query string (`?`) or fragment (`#`).
+- Main database: `migrate:main-to-postgres` now exits 2 on any target drift across `api_keys`, `plugin_registry` (including removed config keys), and `plugin_kv` (including target-only rows), and skips unparseable non-empty `expiresAt` values instead of writing `NULL`.
+- Sessions (HA): during a rolling upgrade from `0.40.0` on a path-prefixed `NODE_URL` with a trailing slash and `SESSION_PROXY_SECRET` set, upgraded nodes answer `503` when forwarding to `0.40.0` peers until those peers upgrade; forwards from `0.40.0` to upgraded nodes succeed after boot refresh.
+
+### Added
+
+- Baileys: download keyless WhatsApp channel (`@newsletter`) media over HTTPS through the session proxy dispatcher with Baileys URL/redirect checks, inbound size/timeout caps, and 32-byte `fileSha256` verification.
+- Storage: log a boot warning when `MESSAGE_RETENTION_DAYS=0` is combined with inline database media (unless `MEDIA_DOWNLOAD_ENABLED=false`) or with `MESSAGE_INLINE_MEDIA=archive` and `CHAT_MEDIA_ARCHIVE_TTL_DAYS=0`.
+
 ### Fixed
 
-- Stop a Baileys inbound media download that is abandoned at `MEDIA_DOWNLOAD_TIMEOUT_MS` or the byte cap, or cut off mid-body, from crashing the gateway with `TypeError: terminated`: a new install-time patch, `scripts/patch-baileys-media-stream.js`, ties the response body to its decrypting stream, which Baileys piped with no error listener and never closed (#2034). Thanks @voidm4p.
+- Sessions (HA): strip trailing slashes on path-prefixed `NODE_URL` values during normalization and forwarding so paired-node routing and membership proofs match with or without a trailing slash.
+- Sessions (HA): stop sending a second Express response after forwarding `204` or conditional `304` answers in `SessionProxyInterceptor`, eliminating `ERR_HTTP_HEADERS_SENT` error logs on forwarding nodes, and mention `NODE_URL` mismatches alongside version/secret mismatches in `503` proof-failure messages.
+- Sessions: drain in-flight inbound commits on orderly `stop()` (up to 3 s) and process `shutdown()` (up to 2 s) before retiring engines, and log a warning whenever a retired inbound turn is dropped.
+- whatsapp-web.js: clear the in-page `window.__openwaInboundResolveSteps` counter on abort or timeout so stalled fallback resolves do not block subsequent inbound media downloads until page reload.
+- Database: `migrate:main-to-postgres` now compares `api_keys` (including `id`/`keyHash` conflicts and target-only revoked or deleted keys), `plugin_kv`, and removed `plugin_registry` config keys on re-runs, skips unparseable `expiresAt` values instead of writing `NULL`, and exits 2 on any drift.
+- Dashboard: classify plain `500` responses and truncated `2xx` bodies on keyed sends as uncertain outcomes across all five send surfaces (while keeping `501` definite), and preserve composer attachments when editing a caption after definite refusals such as `413` or `400`.
+- Dashboard: reword the Arabic locale with a consistent technical glossary and fix stale and RTL-directional strings. Thanks @7odaifa-ab.
+- Baileys: unwrap `audioStickerMessage` envelopes so inbound, history, and forwarded audio stickers map to `sticker` with their media and context, and fall back to the verified media URL when a channel `directPath` returns `404` or `410`.
+
+### Documentation
+
+- Docs & Helm: add storage/retention guidance across `README.md`, `docs/10`-`docs/14`, and `charts/openwa/values.yaml` (10 GiB default PVC note), clarify `QUEUE_ENABLED` dashboard management in Compose and `scripts/lib-env.sh` as-written path keys, update `whatsapp-web.js` memory sizing in `docs/12` and `docs/13`, document HA status, live-owner credential/cookie forwarding, and Helm `existingSecret` limits, mark `docs/01` and `docs/02` as historical targets, and correct stale references in `docs/08`, `docs/15`, `docs/18`, `docs/29`, and `sdk/go/README.md`.
+
+## [0.40.0] - 2026-12-17
+
+### Upgrade notes (behavior changes)
+
+- Sessions: boot auto-start and the takeover sweep skip a linked session whose stored credentials are missing on every install, not only in HA, with a warning in the log. `POST /api/sessions/:sessionId/start` returns `409 SESSION_CREDENTIALS_ON_OTHER_NODE` only on nodes with `NODE_URL` set, and there also for a session linked before `0.39.0` that has not reached `READY` since, on nodes without its credentials.
+- Sessions (HA): `DELETE /api/sessions/:sessionId` of a stopped session answers `503` while the node holding its credentials is unreachable; to delete a session of a node that is gone for good, start it with `relink=true` on a live node, then delete it, and remove that node's session directory (or its retained volume) and the old linked device by hand.
+- Sessions (HA): upgrade every node before relying on paired-node forwards. While versions are mixed, a node still on `0.39.2` answers `409` where an upgraded node answers `421`, and a `0.39.2` node relays an upgraded peer's `421` to the client; retry once every node runs this release.
+- Sessions: migration `AddSessionPairedCredential1792900000000` adds the nullable `sessions.pairedCredential` and `pairedCredentialAt` columns. A node whose stored credentials differ from the set recorded at a session's last `READY` no longer starts it: auto-start and takeover skip it, and `POST /api/sessions/:sessionId/start` answers `409 SESSION_CREDENTIALS_SUPERSEDED` on nodes with `NODE_URL` that did not pair it. The record starts at each session's first `READY` on this release; before any failover, let each linked session reach `READY` on the node that last paired it. On a shared credential volume, a stopped session whose node is down can be deleted directly only after it has reached `READY` once on this release (until then `DELETE` answers `503`: start it with `relink=true`, then delete it). A rollback to an earlier release turns the record into unknown at that release's next `READY`, which admits the session as before.
+- Sessions (HA): with `SESSION_PROXY_SECRET` set, `POST /api/sessions/:sessionId/start` and `DELETE /api/sessions/:sessionId` of a stopped session are forwarded to the node that paired it only after that node proves it holds the same secret; while some nodes still run an earlier release, such requests answer `503` on upgraded nodes. Without the secret, paired-node forwarding remains unverified and logs a warning at boot.
+- Main database: `migrate:main-to-postgres` now exits 2 when it keeps a PostgreSQL plugin registry row that differs from the source, and 1 when the source `main.sqlite` does not exist; both exited 0 before.
+- API (`Idempotency-Key`): five additional `POST` routes now accept the optional `Idempotency-Key` header: `POST /api/sessions/:sessionId/status/send-text`, `POST /api/sessions/:sessionId/status/send-image`, `POST /api/sessions/:sessionId/status/send-video`, `POST /api/sessions/:sessionId/status/send-voice`, and `POST /api/sessions/:sessionId/groups` (alongside the 14 existing single-recipient message send routes); reusing a key with a mismatched route or payload answers `422`.
+- SDKs (`0.20.0`): client constructors across all five SDKs (Go, PHP, Python, Java, JavaScript) now trim `baseUrl`/`apiKey` and synchronously reject empty, unparseable, or hostless `baseUrl` values (without repeating credentials/URLs in errors), as well as `apiKey` values (all five SDKs) or `defaultHeaders` values (JavaScript, Python, Java, PHP) containing control or non-ASCII / non-Latin-1 characters.
+- Plugins: capability calls from worker-threaded plugins enforce expanded argument budgets before host execution (up to `50,000` expanded nodes, nesting depth `32`, and `4 MiB`, or `128 MiB` for `ctx.net.fetch` and `ctx.conversations.send`), while `ctx.storage.set` admits up to `100,000` expanded nodes and depth `32` (bounded by `PLUGIN_STORAGE_MAX_BYTES`), rejecting larger arguments (`capability arguments rejected: ...`).
+- Baileys: `message-secrets.json` flushes on a 15-minute debounce interval (`DEFAULT_MESSAGE_SECRET_FLUSH_DEBOUNCE_MS`) and on session stop rather than after every message; unreadable files are preserved instead of overwritten, and hard process kills (`SIGKILL`) between flushes can lose recent message-secret entries.
+- Webhooks (0.39.2): migration `ScopeTerminalWebhookFailureIndexByEvent1792800000000` rebuilds an index on `webhook_delivery_failures`; reverting it deletes dead-letter rows (see `docs/14-migration-guide.md`).
+- Config (0.39.2): the boot refuses, naming the key, integers beyond 2^53, `SESSION_LEASE_TTL_MS` above 36500 days, and whitespace-only secrets in production.
+- Scripts (0.39.0): `scripts/restore.sh` needs free space for a second copy of each SQLite database.
+- Scripts (0.39.2): `scripts/restore.sh` refuses a dangling symlink or a directory at a target path.
+- Scripts (0.39.0, HA): `scripts/backup.sh` exits 1 instead of writing an archive without the PostgreSQL main database; `--allow-partial` writes it.
+- Scripts (0.39.0): `scripts/backup.sh` exits 1 on an unknown argument.
+- Baileys (0.39.0): message secrets move to one `message-secrets.json` and the `message-secret-*.json` files are deleted, so 0.38.0 cannot decrypt votes or edits on earlier messages after a rollback.
+- API (0.39.2): an overlapping storage export and import answers `409 Conflict`.
+- API (0.39.2): a catalog URL the SSRF guard blocks answers `400`.
+- API (0.39.2, whatsapp-web.js): an audio-only video sticker answers `400`.
+- API (0.39.2): bulk result `messageId` is cut at 255 characters and `pushName` at 100 code points.
+- Plugins (0.39.0): at most 8 concurrent `ctx.net.fetch` calls per plugin.
+- Plugins (0.39.0): `ctx.storage.set` refuses binary values.
+- Helm (0.39.2): an explicit `null` for `terminationGracePeriodSeconds` renders `90`.
+- Helm (0.39.2): `null` entries in `env` and `secretEnv` are left out.
+- Go SDK (0.39.0): `DefaultRetryPolicy()` backs off from 1 s up to 10 s.
+
+### Added
+
+- API: five `POST` routes (all four status post endpoints: `send-text`, `send-image`, `send-video`, `send-voice`, plus group creation `POST /api/sessions/:sessionId/groups`) accept an `Idempotency-Key` header, so a retry after a timeout cannot post or create twice.
+
+### Changed
+
+- Docs: describe how the delivery-failure redrive counts a row whose message has a pending delete or edit.
+- Docs: the HA limit for changes kept while the database is away now names the redrive and queued attempts.
+- Webhooks: the delivery-failure redrive pages past held rows without a timestamp cursor.
+- CI: the engine smoke refuses an arm64 image whose chromium major differs from the Dockerfile pin.
+- CI: `docs-governance.spec.ts` requires a docs/14 hazards row for every new database migration.
+- Image (amd64): update Chrome for Testing from 159.0.8154.59 to 159.0.8154.107, for the browser security fixes released since.
+
+### Fixed
+
+- API: status posts and group creation with an `Idempotency-Key` now release the key on pre-send rejections (unstarted or not-ready sessions, page reloads, missing Baileys recipients, and WhatsApp 4xx group-create refusals) instead of settling it as failed, so a subsequent retry succeeds.
+- whatsapp-web.js: fetch inbound media directly instead of giving up when WhatsApp Web has not resolved it, which dropped stickers WhatsApp could still serve; the omitted-media warning now names the exit (its `answer` field becomes `exit`).
+- whatsapp-web.js: inbound media WhatsApp Web had not resolved yet is now measured against `MEDIA_DOWNLOAD_MAX_BYTES` by the gateway's own first transfer, and WhatsApp Web's own resolve step runs only after that transfer fails, at most `INBOUND_MEDIA_CONCURRENCY` at once.
+- Sessions: keep edits, reactions and received statuses restored from the recovery journal for up to one lease TTL after a restart under a new node id, instead of dropping them.
+- Sessions: refuse a start for credentials on another node only when `NODE_URL` is set, so a recreated single-node container pairs again instead of answering `409`.
+- Sessions (HA): refuse a start without local credentials for a linked session whose pairing node is not recorded, instead of pairing it fresh on whichever node received it.
+- Sessions: a second start of a session already running or starting on this node answers `400` (`Session is already started` or `Session is already starting`) before checking credential placement.
+- Sessions (HA): run a forwarded paired-node request on the node whose `NODE_URL` it was sent to when its hop verifies (with `SESSION_PROXY_SECRET` set), its normalized `NODE_URL` matches `pairedNodeUrl`, and it holds local credentials, answering `421` otherwise and falling back on the sender, so a node whose `NODE_ID` changed no longer answers `409` for its own stopped sessions.
+- Sessions (HA): answer `503` to a `DELETE` whose paired node cannot be reached instead of deleting the session and leaving its WhatsApp login on that node.
+- Sessions (HA): refresh `pairedNodeUrl` at boot for sessions paired to this node, store normalized `pairedNodeUrl` at `READY`, and log a warning at boot (`session_proxy_secret_missing`) on a node with `NODE_URL` and no `SESSION_PROXY_SECRET`.
+- Sessions (HA): record a hashed fingerprint and `READY` timestamp for the active credential set (`pairedCredential`, `pairedCredentialAt`), refuse to start or adopt a session from a different credential set (or an untokened `whatsapp-web.js` profile against a current record), allow local `DELETE` fallback on a shared credential volume when the local set matches the recorded fingerprint, and purge the forwarding node's local auth directories after a relayed session `DELETE` removes the row.
+- Infra: stop engines started during a data import for sessions the backup does not contain, instead of leaving them running without a row.
+- Baileys: messages, edits, reactions and votes received during reconnect catch-up or still inside the adapter when a session stops, restarts or gets a 440/403 close are kept and delivered once it is ready again, for up to seven days.
+- Baileys: stop failing a connect when the auth volume refuses the message-secret cleanup or migration, or the session folder cannot be listed; the upkeep is logged and retried by the next write.
+- Baileys: never overwrite `message-secrets.json` from a connection that could not read it (EMFILE, EIO); the next connect reads it again.
+- Baileys: rewrite `message-secrets.json` at most once every 15 minutes instead of after every message, and on stop.
+- Docs: describe when the whatsapp-web.js group list leaves a group out, and that `isAdmin` is absent when the account cannot be found in its roster.
+- Docs: say that `MEDIA_CONVERSION_CONCURRENCY` sizes the conversion endpoints and whatsapp-web.js video stickers separately, that a full sticker queue answers 503, and that a video sticker no longer needs an ffmpeg that takes `-vsync`.
+- Metrics: say in the help text and docs/10 that `openwa_inbound_media_downloads_total` counts whatsapp-web.js downloads only and stays 0 on Baileys.
+- Dashboard: bound requests on silence instead of total time, so a long export, media download or large page that keeps arriving is no longer cut, and report a request that got no answer in time as possibly applied.
+- Dashboard: give a failed file send back to the composer with its Idempotency-Key, so an unchanged resend cannot send the file twice, and treat a lost connection, a proxy 502 and a send still in progress as an uncertain outcome.
+- Dashboard: warn on sign-out unless the gateway itself confirmed it, since a proxy's 401, 404 or own page leaves the session cookie valid.
+- Dashboard: show an uncertain status post or group creation as possibly done, and resend an unconfirmed bulk batch under its batch ID so the gateway refuses a duplicate.
+- Dashboard: let a key that may post statuses but not read them reach the status composer.
+- Dashboard: the relink confirmation says the credentials may be elsewhere and what relinking leaves behind.
+- PHP and Python SDKs: remove the API key and default headers from the request attached to an exception, and drop call arguments from PHP SDK exception stack traces.
+- JavaScript SDK: API errors report their SDK class name as a constant, so minified bundles keep it; a caller's own subclass of an SDK error now reports the SDK class name unless it sets its own.
+- SDKs: refuse a base URL without a host, or one their URL parser rejects, at construction without repeating it (Go, PHP, Python, Java, JavaScript), redact the query after a quote or parenthesis in any URL of an error message, and find a password's `@` past a backslash in JavaScript; the WHATWG `https:/` and backslash forms are handled by the JavaScript SDK only.
+- SDKs: redact URLs in error messages without rewriting them (case, encoding, port) or eating the punctuation after a query.
+- SDKs: keep the transport error's class, clean cause chain, and stack frame line numbers when redacting a URL from it (JavaScript, Python, PHP).
+- SDKs: make error-text URL redaction linear across all five SDKs and truncate error text above 64 KB at a word boundary so long transport messages do not stall callers.
+- Config & scripts: a padded `SESSION_DATA_PATH` or `BAILEYS_AUTH_DIR` keeps using the directory earlier releases created while the trimmed one holds no sessions, the boot log says how to move it, and `scripts/lib-env.sh` (used by `backup.sh` and `restore.sh`) preserves `PLUGINS_DIR`, `PLUGIN_STATE_DIR`, `BOOTSTRAP_KEY_FILE`, and `RECOVERY_JOURNAL_PATH` as-written (`backup.sh` still archives padded `PLUGINS_DIR`, `PLUGIN_STATE_DIR`, and `BOOTSTRAP_KEY_FILE`, while `restore.sh` handles `RECOVERY_JOURNAL_PATH`) while trimming other runtime keys the way the app does.
+- Database: `migrate:main-to-postgres` reports plugin registry rows it keeps because PostgreSQL already holds different settings, exits 2 in that case, adds `--replace-plugin <id>`, names an active Default Admin Key present only in PostgreSQL, and fails when the source `main.sqlite` is missing.
+- Database: `migrate:main-to-postgres` also copies plugin storage keys saved in the format used before v0.7.9.
+- Recovery journal: complete partial `writeSync` writes across both record appends and snapshot rewrites instead of leaving torn lines or truncated snapshots, and treat zero-byte writes as failures.
+- Search: the contains index build now retries a busy or briefly unreachable database without limit and any other database error three times, 30 s apart, before reporting the index as failed.
+- Export: read ingress events and integration delivery failures in byte-bounded chunks, like the webhook outbox.
+- Docs: give the PostgreSQL key-recovery and pepper-reset commands in docs/04 with the `MAIN_DATABASE_*` connection settings, and say that key changes reach every node on a PostgreSQL main.
+- Docker: an arm64 build from source warns instead of failing when Debian ships a new chromium major.
+- Plugins: `ctx.storage.set` now takes values expanding to up to 100,000 nodes (up from 50,000) so large plugin buffers persist, and capability argument limits are documented in `docs/19-plugin-architecture.md` and `docs/30-plugin-sandboxing.md`.
+- Plugins: an ingress handler that returns a non-string body or header, or a status outside 100-599, no longer fails a delivery it has already handled; the value is ignored, as before 0.39.2.
+
+### Security
+
+- Sessions (HA): when `SESSION_PROXY_SECRET` is set, send a caller's credentials to a stopped session's paired node only after that node proves it is a member of the cluster at the stored address.
+
+### Documentation
+
+- Docs (HA): require `NODE_URL` to be a per-node name that stops resolving when the node is gone, document `421` and `503` answers in OpenAPI, `docs/06-api-specification.md`, and SDK `delete` docstrings, and add a runbook for removing a session whose paired pod is gone.
+- Docs (HA): state that per-pod volumes give linked sessions no failover, add a runbook for removing credentials left by a relink, document `409 SESSION_CREDENTIALS_SUPERSEDED` and `AddSessionPairedCredential1792900000000`, and clarify `SESSION_LEASE_TTL_MS` failover behavior in `.env.example`.
+
+## [0.39.2] - 2026-12-16
+
+### Added
+
+- Plugins (HA): wire `PLUGIN_REGISTRY_RESYNC_INTERVAL_MS` to `plugins.registryResyncIntervalMs` so operators can tune the PostgreSQL registry resync fallback interval (default `15000` ms).
+
+### Fixed
+
+- Integrations: mark BullMQ-dead-lettered ingress events `failed` instead of `dispatched`, require a post-dead-letter `lastDispatchAt` before skipping redrive, and skip duplicate redrive jobs when a live or completed reconciler job already exists.
+- Integrations: restore held events when queue inspection or enqueue fails or Redis is unreachable, preserve worker-settled `dispatched` rows during redrive, ignore actively claimed DLQ rows during `-requeued-*` dedup, and tolerate SQLite whole-second timestamps in `isEventAlreadyDispatched`.
+- Webhooks: omit `replayData` on `fromKeptCopy` redrives, enforce `isMessageHeld` on direct delivery failures and operator redrive, re-check live outbox state before persisting replay-exhaustion payloads, and scope `webhook_delivery_failures` (`ScopeTerminalWebhookFailureIndexByEvent1792800000000`), backup import deduplication, failure clearing, reconciler checks, and `isLocallyPending` by `event` so Note-to-Self `message.sent` and `message.received` deliveries never collide.
+- Webhooks: skip failure recording when replay-exhausted messages are held, deleted, or unreadable, fail closed on unreadable outbox checks in both direct delivery and `WebhookProcessor.replayCopy`, and advance redrive batches past held rows with an immutable snapshot keyset cursor.
+- Plugins (HA): preserve built-in base config on PostgreSQL row-locked config updates, serialize per-session config writes with `SELECT ... FOR UPDATE`, fall back cleanly on malformed `updatedAt` values during legacy `registry.json` import, rethrow caller validation errors verbatim from durable config patches, preserve in-memory `sessionConfig` when a patch callback does not run, compare plugin configs independent of PostgreSQL JSONB key ordering, and reject NUL bytes in plugin manifests, archives, and all PostgreSQL registry writes without mutating in-memory state.
+- Plugins & sandbox: enforce visited-node, depth, and expanded-byte budgets (including extra array properties and backing `ArrayBuffer` slices) on `cap`/`hook-result`/`search-result` IPC payloads, subscription log relays, and `DeliveryPreflight` JSON serialization while preserving large media hook payloads and streaming webhook send-dedup digests up to the capability byte limit, separate omitted-property caps from real JSON bytes and handle boxed primitives in plugin storage quota checks, fail fast on worker dispatches once `terminate()` starts, validate capability permissions and argument shapes before execution, catch `onConfigChange` failures, make `containsNul` iterative, and cap/whitelist `PluginSearchProvider` results.
+- Baileys: strip all protocol noise keys including `senderKeyDistributionMessage` when forwarding messages, discard open prior auth stores on corrupt-creds quarantine inside the `creds.json` lock, preserve original write errors when atomic auth-store temp cleanup fails, and retain failed secret flushes for reconnect, remove only OpenWA listeners on socket detach so Baileys internal cleanup runs, skip first-sync settlement during unlink teardown, fence `BaileysSessionStore.markDeleted` and `ChatStateStoreService.forget` against session clears, decode plain serialized `Long` objects in edit timestamps and inbound media declared sizes, map profile, call-link, and blocklist IQ refusals and throttles, normalize sticker image MIME types case-insensitively, and respect `AbortSignal` in `BaileysVersionResolver`.
+- Baileys: serialize `ChatStateStoreService.replayWrite` on the per-session write chain with generation checks and recheck socket generation after recording LID mappings on poll event responses.
+- whatsapp-web.js: keep active LID-addressed groups in `getGroups` when self LID is unavailable or participant WIDs cannot be read, keep `@lid` self identities separate from phone numbers, return `undefined` for `isAdmin` when self cannot be matched, flip pairing markers on QR/`UNPAIRED` events, refused-link logouts, and partial `clearLocalAuth` failures, and convert video stickers through OpenWA's bounded `ffmpeg` runner with resilient temp-dir cleanup, MIME parameter stripping, and `400` classification for audio-only inputs.
+- Sessions & database: verify linked Baileys `creds.json` (`me.id` and `account`) and `whatsapp-web.js` pairing markers in `EngineFactory.hasAuthCredentials`, defer `relink=true` `pairedNodeId` clearing until `initializeEngine` succeeds without racing `onReady`, post-`READY` disconnects, or pre-relink parked affinity, park and settle empty-phone `onReady` `pairedNodeId` updates without discarding parked unlinks or `pushName` writes, release stopped orphan sessions when `POST /api/infra/import-data` rolls back, preserve `allowUnowned` recovery writes across all session callsites while honoring `hasLostLease`, clamp `sessions.pushName` to 100 code points across entity writes and data imports, guard `MessageRecoveryPark.keepChange` against concurrent `releaseParked`, preserve the intact on-disk recovery journal on compaction or delete flush errors, use `IF EXISTS` in `AddMessageStatus` SQLite revert, and validate NUL bytes, JSON object structure, non-negative counts/byte sizes, non-empty IDs, `int32` bounds, and `varchar` lengths across all tables in `migrate-main-sqlite-to-postgres`.
+- Infra, storage, catalog & metrics: map `SsrfBlockedError` to `400` in `CatalogService.sendProduct`, add mutual exclusion between storage export and import with atomic staged local writes that clean partial temp files on write errors, reserved `.openwa-tmp-*` keys, and boot temp cleanup, reject whitespace-only secrets in production and trim numeric, path, and selector env fields consistently across boot security, config loading, Redis options, ffmpeg, recovery journal, config saves, Docker specs, and CLI data sources, forward `MAIN_SQLITE_PATH` in Compose and `.env.example`, switch `MetricsService` cache and stale-stats deadlines to a monotonic clock, and stage private files atomically at mode `0600` with external symlink snapshots, dangling symlink and directory-target refusal, bare `..` tar checks, and exit temp cleanup in `scripts/restore.sh`.
+- Bulk messaging & status: finish marking orphaned batches `FAILED` even when result flushes throw, clamp bulk `messageId` lengths to 255 characters, commit `cancelBatch` before updating active-batch state, validate status media payloads before entering the send circuit breaker, and URL-encode status `mediaUrl` segments.
+- Dashboard: raise timeouts on slow session (`forceKill`, `stop`, `delete`, `logout`), bulk, media, plugin, and `contactApi.profilePictures` requests, add `?relink=true` confirmation (with automatic QR modal opening, concurrent-409/unmount/fetch-failure guards, and modal busy locks) for `409 SESSION_CREDENTIALS_ON_OTHER_NODE` and in-flight stop guards, stop reusing rejected `Idempotency-Key` values after `409`/`422`/`400` key errors, treat per-key `409` idempotency responses as non-refusal, restore reply targets on failed text sends without leaking them across unmounts or failed attachments, preserve per-group retry keys and uncertain alerts on partial multi-group sends, and lift `ChatThread` button locks into `useChatMessageActions` across room close and tab switches.
+- Dashboard: add synchronous in-flight mutation locks and busy modal close locks across chat sends, message tester, API keys, templates, sessions, webhooks, plugins, plugin instances (including explicit-close one-time secret modals), chat row actions, group creation, status compose, backup/config/restart flows, and number checker, clear stale template delete targets across session switches, gate `contacts:read`, `groups:read`, `messages:read`, `channels:read`, `search:read`, `sessions:proxy`, `status:send`, live `.refetch()` calls, background number/chat lookups, and unblocked-key `PluginInstances` controls cleanly (with manual Baileys status recipients when `contacts:read` is denied).
+- SDKs: clamp adjacent, delimiter-bearing, scheme-less, protocol-relative, multi-slash, WHATWG single-slash/backslash, opaque, userinfo-embedded (including `(`, `)`, and `'` before `@`), and extended-query URLs in linear-time redaction across all five SDKs, preserve valid UTF-8 URLs in PHP, drop dirty exception causes/notes/previous chains and custom transport errors in Java (including `SecurityException` and null causes), Python (including `httpx.DecodingError`, `__notes__`, `ExceptionGroup`, non-`RequestError` transport errors, and throwing descriptors/constructors), and PHP (including `TransferException`, `MalformedUriException`, non-public properties and cyclic/object `handlerContext`, safe public method checks, and `$timeout` validation), sanitize `AggregateError`, `DOMException`, non-string `name`/`stack`, prototype/non-enumerable/Symbol properties, `Map`/`Set`/`Headers`/`Request`/`Response`, and cross-realm errors in JavaScript, guard typed-nil direct and wrapped errors across URL redaction, request logging, timeout detection, and retry middleware, preserve outer request URL redaction, redact `url.Error.Op` and opaque URLs while preserving `net.Error` in Go, and strip multi-slash `baseUrl` tails in JavaScript and Java.
+- Docker, Helm & docs: default Helm `terminationGracePeriodSeconds` (`90`), `podDisruptionBudget.minAvailable` (`1`), and `serviceMonitor` fields safely when unset or `null` while preserving explicit `0`, accept `null` optional `ingress`, `podDisruptionBudget`, `serviceMonitor`, and `serviceAccount` blocks cleanly across schema, templates, and `NOTES.txt`, probe `127.0.0.1` instead of `localhost` in container healthchecks, add `publishNotReadyAddresses: true` to the raw Kubernetes headless service example, update CI/CodeQL, database, and migration-guide docs, and correct paginated endpoint names in `docs/18-sdk-design.md`.
+- Harden Puppeteer argument parsing and JavaScript SDK path trimming against quadratic regex backtracking, restrict dashboard group-picture uploads to JPEG/PNG/WebP, and tighten inline containment checks on filesystem and plugin path helpers.
+- Config & infra: fall back to the default in `resolveRequestTimeoutMs` on whitespace-only `REQUEST_TIMEOUT_MS`, inherit `DATABASE_PORT` before `5432` when `MAIN_DATABASE_PORT` is invalid, require safe integers in `resolveNonNegativeIntEnv`, and trim bundled PostgreSQL username and schema defaults in config saves.
+- Engine media & Baileys: reject negative, boolean, Symbol, and throwing `.toNumber()` inputs in `parseBaileysNumber` and `coerceDeclaredSize` so malformed protobuf sizes cannot throw or emit negative omitted-media markers.
+- Plugins & sandbox: fail fast on paced `dispatchHook` calls after teardown, drain parked `roomWaiters` immediately on `terminate()` or worker exit, and validate `webhook-result` status, headers, and body bounds before resolving.
+- SDKs: guard recursive typed-nil errors, multi-wrapped errors, cyclic slice/map errors, and panicking error methods in Go URL redaction and retry helpers, and sanitize boxed `String` objects and `URLSearchParams` in JavaScript transport errors.
+- Helm: omit `null` entries in ConfigMap `env`, Secret `secretEnv`, and `NOTES.txt` `NODE_ENV` checks, and omit `resources` and container `securityContext` blocks in `StatefulSet` when set to `null`.
+- Dashboard: guard the session `autoRejectCalls` toggle with a synchronous in-flight ref lock to prevent duplicate `PATCH` races.
+- Config & infra: trim `REDIS_HOST`, `FFMPEG_PATH`, `NODE_ID`, `NODE_URL`, `S3_KEY_PREFIX`, `BASE_URL`, `DASHBOARD_URL`, `BOOTSTRAP_KEY_FILE`, `BAILEYS_LOG_LEVEL`, and infra config reads consistently so whitespace-only overrides fall back to configured defaults, and validate `DOCKER_HOST` TCP ports in `[1, 65535]`.
+- Config & runtime env parsing: align remaining integer environment readers (including `WS_RATE_LIMIT_*` and `SEND_PACING_*`) and boot validation on strict safe-integer parsing with TCP port, `MAX_TIMER_MS`, and 36500-day date-cutoff bounds (covering `SESSION_LEASE_TTL_MS`, retention services, and grace windows), and skip invalid `statement_timeout` values in `postgresUtcExtra`.
+- Sessions, recovery & Baileys: cap `RecoveryQueue.drain` wait timers at `MAX_TIMER_MS`, ignore non-numeric reconnect config types in `resolveReconnectConfig`, and route `BaileysPollEventResponses.toPollVoteTimestampMs` and `deviceLinkedAt` through `parseBaileysNumber`.
+
+### Dependencies
+
+- Override transitive `glob` to `^14.0.9` and update transitive `minimatch` to `11.0.13` in the server lockfile.
+
+## [0.39.1] - 2026-12-15
+
+### Fixed
+
+- Release workflow: emit `registry:channel` keys from `promote` job outputs instead of full image refs containing the repository owner so GitHub Actions secret masking on `DOCKERHUB_USERNAME` does not drop the promoted tag list before anonymous verification.
+
+## [0.39.0] - 2026-12-15
+
+### Upgrade notes (behavior changes)
+
+- Sessions (HA): migration `AddSessionPairedNode1792700000000` adds nullable `pairedNodeId` and `pairedNodeUrl` columns to `sessions`; in HA deployments, `POST /api/sessions/:sessionId/start` returns `409 Conflict` (`SESSION_CREDENTIALS_ON_OTHER_NODE`) instead of silently re-pairing when stored credentials live on an unavailable peer pod unless `relink=true` is passed.
+- Main database: when moving an existing SQLite `main.sqlite` install onto `MAIN_DATABASE_TYPE=postgres`, run `node --run migrate:main-to-postgres:prod` (or `npm run migrate:main-to-postgres`) before first HA boot while keeping the same `API_KEY_PEPPER`.
+
+### Added
+
+- Sessions (HA): record per-node credential affinity (`pairedNodeId` / `pairedNodeUrl`) on `READY`, forward stopped-session `start` and `delete` requests to the paired pod, and add optional `relink=true` on `POST /api/sessions/:sessionId/start` (and matching options across all five SDKs) for explicit re-pairing on a replacement pod.
+- Database: add an idempotent SQLite-to-PostgreSQL main migration helper (`npm run migrate:main-to-postgres` / `node --run migrate:main-to-postgres:prod`) copying `api_keys`, `audit_logs`, `plugin_registry`, and `plugin_kv` with `ON CONFLICT DO NOTHING`, plus a boot warning when PostgreSQL `main` starts alongside an unmigrated `main.sqlite`.
+- Metrics & observability: expose `openwa_inbound_media_downloads_total{outcome}` (`ok`, `omitted_cap`, `omitted_error`, `omitted_timeout`) in `/api/metrics`, emit a once-per-WhatsApp-Web-build summary warning on inbound media download errors, and log `idb_backend_selected` (`leveldb_stage`, `legacy_sqlite`, or `custom_args`) at whatsapp-web.js startup.
+- Dashboard: attach `Idempotency-Key` headers to single-recipient sends and surface uncertain send outcomes when the gateway responds `409 IDEMPOTENCY_OUTCOME_UNKNOWN`.
+- CI & release: add `.github/workflows/codeql.yml` static analysis (`javascript-typescript`, `go`, `python`, `java-kotlin`), `release.yml` `workflow_dispatch` (`dry_run: true`) rehearsal mode, a two-node PostgreSQL + Redis HA smoke (`scripts/ha-ci-smoke.mjs`), and an arm64 `EXPECTED_ARM64_CHROMIUM_MAJOR` drift check in `security-scan.yml`.
+
+### Changed
+
+- Baileys: store `message-secret` auth keys in a single bounded `message-secrets.json` file per session (10,000-entry LRU, 30-day TTL, debounced atomic writes) and migrate/unlink legacy `message-secret-*.json` files on startup.
+- Plugins: serialize cross-replica PostgreSQL `plugin_registry` wildcard and base config updates with `SELECT ... FOR UPDATE`, add a 15-second periodic resync fallback (`plugins.registryResyncIntervalMs`), reject binary payloads in `ctx.storage.set` before `JSON.stringify`, and enforce a per-plugin fair-share cap of 8 concurrent `ctx.net.fetch` calls within the global cap of 16.
+- Scripts: make `scripts/backup.sh` exit non-zero (unless `--allow-partial` or `OPENWA_BACKUP_ALLOW_PARTIAL=1` is set) when `MAIN_DATABASE_TYPE=postgres` targets a separate PostgreSQL host/port/database/schema or `DATABASE_TYPE` is SQLite, and stage SQLite restores via `.restore-tmp` atomic rename with `ERR`-trap safety snapshot reporting in `scripts/restore.sh`.
+- Go SDK: raise `DefaultRetryPolicy()` backoff to 1s base / 10s max with equal jitter and export typed group request structs (`ParticipantsRequest`, `GroupSubjectRequest`, `GroupDescriptionRequest`, `GroupMemberLabelRequest`).
+- CI & Docker: deduplicate PostgreSQL specs behind `scripts/run-pg-specs.mjs`, re-check live registry channels in `release.yml` `promote` before moving `latest` or `X.Y`, validate `docker-compose*.yml` in `chart`, verify LevelDB IndexedDB creation in `scripts/smoke-test-engine-libs.sh`, and add network retry hardening to `Dockerfile`.
+
+### Fixed
+
+- whatsapp-web.js: resolve the MMS media type via `WAWebMmsMediaTypes.getMsgMediaType` (with `mediaData.type`, `interactiveHeader.mediaType`, and `mimetype` fallbacks) before calling `downloadAndMaybeDecrypt`, fixing inbound media downloads on WhatsApp Business `interactive` messages and other composite media types ([#2312](https://github.com/rmyndharis/OpenWA/issues/2312)). Thanks @robbie-thompson for the report.
+- whatsapp-web.js: filter left groups from `getGroups`, expire cached phone-to-LID send IDs after 15 minutes, abort over-cap and timed-out inbound media transfers inside the page, and allow-list valid MMS media types before composite fallback.
+- Baileys: flush `sock.ev` on transient connection closes before leaving `READY`, decode group and newsletter `<status>` stanzas in `scripts/patch-baileys-status-ack.js`, strip `messageContextInfo` when forwarding messages, restrict chat-state routing and deletion marks to confirmed LID mappings, restart the registration socket when pairing-code RPC fails, handle plain `Long` objects in `toUnixSeconds`, and suppress teardown limiter errors during inbound message handling.
+- Sessions (HA): skip linked sessions without local auth credentials during boot auto-start and takeover sweeps, fence message projector revokes and journal-restored recovery writes on cluster ownership and boot recovery, guard orphan teardown starts, renew lapsed own leases with post-SQL claim generation checks, scrub ownership and `pairedNodeId`/`pairedNodeUrl` from backup exports while preserving destination affinity on in-place restores, and unify shared main-DB proxy checks.
+- Plugins & integrations: await `PluginStorageService` hydration in `PluginLoaderService` and `EngineFactory` before boot scan and built-in engine registration, close the duplicate-delivery window between integration redrive and reconciler, use a monotonic clock for webhook deadlines, avoid phantom PostgreSQL base-host redirect sanitization on stale replicas, and bound sparse-array traversal during `ctx.storage.set` quota pre-checks.
+- Data, search, storage & messaging: preserve inherited PostgreSQL `DATABASE_NAME` in `MAIN_DATABASE_NAME` when switching the data DB to SQLite, bound `webhook_outbox_events` export batch memory, preserve the recovery journal when boot rewrite fails, reject tar directory entries declaring non-zero size during storage import, skip redundant SQLite FTS boot checks while rethrowing non-corruption errors, persist bulk item results before progress checkpoints, preserve repeated query arrays for `400` validation, and drop the legacy cold-chat SQL fallback.
+- Dashboard: add request/blob/auth timeouts, isolate modal pending state, surface failed sign-out with bounded logout wait, filter `hdCopyOf` previews, fit the API keys table cleanly at 1440px, and align `EngineHistoryMessage` with `ChatHistoryMessageDto`.
+- SDKs: redact URLs and paths in Go and PHP errors, gate `Idempotency-Key` routes cleanly, align JavaScript and Python error and null-array formatting, and keep operation type bindings aligned.
+
+### Dependencies
+
+- Update `i18next` to 27.2.12, `lucide-react` to 1.90.0, and `minimatch` to 11.0.13 in the dashboard bundle.
+- Update `protobufjs` to 7.6.6, `terser` to 5.51.4, `hono` to 4.13.27, and `@hono/node-server` to 2.1.12 in the server lockfile.
+
+## [0.38.0] - 2026-12-14
+
+### Upgrade notes (behavior changes)
+
+- Image: global `npm`, `npx`, and `corepack` are removed from the production image; run in-container migrations with `node --run migration:run:prod` (and `migration:revert:prod` / `migration:show:prod`, plus the `:main:prod` equivalents for the main DB) instead of `npm run`.
+- Main database: migration `CreatePluginRegistryAndKvTables1795000000000` adds `plugin_registry` and `plugin_kv` to the main database; before rolling back to `0.37.0` with `main.sqlite` kept, run `node --run migration:revert:main:prod` in the new image until `node --run migration:show:main:prod` lists it pending, or `0.37.0` refuses to boot with `MainSchemaMismatchError` (see `docs/14-migration-guide.md`).
+- Bulk messaging: migration `AddMessageBatchResultsAndMessageIndexes1792600000000` stores new bulk item outcomes in `message_batch_results` instead of `message_batches.results`; before rolling back to `0.37.0` with the database kept, run `node --run migration:revert:prod` in the new image to copy results back into `message_batches.results` (see `docs/14-migration-guide.md`).
+- Infra: `PUT /api/infra/config` and `GET /api/infra/storage/export` return `409 Conflict` when concurrent config writes or storage exports overlap.
+- Baileys: image, product, and image status sends reject SVGs and images over 50M pixels with `400` before writing to the socket.
+- Go and Java SDKs: `CreateCallLinkRequest.StartTime` / `CreateCallLinkRequest.startTime` changed from `float64` / `Double` to `int64` / `Long` to match the integer OpenAPI contract.
+
+### Added
+
+- Messages: on Baileys, the message a contact sends by tapping a Meta Click-to-WhatsApp ad carries `adReferral` (the ad's id, link, headline, click id and conversion source) in `message.received` and `metadata.adReferral`, so a client can tell which ad brought each contact ([#2301](https://github.com/rmyndharis/OpenWA/issues/2301)). Thanks @csura-jflores.
+- Horizontal scaling: opt-in `MAIN_DATABASE_TYPE=postgres` stores `api_keys`, `audit_logs`, `browser_sessions`, `plugin_registry`, and `plugin_kv` in PostgreSQL with a dedicated `migrations_main` ledger.
+- Horizontal scaling: Redis pub/sub propagates API key, browser session, plugin registry, and WebSocket evictions across replicas, and session proxy requests forward the `openwa_session` cookie.
+- Helm chart: support `replicaCount > 1` with Downward-API `NODE_ID`/`POD_NAME`, headless `NODE_URL`, configurable `clusterDomain`, and 63-character-safe headless service naming.
+- Bulk messaging: store per-item bulk send outcomes in child table `message_batch_results` instead of rewriting `message_batches.results` JSON on every send.
+- Database: add composite and partial `messages` indexes (`IDX_messages_createdAt_direction_sessionId`, `IDX_messages_sessionId_chatId_direction_createdAt`, `IDX_messages_mediaPath_createdAt_id`) and drop the redundant `messages(status)` index.
+- SDKs: add deterministic OpenAPI wire type generation (`scripts/generate-sdk-types.mjs`) across JavaScript, Python, Go, Java, and PHP with a CI drift check (`npm run check:sdk-types`), and replace the remaining inline `@ApiBody` schemas with `AddLabelDto` and `SubscribeChannelDto`.
+- CI: add a scheduled `chrome-drift` check in `security-scan.yml` comparing the Dockerfile Chrome for Testing pin against Stable.
+
+### Changed
+
+- Baileys engine: upgrade `@whiskeysockets/baileys` 7.1.1 to 7.2.0 (`libsignal` 7.0.0 to 7.0.1, `baileys-core` 0.6.1, `protococktail` 3.x), retire `scripts/patch-baileys-ciphertext-retry.js` (now upstream), narrow `scripts/patch-baileys-pairing.js` to the QR-timer and closed-socket guards in `socket.js`, adapt `scripts/patch-baileys-status-ack.js` to the new `handleStatus` shape, and add `listIds` to `useAtomicMultiFileAuthState` for `message-secret` cleanup.
+- Plugins: migrate local KV storage in `PluginStorageService` to per-plugin-queued async `fs.promises`, drain writes on teardown/uninstall, enforce symlink/realpath containment, and bound `PluginWorkerHost` `storage.*` queues with webhook timeout eviction.
+- Image: strip global `npm`, `npx`, and `corepack` from the production stage and remove all 22 `node-tar` `.trivyignore` entries.
+- Compose: pin `postgres:16-alpine` and `redis:7-alpine` by multi-arch digest in `docker-compose.yml` and cap `/tmp` tmpfs mounts to `512m` (`rw,noexec,nosuid,size=512m`).
+- CI: verify `js-sdk-release.yml` npm/undici tarballs by SHA-512, build and smoke-test arm64 release images natively on `ubuntu-24.04-arm`, split `audit` from `lint` in `release.yml`, and paginate staging package cleanup.
+- Build and tests: add `OPENWA_SKIP_DASHBOARD_POSTINSTALL` and shell-free dashboard installs in `scripts/postinstall.js`, and consolidate `test:docs` into `jest.docs.config.cjs`.
+- Code structure: split `dashboard/src/pages/Chats.tsx`, `MessageProjectorService`, and `BaileysEvents` into smaller collaborator modules with no public API change.
+
+### Fixed
+
+- Baileys: close a reconnect-drop race during startup, abort reconnects on terminal 440/403 closes, run full local cleanup on pre-socket `logout()`, and fence/drain atomic auth-store writes across `disconnect()`, `destroy()`, `clearAuthState()`, terminal closes, `logout()`, and `EngineFactory.purgeSessionData()`.
+- Baileys: preserve `429` throttling errors in `send()` and `sendProduct()`, map `groupMetadata()` failures in `deleteMessage()`, fence group ack aggregation on store generation, and drain `releasedChatUpdates` before emitting in the event-buffer patch.
+- whatsapp-web.js: cancel in-flight onboarding probe timers, skip post-teardown dialog diagnostics on disconnect or destroy, and refund cold-reachout budgets when pre-write group checks hit dead-page transport errors.
+- Webhooks: delay retries on transient Redis/DB errors instead of recording payload-less failures, consult stored message changes before stale `unwrittenChange` marks in `deliver()` and `replayCopy()`, and isolate Note-to-Self `message.sent` and `message.received` outbox rows.
+- Webhooks: fix a `writeJobMarks` microtask race, clamp hold-wait delays to `[1000, 2147483647]` ms, and handle `BigInt`, invalid dates, and empty `statusId` in idempotency keys.
+- Plugins: guard worker capability error replies against closed ports, coalesce concurrent send-dedup waiters without TTL bypass, cap `manifest.id` at 120 characters, CAS-gate dead-letter retirement, and retire malformed redrive rows.
+- Integrations: withhold shared wildcard `plugin.config` from concrete instances, and retract both secret and non-secret keys when a wildcard instance is disabled, removed, or narrowed.
+- Plugins (HA): apply atomic PostgreSQL `plugin_registry` patches, schema default seeding, and per-session `sessionConfig`/`activeSessions` deltas without clobbering peer writes, await durable registry writes on install/update, delete registry rows from PostgreSQL even on cold local replica caches, preserve extension defaults during remote sync, and fence remote reconciles behind active local lifecycle operations.
+- Runtime: fix `SendPacingService` cold-cap double counting on repeat sends, select `echoOf` in `MessageSendService.rerunSentWrite()`, clear `MessageProjector` ack-reconcile timers on shutdown, and fence async inbound, history, status, and mutation paths on cluster ownership loss.
+- Storage and infra: reject trailing-slash and case variants of `.fallback-sync-pending`, rebuild corrupted SQLite `messages_fts` tables when triggers already match, schema-qualify PostgreSQL `DROP INDEX`/`DROP TABLE` migrations on custom `search_path`, bound `openSqliteReader` busy timeouts to signed 32-bit integers, and cover `MAIN_DATABASE_TYPE=postgres` across secret validation, split-DB config saves, Compose Postgres init (including `MAIN_DATABASE_USERNAME` fallback), and host-pin restart guards.
+- Auth, audit, and query validation: serialize replacement browser-session logins against cap races, prevent `ActiveKeyIndex` in-flight loads from resurrecting evicted credentials, evict only stale sockets on authorization sweeps, clamp `audit_logs` columns for PostgreSQL, reject non-scalar or NUL query filters across audit, webhook failures, messages, contacts, sessions, and search, and fix IPv4-mapped IPv6 CIDR and `%zone` matching.
+- Dashboard: update `role`, `scoped`, and cached actor state on live WebSocket authorization eviction, preserve manually marked-unread (`-1`) chats on unseen leave or load error, fix cross-tab re-login races and `403` chat-restricted session probes, and resolve cached `@lid` phone numbers across row actions and the Unknown filter.
+- Java SDK: serialize explicit `null` fields on generated `OpenApiSchemas.MuteChatDto` and `UpdateSessionProxyDto` payloads and reject literal backslash dot-segments in `Http.buildUrl`.
+
+### Security
+
+- WebSocket & MCP: short-circuit in-flight `subscribe` re-validation on evicted sockets before emitting, disconnecting, or joining rooms, and enforce `groupId` length caps on group write tools.
+- Docker & Storage: enforce `STORAGE_IMPORT_MAX_BYTES` and `STORAGE_IMPORT_MAX_TOTAL_BYTES` on non-regular tar entries during archive import, canonicalize `SESSION_DATA_PATH` with `cd -P` before clearing Chromium `Singleton*` locks in `docker-entrypoint.sh`, and use `lstat` when sweeping stale import temp directories.
+
+### Dependencies
+
+- Update `helmet` to 9.0.0, `@aws-sdk/client-s3` to 3.1189.0 and `bullmq` to 6.7.13 in the gateway.
+- Update `@fontsource-variable/*` fonts to 5.3.1, `@tanstack/react-query` to 5.108.7 and `lucide-react` to 1.89.0 in the dashboard bundle.
+- Update `vite` to 8.4.2 and `jsdom` to 31.2.0 in the dashboard, `eslint-config-prettier` to 10.2.0 in the gateway, and `@types/node` to 22.20.8 and `typescript-eslint` to 8.75.0 in both; these are build, lint and test tooling only.
+- Update `guzzlehttp/guzzle` to 8.7.0 in the PHP SDK lockfile (closing `GHSA-q8xj-qg45-4pvq`) and `maven-surefire-plugin` to 3.7.0 in the Java SDK; these touch development and test setups only.
+
+## [0.37.0] - 2026-12-11
+
+### Upgrade notes (behavior changes)
+
+- The amd64 image moves from Chrome for Testing 158 to 159.
+- An amd64 rollback to 0.36.0 or earlier deletes the stored whatsapp-web.js logins (Baileys sessions are unaffected) unless `sessions/` is restored from a backup taken before the first start on 0.37.0 (see `docs/11-operational-runbooks.md`).
+- The arm64 image runs the chromium Debian ships when it is built, whose major can differ between releases.
+- WebSocket: an `unsubscribe` that names `events` leaves only the rooms of those events, where 0.36.0 ignored the field and left every room of the session.
+- WebSocket: an `unsubscribe` whose `events` is not an array or names no recognized event is rejected with `INVALID_EVENTS`.
+- WebSocket: to leave every room of a session as before, send no `events`, or `"*"`.
+- WebSocket: a chat-restricted key whose `"*"` subscription is narrowed by a blocked chat event joins one more room per allowed group or privacy id, for `chat.update`.
+- WebSocket: such a subscription close to the 4096-room limit can therefore be refused with `TOO_MANY_SUBSCRIPTIONS`.
+- Baileys: the migration `AddChatStateDeletionFloor1792500000000` adds a nullable `deletionFloor` column to `chat_states`; before a rollback to 0.36.0 that keeps the database, run `npm run migration:revert:prod` in the 0.37.0 image, or 0.36.0 lists a chat deleted on the phone or through the API and re-created by a message as an empty chat when the gateway holds none of its messages (see `docs/14-migration-guide.md`).
+- Baileys: a rollback that imports a 0.37.0 data export into 0.36.0 skips `deletionFloor` and cannot be reverted, so restore the pre-upgrade backup without merging that export to avoid the empty chats (see `docs/14-migration-guide.md`).
+- Baileys: editing or deleting a channel message can take up to a minute to answer, so raise a client's request timeout above the SDKs' 30 s default.
+- Baileys: deleting a channel post made before 0.37.0 always answers `503`, since the gateway holds no server id for it.
+
+### Added
+
+- Dashboard: Chats can announce new incoming messages with a tone and a browser notification, turned on per session with the bell in the chat list header; a click opens the message in its session ([#2233](https://github.com/rmyndharis/OpenWA/issues/2233)). Thanks @nniejadlik.
+- WebSocket: `unsubscribe` takes an optional `events` list and leaves only the rooms of those events, answering with the recognized events it named.
+- WebSocket: an `unsubscribe` with `events` absent, `null` or empty still leaves every room of the session.
+- Report a chat's mute and archive changes as a `chat.update` webhook and WebSocket event on both engines, with a `changedAt` time to order two updates that arrive out of order; the JavaScript, Python, Go and Java SDKs list the event name.
+
+### Changed
+
+- Baileys engine: `@whiskeysockets/baileys` 7.0.0-rc14 to 7.1.1 and `libsignal` 6.0.0 to 7.0.0; the media stream, media signal and app-state patches are removed, as the library carries those fixes ([#2251](https://github.com/rmyndharis/OpenWA/issues/2251)). Thanks @ulises2k and @Purushotham-Prajapati-24.
+- Baileys: a send whose recipient lookup WhatsApp never answers fails with `503` within a minute, with nothing sent and a keyed send's `Idempotency-Key` freed.
+- Baileys: editing or deleting a channel message waits up to a minute for WhatsApp's acknowledgement.
+- Baileys: a channel message edit or delete answers `403` when WhatsApp refuses it and `503` when no acknowledgement arrives within a minute.
+- Baileys: deleting a channel post the gateway holds no server id of, such as one made before 0.37.0, answers `503` without sending anything.
+- Baileys: `scripts/patch-baileys-ciphertext-retry.js` lets a message that decrypts only on a retry update its chat and report its RSVP, which 7.1.1 skips as a repeat.
+- Baileys: `scripts/patch-baileys-status-ack.js` replaces the `<status>` handler the library now registers, keeping one plain ack for every outcome.
+- Baileys: `scripts/patch-baileys-sync-actions.js` passes on the date of each app-state chat action and the messages a chat deletion covered, which 7.1.1 drops.
+- WebSocket: a chat-restricted key takes one room per allowed phone number instead of two, so its connection can follow twice as many.
+- CI: the image is built once per architecture, on a native runner and alongside the other jobs; a `publish` job tags it `:<sha>` once every job has passed, and `:main` while the commit is the branch head.
+- CI: a pull request that changes only documentation skips the dashboard, shell script, chart, build and image jobs.
+- CI: the non-root and engine-library image smoke tests run on the arm64 build as well as the amd64 one.
+- Image (amd64): update Chrome for Testing from 158.0.8127.107 to 159.0.8154.59, for the browser security fixes released since.
+
+### Fixed
+
+- Baileys: an RSVP from the event's own poster, the account's answer from its phone included, is reported as `event.response`; it was dropped in a 1:1 chat, and in a group when the RSVP did not name its poster.
+- Baileys: the mute and pin a newly linked account syncs for a chat its recent history does not carry are kept, and so is its archive while the account keeps chats archived; the chat is listed with them.
+- Baileys: a chat's mute, archive or pin change made while linking still synced is applied at once, not held until the chat's history arrives.
+- Baileys: a history sync chunk no longer overwrites a chat's newer mute, archive or pin, including a change that arrives just before the chunk.
+- Baileys: a contact's status no longer rewrites the stored lid pairing and session on every delivery, and a poster's new number is learned without a lookup.
+- whatsapp-web.js: a chat deleted on the phone or through the API no longer comes back as an empty chat in the chat list.
+- Baileys: a chat deleted on the phone while the session was unlinked is no longer listed after it links again, nor after a restart unless the read of its stored messages fails or takes over ten seconds.
+- Baileys: a message the gateway cannot read, with no text, that came before a chat was deleted on the phone no longer lists the deleted chat again.
+- Baileys: a message sent after the newest one a chat deletion removed or named re-creates the chat however late it arrives.
+- Baileys: a chat deleted on the phone is listed again, with its state and without the messages the deletion covered, when a mute, archive, pin or unread mark is set on it afterwards.
+- Baileys: once the gateway knows both holders of a reassigned phone number, deleting one holder's chat no longer hides or breaks the other's.
+- Baileys: a chat deleted on the phone and re-created by a new message no longer lists its other spelling (phone or lid) with the last message from before the deletion, also after a restart and when the gateway learns of the deletion after that message.
+- Baileys: an update dated before a contact's chat deletion no longer applies to the chat once a new message has re-created it.
+- Baileys: a read mark, clear or delete of a re-created contact chat no longer keys a message from before its deletion.
+- Dashboard: a read followed by a pin, archive, mute or rename of the chat no longer hides the unread count of a newer message.
+- Dashboard: messages in a chat the list does not show reload the chat list at most once a minute, not once per message.
+- Baileys: a send, reaction, edit, delete, pin, status post or status delete that failed before anything was written, after a reconnect or stop, no longer answers that it may have happened, and frees its `Idempotency-Key`.
+- Sessions: deleting a session, or importing data that replaces the sessions, drops the state the gateway kept in memory for it (liveness probes, send pacing, cached webhook subscriptions, failing-receiver marks, edit marks), where each deleted session left a small entry until a restart.
+
+### Security
+
+- Baileys: a Signal session opened, closed or pruned is no longer printed to the process output.
+- Baileys: a retry receipt is answered only with a message the account sent.
+- Baileys: the Noise handshake checks that the server's certificate is for the key the server presents.
+- Baileys: a downloaded media file is fetched from WhatsApp media hosts only, redirects included.
+- Baileys: a downloaded media file that fails its MAC check or is cut short is not delivered with its message.
+- Baileys on Windows: a backslash in a key id is mapped in the auth file name like a slash.
+- Override `unzipper` to `^0.12.5` (0.12.5 installed), closing GHSA-2756-j7rr-9464, a path traversal on archive extraction.
+- `whatsapp-web.js` 1.34.8 pins `unzipper` 0.12.3 for its `RemoteAuth` strategy, which OpenWA does not use.
+- Image (amd64): the Chrome for Testing archive is checked against a pinned sha256 before it is unpacked.
+- Image: Node.js 22.23.5 to 22.24.0, a security release for the `http`, `http2`, `https`, `tls`, `crypto` and `permission` modules.
+- Image: patch npm's bundled Undici to 6.29.2 in the production image and the JavaScript SDK publishing toolchain, closing four advisories, three of them high-severity (GHSA-fgj4-8x8v-fqhm, GHSA-h5rf-4xrf-76mc, GHSA-5p8q-mfqp-v63m).
+- Image: npm and the Undici copy it bundles are not on the request path.
+- Image: CVE-2026-140118 and CVE-2026-140119 (`tar` 7.5.22) in the npm CLI's own bundle are accepted in `.trivyignore` until npm ships a fixed copy; npm is not on the request path.
+
+### Dependencies
+
+- Update `undici` to 8.14.1 in the gateway, closing the 13 advisories published for 8.13.1 on 2026-12-04, seven of them high-severity; it ships in the runtime tree.
+- Update `@aws-sdk/client-s3` to 3.1185.0, `bullmq` to 6.7.12, `ioredis` to 6.1.1, `sharp` to 0.35.6 and `typeorm` to 1.1.4 in the gateway.
+- Update `i18next` to 27.2.11, `lucide-react` to 1.88.0, `@tanstack/react-query` to 5.108.6 and `recharts` to 3.11.3 in the dashboard bundle.
+- Update `vite` to 8.4.1 and `@vitejs/plugin-react` to 6.3.1 in the dashboard, `concurrently` to 10.1.0 in the gateway, and `eslint` to 10.16.0, `globals` to 17.15.0 and `prettier` to 3.10.2 in both; these are build, lint and test tooling only.
+- Update `guzzlehttp/guzzle` to 8.6.2 and `guzzlehttp/psr7` to 3.6.1 in the PHP SDK lockfile; this touches development and test setups only.
+- Update the pinned digest of the `tecnativa/docker-socket-proxy` 3.4 image in the bundled Compose file.
+
+## [0.36.0] - 2026-12-08
+
+### Upgrade notes (behavior changes)
+
+- Uninstalling a plugin deletes its conversation mappings with its storage, where it kept their chat ids with no way left to remove them; an adapter that keeps its chat links only in `ctx.mappings` links each chat again after a reinstall.
+- Plugins: the `message:sending`, `message:persisted` and `message:failed` hooks get a send's chat id as it is filed, and so do `message:sending` for an edit's chat and `message:sending` and `message:failed` for a forward's source chat (trimmed and in lower case, a phone, privacy, group, channel or broadcast id without anything after a `:`, a phone or privacy id also without the `.0` agent suffix, and a hosted one as its account's `<n>@c.us` or `<n>@lid`), where they got the id as the request wrote it.
+- Bulk messages: each `messages[].chatId` is kept, and reported in the batch status, in the form a send first files it under, so entries that differ only in letter case or in a suffix the send drops, and a hosted id and its account's `@c.us` or `@lid` id, collapse as exact duplicates. A message to a number WhatsApp holds under other digits is filed under those digits, or on whatsapp-web.js under the contact's privacy id when WhatsApp answers only that, while its status entry keeps the requested number.
+- Messages: a send to an id in upper case, with a suffix after a `:`, with the `.0` agent suffix or in its hosted form is filed under the id WhatsApp writes, where an earlier version filed it under the id as written. Read such a chat's history by that id; the messages an earlier version sent stay where it filed them, and send pacing does not count those left under a `.0` id as history of the number.
+- whatsapp-web.js: a send to a phone, privacy, group, channel or broadcast id with a suffix after a `:` that WhatsApp Web refuses, such as `<n>:abc@c.us` or `<id>:5@g.us`, or to a hosted id without its `:99`, or to a phone or privacy id that repeats the `.0` agent suffix, such as `<n>.0.0.0@c.us`, goes to the chat the id names, as on Baileys, where it answered `400`, and so do an action on that chat or one of its messages, a read of its history or labels, a label change and a typing state; one naming an account, group or channel WhatsApp Web refuses still answers `400`.
+- API keys: a key restricted to `<n>@c.us` or `<n>@lid` reaches `<n>.0@c.us` or `<n>.0@lid`, the `.0` written once or more, which name the same account, where it was refused with `403`.
+- Contacts and messages: a phone id with a `.` or `_` in its user part besides the `.0` agent suffix, such as `62.812.3456.7890@c.us` or `<n>.1@c.us`, names no number: the number check and a Baileys send answer `400`, the LID and phone lookups `null`, and a contact card carries an empty `waid`. Write the number in digits only, such as `6281234567890@c.us`.
+- Plugins: each start and each data import hands back a loaded plugin's takeovers in any session it no longer runs on, no instance of it binds and no other node still holds on a live lease once `SESSION_LEASE_TTL_MS` has passed, as an earlier version left them or a backup restores them, so those chats go back to the bot; a global plugin, and one that is not loaded, keep theirs. An earlier version wrote a narrower session list for a plugin that had none recorded, at a restart, a data import or an instance change with a session-restricted key, and that list is kept: before upgrading, read `activeSessions` in `GET /api/plugins/:id`, and to keep such a plugin and its takeovers on every session, send `PUT /api/plugins/:id/sessions` with `{"sessions": ["*"]}`.
+- Plugins: a chat a plugin had taken over stays with the bot when the plugin comes back to its session, as when an instance moves away and back or `PUT /api/plugins/:id/sessions` drops the session and adds it again.
+- Plugins: a takeover held by a plugin not installed on the gateway running the session, as one a version before 0.25.0 left at an uninstall, no longer keeps the other plugins from its chat; one held by a plugin installed but not running still does.
+- Plugins: the conversation mappings an earlier version left at an uninstall count again once that plugin is installed again; install and uninstall it to delete them.
+- Integrations: a restart or a data import keeps a plugin with no recorded session activation, as after a reinstall, on every session and adds its enabled instances' sessions, where it narrowed the plugin to those sessions; an import that restores no enabled all-sessions instance of such a plugin that had one leaves it only on the sessions its restored enabled instances bind, as deleting its all-sessions instances does.
+- Integrations: an instance update or delete answers `409` and changes nothing while its plugin is installed but not loaded with its sessions or config recorded, where one without config was carried out and the plugin loaded again still bound to the instance's session and config.
+- Integrations: an instance create, update, secret regeneration or delete sent while `POST /api/infra/import-data` runs waits for the import to end and rebind its plugins, then acts on the instances it left; an update, regeneration or delete of one the restore dropped, or moved off the key's sessions, answers `404`.
+- Integrations: an instance create, update or delete whose plugin binding the database cannot serve answers `503` and puts the instance back as it was, or says that it could not, where it answered success with the binding applied only at the next start, and for a delete never retired.
+- Plugins: on PostgreSQL, a `PUT /api/plugins/:id/sessions` sent while `POST /api/infra/import-data` runs that takes a plugin off a session where it holds a taken-over chat waits for the restore to commit, at most `DATABASE_STATEMENT_TIMEOUT_MS`, before it answers.
+- Plugins: a config change that moves a host key while `POST /api/infra/import-data` runs holds the plugin's ingress routes, event dispatch and outbound requests until the restore has ended and the secrets that inherit the key are stripped.
+- API keys: `allowedIps` holds at most 2000 entries, as `allowedChats` does; a create or update with more answers `400`, and the dashboard's key form names the limit before sending. A key that already holds more keeps working, and the startup log names it in a warning (`api_key_list_over_limit`); `PUT /api/auth/api-keys/:id` replaces its list only with one of 2000 entries or fewer. A key with blocked capabilities that holds more must name `allowedIps` for a key it creates, which cannot take its list, and the dashboard's key form asks for one.
+- API keys: `allowedSessions` holds at most 2000 entries, as `allowedIps` and `allowedChats` do; a create or update with more answers `400`, and the dashboard's key form names the limit before sending. A key that already holds more keeps working, and the startup log names it as for `allowedIps`; `PUT /api/auth/api-keys/:id` replaces its list only with one of 2000 entries or fewer.
+- PostgreSQL: a database restore and a session delete no longer run at once, where they could deadlock and fail either one: a restore asked for while a session is being deleted answers `409` (`IMPORT_SESSION_DELETE_RUNNING`), and a delete asked for while a restore replaces the database answers `503`; retry either.
+- PostgreSQL: a data import and the takeover of a lapsed node's session could deadlock and fail either one. No such session is taken over while an import replaces the database now: a stop or delete of it answers `503`, a start does too unless the import ends while it still waits, and the takeover sweep tries again.
+- Data export: an export that prepares for more than 20 s sends a space first, so a later failure cuts the connection instead of answering with a status. The 60-minute limit cuts it too: `503` `EXPORT_TIMED_OUT` is gone.
+- Baileys: on SQLite with the data database in WAL mode, a session start whose read of its stored chats takes more than 10 s goes on without them, as on PostgreSQL, and the chat list fills as messages arrive, where the read held the whole gateway until it ended.
+
+### Fixed
+
+- SQLite: with the data database in WAL mode (the default), statistics, search, message lists, media downloads, batch status and the chat list after a restart read message rows on a worker thread, where the dashboard's statistics over a large history on a slow disk held the whole gateway for minutes.
+- SQLite: with the data database in WAL mode, receipts, reactions, edits, deletes, history syncs, chat purges, session deletes, data restores and the chat media retention purge read the message and payload rows they change on a worker thread first.
+- SQLite: the delivery failure, outbox, dead letter and ingress prunes and the chat media retention purge go through their rows in statements bounded by payload bytes, like the message prunes.
+- SQLite: with the data database in WAL mode, webhook deliveries, the sweep of stranded deliveries and webhook redrives read their stored rows, inline media included, on a worker thread first.
+- SQLite: a message edited or deleted no longer reads the payload of every other open webhook delivery of its session.
+- Webhooks: a message edited or deleted finds what the engine reported for its failed deliveries by index, where it read every outbox row.
+- Data export: while it prepares for more than 20 s, as with a large history on a slow disk, it sends spaces between the document's tokens, so a proxy or a browser waiting for bytes no longer gives the download up.
+- Data export: a Baileys unlink whose rows are cleared while the export opens no longer leaves the previous account's rows in the archive.
+- Sessions: on SQLite, a session delete, message retention and a chat clear remove rows that keep large media inline in smaller statements, and a chat clear pauses between them, so they no longer hold the gateway for long.
+- whatsapp-web.js: a browser closed while the WhatsApp Web page loads no longer leaves an unhandled promise rejection.
+- whatsapp-web.js: a browser handed over after its session was torn down mid-launch is killed, where it kept running and the next start was refused as already running.
+- Data export: on SQLite the database is read on a worker thread, so an export of a large history no longer holds the gateway for seconds at a time.
+- Data export: outside WAL mode the database copy is written in smaller steps while the disk is slow, so a step no longer holds the gateway for seconds.
+- Sessions: a liveness probe that failed while the gateway itself was held up (a long synchronous database read, a suspended host) no longer counts against the session, where two of them disconnected a healthy one.
+- Send pacing: the number WhatsApp resolved a written one to is kept across restarts, in the data database and its backup, where after a restart the next send to the written number could count as a new conversation; so is an id an earlier version filed sends under as written. One the database refuses is kept and stored once it answers.
+- Sessions: a stop whose record PostgreSQL cancels on the statement timeout, as while a data import holds the session row, answers `503` where it answered `500`.
+- PostgreSQL: any other request that had not acted yet when the database canceled its statement past `DATABASE_STATEMENT_TIMEOUT_MS`, as an integration instance change waiting for another gateway's data import, answers the retryable `503` where it answered `500`.
+- PostgreSQL: a request whose transaction the database aborted on a deadlock answers the retryable `503` where it answered `500`.
+- PostgreSQL: a write the gateway keeps while the database is away, as a received message or a chat purge, is kept too when the database aborts it on a deadlock, and tried again, where it was dropped at once or given up after three deadlocks.
+- PostgreSQL: a write the gateway keeps while the database is away, as a received message or its receipt, a session's status or a chat purge, is kept too when the database cancels it past `DATABASE_STATEMENT_TIMEOUT_MS`, where it was dropped at once or after three canceled retries. While a data import runs, a canceled retry counts against nothing, though what has an age limit, as a received message, is still given up at that age; with no import running, a write whose retries are canceled for an hour is given up within three more tries.
+- PostgreSQL: a message whose webhook lookup or commit the database cancels past `DATABASE_STATEMENT_TIMEOUT_MS` is tried once more, where it was stored without its webhook outbox rows.
+- PostgreSQL: a date before year 1 or past year 9999 is read as UTC on a host in another time zone, like any other date, where it was read in the host's zone.
+- PostgreSQL: a server, database or role whose default `DateStyle` is not ISO no longer has every timestamp read as null: each connection sets the ISO style along with its time zone.
+- Integrations: on PostgreSQL, an ingress event whose read the database cancels past `DATABASE_STATEMENT_TIMEOUT_MS` is read again when the reconcile walk comes back to it, where it was set aside for an hour.
+- Webhooks: on PostgreSQL, a stranded delivery whose read the database cancels past `DATABASE_STATEMENT_TIMEOUT_MS` is read again by the next sweep, where it was left out for an hour.
+- Recovery: a kept write that left the queue while a try of it was failing, as when its session was deleted meanwhile, no longer stays in memory until the gateway stops.
+- Recovery: a newer refused write of the same row or chat that replaces a kept one goes on with its failed and canceled tries, where each replacement counted afresh and a write that kept failing for a reason of its own was never given up.
+- Recovery: what the shutdown pass leaves in the journal for the next start is no longer tried once the pass's budget is spent, where a pass still under way, or the shutdown pass behind it, counted the database closing under it and could give up a kept change and take it out of the journal.
+- Recovery: a pass counts a kept write's failure once, however many of its steps fail, where a kept revoke or edit whose outbox step failed for a reason of its own was counted for that step and again for its try, three times in the first pass after an outage, and could be given up in that one pass, leaving a revoked message's text in the API, and the text from before the change in its pending webhook deliveries.
+- Recovery: a kept write given up while a try of it is under way is logged as lost only if that try fails or has not ended by exit, where it was logged as lost though the try stored it.
+- Sessions: a session row write the database refuses right after a kept write of the same column landed, before the session's claim is handed back or at start, is kept until it lands, where it was dropped unwritten.
+- Integrations: shutdown waits up to a second for an ingress retention prune under way, where on PostgreSQL its statement was cut when the database closed and logged an error.
+- Chats: when two clears or deletes of the same chat overlap, the removal kept to run later goes up to the later of their cutoffs, where the one ending last could leave in the API the messages the other removed.
+- Chats: a kept removal of a cleared chat's messages gets its try in the shutdown pass and none after it, where on PostgreSQL the database closing under it counted against it and could give it up, leaving those messages in the API after the restart.
+- Data import: a `409` raised after `stopOrphans` had stopped engines now names them, any whose teardown failed, and the starts and relaunches it cancelled.
+- whatsapp-web.js: the `400` for a refused group, privacy or channel id, or a chat id written without its server, no longer explains the format of a phone id, which only a phone id needs.
+- Channels: both channel reads answer `404` again for an id that is not a channel id, without asking the engine (whatsapp-web.js answered `400` for a bare id), and every channel route takes `@newsletter` in any case.
+- whatsapp-web.js: the phone lookup answers a privacy id written in upper case or with a device suffix with its account's phone, where one in upper case or with a suffix WhatsApp Web refuses answered `null`.
+- whatsapp-web.js: channel admin demote and ownership transfer answer `400` for an id WhatsApp Web refuses.
+- Plugins: `ctx.engine.checkNumberExists` answers `false` for a group, channel or privacy id without asking WhatsApp, where whatsapp-web.js asked about its digits as a phone number, as Baileys did for all of them but a privacy id ending in lower-case `@lid`.
+- Contacts and messages: a phone id with the `.0` agent suffix (`<n>.0@c.us`) names the number `<n>`, not `<n>0`, in number checks, LID lookups, contact cards and sends, where whatsapp-web.js sent to `<n>0` when WhatsApp held that number and Baileys could answer `400` as not registered, and the phone lookup answers `<n>` on both engines.
+- Contacts: a phone id repeating the `.0` agent suffix, such as `<n>.0.0@c.us`, names the number `<n>` in number checks, LID lookups and contact cards, where they read `<n>00`, and the phone lookup answers `<n>` on both engines.
+- Contacts: a phone id naming an agent other than `.0`, such as `<n>.1@c.us` or `<n>_1@c.us`, names no number: the number check answers `400` and the LID and phone lookups `null` without asking WhatsApp, where the number check, the LID lookups and the whatsapp-web.js phone lookup read it as `<n>1`, and a contact card gives it an empty `waid`.
+- Contacts: a contact read and its profile picture take a bare number as `<n>@c.us`, as the contact writes do, where whatsapp-web.js answered `400` and Baileys found no contact or picture.
+- whatsapp-web.js: a contact read and its profile picture take a hosted id as its account's `<n>@c.us` or `<n>@lid`, as the contact writes do, where one without its `:99` answered `400`.
+- A phone or privacy id with the `.0` agent suffix, written once or more, names the account without it in chat filters, `allowedChats`, stored LID mappings and chat and message actions, and contact, group member, channel admin and mention routes take it where they answered `400`.
+- Messages: a send to a phone, privacy, group, channel, broadcast list or status id in upper case or with a suffix after a `:`, or to a phone or privacy id with the `.0` agent suffix or in its hosted form, is filed and paced under the id WhatsApp writes, so the chat's history shows it.
+- Baileys: a message, reaction, edit, delete, pin or unpin addressed to a group, channel or status id in upper case no longer goes out as a one-to-one message, and sends, message actions, typing states and presence subscriptions hand WhatsApp a group, channel, broadcast list or status id in lower case however it is written.
+- Baileys: chat actions, contact picture and phone lookups and plugin group reads reach a phone, group or privacy id written in upper case.
+- Baileys: the phone lookup answers a phone id with the number it names, and `null` for one that names none, as whatsapp-web.js does, where it answered the id's local part as written, such as `+6281234567890` for `+6281234567890@c.us`.
+- Dashboard: for an admin key with blocked capabilities and its own IP list or expiry, the API key form says a key must stay within them, that a new key left without either takes them and that an edit cannot clear them, instead of promising any address or no expiry.
+- Dashboard: under such an admin key, the API key form holds Save while an edit empties a key's IP list, and names the admin's expiry as the limit for an edit that removes a key's expiry and for a key or edit that expires later, where it sent requests the gateway refuses with `403`.
+- Dashboard: under an admin key with blocked capabilities and an expiry, the API key editor no longer offers Remove expiry, which the gateway refuses with `403`.
+- Dashboard: under an admin key with blocked capabilities and its own IP list or expiry, the API key list offers Edit, Revoke and Delete only on keys within that list and expiry, and on the signed-in key, where it offered them on keys the gateway refuses with `403`.
+- Dashboard: under such a key with its own IP list, the key forms name an address outside that list and hold Create and Save, where they sent a request the gateway refused with `403`.
+- Dashboard: where the expiry field and Remove expiry do not both fit the key editor, the button moves below the field, where it ran past the dialog's edge on phones and, in Indonesian, on desktops.
+- Dashboard: the API key editor drops repeated ids from a key's session list and names an id the gateway refuses, as a blank or padded one, holding Save until it is unticked, where a change to such a list, as a key written before 0.23.4 can hold, answered `400`.
+- API keys: a `403` refusing a capability-restricted admin's key create, update, revoke or delete is audited as `api_key_auth_failed`, naming the target key of an update, revoke or delete, as the guard's refusals are.
+- API keys: when a capability-restricted ADMIN key creates, updates, revokes or deletes a key, that key's `allowedIps` are matched against the networks of the admin's own list by prefix length; the answers are unchanged.
+- MCP: `TemplateCreate` takes a null `header` or `footer` as none, as the REST route does, where it refused the whole call.
+- Taking a plugin off a session, by moving, narrowing, disabling or deleting an integration instance or with `PUT /api/plugins/:id/sessions`, hands back the chats it had taken over there unless one of its instances, enabled or not, still binds that session or another node still holds it on a live lease once `SESSION_LEASE_TTL_MS` has passed; a plugin that keys its conversation mappings by session, as chatwoot-adapter does, kept every other plugin silent on those chats.
+- Integrations: an instance created, moved, disabled or deleted with an unrestricted key no longer takes a plugin with no recorded session activation off the sessions of its other enabled instances until the next restart.
+- Integrations: an instance update that changes neither its session nor whether it is enabled, such as a config edit in the dashboard, no longer narrows a plugin running on all sessions to its instances' sessions, as it did with a key not restricted to sessions.
+- Integrations: editing, moving or deleting a disabled instance leaves its plugin on the sessions it runs on, where it took the plugin off the instance's session and narrowed a plugin running on every session to its enabled instances' sessions, or took it off every session when none was enabled.
+- Integrations: a plugin binding that fails during an instance create or delete is audited as `integration_instance_created` or `integration_instance_deleted`, where it was always `integration_instance_updated`.
+- Integrations: deleting an instance named like a session it does not serve no longer hands back the takeovers a plugin that keys its rows by session, such as chatwoot-adapter, holds on that session.
+- Integrations: deleting or moving an instance while another request creates or moves it, or while a data import rebinds the plugins, no longer leaves the plugin running on a session the instance has left, with the instance's config.
+- Infrastructure: an integration instance created, updated, deleted or given a new secret while `POST /api/infra/import-data` runs waits for the import to end and acts on the instances it left; on PostgreSQL one created or moved meanwhile left its plugin running on the instance's session, with its config, after the restore dropped it.
+- Infrastructure: a plugin config change that moves a host key while `POST /api/infra/import-data` runs strips the secrets of the instances the import restores, where it could write the config it had read before the restore over one of them.
+- Plugins: a config write that points a `net.allowConfigHosts` key at another origin answers the retryable `503` when the database cannot serve the clearing of the secrets the plugin's instances inherit from it, where it answered `500`.
+- Plugins: a config write that points a `net.allowConfigHosts` key at another origin clears the secrets the plugin's instances inherit in one transaction, so a failure part way changes no instance, where those cleared before it lost their secrets though the write was refused.
+- Infrastructure: `POST /api/infra/import-data` names in a notice, with `restartRequired: true`, a plugin that is installed but not loaded when the restore drops, changes or adds the scope or config of one of its enabled instances, which cannot be applied to it, where it said nothing.
+- Integrations: an instance update with `"config": null` answers `409` while its plugin is not loaded, as any config write does, where it cleared the instance's config once the plugin was uninstalled.
+- Integrations: on PostgreSQL, an instance update, secret regeneration or delete, and a host key move's secret strip, take the instance table as a data import's restore does, so one that overlaps a restore acts on the rows the restore left.
+- Infrastructure: when `POST /api/infra/import-data` cannot re-apply the plugin bindings, its notice names `PUT /api/plugins/:id/config/:sessionId` with `{"config": {}}` to clear the config, secrets included, that a dropped instance left on a session, where it named no route that can.
+- Infrastructure: `POST /api/infra/restart` starts or stops a profile it names twice once, where it did so for each mention.
+- Dashboard: a marker pair with nothing between them, such as `**` in `a ** b`, stays as text in a chat bubble, where it rendered as an empty bold, italic or strikethrough span and its two characters disappeared. Thanks @SelmanBoray.
+- Dashboard: two backticks, or two triple backticks, with nothing between them stay as text in a chat bubble, where they rendered as an empty code span or block and disappeared.
+- Dashboard: every session list and picker, the webhook list and the Message Tester's group list load every page, where they showed only the first 1000 sessions, webhooks or groups.
+- Storage: an archive import whose store refuses an entry before reading it, such as one whose path leaves the storage root, counts the entry as failed, where it could end the gateway process.
+- Storage: an archive import that cannot create its temporary directory closes the archive file, where it left it open, and no longer ends the process when that file cannot be opened either.
+- Storage: an archive import into S3 counts an entry whose temporary file fails to read as failed at once, where a read error of that file, before or during the upload, ended the gateway process.
+
+### Security
+
+- Integrations: an instance created, moved, disabled or deleted with a session-restricted key no longer narrows a plugin with no recorded session activation, which the API lists as `["*"]`, to that key's session or takes it off every session; it stays on every session, as with an explicit `["*"]`.
+- Integrations: an instance deleted with a session-restricted key hands back only the takeovers in that key's sessions, where it reached those of any session filed under the instance's id.
+- Integrations: a session-restricted key's update, secret regeneration or delete of an instance, sent while another request moves the instance off that key's sessions, answers `404`, where it was carried out.
+
+## [0.35.0] - 2026-12-03
+
+### Upgrade notes (behavior changes)
+
+- An ADMIN key with blocked capabilities (`deniedPermissions`) is refused with `403` when it revokes or deletes a key that does not carry all of its limits, clears or widens its own `allowedIps`, clears or extends its own `expiresAt`, or creates or updates a key that reaches outside either. A key it creates takes its IP list and expiry when the request names none. Keys that block no capability are unaffected.
+- A phone id or number starting with 0 or 10, or with more than 20 digits, is refused with `400` wherever a request names a person (group participants and membership requests, a channel admin to demote or a new owner, `mentions`, contact block and addressbook writes, status `recipients`, where fewer than 5 digits is refused too); Baileys passed them on, so a request naming one alongside valid ids now fails as a whole.
+
+### Added
+
+- whatsapp-web.js: a warning when an inbound message reaches the gateway more than 60 s after it was sent (`action: inbound_message_late` with `lagSeconds`, then `inbound_messages_late` with `count` and `maxLagSeconds`, at most two lines a minute), so a session that receives its messages late while it still reads connected leaves a trace ([#2174](https://github.com/rmyndharis/OpenWA/issues/2174)).
+- whatsapp-web.js: once a session is ready, every change of WhatsApp Web's own connection state is logged (`action: wa_state_changed` with `state`), which tells a dropped connection from messages that arrive late while it stays up ([#2174](https://github.com/rmyndharis/OpenWA/issues/2174)).
+- MCP: five tools manage message templates with the fields, length caps and OPERATOR role of the REST routes, though a cap counts Unicode code points as the published schema does, so an emoji's variation selector counts where REST skips it, and `TemplateCreate` refuses a null `header` or `footer` that REST takes as none: `TemplateFindAll` and `TemplateFindOne` on the default read-only mount (25 to 27 tools), and `TemplateCreate`, `TemplateUpdate` and `TemplateDelete` on a write mount (53 to 58) ([#2200](https://github.com/rmyndharis/OpenWA/issues/2200)). Thanks @saraivaruas.
+
+### Changed
+
+- whatsapp-web.js: a new browser profile stores IndexedDB in LevelDB instead of the SQLite backend Chrome for Testing selects, where one long write held inbound messages back for every chat ([#2174](https://github.com/rmyndharis/OpenWA/issues/2174)).
+- whatsapp-web.js: a session linked before this release keeps its SQLite store until it is logged out and linked again.
+- whatsapp-web.js: an inbound message no longer makes the page send the whole chat to the gateway and read it back for the library's `unread_count` event, which OpenWA does not use (about 250 kB per message, measured on a small group) ([#2174](https://github.com/rmyndharis/OpenWA/issues/2174)). Thanks @hamzaswed for the report.
+- The amd64 image's Chrome for Testing 158.0.8127.91 to 158.0.8127.107, the current Stable; the arm64 image keeps the chromium package Debian ships.
+
+### Fixed
+
+- Dashboard: the Number Checker shows the number WhatsApp answered when it differs from the digits typed (a number entered without its country code can come back under the full one), instead of the typed digits behind a `+` ([#2208](https://github.com/rmyndharis/OpenWA/issues/2208)). Thanks @pmhksteve for the report.
+- Contacts: digits that can be no phone number with its country code (a leading 0 or 10, fewer than 5 digits or more than 20) answer `lid: null` on `GET /api/sessions/{sessionId}/contacts/{number}/lid` without a query, and on whatsapp-web.js `exists: false` on `GET /api/sessions/{sessionId}/contacts/check/{number}`. whatsapp-web.js answered `500` for them, and the LID lookup on Baileys `503` after 30 seconds for a number with a leading 0.
+- whatsapp-web.js: an id WhatsApp Web refuses (a phone id starting with 0 or 10, of fewer than 5 or more than 20 digits or holding a `+`, space or hyphen, a privacy id over 15 digits or starting with 0, a malformed group or channel id) answers `400` before anything reaches WhatsApp, where most routes answered a `500` naming only a minified error, which on a send counted toward the send breaker and held the `Idempotency-Key`, and a few `404`, `503` or `200`; a plugin's read of such an id rejects where it answered null.
+- whatsapp-web.js: an id in upper case or with surrounding spaces is handed to WhatsApp Web trimmed and in lower case, as the gateway reads it elsewhere. Neither this nor the `400` above covers the channel admin demote and ownership transfer, or the phone lookup (`GET /api/sessions/{sessionId}/contacts/{contactId}/phone`), which answers a phone id with its digits without asking WhatsApp Web, refused or not, and `phone: null` for a privacy id in upper case or one WhatsApp Web refuses and for an id of any other kind.
+- whatsapp-web.js: a plugin's number check asks about the digits of a number, as the REST route does, instead of failing inside WhatsApp Web on a `+`, space or hyphen; it also asks about the digits of a privacy, group or channel id, which the REST route refuses.
+- Baileys: a send to a number written with a leading 0 no longer waits on a LID lookup WhatsApp leaves unanswered, 60 seconds with typing simulation on (the default), otherwise 30 seconds and then `503`; the recipient check answers at once, `400` when WhatsApp holds no account for the digits. Typing and presence requests skip the lookup too.
+
+### Security
+
+- API keys: a capability-restricted ADMIN that manages keys is held to all of its own limits. It could revoke or delete keys less limited than itself, including an unrestricted admin, and could drop its own IP list and expiry or create keys without them.
+
+## [0.34.1] - 2026-12-02
+
+### Added
+
+- Docs: a Grafana dashboard for the Prometheus metrics at `GET /api/metrics`, `docs/examples/grafana/openwa-overview.json`, with import and provisioning notes in its README ([#2189](https://github.com/rmyndharis/OpenWA/pull/2189)). Thanks @saraivaruas.
+- Tests: `docs-grafana-dashboard.spec.ts` (in `test:docs`) checks every query of that dashboard against the series `MetricsService` emits, so a renamed metric no longer leaves a panel empty. Thanks @saraivaruas.
+
+### Changed
+
+- The amd64 image's Chrome for Testing 158.0.8127.88 to 158.0.8127.91, the current Stable; the arm64 image keeps the chromium package Debian ships.
+
+### Fixed
+
+- Media: a `url` that answers with a redirect, as Chatwoot attachment links do, is followed instead of refused, up to five hops, each checked like the first URL; a hop to a blocked address still answers `400` `Destination address is not allowed` ([#2187](https://github.com/rmyndharis/OpenWA/issues/2187)). Thanks @BabyLoves for the report and the fix.
+- Media: a redirect chain of more than five hops, an `https` to `http` hop (unless `PLUGIN_DOWNLOAD_ALLOW_INSECURE_REDIRECTS=true`) or a redirect to a URL with credentials answers `400` with a fixed text.
+- Groups: on whatsapp-web.js, reading the invite code, revoking it and joining by code load the invite link bundle when the page has not, instead of answering `501` on a fresh page, and answer `503` when that load fails ([#2190](https://github.com/rmyndharis/OpenWA/issues/2190)).
+- Groups: creating a group works on whatsapp-web.js again, loading WhatsApp Web's New group bundle when the page has not; a participant whose privacy settings refuse the add is left out, as on Baileys ([#2186](https://github.com/rmyndharis/OpenWA/issues/2186)). Thanks @FluX-de-creator for the report.
+
+### Security
+
+- Image: the `tar` 7.5.22 advisories in the npm CLI's own bundle (CVE-2026-140252 and the 16 published with it) are accepted in `.trivyignore` until npm ships a fixed copy; npm is not on the request path.
+
+### Dependencies
+
+- Override `ws` to `^8.23.0` in the dashboard (8.23.1 installed), closing GHSA-37g9-w4hg-h9qr there; `engine.io-client` 6.6.8 still pins `ws` to 8.21.x.
+
+## [0.34.0] - 2026-12-01
+
+### Upgrade notes (behavior changes)
+
+- A source install that runs the Chrome Puppeteer downloads (no `PUPPETEER_EXECUTABLE_PATH`) moves from Chrome 157 to 158 with Puppeteer 25.19.0, so a rollback to 0.33.0 or earlier crosses a browser major and deletes the stored whatsapp-web.js logins unless `sessions/` is restored from a backup taken before the first start on this release (see `docs/11-operational-runbooks.md`); this update does not change the browser in either image, and Baileys sessions are unaffected.
+
+### Added
+
+- Messages: `send-album` sends 2 to 30 photos as one WhatsApp album to a contact or group on Baileys, also over MCP (`MessageSendAlbum`) and as `sendAlbum` in the five SDKs ([#2138](https://github.com/rmyndharis/OpenWA/issues/2138)). Thanks @rivenash for the report and the library investigation.
+- Messages: a Baileys photo or video that belongs to an album carries `album.id` in `message.received`, `message.sent` and `metadata.album`.
+- Messages: on Baileys, an HD copy of a photo or video carries `hdCopyOf`, the id of the message it copies, so a client can skip it.
+- Sessions: the liveness watchdog logs `watchdog_probe_slow` with `durationMs` when a live answer to its probe takes 5 s or more, so a slow stretch leaves a trace before any probe fails ([#2174](https://github.com/rmyndharis/OpenWA/issues/2174)). Thanks @hamzaswed for the report.
+
+### Changed
+
+- Groups: later pages of one walk of `GET /api/sessions/{sessionId}/groups` or the `GroupFindAll` MCP tool reuse the list its first page read, for 5 s, as chat and contact lists do, instead of reading every group again; a group change or chat deletion made through the gateway drops it.
+
+### Fixed
+
+- Docs: the plugin guide no longer says a single send honours a `chatId` rewritten by a `message:sending` handler; since 0.32.0 the gate puts the caller's value back.
+- Tests: the session row park spec waits on time, not event loop turns, so a slow PostgreSQL runner no longer fails it.
+- Tests: the lid mapping schedule walk runs as three spec files, so jest can run its parts side by side.
+- Tests: each unit-test file releases the `AsyncLocalStorage` instances earlier files in its worker used, which had slowed the lid mapping walk past its timeout late in a run.
+- Dashboard tests: the search hit test for a chat that is still loading now releases the held history only once it has been requested, so a slow runner no longer fails it.
+
+### Dependencies
+
+- Update `engine.io` to 6.6.13, `socket.io-adapter` to 2.5.9 and `ws` to 8.23.1, closing high-severity advisories in Engine.IO (GHSA-v775-f652-7rv6) and `ws` (GHSA-37g9-w4hg-h9qr). All three ship in the runtime tree.
+- Update `cross-spawn` to 7.1.2 in the gateway and dashboard lockfiles, closing its Windows command and argument injection advisories (GHSA-ghv9-86vm-4v8m, GHSA-w3gc-668g-rf8f, GHSA-m6qr-m48x-3xhh).
+- Update `puppeteer` to 25.19.0 (see Upgrade notes), `ioredis` to 6.1.0, `bullmq` to 6.7.10, `undici` to 8.13.1, `@bull-board/api`, `@bull-board/express` and `@bull-board/nestjs` to 9.14.0, `@aws-sdk/client-s3` to 3.1178.0, and `@nestjs/common`, `@nestjs/core`, `@nestjs/platform-express`, `@nestjs/platform-socket.io`, `@nestjs/websockets` and `@nestjs/testing` to 11.2.12 in the gateway.
+- Update `i18next` to 27.2.9, `lucide-react` to 1.82.0, `@tanstack/react-query` to 5.108.4, `react-router-dom` to 7.18.7 and `recharts` to 3.11.1 in the dashboard bundle.
+- Update `vite` to 8.4.0 in the dashboard, `vitest` to 5.1.2 in the JavaScript SDK, `typescript-eslint` to 8.74.0 in the gateway and the dashboard, and `eslint-config-prettier` to 10.1.9 in the gateway; these are build, lint and test tooling only.
+- Update `guzzlehttp/guzzle` to 8.6.0 in the PHP SDK lockfile; this touches development and test setups only.
+
+## [0.33.0] - 2026-11-29
+
+### Upgrade notes (behavior changes)
+
+- `GET /api/infra/export-data` runs one export at a time (a second answers `409` `EXPORT_IN_PROGRESS`) and ends a download that has not finished after 60 minutes.
+- On SQLite with `SQLITE_JOURNAL_MODE=DELETE`, `GET /api/infra/export-data` reads from a copy of the database written beside it and needs as much free space as the database plus a tenth of it, at least 256 MiB (`507` `EXPORT_NO_ROOM_FOR_SNAPSHOT` otherwise); a stop while the copy is written removes it and answers `503` `EXPORT_STOPPED`.
+- `POST /api/infra/import-data` refuses a backup above `25mb` that is larger than the free heap divided by 2.5 (about 411 MB on a 1 GiB heap), or by 4 when it holds any character outside Latin-1, such as an emoji (about 259 MB), with `413` `IMPORT_TOO_LARGE`; use `scripts/backup.sh` and `scripts/restore.sh` for a larger database.
+- A message a `message:received` or `message:sent` handler filed under another chat before the upgrade no longer takes a revoke, edit or reaction held for a repeated or failed delivery of it, or by an engine retiring as it commits; such a row keeps no record of the chat the engine reported, except a whatsapp-web.js message whose id and `from` or `to` still name it.
+- Webhooks: a delivery not yet sent when its message is revoked is withdrawn, with no POST and no delivery-failure row, and one whose message is deleted through the API carries the placeholder (`type: "revoked"`, empty `body`).
+- Webhooks: during a database outage long enough to drop kept copies past their bound, a `message.received`, `message.sent` or `message.edited` delivery whose copy was dropped is recorded as a delivery failure instead of being sent; the row keeps its data for a redrive only while `WEBHOOK_FAILURE_PAYLOAD_RETENTION_HOURS` is set and no revoke, delete or edit of the message came after the drop.
+- A stop (SIGTERM, a restart, a rollout) during a SQLite restore through `POST /api/infra/import-data` rolls the restore back within 500 rows and answers `503` `IMPORT_STOPPED`, instead of waiting for it to commit; the data stays as it was, so restore again once the gateway is back.
+- A send to a number WhatsApp holds under other digits (a Brazilian, Mexican or Argentine mobile written in its other spelling) is stored under the number WhatsApp resolved, no longer under the `chatId` of the request, also when it went out to the contact's `@lid`. Read its history and follow up with the id `GET /api/sessions/{sessionId}/contacts/check/{number}` returns, and name that id in `allowedChats`: a key scoped to the other spelling no longer reads the rows of its own sends. Rows stored before the upgrade keep their chat id.
+- On whatsapp-web.js, a send whose number lookup answers the contact's `@lid` is stored under that `@lid`, not under the `chatId` of the request, whatever digits it names; the phone number's chat, and a key scoped to it, list it through the pair the send reports, which is not reported over another number already reported for that `@lid`.
+- On Baileys, an API send that went out to a contact's `@lid` is stored under the phone id it was addressed to in both orders of the gateway's writes, so the `@lid` chat lists it only once WhatsApp reports the pair; a key scoped to that phone id sees the `@lid` as the reactor id of a reaction to its own send.
+- The first boot builds an index on `messages` without `CONCURRENTLY`, and on PostgreSQL holds the table until its migrations commit; on a large table run the migrations first, or build the index beforehand as the docs/14 upgrade hazards show.
+- Plugins: a sandboxed plugin's `message:persisted` and `message:deleted` handlers are queued, at most 16 at a time and those of one message in order, and their result no longer stops the hook chain or changes what later handlers see; past 10,000 or 64 MiB waiting, a `message:persisted` is refused.
+
+### Added
+
+- SDKs: `npm run check:sdk-coverage` compares the query keys each SDK call sends with the parameters the contract declares, so a renamed or dropped query parameter fails CI instead of leaving a client on the old key.
+- Audit: `browser_session_created` and `browser_session_ended` rows record which key opened or ended a dashboard browser session, with the client IP and user agent.
+- Recovery: what the database refused, and a cleared chat's deletions not yet handed to plugins, are kept in a journal (`RECOVERY_JOURNAL_PATH`, default `./data/recovery-journal.jsonl`), so a restart or a crash no longer loses them.
+- Scripts: `restore.sh` moves the recovery journal aside when it replaces or stages the data store, so the restored app does not replay it.
+- API keys: an optional `deniedPermissions` blocklist refuses chosen capabilities, such as sending or reading messages, across REST, the `/events` stream and webhooks; MCP and the queue dashboard refuse a key that has one. Thanks @ziyadfazyan.
+
+### Changed
+
+- The app and the JavaScript, Python, Java and PHP SDK release workflows refuse a tag whose commit `main` does not hold, so unmerged code cannot publish `latest` or one of those SDKs.
+- The release workflow fails before promotion when the exact `X.Y.Z` image tag already serves another digest, so a second full run of a published version cannot re-point it.
+- Engines: `deleteMessage` resolves `{ id?, engineChatId? }` and `editMessage` results carry `engineChatId`, the chat the engine found the message in; an engine plugin that resolves the id alone keeps working.
+- Engines: send results carry `engineChatId` when the message went to another chat than the one named, and `replyToMessage` takes an optional `{ quotedChatId }`, the chat its quoted message is checked in.
+- `GET /api/health/ready` keeps answering `200` while a SQLite restore runs, since its database check reads no table.
+
+### Fixed
+
+- whatsapp-web.js: `GET /api/sessions/{sessionId}/messages/{chatId}/history` answers `503` when the page dies mid-read, media downloads included, and `409` when WhatsApp Web reloads its page mid-read, where it returned what it had read as a complete list.
+- Infrastructure: keep a storage or session data path already in effect outside `./data` (such as the `./uploads` v0.2.0 to v0.7.3 saved) instead of answering `400` to every configuration save; only a changed path must be inside `./data`.
+- Baileys: inbound media whose download address has expired (404 or 410 from the media host) is requested again from the sender and downloaded, instead of always arriving as the omitted marker.
+- Baileys: refusing a QR scan by another number no longer wipes the bound account's stored message copies and chat states.
+- Baileys: a number refused by a session bound to another has its credentials removed even when its unlink fails, so the next start shows a QR (that phone may still list the device).
+- Dashboard: say so on the login form when the browser does not keep the session cookie (API on another site, blocked cookies), instead of returning to the form with no message.
+- Dashboard: the Logs page moves to its last page when old entries were pruned under it, instead of staying on an empty page past the end.
+- Plugins: reject a `ctx` call still in flight when its webhook dispatch times out instead of leaving it unanswered, which held every later capability call of the plugin after 64 such timeouts.
+- Plugins: a sandboxed plugin that mirrors messages through a capability call no longer misses most `message:deleted` events of a cleared chat or `message:persisted` events of a reconnect backlog; they reach it at most 16 at a time, those of one message in order.
+- Webhooks: the settled outbox prune runs again a minute after a pass that hit its 100,000-row cap, so an installation settling more rows a day no longer grows `webhook_outbox_events` without bound.
+- Database: on SQLite, a failed audit log, API key, dashboard session or ingress dead-letter insert no longer rolls back writes other requests made on the shared connection while it was open.
+- Docs: correct the SQLite WAL default, dashboard cookie sign-in (a separately hosted dashboard must share the API's site), plugin secret export, CORS headers, webhook job retention, dashboard coverage floors, session row fences, ingress order on a busy key, data a session delete keeps, routes without `Idempotency-Key` and the whatsapp-web.js star caveat, and list the WAL, `DOCKER_HOST`, index, sidecar limit and Helm `/tmp` changes in the 0.32.0 upgrade hazards.
+- Database: when SQLite cannot switch a database to WAL, log a boot warning naming the mode in effect and keep `synchronous = FULL` instead of the WAL-only `NORMAL`.
+- Scripts: the `backup.sh` hint for an unwritable `BACKUP_DIR` asks Helm installs for `TMPDIR=/app/data/backups` too, since the chart caps `/tmp`.
+- Audit: `GET /api/sessions/{sessionId}/qr` writes one `session_qr_generated` row per QR code and reader (API key and client address) instead of one per read, so a polling pairing dialog no longer fills the audit log.
+- Auth: a failed revoke of a key's dashboard browser sessions, on key revoke or delete, is now logged as a warning naming the key instead of being silently dropped.
+- Auth: the first dashboard sign-in forwarded as `https` by a proxy not in `TRUSTED_PROXIES` logs a warning that its session cookie was issued without `Secure`, naming `TRUSTED_PROXIES` and `DASHBOARD_SESSION_COOKIE_SECURE`.
+- Docker: the bundled Redis runs with `--maxmemory 256mb` under its 512 MB limit, so a full queue refuses new jobs (delivered directly) instead of being OOM-killed on every restart.
+- WebSocket: while Redis refuses writes, and just after it takes them again, chat-restricted subscribers on another replica keep receiving chat events.
+- Queue: finished jobs past their declared retention age are removed every five minutes, so a Redis at its memory ceiling takes jobs again without manual cleanup.
+- Baileys: confirm a contact's LID with WhatsApp after an API send to its phone number, so the sent message shows in the chat listed under that `@lid` without waiting for the contact to reply. Thanks @juanbracamonte for the report.
+- Messages: store a send to a number WhatsApp holds under other digits (a Brazilian ninth digit) under the number WhatsApp resolved, not under the `chatId` of the request, so it shows in the same chat as the contact's replies.
+- whatsapp-web.js: store a send whose number lookup answers the contact's LID under that LID, where the contact's replies arrive; a row under the digits written fell out of every thread of the contact once WhatsApp's own number for the LID was reported.
+- Messages: store an API send that went out to the contact's LID under the chat it was addressed to whichever write lands first, and let reactions, edits and revokes naming the LID reach it; an API delete for everyone naming the LID left the text stored.
+- Messages: react, edit, delete, star, pin, unpin and forward through the API naming the phone id of a Baileys send that went out to a LID act on it, which answered `404`.
+- whatsapp-web.js: a send to another spelling of a number keeps the phone another source reported for the contact's LID, which a key scoped to that number lost the LID's chat to.
+- Messages: keep an API send's media, quote or poll when merging it onto the row its own-send echo stored first fails, and let the pending reaper's sweep finish the merge; the message stayed in its thread twice.
+- Messages: announce `message:deleted` for the row an API send merges onto its echo row only once that row is gone, where a failed delete left it to be marked `failed`.
+- Messages: write the SENT state of a send WhatsApp accepted once the database answers, kept in the recovery journal meanwhile, with the receipts and changes that reach it first; the pending reaper marked it `failed` and dropped its media, and a bulk item was never stored.
+- Send pacing: find a contact's history under either spelling of a Brazilian, Mexican or Argentine mobile number, and under a number an earlier send showed WhatsApp resolves it to, so a send to a known contact is not counted as a new conversation.
+- Messages: store inbound messages and own-send echoes when the session's webhooks cannot be read; since 0.32.0 a failed webhook lookup dropped them from history.
+- Messages: store a message on its own when it cannot be committed together with its webhook outbox rows; since 0.32.0 a failed outbox write dropped it from history.
+- Messages: store a message whose id the engine could not read once when its insert is tried again; an attempt that followed a commit that had landed stored it twice.
+- Messages: store a message revoked or edited while its insert is tried again as that change left it; `message:persisted` and the media archive were handed the earlier text once.
+- Messages: clear the stored row of a message revoked just before its commit when the engine retires in the same moment; the row kept the taken-back text and media.
+- Messages: write an edit, a reaction or a delivery receipt that reached a message in flight to its row when the engine retires as the commit lands; the row kept the text from before the edit, and the sweep delivered it.
+- Messages: write a revoke or an edit that reached a message in flight to the row a commit stored before reporting an error, once the database answers; the row kept the earlier text, and the sweep delivered it.
+- Messages: take back a message in flight when a delete through the API names the list id of a broadcast-list message received on Baileys; it was stored and delivered with the deleted text.
+- Messages: clear the stored row of a message revoked just before its commit when a `message:received` or `message:sent` handler filed it under another chat; the row kept the taken-back text and media.
+- Messages: a delete or edit through the API reaches the stored row when the engine keeps the message under another form of the named chat, such as the sender of a Baileys broadcast-list message deleted by its list id, or the lid of a contact named by phone number; the row kept the text.
+- Messages: a revoke, edit, reaction, receipt or history tombstone naming the chat the engine reported reaches a message a `message:received` or `message:sent` handler filed under another chat, direction or author, and one naming the chat the handler chose no longer does; such changes were dropped, announcement included.
+- Messages: on whatsapp-web.js, a revoke, edit, reaction, delete or history tombstone naming the chat a message id names reaches a message a handler filed under another chat before the upgrade; it was dropped.
+- Messages: a delete or edit through the API naming the engine's chat reaches the stored row of a message a handler filed under another chat; the row kept the text.
+- Plugins: a deleted message a handler filed under another chat reaches `message:received` with no content when it is delivered again; it carried the deleted text.
+- Webhooks: a delete or revoke of a message a handler filed under another chat redacts or closes its pending outbox row; the sweep could deliver the deleted text.
+- Webhooks: close the pending outbox row of a message revoked just before its commit when the engine retires before the commit's failure is handled; the sweep delivered the taken-back text afterwards.
+- Messages: keep a revoke, edit, reaction or receipt the database refused and write it once it answers; it was dropped, or written to a row it was not judged against.
+- Messages: store a message received while the database refused writes once it answers; its webhook went out but no row was written, so history and search missed it.
+- Messages: keep a Baileys encrypted edit or reaction, poll vote or RSVP whose message could not be read while the database was down, and apply it once it answers; it was dropped as unreadable.
+- Messages: keep the Baileys copy of a message received or sent while the database was down and write it once it answers; later edits, reactions, votes and RSVPs of the message were dropped as unreadable.
+- Messages: keep a delete or edit of a Baileys message copy refused while the database was down and apply it once it answers; a delete left the taken-back text in the copy, to quote, forward or resend.
+- Messages: keep a delivery or read ack the database refused and advance the message once it answers; the status stayed behind for good.
+- Baileys: keep a clear of an unlinked account's stored messages and chat states the database refused, and run it once it answers, hiding those rows until then; the next account to link the session saw them.
+- Backups: leave out an unlinked account's stored messages and chat states while their clear is pending; a restore handed them to the next account.
+- Baileys: keep a chat's pin, mute, archive or deletion mark the database refused and write it once it answers unless a newer one landed; it was lost, and a deleted chat came back after a restart.
+- Messages: keep history messages the database refused and store them once it answers; they were lost and never synced again.
+- Chats: keep the removal of a cleared or deleted chat's stored messages the database refused and run it once it answers; they stayed in the API.
+- Baileys: keep the removal of a stored copy a conflicting delivery left, refused by the database, and run it once it answers; the copy judged the real message's changes.
+- Statuses: keep a received status, or its poster's delete, the database refused and apply it once it answers; the status was never stored, or a deleted one stayed listed until it expired.
+- Messages: keep the replace of a forward placeholder by its send's echo, refused by the database, and run it once it answers; the row stayed a forward with no content.
+- Sessions: write a session's status changes in the order they happen; on PostgreSQL one could land after the next and leave a stale status, such as `ready` on a session that had dropped.
+- Sessions: keep a status write the database refused and write it once it answers, at the next start before the boot reset; a lost FAILED stayed until the next status write, and the reset and auto-start acted on the stale one.
+- Sessions: keep the row a READY writes, its number included, when the database refused it, and write it once it answers, at the next start before auto-start reads it; a restart first left the session without its number, and auto-start skipped it.
+- Sessions: keep the clear of a session's number after WhatsApp unlinked it, or after a logout, when the database refused it, and write it once it answers; the old number stayed, auto-start brought the session back to a QR, and linking another number was refused.
+- Sessions: keep the stop a force-kill or a stop during a start records, and the clear of a failed delete's record, when the database refused it, and write it once it answers; the next boot or a takeover started the stopped session again, or a failed delete kept it down.
+- Bulk: fail the batches a vanished node left unfinished once the database answers, when it refused that reap as this node took the session over; on SQLite they stayed processing until the next restart.
+- Webhooks: keep an event whose webhooks could not be read or whose outbox rows could not be written, and dispatch it once the database answers under the same idempotency key; it was lost.
+- Webhooks: a revoke withdraws the queued, retrying and kept deliveries of the message and its `message.edited` deliveries, and clears the copy a failure row keeps for a redrive; they delivered the taken-back text.
+- Webhooks: a delete through the API, or an edit, reaches the queued, retrying and kept deliveries of the message; they delivered the original text.
+- Webhooks: hold a message's deliveries while a change of it is kept, so the sweep, a retry or a queued job does not send the copy that change withdraws or rewrites.
+- Webhooks: a retry or a queued job that cannot read its outbox row waits without spending an attempt.
+- Webhooks: record a message delivery whose kept copy was dropped past its byte bound during a database outage as a delivery failure instead of sending it, with none of its data once its message was revoked, deleted or edited; a later revoke could not reach its text.
+- Messages: clear the row of a group member's revoke naming a phone when the row is stored as the revoke is written and its LID author's failed write was forgotten past `LID_MAPPING_CACHE_MAX`; the row kept the taken-back text.
+- Plugins: keep the gateway's `from`, `to`, `fromMe`, `timestamp`, `type`, `author`, `isLidSender` and `ephemeralDuration`, and the chat's `isGroup` and `kind`, when a `message:received` or `message:sent` handler leaves them out, returns them as `null` or in another type, or removes them from the message it was handed; such a message was not stored.
+- Plugins: keep one handler's redaction when a later `message:received` or `message:sent` handler removes the `id` or `chatId` of the message it was handed; the original text and media were stored and delivered.
+- Infrastructure: `GET /api/infra/export-data` streams the backup from one snapshot of the database, a batch of rows at a time, instead of building it in memory, so a large table no longer fails with `Invalid string length` or exhausts the heap.
+- Infrastructure: one data export runs at a time (`409` `EXPORT_IN_PROGRESS`), a download is ended after 60 minutes or 10 idle minutes, and a failure after the first byte resets the connection instead of ending the body.
+- Infrastructure: `POST /api/infra/import-data` refuses a backup the process has no memory to parse instead of running out of heap on it (a 483 MB body ended a gateway with a 1 GiB heap).
+- Infrastructure: during a SQLite restore a request with a body waits unread ahead of the in-flight body budget, at most 256 at once, so a parked upload holds neither its whole body nor a budget reservation; one whose client left is dropped.
+- Infrastructure: request validation no longer copies every row of a backup posted to `POST /api/infra/import-data`, which held the gateway for about 4 s per 45,000 messages on SQLite and PostgreSQL alike.
+- Infrastructure: a SQLite restore through `POST /api/infra/import-data` writes on a connection of its own, 500 rows at a time, so health checks, websockets and WhatsApp sessions keep being served while other data requests wait for it.
+- Database: SQLite in WAL mode cuts the `-wal` file back to 64 MiB once the log starts over, instead of keeping the size a long read such as a data export let it reach.
+- Dashboard: the backup download saves the export as received (compact JSON) instead of parsing and re-serializing it, which copied a large backup twice in the browser, and reports a download that was cut short instead of saving it.
+- Audit: stop writing an `api_key_auth_failed` row for the dashboard's signed-out `GET /api/auth/session` check on every login-page visit; a rejected key or session cookie is still recorded.
+- Plugins: a webhook delivery whose handler awaits a `ctx` call when the dispatch budget runs out always fails as a dispatch timeout (504), no longer sometimes with the handler's error.
+- Dashboard: an Escape pressed the moment a dialog or a hovered filter popover appears closes it, instead of being lost until its key handling was bound.
+- Sessions: when the status write for a ready, QR or terminal failure fails with a database error, the `session.authenticated` and `session.qr` notifications, their hooks, the ready follow-ups and the `session:error` hook still run while the node owns the session, instead of being dropped.
+- Sessions: a failed ownership read no longer drops the restriction, operator-action reason or reconnect-loop notice of a session this node runs.
+- API: a request the database cannot serve, such as one PostgreSQL refuses a connection for, answers `503` instead of `500`.
+- Integration: a redrive takes each delivery before it dispatches it, so neither the reconciler nor another redrive sends it again meanwhile; a take left unsettled by a stopped node or a failed database write is taken again after five minutes.
+- Integration and webhooks: a redrive that fails part way is audited with the deliveries it re-sent and the error; it left no audit row.
+- Messages: a keyed send that never reached the engine frees its `Idempotency-Key` when the database refused it, or once its request has stalled for ten minutes, so the retry sends it once instead of answering `409`.
+- whatsapp-web.js: a session that is not linked yet gets a QR code again on WhatsApp Web's `/login/` page, where the start failed with `auth timeout`. Thanks @pycriador for the fix, and @ebnhatem, @JBrito19 and @JosueAshton for the reports.
+- Sessions: a logout during a database failure marks the session `disconnected` once the database answers, where it could stay `ready` with no engine.
+
+## [0.32.1] - 2026-11-24
+
+### Fixed
+
+- Plugins: clear worker `dispatchId` synchronously before posting hook and webhook results so queued microtasks do not send expired dispatch contexts.
+- Plugins: preserve `allowConfigHosts` for floated hook `ctx.net.fetch` calls via host-bound `netScopeId`, and accept an explicit active `sessionId` for off-dispatch background calls.
+
+## [0.32.0] - 2026-11-24
+
+### Upgrade notes (behavior changes)
+
+- `WWEBJS_WEB_VERSION` defaults to native WhatsApp Web (`off`) instead of fetching remote HTML from GitHub.
+- Exact remote `WWEBJS_WEB_VERSION` pins require a 64-character hex `WWEBJS_WEB_VERSION_SHA256` or `WWEBJS_WEB_VERSION_ALLOW_UNVERIFIED=true`, while `auto` and `latest` remote modes require `WWEBJS_WEB_VERSION_ALLOW_UNVERIFIED=true`.
+- `docker-proxy` in `docker-compose.yml` is now opt-in under `--profile docker-proxy`, and local Docker Unix socket fallback requires `DOCKER_ALLOW_LOCAL_SOCKET=true`.
+- `GET /api/sessions/{sessionId}/proxy` now requires an unscoped `ADMIN` key, matching `PATCH`.
+- `GET /api/sessions/stats/overview` omits `memoryUsage` for non-admin and session-scoped keys; Go SDK `SessionStatsOverview.MemoryUsage` is now `*MemoryUsage` (`nil` when omitted).
+- `GET /api/infra/export-data` redacts plugin instance `secret`, `verifyToken`, and `secret: true` config fields by default; pass `?includePluginSecrets=true` when migrating credentials.
+- MCP `GroupGetInviteCode` moved from the `read` tier to the `write` tier and is omitted when `MCP_READONLY=true`.
+- `MCP_MAX_RESULT_BYTES` defaults to `100000` bytes (100 KB); set `MCP_MAX_RESULT_BYTES=0` to restore unlimited results and base64 resource offloading.
+- Dashboard authentication uses an `HttpOnly; SameSite=Strict` `openwa_session` cookie stored in `main.sqlite` (`browser_sessions`) instead of `sessionStorage`.
+- Non-safe dashboard cookie requests require `X-Requested-With: OpenWA-Dashboard` and same-origin verification, and cross-node forwarding returns `409` for cookie-only requests.
+- Raise `stop_grace_period` (Docker) and `terminationGracePeriodSeconds` (Kubernetes) to 90 s to accommodate the 82 s forced teardown limit.
+- Helm `replicaCount` values above 1 fail template rendering because a single session data volume does not support concurrent replicas.
+- Forwarded inter-node `POST`, `PUT`, and `PATCH` requests with non-JSON or non-form content types whose bodies are rejected unread now return `400` instead of forwarding synthesized `{}` as `application/json`.
+
+### Added
+
+- Browser session cookie endpoints (`POST`, `GET`, `DELETE /api/auth/session`) backed by `browser_sessions` in `main.sqlite`, configurable via `DASHBOARD_SESSION_TTL_MS` and `DASHBOARD_SESSION_COOKIE_SECURE`.
+- `HOOK_PRE_EGRESS_FAIL_CLOSED` opt-in fail-closed mode for `message:sending` and `webhook:before` hooks, releasing send idempotency keys and recording undelivered webhook failures on hook error.
+- Optional `Idempotency-Key` support on `POST /api/sessions/{sessionId}/messages/click-button` across the REST API, `openapi.json`, and all five SDKs.
+- Opt-in `?includePluginSecrets=true` query parameter on `GET /api/infra/export-data` and a matching dashboard checkbox across all 15 locales.
+- `SQLITE_JOURNAL_MODE` (`WAL` default, `DELETE` opt-out for network filesystems), automatic `0600` database permissions before enabling WAL, and shutdown `wal_checkpoint(TRUNCATE)`.
+- High-volume composite and retention indexes across `messages`, `webhook_delivery_failures`, `message_batches`, and `integration_delivery_failures` (`1791900000000-AddHighVolumeQueryIndexes.ts`).
+- Per-session enabled automation rule cache with invalidation on mutations, session retirement, and data imports.
+- `SESSION_PROXY_SECRET` opt-in HMAC-SHA256 authentication for inter-node forwarded hops so owning nodes skip double-throttling.
+- Helm `secretChecksumAnnotation` toggle (default `true`, automatically omitted when `existingSecret` is set) so operators can opt out of Secret digest pod annotations.
+- Install-time Baileys patch `scripts/patch-baileys-media-signal.js` forwarding `options.signal` into `getHttpStream` so timed-out or capped inbound downloads abort immediately.
+
+### Changed
+
+- MCP tool outputs carrying user-authored WhatsApp text are framed in per-response randomized nonce boundary tags that survive truncation.
+- Bundled `postgres`, `redis`, `minio`, and `docker-proxy` sidecars drop Linux capabilities and enforce memory and PID limits.
+- Bundled `redis` supports optional `REDIS_PASSWORD` authentication via `--requirepass`.
+- Restrict `PUPPETEER_ARGS` to an explicit Chromium flag allowlist in boot validation and `PUT /api/infra/config`.
+- Enforce `./data` subdirectory containment on dashboard-configured local storage and session paths.
+- JavaScript, Python, Go, PHP, and Java SDKs make `SessionStatsOverview.memoryUsage` optional and add an optional idempotency key to `clickButton`.
+- Baileys caches positive `onWhatsApp` resolutions on outbound 1:1 sends (5,000-entry LRU, 15-minute TTL) to avoid repeated `usync` round-trips.
+- `EventsGateway` caches unmapped 1:1 chat lookups for 5 seconds with immediate local invalidation when a mapping is learned.
+- `EventsGateway` tracks chat-restricted WebSocket replicas in Redis to skip unnecessary `lid_mappings` lookups when no restricted client is connected.
+- Retire superseded `whatsapp-web.js` install-time patchers (`patch-wwebjs-201832.js` with `wwebjs-201832.patch`, and `patch-wwebjs-group-description.js`) and remove the `wwebjs-backport-check.ts` startup check.
+- Remove the unused GNU `patch` package from the production Docker image.
+- Exclude `src/engine/engine-capability-matrix.ts` from production `tsconfig.build.json` output while keeping it for documentation parity checks.
+- Run dashboard `npm run test:cov` in CI and release workflows.
+- Add a PHP syntax check step for PHP SDK sources in SDK CI.
+- Document HTTP/HTTPS session-proxy DNS rebinding exposure and required egress ACLs alongside `SESSION_PROXY_URL_FETCH`.
+- Reject non-scalar `?code` query arrays and objects on `GET /api/sessions/{sessionId}/groups/join-info` with `400`.
+- Bound plugin webhook delivery capability timeouts to the dispatch deadline with retry deduplication, scope `ctx.net.fetch` allowlists outside active dispatches, and check symlink containment recursively across plugin package installs.
+- Enforce `replicaCount <= 1`, valid `terminationGracePeriodSeconds` and `tmpVolumeSizeLimit` inputs, and disallow `PORT` overrides in Helm `values.schema.json`, bound `/tmp` `emptyDir.sizeLimit` in the chart template, and harden `scripts/restore.sh` path containment and pre-restore checks.
+- Exclude `*.sqlite-wal` and `*.sqlite-shm` (alongside existing `.db-wal`/`.db-shm`) patterns from Docker build contexts in `.dockerignore`.
+- The amd64 image's Chrome for Testing 158.0.8127.36 to 158.0.8127.88, picking up the browser security fixes released since; the arm64 image keeps the chromium package Debian ships.
+
+### Fixed
+
+- Baileys: release inbound limiter slots before waiting on preparation room so slow message preparation cannot stall unrelated chats.
+- Baileys: fence generation timers and detach socket listeners with proxy agent teardown on disconnect and terminal close.
+- Baileys: make `BaileysSessionStore` LRU eviction and batched state twin lookups linear.
+- `whatsapp-web.js`: guard disconnect, auth-failure, and stuck-auth lifecycle races across adapter generations.
+- Engine: resolve self LID admin status in LID groups without caching null lookups permanently.
+- Plugins: strip secrets across base, env, session, and instance configs whenever `allowConfigHosts` targets redirect.
+- Plugins: serialize per-plugin instance mutations so concurrent updates cannot interleave.
+- Plugins: scope `ctx.net.fetch` allowed hosts to the active session and dispatch context.
+- Plugins: restrict config-UI CSP `script-src` to `'unsafe-inline'` and skip noncing external SVG scripts.
+- Plugins: memoize config-UI HTML hardening to avoid reparsing on every request.
+- Plugins: propagate `AbortSignal` into sandbox capability calls so timed-out or terminated workers cancel in-flight `net.fetch` requests promptly.
+- Plugins: probe idle sandbox workers periodically to detect and reclaim event-loop spins without incoming dispatches.
+- Plugins: suppress hook re-execution on own-send `message:sent` echoes while keeping persistence, WebSockets, and webhooks intact.
+- Security: reject credentialed or malformed SSRF redirect locations and redact IPv6 endpoints in SSRF errors.
+- Security: block deprecated ORCHID and non-public Teredo IPv6 addresses in SSRF host validation.
+- Security: enforce per-object key limits and NUL-byte sanitization on `ImportDataDto` imports.
+- Security: verify realpath symlink containment and use `O_NOFOLLOW` on local storage and storage-import writes.
+- Automation: require explicit positive chat-kind opt-in for channel, broadcast, and status chats on automation rules.
+- Messages: isolate `message:sending` hook payloads while pinning caller routing and status recipient fields.
+- Messages: archive outbound echo media even when already merged as `DELIVERED` or `READ`.
+- Messages: harden `BulkMessageService` media handling, abortable delays, shutdown drains, and atomic result persistence.
+- Messages: align idempotency expiry checks to `<=` and drain pending idempotency writes on shutdown.
+- Sessions: preserve `x-request-id`, bodyless `DELETE`, and form-urlencoded bodies in `SessionProxyInterceptor`.
+- Sessions: evaluate PostgreSQL session leases on the database UTC clock (`clock_timestamp() AT TIME ZONE 'UTC'`) and SQL-fence status and metadata writes on `{ id, nodeId }`.
+- Sessions: explicitly delete `automation_rules` rows during session deletion and full data restore instead of relying on SQLite foreign-key cascades.
+- Queue: set `socketTimeout` (1500 ms) and disable `autoResendUnfulfilledCommands` on the Redis producer so silent peers fail fast without replaying stale commands.
+- Queue: defer busy ingress ordering keys via `DelayedError` instead of holding BullMQ worker slots so one hot conversation cannot block unrelated keys.
+- Webhooks: commit persisted message rows and pending `webhook_outbox_events` rows atomically in one transaction so a crash cannot drop webhooks for saved messages.
+- Webhooks: mark outbox rows queued before BullMQ enqueue with rollback on enqueue failure.
+- Webhooks: prune legacy `NULL`-state outbox rows and close outbox entries for deleted webhooks on worker failure.
+- Webhooks: guard PostgreSQL redrive JSON predicates safely across PostgreSQL 12 through 18.
+- Storage: await S3 bucket initialization before purges and fail closed on `deleteFile` when configured S3 is unavailable.
+- Reliability: isolate throwing shutdown listeners and add cooperative bounded shutdown drains across maintenance loops.
+- Reliability: cap in-memory `resolvedSendIds` and `failingWebhooks` maps and clear idle `sessionWrites` and deleted webhook IDs.
+- Events: accept Origin-less same-origin Socket.IO polling handshakes via `Sec-Fetch-Site: same-origin` and same-origin `Referer` validation.
+- Search: read PostgreSQL `datctype` when probing existing trigram indexes on replicas so C/POSIX databases enforce ASCII constraints.
+- Search: route chat-restricted `SEARCH_PROVIDER=auto` requests to `builtin-fts` when a search plugin is enabled.
+- Database: name unnamed entity `@Index` decorators to match existing migrations and eliminate main-connection schema drift.
+- Dashboard: match own chat reactions by exact session phone or `me` across cached message slices.
+- Dashboard: stabilize `ChatThread` scroll listeners and isolate composer draft state to eliminate keystroke re-render churn.
+- Dashboard: cap unbounded list pagination and percent-encode dynamic API path segments.
+- Dashboard: serve inline document downloads through inert `application/octet-stream` Blobs with deferred URL revocation.
+- Dashboard: parse balanced search highlight marks safely with dataset scroll matching.
+- Dashboard: exclude shimmed non-code assets and bound concurrency during coverage runs.
+- PHP SDK: forward `Idempotency-Key` headers, reject empty API keys, and serialize boolean query parameters as `true`/`false` in `Client::request()`.
+- PHP SDK: return an empty array instead of `null` from `WebhooksResource::deliveryFailures()` on empty responses.
+- Python SDK: pin `asyncio_default_fixture_loop_scope = "function"` in test configuration.
+- Tests: raise bulk orphan-sweep Jest timeouts to 30s.
+- Tests: close PostgreSQL import test `DataSource` pools in `try/finally` blocks.
+- Config & Security: track chunked request body byte budgets incrementally as chunks arrive, bound in-memory throttler fallback maps, add 10s SOCKS connect timeouts with abort cancellation, cap plugin upload multipart counts, and apply MCP rate limits without dropping tool errors.
+- Storage & Data: stream storage archive transfers with bounded temporary directories, resolve S3 local-fallback recovery sync races, keep SQLite media archive CAS predicates UTF-16 safe, and export PostgreSQL snapshots inside `REPEATABLE READ` transactions.
+- Search, Messages & Webhooks: prevent NULL SQLite FTS indexing corruption, normalize FTS trigger comparisons, isolate PostgreSQL connection cleanup, use UTC midnight quota bounds, cap automation rule cooldown maps, generate unique integration redrive keys, and drain periodic webhook prunes on shutdown.
+- Engines & Lifecycle: prevent regional JID `ephemeralExpiration` leaks on non-content sends, close inbound limiters on logout, fence adapter and LID store teardowns, separate session renewal DB passes from `onLeaseLost` teardown, serialize mid-boot signals, and redact sensitive keys in logs.
+- Dashboard & SDKs: isolate cross-tab and cross-actor query caches, lock active modals and search navigation during loading or saves, add Go retry backoff jitter, reject scalar 2xx payloads across PHP `HttpExecutor` calls, and clarify unsigned webhook headers vs signed bodies in docs.
+
+## [0.31.0] - 2026-11-21
+
+### Added
+
+- `GET /api/sessions/{sessionId}/chats` lists `phone` for a Baileys privacy-id chat the session can map, and the JavaScript, Python, Go and Java SDK types carry it (#2134). Thanks @juanbracamonte.
+- Dashboard: an open chat's header has a search button for that chat's stored messages, by text and optionally by day; a day alone jumps to its first loaded message. A hit older than the loaded messages is not scrolled to: the bar asks you to scroll up first (#2129). Thanks @juanbracamonte.
+- MCP: every tool is advertised with a `title`, the name a client shows: the tool name split into words, or the `title` its descriptor sets (#2098). Thanks @sudipta-prodevs.
+- MCP: `MCP_MAX_RESULT_BYTES`, an opt-in cap for clients that put a whole tool result in the model's context. When set, every result, an error answer included, is one text item, cut at that many bytes with a note of its full size, and none is offloaded as a base64 resource; unset or `0`, the default, changes nothing (#2100). Thanks @sudipta-prodevs.
+- Dashboard: a message typed in a chat but not sent is listed on that chat's row, after a `Draft:` label, in place of the last message until the chat is opened again (#2125). Thanks @juanbracamonte.
+- Dashboard: `/name` typed in the chat composer offers the session's templates by name, and Enter or a click puts the chosen one in the message field, to be sent like any other message; a template that still holds a placeholder is not sent until its text is edited (#2123). Thanks @juanbracamonte.
+- whatsapp-web.js: the `409` answered while WhatsApp Web reloads its page carries `code` `ENGINE_PAGE_RELOADING` and `retryAfterSeconds`, the interval to ask again at, so a client can tell it from other conflicts and retry (#2139).
+
+### Changed
+
+- Baileys: `GET /api/sessions/{sessionId}/chats` lists `name` as `""` for a privacy-id chat that has no name, where it was the id's own digits (see Upgrade notes) (#2134). Thanks @juanbracamonte.
+- Baileys: a chat's `name` in `GET /api/sessions/{sessionId}/chats` is trimmed, and a blank one of a chat not held under a privacy id lists the contact's name or the id's digits, where it was listed as it came (see Upgrade notes).
+- whatsapp-web.js: block and unblock use the library's own LID handling, so an unblock no longer also removes an entry the same person holds under a second id, such as a phone-keyed block from before the LID migration (see Upgrade notes), and a number WhatsApp holds no privacy id for answers `400`. The install-time block patch is retired.
+- The MCP `MessageList` tool lists a media message without its payload unless the call sets `inlineMedia: true`, where it carried the base64 inline up to the 8 MiB budget, so one photo made the result larger than an MCP client takes.
+- Dashboard: a document in a chat shows as a card with its file name, its size where known and a PDF mark, and a click still downloads it; one left out of the message list showed only `Media` (#2105). Thanks @mbdali.
+- Dashboard: the message field of a chat is multi-line and grows with its draft: Enter sends, Shift+Enter breaks the line (#2123). Thanks @juanbracamonte.
+- The amd64 image's Chrome for Testing 157.0.8103.78 to 158.0.8127.36, picking up the browser security fixes released since; the arm64 image keeps the chromium package Debian ships.
+- The SSRF guard also refuses the documentation and benchmarking address ranges and the 6a44 relay anycast address `192.88.99.2` in webhook, media, plugin download and plugin request urls (see Upgrade notes).
+- The local media store (`STORAGE_LOCAL_PATH`, `./data/media` by default) is owner-only: its root is set `0700` at every boot when the gateway owns it, and a warning is logged when it does not; new directories and files are written `0700` and `0600`, as the databases and the engine auth directories already are (see Upgrade notes).
+- The storage export archive is written `0600` in a `0700` `data/exports`, where it was `0644` in `0755`, so it is as private as the media it copies; the next boot closes the directory of an archive an earlier version left.
+- whatsapp-web.js: the `409` answered while WhatsApp Web reloads its page says to retry every few seconds for up to a few minutes, where it said to retry in a few seconds (#2139).
+
+### Fixed
+
+- Dashboard: an unnamed chat WhatsApp holds under a privacy id is titled by its phone number, in the list and in the header, where both showed the privacy id's own digits (#2134). Thanks @juanbracamonte.
+- Dashboard: the chat search and the webhook chat filter find a chat by its number typed with spaces, a plus sign or parentheses, and an unnamed privacy-id chat by the phone that titles it; the filter's chip and suggestions call that chat by it (#2134). Thanks @juanbracamonte.
+- Dashboard: opening a chat with a mouse click on its row, or from the New chat panel, puts focus in the message field, where typing first needed a click on it; a tap, or a row selected with the keyboard, does not move focus (#2124). Thanks @juanbracamonte.
+- Dashboard: starting an audio or video message pauses the one already playing, where both kept playing at once (#2106). Thanks @mbdali.
+- Baileys: `POST /api/sessions/{sessionId}/chats/read` sets the chat's `unreadCount` back to `0` when the receipt names the chat's newest received message, and undoes an unread mark set by hand (`chats/unread` or on the phone) on every record of the chat, also when a message received after the mark put its count in its place; the count and the mark used to stay, so the dashboard's unread badge came back on every reload (#2109). Thanks @juanbracamonte.
+- Dashboard: a shared contact shows as a card with its name and phone, in the thread, the chat list and a quoted reply, where the raw `BEGIN:VCARD` text was printed (#2110). Thanks @juanbracamonte.
+- whatsapp-web.js: a message that shares several contacts had an empty `body`; it now holds their vCards, newline-joined as on Baileys. The chat list preview and a quote of such a message carry them too.
+- whatsapp-web.js: block asks WhatsApp for a number's privacy id when the page holds none, so a number the session never talked to can be blocked.
+- Baileys: a contact's encrypted edit, encrypted reaction, pin, keep-in-chat toggle, album header, event RSVP, encrypted comment or lone fast-ratchet sender-key distribution no longer lists the chat as unread on its own, lists no chat the session holds no record of, and no longer brings back a chat WhatsApp deleted; the engine counts each as a received message. Two or more of them for one chat that reach the socket in one batch, as after a reconnect, are recognised the same way when no message of its own came in that batch.
+- Baileys: such a message merged into a history chunk that counts only that message no longer dates a chat that has a time of its own or brings back a deleted one, and a chat the session holds no other time for is listed at the time the phone gave it; the count it adds stays in the chunk, and a chunk that counts more is left as before.
+- Baileys: a message whose decrypted parts include a fast-ratchet sender-key distribution is typed and announced by its content, and its media is downloaded, its buttons clicked and its text quoted as for any other message; a history sync skips such a distribution when it stands alone, where either reached consumers as an `unknown` message.
+- Baileys: a history sync's chat title that is only a privacy id no longer replaces the saved, verified or push name a contact holds, so `GET /api/sessions/{sessionId}/contacts` and the chat list keep the name.
+- Baileys: encrypted edits and reactions of one message are applied in the order they arrived, where the older one could end as the final text or emoji after an offline replay on PostgreSQL.
+- Baileys: a pin, mute, archive, read mark or timer change synced under the other spelling (lid or phone) of a chat shows on its row instead of a second row at the epoch.
+- Baileys: a lid-keyed chat with a pinned, muted or archived state no longer lists a second row under its phone.
+- Baileys: a contact whose only name is its privacy id's digits no longer reports them as its push name or saved name in contact reads, the contact list or a status's poster name.
+- whatsapp-web.js: `POST /api/sessions/{sessionId}/messages/send-sticker` answers `400` for a video ffmpeg refuses and `503` when the host ffmpeg is missing or cannot run, where both were a `500` that counted toward the session send breaker and kept the `Idempotency-Key`.
+- whatsapp-web.js: `GET /api/sessions/{sessionId}/groups/join-info` answers `501` on a WhatsApp Web build with no invite preview job, where every code, valid ones included, was the `404` of an unknown invite. A page reload that lands on the call answers the retryable `409` with `code` `ENGINE_PAGE_RELOADING`.
+- whatsapp-web.js: deleting a channel or unsubscribing from one on a page that has not installed the library helpers answers the retryable `409`, where it was a bare `500`.
+- Baileys: a reaction, edit, delete or poll vote no longer keeps about 1 KB of memory until the account is unlinked.
+- Answer `503`, not `500`, when the database drops the row read a stop, delete, logout or force-kill makes, the write that records a stop or delete, or the check a stop record makes after a missed write; nothing was stopped, deleted, logged out or killed.
+- Log that another node holds a session only when a live peer does, not on every start or delete of a missing session.
+- whatsapp-web.js: a send, reply, forward or status post that a page reload cuts while it runs answers a `409` that says it may or may not have gone out, where it was a bare `500` that counted toward the session send breaker; a keyed send keeps its `Idempotency-Key`.
+- Baileys: a media send or product send that fails before the message reaches WhatsApp (the media host refusing the upload, a failed catalog lookup) frees its pacing admission and no longer counts toward the send breaker, and a media send also frees its `Idempotency-Key`.
+- Baileys: a connect, reconnect or session start no longer leaves a key cache and its ten-minute timer running for the life of the process.
+- Baileys: a group's second and later settings changes, the lid to phone pairs of a history sync and every answer to an event that the library buffers in one window are delivered, through a new install-time patch, `scripts/patch-baileys-event-buffer.js`.
+- Baileys: a link preview built from a fetched page cuts its title to 256 and its description to 1024 characters, as a supplied preview is held to, where a page could put hundreds of thousands into the message.
+- Plugins: an install or an update answers `400` naming the field for a manifest whose `ingress` is not a list, whose hmac-sha256 `contentTemplate` is not a string or whose `header` or `timestampHeader` (hmac-sha256 and shared-secret routes), `dedupHeader` or `conversationId.header` is not a string, where an update stopped the running plugin first and every delivery failed after it loaded; the boot scan refuses the same manifests.
+- Plugins: `ctx.storage` no longer reads or deletes the plugin's own `manifest.json` or `package.json` through the keys `./manifest`, `./package` or a spelling the filesystem folds to them, which made the plugin stop loading at the next boot.
+- Plugins: a reinstall into the surviving plugin directory that fails after an entry replaced a stored file puts that file back, where the rollback deleted it.
+- Plugins: the boot scan no longer renames or deletes a dot-directory such as `.cache.bak` or `.tmp.new` in the plugins directory unless it holds that plugin's package, where it treated it as an interrupted update's leftover.
+- Plugins: the boot scan logs a warning when a plugin directory is a symbolic link, which it does not follow, where it skipped it without a line in the log.
+- MCP: a tool's `sessionId` takes letters, digits and hyphens, at most 128 characters, as the REST routes do, where any non-empty string reached the lookup.
+- Webhooks: the OpenAPI schema and the Python and JavaScript SDK types of the update request declare that a `null` `secret` clears it, as the route has always accepted.
+- Dashboard: a whatsapp-web.js chat whose stored-message read is refused for a reason that may pass (no answer, a timeout, a limit, the gateway down) shows a failed load, which loads again when the chat is opened again or the window is focused, where it showed the engine history alone as the whole thread until a reconnect.
+- Dashboard: after a failed refresh of a loaded thread, the strip is a button that refreshes the newest page, where the retry it offered fetched an older page, which ended the failure and left the messages of the gap missing.
+- Dashboard: a chat is read once its thread has shown, where opening it sent the read at once: while the thread loads or after it fails the chat stays unread, its badge comes back when the thread fails or the chat is left before it showed, and the read goes out when the thread loads.
+- Dashboard: the Message Tester keeps a gap between a result label and a value that wraps.
+- Dashboard: the Number Checker names the WhatsApp Web page reload when a stopped run carries `ENGINE_PAGE_RELOADING`, where it said the session is not connected.
+- Dashboard: the webhook form counts a chat id entry over 128 characters as incomplete and says so, where Save sent it and the gateway answered a bare `400`, and a webhook stored with one could not be saved.
+- Dashboard: a long group name or an unbroken token in a failed send no longer widens the Message Tester past a phone screen, and a long plugin name ends with an ellipsis on a plugin card.
+- Dashboard: the error row of a session card keeps the start of the message in Arabic and Hebrew, where the end was kept and the start cut.
+- Dashboard: the plugin instance, webhook secret, template name, API key, Number Checker and BullMQ URL copy buttons show a failure toast when neither clipboard path works, as the chat id button does, where they did nothing.
+- Dashboard: the pairing QR image has an alt text in the page language, where it read "QR" in English.
+- whatsapp-web.js: a start no longer waits on a `ps` or a stale lock removal that never returns, such as one stuck on a hung volume; each gets five seconds.
+- whatsapp-web.js: the onboarding fallback moves a session to `action_required` on the click that follows five clicks which left the modal in place, where a flow of five screens that each landed tripped it on the fifth.
+- whatsapp-web.js: the chats of a label carry `lastMessage`, as the chat list does.
+- whatsapp-web.js: a group invite join that a reload cut answers the `503` that says it may or may not have been applied, whatever text the failure carries, where a failure with another text answered the `400` of an invalid invite code.
+- whatsapp-web.js: a reply or forward whose chat read a page reload cut answers the retryable `409`, once the page has kept reloading past its grace, where it answered a `500` that counted toward the send breaker and kept the `Idempotency-Key`.
+- The startup line for missing install-time patches gives a command for each patch and offers a reinstall only for an install that ran with `--ignore-scripts`.
+- Drop the restriction, error, presence and claim state of sessions an infra data import removes, so the restricted-sessions gauge stops counting them and no false lost-claim warning follows.
+- `backup.sh` and `restore.sh` read a `PLUGINS_DIR` exported empty as the app does, as unset to its default directory, where they took the directory `./.env` named.
+- Baileys: a poll vote on the account's own broadcast-list poll is reported only when it arrives in a 1:1 chat, as documented; a vote from a group, the list or the status chat was reported too.
+- Baileys: with `STORE_EPHEMERAL_MESSAGES=false`, a message received in a disappearing chat leaves no copy in `baileys_stored_messages` and no text as the chat's `lastMessage`, and its media is not downloaded, where its content stayed in the database, in backups and in the chat list (see Upgrade notes).
+- Overlapping updates of one privacy id's phone mapping are written in the order they were made; the older one could land last and stay in `lid_mappings`, on a PostgreSQL pool or when both were made in the same turn.
+- The in-memory privacy id mapping reloaded after a data import skips an id whose write is still under way, where it could keep answering the phone that write cleared or replaced.
+- An id whose re-map is being written answers no phone until the write lands, also after its cache entry was evicted or the mapping reloaded, and after a failed re-map until the id is reported again, a negative clears its row (not for an id whose failure was forgotten, see below) or the mapping reloads or the gateway restarts, where it answered the phone the write replaces.
+- More failed writes than `LID_MAPPING_CACHE_MAX`, which also bounds the failed-write marks, make the oldest forgotten: that id, and a small share of the others (0.5 percent after 5000 forgotten), answer no phone while they have no cache entry, until each is reported again or the mapping reloads or the gateway restarts, and a negative does not end it; a warning names the bound. A forgotten id that is reported again answers its row again; past the same bound of such ids the oldest, once it has no cache entry, answers no phone again until it is reported again, the mapping reloads or the gateway restarts.
+- A display lookup whose write failed refuses only a row that names another phone than its own, until the same events end it, so a repeated lookup of the stored phone no longer hides the id; another gateway's later report of the id does not end the refusal.
+- While the database cannot be read, the readers that answer from the in-memory mapping judge its entry as they judge a stored row, so an id with a failed write no longer answers the phone the write replaces.
+- whatsapp-web.js: the writes that are safe to repeat (contact, profile, channel, group setting, label and message reaction, edit, delete, star, pin and vote, status delete), and the reads of channels, labels, message reactions, receipts and history, a group's invite code and join requests and a chat's labels, answer `503` when WhatsApp Web does not answer within the protocol timeout, where they answered `500`; sends, status posts and the other writes keep their answer, except for a timeout in the group lookup and in the check for the invitation sender made before a group write, which answers `503` as nothing has been applied.
+- whatsapp-web.js: `message.ack` is no longer announced for an entry the account sent of a kind the gateway does not list, with no text or media; it has no `message.sent`.
+- whatsapp-web.js: `DELETE /api/sessions/{sessionId}/groups/{groupId}/picture` sends the delete to WhatsApp itself and answers by WhatsApp's status: `200` also for a group with no picture left, so a repeat converges, and a retryable `503` for a rate limit, a timeout or a server error. All three answered `403` naming missing admin rights, and a picture WhatsApp Web had not loaded was not deleted. A WhatsApp Web build with no job to remove a group picture answers `501`. A page reload that lands on the call answers the retryable `409` with `code` `ENGINE_PAGE_RELOADING`.
+- A media `url` that carries a user name or password is refused with `400` on every route that fetches one, where it answered `500`, counted toward the send breaker and held the `Idempotency-Key`; `send-bulk` refuses a batch holding one at creation, where it accepted the batch and failed the item.
+- A plugin install `url`, `PLUGIN_CATALOG_URL` or webhook `url` that carries a user name or password fails with `URL must not contain credentials (userinfo)`, where the answer or the stored delivery failure repeated the URL, credentials included.
+- A media, plugin install, plugin catalog or webhook `url` with a user name or password that cannot be parsed (a bad port or host) is refused with the same text, where the log line of the refusal and a stored delivery failure named the URL, credentials included.
+- `PUT /api/auth/api-keys/{id}` with `role: null` on the only admin key no longer answers `409` when the update changes no role.
+- Dashboard: the Revoke and Delete confirmation of an API key shows a name that holds `{{name}}` as it was typed, where the name came back inside itself, and the Key column shows the `(master key)` marker of a bootstrap key without the `****` mask.
+- The status posts and the profile and group picture routes answer `400`, not `500`, for a media `url` that resolves to an internal address, does not resolve or redirects.
+- Webhook events for messages whose id the engine could not read (an empty id on whatsapp-web.js) each get their own `X-OpenWA-Idempotency-Key` and outbox record, where they shared one, so a receiver that deduplicates on the key kept only the first.
+- `scripts/restore.sh` refuses an archive that holds the SQLite data store while `DATABASE_TYPE` is `postgres`, before it writes anything; it wrote the file to a path named after the database, where the app never reads it, and answered `Restore complete` (see Upgrade notes).
+- A failed `PUT /api/infra/config` write answers with the overlay path relative to the working directory and the error code, where it carried the filesystem error that named the host data directory; the full error is in the server log.
+- `PUT /api/infra/config` answers `400` for a `database.poolSize` above 9007199254740991, where an environment-pinned pool size let a value such as 1e21 be saved as `1e+21`, which the next boot refuses.
+- whatsapp-web.js: `POST /api/sessions/{sessionId}/groups/{groupId}/invite-code/revoke` asks the job that resets an invite code where the current WhatsApp Web build keeps it, and answers `501` on a build with none, where it answered `500` and the link was not rotated. A page reload that lands on the call answers the retryable `409` with `code` `ENGINE_PAGE_RELOADING`.
+- whatsapp-web.js: `GET /api/sessions/{sessionId}/groups/{groupId}/invite-code` answers `501` on a WhatsApp Web build that has no job to read the code, and `403` when WhatsApp gives no code, where it answered a bare `500`.
+- whatsapp-web.js: `PUT /api/sessions/{sessionId}/profile/status` answers `501` on a WhatsApp Web build that no longer has the call the library uses to set the About text, where it answered `500`. A page reload that lands on the call answers the retryable `409` with `code` `ENGINE_PAGE_RELOADING`.
+- whatsapp-web.js: `POST /api/sessions/{sessionId}/messages/pin` and `/messages/unpin` call the page's pin sender the way the WhatsApp Web build takes it, where they answered a bare `500` on every build from 2.3000.1052565782 on; a build with no sender the adapter can call answers `501`. A page reload that lands on the call answers the retryable `409` with `code` `ENGINE_PAGE_RELOADING`.
+- whatsapp-web.js: `POST /api/sessions/{sessionId}/groups/join` answers `501` on a WhatsApp Web build with no group join job, where it answered `400` for every code; a group that has an admin approve new members says a request to join was sent, where it said the invite was invalid. A page reload that lands on the call answers the retryable `409` with `code` `ENGINE_PAGE_RELOADING`.
+- whatsapp-web.js: the group subject, description, picture, announce, locked and member add mode writes and `PUT /api/sessions/{sessionId}/profile/picture` answer `501` on a WhatsApp Web build with no job to send them, and the retryable `409` on a page whatsapp-web.js has not installed its helpers into, where they answered a bare `500`.
+- whatsapp-web.js: adding participants no longer fails as a whole with `500` on a WhatsApp Web build where the library's invite sender moved; a participant who can only be invited is a `403` of its own, no invitation is sent there, and the others keep their outcome.
+- whatsapp-web.js: a read, a write that is safe to repeat, the invite code revoke and the check made before adding participants answer the retryable `409` when they reach a document WhatsApp Web has not booted yet, where they answered `500`, or `404` for a group, contact or label lookup.
+- whatsapp-web.js: the group subject, description, picture, announce, locked and member add mode writes, the account's profile picture, the invite revoke and the invite code read answer `503` for a rate limit, a timeout or a server error from WhatsApp and `403` for a refusal, where every status answered `403` naming missing admin rights; a refused announce or locked write answered `200`, and an account that may not set them a bare `500`.
+- whatsapp-web.js: `DELETE /api/sessions/{sessionId}/profile/picture` answers the retryable `503` when WhatsApp rate-limits, times out or fails the removal (408, 423, 429 or 5xx), where it answered `403`, and `501` on a WhatsApp Web build with no job to send it. A page reload that lands on the call answers the retryable `409` with `code` `ENGINE_PAGE_RELOADING`.
+- whatsapp-web.js: `POST /api/sessions/{sessionId}/chats/mute` answers `400` for a channel id, which is muted through its own route, where the mute and the unmute answered a bare `500`.
+- whatsapp-web.js: `DELETE /api/sessions/{sessionId}/profile/picture` sends the removal whatever WhatsApp Web's copy of the picture holds, so a repeat answers what WhatsApp answers and no longer a local `200`; WhatsApp's answer for an account with no picture has not been observed.
+- whatsapp-web.js: `POST /api/sessions/{sessionId}/channels/{channelId}/delete`, `POST /api/sessions/{sessionId}/channels/{channelId}/mute` and `DELETE /api/sessions/{sessionId}/channels/{channelId}` answer a `503` that says the operation may or may not have been applied when WhatsApp reports a timeout, a rate limit or a server error (408, 423, 429 or 5xx), where they answered `403` or, for an error of the query itself, a bare `500`; a suspended channel (423) and an answer of the query that holds nothing (a 500 the page's own job makes up) stay `403`.
+- whatsapp-web.js: `POST /api/sessions/{sessionId}/groups/join` and `GET /api/sessions/{sessionId}/groups/join-info` answer the retryable `503` when WhatsApp rate-limits, times out or fails the request (408, 423, 429 or 5xx), where a good invite code was answered `400` or `404`; a preview that gets neither a group nor an error back from WhatsApp still answers `404`.
+- whatsapp-web.js: `POST /api/sessions/{sessionId}/messages/pin` and `/messages/unpin` answer `403` for a chat with a contact the account blocked, and by its status (`503` for 408, 423, 429 or 5xx) when WhatsApp fails the read of the group in front of the send, where both were a bare `500`.
+- A request body value that is an object with its own `toString` (JSON `{"toString":"x"}`, a form key such as `name[toString]=x`) answers `400` on every route that takes a body, where it answered `500` and logged a stack.
+- Deleting a session no longer logs that another node took it, and no longer leaves a stop mark behind for the deleted id, when the heartbeat ticks between the removal of the row and the end of the credential purge.
+- The second of two overlapping `DELETE /api/sessions/{sessionId}` requests answers `404` when the first one removed the session, where it answered `409` that the session was no longer owned by this node.
+- Starts, deletes and stops of one session that reach a node together, however many, answer `409` "running on another node" only when another node holds the session; a delete is no longer left undone and a duplicate start answers `400` as documented.
+- A delete or a start of a session that overlaps a stop, logout, force-kill or failed start of it, or two other requests for it, no longer answers `409` "no longer owned by this node" or is refused as stopped while no other node holds the session.
+- A node that takes a session over from a node whose lease lapsed fails the dead node's unfinished bulk batches even when two requests for the session overlapped, where they stayed `pending` or `processing` until the node restarted.
+- A media conversion and a bulk item whose `url` the SSRF guard refuses leave the reason in the server log, as a send does; the log had no line for either.
+- Creating, changing and deleting a webhook write `webhook_created`, `webhook_updated` and `webhook_deleted` audit rows with the key, the session, the URL host, the events and the `active` flag, and the previous host when the URL changed, never the secret, headers or URL path and query; they wrote none.
+- Retention prunes (webhook outbox, delivery failures, integration dedup log and dead letters, audit log, send idempotency keys, messages) remove a backlog 500 rows at a time, with a pause between statements on SQLite, where one statement held the whole process for as long as it ran (about 2 s for 400,000 outbox rows) and, on PostgreSQL, one past `statement_timeout` was cancelled on every run.
+- An acknowledged ingress delivery whose queue job Redis loses (a restore from an earlier snapshot, a failover to a replica that was behind, a restart without persistence) is replayed from its event row, which keeps its payload until the delivery settles; the job was its only copy and the delivery was dropped (see Upgrade notes).
+- Sandboxed plugins: a loop that never yields no longer stalls the gateway or grows its memory when it logs on each pass or calls a capability without awaiting it; the worker sends at most 198 `ctx.logger` lines per 10 s, has at most 64 capability calls unanswered and holds up to 10000 further calls until a reply frees a slot, refusing the next with a thrown `Error`, and a send still held after the hook handler that made it has returned is refused; it also tells the host about a webhook route once.
+- Plugin config: saving a list of rows with a secret column that removes one row and adds another no longer gives the new row the stored secret of a kept row (see Upgrade notes).
+- Plugin config: a save of a list of rows with a secret column keeps each stored secret on at most one row, and, in a save in which a row moved, never on a row with other fields than its stored row, where rows that differ only by their secret, a row whose secret was cleared or typed over, or a row renamed to another row's fields could take another row's secret.
+- Plugin storage: a `ctx.storage` key that holds a lone UTF-16 surrogate (half of an emoji left by `slice`) is refused, where every such key at one place named the same file (see Upgrade notes).
+- Plugins: an update to a package whose ingress declaration the host refuses (an unsigned route with `ALLOW_UNSIGNED_INGRESS` off, an unsupported `sdkVersion` major, a missing `webhook:ingress` permission) is answered `400` before the running plugin is stopped, where it ran `onDisable`, unloaded the plugin and rolled back; an install is refused before anything is written.
+- `scripts/backup.sh` and `scripts/restore.sh` read an environment value of only blanks as unset, as the app does; a `DATABASE_TYPE` of spaces no longer makes the backup of a PostgreSQL install archive its old SQLite file.
+- Under the bundled compose files, `scripts/restore.sh` refuses a plugin-state path from the archive's `.env.generated` outside the data directory, as documented since 0.26.0, where `PLUGIN_STATE_DIR` forwarded empty skipped the refusal.
+- Declare the `automation` and `media` tags in `openapi.json`, so the API explorer describes both groups.
+- Publish the integer request fields of the session config, automation rule, webhook, webhook redrive, group settings, label and infrastructure config (`database.poolSize`, also as `GET /api/infra/config` returns it) routes as `integer` in `openapi.json`; they said `number` although the routes refuse a fraction.
+- Dashboard: a message search hit on a shared contact shows its name and phone, where it listed the raw `BEGIN:VCARD` lines.
+- Dashboard: text fields, selects and textareas draw a border at 3:1 contrast in the light and dark themes, where it was the 1.2:1 card hairline.
+- Dashboard: a focused field draws a 1px ring in the focus colour beside its border, and a hovered select draws that colour, where hover was fainter than the border at rest in the light theme.
+- Dashboard: the config field of a plugin instance resizes downwards only, where dragging it sideways pushed it out of its dialog.
+- Stop the dashboard's language list announcing itself as a menu to screen readers: it is a plain list of buttons that marks the language in use as current.
+- Let the dashboard's tab rows (Number Checker, QR pairing, plugin install and configuration, chat sidebar, group info) take the arrow keys, Home and End, with the selected tab as the row's one Tab stop.
+- Say that the search or status filter emptied the dashboard's Sessions list instead of telling the operator, a viewer included, to create a session.
+- Underline the documentation link on the dashboard's sign-in card at rest, as its colour alone does not set it apart from the sentence.
+- Show the dashboard's empty Sessions Overview message on one centred line instead of wrapping it inside the first table column.
+- Mark `event.response` and the `call.accepted`, `call.rejected` and `call.missed` webhook events as Baileys only in the dashboard's event list, as they never fire on whatsapp-web.js.
+- Warn in the dashboard's Revoke and Delete confirmations of an API key that the dashboard is signed in with that key and the action signs the operator out.
+- Dashboard: picking an emoji, pressing Escape on one, removing a staged file, closing the reply banner and starting a reply from a message menu put focus back in the message field (not after a tap, which would raise a phone's keyboard), where it fell to the page and what was typed next went nowhere.
+- Dashboard: the emoji button of the message field tells screen readers whether its panel is open.
+- Dashboard: Show more in the sidebar message search keeps the hits already listed and adds the next page under them, where it replaced the list with a loading line and took the reader back to the first hit.
+- Dashboard: typing in the sidebar message search shows the loading line at once, where the hits of the text before stayed listed and clickable until the new search started.
+- Dashboard: in forced-colors mode (a Windows contrast theme) the focused search box and composer, the selected tab, row and toggle, the custom switches and the filled buttons stay visible, where they were drawn like their peers or not at all.
+- Dashboard: the box that shows a new API key and the one in the webhook delete dialog draw their fill, where a style read an undefined property and left them bare.
+- Dashboard: the sign-in language select draws one focus frame under keyboard focus, where its box and the select each drew one.
+- Dashboard: the warning icon of the note shown when the dashboard is signed in with the key being edited is 4.9:1 on its tint in the light theme, where it was 2:1.
+- Dashboard: the Hebrew locale writes the term Session in Latin script throughout, where some values spelled it in Hebrew script.
+- Dashboard: the current page of the Logs pager and the open template of the Templates list are marked for screen readers, where only a style told them apart.
+- Dashboard: in Arabic and Hebrew, text a person or a plugin author wrote (names, template bodies and previews, found messages, plugin descriptions) and every text field read in their own direction, except the JSON configuration of a plugin instance, which reads left to right as code does, where a Latin sentence showed its full stop on the wrong end and an Arabic preview read its clauses in the wrong order.
+- Dashboard: the Infrastructure switches keep their full width beside a long description, so the knob of an on switch stays inside its track at 1100 to 1920px.
+- Dashboard: in Arabic and Hebrew, the chat id in the save-contact dialog and in the webhook chat filter reads `15550001111@c.us`, not `c.us@15550001111`, and the `@g.us`, `@c.us` and `@lid` suffixes in the API key chat hints and the save-contact hint read as they are typed, not `g.us@`.
+- Dashboard: the audit log table fits a window from about 1100px, where its Severity column was cut off below about 1340px, and a long session, key or address ends in an ellipsis instead of overprinting the next column.
+- Dashboard: the API keys table keeps its row actions in view at any width, where they were cut off on windows up to about 1480px wide (about 1540px for a key with limits in German); its cells take less padding so it fits from about 1440px, and below that the columns beside the actions scroll into view.
+- Dashboard: a sidebar label or the brand name that the browser's text size makes too long ends in an ellipsis at its own end (a label also carries its text in a title), where the row cut it mid-letter from about 120% text size in Spanish, French and Portuguese and from about 150% in English, and the brand name lost its start in Arabic and Hebrew.
+- PHP SDK: an empty request body is sent as `{}` instead of `[]`, which the gateway refused with `400` on config, proxy, webhook and template updates.
+- Java SDK: an API error with a JSON body can be Java-serialized, where it threw `NotSerializableException` for the Gson body.
+- PHP SDK: the `mentions`, poll `options`, status `recipients`, webhook `events` and `filters`, webhook redrive `ids` and mark-read `messageIds` lists are sent as JSON arrays when their keys have gaps (`array_filter`, `array_unique`), which the gateway refused with `400`.
+- Python SDK: the call link `startTime` is typed `int`, as the gateway refuses a fraction with `400`; the PHP docblock and the Go, Java and JavaScript field comments say a whole number.
+- Python SDK: the source distribution ships `tests/conftest.py`, so the tests run from the unpacked archive.
+- whatsapp-web.js: a send or forward that met a page reload after its first attempt had run answers a `409` that says the message may or may not have been sent, where it said to retry; a forward refused there keeps its send pacing admission, as it keeps its `Idempotency-Key`.
+- whatsapp-web.js: a session promoted to `ready` after its `ready` event was missed no longer answers the page reload `409` for up to a minute when WhatsApp Web had navigated while it authenticated; the promotion closes the window the probe has just found the helpers through, unless another navigation landed meanwhile (#2139).
+- Webhooks: a recovery pass that does not fill its batch starts again at the oldest stale delivery, so one whose queue job was lost is replayed while newer stale deliveries keep arriving, where it waited for that backlog to clear.
+- Webhooks: a stranded delivery whose stored payload cannot be read (an imported or hand-edited row on SQLite) stays out of the recovery pass for an hour, where the pass read its page again and logged the row on every pass.
+- MCP: a tool error carries `retryAfterSeconds` beside its `code` when the REST answer has one (`ENGINE_PAGE_RELOADING`, `SEND_PACING_LIMITED`), where only the code came through.
+- Baileys: a send, status post, status delete, reaction, edit, message delete or pin whose connection was replaced or stopped while it was being written answers a `409` that says it may or may not have been sent, published, removed or applied, where it said the session was not connected.
+
+### Documentation
+
+- Say in the OpenAPI `ErrorResponse.code` description that `POST /api/infra/restart` answers `409` with `RESTART_DATABASE_NOT_STARTED` or `RESTART_ALREADY_RUNNING`.
+- Say in the OpenAPI document, the engine interface and the five clients that `ChatSummary.phone` is Baileys only: whatsapp-web.js lists none and lists an unnamed privacy-id chat under its id.
+- Say in the `engineLoaded` description of the session response that `stop` still answers `200` and records the stop while no engine is loaded, where `logout` and `force-kill` answer `400`.
+- Say in the API reference and the OpenAPI text of the routes that reach an engine that a send whose first attempt had already run answers a `409` with no `code`, which says the message may or may not have been sent, where they called every such `409` a refusal before WhatsApp that is safe to retry.
+- Say in the `limit` description of the MCP tools that answer a bare list (`SessionFindAll`, `SessionGetChats`, `ContactFindAll`, `GroupFindAll`, `WebhooksList`) that a call returns at most 1000 rows, also when `limit` is omitted, so a full page may not be the whole list.
+- Correct the 0.27.0 rollback hazard in the migration guide: run `migration:revert:prod` until `migration:show:prod` lists `AddChatStateDeletedAt1791700000000` as pending; it said once, which since 0.28.0 only drops the status media index.
+- Say in the docs that `INGRESS_DISPATCH_TIMEOUT_MS`, `SANDBOX_HOOK_TIMEOUT_MS` and `SANDBOX_SEARCH_TIMEOUT_MS` are fixed budgets and not settings, and give the ingress `202` text in `openapi.json` the 5 s figure in place of the name.
+- Name 0.16.0, the first release without `ENABLE_SWAGGER=true` in `.env.example`, in the `SECURITY.md` note on a copied `.env`.
+- State in the API reference how long a session `restriction` stays: a stop, start or logout keeps it until the engine reports a lift, the link reaches `ready`, its `expiresAt` passes or the session is deleted.
+- Say in the API reference that a cross-form reaction, like an edit or delete, needs a reported pairing and is otherwise neither stored nor announced.
+- List the message receipts route among the chat-scoped routes in the API reference.
+- Say in the API reference and the troubleshooting FAQ that a media `url` that answers with a redirect is refused with `Destination address is not allowed`, and that `SSRF_ALLOWED_HOSTS` does not lift it.
+- Say in the API reference and the engine caveats that the stored `body` of an API-sent contact card, poll, location or captionless document differs by engine.
+- Say in the API reference and the engine caveats that under `STORE_EPHEMERAL_MESSAGES=false` the whatsapp-web.js history read and chat list still return a disappearing message, which WhatsApp Web holds until it expires.
+- State in the integration guide that the reconciler's sweep goes on past unreadable pending ingress rows however many there are, and that with more than about a thousand of them the retention hand-off does not dead-letter the healthy rows behind them until the unreadable ones are repaired or deleted.
+- Say in the API reference and the OpenAPI text that any member of a group whose info is not restricted to admins may edit its subject, description and picture, not only an admin.
+- Say in the API reference that deleting a session leaves its stored media files in the media store until the orphan sweeps remove them, one to two hours later with the defaults, and longer after a restart or when `statuses/` or `chat-media/` holds more than 100000 unreferenced files, one more sweep for each further 100000.
+- Say in the migration guide that the `restore.sh` refusal of a SQLite archive under `DATABASE_TYPE=postgres` is cleared by changing `DATABASE_TYPE` and `DATABASE_NAME` where they are set, as an environment value (a compose `environment:` entry, a Helm ConfigMap) outranks `./.env`.
+- Add `chatName` to the `topChats` entries of the two statistics examples in the API reference.
+- Correct the API reference and the API collection on a plugin's config UI, which the dashboard shows alone in place of the generated form, with an error when its bridge does not start within 5 s, and show the secret mask as `***`, as the gateway returns it.
+- Say in the API reference and `.env.example` that a send by `url` holds the whole body in memory, at least twice its size at the peak and on whatsapp-web.js more while the page call is in flight, and that only the per-key rate limit bounds how many run at once.
+- List the local media store and the storage export archive in the at-rest table of the security design: plaintext files, owner-only (`0600` in `0700` directories).
+- Say in the MCP `SessionGetChats` and `MessageSearch` descriptions, the plugin guide, the `ChatSummary.name` comment, the typed SDKs and the PHP client that a Baileys privacy-id chat with no name of its own lists `name` "" and, when the session can map the id, a `phone` to show instead.
+- Say in the security design that a host other users can log in to should run the gateway with `TMPDIR` set to a directory only its user can enter, since the engine libraries stage the media of an upload in the temporary directory.
+- Say in the API reference that, while the database cannot be read, the chat match of a chat-restricted key falls back to the gateway's in-memory mappings, which do not see a mapping another gateway node has changed since.
+- Say in the API reference and the troubleshooting guide how long the whatsapp-web.js page reload `409` can last, that no event marks its end, and how to retry on it (#2139).
+- Correct the migration guide: the 0.15.0 reload row no longer says to wait for a `ready` event that nothing announces, and the import troubleshooting rows describe the shipped import, which replaces everything, restores in a fixed order and rolls back whole.
+- Correct the troubleshooting guide's messaging entry (a send answers `201`, the engine failure log line, no message queue, a history check both engines serve).
+- Point the migration guide at the CHANGELOG upgrade notes, which name the behavior changes of a release, where it named a Breaking marker that recent releases do not use.
+- Correct the API reference: the plugin search provider shows as `plugin:<pluginId>` and `SEARCH_PROVIDER` never takes a plugin id, `byType` of the message statistics has `text` and counts only messages with a body or metadata, an empty `url` beside `base64` of a status post is accepted, the import example carries its notice, the seeded key lists `(master key)`, the chats of a label answer `404` for a missing label only, and `message.received` names its optional fields.
+- Correct the troubleshooting guide's database locked step, which ran a command that checked nothing, to name the process that holds the file.
+- Say in the troubleshooting guide that an `onboarding_dialog_unrecognized` warning beside the page reload `409` means the "What's new" screen of WhatsApp Web is open in a language the gateway does not recognise.
+- Say in the troubleshooting guide that an icon with no text prints under its icon name (`ic-close`) in the lists of an `onboarding_dialog_unrecognized` warning, and that it is not the label to add.
+
+### Dependencies
+
+- Update `whatsapp-web.js` to 1.34.8, which carries the message-id fix OpenWA backported, the media-id fix and a LID-aware block and unblock, and ends its wait for the page's connection to WhatsApp after `WWEBJS_AUTH_TIMEOUT_MS` (see Upgrade notes); the ready-sync patch now keeps only the `eventsAttached` marker.
+- Update `@aws-sdk/client-s3` to 3.1169.0, `bullmq` to 6.7.6, `@bull-board/api`, `@bull-board/express` and `@bull-board/nestjs` to 9.13.1, `typeorm` to 1.1.3, `puppeteer` to 25.17.0, `dotenv` to 18.0.10 and `@nestjs/common`, `@nestjs/core`, `@nestjs/platform-express`, `@nestjs/platform-socket.io`, `@nestjs/websockets` and `@nestjs/testing` to 11.2.10 in the gateway.
+- Update `better-sqlite3` to 13.2.0 in the gateway, which bundles SQLite 3.54.1.
+- Update `i18next` to 27.1.1, `react-i18next` to 18.0.1 and `lucide-react` to 1.73.0 in the dashboard bundle. react-i18next 18 ignores `shouldUnescape`, so the API key confirmation no longer passes it.
+- Update `vite` to 8.3.8, `@vitejs/plugin-react` to 6.3.0 and `jsdom` to 31.0.1 in the dashboard, `prettier` to 3.10.1, `typescript-eslint` to 8.72.2 and `eslint` to 10.15.0 in the gateway and the dashboard, and `concurrently` to 10.0.7 and `supertest` to 7.3.2 in the gateway; these are build, lint and test tooling only.
+- Update `guzzlehttp/guzzle` to 8.5.0 in the PHP SDK lockfile; this touches development and test setups only.
+- The image's Node.js 22.23.4 to 22.23.5, a security release for the `http`, `http2`, `https`, `tls`, `permission` and `zlib` modules.
+- The built-in S3 storage image `pgsty/silo` RELEASE.2026-09-16 to RELEASE.2026-11-12, a security release; an existing `openwa-minio` container keeps its image until it is recreated (see `docs/14-migration-guide.md`).
+- The dashboard and SDK audits run the same per-advisory gate as the gateway's.
+
+### Upgrade notes (behavior changes)
+
+- An MCP `MessageList` call that does not set `inlineMedia` returns each media message with an `{ omitted, sizeBytes }` marker in place of its payload, where it returned the base64 inline; pass `inlineMedia: true` to get the bytes. `GET /api/sessions/{sessionId}/messages` still inlines by default.
+- A source install that runs the Chrome Puppeteer downloads (no `PUPPETEER_EXECUTABLE_PATH`) moves from Chrome 156 to 157 with Puppeteer 25.17.0, and the amd64 image moves from Chrome for Testing 157 to 158, so a rollback to 0.30.3 or earlier crosses a browser major and deletes the stored whatsapp-web.js logins unless `sessions/` is restored from a backup taken before the first start on this release (see `docs/11-operational-runbooks.md`); the arm64 image runs the chromium Debian ships when it is built, whose major can differ between releases; Baileys sessions are unaffected.
+- whatsapp-web.js 1.34.8 ends its wait for the page's connection to WhatsApp to open after `WWEBJS_AUTH_TIMEOUT_MS` (30000 ms unless set), where 1.34.7 waited with no limit of its own; a start on a host where that connection takes longer now fails, and a session that ends `failed` is not started again at boot by `AUTO_START_SESSIONS`. Raise `WWEBJS_AUTH_TIMEOUT_MS` there and start the session (see `docs/12-troubleshooting-faq.md`).
+- A whatsapp-web.js unblock (`DELETE /api/sessions/{sessionId}/contacts/{contactId}/block`) now unblocks only the entry under the number's privacy id; 0.26.0 to 0.30.3 also unblocked an entry the same person held under a second id, such as a phone-keyed block from before the LID migration. A contact that stays blocked after an unblock needs that entry unblocked on the phone.
+- `scripts/restore.sh` exits `1` before it writes anything when the archive holds the SQLite data store and `DATABASE_TYPE` is `postgres`; 0.30.3 exited `0` after writing a file the app never reads (see `docs/14-migration-guide.md`).
+- With `STORE_EPHEMERAL_MESSAGES=false`, Baileys no longer keeps incoming disappearing messages, so a reply, forward, reaction, star, pin, unpin, delete by id, button click or quote of one, a group read receipt that names one, and an encrypted edit, reaction or vote aimed at it, no longer work, an RSVP to an event posted there is not reported, and the chat list carries no `lastMessage` text for one. Rows stored before the upgrade stay until the store's count cap evicts them.
+- The SSRF guard refuses the documentation and benchmarking blocks (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`, `2001:db8::/32`, `3fff::/20`, `2001:2::/48`, also in their 6to4, NAT64 and IPv4-mapped spellings) and the 6a44 relay anycast address `192.88.99.2`, as it already refused `198.18.0.0/15`; a webhook, media or plugin url that points into one is refused, and a receiver on such an address needs `SSRF_ALLOWED_HOSTS`.
+- With the queue on, an ingress event row stays `pending`, with its payload, until the worker settles it, where it was marked `dispatched` with its payload cleared as soon as its job was queued; while Redis cannot be asked, the reconciler replays nothing inline, where it used to; with the queue off, a pending ingress row, like a stranded webhook outbox row, is replayed inline whatever Redis still holds, so a job left in the ingress or webhook queue runs again when the queue is turned back on: let both queues drain before turning it off (see `docs/25-integration-fabric.md`).
+- In a plugin config list with a secret column, a save of the same length in which a row matched by its other fields, whatever its own secret, changes position, such as removing a row ahead of a kept one and adding another, or reordering rows, saves a row renamed in place, with its mask untouched, without its secret; enter that secret again (see `docs/19-plugin-architecture.md`).
+- An installed plugin whose manifest declares `ingress` that is not a list, an hmac-sha256 `contentTemplate` that is not a string, or a `header`, `timestampHeader` (hmac-sha256 and shared-secret routes), `dedupHeader` or `conversationId.header` that is not a string no longer loads at boot (status `error`, and the log names the route and the field), where 0.30.3 loaded it and failed that route on every delivery; correct the field and update the plugin.
+- A `ctx.storage` key that holds a lone UTF-16 surrogate is refused: `set` and `delete` reject it as an unsafe key and `get` answers `null`; a record an earlier version wrote under one stays reachable through the key spelled with `U+FFFD`.
+- A process that reads the local media directory or the storage export archives as a user other than the one the gateway runs as, such as a static file server or a backup job under another uid, loses access: the media root becomes `0700` at the next boot, whatever `STORAGE_TYPE` is, `data/exports` becomes `0700`, and new files are `0600`. Files written earlier keep their mode but sit under the `0700` root. A media directory the gateway does not own keeps its mode and a warning is logged at boot. Run such a reader as the gateway's user (the image runs as `openwa`). With `STORAGE_TYPE=s3` the directory matters only while it still holds files: those stored before the move to s3 and the fallback written while the bucket was unreachable.
+- Baileys lists `name` as "" for a chat held under a privacy id that has no saved, verified or push name, with its `phone` when the session maps the id, where 0.30.3 listed the id's own digits: title such a chat by `phone`, else by `id`. This reaches `GET /api/sessions/{sessionId}/chats`, the MCP `SessionGetChats` tool and a plugin's `getChats`. Every Baileys chat `name` is also trimmed, and a blank name of any other chat lists the contact's name or the id's digits, where 0.30.3 listed it as it came.
+- In a plugin config list with a secret column, a row that differs from another only by its secret, and was edited or removed in a save of the same length in which a row moved, is saved without its secret; enter that secret again (see `docs/19-plugin-architecture.md`).
+- The `409` a whatsapp-web.js session answers while WhatsApp Web reloads its page has a new message ("Retry every few seconds: this can last a few minutes.") and carries `code` `ENGINE_PAGE_RELOADING` and `retryAfterSeconds`. A client that matched the old text, "Retry in a few seconds.", must match the `code`.
+
+## [0.30.3] - 2026-11-16
+
+### Added
+
+- Session config key `linkPreview`: the default for a `send-text` or `send-template` that sets neither `linkPreview` nor `customLinkPreview`; a value in the request wins (#2080). Thanks @arraisfilho.
+- List the `linkPreview` session config key in the JavaScript, Python, Go and Java SDK types.
+- whatsapp-web.js: log the raw type of a message kept as an empty `unknown` (`wwebjs_keep_unmapped`, at `LOG_LEVEL=debug`), so a kind the gateway does not map can be named.
+- Log how many linked sessions stay disconnected because `AUTO_START_SESSIONS` is off, and how to start them: at boot, and when a session a vanished node left behind is marked disconnected (`action=auto_start_disabled`) (#2082). Thanks @arraisfilho.
+
+### Fixed
+
+- A `message:sending` plugin that rewrites a `send-text` to carry both `linkPreview: false` and `customLinkPreview` now gets the `400` the same request gets directly; Baileys sent it with the preview.
+- whatsapp-web.js: the header of an album no longer arrives as an empty `unknown` message, live, in the chat history or as a chat's last message; its photos and videos arrive as their own messages, as on Baileys (#2076).
+- whatsapp-web.js: the chat history (REST, MCP and plugin reads) returns a message deleted for everyone under the id of its stored row when its delete notice names the chat, or in a group the author, in the other id form (phone number or lid) and the gateway knows the two to be one person (#2076).
+- Dashboard: a message deleted for everyone is shown once when its history entry and its stored row name the chat or the author in different id forms, phone number and lid (#2076).
+- `PATCH /sessions/{sessionId}/config` no longer writes the characters of a string or the items of an array back as keys when the stored config is JSON but not an object, as a restored backup can hold.
+
+## [0.30.2] - 2026-11-15
+
+### Added
+
+- Report poll votes as `poll.vote` on Baileys, as whatsapp-web.js already does. A vote is read while the poll's creation message is still in the session's message store (`BAILEYS_MESSAGE_STORE_LIMIT`); earlier votes are not backfilled (#2063). Thanks @Shreyas1702003 for the report.
+
+### Fixed
+
+- whatsapp-web.js: an entry WhatsApp Web keeps in a chat that nobody sent (a group or security notice, or a kind the library does not list that carries neither text nor media) is no longer stored or announced as an `unknown` message, returned by the chat history, seeded as an empty status or reported as a chat's last message (#2076). Thanks @OneArmArmy for the report.
+- whatsapp-web.js: the chat history returns a message deleted for everyone under the id the message had, where it returned the id of the delete notice, so it no longer shows beside its stored copy (#2076).
+- whatsapp-web.js: `GET /sessions/{sessionId}/channels/{channelId}/messages` no longer returns a deleted channel update as an entry with an empty `body` (#2077). Thanks @OneArmArmy for the report.
+- Dashboard: a message deleted for everyone is shown once in the chat window of a whatsapp-web.js session, where the stored row and WhatsApp Web's own placeholder for it were both drawn (#2076).
+- Dashboard: an entry with nothing to show no longer draws an empty bubble: an `unknown` message with no text, media or quote in the chat window, or a channel update with neither text nor media in the Channels tab (#2076, #2077).
+- Dashboard: a message known only from WhatsApp Web's history no longer shows read ticks, since the history carries no delivery status.
+- `ctx.mappings.get` and `ctx.mappings.getByProvider` report the handover a plugin instance holds for a chat across its `@lid` and phone rows (`human`, else `closed`, else `bot`), so a plugin reading one row no longer misses a takeover recorded under the other.
+- Store the contact statuses WhatsApp delivers to some Baileys accounts as a top-level `<status>` stanza, which 0.30.1 acknowledged and dropped: `scripts/patch-baileys-status-ack.js` now decodes a stanza shaped as the status message it replaces, so it reaches the status list and the `status.received` webhook. A status that fails to decrypt is dropped, not retried (#2064). Thanks @damar-glh for the report.
+- A Baileys message or status that decrypts only in part and is left with no content is no longer stored or announced as an empty `unknown` message, so a redelivery that carries the content is not skipped as a duplicate.
+- A status the account posted is no longer listed among contact statuses on Baileys when WhatsApp names its poster by the account's lid.
+- Cap `poll.vote` at 32 `selectedOptions` of 1024 characters each and `pollName` at 1024 characters on both engines, as an inbound poll already is.
+- Read a contact's encrypted edit or reaction on Baileys when its key names one party by lid and the other by phone number without the alternate id, using the pairing the session already holds.
+
+## [0.30.1] - 2026-11-14
+
+### Added
+
+- Log when an unlink clears the stored messages and chat states of a Baileys session, where only a failed clear was logged, and document that a reply, forward or reaction to a message from before the unlink answers `404` from then on (#2061). Thanks @rivenash for the report.
+
+### Changed
+
+- The amd64 image's Chrome for Testing 157.0.8103.50 to 157.0.8103.78, the current Stable; the arm64 image keeps the chromium package Debian ships.
+
+### Fixed
+
+- Acknowledge the top-level `<status>` stanza that WhatsApp now sends some Baileys accounts in place of a status message, so the server stops closing the stream about 50 minutes later with `Stream Errored (ack)`: a new install-time patch, `scripts/patch-baileys-status-ack.js`, acknowledges and drops it, and a status delivered this way still does not reach the status store (#2064). Thanks @damar-glh for the report.
+
+## [0.30.0] - 2026-11-10
+
+### Added
+
+- Say how far a Baileys connection had got when it closed: the `baileys_connection_dropped` log line carries `stage` and `aliveMs`, and `lastError` of a reconnect-looping session ends with a sentence naming the stage.
+- Warn once per connection when WhatsApp asks for a passkey to finish a Baileys link (`action=baileys_passkey_required`); the link stalled with no word of why (#560).
+- Report a passkey request on a Baileys link as a `passkey_required` restriction: it reaches `GET /api/sessions/{sessionId}`, the `session.restriction` webhook and the dashboard with no status change, and is lifted when a link reaches `ready`.
+- List the `passkey_required` restriction kind in the JavaScript, Python, Go and Java SDK types.
+- Accept `inlineMedia` on the MCP `MessageList` tool, so an agent can list messages without the base64 of their media, as `inlineMedia=false` does on `GET /api/sessions/{sessionId}/messages`; unset keeps the media inline.
+- Accept an `idempotencyKey` on the eleven MCP send tools, as `Idempotency-Key` works on the REST send routes: a retry with the same key and arguments returns the first result instead of sending again.
+- Accept the REST message-list filters `after`, `direction`, `type`, `since`, `until`, `orderBy` and `messageId` on the MCP `MessageList` tool, and `type` on `MessageSearch`.
+
+### Changed
+
+- Log the restart WhatsApp asks for right after it accepts a Baileys link (close `515`) as `baileys_link_restart`, where it was logged as a dropped connection.
+- The MCP `SessionGetPresence` tool answers `observedAt` as an ISO date-time, as `GET /api/sessions/{sessionId}/presence/{chatId}` does, where it answered unix milliseconds.
+- Refuse an MCP tool argument the tool does not name, an unknown key inside `customLinkPreview` included, with `Unrecognized key: "x"`, where it was dropped and the call ran without it; the published input schemas now say `additionalProperties: false`.
+- Carry the `code` of an HTTP error, such as `IDEMPOTENCY_KEY_IN_PROGRESS`, in an MCP tool error, which returned only its name and message.
+- Show a session restriction on the dashboard card of a session that is waiting for a scan or a pairing code, where the pairing placeholder showed none.
+- The amd64 image's Chrome for Testing 157.0.8103.38 to 157.0.8103.50, picking up the browser security fixes released since; the arm64 image keeps the chromium package Debian ships.
+- Refuse an MCP tool call whose arguments hold more than 10,000 array items and object keys before validating them, where a map of tens of thousands of entries with one wrong value was answered with an issue per entry, megabytes of text.
+- Refuse a `from` filter of more than 255 characters on the MCP `MessageList` and `MessageSearch` tools, as `chatId` already is.
+
+### Fixed
+
+- Stop an abandoned or cut-off Baileys inbound media download from crashing the gateway with `TypeError: terminated`, by tying the response body to its decrypting stream in a new install-time patch (#2034). Thanks @voidm4p.
+- Cut the text of an MCP tool error and its log line at 4096 characters, so a long id a caller sent (a group id, a webhook id, a phone number) no longer comes back whole.
+- Accept `linkPreview` on the MCP `MessageSendTemplate` tool, as send-template does over REST, and say in both text tools that Baileys attaches a preview only for `true`.
+- Answer 404 for an MCP `GroupFindAll` call on an unknown session, as `GET /api/sessions/{sessionId}/groups` does, where it answered 400 `Session is not started`.
+- Return an MCP tool result of up to 32 KiB as text, where anything over 4 KiB was offloaded to a base64 resource that Claude Code saves to a local file and shows the model only as a path.
+
+### Documentation
+
+- Add a troubleshooting entry for a Baileys link that is accepted and never becomes `ready`: what a first login does, and how to tell which step fails.
+- State in `CONTRIBUTING.md` and `docs/08-development-guidelines.md` that the dashboard unit tests need Node.js 22.22.2+ on 22, 24.15+ on 24 or 26+ (jsdom), above the Node.js 22.19 floor of the gateway.
+- Document in `docs/24-mcp-integration.md` how an MCP result over the inline limit and a long tool error are shaped and that tool calls are not forwarded between nodes.
+- Say in the README and `.env.example` that `MCP_READONLY` mounts only the read tools unless set to `false`.
+- Name the fields of a `GroupFindAll` entry in the MCP tool description.
+- Correct `docs/24-mcp-integration.md`: with MCP disabled only the MCP module and SDK are skipped, the tool registry is still built.
+- Correct the MCP result limit (32 KiB) and the argument rule in `docs/06-api-specification.md`, and list the changes to MCP answers in the upgrade hazards of `docs/14-migration-guide.md`.
+
+### Dependencies
+
+- Update `undici` to 8.12.4, which fixes six advisories in its cache and redirect interceptors and in `fetch` integrity checks; the gateway uses none of those features.
+- Update `@aws-sdk/client-s3` to 3.1163.0, `bullmq` to 6.7.1, `@bull-board/api`, `@bull-board/express` and `@bull-board/nestjs` to 9.11.0 and `@nestjs/swagger` to 11.4.8 in the gateway.
+- Update `@tanstack/react-query` to 5.107.1, `i18next` to 26.7.2, `i18next-browser-languagedetector` to 8.3.0, `lucide-react` to 1.70.0, `react-i18next` to 17.1.13 and `yet-another-react-lightbox` to 3.33.0 in the dashboard bundle.
+- Update `jsdom` to 31.0.0 in the dashboard tests; the restart progress test compares the bar width numerically, since jsdom now rounds style numbers to six digits.
+- Update `eslint` to 10.14.0 and `globals` to 17.14.0 in the gateway and the dashboard, `vite` to 8.3.6 and `@vitejs/plugin-react` to 6.2.1 in the dashboard and `vitest` to 5.1.0 in the JavaScript SDK; these are build, lint and test tooling only.
+
+### Upgrade notes (behavior changes)
+
+- An MCP tool call that carries an argument the tool does not declare, an unknown key inside `customLinkPreview` included, is refused with `Unrecognized key: "x"`, and the published input schemas say `additionalProperties: false`; before, the argument was dropped and the call ran without it, so a misspelled `quotedMessageId` sent the message unquoted.
+- MCP arguments that were dropped before now take effect: `idempotencyKey` on the eleven send tools (a key reused for a different send answers `IDEMPOTENCY_KEY_REUSED`, and a retry after a failure that may have sent answers `IDEMPOTENCY_OUTCOME_UNKNOWN`), `linkPreview` on `MessageSendTemplate`, the filters `after`, `direction`, `type`, `since`, `until`, `orderBy` and `messageId` on `MessageList`, and `type` on `MessageSearch`. Send a fresh key for each intended send and drop a filter the caller did not mean to apply.
+- An MCP call whose arguments hold more than 10,000 array items and object keys, or a `from` filter of more than 255 characters on `MessageList` or `MessageSearch`, is refused; before, neither had a limit.
+- The MCP `SessionGetPresence` tool answers `observedAt` as an ISO date-time, as `GET /api/sessions/{sessionId}/presence/{chatId}` does, where it answered unix milliseconds.
+- The MCP `GroupFindAll` tool answers `NotFoundException` for an unknown session, as `GET /api/sessions/{sessionId}/groups` does, where it answered `BadRequestException` (`Session is not started`); a session that exists and is not started still answers that.
+- An MCP tool result of up to 32 KiB arrives as one `text` block, where anything over 4 KiB was an embedded base64 `resource`; a larger result is still offloaded. A tool error carries the `code` of an HTTP error, and its text is cut at 4096 characters.
+- A new restriction kind, `passkey_required`, reaches `GET /api/sessions/{sessionId}`, the `session.restriction` webhook and socket event, the dashboard, the `openwa_sessions_restricted` gauge and an audit row when WhatsApp asks a Baileys link for a passkey, where nothing was reported. The status does not change and a link that reaches `ready` lifts it; a stop, start or logout does not, so delete the session or restart the gateway to drop it. A client with a closed list of kinds must accept the new value.
+- The close WhatsApp asks for right after it accepts a Baileys link (code `515`) is logged as `baileys_link_restart`, not `baileys_connection_dropped`; that line gains `stage` and `aliveMs`, the `reconnect_loop` warning gains `stage` and `statusCode`, and the `lastError` of a reconnect-looping session ends with a sentence on where the last connection closed. A filter or alert on `action=baileys_connection_dropped` no longer matches the restart, and a consumer should match the start of `lastError`.
 
 ## [0.29.1] - 2026-11-07
 

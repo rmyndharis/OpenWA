@@ -19,10 +19,20 @@ public final class ClientConfig {
         if (url == null || url.isEmpty()) {
             throw new IllegalArgumentException("OpenWAClient: baseUrl is required");
         }
+        URI uri;
         try {
-            new URI(url);
+            uri = new URI(url);
         } catch (URISyntaxException e) {
-            throw new IllegalArgumentException("OpenWAClient: baseUrl is not a valid URL: " + url);
+            throw new IllegalArgumentException(
+                "OpenWAClient: baseUrl must be an absolute URL with a host, such as https://gateway.example "
+                    + "(the value is not repeated here because it may hold credentials)");
+        }
+        String scheme = uri.getScheme();
+        String host = uri.getHost();
+        if (scheme == null || scheme.isEmpty() || host == null || host.isEmpty()) {
+            throw new IllegalArgumentException(
+                "OpenWAClient: baseUrl must be an absolute URL with a host, such as https://gateway.example "
+                    + "(the value is not repeated here because it may hold credentials)");
         }
         String key = b.apiKey == null ? null : b.apiKey.strip();
         if (key == null || key.isEmpty()) {

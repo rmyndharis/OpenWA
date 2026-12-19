@@ -310,7 +310,7 @@ export class InfraConfigDatabaseDto {
   @ApiProperty({ example: 'public' })
   schema!: string;
 
-  @ApiProperty({ example: 10 })
+  @ApiProperty({ type: 'integer', example: 10 })
   poolSize!: number;
 
   @ApiProperty({ example: false })
@@ -480,6 +480,7 @@ export class MigrationTablesDto {
   @ApiProperty({ type: [Object] }) webhooks!: object[];
   @ApiProperty({ type: [Object] }) messages!: object[];
   @ApiProperty({ type: [Object] }) messageBatches!: object[];
+  @ApiProperty({ type: [Object] }) messageBatchResults!: object[];
   @ApiProperty({ type: [Object] }) templates!: object[];
   @ApiProperty({ type: [Object] }) baileysStoredMessages!: object[];
   @ApiProperty({ type: [Object] }) lidMappings!: object[];
@@ -492,6 +493,7 @@ export class MigrationTablesDto {
   @ApiProperty({ type: [Object] }) integrationDeliveryFailures!: object[];
   @ApiProperty({ type: [Object] }) statusUpdates!: object[];
   @ApiProperty({ type: [Object] }) automationRules!: object[];
+  @ApiProperty({ type: [Object] }) pacingChatSpellings!: object[];
 }
 
 /** Row count per table, with the same keys as {@link MigrationTablesDto}. */
@@ -500,6 +502,7 @@ export class TableCountsDto {
   @ApiProperty({ example: 1 }) webhooks!: number;
   @ApiProperty({ example: 1024 }) messages!: number;
   @ApiProperty({ example: 0 }) messageBatches!: number;
+  @ApiProperty({ example: 0 }) messageBatchResults!: number;
   @ApiProperty({ example: 3 }) templates!: number;
   @ApiProperty({ example: 512 }) baileysStoredMessages!: number;
   @ApiProperty({ example: 64 }) lidMappings!: number;
@@ -512,6 +515,7 @@ export class TableCountsDto {
   @ApiProperty({ example: 0 }) integrationDeliveryFailures!: number;
   @ApiProperty({ example: 5 }) statusUpdates!: number;
   @ApiProperty({ example: 2 }) automationRules!: number;
+  @ApiProperty({ example: 3 }) pacingChatSpellings!: number;
 }
 
 export class OmittedInlineMediaDto {

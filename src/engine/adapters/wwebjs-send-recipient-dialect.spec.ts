@@ -37,7 +37,7 @@ describe('a whatsapp-web.js send to another spelling of a phone id', () => {
       await expect(ready({ sendMessage, getNumberId }).sendTextMessage(chatId, 'hi')).resolves.toMatchObject({
         id: SENT.id._serialized,
       });
-      expect(getNumberId).toHaveBeenCalledWith(PHONE);
+      expect(getNumberId).toHaveBeenCalledWith('628111222333');
       expect(sendMessage.mock.calls.map(call => call[0])).toEqual([LID]);
     },
   );

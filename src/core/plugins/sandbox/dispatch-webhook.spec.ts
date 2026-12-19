@@ -102,6 +102,119 @@ describe('PluginWorkerHost.dispatchWebhook', () => {
 
     await expect(promise).resolves.toMatchObject({ ok: false, status: 500, error: 'boom' });
   });
+
+  it('ignores webhook-result fields of the wrong shape instead of failing the delivery', async () => {
+    const channel = fakeChannel();
+    const host = new PluginWorkerHost(channel as never);
+
+    let dag: unknown = { a: 'x' };
+    for (let i = 0; i < 30; i++) dag = { a: dag, b: dag };
+
+    const cases: Array<{
+      label: string;
+      payload: Record<string, unknown>;
+      expected: { ok: boolean; status: number; headers?: Record<string, string>; body?: string; error?: string };
+      maxMs?: number;
+    }> = [
+      {
+        label: 'symbol status',
+        payload: { status: Symbol('bad') },
+        expected: { ok: true, status: 200, headers: undefined, body: undefined, error: undefined },
+      },
+      {
+        label: 'out-of-range status 99',
+        payload: { status: 99 },
+        expected: { ok: true, status: 200, headers: undefined, body: undefined, error: undefined },
+      },
+      {
+        label: 'out-of-range status 600',
+        payload: { status: 600 },
+        expected: { ok: true, status: 200, headers: undefined, body: undefined, error: undefined },
+      },
+      {
+        label: 'non-integer status 204.5',
+        payload: { status: 204.5 },
+        expected: { ok: true, status: 200, headers: undefined, body: undefined, error: undefined },
+      },
+      {
+        label: 'string status',
+        payload: { status: '200' },
+        expected: { ok: true, status: 200, headers: undefined, body: undefined, error: undefined },
+      },
+      {
+        label: 'array headers',
+        payload: { status: 200, headers: ['not-an-object'] },
+        expected: { ok: true, status: 200, headers: undefined, body: undefined, error: undefined },
+      },
+      {
+        label: 'non-string header value',
+        payload: { status: 200, headers: { 'x-bad': 123 } },
+        expected: { ok: true, status: 200, headers: undefined, body: undefined, error: undefined },
+      },
+      {
+        label: 'header DAG bounded walk',
+        payload: { status: 200, headers: dag },
+        expected: { ok: true, status: 200, headers: undefined, body: undefined, error: undefined },
+        maxMs: 1000,
+      },
+      {
+        label: 'object body',
+        payload: { status: 200, body: { not: 'a-string' } },
+        expected: { ok: true, status: 200, headers: undefined, body: undefined, error: undefined },
+      },
+      {
+        label: 'oversized 5 MiB body',
+        payload: { status: 200, body: 'x'.repeat(5 * 1024 * 1024) },
+        expected: { ok: true, status: 200, headers: undefined, body: undefined, error: undefined },
+      },
+      {
+        label: 'keeps valid headers and body when status is off-shape',
+        payload: { status: 99, headers: { 'x-trace': 'abc' }, body: 'kept' },
+        expected: { ok: true, status: 200, headers: { 'x-trace': 'abc' }, body: 'kept', error: undefined },
+      },
+      {
+        label: 'keeps valid status and body when headers are off-shape',
+        payload: { status: 201, headers: { 'x-bad': 123 }, body: 'kept' },
+        expected: { ok: true, status: 201, headers: undefined, body: 'kept', error: undefined },
+      },
+      {
+        label: 'keeps valid status and headers when body is off-shape',
+        payload: { status: 201, headers: { 'x-trace': 'abc' }, body: { not: 'a-string' } },
+        expected: { ok: true, status: 201, headers: { 'x-trace': 'abc' }, body: undefined, error: undefined },
+      },
+    ];
+
+    for (const testCase of cases) {
+      const promise = host.dispatchWebhook(webhookOptions());
+      const sent = channel.posted[channel.posted.length - 1] as { id: number };
+      const started = performance.now();
+      channel.emitMessage({ kind: 'webhook-result', id: sent.id, ...testCase.payload });
+      const res = await promise;
+      const elapsedMs = performance.now() - started;
+      expect(res).toEqual(testCase.expected);
+      if (testCase.maxMs !== undefined) {
+        expect(elapsedMs).toBeLessThan(testCase.maxMs);
+      }
+    }
+
+    // Valid headers and body pass through cleanly.
+    const validPromise = host.dispatchWebhook(webhookOptions());
+    const validSent = channel.posted[channel.posted.length - 1] as { id: number };
+    channel.emitMessage({
+      kind: 'webhook-result',
+      id: validSent.id,
+      status: 201,
+      headers: { 'x-trace': 'abc' },
+      body: 'created',
+    });
+    await expect(validPromise).resolves.toEqual({
+      ok: true,
+      status: 201,
+      headers: { 'x-trace': 'abc' },
+      body: 'created',
+      error: undefined,
+    });
+  });
 });
 
 describe('WebhookRegistry config scoping', () => {

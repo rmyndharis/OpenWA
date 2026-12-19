@@ -4,10 +4,13 @@ import { PluginLoaderService } from '../../core/plugins/plugin-loader.service';
 import { AutomationRule } from '../automation/entities/automation-rule.entity';
 import { InfraDataController } from '../infra/infra-data.controller';
 import { InfraDataService } from '../infra/infra-data.service';
+import { readExport } from '../../../test/helpers/read-export';
 import { BaileysStoredMessage } from '../../engine/adapters/baileys-stored-message.entity';
 import { ChatState } from '../../engine/adapters/baileys-chat-state.entity';
 import { LidMapping } from '../../engine/identity/lid-mapping.entity';
 import { MessageBatch } from '../message/entities/message-batch.entity';
+import { MessageBatchResult } from '../message/entities/message-batch-result.entity';
+import { PacingChatSpelling } from '../message/entities/pacing-chat-spelling.entity';
 import { Message } from '../message/entities/message.entity';
 import { Session, SessionStatus } from '../session/entities/session.entity';
 import { StatusUpdate } from '../status-store/entities/status-update.entity';
@@ -36,6 +39,7 @@ describe('Post-import scope-binding resync retracts secrets of retired or rolled
     Webhook,
     Message,
     MessageBatch,
+    MessageBatchResult,
     Template,
     BaileysStoredMessage,
     LidMapping,
@@ -48,6 +52,7 @@ describe('Post-import scope-binding resync retracts secrets of retired or rolled
     IntegrationDeliveryFailure,
     StatusUpdate,
     AutomationRule,
+    PacingChatSpelling,
   ];
 
   function buildStatefulLoader(
@@ -66,6 +71,7 @@ describe('Post-import scope-binding resync retracts secrets of retired or rolled
     });
     const loader = {
       getPlugin: jest.fn((id: string) => (id === 'chatwoot' ? plugin : undefined)),
+      getAllPlugins: jest.fn(() => [plugin]),
       setPluginSessionConfig: jest.fn((_id: string, scope: string, cfg: Record<string, unknown>) => {
         plugin.sessionConfig = { ...plugin.sessionConfig, [scope]: cfg };
       }),
@@ -105,7 +111,7 @@ describe('Post-import scope-binding resync retracts secrets of retired or rolled
       );
 
       const cfg = { get: (key: string, def?: unknown) => (key === 'dataDatabase.type' ? 'sqlite' : def) };
-      const dump = await new InfraDataController(new InfraDataService(cfg as never, ds)).exportData();
+      const dump = await new InfraDataController(new InfraDataService(cfg as never, ds)).exportData().then(readExport);
       // Restore an archive from before the wildcard instance existed.
       const tables = {
         ...dump.tables,
@@ -116,13 +122,16 @@ describe('Post-import scope-binding resync retracts secrets of retired or rolled
         apiToken: 'tok-dropped-wildcard',
         baseUrl: 'https://crm.example',
       });
+      const instanceService = new PluginInstanceService(instances);
       const scopeBinding = new ScopeBindingService(
-        new PluginInstanceService(instances),
+        instanceService,
         loader as unknown as PluginLoaderService,
         { logInfo: jest.fn(), logWarn: jest.fn() } as unknown as AuditService,
         sessions,
       );
-      const moduleRef = { get: jest.fn(() => scopeBinding) };
+      const moduleRef = {
+        get: jest.fn((token: unknown) => (token === PluginInstanceService ? instanceService : scopeBinding)),
+      };
       const service = new InfraDataService(
         cfg as never,
         ds,
@@ -161,6 +170,7 @@ describe('Post-import scope-binding resync retracts secrets of retired or rolled
     ];
     const svc = new ScopeBindingService(
       {
+        releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
         listAll: jest.fn().mockResolvedValue(restored),
         list: jest.fn().mockResolvedValue(restored),
       } as unknown as PluginInstanceService,
@@ -197,6 +207,7 @@ describe('Post-import scope-binding resync retracts secrets of retired or rolled
     ];
     const svc = new ScopeBindingService(
       {
+        releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
         listAll: jest.fn().mockResolvedValue(restored),
         list: jest.fn().mockResolvedValue(restored),
       } as unknown as PluginInstanceService,
@@ -236,6 +247,7 @@ describe('Post-import scope-binding resync retracts secrets of retired or rolled
     ];
     const svc = new ScopeBindingService(
       {
+        releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
         listAll: jest.fn().mockResolvedValue(restored),
         list: jest.fn().mockResolvedValue(restored),
       } as unknown as PluginInstanceService,
@@ -265,13 +277,14 @@ describe('Post-import scope-binding resync retracts secrets of retired or rolled
     expect(plugin.config.baseUrl).toBe('https://a.example');
   });
 
-  it('control: preserves an operator base secret that differs from the retired wildcard instance', async () => {
+  it('control: preserves operator base keys that differ from the retired wildcard instance while retracting projected ones', async () => {
     const { plugin, loader, updatePluginConfig } = buildStatefulLoader({
       apiToken: 'tok-operator-override',
-      baseUrl: 'https://crm.example',
+      baseUrl: 'https://operator.example',
     });
     const svc = new ScopeBindingService(
       {
+        releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
         listAll: jest.fn().mockResolvedValue([]),
         list: jest.fn().mockResolvedValue([]),
       } as unknown as PluginInstanceService,
@@ -291,7 +304,35 @@ describe('Post-import scope-binding resync retracts secrets of retired or rolled
     ]);
 
     expect(plugin.config.apiToken).toBe('tok-operator-override');
+    expect(plugin.config.baseUrl).toBe('https://operator.example');
     expect(updatePluginConfig).not.toHaveBeenCalled();
+
+    // When a non-secret key in base config still matches what the dropped wildcard projected, it is retracted to null.
+    const mixed = buildStatefulLoader({
+      apiToken: 'tok-operator-override',
+      baseUrl: 'https://crm.example',
+    });
+    const mixedSvc = new ScopeBindingService(
+      {
+        releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
+        listAll: jest.fn().mockResolvedValue([]),
+        list: jest.fn().mockResolvedValue([]),
+      } as unknown as PluginInstanceService,
+      mixed.loader as unknown as PluginLoaderService,
+      { logInfo: jest.fn(), logWarn: jest.fn() } as unknown as AuditService,
+      { findOne: jest.fn().mockResolvedValue({ id: 'sess-1' }) } as unknown as Repository<Session>,
+    );
+    await mixedSvc.resyncAfterImport([
+      {
+        pluginId: 'chatwoot',
+        instanceId: 'wild',
+        sessionScope: null,
+        enabled: true,
+        config: { apiToken: 'tok-wildcard', baseUrl: 'https://crm.example' },
+      },
+    ]);
+    expect(mixed.plugin.config.apiToken).toBe('tok-operator-override');
+    expect(mixed.plugin.config.baseUrl).toBeNull();
   });
 
   it('control: clears the sessionConfig slice when import-data drops an enabled concrete-scoped instance', async () => {
@@ -302,6 +343,7 @@ describe('Post-import scope-binding resync retracts secrets of retired or rolled
     );
     const svc = new ScopeBindingService(
       {
+        releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
         listAll: jest.fn().mockResolvedValue([]),
         list: jest.fn().mockResolvedValue([]),
       } as unknown as PluginInstanceService,

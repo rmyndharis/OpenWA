@@ -340,15 +340,512 @@ const check = (id, ok, detail) => results.push({ id, ok, detail });
   let detail;
   let ok = false;
   try {
-    const probe = mapAt(byKind(render('--set', 'startupProbe=null'), 'StatefulSet')[0] ?? '', ['startupProbe']);
-    ok = probe?.periodSeconds === '5' && probe?.failureThreshold === '60';
+    const sts = byKind(render('--set', 'startupProbe=null', '--set', 'secretChecksumAnnotation=null'), 'StatefulSet')[0] ?? '';
+    const probe = mapAt(sts, ['startupProbe']);
+    const annotations = mapAt(sts, ['template', 'metadata', 'annotations']) ?? {};
+    ok =
+      probe?.periodSeconds === '5' &&
+      probe?.failureThreshold === '60' &&
+      Boolean(annotations['checksum/secret']);
     detail = ok
-      ? 'values without the startupProbe block render with the 5 s period and 60 failures'
-      : `values without startupProbe rendered periodSeconds ${probe?.periodSeconds}, failureThreshold ${probe?.failureThreshold}`;
+      ? 'values without startupProbe or secretChecksumAnnotation render with the 5 s / 60 probe defaults and keep checksum/secret'
+      : `values without new keys rendered periodSeconds ${probe?.periodSeconds}, failureThreshold ${probe?.failureThreshold}, checksum/secret=${annotations['checksum/secret'] ?? '(absent)'}`;
   } catch (error) {
-    detail = `the chart does not render with values that predate startupProbe: ${String(error.stderr ?? error.message).split('\n')[0]}`;
+    detail = `the chart does not render with values that predate new keys: ${String(error.stderr ?? error.message).split('\n')[0]}`;
   }
   check('renders-with-previous-release-values', ok, detail);
+}
+
+// Operators can opt out of publishing the sha256 of the rendered Secret in pod annotations
+// (secretChecksumAnnotation: false), and setting existingSecret omits the empty-template hash as well.
+{
+  const annotationsOf = (...args) =>
+    mapAt(byKind(render(...args), 'StatefulSet')[0] ?? '', ['template', 'metadata', 'annotations']) ?? {};
+  const def = annotationsOf();
+  const optOut = annotationsOf('--set', 'secretChecksumAnnotation=false');
+  const ext = annotationsOf('--set', 'existingSecret=ext');
+  const optOutStable =
+    podTemplate(render('--set', 'secretChecksumAnnotation=false', '--set', 'secretEnv.API_KEY=aaa')) ===
+    podTemplate(render('--set', 'secretChecksumAnnotation=false', '--set', 'secretEnv.API_KEY=bbb'));
+  const problems = [
+    !def['checksum/secret'] && 'default render omitted checksum/secret',
+    'checksum/secret' in optOut && 'secretChecksumAnnotation=false still rendered checksum/secret',
+    !optOut['checksum/config'] && 'secretChecksumAnnotation=false dropped checksum/config',
+    !optOutStable && 'secretChecksumAnnotation=false still perturbed pod template on secretEnv change',
+    'checksum/secret' in ext && 'existingSecret=ext still rendered checksum/secret',
+    !ext['checksum/config'] && 'existingSecret=ext dropped checksum/config',
+  ].filter(Boolean);
+  check(
+    'secret-checksum-annotation-toggle',
+    problems.length === 0,
+    problems.length
+      ? problems.join('; ')
+      : 'default renders checksum/secret; secretChecksumAnnotation=false and existingSecret omit it while keeping checksum/config',
+  );
+}
+
+// Multi-replica HA requires shared PostgreSQL (data + main), Redis, and SESSION_PROXY_SECRET.
+// Missing any prerequisite must fail template rendering cleanly; PORT remains forbidden.
+for (const [label, args] of [
+  ['replicaCount=2 default SQLite', ['--set', 'replicaCount=2']],
+  [
+    'replicaCount=2 missing MAIN_DATABASE_TYPE=postgres',
+    [
+      '--set',
+      'replicaCount=2',
+      '--set',
+      'env.DATABASE_TYPE=postgres',
+      '--set',
+      'env.REDIS_ENABLED=true',
+      '--set',
+      'secretEnv.SESSION_PROXY_SECRET=test-proxy-secret',
+    ],
+  ],
+  [
+    'replicaCount=2 missing REDIS_ENABLED=true',
+    [
+      '--set',
+      'replicaCount=2',
+      '--set',
+      'env.DATABASE_TYPE=postgres',
+      '--set',
+      'env.MAIN_DATABASE_TYPE=postgres',
+      '--set',
+      'secretEnv.SESSION_PROXY_SECRET=test-proxy-secret',
+    ],
+  ],
+  [
+    'replicaCount=2 missing SESSION_PROXY_SECRET',
+    [
+      '--set',
+      'replicaCount=2',
+      '--set',
+      'env.DATABASE_TYPE=postgres',
+      '--set',
+      'env.MAIN_DATABASE_TYPE=postgres',
+      '--set',
+      'env.REDIS_ENABLED=true',
+    ],
+  ],
+  ['env.PORT=3000', ['--set-string', 'env.PORT=3000']],
+  ['secretEnv.PORT=3000', ['--set-string', 'secretEnv.PORT=3000']],
+]) {
+  let failedCleanly = false;
+  let detail = '';
+  try {
+    render(...args);
+    detail = `${label} rendered without failing`;
+  } catch (error) {
+    failedCleanly = true;
+    detail = String(error.stderr ?? error.message).split('\n')[0];
+  }
+  check(`rejects-${label.replaceAll(/[= ]/g, '-').toLowerCase()}`, failedCleanly, detail);
+}
+
+// Multi-replica HA succeeds when PostgreSQL (data + main), Redis, and SESSION_PROXY_SECRET (or
+// existingSecret) are configured, and injects Downward-API POD_NAME/NODE_ID + headless NODE_URL.
+{
+  const haBaseArgs = [
+    '--set',
+    'replicaCount=2',
+    '--set',
+    'env.DATABASE_TYPE=postgres',
+    '--set',
+    'env.MAIN_DATABASE_TYPE=postgres',
+    '--set',
+    'env.REDIS_ENABLED=true',
+  ];
+  const haSecretOut = render(...haBaseArgs, '--set', 'secretEnv.SESSION_PROXY_SECRET=test-proxy-secret');
+  const haExistingOut = render(...haBaseArgs, '--set', 'existingSecret=my-ha-secret');
+  const sts = byKind(haSecretOut, 'StatefulSet')[0] ?? '';
+  const stsExisting = byKind(haExistingOut, 'StatefulSet')[0] ?? '';
+  const headless = byKind(haSecretOut, 'Service').find(doc => (nameOf(doc) ?? '').endsWith('-headless'));
+  const hasReplicas = /^\s*replicas:\s*2\b/m.test(sts) && /^\s*replicas:\s*2\b/m.test(stsExisting);
+  const hasDownwardPodName =
+    /-\s+name:\s*POD_NAME[\s\S]*?fieldPath:\s*metadata\.name/.test(sts) &&
+    /-\s+name:\s*POD_NAME[\s\S]*?fieldPath:\s*metadata\.name/.test(stsExisting);
+  const hasDownwardNodeId =
+    /-\s+name:\s*NODE_ID[\s\S]*?fieldPath:\s*metadata\.name/.test(sts) &&
+    /-\s+name:\s*NODE_ID[\s\S]*?fieldPath:\s*metadata\.name/.test(stsExisting);
+  const hasHeadlessNodeUrl =
+    /-\s+name:\s*NODE_URL\s*\n\s*value:\s*"http:\/\/\$\(POD_NAME\)\.ci-openwa-headless\.default\.svc\.cluster\.local:2785"/.test(
+      sts,
+    );
+  const hasHeadlessSvc = Boolean(headless) && /clusterIP:\s*None/.test(headless ?? '');
+  const customNodeIdOut = render(
+    ...haBaseArgs,
+    '--set',
+    'secretEnv.SESSION_PROXY_SECRET=test-proxy-secret',
+    '--set',
+    'env.NODE_ID=custom-id',
+  );
+  const customNodeIdSts = byKind(customNodeIdOut, 'StatefulSet')[0] ?? '';
+  const podNameIdx = customNodeIdSts.indexOf('name: POD_NAME');
+  const nodeUrlIdx = customNodeIdSts.indexOf('name: NODE_URL');
+  const customNodeIdKeepsPodNameAndUrl =
+    podNameIdx > 0 &&
+    nodeUrlIdx > podNameIdx &&
+    !/name:\s*NODE_ID\b/.test(customNodeIdSts) &&
+    /value:\s*"http:\/\/\$\(POD_NAME\)\.ci-openwa-headless\.default\.svc\.cluster\.local:2785"/.test(customNodeIdSts);
+  const overrideOut = render(
+    ...haBaseArgs,
+    '--set',
+    'secretEnv.SESSION_PROXY_SECRET=test-proxy-secret',
+    '--set',
+    'env.NODE_ID=custom-id',
+    '--set',
+    'env.NODE_URL=http://custom-node:2785',
+  );
+  const overrideSts = byKind(overrideOut, 'StatefulSet')[0] ?? '';
+  const respectsOverrides =
+    !/fieldPath:\s*metadata\.name/.test(overrideSts) && !/value:\s*"http:\/\/\$\(POD_NAME\)\./.test(overrideSts);
+  const problems = [
+    !hasReplicas && 'replicas: 2 missing from rendered StatefulSet',
+    !hasDownwardPodName && 'Downward-API POD_NAME missing from rendered StatefulSet',
+    !hasDownwardNodeId && 'Downward-API NODE_ID missing from rendered StatefulSet',
+    !hasHeadlessNodeUrl && 'headless NODE_URL using $(POD_NAME) missing from rendered StatefulSet',
+    !hasHeadlessSvc && 'headless Service missing or not clusterIP: None',
+    !customNodeIdKeepsPodNameAndUrl &&
+      'custom env.NODE_ID without env.NODE_URL must inject POD_NAME before NODE_URL using $(POD_NAME)',
+    !respectsOverrides && 'explicit env.NODE_ID/NODE_URL overrides were still shadowed by auto-injected env',
+  ].filter(Boolean);
+  check(
+    'multi-replica-ha-renders-with-downward-api-and-headless-url',
+    problems.length === 0,
+    problems.length
+      ? problems.join('; ')
+      : 'replicaCount=2 renders with Downward-API POD_NAME/NODE_ID, headless $(POD_NAME) NODE_URL, custom NODE_ID fallback, and both secretEnv and existingSecret',
+  );
+}
+
+// Bounded /tmp emptyDir sizeLimit must be present on the StatefulSet volume.
+{
+  const sts = byKind(render(), 'StatefulSet')[0] ?? '';
+  const hasTmpLimit = /name:\s*tmp[\s\S]*?emptyDir:[\s\S]*?sizeLimit:\s*\S+/.test(sts);
+  check(
+    'tmp-emptydir-sizelimit',
+    hasTmpLimit,
+    hasTmpLimit ? '/tmp emptyDir has bounded sizeLimit' : 'StatefulSet /tmp emptyDir is missing sizeLimit',
+  );
+}
+
+// Long release names (48-53 chars) must keep the headless Service name within the 63-char DNS label limit
+// and agree across the headless Service, StatefulSet serviceName, and auto-injected NODE_URL.
+{
+  const haValues =
+    'replicaCount: 2\n' +
+    'env:\n' +
+    '  DATABASE_TYPE: postgres\n' +
+    '  MAIN_DATABASE_TYPE: postgres\n' +
+    '  REDIS_ENABLED: "true"\n' +
+    'secretEnv:\n' +
+    '  SESSION_PROXY_SECRET: test-proxy-secret\n';
+  const problems = [];
+  for (const [label, release] of [
+    ['48-char release', 'a'.repeat(48)],
+    ['53-char release (hyphen at 54)', 'a'.repeat(53)],
+  ]) {
+    const out = renderValues(haValues, release);
+    const sts = byKind(out, 'StatefulSet')[0] ?? '';
+    const headless = byKind(out, 'Service').find(doc => /clusterIP:\s*None/.test(doc));
+    const headlessName = nameOf(headless ?? '') ?? '';
+    const serviceName = /^\s*serviceName:\s*(\S+)/m.exec(sts)?.[1] ?? '';
+    const expectedUrl = `"http://$(POD_NAME).${headlessName}.default.svc.cluster.local:2785"`;
+    if (!headlessName || headlessName.length > 63) {
+      problems.push(`${label}: headless Service name "${headlessName}" exceeds 63 chars`);
+    }
+    if (!headlessName.endsWith('-headless') || headlessName.endsWith('--headless')) {
+      problems.push(`${label}: malformed headless Service name "${headlessName}"`);
+    }
+    if (serviceName !== headlessName) {
+      problems.push(`${label}: StatefulSet serviceName "${serviceName}" disagrees with headless Service "${headlessName}"`);
+    }
+    if (!sts.includes(`value: ${expectedUrl}`)) {
+      problems.push(`${label}: NODE_URL does not target headless Service "${headlessName}"`);
+    }
+  }
+  check(
+    'headless-service-name-bounded-to-63-chars',
+    problems.length === 0,
+    problems.length
+      ? problems.join('; ')
+      : 'long release names keep headless Service, StatefulSet serviceName, and NODE_URL consistent and <= 63 chars',
+  );
+}
+
+// When existingSecret is set, secretEnv is ignored and no chart Secret is created, so leftover
+// secretEnv.NODE_ID / secretEnv.NODE_URL entries must not suppress Downward-API injection.
+{
+  const out = render(
+    '--set',
+    'replicaCount=2',
+    '--set',
+    'env.DATABASE_TYPE=postgres',
+    '--set',
+    'env.MAIN_DATABASE_TYPE=postgres',
+    '--set',
+    'env.REDIS_ENABLED=true',
+    '--set',
+    'existingSecret=my-ha-secret',
+    '--set',
+    'secretEnv.NODE_ID=ignored-node-id',
+    '--set',
+    'secretEnv.NODE_URL=http://ignored-node:2785',
+  );
+  const sts = byKind(out, 'StatefulSet')[0] ?? '';
+  const hasPodName = /-\s+name:\s*POD_NAME[\s\S]*?fieldPath:\s*metadata\.name/.test(sts);
+  const hasNodeId = /-\s+name:\s*NODE_ID[\s\S]*?fieldPath:\s*metadata\.name/.test(sts);
+  const hasNodeUrl =
+    /-\s+name:\s*NODE_URL\s*\n\s*value:\s*"http:\/\/\$\(POD_NAME\)\.ci-openwa-headless\.default\.svc\.cluster\.local:2785"/.test(
+      sts,
+    );
+  const problems = [
+    !hasPodName && 'POD_NAME missing',
+    !hasNodeId && 'NODE_ID missing',
+    !hasNodeUrl && 'headless NODE_URL missing',
+  ].filter(Boolean);
+  check(
+    'existing-secret-ignores-secret-env-node-overrides',
+    problems.length === 0,
+    problems.length
+      ? `existingSecret let secretEnv.NODE_ID/NODE_URL suppress injection: ${problems.join(', ')}`
+      : 'existingSecret ignores secretEnv.NODE_ID/NODE_URL and injects Downward-API POD_NAME/NODE_ID + headless NODE_URL',
+  );
+}
+
+// Custom clusterDomain overrides cluster.local in auto-injected NODE_URL, and null/absent falls back to cluster.local.
+{
+  const haBaseArgs = [
+    '--set',
+    'replicaCount=2',
+    '--set',
+    'env.DATABASE_TYPE=postgres',
+    '--set',
+    'env.MAIN_DATABASE_TYPE=postgres',
+    '--set',
+    'env.REDIS_ENABLED=true',
+    '--set',
+    'secretEnv.SESSION_PROXY_SECRET=test-proxy-secret',
+  ];
+  const customSts = byKind(render(...haBaseArgs, '--set', 'clusterDomain=corp.internal'), 'StatefulSet')[0] ?? '';
+  const fallbackSts = byKind(render(...haBaseArgs, '--set', 'clusterDomain=null'), 'StatefulSet')[0] ?? '';
+  const customOk = customSts.includes(
+    'value: "http://$(POD_NAME).ci-openwa-headless.default.svc.corp.internal:2785"',
+  );
+  const fallbackOk = fallbackSts.includes(
+    'value: "http://$(POD_NAME).ci-openwa-headless.default.svc.cluster.local:2785"',
+  );
+  const problems = [
+    !customOk && 'clusterDomain=corp.internal did not reach NODE_URL',
+    !fallbackOk && 'clusterDomain=null did not fall back to cluster.local',
+  ].filter(Boolean);
+  check(
+    'cluster-domain-customizable-with-default',
+    problems.length === 0,
+    problems.length
+      ? problems.join('; ')
+      : 'clusterDomain customizes NODE_URL and falls back to cluster.local when unset',
+  );
+}
+
+// terminationGracePeriodSeconds falls back to 90 when null/absent (for example during
+// `helm upgrade --reuse-values`), while preserving an explicit 0 instead of treating 0 as empty.
+{
+  const graceOf = (...args) => {
+    const sts = byKind(render(...args), 'StatefulSet')[0] ?? '';
+    return /^\s*terminationGracePeriodSeconds:\s*(\S+)/m.exec(sts)?.[1];
+  };
+  const whenNull = graceOf('--set', 'terminationGracePeriodSeconds=null');
+  const whenZero = graceOf('--set', 'terminationGracePeriodSeconds=0');
+  const problems = [
+    whenNull !== '90' && `terminationGracePeriodSeconds=null rendered ${whenNull ?? '(absent)'}, expected 90`,
+    whenZero !== '0' && `terminationGracePeriodSeconds=0 rendered ${whenZero ?? '(absent)'}, expected 0`,
+  ].filter(Boolean);
+  check(
+    'termination-grace-period-fallback-preserves-zero',
+    problems.length === 0,
+    problems.length
+      ? problems.join('; ')
+      : 'terminationGracePeriodSeconds=null falls back to 90 and explicit 0 renders as 0',
+  );
+}
+
+// ServiceMonitor must not crash when bearerTokenSecret is null and must default interval and
+// bearerTokenSecret.key when those fields are null instead of emitting null YAML scalars.
+{
+  const problems = [];
+  try {
+    const nullSecretOut = render(
+      '--set',
+      'serviceMonitor.enabled=true',
+      '--set',
+      'serviceMonitor.bearerTokenSecret=null',
+      '--set',
+      'serviceMonitor.interval=null',
+    );
+    const nullSecretDoc = byKind(nullSecretOut, 'ServiceMonitor')[0] ?? '';
+    const nullSecretInterval = /^\s*interval:\s*(\S+)/m.exec(nullSecretDoc)?.[1];
+    if (nullSecretInterval !== '30s') {
+      problems.push(`serviceMonitor.interval=null rendered ${nullSecretInterval ?? '(absent)'}, expected 30s`);
+    }
+    if (/bearerTokenSecret:/.test(nullSecretDoc)) {
+      problems.push('serviceMonitor.bearerTokenSecret=null still rendered bearerTokenSecret');
+    }
+  } catch (error) {
+    problems.push(`serviceMonitor with null bearerTokenSecret/interval failed to render: ${String(error.stderr ?? error.message).split('\n')[0]}`);
+  }
+  try {
+    const nullKeyOut = render(
+      '--set',
+      'serviceMonitor.enabled=true',
+      '--set',
+      'serviceMonitor.bearerTokenSecret.name=my-metrics-secret',
+      '--set',
+      'serviceMonitor.bearerTokenSecret.key=null',
+    );
+    const nullKeyDoc = byKind(nullKeyOut, 'ServiceMonitor')[0] ?? '';
+    const ref = mapAt(nullKeyDoc, ['bearerTokenSecret']) ?? {};
+    if (ref.name !== 'my-metrics-secret') {
+      problems.push(`bearerTokenSecret.name rendered ${ref.name ?? '(absent)'}, expected my-metrics-secret`);
+    }
+    if (ref.key !== 'token') {
+      problems.push(`bearerTokenSecret.key=null rendered ${ref.key ?? '(absent)'}, expected token`);
+    }
+  } catch (error) {
+    problems.push(`serviceMonitor with null bearerTokenSecret.key failed to render: ${String(error.stderr ?? error.message).split('\n')[0]}`);
+  }
+  check(
+    'servicemonitor-null-fields-fall-back-safely',
+    problems.length === 0,
+    problems.length
+      ? problems.join('; ')
+      : 'ServiceMonitor handles null bearerTokenSecret, defaults null interval to 30s, and defaults null bearerTokenSecret.key to token',
+  );
+}
+
+// PodDisruptionBudget.minAvailable falls back to 1 when null/absent while preserving explicit 0,
+// and serviceAccount=null renders cleanly without a ServiceAccount using serviceAccountName: default.
+{
+  const problems = [];
+  const minAvailOf = (...args) => {
+    const pdb = byKind(render('--set', 'podDisruptionBudget.enabled=true', ...args), 'PodDisruptionBudget')[0] ?? '';
+    return /^\s*minAvailable:\s*(\S+)/m.exec(pdb)?.[1];
+  };
+  const pdbNull = minAvailOf('--set', 'podDisruptionBudget.minAvailable=null');
+  const pdbZero = minAvailOf('--set', 'podDisruptionBudget.minAvailable=0');
+  if (pdbNull !== '1') {
+    problems.push(`podDisruptionBudget.minAvailable=null rendered ${pdbNull ?? '(absent)'}, expected 1`);
+  }
+  if (pdbZero !== '0') {
+    problems.push(`podDisruptionBudget.minAvailable=0 rendered ${pdbZero ?? '(absent)'}, expected 0`);
+  }
+  try {
+    const nullBlocksOut = render(
+      '--set',
+      'ingress=null',
+      '--set',
+      'podDisruptionBudget=null',
+      '--set',
+      'serviceMonitor=null',
+      '--set',
+      'serviceAccount=null',
+    );
+    const saDocs = byKind(nullBlocksOut, 'ServiceAccount');
+    const ingDocs = byKind(nullBlocksOut, 'Ingress');
+    const pdbDocs = byKind(nullBlocksOut, 'PodDisruptionBudget');
+    const smDocs = byKind(nullBlocksOut, 'ServiceMonitor');
+    const sts = byKind(nullBlocksOut, 'StatefulSet')[0] ?? '';
+    const saName = /^\s*serviceAccountName:\s*(\S+)/m.exec(sts)?.[1];
+    if (saDocs.length !== 0) {
+      problems.push(`serviceAccount=null rendered ${saDocs.length} ServiceAccount object(s), expected 0`);
+    }
+    if (ingDocs.length !== 0 || pdbDocs.length !== 0 || smDocs.length !== 0) {
+      problems.push(
+        `null optional blocks rendered unexpected objects (Ingress=${ingDocs.length}, PDB=${pdbDocs.length}, SM=${smDocs.length})`,
+      );
+    }
+    if (saName !== 'default') {
+      problems.push(`serviceAccount=null rendered serviceAccountName=${saName ?? '(absent)'}, expected default`);
+    }
+    execFileSync(
+      'docker',
+      [
+        'run',
+        '--rm',
+        '-v',
+        `${CHARTS}:/charts:ro`,
+        HELM_IMAGE,
+        'install',
+        'ci',
+        '/charts/openwa',
+        '--dry-run=client',
+        '--set',
+        'ingress=null',
+        '--set',
+        'podDisruptionBudget=null',
+        '--set',
+        'serviceMonitor=null',
+        '--set',
+        'serviceAccount=null',
+      ],
+      { encoding: 'utf8', maxBuffer: 1 << 24 },
+    );
+  } catch (error) {
+    problems.push(`null optional chart blocks failed to render: ${String(error.stderr ?? error.message).split('\n')[0]}`);
+  }
+  check(
+    'pdb-minavailable-and-serviceaccount-null-safe',
+    problems.length === 0,
+    problems.length
+      ? problems.join('; ')
+      : 'PDB minAvailable=null defaults to 1 while preserving 0, and null ingress/PDB/serviceMonitor/serviceAccount render cleanly',
+  );
+}
+
+// Null values inside env/secretEnv (for keys not in values.yaml) are omitted rather than rendered
+// as bare YAML null, and null resources/containerSecurityContext omit their blocks cleanly.
+{
+  const problems = [];
+  try {
+    const out = render(
+      '--set',
+      'env.EXTRA_NULL=null',
+      '--set',
+      'secretEnv.EXTRA_SECRET_NULL=null',
+      '--set',
+      'resources=null',
+      '--set',
+      'containerSecurityContext=null',
+    );
+    const cm = byKind(out, 'ConfigMap')[0] ?? '';
+    const sec = byKind(out, 'Secret')[0] ?? '';
+    const sts = byKind(out, 'StatefulSet')[0] ?? '';
+    if (/^\s*EXTRA_NULL:/m.test(cm)) {
+      problems.push('ConfigMap rendered null env.EXTRA_NULL key');
+    }
+    if (/^\s*EXTRA_SECRET_NULL:/m.test(sec)) {
+      problems.push('Secret rendered null secretEnv.EXTRA_SECRET_NULL key');
+    }
+    if (/^\s*null\s*$/m.test(sts)) {
+      problems.push('StatefulSet rendered a bare null block for resources or containerSecurityContext');
+    }
+    const containersBlock = (sts.split(/^\s*containers:\s*$/m)[1] ?? '').split(/^\s*volumes:\s*$/m)[0] ?? '';
+    if (/^\s*securityContext:/m.test(containersBlock)) {
+      problems.push('StatefulSet container rendered securityContext when containerSecurityContext=null');
+    }
+    if (/^\s*resources:/m.test(containersBlock)) {
+      problems.push('StatefulSet container rendered resources when resources=null');
+    }
+  } catch (error) {
+    problems.push(`null env/secretEnv/resources/containerSecurityContext failed: ${String(error.stderr ?? error.message).split('\n')[0]}`);
+  }
+  check(
+    'null-env-and-container-blocks-omitted',
+    problems.length === 0,
+    problems.length
+      ? problems.join('; ')
+      : 'null env/secretEnv entries and null resources/containerSecurityContext blocks are omitted cleanly',
+  );
 }
 
 const failed = results.filter(r => !r.ok);

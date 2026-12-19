@@ -1,3 +1,4 @@
+import { Boom } from '@hapi/boom';
 import type { WAMessage, WASocket } from '@whiskeysockets/baileys';
 import { ConcurrencyLimiter } from '../../common/utils/concurrency-limiter';
 import { createLogger } from '../../common/services/logger.service';
@@ -53,11 +54,15 @@ describe('inbound media cap', () => {
       process.env[TMO] = '5000';
       expect(inboundMediaTimeoutMs()).toBe(5000);
     });
-    it('falls back to the default for a non-positive/garbage override', () => {
-      process.env[TMO] = '0';
-      expect(inboundMediaTimeoutMs()).toBe(30_000);
-      process.env[TMO] = 'abc';
-      expect(inboundMediaTimeoutMs()).toBe(30_000);
+    it('falls back to the default for a non-positive, unit-suffixed, non-decimal, unsafe, or overflowing override', () => {
+      for (const bad of ['0', '-1', 'abc', '30s', '1e4', '0x100', '2.5', '   ', '2147483648', '9007199254740992']) {
+        process.env[TMO] = bad;
+        expect(inboundMediaTimeoutMs()).toBe(30_000);
+      }
+      process.env[TMO] = '  5000  ';
+      expect(inboundMediaTimeoutMs()).toBe(5000);
+      process.env[TMO] = '2147483647';
+      expect(inboundMediaTimeoutMs()).toBe(2_147_483_647);
     });
   });
 
@@ -96,11 +101,13 @@ describe('inbound media cap', () => {
       process.env[CONC] = '2';
       expect(inboundMediaConcurrency()).toBe(2);
     });
-    it('falls back to the default for a non-positive/garbage override', () => {
-      process.env[CONC] = '0';
-      expect(inboundMediaConcurrency()).toBe(4);
-      process.env[CONC] = 'abc';
-      expect(inboundMediaConcurrency()).toBe(4);
+    it('falls back to the default for a non-positive, unit-suffixed, non-decimal, or unsafe override', () => {
+      for (const bad of ['0', '-1', 'abc', '2x', '1e2', '0x10', '2.5', '   ', '9007199254740992']) {
+        process.env[CONC] = bad;
+        expect(inboundMediaConcurrency()).toBe(4);
+      }
+      process.env[CONC] = '  6  ';
+      expect(inboundMediaConcurrency()).toBe(6);
     });
   });
 
@@ -111,14 +118,40 @@ describe('inbound media cap', () => {
     it('reads a Long-like { toNumber() }', () => {
       expect(coerceDeclaredSize({ toNumber: () => 5000 })).toBe(5000);
     });
+    it('reads a plain serialized { low, high, unsigned } Long object', () => {
+      expect(coerceDeclaredSize({ low: 60_000_000, high: 0, unsigned: true })).toBe(60_000_000);
+      // Unsigned > 2^31 - 1 (negative low bits).
+      expect(coerceDeclaredSize({ low: -1_294_967_296, high: 0, unsigned: true })).toBe(3_000_000_000);
+      // Unsigned > 2^32 (non-zero high bits): 1 * 2^32 + 1024.
+      expect(coerceDeclaredSize({ low: 1024, high: 1, unsigned: true })).toBe(0x100000000 + 1024);
+      expect(coerceDeclaredSize({ low: NaN, high: 0, unsigned: true })).toBe(0);
+    });
     it('parses a numeric string', () => {
       expect(coerceDeclaredSize('4096')).toBe(4096);
     });
-    it("returns 0 for absent/garbage (never NaN — don't pre-gate on unknown)", () => {
+    it('returns 0 for absent/garbage/negative/non-numeric types (never NaN or negative)', () => {
       expect(coerceDeclaredSize(undefined)).toBe(0);
       expect(coerceDeclaredSize(null)).toBe(0);
       expect(coerceDeclaredSize('xyz')).toBe(0);
+      expect(coerceDeclaredSize('   ')).toBe(0);
       expect(coerceDeclaredSize(NaN)).toBe(0);
+      expect(coerceDeclaredSize(Infinity)).toBe(0);
+      expect(coerceDeclaredSize(-5)).toBe(0);
+      expect(coerceDeclaredSize('-4096')).toBe(0);
+      expect(coerceDeclaredSize({ low: -1, high: -1, unsigned: false })).toBe(0);
+      expect(coerceDeclaredSize({ toNumber: () => -10 })).toBe(0);
+      expect(
+        coerceDeclaredSize({
+          toNumber: () => {
+            throw new Error('bad long');
+          },
+        }),
+      ).toBe(0);
+      expect(coerceDeclaredSize(true)).toBe(0);
+      expect(coerceDeclaredSize(false)).toBe(0);
+      expect(coerceDeclaredSize(Symbol('x'))).toBe(0);
+      expect(coerceDeclaredSize(4096n)).toBe(4096);
+      expect(coerceDeclaredSize(-1n)).toBe(0);
       expect(coerceDeclaredSize({})).toBe(0);
     });
   });
@@ -132,11 +165,13 @@ describe('inbound media cap', () => {
       process.env[ENV] = '1024';
       expect(inboundMediaMaxBytes()).toBe(1024);
     });
-    it('falls back to the default for a non-positive/garbage override', () => {
-      process.env[ENV] = '0';
-      expect(inboundMediaMaxBytes()).toBe(50 * 1024 * 1024);
-      process.env[ENV] = 'abc';
-      expect(inboundMediaMaxBytes()).toBe(50 * 1024 * 1024);
+    it('falls back to the default for a non-positive, unit-suffixed, non-decimal, or unsafe override', () => {
+      for (const bad of ['0', '-1', 'abc', '50mb', '1e6', '0x100', '2.5', '   ', '9007199254740992']) {
+        process.env[ENV] = bad;
+        expect(inboundMediaMaxBytes()).toBe(50 * 1024 * 1024);
+      }
+      process.env[ENV] = '  2048  ';
+      expect(inboundMediaMaxBytes()).toBe(2048);
     });
   });
 
@@ -207,11 +242,13 @@ describe('inbound media cap', () => {
       process.env[ENV] = '1024';
       expect(chatHistoryMediaBudgetBytes()).toBe(1024);
     });
-    it('falls back to the default for a non-positive/garbage override', () => {
-      process.env[ENV] = '0';
-      expect(chatHistoryMediaBudgetBytes()).toBe(25 * 1024 * 1024);
-      process.env[ENV] = 'abc';
-      expect(chatHistoryMediaBudgetBytes()).toBe(25 * 1024 * 1024);
+    it('falls back to the default for a non-positive, unit-suffixed, non-decimal, or unsafe override', () => {
+      for (const bad of ['0', '-1', 'abc', '25mb', '1e6', '0x100', '2.5', '   ', '9007199254740992']) {
+        process.env[ENV] = bad;
+        expect(chatHistoryMediaBudgetBytes()).toBe(25 * 1024 * 1024);
+      }
+      process.env[ENV] = '  4096  ';
+      expect(chatHistoryMediaBudgetBytes()).toBe(4096);
     });
   });
 
@@ -306,14 +343,14 @@ describe('process-wide inbound media gate (INBOUND_MEDIA_GLOBAL_CONCURRENCY)', (
   };
 
   it('is off unless set to a positive integer', () => {
-    for (const value of [undefined, '', '0', 'abc']) {
+    for (const value of [undefined, '', '   ', '0', '-2', 'abc', '4x', '1e2', '0x10', '9007199254740992']) {
       if (value === undefined) delete process.env.INBOUND_MEDIA_GLOBAL_CONCURRENCY;
       else process.env.INBOUND_MEDIA_GLOBAL_CONCURRENCY = value;
       expect(inboundMediaGlobalConcurrency()).toBe(0);
       __resetGlobalInboundMediaGate();
       expect(globalInboundMediaGate()).toBeNull();
     }
-    process.env.INBOUND_MEDIA_GLOBAL_CONCURRENCY = '8';
+    process.env.INBOUND_MEDIA_GLOBAL_CONCURRENCY = ' 8 ';
     expect(inboundMediaGlobalConcurrency()).toBe(8);
   });
 
@@ -415,9 +452,9 @@ describe('process-wide inbound media gate (INBOUND_MEDIA_GLOBAL_CONCURRENCY)', (
       messageTimestamp: 1_700_000_000,
       message: { imageMessage: { mimetype: 'image/png', fileLength: 64 } },
     });
-    const build = (downloadMediaMessage: jest.Mock): BaileysEvents =>
+    const build = (downloadMediaMessage: jest.Mock, updateMediaMessage = jest.fn()): BaileysEvents =>
       new BaileysEvents({
-        getSocket: () => ({ updateMediaMessage: jest.fn() }) as unknown as WASocket,
+        getSocket: () => ({ updateMediaMessage }) as unknown as WASocket,
         getSocketOrNull: () => null,
         logger: { ...createLogger('InboundMediaGateSpec'), warn: () => undefined },
         loadLib: () =>
@@ -488,6 +525,37 @@ describe('process-wide inbound media gate (INBOUND_MEDIA_GLOBAL_CONCURRENCY)', (
 
       expect((await pendingB).media).toEqual(expect.objectContaining({ data: Buffer.from('ok').toString('base64') }));
       expect(stuck).toHaveBeenCalledTimes(1);
+    });
+
+    it('frees the slot at the deadline while an expired-media upload request waits, and never fetches its answer', async () => {
+      process.env.INBOUND_MEDIA_GLOBAL_CONCURRENCY = '1';
+      process.env.MEDIA_DOWNLOAD_TIMEOUT_MS = '50';
+      jest.useFakeTimers();
+      const expired = jest.fn().mockRejectedValue(new Boom('Failed to fetch stream', { statusCode: 410 }));
+      const answer = defer<WAMessage>();
+      const updateMediaMessage = jest.fn(() => answer.promise);
+      const stream: Stream = {
+        // eslint-disable-next-line @typescript-eslint/require-await
+        async *[Symbol.asyncIterator]() {
+          yield Buffer.from('ok');
+        },
+        destroy: jest.fn(),
+      };
+      const downloadB = jest.fn().mockResolvedValue(stream);
+
+      const pendingA = build(expired, updateMediaMessage).mapMessage(imageMessage('A3'), 'imageMessage');
+      await jest.advanceTimersByTimeAsync(60);
+      expect((await pendingA).media).toEqual(expect.objectContaining({ omitted: true, sizeBytes: 64 }));
+      expect(updateMediaMessage).toHaveBeenCalledTimes(1);
+
+      const pendingB = build(downloadB).mapMessage(imageMessage('B3'), 'imageMessage');
+      await jest.advanceTimersByTimeAsync(60);
+      expect((await pendingB).media).toEqual(expect.objectContaining({ data: Buffer.from('ok').toString('base64') }));
+
+      // The phone answers after the deadline: the abandoned download must not fetch the new copy.
+      answer.resolve(imageMessage('A3'));
+      await jest.advanceTimersByTimeAsync(0);
+      expect(expired).toHaveBeenCalledTimes(1);
     });
 
     it('downloads immediately when the gate is off', async () => {

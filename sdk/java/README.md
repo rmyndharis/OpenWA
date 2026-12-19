@@ -1,6 +1,6 @@
 # OpenWA Java SDK
 
-This document describes SDK 0.10.0. `messages.receipts` requires OpenWA 0.28.0 or later. `contacts.lid` requires OpenWA 0.27.1 or later. `groups.setMemberLabel`, the `match` field of `SearchQuery`, and the `thumbnailUrl` and `thumbnailBase64` components of `CustomLinkPreview` require OpenWA 0.27.0 or later. Send idempotency, webhook failure redrive, message-window filters, poll choices, last-message types, and the `event.response` webhook event name require OpenWA 0.25.0 or later. The `message.receipt` and `poll.vote` webhook event names require OpenWA 0.26.0 or later.
+This document describes SDK 0.20.0. The optional `relink` overload on `sessions.start` requires OpenWA 0.39.0 or later. The `chat.update` webhook event name requires OpenWA 0.37.0 or later. `messages.sendAlbum` requires OpenWA 0.34.0 or later. The `deniedPermissions` component of the `auth()` response requires OpenWA 0.33.0 or later. The idempotency key overload on `messages.clickButton` requires OpenWA 0.32.0 or later, and `SessionStatsOverview.memoryUsage()` is nullable starting in OpenWA 0.32.0. The `phone` component of `ChatSummary` requires OpenWA 0.31.0 or later. The `linkPreview` key of a session's config requires OpenWA 0.30.3 or later. `messages.receipts` requires OpenWA 0.28.0 or later. `contacts.lid` requires OpenWA 0.27.1 or later. `groups.setMemberLabel`, the `match` field of `SearchQuery`, and the `thumbnailUrl` and `thumbnailBase64` components of `CustomLinkPreview` require OpenWA 0.27.0 or later. Send idempotency, webhook failure redrive, message-window filters, poll choices, last-message types, and the `event.response` webhook event name require OpenWA 0.25.0 or later. The `message.receipt` and `poll.vote` webhook event names require OpenWA 0.26.0 or later.
 
 Official Java client for [OpenWA](https://github.com/rmyndharis/OpenWA), the
 open-source WhatsApp API Gateway. OpenWA is an independent project, not
@@ -19,14 +19,14 @@ Java 17+, one runtime dependency ([Gson](https://github.com/google/gson)).
 <dependency>
   <groupId>com.rmyndharis</groupId>
   <artifactId>openwa</artifactId>
-  <version>0.10.0</version>
+  <version>0.20.0</version>
 </dependency>
 ```
 
 **Gradle**
 
 ```groovy
-implementation 'com.rmyndharis:openwa:0.10.0'
+implementation 'com.rmyndharis:openwa:0.20.0'
 ```
 
 ## Quickstart
@@ -87,8 +87,8 @@ and PHP SDKs:
 plus `client.auth()`.
 
 Deliberately not exposed, matching `docs/18-sdk-design.md`: `auth`/api-keys,
-`audit`, `settings`, `stats`, `automation`, `infra`, `plugins`, the
-`integration` management routes, `metrics`, `mcp`, `ingress` and `docker`.
+`auth/session`, `audit`, `settings`, `stats`, `automation`, `infra`, `plugins`,
+the `integration` management routes, `metrics`, `mcp`, `ingress` and `docker`.
 Everything else the gateway publishes is exposed; see
 [the SDK overview](../README.md#coverage).
 
@@ -115,7 +115,8 @@ try {
     client.messages.sendText(sessionId, body);
 } catch (OpenWAConflictError e) {
     // 409 — a conflicting state: typically the engine is not ready, or a keyed send is pending or uncertain;
-    // e.code() tells them apart (see Send idempotency)
+    // e.code() tells them apart (see Send idempotency). ALBUM_PARTIALLY_SENT: part of an album went out, so
+    // check the chat instead of sending the album again
 } catch (OpenWANotFoundError e) {
     // 404 — session or chat not found
 }
@@ -133,7 +134,9 @@ try {
 | `OpenWAApiError`                | —    | Any other non-2xx (carries `.status()`)                                                 |
 | `OpenWATimeoutError`            | —    | Request exceeded the configured timeout; the gateway may still complete the request     |
 
-All extend `OpenWAError` (a `RuntimeException`). 503 means the gateway could not complete the request right now: the path to WhatsApp failed, the gateway is draining or short of a dependency, or, on Baileys, WhatsApp throttled (code 429) or timed out (code 408) the request. Back off and retry later instead of at once, because repeating a throttled request straight away prolongs the throttle; a catalog 503 can persist because WhatsApp may never answer that query, so bound any retry. A 429 from the global rate limiter lifts when its window expires (seconds for the per-second tier, up to an hour for the hourly tier by default), and `retryAfterSeconds()` carries its `Retry-After` header. A 429 whose `code()` is `"SEND_PACING_LIMITED"` is usually not transient: do not retry it before `retryAfterSeconds()`, which then comes from the body: a few seconds when only sends still in flight caused it, the rest of the failure breaker's cooldown (`SEND_PACING_BREAKER_COOLDOWN_MS`, 15 minutes by default) after a run of send failures, otherwise up to the next UTC day. `headers()` returns the response headers. A 503 does not always prove a write was never carried out: when WhatsApp timed out, the change may still have been applied, so re-read the state before repeating it. A throttle on a send or a single write was turned away before it ran, so nothing was sent or applied; a send also sent nothing when its recipient lookup failed, its connection closed before the message was written, or its media or preview image URL could not be fetched through the session's proxy. Each of these frees a keyed send's `Idempotency-Key`. A group settings update with several fields applies them one at a time, so a 503 on a later field, a throttle included, leaves the earlier ones applied; its message lists them after `already applied:`, so re-read the settings before retrying, or send one field per request. In a routed deployment a forward that fails before reaching the owner node answers 503, one that fails after the request reached it answers 502 or 504, and a 503 from the owner itself is relayed unchanged.
+All extend `OpenWAError` (a `RuntimeException`). 503 means the gateway could not complete the request right now: the path to WhatsApp failed, the gateway is draining or short of a dependency, or, on Baileys, WhatsApp throttled (code 429) or timed out (code 408) the request. Back off and retry later instead of at once, because repeating a throttled request straight away prolongs the throttle; a catalog 503 can persist because WhatsApp may never answer that query, and so can the 503 of deleting a channel post made before the gateway kept its server id, so bound any retry. A 429 from the global rate limiter lifts when its window expires (seconds for the per-second tier, up to an hour for the hourly tier by default), and `retryAfterSeconds()` carries its `Retry-After` header. A 429 whose `code()` is `"SEND_PACING_LIMITED"` is usually not transient: do not retry it before `retryAfterSeconds()`, which then comes from the body: a few seconds when only sends still in flight caused it, the rest of the failure breaker's cooldown (`SEND_PACING_BREAKER_COOLDOWN_MS`, 15 minutes by default) after a run of send failures, otherwise up to the next UTC day. `headers()` returns the response headers. A 503 does not always prove a write was never carried out: when WhatsApp timed out, the change may still have been applied, so re-read the state before repeating it. A throttle on a send or a single write was turned away before it ran, so nothing was sent or applied; a send also sent nothing when its recipient lookup failed, its connection closed before the message was written, or its media or preview image URL could not be fetched through the session's proxy. Each of these frees a keyed send's `Idempotency-Key`. A group settings update with several fields applies them one at a time, so a 503 on a later field, a throttle included, leaves the earlier ones applied; its message lists them after `already applied:`, so re-read the settings before retrying, or send one field per request. In a routed deployment a forward that fails before reaching the owner node answers 503, one that fails after the request reached it answers 502 or 504, and a 503 from the owner itself is relayed unchanged.
+
+A `RuntimeException` or `SecurityException` thrown by a custom `HttpTransport` reaches the caller as an `OpenWAError`, with it as cause unless its messages held a URL credential or query. When a transport error's text or request holds a URL credential or query, the SDK raises a redacted copy instead, of the same class where it can (in Go, for PHP's `ConnectException` subclasses, for a Python class that cannot be built from a message, and for a JavaScript class with getters or setters, of a base type); the cause chain is kept unless it holds such a URL too.
 
 ## Receiving webhooks
 
@@ -159,14 +162,17 @@ if (!WebhookSignature.verify(rawBody, request.getHeader("X-OpenWA-Signature"), s
 }
 WebhookDelivery delivery =
     new Gson().fromJson(new String(rawBody, StandardCharsets.UTF_8), WebhookDelivery.class);
-// Process delivery.event() and delivery.data() here.
+// Route on delivery.event() and deduplicate on delivery.idempotencyKey() (headers are unsigned).
 ```
 
-The signature covers the body only and carries no timestamp, so a captured
-delivery still verifies when it is sent again. Dedupe on
-`delivery.idempotencyKey()` (also the `X-OpenWA-Idempotency-Key` header): the
-gateway's own retries and an operator's redrive of a failed delivery reuse it, so
-a key you have already handled is the same event arriving again.
+The signature covers the raw JSON body only (not `X-OpenWA-*` headers, which
+are unsigned) and carries no timestamp, so a captured delivery still verifies
+when it is sent again. Always deduplicate on `delivery.idempotencyKey()` and
+route on `delivery.event()` from the verified JSON payload rather than trusting
+the unsigned `X-OpenWA-Idempotency-Key` or `X-OpenWA-Event` headers: the
+gateway's own retries and an operator's redrive of a failed delivery reuse
+`delivery.idempotencyKey()`, so a key you have already handled is the same event
+arriving again.
 
 ## Reliability & security
 
@@ -230,9 +236,12 @@ before tagging rather than tagging to see what happens.
 Cutting a release:
 
 1. Bump `<version>` in `pom.xml` and land it on `main`.
-2. Tag that commit `java-sdk-v<version>` (e.g. `java-sdk-v0.10.0`) and push the
-   tag. The SDK has its own version line — the monorepo's `v*` tags are the app
-   version and never trigger an SDK publish.
+2. If this release targets a new gateway version, push the server tag `vX.Y.Z`
+   alone first and wait for `release.yml` (`verify-published`) to pass. Then tag
+   the commit `java-sdk-v<version>` (e.g. `java-sdk-v0.20.0`) and push that tag
+   in its own `git push origin java-sdk-v<version>` command. The SDK has its own
+   version line; the monorepo's `v*` tags are the app version and never trigger
+   an SDK publish.
 3. The workflow builds, signs, and publishes; Central syncs within a few hours.
 
 ## Send idempotency
@@ -245,4 +254,4 @@ Supply a unique caller-owned key for one logical send and reuse it when retrying
 client.messages.sendText(sessionId, new SendTextRequest("628123@c.us", "Hello"), "order-123");
 ```
 
-The gateway supports text, image, video, audio, document, sticker, location, contact, template, poll, reply and forward sends. Completed calls replay their response; a 409 with the error `code` `IDEMPOTENCY_KEY_IN_PROGRESS` means the first request is still running, so retry with the same key later; a 409 `IDEMPOTENCY_OUTCOME_UNKNOWN` means the message may have been sent, so check the chat and, if it did not arrive, send again with a new key (the `code` tells them apart from the 409 for a session that is not connected). A changed request with the same key returns 422. The gateway retains keys for 24 hours. Bulk, product and button operations have no such guarantee. Omit the key to preserve existing behavior.
+The gateway supports text, image, album, video, audio, document, sticker, location, contact, template, poll, reply, forward and `clickButton` sends, as well as status posts (`status().sendText`, `status().sendImage`, `status().sendVideo`, `status().sendVoice`) and `groups().create`. Completed calls replay their response; a 409 with the error `code` `IDEMPOTENCY_KEY_IN_PROGRESS` means the first request is still running, so retry with the same key later; a 409 `IDEMPOTENCY_OUTCOME_UNKNOWN` means the action may have completed, so check the chat, status, or groups list and, if it did not arrive, retry with a new key (the `code` tells them apart from the 409 for a session that is not connected). A changed request with the same key returns 422. The gateway retains keys for 24 hours. Bulk and product operations have no such guarantee. Omit the key to preserve existing behavior.

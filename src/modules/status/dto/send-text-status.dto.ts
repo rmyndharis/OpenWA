@@ -2,6 +2,12 @@ import { IsString, IsOptional, IsInt, IsIn, Matches, MaxLength, IsArray, ArrayMa
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { ToStrictArray, ToStrictNumber, ToStrictString } from '../../../common/utils/strict-boolean';
 
+/**
+ * A status recipient: a phone id whose digits follow canBePhoneNumber (a number with its country code, 5 to 20
+ * digits, none starting with 0 or 10), or a privacy id. The status DTO specs hold the two rules together.
+ */
+export const STATUS_RECIPIENT_PATTERN = /^((?!10)[1-9]\d{4,19}@c\.us|\d+@lid)$/;
+
 export class SendTextStatusDto {
   @ApiProperty({
     description: 'Status text body. Must contain a non-whitespace character.',
@@ -51,6 +57,6 @@ export class SendTextStatusDto {
   @IsArray()
   @ArrayMaxSize(256)
   @IsString({ each: true })
-  @Matches(/^\d+@(c\.us|lid)$/, { each: true, message: 'Invalid recipient JID' })
+  @Matches(STATUS_RECIPIENT_PATTERN, { each: true, message: 'Invalid recipient JID' })
   recipients?: string[];
 }

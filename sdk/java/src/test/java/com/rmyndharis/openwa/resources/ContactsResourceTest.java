@@ -74,6 +74,15 @@ class ContactsResourceTest {
     }
 
     @Test
+    void profilePicturesOmitsIdsQueryWhenNull() {
+        tx.respond(200, "{\"pictures\":{}}");
+        ProfilePicturesResponse res = client.contacts.profilePictures("s1", null);
+        assertEquals("http://h/api/sessions/s1/contacts/profile-pictures", tx.lastRequest().url());
+        assertEquals(HttpMethod.GET, tx.lastRequest().method());
+        assertTrue(res.pictures().isEmpty());
+    }
+
+    @Test
     void phoneHitsPath() {
         tx.respond(200, "{\"contactId\":\"a@lid\",\"phone\":null}");
         client.contacts.phone("s", "a@lid");

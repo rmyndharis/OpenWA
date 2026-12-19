@@ -6,7 +6,7 @@ import { validate } from 'class-validator';
 import { SendImageStatusDto, SendVideoStatusDto, SendVoiceStatusDto } from './send-media-status.dto';
 
 describe('SendImageStatusDto recipients validation', () => {
-  const valid = { image: { url: 'https://example.com/i.png' }, recipients: ['6281@c.us'] };
+  const valid = { image: { url: 'https://example.com/i.png' }, recipients: ['6281234567890@c.us'] };
 
   it('accepts a non-empty recipients array', async () => {
     const errors = await validate(plainToInstance(SendImageStatusDto, valid));
@@ -29,7 +29,7 @@ describe('SendImageStatusDto recipients validation', () => {
   });
 
   it('rejects more than 256 recipients', async () => {
-    const recipients = Array.from({ length: 257 }, (_, i) => `${i}@c.us`);
+    const recipients = Array.from({ length: 257 }, (_, i) => `${6281234500000 + i}@c.us`);
     const errors = await validate(plainToInstance(SendImageStatusDto, { image: valid.image, recipients }));
     expect(errors.some(e => e.property === 'recipients')).toBe(true);
   });
@@ -48,7 +48,7 @@ describe('SendImageStatusDto recipients validation', () => {
 });
 
 describe('SendVideoStatusDto recipients validation', () => {
-  const valid = { video: { url: 'https://example.com/v.mp4' }, recipients: ['6281@c.us'] };
+  const valid = { video: { url: 'https://example.com/v.mp4' }, recipients: ['6281234567890@c.us'] };
 
   it('accepts a non-empty recipients array', async () => {
     const errors = await validate(plainToInstance(SendVideoStatusDto, valid));
@@ -71,7 +71,7 @@ describe('SendVideoStatusDto recipients validation', () => {
   });
 
   it('rejects more than 256 recipients', async () => {
-    const recipients = Array.from({ length: 257 }, (_, i) => `${i}@c.us`);
+    const recipients = Array.from({ length: 257 }, (_, i) => `${6281234500000 + i}@c.us`);
     const errors = await validate(plainToInstance(SendVideoStatusDto, { video: valid.video, recipients }));
     expect(errors.some(e => e.property === 'recipients')).toBe(true);
   });
@@ -87,6 +87,21 @@ describe('SendVideoStatusDto recipients validation', () => {
     );
     expect(errors).toHaveLength(0);
   });
+});
+
+describe('status media recipients whose digits can be no phone number', () => {
+  it.each(['0812345678@c.us', '1012345678@c.us'])(
+    'are refused on an image, a video and a voice status: %s',
+    async id => {
+      const recipients = [id];
+      const results = await Promise.all([
+        validate(plainToInstance(SendImageStatusDto, { image: { url: 'https://example.com/i.png' }, recipients })),
+        validate(plainToInstance(SendVideoStatusDto, { video: { url: 'https://example.com/v.mp4' }, recipients })),
+        validate(plainToInstance(SendVoiceStatusDto, { audio: { base64: 'QUJD' }, recipients })),
+      ]);
+      for (const errors of results) expect(errors.some(e => e.property === 'recipients')).toBe(true);
+    },
+  );
 });
 
 // @ValidateNested checks an array element by element, so a media source sent as [] or [{...}] passed.

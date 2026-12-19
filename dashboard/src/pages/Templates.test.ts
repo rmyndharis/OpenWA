@@ -524,6 +524,27 @@ test('other templates stay openable while a save is in flight', async () => {
   await screen.findByText('Template created successfully');
 });
 
+// The template open in the editor is told apart from the others by a class alone: a screen reader hears the names
+// with no hint of which one the editor beside the list is showing.
+test('the template open in the editor is marked as the current one', async () => {
+  const { screen, fireEvent } = rtl;
+  templates = [
+    { id: 'tpl-1', name: 'welcome', body: 'Hello' },
+    { id: 'tpl-2', name: 'invoice', body: 'Due soon' },
+  ];
+  window.sessionStorage.setItem('openwa_user_role', 'operator');
+  renderTemplates();
+
+  await screen.findByText('welcome');
+  const [first, second] = document.querySelectorAll<HTMLButtonElement>('.template-list-item');
+  const current = (): Array<string | null> => [first, second].map(row => row.getAttribute('aria-current'));
+  assert.deepEqual(current(), [null, null], 'a template is marked before one is opened');
+  fireEvent.click(second);
+  assert.deepEqual(current(), [null, 'true']);
+  fireEvent.click(first);
+  assert.deepEqual(current(), ['true', null]);
+});
+
 // The rows come back as soon as the update resolves, before the list refetch lands, and a failed refetch keeps
 // the cached rows. Either way the row must already carry the saved values, or reopening it and saving again
 // would write the old ones back.
@@ -663,8 +684,7 @@ for (const replacement of ['another template', 'a new template', 'another sessio
     const dialog = await screen.findByRole('dialog');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
     await waitFor(() => assert.equal(deleted.length, 1));
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
-    assert.equal(screen.queryByRole('dialog') === null, true);
+    assert.equal(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Cancel' }).disabled, true);
 
     if (replacement === 'another template') fireEvent.click(screen.getByText('invoice'));
     else if (replacement === 'a new template') fireEvent.click(screen.getByRole('button', { name: 'New Template' }));
@@ -746,7 +766,7 @@ test('a failed delete keeps its confirmation and draft available for retry', asy
   assert.equal(screen.queryByRole('dialog') === null, true);
 });
 
-test('a completed delete does not dismiss a newer confirmation', async () => {
+test('a pending delete locks the confirmation modal and disables row and editor delete buttons', async () => {
   const { screen, fireEvent, within, waitFor } = rtl;
   templates = [
     { id: 'tpl-1', name: 'welcome', body: 'Hello' },
@@ -755,24 +775,175 @@ test('a completed delete does not dismiss a newer confirmation', async () => {
   let release!: () => void;
   deleteGate = new Promise<void>(resolve => (release = resolve));
   renderTemplates();
-  await screen.findByText('welcome');
+  fireEvent.click(await screen.findByText('welcome'));
+
   const firstRow = screen.getByText('welcome').closest('.template-list-row') as HTMLElement;
-  fireEvent.click(within(firstRow).getByRole('button', { name: 'Delete' }));
-  const firstDialog = await screen.findByRole('dialog');
-  fireEvent.click(within(firstDialog).getByRole('button', { name: 'Delete' }));
-  await waitFor(() => assert.equal(deleted.length, 1));
-  fireEvent.click(within(firstDialog).getByRole('button', { name: 'Close' }));
   const secondRow = screen.getByText('invoice').closest('.template-list-row') as HTMLElement;
-  fireEvent.click(within(secondRow).getByRole('button', { name: 'Delete' }));
-  const secondDialog = await screen.findByRole('dialog');
-  assert.ok(secondDialog.textContent?.includes('invoice'));
+  const editorDelete = document.querySelector<HTMLButtonElement>('.template-header-actions button.danger')!;
+  assert.ok(editorDelete);
+
+  fireEvent.click(within(firstRow).getByRole('button', { name: 'Delete' }));
+  const dialog = await screen.findByRole('dialog');
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+  await waitFor(() => assert.equal(deleted.length, 1));
+
+  // Modal cannot be dismissed via Cancel, Close button, Escape, or overlay click while delete is pending.
+  assert.equal(within(dialog).queryByRole('button', { name: 'Close' }) === null, true);
+  const cancelBtn = within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Cancel' });
+  assert.equal(cancelBtn.disabled, true);
+  fireEvent.click(cancelBtn);
+  fireEvent.keyDown(document, { key: 'Escape' });
+  fireEvent.mouseDown(document.querySelector('.modal-overlay') as HTMLElement);
+  assert.equal(screen.queryByRole('dialog') === dialog, true, 'pending delete dialog was dismissed');
+
+  // Sidebar row delete buttons and editor header delete button stay disabled while pending.
+  assert.equal(within(firstRow).getByRole<HTMLButtonElement>('button', { name: 'Delete' }).disabled, true);
+  assert.equal(within(secondRow).getByRole<HTMLButtonElement>('button', { name: 'Delete' }).disabled, true);
+  assert.equal(editorDelete.disabled, true);
+
   release();
   await screen.findByText('Template deleted successfully');
-  assert.equal(
-    screen.queryByRole('dialog') === secondDialog,
-    true,
-    'the earlier delete dismissed the newer confirmation',
+  await waitFor(() => assert.equal(screen.queryByRole('dialog') === null, true));
+  await waitFor(() =>
+    assert.equal(within(secondRow).getByRole<HTMLButtonElement>('button', { name: 'Delete' }).disabled, false),
   );
-  assert.ok(secondDialog.textContent?.includes('invoice'));
   assert.deepEqual(deletePaths, ['/api/sessions/sess-1/templates/tpl-1']);
+});
+
+test('rapid double-clicks on save and delete fire only one request', async () => {
+  const { screen, fireEvent, within, waitFor, act } = rtl;
+  templates = [{ id: 'tpl-1', name: 'welcome', body: 'Hello' }];
+  renderTemplates();
+  await screen.findByText('welcome');
+
+  // 1. Rapid double-click on Create Template fires only one POST.
+  let releaseCreate!: () => void;
+  saveGate = new Promise<void>(resolve => (releaseCreate = resolve));
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'order-ready' } });
+  fireEvent.change(screen.getByLabelText('Body'), { target: { value: 'Ready for pickup' } });
+  const createBtn = screen.getByRole<HTMLButtonElement>('button', { name: 'Create Template' });
+  act(() => {
+    fireEvent.click(createBtn);
+    fireEvent.click(createBtn);
+  });
+  await waitFor(() => assert.equal(created.length, 1));
+  releaseCreate();
+  await screen.findByText('Template created successfully');
+  assert.equal(created.length, 1, 'rapid double-click on Create Template fired more than one request');
+
+  // 2. Rapid double-click on Save Changes fires only one PUT.
+  let releaseUpdate!: () => void;
+  saveGate = new Promise<void>(resolve => (releaseUpdate = resolve));
+  fireEvent.click(screen.getByText('welcome'));
+  fireEvent.change(screen.getByLabelText('Body'), { target: { value: 'Hello updated' } });
+  const saveBtn = screen.getByRole<HTMLButtonElement>('button', { name: 'Save Changes' });
+  act(() => {
+    fireEvent.click(saveBtn);
+    fireEvent.click(saveBtn);
+  });
+  await waitFor(() => assert.equal(updated.length, 1));
+  releaseUpdate();
+  await screen.findByText('Template updated successfully');
+  assert.equal(updated.length, 1, 'rapid double-click on Save Changes fired more than one request');
+
+  // 3. Rapid double-click on Delete confirmation fires only one DELETE.
+  let releaseDelete!: () => void;
+  deleteGate = new Promise<void>(resolve => (releaseDelete = resolve));
+  const row = screen.getByText('welcome').closest('.template-list-row') as HTMLElement;
+  fireEvent.click(within(row).getByRole('button', { name: 'Delete' }));
+  const dialog = await screen.findByRole('dialog');
+  const confirmDelete = within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Delete' });
+  act(() => {
+    fireEvent.click(confirmDelete);
+    fireEvent.click(confirmDelete);
+  });
+  await waitFor(() => assert.equal(deleted.length, 1));
+  releaseDelete();
+  await screen.findByText('Template deleted successfully');
+  await waitFor(() => assert.equal(screen.queryByRole('dialog') === null, true));
+  assert.deepEqual(deleted, ['tpl-1'], 'rapid double-click on Delete fired more than one request');
+});
+
+test('switching sessions or losing the selected session clears a pending delete confirmation modal', async () => {
+  const { screen, fireEvent, within, act } = rtl;
+  templates = [{ id: 'tpl-1', name: 'welcome', body: 'Hello' }];
+  extraSessions = [{ id: 'sess-2', name: 'support-bot' }];
+  renderTemplates();
+
+  // 1. Manual session switch clears the open delete dialog.
+  await screen.findByText('welcome');
+  const row = screen.getByText('welcome').closest('.template-list-row') as HTMLElement;
+  fireEvent.click(within(row).getByRole('button', { name: 'Delete' }));
+  assert.ok(await screen.findByRole('dialog'));
+
+  fireEvent.change(screen.getByLabelText('Session'), { target: { value: 'sess-2' } });
+  await screen.findByText('support-greeting');
+  assert.equal(screen.queryByRole('dialog'), null, 'manual session switch left stale delete modal open');
+
+  // 2. Switching back to sess-1, opening delete, and having sess-1 disappear also clears the dialog.
+  fireEvent.change(screen.getByLabelText('Session'), { target: { value: 'sess-1' } });
+  await screen.findByText('welcome');
+  const rowAgain = screen.getByText('welcome').closest('.template-list-row') as HTMLElement;
+  fireEvent.click(within(rowAgain).getByRole('button', { name: 'Delete' }));
+  assert.ok(await screen.findByRole('dialog'));
+
+  firstSessionGone = true;
+  await act(() => queryClient!.refetchQueries({ queryKey: ['sessions'], exact: true }));
+  await screen.findByText('support-greeting');
+  assert.equal(screen.queryByRole('dialog'), null, 'auto-fallback session switch left stale delete modal open');
+  assert.deepEqual(deletePaths, []);
+});
+
+test('switching sessions while a delete is pending clears the stale confirmation once the delete fails', async () => {
+  const { screen, fireEvent, within, waitFor } = rtl;
+  templates = [{ id: 'tpl-1', name: 'welcome', body: 'Hello' }];
+  extraSessions = [{ id: 'sess-2', name: 'support-bot' }];
+  deleteStatus = 500;
+  let release!: () => void;
+  deleteGate = new Promise<void>(resolve => (release = resolve));
+  renderTemplates();
+
+  await screen.findByText('welcome');
+  const row = screen.getByText('welcome').closest('.template-list-row') as HTMLElement;
+  fireEvent.click(within(row).getByRole('button', { name: 'Delete' }));
+  const dialog = await screen.findByRole('dialog');
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+  await waitFor(() => assert.equal(deleted.length, 1));
+
+  // Switch to sess-2 while the DELETE on sess-1 is still pending.
+  fireEvent.change(screen.getByLabelText('Session'), { target: { value: 'sess-2' } });
+  await screen.findByText('support-greeting');
+
+  // Once the pending delete fails, the stale confirmation for sess-1 must close automatically.
+  release();
+  await screen.findByText(/template delete refused/);
+  await waitFor(() => assert.equal(screen.queryByRole('dialog') === null, true));
+  assert.deepEqual(deletePaths, ['/api/sessions/sess-1/templates/tpl-1']);
+});
+
+test('switching sessions on the same tick as confirming Delete keeps the modal locked until delete settles', async () => {
+  const { screen, fireEvent, within, waitFor, act } = rtl;
+  templates = [{ id: 'tpl-1', name: 'welcome', body: 'Hello' }];
+  extraSessions = [{ id: 'sess-2', name: 'support-bot' }];
+  let release!: () => void;
+  deleteGate = new Promise<void>(resolve => (release = resolve));
+  renderTemplates();
+
+  await screen.findByText('welcome');
+  const row = screen.getByText('welcome').closest('.template-list-row') as HTMLElement;
+  fireEvent.click(within(row).getByRole('button', { name: 'Delete' }));
+  const dialog = await screen.findByRole('dialog');
+  const confirmBtn = within(dialog).getByRole('button', { name: 'Delete' });
+  const sessionSelect = screen.getByLabelText('Session');
+
+  act(() => {
+    fireEvent.click(confirmBtn);
+    fireEvent.change(sessionSelect, { target: { value: 'sess-2' } });
+  });
+
+  await waitFor(() => assert.equal(deleted.length, 1));
+  assert.ok(screen.queryByRole('dialog'), 'same-tick session switch cleared deleteTarget while deletingRef was active');
+  release();
+  await screen.findByText('Template deleted successfully');
+  await waitFor(() => assert.equal(screen.queryByRole('dialog') === null, true));
 });

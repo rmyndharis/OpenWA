@@ -53,8 +53,8 @@ class SessionsResource:
     def update_config(self, session_id: str, body: UpdateSessionConfigRequest) -> SessionConfig:
         """Update a session's configuration, in any state, with no restart, re-link or QR scan.
 
-        All three fields were fixed at creation before this route existed. ``autoRejectCalls`` applies
-        immediately; ``maxReconnectAttempts`` and ``reconnectBaseDelay`` apply on the next start.
+        ``autoRejectCalls`` and ``linkPreview`` apply immediately; ``maxReconnectAttempts`` and
+        ``reconnectBaseDelay`` apply on the next start.
         """
         return self._http.request(
             "PATCH", f"/api/sessions/{quote_segment(session_id)}/config", body=body
@@ -82,12 +82,25 @@ class SessionsResource:
         return self._http.request("POST", "/api/sessions", body=body)
 
     def delete(self, session_id: str) -> None:
-        """Remove a session."""
+        """Remove a session.
+
+        Raises on HTTP 503, deleting nothing, while the node that holds the session's
+        stored credentials cannot be reached; retry later, or start the session with
+        ``relink=True``, then delete it.
+        """
         self._http.request("DELETE", f"/api/sessions/{quote_segment(session_id)}")
 
-    def start(self, session_id: str) -> SessionResponse:
-        """Connect a session (triggers QR / pairing)."""
-        return self._http.request("POST", f"/api/sessions/{quote_segment(session_id)}/start")
+    def start(self, session_id: str, *, relink: bool | None = None) -> SessionResponse:
+        """Connect a session (triggers QR / pairing).
+
+        Pass ``relink=True`` to start fresh QR pairing on this node when stored credentials
+        belong to another node and are unavailable locally.
+        """
+        return self._http.request(
+            "POST",
+            f"/api/sessions/{quote_segment(session_id)}/start",
+            query={"relink": relink},
+        )
 
     def stop(self, session_id: str) -> SessionResponse:
         """Disconnect a session gracefully.

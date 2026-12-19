@@ -56,4 +56,26 @@ describe('redisConnectionOptions', () => {
     process.env.REDIS_TLS = 'false';
     expect(redisConnectionOptions()).not.toHaveProperty('tls');
   });
+
+  it('trims padded REDIS_HOST and falls back to localhost when whitespace-only', () => {
+    process.env.REDIS_HOST = '  redis.internal  ';
+    expect(redisConnectionOptions().host).toBe('redis.internal');
+
+    process.env.REDIS_HOST = '   \t ';
+    expect(redisConnectionOptions().host).toBe('localhost');
+  });
+
+  it('falls back to defaults when REDIS_PORT or REDIS_CONNECT_TIMEOUT_MS is whitespace-only', () => {
+    process.env.REDIS_PORT = '   ';
+    process.env.REDIS_CONNECT_TIMEOUT_MS = ' \t ';
+    const opts = redisConnectionOptions();
+    expect(opts.port).toBe(6379);
+    expect(opts.connectTimeout).toBe(5000);
+
+    process.env.REDIS_PORT = ' 6381 ';
+    process.env.REDIS_CONNECT_TIMEOUT_MS = ' 0 ';
+    const trimmed = redisConnectionOptions();
+    expect(trimmed.port).toBe(6381);
+    expect(trimmed.connectTimeout).toBe(0);
+  });
 });

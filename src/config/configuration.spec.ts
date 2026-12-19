@@ -1,3 +1,5 @@
+import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import configuration, {
   DEFAULT_DATA_DIR,
@@ -41,6 +43,10 @@ describe('configuration — Postgres database name', () => {
     expect(configuration().dataDatabase.name).toBe('openwa');
     process.env.DATABASE_NAME = 'prod_db';
     expect(configuration().dataDatabase.name).toBe('prod_db');
+    process.env.DATABASE_NAME = '  padded_db  ';
+    expect(configuration().dataDatabase.name).toBe('padded_db');
+    process.env.DATABASE_NAME = '   ';
+    expect(configuration().dataDatabase.name).toBe('openwa');
   });
 });
 
@@ -89,6 +95,20 @@ describe('configuration — Puppeteer args delimiter', () => {
       `--lang=${PINNED_BROWSER_LOCALE}`,
     ]);
   });
+
+  it.each(['   ', ',,,', ' , , '])(
+    'falls back to the default sandbox flag set when PUPPETEER_ARGS=%j parses to zero flags',
+    blankOrCommas => {
+      process.env.PUPPETEER_ARGS = blankOrCommas;
+      expect(configuration().engine.puppeteer.args).toEqual([
+        '--no-sandbox',
+        '--disable-setuid-sandbox',
+        '--disable-dev-shm-usage',
+        '--disable-gpu',
+        `--lang=${PINNED_BROWSER_LOCALE}`,
+      ]);
+    },
+  );
 });
 
 describe('configuration — Postgres pool timeouts', () => {
@@ -422,8 +442,8 @@ describe('resolveNonNegativeIntEnv', () => {
     expect(resolveNonNegativeIntEnv('250', 5000)).toBe(250);
   });
 
-  it('falls back on garbage and non-decimal spellings (matching the boot validator)', () => {
-    for (const bad of ['abc', '-1', '1.5', '1e6', '0x100']) {
+  it('falls back on garbage, non-decimal spellings, and integers above MAX_SAFE_INTEGER', () => {
+    for (const bad of ['abc', '-1', '1.5', '1e6', '0x100', '9007199254740992', '999999999999999999999']) {
       expect(resolveNonNegativeIntEnv(bad, 5000)).toBe(5000);
     }
   });
@@ -477,5 +497,510 @@ describe('configuration — puppeteer locale pin', () => {
   it('respects an explicit --lang inside PUPPETEER_ARGS', () => {
     process.env.PUPPETEER_ARGS = '--no-sandbox --lang=id-ID';
     expect(configuration().engine.puppeteer.args).toEqual(['--no-sandbox', '--lang=id-ID']);
+  });
+});
+
+describe('configuration SQLite journal mode', () => {
+  const orig = process.env.SQLITE_JOURNAL_MODE;
+
+  afterEach(() => {
+    if (orig === undefined) delete process.env.SQLITE_JOURNAL_MODE;
+    else process.env.SQLITE_JOURNAL_MODE = orig;
+  });
+
+  it('defaults both database and dataDatabase journalMode to WAL when unset or blank', () => {
+    delete process.env.SQLITE_JOURNAL_MODE;
+    const cfg = configuration() as unknown as {
+      database: { journalMode?: string };
+      dataDatabase: { journalMode?: string };
+    };
+    expect(cfg.database.journalMode).toBe('WAL');
+    expect(cfg.dataDatabase.journalMode).toBe('WAL');
+
+    process.env.SQLITE_JOURNAL_MODE = '   ';
+    const blankCfg = configuration() as unknown as {
+      database: { journalMode?: string };
+      dataDatabase: { journalMode?: string };
+    };
+    expect(blankCfg.database.journalMode).toBe('WAL');
+    expect(blankCfg.dataDatabase.journalMode).toBe('WAL');
+  });
+
+  it('honors SQLITE_JOURNAL_MODE=DELETE on both database namespaces', () => {
+    process.env.SQLITE_JOURNAL_MODE = 'DELETE';
+    const cfg = configuration() as unknown as {
+      database: { journalMode?: string };
+      dataDatabase: { journalMode?: string };
+    };
+    expect(cfg.database.journalMode).toBe('DELETE');
+    expect(cfg.dataDatabase.journalMode).toBe('DELETE');
+  });
+});
+
+describe('configuration pre-egress hook and browser session settings', () => {
+  const keys = ['HOOK_PRE_EGRESS_FAIL_CLOSED', 'DASHBOARD_SESSION_TTL_MS', 'DASHBOARD_SESSION_COOKIE_SECURE'] as const;
+  const saved: Record<string, string | undefined> = {};
+
+  beforeEach(() => {
+    for (const key of keys) {
+      saved[key] = process.env[key];
+      delete process.env[key];
+    }
+  });
+
+  afterEach(() => {
+    for (const key of keys) {
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key];
+    }
+  });
+
+  it('exposes safe defaults when hook and browser session env vars are unset', () => {
+    const cfg = configuration() as unknown as {
+      hooks?: { preEgressFailClosed?: boolean };
+      auth?: { dashboardSessionTtlMs?: number; dashboardSessionCookieSecure?: boolean };
+    };
+    expect(cfg.hooks?.preEgressFailClosed).toBe(false);
+    expect(cfg.auth?.dashboardSessionTtlMs).toBe(43_200_000);
+    expect(cfg.auth?.dashboardSessionCookieSecure).toBeUndefined();
+  });
+
+  it('reflects explicit pre-egress hook and browser session overrides', () => {
+    process.env.HOOK_PRE_EGRESS_FAIL_CLOSED = 'true';
+    process.env.DASHBOARD_SESSION_TTL_MS = '3600000';
+    process.env.DASHBOARD_SESSION_COOKIE_SECURE = 'true';
+
+    const cfg = configuration() as unknown as {
+      hooks?: { preEgressFailClosed?: boolean };
+      auth?: { dashboardSessionTtlMs?: number; dashboardSessionCookieSecure?: boolean };
+    };
+    expect(cfg.hooks?.preEgressFailClosed).toBe(true);
+    expect(cfg.auth?.dashboardSessionTtlMs).toBe(3_600_000);
+    expect(cfg.auth?.dashboardSessionCookieSecure).toBe(true);
+
+    process.env.DASHBOARD_SESSION_COOKIE_SECURE = 'false';
+    const insecureCfg = configuration() as unknown as {
+      auth?: { dashboardSessionCookieSecure?: boolean };
+    };
+    expect(insecureCfg.auth?.dashboardSessionCookieSecure).toBe(false);
+
+    process.env.DASHBOARD_SESSION_COOKIE_SECURE = ' true ';
+    expect(configuration().auth.dashboardSessionCookieSecure).toBe(true);
+    process.env.DASHBOARD_SESSION_COOKIE_SECURE = ' false ';
+    expect(configuration().auth.dashboardSessionCookieSecure).toBe(false);
+  });
+});
+
+describe('configuration session proxy secret', () => {
+  const orig = process.env.SESSION_PROXY_SECRET;
+
+  afterEach(() => {
+    if (orig === undefined) delete process.env.SESSION_PROXY_SECRET;
+    else process.env.SESSION_PROXY_SECRET = orig;
+  });
+
+  it('defaults session.proxySecret to empty string when unset or blank', () => {
+    delete process.env.SESSION_PROXY_SECRET;
+    expect(configuration().session.proxySecret).toBe('');
+    process.env.SESSION_PROXY_SECRET = '   ';
+    expect(configuration().session.proxySecret).toBe('');
+  });
+
+  it('reads and trims SESSION_PROXY_SECRET into session.proxySecret', () => {
+    process.env.SESSION_PROXY_SECRET = '  inter-node-hmac-secret-0123456789  ';
+    expect(configuration().session.proxySecret).toBe('inter-node-hmac-secret-0123456789');
+  });
+});
+
+describe('configuration storage S3 field trimming', () => {
+  const keys = ['S3_BUCKET', 'S3_REGION', 'S3_ENDPOINT'] as const;
+  const saved: Record<string, string | undefined> = {};
+
+  beforeEach(() => {
+    for (const key of keys) {
+      saved[key] = process.env[key];
+      delete process.env[key];
+    }
+  });
+
+  afterEach(() => {
+    for (const key of keys) {
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key];
+    }
+  });
+
+  it('normalizes whitespace-only S3 bucket, region, and endpoint to undefined', () => {
+    process.env.S3_BUCKET = '   ';
+    process.env.S3_REGION = '   ';
+    process.env.S3_ENDPOINT = '   ';
+
+    const { s3 } = configuration().storage;
+    expect(s3.bucket).toBeUndefined();
+    expect(s3.region).toBeUndefined();
+    expect(s3.endpoint).toBeUndefined();
+  });
+
+  it('trims padded S3 bucket, region, and endpoint values', () => {
+    process.env.S3_BUCKET = '  prod-bucket  ';
+    process.env.S3_REGION = '  ap-southeast-1  ';
+    process.env.S3_ENDPOINT = '  https://s3.example.com  ';
+
+    const { s3 } = configuration().storage;
+    expect(s3.bucket).toBe('prod-bucket');
+    expect(s3.region).toBe('ap-southeast-1');
+    expect(s3.endpoint).toBe('https://s3.example.com');
+  });
+});
+
+describe('configuration database name and SQLite path trimming', () => {
+  const keys = ['DATABASE_TYPE', 'DATABASE_NAME', 'MAIN_DATABASE_NAME'] as const;
+  const saved: Record<string, string | undefined> = {};
+
+  beforeEach(() => {
+    for (const key of keys) {
+      saved[key] = process.env[key];
+      delete process.env[key];
+    }
+  });
+
+  afterEach(() => {
+    for (const key of keys) {
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key];
+    }
+  });
+
+  it('defaults SQLite paths when DATABASE_NAME or MAIN_DATABASE_NAME is unset or whitespace-only', () => {
+    expect(configuration().database.database).toBe('./data/main.sqlite');
+    expect(configuration().dataDatabase.database).toBe('./data/openwa.sqlite');
+
+    process.env.MAIN_DATABASE_NAME = '   ';
+    process.env.DATABASE_NAME = ' \t ';
+    expect(configuration().database.database).toBe('./data/main.sqlite');
+    expect(configuration().dataDatabase.database).toBe('./data/openwa.sqlite');
+  });
+
+  it('trims padded SQLite paths for MAIN_DATABASE_NAME and DATABASE_NAME', () => {
+    process.env.MAIN_DATABASE_NAME = '  ./data/custom-main.sqlite  ';
+    process.env.DATABASE_NAME = '  ./data/custom-data.sqlite  ';
+
+    expect(configuration().database.database).toBe('./data/custom-main.sqlite');
+    expect(configuration().dataDatabase.database).toBe('./data/custom-data.sqlite');
+  });
+
+  it('trims padded and ignores whitespace-only Postgres database names for main and data connections', () => {
+    process.env.DATABASE_TYPE = 'postgres';
+    process.env.MAIN_DATABASE_NAME = '   ';
+    process.env.DATABASE_NAME = '  shared_pg_db  ';
+
+    expect(configuration().database.name).toBe('shared_pg_db');
+    expect(configuration().dataDatabase.name).toBe('shared_pg_db');
+
+    process.env.MAIN_DATABASE_NAME = '  dedicated_main_db  ';
+    expect(configuration().database.name).toBe('dedicated_main_db');
+
+    process.env.MAIN_DATABASE_NAME = '   ';
+    process.env.DATABASE_NAME = '   ';
+    expect(configuration().database.name).toBe('openwa');
+    expect(configuration().dataDatabase.name).toBe('openwa');
+  });
+
+  it('trims DATABASE_HOST, DATABASE_USERNAME, and REDIS_HOST with clean blank fallbacks', () => {
+    const extraKeys = ['DATABASE_HOST', 'DATABASE_USERNAME', 'MAIN_DATABASE_USERNAME', 'REDIS_HOST'] as const;
+    const savedExtra = Object.fromEntries(extraKeys.map(k => [k, process.env[k]]));
+    try {
+      process.env.DATABASE_HOST = '  pg.internal  ';
+      process.env.DATABASE_USERNAME = '  openwa_user  ';
+      process.env.REDIS_HOST = '  redis.internal  ';
+      delete process.env.MAIN_DATABASE_USERNAME;
+
+      const trimmed = configuration();
+      expect(trimmed.dataDatabase.host).toBe('pg.internal');
+      expect(trimmed.dataDatabase.username).toBe('openwa_user');
+      expect(trimmed.database.username).toBe('openwa_user');
+      expect(trimmed.redis.host).toBe('redis.internal');
+
+      process.env.DATABASE_HOST = '   ';
+      process.env.DATABASE_USERNAME = ' \t ';
+      process.env.MAIN_DATABASE_USERNAME = '   ';
+      process.env.REDIS_HOST = '  ';
+
+      const blank = configuration();
+      expect(blank.dataDatabase.host).toBe('localhost');
+      expect(blank.dataDatabase.username).toBeUndefined();
+      expect(blank.database.username).toBeUndefined();
+      expect(blank.redis.host).toBe('localhost');
+    } finally {
+      for (const k of extraKeys) {
+        if (savedExtra[k] === undefined) delete process.env[k];
+        else process.env[k] = savedExtra[k];
+      }
+    }
+  });
+
+  it('falls back cleanly on whitespace-only numeric and string env vars instead of NaN or blank literals', () => {
+    const testKeys = [
+      'PORT',
+      'PLUGIN_STATE_DIR',
+      'REQUEST_TIMEOUT_MS',
+      'HEADERS_TIMEOUT_MS',
+      'KEEPALIVE_TIMEOUT_MS',
+      'SEARCH_PROVIDER',
+      'STATS_CACHE_TTL_MS',
+      'REDIS_PORT',
+      'REDIS_CONNECT_TIMEOUT_MS',
+      'MAIN_DATABASE_TYPE',
+      'DATABASE_TYPE',
+      'POSTGRES_SCHEMA',
+      'DATABASE_PORT',
+      'DATABASE_POOL_SIZE',
+      'DATABASE_STATEMENT_TIMEOUT_MS',
+      'DATABASE_IDLE_TIMEOUT_MS',
+      'DATABASE_CONNECTION_TIMEOUT_MS',
+      'ENGINE_TYPE',
+      'PUPPETEER_EXECUTABLE_PATH',
+      'SESSION_DATA_PATH',
+      'BAILEYS_AUTH_DIR',
+      'MAX_CONCURRENT_SESSIONS',
+      'WEBHOOK_TIMEOUT',
+      'WEBHOOK_RETRY_DELAY',
+      'WEBHOOK_DISPATCH_CONCURRENCY',
+      'WEBHOOK_DISPATCH_MAX_QUEUED',
+      'RATE_LIMIT_SHORT_TTL',
+      'RATE_LIMIT_SHORT_LIMIT',
+      'RATE_LIMIT_MEDIUM_TTL',
+      'RATE_LIMIT_MEDIUM_LIMIT',
+      'RATE_LIMIT_LONG_TTL',
+      'RATE_LIMIT_LONG_LIMIT',
+      'PLUGINS_DIR',
+      'PLUGIN_CATALOG_URL',
+      'NODE_ID',
+      'NODE_URL',
+      'FFMPEG_PATH',
+      'STORAGE_TYPE',
+      'STORAGE_LOCAL_PATH',
+    ] as const;
+    const savedExtra = Object.fromEntries(testKeys.map(k => [k, process.env[k]]));
+    try {
+      for (const k of testKeys) {
+        process.env[k] = '   \t ';
+      }
+      const cfg = configuration();
+      expect(cfg.port).toBe(2785);
+      expect(cfg.dataDir).toBe(DEFAULT_DATA_DIR);
+      expect(cfg.http.requestTimeoutMs).toBe(300000);
+      expect(cfg.http.headersTimeoutMs).toBe(65000);
+      expect(cfg.http.keepAliveTimeoutMs).toBe(5000);
+      expect(cfg.search.provider).toBe('auto');
+      expect(cfg.stats.cacheTtlMs).toBe(30000);
+      expect(cfg.redis.port).toBe(6379);
+      expect(cfg.redis.connectTimeoutMs).toBe(5000);
+      expect(cfg.database.type).toBe('sqlite');
+      expect(cfg.database.poolSize).toBe(10);
+      expect(cfg.database.statementTimeoutMs).toBe(30000);
+      expect(cfg.database.idleTimeoutMs).toBe(30000);
+      expect(cfg.database.connectionTimeoutMs).toBe(10000);
+      expect(cfg.dataDatabase.type).toBe('sqlite');
+      expect(cfg.dataDatabase.schema).toBe('public');
+      expect(cfg.dataDatabase.port).toBe(5432);
+      expect(cfg.dataDatabase.poolSize).toBe(10);
+      expect(cfg.dataDatabase.statementTimeoutMs).toBe(30000);
+      expect(cfg.dataDatabase.idleTimeoutMs).toBe(30000);
+      expect(cfg.dataDatabase.connectionTimeoutMs).toBe(10000);
+      expect(cfg.engine.type).toBe('whatsapp-web.js');
+      expect(cfg.engine.puppeteer.executablePath).toBeUndefined();
+      expect(cfg.engine.sessionDataPath).toBe('./data/sessions');
+      expect(cfg.engine.baileys.authDir).toBe('./data/baileys');
+      expect(cfg.sessions.maxConcurrent).toBe(0);
+      expect(cfg.webhook.timeout).toBe(10000);
+      expect(cfg.webhook.retryDelay).toBe(5000);
+      expect(cfg.webhook.dispatchConcurrency).toBe(16);
+      expect(cfg.webhook.dispatchMaxQueued).toBe(1000);
+      expect(cfg.api.rateLimit).toEqual({
+        shortTtl: 1000,
+        shortLimit: 10,
+        mediumTtl: 60000,
+        mediumLimit: 100,
+        longTtl: 3600000,
+        longLimit: 1000,
+      });
+      expect(cfg.plugins.dir).toBe(path.join(DEFAULT_DATA_DIR, 'plugins'));
+      expect(cfg.plugins.legacyDir).toBe('./plugins');
+      expect(cfg.plugins.catalogUrl).toContain('OpenWA-plugins');
+      expect(cfg.session.nodeId).toBe('');
+      expect(cfg.session.nodeUrl).toBe('');
+      expect(cfg.mediaConversion.ffmpegPath).toBe('ffmpeg');
+      expect(cfg.storage.type).toBe('local');
+      expect(cfg.storage.localPath).toBe('./data/media');
+    } finally {
+      for (const k of testKeys) {
+        if (savedExtra[k] === undefined) delete process.env[k];
+        else process.env[k] = savedExtra[k];
+      }
+    }
+  });
+
+  it('falls back to DATABASE_PORT before 5432 when MAIN_DATABASE_PORT is non-numeric or out of range', () => {
+    const prevMainPort = process.env.MAIN_DATABASE_PORT;
+    const prevDataPort = process.env.DATABASE_PORT;
+    try {
+      process.env.MAIN_DATABASE_PORT = 'not-a-port';
+      process.env.DATABASE_PORT = '6432';
+      expect(configuration().database.port).toBe(6432);
+
+      process.env.MAIN_DATABASE_PORT = '65536';
+      expect(configuration().database.port).toBe(6432);
+
+      process.env.DATABASE_PORT = '65536';
+      expect(configuration().database.port).toBe(5432);
+      expect(configuration().dataDatabase.port).toBe(5432);
+    } finally {
+      if (prevMainPort === undefined) delete process.env.MAIN_DATABASE_PORT;
+      else process.env.MAIN_DATABASE_PORT = prevMainPort;
+      if (prevDataPort === undefined) delete process.env.DATABASE_PORT;
+      else process.env.DATABASE_PORT = prevDataPort;
+    }
+  });
+
+  it('rejects unit-suffixed, scientific, hex, unsafe, and timer-overflowing values across remaining numeric knobs', () => {
+    const keys = [
+      'PUPPETEER_PROTOCOL_TIMEOUT_MS',
+      'WEBHOOK_DEGRADED_SESSION_CONCURRENCY',
+      'WEBHOOK_TIMEOUT',
+      'WEBHOOK_RETRY_DELAY',
+      'PLUGIN_DOWNLOAD_MAX_BYTES',
+      'PLUGIN_CAP_TIMEOUT_MS',
+      'PLUGIN_STORAGE_MAX_BYTES',
+      'PLUGIN_REGISTRY_RESYNC_INTERVAL_MS',
+      'STATUS_MEDIA_MAX_BYTES',
+      'STATUS_ORPHAN_SWEEP_INTERVAL_MS',
+      'STATUS_ORPHAN_GRACE_MS',
+      'CHAT_MEDIA_ARCHIVE_MAX_BYTES',
+      'CHAT_MEDIA_ARCHIVE_TTL_DAYS',
+      'CHAT_MEDIA_ORPHAN_SWEEP_INTERVAL_MS',
+      'CHAT_MEDIA_ORPHAN_GRACE_MS',
+      'SESSION_PROXY_TIMEOUT_MS',
+      'SESSION_LEASE_TTL_MS',
+      'SESSION_LEASE_HEARTBEAT_MS',
+      'SESSION_TAKEOVER_SWEEP_MS',
+      'AUTOMATION_MAX_PER_SESSION',
+      'MEDIA_CONVERSION_TIMEOUT_MS',
+      'MEDIA_CONVERSION_MAX_OUTPUT_BYTES',
+      'MEDIA_CONVERSION_CONCURRENCY',
+      'TEMPLATE_RENDER_MAX_CHARS',
+    ] as const;
+    const saved = Object.fromEntries(keys.map(k => [k, process.env[k]]));
+    try {
+      for (const bad of ['50mb', '30s', '1h', '1e6', '0x100', '9007199254740992', '   ']) {
+        for (const k of keys) process.env[k] = bad;
+        const cfg = configuration();
+        expect(cfg.engine.puppeteer.protocolTimeoutMs).toBeUndefined();
+        expect(cfg.webhook.degradedSessionConcurrency).toBeUndefined();
+        expect(cfg.webhook.timeout).toBe(10_000);
+        expect(cfg.webhook.retryDelay).toBe(5_000);
+        expect(cfg.plugins.downloadMaxBytes).toBe(5 * 1024 * 1024);
+        expect(cfg.plugins.capTimeoutMs).toBe(30_000);
+        expect(cfg.plugins.storageMaxBytes).toBe(50 * 1024 * 1024);
+        expect(cfg.plugins.registryResyncIntervalMs).toBe(15_000);
+        expect(cfg.status.mediaMaxBytes).toBe(10 * 1024 * 1024);
+        expect(cfg.status.orphanSweepIntervalMs).toBe(60 * 60 * 1000);
+        expect(cfg.status.orphanGraceMs).toBe(60 * 60 * 1000);
+        expect(cfg.chatMedia.maxBytes).toBe(25 * 1024 * 1024);
+        expect(cfg.chatMedia.ttlDays).toBe(0);
+        expect(cfg.chatMedia.orphanSweepIntervalMs).toBe(60 * 60 * 1000);
+        expect(cfg.chatMedia.orphanGraceMs).toBe(60 * 60 * 1000);
+        expect(cfg.session.proxyTimeoutMs).toBe(60_000);
+        expect(cfg.session.leaseTtlMs).toBe(60_000);
+        expect(cfg.session.leaseHeartbeatMs).toBe(20_000);
+        expect(cfg.session.takeoverSweepMs).toBe(30_000);
+        expect(cfg.automation.maxPerSession).toBe(32);
+        expect(cfg.mediaConversion.timeoutMs).toBe(60_000);
+        expect(cfg.mediaConversion.maxOutputBytes).toBe(50 * 1024 * 1024);
+        expect(cfg.mediaConversion.concurrency).toBe(2);
+        expect(cfg.template.renderMaxChars).toBe(64 * 1024);
+      }
+
+      // Preserve documented 0 disable semantics and enforce timer caps.
+      for (const k of keys) delete process.env[k];
+      process.env.CHAT_MEDIA_ARCHIVE_TTL_DAYS = '0';
+      process.env.AUTOMATION_MAX_PER_SESSION = '0';
+      process.env.PLUGIN_CAP_TIMEOUT_MS = String(Math.floor(2_147_483_647 / 4) + 1);
+      process.env.WEBHOOK_RETRY_DELAY = String(Math.floor(2_147_483_647 / 8) + 1);
+      process.env.MEDIA_CONVERSION_TIMEOUT_MS = '2147483648';
+      const capped = configuration();
+      expect(capped.chatMedia.ttlDays).toBe(0);
+      expect(capped.automation.maxPerSession).toBe(0);
+      expect(capped.plugins.capTimeoutMs).toBe(30_000);
+      expect(capped.webhook.retryDelay).toBe(5_000);
+      expect(capped.mediaConversion.timeoutMs).toBe(60_000);
+
+      // Date-cutoff bounds and S3_KEY_PREFIX trimming.
+      const prevHours = process.env.WEBHOOK_FAILURE_PAYLOAD_RETENTION_HOURS;
+      const prevPrefix = process.env.S3_KEY_PREFIX;
+      try {
+        process.env.CHAT_MEDIA_ARCHIVE_TTL_DAYS = '36501';
+        process.env.SESSION_LEASE_TTL_MS = String(36500 * 86_400_000 + 1);
+        process.env.WEBHOOK_FAILURE_PAYLOAD_RETENTION_HOURS = String(36500 * 24 + 50);
+        process.env.S3_KEY_PREFIX = '  staging/  ';
+        const bounded = configuration();
+        expect(bounded.chatMedia.ttlDays).toBe(0);
+        expect(bounded.session.leaseTtlMs).toBe(60_000);
+        expect(bounded.webhook.failurePayloadRetentionHours).toBe(36500 * 24);
+        expect(bounded.storage.s3.keyPrefix).toBe('staging/');
+
+        process.env.S3_KEY_PREFIX = '   ';
+        expect(configuration().storage.s3.keyPrefix).toBeUndefined();
+      } finally {
+        if (prevHours === undefined) delete process.env.WEBHOOK_FAILURE_PAYLOAD_RETENTION_HOURS;
+        else process.env.WEBHOOK_FAILURE_PAYLOAD_RETENTION_HOURS = prevHours;
+        if (prevPrefix === undefined) delete process.env.S3_KEY_PREFIX;
+        else process.env.S3_KEY_PREFIX = prevPrefix;
+      }
+    } finally {
+      for (const k of keys) {
+        if (saved[k] === undefined) delete process.env[k];
+        else process.env[k] = saved[k];
+      }
+    }
+  });
+
+  it('keeps padded SESSION_DATA_PATH and BAILEYS_AUTH_DIR on the as-written path only when only it holds sessions', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'openwa-cfg-pad-'));
+    const prevSessionPath = process.env.SESSION_DATA_PATH;
+    const prevBaileysDir = process.env.BAILEYS_AUTH_DIR;
+    try {
+      // R4: entrypoint-created empty trimmed dir + pre-0.39.2 padded dir holding session-x
+      const wwjsTrimmed = path.join(tmp, 'sessions');
+      const wwjsPadded = `${wwjsTrimmed} `;
+      fs.mkdirSync(path.join(wwjsTrimmed, '.wa-web-cache'), { recursive: true });
+      fs.mkdirSync(path.join(wwjsPadded, 'session-x'), { recursive: true });
+
+      // R4: absent trimmed dir + pre-0.39.2 padded dir holding session dir (not only version JSON)
+      const baileysTrimmed = path.join(tmp, 'baileys');
+      const baileysPadded = `${baileysTrimmed} `;
+      fs.mkdirSync(path.join(baileysPadded, 'acct-1'), { recursive: true });
+      fs.writeFileSync(path.join(baileysPadded, 'acct-1', 'creds.json'), '{}');
+
+      process.env.SESSION_DATA_PATH = wwjsPadded;
+      process.env.BAILEYS_AUTH_DIR = baileysPadded;
+
+      const r4 = configuration();
+      expect(r4.engine.sessionDataPath).toBe(wwjsPadded);
+      expect(r4.engine.baileys.authDir).toBe(baileysPadded);
+
+      // R6: once trimmed dir also holds sessions, keep using the trimmed dir
+      fs.mkdirSync(path.join(wwjsTrimmed, 'session-y'), { recursive: true });
+      fs.mkdirSync(path.join(baileysTrimmed, 'acct-2'), { recursive: true });
+      const r6 = configuration();
+      expect(r6.engine.sessionDataPath).toBe(wwjsTrimmed);
+      expect(r6.engine.baileys.authDir).toBe(baileysTrimmed);
+    } finally {
+      if (prevSessionPath === undefined) delete process.env.SESSION_DATA_PATH;
+      else process.env.SESSION_DATA_PATH = prevSessionPath;
+      if (prevBaileysDir === undefined) delete process.env.BAILEYS_AUTH_DIR;
+      else process.env.BAILEYS_AUTH_DIR = prevBaileysDir;
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

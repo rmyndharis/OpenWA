@@ -23,9 +23,22 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-// An optional directory argument points the check at a copy of the catalogues (used by its own test).
+// Optional directory arguments point the check at a copy of the catalogues / source tree (used by its own test).
 const LOCALES_DIR = process.argv[2] ?? join(__dirname, '..', 'src', 'i18n', 'locales');
+const SRC_DIR = process.argv[3] ?? join(__dirname, '..', 'src');
 const REFERENCE = 'en.json';
+const LITERAL_KEY = /\bt\(\s*['"]([a-zA-Z][\w-]*(?:\.[\w-]+)+)['"]|i18nKey=['"]([\w.-]+)['"]/g;
+const REQUIRED_DYNAMIC_ENUM_KEYS = [
+  ...['group', 'channel', 'status', 'broadcast', 'individual', 'unknown'].map((k) => `chats.kind.${k}`),
+  ...['created', 'initializing', 'qr_ready', 'ready', 'disconnected', 'action_required', 'failed', 'authenticating'].map(
+    (k) => `sessionStatus.${k}`,
+  ),
+  ...['pending', 'sent', 'delivered', 'read', 'failed'].map((k) => `chats.messageStatus.${k}`),
+  ...['reachout_timelock', 'tos_block', 'proxy_block', 'passkey_required', 'passkey_required_note', 'until'].map(
+    (k) => `sessions.restriction.${k}`,
+  ),
+  ...['pending', 'processing', 'completed', 'cancelled', 'failed'].map((k) => `messageTester.batch.status.${k}`),
+];
 // A leaf value identical to the reference is only flagged when at least this long — short UI words
 // (e.g. "Media", "OK") legitimately coincide across languages, full sentences almost never do.
 const UNTRANSLATED_MIN_LEN = 20;
@@ -95,6 +108,34 @@ const localeFiles = readdirSync(LOCALES_DIR)
   .sort();
 
 let hasErrors = false;
+
+// 5. SOURCE USAGE & DYNAMIC ENUM COVERAGE (hard fail): every literal t('...') / i18nKey="..." in src/
+// and every known enum dynamic key set must exist in en.json (and therefore in all locales via parity).
+const usedLiteralKeys = new Set(
+  readdirSync(SRC_DIR, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile() && /\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name))
+    .flatMap((entry) => [...readFileSync(join(entry.parentPath, entry.name), 'utf8').matchAll(LITERAL_KEY)])
+    .map((m) => m[1] ?? m[2]),
+);
+const missingLiteralKeys = [...usedLiteralKeys]
+  .filter((key) => !referenceKeys.has(key) && !referenceKeys.has(`${key}_other`))
+  .sort();
+if (missingLiteralKeys.length > 0) {
+  hasErrors = true;
+  console.error(`\n[FAIL] ${REFERENCE}: ${missingLiteralKeys.length} literal source key(s) missing:`);
+  for (const k of missingLiteralKeys) console.error(`  - ${k}`);
+} else {
+  console.log(`[OK]   source usage: all ${usedLiteralKeys.size} literal t()/i18nKey key(s) exist in ${REFERENCE}`);
+}
+
+const missingEnumKeys = REQUIRED_DYNAMIC_ENUM_KEYS.filter((key) => !referenceKeys.has(key)).sort();
+if (missingEnumKeys.length > 0) {
+  hasErrors = true;
+  console.error(`\n[FAIL] ${REFERENCE}: ${missingEnumKeys.length} dynamic enum key(s) missing:`);
+  for (const k of missingEnumKeys) console.error(`  - ${k}`);
+} else {
+  console.log(`[OK]   dynamic enums: all ${REQUIRED_DYNAMIC_ENUM_KEYS.length} enum key(s) exist in ${REFERENCE}`);
+}
 
 for (const file of localeFiles) {
   const keys = flatten(load(file));

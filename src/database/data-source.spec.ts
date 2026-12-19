@@ -137,7 +137,7 @@ describe('PostgreSQL schema selection (POSTGRES_SCHEMA)', () => {
     const opts = buildPostgresDataSourceOptions({}) as PgOpts;
     expect(opts.schema).toBe('public');
     expect(opts.extra?.options).toBeUndefined();
-    expect(await connectStatements(opts)).toEqual(["SET TIME ZONE 'UTC'"]);
+    expect(await connectStatements(opts)).toEqual(["SET TIME ZONE 'UTC'; SET datestyle = 'ISO'"]);
   });
 
   it('passes schema through and sets the search_path on connect for a non-public schema', async () => {
@@ -145,7 +145,7 @@ describe('PostgreSQL schema selection (POSTGRES_SCHEMA)', () => {
     expect(opts.schema).toBe('openwa');
     expect(opts.extra?.options).toBeUndefined();
     expect(await connectStatements(opts)).toEqual([
-      "SET TIME ZONE 'UTC'; SELECT set_config('search_path', 'openwa,public', false)",
+      "SET TIME ZONE 'UTC'; SET datestyle = 'ISO'; SELECT set_config('search_path', 'openwa,public', false)",
     ]);
   });
 
@@ -156,5 +156,67 @@ describe('PostgreSQL schema selection (POSTGRES_SCHEMA)', () => {
     expect(opts.extra?.connectionTimeoutMillis).toBe(10000);
     // the migration connection must STILL never carry a statement_timeout
     expect(opts.extra?.statement_timeout).toBeUndefined();
+  });
+
+  it('trims padded DATABASE_NAME and falls back to openwa when whitespace-only on Postgres', () => {
+    const padded = buildPostgresDataSourceOptions({ DATABASE_NAME: '  prod_db  ' }) as { database?: string };
+    const blank = buildPostgresDataSourceOptions({ DATABASE_NAME: '   ' }) as { database?: string };
+    expect(padded.database).toBe('prod_db');
+    expect(blank.database).toBe('openwa');
+  });
+
+  it('trims padded DATABASE_HOST and DATABASE_USERNAME with clean blank fallbacks on Postgres', () => {
+    const padded = buildPostgresDataSourceOptions({
+      DATABASE_HOST: '  pg.internal  ',
+      DATABASE_USERNAME: '  pg_user  ',
+    }) as { host?: string; username?: string };
+    const blank = buildPostgresDataSourceOptions({
+      DATABASE_HOST: '   ',
+      DATABASE_USERNAME: ' \t ',
+    }) as { host?: string; username?: string };
+    expect(padded.host).toBe('pg.internal');
+    expect(padded.username).toBe('pg_user');
+    expect(blank.host).toBe('localhost');
+    expect(blank.username).toBeUndefined();
+  });
+
+  it('falls back to default port and pool timeouts when numeric env vars are whitespace-only', () => {
+    const opts = buildPostgresDataSourceOptions({
+      DATABASE_PORT: '   ',
+      DATABASE_POOL_SIZE: ' \t ',
+      DATABASE_IDLE_TIMEOUT_MS: '   ',
+      DATABASE_CONNECTION_TIMEOUT_MS: '   ',
+    }) as { port?: number; extra?: Record<string, unknown> };
+    expect(opts.port).toBe(5432);
+    expect(opts.extra?.max).toBe(10);
+    expect(opts.extra?.idleTimeoutMillis).toBe(30000);
+    expect(opts.extra?.connectionTimeoutMillis).toBe(10000);
+  });
+});
+
+describe('SQLite DATABASE_NAME trimming', () => {
+  it('falls back to ./data/openwa.sqlite when DATABASE_NAME is whitespace-only and trims padded paths', () => {
+    const prevType = process.env.DATABASE_TYPE;
+    const prevName = process.env.DATABASE_NAME;
+    delete process.env.DATABASE_TYPE;
+    try {
+      process.env.DATABASE_NAME = '   ';
+      jest.resetModules();
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const blankMod = require('./data-source') as typeof import('./data-source');
+      expect(String(blankMod.default.options.database)).toBe('./data/openwa.sqlite');
+
+      process.env.DATABASE_NAME = '  /tmp/padded-data.sqlite  ';
+      jest.resetModules();
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const paddedMod = require('./data-source') as typeof import('./data-source');
+      expect(String(paddedMod.default.options.database)).toBe('/tmp/padded-data.sqlite');
+    } finally {
+      if (prevType !== undefined) process.env.DATABASE_TYPE = prevType;
+      else delete process.env.DATABASE_TYPE;
+      if (prevName !== undefined) process.env.DATABASE_NAME = prevName;
+      else delete process.env.DATABASE_NAME;
+      jest.resetModules();
+    }
   });
 });

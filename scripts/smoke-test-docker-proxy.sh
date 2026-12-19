@@ -1,6 +1,6 @@
 #!/bin/sh
 # Smoke test: verify openwa-api can list containers via docker-socket-proxy.
-# Run this after `docker compose up -d` with the stack fully started.
+# Run this after `DOCKER_HOST=tcp://docker-proxy:2375 docker compose --profile docker-proxy up -d`.
 # Usage: ./scripts/smoke-test-docker-proxy.sh <unscoped-admin-api-key>
 set -e
 
@@ -45,7 +45,7 @@ echo ""
 echo "==> Verifying docker-proxy container is running..."
 PROXY_STATE=$(docker inspect --format='{{.State.Status}}' openwa-docker-proxy 2>/dev/null || echo "not_found")
 if [ "$PROXY_STATE" != "running" ]; then
-  echo "FAIL: openwa-docker-proxy is not running (state: $PROXY_STATE)" >&2
+  echo "FAIL: openwa-docker-proxy is not running (state: $PROXY_STATE); start it with: DOCKER_HOST=tcp://docker-proxy:2375 docker compose --profile docker-proxy up -d" >&2
   exit 1
 fi
 echo "PASS: openwa-docker-proxy is running"
@@ -72,7 +72,7 @@ if [ "$CODE" != "403" ]; then
 fi
 echo "PASS: GET /networks via proxy -> 403 (denied)"
 # NOTE: there is intentionally no "DELETE is rejected" check. With POST=1 the pinned proxy
-# (tecnativa/docker-socket-proxy v0.5.0) admits EVERY method to the enabled paths — its
+# (tecnativa/docker-socket-proxy 3.4) admits EVERY method to the enabled paths — its
 # DELETE env flag is dead config — so such a check would fail against the working
 # configuration. OpenWA itself never issues deletes (profile teardown is stop-only);
 # see SECURITY.md "Docker socket proxy — scope and residual risk".

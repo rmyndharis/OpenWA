@@ -16,6 +16,7 @@ import { PageHeader } from '../components/PageHeader';
 import { Modal } from '../components/Modal';
 import { copyToClipboard } from '../utils/clipboard';
 import { captionLength } from '../utils/bulkMedia';
+import { extractPlaceholders, PLACEHOLDER_PATTERN } from '../utils/templatePlaceholders';
 import './Templates.css';
 
 type TemplateForm = {
@@ -31,22 +32,6 @@ const emptyForm: TemplateForm = {
   body: '',
   footer: '',
 };
-
-// The gateway's renderer pattern (PLACEHOLDER_PATTERN in src/common/utils/template-render.ts), kept verbatim: a send
-// fills the legacy single-brace `{key}` form as well as `{{key}}`, so the list and the preview read both. Only the
-// double-brace form is advertised.
-export const PLACEHOLDER_PATTERN = /\{\{\s*([\w.-]+)\s*\}\}|\{(\w+)\}/g;
-
-/** The variables a send fills, each once, with the form it is written in: `{{key}}`, or `{key}` for the legacy form. */
-function extractPlaceholders(template: TemplateForm | MessageTemplate): Array<{ key: string; token: string }> {
-  const source = [template.header, template.body, template.footer].filter(Boolean).join('\n');
-  const tokens = new Map<string, string>();
-  for (const [, doubleKey, singleKey] of source.matchAll(PLACEHOLDER_PATTERN)) {
-    const key = doubleKey ?? singleKey;
-    if (!tokens.has(key)) tokens.set(key, doubleKey !== undefined ? `{{${key}}}` : `{${key}}`);
-  }
-  return [...tokens.keys()].sort().map(key => ({ key, token: tokens.get(key)! }));
-}
 
 function toPayload(form: TemplateForm): TemplatePayload {
   return {
@@ -99,6 +84,8 @@ export function Templates() {
   }, [form]);
   // Bumped whenever the editor starts another draft (new, opened or session switched), unlike edits to the same one.
   const draftRef = useRef(0);
+  const savingRef = useRef(false);
+  const deletingRef = useRef(false);
   const [editingTemplate, setEditingTemplate] = useState<MessageTemplate | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<MessageTemplate | null>(null);
   const toast = useToast();
@@ -159,7 +146,20 @@ export function Templates() {
     setForm(emptyForm);
     setEditingTemplate(null);
     setPreviewValues({});
-  }, [selectedSessionId, sessions]);
+    if (!deletingRef.current && !deleteMutation.isPending) setDeleteTarget(null);
+  }, [selectedSessionId, sessions, deleteMutation.isPending]);
+
+  useEffect(() => {
+    if (
+      !deletingRef.current &&
+      !deleteMutation.isPending &&
+      deleteTarget &&
+      deleteTarget.sessionId &&
+      deleteTarget.sessionId !== selectedSessionId
+    ) {
+      setDeleteTarget(null);
+    }
+  }, [deleteMutation.isPending, deleteTarget, selectedSessionId]);
 
   useEffect(() => {
     // Built as own entries: an assignment to `__proto__` would set the prototype instead of a value.
@@ -188,7 +188,8 @@ export function Templates() {
   };
 
   const handleSave = async () => {
-    if (!selectedSessionId || !form.name.trim() || !form.body.trim()) return;
+    if (savingRef.current || !selectedSessionId || !form.name.trim() || !form.body.trim()) return;
+    savingRef.current = true;
     const savedForm = form;
     const draft = draftRef.current;
 
@@ -221,30 +222,38 @@ export function Templates() {
           message: err instanceof Error ? err.message : t('common.unknownError'),
         }),
       );
+    } finally {
+      savingRef.current = false;
     }
   };
 
   const handleDelete = async () => {
-    if (!selectedSessionId || !deleteTarget) return;
+    if (deletingRef.current || !deleteTarget) return;
+    const targetSessionId = deleteTarget.sessionId || selectedSessionId;
+    if (!targetSessionId) return;
+    deletingRef.current = true;
+    const target = deleteTarget;
     const draft = draftRef.current;
     try {
-      await deleteMutation.mutateAsync({ sessionId: selectedSessionId, id: deleteTarget.id });
+      await deleteMutation.mutateAsync({ sessionId: targetSessionId, id: target.id });
       toast.success(t('templates.toasts.deleted'));
-      if (draftRef.current === draft && editingTemplate?.id === deleteTarget.id) resetForm();
-      setDeleteTarget(current => (current === deleteTarget ? null : current));
+      if (draftRef.current === draft && editingTemplate?.id === target.id) resetForm();
+      setDeleteTarget(current => (current === target ? null : current));
     } catch (err) {
       toast.error(
         t('templates.toasts.deleteFailed', {
           message: err instanceof Error ? err.message : t('common.unknownError'),
         }),
       );
+    } finally {
+      deletingRef.current = false;
     }
   };
 
   const copyName = async (name: string) => {
     if (await copyToClipboard(name)) {
       toast.success(t('templates.toasts.copied'));
-    }
+    } else toast.error(t('common.copyFailed'));
   };
 
   if (loadingSessions) {
@@ -268,6 +277,7 @@ export function Templates() {
             onChange={event => {
               setSelectedSessionId(event.target.value);
               resetForm();
+              if (!deletingRef.current && !deleteMutation.isPending) setDeleteTarget(null);
             }}
           >
             {sessions.length === 0 && (
@@ -311,6 +321,7 @@ export function Templates() {
             <div className="templates-search">
               <Search size={16} />
               <input
+                type="text"
                 value={searchTerm}
                 onChange={event => setSearchTerm(event.target.value)}
                 placeholder={t('common.search')}
@@ -364,6 +375,7 @@ export function Templates() {
                     >
                       <button
                         className={`template-list-item ${isSelected ? 'selected' : ''}`}
+                        aria-current={isSelected ? 'true' : undefined}
                         onClick={() => openEdit(template)}
                         disabled={template.id === updatingId}
                         type="button"
@@ -381,7 +393,12 @@ export function Templates() {
                           className="icon-btn danger template-list-delete"
                           title={t('common.delete')}
                           aria-label={t('common.delete')}
-                          onClick={() => setDeleteTarget({ ...template })}
+                          onClick={() => {
+                            if (!deletingRef.current && !deleteMutation.isPending) {
+                              setDeleteTarget({ ...template, sessionId: template.sessionId || selectedSessionId });
+                            }
+                          }}
+                          disabled={deleteMutation.isPending}
                           type="button"
                         >
                           <Trash2 size={14} />
@@ -415,7 +432,15 @@ export function Templates() {
                   <button
                     className="icon-btn danger"
                     title={t('common.delete')}
-                    onClick={() => setDeleteTarget({ ...editingTemplate })}
+                    onClick={() => {
+                      if (!deletingRef.current && !deleteMutation.isPending) {
+                        setDeleteTarget({
+                          ...editingTemplate,
+                          sessionId: editingTemplate.sessionId || selectedSessionId,
+                        });
+                      }
+                    }}
+                    disabled={deleteMutation.isPending}
                     type="button"
                   >
                     <Trash2 size={16} />
@@ -428,6 +453,7 @@ export function Templates() {
               <div className="form-group">
                 <label htmlFor="tpl-1">{t('common.name')}</label>
                 <input
+                  type="text"
                   id="tpl-1"
                   value={form.name}
                   onChange={event => setForm({ ...form, name: event.target.value })}
@@ -441,6 +467,7 @@ export function Templates() {
                 <div className="form-group">
                   <label htmlFor="tpl-2">{t('templates.header')}</label>
                   <input
+                    type="text"
                     id="tpl-2"
                     value={form.header}
                     onChange={event => setForm({ ...form, header: event.target.value })}
@@ -466,6 +493,7 @@ export function Templates() {
                 <div className="form-group">
                   <label htmlFor="tpl-4">{t('templates.footer')}</label>
                   <input
+                    type="text"
                     id="tpl-4"
                     value={form.footer}
                     onChange={event => setForm({ ...form, footer: event.target.value })}
@@ -512,6 +540,7 @@ export function Templates() {
                     <label key={key}>
                       <span>{token}</span>
                       <input
+                        type="text"
                         value={ownValue(previewValues, key) || ''}
                         onChange={event => setPreviewValues({ ...previewValues, [key]: event.target.value })}
                         placeholder={t('templates.previewValuePlaceholder')}
@@ -530,13 +559,22 @@ export function Templates() {
       {deleteTarget && (
         <Modal
           open
-          onClose={() => setDeleteTarget(null)}
+          onClose={() => {
+            if (!deletingRef.current && !deleteMutation.isPending) setDeleteTarget(null);
+          }}
+          hideCloseButton={deleteMutation.isPending}
           title={t('templates.deleteTitle')}
           className="modal-sm"
           closeLabel={t('common.close')}
           footer={
             <>
-              <button className="btn-secondary" onClick={() => setDeleteTarget(null)}>
+              <button
+                className="btn-secondary"
+                onClick={() => {
+                  if (!deletingRef.current && !deleteMutation.isPending) setDeleteTarget(null);
+                }}
+                disabled={deleteMutation.isPending}
+              >
                 {t('common.cancel')}
               </button>
               <button className="btn-danger" onClick={handleDelete} disabled={deleteMutation.isPending}>

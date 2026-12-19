@@ -1,5 +1,6 @@
 import { Column, CreateDateColumn, Entity, Index, PrimaryGeneratedColumn } from 'typeorm';
-import { jsonColumnType } from '../../../common/utils/column-types';
+import { dateColumnType, jsonColumnType } from '../../../common/utils/column-types';
+import { DateTransformer } from '../../../common/transformers/date.transformer';
 import { NulFreeTransformer } from '../../../common/transformers/nul-free.transformer';
 
 // DLQ-of-record for failed inbound (ingress) deliveries; only the ingress path writes it and redrive
@@ -9,6 +10,9 @@ import { NulFreeTransformer } from '../../../common/transformers/nul-free.transf
 @Index('IDX_integration_delivery_failures_instance', ['pluginId', 'instanceId'])
 // The per-delivery guards (open dead-letter count, tie-break, retire) filter on deliveryId as well.
 @Index('IDX_integration_delivery_failures_instance_delivery', ['pluginId', 'instanceId', 'deliveryId'])
+@Index('IDX_integration_delivery_failures_createdAt', ['createdAt'])
+@Index('IDX_integration_delivery_failures_sessionId', ['sessionId'])
+@Index('IDX_integration_delivery_failures_redrive', ['pluginId', 'instanceId', 'redriven', 'attempts', 'createdAt'])
 export class IntegrationDeliveryFailure {
   @PrimaryGeneratedColumn('uuid')
   id!: string;
@@ -39,6 +43,11 @@ export class IntegrationDeliveryFailure {
 
   @Column({ default: false })
   redriven!: boolean;
+
+  // When a redrive took the row for its dispatch, until it retires the row or puts it back. Another redrive leaves the
+  // row alone meanwhile, and takes it again once this is five minutes old (RedriveService).
+  @Column({ type: dateColumnType(), nullable: true, transformer: DateTransformer })
+  claimedAt!: Date | null;
 
   @CreateDateColumn()
   createdAt!: Date;

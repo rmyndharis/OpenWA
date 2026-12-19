@@ -1,7 +1,9 @@
 import {
   Fragment,
+  memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -19,23 +21,34 @@ import {
   ChevronDown,
   Clock,
   CornerUpLeft,
+  Download,
+  FileText,
   Loader2,
   MessageSquare,
   Smile,
   Trash2,
+  User,
 } from 'lucide-react';
 import { useRole } from '../../hooks/useRole';
+import type { ButtonPromptState } from '../../hooks/useChatMessageActions';
 import { sessionApi, type Chat } from '../../services/api';
 import {
   buildMentionNameMap,
   getMediaSrc,
+  inlineMediaToBlob,
+  isRenderableMessage,
   resolveMentions,
   senderKey,
+  timestampOf,
   type ChatMessageView,
+  type MessageMedia,
 } from '../../utils/chatMessages';
+import { contactCards, contactSnippet, isVCardBody } from '../../utils/vcard';
+import { formatFileSize } from '../../utils/bulkMedia';
 import { shouldFetchOlderMessages } from '../../utils/scrollDecision';
 import { keepsSameKey } from '../../utils/authLifecycle';
 import { retryThrottled } from '../../utils/fetchAllPages';
+import { scheduleObjectUrlRevoke } from '../../utils/objectUrl';
 import ArchivedMediaPreview, { type ArchivedMediaKind } from './ArchivedMediaPreview';
 import MessageBody from './MessageBody';
 
@@ -50,15 +63,11 @@ const senderColor = (name: string): string => {
   return `var(--chat-sender-${(Math.abs(hash) % SENDER_COLORS) + 1})`;
 };
 
-/** A message's time in epoch seconds: the WhatsApp timestamp, else when the gateway stored it. */
-const timestampOf = (msg: ChatMessageView): number =>
-  msg.timestamp || Math.floor(new Date(msg.createdAt).getTime() / 1000);
-
 const sameDay = (a: number, b: number): boolean =>
   new Date(a * 1000).toDateString() === new Date(b * 1000).toDateString();
 
 // Delivered and read share a glyph and differ in colour only; the span around it spells the status out.
-const STATUS_ICONS: Record<ChatMessageView['status'], ReactElement> = {
+const STATUS_ICONS: Record<NonNullable<ChatMessageView['status']>, ReactElement> = {
   pending: <Clock size={14} />,
   sent: <Check size={16} />,
   delivered: <CheckCheck size={16} />,
@@ -77,6 +86,10 @@ interface ChatThreadProps {
   /** Whether an older page of this chat's history exists. */
   hasMoreMessages: boolean;
   loadingOlderMessages: boolean;
+  /** Whether the failure shown is that of a refresh of a thread that has pages: the strip retries it when pressed. */
+  refreshFailed?: boolean;
+  /** Whether a request for the thread is running, which a pressed retry of a refresh is. */
+  refreshing?: boolean;
   onLoadOlderMessages: () => void;
   onMediaLoad: (event?: { currentTarget: Element | null }) => void;
   /** Seeds each media element's pre-decode height; see useChatScrollPosition.measureMedia. */
@@ -87,6 +100,8 @@ interface ChatThreadProps {
   onDelete: (message: ChatMessageView) => void;
   /** Tap a choice on an inbound business button/list prompt (Baileys click-button). */
   onClickButton: (message: ChatMessageView, button: { id: string; text: string }) => Promise<void>;
+  /** Lifted per-message prompt states for the active (sessionId, activeChat.id), owned by useChatMessageActions. */
+  buttonPromptState?: Record<string, ButtonPromptState>;
 }
 
 /**
@@ -96,6 +111,17 @@ interface ChatThreadProps {
  * was held; a focus long after the pointer's last event is a script's or an assistive technology's.
  */
 const POINTER_FOCUS_WINDOW_MS = 1000;
+const MAX_TRACKED_BUTTON_PROMPTS = 500;
+
+function setBoundedEntry<K, V>(map: Map<K, V>, key: K, value: V, maxEntries: number): void {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > maxEntries) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
 
 // The messages area of the active chat room: the bubble list (media, quotes, reactions, hover
 // actions) plus the floating scroll-to-bottom button. The page owns the message query and the
@@ -114,6 +140,8 @@ function ChatThread({
   messagesContainerRef,
   hasMoreMessages,
   loadingOlderMessages,
+  refreshFailed = false,
+  refreshing = false,
   onLoadOlderMessages,
   onMediaLoad,
   measureMedia,
@@ -122,11 +150,13 @@ function ChatThread({
   onReact,
   onDelete,
   onClickButton,
+  buttonPromptState,
 }: ChatThreadProps) {
   const { t } = useTranslation();
   // Reply, react, delete and prompt taps all need an operator key, like the composer; a viewer
   // would only reach a 403.
   const { canWrite } = useRole();
+  const visibleMessages = useMemo(() => messages.filter(isRenderableMessage), [messages]);
 
   // The message actions sit behind hover, so a keyboard user reaches them through the bubble that carries
   // them: the bubbles are one tab stop (the focused message, else the newest), the arrow keys move between
@@ -138,10 +168,14 @@ function ChatThread({
   );
   const [focusedMessageId, setFocusedMessageId] = useState<string | null>(null);
   const tabStopId = useMemo(() => {
-    if (focusedMessageId && messages.some(m => m.id === focusedMessageId && hasActions(m))) return focusedMessageId;
-    for (let i = messages.length - 1; i >= 0; i--) if (hasActions(messages[i])) return messages[i].id;
+    if (focusedMessageId && visibleMessages.some(m => m.id === focusedMessageId && hasActions(m))) {
+      return focusedMessageId;
+    }
+    for (let i = visibleMessages.length - 1; i >= 0; i--) {
+      if (hasActions(visibleMessages[i])) return visibleMessages[i].id;
+    }
     return null;
-  }, [messages, focusedMessageId, hasActions]);
+  }, [visibleMessages, focusedMessageId, hasActions]);
   const onBubbleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     // Only the bubble itself: a key pressed on an action button, the reaction popover or a link keeps
     // its own meaning.
@@ -242,7 +276,7 @@ function ChatThread({
               )
               .find(Boolean));
     target?.focus({ preventScroll: true });
-  }, [messages, hasActions, messagesContainerRef]);
+  }, [visibleMessages, hasActions, messagesContainerRef]);
 
   // "@<digits>" in a message body only ever means something once resolved against a participant
   // this thread has already seen post (see buildMentionNameMap) — recomputed only when the message
@@ -268,15 +302,19 @@ function ChatThread({
   // second answer, and WhatsApp accepts it as another reply to the same prompt, so the flag is a
   // courtesy against a double click rather than a guarantee; making it durable means persisting the
   // answered state with the message, not widening this state.
-  const [buttonClick, setButtonClick] = useState<
-    Record<string, { loadingId?: string; done?: boolean; selectedId?: string }>
-  >({});
+  const [buttonClick, setButtonClick] = useState<Record<string, ButtonPromptState>>({});
+  const inFlightButtonPromptsRef = useRef<Map<string, { token: symbol; buttonId: string }>>(new Map());
+  const settledButtonPromptsRef = useRef<Map<string, string>>(new Map());
+  const buttonScopeRef = useRef(`${sessionId}\u0000${activeChat?.id ?? ''}`);
+  const activeButtonClick = buttonPromptState ?? buttonClick;
+
   const downloadMedia = useCallback(
     async (message: ChatMessageView) => {
       const messageId = message.waMessageId;
       if (!sessionId || !messageId) return;
       setMediaFetch(prev => ({ ...prev, [messageId]: 'loading' }));
       let objectUrl: string | null = null;
+      let handedOff = false;
       const sameKey = keepsSameKey();
       try {
         // A 429 and the 503 of a full S3 download pool are refusals to try again, as the archived previews do.
@@ -296,6 +334,8 @@ function ChatThread({
         // downloads from the same thread apart.
         link.download = message.metadata?.media?.filename || messageId;
         link.click();
+        handedOff = true;
+        scheduleObjectUrlRevoke(objectUrl);
         setMediaFetch(prev => {
           const next = { ...prev };
           delete next[messageId];
@@ -307,38 +347,80 @@ function ChatThread({
         // download disabled, over the inbound cap). Say so on the bubble rather than failing mutely.
         setMediaFetch(prev => ({ ...prev, [messageId]: 'failed' }));
       } finally {
-        if (objectUrl) URL.revokeObjectURL(objectUrl);
+        if (objectUrl && !handedOff) URL.revokeObjectURL(objectUrl);
       }
     },
     [sessionId, activeChat.id],
   );
 
+  const downloadInlineDocument = useCallback((media: MessageMedia, fallbackName: string) => {
+    const blob = inlineMediaToBlob(media);
+    if (!blob) return;
+    let objectUrl: string | null = null;
+    let handedOff = false;
+    try {
+      objectUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = objectUrl;
+      link.download = media.filename || fallbackName;
+      link.click();
+      handedOff = true;
+      scheduleObjectUrlRevoke(objectUrl);
+    } finally {
+      if (objectUrl && !handedOff) URL.revokeObjectURL(objectUrl);
+    }
+  }, []);
+
+  const hasLiftedButtonState = buttonPromptState !== undefined;
   const handleClickButton = useCallback(
     async (message: ChatMessageView, button: { id: string; text: string }) => {
+      if (hasLiftedButtonState) {
+        try {
+          await onClickButton(message, button);
+        } catch {
+          // Parent already toasts; in-flight lock is cleared by useChatMessageActions.
+        }
+        return;
+      }
       const key = message.waMessageId || message.id;
       if (!key) return;
-      let blocked = false;
-      setButtonClick(prev => {
-        if (prev[key]?.loadingId || prev[key]?.done) {
-          blocked = true;
-          return prev;
-        }
-        return { ...prev, [key]: { loadingId: button.id } };
-      });
-      if (blocked) return;
+      const scope = `${sessionId}\u0000${activeChat.id}`;
+      const scopedKey = `${scope}\u0000${key}`;
+      if (inFlightButtonPromptsRef.current.has(scopedKey) || settledButtonPromptsRef.current.has(scopedKey)) {
+        return;
+      }
+      const token = Symbol('button-click');
+      setBoundedEntry(
+        inFlightButtonPromptsRef.current,
+        scopedKey,
+        { token, buttonId: button.id },
+        MAX_TRACKED_BUTTON_PROMPTS,
+      );
+      setButtonClick(prev => ({ ...prev, [key]: { loadingId: button.id } }));
       try {
         await onClickButton(message, button);
-        setButtonClick(prev => ({ ...prev, [key]: { done: true, selectedId: button.id } }));
+        if (inFlightButtonPromptsRef.current.get(scopedKey)?.token === token) {
+          setBoundedEntry(settledButtonPromptsRef.current, scopedKey, button.id, MAX_TRACKED_BUTTON_PROMPTS);
+          if (buttonScopeRef.current === scope) {
+            setButtonClick(prev => ({ ...prev, [key]: { done: true, selectedId: button.id } }));
+          }
+        }
       } catch {
         // Parent already toasts; clear the in-flight state so the user can retry.
-        setButtonClick(prev => {
-          const next = { ...prev };
-          delete next[key];
-          return next;
-        });
+        if (inFlightButtonPromptsRef.current.get(scopedKey)?.token === token && buttonScopeRef.current === scope) {
+          setButtonClick(prev => {
+            const next = { ...prev };
+            delete next[key];
+            return next;
+          });
+        }
+      } finally {
+        if (inFlightButtonPromptsRef.current.get(scopedKey)?.token === token) {
+          inFlightButtonPromptsRef.current.delete(scopedKey);
+        }
       }
     },
-    [onClickButton],
+    [sessionId, activeChat.id, onClickButton, hasLiftedButtonState],
   );
 
   // Scroll-to-bottom button visibility. The main scroll-position memory is owned by
@@ -351,7 +433,7 @@ function ChatThread({
   // at 0 the thread is moved down by one pixel, so the next move up is a scroll. The write raises a scroll
   // event of its own, which is not the reader asking again: its position is kept here for the listener below
   // to skip. Once per failure, and never when the reader is anywhere else.
-  const olderFailed = !loadingMessages && !loadingOlderMessages && messagesError && messages.length > 0;
+  const olderFailed = !loadingMessages && !loadingOlderMessages && messagesError && visibleMessages.length > 0;
   const nudgedTopRef = useRef<number | null>(null);
   useEffect(() => {
     const el = messagesContainerRef.current;
@@ -359,33 +441,52 @@ function ChatThread({
     el.scrollTop = 1;
     nudgedTopRef.current = el.scrollTop > 0 ? el.scrollTop : null;
   }, [olderFailed, hasMoreMessages, messagesContainerRef]);
+  const olderScrollRef = useRef({ hasMoreMessages, loadingOlderMessages, onLoadOlderMessages });
+  useEffect(() => {
+    olderScrollRef.current = { hasMoreMessages, loadingOlderMessages, onLoadOlderMessages };
+  });
   useEffect(() => {
     const el = messagesContainerRef.current;
     if (!el) return undefined;
-    const onScroll = (event?: Event) => {
+    const onScroll = () => {
       // 120px gap = a couple of message bubbles before counting as "scrolled up".
       setShowJumpToBottom(el.scrollHeight - el.scrollTop - el.clientHeight > 120);
       const nudged = nudgedTopRef.current;
-      if (event && nudged !== null) {
+      if (nudged !== null) {
         nudgedTopRef.current = null;
         if (el.scrollTop === nudged) return;
       }
+      const {
+        hasMoreMessages: hasMore,
+        loadingOlderMessages: isFetching,
+        onLoadOlderMessages: loadOlder,
+      } = olderScrollRef.current;
       const geometry = { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight };
       if (
         shouldFetchOlderMessages({
-          isUserScroll: Boolean(event),
+          isUserScroll: true,
           geometry,
-          hasMore: hasMoreMessages,
-          isFetching: loadingOlderMessages,
+          hasMore,
+          isFetching,
         })
       ) {
-        onLoadOlderMessages();
+        loadOlder();
       }
     };
-    onScroll(); // sync initial position (e.g. saved restore landed above the bottom)
     el.addEventListener('scroll', onScroll, { passive: true });
     return () => el.removeEventListener('scroll', onScroll);
-  });
+  }, [messagesContainerRef]);
+
+  // Sync the jump button when the active chat changes, finishes loading, or changes length
+  // (e.g. saved scroll restore landed above the bottom without firing a user scroll event).
+  useEffect(() => {
+    const el = messagesContainerRef.current;
+    if (!el || loadingMessages) {
+      setShowJumpToBottom(false);
+      return;
+    }
+    setShowJumpToBottom(el.scrollHeight - el.scrollTop - el.clientHeight > 120);
+  }, [activeChat?.id, loadingMessages, visibleMessages.length, messagesContainerRef]);
 
   // The reaction popover is centred on its icon and opens above it. The icon of a short bubble is a few pixels
   // from the pane's side edge, and a message at the top of the pane has no room above it, so the emoji
@@ -417,14 +518,33 @@ function ChatThread({
     el.scrollTo({ top: el.scrollHeight });
   }, [messagesContainerRef]);
 
-  // Reset the jump button whenever the active chat changes: the new chat's content is restored by
-  // useChatScrollPosition and our listener will resync on its first scroll tick. The prompt-answer
-  // map goes with it: its ids belong to the chat being left, and holding them would disable a
-  // button in the chat being entered if the two ever shared a message id.
-  useEffect(() => {
-    setShowJumpToBottom(false);
-    setButtonClick({});
-  }, [activeChat?.id]);
+  // Hydrate the local fallback prompt-answer map whenever the active chat or session changes
+  // (used only when ChatThread is rendered standalone without lifted buttonPromptState).
+  useLayoutEffect(() => {
+    if (hasLiftedButtonState) return;
+    const scope = `${sessionId}\u0000${activeChat?.id ?? ''}`;
+    buttonScopeRef.current = scope;
+    const prefix = `${scope}\u0000`;
+    const next: Record<string, ButtonPromptState> = {};
+    for (const [scopedKey, selectedId] of settledButtonPromptsRef.current) {
+      if (scopedKey.startsWith(prefix)) {
+        next[scopedKey.slice(prefix.length)] = { done: true, selectedId };
+      }
+    }
+    for (const [scopedKey, entry] of inFlightButtonPromptsRef.current) {
+      if (scopedKey.startsWith(prefix)) {
+        next[scopedKey.slice(prefix.length)] = { loadingId: entry.buttonId };
+      }
+    }
+    setButtonClick(next);
+  }, [sessionId, activeChat?.id, hasLiftedButtonState]);
+
+  useEffect(
+    () => () => {
+      buttonScopeRef.current = '';
+    },
+    [],
+  );
 
   // Helper formats. Times and dates follow the browser's locale, as on the other pages.
   const formatTime = (timestamp?: number) => {
@@ -503,42 +623,58 @@ function ChatThread({
           messages already loaded, which must not fall through to the full-screen error below: that would
           replace the loaded thread with a placeholder, collapsing the scroll container so the failed
           page can never be retried by scrolling. */}
-      {!loadingMessages && (loadingOlderMessages || (messagesError && messages.length > 0)) && (
-        <div className={loadingOlderMessages ? 'messages-loading-older' : 'messages-loading-older failed'}>
-          {loadingOlderMessages ? (
-            <>
-              <Loader2 className="animate-spin" size={18} />
-              <span>{t('chats.loadingOlderMessages')}</span>
-            </>
-          ) : (
-            <>
-              <AlertCircle size={18} />
-              {/* The whole sentence, or only the retry instruction when the thread is too narrow to fit
-                  the whole one in two lines: Chats.css shows one of them, and hides the other from
-                  assistive technology as well. */}
-              <span className="older-failure-full">{t('chats.loadOlderMessagesError')}</span>
-              <span className="older-failure-hint">{t('chats.loadOlderMessagesRetryHint')}</span>
-            </>
-          )}
-        </div>
-      )}
+      {!loadingMessages &&
+        (loadingOlderMessages || (messagesError && visibleMessages.length > 0)) &&
+        // A refresh that failed is not retried by scrolling up (a thread with no older page has no such trigger, and
+        // one too short to scroll cannot raise it), so its strip is the retry.
+        (refreshFailed && !loadingOlderMessages ? (
+          <button
+            type="button"
+            className="messages-loading-older failed retry"
+            disabled={refreshing}
+            aria-busy={refreshing}
+            onClick={onLoadOlderMessages}
+          >
+            {refreshing ? <Loader2 className="animate-spin" size={18} /> : <AlertCircle size={18} />}
+            <span className="older-failure-full">{t('chats.refreshMessagesError')}</span>
+            <span className="older-failure-hint">{t('chats.refreshMessagesRetryHint')}</span>
+          </button>
+        ) : (
+          <div className={loadingOlderMessages ? 'messages-loading-older' : 'messages-loading-older failed'}>
+            {loadingOlderMessages ? (
+              <>
+                <Loader2 className="animate-spin" size={18} />
+                <span>{t('chats.loadingOlderMessages')}</span>
+              </>
+            ) : (
+              <>
+                <AlertCircle size={18} />
+                {/* The whole sentence, or only the retry instruction when the thread is too narrow to fit
+                    the whole one in two lines: Chats.css shows one of them, and hides the other from
+                    assistive technology as well. */}
+                <span className="older-failure-full">{t('chats.loadOlderMessagesError')}</span>
+                <span className="older-failure-hint">{t('chats.loadOlderMessagesRetryHint')}</span>
+              </>
+            )}
+          </div>
+        ))}
       {loadingMessages ? (
         <div className="messages-loading">
           <Loader2 className="animate-spin" size={32} />
           <span>{t('chats.loadingMessages')}</span>
         </div>
-      ) : messagesError && messages.length === 0 ? (
+      ) : messagesError && visibleMessages.length === 0 ? (
         <div className="messages-empty">
           <MessageSquare size={32} />
           <span>{t('chats.loadMessagesError')}</span>
         </div>
-      ) : messages.length === 0 ? (
+      ) : visibleMessages.length === 0 ? (
         <div className="messages-empty">
           <MessageSquare size={32} />
           <span>{t('chats.noMessagesInChat')}</span>
         </div>
       ) : (
-        messages.map((msg, index) => {
+        visibleMessages.map((msg, index) => {
           const isMe = msg.direction === 'outgoing';
           const ts = timestampOf(msg);
           const formattedTime = formatTime(ts);
@@ -546,7 +682,7 @@ function ChatThread({
           // Label who posted, WhatsApp-style: only in groups, only on incoming messages,
           // and only on the first of a consecutive run from the same sender (so a burst
           // from one person isn't repeated on every bubble).
-          const prev = messages[index - 1];
+          const prev = visibleMessages[index - 1];
           // A day pill heads the first message of each day. The first bubble of a run from one side
           // carries the tail and the wider gap, like WhatsApp; a new day starts a new run.
           const startsNewDay = !prev || !sameDay(timestampOf(prev), ts);
@@ -595,22 +731,95 @@ function ChatThread({
                 </div>
               );
             }
+            if (msg.type === 'contact') {
+              // The body is the raw vCard, or `📇 <name>` for a contact the gateway sent; paint a card either way.
+              const cards = contactCards(msg.body);
+              const label = t('chats.media.contact');
+              return (
+                <div className="message-contact" role="group" aria-label={label}>
+                  {(cards.length > 0 ? cards : [{ name: '', phone: '', waid: '' }]).map((card, index) => (
+                    <div
+                      key={`${card.waid || card.phone || card.name || 'contact'}:${index}`}
+                      className="message-contact-card"
+                    >
+                      <span className="message-contact-avatar" aria-hidden="true">
+                        <User size={22} />
+                      </span>
+                      <span className="message-contact-fields">
+                        <span className="message-contact-name" title={card.name || label}>
+                          {card.name || label}
+                        </span>
+                        {card.phone ? (
+                          <span className="message-contact-phone">
+                            <bdi dir="ltr">{card.phone}</bdi>
+                          </span>
+                        ) : null}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              );
+            }
             if (!mediaInfo) return null;
+            const isPdf =
+              mediaInfo.mimetype === 'application/pdf' ||
+              Boolean(mediaInfo.filename && /\.pdf$/i.test(mediaInfo.filename));
+            // The bytes of a document the list left out are fetched when its card is pressed.
+            const fetchState = mediaInfo.omitted && msg.waMessageId ? mediaFetch[msg.waMessageId] : undefined;
+            // What a document is called and how large it is; a click on the card downloads it. The card stays whole
+            // while it fetches and after a fetch that found nothing: a spinner takes the place of the download mark,
+            // the failure the place of the size.
+            const documentName = mediaInfo.filename || t('chats.downloadDocument');
+            const documentMeta = [mediaInfo.sizeBytes ? formatFileSize(mediaInfo.sizeBytes) : '', isPdf ? 'PDF' : '']
+              .filter(Boolean)
+              .join(' \u2022 ');
+            const documentCard = (
+              <span className="chat-document-card-content">
+                <span className={`chat-document-icon-box ${isPdf ? 'pdf' : ''}`}>
+                  {isPdf ? (
+                    <span className="chat-document-pdf-badge">
+                      <FileText size={18} />
+                      <span className="chat-document-pdf-tag" aria-hidden="true">
+                        PDF
+                      </span>
+                    </span>
+                  ) : (
+                    <FileText size={18} />
+                  )}
+                </span>
+                <span className="chat-document-info">
+                  <span className="chat-document-title" title={documentName}>
+                    {documentName}
+                  </span>
+                  {fetchState === 'failed' ? (
+                    <span className="chat-document-meta">{t('chats.status.mediaUnavailable')}</span>
+                  ) : (
+                    documentMeta && <span className="chat-document-meta">{documentMeta}</span>
+                  )}
+                </span>
+                <span className="chat-document-action">
+                  {fetchState === 'loading' ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />}
+                </span>
+              </span>
+            );
             if (mediaInfo.omitted) {
               // Not a plain label: the bytes exist behind the per-message media route, so this is the
               // only handle the viewer has on them.
-              const fetchState = msg.waMessageId ? mediaFetch[msg.waMessageId] : undefined;
               const downloadButton = (
                 <button
                   type="button"
-                  className="message-media-omitted"
+                  className={`message-media-omitted ${msg.type === 'document' ? 'chat-document-card' : ''}`}
                   onClick={() => void downloadMedia(msg)}
                   disabled={!sessionId || !msg.waMessageId || fetchState === 'loading'}
                 >
-                  {fetchState === 'loading' ? (
+                  {msg.type === 'document' ? (
+                    documentCard
+                  ) : fetchState === 'loading' ? (
                     <Loader2 size={14} className="animate-spin" />
+                  ) : fetchState === 'failed' ? (
+                    <>📎 {t('chats.status.mediaUnavailable')}</>
                   ) : (
-                    <>📎 {t(fetchState === 'failed' ? 'chats.status.mediaUnavailable' : 'chats.media.omitted')}</>
+                    <>📎 {t('chats.media.omitted')}</>
                   )}
                 </button>
               );
@@ -696,18 +905,32 @@ function ChatThread({
                 );
               case 'document':
               default:
+                if (/^https?:\/\//i.test(mediaSrc)) {
+                  return (
+                    <div className="message-media-document">
+                      {/* A document sent by URL links off-site, where browsers ignore `download`, so a plain
+                          click would navigate the dashboard away; open it in a new tab instead. */}
+                      <a
+                        href={mediaSrc}
+                        download={mediaInfo.filename || 'document'}
+                        className="chat-document-media chat-document-card"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        {documentCard}
+                      </a>
+                    </div>
+                  );
+                }
                 return (
                   <div className="message-media-document">
-                    {/* A document sent by URL links off-site, where browsers ignore `download`, so a plain
-                        click would navigate the dashboard away; open it in a new tab instead. */}
-                    <a
-                      href={mediaSrc}
-                      download={mediaInfo.filename || 'document'}
-                      className="chat-document-media"
-                      {...(/^https?:\/\//i.test(mediaSrc) ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
+                    <button
+                      type="button"
+                      className="chat-document-media chat-document-card"
+                      onClick={() => downloadInlineDocument(mediaInfo, 'document')}
                     >
-                      📎 {mediaInfo.filename || t('chats.downloadDocument')}
-                    </a>
+                      {documentCard}
+                    </button>
                   </div>
                 );
             }
@@ -750,7 +973,7 @@ function ChatThread({
                     : {})}
                 >
                   <div
-                    className={`message-bubble ${isMe ? 'outgoing' : 'incoming'} ${msg.status} ${
+                    className={`message-bubble ${isMe ? 'outgoing' : 'incoming'}${msg.status ? ` ${msg.status}` : ''} ${
                       isMediaMessage ? 'media-type' : ''
                     } ${isRevoked ? 'revoked-type' : ''}`}
                   >
@@ -768,7 +991,12 @@ function ChatThread({
                     {msg.metadata?.quotedMessage && (
                       <div className="message-quote-box">
                         <MessageBody
-                          text={resolveMentions(msg.metadata.quotedMessage.body, mentionNames)}
+                          text={resolveMentions(
+                            isVCardBody(msg.metadata.quotedMessage.body)
+                              ? contactSnippet(msg.metadata.quotedMessage.body, t('chats.media.contact'))
+                              : msg.metadata.quotedMessage.body,
+                            mentionNames,
+                          )}
                           className="quote-body"
                         />
                       </div>
@@ -787,7 +1015,8 @@ function ChatThread({
                         displayBody &&
                         (!mediaInfo || displayBody !== mediaInfo.filename) &&
                         msg.type !== 'location' &&
-                        msg.type !== 'call' && (
+                        msg.type !== 'call' &&
+                        msg.type !== 'contact' && (
                           <MessageBody text={resolveMentions(displayBody, mentionNames)} className="message-text" />
                         )
                       )}
@@ -807,7 +1036,7 @@ function ChatThread({
                         <div className="message-prompt-buttons" role="group" aria-label={t('chats.promptButtons')}>
                           {msg.metadata!.buttons!.map((btn, idx) => {
                             const clickKey = msg.waMessageId || msg.id;
-                            const state = buttonClick[clickKey];
+                            const state = activeButtonClick[clickKey];
                             const loading = state?.loadingId === btn.id;
                             const disabled = Boolean(state?.loadingId || state?.done);
                             return (
@@ -827,7 +1056,7 @@ function ChatThread({
 
                       {/* Holds the room the time (and an edited label, whose width the language decides) takes
                           at the end of the last line, so the text never runs under them. */}
-                      <span className={`meta-spacer${isMe ? ' with-status' : ''}`} aria-hidden="true">
+                      <span className={`meta-spacer${isMe && msg.status ? ' with-status' : ''}`} aria-hidden="true">
                         {isEdited && <span className="meta-spacer-edited">{t('chats.edited')}</span>}
                       </span>
                       <span className="message-meta">
@@ -836,7 +1065,7 @@ function ChatThread({
                         {/* delivered and read render the SAME glyph and differ only in colour, which
                           carries the meaning nowhere a screen reader or a colour-blind reader can
                           reach it. The status is spelled out for both. */}
-                        {isMe && (
+                        {isMe && msg.status && (
                           <span
                             className={`message-status-icon ${msg.status}`}
                             role="img"
@@ -934,4 +1163,4 @@ function ChatThread({
   );
 }
 
-export default ChatThread;
+export default memo(ChatThread);

@@ -1,4 +1,4 @@
-import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn, Unique } from 'typeorm';
+import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn, Unique, Index } from 'typeorm';
 import { DateTransformer } from '../../../common/transformers/date.transformer';
 import { jsonColumnType, dateColumnType } from '../../../common/utils/column-types';
 
@@ -9,6 +9,9 @@ export enum BatchStatus {
   CANCELLED = 'cancelled',
   FAILED = 'failed',
 }
+
+/** The statuses of a finished batch: nothing runs for it any more. */
+export const TERMINAL_BATCH_STATUSES = [BatchStatus.COMPLETED, BatchStatus.CANCELLED, BatchStatus.FAILED];
 
 export enum BatchMessageStatus {
   PENDING = 'pending',
@@ -40,6 +43,8 @@ export interface BatchProgress {
 // Uniqueness is scoped to the session, not global: one session can't deny a batch id to another.
 // Migration 1781800000000 carries the same constraint on existing databases.
 @Unique('UQ_message_batches_session_id_batch_id', ['sessionId', 'batchId'])
+@Index('IDX_message_batches_status_created_at', ['status', 'createdAt'])
+@Index('IDX_message_batches_session_id_status', ['sessionId', 'status'])
 export class MessageBatch {
   @PrimaryGeneratedColumn('uuid')
   id!: string;
@@ -56,6 +61,8 @@ export class MessageBatch {
   @Column({ type: jsonColumnType() })
   messages!: Array<{
     chatId: string;
+    /** The chat id as the caller wrote it, when the send files it under another. */
+    writtenAs?: string;
     type: string;
     content: Record<string, unknown>;
     variables?: Record<string, string>;

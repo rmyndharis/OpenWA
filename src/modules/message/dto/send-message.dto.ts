@@ -7,6 +7,7 @@ import {
   MaxLength,
   IsArray,
   ArrayMaxSize,
+  ArrayMinSize,
   IsBoolean,
   IsObject,
   Validate,
@@ -42,6 +43,11 @@ export const CUSTOM_PREVIEW_DESCRIPTION_MAX_LENGTH = 1024;
 // Single source of truth for the text-body cap, shared with the agent-tool input schemas
 // (src/core/agent-tools/tools/message.tools.ts) so MCP and REST enforce the same limit.
 export const MESSAGE_TEXT_MAX_LENGTH = 4096;
+
+// The same for the free text of a media send (its filename and caption), shared with the agent-tool schemas
+// of the five media tools, which restated both numbers.
+export const MEDIA_FILENAME_MAX_LENGTH = 255;
+export const MEDIA_CAPTION_MAX_LENGTH = 1024;
 
 /**
  * Caps for the ids a caller chooses: a chat id and a bulk batch id. Both end up in a btree index
@@ -175,7 +181,8 @@ export class SendTextMessageDto {
       'Controls the URL preview, and the engines differ. On whatsapp-web.js WhatsApp Web builds one ' +
       'by default and `false` suppresses it. On Baileys previews are OPT-IN: `true` asks the gateway ' +
       'to fetch the page and attach one, while unset or `false` sends none — generating a preview is ' +
-      'a blocking outbound fetch per URL in the text, so it is never done unless asked for.',
+      'a blocking outbound fetch of the first URL in the text, so it is never done unless asked for. A ' +
+      'session can set its own default for an unset field: see `linkPreview` in the session config.',
     example: false,
   })
   // Implicit conversion turns EVERY non-empty string into true, so an unguarded `false` sent as a
@@ -282,23 +289,23 @@ export class SendMediaMessageDto {
     description:
       "Filename for the media. Only rendered on document sends — defaults to 'file' when omitted (a URL-based document send on whatsapp-web.js first derives the URL basename)",
     example: 'image.jpg',
-    maxLength: 255,
+    maxLength: MEDIA_FILENAME_MAX_LENGTH,
   })
   @IsOptional()
   @ToStrictString()
   @IsString()
-  @MaxLength(255)
+  @MaxLength(MEDIA_FILENAME_MAX_LENGTH)
   filename?: string;
 
   @ApiPropertyOptional({
     description: 'Caption for the media',
     example: 'Check out this image!',
-    maxLength: 1024,
+    maxLength: MEDIA_CAPTION_MAX_LENGTH,
   })
   @IsOptional()
   @ToStrictString()
   @IsString()
-  @MaxLength(1024)
+  @MaxLength(MEDIA_CAPTION_MAX_LENGTH)
   caption?: string;
 
   @ApiPropertyOptional({
@@ -359,6 +366,16 @@ export const SEND_DOCUMENT_BODY_EXAMPLES = mediaBodyExample('https://example.com
 });
 export const SEND_STICKER_BODY_EXAMPLES = mediaBodyExample('https://example.com/sticker.webp');
 
+export const SEND_ALBUM_BODY_EXAMPLES = {
+  fromUrls: {
+    summary: 'Two photos fetched from URLs',
+    value: {
+      chatId: '628123456789@c.us',
+      items: [{ url: 'https://example.com/front.jpg', caption: 'Front' }, { url: 'https://example.com/back.jpg' }],
+    },
+  },
+};
+
 /**
  * Request-body examples for the location, contact and poll routes.
  *
@@ -401,6 +418,86 @@ export class SendAudioMessageDto extends SendMediaMessageDto {
   ptt?: boolean;
 }
 
+/** WhatsApp shows two photos or more as an album; the upper bound is the gateway's own. */
+export const ALBUM_MIN_ITEMS = 2;
+export const ALBUM_MAX_ITEMS = 30;
+
+export class AlbumItemDto {
+  @ApiPropertyOptional({
+    description: 'Photo URL (http/https)',
+    example: 'https://example.com/photo.jpg',
+  })
+  @IsOptional()
+  // As on a single media send: base64 wins when it holds data, so a url next to it is not fetched and not checked.
+  @IsMediaUrl<AlbumItemDto>({ ignoreWhen: o => !!stripBase64DataUri(o.base64) })
+  url?: string;
+
+  @ApiPropertyOptional({ description: 'Base64 encoded photo data' })
+  @IsOptional()
+  @ToStrictString()
+  @IsString()
+  base64?: string;
+
+  @ApiPropertyOptional({
+    description: 'MIME type, an image type (required when using base64)',
+    example: 'image/jpeg',
+  })
+  @IsOptional()
+  @ToStrictString()
+  @IsString()
+  mimetype?: string;
+
+  @ApiPropertyOptional({ description: 'Filename', example: 'photo.jpg', maxLength: MEDIA_FILENAME_MAX_LENGTH })
+  @IsOptional()
+  @ToStrictString()
+  @IsString()
+  @MaxLength(MEDIA_FILENAME_MAX_LENGTH)
+  filename?: string;
+
+  @ApiPropertyOptional({
+    description: 'Caption of this photo',
+    example: 'The front door',
+    maxLength: MEDIA_CAPTION_MAX_LENGTH,
+  })
+  @IsOptional()
+  @ToStrictString()
+  @IsString()
+  @MaxLength(MEDIA_CAPTION_MAX_LENGTH)
+  caption?: string;
+}
+
+export class SendAlbumMessageDto {
+  @ApiProperty({
+    description: 'WhatsApp chat ID',
+    example: '628123456789@c.us',
+    maxLength: CHAT_ID_MAX_LENGTH,
+  })
+  @ToStrictString()
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(CHAT_ID_MAX_LENGTH)
+  @Matches(CHAT_JID_PATTERN, { message: CHAT_JID_MESSAGE })
+  chatId!: string;
+
+  @ApiProperty({
+    description:
+      'The photos, in the order they are sent. Each stays within the media byte cap and all of them together within ' +
+      'twice it.',
+    type: [AlbumItemDto],
+    minItems: ALBUM_MIN_ITEMS,
+    maxItems: ALBUM_MAX_ITEMS,
+  })
+  @ToStrictArray()
+  @IsArray()
+  @ArrayMinSize(ALBUM_MIN_ITEMS)
+  @ArrayMaxSize(ALBUM_MAX_ITEMS)
+  // @ValidateNested accepts an entry that is itself an array, and its inner items escape both the cap and the checks.
+  @IsObject({ each: true })
+  @ValidateNested({ each: true })
+  @Type(() => AlbumItemDto)
+  items!: AlbumItemDto[];
+}
+
 export class MessageResponseDto {
   @ApiProperty({
     description:
@@ -419,4 +516,15 @@ export class MessageResponseDto {
     example: 1706868000,
   })
   timestamp!: number;
+}
+
+export class AlbumResponseDto {
+  @ApiProperty({
+    description: "The id of the album's header message, which every photo of the album carries as `album.id`.",
+    example: '3EB0A1B2C3D4E5F6',
+  })
+  albumId!: string;
+
+  @ApiProperty({ description: 'The photos, in the order of the request.', type: [MessageResponseDto] })
+  messages!: MessageResponseDto[];
 }

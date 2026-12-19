@@ -3,7 +3,8 @@
     "connectionLost": {
       "title": "Koneksi Server Terputus",
       "message": "Server backend tidak dapat dijangkau. Pastikan server sedang berjalan."
-    }
+    },
+    "requestTimeout": "Gateway tidak menjawab tepat waktu. Perubahan mungkin tetap telah diterapkan: periksa sebelum mencoba lagi."
   },
   "common": {
     "appName": "OpenWA",
@@ -49,15 +50,14 @@
     "refresh": "Muat ulang",
     "errorGeneric": "Terjadi kesalahan",
     "unknownError": "Kesalahan tidak diketahui",
-    "retry": "Coba lagi"
+    "retry": "Coba lagi",
+    "copyFailed": "Tidak dapat menyalin ke papan klip",
+    "noDashboardAccess": "Kunci API ini diblokir dari semua halaman dasbor."
   },
   "theme": {
     "light": "Terang",
     "dark": "Gelap",
     "system": "Sistem",
-    "label": "Tema: {{value}}",
-    "appearance": "Tampilan",
-    "mode": "Mode",
     "toggleTo": "Ganti ke {{value}}"
   },
   "nav": {
@@ -77,6 +77,7 @@
     "edited": "Diedit",
     "media": {
       "location": "Lokasi",
+      "contact": "Kontak",
       "call": "Panggilan",
       "callMissed": "Panggilan tak terjawab",
       "callVideo": "Panggilan video",
@@ -84,7 +85,6 @@
       "omitted": "Media",
       "image": "Gambar"
     },
-    "subtitle": "Kirim dan balas pesan WhatsApp secara real-time",
     "noSessionsTitle": "Tidak ada sesi terhubung",
     "noSessionsDesc": "Hubungkan sesi WhatsApp dari menu <1>Sesi</1> terlebih dahulu untuk menggunakan fitur obrolan.",
     "sessionLabel": "Sesi WhatsApp",
@@ -93,6 +93,7 @@
     "loadingChats": "Memuat obrolan...",
     "empty": "Tidak ada obrolan",
     "noMessageYet": "Belum ada pesan",
+    "draftLabel": "Draf:",
     "unreadBadge": "{{count}} pesan belum dibaca",
     "unreadBadge_other": "{{count}} pesan belum dibaca",
     "markedUnread": "Ditandai belum dibaca",
@@ -100,6 +101,8 @@
     "loadingOlderMessages": "Memuat pesan lama...",
     "loadOlderMessagesError": "Gagal memuat pesan lama. Gulir ke atas untuk mencoba lagi.",
     "loadOlderMessagesRetryHint": "Gulir ke atas untuk mencoba lagi.",
+    "refreshMessagesError": "Gagal menyegarkan pesan. Ketuk untuk mencoba lagi.",
+    "refreshMessagesRetryHint": "Ketuk untuk mencoba lagi.",
     "noMessagesInChat": "Belum ada pesan. Kirim pesan pertama untuk memulai!",
     "downloadDocument": "Unduh dokumen",
     "actions": {
@@ -162,6 +165,7 @@
       "itemCount_other": "{{count}} pembaruan",
       "empty": "Tidak ada kontak dengan status aktif.",
       "loadError": "Gagal memuat status.",
+      "readBlocked": "Kunci ini tidak dapat membaca status. Kunci ini masih dapat memposting status.",
       "mediaUnavailable": "Media tidak tersedia",
       "compose": "Buat status",
       "composeText": "Teks",
@@ -187,7 +191,13 @@
       "post": "Posting",
       "posted": "Status diposting",
       "postFailed": "Gagal memposting status",
-      "imageFile": "Gambar status"
+      "postUncertain": "Status mungkin sudah diposting. Periksa status Anda sebelum memposting lagi.",
+      "imageFile": "Gambar status",
+      "manualRecipientPlaceholder": "Nomor telepon atau JID (mis. +628123456789)",
+      "manualRecipientsEmpty": "Tambahkan minimal satu nomor telepon atau JID.",
+      "invalidRecipient": "Masukkan nomor telepon yang valid dengan kode negara atau ID WhatsApp (@c.us, @s.whatsapp.net, atau @lid).",
+      "addRecipient": "Tambah",
+      "removeRecipient": "Hapus {{recipient}}"
     },
     "channels": {
       "notSupported": "Saluran tidak didukung pada engine Baileys.",
@@ -206,7 +216,9 @@
       "clickButton": "Gagal menekan tombol",
       "fileTooLarge": "Berkas terlalu besar (maks 18 MB)",
       "searchHitSessionNotReady": "Sesi dari pesan ini tidak terhubung",
-      "searchHitChatNotListed": "Obrolan dari pesan ini tidak dapat ditemukan di daftar"
+      "searchHitChatNotListed": "Obrolan dari pesan ini tidak dapat ditemukan di daftar",
+      "sendUncertainTitle": "Status pengiriman tidak pasti",
+      "sendUncertain": "Hasil tidak pasti. Periksa chat sebelum mengirim ulang."
     },
     "loadMessagesError": "Gagal memuat pesan. Periksa log server.",
     "messageStatus": {
@@ -219,6 +231,13 @@
     "today": "Hari ini",
     "switchSession": "Ganti sesi",
     "searchMessages": "Cari pesan",
+    "alerts": {
+      "toggle": "Peringatan pesan baru untuk sesi ini",
+      "blocked": "Notifikasi diblokir untuk situs ini, jadi hanya suara yang diputar. Izinkan di pengaturan situs pada browser untuk melihat siapa yang menulis.",
+      "unsupported": "Browser ini tidak dapat menampilkan notifikasi, jadi hanya suara yang diputar.",
+      "insecure": "Notifikasi browser memerlukan dasbor melalui HTTPS atau di localhost, jadi hanya suara yang diputar."
+    },
+    "tooManySubscriptions": "Sebagian pembaruan langsung dan peringatan tidak sampai: koneksi ini mengikuti terlalu banyak sesi. Matikan peringatan untuk sesi lain, atau kurangi jumlah sesi.",
     "clearSearch": "Hapus pencarian",
     "filters": {
       "label": "Filter obrolan",
@@ -233,7 +252,6 @@
     "moreActions": "Tindakan lainnya",
     "copyChatId": "Salin ID obrolan",
     "chatIdCopied": "ID obrolan disalin",
-    "copyFailed": "Tidak dapat menyalin ke papan klip",
     "closeChat": "Tutup obrolan",
     "phone": "Nomor telepon",
     "chatId": "ID obrolan",
@@ -259,6 +277,7 @@
       "create": "Buat grup",
       "created": "Grup \"{{name}}\" dibuat",
       "createFailed": "Tidak dapat membuat grup",
+      "createUncertain": "Grup mungkin sudah dibuat. Periksa chat Anda sebelum mencoba lagi.",
       "removeParticipant": "Hapus {{name}}"
     },
     "sessionPicker": {
@@ -281,6 +300,7 @@
       "name": "Nama grup",
       "picture": "Foto grup",
       "pictureHint": "Klik kolom ini untuk memilih foto grup baru.",
+      "pictureUnsupported": "Hanya gambar JPEG, PNG, dan WebP yang didukung.",
       "readOnlyHint": "Hanya admin grup yang dapat mengubah grup ini.",
       "description": "Deskripsi",
       "descriptionPlaceholder": "Deskripsi grup (opsional)",
@@ -353,6 +373,26 @@
         "always": "Selalu"
       },
       "saveContactUnavailable": "Memerlukan nomor telepon yang diketahui: obrolan ini hanya memiliki ID privasi (@lid)."
+    },
+    "slash": {
+      "title": "Balasan cepat",
+      "hint": "Enter menyisipkan templat yang disorot. Kirim saat sudah siap.",
+      "placeholder": "Pesan atau /templat…",
+      "empty": "Tidak ada templat yang cocok",
+      "needsVars": "Isi variabel templat sebelum mengirim.",
+      "loading": "Memuat templat… Enter menunggu sampai selesai dimuat.",
+      "loadError": "Templat tidak dapat dimuat",
+      "close": "Tutup daftar templat",
+      "more": "Masih ada templat lain yang cocok. Ketik lagi untuk mempersempit daftar."
+    },
+    "roomSearch": {
+      "title": "Cari pesan",
+      "placeholder": "Cari",
+      "date": "Lompat ke tanggal",
+      "clearDate": "Hapus tanggal",
+      "noDateHits": "Tidak ada pesan termuat pada hari itu",
+      "notLoaded": "Lebih lama dari pesan yang termuat di chat ini. Gulir ke atas di chat untuk memuat pesan lama.",
+      "open": "Cari di chat"
     }
   },
   "errorBoundary": {
@@ -368,10 +408,12 @@
     "connecting": "Menghubungkan...",
     "invalidKey": "Kunci API tidak valid",
     "connectionError": "Tidak dapat terhubung ke server. Silakan coba lagi.",
+    "sessionNotKept": "Kunci diterima, tetapi browser ini tidak menyimpan cookie sesi. Dasbor dan API harus berada di situs yang sama, atau disajikan dari origin yang sama.",
     "help": "Butuh bantuan?",
     "viewDocs": "Lihat Dokumentasi",
     "footer": "Dibuat dengan ❤️ oleh Yudhi Armyndharis dan Komunitas OpenWA",
-    "version": "v{{version}} · {{date}}"
+    "version": "v{{version}} · {{date}}",
+    "logoutIncomplete": "Keluar tidak mencapai gateway. Cookie sesi browser mungkin masih aktif hingga Anda masuk kembali atau menghapus cookie situs."
   },
   "dashboard": {
     "title": "Dasbor",
@@ -418,9 +460,7 @@
   },
   "sessionStatus": {
     "created": "Baru",
-    "idle": "Idle",
     "initializing": "Memulai...",
-    "connecting": "Menghubungkan...",
     "qr_ready": "Pindai QR",
     "ready": "Terhubung",
     "disconnected": "Terputus",
@@ -442,7 +482,8 @@
     },
     "empty": {
       "title": "Tidak ada sesi ditemukan",
-      "description": "Buat sesi baru untuk memulai"
+      "description": "Buat sesi baru untuk memulai",
+      "filtered": "Tidak ada sesi yang cocok dengan pencarian atau filter status."
     },
     "create": {
       "title": "Buat Sesi Baru",
@@ -473,6 +514,12 @@
       "teardownPending": "Pembersihan kredensial untuk sesi ini masih berlangsung. Tunggu sebentar dan coba lagi.",
       "errorTitle": "Gagal Memulai"
     },
+    "relink": {
+      "title": "Tautkan Ulang Sesi di Node Ini",
+      "message": "Node ini tidak memiliki kredensial tersimpan yang dapat digunakan untuk sesi <strong>\"{{name}}\"</strong>. Kredensial tersebut mungkin berada di node lain.",
+      "warning": "Menautkan ulang akan memulai pemasangan baru di node ini dengan kode QR atau kode pemasangan baru. Kredensial yang tersimpan di node lain tidak dihapus di sana, dan perangkat yang tertaut dari node tersebut tetap ada di ponsel sampai Anda menghapusnya di Perangkat Tertaut.",
+      "confirm": "Tautkan Ulang Sesi"
+    },
     "qr": {
       "title": "Pindai Kode QR",
       "step1": "<strong>1.</strong> Buka WhatsApp di ponsel Anda",
@@ -483,7 +530,8 @@
       "preparing": "Menyiapkan kode QR...",
       "showQr": "Tampilkan QR",
       "loading": "Memuat...",
-      "scanToConnect": "Pindai kode QR untuk terhubung"
+      "scanToConnect": "Pindai kode QR untuk terhubung",
+      "refused": "Kode QR Tidak Tersedia"
     },
     "details": {
       "title": "Detail Sesi",
@@ -587,6 +635,8 @@
       "reachout_timelock": "Obrolan baru diblokir",
       "tos_block": "Diblokir oleh WhatsApp",
       "proxy_block": "Koneksi diblokir",
+      "passkey_required": "Passkey diperlukan",
+      "passkey_required_note": "WhatsApp meminta passkey untuk menyelesaikan penautan perangkat ini. OpenWA tidak dapat menjawab permintaan itu, sehingga mencoba lagi dengan kode baru tidak akan menyelesaikan penautan.",
       "until": "sampai {{date}}"
     }
   },
@@ -608,7 +658,7 @@
     "filters": {
       "title": "Filter (opsional)",
       "hint": "Hanya terpicu jika semua kondisi cocok. Berlaku untuk kejadian pesan.",
-      "incomplete": "Beri nilai pada setiap kondisi filter, dan gunakan paling banyak 20 kondisi, 100 nilai per kondisi, dan 1000 karakter teks.",
+      "incomplete": "Beri nilai pada setiap kondisi filter, dan gunakan paling banyak 20 kondisi, 100 nilai per kondisi, 128 karakter per ID, dan 1000 karakter teks.",
       "badge": "{{count}} filter",
       "badge_other": "{{count}} filter",
       "addCondition": "Tambah kondisi",
@@ -687,16 +737,17 @@
       "session.reconnect_loop": "Saat sesi terus gagal terhubung kembali",
       "session.restriction": "Saat WhatsApp membatasi akun atau mencabut pembatasan",
       "presence.update": "Saat obrolan yang dilanggani online, mengetik atau offline",
-      "event.response": "Saat tamu menjawab undangan acara WhatsApp (hadir, tidak hadir, mungkin)",
-      "poll.vote": "Saat seseorang memilih atau membatalkan opsi pada polling (whatsapp-web.js)",
+      "event.response": "Saat tamu menjawab undangan acara WhatsApp (hadir, tidak hadir, mungkin) (hanya Baileys)",
+      "poll.vote": "Saat seseorang memilih atau membatalkan opsi pada polling",
+      "chat.update": "Saat obrolan dibisukan, batal dibisukan, diarsipkan atau batal diarsipkan",
       "group.join": "Saat peserta bergabung atau ditambahkan ke grup",
       "group.leave": "Saat peserta keluar atau dikeluarkan dari grup",
       "group.update": "Saat nama, deskripsi atau pengaturan grup berubah",
       "group.join_request": "Saat seseorang meminta bergabung ke grup yang dikelola sesi ini",
       "call.received": "Saat panggilan masuk mulai berdering",
-      "call.accepted": "Saat panggilan dijawab",
-      "call.rejected": "Saat panggilan ditolak",
-      "call.missed": "Saat panggilan tidak terjawab",
+      "call.accepted": "Saat panggilan dijawab (hanya Baileys)",
+      "call.rejected": "Saat panggilan ditolak (hanya Baileys)",
+      "call.missed": "Saat panggilan tidak terjawab (hanya Baileys)",
       "status.received": "Saat kontak memposting status",
       "all": "Semua kejadian kecuali message.receipt, yang harus disebutkan secara eksplisit"
     },
@@ -779,6 +830,16 @@
     "sessionSelect": "Sesi"
   },
   "apiKeys": {
+    "capabilities": {
+      "accessLabel": "Akses izin",
+      "label": "Kemampuan diblokir",
+      "hint": "Kosong = tidak ada yang diblokir",
+      "blockAll": "Blokir semua",
+      "clearAll": "Hapus semua",
+      "inherited": "Pembatasan yang diwarisi dari kunci API Anda saat ini tidak dapat dihapus.",
+      "selfLocked": "Kunci API yang sedang digunakan tidak dapat mengubah pembatasannya sendiri.",
+      "unknownStored": "Kunci ini diblokir dari semuanya: daftar yang tersimpan memuat nama yang tidak dikenal rilis ini ({{names}}). Menyimpan perubahan pada daftar ini menggantinya dengan kemampuan yang ditampilkan di sini; perubahan lain membiarkannya seperti tersimpan."
+    },
     "title": "Kunci API",
     "subtitle": "Kelola kunci API untuk autentikasi dan kontrol akses",
     "createBtn": "Buat Kunci API",
@@ -824,8 +885,9 @@
     "confirm": {
       "deleteTitle": "Hapus Kunci API",
       "revokeTitle": "Cabut Kunci API",
-      "deleteMessage": "Yakin ingin menghapus permanen <strong>{{name}}</strong>? Tindakan ini tidak dapat dibatalkan.",
-      "revokeMessage": "Yakin ingin mencabut <strong>{{name}}</strong>? Kunci ini tidak akan berfungsi lagi.",
+      "deleteMessage": "Yakin ingin menghapus permanen <name/>? Tindakan ini tidak dapat dibatalkan.",
+      "revokeMessage": "Yakin ingin mencabut <name/>? Kunci ini tidak akan berfungsi lagi.",
+      "signedIn": "Anda masuk ke dasbor ini menggunakan kunci ini. Mencabut atau menghapusnya akan membuat Anda keluar.",
       "delete": "Hapus",
       "revoke": "Cabut"
     },
@@ -842,13 +904,16 @@
       "restricted": "{{count}} dipilih",
       "save": "Simpan",
       "choose": "Pilih sesi",
-      "leaveAll": "Biarkan untuk semua sesi"
+      "leaveAll": "Biarkan untuk semua sesi",
+      "tooMany": "Terlalu banyak sesi ({{count}}): satu kunci paling banyak memuat {{max}}.",
+      "invalid": "Bukan ID sesi yang dapat dimuat kunci: {{value}}. Hapus centangnya."
     },
     "edit": {
       "title": "Edit akses kunci",
       "signedIn": "Anda masuk ke dasbor ini menggunakan kunci ini. Mengubah peran, alamat IP, obrolan, atau tanggal kedaluwarsanya dapat membuat Anda keluar."
     },
     "restrictions": {
+      "capabilities": "{{count}} diblokir",
       "none": "Tidak ada",
       "ips": "IP: {{count}}",
       "chats": "Obrolan: {{count}}",
@@ -858,7 +923,12 @@
     "ips": {
       "label": "Alamat IP yang diizinkan (opsional)",
       "hint": "Satu alamat IP atau rentang CIDR per baris. Kosongkan untuk menerima alamat apa pun.",
-      "invalid": "Bukan alamat IPv4 atau rentang CIDR: {{value}}"
+      "invalid": "Bukan alamat IPv4 atau rentang CIDR: {{value}}",
+      "ownCreateHint": "Satu alamat IP atau rentang CIDR per baris, di dalam daftar kunci API Anda saat ini. Kosongkan untuk memakai daftar itu.",
+      "ownCreateNamedHint": "Satu alamat IP atau rentang CIDR per baris, di dalam daftar kunci API Anda saat ini. Daftar itu lebih panjang daripada yang bisa diambil kunci baru, jadi kolom ini tidak boleh dikosongkan.",
+      "ownEditHint": "Satu alamat IP atau rentang CIDR per baris, di dalam daftar kunci API Anda saat ini. Daftar kunci ini tidak boleh dikosongkan.",
+      "outsideOwn": "Di luar daftar kunci API Anda saat ini: {{value}}",
+      "tooMany": "Terlalu banyak alamat IP dan rentang ({{count}}): satu kunci paling banyak memuat {{max}}."
     },
     "chats": {
       "label": "Akses obrolan (opsional)",
@@ -871,7 +941,10 @@
       "label": "Kedaluwarsa pada (opsional)",
       "hint": "Menggunakan zona waktu browser ini. Kosongkan untuk kunci yang tidak pernah kedaluwarsa.",
       "clear": "Hapus tanggal kedaluwarsa",
-      "invalid": "Masukkan tanggal dan waktu yang lengkap, paling lambat tahun 9999, atau kosongkan kolom ini untuk kunci yang tidak pernah kedaluwarsa."
+      "invalid": "Masukkan tanggal dan waktu yang lengkap, paling lambat tahun 9999, atau kosongkan kolom ini untuk kunci yang tidak pernah kedaluwarsa.",
+      "ownCreateHint": "Menggunakan zona waktu browser ini, paling lambat waktu kedaluwarsa kunci API Anda saat ini. Kosongkan untuk memakai waktu kedaluwarsa itu.",
+      "ownEditHint": "Menggunakan zona waktu browser ini, paling lambat waktu kedaluwarsa kunci API Anda saat ini. Waktu kedaluwarsa kunci ini tidak dapat dihapus.",
+      "ownInvalid": "Masukkan tanggal dan waktu yang lengkap, paling lambat waktu kedaluwarsa kunci API Anda saat ini."
     }
   },
   "logs": {
@@ -1023,8 +1096,11 @@
       },
       "progress": "Terkirim {{sent}} dari {{total}} · {{failed}} gagal · {{pending}} menunggu",
       "cancel": "Batalkan Batch",
-      "cancelling": "Membatalkan..."
-    }
+      "cancelling": "Membatalkan...",
+      "progressUnavailable": "Pemantauan progres langsung memerlukan izin messages:read."
+    },
+    "uncertainLabel": "Hasil Tidak Pasti",
+    "sendUncertain": "Hasil tidak pasti. Periksa chat sebelum mengirim ulang."
   },
   "numberChecker": {
     "subtitle": "Periksa apakah nomor telepon memiliki akun WhatsApp aktif secara senyap, tanpa mengirim pesan",
@@ -1126,6 +1202,7 @@
       "reason409": "Sesi tidak terhubung",
       "reason429": "Batas permintaan gateway tercapai",
       "reason503": "WhatsApp tidak merespons pemeriksaan",
+      "reasonReloading": "WhatsApp Web sedang memuat ulang halamannya",
       "reasonOther": "Gateway menolak pemeriksaan",
       "partial": "{{reason}} (HTTP {{status}}). Berhenti di nomor {{attempted}} dari {{total}}; {{count}} nomor belum diperiksa. Coba lagi nanti.",
       "partial_other": "{{reason}} (HTTP {{status}}). Berhenti di nomor {{attempted}} dari {{total}}; {{count}} nomor belum diperiksa. Coba lagi nanti.",
@@ -1238,17 +1315,22 @@
       "storageWarning": "Berkas media yang ada tidak dipindahkan ke backend penyimpanan baru secara otomatis; berkas akan tetap di lokasi lama.",
       "downloadBackup": "Unduh cadangan terlebih dahulu",
       "backupTitle": "Cadangan & pemulihan data",
-      "backupHint": "Ekspor semua data sebagai JSON sebelum mengganti database, lalu impor setelah pergantian. Secret penandatanganan webhook, header webhook kustom, dan kredensial proxy tidak disertakan; masukkan kembali setelah pemulihan. Secret dan pengaturan instance integrasi disertakan dalam plaintext, jadi simpan berkas dengan aman dan hapus setelah dipulihkan.",
+      "backupHint": "Ekspor semua data sebagai JSON sebelum mengganti database, lalu impor setelah pergantian. Secret penandatanganan webhook, header webhook kustom, dan kredensial proxy tidak disertakan; masukkan kembali setelah pemulihan. Secret instance integrasi dikecualikan secara default dan hanya disertakan jika Anda mengaktifkan opsi di bawah.",
+      "includePluginSecrets": "Sertakan secret instance plugin",
+      "includePluginSecretsHint": "Menyertakan secret ingress integrasi dan bidang konfigurasi plugin rahasia dalam plaintext. Simpan berkas dengan aman dan hapus setelah dipulihkan.",
       "export": "Ekspor data",
       "import": "Impor data",
       "exportFailed": "Gagal mengekspor data",
       "exportPartialTitle": "Cadangan kehilangan beberapa media",
       "exportPartial": "{{count}} payload lampiran melebihi anggaran media ekspor dan disimpan sebagai placeholder. Pesan dipulihkan; medianya tidak.",
+      "exportIncomplete": "Unduhan berakhir sebelum cadangan lengkap, sehingga tidak ada yang disimpan. Coba lagi.",
       "importFailed": "Gagal mengimpor data",
       "importOk": "Data diimpor",
       "importConfirm": "Mengimpor akan MENGGANTI semua data saat ini dengan cadangan ({{rows}} baris). Ini tidak dapat dibatalkan. Lanjutkan?",
       "invalidFile": "Berkas tersebut bukan cadangan data OpenWA yang valid.",
-      "importTooLarge": "Cadangan terlalu besar untuk batas permintaan. Tingkatkan BODY_SIZE_LIMIT di server dan coba lagi."
+      "importTooLarge": "Cadangan terlalu besar untuk batas permintaan. Tingkatkan BODY_SIZE_LIMIT di server dan coba lagi.",
+      "importStopped": "Server berhenti saat impor berjalan dan membatalkannya, jadi data Anda tidak berubah. Impor berkas yang sama lagi setelah server kembali aktif.",
+      "importUnknown": "Hasil impor tidak diketahui"
     },
     "restart": {
       "idleTitle": "Konfigurasi disimpan",

@@ -2,7 +2,13 @@ import AdmZip from 'adm-zip';
 import * as path from 'path';
 import * as zlib from 'zlib';
 import { BadRequestException } from '@nestjs/common';
-import { PluginManifest, RESERVED_PLUGIN_IDS, INSTALLABLE_TYPES, validatePluginManifest } from '../../core/plugins';
+import {
+  PluginManifest,
+  RESERVED_PLUGIN_IDS,
+  INSTALLABLE_TYPES,
+  validatePluginManifest,
+  validateIngressManifest,
+} from '../../core/plugins';
 
 // Re-exported so existing importers of this module keep working; the definitions live in
 // core/plugins/plugin-manifest.ts, shared with the boot-time loader validation.
@@ -45,13 +51,26 @@ export interface ParsedPackage {
   entries: { relPath: string; data: Buffer }[];
 }
 
+export interface ParsePackageOptions {
+  /** ALLOW_UNSIGNED_INGRESS: a route that declares `signature.scheme: 'none'` is accepted. */
+  allowUnsignedIngress?: boolean;
+}
+
 /**
  * Parse + validate an uploaded plugin `.zip` without touching the filesystem. Locates the package
  * root (the shallowest `manifest.json`, so both a flat zip and a single-folder zip work), validates
  * the manifest and id, and resolves every file path defensively (rejects absolute / `..` escapes and
  * over-size archives). The caller writes the returned entries; this function decides what is safe.
+ *
+ * The manifest's ingress declarations are checked here too, by the rules the loader applies when it loads the
+ * plugin, so a package the host would refuse at load is refused before anything is written and before an update
+ * stops the running plugin. Unsigned ingress routes are refused unless the caller says the operator allowed them.
  */
-export function parsePluginPackage(buffer: Buffer, limits: PackageLimits = DEFAULT_PACKAGE_LIMITS): ParsedPackage {
+export function parsePluginPackage(
+  buffer: Buffer,
+  limits: PackageLimits = DEFAULT_PACKAGE_LIMITS,
+  options: ParsePackageOptions = {},
+): ParsedPackage {
   // The constructor reads only the end-of-central-directory record; the central directory itself is
   // parsed lazily by getEntries(), so an archive whose trailer parses and whose directory does not
   // escaped this guard as a plain Error and reached the caller as a 500. Both answer the same
@@ -66,9 +85,12 @@ export function parsePluginPackage(buffer: Buffer, limits: PackageLimits = DEFAU
   if (files.length === 0) throw new BadRequestException('The archive is empty');
   if (files.length > limits.maxEntries) throw new BadRequestException('The archive has too many files');
   // A leading slash makes path.posix.dirname return '/' or '//', so the prefix below would not match
-  // the manifest's own name and its declared size would escape the size guard.
-  const absolute = files.find(e => e.entryName.startsWith('/'));
-  if (absolute) throw new BadRequestException(`Unsafe path in archive: ${absolute.entryName}`);
+  // the manifest's own name and its declared size would escape the size guard. NUL bytes in archive
+  // paths cause Node fs calls (such as lstatSync during reinstall) to throw an uncaught TypeError.
+  const unsafeRaw = files.find(e => e.entryName.startsWith('/') || e.entryName.includes('\0'));
+  if (unsafeRaw) {
+    throw new BadRequestException(`Unsafe path in archive: ${unsafeRaw.entryName.replace(/\0/g, '\\0')}`);
+  }
 
   // Package root = directory of the shallowest manifest.json (handles flat and single-folder zips).
   const manifestEntry = files
@@ -105,6 +127,7 @@ export function parsePluginPackage(buffer: Buffer, limits: PackageLimits = DEFAU
   // the attacker-controlled install path.
   try {
     validatePluginManifest(parsed);
+    validateIngressManifest(parsed, options.allowUnsignedIngress);
   } catch (error) {
     throw new BadRequestException(error instanceof Error ? error.message : String(error));
   }
@@ -122,8 +145,17 @@ export function parsePluginPackage(buffer: Buffer, limits: PackageLimits = DEFAU
     const relPath = e.entryName.slice(prefix.length);
     if (!relPath) continue;
     const norm = path.posix.normalize(relPath);
-    if (relPath.includes('\\') || norm.startsWith('..') || norm === '..' || path.posix.isAbsolute(norm)) {
-      throw new BadRequestException(`Unsafe path in archive: ${e.entryName}`);
+    if (
+      relPath.includes('\0') ||
+      relPath.includes('\\') ||
+      norm === '.' ||
+      norm === './' ||
+      norm.endsWith('/') ||
+      norm.startsWith('..') ||
+      norm === '..' ||
+      path.posix.isAbsolute(norm)
+    ) {
+      throw new BadRequestException(`Unsafe path in archive: ${e.entryName.replace(/\0/g, '\\0')}`);
     }
     const key = norm.normalize('NFC').toUpperCase().toLowerCase();
     if (seen.has(key)) throw new BadRequestException(`Duplicate path in archive: ${e.entryName}`);

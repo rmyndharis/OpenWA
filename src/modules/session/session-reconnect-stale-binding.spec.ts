@@ -60,6 +60,7 @@ function fixture() {
       return engine;
     }),
     purgeSessionData: jest.fn().mockResolvedValue(undefined),
+    hasAuthCredentials: jest.fn().mockReturnValue(true),
   };
   /** The next created engine's initialize() returns a promise that settles only when the case rejects it. */
   const holdInit = (): { reject: (error: Error) => void } => {
@@ -79,7 +80,7 @@ function fixture() {
     factory as never,
     registry,
     { clear: jest.fn() } as never,
-    {} as never,
+    { settleParkedChanges: jest.fn().mockResolvedValue(undefined) } as never,
     { attachTo: <T>(value: T): T => value, clear: jest.fn(), set: jest.fn(), get: jest.fn() } as never,
     { attachTo: <T>(value: T): T => value, clear: jest.fn(), clearIfDisprovedByReady: jest.fn() } as never,
     { clear: jest.fn(), getOwnIntent: jest.fn() } as never,

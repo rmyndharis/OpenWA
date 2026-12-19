@@ -278,5 +278,8 @@ class DefaultHttpTransportTest {
         assertEquals("selector manager closed", wrapped.getMessage());
         AssertionError fatal = new AssertionError("boom");
         assertSame(fatal, DefaultHttpTransport.transportFailure(fatal).getCause());
+
+        IOException nullCause = DefaultHttpTransport.transportFailure(null);
+        assertEquals("Transport execution failed", nullCause.getMessage());
     }
 }

@@ -1,19 +1,46 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { Loader2 } from 'lucide-react';
+import { Loader2, X } from 'lucide-react';
 import { contactApi, sessionApi } from '../../services/api';
-import { useRole } from '../../hooks/useRole';
+import { useDeniedPermissions, useRole } from '../../hooks/useRole';
 import { useToast } from '../../hooks/useToast';
 import { Modal } from '../Modal';
 import { MEDIA_UPLOAD_MAX_BYTES } from '../../utils/mediaUpload';
 import { captionLength } from '../../utils/bulkMedia';
 import { matches } from '../../utils/chatFilters';
+import { isComposingKey } from '../../utils/composition';
+import { isUncertainSendOutcome, mintIdempotencyKey, shouldRetainRetryKey } from '../../utils/composerSend';
+import { normalizePhoneDigits, normalizePhoneText } from '../../utils/phone';
 import { statusFontsFor } from '../../utils/statusFonts';
 
-// Mirrors @ArrayMaxSize(256) on the send-status DTOs — the picker caps selection client-side so the
-// user can't build a list the backend is guaranteed to reject.
+// Mirrors @ArrayMaxSize(256) on the send-status DTOs; the picker caps selection client-side so the
+// user cannot build a list the backend is guaranteed to reject.
 const STATUS_RECIPIENTS_MAX = 256;
+
+// Matches the backend status recipient pattern: neutral @c.us (5-20 digits, not starting with 0 or 10)
+// or @lid. Baileys converts @c.us to @s.whatsapp.net server-side, so pasted @s.whatsapp.net JIDs are
+// normalized to @c.us to satisfy API validation and deduplicate cleanly.
+const STATUS_PHONE_DIGITS_PATTERN = /^(?!10)[1-9]\d{4,19}$/;
+const STATUS_LID_PATTERN = /^(\d+)@lid$/i;
+const STATUS_JID_PATTERN = /^([1-9]\d{4,19})@(?:c\.us|s\.whatsapp\.net)$/i;
+
+function normalizeManualRecipient(raw: string): string | null {
+  const trimmed = normalizePhoneText(raw).trim();
+  if (!trimmed) return null;
+  const lidMatch = STATUS_LID_PATTERN.exec(trimmed);
+  if (lidMatch) return `${lidMatch[1]}@lid`;
+  const jidMatch = STATUS_JID_PATTERN.exec(trimmed);
+  if (jidMatch) {
+    return STATUS_PHONE_DIGITS_PATTERN.test(jidMatch[1]) ? `${jidMatch[1]}@c.us` : null;
+  }
+  if (trimmed.includes('@') || /[a-z]/i.test(trimmed)) return null;
+  if (!/^[\s(]*\+?[\d\s().-]+$/.test(trimmed)) return null;
+  const rawDigits = trimmed.replace(/\D/g, '');
+  if (!rawDigits.startsWith('00') && !trimmed.startsWith('+') && rawDigits.startsWith('0')) return null;
+  const digits = normalizePhoneDigits(rawDigits);
+  return STATUS_PHONE_DIGITS_PATTERN.test(digits) ? `${digits}@c.us` : null;
+}
 
 interface Props {
   sessionId: string;
@@ -23,9 +50,10 @@ interface Props {
 
 function StatusComposeModal({ sessionId, onClose, onPosted }: Props) {
   const { t } = useTranslation();
-  const { success: showSuccessToast, error: showErrorToast } = useToast();
+  const { success: showSuccessToast, error: showErrorToast, warning: showWarningToast } = useToast();
   // From the sign-in validate response: GET /infra/engines/current is admin-only, and operators post too.
   const { engineType } = useRole();
+  const canReadContacts = !useDeniedPermissions().includes('contacts:read');
 
   // Baileys targets a status post to an explicit allow-list (statusJidList); whatsapp-web.js has no
   // per-recipient concept and broadcasts to the account's status-privacy audience instead, so the
@@ -41,7 +69,11 @@ function StatusComposeModal({ sessionId, onClose, onPosted }: Props) {
   const [composeCaption, setComposeCaption] = useState<string>('');
   const [composeRecipients, setComposeRecipients] = useState<string[]>([]);
   const [composeRecipientSearch, setComposeRecipientSearch] = useState<string>('');
+  const [manualRecipientInput, setManualRecipientInput] = useState<string>('');
+  const [manualRecipientError, setManualRecipientError] = useState<string | null>(null);
   const [composePosting, setComposePosting] = useState<boolean>(false);
+  const composePostingRef = useRef(false);
+  const retryKeyRef = useRef<{ fingerprint: string; key: string } | null>(null);
   const composeFileInputRef = useRef<HTMLInputElement | null>(null);
   // Monotonic token invalidating an in-flight FileReader: picking a file reads asynchronously, and
   // a URL edit (or form reset) before `onload` fires must win over the late-arriving file bytes.
@@ -61,7 +93,7 @@ function StatusComposeModal({ sessionId, onClose, onPosted }: Props) {
   const composeContactsQuery = useQuery({
     queryKey: ['status-compose-contacts', sessionId],
     queryFn: () => contactApi.list(sessionId!),
-    enabled: isBaileysEngine && Boolean(sessionId),
+    enabled: isBaileysEngine && Boolean(sessionId) && canReadContacts,
     // contactApi.list already retried a throttled page; another attempt would walk every page again.
     retry: false,
   });
@@ -73,6 +105,7 @@ function StatusComposeModal({ sessionId, onClose, onPosted }: Props) {
 
   const resetComposeForm = useCallback(() => {
     composeImageReadSeq.current += 1;
+    retryKeyRef.current = null;
     setComposeType('text');
     setComposeText('');
     setComposeBgColor('');
@@ -82,6 +115,8 @@ function StatusComposeModal({ sessionId, onClose, onPosted }: Props) {
     setComposeCaption('');
     setComposeRecipients([]);
     setComposeRecipientSearch('');
+    setManualRecipientInput('');
+    setManualRecipientError(null);
     if (composeFileInputRef.current) composeFileInputRef.current.value = '';
   }, []);
 
@@ -94,6 +129,33 @@ function StatusComposeModal({ sessionId, onClose, onPosted }: Props) {
     setComposeRecipients(prev =>
       prev.includes(id) ? prev.filter(r => r !== id) : prev.length >= STATUS_RECIPIENTS_MAX ? prev : [...prev, id],
     );
+  };
+
+  const addManualRecipients = () => {
+    const tokens = manualRecipientInput
+      .split(/[,;\n]+/)
+      .map(part => part.trim())
+      .filter(Boolean);
+    if (tokens.length === 0) return;
+    const normalized: string[] = [];
+    for (const token of tokens) {
+      const recipient = normalizeManualRecipient(token);
+      if (!recipient) {
+        setManualRecipientError(t('chats.status.invalidRecipient'));
+        return;
+      }
+      if (!normalized.includes(recipient)) normalized.push(recipient);
+    }
+    setComposeRecipients(prev => {
+      const next = [...prev];
+      for (const id of normalized) {
+        if (next.length >= STATUS_RECIPIENTS_MAX) break;
+        if (!next.includes(id)) next.push(id);
+      }
+      return next;
+    });
+    setManualRecipientInput('');
+    setManualRecipientError(null);
   };
 
   const handleComposeImageUrlChange = (value: string) => {
@@ -148,32 +210,57 @@ function StatusComposeModal({ sessionId, onClose, onPosted }: Props) {
     (!isBaileysEngine || composeRecipients.length > 0);
 
   const handleComposeSubmit = async () => {
-    if (!sessionId || !composeCanSubmit) return;
+    if (!sessionId || !composeCanSubmit || composePostingRef.current) return;
+    composePostingRef.current = true;
     setComposePosting(true);
+    // whatsapp-web.js ignores `recipients` entirely (it broadcasts to status@broadcast), so none
+    // are sent — the backend DTO treats the list as optional and only the Baileys engine requires
+    // (and honors) it. The picker is hidden on wwjs since it has no effect there.
+    const recipients = isBaileysEngine ? composeRecipients : undefined;
+    const textBody = composeText.trim();
+    const bgColor = composeBgColor || undefined;
+    const font = composeFont === '' ? undefined : Number(composeFont);
+    const image = composeImageBase64
+      ? { base64: composeImageBase64, mimetype: /^data:(image\/[^;,]+)/.exec(composeImageBase64)?.[1] }
+      : { url: composeImageUrl.trim() };
+    const caption = composeCaption.trim() || undefined;
+    const fingerprint = JSON.stringify(
+      composeType === 'text'
+        ? [sessionId, 'text', recipients, textBody, bgColor, font]
+        : [sessionId, 'image', recipients, image, caption],
+    );
+    const savedRetry = retryKeyRef.current;
+    const idempotencyKey = savedRetry && savedRetry.fingerprint === fingerprint ? savedRetry.key : mintIdempotencyKey();
+    retryKeyRef.current = null;
     try {
-      // whatsapp-web.js ignores `recipients` entirely (it broadcasts to status@broadcast), so none
-      // are sent — the backend DTO treats the list as optional and only the Baileys engine requires
-      // (and honors) it. The picker is hidden on wwjs since it has no effect there.
-      const recipients = isBaileysEngine ? composeRecipients : undefined;
       if (composeType === 'text') {
-        await sessionApi.postTextStatus(sessionId, composeText.trim(), recipients, {
-          backgroundColor: composeBgColor || undefined,
-          font: composeFont === '' ? undefined : Number(composeFont),
-        });
+        await sessionApi.postTextStatus(
+          sessionId,
+          textBody,
+          recipients,
+          {
+            backgroundColor: bgColor,
+            font,
+          },
+          idempotencyKey,
+        );
       } else {
-        // The gateway drops the data URL's prefix and labels bare base64 image/jpeg unless told otherwise,
-        // so the picked file's type travels as `mimetype`. A file with no image type leaves the default.
-        const image = composeImageBase64
-          ? { base64: composeImageBase64, mimetype: /^data:(image\/[^;,]+)/.exec(composeImageBase64)?.[1] }
-          : { url: composeImageUrl.trim() };
-        await sessionApi.postImageStatus(sessionId, image, recipients, composeCaption.trim() || undefined);
+        await sessionApi.postImageStatus(sessionId, image, recipients, caption, idempotencyKey);
       }
       showSuccessToast(t('chats.status.posted'));
       closeComposeModal();
       onPosted();
     } catch (err) {
-      showErrorToast(t('chats.status.postFailed'), err instanceof Error ? err.message : undefined);
+      if (shouldRetainRetryKey(err)) {
+        retryKeyRef.current = { fingerprint, key: idempotencyKey };
+      }
+      if (isUncertainSendOutcome(err)) {
+        showWarningToast(t('chats.status.postUncertain'));
+      } else {
+        showErrorToast(t('chats.status.postFailed'), err instanceof Error ? err.message : undefined);
+      }
     } finally {
+      composePostingRef.current = false;
       setComposePosting(false);
     }
   };
@@ -181,13 +268,18 @@ function StatusComposeModal({ sessionId, onClose, onPosted }: Props) {
   return (
     <Modal
       open
-      onClose={closeComposeModal}
+      onClose={() => !composePostingRef.current && !composePosting && closeComposeModal()}
+      hideCloseButton={composePosting}
       title={t('chats.status.compose')}
       closeLabel={t('common.close')}
       className="status-compose-modal"
       footer={
         <>
-          <button className="btn-secondary" onClick={closeComposeModal} disabled={composePosting}>
+          <button
+            className="btn-secondary"
+            onClick={() => !composePostingRef.current && !composePosting && closeComposeModal()}
+            disabled={composePosting}
+          >
             {t('common.cancel')}
           </button>
           <button className="btn-primary" onClick={handleComposeSubmit} disabled={!composeCanSubmit}>
@@ -295,36 +387,95 @@ function StatusComposeModal({ sessionId, onClose, onPosted }: Props) {
       {isBaileysEngine && (
         <div className="compose-field">
           <label htmlFor="scm-6">{t('chats.status.recipients')}</label>
-          <input
-            id="scm-6"
-            type="text"
-            placeholder={t('common.search')}
-            value={composeRecipientSearch}
-            onChange={e => setComposeRecipientSearch(e.target.value)}
-          />
-          <div className="compose-recipients">
-            {composeContactsQuery.isLoading ? (
-              <div className="compose-recipients-empty">
-                <Loader2 className="animate-spin" size={16} />
+          {canReadContacts ? (
+            <>
+              <input
+                id="scm-6"
+                type="text"
+                placeholder={t('common.search')}
+                value={composeRecipientSearch}
+                onChange={e => setComposeRecipientSearch(e.target.value)}
+              />
+              <div className="compose-recipients">
+                {composeContactsQuery.isLoading ? (
+                  <div className="compose-recipients-empty">
+                    <Loader2 className="animate-spin" size={16} />
+                  </div>
+                ) : composeContactsQuery.isError ? (
+                  <div className="compose-recipients-empty">{t('dashboard.loadError')}</div>
+                ) : filteredComposeContacts.length === 0 ? (
+                  <div className="compose-recipients-empty">{t('chats.status.noContacts')}</div>
+                ) : (
+                  filteredComposeContacts.map(c => (
+                    <label key={c.id} className="compose-recipient-row">
+                      <input
+                        type="checkbox"
+                        checked={composeRecipients.includes(c.id)}
+                        disabled={
+                          !composeRecipients.includes(c.id) && composeRecipients.length >= STATUS_RECIPIENTS_MAX
+                        }
+                        onChange={() => toggleComposeRecipient(c.id)}
+                      />
+                      <span>{c.name || c.pushName || c.number || c.id}</span>
+                    </label>
+                  ))
+                )}
               </div>
-            ) : composeContactsQuery.isError ? (
-              <div className="compose-recipients-empty">{t('dashboard.loadError')}</div>
-            ) : filteredComposeContacts.length === 0 ? (
-              <div className="compose-recipients-empty">{t('chats.status.noContacts')}</div>
-            ) : (
-              filteredComposeContacts.map(c => (
-                <label key={c.id} className="compose-recipient-row">
-                  <input
-                    type="checkbox"
-                    checked={composeRecipients.includes(c.id)}
-                    disabled={!composeRecipients.includes(c.id) && composeRecipients.length >= STATUS_RECIPIENTS_MAX}
-                    onChange={() => toggleComposeRecipient(c.id)}
-                  />
-                  <span>{c.name || c.pushName || c.number || c.id}</span>
-                </label>
-              ))
-            )}
-          </div>
+            </>
+          ) : (
+            <>
+              <div className="compose-manual-recipient-row">
+                <input
+                  id="scm-6"
+                  type="text"
+                  dir="ltr"
+                  placeholder={t('chats.status.manualRecipientPlaceholder')}
+                  value={manualRecipientInput}
+                  onChange={e => {
+                    setManualRecipientInput(e.target.value);
+                    if (manualRecipientError) setManualRecipientError(null);
+                  }}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter' && !isComposingKey(e.nativeEvent)) {
+                      e.preventDefault();
+                      addManualRecipients();
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={addManualRecipients}
+                  disabled={!manualRecipientInput.trim() || composeRecipients.length >= STATUS_RECIPIENTS_MAX}
+                >
+                  {t('chats.status.addRecipient')}
+                </button>
+              </div>
+              <span className={manualRecipientError ? 'input-hint' : undefined} role="status">
+                {manualRecipientError ?? ''}
+              </span>
+              <div className="compose-recipients">
+                {composeRecipients.length === 0 ? (
+                  <div className="compose-recipients-empty">{t('chats.status.manualRecipientsEmpty')}</div>
+                ) : (
+                  composeRecipients.map(id => (
+                    <div key={id} className="compose-recipient-row compose-manual-recipient-item">
+                      <bdi dir="ltr">{id}</bdi>
+                      <button
+                        type="button"
+                        className="icon-btn compose-manual-recipient-remove"
+                        onClick={() => toggleComposeRecipient(id)}
+                        aria-label={t('chats.status.removeRecipient', { recipient: id })}
+                        title={t('chats.status.removeRecipient', { recipient: id })}
+                      >
+                        <X size={14} />
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </>
+          )}
           <p className="input-hint">{t('chats.status.recipientsHint')}</p>
         </div>
       )}

@@ -12,7 +12,8 @@ namespace OpenWA\Exceptions;
  * throttled (code 429) or timed out (code 408) the request; a throttle or timeout names its code in
  * the message. Retryable, but back off and retry later instead of at once: repeating a throttled
  * request straight away prolongs the throttle. A catalog 503 can persist because WhatsApp may never
- * answer that query, so bound any retry.
+ * answer that query, and so can the 503 of deleting a channel post made before the gateway kept its
+ * server id, so bound any retry.
  *
  * On a send or a single write, a throttle turned the request away before it ran, so nothing was
  * sent or applied. A send also sent nothing when its recipient lookup failed, its connection closed

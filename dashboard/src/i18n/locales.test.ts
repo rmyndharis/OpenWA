@@ -122,7 +122,7 @@ test('count badges resolve to a non-key, interpolated string in every locale', (
 test('Hebrew dual + Arabic plural categories resolve for the filter badge', () => {
   assert.equal(i18n.t('webhooks.filters.badge', { lng: 'he', count: 2 }), 'שני מסננים');
   assert.equal(i18n.t('webhooks.filters.badge', { lng: 'he', count: 5 }), '5 מסננים');
-  assert.equal(i18n.t('webhooks.filters.badge', { lng: 'ar', count: 3 }), '3 عوامل تصفية');
+  assert.equal(i18n.t('webhooks.filters.badge', { lng: 'ar', count: 3 }), '3 فلاتر');
 });
 
 test('Arabic takes the singular noun from 100 up and the plural from 3 to 10', () => {
@@ -137,6 +137,22 @@ test('every session-scope API key string resolves in every locale', () => {
       assert.ok(value && value !== key, `${lng}: ${key} missing from catalog (component would show a raw fallback)`);
     }
   }
+});
+
+test('the passkey restriction label and note resolve in every locale, and the note names the passkey', () => {
+  for (const lng of LOCALE_IDS) {
+    for (const key of ['sessions.restriction.passkey_required', 'sessions.restriction.passkey_required_note']) {
+      const value = i18n.t(key, { lng });
+      assert.ok(value && value !== key, `${lng}: ${key} missing from the catalog (the card would show a raw key)`);
+    }
+    // The note says what WhatsApp asked for and that OpenWA does not answer it; a label pasted into both
+    // places would resolve and say neither.
+    const note = i18n.t('sessions.restriction.passkey_required_note', { lng });
+    const label = i18n.t('sessions.restriction.passkey_required', { lng });
+    assert.notEqual(note, label, `${lng}: the note repeats the label`);
+    assert.ok(note.includes('OpenWA'), `${lng}: the note does not say that OpenWA cannot answer the request`);
+  }
+  assert.equal(i18n.t('sessions.restriction.passkey_required', { lng: 'en' }), 'Passkey required');
 });
 
 test('English session-scope copy explains the empty-allowlist default', () => {
@@ -257,16 +273,18 @@ test('English unlink success/incomplete copy does not claim handset Linked-Devic
   assert.ok(/incomplete/i.test(incomplete), `incomplete copy lost the "incomplete" framing: "${incomplete}"`);
 });
 
-// The data export drops webhook secrets and headers and strips proxy userinfo, but carries
-// integration instance secrets as-is (src/modules/infra/export-tables.ts). The hint must say which.
-test('English backup hint says which credentials the export leaves out and which it carries', () => {
+// The data export drops webhook secrets and headers, strips proxy userinfo, and omits
+// integration instance secrets by default unless explicitly opted in (src/modules/infra/export-tables.ts).
+test('English backup hint says which credentials the export leaves out by default', () => {
   const hint = i18n.t('infrastructure.migration.backupHint', { lng: 'en' });
   assert.ok(!/contains webhook secrets/i.test(hint), `hint claims webhook secrets are exported: "${hint}"`);
   assert.ok(/webhook signing secrets[^.]*not included/i.test(hint), `hint lost the webhook omission: "${hint}"`);
   assert.ok(
-    /integration instance secrets[^.]*included in plaintext/i.test(hint),
-    `hint lost the plaintext note: "${hint}"`,
+    /integration instance secrets[^.]*omitted by default/i.test(hint),
+    `hint lost the default plugin secret redaction note: "${hint}"`,
   );
+  const optInHint = i18n.t('infrastructure.migration.includePluginSecretsHint', { lng: 'en' });
+  assert.ok(/plaintext/i.test(optInHint), `opt-in hint lost the plaintext warning: "${optInHint}"`);
 });
 
 test("English '*' event description names the one event the wildcard leaves out", () => {

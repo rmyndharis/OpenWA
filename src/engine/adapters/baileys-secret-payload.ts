@@ -3,9 +3,9 @@ import { createDecipheriv, hkdfSync } from 'node:crypto';
 /**
  * WhatsApp sends a contact's message edit, and a reaction in some chats, encrypted under the secret the
  * original message carries (`messageContextInfo.messageSecret`) instead of as the plain protocol or
- * reaction message the library understands. The library decrypts poll votes and event RSVPs that way
- * and nothing else, so these two reach the adapter as an opaque `secretEncryptedMessage` and
- * `encReactionMessage`.
+ * reaction message the library understands. The library decrypts event RSVPs on its own and exports
+ * `decryptPollVote` for poll updates, leaving edits and reactions to reach the adapter as an opaque
+ * `secretEncryptedMessage` and `encReactionMessage`.
  *
  * The key is derived as the library derives a poll vote's or an RSVP's: HKDF-SHA256 over the secret
  * with an all-zero salt and `<target id><target author><modifier><label>` as the info. The payload is
@@ -39,14 +39,31 @@ export interface SecretPayloadInput {
 }
 
 /**
+ * Whether an encrypted secret payload's iv, ciphertext and optional secret satisfy size bounds.
+ * An empty poll vote selection encodes to zero bytes (tag only), whereas edits and reactions carry plaintext.
+ */
+export function hasSecretPayloadBounds(
+  iv: Uint8Array,
+  payload: Uint8Array,
+  opts: { secret?: Uint8Array; allowEmptyPlaintext?: boolean } = {},
+): boolean {
+  const withinMin = opts.allowEmptyPlaintext ? payload.length >= TAG_BYTES : payload.length > TAG_BYTES;
+  return (
+    iv.length === IV_BYTES &&
+    withinMin &&
+    payload.length <= MAX_PAYLOAD_BYTES &&
+    (opts.secret === undefined || opts.secret.length === SECRET_BYTES)
+  );
+}
+
+/**
  * The plaintext of an edit or reaction payload, or undefined when no pair of the candidate ids
  * authenticates it. Never throws: a payload that is not for this message, or has been altered, is
  * simply not readable.
  */
 export function decryptSecretPayload(input: SecretPayloadInput): Buffer | undefined {
   const { kind, secret, iv, payload, targetId } = input;
-  if (!targetId || secret.length !== SECRET_BYTES || iv.length !== IV_BYTES) return undefined;
-  if (payload.length <= TAG_BYTES || payload.length > MAX_PAYLOAD_BYTES) return undefined;
+  if (!targetId || !hasSecretPayloadBounds(iv, payload, { secret })) return undefined;
   const authors = [...new Set(input.targetAuthors)].slice(0, MAX_FORMS);
   const modifiers = [...new Set(input.modifiers)].slice(0, MAX_FORMS);
   const salt = Buffer.alloc(32);
@@ -96,6 +113,8 @@ const WRAPPERS = [
   'associatedChildMessage',
   'groupStatusMessage',
   'groupStatusMessageV2',
+  'pollCreationMessageV4',
+  'audioStickerMessage',
 ] as const;
 
 /** The secret a message carries, at the top level or inside the wrappers a disappearing chat adds. */

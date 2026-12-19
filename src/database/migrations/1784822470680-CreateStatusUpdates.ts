@@ -1,4 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
+import { dropIndexIfExists, dropTableIfExists } from '../pg-schema-ddl';
 
 /**
  * Creates the `status_updates` TTL store: WhatsApp Status/Story posts captured by the engine, kept
@@ -41,9 +42,9 @@ export class CreateStatusUpdates1784822470680 implements MigrationInterface {
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(`DROP INDEX IF EXISTS "IDX_status_updates_expiresAt"`);
-    await queryRunner.query(`DROP INDEX IF EXISTS "UQ_status_updates_sessionId_waStatusId"`);
-    await queryRunner.query(`DROP INDEX IF EXISTS "IDX_status_updates_sessionId_contactJid"`);
-    await queryRunner.query(`DROP TABLE IF EXISTS "status_updates"`);
+    await dropIndexIfExists(queryRunner, 'IDX_status_updates_expiresAt');
+    await dropIndexIfExists(queryRunner, 'UQ_status_updates_sessionId_waStatusId');
+    await dropIndexIfExists(queryRunner, 'IDX_status_updates_sessionId_contactJid');
+    await dropTableIfExists(queryRunner, 'status_updates');
   }
 }

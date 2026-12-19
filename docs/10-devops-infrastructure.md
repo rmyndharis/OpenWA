@@ -5,13 +5,16 @@
 > (Docker socket-proxy threat model, gosu non-root drop, loopback-bound datastores, container
 > hardening), and `.env.example` (canonical env var names). Where this doc and those disagree,
 > the files win. In particular: the API master key env is `API_MASTER_KEY`, datastores have no
-> default credentials, and production migrations use `npm run migration:run:prod`.
+> default credentials, and production migrations use `node --run migration:run:prod`.
 
 ## 10.1 Infrastructure Overview
 
-OpenWA is a **single-process** application, so a deployment is exactly one app instance per
-session-data volume (`replicas: 1` — see §10.2). The repo has no staging/production environments and
-no auto-deploy: CI builds and publishes images, and pulling one onto a server is the operator's step.
+OpenWA defaults to a **single-replica** deployment (`replicas: 1` on SQLite) and supports opt-in
+multi-replica HA via a Kubernetes StatefulSet (one replica per PVC, backed by shared PostgreSQL for
+both `data` and `main`, Redis, and `SESSION_PROXY_SECRET`; see §10.2 and
+[13 - Horizontal Scaling Guide](./13-horizontal-scaling.md)). The repo has no staging/production
+environments and no auto-deploy: CI builds and publishes images, and pulling one onto a server is
+the operator's step.
 
 ```mermaid
 flowchart TB
@@ -45,18 +48,20 @@ rather than a second full copy. It is a two-stage build on a digest-pinned `node
 ```dockerfile
 # Builder stage. --include=dev is required: a platform that leaks NODE_ENV=production into the
 # build (Coolify does) would otherwise skip @nestjs/cli and fail with `nest: not found`.
-RUN PUPPETEER_SKIP_DOWNLOAD=true npm ci --include=dev
-RUN npm run build && npm run dashboard:ci -- --include=dev && npm run dashboard:build && rm -f dist/*.tsbuildinfo
+RUN PUPPETEER_SKIP_DOWNLOAD=true npm ci --include=dev --fetch-retries=3 --fetch-retry-mintimeout=2000
+RUN npm run build && npm run dashboard:ci -- --include=dev --fetch-retries=3 --fetch-retry-mintimeout=2000 && npm run dashboard:build && rm -f dist/*.tsbuildinfo
 
 # Production stage: runtime dependencies only, without install scripts; the dependency patchers
-# run in the same RUN, and any one failing fails the build.
-RUN npm ci --omit=dev --ignore-scripts \
-    && node scripts/patch-wwebjs-201832.js \
+# run in the same RUN, and any one failing fails the build. Global npm, npx, and corepack are
+# removed at the end of the layer so the runtime image carries no bundled npm dependency tree.
+RUN npm ci --omit=dev --ignore-scripts --fetch-retries=3 --fetch-retry-mintimeout=2000 \
+    && node scripts/patch-wwebjs-newsletter-preview.js \
     # ... one `&& node scripts/patch-*.js \` line per patcher ...
-    && npm cache clean --force
+    && npm cache clean --force \
+    && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx /usr/local/lib/node_modules/corepack /usr/local/bin/corepack /root/.npm
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
-    CMD curl -f "http://localhost:${PORT:-2785}/api/health/ready" || exit 1
+    CMD curl -f "http://127.0.0.1:${PORT:-2785}/api/health/ready" || exit 1
 
 # dumb-init is PID 1; the entrypoint runs as root, fixes /app/data ownership, then drops to the
 # openwa user with gosu before it execs the command.
@@ -167,9 +172,9 @@ version: '3.8'
 services:
   app:
     image: ghcr.io/rmyndharis/openwa:latest
-    # Teardown takes up to 63 s with every datastore on; raise this by the amount SHUTDOWN_DELAY_MS or
+    # Teardown takes up to 77 s with every datastore on; raise this by the amount SHUTDOWN_DELAY_MS or
     # WEBHOOK_SHUTDOWN_DRAIN_MS exceeds its default, or Docker's 10 s default kills the container mid-teardown.
-    stop_grace_period: 75s
+    stop_grace_period: 90s
     deploy:
       replicas: 1
       resources:
@@ -199,7 +204,7 @@ services:
       # this volume loses the linked WhatsApp sessions and the API keys.
       - openwa-data:/app/data
     healthcheck:
-      test: ['CMD', 'curl', '-f', 'http://localhost:2785/api/health/ready']
+      test: ['CMD', 'curl', '-f', 'http://127.0.0.1:2785/api/health/ready']
       interval: 30s
       timeout: 10s
       retries: 3
@@ -223,20 +228,19 @@ volumes:
 ```
 
 > [!IMPORTANT]
-> **Keep `replicas: 1`.** Session ownership gained claim/lease fencing (`nodeId` owner +
-> `leaseExpiresAt`), which, while the holder can reach the database, bounds any two-engine overlap on
-> one session to roughly one heartbeat interval instead of eliminating it — and docs/13 still says
-> DO NOT run its multi-replica examples yet: a holder cut off from the database keeps its engines for
-> the length of the outage, API keys and the audit log live in each node's own `main.sqlite` (a key
-> created, revoked or narrowed on one node is unchanged on the others), and WebSocket rate-limit
-> buckets, the unfenced liveness watchdog, bulk-batch state and MCP locality all remain per-process.
-> Follow [13 - Horizontal Scaling Guide](./13-horizontal-scaling.md) for the full list and the design
-> sketch. What multi-node eventually buys is engine capacity, not shared engine state: live engine
-> handles live in exactly one process's `EngineRegistry` (`src/engine/engine-registry.service.ts`),
-> and the hard requirements include a stable `NODE_ID` across restarts, NTP-synced clocks (lease skew
-> beyond the TTL minus one heartbeat, about 40s at defaults, wrongfully transfers a session; the zone each node runs in no longer matters, since
-> the Postgres data connection is pinned to UTC), sticky sessions, `TRUSTED_PROXIES` for forwarded
-> calls, Redis and Postgres.
+> **Keep `replicas: 1` for this single-volume Compose stack.** The example above mounts one local
+> `openwa-data` volume and leaves `MAIN_DATABASE_TYPE=sqlite` (the default), so scaling this stack
+> would share one local session directory across tasks and keep `main.sqlite` node-local. For
+> supported multi-replica HA, deploy the Kubernetes StatefulSet Helm chart below (`replicaCount > 1`)
+> with per-pod PVCs, shared PostgreSQL for both `data` and `main` (`DATABASE_TYPE=postgres`,
+> `MAIN_DATABASE_TYPE=postgres`), Redis (`REDIS_ENABLED=true`), shared `SESSION_PROXY_SECRET` and
+> `API_KEY_PEPPER`, stable `NODE_ID`/`NODE_URL`, and `TRUSTED_PROXIES` for forwarded calls. Live
+> engine handles remain in one process's `EngineRegistry` (`src/engine/engine-registry.service.ts`),
+> and PostgreSQL leases use the database clock (`clock_timestamp() AT TIME ZONE 'UTC'`), while
+> ordinary NTP sync keeps `SESSION_PROXY_SECRET` 30-second hop signatures aligned. See
+> [13 - Horizontal Scaling Guide](./13-horizontal-scaling.md) for full details and remaining
+> pod-local limits (third-party `.zip` plugin bundles, per-process WebSocket rate-limit buckets,
+> engine watchdogs, bulk-batch drivers, and MCP locality).
 
 ### Helm Chart (Kubernetes)
 
@@ -247,14 +251,21 @@ helm install openwa ./charts/openwa \
   --set secretEnv.API_MASTER_KEY=$(openssl rand -base64 32)
 ```
 
-It renders a single-replica StatefulSet (`replicaCount: 1` — the same constraint as
-the compose warning above) with a PVC for `/app/data`, the compose hardening mirrored
-(read-only rootfs, dropped capabilities, writable `emptyDir` at `/tmp`), and optional
-Ingress / PodDisruptionBudget / ServiceMonitor. Configuration goes through free-form
-`env` and `secretEnv` maps — any variable from `.env.example` works; see
-`charts/openwa/README.md` and the inline comments in `charts/openwa/values.yaml`.
-The k8s manifests in [13 - Horizontal Scaling Guide](./13-horizontal-scaling.md) are
-an illustrative design sketch; the chart is the authoritative artifact.
+It renders a StatefulSet defaulting to a single replica (`replicaCount: 1` on SQLite) with opt-in
+multi-replica HA (`replicaCount > 1` once shared PostgreSQL for both `data` and `main` via
+`env.DATABASE_TYPE=postgres` and `env.MAIN_DATABASE_TYPE=postgres`, Redis via
+`env.REDIS_ENABLED=true`, and `SESSION_PROXY_SECRET` are configured; the chart then injects
+Downward-API `POD_NAME`/`NODE_ID` and headless-Service `NODE_URL` automatically). Each pod gets a
+PVC for `/app/data` (`persistence.size: 10Gi` by default; sized for auth, SQLite metadata, and light traffic, because `MESSAGE_RETENTION_DAYS=0` and `MESSAGE_INLINE_MEDIA=inline` can exhaust `10Gi` rapidly on media-heavy accounts unless retention, `MESSAGE_INLINE_MEDIA=archive`, `STORAGE_TYPE=s3`, or `MEDIA_DOWNLOAD_ENABLED=false` is configured), the compose hardening mirrored (read-only rootfs, dropped capabilities,
+bounded writable `emptyDir` at `/tmp`), and optional Ingress / PodDisruptionBudget /
+ServiceMonitor. Configuration goes through free-form `env` and `secretEnv` maps (any variable from
+`.env.example` works; see `charts/openwa/README.md` and the inline comments in
+`charts/openwa/values.yaml`). Note that when `existingSecret` is set for `replicaCount > 1`,
+`charts/openwa/templates/statefulset.yaml` checks only that `existingSecret` is non-empty and
+ignores `secretEnv`, so ensure that Secret includes `SESSION_PROXY_SECRET`, `API_KEY_PEPPER`, and
+database credentials. The raw k8s manifests in
+[13 - Horizontal Scaling Guide](./13-horizontal-scaling.md) are a reference for operators who do
+not use Helm; the chart is the authoritative artifact.
 
 ## 10.3 CI/CD Pipeline
 
@@ -270,12 +281,17 @@ keeps in sync with the workflow (`src/common/docs-ci-jobs.spec.ts`). Restating t
 this section rot: it described a `dashboard` job with no formatting step and a `chart` job with no
 kubeconform long after both had one. What this page adds instead is the shape of the graph.
 
-Seven jobs run in parallel with no dependencies: `lint`, `audit`, `test`, `test-postgres`,
-`dashboard`, `scripts-smoke` and `chart`. `build` waits on all of them except `test-postgres`
-(`needs: lint, audit, test, dashboard, scripts-smoke, chart`), and `docker` waits on `build` and
-`test-postgres`, so the image is only built from a tree that passed every gate including the real
-PostgreSQL run. `docker` pushes to `ghcr.io/<owner>/<repo>` on push events; fork pull requests build
-both architectures without publishing.
+`changes` classifies the paths a pull request touches. `lint`, `audit`, `test` and `test-postgres`
+start with it and wait for nothing; `dashboard`, `scripts-smoke`, `chart` and `docker` wait only for
+it, and skip when it reports a documentation-only change. `build` waits on `lint`, `audit`, `test`,
+`dashboard`, `scripts-smoke` and `chart` (`test-postgres` is not among them).
+
+`docker` does not wait for those gates, so its build time overlaps them instead of following the
+slowest. It builds each architecture on a runner of its own architecture, and on push events pushes
+the image by digest under no tag. `publish` runs on push events only, after `build`, `test-postgres`
+and both `docker` builds, and is the only job that gives an image a name: `ghcr.io/<owner>/<repo>:<sha>`
+exists only for a tree that passed every gate including the real PostgreSQL run. Fork pull requests
+build both architectures without publishing.
 
 Rollout is left to the operator — the repo has no SSH deploy step, no staging/production
 environments and no auto-deploy on merge.
@@ -289,7 +305,24 @@ something red within days instead of waiting for the next push or release. A thi
 `base-image-drift`, fails when the two `node:22-slim` FROM lines in the `Dockerfile` pin different
 digests, or when the pin differs from what the tag serves today and either the tag has served that
 image for 7 or more days, or for 3 or more days with the pin last changed 28 or more days ago; merge
-the pending Dependabot digest refresh, or refresh both FROM lines by hand.
+the pending Dependabot digest refresh, or refresh both FROM lines by hand. A fourth job,
+`chrome-drift`, compares the amd64 Chrome for Testing pin in the `Dockerfile` against the Chrome for
+Testing Stable channel and fails once a newer Stable build has been live (from its `Last-Modified`
+header) for 7 or more days, or for 3 or more days with the pin last changed 28 or more days ago
+(falling back to a 7-day pin-age grace if the header cannot be read). `chrome-drift` also checks the
+arm64 `EXPECTED_ARM64_CHROMIUM_MAJOR` pin in the `Dockerfile` against Debian
+`bookworm-security/main/binary-arm64/Packages.xz`, failing when upstream moves to a new Chromium major
+and warning if the Debian mirror or index cannot be read.
+
+`.github/workflows/release.yml` supports `workflow_dispatch` with `dry_run: true` (the default;
+`dry_run: false` is rejected on manual dispatch) to rehearse the full gate suite, multi-arch image build,
+boot smoke, vulnerability scan, and tag resolution on a staging tag without promoting mutable tags or
+publishing a GitHub Release. On real tag pushes, `promote` re-checks each live registry channel
+immediately before moving `latest` or an `X.Y` minor tag so re-running a failed job after a newer release
+cannot regress a channel backwards using cached `release-tags` output.
+
+`.github/workflows/codeql.yml` runs CodeQL static analysis on pushes and pull requests to `main` (and
+weekly on Thursdays at 04:00 UTC) across `javascript-typescript`, `go`, `python`, and `java-kotlin`.
 
 ## 10.4 Deployment Architecture
 
@@ -310,10 +343,13 @@ flowchart TB
 
 ### Multi-Server Deployment
 
-> **Design sketch, not a supported topology.** OpenWA is single-process with in-memory engine state,
-> so the multi-`OpenWA` fan-out below would corrupt WhatsApp auth across replicas. It is retained only
-> as the target architecture once the remaining gaps listed in
-> [13 - Horizontal Scaling Guide](./13-horizontal-scaling.md) are closed. Deploy with `replicas: 1`.
+> **Opt-in multi-replica HA (single-replica default).** OpenWA defaults to `replicaCount: 1` on
+> SQLite. Running multiple `OpenWA` replicas is supported when every replica uses its own
+> persistent volume (such as a Kubernetes StatefulSet PVC), shares PostgreSQL for both `data` and
+> `main` (`DATABASE_TYPE=postgres`, `MAIN_DATABASE_TYPE=postgres`), enables Redis
+> (`REDIS_ENABLED=true`), and sets a shared `SESSION_PROXY_SECRET`, `API_KEY_PEPPER`, and per-node
+> `NODE_ID`/`NODE_URL`. See [13 - Horizontal Scaling Guide](./13-horizontal-scaling.md) for full
+> prerequisites, session leasing, inter-node forwarding, and remaining pod-local limits.
 
 ```mermaid
 flowchart TB
@@ -390,10 +426,21 @@ LOG_FORMAT=json
 # What the selected store holds: received status media, always, under statuses/<sessionId>/.
 # Chat message media is copied there only with CHAT_MEDIA_ARCHIVE_ENABLED=true, under
 # chat-media/<sessionId>/; media this account sent also needs CHAT_MEDIA_ARCHIVE_OUTBOUND=true.
-# With the archive off, chat media stays inline on the message row (up to MEDIA_DOWNLOAD_MAX_BYTES),
-# where GET /api/sessions/:sessionId/messages/:chatId/:messageId/media still serves it.
+# With the archive off, chat media stays inline on the message row (up to MEDIA_DOWNLOAD_MAX_BYTES,
+# 50 MiB by default, encoded as base64 at ~4/3 of file size), where
+# GET /api/sessions/:sessionId/messages/:chatId/:messageId/media still serves it.
 # With the archive on, the row keeps its inline copy too unless MESSAGE_INLINE_MEDIA=archive, which
 # makes the store the only copy of archived media: back it up alongside the database.
+# Archive-mode caveats:
+# - CHAT_MEDIA_ARCHIVE_ENABLED=true is required for MESSAGE_INLINE_MEDIA=archive.
+# - CHAT_MEDIA_ARCHIVE_MAX_BYTES defaults to 25 MiB (vs MEDIA_DOWNLOAD_MAX_BYTES 50 MiB), so files
+#   between 25 MiB and 50 MiB remain inline unless CHAT_MEDIA_ARCHIVE_MAX_BYTES is raised.
+# - CHAT_MEDIA_ARCHIVE_OUTBOUND defaults to false (sent media stay inline only unless enabled).
+# - MESSAGE_RETENTION_DAYS defaults to 0 (keep forever) and CHAT_MEDIA_ARCHIVE_TTL_DAYS defaults
+#   to 0 (keep archive files forever); OpenWA logs a boot warning when retention is 0 and
+#   MEDIA_DOWNLOAD_ENABLED is not false.
+# - SQLite does not run automatic VACUUM after retention pruning (stop OpenWA and run VACUUM manually
+#   to shrink openwa.sqlite on disk).
 # On S3 every key sits under the S3_KEY_PREFIX root (default media/, so media/chat-media/...).
 # While S3 has not been reachable since boot, or its credentials are missing, files go to
 # STORAGE_LOCAL_PATH instead.
@@ -444,7 +491,16 @@ LOG_FORMAT=json
 # Redis-backed caching switches on when REDIS_ENABLED=true OR CACHE_ENABLED=true — enabling Redis
 # for the queue alone therefore also enables the cache.
 # CACHE_ENABLED=true
-# QUEUE_ENABLED=true   # process webhooks/ingress through the BullMQ queue
+# QUEUE_ENABLED=true   # process webhooks/ingress through the BullMQ queue (managed in Dashboard >
+#                      # Infrastructure; intentionally omitted from docker-compose.yml `environment:`
+#                      # so data/.env.generated applies unless set directly in bare-metal .env or Helm)
+# The built-in container (and the compose redis service) caps Redis at 256 MB of its 512 MB memory limit,
+# leaving the rest for fragmentation and the append-only rewrite. Once full it refuses new jobs and the
+# gateway dispatches webhooks and ingress deliveries directly instead of queueing them.
+# Finished jobs past their retention age (an hour, failed ones a day) are also removed every five minutes,
+# so a full Redis takes new jobs again once they have aged out, even when no job can finish.
+# A load whose jobs younger than that need more than 256 MB is delivered directly while Redis is full: raise
+# the redis service's mem_limit and --maxmemory together in a compose override (maxmemory about half).
 # Deployments that use the queue on one shared Redis need a distinct QUEUE_PREFIX each (default bull; up
 # to 64 letters, digits, dots, underscores or hyphens, starting with a letter or digit). A queue is named
 # only by its prefix and name, so two deployments on the same prefix take each other's webhook jobs and
@@ -462,6 +518,11 @@ LOG_FORMAT=json
 
 # Session
 # SESSION_DATA_PATH=./data/sessions
+# Auto-start previously authenticated sessions on boot. Defaults to false in runtime, docker-compose.yml,
+# and the Helm chart (docker-compose.dev.yml defaults unset to true for local development convenience).
+# Set true on a single-instance production install so crash-restarts reconnect linked sessions; in HA
+# multi-replica clusters, auto-start only starts sessions whose credentials live on the local pod.
+# AUTO_START_SESSIONS=false
 
 # Puppeteer (for whatsapp-web.js)
 # Path to a system Chromium/Chrome binary. Leave unset to use the bundled browser; the Docker image sets its own.
@@ -534,10 +595,21 @@ RATE_LIMIT_MEDIUM_LIMIT=100
 // config/configuration.ts (shape abbreviated — see src/config/configuration.ts for the real file)
 export default () => ({
   port: parseInt(process.env.PORT || '2785', 10),
-  // Main boot DB: always SQLite (auth/audit)
+  // Main DB (auth/audit/plugins): SQLite by default; opt-in PostgreSQL via MAIN_DATABASE_TYPE=postgres for multi-replica HA
   database: {
-    type: 'sqlite',
+    type: process.env.MAIN_DATABASE_TYPE || 'sqlite',
+    // SQLite file path when MAIN_DATABASE_TYPE=sqlite
     database: process.env.MAIN_DATABASE_NAME || './data/main.sqlite',
+    // PostgreSQL settings when MAIN_DATABASE_TYPE=postgres (inherit DATABASE_* by default)
+    name:
+      process.env.MAIN_DATABASE_NAME ||
+      (process.env.DATABASE_TYPE === 'postgres' ? process.env.DATABASE_NAME : undefined) ||
+      'openwa',
+    schema: process.env.MAIN_DATABASE_SCHEMA || process.env.POSTGRES_SCHEMA || 'public',
+    host: process.env.MAIN_DATABASE_HOST || process.env.DATABASE_HOST || 'localhost',
+    port: parseInt(process.env.MAIN_DATABASE_PORT || process.env.DATABASE_PORT || '5432', 10),
+    username: process.env.MAIN_DATABASE_USERNAME || process.env.DATABASE_USERNAME,
+    password: process.env.MAIN_DATABASE_PASSWORD || process.env.DATABASE_PASSWORD,
   },
   // Data DB: pluggable backend
   dataDatabase: {
@@ -568,27 +640,26 @@ export default () => ({
   // key, and the top-level `session` (ownership leases) and `sessions` (concurrency cap) blocks do
   // not hold the data path.
   engine: {
-    type: process.env.ENGINE_TYPE || 'whatsapp-web.js',
-    sessionDataPath: process.env.SESSION_DATA_PATH || './data/sessions',
+    type: process.env.ENGINE_TYPE?.trim() || 'whatsapp-web.js',
+    sessionDataPath: resolveEnvPath('SESSION_DATA_PATH', process.env.SESSION_DATA_PATH, './data/sessions'),
     puppeteer: {
-      executablePath: process.env.PUPPETEER_EXECUTABLE_PATH || undefined,
+      executablePath: process.env.PUPPETEER_EXECUTABLE_PATH?.trim() || undefined,
       headless: process.env.PUPPETEER_HEADLESS !== 'false',
-      // Split on whitespace, and on a comma only before the next flag, so a flag value keeps its
-      // commas (--disable-features=A,B). The default is a four-flag string, not an empty list, and
-      // --lang=en-US is appended unless a --lang flag is already present.
-      args: withPinnedBrowserLocale(
-        (process.env.PUPPETEER_ARGS || '--no-sandbox,--disable-setuid-sandbox,--disable-dev-shm-usage,--disable-gpu')
-          .split(/\s+|,+(?=-)/)
-          .map(arg => arg.replace(/^,+|,+$/g, ''))
-          .filter(Boolean),
-      ),
+      // Accept either comma-delimited (.env/compose) or space-delimited (dashboard) flags, splitting
+      // on a comma only before the next flag so flag values keep their commas (--disable-features=A,B).
+      // Falls back to DEFAULT_PUPPETEER_ARGS and appends --lang=en-US unless a --lang flag is present.
+      args: (() => {
+        const parsed = parsePuppeteerArgs(process.env.PUPPETEER_ARGS ?? '');
+        return withPinnedBrowserLocale(parsed.length > 0 ? parsed : DEFAULT_PUPPETEER_ARGS);
+      })(),
+      protocolTimeoutMs: resolvePositiveIntEnv(process.env.PUPPETEER_PROTOCOL_TIMEOUT_MS, 0, MAX_TIMER_MS) || undefined,
     },
   },
   webhook: {
-    timeout: parseInt(process.env.WEBHOOK_TIMEOUT || '10000', 10),
-    retryDelay: parseInt(process.env.WEBHOOK_RETRY_DELAY || '5000', 10),
-    dispatchConcurrency: parseInt(process.env.WEBHOOK_DISPATCH_CONCURRENCY || '16', 10),
-    dispatchMaxQueued: parseInt(process.env.WEBHOOK_DISPATCH_MAX_QUEUED || '1000', 10),
+    timeout: resolvePositiveIntEnv(process.env.WEBHOOK_TIMEOUT, 10000, MAX_TIMER_MS),
+    retryDelay: resolveNonNegativeIntEnv(process.env.WEBHOOK_RETRY_DELAY, 5000, Math.floor(MAX_TIMER_MS / 8)),
+    dispatchConcurrency: resolvePositiveIntEnv(process.env.WEBHOOK_DISPATCH_CONCURRENCY, 16),
+    dispatchMaxQueued: resolveNonNegativeIntEnv(process.env.WEBHOOK_DISPATCH_MAX_QUEUED, 1000),
   },
   // Rate limits are nested under `api` — read them as `api.rateLimit.*`
   api: {
@@ -1009,7 +1080,8 @@ export class MetricsService {
 | `openwa_ingress_dedup_body_mismatches_total` | counter   | none                                | Ingress requests with different body bytes under an existing delivery id since process start                                                                                                       |
 | `openwa_session_reconnect_attempts_total`    | counter   | —                                   | Reconnect attempts scheduled across all sessions since process start                                                                                                                               |
 | `openwa_session_reconnect_loop_alerts_total` | counter   | —                                   | Reconnect-loop alerts emitted since process start                                                                                                                                                  |
-| `openwa_sessions_restricted`                 | gauge     | —                                   | Sessions whose account WhatsApp is currently restricting                                                                                                                                           |
+| `openwa_sessions_restricted`                 | gauge     | —                                   | Sessions whose account WhatsApp is currently restricting; a passkey request counts until `ready`, a delete or a restart                                                                            |
+| `openwa_inbound_media_downloads_total`       | counter   | `outcome`                           | Inbound media download outcomes since process start (`ok`, `omitted_cap`, `omitted_error`, `omitted_timeout`), whatsapp-web.js only; always 0 on Baileys                                           |
 | `openwa_send_pacing_refusals_total`          | counter   | `reason`                            | Sends refused by the pacing governor since process start                                                                                                                                           |
 | `http_requests_total`                        | counter   | `method`, `route`, `status`         | API (`/api`) requests by method, route and status, refusals and preflights included (`(unmatched)`); `499` if the client left during handling, `408`/`503` for a dropped body; Bull Board excluded |
 | `http_request_duration_seconds`              | histogram | `method`, `route`                   | HTTP request duration (`_bucket` / `_sum` / `_count`)                                                                                                                                              |
@@ -1017,6 +1089,8 @@ export class MetricsService {
 The last two are deliberately **unprefixed** so a generic RED dashboard or alert rule matches them
 without knowing anything about OpenWA. They come from `src/common/metrics/request-metrics.ts`, which
 `render()` splices into the same output.
+
+A ready-made Grafana dashboard for these series is in [`examples/grafana/`](./examples/grafana/README.md).
 
 The `status` label is the status the gateway sent. A request that ends without one is counted under the status
 below, so a dropped upload is not mistaken for a success: `499` when the client closed the connection while the
@@ -1041,8 +1115,10 @@ the governor has refused something. `openwa_queue_jobs` appears only with `QUEUE
 queue whose counts cannot be read within 2 s is left out of that scrape. For these, `absent()` is the
 correct alerting primitive.
 
-Two rows need care when aggregating. `openwa_queue_jobs` is read from the shared Redis, so every node
-reports the same cluster-wide value: aggregate it with `max`, not `sum`. The event-loop delay window
+Several rows need care when aggregating across replicas. `openwa_queue_jobs` is read from shared Redis,
+and the database-derived stats gauges (`openwa_sessions_total`, `openwa_sessions_active`,
+`openwa_sessions`, `openwa_messages_total`, `openwa_messages_failed_total`) are read from the shared data
+database, so every replica reports the same cluster-wide values: aggregate them with `max`, not `sum`. The event-loop delay window
 runs from the previous uncached render (renders are cached for 5 s), so with several scrapers it is
 shared between them, and scrapes that arrive while a render is running share that render. `openwa_unhandled_rejections_total{kind="page_context_lost"}` counts the expected
 Puppeteer rejections a page navigation or an engine teardown leaves without an owner; alert on
@@ -1080,60 +1156,7 @@ seen, so keep new renderers on that composition.
 
 ### Grafana Dashboard Definition
 
-```json
-// monitoring/grafana/dashboards/openwa.json — panels use the openwa_* metrics OpenWA exports
-{
-  "title": "OpenWA Dashboard",
-  "uid": "openwa-main",
-  "panels": [
-    {
-      "title": "Active Sessions",
-      "type": "stat",
-      "gridPos": { "x": 0, "y": 0, "w": 6, "h": 4 },
-      "targets": [{ "expr": "openwa_sessions_active" }]
-    },
-    {
-      "title": "Stored Outgoing Messages",
-      "type": "stat",
-      "gridPos": { "x": 6, "y": 0, "w": 6, "h": 4 },
-      "targets": [{ "expr": "openwa_messages_total{direction=\"outgoing\"}" }]
-    },
-    {
-      "title": "Failed Messages",
-      "type": "stat",
-      "gridPos": { "x": 12, "y": 0, "w": 6, "h": 4 },
-      "targets": [{ "expr": "openwa_messages_failed_total" }]
-    },
-    {
-      "title": "Sessions by Status",
-      "type": "timeseries",
-      "gridPos": { "x": 0, "y": 4, "w": 12, "h": 8 },
-      "targets": [{ "expr": "openwa_sessions", "legendFormat": "{{status}}" }]
-    },
-    {
-      "title": "Stored Messages by Direction",
-      "type": "timeseries",
-      "gridPos": { "x": 12, "y": 4, "w": 12, "h": 8 },
-      "targets": [{ "expr": "openwa_messages_total", "legendFormat": "{{direction}}" }]
-    },
-    {
-      "title": "Process Memory",
-      "type": "timeseries",
-      "gridPos": { "x": 0, "y": 12, "w": 12, "h": 8 },
-      "targets": [
-        { "expr": "openwa_process_resident_memory_bytes / 1024 / 1024", "legendFormat": "RSS (MB)" },
-        { "expr": "openwa_process_heap_used_bytes / 1024 / 1024", "legendFormat": "Heap used (MB)" }
-      ]
-    },
-    {
-      "title": "Uptime",
-      "type": "stat",
-      "gridPos": { "x": 12, "y": 12, "w": 12, "h": 8 },
-      "targets": [{ "expr": "openwa_process_uptime_seconds" }]
-    }
-  ]
-}
-```
+The dashboard is [`examples/grafana/openwa-overview.json`](./examples/grafana/openwa-overview.json). Its [README](./examples/grafana/README.md) covers the import and the dashboards provider the Compose stack above does not define.
 
 ### Structured Logging
 
@@ -1224,7 +1247,7 @@ and retention are the operator's to set up around the archive (see the
 ```mermaid
 flowchart TB
     subgraph Script["scripts/backup.sh (one run)"]
-        MAIN[(main.sqlite)] --> SNAP[sqlite3 .backup]
+        MAIN[(main.sqlite)] -. MAIN_DATABASE_TYPE=sqlite .-> SNAP[sqlite3 .backup]
         DATA[(data store)] --> SNAP
         DATA -. DATABASE_TYPE=postgres .-> DUMP[pg_dump]
         STATE["sessions/, baileys/, media/,<br/>plugin-packages/, plugin-state/,<br/>.env.generated, .api-key"] --> COPY[copy]
@@ -1254,10 +1277,16 @@ find ./backups -name 'openwa-backup-*.tar.gz' -mtime +30 -delete
 ### Backup Script
 
 Use the shipped [`scripts/backup.sh`](../scripts/backup.sh); do not maintain a second inline copy.
-It captures the always-SQLite `main.sqlite`, the configured data database, whatsapp-web.js session
-state (`SESSION_DATA_PATH`), Baileys auth state (`BAILEYS_AUTH_DIR`, default `./data/baileys`), local
-media, installed plugin packages, plugin registry/state, and generated secret/config files. See the
-authoritative [backup runbook](./11-operational-runbooks.md#runbook-database-backup).
+It captures `main.sqlite` via `sqlite3 .backup` when `MAIN_DATABASE_TYPE=sqlite` (omitted when
+`MAIN_DATABASE_TYPE=postgres`, where it is included in `pg_dump` when sharing PostgreSQL with
+`DATABASE_TYPE=postgres` or must be dumped separately when using a separate PostgreSQL
+host/database/schema or `DATABASE_TYPE=sqlite`), the configured data database, whatsapp-web.js
+session state (`SESSION_DATA_PATH`), Baileys auth state (`BAILEYS_AUTH_DIR`, default
+`./data/baileys`), local media, installed plugin packages, plugin registry/state, and generated
+secret/config files. The shared helper `scripts/lib-env.sh` reads `PLUGINS_DIR`,
+`PLUGIN_STATE_DIR`, `BOOTSTRAP_KEY_FILE`, and `RECOVERY_JOURNAL_PATH` as-written (preserving
+surrounding whitespace to match the application's path reads) while trimming other runtime keys.
+See the authoritative [backup runbook](./11-operational-runbooks.md#runbook-database-backup).
 
 ### Recovery Procedure
 
@@ -1283,11 +1312,17 @@ Size up from your own monitoring.
 
 ### Horizontal Scaling
 
-**Not currently supported.** OpenWA is a single-process application with in-memory engine state, so
-multiple replicas against a shared session volume corrupt WhatsApp auth. Run exactly **one** API
-instance per session-data volume (`replicas: 1`). Session claims and leases ship; the rest of the design
-that would be required to scale out is documented — as a future design sketch, not a shipped feature —
-in [13 - Horizontal Scaling Guide](./13-horizontal-scaling.md).
+**Opt-in multi-replica HA (single-replica default).** OpenWA defaults to `replicaCount: 1` on
+SQLite. Multi-replica horizontal scaling is supported on a Kubernetes StatefulSet where each pod
+mounts its own PVC for `/app/data` (never mount a shared LocalAuth/Baileys volume across replicas)
+and every replica shares PostgreSQL for both `data` and `main` (`DATABASE_TYPE=postgres`,
+`MAIN_DATABASE_TYPE=postgres`), Redis (`REDIS_ENABLED=true`), `SESSION_PROXY_SECRET`, and
+`API_KEY_PEPPER`, with per-replica `NODE_ID` and `NODE_URL` (injected automatically by the Helm
+chart when `replicaCount > 1`). Live WhatsApp engines stay pinned to the owning replica via
+PostgreSQL session leases, while non-owner replicas forward session-scoped requests to the owner
+and fan out WebSocket events over Redis. See
+[13 - Horizontal Scaling Guide](./13-horizontal-scaling.md) for deployment manifests, prerequisites,
+and remaining pod-local limits.
 
 ---
 

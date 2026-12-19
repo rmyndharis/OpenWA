@@ -1,3 +1,27 @@
+{{- $env := .Values.env | default dict }}
+{{- $secretEnv := ternary (dict) (.Values.secretEnv | default dict) (ne (toString (.Values.existingSecret | default "")) "") }}
+{{- $replicas := int .Values.replicaCount }}
+{{- $hasNodeId := or (ne (toString (get $env "NODE_ID" | default "")) "") (ne (toString (get $secretEnv "NODE_ID" | default "")) "") }}
+{{- $hasNodeUrl := or (ne (toString (get $env "NODE_URL" | default "")) "") (ne (toString (get $secretEnv "NODE_URL" | default "")) "") }}
+{{- if gt $replicas 1 }}
+{{- $missing := list }}
+{{- if ne (toString (get $env "DATABASE_TYPE" | default "")) "postgres" }}
+{{- $missing = append $missing "env.DATABASE_TYPE=postgres" }}
+{{- end }}
+{{- if ne (toString (get $env "MAIN_DATABASE_TYPE" | default "")) "postgres" }}
+{{- $missing = append $missing "env.MAIN_DATABASE_TYPE=postgres" }}
+{{- end }}
+{{- if ne (toString (get $env "REDIS_ENABLED" | default "")) "true" }}
+{{- $missing = append $missing "env.REDIS_ENABLED=true" }}
+{{- end }}
+{{- $hasProxySecret := or (ne (toString (.Values.existingSecret | default "")) "") (ne (toString (get $secretEnv "SESSION_PROXY_SECRET" | default "")) "") (ne (toString (get $env "SESSION_PROXY_SECRET" | default "")) "") }}
+{{- if not $hasProxySecret }}
+{{- $missing = append $missing "SESSION_PROXY_SECRET (via secretEnv.SESSION_PROXY_SECRET or existingSecret)" }}
+{{- end }}
+{{- if gt (len $missing) 0 }}
+{{- fail (printf "replicaCount > 1 requires shared PostgreSQL (data + main), Redis, and SESSION_PROXY_SECRET; missing: %s (see docs/13-horizontal-scaling.md)" (join ", " $missing)) }}
+{{- end }}
+{{- end }}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -5,7 +29,7 @@ metadata:
   labels:
     {{- include "openwa.labels" . | nindent 4 }}
 spec:
-  serviceName: {{ include "openwa.fullname" . }}-headless
+  serviceName: {{ include "openwa.headlessServiceName" . }}
   replicas: {{ .Values.replicaCount }}
   selector:
     matchLabels:
@@ -20,11 +44,13 @@ spec:
       # alters the ConfigMap without altering the values it was built from.
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- if and (not .Values.existingSecret) (or (not (hasKey .Values "secretChecksumAnnotation")) .Values.secretChecksumAnnotation) }}
         checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        {{- end }}
       labels:
         {{- include "openwa.selectorLabels" . | nindent 8 }}
     spec:
-      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      terminationGracePeriodSeconds: {{ ternary 90 .Values.terminationGracePeriodSeconds (kindIs "invalid" .Values.terminationGracePeriodSeconds) }}
       serviceAccountName: {{ include "openwa.serviceAccountName" . }}
       # The app never calls the Kubernetes API — don't mount a token it can't use.
       automountServiceAccountToken: false
@@ -46,6 +72,25 @@ spec:
           ports:
             - name: http
               containerPort: 2785
+          {{- if and (gt $replicas 1) (or (not $hasNodeId) (not $hasNodeUrl)) }}
+          env:
+            {{- if not $hasNodeUrl }}
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            {{- end }}
+            {{- if not $hasNodeId }}
+            - name: NODE_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            {{- end }}
+            {{- if not $hasNodeUrl }}
+            - name: NODE_URL
+              value: "http://$(POD_NAME).{{ include "openwa.headlessServiceName" . }}.{{ .Release.Namespace }}.svc.{{ .Values.clusterDomain | default "cluster.local" }}:2785"
+            {{- end }}
+          {{- end }}
           envFrom:
             - configMapRef:
                 name: {{ include "openwa.fullname" . }}
@@ -105,10 +150,14 @@ spec:
             initialDelaySeconds: 10
             periodSeconds: 5
             timeoutSeconds: 5
+          {{- with .Values.resources }}
           resources:
-            {{- toYaml .Values.resources | nindent 12 }}
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.containerSecurityContext }}
           securityContext:
-            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           volumeMounts:
             - name: data
               mountPath: /app/data
@@ -116,7 +165,8 @@ spec:
               mountPath: /tmp
       volumes:
         - name: tmp
-          emptyDir: {}
+          emptyDir:
+            sizeLimit: {{ .Values.tmpVolumeSizeLimit | default "512Mi" }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

@@ -114,7 +114,7 @@ test('comparePair flags a widened union and an enum mismatch at token level', ()
   };
   const diffs = comparePair('Sample', hand, 'SampleDto', schemas.SampleDto, schemas);
   assert.ok(diffs.some(d => d.includes('"direction": hand string, contract enum(["incoming","outgoing"])')));
-  assert.ok(diffs.some(d => d.includes('"count": hand number|null, contract number')));
+  assert.ok(diffs.some(d => d.includes('"count": hand number|null, contract integer')));
 });
 
 test('comparePair flags a primitive widened to a union of primitives', () => {
@@ -127,7 +127,155 @@ test('comparePair flags a primitive widened to a union of primitives', () => {
   };
   const diffs = comparePair('Sample', hand, 'SampleDto', schemas.SampleDto, schemas);
   assert.ok(diffs.some(d => d.includes('"id": hand union(number,string), contract string')));
-  assert.ok(diffs.some(d => d.includes('"count": hand union(int,str), contract number')));
+  assert.ok(diffs.some(d => d.includes('"count": hand union(int,str), contract integer')));
+});
+
+// A contract integer is a whole number: JavaScript's one number type and every integer kind carry it, and a float kind
+// does not (the gateway answers 400 for a fraction where a field is validated as an integer). A contract number takes
+// every kind. Each case parses a declaration in the style of its client, so the kind maps are held to the rule too.
+const field = schema => ({ type: 'object', required: ['n'], properties: { n: schema } });
+const declare = {
+  typescript: type => parseHandTypes(`export interface S {\n  n: ${type};\n}\n`).S,
+  python: type => parsePythonTypes(`class S(TypedDict):\n    n: ${type}\n`).S,
+  go: type => parseGoTypes([`type S struct {\n\tN ${type} \`json:"n"\`\n}\n`]).S,
+  java: type => parseJavaTypes([`public record S(${type} n) {}`]).S,
+};
+const diffsOf = (client, type, schema) =>
+  comparePair('S', declare[client](type), 'SDto', field(schema), {}, client !== 'java');
+const WHOLE = [
+  ['typescript', 'number'],
+  ['python', 'int'],
+  ['go', 'int'],
+  ['go', 'int64'],
+  ['java', 'int'],
+  ['java', 'long'],
+  ['java', 'Integer'],
+  ['java', 'Long'],
+];
+const FRACTIONAL = [
+  ['python', 'float'],
+  ['go', 'float64'],
+  ['java', 'double'],
+  ['java', 'Double'],
+];
+
+for (const [client, type] of [...WHOLE, ...FRACTIONAL]) {
+  test(`a contract number takes ${client} ${type}`, () => {
+    assert.deepEqual(diffsOf(client, type, { type: 'number' }), []);
+  });
+}
+
+for (const [client, type] of WHOLE) {
+  test(`a contract integer takes ${client} ${type}`, () => {
+    assert.deepEqual(diffsOf(client, type, { type: 'integer' }), []);
+  });
+}
+
+for (const [client, type] of FRACTIONAL) {
+  test(`a contract integer refuses ${client} ${type}, which admits a fraction`, () => {
+    assert.deepEqual(diffsOf(client, type, { type: 'integer' }), ['"n": hand float, contract integer']);
+  });
+}
+
+test('the integer rule holds through a null arm and an array', () => {
+  const nullable = { type: 'integer', nullable: true };
+  assert.deepEqual(diffsOf('python', 'Optional[int]', nullable), []);
+  assert.deepEqual(diffsOf('python', 'Optional[float]', nullable), ['"n": hand float|null, contract integer|null']);
+  assert.deepEqual(diffsOf('go', '*int64', nullable), []);
+  assert.deepEqual(diffsOf('go', '*float64', nullable), ['"n": hand float|null, contract integer|null']);
+  assert.deepEqual(diffsOf('java', 'Long', nullable), []);
+  assert.deepEqual(diffsOf('java', 'Double', nullable), ['"n": hand float, contract integer']);
+  const list = { type: 'array', items: { type: 'integer' } };
+  assert.deepEqual(diffsOf('typescript', 'number[]', list), []);
+  assert.deepEqual(diffsOf('python', 'list[int]', list), []);
+  assert.deepEqual(diffsOf('python', 'list[float]', list), ['"n": hand array<float>, contract array<integer>']);
+  assert.deepEqual(diffsOf('go', '[]float64', list), ['"n": hand array<float>, contract array<integer>']);
+});
+
+// A client that deliberately types one field as a float for an integer contract (FLOAT_FOR_INTEGER) keeps every other
+// field of that pair compared: listing the whole pair as names-only dropped the vocabulary of its other field too.
+test('a listed float field accepts the float and leaves the rest of its pair compared', () => {
+  const schema = {
+    type: 'object',
+    required: ['type', 'startTime'],
+    properties: { type: { type: 'string', enum: ['video', 'voice'] }, startTime: { type: 'integer' } },
+  };
+  const hand = parseGoTypes([
+    'type S struct {\n\tType string `json:"type"`\n\tStartTime float64 `json:"startTime"`\n}\n',
+  ]).S;
+  assert.deepEqual(comparePair('S', hand, 'SDto', schema, {}, true, false, ['startTime']), [
+    '"type": hand string, contract enum(["video","voice"])',
+  ]);
+  assert.deepEqual(comparePair('S', hand, 'SDto', schema, {}, true, false), [
+    '"type": hand string, contract enum(["video","voice"])',
+    '"startTime": hand float, contract integer',
+  ]);
+});
+
+test('a float field that is not listed still fails, and only an integer contract takes the allowance', () => {
+  const schema = { type: 'object', required: ['n'], properties: { n: { type: 'integer' } } };
+  const hand = parseGoTypes(['type S struct {\n\tN float64 `json:"n"`\n}\n']).S;
+  assert.deepEqual(comparePair('S', hand, 'SDto', schema, {}, true, false, ['other']), [
+    '"n": hand float, contract integer',
+  ]);
+  const text = { type: 'object', required: ['n'], properties: { n: { type: 'string' } } };
+  assert.deepEqual(comparePair('S', hand, 'SDto', text, {}, true, false, ['n']), ['"n": hand float, contract string']);
+});
+
+// A client that deliberately types a field as a plain string for a vocabulary of strings (STRING_FOR_ENUM) keeps that
+// field's kind and list compared, and every other field of the pair: listing the whole pair as names-only let a field
+// added to it go unchecked.
+test('a listed string field lets go of its vocabulary only and leaves the rest of its pair compared', () => {
+  const schema = {
+    type: 'object',
+    required: ['valid'],
+    properties: {
+      valid: { type: 'boolean' },
+      role: { type: 'string', enum: ['admin', 'viewer'] },
+      denied: { type: 'array', items: { type: 'string', enum: ['a:read', 'b:read'] } },
+    },
+  };
+  const go = (...fields) => parseGoTypes([`type S struct {\n${fields.map(f => `\t${f}\n`).join('')}}\n`]).S;
+  const loose = go(
+    'Valid bool `json:"valid"`',
+    'Role string `json:"role,omitempty"`',
+    'Denied []string `json:"denied,omitempty"`',
+  );
+  assert.deepEqual(comparePair('S', loose, 'SDto', schema, {}, true, false, [], ['role', 'denied']), []);
+  assert.deepEqual(comparePair('S', loose, 'SDto', schema, {}, true, false, [], ['role']), [
+    '"denied": hand array<string>, contract array<enum(["a:read","b:read"])>',
+  ]);
+  const wrong = go(
+    'Valid string `json:"valid"`',
+    'Role int `json:"role,omitempty"`',
+    'Denied string `json:"denied,omitempty"`',
+  );
+  assert.deepEqual(comparePair('S', wrong, 'SDto', schema, {}, true, false, [], ['role', 'denied']), [
+    '"valid": hand string, contract boolean',
+    '"role": hand integer, contract string',
+    '"denied": hand string, contract array<string>',
+  ]);
+});
+
+test('a listed string field still compares a vocabulary of numbers', () => {
+  const schema = { type: 'object', required: ['n'], properties: { n: { type: 'integer', enum: [1, 2] } } };
+  const hand = parseGoTypes(['type S struct {\n\tN string `json:"n"`\n}\n']).S;
+  assert.deepEqual(comparePair('S', hand, 'SDto', schema, {}, true, false, [], ['n']), [
+    '"n": hand string, contract enum([1,2])',
+  ]);
+});
+
+test('the Java numeric enum rescue takes a scalar number and not a list of them', () => {
+  const schema = { type: 'number', enum: [86400, 604800] };
+  assert.deepEqual(diffsOf('java', 'Integer', schema), []);
+  assert.equal(diffsOf('java', 'List<Integer>', schema).length, 1);
+});
+
+test('an absent-or-null Go pointer takes an integer contract only as an integer kind', () => {
+  const schema = { type: 'object', properties: { n: { type: 'integer', nullable: true } } };
+  const go = type => parseGoTypes([`type S struct {\n\tN *${type} \`json:"n,omitempty"\`\n}\n`]).S;
+  assert.deepEqual(comparePair('S', go('int64'), 'SDto', schema, {}), []);
+  assert.deepEqual(comparePair('S', go('float64'), 'SDto', schema, {}), ['"n": hand float, contract integer|null']);
 });
 
 test('comparePair fails a field whose hand type it cannot read instead of skipping it', () => {
@@ -181,7 +329,7 @@ test('parseObjectToken splits nested object tokens without losing members', () =
 
 test('handToken reduces enums, null unions and arrays deterministically', () => {
   const types = {};
-  assert.equal(handToken("'b' | 'a'", types), 'enum(["a","b"])'.replace(',', ','));
+  assert.equal(handToken("'b' | 'a'", types), 'enum(["a","b"])');
   assert.equal(handToken('number | null', types), 'number|null');
   assert.equal(handToken('string[]', types), 'array<string>');
 });
@@ -192,7 +340,8 @@ test('schemaToken honors the OpenAPI 3.0 sibling nullable flag', () => {
   const nullableSchema = { type: 'string', nullable: true };
   assert.equal(schemaToken(nullableSchema, {}), 'string|null');
   assert.equal(schemaToken({ type: 'string' }, {}), 'string');
-  assert.equal(schemaToken({ type: 'integer', nullable: true }, {}), 'number|null');
+  assert.equal(schemaToken({ type: 'integer', nullable: true }, {}), 'integer|null');
+  assert.equal(schemaToken({ type: 'number' }, {}), 'number');
 });
 
 test('parseHandTypes resolves `extends` — inherited fields are not "missing"', () => {
@@ -276,7 +425,7 @@ test('parseJavaTypes: javadoc between components must not drop fields', () => {
   const src = 'public record Sample(\n    String id,\n    /** documented */\n    Long count) {}\n';
   const types = parseJavaTypes([src]);
   assert.deepEqual(Object.keys(types.Sample), ['id', 'count']);
-  assert.equal(types.Sample.count.token, 'number');
+  assert.equal(types.Sample.count.token, 'integer');
 });
 
 test('parsePythonTypes: a Literal of bare numbers is an enum, not an unreadable token', () => {
@@ -430,13 +579,13 @@ test('parseJavaTypes: a generic carrying a comma is one component, not two', () 
   assert.equal(s.config.token, 'dict');
 });
 
-test('parseJavaTypes: boxed numerics reduce to number rather than their class name', () => {
+test('parseJavaTypes: boxed numerics reduce to their kind rather than their class name', () => {
   // `Double` fell through to the bare class name, which is not a simple token, so comparePair
   // skipped the field: a Double component against a string contract reported nothing.
   const s = parseJavaTypes(['public record Sample(Double a, Float b, Short c, Byte d) {}']).Sample;
   assert.deepEqual(
     Object.values(s).map(v => v.token),
-    ['number', 'number', 'number', 'number'],
+    ['float', 'float', 'integer', 'integer'],
   );
   const schema = { type: 'object', required: ['a'], properties: { a: { type: 'string' } } };
   assert.equal(comparePair('Sample', { a: s.a }, 'Dto', schema, {}, false).length, 1);
@@ -551,15 +700,43 @@ test('unexposedResources reads the README paragraph as written and refuses a REA
     () => unexposedResources('Deliberately **not** exposed: `docs`. Everything else the gateway publishes'),
     /only 1/,
   );
-  // The real README must still parse, or the coverage check has lost its scope: key validation is in it,
-  // the key management routes are not.
-  const real = unexposedResources(readFileSync(fileURLToPath(new URL('../sdk/README.md', import.meta.url)), 'utf8'));
-  assert.ok(real.has('audit'));
-  assert.ok(real.has('auth/api-keys') && !real.has('auth'));
+  // The real README must still parse cleanly, excluding stray prose backticks like `docs/18-sdk-design.md`,
+  // and matching the exact pinned unexposed resource set validated against openapi.json.
   const openapi = JSON.parse(readFileSync(fileURLToPath(new URL('../openapi.json', import.meta.url)), 'utf8'));
+  const real = unexposedResources(
+    readFileSync(fileURLToPath(new URL('../sdk/README.md', import.meta.url)), 'utf8'),
+    openapi,
+  );
+  assert.deepEqual(
+    [...real].sort(),
+    [
+      'audit',
+      'auth/api-keys',
+      'auth/session',
+      'automation',
+      'docker',
+      'infra',
+      'ingress',
+      'integration',
+      'mcp',
+      'metrics',
+      'plugins',
+      'settings',
+      'stats',
+    ],
+  );
+  assert.ok(!real.has('docs/18-sdk-design.md'));
+  assert.ok(!real.has('auth'));
   const exposed = exposedSchemas(openapi, real);
   assert.ok(exposed.has('ValidateApiKeyResponseDto'));
   assert.ok(!exposed.has('ApiKeyCreatedResponseDto'));
+
+  // A bogus or non-API token inside the unexposed list must fail validation against openapi.json.
+  const bogusReadme =
+    '> Deliberately **not** exposed, matching `docs/18-sdk-design.md` exactly:\n' +
+    '> `auth/api-keys`, `auth/session`, `audit`, `settings`, `stats`, `automation`, `infra`, `plugins`, `bogus-resource`.\n' +
+    '> Everything else the gateway publishes is exposed.';
+  assert.throws(() => unexposedResources(bogusReadme, openapi), /bogus-resource/);
 });
 
 const gateRoot = fileURLToPath(new URL('..', import.meta.url));
@@ -591,16 +768,31 @@ function runGateOnCopy({
       symlinkSync(join(gateRoot, 'sdk'), join(dir, 'sdk'));
     } else {
       const modelDir = ['sdk', 'java', 'src', 'main', 'java', 'com', 'rmyndharis', 'openwa', 'model'];
+      const javaResDir = ['sdk', 'java', 'src', 'main', 'java', 'com', 'rmyndharis', 'openwa', 'resources'];
+      const jsResDir = ['sdk', 'javascript', 'src', 'resources'];
+      const pyResDir = ['sdk', 'python', 'openwa', 'resources'];
       const sources = [
         ['sdk', 'README.md'],
         ['sdk', 'javascript', 'src', 'types.ts'],
+        ['sdk', 'javascript', 'src', 'client.ts'],
+        ...readdirSync(join(gateRoot, ...jsResDir))
+          .filter(f => f.endsWith('.ts'))
+          .map(f => [...jsResDir, f]),
         ['sdk', 'python', 'openwa', 'types.py'],
+        ['sdk', 'python', 'openwa', 'client.py'],
+        ...readdirSync(join(gateRoot, ...pyResDir))
+          .filter(f => f.endsWith('.py') && f !== '__init__.py')
+          .map(f => [...pyResDir, f]),
         ...readdirSync(join(gateRoot, 'sdk', 'go'))
           .filter(f => f.endsWith('.go') && !f.endsWith('_test.go'))
           .map(f => ['sdk', 'go', f]),
+        ['sdk', 'java', 'src', 'main', 'java', 'com', 'rmyndharis', 'openwa', 'OpenWAClient.java'],
         ...readdirSync(join(gateRoot, ...modelDir))
           .filter(f => f.endsWith('.java'))
           .map(f => [...modelDir, f]),
+        ...readdirSync(join(gateRoot, ...javaResDir))
+          .filter(f => f.endsWith('.java'))
+          .map(f => [...javaResDir, f]),
       ];
       for (const path of sources) write(path, (sdk[path.join('/')] ?? (text => text))(read(...path)));
       for (const path of Object.keys(sdk)) {
@@ -627,6 +819,26 @@ function runGateOnCopy({
 function editSource(source, from, to) {
   assert.ok(source.includes(from), `the gate source no longer contains ${JSON.stringify(from)}: move this anchor`);
   return source.replace(from, to);
+}
+
+/** The Go struct with the JSON name of one field changed, failing loudly when the struct or the field has moved. */
+function renameWireField(source, type, from, to) {
+  const start = source.indexOf(`type ${type} struct {`);
+  assert.ok(start >= 0, `${type} is not in this Go source any more`);
+  const end = source.indexOf('\n}', start);
+  const body = source.slice(start, end);
+  assert.ok(body.includes(`json:"${from}`), `${type} has no wire field ${from} any more`);
+  return source.slice(0, start) + body.replace(`json:"${from}`, `json:"${to}`) + source.slice(end);
+}
+
+/** The TypeScript interface with one member renamed, failing loudly when the interface or the member has moved. */
+function renameTsField(source, type, from, to) {
+  const start = source.indexOf(`export interface ${type} {`);
+  assert.ok(start >= 0, `${type} is not in this source any more`);
+  const end = source.indexOf('\n}', start);
+  const body = source.slice(start, end);
+  assert.ok(new RegExp(`\\n  ${from}\\??:`).test(body), `${type} has no member ${from} any more`);
+  return source.slice(0, start) + body.replace(new RegExp(`\\n  ${from}(\\??):`), `\n  ${to}$1:`) + source.slice(end);
 }
 
 /** One more exposed route, answering a payload that no client maps. */
@@ -698,10 +910,12 @@ test('the gate exits 1 on a new inline body and on a recorded one that is gone',
   assert.match(added.output, /POST \/api\/sessions\/\{sessionId\}\/brand-new declares an inline object/);
 
   const named = runGateOnCopy({
-    contract: contract => {
-      contract.paths['/api/sessions/{sessionId}/channels/subscribe'].post.requestBody = json(ref('UpsertLabelDto'));
-      return contract;
-    },
+    script: source =>
+      editSource(
+        source,
+        'const INLINE_BODIES = {};',
+        "const INLINE_BODIES = { 'POST /api/sessions/{sessionId}/channels/subscribe': 'now named' };",
+      ),
   });
   assert.equal(named.status, 1, named.output);
   assert.match(named.output, /INLINE_BODIES lists POST \/api\/sessions\/\{sessionId\}\/channels\/subscribe.*remove it/);
@@ -772,13 +986,6 @@ test('an excluded pair with a looser field type is still compared by field name'
       'backgroundColour',
     ],
     [
-      'sdk/go/types_misc.go',
-      'AuthValidateResponse ↔ ValidateApiKeyResponseDto',
-      'json:"engineType,omitempty"',
-      'json:"engine,omitempty"',
-      'engine',
-    ],
-    [
       `${javaModel}/GroupSettings.java`,
       'GroupSettings ↔ GroupSettingsResponseDto',
       'String memberAddMode) {',
@@ -792,19 +999,32 @@ test('an excluded pair with a looser field type is still compared by field name'
       '    String backgroundColour,',
       'backgroundColour',
     ],
-    [
-      `${javaModel}/AuthValidateResponse.java`,
-      'AuthValidateResponse ↔ ValidateApiKeyResponseDto',
-      'String engineType,',
-      'String engine,',
-      'engine',
-    ],
   ];
   for (const [path, pair, from, to, renamed] of cases) {
     const run = runGateOnCopy({ sdk: { [path]: rename(from, to) } });
     assert.equal(run.status, 1, `${path}: ${run.output}`);
     assert.ok(run.output.includes(`${pair}:`), `${path} did not fail on ${pair}: ${run.output}`);
     assert.match(run.output, new RegExp(`hand has "${renamed}"`), path);
+  }
+});
+
+// The validate pair is compared in full in Go and Java but for the vocabulary of role and deniedPermissions
+// (STRING_FOR_ENUM), so a mistyped field of it fails the run, the list of blocked capabilities included.
+test('a mistyped field of the validate pair fails the gate in Go and Java', () => {
+  const misc = 'sdk/go/types_misc.go';
+  const record = `${javaModel}/AuthValidateResponse.java`;
+  const listed = '"deniedPermissions": hand string, contract array<string>';
+  const cases = [
+    [misc, 'DeniedPermissions []string', 'DeniedPermissions string', listed],
+    [misc, 'Scoped            bool ', 'Scoped            string ', '"scoped": hand string, contract boolean'],
+    [record, 'List<String> deniedPermissions', 'String deniedPermissions', listed],
+    [record, 'Boolean scoped,', 'String scoped,', '"scoped": hand string, contract boolean'],
+  ];
+  for (const [path, from, to, diff] of cases) {
+    const run = runGateOnCopy({ sdk: { [path]: text => editSource(text, from, to) } });
+    assert.equal(run.status, 1, `${path} with ${to}: ${run.output}`);
+    assert.ok(run.output.includes('AuthValidateResponse ↔ ValidateApiKeyResponseDto:'), `${path}: ${run.output}`);
+    assert.ok(run.output.includes(diff), `${path} did not fail on ${diff}: ${run.output}`);
   }
 });
 
@@ -836,6 +1056,50 @@ test('the gate refuses a mapping whose size differs from its floor', () => {
     /\d+ mapped pairs for sdk\/java \(model\/\*\.java\), above its floor of \d+: raise the floor/,
   );
 });
+
+// A pair excluded for a field type that is deliberately loose still has its field names compared: a renamed field in
+// it fails the run, which listing the whole pair as excluded let through.
+for (const [what, run] of [
+  [
+    'a Go create webhook request',
+    () =>
+      runGateOnCopy({
+        sdk: { 'sdk/go/types_webhook.go': s => renameWireField(s, 'CreateWebhookRequest', 'url', 'uri') },
+      }),
+  ],
+  [
+    'a Go update webhook request',
+    () =>
+      runGateOnCopy({
+        sdk: { 'sdk/go/types_webhook.go': s => renameWireField(s, 'UpdateWebhookRequest', 'url', 'uri') },
+      }),
+  ],
+  [
+    'a Go webhook response',
+    () =>
+      runGateOnCopy({ sdk: { 'sdk/go/types_webhook.go': s => renameWireField(s, 'WebhookResponse', 'url', 'uri') } }),
+  ],
+  [
+    'a Go membership request action request',
+    () =>
+      runGateOnCopy({
+        sdk: {
+          'sdk/go/types_group.go': s => renameWireField(s, 'MembershipRequestActionRequest', 'participants', 'members'),
+        },
+      }),
+  ],
+  ['a dashboard webhook', () => runGateOnCopy({ dashboardTypes: api => renameTsField(api, 'Webhook', 'url', 'uri') })],
+  [
+    'a dashboard session',
+    () => runGateOnCopy({ dashboardTypes: api => renameTsField(api, 'Session', 'name', 'title') }),
+  ],
+]) {
+  test(`a renamed field of ${what} fails the gate`, () => {
+    const result = run();
+    assert.equal(result.status, 1, result.output);
+    assert.match(result.output, /(uri|members|title)/);
+  });
+}
 
 test('the gate refuses a NAMES_ONLY entry whose pair is not excluded', () => {
   // An entry left behind after a pair is retyped and un-excluded would keep the weaker name-only comparison.
@@ -944,7 +1208,12 @@ test('the CLI refuses numeric status fonts declared as strings in every typed SD
   const cases = [
     [
       'sdk/javascript/src/types.ts',
-      s => edit(s, 'font?: 0 | 1 | 2 | 6 | 7 | 8 | 9 | 10;', "font?: '0' | '1' | '2' | '6' | '7' | '8' | '9' | '10';"),
+      s =>
+        edit(
+          s,
+          'export type StatusFont = 0 | 1 | 2 | 6 | 7 | 8 | 9 | 10;',
+          "export type StatusFont = '0' | '1' | '2' | '6' | '7' | '8' | '9' | '10';",
+        ),
     ],
     [
       'sdk/python/openwa/types.py',
@@ -1116,4 +1385,143 @@ test('comparePair recursively gates inline nested object fields on TypeScript in
     {},
   );
   assert.ok(inlineDiffs.some(d => d.includes('nested.hand has "extra"')));
+});
+
+test('per-operation type binding gate catches swapped request or response schemas across all typed SDKs', () => {
+  const javaMsg = 'sdk/java/src/main/java/com/rmyndharis/openwa/resources/MessagesResource.java';
+
+  // JS: sendText returning AlbumResponse instead of MessageResponse fails
+  const jsWrongRes = runGateOnCopy({
+    sdk: {
+      'sdk/javascript/src/resources/messages.ts': src =>
+        editSource(
+          src,
+          '  sendText(sessionId: string, body: SendTextRequest, idempotencyKey?: string): Promise<MessageResponse> {\n' +
+            '    return this.client.request<MessageResponse>({',
+          '  sendText(sessionId: string, body: SendTextRequest, idempotencyKey?: string): Promise<AlbumResponse> {\n' +
+            '    return this.client.request<AlbumResponse>({',
+        ),
+    },
+  });
+  assert.equal(jsWrongRes.status, 1, jsWrongRes.output);
+  assert.match(jsWrongRes.output, /POST \/api\/sessions\/\*\/messages\/send-text/);
+  assert.match(jsWrongRes.output, /AlbumResponse/);
+
+  // JS: sendText taking SendPollRequest instead of SendTextRequest fails
+  const jsWrongReq = runGateOnCopy({
+    sdk: {
+      'sdk/javascript/src/resources/messages.ts': src =>
+        editSource(
+          src,
+          'sendText(sessionId: string, body: SendTextRequest, idempotencyKey?: string)',
+          'sendText(sessionId: string, body: SendPollRequest, idempotencyKey?: string)',
+        ),
+    },
+  });
+  assert.equal(jsWrongReq.status, 1, jsWrongReq.output);
+  assert.match(jsWrongReq.output, /POST \/api\/sessions\/\*\/messages\/send-text/);
+  assert.match(jsWrongReq.output, /SendPollRequest/);
+
+  // JS: ack operation returning an unrelated mapped type (AlbumResponse) fails
+  const jsWrongAck = runGateOnCopy({
+    sdk: {
+      'sdk/javascript/src/resources/messages.ts': src =>
+        editSource(
+          src,
+          '  react(sessionId: string, body: ReactMessageRequest): Promise<SuccessResult> {\n' +
+            '    return this.client.request<SuccessResult>({',
+          '  react(sessionId: string, body: ReactMessageRequest): Promise<AlbumResponse> {\n' +
+            '    return this.client.request<AlbumResponse>({',
+        ),
+    },
+  });
+  assert.equal(jsWrongAck.status, 1, jsWrongAck.output);
+  assert.match(jsWrongAck.output, /POST \/api\/sessions\/\*\/messages\/react/);
+  assert.match(jsWrongAck.output, /AlbumResponse/);
+
+  // Python: send_text returning AlbumResponse fails
+  const pyWrongRes = runGateOnCopy({
+    sdk: {
+      'sdk/python/openwa/resources/messages.py': src =>
+        editSource(
+          src,
+          'def send_text(self, session_id: str, body: SendTextRequest, *, idempotency_key: str | None = None) -> MessageResponse:',
+          'def send_text(self, session_id: str, body: SendTextRequest, *, idempotency_key: str | None = None) -> AlbumResponse:',
+        ),
+    },
+  });
+  assert.equal(pyWrongRes.status, 1, pyWrongRes.output);
+  assert.match(pyWrongRes.output, /POST \/api\/sessions\/\*\/messages\/send-text/);
+  assert.match(pyWrongRes.output, /AlbumResponse/);
+
+  // Go: SendAlbum decoding into MessageResponse instead of AlbumResponse fails
+  const goWrongRes = runGateOnCopy({
+    sdk: {
+      'sdk/go/messages.go': src =>
+        editSource(
+          src,
+          'func (s *MessagesService) SendAlbum(ctx context.Context, sessionID string, body SendAlbumRequest) (*AlbumResponse, error) {\n\tvar out AlbumResponse',
+          'func (s *MessagesService) SendAlbum(ctx context.Context, sessionID string, body SendAlbumRequest) (*MessageResponse, error) {\n\tvar out MessageResponse',
+        ),
+    },
+  });
+  assert.equal(goWrongRes.status, 1, goWrongRes.output);
+  assert.match(goWrongRes.output, /POST \/api\/sessions\/\*\/messages\/send-album/);
+  assert.match(goWrongRes.output, /MessageResponse/);
+
+  // Go: SendText taking SendPollRequest instead of SendTextRequest fails
+  const goWrongReq = runGateOnCopy({
+    sdk: {
+      'sdk/go/messages.go': src =>
+        editSource(
+          src,
+          'func (s *MessagesService) SendText(ctx context.Context, sessionID string, body SendTextRequest)',
+          'func (s *MessagesService) SendText(ctx context.Context, sessionID string, body SendPollRequest)',
+        ),
+    },
+  });
+  assert.equal(goWrongReq.status, 1, goWrongReq.output);
+  assert.match(goWrongReq.output, /POST \/api\/sessions\/\*\/messages\/send-text/);
+  assert.match(goWrongReq.output, /SendPollRequest/);
+
+  // Java: sendText decoding AlbumResponse.class instead of MessageResponse.class fails
+  const javaWrongRes = runGateOnCopy({
+    sdk: {
+      [javaMsg]: src =>
+        editSource(
+          src,
+          '            "/api/sessions/" + encodeSegment(sessionId) + "/messages/send-text",\n' +
+            '            null,\n' +
+            '            body,\n' +
+            '            MessageResponse.class,',
+          '            "/api/sessions/" + encodeSegment(sessionId) + "/messages/send-text",\n' +
+            '            null,\n' +
+            '            body,\n' +
+            '            AlbumResponse.class,',
+        ),
+    },
+  });
+  assert.equal(javaWrongRes.status, 1, javaWrongRes.output);
+  assert.match(javaWrongRes.output, /POST \/api\/sessions\/\*\/messages\/send-text/);
+  assert.match(javaWrongRes.output, /AlbumResponse/);
+
+  // Java: SessionsResource.start builds its path in a local String variable and must still be extracted and validated
+  const javaSessions = 'sdk/java/src/main/java/com/rmyndharis/openwa/resources/SessionsResource.java';
+  const javaStartWrongRes = runGateOnCopy({
+    sdk: {
+      [javaSessions]: src =>
+        editSource(
+          src,
+          '        if (relink == null) {\n' +
+            '            return client.request(HttpMethod.POST, path, null, null, SessionResponse.class);\n' +
+            '        }',
+          '        if (relink == null) {\n' +
+            '            return client.request(HttpMethod.POST, path, null, null, AlbumResponse.class);\n' +
+            '        }',
+        ),
+    },
+  });
+  assert.equal(javaStartWrongRes.status, 1, javaStartWrongRes.output);
+  assert.match(javaStartWrongRes.output, /POST \/api\/sessions\/\*\/start/);
+  assert.match(javaStartWrongRes.output, /AlbumResponse/);
 });

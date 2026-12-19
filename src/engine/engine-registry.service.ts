@@ -1,5 +1,6 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
-import type { IWhatsAppEngine } from './interfaces/whatsapp-engine.interface';
+import { ListingMemo } from '../common/utils/listing-memo';
+import type { Group, IWhatsAppEngine } from './interfaces/whatsapp-engine.interface';
 
 /**
  * The single source of truth for which engine instance is live for a session.
@@ -44,6 +45,12 @@ export class EngineRegistry {
   readonly initializing = new Set<string>();
 
   private readonly retireListeners: Array<(id: string, engine: IWhatsAppEngine) => void> = [];
+
+  /**
+   * Each session's last full group list, for the later pages of one walk (see ListingMemo). Held here because the
+   * REST route (SessionService) and the group tools and writes (GroupService) both use it. Dropped on retirement.
+   */
+  readonly groupListings = new ListingMemo<Group>();
 
   // ── Map-compatible surface (used by the lifecycle owner) ──────────────
 
@@ -92,6 +99,7 @@ export class EngineRegistry {
   }
 
   private retired(id: string, engine: IWhatsAppEngine): void {
+    this.groupListings.drop(id);
     for (const listener of this.retireListeners) listener(id, engine);
   }
 

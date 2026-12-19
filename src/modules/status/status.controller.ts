@@ -6,21 +6,25 @@ import { StatusService } from './status.service';
 import { retryAfterWhenBusy, storedFileAttachment } from '../../common/storage/storage-transfer';
 import { SendTextStatusDto } from './dto/send-text-status.dto';
 import { SendImageStatusDto, SendVideoStatusDto, SendVoiceStatusDto } from './dto/send-media-status.dto';
-import { RequireRole } from '../auth/decorators/auth.decorators';
+import { Capability, RequireRole } from '../auth/decorators/auth.decorators';
+import { ApiKeyCapability } from '../auth/api-key-permissions';
 import { ApiKeyRole } from '../auth/entities/api-key.entity';
 import {
   ENGINE_NOT_READY_409,
   MEDIA_TOO_LARGE_413,
   MEDIA_URL_PROXY_503,
   SESSION_NOT_STARTED_404,
+  STATUS_POST_409,
   STATUS_POST_503,
 } from '../../common/openapi/engine-status-responses';
+import { IdempotentSend } from '../message/idempotency/idempotent-send.decorator';
 
 @ApiTags('status')
 @Controller('sessions/:sessionId/status')
 export class StatusController {
   constructor(private readonly statusService: StatusService) {}
 
+  @Capability(ApiKeyCapability.STATUS_READ)
   @Get()
   @ApiOperation({ summary: 'Get all contact status updates' })
   @ApiResponse({
@@ -35,6 +39,7 @@ export class StatusController {
   // The segment is `:id` on both verbs because GET reads a contact's statuses and DELETE removes one
   // of our own. Naming it per verb gave the same route two contract entries; the meaning belongs in
   // @ApiParam, which is per-operation.
+  @Capability(ApiKeyCapability.STATUS_READ)
   @Get(':id')
   @ApiOperation({ summary: 'Get status updates from a specific contact' })
   @ApiParam({ name: 'id', description: 'Contact ID' })
@@ -45,6 +50,7 @@ export class StatusController {
 
   // Two path segments (`:statusId/media`) never collides with the single-segment `:id`
   // route above regardless of declaration order — Nest/Express match on segment count.
+  @Capability(ApiKeyCapability.STATUS_READ)
   @Get(':statusId/media')
   @ApiOperation({ summary: 'Stream a stored status media file' })
   @ApiResponse({
@@ -74,8 +80,10 @@ export class StatusController {
     return storedFileAttachment(res, source, mimetype);
   }
 
+  @Capability(ApiKeyCapability.STATUS_SEND)
   @Post('send-text')
   @RequireRole(ApiKeyRole.OPERATOR)
+  @IdempotentSend()
   @ApiOperation({ summary: 'Post a text status' })
   @ApiResponse({
     status: 201,
@@ -86,7 +94,7 @@ export class StatusController {
   })
   @ApiResponse({ status: 400, description: 'Invalid request, or the post was blocked by a plugin.' })
   @ApiResponse({ status: 503, description: STATUS_POST_503 })
-  @ApiResponse({ status: 409, description: ENGINE_NOT_READY_409 })
+  @ApiResponse({ status: 409, description: STATUS_POST_409 })
   @ApiResponse({ status: 404, description: SESSION_NOT_STARTED_404 })
   async sendTextStatus(@Param('sessionId') sessionId: string, @Body() dto: SendTextStatusDto) {
     return this.statusService.postTextStatus(sessionId, dto.text, {
@@ -96,8 +104,10 @@ export class StatusController {
     });
   }
 
+  @Capability(ApiKeyCapability.STATUS_SEND)
   @Post('send-image')
   @RequireRole(ApiKeyRole.OPERATOR)
+  @IdempotentSend()
   @ApiOperation({ summary: 'Post an image status' })
   @ApiResponse({
     status: 201,
@@ -114,7 +124,7 @@ export class StatusController {
   })
   @ApiResponse({ status: 413, description: MEDIA_TOO_LARGE_413 })
   @ApiResponse({ status: 503, description: `${MEDIA_URL_PROXY_503} ${STATUS_POST_503}` })
-  @ApiResponse({ status: 409, description: ENGINE_NOT_READY_409 })
+  @ApiResponse({ status: 409, description: STATUS_POST_409 })
   @ApiResponse({ status: 404, description: SESSION_NOT_STARTED_404 })
   async sendImageStatus(@Param('sessionId') sessionId: string, @Body() dto: SendImageStatusDto) {
     return this.statusService.postImageStatus(sessionId, dto.image, {
@@ -123,8 +133,10 @@ export class StatusController {
     });
   }
 
+  @Capability(ApiKeyCapability.STATUS_SEND)
   @Post('send-video')
   @RequireRole(ApiKeyRole.OPERATOR)
+  @IdempotentSend()
   @ApiOperation({ summary: 'Post a video status' })
   @ApiResponse({
     status: 201,
@@ -141,7 +153,7 @@ export class StatusController {
   })
   @ApiResponse({ status: 413, description: MEDIA_TOO_LARGE_413 })
   @ApiResponse({ status: 503, description: `${MEDIA_URL_PROXY_503} ${STATUS_POST_503}` })
-  @ApiResponse({ status: 409, description: ENGINE_NOT_READY_409 })
+  @ApiResponse({ status: 409, description: STATUS_POST_409 })
   @ApiResponse({ status: 404, description: SESSION_NOT_STARTED_404 })
   async sendVideoStatus(@Param('sessionId') sessionId: string, @Body() dto: SendVideoStatusDto) {
     return this.statusService.postVideoStatus(sessionId, dto.video, {
@@ -150,8 +162,10 @@ export class StatusController {
     });
   }
 
+  @Capability(ApiKeyCapability.STATUS_SEND)
   @Post('send-voice')
   @RequireRole(ApiKeyRole.OPERATOR)
+  @IdempotentSend()
   @ApiOperation({ summary: 'Post an audio status as a voice note' })
   @ApiResponse({
     status: 201,
@@ -169,7 +183,7 @@ export class StatusController {
   })
   @ApiResponse({ status: 413, description: MEDIA_TOO_LARGE_413 })
   @ApiResponse({ status: 503, description: `${MEDIA_URL_PROXY_503} ${STATUS_POST_503}` })
-  @ApiResponse({ status: 409, description: ENGINE_NOT_READY_409 })
+  @ApiResponse({ status: 409, description: STATUS_POST_409 })
   @ApiResponse({ status: 404, description: SESSION_NOT_STARTED_404 })
   async sendVoiceStatus(@Param('sessionId') sessionId: string, @Body() dto: SendVoiceStatusDto) {
     return this.statusService.postVoiceStatus(sessionId, dto.audio, {
@@ -178,6 +192,7 @@ export class StatusController {
     });
   }
 
+  @Capability(ApiKeyCapability.STATUS_DELETE)
   @Delete(':id')
   @RequireRole(ApiKeyRole.OPERATOR)
   @ApiOperation({ summary: 'Delete own status' })
@@ -197,7 +212,8 @@ export class StatusController {
   @ApiResponse({
     status: 503,
     description:
-      'The whatsapp-web.js page connection died mid-request, so the revoke did not complete. Safe ' +
+      'The whatsapp-web.js page connection died mid-request, or WhatsApp Web did not answer within the request ' +
+      'budget, so the revoke may not have completed. Safe ' +
       'to retry: revoking an already-revoked status converges. The status POST routes deliberately ' +
       'do NOT answer this for whatsapp-web.js, because a replayed post would publish the status a second ' +
       'time. On Baileys, also when WhatsApp rate-limits the revoke (code 429) or times out a query it ' +

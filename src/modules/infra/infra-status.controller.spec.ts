@@ -185,6 +185,38 @@ describe('InfraStatusController.getStatus engine (reads the real engine.puppetee
       '--no-sandbox --disable-setuid-sandbox --disable-dev-shm-usage --disable-gpu',
     );
   });
+
+  it('defaults to native WhatsApp Web version with zero remote registry fetches when WWEBJS_WEB_VERSION is unset', async () => {
+    const prevVer = process.env.WWEBJS_WEB_VERSION;
+    const prevAllow = process.env.WWEBJS_WEB_VERSION_ALLOW_UNVERIFIED;
+    delete process.env.WWEBJS_WEB_VERSION;
+    delete process.env.WWEBJS_WEB_VERSION_ALLOW_UNVERIFIED;
+    const fetchSpy = jest.spyOn(globalThis, 'fetch');
+    try {
+      const config = { get: (key: string, def?: unknown) => (key === 'engine.type' ? 'whatsapp-web.js' : def) };
+      const ds = { isInitialized: true, query: jest.fn().mockResolvedValue([{ '1': 1 }]) };
+      const controller = new InfraStatusController(
+        config as never,
+        ds as never,
+        ds as never,
+        {} as never,
+        { isDockerAvailable: () => false } as never,
+        { isAvailable: () => Promise.resolve(false) } as never,
+        { refreshS3Availability: () => Promise.resolve(false) } as never,
+      );
+
+      const status = await controller.getStatus();
+      expect(status.engine.webVersion).toBeNull();
+      expect(status.engine.webVersionSource).toBe('native');
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+      if (prevVer === undefined) delete process.env.WWEBJS_WEB_VERSION;
+      else process.env.WWEBJS_WEB_VERSION = prevVer;
+      if (prevAllow === undefined) delete process.env.WWEBJS_WEB_VERSION_ALLOW_UNVERIFIED;
+      else process.env.WWEBJS_WEB_VERSION_ALLOW_UNVERIFIED = prevAllow;
+    }
+  });
 });
 
 describe('InfraStatusController.getStatus storage (reads the real storage.localPath key)', () => {
@@ -687,5 +719,151 @@ describe('InfraStatusController unavailable Docker inventory', () => {
     expect(empty.redis.running).toBe(false);
     expect(recovered.redis.builtIn).toBe(true);
     expect(recovered.redis.running).toBe(true);
+  });
+});
+
+describe('InfraStatusController.getStatus split-DB MAIN_DATABASE_TYPE=postgres builtIn detection', () => {
+  const build = (
+    values: Record<string, unknown>,
+    containers: Record<'database' | 'cache' | 'storage', false | 'compose' | 'openwa'> | null,
+  ) => {
+    const config = { get: (k: string, def?: unknown) => (k in values ? values[k] : def) };
+    const ds = { isInitialized: true, query: jest.fn().mockResolvedValue([{ '1': 1 }]) };
+    return new InfraStatusController(
+      config as never,
+      ds as never,
+      ds as never,
+      { create: jest.fn() } as never,
+      {
+        isDockerAvailable: () => containers !== null,
+        getRunningBuiltinServices: jest.fn().mockResolvedValue(containers),
+      } as never,
+      { isAvailable: jest.fn().mockResolvedValue(false) } as never,
+      { refreshS3Availability: jest.fn().mockResolvedValue(true) } as never,
+      undefined as never,
+    );
+  };
+
+  afterEach(() => {
+    delete process.env.POSTGRES_BUILTIN;
+    recordPinnedEnvKeys({});
+    (fs.existsSync as jest.Mock).mockReturnValue(false);
+    (fs.readFileSync as jest.Mock).mockReturnValue('');
+  });
+
+  it('reports database.builtIn true when sqlite data runs beside MAIN_DATABASE_TYPE=postgres targeting bundled postgres', async () => {
+    (fs.existsSync as jest.Mock).mockReturnValue(true);
+    (fs.readFileSync as jest.Mock).mockReturnValue('DATABASE_TYPE=sqlite\nPOSTGRES_BUILTIN=true\n');
+
+    const withDocker = await build(
+      {
+        'engine.type': 'baileys',
+        'dataDatabase.type': 'sqlite',
+        'dataDatabase.host': 'localhost',
+        'database.type': 'postgres',
+        'database.host': 'postgres',
+      },
+      { database: 'openwa', cache: false, storage: false },
+    ).getStatus();
+
+    expect(withDocker.database.type).toBe('sqlite');
+    expect(withDocker.database.builtIn).toBe(true);
+    expect(withDocker.database.running).toBe(true);
+
+    const withoutDocker = await build(
+      {
+        'engine.type': 'baileys',
+        'dataDatabase.type': 'sqlite',
+        'dataDatabase.host': 'localhost',
+        'database.type': 'postgres',
+        'database.host': 'openwa-postgres',
+      },
+      null,
+    ).getStatus();
+
+    expect(withoutDocker.database.builtIn).toBe(true);
+  });
+
+  it('reports database.builtIn true when external postgres data runs beside main targeting bundled postgres', async () => {
+    (fs.existsSync as jest.Mock).mockReturnValue(true);
+    (fs.readFileSync as jest.Mock).mockReturnValue('DATABASE_TYPE=postgres\nPOSTGRES_BUILTIN=true\n');
+
+    const status = await build(
+      {
+        'engine.type': 'baileys',
+        'dataDatabase.type': 'postgres',
+        'dataDatabase.host': 'rds-data.internal',
+        'database.type': 'postgres',
+        'database.host': 'postgres',
+      },
+      { database: 'compose', cache: false, storage: false },
+    ).getStatus();
+
+    expect(status.database.builtIn).toBe(true);
+    expect(status.database.running).toBe(false);
+  });
+
+  it('reports database.builtIn false when sqlite data has a leftover bundled host but main targets an external host', async () => {
+    (fs.existsSync as jest.Mock).mockReturnValue(true);
+    (fs.readFileSync as jest.Mock).mockReturnValue('DATABASE_TYPE=sqlite\nPOSTGRES_BUILTIN=true\n');
+
+    const status = await build(
+      {
+        'engine.type': 'baileys',
+        'dataDatabase.type': 'sqlite',
+        'dataDatabase.host': 'postgres',
+        'database.type': 'postgres',
+        'database.host': 'rds-main.internal',
+      },
+      { database: 'openwa', cache: false, storage: false },
+    ).getStatus();
+
+    expect(status.database.builtIn).toBe(false);
+  });
+});
+
+describe('InfraStatusController.getStatus Redis host and port env normalization', () => {
+  const prevHost = process.env.REDIS_HOST;
+  const prevPort = process.env.REDIS_PORT;
+
+  afterEach(() => {
+    if (prevHost === undefined) delete process.env.REDIS_HOST;
+    else process.env.REDIS_HOST = prevHost;
+    if (prevPort === undefined) delete process.env.REDIS_PORT;
+    else process.env.REDIS_PORT = prevPort;
+  });
+
+  const build = (map: Record<string, unknown> = {}) => {
+    const config = {
+      get: (key: string, def?: unknown) => (key in map ? map[key] : key === 'engine.type' ? 'baileys' : def),
+    };
+    const ds = { isInitialized: true, query: jest.fn().mockResolvedValue([{ '1': 1 }]) };
+    return new InfraStatusController(
+      config as never,
+      ds as never,
+      ds as never,
+      {} as never,
+      { isDockerAvailable: () => false } as never,
+      { isAvailable: () => Promise.resolve(false) } as never,
+      { refreshS3Availability: () => Promise.resolve(false) } as never,
+    );
+  };
+
+  it('trims padded REDIS_HOST and REDIS_PORT values', async () => {
+    process.env.REDIS_HOST = '  redis.internal  ';
+    process.env.REDIS_PORT = '  6380  ';
+    const status = await build().getStatus();
+    expect(status.redis.host).toBe('redis.internal');
+    expect(status.redis.port).toBe(6380);
+  });
+
+  it('falls back to config defaults for whitespace-only REDIS_HOST and malformed or out-of-range REDIS_PORT', async () => {
+    process.env.REDIS_HOST = '   \t ';
+    for (const badPort of ['   ', '0', '-1', '6379ms', '1e4', '0x18eb', '65536', '9007199254740992']) {
+      process.env.REDIS_PORT = badPort;
+      const status = await build({ 'redis.host': 'cache.cfg', 'redis.port': 6381 }).getStatus();
+      expect(status.redis.host).toBe('cache.cfg');
+      expect(status.redis.port).toBe(6381);
+    }
   });
 });

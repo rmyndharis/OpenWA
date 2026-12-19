@@ -1,4 +1,5 @@
 import { normalizePhoneText } from './phone.ts';
+import type { ApiKeyCapability } from '../services/api.ts';
 
 /**
  * Operator and viewer (reader) API keys may be limited to an explicit session
@@ -48,7 +49,7 @@ export function sessionScopeNames(
 ): string[] | null {
   if (!allowedSessions || allowedSessions.length === 0) return null;
   const byId = new Map(sessions.map(session => [session.id, session.name]));
-  return allowedSessions.map(id => byId.get(id) ?? id);
+  return [...new Set(allowedSessions)].map(id => sessionIdLabel(id, byId.get(id)));
 }
 
 /** A free-text list as the gateway takes it: one entry per line or comma, trimmed, blanks and repeats dropped. */
@@ -80,6 +81,12 @@ export function normalizeChatScope(text: string): string[] {
 /** The most chats a key may list: the gateway answers a longer list with 400 (ALLOWED_CHATS_MAX). */
 export const ALLOWED_CHATS_MAX = 2000;
 
+/** The most IP addresses and ranges a key may list: the gateway answers a longer list with 400 (ALLOWED_IPS_MAX). */
+export const ALLOWED_IPS_MAX = 2000;
+
+/** The most sessions a key may list: the gateway answers a longer list with 400 (ALLOWED_SESSIONS_MAX). */
+export const ALLOWED_SESSIONS_MAX = 2000;
+
 /** A stored instant as a `datetime-local` value in this browser's time zone, or '' for none. */
 export function toDateTimeLocal(iso: string | null | undefined): string {
   if (!iso) return '';
@@ -104,6 +111,7 @@ function isIpOrCidr(entry: string): boolean {
 
 // The gateway's allowedChats rule (isChatId) for a trimmed entry: a bare phone number, a group, or a contact.
 function isChatId(entry: string): boolean {
+  if (entry === '' || entry.trim() !== entry || entry.includes(',')) return false;
   if (/^\d{5,}$/.test(entry)) return true;
   const at = entry.lastIndexOf('@');
   if (at === -1 || entry.indexOf('@') !== at) return false;
@@ -121,6 +129,69 @@ export function invalidIpEntry(entries: readonly string[]): string | null {
   return entries.find(entry => !isIpOrCidr(entry)) ?? null;
 }
 
+/**
+ * Whether the gateway takes `entry` in a key's session list (isSessionId): not blank, not padded, no comma. A key
+ * written before it checked can hold one it refuses, which matches no session and fails an update that sends it back.
+ */
+export function isSessionId(entry: string): boolean {
+  return entry.length > 0 && entry.trim() === entry && !entry.includes(',');
+}
+
+/** The first session id of a key's list the gateway would refuse, or null. */
+export function invalidSessionEntry(entries: readonly string[]): string | null {
+  return entries.find(entry => !isSessionId(entry)) ?? null;
+}
+
+/**
+ * How a session id of a key's list is shown: its live session's name, else the id itself, quoted and escaped when the
+ * gateway refuses it, so a blank or padded one is visible and the message naming it matches its row.
+ */
+export function sessionIdLabel(id: string, name?: string): string {
+  return isSessionId(id) ? (name ?? id) : JSON.stringify(id);
+}
+
+/**
+ * An IPv4 entry as its address and prefix length, read as the gateway reads a stored one (parseIpTarget): trimmed, an
+ * IPv4-mapped address in its IPv4 form, a prefix of up to three digits. Null when it is none.
+ */
+function ipv4Network(entry: string): { value: number; bits: number } | null {
+  const [written, bits = '32', extra] = entry.trim().split('/');
+  const ip = written.replace(/^::ffff:(?=\d)/i, '');
+  if (extra !== undefined || !IPV4.test(ip) || !/^\d{1,3}$/.test(bits) || Number(bits) > 32) return null;
+  return { value: ip.split('.').reduce((n, octet) => n * 256 + Number(octet), 0), bits: Number(bits) };
+}
+
+const prefixOf = (value: number, bits: number): number => Math.floor(value / 2 ** (32 - bits));
+const isIpv6Entry = (entry: string): boolean => entry.includes(':') && !ipv4Network(entry);
+
+/**
+ * Whether an entry is named in `targets` or lies inside one of their networks, as the gateway judges a list against a
+ * restricted admin key's own (ipEntriesWithin). IPv6 is not read here: an IPv6 entry beside an IPv6 target counts as
+ * within, and the gateway decides.
+ */
+export function ipFence(targets: readonly string[]): (entry: string) => boolean {
+  const named = new Set(targets);
+  const networks = new Map<number, Set<number>>();
+  for (const net of targets.map(ipv4Network)) {
+    if (!net) continue;
+    const prefixes = networks.get(net.bits) ?? new Set<number>();
+    networks.set(net.bits, prefixes.add(prefixOf(net.value, net.bits)));
+  }
+  const byPrefixLength = [...networks];
+  const ipv6 = targets.some(isIpv6Entry);
+  return entry => {
+    if (named.has(entry)) return true;
+    const net = ipv4Network(entry);
+    if (!net) return ipv6 && isIpv6Entry(entry);
+    return byPrefixLength.some(([bits, prefixes]) => bits <= net.bits && prefixes.has(prefixOf(net.value, bits)));
+  };
+}
+
+/** Whether every entry lies within `targets` (see ipFence). */
+export function ipEntriesWithin(entries: readonly string[], targets: readonly string[]): boolean {
+  return entries.every(ipFence(targets));
+}
+
 export function invalidChatEntry(entries: readonly string[]): string | null {
   return entries.find(entry => !isChatId(entry)) ?? null;
 }
@@ -134,6 +205,7 @@ interface ScopedKey {
   allowedIps?: string[] | null;
   allowedSessions?: string[] | null;
   allowedChats?: string[] | null;
+  deniedPermissions?: ApiKeyCapability[] | null;
   expiresAt?: string | null;
 }
 
@@ -143,6 +215,7 @@ export interface ApiKeyDraft {
   sessions: string[];
   ips: string;
   chats: string;
+  deniedPermissions: ApiKeyCapability[];
   expires: string;
 }
 
@@ -151,15 +224,18 @@ export interface ApiKeyPatch {
   allowedIps?: string[];
   allowedSessions?: string[];
   allowedChats?: string[];
+  deniedPermissions?: ApiKeyCapability[];
   expiresAt?: string | null;
 }
 
 export function apiKeyDraft(key: ScopedKey): ApiKeyDraft {
   return {
     role: key.role,
-    sessions: key.allowedSessions ?? [],
+    // Repeats dropped: the gateway refuses a list with one, which a key written before it checked can hold.
+    sessions: [...new Set(key.allowedSessions ?? [])],
     ips: (key.allowedIps ?? []).join('\n'),
     chats: (key.allowedChats ?? []).join('\n'),
+    deniedPermissions: key.deniedPermissions ?? [],
     expires: toDateTimeLocal(key.expiresAt),
   };
 }
@@ -182,6 +258,11 @@ export function apiKeyPatch(key: ScopedKey, draft: ApiKeyDraft): ApiKeyPatch {
   }
   const ips = parseScopeList(draft.ips);
   if (!sameSessionScope(ips, key.allowedIps ?? [])) patch.allowedIps = ips;
+  // The blocked-capability list is independent of the role: an admin key can carry one too, and an
+  // empty list clears it back to "nothing blocked".
+  if (!sameSessionScope(draft.deniedPermissions, key.deniedPermissions ?? [])) {
+    patch.deniedPermissions = draft.deniedPermissions;
+  }
   // Compared as the form shows it, so an untouched expiry is not re-sent rounded to the minute.
   if (draft.expires !== toDateTimeLocal(key.expiresAt)) {
     patch.expiresAt = draft.expires ? new Date(draft.expires).toISOString() : null;

@@ -30,6 +30,15 @@ export interface ListSessionsQuery {
   name?: string;
 }
 
+/** Options for {@link SessionsResource.start}. */
+export interface StartSessionOptions {
+  /**
+   * Set true to start fresh QR pairing on this node when stored credentials belong to another
+   * node and are unavailable locally.
+   */
+  relink?: boolean;
+}
+
 export class SessionsResource {
   constructor(private readonly client: OpenWAClient) {}
 
@@ -47,9 +56,9 @@ export class SessionsResource {
   }
 
   /**
-   * Update a session's configuration, in any state, without a restart or re-linking the account (all
-   * three fields were fixed at creation before this route existed). `autoRejectCalls` applies
-   * immediately; `maxReconnectAttempts` and `reconnectBaseDelay` apply on the next start.
+   * Update a session's configuration, in any state, without a restart or re-linking the account.
+   * `autoRejectCalls` and `linkPreview` apply immediately; `maxReconnectAttempts` and
+   * `reconnectBaseDelay` apply on the next start.
    */
   updateConfig(id: string, body: UpdateSessionConfigRequest): Promise<SessionConfig> {
     return this.client.request<SessionConfig>({
@@ -89,14 +98,22 @@ export class SessionsResource {
     return this.client.request<SessionResponse>({ method: 'POST', path: '/api/sessions', body });
   }
 
-  /** Delete a session. Requires an OPERATOR-level key. */
+  /**
+   * Delete a session. Requires an OPERATOR-level key. Rejects with HTTP `503`, deleting nothing,
+   * while the node that holds the session's stored credentials cannot be reached; retry later, or
+   * start the session with `relink: true`, then delete it.
+   */
   delete(id: string): Promise<void> {
     return this.client.request<void>({ method: 'DELETE', path: `/api/sessions/${encodeSegment(id)}` });
   }
 
   /** Start a session and initialize the WhatsApp connection. */
-  start(id: string): Promise<SessionResponse> {
-    return this.client.request<SessionResponse>({ method: 'POST', path: `/api/sessions/${encodeSegment(id)}/start` });
+  start(id: string, options?: StartSessionOptions): Promise<SessionResponse> {
+    return this.client.request<SessionResponse>({
+      method: 'POST',
+      path: `/api/sessions/${encodeSegment(id)}/start`,
+      query: options,
+    });
   }
 
   /**

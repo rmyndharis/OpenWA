@@ -58,7 +58,9 @@ export function sessionScopedDtos(sources: readonly string[]): Set<string> {
     for (const chunk of source.split(/\b(?:export\s+)?(?:abstract\s+)?class\s+/).slice(1)) {
       const name = /^(\w+)/.exec(chunk)?.[1];
       if (!name) continue;
-      if (/^[ \t]+(?:@\w+\([^\n]*?\)\s+)*(?:(?:public|readonly)\s+)*sessionIds?[?!]?\s*:/m.test(chunk)) own.add(name);
+      if (/^[ \t]+(?:@\w+\([^()\n]*\)[ \t]+)*(?:(?:public|readonly)[ \t]+)*sessionIds?[?!]?[ \t]*:/m.test(chunk)) {
+        own.add(name);
+      }
       const heritage = /^\w+(?:<[^>]*>)?\s+extends\s+([^{]*)\{/.exec(chunk)?.[1] ?? '';
       parents.set(
         name,

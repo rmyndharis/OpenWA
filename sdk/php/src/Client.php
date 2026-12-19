@@ -85,59 +85,85 @@ class Client
      * } $config
      *
      * @throws OpenWAException If baseUrl or apiKey is missing, the key holds a control or non-ASCII
-     *         character (a surrounding space or newline is trimmed), or a default header name is not an
-     *         HTTP token or its value holds such a character.
+     *         character (a surrounding space or newline is trimmed), a default header name is not an
+     *         HTTP token or its value holds such a character, or timeout is negative or NaN.
      */
     public function __construct(#[\SensitiveParameter] array $config)
     {
-        if (empty($config['baseUrl'])) {
-            throw new OpenWAException('OpenWA Client: baseUrl is required');
-        }
-        // A key read from a secret file usually ends in a newline, which the HTTP layer refuses with an error
-        // that quotes the whole key. Trim it, and refuse a control or non-ASCII character left inside: the
-        // gateway takes any printable ASCII, a space included, and the other clients send it as it is.
-        $apiKey = is_string($config['apiKey'] ?? null) ? trim($config['apiKey']) : ($config['apiKey'] ?? '');
-        if (empty($apiKey)) {
-            throw new OpenWAException('OpenWA Client: apiKey is required');
-        }
-        if (!is_string($apiKey) || preg_match('/\A[\x20-\x7e]+\z/', $apiKey) !== 1) {
-            throw new OpenWAException(
-                'OpenWA Client: apiKey contains a control or non-ASCII character; check for a stray newline'
+        try {
+            $rawBaseUrl = $config['baseUrl'] ?? null;
+            if (!is_string($rawBaseUrl) || trim($rawBaseUrl) === '') {
+                throw new OpenWAException('OpenWA Client: baseUrl is required');
+            }
+            $baseUrl = trim($rawBaseUrl);
+            if (preg_match('/[\x00-\x20\x7f]/', $baseUrl) === 1) {
+                throw new OpenWAException(
+                    'OpenWA Client: baseUrl must be an absolute URL with a host, such as https://gateway.example (the value is not repeated here because it may hold credentials)'
+                );
+            }
+            $parts = parse_url($baseUrl);
+            if (!is_array($parts) || !isset($parts['scheme'], $parts['host']) || $parts['scheme'] === '' || $parts['host'] === '') {
+                throw new OpenWAException(
+                    'OpenWA Client: baseUrl must be an absolute URL with a host, such as https://gateway.example (the value is not repeated here because it may hold credentials)'
+                );
+            }
+            try {
+                new \GuzzleHttp\Psr7\Uri($baseUrl);
+            } catch (\Throwable) {
+                throw new OpenWAException(
+                    'OpenWA Client: baseUrl must be an absolute URL with a host, such as https://gateway.example (the value is not repeated here because it may hold credentials)'
+                );
+            }
+            // A key read from a secret file usually ends in a newline, which the HTTP layer refuses with an error
+            // that quotes the whole key. Trim it, and refuse a control or non-ASCII character left inside: the
+            // gateway takes any printable ASCII, a space included, and the other clients send it as it is.
+            $rawApiKey = $config['apiKey'] ?? null;
+            if (!is_string($rawApiKey) || trim($rawApiKey) === '') {
+                throw new OpenWAException('OpenWA Client: apiKey is required');
+            }
+            $apiKey = trim($rawApiKey);
+            if (preg_match('/\A[\x20-\x7e]+\z/', $apiKey) !== 1) {
+                throw new OpenWAException(
+                    'OpenWA Client: apiKey contains a control or non-ASCII character; check for a stray newline'
+                );
+            }
+
+            if (empty($config['allowInsecureHttp'])) {
+                self::warnIfInsecureHttp($baseUrl);
+            }
+
+            // Before the executor exists: its constructor frame holds the key, which a trace shows in part on
+            // PHP before 8.2, where #[\SensitiveParameter] does nothing.
+            $timeout = HttpExecutor::normalizeTimeout($config['timeout'] ?? 30.0);
+            HttpExecutor::checkDefaultHeaders(is_array($config['defaultHeaders'] ?? null) ? $config['defaultHeaders'] : []);
+
+            $this->http = new HttpExecutor(
+                $baseUrl,
+                $apiKey,
+                $timeout,
+                $config['httpClient'] ?? null,
+                $config['defaultHeaders'] ?? [],
             );
+
+            $this->sessions = new SessionsResource($this->http);
+            $this->messages = new MessagesResource($this->http);
+            $this->search = new SearchResource($this->http);
+            $this->contacts = new ContactsResource($this->http);
+            $this->groups = new GroupsResource($this->http);
+            $this->webhooks = new WebhooksResource($this->http);
+            $this->chats = new ChatsResource($this->http);
+            $this->status = new StatusResource($this->http);
+            $this->health = new HealthResource($this->http);
+            $this->labels = new LabelsResource($this->http);
+            $this->channels = new ChannelsResource($this->http);
+            $this->catalog = new CatalogResource($this->http);
+            $this->templates = new TemplatesResource($this->http);
+            $this->profile = new ProfileResource($this->http);
+            $this->calls = new CallsResource($this->http);
+            $this->media = new MediaResource($this->http);
+        } catch (\Throwable $e) {
+            throw HttpExecutor::withoutTraceArgs($e);
         }
-
-        if (empty($config['allowInsecureHttp'])) {
-            self::warnIfInsecureHttp($config['baseUrl']);
-        }
-
-        // Before the executor exists: its constructor frame holds the key, which a trace shows in part on
-        // PHP before 8.2, where #[\SensitiveParameter] does nothing.
-        HttpExecutor::checkDefaultHeaders(is_array($config['defaultHeaders'] ?? null) ? $config['defaultHeaders'] : []);
-
-        $this->http = new HttpExecutor(
-            $config['baseUrl'],
-            $apiKey,
-            $config['timeout'] ?? 30.0,
-            $config['httpClient'] ?? null,
-            $config['defaultHeaders'] ?? [],
-        );
-
-        $this->sessions = new SessionsResource($this->http);
-        $this->messages = new MessagesResource($this->http);
-        $this->search = new SearchResource($this->http);
-        $this->contacts = new ContactsResource($this->http);
-        $this->groups = new GroupsResource($this->http);
-        $this->webhooks = new WebhooksResource($this->http);
-        $this->chats = new ChatsResource($this->http);
-        $this->status = new StatusResource($this->http);
-        $this->health = new HealthResource($this->http);
-        $this->labels = new LabelsResource($this->http);
-        $this->channels = new ChannelsResource($this->http);
-        $this->catalog = new CatalogResource($this->http);
-        $this->templates = new TemplatesResource($this->http);
-        $this->profile = new ProfileResource($this->http);
-        $this->calls = new CallsResource($this->http);
-        $this->media = new MediaResource($this->http);
     }
 
     /**
@@ -167,19 +193,25 @@ class Client
     /** Validate the configured API key and resolve its role. */
     public function auth(): array
     {
-        return $this->http->request('POST', '/api/auth/validate') ?? [];
+        return $this->http->requestNullableArray('POST', '/api/auth/validate') ?? [];
     }
 
     /**
      * Issue a raw request against the API (advanced use).
      *
-     * @param string              $path   Path beginning with /, e.g. /api/sessions.
-     * @param array<string,mixed> $query  Query parameters (null values skipped).
-     * @param mixed|null          $body   JSON-serializable request body.
+     * @param string              $path           Path beginning with /, e.g. /api/sessions.
+     * @param array<string,mixed> $query          Query parameters (null values skipped).
+     * @param mixed|null          $body           JSON-serializable request body.
+     * @param ?string             $idempotencyKey Optional Idempotency-Key header for keyed sends.
      * @return mixed Decoded JSON, or null for empty/204 responses.
      */
-    public function request(string $method, string $path, array $query = [], mixed $body = null): mixed
-    {
-        return $this->http->request($method, $path, $query, $body, null, true);
+    public function request(
+        string $method,
+        string $path,
+        array $query = [],
+        mixed $body = null,
+        ?string $idempotencyKey = null
+    ): mixed {
+        return $this->http->request($method, $path, $query, $body, $idempotencyKey, true);
     }
 }

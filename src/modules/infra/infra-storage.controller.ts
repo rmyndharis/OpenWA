@@ -17,11 +17,20 @@ import {
   StorageFileCountResponseDto,
   StorageImportResponseDto,
 } from './dto/infra-response.dto';
-import { RequireRole, RequireUnscopedKey } from '../auth/decorators/auth.decorators';
+import {
+  Capability,
+  RequireRole,
+  RequireUnscopedKey,
+  RequireUnrestrictedKey,
+} from '../auth/decorators/auth.decorators';
+import { ApiKeyCapability } from '../auth/api-key-permissions';
 import { ApiKeyRole } from '../auth/entities/api-key.entity';
-import { isPathWithin } from '../../common/utils/path-safety';
+import { ensurePrivateDir } from '../../common/utils/private-dir.util';
+import { resolvePositiveIntEnv } from '../../common/utils/env-int';
+import { MAX_TIMER_MS } from '../../common/services/shutdown-budget';
 import { StorageService } from '../../common/storage/storage.service';
 import { StorageWalkRefusedError } from '../../common/storage/storage-local-files';
+import { sweepStaleImportTempDirs } from '../../common/storage/storage-transfer';
 import { createLogger } from '../../common/services/logger.service';
 import { AuditService } from '../audit/audit.service';
 import { AuditAction } from '../audit/entities/audit-log.entity';
@@ -41,13 +50,12 @@ const WALK_REFUSED_DESCRIPTION =
 
 @ApiTags('infrastructure')
 @Controller('infra')
-// Every route here is deployment-global (data export/import, infra config, service orchestration),
-// so the guard's route-param session fence can never bite. Reject session-scoped keys outright at
-// class level, which also covers routes added later. @Public routes are unaffected: the guard
-// returns before it reads this metadata.
-@RequireUnscopedKey()
+// Every route here is deployment-global. Read-only inventory rejects session-scoped keys; storage
+// export/import use the stronger unrestricted-key fence because they move all stored media.
 export class InfraStorageController implements OnApplicationBootstrap {
   private readonly logger = createLogger('InfraStorageController');
+  private exportInFlight = false;
+  private importInFlight = false;
 
   constructor(
     private readonly storageService: StorageService,
@@ -76,6 +84,7 @@ export class InfraStorageController implements OnApplicationBootstrap {
    */
   async onApplicationBootstrap(): Promise<void> {
     await this.sweepStaleExportArchives();
+    await sweepStaleImportTempDirs(undefined, undefined, this.logger);
   }
 
   /**
@@ -83,8 +92,7 @@ export class InfraStorageController implements OnApplicationBootstrap {
    * failures are logged, never thrown: a leftover archive must not block boot.
    */
   async sweepStaleExportArchives(exportDir = path.join(process.cwd(), 'data', 'exports')): Promise<void> {
-    const maxAgeRaw = Number.parseInt(process.env.STORAGE_EXPORT_SWEEP_MAX_AGE_MS ?? '', 10);
-    const maxAgeMs = Number.isInteger(maxAgeRaw) && maxAgeRaw > 0 ? maxAgeRaw : 24 * 60 * 60 * 1000; // default 24h
+    const maxAgeMs = resolvePositiveIntEnv(process.env.STORAGE_EXPORT_SWEEP_MAX_AGE_MS, 24 * 60 * 60 * 1000); // default 24h
 
     let entries: fs.Dirent[];
     try {
@@ -99,6 +107,11 @@ export class InfraStorageController implements OnApplicationBootstrap {
       }
       return;
     }
+
+    // An archive an earlier version wrote sits in a directory it left 0755, and the migration flow keeps it across
+    // this restart: close the directory, as the media root is at every boot. Only once it was read, so a
+    // deployment that never exported gets no directory made.
+    ensurePrivateDir(exportDir);
 
     const now = Date.now();
     for (const entry of entries) {
@@ -143,8 +156,10 @@ export class InfraStorageController implements OnApplicationBootstrap {
     );
   }
 
+  @Capability(ApiKeyCapability.INFRA_READ)
   @Get('storage/files/count')
   @RequireRole(ApiKeyRole.ADMIN)
+  @RequireUnscopedKey()
   @ApiOperation({ summary: 'Get file count in current storage' })
   @ApiResponse({ status: 200, description: 'File count and size', type: StorageFileCountResponseDto })
   @ApiResponse({ status: 409, description: WALK_REFUSED_DESCRIPTION })
@@ -167,6 +182,8 @@ export class InfraStorageController implements OnApplicationBootstrap {
     };
   }
 
+  @Capability(ApiKeyCapability.INFRA_WRITE)
+  @RequireUnrestrictedKey()
   @Get('storage/export')
   @RequireRole(ApiKeyRole.ADMIN)
   @ApiOperation({ summary: 'Export all storage files as tar.gz' })
@@ -178,9 +195,31 @@ export class InfraStorageController implements OnApplicationBootstrap {
       'POST /api/infra/storage/import.',
     type: StorageExportResponseDto,
   })
-  @ApiResponse({ status: 409, description: WALK_REFUSED_DESCRIPTION })
+  @ApiResponse({
+    status: 409,
+    description: `${WALK_REFUSED_DESCRIPTION} Also returned when another storage export or import is already in progress.`,
+  })
   @ApiResponse({ status: 503, description: S3_UNAVAILABLE_DESCRIPTION })
   async exportStorage(): Promise<{ message: string; download: string }> {
+    if (this.exportInFlight) {
+      throw new ConflictException(
+        'A storage export is already in progress; wait for it to finish before starting another.',
+      );
+    }
+    if (this.importInFlight) {
+      throw new ConflictException(
+        'A storage import is already in progress; wait for it to finish before starting an export.',
+      );
+    }
+    this.exportInFlight = true;
+    try {
+      return await this.runExportStorage();
+    } finally {
+      this.exportInFlight = false;
+    }
+  }
+
+  private async runExportStorage(): Promise<{ message: string; download: string }> {
     await this.assertStorageBackendReady();
     // Note: In production, this would return a StreamableFile
     // For simplicity, we'll save to a temp file and return the path
@@ -190,9 +229,13 @@ export class InfraStorageController implements OnApplicationBootstrap {
     // unbounded-accumulation leak is addressed by the TTL sweep below + a collision-proof filename
     // (a per-call UUID), not by relocating off the volume.
     const exportDir = path.join(process.cwd(), 'data', 'exports');
+    // The archive is a copy of every stored file, so it is as private as the store: an owner-only directory and
+    // file. mkdir's mode applies only to a directory it creates, so one an earlier version left 0755 is tightened
+    // too (best effort: a directory this process does not own keeps its mode).
     if (!fs.existsSync(exportDir)) {
-      fs.mkdirSync(exportDir, { recursive: true });
+      fs.mkdirSync(exportDir, { recursive: true, mode: 0o700 });
     }
+    ensurePrivateDir(exportDir);
     const exportPath = path.join(exportDir, `storage-export-${Date.now()}-${randomUUID()}.tar.gz`);
 
     // Created only once the destination can be prepared: the archive starts reading files at once, and one
@@ -202,7 +245,7 @@ export class InfraStorageController implements OnApplicationBootstrap {
       .catch((error: unknown) => InfraStorageController.refusalAsConflict(error));
     let writeStream: fs.WriteStream | undefined;
     try {
-      const sink = (writeStream = fs.createWriteStream(exportPath));
+      const sink = (writeStream = fs.createWriteStream(exportPath, { mode: 0o600 }));
       await new Promise<void>((resolve, reject) => {
         sink.on('finish', resolve);
         // The archive is filled while it is written: destroying the source stops the export from
@@ -235,8 +278,7 @@ export class InfraStorageController implements OnApplicationBootstrap {
     }
 
     // Sweep the throwaway archive so repeated exports don't accumulate on the data volume.
-    const ttlRaw = Number.parseInt(process.env.STORAGE_EXPORT_TTL_MS ?? '', 10);
-    const ttlMs = Number.isInteger(ttlRaw) && ttlRaw > 0 ? ttlRaw : 60 * 60 * 1000; // default 1h
+    const ttlMs = resolvePositiveIntEnv(process.env.STORAGE_EXPORT_TTL_MS, 60 * 60 * 1000, MAX_TIMER_MS); // default 1h
     setTimeout(() => {
       fs.promises.unlink(exportPath).catch(() => undefined);
     }, ttlMs).unref();
@@ -255,6 +297,8 @@ export class InfraStorageController implements OnApplicationBootstrap {
     };
   }
 
+  @Capability(ApiKeyCapability.INFRA_WRITE)
+  @RequireUnrestrictedKey()
   @Post('storage/import')
   @HttpCode(HttpStatus.OK)
   @RequireRole(ApiKeyRole.ADMIN)
@@ -270,9 +314,34 @@ export class InfraStorageController implements OnApplicationBootstrap {
       '`filePath` is outside the data directory or does not exist, or the archive could not be read or ' +
       'broke a resource cap. Entries written before an abort are kept.',
   })
+  @ApiResponse({
+    status: 409,
+    description: 'Another storage import or export is already in progress.',
+  })
   @ApiResponse({ status: 503, description: S3_UNAVAILABLE_DESCRIPTION })
   async importStorage(
     @Body() body: ImportStorageDto,
+  ): Promise<{ imported: boolean; count: number; failed: number; storageType: string }> {
+    if (this.importInFlight) {
+      throw new ConflictException(
+        'A storage import is already in progress; wait for it to finish before starting another.',
+      );
+    }
+    if (this.exportInFlight) {
+      throw new ConflictException(
+        'A storage export is already in progress; wait for it to finish before starting an import.',
+      );
+    }
+    this.importInFlight = true;
+    try {
+      return await this.runImportStorage(body);
+    } finally {
+      this.importInFlight = false;
+    }
+  }
+
+  private async runImportStorage(
+    body: ImportStorageDto,
   ): Promise<{ imported: boolean; count: number; failed: number; storageType: string }> {
     await this.assertStorageBackendReady();
     const { filePath } = body;
@@ -281,9 +350,9 @@ export class InfraStorageController implements OnApplicationBootstrap {
     // directory so it cannot point at arbitrary files on the host. Resolve once against the
     // same cwd-relative base used by exportStorage, then use that exact path for both the guard
     // and the file sink.
-    const dataDir = path.join(process.cwd(), 'data');
+    const dataDir = path.resolve(process.cwd(), 'data');
     const resolved = path.resolve(process.cwd(), filePath || '');
-    if (!filePath || !isPathWithin(dataDir, resolved)) {
+    if (!filePath || !resolved.startsWith(dataDir + path.sep)) {
       throw new BadRequestException('filePath must reference a file inside the data directory');
     }
 
@@ -291,7 +360,23 @@ export class InfraStorageController implements OnApplicationBootstrap {
       throw new BadRequestException(`File not found: ${filePath}`);
     }
 
-    const readStream = fs.createReadStream(resolved);
+    let realDataDir: string;
+    let realTarget: string;
+    try {
+      realDataDir = fs.realpathSync(dataDir);
+      realTarget = fs.realpathSync(resolved);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        throw new BadRequestException('Import file not found');
+      }
+      throw error;
+    }
+
+    if (!realTarget.startsWith(realDataDir + path.sep)) {
+      throw new BadRequestException('filePath must reference a file inside the data directory');
+    }
+
+    const readStream = fs.createReadStream(realTarget);
     // importFromStream rejects on archive/gzip/read failures (its streams carry error listeners, so a
     // bad file fails the request instead of crashing the process on an unhandled 'error' event). The
     // failures that reach here are almost always a problem with the caller-supplied file (not a gzip,
@@ -302,6 +387,7 @@ export class InfraStorageController implements OnApplicationBootstrap {
     try {
       ({ imported: count, failed } = await this.storageService.importFromStream(readStream));
     } catch (error) {
+      readStream.destroy();
       const message = error instanceof Error ? error.message : String(error);
       // An abort keeps the entries written before it (there is no rollback), so it is audited too,
       // with the partial counts when the import attaches them to its rejection, so the row says how much changed.

@@ -46,8 +46,8 @@ describe('buildThrottlerRedisOptions', () => {
 
   it('fails fast instead of queueing or replaying commands across an outage', () => {
     const options = buildThrottlerRedisOptions();
-    // Commands issued while disconnected reject immediately so the storage's fail-open path
-    // engages per request — no offline-queue stall, no post-recovery replay of queued evals.
+    // Commands issued while disconnected reject immediately so the storage's local fallback path
+    // engages per request, with no offline-queue stall and no post-recovery replay of queued evals.
     expect(options.enableOfflineQueue).toBe(false);
     // An eval in flight when the socket dies is never resent: the INCR is not idempotent, so a
     // resend could double-count or land in a fresh window.
@@ -56,7 +56,7 @@ describe('buildThrottlerRedisOptions', () => {
     expect(options.commandTimeout).toBe(THROTTLER_REDIS_COMMAND_TIMEOUT_MS);
     // A peer that stays connected but stops answering never errors its socket, so the commandTimeout
     // above alone costs every guarded request one full timeout per throttler tier. The socket timeout
-    // destroys that socket so the offline-queue-off rejection makes the following requests fail open at once,
+    // destroys that socket so the offline-queue-off rejection makes the following requests fall back locally at once,
     // and it has to fire before the first command's own deadline or the next tier is written first.
     expect(options.socketTimeout).toBe(THROTTLER_REDIS_SOCKET_TIMEOUT_MS);
     expect(THROTTLER_REDIS_SOCKET_TIMEOUT_MS).toBeLessThan(THROTTLER_REDIS_COMMAND_TIMEOUT_MS);

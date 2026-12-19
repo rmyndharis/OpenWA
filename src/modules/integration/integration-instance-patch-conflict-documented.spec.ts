@@ -24,12 +24,18 @@ describe('PATCH /integration/plugins/:pluginId/instances/:instanceId documents i
       }),
       update,
     } as unknown as PluginInstanceService;
-    const loader = { getPlugin: jest.fn().mockReturnValue(undefined) } as unknown as PluginLoaderService;
+    const loader = {
+      getPlugin: jest.fn().mockReturnValue(undefined),
+      getRegistryEntry: jest.fn().mockReturnValue(undefined),
+    } as unknown as PluginLoaderService;
     const controller = new IntegrationInstanceController(
       instances,
       loader,
       { logInfo: jest.fn() } as unknown as AuditService,
-      { applyScopeBinding: jest.fn() } as unknown as ScopeBindingService,
+      {
+        applyScopeBinding: jest.fn(),
+        runChange: (_pluginId: string, change: () => Promise<unknown>) => change(),
+      } as unknown as ScopeBindingService,
     );
 
     await expect(

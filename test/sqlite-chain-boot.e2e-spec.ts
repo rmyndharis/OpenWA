@@ -19,10 +19,16 @@ process.env.MAIN_DATABASE_SYNCHRONIZE = 'false';
 import { existsSync, readFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-const dataDb = join(tmpdir(), `openwa-chain-${process.pid}.sqlite`);
-const mainDb = join(tmpdir(), `openwa-chain-main-${process.pid}.sqlite`);
-const keyFile = join(tmpdir(), `openwa-chain-key-${process.pid}`);
-for (const f of [dataDb, mainDb, keyFile]) rmSync(f, { force: true });
+const chainRunId = `${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+const dataDb = join(tmpdir(), `openwa-e2e-chain-${chainRunId}.sqlite`);
+const mainDb = join(tmpdir(), `openwa-e2e-chain-main-${chainRunId}.sqlite`);
+const keyFile = join(tmpdir(), `openwa-e2e-chain-key-${chainRunId}`);
+const cleanupChainFiles = (): void => {
+  for (const f of [dataDb, `${dataDb}-wal`, `${dataDb}-shm`, mainDb, `${mainDb}-wal`, `${mainDb}-shm`, keyFile]) {
+    rmSync(f, { force: true });
+  }
+};
+cleanupChainFiles();
 process.env.DATABASE_NAME = dataDb;
 process.env.MAIN_DATABASE_NAME = mainDb;
 process.env.BOOTSTRAP_KEY_FILE = keyFile;
@@ -46,9 +52,9 @@ describe('production SQLite schema path: full migration chain from scratch (e2e)
 
   afterAll(async () => {
     try {
-      await app.close();
+      await app?.close();
     } finally {
-      for (const f of [dataDb, mainDb, keyFile]) rmSync(f, { force: true });
+      cleanupChainFiles();
     }
   });
 

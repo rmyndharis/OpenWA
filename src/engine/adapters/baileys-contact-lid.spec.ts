@@ -57,7 +57,7 @@ describe('BaileysContacts.getContactLid', () => {
     expect(query.users.map(user => user.id)).toEqual([`${PHONE}@s.whatsapp.net`]);
   });
 
-  it.each(['+60 123-456-789', `${PHONE}@c.us`, `${PHONE}@s.whatsapp.net`, `  ${PHONE}  `])(
+  it.each(['+60 123-456-789', `${PHONE}@c.us`, `${PHONE}@s.whatsapp.net`, `  ${PHONE}  `, `${PHONE}.0@c.us`])(
     'asks about the phone number whatever spelling %j was typed in',
     async typed => {
       const execute = jest.fn().mockResolvedValue({ list: [{ id: `${PHONE}@s.whatsapp.net`, lid: LID }] });
@@ -66,6 +66,18 @@ describe('BaileysContacts.getContactLid', () => {
 
       const [query] = execute.mock.calls[0] as [FakeUSyncQuery];
       expect(query.users.map(user => user.id)).toEqual([`${PHONE}@s.whatsapp.net`]);
+    },
+  );
+
+  // WhatsApp leaves the query for a number written with a leading 0 unanswered, which held the request until its
+  // deadline and then answered 503.
+  it.each(['08123456789', '08123456789@s.whatsapp.net', '1234'])(
+    'answers null without a query when %j can be no phone number',
+    async typed => {
+      const execute = jest.fn();
+
+      await expect(setup(execute).contacts.getContactLid(typed)).resolves.toBeNull();
+      expect(execute).not.toHaveBeenCalled();
     },
   );
 
@@ -140,6 +152,14 @@ describe('BaileysContacts.getContactLid', () => {
     const execute = jest.fn();
 
     await expect(setup(execute).contacts.getContactLid(typed)).resolves.toBeNull();
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  // The digits of the whole user part are another number, which some stranger may hold.
+  it('answers null without asking WhatsApp for a phone id naming an agent other than .0', async () => {
+    const execute = jest.fn().mockResolvedValue({ list: [{ id: `${PHONE}1@s.whatsapp.net`, lid: LID }] });
+
+    await expect(setup(execute).contacts.getContactLid(`${PHONE}.1@c.us`)).resolves.toBeNull();
     expect(execute).not.toHaveBeenCalled();
   });
 

@@ -1,4 +1,5 @@
 import * as path from 'path';
+import { containsNul } from '../../common/validation/no-nul-character';
 import { PluginManifest, PluginType } from './plugin.interfaces';
 import { compareSemver } from '../../modules/plugins/catalog';
 
@@ -16,6 +17,9 @@ export const RESERVED_PLUGIN_IDS = new Set(['whatsapp-web.js', 'baileys', 'auto-
 
 /** Only extensions are user-installable / directory-loadable; engines (and other tiers) are built-in by design. */
 export const INSTALLABLE_TYPES = new Set<string>([PluginType.EXTENSION]);
+
+/** Maximum manifest id length, matching the varchar(120) pluginId column in plugin_registry and plugin_kv. */
+export const MAX_PLUGIN_ID_LENGTH = 120;
 
 const SAFE_ID = /^[a-z0-9][a-z0-9._-]*$/i;
 const REQUIRED_FIELDS = ['id', 'name', 'version', 'type', 'main'] as const;
@@ -47,6 +51,9 @@ export function validatePluginManifest(
   if (typeof manifest !== 'object' || manifest === null || Array.isArray(manifest)) {
     throw new Error('manifest.json must be a JSON object');
   }
+  if (containsNul(manifest)) {
+    throw new Error('manifest.json must not contain NUL characters');
+  }
   const m = manifest as PluginManifest;
   for (const field of REQUIRED_FIELDS) {
     // Require a non-empty STRING: a non-string value (e.g. `main: 123`) is truthy and would pass a
@@ -57,6 +64,9 @@ export function validatePluginManifest(
   }
   if (!SAFE_ID.test(m.id) || m.id.includes('..')) {
     throw new Error(`Invalid plugin id: "${m.id}"`);
+  }
+  if (m.id.length > MAX_PLUGIN_ID_LENGTH) {
+    throw new Error(`Invalid plugin id: "${m.id}" exceeds maximum length of ${MAX_PLUGIN_ID_LENGTH} characters`);
   }
   // SAFE_ID accepts mixed case, so the reservation check is case-insensitive — else `Auto-Reply`
   // loads as a distinct plugin that shadows the reserved `auto-reply`.

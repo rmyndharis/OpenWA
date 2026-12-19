@@ -21,7 +21,7 @@ const makeUninstaller = (
   config: ConfigService,
   storage: PluginStorageService,
   pluginsDir: string,
-  releaseTakeovers?: (pluginId: string) => Promise<void>,
+  deleteMappings?: (pluginId: string) => Promise<void>,
 ) => {
   const plugins = new Map<string, PluginInstance>();
   const uninstaller = new PluginUninstaller(
@@ -35,7 +35,7 @@ const makeUninstaller = (
       return Promise.resolve();
     },
     null,
-    releaseTakeovers,
+    deleteMappings,
   );
   return { uninstaller, plugins };
 };
@@ -171,28 +171,28 @@ describe('PluginUninstaller — uninstall', () => {
   });
 
   // A takeover the plugin held would keep every other plugin silent on that chat for good.
-  it('hands the takeovers of the plugin back once it no longer runs, before it removes anything', async () => {
+  it('deletes the conversation mappings of the plugin once it no longer runs, before it removes anything', async () => {
     const dir = writeUserPlugin('relay');
     seedEntry(storage, 'relay');
     const config = { get: (k: string) => (k === 'plugins.dir' ? pluginsDir : tmpDir) } as unknown as ConfigService;
     const seen: Array<{ onDisk: boolean; running: boolean }> = [];
-    const withRelease: ReturnType<typeof makeUninstaller> = makeUninstaller(config, storage, pluginsDir, () => {
+    const withDelete: ReturnType<typeof makeUninstaller> = makeUninstaller(config, storage, pluginsDir, () => {
       seen.push({
         onDisk: fs.existsSync(dir) && storage.getPluginEntry('relay') !== undefined,
-        running: withRelease.plugins.has('relay'),
+        running: withDelete.plugins.has('relay'),
       });
       return Promise.resolve();
     });
-    withRelease.plugins.set('relay', loadedUserPlugin('relay', dir));
+    withDelete.plugins.set('relay', loadedUserPlugin('relay', dir));
 
-    await withRelease.uninstaller.uninstallPlugin('relay');
+    await withDelete.uninstaller.uninstallPlugin('relay');
 
-    // Still running at the release would let it take a chat over again before its worker ends.
+    // Still running at the delete would let it write a mapping again before its worker ends.
     expect(seen).toEqual([{ onDisk: true, running: false }]);
     expect(fs.existsSync(dir)).toBe(false);
   });
 
-  it('keeps the plugin installed when its takeovers cannot be handed back, so the call can be repeated', async () => {
+  it('keeps the plugin installed when its conversation mappings cannot be deleted, so the call can be repeated', async () => {
     const dir = writeUserPlugin('relay');
     seedEntry(storage, 'relay');
     const config = { get: (k: string) => (k === 'plugins.dir' ? pluginsDir : tmpDir) } as unknown as ConfigService;
@@ -209,7 +209,7 @@ describe('PluginUninstaller — uninstall', () => {
     expect(storage.getPluginEntry('relay')).toBeDefined();
     expect(flaky.plugins.has('relay')).toBe(false);
 
-    // The repeat finds no runtime, retries the release and removes the plugin.
+    // The repeat finds no runtime, retries the delete and removes the plugin.
     storeUp = true;
     await flaky.uninstaller.uninstallPlugin('relay');
     expect(fs.existsSync(dir)).toBe(false);

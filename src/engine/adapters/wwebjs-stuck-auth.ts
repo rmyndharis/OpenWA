@@ -1,9 +1,10 @@
 import * as fs from 'fs';
+import * as path from 'path';
 import { type Client } from 'whatsapp-web.js';
 import { type EngineEventCallbacks, EngineStatus } from '../interfaces/whatsapp-engine.interface';
 import { type createLogger } from '../../common/services/logger.service';
 import { type WhatsAppWebJsConfig } from './whatsapp-web-js.adapter';
-import { wwjsAuthDir } from '../auth-dir-paths';
+import { OPENWA_WWEBJS_PAIRED_MARKER, OPENWA_WWEBJS_UNPAIRED_MARKER, wwjsAuthDir } from '../auth-dir-paths';
 
 /**
  * Stuck-auth detection and recovery extracted from WhatsAppWebJsAdapter: what to do when a session
@@ -18,7 +19,11 @@ export interface WwebjsStuckAuthHost {
   getClient(): Client | null;
   setClient(client: Client | null): void;
   setStatus(status: EngineStatus): void;
-  /** Live callbacks bag — read per event, since initialize() installs it after delegates are built. */
+  isTearingDown(): boolean;
+  isDisconnectReported(): boolean;
+  markCredentialTeardownStarted(): void;
+  clearTimersAndTransientState(): void;
+  /** Live callbacks bag: read per event, since initialize() installs it after delegates are built. */
   getCallbacks(): EngineEventCallbacks;
 }
 
@@ -44,6 +49,9 @@ export class WwebjsStuckAuth {
    * back to its own instance-local boolean so standalone behavior stays one-shot.
    */
   async recoverFromStuckAuth(): Promise<void> {
+    if (this.host.isTearingDown()) {
+      return;
+    }
     // The one-shot budget is decided SYNCHRONOUSLY before any destructive I/O. The session-owned
     // callback is authoritative when present; the instance-local boolean is the standalone fallback.
     // Fail-closed: a callback that throws (or already-spent budget) makes this terminal WITHOUT
@@ -71,6 +79,13 @@ export class WwebjsStuckAuth {
     }
 
     const client = this.host.getClient();
+    this.host.clearTimersAndTransientState();
+    this.host.markCredentialTeardownStarted();
+    try {
+      (client as { removeAllListeners?: () => void } | null)?.removeAllListeners?.();
+    } catch {
+      // Best-effort listener detach before terminating Chromium.
+    }
     this.host.setClient(null);
     // Kill the wedged Chromium before removing its profile: a live browser keeps writing into the
     // directory being removed, which can exhaust the rm retries and leave half a profile behind.
@@ -90,9 +105,13 @@ export class WwebjsStuckAuth {
     const removal = this.clearLocalAuth();
     this.host.getCallbacks().onCredentialTeardownStarted?.(removal);
     await removal;
+    if (this.host.isTearingDown() || this.host.isDisconnectReported()) {
+      if (typeof client?.destroy === 'function') void client.destroy().catch(() => undefined);
+      return;
+    }
     this.host.setStatus(EngineStatus.DISCONNECTED);
     // onDisconnected drives the lifecycle's reconnect, which re-creates the engine with no saved auth
-    // → a fresh QR. (A no-op once the engine is superseded/torn down.)
+    // -> a fresh QR. (A no-op once the engine is superseded/torn down.)
     this.host.getCallbacks().onDisconnected?.('Saved session could not be restored; cleared for re-pairing');
     if (typeof client?.destroy === 'function') void client.destroy().catch(() => undefined);
   }
@@ -117,12 +136,22 @@ export class WwebjsStuckAuth {
           { sessionId: this.host.config.sessionId, dir, action: 'auth_cleared' },
         );
       })
-      .catch((error: unknown) => {
+      .catch(async (error: unknown) => {
         this.host.logger.warn(`Could not clear stale auth at ${dir}`, {
           sessionId: this.host.config.sessionId,
           dir,
           error: String(error),
         });
+        try {
+          if ((await fs.promises.stat(dir)).isDirectory()) {
+            await fs.promises
+              .writeFile(path.join(dir, OPENWA_WWEBJS_UNPAIRED_MARKER), '', { mode: 0o600 })
+              .catch(() => undefined);
+            await fs.promises.unlink(path.join(dir, OPENWA_WWEBJS_PAIRED_MARKER)).catch(() => undefined);
+          }
+        } catch {
+          // Best-effort: directory was already removed or cannot be inspected.
+        }
       });
   }
 }

@@ -55,7 +55,7 @@ describe('Baileys message acks by direction', () => {
 
   it('does not report the account reading a message it received as an ack of that message', () => {
     const onAck = jest.fn();
-    // The shape rc14 emits for a read-self receipt: the contact's chat, fromMe false, status READ.
+    // The shape 7.1.1 emits for a read-self receipt: the contact's chat, fromMe false, status READ.
     build(onAck).handleMessagesUpdate([
       {
         key: { remoteJid: '628111@s.whatsapp.net', id: 'IN1', fromMe: false, participant: undefined } as never,

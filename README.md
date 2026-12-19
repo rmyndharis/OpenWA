@@ -10,6 +10,7 @@
 <p align="center">
   <a href="#-features">Features</a> •
   <a href="#-quick-start">Quick Start</a> •
+  <a href="#-storage">Storage</a> •
   <a href="#-documentation">Docs</a> •
   <a href="#-api-examples">API</a> •
   <a href="#-contributing">Contributing</a>
@@ -23,8 +24,18 @@
   <img src="https://img.shields.io/github/package-json/dependency-version/rmyndharis/OpenWA/@nestjs/core?label=NestJS&color=red" alt="NestJS"/>
   <img src="https://img.shields.io/badge/docker-ready-blue.svg" alt="Docker"/>
   <img src="https://img.shields.io/github/package-json/dependency-version/rmyndharis/OpenWA/dev/typescript?label=TypeScript&color=3178C6" alt="TypeScript"/>
-  <a href="https://buymeacoffee.com/rmyndharis"><img src="https://img.shields.io/badge/Buy_Me_a_Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black" alt="Buy Me a Coffee"/></a>
+  <a href="https://github.com/sponsors/rmyndharis"><img src="https://img.shields.io/badge/sponsor-GitHub-EA4AAA?logo=githubsponsors&logoColor=white" alt="Sponsor on GitHub"/></a>
 </p>
+
+<p align="center">
+  <a href="https://affiliates.wati.io/openwa"><img src="docs/sponsors/wati-banner.png" alt="Sponsored by Wati. Want to send WhatsApp without unofficial-client risks? Use Wati's Official WhatsApp API."/></a>
+</p>
+
+<p align="center">Sponsored by Wati, an official WhatsApp API option</p>
+
+<p align="center">Want to send WhatsApp stably, without unofficial-client risks? Use Wati's official WhatsApp API: a managed cloud API with no self-hosting required, where you can start chats with customers who've opted in, using approved message templates. REST API, webhooks and an MCP server for MCP-compatible AI agents are built in.</p>
+
+<p align="center"><a href="https://affiliates.wati.io/openwa">Start for free →</a> · No credit card required</p>
 
 ---
 
@@ -34,18 +45,18 @@
 
 Built on a **pluggable architecture**, OpenWA lets you select database engines (SQLite/PostgreSQL), media storage backends (Local/S3), and an optional Redis (queue, rate limits, WebSocket fan-out) through configuration rather than application-code changes. The storage backend is the live store for status media and, when chat-media archiving is enabled, archived chat media; other message media is returned inline to API and webhook consumers. Of the media, `scripts/backup.sh` archives only the local media directory, so an S3 bucket needs a backup of its own.
 
-|                               |                                                                                                                                          |
-| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| 🔓 **100% Open Source**       | No licensing fees, no feature locks, full source code access                                                                             |
-| 🏗️ **Pluggable Architecture** | Swap adapters for database and storage via config                                                                                        |
-| 🖥️ **Full Dashboard**         | Modern React UI for session, webhook, and API key management                                                                             |
-| 🔹 **Multi-Session Ready**    | Run multiple WhatsApp sessions concurrently on one instance                                                                              |
-| 🐳 **Docker Native**          | Production-ready with zero configuration                                                                                                 |
-| 🧩 **Official Plugins**       | Chatwoot, Typebot & more as sandboxed plugins on the Integration Fabric — [OpenWA-plugins](https://github.com/rmyndharis/OpenWA-plugins) |
-| 🔗 **n8n Integration**        | Community nodes for workflow automation                                                                                                  |
-| 🧩 **Community Adapters**     | Third-party integrations (e.g. ioBroker) — see [docs](./docs/23-community-integrations.md)                                               |
-| 🔐 **Session-scoped keys**    | Operator and viewer (reader) tokens can be limited to chosen sessions — or all sessions if none are selected                             |
-| 🔒 **Chat-scoped keys**       | Those same tokens can also be limited to chosen chats — a few groups and contacts — so an agent on a shared account sees only its own    |
+|                               |                                                                                                                                                                                                                                                                                                                                             |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 🔓 **100% Open Source**       | No licensing fees, no feature locks, full source code access                                                                                                                                                                                                                                                                                |
+| 🏗️ **Pluggable Architecture** | Swap adapters for database and storage via config                                                                                                                                                                                                                                                                                           |
+| 🖥️ **Full Dashboard**         | Modern React UI for session, webhook, and API key management                                                                                                                                                                                                                                                                                |
+| 🔹 **Multi-Session Ready**    | Run multiple WhatsApp sessions concurrently on one instance                                                                                                                                                                                                                                                                                 |
+| 🐳 **Docker Native**          | Production-ready with zero configuration                                                                                                                                                                                                                                                                                                    |
+| 🧩 **Official Plugins**       | Chatwoot, Typebot & more on the Integration Fabric (isolated in Worker Threads with a scoped capability bridge and argument/quota caps; trusted-code model, not OS/VM isolation; see [Plugin Sandboxing](./docs/30-plugin-sandboxing.md) and [SECURITY.md](./SECURITY.md)) - [OpenWA-plugins](https://github.com/rmyndharis/OpenWA-plugins) |
+| 🔗 **n8n Integration**        | Community nodes for workflow automation                                                                                                                                                                                                                                                                                                     |
+| 🧩 **Community Adapters**     | Third-party integrations (e.g. ioBroker) — see [docs](./docs/23-community-integrations.md)                                                                                                                                                                                                                                                  |
+| 🔐 **Session-scoped keys**    | Operator and viewer (reader) tokens can be limited to chosen sessions — or all sessions if none are selected                                                                                                                                                                                                                                |
+| 🔒 **Chat-scoped keys**       | Those same tokens can also be limited to chosen chats — a few groups and contacts — so an agent on a shared account sees only its own                                                                                                                                                                                                       |
 
 ### Session-scoped operator & viewer tokens
 
@@ -68,7 +79,7 @@ This lets you point an **AI agent or third-party integration at a shared account
 
 Identity is matched through the lid mapping table: a contact allowlisted by phone number also matches the same person's `@lid` privacy id once the table maps the two, and an unmapped `@lid` is refused rather than guessed. A lid's digits are never mistaken for a phone number, so `555000111@lid` does not admit `555000111@c.us`. When a session reports a privacy id new to the gateway for a number the table already maps to another reported id, as when the number passes to someone else, the gateway logs a warning and writes a `phone_second_lid_reported` audit row under that session, so the keys that name either can be reviewed. An id the gateway no longer holds in its mapping cache (`LID_MAPPING_CACHE_MAX`) counts as new, so on a larger table a known pair can be reported again.
 
-The default covers REST routes only. Surfaces that authenticate outside the REST guard do not inherit it, so each one that can return chat data applies the fence with its own check: the `/events` WebSocket delivers only events inside the key's chats, the MCP mount authorizes each tool call against them, and the Bull Board queue dashboard refuses the key. Five list routes are usable, each filtered to the key's chats before paging: `GET /sessions/{sessionId}/chats`, `GET /sessions/{sessionId}/groups` (id, name and community parent id only), `GET /sessions/{sessionId}/contacts`, `GET /sessions/{sessionId}/labels/{labelId}/chats` and `GET /api/search` (the built-in provider; a search plugin answers `403`).
+The default covers REST routes only. Surfaces that authenticate outside the REST guard do not inherit it, so each one that can return chat data applies the fence with its own check: the `/events` WebSocket delivers only events inside the key's chats, the MCP mount authorizes each tool call against them, and the Bull Board queue dashboard refuses the key. Five list routes are usable, each filtered to the key's chats before paging: `GET /sessions/{sessionId}/chats`, `GET /sessions/{sessionId}/groups` (id, name and community parent id only), `GET /sessions/{sessionId}/contacts`, `GET /sessions/{sessionId}/labels/{labelId}/chats` and `GET /api/search` (the built-in provider; under `SEARCH_PROVIDER=auto`, chat-restricted queries fall back to the built-in provider when a search plugin is active, and a search plugin answers `403` when no built-in fallback is available).
 
 The API also accepts `allowedChats` on an admin key, but no admin-only route is open to a chat-scoped key, and the last usable admin key cannot be scoped this way.
 
@@ -101,7 +112,7 @@ These are practical guardrails, not guarantees — but they materially reduce th
 2. **Don't cold-blast strangers.** Sending the first-ever message to a large batch of numbers that have never messaged you is the single most reliable way to get restricted — on either engine.
 3. **Pace sends per session.** Set `SEND_PACING_ENABLED=true` (off by default) for a per-session daily cap: an allowance that grows with the session's age (`SEND_PACING_WARMUP_SCHEDULE`), a separate cap on new conversations (`SEND_PACING_COLD_DAILY_CAP`) and a consecutive-failure breaker; [R002 in the risk guide](docs/16-risk-management.md#r002-user-account-banned) lists what it counts. No per-minute cap is enforced, so spacing within a day is up to the caller: bulk sends wait `delayBetweenMessages` between messages, and single text sends pause behind a typing indicator (`SIMULATE_TYPING`, on by default). A few messages per minute per session is sustainable; "thousands in an hour" is not. The `RATE_LIMIT_*` variables are API abuse protection, counted per route and client IP, not a send cap: they throttle dashboard and read traffic too.
 4. **Use opted-in recipients.** The safest workloads are replies and alerts to people who already expect to hear from you (OTP to your own users, order updates, support replies).
-5. **Keep a fallback.** For anything auth-critical or revenue-critical, keep an SMS / email / official-Cloud-API path. Do not bet a login flow solely on an unofficial client.
+5. **Keep a fallback.** For anything auth-critical or revenue-critical, keep an SMS / email / official-Cloud-API path. Do not bet a login flow solely on an unofficial client. For a ready-made official path, try [Wati](https://affiliates.wati.io/openwa) (OpenWA's sponsor), an official Meta Business Partner that gives you the official WhatsApp Business API, you can start a trial for free.
 6. **Mind the hosting IP.** Cheap datacenter IPs are flagged more aggressively than residential ones. A residential proxy (supported per-session via the proxy settings) can help; it is not a license to spam.
 
 ### Known platform behaviour (not bugs)
@@ -115,6 +126,8 @@ A few things that look like bugs but are actually server-side WhatsApp policy, n
 ### Compliance
 
 For any deployment where ethical, legal, or regulatory compliance matters (healthcare, finance, large-scale commercial messaging, anything touching end users in the EU/EEA under DMA/GDPR framings), treat OpenWA as **not approved** and use Meta's [official WhatsApp Cloud API](https://developers.facebook.com/docs/whatsapp/cloud-api). OpenWA is an excellent fit for personal projects, internal tooling, automation hobbyists, and learning — it is not a drop-in replacement for the official API in regulated environments.
+
+Want the official API, ready to use? [Wati](https://affiliates.wati.io/openwa), OpenWA's sponsor, is an official Meta Business Partner that sets you up on the official WhatsApp Business API: number onboarding, approved message templates, REST API, webhooks and MCP, all built in. It avoids the risks that come with unofficial clients, and there's no need to self-host the WhatsApp API infrastructure.
 
 📖 For the deeper, maintainer-side risk analysis (protocol-change exposure, dependency strategy, security posture), see [Risk Management (`docs/16`)](./docs/16-risk-management.md).
 
@@ -239,13 +252,17 @@ disable that policy globally.
 
 ### Docker Socket Proxy
 
-The production stack never exposes `/var/run/docker.sock` directly to the application container. Instead, a dedicated `docker-proxy` sidecar (based on [`tecnativa/docker-socket-proxy`](https://github.com/Tecnativa/docker-socket-proxy)) acts as the sole gateway to the Docker daemon:
+The production stack never exposes `/var/run/docker.sock` directly to the application container, and Docker orchestration is off by default (`DockerService` will not fall back to `/var/run/docker.sock` unless `DOCKER_ALLOW_LOCAL_SOCKET=true` is explicitly set). If you want Dashboard > Infrastructure built-in datastore orchestration under Docker Compose, opt in via the dedicated `docker-proxy` profile (based on [`tecnativa/docker-socket-proxy`](https://github.com/Tecnativa/docker-socket-proxy)) and set `DOCKER_HOST=tcp://docker-proxy:2375` in `.env`:
+
+```bash
+DOCKER_HOST=tcp://docker-proxy:2375 docker compose --profile docker-proxy up -d
+```
 
 ```
-openwa-api  ──TCP 2375──▶  docker-proxy  ──unix──▶  /var/run/docker.sock
+openwa-api  --TCP 2375-->  docker-proxy  --unix-->  /var/run/docker.sock
 ```
 
-Only the operations needed for container orchestration are enabled (`CONTAINERS`, `IMAGES`, `VOLUMES`, `PING`, plus the `POST` method switch). The application connects via the `DOCKER_HOST=tcp://docker-proxy:2375` environment variable, which `DockerService` detects automatically. Note this is an operational gateway, not a fine-grained privilege boundary: with `POST` enabled the proxy admits every method to the enabled paths and cannot scope container-create payloads, so a compromised API container would be host-root-equivalent — see `SECURITY.md` for the full threat model, mitigations, and how to disable the proxy if you don't use the built-in datastore orchestration.
+Only the operations needed for container orchestration are enabled (`CONTAINERS`, `IMAGES`, `VOLUMES`, `PING`, plus the `POST` method switch), and the sidecar runs hardened (`read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true`, memory/PID limits) on an internal-only network. Note this is an operational gateway, not a fine-grained privilege boundary: with `POST` enabled the proxy admits every method to the enabled paths and cannot scope container-create payloads, so a compromised API container would be host-root-equivalent. See `SECURITY.md` for the full threat model and mitigations.
 
 ### Non-root Container Execution
 
@@ -282,12 +299,13 @@ docker compose --profile postgres up -d
 docker compose --profile full up -d
 ```
 
-| Profile    | Services                                        |
-| ---------- | ----------------------------------------------- |
-| `postgres` | PostgreSQL database                             |
-| `redis`    | Redis (queue, rate limits, WebSocket fan-out)   |
-| `minio`    | S3-compatible storage (MinIO fork `pgsty/silo`) |
-| `full`     | All services above                              |
+| Profile        | Services                                                                         |
+| -------------- | -------------------------------------------------------------------------------- |
+| `docker-proxy` | Opt-in Docker socket proxy for Dashboard > Infrastructure built-in orchestration |
+| `postgres`     | PostgreSQL database                                                              |
+| `redis`        | Redis (queue, rate limits, WebSocket fan-out)                                    |
+| `minio`        | S3-compatible storage (MinIO fork `pgsty/silo`)                                  |
+| `full`         | PostgreSQL, Redis, and MinIO                                                     |
 
 A profile only starts the container; OpenWA keeps using SQLite and local storage until it is told
 to use the new service. The simplest route is **Dashboard > Infrastructure**: pick the built-in
@@ -302,9 +320,10 @@ you enable built-in storage. To use a profile directly, set these in the `.env` 
 
 - PostgreSQL: `DATABASE_TYPE=postgres`, `DATABASE_HOST=postgres`, `DATABASE_USERNAME=openwa`,
   `DATABASE_PASSWORD=<strong password>`
-- Redis: `REDIS_ENABLED=true`, `REDIS_HOST=redis`
+- Redis: `REDIS_ENABLED=true`, `REDIS_HOST=redis` (`QUEUE_ENABLED` is managed in `Dashboard > Infrastructure` and intentionally not wired in `docker-compose.yml` `environment:` so the dashboard setting in `data/.env.generated` applies)
 - MinIO: `STORAGE_TYPE=s3`, `S3_ENDPOINT=http://minio:9000`, `S3_ACCESS_KEY_ID=<user>`,
   `S3_SECRET_ACCESS_KEY=<strong password>`
+- Backup/restore helper scripts (`scripts/lib-env.sh`): `PLUGINS_DIR`, `PLUGIN_STATE_DIR`, `BOOTSTRAP_KEY_FILE`, and `RECOVERY_JOURNAL_PATH` are preserved as-written (including surrounding spaces) to match the application's path reads, while trimmed runtime keys match app trimming.
 
 PostgreSQL refuses to initialize a new volume with an empty password, MinIO refuses to start
 without one, and a production boot rejects default credentials such as `openwa` or `minioadmin`.
@@ -316,8 +335,8 @@ without one, and a production boot rejects default credentials such as `openwa` 
 
 > **Development vs Production**
 >
-> - Development (`docker-compose.dev.yml`): SQLite, local storage, API serves the bundled dashboard
-> - Production (`docker-compose.yml`): Configurable database, profiles for optional services
+> - Development (`docker-compose.dev.yml`): SQLite, local storage, API serves the bundled dashboard, and `AUTO_START_SESSIONS` defaults to `true` when unset
+> - Production (`docker-compose.yml`): Configurable database, profiles for optional services, and `AUTO_START_SESSIONS` defaults to `false` (matching the runtime and Helm chart default; set `AUTO_START_SESSIONS=true` in `.env` on a single-instance deployment to auto-reconnect previously linked sessions on restart)
 >
 > Official GHCR images are published as multi-arch manifests for:
 >
@@ -342,6 +361,20 @@ builds nothing. The service keeps its `build:` section, so if the pull fails (a 
 access) Compose falls back to building from source and tags that build with the published name;
 `--no-build` makes that case fail instead. For the same reason, do not use `--build` or
 `docker compose build` with this override.
+
+## 💾 Storage
+
+By default, OpenWA keeps all messages indefinitely (`MESSAGE_RETENTION_DAYS=0`) and stores downloaded chat media inline as base64 inside the `messages` table (`MESSAGE_INLINE_MEDIA=inline`). That makes zero-config setups self-contained, but disk usage grows quickly on media-heavy accounts:
+
+- **Sizing figures:** text-only messages use roughly `~1 KB` per row (plus FTS/trigram indexes if search is enabled). With `MESSAGE_INLINE_MEDIA=inline`, each downloaded media message stores base64 (~4/3 of file size) in the database row, up to `MEDIA_DOWNLOAD_MAX_BYTES` (`50 MiB` default, ~`67 MiB` encoded per max-size file). At 1-2 MiB per attachment, 1,000 media messages add roughly `1.3-2.7 GiB` to the database; the Helm chart's default `10Gi` PVC (`persistence.size: 10Gi`) can fill rapidly on active media accounts if retention stays at `0`.
+- **Retention (`MESSAGE_RETENTION_DAYS`):** set a positive number of days (max `36500`) to prune older messages and finished bulk batches daily and at boot. Leaving `MESSAGE_RETENTION_DAYS=0` while media download is enabled logs a startup warning because inline database or archive storage grows unbounded.
+- **Offloading media (`MESSAGE_INLINE_MEDIA=archive`):** requires `CHAT_MEDIA_ARCHIVE_ENABLED=true` and writes chat media files to `STORAGE_TYPE` (`local` or `s3`), replacing the row's inline copy with an `{ omitted: true, archived: true }` marker once verified.
+  - **25 MiB vs 50 MiB cap:** `CHAT_MEDIA_ARCHIVE_MAX_BYTES` defaults to `25 MiB` while `MEDIA_DOWNLOAD_MAX_BYTES` defaults to `50 MiB`; files between 25 MiB and 50 MiB stay inline in the database unless you raise `CHAT_MEDIA_ARCHIVE_MAX_BYTES`.
+  - **Outbound media & TTL:** `CHAT_MEDIA_ARCHIVE_OUTBOUND` defaults to `false` (only inbound media are archived unless enabled), and `CHAT_MEDIA_ARCHIVE_TTL_DAYS` defaults to `0` (keep archived files forever; OpenWA warns at boot when both `MESSAGE_RETENTION_DAYS=0` and `CHAT_MEDIA_ARCHIVE_TTL_DAYS=0`).
+- **Disable media downloads (`MEDIA_DOWNLOAD_ENABLED=false`):** skips downloading inbound media entirely (rows keep `{ omitted: true }` metadata only), keeping database growth near text-only sizing and silencing the retention boot warning.
+- **SQLite space reclamation:** OpenWA does **not** run automatic `VACUUM` after retention pruning or chat deletion. SQLite reuses freed pages internally for new writes; to shrink `openwa.sqlite` on disk, stop OpenWA and run `sqlite3 ./data/openwa.sqlite "VACUUM;"` (see [Disk Space Low](./docs/11-operational-runbooks.md#runbook-disk-space-low)).
+
+---
 
 ## 🔌 Ports
 
@@ -414,7 +447,7 @@ curl -X POST http://localhost:2785/api/sessions/{sessionId}/webhooks \
 
 OpenWA can expose a **curated set of tools over the [Model Context Protocol](https://modelcontextprotocol.io)** so AI agents (Claude, Cursor, …) can drive WhatsApp. It is **off by default** and **additive** — every REST route keeps working unchanged.
 
-Set `MCP_ENABLED=true` to mount a stateless Streamable-HTTP transport at **`POST /mcp`** on the existing server (same port, no extra process). It mounts **26 read-only tools** by default — session, message, contact, group, webhook, label and automation-rule _reads_ — because the surface is read-only unless you opt out. Add `MCP_READONLY=false` to mount all **52 tools**, adding the write tier (send, reply, group operations). Either way it is a focused surface rather than the full API, so agents aren't overwhelmed.
+Set `MCP_ENABLED=true` to mount a stateless Streamable-HTTP transport at **`POST /mcp`** on the existing server (same port, no extra process). It mounts **27 read-only tools** by default — session, message, contact, group, webhook, label, automation-rule and template _reads_ — because the surface is read-only unless you opt out. Add `MCP_READONLY=false` to mount all **58 tools**, adding the write tier (send, reply, group and template operations). Either way it is a focused surface rather than the full API, so agents aren't overwhelmed.
 
 ```bash
 MCP_ENABLED=true npm run start:prod   # or set MCP_ENABLED in your .env / compose
@@ -440,9 +473,10 @@ The key can be passed as `Authorization: Bearer …` or `X-API-Key: …`. Every 
 
 - **Mint a dedicated, least-privilege key** for the agent — a non-admin, **session-scoped** key (`OPERATOR` role at most). The plaintext key is shown only once on creation; to rotate, create a new key and delete the old one.
 - The key **must not** carry an IP allow-list (`allowedIps`) — there is no genuine client IP over MCP, so such a key is rejected.
-- Set **`MCP_READONLY=true`** to mount only the read tools (no sends/writes).
+- Read-only is the default, so leave **`MCP_READONLY`** unset unless the agent must write. **`MCP_READONLY=false`** adds the write tools (sends, replies, group and template changes).
 - Set **`MCP_RATE_LIMIT_MAX`** (default `60`) to limit tool calls per API key per window.
 - Set **`MCP_RATE_LIMIT_WINDOW_MS`** (default `60000`) to control the sliding window size in milliseconds.
+- Set **`MCP_MAX_RESULT_BYTES`** (default `100000`) to cap each tool result as a single UTF-8 text block, keeping context bounded for clients such as claude.ai or ChatGPT; set `MCP_MAX_RESULT_BYTES=0` to opt out and restore embedded base64 resource offloading above 32 KiB.
 - **Do not expose `/mcp` to the public internet** without a fronting auth proxy. For a self-hosted, locally-reached deployment the static API key is appropriate; public exposure should use OAuth 2.1 (not yet built).
 
 ---
@@ -527,11 +561,11 @@ Please read our [Development Guidelines](./docs/08-development-guidelines.md) fo
 
 ---
 
-## ☕ Support
+## 💖 Support
 
-OpenWA is free and open source. If it saves you time or helps your business, you can support its development by buying me a coffee.
+OpenWA is free and open source. If it saves you time or helps your business, you can support its development through GitHub Sponsors.
 
-<a href="https://buymeacoffee.com/rmyndharis"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me a Coffee" height="50"/></a>
+<a href="https://github.com/sponsors/rmyndharis"><img src="https://img.shields.io/badge/Sponsor_on_GitHub-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white" alt="Sponsor on GitHub"/></a>
 
 ---
 

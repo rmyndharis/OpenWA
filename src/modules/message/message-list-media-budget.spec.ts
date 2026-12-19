@@ -9,6 +9,11 @@ import type { HookManager } from '../../core/hooks';
 import type { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.service';
 import type { SendPacingService } from './send-pacing.service';
 import type { MessageSendService } from './message-send.service';
+import {
+  mainThreadStatements,
+  openWalDataSource,
+  type ReaderRequest,
+} from '../../../test/helpers/main-thread-statements';
 
 /**
  * The inline media budget bounds the response; these cases pin that it bounds the READ too. A page
@@ -270,5 +275,81 @@ describe('message list reads inline media within the budget', () => {
     const page = await service.getMessages(SESSION, { messageId: 'selected-reference' });
     expect(page.total).toBe(1);
     expect(page.messages).toEqual([]);
+  });
+});
+
+// A message that keeps its media inline stores it ahead of most of its columns, so on SQLite a page, its counts and
+// a media download read it from the disk. Those run on a reader thread, which also reads large rows ahead of the main
+// thread, so that the main thread finds them cached.
+describe('the thread the message list reads on', () => {
+  const SESSION = 's1';
+  let ds: DataSource;
+  let close: () => Promise<void>;
+  let service: MessageService;
+
+  beforeEach(async () => {
+    ({ dataSource: ds, close } = await openWalDataSource([Message]));
+    service = new MessageService(
+      ds.getRepository(Message),
+      {} as EngineRegistry,
+      {} as MessageProjector,
+      {} as HookManager,
+      {
+        findLidsForPhone: () => Promise.resolve([]),
+        findPhoneForLid: () => Promise.resolve(null),
+      } as unknown as LidMappingStoreService,
+      {} as SendPacingService,
+      {} as MessageSendService,
+    );
+    await ds.getRepository(Message).insert(
+      ['small', 'big'].map((id, i) => ({
+        id,
+        sessionId: SESSION,
+        waMessageId: id,
+        chatId: 'peer@c.us',
+        from: 'peer@c.us',
+        to: 'me@c.us',
+        direction: MessageDirection.INCOMING,
+        type: 'image',
+        timestamp: 1_762_000_000 + i,
+        createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, i)),
+        metadata: { media: { mimetype: 'image/jpeg', data: 'QUFB'.repeat(id === 'big' ? 200_000 : 1) } },
+      })),
+    );
+  });
+
+  afterEach(() => close());
+
+  const ofMessages = (statements: string[]): string[] => statements.filter(sql => /FROM "messages"/.test(sql));
+  const drained = (requests: ReaderRequest[]): string[] =>
+    requests.filter(request => request.op === 'drain').map(request => request.sql!);
+
+  it('reads on the main thread only the rows of a page, large ones once a reader has read them', async () => {
+    const { result, statements, requests } = await mainThreadStatements(ds, () =>
+      service.getMessages(SESSION, { from: 'peer@c.us', orderBy: 'timestamp', type: 'image', after: 'big' }),
+    );
+
+    expect(result).toMatchObject({ total: 2, unknownTimestampTotal: 0 });
+    expect(result.messages.map(message => message.id)).toEqual(['small']);
+    const reads = ofMessages(statements);
+    expect(reads).toEqual([expect.stringContaining('"message"."metadata" AS "message_metadata"')]);
+    expect(drained(requests)).toEqual([]);
+  });
+
+  it('has a reader read a large row of a page ahead of the main thread', async () => {
+    const { result, statements, requests } = await mainThreadStatements(ds, () => service.getMessages(SESSION));
+
+    expect(result.messages.map(message => message.id)).toEqual(['big', 'small']);
+    expect(drained(requests)).toEqual(ofMessages(statements));
+  });
+
+  it('has a reader read a media download ahead of the main thread', async () => {
+    const { result, statements, requests } = await mainThreadStatements(ds, () =>
+      service.getChatMedia(SESSION, 'peer@c.us', 'big'),
+    );
+
+    expect(result.size).toBe(600_000);
+    expect(ofMessages(statements)).toHaveLength(1);
+    expect(drained(requests)).toEqual([expect.stringMatching(/FROM "messages".*"chatId" IN/s)]);
   });
 });

@@ -152,3 +152,23 @@ type SetGroupPictureRequest struct {
 type GroupPictureResponse struct {
 	URL string `json:"url"`
 }
+
+// ParticipantsRequest is the request body for adding, removing, promoting, or demoting group participants.
+type ParticipantsRequest struct {
+	Participants []string `json:"participants"`
+}
+
+// GroupSubjectRequest is the request body for updating a group's subject.
+type GroupSubjectRequest struct {
+	Subject string `json:"subject"`
+}
+
+// GroupDescriptionRequest is the request body for updating a group's description.
+type GroupDescriptionRequest struct {
+	Description string `json:"description"`
+}
+
+// GroupMemberLabelRequest is the request body for setting this account's label in a group.
+type GroupMemberLabelRequest struct {
+	Label string `json:"label"`
+}

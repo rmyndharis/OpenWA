@@ -16,15 +16,23 @@ export interface OnWebhookSubscribeDeps {
   warn: (message: string, meta: Record<string, unknown>) => void;
 }
 
+const MAX_LOGGED_INGRESS_ROUTE_LENGTH = 1024;
+
 export function makeOnWebhookSubscribe(deps: OnWebhookSubscribeDeps): (route: string) => void {
   let unknownRouteWarned = false;
   return (route: string): void => {
     if (!deps.hasPermission) return; // no ingress permission => the plugin claims no routes at all
-    if (deps.declaredRoutes.has(route) || unknownRouteWarned) return;
+    if ((typeof route === 'string' && deps.declaredRoutes.has(route)) || unknownRouteWarned) return;
     unknownRouteWarned = true; // warn at most once per plugin so a flood isn't a log-flood vector
+    const safeRoute =
+      typeof route !== 'string'
+        ? '[non-string ingress route]'
+        : route.length > MAX_LOGGED_INGRESS_ROUTE_LENGTH
+          ? `${route.slice(0, MAX_LOGGED_INGRESS_ROUTE_LENGTH)}...[truncated]`
+          : route;
     deps.warn(`Sandboxed plugin ${deps.pluginId} subscribed to an undeclared ingress route; ignoring`, {
       pluginId: deps.pluginId,
-      route,
+      route: safeRoute,
       action: 'sandbox_unknown_ingress_route',
     });
   };

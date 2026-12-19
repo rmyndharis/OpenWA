@@ -2,11 +2,20 @@
 
 Helm chart for [OpenWA](https://github.com/rmyndharis/OpenWA) — WhatsApp API.
 
-> **Single instance only.** A session lease stops two pods from launching the same session,
-> but API keys and the audit log live in each pod's own `main.sqlite` (a key revoked or
-> narrowed on one pod stays valid on the others), and WS rate-limit buckets and in-flight
-> bulk batches are process-local. Keep `replicaCount: 1`. See
-> [docs/13-horizontal-scaling.md](../../docs/13-horizontal-scaling.md).
+> **Single-replica default, opt-in multi-replica HA.** Single-node installs default to
+> `replicaCount: 1` with SQLite. To run `replicaCount > 1`, configure shared PostgreSQL for
+> both `data` and `main` (`env.DATABASE_TYPE=postgres`, `env.MAIN_DATABASE_TYPE=postgres`),
+> Redis (`env.REDIS_ENABLED=true`), and `SESSION_PROXY_SECRET` (`secretEnv.SESSION_PROXY_SECRET`
+> or `existingSecret`). The chart automatically injects Downward-API `NODE_ID` and headless
+> `NODE_URL` when `replicaCount > 1`. Session credentials stay on each StatefulSet pod's own
+> PVC (`/app/data/sessions` and `/app/data/baileys`), so sessions remain pinned to the pod that paired them: cross-pod
+> start, delete, and session requests forward while the pairing pod is alive, and another pod
+> refuses blind QR takeover when the pairing pod is down unless the caller passes `relink=true`.
+> Third-party `.zip` plugin code bundles must be deployed or mounted identically across pods. Moving an existing
+> single-node install to a PostgreSQL main: run the main migration helper before any pod boots on the PostgreSQL main
+> ([docs/11-operational-runbooks.md](../../docs/11-operational-runbooks.md#runbook-migrate-main-database-sqlite-to-postgresql));
+> a pod that boots first seeds default plugin rows and a new admin key that the helper will not overwrite on its own.
+> See [docs/13-horizontal-scaling.md](../../docs/13-horizontal-scaling.md).
 
 ## Install
 
@@ -38,6 +47,18 @@ Or bring your own Secret: `--set existingSecret=my-openwa-secret`.
 
 The container port is fixed at 2785; do not set PORT in env (probes and the
 Service targetPort are pinned to it) — service.port changes the Service port.
+
+`AUTO_START_SESSIONS` defaults to `false`: linked sessions stay disconnected across pod restarts
+unless you explicitly opt in with `env.AUTO_START_SESSIONS="true"` (or call
+`POST /api/sessions/:id/start`). In multi-replica HA (`replicaCount > 1`), each StatefulSet pod
+keeps its paired session auth files on its own PVC, so sessions stay pinned to the pod that paired
+them; cross-pod start and delete requests forward while that pod is alive, and another pod refuses
+blind QR takeover while the pairing pod is down unless `relink=true` is passed explicitly.
+
+`tmpVolumeSizeLimit` (default `512Mi`) caps the writable `/tmp` `emptyDir` volume used for Chromium
+caches, media conversion, and export/import staging. The kubelet evicts the pod if `/tmp` exceeds
+this cap; raise `tmpVolumeSizeLimit` for workloads handling large media or many `whatsapp-web.js`
+sessions.
 
 The kubelet startup probe allows `startupProbe.periodSeconds` x (`startupProbe.failureThreshold` - 1)
 seconds for a boot, 295 by default. The first boot after an upgrade can build indexes on a large

@@ -19,9 +19,9 @@ describe('Local storage export completeness', () => {
     } as unknown as ConfigService);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     jest.restoreAllMocks();
-    storage.onModuleDestroy();
+    await storage.onModuleDestroy();
     fs.rmSync(localPath, { recursive: true, force: true });
   });
 

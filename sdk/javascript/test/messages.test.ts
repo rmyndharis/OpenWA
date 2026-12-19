@@ -30,13 +30,67 @@ describe('MessagesResource idempotency keys', () => {
     ['send-audio', (c, key) => c.messages.sendAudio('s', { chatId: 'c@c.us', url: 'http://audio', ptt: true }, key)],
     ['send-document', (c, key) => c.messages.sendDocument('s', { chatId: 'c@c.us', base64: 'YQ==', mimetype: 'application/pdf', filename: 'a.pdf' }, key)],
     ['send-sticker', (c, key) => c.messages.sendSticker('s', { chatId: 'c@c.us', url: 'http://sticker', mimetype: 'image/webp' }, key)],
+    ['send-album', (c, key) => c.messages.sendAlbum('s', { chatId: 'c@c.us', items: [{ url: 'http://one' }, { url: 'http://two' }] }, key)],
     ['send-location', (c, key) => c.messages.sendLocation('s', { chatId: 'c@c.us', latitude: 1, longitude: 2 }, key)],
     ['send-contact', (c, key) => c.messages.sendContact('s', { chatId: 'c@c.us', contactName: 'A', contactNumber: '628' }, key)],
     ['send-template', (c, key) => c.messages.sendTemplate('s', { chatId: 'c@c.us', templateName: 'welcome', vars: { name: 'A' } }, key)],
     ['send-poll', (c, key) => c.messages.sendPoll('s', { chatId: 'c@c.us', name: 'Question', options: ['A', 'B'] }, key)],
     ['reply', (c, key) => c.messages.reply('s', { chatId: 'c@c.us', quotedMessageId: 'q', text: 'reply' }, key)],
+    [
+      'click-button',
+      (c, key) => c.messages.clickButton('s', { chatId: 'c@c.us', messageId: 'p', buttonId: 'yes', text: 'Yes' }, key),
+    ],
     ['forward', (c, key) => c.messages.forward('s', { fromChatId: 'a@c.us', toChatId: 'b@c.us', messageId: 'm' }, key)],
   ];
+
+  const statusAndGroupSends: Array<[string, RegExp, string, (c: OpenWAClient, key?: string) => Promise<unknown>]> = [
+    [
+      'status/send-text',
+      /\/status\/send-text$/,
+      'http://localhost/api/sessions/s/status/send-text',
+      (c, key) => c.status.sendText('s', { text: 'hello' }, key),
+    ],
+    [
+      'status/send-image',
+      /\/status\/send-image$/,
+      'http://localhost/api/sessions/s/status/send-image',
+      (c, key) => c.status.sendImage('s', { image: { url: 'http://img' } }, key),
+    ],
+    [
+      'status/send-video',
+      /\/status\/send-video$/,
+      'http://localhost/api/sessions/s/status/send-video',
+      (c, key) => c.status.sendVideo('s', { video: { url: 'http://vid' } }, key),
+    ],
+    [
+      'status/send-voice',
+      /\/status\/send-voice$/,
+      'http://localhost/api/sessions/s/status/send-voice',
+      (c, key) => c.status.sendVoice('s', { audio: { base64: 'T2dnUw==' } }, key),
+    ],
+    [
+      'groups',
+      /\/groups$/,
+      'http://localhost/api/sessions/s/groups',
+      (c, key) => c.groups.create('s', { name: 'Team', participants: ['628123@c.us'] }, key),
+    ],
+  ];
+
+  it.each(statusAndGroupSends)('%s forwards optional idempotency keys without mutating the body', async (_label, pattern, url, send) => {
+    const t = new MockTransport().on('POST', pattern, { body: { id: 'ok' } });
+    const c = new OpenWAClient({ baseUrl: 'http://localhost', apiKey: 'k', fetch: t.asFetch() });
+    await send(c);
+    const originalBody = t.lastCall!.body;
+    expect(t.lastCall!.headers['idempotency-key']).toBeUndefined();
+
+    await send(c, 'key-1');
+    expect(t.lastCall!.url).toBe(url);
+    expect(t.lastCall!.headers['idempotency-key']).toBe('key-1');
+    expect(t.lastCall!.body).toEqual(originalBody);
+
+    await send(c);
+    expect(t.lastCall!.headers['idempotency-key']).toBeUndefined();
+  });
 
   it.each(sends)('%s keeps keys local to each call and preserves JSON', async (route, send) => {
     const t = new MockTransport().on('POST', new RegExp(`/messages/${route}$`), { body: { messageId: 'm', timestamp: 1 } });
@@ -126,6 +180,17 @@ describe('MessagesResource — exact paths', () => {
       allowMultipleAnswers: true,
     });
     expect(res.messageId).toBe('m2');
+  });
+
+  it('sendAlbum posts the photos to /messages/send-album and returns the album', async () => {
+    const album = { albumId: 'A1', messages: [{ messageId: 'm1', timestamp: 1 }, { messageId: 'm2', timestamp: 2 }] };
+    const t = new MockTransport().on('POST', /send-album$/, { body: album });
+    const items = [{ url: 'http://one', caption: 'one' }, { base64: 'YQ==', mimetype: 'image/jpeg' }];
+
+    await expect(client(t).messages.sendAlbum('s', { chatId: 'a@c.us', items })).resolves.toEqual(album);
+
+    expect(t.lastCall!.url).toBe('http://x/api/sessions/s/messages/send-album');
+    expect(t.lastCall!.body).toEqual({ chatId: 'a@c.us', items });
   });
 
   it('sendImage posts to /messages/send-image', async () => {

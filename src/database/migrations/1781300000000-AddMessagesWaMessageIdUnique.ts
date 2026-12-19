@@ -1,4 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
+import { dropIndexIfExists } from '../pg-schema-ddl';
 
 /**
  * Enforces one row per (sessionId, waMessageId) on `messages` (issue #464): the engine can re-fire
@@ -30,14 +31,14 @@ export class AddMessagesWaMessageIdUnique1781300000000 implements MigrationInter
         `ORDER BY m2."createdAt" ASC, m2."id" ASC LIMIT 1)`,
     );
 
-    await queryRunner.query(`DROP INDEX IF EXISTS "IDX_messages_sessionId_waMessageId"`);
+    await dropIndexIfExists(queryRunner, 'IDX_messages_sessionId_waMessageId');
     await queryRunner.query(
       `CREATE UNIQUE INDEX IF NOT EXISTS "UQ_messages_sessionId_waMessageId" ON "messages" ("sessionId", "waMessageId")`,
     );
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(`DROP INDEX IF EXISTS "UQ_messages_sessionId_waMessageId"`);
+    await dropIndexIfExists(queryRunner, 'UQ_messages_sessionId_waMessageId');
     await queryRunner.query(
       `CREATE INDEX IF NOT EXISTS "IDX_messages_sessionId_waMessageId" ON "messages" ("sessionId", "waMessageId")`,
     );

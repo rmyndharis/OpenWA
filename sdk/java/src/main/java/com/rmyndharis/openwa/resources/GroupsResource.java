@@ -55,13 +55,22 @@ public final class GroupsResource {
     }
 
     /**
-     * Create a group. Baileys only; whatsapp-web.js answers {@code 501}. Answers the group SUMMARY,
+     * Create a group. Answers the group SUMMARY,
      * not the detail shape {@code get} returns — there is
      * no participant list, description, owner or creation time on a create response.
      */
     public GroupSummary create(String sessionId, CreateGroupRequest body) {
+        return create(sessionId, body, null);
+    }
+
+    public GroupSummary create(String sessionId, CreateGroupRequest body, String idempotencyKey) {
         return client.request(
-            HttpMethod.POST, "/api/sessions/" + encodeSegment(sessionId) + "/groups", null, body, GroupSummary.class);
+            HttpMethod.POST,
+            "/api/sessions/" + encodeSegment(sessionId) + "/groups",
+            null,
+            body,
+            GroupSummary.class,
+            idempotencyKey);
     }
 
     /** Add participants to a group. */
@@ -207,7 +216,7 @@ public final class GroupsResource {
             GroupPictureResponse.class);
     }
 
-    /** Set the group's picture. Requires admin rights on the group. */
+    /** Set the group's picture. Requires the right to edit the group info: an admin, or any member of a group whose info is not restricted to admins. */
     public SuccessResult setPicture(String sessionId, String groupId, SetGroupPictureRequest body) {
         return client.request(
             HttpMethod.PUT,
@@ -217,7 +226,7 @@ public final class GroupsResource {
             SuccessResult.class);
     }
 
-    /** Remove the group's picture. Requires admin rights on the group. */
+    /** Remove the group's picture. Requires the right to edit the group info: an admin, or any member of a group whose info is not restricted to admins. */
     public SuccessResult deletePicture(String sessionId, String groupId) {
         return client.request(
             HttpMethod.DELETE,

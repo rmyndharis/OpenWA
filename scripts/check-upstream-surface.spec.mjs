@@ -48,6 +48,9 @@ test('extracts socket method names across Baileys layer files, deduped', () => {
     '};',
   ].join('\n');
   const chats = [
+    'export type PendingNewsletterAck = {',
+    '    finish: () => void;',
+    '};',
     'export declare const makeChatsSocket: (config: SocketConfig) => {',
     '    fetchBlocklist: () => Promise<(string | undefined)[]>;',
     '    groupMetadata: (jid: string) => Promise<GroupMetadata>;',
@@ -58,6 +61,17 @@ test('extracts socket method names across Baileys layer files, deduped', () => {
     'groupMetadata',
     'groupRequestParticipantsUpdate',
   ]);
+});
+
+test('extracts the members of the outer factory, which lib/Socket/index.d.ts declares without export', () => {
+  const index = [
+    'declare const makeWASocket: (config: UserFacingSocketConfig) => {',
+    '    onlyOnTheOuterSocket: (jid: string) => Promise<void>;',
+    '    groupMetadata: (jid: string) => Promise<GroupMetadata>;',
+    '};',
+    'export default makeWASocket;',
+  ].join('\n');
+  assert.deepEqual(extractBaileysSocketMethods([index]), ['groupMetadata', 'onlyOnTheOuterSocket']);
 });
 
 test('extracts BaileysEventMap event names, quoted and bare', () => {

@@ -1,4 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
+import { dropIndexIfExists, dropTableIfExists } from '../pg-schema-ddl';
 
 /**
  * Creates `automation_rules` — per-session single-message autoreply rules. `conditions` is stored as
@@ -37,7 +38,7 @@ export class AddAutomationRules1785900000000 implements MigrationInterface {
   public async down(queryRunner: QueryRunner): Promise<void> {
     // IF EXISTS so revert is idempotent on a synchronize-bootstrapped DB, where this migration was
     // recorded via the up() hasTable early-return and the named index was never created.
-    await queryRunner.query(`DROP INDEX IF EXISTS "IDX_automation_rules_sessionId"`);
-    await queryRunner.query(`DROP TABLE IF EXISTS "automation_rules"`);
+    await dropIndexIfExists(queryRunner, 'IDX_automation_rules_sessionId');
+    await dropTableIfExists(queryRunner, 'automation_rules');
   }
 }

@@ -113,6 +113,8 @@ export class GroupAckAggregator {
   private heldCount = 0;
   /** The sum of {@link weightOf} over the entries. */
   private weight = 0;
+  /** Bumped by {@link clear} to retire any in-flight roster loads and microtasks. */
+  private generation = 0;
 
   constructor(
     private readonly host: GroupAckHost,
@@ -122,10 +124,26 @@ export class GroupAckAggregator {
     private readonly maxHeld: number = GROUP_ACK_MAX_HELD,
   ) {}
 
-  async record(event: MessageReceiptEvent): Promise<void> {
+  /** Drop all tracked group ack state and retire any in-flight roster loads. */
+  clear(): void {
+    this.generation++;
+    this.entries.clear();
+    this.loading.clear();
+    this.reading.clear();
+    this.unreadable.clear();
+    this.held.clear();
+    this.heldCount = 0;
+    this.weight = 0;
+  }
+
+  async record(event: MessageReceiptEvent, isCurrent?: () => boolean): Promise<void> {
     if (chatKind(event.chatId) !== 'group') return;
+    const generation = this.generation;
+    const stale = (): boolean => this.generation !== generation || (isCurrent ? !isCurrent() : false);
+    if (stale()) return;
     const key = entryKey(event.chatId, event.messageId);
     const followed = await this.follow(key, event);
+    if (stale()) return;
     if (followed === 'unreadable') {
       this.hold(key, event);
       return;
@@ -225,13 +243,17 @@ export class GroupAckAggregator {
       if (now < retryAt) return Promise.resolve('unreadable');
       this.unreadable.delete(event.chatId);
     }
-    const pending = this.load(key, event, now).finally(() => this.loading.delete(key));
+    const pending = this.load(key, event, now).finally(() => {
+      if (this.loading.get(key) === pending) this.loading.delete(key);
+    });
     this.loading.set(key, pending);
     return pending;
   }
 
   private async load(key: string, event: MessageReceiptEvent, now: number): Promise<Followed> {
-    const roster = await this.readCurrentRoster(event.chatId);
+    const generation = this.generation;
+    const roster = await this.readCurrentRoster(event.chatId, generation);
+    if (this.generation !== generation) return 'finished';
     if (!roster) return 'unreadable';
     const members = new Map<string, number>();
     let size = 0;
@@ -265,11 +287,12 @@ export class GroupAckAggregator {
    * The roster of a group as it stands after the last change of its members that was reported before the read
    * ended: a read that a change overtook did not see it, and is repeated (a bounded number of times).
    */
-  private async readCurrentRoster(chatId: string): Promise<string[][] | null> {
+  private async readCurrentRoster(chatId: string, generation: number): Promise<string[][] | null> {
     let roster: string[][] | null = null;
     for (let attempt = 0; attempt <= MAX_ROSTER_RETRIES; attempt++) {
       const read = this.readRoster(chatId);
       roster = await read;
+      if (this.generation !== generation) return null;
       if (!roster || !this.outdated.has(read)) break;
     }
     return roster;
@@ -279,20 +302,25 @@ export class GroupAckAggregator {
   private readRoster(chatId: string): Promise<string[][] | null> {
     const joined = this.reading.get(chatId);
     if (joined) return joined;
+    const generation = this.generation;
     const pending: Promise<string[][] | null> = (async (): Promise<string[][] | null> => {
       try {
         return await this.host.readRoster(chatId);
       } catch (error) {
-        this.host.warn('Reading a group roster to follow the acks of its messages failed', {
-          chatId,
-          error: error instanceof Error ? error.message : String(error),
-        });
+        if (this.generation === generation) {
+          this.host.warn('Reading a group roster to follow the acks of its messages failed', {
+            chatId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
         return null;
       }
     })()
       .then(roster => {
-        // A read that a member change replaced says nothing about the group's next one.
-        if (!roster && this.reading.get(chatId) === pending) this.markUnreadable(chatId);
+        // A read that a member change replaced or a clear retired says nothing about the group's next one.
+        if (!roster && this.generation === generation && this.reading.get(chatId) === pending) {
+          this.markUnreadable(chatId);
+        }
         return roster;
       })
       .finally(() => {

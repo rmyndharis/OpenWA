@@ -1,7 +1,18 @@
-import { useEffect, useRef, useCallback, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useCallback, useState, useContext } from 'react';
+import { QueryClientContext } from '@tanstack/react-query';
 import { io, Socket } from 'socket.io-client';
-import { API_ORIGIN } from '../services/api';
+import { API_ORIGIN, authApi } from '../services/api';
 import { resolveSocketUrl, warnIfInsecureHttpUrl } from '../utils/urlSecurity';
+import {
+  broadcastAuthEvent,
+  clearActorState,
+  clearSessionMetadata,
+  getActiveApiKeyId,
+  isKeyUnusable,
+  isUserRole,
+  normalizeDeniedPermissions,
+} from '../utils/authLifecycle';
+import { RoleContext } from './useRole';
 
 interface SessionStatusEvent {
   sessionId: string;
@@ -84,6 +95,18 @@ interface SessionRestrictionEvent {
   timestamp: string;
 }
 
+/** A chat's mute and archive state after it changed anywhere: the phone, another client, the API (`chat.update`). */
+export interface ChatUpdateEvent {
+  sessionId: string;
+  chatId: string;
+  muted: boolean;
+  // When the mute ends (epoch ms), 0 for one with no end; absent when the chat is not muted.
+  muteExpiration?: number;
+  archived: boolean;
+  // When the gateway reported the change (epoch ms), which orders two updates of one chat.
+  changedAt?: number;
+}
+
 /** Ack frame answering a client `subscribe` request (`{type: 'subscribed'}`). */
 interface SubscribedEvent {
   sessionId: string;
@@ -106,6 +129,7 @@ interface WebSocketEvents {
   onMessageEdited?: (event: MessageEditedEvent) => void;
   onStatusReceived?: (event: StatusReceivedEvent) => void;
   onSessionRestriction?: (event: SessionRestrictionEvent) => void;
+  onChatUpdate?: (event: ChatUpdateEvent) => void;
   onSubscribed?: (event: SubscribedEvent) => void;
   onServerError?: (event: ServerErrorEvent) => void;
 }
@@ -161,19 +185,42 @@ interface Subscription {
 const subscriptionKey = ({ sessionId, events }: Subscription) => `${sessionId}\n${events.join(',')}`;
 
 export function useWebSocket(events: WebSocketEvents = {}) {
+  const roleContext = useContext(RoleContext);
+  const queryClient = useContext(QueryClientContext);
+  const hasContextApiKeyId = roleContext?.apiKeyId !== undefined;
+  const contextApiKeyId = roleContext?.apiKeyId ?? null;
+  const eventsDenied = roleContext?.deniedPermissions?.includes('events:read') ?? false;
+  const sessionEpoch = roleContext?.sessionEpoch ?? 0;
+  const lastSessionEpochRef = useRef(sessionEpoch);
   const socketRef = useRef<Socket | null>(null);
   const [isConnected, setIsConnected] = useState(false);
   // True when the connection is dead until the user retries: Socket.IO either exhausted its
   // reconnection attempts, or the server itself closed the socket (rate limit, auth rejection,
   // key eviction — a server-initiated close sets skipReconnect, so no auto-reconnect runs and
   // `reconnect_failed` never fires). Lets the UI show a "connection lost" indicator + a manual
-  // retry instead of silently going stale.
+  // retry instead of silently going stale. A key that blocks events:read is reported the same way
+  // (see the return): it is never given a socket, so nothing it holds is kept current.
   const [connectionFailed, setConnectionFailed] = useState(false);
-  // Bumped every time connect() creates a NEW socket instance. The envelope-handler effect below
-  // captures socketRef.current when it runs; without this epoch in its deps, a manual reconnect()
-  // (which swaps in a fresh socket) leaves the new socket with NO 'message' listener while
-  // isConnected still reports true - realtime events stop arriving with no signal anywhere.
-  const [socketEpoch, setSocketEpoch] = useState(0);
+  const eventsRef = useRef(events);
+  const roleContextRef = useRef(roleContext);
+  const queryClientRef = useRef(queryClient);
+  const mountedRef = useRef(true);
+  const socketCleanupRef = useRef<(() => void) | null>(null);
+  const activeActorIdRef = useRef<string | null>(null);
+  const sessionProbeInFlightRef = useRef<Promise<void> | null>(null);
+
+  useLayoutEffect(() => {
+    eventsRef.current = events;
+    roleContextRef.current = roleContext;
+    queryClientRef.current = queryClient;
+  }, [events, roleContext, queryClient]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // A subscribe the gateway could not judge, because its key store failed, is answered INTERNAL_ERROR, and one over the
   // key's frame budget RATE_LIMITED: it joins nothing and the socket stays open, so nothing else would send it again.
@@ -192,7 +239,8 @@ export function useWebSocket(events: WebSocketEvents = {}) {
   const lastRequestId = useRef(0);
   // Bumped when a subscribe that ends a retry's gap is joined, sent by the retry or again by the page, once for the
   // subscribes sent since the last bump: what its room pushed meanwhile is gone, so the page reads again what it holds,
-  // as after a reconnect.
+  // as after a reconnect. Also bumped by a retry while the feed is withheld (events:read blocked), which has no socket
+  // to dial: nothing was pushed since the page last read, so reading again is what a retry can do.
   const [rejoins, setRejoins] = useState(0);
   const rejoinNoted = useRef(false);
   // Retries dropped by leaving their session before they joined, until the page subscribes them again.
@@ -233,16 +281,20 @@ export function useWebSocket(events: WebSocketEvents = {}) {
     [sendSubscribe],
   );
 
-  const unsubscribe = useCallback((sessionId: string) => {
+  // Leaves every room of the session, or with `eventsList` only the rooms of those events. A subscribe of the session
+  // still waiting or out is dropped when it names any of them: the gateway leaves its rooms of those events out, and a
+  // retry would join them again.
+  const unsubscribe = useCallback((sessionId: string, eventsList?: string[]) => {
+    const overlaps = (subscribed: string[]) => !eventsList || subscribed.some(event => eventsList.includes(event));
     for (const retries of [retryQueue.current, retryDue.current]) {
       for (const [key, queued] of retries) {
-        if (queued.sessionId !== sessionId) continue;
+        if (queued.sessionId !== sessionId || !overlaps(queued.events)) continue;
         retries.delete(key);
         retryGaps.current.add(key);
       }
     }
     for (const [requestId, pending] of pendingSubscribes.current) {
-      if (pending.sessionId !== sessionId) continue;
+      if (pending.sessionId !== sessionId || !overlaps(pending.events)) continue;
       pendingSubscribes.current.delete(requestId);
       // The gateway cancels a subscribe an unsubscribe overtakes, so a retry in flight never joined either.
       if (pending.retried) retryGaps.current.add(subscriptionKey(pending));
@@ -251,6 +303,7 @@ export function useWebSocket(events: WebSocketEvents = {}) {
       socketRef.current.emit('message', {
         type: 'unsubscribe',
         sessionId,
+        ...(eventsList ? { events: eventsList } : {}),
       });
     }
   }, []);
@@ -326,103 +379,99 @@ export function useWebSocket(events: WebSocketEvents = {}) {
     [scheduleRetry],
   );
 
-  const connect = useCallback(() => {
-    if (socketRef.current?.connected) return;
+  const verifySessionOnAuthError = useCallback((sentActorId: string | null, sentSessionEpoch: number) => {
+    if (sessionProbeInFlightRef.current) return;
+    const probe = authApi
+      .getSession()
+      .then(async res => {
+        const body = (await res.json().catch(() => null)) as {
+          valid?: unknown;
+          role?: unknown;
+          scoped?: unknown;
+          message?: unknown;
+          apiKeyId?: unknown;
+          deniedPermissions?: unknown;
+        } | null;
+        if (!mountedRef.current || (roleContextRef.current?.sessionEpoch ?? 0) !== sentSessionEpoch) {
+          return;
+        }
+        const storedActorId = getActiveApiKeyId();
+        const responseActorId = typeof body?.apiKeyId === 'string' && body.apiKeyId.length > 0 ? body.apiKeyId : null;
+        const sessionUnusable =
+          isKeyUnusable(res.status, body?.message) ||
+          (res.status === 403 && body?.message === 'API key is restricted to selected chats');
+        if (sessionUnusable && (storedActorId === sentActorId || storedActorId === null)) {
+          clearSessionMetadata();
+          if (queryClientRef.current) clearActorState(queryClientRef.current);
+          if (sentActorId !== null && storedActorId === sentActorId) {
+            broadcastAuthEvent({ type: 'logout' });
+            if (typeof window !== 'undefined') window.location.assign('/');
+          }
+          return;
+        }
+        const currentRoleContext = roleContextRef.current;
+        if (
+          res.ok &&
+          body?.valid === true &&
+          currentRoleContext &&
+          storedActorId === sentActorId &&
+          (responseActorId === null || responseActorId === sentActorId)
+        ) {
+          const nextRole = isUserRole(body.role) ? body.role : null;
+          const roleChanged = nextRole !== null && currentRoleContext.role !== nextRole;
+          const nextScoped = typeof body.scoped === 'boolean' ? body.scoped : null;
+          const scopedChanged = nextScoped !== null && currentRoleContext.scoped !== nextScoped;
+          const nextDenied = Array.isArray(body.deniedPermissions)
+            ? normalizeDeniedPermissions(body.deniedPermissions)
+            : null;
+          const currentDenied = currentRoleContext.deniedPermissions ?? [];
+          const deniedChanged =
+            nextDenied !== null &&
+            (nextDenied.length !== currentDenied.length ||
+              nextDenied.some((permission, index) => permission !== currentDenied[index]));
 
-    // Get API key from sessionStorage (same as api.ts)
-    const apiKey = sessionStorage.getItem('openwa_api_key');
+          if (roleChanged || scopedChanged || deniedChanged) {
+            if (queryClientRef.current) {
+              clearActorState(queryClientRef.current);
+            }
+            if (roleChanged) {
+              currentRoleContext.setRole(nextRole);
+            }
+            if (scopedChanged) {
+              currentRoleContext.setScoped(nextScoped);
+            }
+            if (deniedChanged) {
+              currentRoleContext.setDeniedPermissions?.(nextDenied);
+            }
+          }
+        }
+      })
+      .catch(() => {
+        // Network/proxy errors prove nothing about session validity; leave current state intact.
+      })
+      .finally(() => {
+        if (sessionProbeInFlightRef.current === probe) {
+          sessionProbeInFlightRef.current = null;
+        }
+      });
+    sessionProbeInFlightRef.current = probe;
+  }, []);
 
-    if (!apiKey) {
-      console.warn('[WebSocket] No API key found, skipping connection');
-      return;
-    }
-
-    setSocketEpoch(epoch => epoch + 1);
-    clearSubscribeRetry();
-    socketRef.current = io(`${SOCKET_URL}/events`, {
-      autoConnect: true,
-      reconnection: true,
-      reconnectionAttempts: 5,
-      reconnectionDelay: 1000,
-      // Send the key via `auth` (and a header for proxies). NOT via `query` — a key in the
-      // handshake URL leaks into access logs / Referer. The gateway reads auth first.
-      auth: {
-        apiKey,
-      },
-      extraHeaders: {
-        'X-API-Key': apiKey,
-      },
-    });
-
-    socketRef.current.on('connect', () => {
-      setIsConnected(true);
-      setConnectionFailed(false);
-    });
-
-    socketRef.current.on('message', noteSubscribeAnswer);
-
-    socketRef.current.on('disconnect', reason => {
-      setIsConnected(false);
-      // The rooms went with the socket, and the page subscribes again once it is back.
-      clearSubscribeRetry();
-      // A server-initiated close (handshake rate limit, auth rejection, key eviction) sets
-      // Socket.IO's skipReconnect: no auto-reconnect runs, so `reconnect_failed` never fires
-      // and without this the tab would silently stop receiving events. Surface the same
-      // recoverable failure state — the banner's manual retry opens a fresh socket, which
-      // skipReconnect does not block.
-      if (reason === 'io server disconnect') {
-        setConnectionFailed(true);
-      }
-    });
-
-    socketRef.current.on('connect_error', error => {
-      console.warn('[WebSocket] Connection error:', error.message);
-    });
-
-    // `reconnect_failed` is emitted on the Manager once all reconnectionAttempts are exhausted.
-    socketRef.current.io.on('reconnect_failed', () => {
-      console.warn('[WebSocket] Reconnection failed after max attempts');
-      setConnectionFailed(true);
-    });
-  }, [clearSubscribeRetry, noteSubscribeAnswer]);
-
-  // Manual retry after the socket permanently gave up: tear down the dead socket and reconnect.
-  const reconnect = useCallback(() => {
-    setConnectionFailed(false);
-    if (socketRef.current) {
-      socketRef.current.disconnect();
-      socketRef.current = null;
-    }
-    connect();
-  }, [connect]);
-
-  useEffect(() => {
-    connect();
-
-    return () => {
-      clearSubscribeRetry();
-      if (socketRef.current) {
-        socketRef.current.disconnect();
-        socketRef.current = null;
-      }
-    };
-  }, [connect, clearSubscribeRetry]);
-
-  // Register the single envelope handler and fan out to the typed callbacks.
-  useEffect(() => {
-    if (!socketRef.current) return;
-
-    const socket = socketRef.current;
-
-    const handleIncomingMessage = (msg: ServerEventEnvelope | ServerAckFrame | ServerErrorFrame) => {
+  const handleIncomingMessage = useCallback(
+    (msg: ServerEventEnvelope | ServerAckFrame | ServerErrorFrame) => {
       if (!msg || typeof msg.type !== 'string') return;
+      const currentEvents = eventsRef.current;
 
       if (msg.type === 'error') {
-        events.onServerError?.({ code: String(msg.code ?? ''), message: String(msg.message ?? '') });
+        const code = String(msg.code ?? '');
+        currentEvents.onServerError?.({ code, message: String(msg.message ?? '') });
+        if (code === 'UNAUTHORIZED' || code === 'FORBIDDEN_EVENTS') {
+          verifySessionOnAuthError(activeActorIdRef.current, roleContextRef.current?.sessionEpoch ?? 0);
+        }
         return;
       }
       if (msg.type === 'subscribed') {
-        events.onSubscribed?.({
+        currentEvents.onSubscribed?.({
           sessionId: String(msg.sessionId ?? ''),
           events: Array.isArray(msg.events) ? msg.events : [],
         });
@@ -434,23 +483,42 @@ export function useWebSocket(events: WebSocketEvents = {}) {
 
       switch (event) {
         case 'session.status':
-          events.onSessionStatus?.({ sessionId, status: String(data.status), timestamp: msg.timestamp });
+          currentEvents.onSessionStatus?.({ sessionId, status: String(data.status), timestamp: msg.timestamp });
           break;
         case 'session.qr':
-          events.onQRCode?.({ sessionId, qrCode: String(data.qrCode), timestamp: msg.timestamp });
+          currentEvents.onQRCode?.({ sessionId, qrCode: String(data.qrCode), timestamp: msg.timestamp });
           break;
         case 'message.received':
         case 'message.sent':
-          events.onMessage?.({ sessionId, message: data, timestamp: msg.timestamp });
+          currentEvents.onMessage?.({ sessionId, message: data, timestamp: msg.timestamp });
           break;
         case 'status.received':
-          events.onStatusReceived?.({ sessionId, timestamp: msg.timestamp });
+          currentEvents.onStatusReceived?.({ sessionId, timestamp: msg.timestamp });
           break;
         case 'session.restriction':
-          events.onSessionRestriction?.({ sessionId, timestamp: msg.timestamp });
+          currentEvents.onSessionRestriction?.({ sessionId, timestamp: msg.timestamp });
+          break;
+        case 'chat.update':
+          // A frame without the state changes nothing: the list keeps what it last loaded.
+          if (
+            typeof data.chatId !== 'string' ||
+            !data.chatId ||
+            typeof data.muted !== 'boolean' ||
+            typeof data.archived !== 'boolean'
+          ) {
+            break;
+          }
+          currentEvents.onChatUpdate?.({
+            sessionId,
+            chatId: data.chatId,
+            muted: data.muted,
+            muteExpiration: typeof data.muteExpiration === 'number' ? data.muteExpiration : undefined,
+            archived: data.archived,
+            changedAt: typeof data.changedAt === 'number' ? data.changedAt : undefined,
+          });
           break;
         case 'message.ack':
-          events.onMessageAck?.({
+          currentEvents.onMessageAck?.({
             sessionId,
             id: String(data.id),
             messageId: String(data.messageId),
@@ -460,7 +528,7 @@ export function useWebSocket(events: WebSocketEvents = {}) {
           });
           break;
         case 'message.reaction':
-          events.onMessageReaction?.({
+          currentEvents.onMessageReaction?.({
             sessionId,
             messageId: String(data.messageId),
             chatId: String(data.chatId),
@@ -473,7 +541,7 @@ export function useWebSocket(events: WebSocketEvents = {}) {
           });
           break;
         case 'message.revoked':
-          events.onMessageRevoked?.({
+          currentEvents.onMessageRevoked?.({
             sessionId,
             id: String(data.id),
             // Not String()-coerced like its neighbours: the field is optional on the wire, and
@@ -498,7 +566,7 @@ export function useWebSocket(events: WebSocketEvents = {}) {
           ) {
             break;
           }
-          events.onMessageEdited?.({
+          currentEvents.onMessageEdited?.({
             sessionId,
             messageId: data.messageId,
             chatId: data.chatId,
@@ -509,16 +577,146 @@ export function useWebSocket(events: WebSocketEvents = {}) {
         default:
           break;
       }
+    },
+    [verifySessionOnAuthError],
+  );
+
+  const teardownSocket = useCallback(() => {
+    sessionProbeInFlightRef.current = null;
+    const cleanup = socketCleanupRef.current;
+    socketCleanupRef.current = null;
+    const socket = socketRef.current;
+    socketRef.current = null;
+    cleanup?.();
+    if (socket) {
+      socket.disconnect();
+    }
+    if (mountedRef.current) {
+      setIsConnected(false);
+    }
+  }, []);
+
+  const connect = useCallback(() => {
+    if (socketRef.current) return;
+    if (eventsDenied) return;
+
+    const activeActorId = hasContextApiKeyId ? contextApiKeyId : getActiveApiKeyId();
+
+    if (!activeActorId) {
+      console.warn('[WebSocket] No active session found, skipping connection');
+      return;
+    }
+
+    activeActorIdRef.current = activeActorId;
+    clearSubscribeRetry();
+    const socket = io(`${SOCKET_URL}/events`, {
+      autoConnect: true,
+      reconnection: true,
+      reconnectionAttempts: 5,
+      reconnectionDelay: 1000,
+      withCredentials: true,
+    });
+    socketRef.current = socket;
+
+    const onConnect = () => {
+      if (socketRef.current !== socket) return;
+      setIsConnected(true);
+      setConnectionFailed(false);
     };
 
-    socket.on('message', handleIncomingMessage);
+    const onMessage = (frame: ServerEventEnvelope | ServerAckFrame | ServerErrorFrame) => {
+      if (socketRef.current !== socket) return;
+      noteSubscribeAnswer(frame as { type?: string; code?: string; requestId?: string });
+      handleIncomingMessage(frame);
+    };
+
+    const onDisconnect = (reason: string) => {
+      if (socketRef.current !== socket) return;
+      setIsConnected(false);
+      // The rooms went with the socket, and the page subscribes again once it is back.
+      clearSubscribeRetry();
+      // A server-initiated close (handshake rate limit, auth rejection, key eviction) sets
+      // Socket.IO's skipReconnect: no auto-reconnect runs, so `reconnect_failed` never fires
+      // and without this the tab would silently stop receiving events. Surface the same
+      // recoverable failure state: the banner's manual retry opens a fresh socket, which
+      // skipReconnect does not block.
+      if (reason === 'io server disconnect') {
+        setConnectionFailed(true);
+      }
+    };
+
+    const onConnectError = (error: Error) => {
+      if (socketRef.current !== socket) return;
+      console.warn('[WebSocket] Connection error:', error.message);
+    };
+
+    const onReconnectFailed = () => {
+      if (socketRef.current !== socket) return;
+      console.warn('[WebSocket] Reconnection failed after max attempts');
+      setConnectionFailed(true);
+    };
+
+    socketCleanupRef.current = () => {
+      socket.off('connect', onConnect);
+      socket.off('message', onMessage);
+      socket.off('disconnect', onDisconnect);
+      socket.off('connect_error', onConnectError);
+      socket.io.off('reconnect_failed', onReconnectFailed);
+    };
+
+    socket.on('connect', onConnect);
+
+    // Attach message listeners synchronously on socket creation so no early frames emitted
+    // immediately after connect can be dropped while waiting for a follow-up React effect.
+    socket.on('message', onMessage);
+
+    socket.on('disconnect', onDisconnect);
+    socket.on('connect_error', onConnectError);
+
+    // `reconnect_failed` is emitted on the Manager once all reconnectionAttempts are exhausted.
+    socket.io.on('reconnect_failed', onReconnectFailed);
+  }, [
+    hasContextApiKeyId,
+    contextApiKeyId,
+    eventsDenied,
+    clearSubscribeRetry,
+    noteSubscribeAnswer,
+    handleIncomingMessage,
+  ]);
+
+  // Manual retry after the socket permanently gave up: tear down the dead socket and reconnect.
+  const reconnect = useCallback(() => {
+    if (eventsDenied) {
+      setRejoins(count => count + 1);
+      return;
+    }
+    setConnectionFailed(false);
+    clearSubscribeRetry();
+    teardownSocket();
+    connect();
+  }, [connect, eventsDenied, clearSubscribeRetry, teardownSocket]);
+
+  // Connect and re-connect when credentials/permissions change or another tab rotates the browser
+  // session cookie (sessionEpoch), keeping both transitions in one effect to avoid double-connect.
+  useEffect(() => {
+    if (lastSessionEpochRef.current !== sessionEpoch) {
+      lastSessionEpochRef.current = sessionEpoch;
+      setConnectionFailed(false);
+    }
+    connect();
 
     return () => {
-      socket.off('message', handleIncomingMessage);
+      clearSubscribeRetry();
+      teardownSocket();
     };
-    // socketEpoch re-runs this effect for the socket a manual reconnect() swapped in; the cleanup
-    // above detaches the handler from the dead instance first.
-  }, [events, socketEpoch]);
+  }, [connect, clearSubscribeRetry, teardownSocket, sessionEpoch]);
 
-  return { isConnected, connectionFailed, reconnect, subscribe, unsubscribe, rejoins };
+  return {
+    isConnected,
+    connectionFailed: connectionFailed || eventsDenied,
+    reconnect,
+    subscribe,
+    unsubscribe,
+    rejoins,
+  };
 }

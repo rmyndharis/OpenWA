@@ -249,7 +249,7 @@ describe('the chat and group lists read the page walk', () => {
     ['ptt', 'voice'],
     ['audio', 'audio'],
     ['document', 'document'],
-    ['new_engine_kind', 'unknown'],
+    ['interactive', 'unknown'],
   ])('reports %s without needing preview text', async (rawType, type) => {
     const { host } = makeHost([
       { ...personal, lastMessage: { ...personal.lastMessage, type: rawType, body: '' } },
@@ -261,6 +261,48 @@ describe('the chat and group lists read the page walk', () => {
     expect(summaries[1].lastMessageType).toBeUndefined();
   });
 
+  it.each([
+    ['system notice e2e_notification', { type: 'e2e_notification', body: 'security code changed' }],
+    ['system notice gp2', { type: 'gp2', body: 'Alice added Bob' }],
+    ['album header', { type: 'album', body: '' }],
+    ['unlisted contentless entry', { type: 'new_engine_kind', body: '' }],
+  ])('omits lastMessage and lastMessageType when chat.lastMessage is a %s', async (_label, lastMessage) => {
+    const { host } = makeHost([{ ...personal, lastMessage: { ...personal.lastMessage, ...lastMessage } }]);
+
+    const summaries = await new WwebjsChats(host, {} as WwebjsMessaging).getChats();
+
+    expect(summaries[0].lastMessage).toBeUndefined();
+    expect(summaries[0].lastMessageType).toBeUndefined();
+  });
+
+  it('keeps lastMessageType for an unlisted type with a body or media and for revoked tombstones', async () => {
+    const { host } = makeHost([
+      {
+        ...personal,
+        id: { _serialized: '628111@c.us' },
+        lastMessage: { id: { _serialized: 'm1' }, type: 'new_engine_kind', body: 'hello' },
+      },
+      {
+        ...personal,
+        id: { _serialized: '628222@c.us' },
+        lastMessage: { id: { _serialized: 'm2' }, type: 'new_engine_kind', body: '', directPath: '/v/t62/1' },
+      },
+      {
+        ...personal,
+        id: { _serialized: '628333@c.us' },
+        lastMessage: { id: { _serialized: 'm3' }, type: 'revoked', body: '' },
+      },
+    ]);
+
+    const summaries = await new WwebjsChats(host, {} as WwebjsMessaging).getChats();
+
+    expect(summaries[0]).toMatchObject({ lastMessage: 'hello', lastMessageType: 'unknown' });
+    expect(summaries[1].lastMessage).toBeUndefined();
+    expect(summaries[1].lastMessageType).toBe('unknown');
+    expect(summaries[2].lastMessage).toBeUndefined();
+    expect(summaries[2].lastMessageType).toBe('revoked');
+  });
+
   it('getGroups keeps only groups, with participants, admin flag and linked parent', async () => {
     const { host, evaluate, getChats } = makeHost([personal, group]);
 
@@ -270,6 +312,349 @@ describe('the chat and group lists read the page walk', () => {
     expect(getChats).not.toHaveBeenCalled();
     expect(groups).toEqual([
       { id: '120363@g.us', name: 'Team', participantsCount: 2, isAdmin: true, linkedParentJID: '120999@g.us' },
+    ]);
+  });
+
+  it('getGroups skips left groups and keeps groups whose participants are not loaded', async () => {
+    const joinedMember = {
+      id: { _serialized: '120369@g.us' },
+      formattedTitle: 'Member Group',
+      isGroup: true,
+      groupMetadata: {
+        participants: [
+          { id: { _serialized: '628000@c.us' }, isAdmin: false },
+          { id: { _serialized: '628111@c.us' }, isAdmin: true },
+        ],
+      },
+    };
+    const leftEmpty = {
+      id: { _serialized: '120365@g.us' },
+      formattedTitle: 'Left Empty',
+      isGroup: true,
+      groupMetadata: { participants: [] },
+    };
+    const leftWithoutSelf = {
+      id: { _serialized: '120366@g.us' },
+      formattedTitle: 'Left Roster',
+      isGroup: true,
+      groupMetadata: {
+        participants: [
+          { id: { _serialized: '628111@c.us' }, isAdmin: true },
+          { id: { _serialized: '628222@c.us' }, isAdmin: false },
+        ],
+      },
+    };
+    const unloadedNoMeta = {
+      id: { _serialized: '120367@g.us' },
+      formattedTitle: 'Unloaded No Meta',
+      isGroup: true,
+    };
+    const unloadedNoParticipants = {
+      id: { _serialized: '120368@g.us' },
+      formattedTitle: 'Unloaded No Roster',
+      isGroup: true,
+      groupMetadata: { parentGroup: { _serialized: '120999@g.us' } },
+    };
+    const { host } = makeHost([
+      personal,
+      group,
+      joinedMember,
+      leftEmpty,
+      leftWithoutSelf,
+      unloadedNoMeta,
+      unloadedNoParticipants,
+    ]);
+
+    const groups = await new WwebjsGroups(host).getGroups();
+
+    expect(groups).toEqual([
+      { id: '120363@g.us', name: 'Team', participantsCount: 2, isAdmin: true, linkedParentJID: '120999@g.us' },
+      { id: '120369@g.us', name: 'Member Group', participantsCount: 2, isAdmin: false, linkedParentJID: null },
+      {
+        id: '120367@g.us',
+        name: 'Unloaded No Meta',
+        participantsCount: undefined,
+        isAdmin: undefined,
+        linkedParentJID: null,
+      },
+      {
+        id: '120368@g.us',
+        name: 'Unloaded No Roster',
+        participantsCount: undefined,
+        isAdmin: undefined,
+        linkedParentJID: '120999@g.us',
+      },
+    ]);
+  });
+
+  it('getGroups keeps non-empty groups when client.info has no self id while still skipping empty rosters', async () => {
+    const emptyLeft = {
+      id: { _serialized: '120370@g.us' },
+      formattedTitle: 'Left Empty',
+      isGroup: true,
+      groupMetadata: { participants: [] },
+    };
+    const active = {
+      id: { _serialized: '120371@g.us' },
+      formattedTitle: 'Active Group',
+      isGroup: true,
+      groupMetadata: {
+        participants: [{ id: { _serialized: '628111@c.us' }, isAdmin: true }],
+      },
+    };
+    const evaluate = jest.fn().mockResolvedValue([emptyLeft, active]);
+    const client = { info: {}, pupPage: { evaluate }, getChats: jest.fn() };
+    const host = {
+      ensureReady: jest.fn(),
+      getClient: () => client as unknown as Client,
+      isPageTransportError: () => false,
+      reportIfPageTransportError: jest.fn(),
+      logger,
+    } as unknown as WwebjsEngineHost;
+
+    const groups = await new WwebjsGroups(host).getGroups();
+
+    expect(groups).toEqual([
+      { id: '120371@g.us', name: 'Active Group', participantsCount: 1, isAdmin: undefined, linkedParentJID: null },
+    ]);
+  });
+
+  it('getGroups preserves LID-addressed groups when self LID is unavailable and keeps groups whose participant WIDs are unreadable', async () => {
+    const lidGroup = {
+      id: { _serialized: '120372@g.us' },
+      formattedTitle: 'LID Active Group',
+      isGroup: true,
+      groupMetadata: {
+        participants: [
+          { id: { _serialized: '777888999@lid' }, isAdmin: true },
+          { id: { _serialized: '111222333@lid' }, isAdmin: false },
+        ],
+      },
+    };
+    const unreadableRosterGroup = {
+      id: { _serialized: '120373@g.us' },
+      formattedTitle: 'Unreadable Roster Group',
+      isGroup: true,
+      groupMetadata: {
+        participants: [
+          { id: {}, isAdmin: true },
+          { id: null, isAdmin: false },
+        ],
+      },
+    };
+    const leftEmpty = {
+      id: { _serialized: '120374@g.us' },
+      formattedTitle: 'Left Empty Group',
+      isGroup: true,
+      groupMetadata: { participants: [] },
+    };
+    const evaluate = jest.fn((fn: unknown) =>
+      fn === readChatModels
+        ? Promise.resolve([lidGroup, unreadableRosterGroup, leftEmpty])
+        : Promise.resolve({ ok: true, lid: null }),
+    );
+    const client = { info: { wid: { _serialized: '628000@c.us' } }, pupPage: { evaluate }, getChats: jest.fn() };
+    const host = {
+      ensureReady: jest.fn(),
+      getClient: () => client as unknown as Client,
+      isPageTransportError: () => false,
+      reportIfPageTransportError: jest.fn(),
+      logger,
+    } as unknown as WwebjsEngineHost;
+
+    const groups = await new WwebjsGroups(host).getGroups();
+
+    expect(groups).toEqual([
+      { id: '120372@g.us', name: 'LID Active Group', participantsCount: 2, isAdmin: undefined, linkedParentJID: null },
+      {
+        id: '120373@g.us',
+        name: 'Unreadable Roster Group',
+        participantsCount: 2,
+        isAdmin: undefined,
+        linkedParentJID: null,
+      },
+    ]);
+  });
+
+  it('getGroups filters out a left LID group when self LID is known and absent from participants', async () => {
+    const activeLidGroup = {
+      id: { _serialized: '120375@g.us' },
+      formattedTitle: 'Active LID Group',
+      isGroup: true,
+      groupMetadata: {
+        participants: [
+          { id: { _serialized: '777888999@lid' }, isAdmin: true },
+          { id: { _serialized: '111222333@lid' }, isAdmin: false },
+        ],
+      },
+    };
+    const leftLidGroup = {
+      id: { _serialized: '120376@g.us' },
+      formattedTitle: 'Left LID Group',
+      isGroup: true,
+      groupMetadata: {
+        participants: [
+          { id: { _serialized: '111222333@lid' }, isAdmin: true },
+          { id: { _serialized: '444555666@lid' }, isAdmin: false },
+        ],
+      },
+    };
+    const evaluate = jest.fn((fn: unknown) =>
+      fn === readChatModels
+        ? Promise.resolve([activeLidGroup, leftLidGroup])
+        : Promise.resolve({ ok: true, lid: '777888999@lid' }),
+    );
+    const client = { info: { wid: { _serialized: '628000@c.us' } }, pupPage: { evaluate }, getChats: jest.fn() };
+    const host = {
+      ensureReady: jest.fn(),
+      getClient: () => client as unknown as Client,
+      isPageTransportError: () => false,
+      reportIfPageTransportError: jest.fn(),
+      logger,
+    } as unknown as WwebjsEngineHost;
+
+    const groups = await new WwebjsGroups(host).getGroups();
+
+    expect(groups).toEqual([
+      { id: '120375@g.us', name: 'Active LID Group', participantsCount: 2, isAdmin: true, linkedParentJID: null },
+    ]);
+  });
+
+  it('getGroups treats a @lid client.info.wid as LID only, preserves phone groups, and never writes self-LID as phone', async () => {
+    const phoneGroup = {
+      id: { _serialized: '120380@g.us' },
+      formattedTitle: 'Phone Active Group',
+      isGroup: true,
+      groupMetadata: {
+        participants: [
+          { id: { _serialized: '628111@c.us' }, isAdmin: true },
+          { id: { _serialized: '628222@c.us' }, isAdmin: false },
+        ],
+      },
+    };
+    const fakePhoneMatchingLidDigits = {
+      id: { _serialized: '120381@g.us' },
+      formattedTitle: 'Same Digits Phone Group',
+      isGroup: true,
+      groupMetadata: {
+        participants: [{ id: { _serialized: '123456789012345@c.us' }, isAdmin: true }],
+      },
+    };
+    const activeLidGroup = {
+      id: { _serialized: '120382@g.us' },
+      formattedTitle: 'Active LID Group',
+      isGroup: true,
+      groupMetadata: {
+        participants: [
+          { id: { _serialized: '123456789012345@lid' }, isAdmin: true },
+          { id: { _serialized: '999888777@lid' }, isAdmin: false },
+        ],
+      },
+    };
+    const leftLidGroup = {
+      id: { _serialized: '120383@g.us' },
+      formattedTitle: 'Left LID Group',
+      isGroup: true,
+      groupMetadata: {
+        participants: [{ id: { _serialized: '999888777@lid' }, isAdmin: true }],
+      },
+    };
+    const evaluate = jest.fn((fn: unknown) =>
+      fn === readChatModels
+        ? Promise.resolve([phoneGroup, fakePhoneMatchingLidDigits, activeLidGroup, leftLidGroup])
+        : Promise.resolve({ ok: true, lid: '123456789012345@lid' }),
+    );
+    const lidMappingStore = {
+      lidsForPhone: jest.fn(() => []),
+      findLidsForPhone: jest.fn().mockResolvedValue([]),
+      remember: jest.fn().mockResolvedValue(true),
+    };
+    const client = {
+      info: { wid: { _serialized: '123456789012345@lid', user: '123456789012345', server: 'lid' } },
+      pupPage: { evaluate },
+      getChats: jest.fn(),
+    };
+    const host = {
+      ensureReady: jest.fn(),
+      getClient: () => client as unknown as Client,
+      isPageTransportError: () => false,
+      reportIfPageTransportError: jest.fn(),
+      config: { sessionId: 'sess-lid', lidMappingStore },
+      logger,
+    } as unknown as WwebjsEngineHost;
+
+    const groups = await new WwebjsGroups(host).getGroups();
+
+    expect(groups).toEqual([
+      {
+        id: '120380@g.us',
+        name: 'Phone Active Group',
+        participantsCount: 2,
+        isAdmin: undefined,
+        linkedParentJID: null,
+      },
+      {
+        id: '120381@g.us',
+        name: 'Same Digits Phone Group',
+        participantsCount: 1,
+        isAdmin: undefined,
+        linkedParentJID: null,
+      },
+      {
+        id: '120382@g.us',
+        name: 'Active LID Group',
+        participantsCount: 2,
+        isAdmin: true,
+        linkedParentJID: null,
+      },
+    ]);
+    expect(lidMappingStore.lidsForPhone).not.toHaveBeenCalled();
+    expect(lidMappingStore.findLidsForPhone).not.toHaveBeenCalled();
+    expect(lidMappingStore.remember).not.toHaveBeenCalled();
+  });
+
+  it('getGroups does not drop a group mixing readable non-self WIDs with an unreadable participant WID', async () => {
+    const partialUnreadable = {
+      id: { _serialized: '120384@g.us' },
+      formattedTitle: 'Partial Unreadable Group',
+      isGroup: true,
+      groupMetadata: {
+        participants: [
+          { id: { _serialized: '628111@c.us' }, isAdmin: true },
+          { id: {}, isAdmin: false },
+        ],
+      },
+    };
+    const selfWithUnreadable = {
+      id: { _serialized: '120385@g.us' },
+      formattedTitle: 'Self With Unreadable Group',
+      isGroup: true,
+      groupMetadata: {
+        participants: [
+          { id: { _serialized: '628000@c.us' }, isAdmin: true },
+          { id: {}, isAdmin: false },
+        ],
+      },
+    };
+    const { host } = makeHost([partialUnreadable, selfWithUnreadable]);
+
+    const groups = await new WwebjsGroups(host).getGroups();
+
+    expect(groups).toEqual([
+      {
+        id: '120384@g.us',
+        name: 'Partial Unreadable Group',
+        participantsCount: 2,
+        isAdmin: undefined,
+        linkedParentJID: null,
+      },
+      {
+        id: '120385@g.us',
+        name: 'Self With Unreadable Group',
+        participantsCount: 2,
+        isAdmin: true,
+        linkedParentJID: null,
+      },
     ]);
   });
 

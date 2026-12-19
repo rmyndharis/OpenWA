@@ -36,4 +36,13 @@ describe('readyRowUpdate', () => {
   it('writes an empty push name the account reports along with its phone', () => {
     expect(readyRowUpdate('628111', '', at)).toMatchObject({ phone: '628111', pushName: '' });
   });
+
+  it('strips NUL and clamps >100-code-point ZWJ emoji push names without splitting surrogate pairs', () => {
+    const zwjLong = '\u0000' + '👨‍👩‍👧‍👦'.repeat(20);
+    const updated = readyRowUpdate('628111', zwjLong, at);
+    expect(typeof updated.pushName).toBe('string');
+    expect(updated.pushName).not.toContain('\u0000');
+    expect(Array.from(updated.pushName!)).toHaveLength(100);
+    expect(updated.pushName).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+  });
 });

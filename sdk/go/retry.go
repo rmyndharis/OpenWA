@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"strconv"
 	"strings"
@@ -76,9 +76,9 @@ func retryableForMethod(req *http.Request, resp *http.Response) bool {
 // only when the request carries an idempotency key from WithIdempotencyKey or
 // the 503 carries Retry-After. A 503 can follow a send WhatsApp may have
 // delivered, and only a keyed send lets the gateway refuse the duplicate (409
-// IDEMPOTENCY_OUTCOME_UNKNOWN). The key reaches the gateway's keyed send routes
-// only, so a status post or any other POST answered 503 is returned at once.
-// Idempotent methods retry the full policy.
+// IDEMPOTENCY_OUTCOME_UNKNOWN). The key reaches the gateway's keyed send,
+// status, and group-create routes only, so any other POST answered 503 is
+// returned at once. Idempotent methods retry the full policy.
 //
 // A 429 whose body carries code SEND_PACING_LIMITED is never retried, whatever
 // the method: it has no Retry-After, and its delay (body.retryAfterSeconds)
@@ -105,14 +105,14 @@ type RetryPolicy struct {
 	RespectRetryAfter bool
 }
 
-// DefaultRetryPolicy returns a sensible retry policy: 3 retries, 200ms base
-// delay with exponential backoff capped at 5s, retrying 429/500/502/503/504 and
-// honoring Retry-After.
+// DefaultRetryPolicy returns a sensible retry policy: 3 retries, 1s base
+// delay with equal jitter and exponential backoff capped at 10s, retrying
+// 429/500/502/503/504 and honoring Retry-After.
 func DefaultRetryPolicy() RetryPolicy {
 	return RetryPolicy{
 		MaxRetries:        3,
-		BaseDelay:         200 * time.Millisecond,
-		MaxDelay:          5 * time.Second,
+		BaseDelay:         time.Second,
+		MaxDelay:          10 * time.Second,
 		RetryableStatuses: []int{429, 500, 502, 503, 504},
 		RespectRetryAfter: true,
 	}
@@ -132,23 +132,56 @@ func (p RetryPolicy) retryableStatus(status int) bool {
 }
 
 // backoff returns the delay before the retry that follows attempt (0-indexed):
-// BaseDelay * 2^attempt, capped at MaxDelay.
+// BaseDelay * 2^attempt, clamped against overflow and MaxDelay, with bounded
+// equal jitter in [d/2, d].
 func (p RetryPolicy) backoff(attempt int) time.Duration {
+	return p.backoffWithJitter(attempt, rand.N[time.Duration])
+}
+
+func (p RetryPolicy) backoffWithJitter(attempt int, jitterN func(time.Duration) time.Duration) time.Duration {
+	const maxDuration = time.Duration(1<<63 - 1)
 	base := p.BaseDelay
 	if base <= 0 {
-		base = 200 * time.Millisecond
+		base = time.Second
+	}
+	capDelay := maxDuration
+	if p.MaxDelay > 0 {
+		capDelay = p.MaxDelay
+	}
+	if base >= capDelay {
+		d := capDelay
+		return applyEqualJitter(d, jitterN)
 	}
 	d := base
 	for i := 0; i < attempt; i++ {
-		d *= 2
-		if p.MaxDelay > 0 && d >= p.MaxDelay {
-			return p.MaxDelay
+		if d > capDelay/2 {
+			d = capDelay
+			break
 		}
+		d *= 2
 	}
 	if p.MaxDelay > 0 && d > p.MaxDelay {
-		return p.MaxDelay
+		d = p.MaxDelay
 	}
-	return d
+	return applyEqualJitter(d, jitterN)
+}
+
+func applyEqualJitter(d time.Duration, jitterN func(time.Duration) time.Duration) time.Duration {
+	if d <= 1 || jitterN == nil {
+		return d
+	}
+	half := d / 2
+	span := d - half
+	if span <= 0 {
+		return half
+	}
+	offset := jitterN(span)
+	if offset < 0 {
+		offset = 0
+	} else if offset >= span {
+		offset = span - 1
+	}
+	return half + offset
 }
 
 func parseRetryAfter(resp *http.Response) (time.Duration, bool) {
@@ -164,7 +197,7 @@ const maxRetryAfter = time.Duration(1<<63 - 1)
 // retryAfterHeader reads Retry-After as whole seconds or an HTTP date. A count of seconds that does
 // not fit a Duration is reported as maxRetryAfter, not wrapped around to a short or negative wait.
 func retryAfterHeader(h http.Header) (time.Duration, bool) {
-	v := h.Get("Retry-After")
+	v := strings.TrimSpace(h.Get("Retry-After"))
 	if v == "" {
 		return 0, false
 	}
@@ -206,9 +239,27 @@ func isSendPacingRefusal(resp *http.Response) (bool, error) {
 	return json.Unmarshal(data, &body) == nil && body.Code == "SEND_PACING_LIMITED", nil
 }
 
+func sleepWithContext(ctx context.Context, delay time.Duration) error {
+	timer := time.NewTimer(delay)
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		timer.Stop()
+		return ctx.Err()
+	}
+}
+
 // retryMiddleware retries network errors and retryable statuses per policy,
 // rewinding the body via req.GetBody and respecting context cancellation.
 func retryMiddleware(p RetryPolicy, log Logger) Middleware {
+	return retryMiddlewareWithSleep(p, log, sleepWithContext)
+}
+
+func retryMiddlewareWithSleep(p RetryPolicy, log Logger, sleepFn func(context.Context, time.Duration) error) Middleware {
+	if sleepFn == nil {
+		sleepFn = sleepWithContext
+	}
 	return func(next http.RoundTripper) http.RoundTripper {
 		return RoundTripperFunc(func(req *http.Request) (*http.Response, error) {
 			for attempt := 0; ; attempt++ {
@@ -226,9 +277,9 @@ func retryMiddleware(p RetryPolicy, log Logger) Middleware {
 				retryable := false
 				switch {
 				case err != nil:
-					// Never retry a context cancellation/deadline — the
+					// Never retry a context cancellation/deadline; the
 					// caller has already stopped waiting.
-					if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+					if errorMatchesTarget(err, context.Canceled) || errorMatchesTarget(err, context.DeadlineExceeded) {
 						return resp, err
 					}
 					// Network error: only retry idempotent methods, since we
@@ -275,15 +326,11 @@ func retryMiddleware(p RetryPolicy, log Logger) Middleware {
 				}
 
 				log.Log(req.Context(), LevelWarn, "openwa retrying request",
-					"method", req.Method, "url", req.URL.Redacted(),
+					"method", req.Method, "url", redactURL(req.URL),
 					"attempt", attempt+1, "delay_ms", delay.Milliseconds())
 
-				timer := time.NewTimer(delay)
-				select {
-				case <-timer.C:
-				case <-req.Context().Done():
-					timer.Stop()
-					return nil, req.Context().Err()
+				if err := sleepFn(req.Context(), delay); err != nil {
+					return nil, err
 				}
 			}
 		})

@@ -30,7 +30,7 @@ describe('PluginsService.updateConfig when registry.json cannot be written', () 
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
-  it('reports the failure instead of success', () => {
+  it('reports the failure instead of success', async () => {
     const storage = new PluginStorageService(configService);
     storage.setPluginEntry({
       id: 'p1',
@@ -59,7 +59,7 @@ describe('PluginsService.updateConfig when registry.json cannot be written', () 
     // The data volume stops accepting writes (full disk, read-only remount, wrong owner).
     fs.chmodSync(pluginsRoot, 0o500);
 
-    const result = service.updateConfig('p1', { apiKey: 'rotated' });
+    const result = await service.updateConfig('p1', { apiKey: 'rotated' });
 
     // What a restart would load: the registry on disk.
     expect(new PluginStorageService(configService).getPluginConfig('p1')).toEqual({ apiKey: 'old' });
@@ -100,7 +100,7 @@ describe('PluginsService plugin changes when registry.json cannot be written', (
       enabledByOperator: false,
     });
     // One stand-in for every host port the paths below reach (search registry, conversation store).
-    const port = { unregister: jest.fn(), releaseTakeovers: jest.fn().mockResolvedValue(undefined) };
+    const port = { unregister: jest.fn(), deleteForPlugin: jest.fn().mockResolvedValue(undefined) };
     loader = new PluginLoaderService(configService, new HookManager(), storage, {
       get: jest.fn().mockReturnValue(port),
     } as unknown as ModuleRef);
@@ -125,20 +125,20 @@ describe('PluginsService plugin changes when registry.json cannot be written', (
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
-  it('keeps the running config when the save is refused', () => {
-    expect(service.updateConfig('p1', { apiKey: 'rotated' }).success).toBe(false);
+  it('keeps the running config when the save is refused', async () => {
+    expect((await service.updateConfig('p1', { apiKey: 'rotated' })).success).toBe(false);
     expect(plugin.config).toEqual({ apiKey: 'old' });
     expect(storage.getPluginConfig('p1')).toEqual({ apiKey: 'old' });
   });
 
-  it('refuses a per-session config it cannot store', () => {
-    expect(service.updateSessionConfig('p1', 's1', { apiKey: 'tenant' }).success).toBe(false);
+  it('refuses a per-session config it cannot store', async () => {
+    expect((await service.updateSessionConfig('p1', 's1', { apiKey: 'tenant' })).success).toBe(false);
     expect(plugin.sessionConfig).toBeUndefined();
     expect(onDisk().getPluginSessionConfig('p1')).toBeNull();
   });
 
-  it('answers an activation it cannot store as a server error, not a client error', () => {
-    expect(() => service.updateSessions('p1', ['*'])).toThrow(InternalServerErrorException);
+  it('answers an activation it cannot store as a server error, not a client error', async () => {
+    await expect(service.updateSessions('p1', ['*'])).rejects.toThrow(InternalServerErrorException);
     expect(plugin.activeSessions).toEqual(['s1']);
     expect(onDisk().getPluginSessions('p1')).toEqual(['s1']);
   });

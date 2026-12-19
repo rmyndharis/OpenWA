@@ -6,7 +6,7 @@
 # The application fills its configuration from three layers (src/config/load-env.ts), each supplying
 # only what the previous one left unset:
 #
-#   1. the process environment
+#   1. the process environment, where a value of only blanks counts as unset, as in the app
 #   2. ./.env
 #   3. <data dir>/.env.generated   — written by Dashboard > Infrastructure
 #
@@ -188,6 +188,10 @@ openwa_env_opener() (
   done
 )
 
+# The code points beyond ASCII that dotenv's \s and JavaScript's trim() take as blank: the Unicode blanks and the
+# byte-order mark, as UTF-8 byte patterns for a regular expression matched in the C locale.
+OPENWA_BLANK=$'\xc2\xa0|\xe1\x9a\x80|\xe2\x80[\x80-\x8a\xa8\xa9\xaf]|\xe2\x81\x9f|\xe3\x80\x80|\xef\xbb\xbf'
+
 # openwa_env_file_value <file> <key> - print the value from one env-file layer. Returns 1 when the layer
 # does not set the key and 2 when it may set it in a form rejected below; a blank value succeeds and
 # prints nothing.
@@ -196,8 +200,7 @@ openwa_env_file_value() {
   # The trims below take only ASCII blanks whatever the operator's locale, so a Unicode blank after a
   # closing quote stops the run on every host.
   local LC_ALL=C
-  # The code points beyond ASCII that dotenv's \s matches: the Unicode blanks and the byte-order mark.
-  local blank=$'\xc2\xa0|\xe1\x9a\x80|\xe2\x80[\x80-\x8a\xa8\xa9\xaf]|\xe2\x81\x9f|\xe3\x80\x80|\xef\xbb\xbf'
+  local blank="$OPENWA_BLANK"
   local s="([[:space:]]|$blank)"
   # A line dotenv or Docker Compose may read as setting the key: `KEY=`, `KEY:` or a bare `KEY`.
   # dotenv skips `KEY:value`, but Compose interpolates ./.env into the container and reads it as a
@@ -431,9 +434,9 @@ openwa_media_dir() {
   case "$dir" in
     ./uploads | uploads)
       if ! openwa_writable "$dir" || { [ ! -d "$dir" ] && [ -d "$DATA_DIR/media" ]; } ||
-        { [ -z "$(printenv STORAGE_LOCAL_PATH)" ] && ! openwa_is_cwd_data_dir; }; then
+        { [ -z "$(openwa_env STORAGE_LOCAL_PATH)" ] && ! openwa_is_cwd_data_dir; }; then
         local fix="Remove the line from ./.env or .env.generated."
-        [ -z "$(printenv STORAGE_LOCAL_PATH)" ] || fix="Unset it in the environment."
+        [ -z "$(openwa_env STORAGE_LOCAL_PATH)" ] || fix="Unset it in the environment."
         echo "[config] WARN: STORAGE_LOCAL_PATH=$dir is a leftover the app does not use here, so it keeps" >&2
         echo "[config]       media in ./data/media; using $DATA_DIR/media. $fix" >&2
         # A non-empty ./uploads beside a missing or empty <data dir>/media (the entrypoint creates an
@@ -455,22 +458,143 @@ openwa_media_dir() {
 # shell; restore.sh points it at the archive's copy, which replaces this file during the restore.
 OPENWA_GENERATED_ENV="${DATA_DIR:-./data}/.env.generated"
 
+# openwa_trim <value> - strip leading and trailing ASCII and Unicode blanks (matching JS trim()).
+openwa_trim() {
+  local LC_ALL=C v="$1"
+  local s="([[:space:]]|$OPENWA_BLANK)"
+  local lead="^$s+" trail="$s+\$"
+  if [[ $v =~ $lead ]]; then
+    v="${v#"${BASH_REMATCH[0]}"}"
+  fi
+  if [[ $v =~ $trail ]]; then
+    v="${v%"${BASH_REMATCH[0]}"}"
+  fi
+  printf '%s' "$v"
+}
+
+# openwa_env <key> - layer 1, the process environment's value of <key>, read as the app reads it. The app drops
+# a value that is empty once trimmed (clearBlankEnv in src/config/env-precedence.ts; a compose forward with
+# nothing set renders an empty one), so the layers below supply the key: here that value prints as nothing. A
+# value that is not blank prints as written. PLUGINS_DIR, which the app reads as `PLUGINS_DIR || default`, and
+# DATABASE_URL, which only these scripts read, are not cleared there and print as written, blank or not. Each
+# read of a setting from the environment goes through here, so that none takes as set what another takes as unset.
+openwa_env() {
+  local LC_ALL=C v re="^([[:space:]]|$OPENWA_BLANK)*\$"
+  v="$(printenv "$1" 2>/dev/null || true)"
+  if ! openwa_env_as_written "$1" && [[ $v =~ $re ]]; then v=""; fi
+  printf '%s' "$v"
+}
+
+# openwa_env_as_written <key> - whether the app leaves a blank value of <key> alone: PLUGINS_DIR and DATABASE_URL.
+openwa_env_as_written() { [ "$1" = PLUGINS_DIR ] || [ "$1" = DATABASE_URL ]; }
+
+# openwa_resolve_as_written <key> - whether openwa_resolve keeps <key>'s non-blank value as written
+# without trimming: the four keys the app reads raw and the four non-session path keys kept on their
+# pre-0.39.2 backup/restore reading.
+openwa_resolve_as_written() {
+  case "$1" in
+    DATABASE_PASSWORD | DATABASE_URL | DATABASE_SSL | DATABASE_SSL_REJECT_UNAUTHORIZED | \
+      PLUGINS_DIR | PLUGIN_STATE_DIR | RECOVERY_JOURNAL_PATH | BOOTSTRAP_KEY_FILE)
+      return 0
+      ;;
+  esac
+  return 1
+}
+
+# openwa_holds_sessions <key> <path> - whether <path> holds sessions for SESSION_DATA_PATH or BAILEYS_AUTH_DIR.
+openwa_holds_sessions() {
+  local key="$1" p="$2"
+  [ -d "$p" ] || return 1
+  case "$key" in
+    SESSION_DATA_PATH)
+      [ -n "$(find -H "$p" -mindepth 1 -maxdepth 1 -name 'session-*' -print -quit 2>/dev/null)" ]
+      ;;
+    BAILEYS_AUTH_DIR)
+      [ -n "$(find -L "$p" -mindepth 1 -maxdepth 1 -type d -print -quit 2>/dev/null)" ]
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+openwa_map_data_path() {
+  local p="$1"
+  case "$p" in
+    ./data | data) printf '%s' "$DATA_DIR" ;;
+    ./data/* | data/*) printf '%s' "${DATA_DIR%/}/${p#*data/}" ;;
+    *) printf '%s' "$p" ;;
+  esac
+}
+
+openwa_strip_trailing_slashes() {
+  local p="$1"
+  while [ "${#p}" -gt 1 ] && [ "${p%/}" != "$p" ]; do
+    p="${p%/}"
+  done
+  printf '%s' "$p"
+}
+
+openwa_warn_padded_path() {
+  local key="$1" raw="$2" trimmed="$3" used="$4" clean_t aside
+  clean_t="$(openwa_strip_trailing_slashes "$trimmed")"
+  aside="${clean_t}.0.39.2"
+  if [ "$used" = "$raw" ]; then
+    echo "[config] WARN: $key=\"$raw\" has surrounding blanks; using \"$used\" (only the path as written holds sessions from a release before 0.39.2)." >&2
+    echo "[config]       Stop the gateway. Move the trimmed directory aside: mv \"$clean_t\" \"$aside\" (skip this if \"$clean_t\" does not exist). Rename the old one into its place: mv \"$raw\" \"$clean_t\". Remove the blanks from $key where it is set (edit data/.env.generated by hand when it is stored there), then start the gateway." >&2
+  else
+    echo "[config] WARN: $key=\"$raw\" has surrounding blanks; using \"$used\". \"$raw\" holds sessions from a release before 0.39.2 and is not used." >&2
+    echo "[config]       Stop the gateway. Move the trimmed directory aside: mv \"$clean_t\" \"$aside\" (skip this if \"$clean_t\" does not exist). Rename the old one into its place: mv \"$raw\" \"$clean_t\". Remove the blanks from $key where it is set (edit data/.env.generated by hand when it is stored there), then start the gateway. Sessions linked on 0.39.2 stay in \"$aside\"." >&2
+  fi
+}
+
 # openwa_resolve <key> <default> [path] - the application's precedence: environment, then ./.env,
 # then $OPENWA_GENERATED_ENV, then the built-in default. Requires DATA_DIR to be set before sourcing.
 # With a third argument of `path`, the value names a filesystem path: a ./data or ./data/... value
 # from either file is relative to the app's working directory, so it names a path in the data dir and
 # is taken under DATA_DIR, which on the host is the volume's mountpoint rather than the working
-# directory's ./data (compose hands ./.env's paths to the container, where ./data is the volume). A
-# value from the environment is the caller's own and is read as written, as are other keys (a
-# PostgreSQL name, user or password).
+# directory's ./data (compose hands ./.env's paths to the container, where ./data is the volume).
+# Non-blank values are trimmed to match the application's readers, except keys listed in
+# openwa_resolve_as_written; for SESSION_DATA_PATH and BAILEYS_AUTH_DIR with kind=path, a padded
+# value keeps the as-written path only when only it holds sessions.
 # Fails, printing nothing, when a layer sets the key in a form openwa_env_file_value rejects. Callers
 # must act on that status: set -e does for a top-level assignment, but not inside a function called
 # from a command substitution or for a substitution in a command's arguments.
 openwa_resolve() {
-  local key="$1" fallback="$2" kind="${3:-}" current value layer rc
-  current="$(printenv "$key" 2>/dev/null || true)"
+  local key="$1" fallback="$2" kind="${3:-}" current value layer rc raw trimmed raw_path trimmed_path
+  current="$(openwa_env "$key")"
   if [ -n "$current" ]; then
-    printf '%s' "$current"
+    if openwa_resolve_as_written "$key"; then
+      printf '%s' "$current"
+      return 0
+    fi
+    raw="$current"
+    trimmed="$(openwa_trim "$raw")"
+    if [ -z "$trimmed" ]; then
+      printf '%s' "$fallback"
+      return 0
+    fi
+    if [ "$kind" = path ] && [ "$raw" != "$trimmed" ]; then
+      case "$key" in
+        SESSION_DATA_PATH | BAILEYS_AUTH_DIR)
+          if openwa_holds_sessions "$key" "$raw"; then
+            if ! openwa_holds_sessions "$key" "$trimmed"; then
+              openwa_warn_padded_path "$key" "$raw" "$trimmed" "$raw"
+              printf '%s' "$raw"
+              return 0
+            fi
+            openwa_warn_padded_path "$key" "$raw" "$trimmed" "$trimmed"
+          fi
+          ;;
+      esac
+    fi
+    printf '%s' "$trimmed"
+    return 0
+  fi
+  # A key the app does not clear that is exported empty is set: dotenv keeps it and the app reads its default
+  # (PLUGINS_DIR || default), so the files below do not supply it. Only printenv's status tells set from unset here.
+  if openwa_env_as_written "$key" && printenv "$key" >/dev/null 2>&1; then
+    printf '%s' "$fallback"
     return 0
   fi
   # The first layer that sets the key ends the lookup, even with a blank value: dotenv sets a blank
@@ -481,13 +605,40 @@ openwa_resolve() {
     value="$(openwa_env_file_value "$layer" "$key")" || rc=$?
     case "$rc" in
       0)
+        if openwa_resolve_as_written "$key"; then
+          if [ "$kind" = path ]; then
+            value="$(openwa_map_data_path "$value")"
+          fi
+          printf '%s' "${value:-$fallback}"
+          return 0
+        fi
+        raw="$value"
+        trimmed="$(openwa_trim "$raw")"
+        if [ -z "$trimmed" ]; then
+          printf '%s' "$fallback"
+          return 0
+        fi
+        raw_path="$raw"
+        trimmed_path="$trimmed"
         if [ "$kind" = path ]; then
-          case "$value" in
-            ./data | data) value="$DATA_DIR" ;;
-            ./data/* | data/*) value="${DATA_DIR%/}/${value#*data/}" ;;
+          raw_path="$(openwa_map_data_path "$raw")"
+          trimmed_path="$(openwa_map_data_path "$trimmed")"
+        fi
+        if [ "$kind" = path ] && [ "$raw" != "$trimmed" ]; then
+          case "$key" in
+            SESSION_DATA_PATH | BAILEYS_AUTH_DIR)
+              if openwa_holds_sessions "$key" "$raw_path"; then
+                if ! openwa_holds_sessions "$key" "$trimmed_path"; then
+                  openwa_warn_padded_path "$key" "$raw_path" "$trimmed_path" "$raw_path"
+                  printf '%s' "$raw_path"
+                  return 0
+                fi
+                openwa_warn_padded_path "$key" "$raw_path" "$trimmed_path" "$trimmed_path"
+              fi
+              ;;
           esac
         fi
-        printf '%s' "${value:-$fallback}"
+        printf '%s' "$trimmed_path"
         return 0
         ;;
       2) return 2 ;;

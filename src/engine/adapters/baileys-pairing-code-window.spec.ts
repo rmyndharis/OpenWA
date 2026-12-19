@@ -188,11 +188,34 @@ describe('Baileys pairing code requested and never entered', () => {
     expect(jest.getTimerCount()).toBe(0);
   });
 
-  it('keeps the failure of a request that nothing stopped', async () => {
-    const { lifecycle, sock } = qrStage();
+  it('keeps the failure of a request that nothing stopped and restarts the registration socket so QR rotation resumes', async () => {
+    const { lifecycle, sock, internals, onReconnecting } = qrStage();
+    const connect = jest.spyOn(internals, 'connect').mockResolvedValue(undefined);
+    internals.reconnectAttempts = 3;
     sock.requestPairingCode.mockImplementationOnce(() => Promise.reject(new Error('rate-overlimit')));
 
     await expect(lifecycle.requestPairingCode('628123456789')).rejects.toThrow('rate-overlimit');
+    expect(sock.end).toHaveBeenCalledTimes(1);
+
+    const [[closeError]] = sock.end.mock.calls as [[unknown]];
+    internals.handleConnectionUpdate({ connection: 'close', lastDisconnect: { error: closeError } });
+
+    expect(lifecycle.getStatus()).toBe(EngineStatus.INITIALIZING);
+    expect(internals.reconnectAttempts).toBe(0);
+    expect(onReconnecting).not.toHaveBeenCalled();
+    jest.advanceTimersByTime(2_000);
+    expect(connect).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not call sock.end on pairing-code rejection if the socket is already closed', async () => {
+    const { lifecycle, sock } = qrStage();
+    sock.requestPairingCode.mockImplementationOnce(() => {
+      sock.ws.isOpen = false;
+      return Promise.reject(new Error('Connection Closed'));
+    });
+
+    await expect(lifecycle.requestPairingCode('628123456789')).rejects.toThrow('Connection Closed');
+    expect(sock.end).not.toHaveBeenCalled();
   });
 
   it('does nothing to a socket that has been replaced since the request', async () => {

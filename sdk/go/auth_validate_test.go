@@ -20,7 +20,7 @@ func TestAuthValidateResponseDecodesScoped(t *testing.T) {
 // Every key of the validate answer reaches its field: a renamed JSON tag would read the key as invalid, or
 // drop its role, without any other test noticing.
 func TestAuthValidateDecodesEveryField(t *testing.T) {
-	rt := &recordTransport{status: 200, body: `{"valid":true,"role":"operator","engineType":"baileys","scoped":true}`}
+	rt := &recordTransport{status: 200, body: `{"valid":true,"role":"operator","engineType":"baileys","scoped":true,"deniedPermissions":["messages:read"]}`}
 	c := newTestClient(t, rt)
 	out, err := c.Auth.Validate(context.Background())
 	if err != nil {
@@ -32,6 +32,9 @@ func TestAuthValidateDecodesEveryField(t *testing.T) {
 	if !out.Valid || out.Role != "operator" || out.EngineType != "baileys" || !out.Scoped {
 		t.Errorf("decoded %+v, want valid, role operator, engineType baileys, scoped", *out)
 	}
+	if len(out.DeniedPermissions) != 1 || out.DeniedPermissions[0] != "messages:read" {
+		t.Errorf("DeniedPermissions = %q, want [messages:read]", out.DeniedPermissions)
+	}
 
 	// A key the gateway refuses is answered with the one key.
 	rt.body = `{"valid":false}`
@@ -39,7 +42,7 @@ func TestAuthValidateDecodesEveryField(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.Valid || out.Role != "" || out.EngineType != "" || out.Scoped {
+	if out.Valid || out.Role != "" || out.EngineType != "" || out.Scoped || len(out.DeniedPermissions) != 0 {
 		t.Errorf("decoded %+v, want an invalid key with nothing else", *out)
 	}
 }

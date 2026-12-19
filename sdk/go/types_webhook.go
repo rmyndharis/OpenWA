@@ -12,6 +12,7 @@ type WebhookEvent = string
 // Events a webhook may subscribe to, mirroring the server's WEBHOOK_EVENTS
 // catalog (src/modules/webhook/dto/webhook.dto.ts).
 const (
+	// BEGIN GENERATED: WebhookEvent
 	EventMessageReceived      WebhookEvent = "message.received"
 	EventMessageSent          WebhookEvent = "message.sent"
 	EventMessageAck           WebhookEvent = "message.ack"
@@ -20,6 +21,7 @@ const (
 	EventMessageRevoked       WebhookEvent = "message.revoked"
 	EventMessageReaction      WebhookEvent = "message.reaction"
 	EventMessageEdited        WebhookEvent = "message.edited"
+	EventStatusReceived       WebhookEvent = "status.received"
 	EventSessionStatus        WebhookEvent = "session.status"
 	EventSessionQR            WebhookEvent = "session.qr"
 	EventSessionAuthenticated WebhookEvent = "session.authenticated"
@@ -29,16 +31,17 @@ const (
 	EventPresenceUpdate       WebhookEvent = "presence.update"
 	EventEventResponse        WebhookEvent = "event.response"
 	EventPollVote             WebhookEvent = "poll.vote"
-	EventCallAccepted         WebhookEvent = "call.accepted"
-	EventCallRejected         WebhookEvent = "call.rejected"
-	EventCallMissed           WebhookEvent = "call.missed"
+	EventChatUpdate           WebhookEvent = "chat.update"
 	EventGroupJoin            WebhookEvent = "group.join"
 	EventGroupLeave           WebhookEvent = "group.leave"
 	EventGroupUpdate          WebhookEvent = "group.update"
 	EventGroupJoinRequest     WebhookEvent = "group.join_request"
 	EventCallReceived         WebhookEvent = "call.received"
-	EventStatusReceived       WebhookEvent = "status.received"
+	EventCallAccepted         WebhookEvent = "call.accepted"
+	EventCallRejected         WebhookEvent = "call.rejected"
+	EventCallMissed           WebhookEvent = "call.missed"
 	EventAll                  WebhookEvent = "*"
+	// END GENERATED: WebhookEvent
 )
 
 // GroupEventChanges is the metadata delta on a group.update event. Fields are
@@ -240,12 +243,17 @@ type WebhookRedriveResult struct {
 	// Failed replays failed again; their rows stay, with attempts raised by one.
 	Failed int `json:"failed"`
 	// Skipped is the selected rows not replayed: a hook cancelled the replay,
-	// or the row or its webhook changed during the call. Rows of a removed,
-	// disabled or unsubscribed webhook are left out before the batch and not
-	// counted.
+	// or the row or its webhook changed during the call. Also a row whose
+	// message has a delete or an edit still waiting to be stored: left as it
+	// is and not counted in Remaining. Rows of a removed, disabled or
+	// unsubscribed webhook are left out before the batch and not counted.
 	Skipped int `json:"skipped"`
 	// Remaining is the rows the redrive would still take after this call:
-	// replayable, in scope, with an active subscribed webhook.
+	// replayable, in scope, with an active subscribed webhook. Not counting
+	// rows skipped because their message has a change still waiting to be
+	// stored; once it is stored, an announced revoke (`message.revoked`)
+	// leaves such a row with no event data, while a delete through the API
+	// or an edit may keep a changed copy (`replayable: true`).
 	Remaining int `json:"remaining"`
 }
 

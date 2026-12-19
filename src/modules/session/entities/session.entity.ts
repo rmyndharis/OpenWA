@@ -1,8 +1,8 @@
 import { Entity, Column, PrimaryGeneratedColumn, CreateDateColumn, UpdateDateColumn } from 'typeorm';
 import { DateTransformer } from '../../../common/transformers/date.transformer';
-import { NulFreeTransformer } from '../../../common/transformers/nul-free.transformer';
 import { jsonColumnType, dateColumnType } from '../../../common/utils/column-types';
 import type { AccountRestriction } from '../../../engine/interfaces/whatsapp-engine.interface';
+import { SESSION_PUSH_NAME_MAX_LENGTH, SessionPushNameTransformer } from '../push-name.util';
 
 export enum SessionStatus {
   CREATED = 'created',
@@ -14,6 +14,20 @@ export enum SessionStatus {
   ACTION_REQUIRED = 'action_required',
   FAILED = 'failed',
 }
+
+/**
+ * Statuses that assert an engine is running somewhere. The boot reset clears them for every row this
+ * node may claim; markLapsedDisconnected clears them for a row whose holder never came back, a
+ * QR_READY row only while it has no phone. FAILED and CREATED stay out of both: an operator has to
+ * see them.
+ */
+export const ACTIVE_STATUSES = [
+  SessionStatus.READY,
+  SessionStatus.INITIALIZING,
+  SessionStatus.QR_READY,
+  SessionStatus.AUTHENTICATING,
+  SessionStatus.ACTION_REQUIRED,
+];
 
 @Entity('sessions')
 export class Session {
@@ -33,7 +47,12 @@ export class Session {
   @Column({ type: 'varchar', length: 20, nullable: true })
   phone!: string | null;
 
-  @Column({ type: 'varchar', length: 100, nullable: true, transformer: NulFreeTransformer })
+  @Column({
+    type: 'varchar',
+    length: SESSION_PUSH_NAME_MAX_LENGTH,
+    nullable: true,
+    transformer: SessionPushNameTransformer,
+  })
   pushName!: string | null;
 
   @Column({ type: jsonColumnType(), default: '{}' })
@@ -91,6 +110,39 @@ export class Session {
    */
   @Column({ type: 'varchar', length: 20, nullable: true })
   desiredState!: 'stopped' | 'deleting' | 'deleting-stopped' | null;
+
+  /**
+   * Node that holds this session's persisted WhatsApp auth credentials on its local volume.
+   * Written when the session reaches READY and cleared on logout or terminal unlink. Peers whose
+   * volume lacks the credentials use this to refuse accidental QR hijacks and to route explicit
+   * start/delete requests to the pairing node.
+   */
+  @Column({ type: 'varchar', length: 190, nullable: true })
+  pairedNodeId!: string | null;
+
+  /**
+   * HTTP base URL (from NODE_URL) of `pairedNodeId`, stored alongside it so peers can forward
+   * explicit POST /start and DELETE requests for a stopped or unowned session to the node whose
+   * volume holds its credentials.
+   */
+  @Column({ type: 'varchar', length: 2048, nullable: true })
+  pairedNodeUrl!: string | null;
+
+  /**
+   * SHA-256 hex fingerprint of the active local credential set recorded at `READY`, cleared with
+   * `pairedNodeId` on logout, terminal unlink, or relink. Lets nodes with per-pod volumes detect
+   * local credentials that were superseded by a later pairing elsewhere.
+   */
+  @Column({ type: 'varchar', length: 64, nullable: true })
+  pairedCredential!: string | null;
+
+  /**
+   * Timestamp from the same `READY` update that wrote `pairedCredential`. The recorded fingerprint
+   * is trusted only while `pairedCredentialAt` equals `connectedAt`, so a `READY` from an older
+   * release turns the comparison into unknown instead of using a stale fingerprint.
+   */
+  @Column({ type: dateColumnType(), nullable: true, transformer: DateTransformer })
+  pairedCredentialAt!: Date | null;
 
   @CreateDateColumn()
   createdAt!: Date;

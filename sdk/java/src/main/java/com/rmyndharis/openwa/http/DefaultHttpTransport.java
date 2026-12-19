@@ -73,6 +73,9 @@ public final class DefaultHttpTransport implements HttpTransport {
     // As HttpClient.send does: only IllegalArgumentException and SecurityException pass through
     // unchecked, so any other failure stays an IOException and reaches the caller as OpenWAError.
     static IOException transportFailure(Throwable cause) {
+        if (cause == null) {
+            return new IOException("Transport execution failed");
+        }
         if (cause instanceof IOException io) {
             return io;
         }

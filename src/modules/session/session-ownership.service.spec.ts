@@ -1,6 +1,6 @@
 import { hostname } from 'node:os';
 import { DataSource, Repository } from 'typeorm';
-import { SessionOwnershipService } from './session-ownership.service';
+import { MAX_LEASE_LOST_TRACKED, normalizeNodeUrl, SessionOwnershipService } from './session-ownership.service';
 import { Session } from './entities/session.entity';
 import { SessionStatus } from './entities/session.entity';
 
@@ -81,6 +81,35 @@ describe('SessionOwnershipService', () => {
       await expect(node.claim(session.id)).resolves.toBe(true);
     });
 
+    // A delete fences its removal on the time the row was claimed that it read, so a claim of this node written after it
+    // read the row must not move that time. Claims of one session that overlap each take this path.
+    it('keeps the time this node took a row it already holds when it claims the row again', async () => {
+      const claimedAt = new Date(Date.now() - 120_000);
+      const session = await seed({ nodeId: 'node-a', claimedAt, leaseExpiresAt: new Date(Date.now() + 30_000) });
+
+      // A claim with no memory of the row takes the write path, as one that began while another was writing does.
+      await expect(service('node-a').claim(session.id)).resolves.toBe(true);
+
+      const stored = await sessions.findOneByOrFail({ id: session.id });
+      expect(stored.claimedAt).toEqual(claimedAt);
+      expect(stored.leaseExpiresAt!.getTime()).toBeGreaterThan(Date.now() + 30_000);
+    });
+
+    it.each([
+      ['nobody holds it', {}],
+      [
+        'a node whose lease lapsed holds it',
+        { nodeId: 'node-b', claimedAt: new Date(Date.now() - 120_000), leaseExpiresAt: new Date(Date.now() - 60_000) },
+      ],
+    ])('records when this node took a row that %s', async (_label, row) => {
+      const session = await seed(row);
+      const before = Date.now();
+
+      await expect(service('node-a').claim(session.id)).resolves.toBe(true);
+
+      expect((await sessions.findOneByOrFail({ id: session.id })).claimedAt!.getTime()).toBeGreaterThanOrEqual(before);
+    });
+
     // A process that dies without releasing must not strand its sessions forever.
     it('takes over once the holder’s lease has lapsed', async () => {
       const session = await seed({
@@ -99,6 +128,62 @@ describe('SessionOwnershipService', () => {
       const results = await Promise.all([service('node-a').claim(session.id), service('node-b').claim(session.id)]);
 
       expect(results.filter(Boolean)).toHaveLength(1);
+    });
+  });
+
+  // Two claims of one session overlap on a node when two requests for it arrive within a few milliseconds. The renewal
+  // the later one issues can run before the earlier claim's write, and its answer is then handled after that claim
+  // settled: it describes the row as it was, not as the earlier claim left it.
+  describe('two claims of one session that overlap on a node', () => {
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    /** Answer the first renewal after the test lets it, as the miss it would be had it run before the other claim. */
+    const missedRenewal = (): { answer: () => void } => {
+      let answer!: () => void;
+      const reply = new Promise<{ affected: number; raw: never[]; generatedMaps: never[] }>(resolve => {
+        answer = () => resolve({ affected: 0, raw: [], generatedMaps: [] });
+      });
+      jest.spyOn(sessions, 'update').mockImplementationOnce(() => reply);
+      return { answer };
+    };
+
+    it('keeps the claim the earlier one settled when the renewal of the later one missed', async () => {
+      const session = await seed();
+      const node = service('node-a');
+      const renewal = missedRenewal();
+      let earlierOwned: (() => boolean) | undefined;
+      let laterOwned: (() => boolean) | undefined;
+
+      const earlier = node.claim(session.id, owns => (earlierOwned = owns));
+      const later = node.claim(session.id, owns => (laterOwned = owns));
+      await expect(earlier).resolves.toBe(true);
+      renewal.answer();
+      await expect(later).resolves.toBe(true);
+
+      expect(earlierOwned!()).toBe(true);
+      expect(laterOwned!()).toBe(true);
+      expect(node.ownedIds()).toEqual([session.id]);
+      expect((await sessions.findOneByOrFail({ id: session.id })).nodeId).toBe('node-a');
+    });
+
+    it('refuses both when a live peer holds the session', async () => {
+      const session = await seed();
+      await service('node-b').claim(session.id);
+      const node = service('node-a');
+      const renewal = missedRenewal();
+      const owned = jest.fn();
+
+      const earlier = node.claim(session.id, owned);
+      const later = node.claim(session.id, owned);
+      await expect(earlier).resolves.toBe(false);
+      renewal.answer();
+      await expect(later).resolves.toBe(false);
+
+      expect(owned).not.toHaveBeenCalled();
+      expect(node.ownedIds()).toEqual([]);
+      expect((await sessions.findOneByOrFail({ id: session.id })).nodeId).toBe('node-b');
     });
   });
 
@@ -256,6 +341,7 @@ describe('SessionOwnershipService', () => {
       const [one, two, three] = [await seed(), await seed(), await seed()];
       const nodeA = service('node-a');
       const claimGen = (nodeA as unknown as { claimGen: Map<string, number> }).claimGen;
+      const releasing = (nodeA as unknown as { releasing: Map<string, unknown> }).releasing;
       await nodeA.claim(one.id);
       await nodeA.claim(two.id);
       await nodeA.claim(three.id);
@@ -264,9 +350,90 @@ describe('SessionOwnershipService', () => {
       await sessions.update({ id: two.id }, { nodeId: 'node-b', leaseExpiresAt: new Date(Date.now() + 60_000) });
       await nodeA.renew();
       expect([...claimGen.keys()]).toEqual([three.id]);
+      expect(releasing.size).toBe(0);
 
       await nodeA.releaseAll();
       expect(claimGen.size).toBe(0);
+      expect(releasing.size).toBe(0);
+    });
+
+    // A claim that begins while a release is writing waits for it, so a release that failed must not keep it waiting.
+    it('lets a claim begin after a release that failed', async () => {
+      const session = await seed();
+      const nodeA = service('node-a');
+      const releasing = (nodeA as unknown as { releasing: Map<string, unknown> }).releasing;
+      await nodeA.claim(session.id);
+      const failing = jest.spyOn(sessions, 'createQueryBuilder').mockImplementationOnce(() => {
+        throw new Error('database down');
+      });
+
+      try {
+        await expect(nodeA.release(session.id)).rejects.toThrow('database down');
+      } finally {
+        failing.mockRestore();
+      }
+      await expect(nodeA.claim(session.id)).resolves.toBe(true);
+
+      expect(releasing.size).toBe(0);
+      expect((await sessions.findOneByOrFail({ id: session.id })).nodeId).toBe('node-a');
+    });
+  });
+
+  // A delete ends its claim at the commit that removes the row: the heartbeat must not read the missing row as a loss.
+  describe('forgetting a claim whose row was removed', () => {
+    it('ends the claim in memory and leaves the database alone', async () => {
+      const session = await seed();
+      const nodeA = service('node-a');
+      const claimGen = (nodeA as unknown as { claimGen: Map<string, number> }).claimGen;
+      await nodeA.claim(session.id);
+
+      nodeA.forget(session.id);
+
+      expect(nodeA.ownedIds()).toEqual([]);
+      expect(claimGen.size).toBe(0);
+      expect((await sessions.findOneByOrFail({ id: session.id })).nodeId).toBe('node-a');
+    });
+
+    it('is not reported as lost by the next tick once the row is gone', async () => {
+      const session = await seed();
+      const nodeA = service('node-a');
+      await nodeA.claim(session.id);
+      const lost: string[][] = [];
+      nodeA.onLeaseLoss(ids => void lost.push(ids));
+
+      await sessions.delete({ id: session.id });
+      nodeA.forget(session.id);
+      await nodeA.renew();
+
+      expect(lost).toEqual([]);
+    });
+
+    it('is reported as lost when the row goes without the claim being forgotten', async () => {
+      const session = await seed();
+      const nodeA = service('node-a');
+      await nodeA.claim(session.id);
+      const lost: string[][] = [];
+      nodeA.onLeaseLoss(ids => void lost.push(ids));
+
+      await sessions.delete({ id: session.id });
+      await nodeA.renew();
+
+      expect(lost).toEqual([[session.id]]);
+    });
+
+    it('ends the claim its caller captured, and only that one', async () => {
+      const session = await seed();
+      const nodeA = service('node-a');
+      await nodeA.claim(session.id);
+      const captured = nodeA.captureClaim(session.id);
+      await nodeA.release(session.id);
+      await nodeA.claim(session.id);
+
+      nodeA.forget(session.id, captured);
+      expect(nodeA.ownedIds()).toEqual([session.id]);
+
+      nodeA.forget(session.id, nodeA.captureClaim(session.id));
+      expect(nodeA.ownedIds()).toEqual([]);
     });
   });
 
@@ -803,6 +970,793 @@ describe('SessionOwnershipService', () => {
       await tick(owner);
       await tick(idle);
       expect(duplicateLogs(log)).toHaveLength(0);
+    });
+  });
+
+  describe('PostgreSQL DB-clock lease arithmetic', () => {
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    interface CapturedQb {
+      kind: 'select' | 'update' | 'unknown';
+      setValues?: Record<string, unknown>;
+      wheres: Array<{ sql: string; params?: Record<string, unknown> }>;
+      params: Record<string, unknown>;
+      returning?: string | string[];
+    }
+
+    function pgHarness(
+      opts: {
+        nodeId?: string;
+        leaseTtlMs?: number;
+        onExecute?: (qb: CapturedQb) => { affected?: number; raw?: unknown };
+        onGetMany?: (qb: CapturedQb) => unknown[];
+        onGetOne?: (qb?: CapturedQb) => unknown;
+        onGetRawOne?: (qb: CapturedQb) => unknown;
+        onGetRawMany?: (qb: CapturedQb) => unknown[];
+        onGetCount?: (qb: CapturedQb) => number;
+        onQuery?: (sql: string) => unknown;
+      } = {},
+    ) {
+      const queries: CapturedQb[] = [];
+      const createQueryBuilder = jest.fn(() => {
+        const record: CapturedQb = { kind: 'unknown', wheres: [], params: {} };
+        queries.push(record);
+        const qb: Record<string, jest.Mock> = {};
+        qb.update = jest.fn(() => {
+          record.kind = 'update';
+          return qb;
+        });
+        qb.select = jest.fn(() => {
+          if (record.kind === 'unknown') record.kind = 'select';
+          return qb;
+        });
+        qb.addSelect = jest.fn(() => qb);
+        qb.set = jest.fn((values: Record<string, unknown>) => {
+          record.setValues = values;
+          return qb;
+        });
+        qb.where = jest.fn((sql: unknown, params?: Record<string, unknown>) => {
+          record.wheres.push({ sql: typeof sql === 'string' ? sql : JSON.stringify(sql), params });
+          if (params) Object.assign(record.params, params);
+          return qb;
+        });
+        qb.andWhere = jest.fn((sql: unknown, params?: Record<string, unknown>) => {
+          record.wheres.push({ sql: typeof sql === 'string' ? sql : JSON.stringify(sql), params });
+          if (params) Object.assign(record.params, params);
+          return qb;
+        });
+        qb.setParameter = jest.fn((key: string, value: unknown) => {
+          record.params[key] = value;
+          return qb;
+        });
+        qb.setParameters = jest.fn((params: Record<string, unknown>) => {
+          Object.assign(record.params, params);
+          return qb;
+        });
+        qb.returning = jest.fn((returning: string | string[]) => {
+          record.returning = returning;
+          return qb;
+        });
+        qb.execute = jest.fn(() => Promise.resolve(opts.onExecute?.(record) ?? { affected: 1, raw: [] }));
+        qb.getMany = jest.fn(() => Promise.resolve(opts.onGetMany?.(record) ?? []));
+        qb.getOne = jest.fn(() => Promise.resolve(opts.onGetOne?.(record) ?? null));
+        qb.getRawOne = jest.fn(() => Promise.resolve(opts.onGetRawOne?.(record) ?? null));
+        qb.getRawMany = jest.fn(() => Promise.resolve(opts.onGetRawMany?.(record) ?? []));
+        qb.getCount = jest.fn(() => Promise.resolve(opts.onGetCount?.(record) ?? 0));
+        return qb;
+      });
+      const repo = {
+        manager: {
+          connection: { options: { type: 'postgres' } },
+          query: jest.fn((sql: string) => Promise.resolve(opts.onQuery?.(sql) ?? [{ now: new Date() }])),
+        },
+        createQueryBuilder,
+        find: jest.fn().mockResolvedValue([]),
+        findOne: jest.fn().mockImplementation(() => Promise.resolve(opts.onGetOne ? opts.onGetOne() : null)),
+        update: jest.fn().mockResolvedValue({ affected: 1 }),
+      };
+      const svc = new SessionOwnershipService(
+        repo as never,
+        nodeConfig(opts.nodeId ?? 'node-a', opts.leaseTtlMs ?? 60_000),
+      );
+      return { svc, repo, queries };
+    }
+
+    const renderedSetSql = (qb: CapturedQb): string =>
+      Object.values(qb.setValues ?? {})
+        .map(v => (typeof v === 'function' ? String((v as () => unknown)()) : ''))
+        .join(' | ');
+
+    const allWhereSql = (qb: CapturedQb): string => qb.wheres.map(w => w.sql).join(' AND ');
+
+    const hasDateParam = (qb: CapturedQb): boolean =>
+      Object.values(qb.params).some(v => v instanceof Date) ||
+      Object.values(qb.setValues ?? {}).some(v => v instanceof Date);
+
+    it('detects postgres dialect and uses DB clock in claimOnce (both new claim with RETURNING and overlapping re-claim)', async () => {
+      const dbExpiry1 = new Date('2026-11-22T12:01:00.000Z');
+      const { svc, repo, queries } = pgHarness({
+        onExecute: () => ({ affected: 1, raw: [{ id: 's1', leaseExpiresAt: dbExpiry1 }] }),
+      });
+
+      expect(svc.isPostgres).toBe(true);
+      await expect(svc.claim('s1')).resolves.toBe(true);
+      const lastSeen = (svc as unknown as { lastSeenLease: Map<string, number> }).lastSeenLease;
+      expect(lastSeen.get('s1')).toBe(dbExpiry1.getTime());
+
+      // Overlapping re-claim uses Repository.update with millisecond-truncated DB-clock SQL (zero JS Date).
+      await expect(svc.claim('s1')).resolves.toBe(true);
+
+      expect(queries).toHaveLength(1);
+      expect(queries[0].kind).toBe('update');
+      expect(renderedSetSql(queries[0])).toContain("date_trunc('milliseconds', clock_timestamp() AT TIME ZONE 'UTC')");
+      expect(renderedSetSql(queries[0])).toContain("interval '1 millisecond'");
+      expect(queries[0].returning).toBe('"id", "leaseExpiresAt"');
+      expect(queries[0].params.ttlMs).toBe(60_000);
+      expect(hasDateParam(queries[0])).toBe(false);
+      expect(allWhereSql(queries[0])).toContain("date_trunc('milliseconds', clock_timestamp() AT TIME ZONE 'UTC')");
+
+      expect(repo.update).toHaveBeenCalledTimes(1);
+      const [where, patch] = repo.update.mock.calls[0] as [Record<string, unknown>, { leaseExpiresAt: () => string }];
+      expect(where).toEqual({ id: 's1', nodeId: 'node-a' });
+      expect(typeof patch.leaseExpiresAt).toBe('function');
+      expect(patch.leaseExpiresAt()).toContain("date_trunc('milliseconds', clock_timestamp() AT TIME ZONE 'UTC')");
+      expect(patch.leaseExpiresAt()).toContain("60000 * interval '1 millisecond'");
+      expect(lastSeen.has('s1')).toBe(false);
+    });
+
+    it('uses DB clock in prepareStart and ignores static clock skew between app and DB', async () => {
+      const { svc, repo } = pgHarness({});
+
+      await expect(svc.prepareStart('s1', null)).resolves.toBe(true);
+      expect(repo.update).toHaveBeenCalledTimes(1);
+      const [where, patch] = repo.update.mock.calls[0] as [
+        { leaseExpiresAt: { type?: string; getSql?: (alias: string) => string } },
+        { desiredState: null; leaseExpiresAt: () => string },
+      ];
+      expect(where.leaseExpiresAt.type).toBe('raw');
+      expect(where.leaseExpiresAt.getSql?.('"leaseExpiresAt"')).toContain(
+        "date_trunc('milliseconds', clock_timestamp() AT TIME ZONE 'UTC')",
+      );
+      expect(typeof patch.leaseExpiresAt).toBe('function');
+      expect(patch.leaseExpiresAt()).toContain("date_trunc('milliseconds', clock_timestamp() AT TIME ZONE 'UTC')");
+      expect(patch.leaseExpiresAt()).toContain("60000 * interval '1 millisecond'");
+      expect(patch.desiredState).toBeNull();
+    });
+
+    it('uses DB clock in stopExpiredForeignClaim, release/clearRow, lapsedHeldByOthers, isHeldByOtherNode, heldByOtherNodes, findLiveOwner, and hasLiveOwnClaim', async () => {
+      const { svc, repo, queries } = pgHarness({
+        onExecute: qb => {
+          // For release/clearRow: first update (own claim) misses so second update (lapsed foreign) runs.
+          if (allWhereSql(qb).includes('"nodeId" = :me') && !allWhereSql(qb).includes('<> :me')) {
+            return { affected: 0, raw: [] };
+          }
+          return { affected: 1, raw: [] };
+        },
+        onGetOne: () => ({ id: 's1', nodeId: 'peer', nodeUrl: 'http://peer:2785', leaseExpiresAt: new Date(0) }),
+        onGetCount: () => 1,
+      });
+
+      await expect(svc.stopExpiredForeignClaim('s1')).resolves.toBe(true);
+      await svc.release('s1');
+      await svc.lapsedHeldByOthers();
+      await expect(svc.isHeldByOtherNode('s1')).resolves.toBe(true);
+      await svc.heldByOtherNodes();
+      await expect(svc.findLiveOwner('s1')).resolves.toMatchObject({ id: 's1', nodeId: 'peer' });
+      await expect(svc.hasLiveOwnClaim('s1')).resolves.toBe(true);
+
+      // stopExpiredForeignClaim uses Repository.update with a Raw PG_NOW_UTC predicate (no JS Date).
+      expect(repo.update).toHaveBeenCalledTimes(1);
+      const [stopWhere] = repo.update.mock.calls[0] as [
+        Array<{ leaseExpiresAt: { type?: string; getSql?: (alias: string) => string } }>,
+      ];
+      expect(stopWhere[1].leaseExpiresAt.type).toBe('raw');
+      expect(stopWhere[1].leaseExpiresAt.getSql?.('"leaseExpiresAt"')).toContain(
+        "clock_timestamp() AT TIME ZONE 'UTC'",
+      );
+
+      // findLiveOwner and hasLiveOwnClaim use Repository.findOne with a Raw PG_NOW_UTC predicate (no JS Date).
+      expect(repo.findOne).toHaveBeenCalledTimes(2);
+      for (const [opts] of repo.findOne.mock.calls as Array<
+        [{ where: { leaseExpiresAt: { type?: string; getSql?: (alias: string) => string } } }]
+      >) {
+        expect(opts.where.leaseExpiresAt.type).toBe('raw');
+        expect(opts.where.leaseExpiresAt.getSql?.('"leaseExpiresAt"')).toContain(
+          "clock_timestamp() AT TIME ZONE 'UTC'",
+        );
+      }
+
+      // Every query builder lease query uses clock_timestamp() AT TIME ZONE 'UTC' and zero Date params.
+      const leaseQueries = queries.filter(
+        qb =>
+          !(qb.kind === 'update' && allWhereSql(qb).includes('"nodeId" = :me') && !allWhereSql(qb).includes('<> :me')),
+      );
+      expect(leaseQueries.length).toBeGreaterThanOrEqual(4);
+      for (const qb of leaseQueries) {
+        expect(allWhereSql(qb)).toContain("clock_timestamp() AT TIME ZONE 'UTC'");
+        expect(hasDateParam(qb)).toBe(false);
+      }
+
+      const claimable = svc.claimableWhere();
+      expect(claimable).toHaveLength(3);
+      const expiryClause = claimable[2].leaseExpiresAt as { type?: string; getSql?: (alias: string) => string };
+      expect(expiryClause.type).toBe('raw');
+      expect(expiryClause.getSql?.('"leaseExpiresAt"')).toContain("clock_timestamp() AT TIME ZONE 'UTC'");
+
+      const cutoffOp = svc.expiredBeforeOperator(new Date(Date.now() - 120_000), 120_000) as unknown as {
+        type?: string;
+        getSql?: (alias: string) => string;
+        objectLiteralParameters?: Record<string, unknown>;
+      };
+      expect(cutoffOp.type).toBe('raw');
+      expect(cutoffOp.getSql?.('"leaseExpiresAt"')).toContain("clock_timestamp() AT TIME ZONE 'UTC'");
+      expect(cutoffOp.getSql?.('"leaseExpiresAt"')).toContain("interval '1 millisecond'");
+      expect(cutoffOp.objectLiteralParameters?.graceMs).toBe(120_000);
+    });
+
+    it('renewOwnClaimIfUncontested conditionally renews on PG DB clock only while owned and desiredState IS NULL', async () => {
+      const { svc, queries } = pgHarness({
+        onExecute: qb => {
+          if (allWhereSql(qb).includes('"desiredState" IS NULL')) {
+            return { affected: 1, raw: [{ id: 's1', leaseExpiresAt: '2030-01-01 00:01:00.000' }] };
+          }
+          return { affected: 1, raw: [{ id: 's1', leaseExpiresAt: '2030-01-01 00:00:00.000' }] };
+        },
+      });
+      await expect(svc.claim('s1')).resolves.toBe(true);
+      queries.length = 0;
+
+      await expect(svc.renewOwnClaimIfUncontested('s1')).resolves.toBe(true);
+      expect(queries).toHaveLength(1);
+      expect(allWhereSql(queries[0])).toContain('"nodeId" = :me');
+      expect(allWhereSql(queries[0])).toContain('"desiredState" IS NULL');
+      expect(allWhereSql(queries[0])).toContain('"leaseExpiresAt" IS NOT NULL');
+      expect(hasDateParam(queries[0])).toBe(false);
+
+      // Returns false without querying when this process does not own the session in memory.
+      queries.length = 0;
+      await expect(svc.renewOwnClaimIfUncontested('not-owned')).resolves.toBe(false);
+      expect(queries).toHaveLength(0);
+    });
+
+    it('keeps noteForeignRenewals quiet on PostgreSQL when node clock is skewed +120s ahead or -120s behind DB time', async () => {
+      // Simulate DB clock lagging 120s behind app clock: on each update DB writes dbNow + 60s.
+      let dbNow = Date.now() - 120_000;
+      let storedExpiry = new Date(dbNow + 60_000);
+      const { svc, repo, queries } = pgHarness({
+        onGetMany: () => [{ id: 's1', leaseExpiresAt: new Date(storedExpiry.getTime()) }],
+        onExecute: () => {
+          dbNow += 20_000;
+          storedExpiry = new Date(dbNow + 60_000);
+          return { affected: 1, raw: [{ id: 's1', leaseExpiresAt: new Date(storedExpiry.getTime()) }] };
+        },
+      });
+      repo.find.mockResolvedValue([{ id: 's1' }]);
+
+      const errorSpy = jest
+        .spyOn((svc as unknown as { logger: { error: (...a: unknown[]) => void } }).logger, 'error')
+        .mockImplementation(() => undefined);
+
+      await expect(svc.claim('s1')).resolves.toBe(true);
+      for (let i = 0; i < 5; i++) {
+        await svc.renew();
+      }
+
+      const duplicateLogs = errorSpy.mock.calls.filter(
+        c => (c[2] as { action?: string } | undefined)?.action === 'duplicate_node_id',
+      );
+      expect(duplicateLogs).toHaveLength(0);
+
+      // Verify renew SELECT filtered on DB clock and UPDATE used RETURNING with DB clock.
+      const selectQueries = queries.filter(q => q.kind === 'select');
+      expect(selectQueries.length).toBe(5);
+      for (const q of selectQueries) {
+        expect(allWhereSql(q)).toContain("clock_timestamp() AT TIME ZONE 'UTC'");
+      }
+      const updateQueries = queries.filter(q => q.kind === 'update');
+      for (const q of updateQueries) {
+        expect(q.returning).toBe('"id", "leaseExpiresAt"');
+        expect(renderedSetSql(q)).toContain("clock_timestamp() AT TIME ZONE 'UTC'");
+        expect(hasDateParam(q)).toBe(false);
+      }
+
+      // Now simulate a real twin advancing the DB lease outside this node's writes on 2 consecutive ticks.
+      storedExpiry = new Date(storedExpiry.getTime() + 5_000);
+      await svc.renew();
+      storedExpiry = new Date(storedExpiry.getTime() + 5_000);
+      await svc.renew();
+
+      const afterTwin = errorSpy.mock.calls.filter(
+        c => (c[2] as { action?: string } | undefined)?.action === 'duplicate_node_id',
+      );
+      expect(afterTwin).toHaveLength(1);
+    });
+
+    it('prepareStart on PostgreSQL treats nullish desiredState as IS NULL and guards elapsed time monotonically', async () => {
+      let dateNowCalls = 0;
+      const realNow = Date.now.bind(Date);
+      // Simulate a +120s wall-clock NTP jump between prepareStart entry and query completion:
+      // monotonic performance.now() barely moved, so prepareStart must still admit the engine.
+      jest.spyOn(Date, 'now').mockImplementation(() => realNow() + ++dateNowCalls * 120_000);
+
+      const { svc, repo } = pgHarness({ leaseTtlMs: 60_000 });
+
+      await expect(svc.prepareStart('s1', undefined as unknown as null)).resolves.toBe(true);
+      expect(repo.update).toHaveBeenCalledTimes(1);
+      const [where] = repo.update.mock.calls[0] as [
+        { desiredState: { type?: string }; leaseExpiresAt: { type?: string; getSql?: (alias: string) => string } },
+      ];
+      expect(where.desiredState).toMatchObject({ type: 'isNull' });
+      expect(where.leaseExpiresAt.type).toBe('raw');
+      expect(where.leaseExpiresAt.getSql?.('"leaseExpiresAt"')).toContain(
+        "date_trunc('milliseconds', clock_timestamp() AT TIME ZONE 'UTC')",
+      );
+
+      // Conversely, when monotonic elapsed time exceeds leaseTtlMs, prepareStart rejects even if Date.now() stepped backward.
+      let perfCall = 0;
+      jest.spyOn(performance, 'now').mockImplementation(() => (++perfCall === 1 ? 1_000 : 62_000));
+      jest.spyOn(Date, 'now').mockImplementation(() => realNow() - 60_000);
+
+      await expect(svc.prepareStart('s1', null)).resolves.toBe(false);
+    });
+
+    it('getDbNow queries clock_timestamp() AT TIME ZONE UTC on PostgreSQL so heldByOtherLiveNode agrees under +120s skew', async () => {
+      const realDbNow = new Date('2026-11-22T12:00:00.000Z');
+      const { svc, repo } = pgHarness({
+        onQuery: () => [{ now: realDbNow }],
+      });
+
+      // Local clock skewed +120s ahead of DB time.
+      jest.spyOn(Date, 'now').mockReturnValue(realDbNow.getTime() + 120_000);
+
+      const dbNow = await svc.getDbNow();
+      expect(repo.manager.query).toHaveBeenCalledWith(expect.stringContaining("clock_timestamp() AT TIME ZONE 'UTC'"));
+      expect(dbNow.getTime()).toBe(realDbNow.getTime());
+
+      const peerSession = {
+        nodeId: 'peer-node',
+        leaseExpiresAt: new Date(realDbNow.getTime() + 60_000),
+      };
+      // Using DB-fetched now agrees with findLiveOwner despite +120s local clock skew.
+      expect(svc.heldByOtherLiveNode(peerSession, dbNow)).toBe(true);
+    });
+  });
+
+  describe('renew overlap guard', () => {
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it('queues at most one fresh DB follow-up pass for callers arriving mid-pass', async () => {
+      const session = await seed({ nodeId: 'node-a', leaseExpiresAt: new Date(Date.now() + 30_000) });
+      const svc = service('node-a');
+      await svc.claim(session.id);
+
+      let releaseFirstFind!: () => void;
+      const origFind = sessions.find.bind(sessions);
+      const findSpy = jest
+        .spyOn(sessions, 'find')
+        .mockImplementationOnce(async (...args) => {
+          await new Promise<void>(res => {
+            releaseFirstFind = res;
+          });
+          return origFind(...args);
+        })
+        .mockImplementation((...args) => origFind(...args));
+
+      try {
+        const first = svc.renew();
+        await new Promise(res => setImmediate(res));
+        expect(findSpy).toHaveBeenCalledTimes(1);
+
+        const second = svc.renew();
+        const third = svc.renew();
+        expect(second).not.toBe(first);
+        expect(third).toBe(second);
+
+        // Still only 1 DB pass running until the active DB pass settles.
+        await new Promise(res => setImmediate(res));
+        expect(findSpy).toHaveBeenCalledTimes(1);
+
+        releaseFirstFind();
+        await Promise.all([first, second, third]);
+        expect(findSpy).toHaveBeenCalledTimes(2);
+      } finally {
+        findSpy.mockRestore();
+      }
+    });
+
+    it('runs a post-conflict DB check when claim() reconciles during an in-flight renew()', async () => {
+      const session = await seed({ nodeId: 'node-a', leaseExpiresAt: new Date(Date.now() + 30_000) });
+      const svc = service('node-a');
+      const lostCalls: string[][] = [];
+      svc.onLeaseLoss(ids => {
+        lostCalls.push(ids);
+      });
+      await expect(svc.claim(session.id)).resolves.toBe(true);
+
+      let releaseStaleFind!: () => void;
+      let enterFirstFind!: () => void;
+      const firstFindEntered = new Promise<void>(res => {
+        enterFirstFind = res;
+      });
+      const origFind = sessions.find.bind(sessions);
+      const findSpy = jest
+        .spyOn(sessions, 'find')
+        .mockImplementationOnce(async () => {
+          enterFirstFind();
+          await new Promise<void>(res => {
+            releaseStaleFind = res;
+          });
+          // Simulate a stale pre-takeover snapshot showing node-a still holds the row.
+          return [{ id: session.id } as Session];
+        })
+        .mockImplementation((...args) => origFind(...args));
+
+      try {
+        const staleRenew = svc.renew();
+        await firstFindEntered;
+
+        // Peer takes over while staleRenew is still suspended in its DB read.
+        await sessions.update({ id: session.id }, { nodeId: 'node-b', leaseExpiresAt: new Date(Date.now() + 60_000) });
+
+        // Overlapping claim() sees 0 rows and reconciles via await this.renew().
+        const claimPromise = svc.claim(session.id);
+        for (let i = 0; i < 5; i++) await new Promise(res => setImmediate(res));
+        expect(findSpy).toHaveBeenCalledTimes(1);
+
+        releaseStaleFind();
+        await expect(claimPromise).resolves.toBe(false);
+        await staleRenew;
+
+        expect(findSpy).toHaveBeenCalledTimes(2);
+        expect(lostCalls).toEqual([[session.id]]);
+        expect(svc.owns(session.id)).toBe(false);
+      } finally {
+        findSpy.mockRestore();
+      }
+    });
+
+    it('keeps renewing healthy sessions when onLeaseLost stalls on a stuck engine teardown', async () => {
+      const sessionA = await seed({ name: 'sess-a', nodeId: 'node-a', leaseExpiresAt: new Date(Date.now() + 30_000) });
+      const sessionB = await seed({ name: 'sess-b', nodeId: 'node-a', leaseExpiresAt: new Date(Date.now() + 30_000) });
+      const svc = service('node-a');
+      await expect(svc.claim(sessionA.id)).resolves.toBe(true);
+      await expect(svc.claim(sessionB.id)).resolves.toBe(true);
+
+      // Peer steals session A while session B remains owned by node-a with an older expiry.
+      await sessions.update({ id: sessionA.id }, { nodeId: 'node-b', leaseExpiresAt: new Date(Date.now() + 60_000) });
+      const staleExpiryB = new Date(Date.now() + 5_000);
+      await sessions.update({ id: sessionB.id }, { leaseExpiresAt: staleExpiryB });
+
+      let teardownStarted!: () => void;
+      const started = new Promise<void>(res => {
+        teardownStarted = res;
+      });
+      let releaseTeardown!: () => void;
+      const teardownGate = new Promise<void>(res => {
+        releaseTeardown = res;
+      });
+      const lostBatches: string[][] = [];
+      svc.onLeaseLoss(async ids => {
+        lostBatches.push(ids);
+        teardownStarted();
+        await teardownGate;
+      });
+
+      let renewADone = false;
+      const renewA = svc.renew().then(() => {
+        renewADone = true;
+      });
+      await started;
+
+      // Session A is already evicted from owned, while renewA is still blocked inside onLeaseLost.
+      expect(svc.owns(sessionA.id)).toBe(false);
+      expect(svc.owns(sessionB.id)).toBe(true);
+      expect(renewADone).toBe(false);
+
+      // A concurrent/heartbeat renew() must execute its DB renewal for session B immediately.
+      await svc.renew();
+      const refreshedB = await sessions.findOneByOrFail({ id: sessionB.id });
+      expect(refreshedB.leaseExpiresAt!.getTime()).toBeGreaterThan(staleExpiryB.getTime());
+      expect(renewADone).toBe(false);
+
+      releaseTeardown();
+      await renewA;
+      expect(lostBatches).toEqual([[sessionA.id]]);
+      expect(renewADone).toBe(true);
+    });
+  });
+
+  describe('a release a restore held off', () => {
+    afterEach(() => {
+      jest.useRealTimers();
+      jest.restoreAllMocks();
+    });
+
+    // While the database refuses what is kept of the session, each try of it costs statements: they come further apart.
+    it('tries what is kept of the session further apart while the database refuses it, then hands the claim back', async () => {
+      const session = await seed();
+      const owner = service('node-a');
+      await owner.claim(session.id);
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+      jest
+        .spyOn(owner as unknown as { shareRestore: () => Promise<boolean> }, 'shareRestore')
+        .mockResolvedValueOnce(false);
+      const start = Date.now();
+      const tries: number[] = [];
+      let landed = false;
+      const settle = (): Promise<boolean> => {
+        tries.push(Date.now() - start);
+        return landed ? Promise.resolve(true) : Promise.reject(new Error('Connection terminated unexpectedly'));
+      };
+
+      await owner.release(session.id, () => true, { settle });
+      await jest.advanceTimersByTimeAsync(10_000);
+      expect(tries).toEqual([500, 1500, 3500, 7500]);
+      expect(await sessions.findOneByOrFail({ id: session.id })).toMatchObject({ nodeId: 'node-a' });
+
+      landed = true;
+      await jest.advanceTimersByTimeAsync(6_000);
+      expect(tries).toEqual([500, 1500, 3500, 7500, 15_500]);
+      // The release waits a turn of the event loop for no transaction to be open (awaitNoOpenTransaction).
+      let row = await sessions.findOneByOrFail({ id: session.id });
+      for (let turn = 0; turn < 20 && row.nodeId !== null; turn++) {
+        await new Promise(resolve => setImmediate(resolve));
+        row = await sessions.findOneByOrFail({ id: session.id });
+      }
+      expect(row).toMatchObject({ nodeId: null });
+    });
+
+    // A write put off, as behind a live write of its column, asked the database nothing: it is looked at as often.
+    it('looks at what is kept of the session as often while it is only put off', async () => {
+      const session = await seed();
+      const owner = service('node-a');
+      await owner.claim(session.id);
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+      jest
+        .spyOn(owner as unknown as { shareRestore: () => Promise<boolean> }, 'shareRestore')
+        .mockResolvedValueOnce(false);
+      const start = Date.now();
+      const tries: number[] = [];
+      const settle = (): Promise<boolean> => {
+        tries.push(Date.now() - start);
+        return Promise.resolve(false);
+      };
+
+      await owner.release(session.id, () => true, { settle });
+      await jest.advanceTimersByTimeAsync(2_000);
+      expect(tries).toEqual([500, 1000, 1500, 2000]);
+      expect(await sessions.findOneByOrFail({ id: session.id })).toMatchObject({ nodeId: 'node-a' });
+    });
+  });
+
+  describe('renewOwnClaimIfUncontested generation fence and findPairedNode phone guard', () => {
+    it('returns false and does not update lastSeenLease when release() runs after the renewal UPDATE matches 1 row', async () => {
+      const session = await seed({ phone: '628111' });
+      const owner = service('node-a');
+      await expect(owner.claim(session.id)).resolves.toBe(true);
+      const lastSeenLease = (owner as unknown as { lastSeenLease: Map<string, number> }).lastSeenLease;
+      lastSeenLease.set(session.id, 1);
+
+      const origUpdate = sessions.update.bind(sessions);
+      let releaseUpdate!: () => void;
+      let updateEntered!: () => void;
+      const entered = new Promise<void>(resolve => (updateEntered = resolve));
+      const updateSpy = jest.spyOn(sessions, 'update').mockImplementationOnce(async (...args) => {
+        const result = await origUpdate(...args);
+        expect(result.affected).toBe(1);
+        updateEntered();
+        await new Promise<void>(resolve => (releaseUpdate = resolve));
+        return result;
+      });
+
+      const renewing = owner.renewOwnClaimIfUncontested(session.id);
+      await entered;
+
+      // Concurrent release ends this node's claim after the SQL UPDATE already matched 1 row.
+      await owner.release(session.id);
+      releaseUpdate();
+
+      await expect(renewing).resolves.toBe(false);
+      expect(owner.owns(session.id)).toBe(false);
+      expect(lastSeenLease.get(session.id)).toBe(1);
+      updateSpy.mockRestore();
+    });
+
+    it('returns false and keeps the newer lastSeenLease when release() and re-claim() advance claimGen before a matched renewal resumes', async () => {
+      const session = await seed({ phone: '628111' });
+      const owner = service('node-a');
+      await expect(owner.claim(session.id)).resolves.toBe(true);
+      const lastSeenLease = (owner as unknown as { lastSeenLease: Map<string, number> }).lastSeenLease;
+
+      const origUpdate = sessions.update.bind(sessions);
+      let releaseUpdate!: () => void;
+      let updateEntered!: () => void;
+      const entered = new Promise<void>(resolve => (updateEntered = resolve));
+      const updateSpy = jest.spyOn(sessions, 'update').mockImplementationOnce(async (...args) => {
+        const result = await origUpdate(...args);
+        expect(result.affected).toBe(1);
+        updateEntered();
+        await new Promise<void>(resolve => (releaseUpdate = resolve));
+        return result;
+      });
+
+      const renewing = owner.renewOwnClaimIfUncontested(session.id);
+      await entered;
+
+      // Release and re-claim so owns() is true again under a newer generation before the stale renewal resumes.
+      await owner.release(session.id);
+      await expect(owner.claim(session.id)).resolves.toBe(true);
+      const newerExpiry = Date.now() + 120_000;
+      lastSeenLease.set(session.id, newerExpiry);
+
+      releaseUpdate();
+
+      await expect(renewing).resolves.toBe(false);
+      expect(owner.owns(session.id)).toBe(true);
+      expect(lastSeenLease.get(session.id)).toBe(newerExpiry);
+      updateSpy.mockRestore();
+    });
+
+    it('findPairedNode ignores rows whose phone is NULL even if pairedNodeId is present', async () => {
+      const unlinked = await seed({
+        phone: null,
+        pairedNodeId: 'pod-a',
+        pairedNodeUrl: 'http://pod-a:2785',
+      });
+      const linked = await seed({
+        phone: '628111',
+        pairedNodeId: 'pod-a',
+        pairedNodeUrl: 'http://pod-a:2785',
+      });
+      const owner = service('pod-b');
+
+      await expect(owner.findPairedNode(unlinked.id)).resolves.toBeNull();
+      await expect(owner.findPairedNode(linked.id)).resolves.toMatchObject({
+        id: linked.id,
+        pairedNodeId: 'pod-a',
+        pairedNodeUrl: 'http://pod-a:2785',
+      });
+    });
+
+    it.each([
+      ['unrouted node with foreign pairedNodeId', '', 'pod-a', null, true],
+      ['unrouted node with null pairedNodeId', '', null, null, true],
+      ['unrouted node with matching pairedNodeId', '', 'pod-b', null, true],
+      ['routed node with matching pairedNodeId', 'http://pod-b:2785', 'pod-b', 'http://pod-b:2785', true],
+      ['routed node with foreign pairedNodeId', 'http://pod-b:2785', 'pod-a', 'http://pod-a:2785', false],
+      ['routed node with null pairedNodeId', 'http://pod-b:2785', null, null, false],
+      [
+        'routed node whose URL matches pairedNodeUrl under a foreign pairedNodeId',
+        'http://pod-b:2785',
+        'pod-a',
+        'http://pod-b:2785',
+        false,
+      ],
+    ] as const)('ownsPairing returns %s', (_label, nodeUrl, pairedNodeId, pairedNodeUrl, expected) => {
+      const prevUrl = process.env.NODE_URL;
+      try {
+        delete process.env.NODE_URL;
+        const owner = new SessionOwnershipService(sessions, {
+          get: (key: string) =>
+            ({ 'session.nodeId': 'pod-b', 'session.nodeUrl': nodeUrl, 'session.leaseTtlMs': 60_000 })[key],
+        } as never);
+        expect(owner.ownsPairing({ pairedNodeId, pairedNodeUrl } as Session)).toBe(expected);
+      } finally {
+        if (prevUrl === undefined) delete process.env.NODE_URL;
+        else process.env.NODE_URL = prevUrl;
+      }
+    });
+
+    it('bounds leaseLost to MAX_LEASE_LOST_TRACKED entries while retaining recently touched and latest IDs', async () => {
+      const qb = {
+        select: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        update: jest.fn().mockReturnThis(),
+        set: jest.fn().mockReturnThis(),
+        getMany: jest.fn().mockResolvedValue([]),
+        execute: jest.fn().mockResolvedValue({ affected: 0 }),
+      };
+      const mockRepo = {
+        createQueryBuilder: jest.fn(() => qb),
+        find: jest.fn().mockResolvedValue([]),
+        manager: { connection: { options: { type: 'better-sqlite3' } } },
+      } as unknown as Repository<Session>;
+
+      const owner = new SessionOwnershipService(mockRepo, nodeConfig('node-bound'));
+      const internal = owner as unknown as {
+        owned: Set<string>;
+        claimGen: Map<string, number>;
+        leaseLost: Set<string>;
+      };
+
+      // First batch fills leaseLost to the cap.
+      for (let i = 0; i < MAX_LEASE_LOST_TRACKED; i++) {
+        const sid = `sess-${i}`;
+        internal.owned.add(sid);
+        internal.claimGen.set(sid, i + 1);
+      }
+      await owner.renew();
+      expect(internal.leaseLost.size).toBe(MAX_LEASE_LOST_TRACKED);
+
+      // Touching an early entry keeps it hot in LRU order when overflow arrives.
+      expect(owner.hasLostLease('sess-0')).toBe(true);
+
+      // Overflow by 25 new lease-lost sessions.
+      const overflow = 25;
+      for (let i = 0; i < overflow; i++) {
+        const sid = `sess-overflow-${i}`;
+        internal.owned.add(sid);
+        internal.claimGen.set(sid, MAX_LEASE_LOST_TRACKED + i + 1);
+      }
+      await owner.renew();
+
+      expect(internal.leaseLost.size).toBe(MAX_LEASE_LOST_TRACKED);
+      // sess-0 was touched before overflow so it survives; untouched sess-1..sess-25 were evicted.
+      expect(owner.hasLostLease('sess-0')).toBe(true);
+      expect(owner.hasLostLease('sess-1')).toBe(false);
+      expect(owner.hasLostLease(`sess-${overflow}`)).toBe(false);
+      expect(owner.hasLostLease(`sess-${overflow + 1}`)).toBe(true);
+      // Most recent lease-lost IDs stay tracked.
+      expect(owner.hasLostLease('sess-overflow-0')).toBe(true);
+      expect(owner.hasLostLease(`sess-overflow-${overflow - 1}`)).toBe(true);
+    });
+
+    it('trims padded NODE_ID/NODE_URL and ignores whitespace-only env fallbacks', () => {
+      const prevId = process.env.NODE_ID;
+      const prevUrl = process.env.NODE_URL;
+      try {
+        process.env.NODE_ID = '   ';
+        process.env.NODE_URL = ' \t ';
+        const owner = new SessionOwnershipService({} as never, { get: () => '' } as never);
+        expect(owner.nodeId.trim().length).toBeGreaterThan(0);
+        expect(owner.nodeId).not.toBe('   ');
+        expect(owner.nodeUrl).toBe('');
+
+        process.env.NODE_ID = '  node-2  ';
+        process.env.NODE_URL = '  http://10.0.0.2:2785  ';
+        expect(owner.nodeId).toBe('node-2');
+        expect(owner.nodeUrl).toBe('http://10.0.0.2:2785');
+      } finally {
+        if (prevId === undefined) delete process.env.NODE_ID;
+        else process.env.NODE_ID = prevId;
+        if (prevUrl === undefined) delete process.env.NODE_URL;
+        else process.env.NODE_URL = prevUrl;
+      }
+    });
+
+    it.each([
+      ['http://pod-a:2785', 'http://pod-a:2785/'],
+      ['http://pod-a:2785/', 'http://pod-a:2785/'],
+      ['http://pod-a:2785///', 'http://pod-a:2785/'],
+      ['  HTTP://POD-A:2785  ', 'http://pod-a:2785/'],
+      ['https://gw.example.com/node-a', 'https://gw.example.com/node-a'],
+      ['https://gw.example.com/node-a/', 'https://gw.example.com/node-a'],
+      ['https://gw.example.com/node-a///', 'https://gw.example.com/node-a'],
+      ['http://10.0.0.5:80/', 'http://10.0.0.5/'],
+      ['not a url', 'not a url'],
+      ['   ', ''],
+    ] as const)('normalizeNodeUrl(%j) returns %j', (raw, expected) => {
+      expect(normalizeNodeUrl(raw)).toBe(expected);
+    });
+
+    it('mayHoldUnderPreviousId stays true for one leaseTtlMs from startup unless lease loss was observed', async () => {
+      const session = await seed();
+      const owner = service('node-a', 15_000);
+      expect(owner.mayHoldUnderPreviousId(session.id)).toBe(true);
+
+      await owner.claim(session.id);
+      await sessions.update({ id: session.id }, { nodeId: 'node-b', leaseExpiresAt: new Date(Date.now() + 60_000) });
+      await owner.renew();
+      expect(owner.mayHoldUnderPreviousId(session.id)).toBe(false);
+
+      expect(owner.mayHoldUnderPreviousId('other-session')).toBe(true);
+      (owner as unknown as { now: () => number }).now = () => performance.now() + 15_001;
+      expect(owner.mayHoldUnderPreviousId('other-session')).toBe(false);
     });
   });
 });

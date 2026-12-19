@@ -12,3 +12,13 @@ export function useRole(): RoleContextType {
   }
   return context;
 }
+
+const NONE: readonly string[] = [];
+
+/**
+ * The capabilities the active key is blocked from. A page sends no request the gateway is known to refuse it, since
+ * every refusal is audited as a failed authentication. Outside a RoleProvider, or with no blocklist, none is blocked.
+ */
+export function useDeniedPermissions(): readonly string[] {
+  return useContext(RoleContext)?.deniedPermissions ?? NONE;
+}

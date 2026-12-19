@@ -41,8 +41,9 @@ describe('release staging-tag cleanup', () => {
 
   // Both conditions have to hold at once: an `||` between them, or a negation around them, deletes the
   // staging image on every failed gate or after a promote that ran, each of which the two checks above
-  // would still pass as substrings.
-  it('deletes only when promote was skipped and the build itself did not succeed', () => {
+  // would still pass as substrings. A manual workflow_dispatch rehearsal also cleans up its staging
+  // tag because promote is intentionally skipped on dry runs.
+  it('deletes only when promote was skipped and either the build failed or workflow_dispatch rehearsed', () => {
     const deleting = (job?.steps ?? []).filter(step => /-X DELETE/.test(step.run ?? ''));
     expect(deleting.length).toBeGreaterThan(0);
     for (const step of deleting) {
@@ -51,7 +52,12 @@ describe('release staging-tag cleanup', () => {
           .split('&&')
           .map(term => term.trim())
           .sort(),
-      ).toEqual(["needs.docker.result != 'success'", "needs.promote.result == 'skipped'"].sort());
+      ).toEqual(
+        [
+          "(needs.docker.result != 'success' || github.event_name == 'workflow_dispatch')",
+          "needs.promote.result == 'skipped'",
+        ].sort(),
+      );
     }
   });
 });

@@ -85,18 +85,23 @@ var localhostHosts = map[string]bool{"localhost": true, "127.0.0.1": true, "::1"
 // New constructs a Client for the API at baseURL, authenticating with apiKey.
 // Both are required. Everything else is configured through Options.
 func New(baseURL, apiKey string, opts ...Option) (*Client, error) {
-	if strings.TrimSpace(baseURL) == "" {
+	baseURL = strings.TrimSpace(baseURL)
+	if baseURL == "" {
 		return nil, errors.New("openwa: baseURL is required")
 	}
-	// A key read from a secret file usually ends in a newline: trimmed, as the other clients do. A control
-	// character left inside is refused here, by the key's name and without repeating it.
+	u, err := url.Parse(baseURL)
+	if err != nil || u.Opaque != "" || u.Scheme == "" || u.Hostname() == "" {
+		return nil, errors.New("openwa: baseURL must be an absolute URL with a host, such as https://gateway.example (the value is not repeated here because it may hold credentials)")
+	}
+	// A key read from a secret file usually ends in a newline: trimmed, as the other clients do. Any control
+	// or non-ASCII character left inside is refused here, by the key's name and without repeating it.
 	apiKey = strings.TrimSpace(apiKey)
 	if apiKey == "" {
 		return nil, errors.New("openwa: apiKey is required")
 	}
 	for _, r := range apiKey {
-		if r < 0x20 || r == 0x7f {
-			return nil, errors.New("openwa: apiKey contains a control character; check for a stray newline")
+		if r < 0x20 || r > 0x7e {
+			return nil, errors.New("openwa: apiKey contains a control or non-ASCII character; check for a stray newline")
 		}
 	}
 
@@ -259,19 +264,35 @@ func WithIdempotencyKey(ctx context.Context, key string) context.Context {
 // request that carries the header again after a dropped connection, which is only safe where the
 // gateway deduplicates, so the header goes nowhere else.
 var idempotentSendSegments = map[string]bool{
-	"send-text": true, "send-image": true, "send-video": true, "send-audio": true,
+	"send-text": true, "send-image": true, "send-album": true, "send-video": true, "send-audio": true,
 	"send-document": true, "send-sticker": true, "send-location": true, "send-contact": true,
-	"send-template": true, "send-poll": true, "reply": true, "forward": true,
+	"send-template": true, "send-poll": true, "reply": true, "click-button": true, "forward": true,
 }
 
-// isIdempotentSendPath reports whether path is /api/sessions/{id}/messages/{segment} for one of them.
+var idempotentStatusSegments = map[string]bool{
+	"send-text": true, "send-image": true, "send-video": true, "send-voice": true,
+}
+
+// isIdempotentSendPath reports whether path is one of the POST routes that interpret Idempotency-Key:
+// /api/sessions/{id}/messages/{segment}, /api/sessions/{id}/status/{segment}, or /api/sessions/{id}/groups.
 func isIdempotentSendPath(path string) bool {
 	if i := strings.IndexAny(path, "?#"); i >= 0 {
 		path = path[:i]
 	}
+	path = strings.TrimRight(path, "/")
 	parts := strings.Split(path, "/")
-	return len(parts) == 6 && parts[1] == "api" && parts[2] == "sessions" && parts[4] == "messages" &&
-		idempotentSendSegments[parts[5]]
+	if len(parts) == 5 && parts[1] == "api" && parts[2] == "sessions" && parts[4] == "groups" {
+		return true
+	}
+	if len(parts) == 6 && parts[1] == "api" && parts[2] == "sessions" {
+		if parts[4] == "messages" {
+			return idempotentSendSegments[parts[5]]
+		}
+		if parts[4] == "status" {
+			return idempotentStatusSegments[parts[5]]
+		}
+	}
+	return false
 }
 
 // doRaw performs the request and returns the response body and Content-Type.
@@ -301,7 +322,7 @@ func (c *Client) doRaw(ctx context.Context, method, path string, query url.Value
 
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, reader)
 	if err != nil {
-		return nil, "", fmt.Errorf("openwa: building request: %w", err)
+		return nil, "", fmt.Errorf("openwa: building request: %w", sanitizeURLErrorWithRawURL(err, c.baseURL+path))
 	}
 	// Merged into the parsed URL: appended to the string, the values would land inside a fragment.
 	if len(query) > 0 {
@@ -309,6 +330,10 @@ func (c *Client) doRaw(ctx context.Context, method, path string, query url.Value
 			req.URL.RawQuery += "&"
 		}
 		req.URL.RawQuery += query.Encode()
+	}
+	rawURL := ""
+	if req.URL != nil {
+		rawURL = req.URL.String()
 	}
 	// Read through the request: NewRequestWithContext has just refused a nil ctx, which ctx.Value would panic on.
 	if key, hasKey := req.Context().Value(idempotencyContextKey{}).(string); hasKey {
@@ -330,15 +355,17 @@ func (c *Client) doRaw(ctx context.Context, method, path string, query url.Value
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
+		err = sanitizeURLErrorWithRawURL(err, rawURL)
 		if isTimeout(err) {
 			return nil, "", c.timeoutErr(ctx, err)
 		}
-		return nil, "", fmt.Errorf("openwa: %s %s: %w", method, path, err)
+		return nil, "", fmt.Errorf("openwa: %s %s: %w", method, sanitizePath(path), err)
 	}
 	defer resp.Body.Close()
 
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
+		err = sanitizeURLErrorWithRawURL(err, rawURL)
 		if isTimeout(err) {
 			return nil, "", c.timeoutErr(ctx, err)
 		}
@@ -347,7 +374,7 @@ func (c *Client) doRaw(ctx context.Context, method, path string, query url.Value
 
 	// Any non-2xx (including an unfollowed 3xx or a final 1xx) is an error.
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, "", parseAPIError(resp.StatusCode, data, method+" "+path, resp.Header)
+		return nil, "", parseAPIError(resp.StatusCode, data, method+" "+sanitizePath(path), resp.Header)
 	}
 	return data, resp.Header.Get("Content-Type"), nil
 }
@@ -363,14 +390,10 @@ func (c *Client) timeoutErr(ctx context.Context, err error) *TimeoutError {
 }
 
 func isTimeout(err error) bool {
-	if errors.Is(err, context.DeadlineExceeded) {
+	if errorMatchesTarget(err, context.DeadlineExceeded) {
 		return true
 	}
-	var timeouter interface{ Timeout() bool }
-	if errors.As(err, &timeouter) {
-		return timeouter.Timeout()
-	}
-	return false
+	return hasTimeoutError(err)
 }
 
 // pathEscape percent-encodes a single path segment so a value containing "/",
@@ -398,22 +421,23 @@ var slashFolder = strings.NewReplacer("%2f", "/", "%2F", "/", "%5c", "/", "%5C",
 // path segments.
 func checkPathSegments(path string, allowEmpty bool) error {
 	if !strings.HasPrefix(path, "/") {
-		return fmt.Errorf("openwa: path must begin with \"/\": %q", path)
+		safe := sanitizePath(path)
+		if strings.Contains(path, "://") {
+			safe = redactRawURL(path)
+		}
+		return fmt.Errorf("openwa: path must begin with \"/\": %q", safe)
 	}
-	p := path
-	if i := strings.IndexAny(p, "?#"); i >= 0 {
-		p = p[:i]
-	}
+	p := sanitizePath(path)
 	for _, seg := range strings.Split(p, "/")[1:] {
 		if seg == "" {
 			if !allowEmpty {
-				return fmt.Errorf("openwa: empty path segment in %q", path)
+				return fmt.Errorf("openwa: empty path segment in %q", p)
 			}
 			continue
 		}
 		for _, part := range strings.Split(slashFolder.Replace(seg), "/") {
 			if dots := dotFolder.Replace(part); dots == "." || dots == ".." {
-				return fmt.Errorf("openwa: dot path segment in %q", path)
+				return fmt.Errorf("openwa: dot path segment in %q", p)
 			}
 		}
 	}

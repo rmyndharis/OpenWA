@@ -191,10 +191,16 @@ export interface SecretCheckEnv {
   nodeEnv?: string;
   databaseType?: string;
   databasePassword?: string;
-  /** POSTGRES_BUILTIN — when 'true', OpenWA runs the bundled Postgres on the internal-only network. */
+  /** POSTGRES_BUILTIN: when 'true', OpenWA runs the bundled Postgres on the internal-only network. */
   postgresBuiltIn?: string;
-  /** DATABASE_HOST — used to confirm a built-in exemption really points at the internal `postgres`. */
+  /** DATABASE_HOST: used to confirm a built-in exemption really points at the internal `postgres`. */
   databaseHost?: string;
+  /** MAIN_DATABASE_TYPE: when 'postgres', the main DB connects to PostgreSQL too. */
+  mainDatabaseType?: string;
+  /** MAIN_DATABASE_HOST: optional override host for the main PostgreSQL connection. */
+  mainDatabaseHost?: string;
+  /** MAIN_DATABASE_PASSWORD: optional override password for the main PostgreSQL connection. */
+  mainDatabasePassword?: string;
   storageType?: string;
   s3AccessKey?: string;
   s3SecretKey?: string;
@@ -237,7 +243,7 @@ export function assertNoDefaultSecretsInProduction(env: SecretCheckEnv): void {
   const nodeEnv = env.nodeEnv?.trim();
   if (nodeEnv === 'development' || nodeEnv === 'test' || !nodeEnv) return;
 
-  const isWeak = (value?: string): boolean => !value || FORBIDDEN_PROD_SECRETS.has(value.trim().toLowerCase());
+  const isWeak = (value?: string): boolean => !value?.trim() || FORBIDDEN_PROD_SECRETS.has(value.trim().toLowerCase());
   const problems: string[] = [];
 
   // Built-in datastores run on the internal-only Docker network (the managed container specs in
@@ -250,6 +256,18 @@ export function assertNoDefaultSecretsInProduction(env: SecretCheckEnv): void {
   const dbExempt = env.postgresBuiltIn === 'true' && (!dbHost || namesBundledContainer('postgres', dbHost));
   if (env.databaseType === 'postgres' && !dbExempt && isWeak(env.databasePassword)) {
     problems.push('DATABASE_PASSWORD');
+  }
+  if (env.mainDatabaseType === 'postgres') {
+    const mainHost = env.mainDatabaseHost?.trim() || dbHost;
+    const mainExempt = env.postgresBuiltIn === 'true' && (!mainHost || namesBundledContainer('postgres', mainHost));
+    const hasExplicitMainPw = Boolean(env.mainDatabasePassword?.trim());
+    const effectiveMainPw = hasExplicitMainPw ? env.mainDatabasePassword : env.databasePassword;
+    if (!mainExempt && isWeak(effectiveMainPw)) {
+      const keyName = hasExplicitMainPw ? 'MAIN_DATABASE_PASSWORD' : 'DATABASE_PASSWORD';
+      if (!problems.includes(keyName)) {
+        problems.push(keyName);
+      }
+    }
   }
   const s3Exempt = env.minioBuiltIn === 'true' && namesBundledContainer('minio', env.s3Endpoint);
   if (env.storageType === 's3' && !s3Exempt) {

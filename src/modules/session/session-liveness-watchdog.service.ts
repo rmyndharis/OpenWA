@@ -107,7 +107,10 @@ export class SessionLivenessWatchdog {
     // A wedged connection can hang the probe itself, so race it against a timeout; a timeout or a
     // probe error both count as "not proven alive".
     let alive: boolean;
+    let heldMs: number;
     let probeTimer: ReturnType<typeof setTimeout> | undefined;
+    const startedAt = Date.now();
+    const stopMeasuring = measureHeld();
     try {
       alive = await Promise.race([
         engine.probeLiveness(),
@@ -122,11 +125,13 @@ export class SessionLivenessWatchdog {
       alive = false;
     } finally {
       if (probeTimer) clearTimeout(probeTimer);
+      heldMs = stopMeasuring();
     }
+    const durationMs = Date.now() - startedAt;
 
     // The session may have been stopped/restarted (engine superseded) while the probe was in flight;
     // a stale result must not touch it (mirrors the isLive gate on engine callbacks).
-    if (!this.engines.isLive(id, engine)) {
+    if (this.shutdownService?.isShuttingDown() || !this.engines.isLive(id, engine)) {
       return;
     }
     // The engine left the state this probe was taken in (a reconnect of its own, or a step only an
@@ -137,6 +142,14 @@ export class SessionLivenessWatchdog {
     }
 
     if (alive) {
+      // One line per slow answer, at most one a tick, so slow stretches can be matched with other events.
+      if (durationMs >= SESSION_WATCHDOG_SLOW_PROBE_MS) {
+        this.logger.warn('Liveness probe answered slowly', {
+          sessionId: id,
+          durationMs,
+          action: 'watchdog_probe_slow',
+        });
+      }
       // Note a recovery on the observe-only path, so the log shows the page came back rather than
       // leaving the earlier warning as the last word.
       if (observeOnly && this.failures.has(id)) {
@@ -146,6 +159,18 @@ export class SessionLivenessWatchdog {
         });
       }
       this.failures.delete(id);
+      return;
+    }
+
+    // The answer could not be read in time because this process was held, which says nothing about the engine. The
+    // count stays as it was: the next probe judges it.
+    if (heldMs >= SESSION_WATCHDOG_STALL_MS) {
+      this.logger.warn('Liveness probe failed while the gateway itself was held up; not counted against the engine', {
+        sessionId: id,
+        durationMs,
+        heldMs,
+        action: 'watchdog_probe_inconclusive',
+      });
       return;
     }
 
@@ -194,3 +219,36 @@ export const SESSION_WATCHDOG_INTERVAL_MS = 60_000;
 export const SESSION_WATCHDOG_PROBE_TIMEOUT_MS = 15_000;
 /** Consecutive failed probes before a session is treated as disconnected. */
 export const SESSION_WATCHDOG_MAX_FAILURES = 2;
+/**
+ * A live answer that took at least this long is logged. The whatsapp-web.js adapter gives the page
+ * 10 s, so half of that is already far from the milliseconds a healthy answer takes.
+ */
+export const SESSION_WATCHDOG_SLOW_PROBE_MS = 5_000;
+
+/**
+ * A failed probe during which the event loop was held this long, in total, is not counted. A synchronous database
+ * read, a long collection or a suspended host keeps an answer from being read before the deadline. Half the time the
+ * whatsapp-web.js adapter gives the page.
+ */
+export const SESSION_WATCHDOG_STALL_MS = 5_000;
+
+/** How often the loop is sampled while a probe runs; a late sample is time the loop was held. */
+const STALL_SAMPLE_MS = 500;
+
+/** Start measuring how long the event loop is held; the returned function stops and answers the total in ms. */
+function measureHeld(): () => number {
+  let held = 0;
+  let woke = Date.now();
+  const sample = (): void => {
+    const now = Date.now();
+    held += Math.max(0, now - woke - STALL_SAMPLE_MS);
+    woke = now;
+  };
+  const sampler = setInterval(sample, STALL_SAMPLE_MS);
+  sampler.unref?.();
+  return () => {
+    clearInterval(sampler);
+    sample();
+    return held;
+  };
+}

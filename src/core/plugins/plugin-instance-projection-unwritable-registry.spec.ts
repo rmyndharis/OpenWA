@@ -53,7 +53,10 @@ describe('the instance projection while registry.json cannot be written', () => 
     };
     (loader as unknown as { plugins: Map<string, PluginInstance> }).plugins.set('p1', plugin);
     siblings = [];
-    const instances = { list: jest.fn(() => Promise.resolve(siblings)) };
+    const instances = {
+      list: jest.fn(() => Promise.resolve(siblings)),
+      releaseLeftTakeovers: jest.fn(() => Promise.resolve()),
+    };
     const audit = { logWarn: jest.fn().mockResolvedValue(undefined) };
     svc = new ScopeBindingService(instances as never, loader, audit as never, {} as never);
     fs.chmodSync(pluginsRoot, 0o500);

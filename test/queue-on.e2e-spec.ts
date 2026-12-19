@@ -74,6 +74,7 @@ import { AuthService } from '../src/modules/auth/auth.service';
 import { ApiKeyRole } from '../src/modules/auth/entities/api-key.entity';
 import { Session } from '../src/modules/session/entities/session.entity';
 import { WebhookService } from '../src/modules/webhook/webhook.service';
+import { queueHandle } from './helpers/queue-handle';
 
 const waitFor = async (predicate: () => boolean | Promise<boolean>, timeoutMs = 10000): Promise<void> => {
   const start = Date.now();
@@ -109,6 +110,7 @@ const waitFor = async (predicate: () => boolean | Promise<boolean>, timeoutMs = 
 describeQueueOn('Queued dispatch paths (e2e, QUEUE_ENABLED=true)', () => {
   let app: INestApplication<App>;
   let ingressQueue: Queue<IngressJobData>;
+  let ingressHandle: Queue<IngressJobData>;
   let webhookQueue: Queue;
   let dispatchWebhookForInstance: jest.Mock;
   let webhookService: WebhookService;
@@ -189,6 +191,7 @@ describeQueueOn('Queued dispatch paths (e2e, QUEUE_ENABLED=true)', () => {
     // Both queues resolve from the same container the workers consume — a boot that fails here is
     // itself the tripwire signal (IngressEnqueueService refuses to boot queue-on without the queue).
     ingressQueue = app.get<Queue<IngressJobData>>(getQueueToken(QUEUE_NAMES.INGRESS));
+    ingressHandle = queueHandle(ingressQueue);
     webhookQueue = app.get<Queue>(getQueueToken(QUEUE_NAMES.WEBHOOK));
 
     // Same spy seam as the integration-fabric suite: engine registration stays real, only the
@@ -238,9 +241,10 @@ describeQueueOn('Queued dispatch paths (e2e, QUEUE_ENABLED=true)', () => {
   }, 60000);
 
   afterAll(async () => {
-    await new Promise<void>(resolve => receiver?.close(() => resolve()));
+    if (receiver) await new Promise<void>(resolve => receiver.close(() => resolve()));
     if (prevSsrf === undefined) delete process.env.WEBHOOK_SSRF_PROTECT;
     else process.env.WEBHOOK_SSRF_PROTECT = prevSsrf;
+    await ingressHandle?.close();
     await app?.close();
   });
 
@@ -273,16 +277,22 @@ describeQueueOn('Queued dispatch paths (e2e, QUEUE_ENABLED=true)', () => {
     // The no-`response` route awaits the enqueue before the ack, so the job MUST already exist; the
     // inline fallback never touches the queue, making this the queued-vs-inline discriminator.
     // The job id is the delivery id hashed with its plugin/instance namespace, as the enqueue mints it.
-    const job = await ingressQueue.getJob(sanitizeIngressJobId(deliveryId, 'chatwoot\u0000acct1'));
+    const job = await ingressHandle.getJob(sanitizeIngressJobId(deliveryId, 'chatwoot\u0000acct1'));
     expect(job).toBeDefined();
-    // The enqueue outcome was recorded on the event row (queued counts as reached-the-dispatch-tier).
+    // The event row keeps its payload while the job is queued and is settled by the worker, so whether the worker
+    // has finished by now depends on timing; ingress-queued-redis-loss.e2e-spec.ts holds the queue to pin the state.
     const event = await eventRepo.findOneByOrFail({ providerDeliveryId: deliveryId });
-    expect(event.dispatchState).toBe('dispatched');
+    expect(['pending', 'dispatched']).toContain(event.dispatchState);
 
     // The IngressProcessor worker (not the request path — that only enqueued) performs the dispatch.
     await waitFor(() => dispatchWebhookForInstance.mock.calls.length >= 1);
     const dispatchedArgs = dispatchWebhookForInstance.mock.calls as IngressJobData[][];
     expect(dispatchedArgs[0][0].deliveryId).toBe(deliveryId);
+    // Once the dispatch succeeded the worker retires the row's payload and marks it dispatched.
+    await waitFor(
+      async () => (await eventRepo.findOneByOrFail({ providerDeliveryId: deliveryId })).dispatchState === 'dispatched',
+    );
+    expect((await eventRepo.findOneByOrFail({ providerDeliveryId: deliveryId })).payload).toBeNull();
   }, 30000);
 
   it('accepts a delivery for a plugin that is still restoring, holds its job without spending an attempt, then dispatches it', async () => {
@@ -307,11 +317,11 @@ describeQueueOn('Queued dispatch paths (e2e, QUEUE_ENABLED=true)', () => {
       // again at every delay, and spends no attempt, so the retry budget is intact when the plugin is up.
       await waitFor(
         async () =>
-          (await ingressQueue.getJob(jobId))?.attemptsStarted !== 0 &&
-          (await ingressQueue.getJobState(jobId)) === 'delayed',
+          (await ingressHandle.getJob(jobId))?.attemptsStarted !== 0 &&
+          (await ingressHandle.getJobState(jobId)) === 'delayed',
       );
       await new Promise(resolve => setTimeout(resolve, 2500));
-      const held = await ingressQueue.getJob(jobId);
+      const held = await ingressHandle.getJob(jobId);
       expect(held?.attemptsStarted).toBeGreaterThan(1);
       expect(held?.attemptsMade).toBe(0);
       expect(dispatchWebhookForInstance).not.toHaveBeenCalled();
@@ -319,8 +329,8 @@ describeQueueOn('Queued dispatch paths (e2e, QUEUE_ENABLED=true)', () => {
       restoring.mockRestore();
       await waitFor(() => dispatchWebhookForInstance.mock.calls.length >= 1, 15000);
       expect((dispatchWebhookForInstance.mock.calls as IngressJobData[][])[0][0].deliveryId).toBe(deliveryId);
-      await waitFor(async () => (await ingressQueue.getJobState(jobId)) === 'completed');
-      expect((await ingressQueue.getJob(jobId))?.attemptsMade).toBe(1);
+      await waitFor(async () => (await ingressHandle.getJobState(jobId)) === 'completed');
+      expect((await ingressHandle.getJob(jobId))?.attemptsMade).toBe(1);
     } finally {
       restoring.mockRestore();
       if (prevDelay === undefined) delete process.env.INGRESS_RETRY_DELAY_MS;
@@ -339,12 +349,16 @@ describeQueueOn('Queued dispatch paths (e2e, QUEUE_ENABLED=true)', () => {
     // dispatch() awaits its delivery tasks, so a resolved dispatch with add() called once means the
     // job was accepted by the queue — the direct-delivery fallback never calls add().
     const addSpy = jest.spyOn(webhookQueue, 'add');
-    await webhookService.dispatch(session.id, 'message.received', {
-      id: 'wamid.queue-on-1',
-      from: '15551234567@c.us',
-      body: 'queued end-to-end',
-    });
-    expect(addSpy).toHaveBeenCalledTimes(1);
+    try {
+      await webhookService.dispatch(session.id, 'message.received', {
+        id: 'wamid.queue-on-1',
+        from: '15551234567@c.us',
+        body: 'queued end-to-end',
+      });
+      expect(addSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      addSpy.mockRestore();
+    }
 
     // The WebhookProcessor worker picked the job up and delivered it over HTTP.
     await waitFor(() => received.length >= 1);
@@ -476,6 +490,7 @@ describeQueueOn('An ingress job waiting in Redis when the gateway starts (e2e, Q
     failures = app.get(getRepositoryToken(IntegrationDeliveryFailure, 'data'));
     // init() waits for the restore, so it settles only once the test has ended the restore.
     booting = app.init();
+    void booting.catch(() => undefined);
   }, 60000);
 
   afterAll(async () => {

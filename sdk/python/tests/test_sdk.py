@@ -22,13 +22,15 @@ from openwa import (
     OpenWARateLimitError,
     OpenWATimeoutError,
 )
-from openwa._http import build_url
+from openwa._http import _redact_message_urls, _redact_url, build_url
 from openwa.errors import OpenWAServiceUnavailableError
 from openwa.resources.catalog import CatalogResource
 from openwa.resources.messages import MessagesResource
 from openwa.types import (
+    SendAlbumRequest,
     AuthValidateResponse,
     BatchCancelResponse,
+    ClickButtonRequest,
     HealthReadyResponse,
     ForwardMessageRequest,
     ReplyMessageRequest,
@@ -53,10 +55,46 @@ from conftest import MockBackend, make_client
 
 class TestClientCore:
     def test_requires_base_url_and_api_key(self):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="base_url is required"):
             OpenWAClient(base_url="", api_key="k")
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="base_url is required"):
+            OpenWAClient(base_url="   \n\t", api_key="k")
+        with pytest.raises(ValueError, match="api_key is required"):
             OpenWAClient(base_url="http://x", api_key="")
+
+    def test_refuses_hostless_or_unparseable_base_url_without_repeating_it(self):
+        for bad in [
+            "//h.example",
+            "https:/h.invalid",
+            "https:\\h",
+            "https:\\\\u:SECRET@h.invalid",
+            "https://u:SE/CRET@h.invalid",
+            "https://u:SE\\CRET@h.invalid",
+            "https://:8080",
+            "http://my host:2785",
+            "unix:/run/gw.sock",
+            "file:///etc/passwd",
+            "mailto:a@b.com",
+        ]:
+            with pytest.raises(ValueError, match="must be an absolute URL with a host") as raised:
+                OpenWAClient(base_url=bad, api_key="k")
+            assert raised.value.__cause__ is None
+            assert raised.value.__context__ is None
+            msg = str(raised.value)
+            for secret in ("SECRET", "CRET", "u:SE", "h.invalid", "h.example", "8080", "my host", "gw.sock", "passwd", "a@b.com"):
+                assert secret not in msg
+
+        backend = MockBackend().on("GET", "/api/sessions", body=[])
+        trimmed = OpenWAClient(base_url=" https://gw.example \n", api_key="k", transport=backend.as_transport())
+        trimmed.sessions.list()
+        assert backend.last_call.url == "https://gw.example/api/sessions"
+
+        for valid in [
+            "http://localhost:2785/openwa",
+            "https://u:p@gw.example",
+            "HTTP://openwa:2785",
+        ]:
+            OpenWAClient(base_url=valid, api_key="k")
 
     def test_sends_api_key_header(self):
         backend = MockBackend().on("GET", "/api/sessions", body=[])
@@ -413,6 +451,43 @@ class TestClientCore:
         assert "Bad Gateway" in str(caught.value)
         assert "None" not in str(caught.value)
 
+    def test_non_envelope_json_error_bodies_render_as_compact_json(self):
+        # Readiness 503 returns {status, details} with no NestJS statusCode/message envelope.
+        readiness = OpenWAApiError.from_response(
+            503,
+            '{"status":"error","details":{"mainDatabase":{"status":"down"}}}',
+            "GET /api/health/ready",
+            reason="Service Unavailable",
+        )
+        assert '"mainDatabase":{"status":"down"}' in str(readiness)
+        assert "'mainDatabase'" not in str(readiness)
+
+        array_err = OpenWAApiError.from_response(
+            400,
+            '[{"field":"chatId","error":"invalid"}]',
+            "POST /api/sessions/s1/messages/send-text",
+            reason="Bad Request",
+        )
+        assert '{"field":"chatId","error":"invalid"}' in str(array_err)
+        assert "'field'" not in str(array_err)
+
+        mixed_err = OpenWAApiError.from_response(
+            400,
+            '{"statusCode":400,"message":["bad",{"detail":"x"},null]}',
+            "POST /api/sessions/s1/messages/send-text",
+            reason="Bad Request",
+        )
+        assert 'bad, {"detail":"x"}, null' in str(mixed_err)
+        assert "None" not in str(mixed_err)
+
+        no_message_env = OpenWAApiError.from_response(
+            503,
+            '{"statusCode":503,"details":{"db":"down"}}',
+            "GET /api/health/ready",
+            reason="Service Unavailable",
+        )
+        assert '{"statusCode":503,"details":{"db":"down"}}' in str(no_message_env)
+
     def test_an_httpx_timeout_or_a_tuple_is_taken_as_given(self):
         # The published 0.5.1 handed `timeout` straight to httpx, which takes both.
         per_operation = httpx.Timeout(10.0, connect=2.0)
@@ -605,6 +680,771 @@ class TestClientCore:
         for r in ["sessions", "messages", "contacts", "groups", "webhooks", "chats", "status", "health", "search", "profile", "calls"]:
             assert hasattr(client, r)
 
+    def test_path_validation_and_api_errors_strip_query_fragment_and_credentials(self) -> None:
+        for bad_path in (
+            "api/sessions?token=topsecret#frag",
+            "https://u:p@evil.example/x?token=topsecret#frag",
+            "/api/sessions/../secret?token=topsecret#frag",
+        ):
+            with pytest.raises(ValueError) as raised:
+                build_url("https://api.example.com", bad_path)
+            for secret in ("topsecret", "frag", "u:p"):
+                assert secret not in str(raised.value)
+
+        transport = httpx.MockTransport(
+            lambda _: httpx.Response(400, json={"statusCode": 400, "message": "bad", "error": "Bad Request"})
+        )
+        client = OpenWAClient(base_url="https://api.example.com", api_key="k", transport=transport)
+        with pytest.raises(OpenWAApiError) as caught:
+            client.request("GET", "/api/sessions?token=topsecret#frag")
+        assert "GET /api/sessions:" in str(caught.value)
+        assert "topsecret" not in str(caught.value)
+        assert "frag" not in str(caught.value)
+
+    def test_timeout_and_transport_errors_redact_urls_credentials_and_proxy_schemes(self) -> None:
+        raw_url = "https://proxyuser:proxypass@api.example.com/api/sessions?token=topsecret&q=private#frag"
+        proxy_url = "socks5h://socksuser:sockspass@proxy.internal:1080/tunnel?auth=hidden#f"
+        malformed_url = "http://baduser:p@ss@api.example.com:notaport/api/sessions?token=malformedsecret#badfrag"
+        secrets = (
+            "topsecret",
+            "private",
+            "proxyuser",
+            "proxypass",
+            "frag",
+            "socksuser",
+            "sockspass",
+            "hidden",
+            "baduser",
+            "p@ss",
+            "malformedsecret",
+            "badfrag",
+        )
+
+        # TimeoutException with dirty request URL and message must not leak via __cause__ or __context__.
+        def raise_dirty_timeout(req: httpx.Request) -> httpx.Response:
+            raise httpx.ReadTimeout(f"timed out via {proxy_url} for {raw_url}", request=req)
+
+        timeout_client = OpenWAClient(
+            base_url="https://proxyuser:proxypass@api.example.com",
+            api_key="k",
+            timeout=2.0,
+            transport=httpx.MockTransport(raise_dirty_timeout),
+        )
+        with pytest.raises(OpenWATimeoutError) as caught_timeout:
+            timeout_client.request("GET", "/api/sessions?token=topsecret#frag", query={"q": "private"})
+        assert caught_timeout.value.__context__ is None
+        cause = caught_timeout.value.__cause__
+        assert isinstance(cause, httpx.ReadTimeout)
+        for secret in secrets:
+            assert secret not in str(cause)
+            assert secret not in str(cause.request.url)
+        assert str(cause.request.url) == "https://api.example.com/api/sessions"
+        assert "socks5h://proxy.internal:1080/tunnel" in str(cause)
+
+        # TransportError subclasses redact request.url and message URLs while keeping subclass type.
+        for exc_cls in (httpx.ConnectError, httpx.ProxyError, httpx.RemoteProtocolError):
+            def raise_dirty(req: httpx.Request, cls: type[httpx.TransportError] = exc_cls) -> httpx.Response:
+                raise cls(f"failed via {proxy_url} for {raw_url} and {malformed_url}", request=req)
+
+            client = OpenWAClient(
+                base_url="https://proxyuser:proxypass@api.example.com",
+                api_key="k",
+                transport=httpx.MockTransport(raise_dirty),
+            )
+            with pytest.raises(exc_cls) as caught:
+                client.request("GET", "/api/sessions?token=topsecret#frag", query={"q": "private"})
+            assert type(caught.value) is exc_cls
+            assert caught.value.__context__ is None
+            for secret in secrets:
+                assert secret not in str(caught.value)
+                assert secret not in str(caught.value.request.url)
+            assert str(caught.value.request.url) == "https://api.example.com/api/sessions"
+            assert "socks5h://proxy.internal:1080/tunnel" in str(caught.value)
+            assert "http://api.example.com:notaport/api/sessions" in str(caught.value)
+
+        # Custom TransportError subclass with extra required ctor arg falls back safely to TransportError.
+        class CustomTransportError(httpx.TransportError):
+            def __init__(self, message: str, extra: int, *, request: httpx.Request | None = None) -> None:
+                super().__init__(message, request=request)
+                self.extra = extra
+
+        custom_client = OpenWAClient(
+            base_url="https://proxyuser:proxypass@api.example.com",
+            api_key="k",
+            transport=httpx.MockTransport(
+                lambda req: (_ for _ in ()).throw(CustomTransportError(f"boom {raw_url}", 7, request=req))
+            ),
+        )
+        with pytest.raises(httpx.TransportError) as caught_custom:
+            custom_client.request("GET", "/api/sessions?token=topsecret#frag", query={"q": "private"})
+        assert type(caught_custom.value) is httpx.TransportError
+        assert "topsecret" not in str(caught_custom.value)
+        assert str(caught_custom.value.request.url) == "https://api.example.com/api/sessions"
+
+        # Clean TransportError preserves original exception identity.
+        clean_err = httpx.ConnectError("connection refused", request=httpx.Request("GET", "https://api.example.com/api/sessions"))
+        clean_client = OpenWAClient(
+            base_url="https://api.example.com",
+            api_key="k",
+            transport=httpx.MockTransport(lambda _: (_ for _ in ()).throw(clean_err)),
+        )
+        with pytest.raises(httpx.ConnectError) as caught_clean:
+            clean_client.sessions.list()
+        assert caught_clean.value is clean_err
+
+        # DecodingError (a direct httpx.RequestError subclass) is also redacted.
+        def raise_dirty_decoding(req: httpx.Request) -> httpx.Response:
+            raise httpx.DecodingError(f"failed decoding via {proxy_url} for {raw_url}", request=req)
+
+        decoding_client = OpenWAClient(
+            base_url="https://proxyuser:proxypass@api.example.com",
+            api_key="k",
+            transport=httpx.MockTransport(raise_dirty_decoding),
+        )
+        with pytest.raises(httpx.DecodingError) as caught_decoding:
+            decoding_client.request("GET", "/api/sessions?token=topsecret#frag", query={"q": "private"})
+        assert type(caught_decoding.value) is httpx.DecodingError
+        assert caught_decoding.value.__cause__ is None
+        assert caught_decoding.value.__context__ is None
+        for secret in secrets:
+            assert secret not in str(caught_decoding.value)
+            assert secret not in str(caught_decoding.value.request.url)
+        assert str(caught_decoding.value.request.url) == "https://api.example.com/api/sessions"
+        assert "socks5h://proxy.internal:1080/tunnel" in str(caught_decoding.value)
+
+        # Clean outer ConnectError wrapping a dirty __cause__ drops the dirty chain.
+        def raise_dirty_cause(req: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("connection failed", request=req) from OSError(f"proxy {proxy_url} refused")
+
+        cause_client = OpenWAClient(
+            base_url="https://api.example.com",
+            api_key="k",
+            transport=httpx.MockTransport(raise_dirty_cause),
+        )
+        with pytest.raises(httpx.ConnectError) as caught_cause:
+            cause_client.sessions.list()
+        assert str(caught_cause.value) == "connection failed"
+        assert caught_cause.value.__cause__ is None
+        assert caught_cause.value.__context__ is None
+
+        # Clean outer ConnectError with a dirty implicit __context__ drops the dirty chain.
+        def raise_dirty_context(req: httpx.Request) -> httpx.Response:
+            try:
+                raise RuntimeError(f"proxy {proxy_url} failed")
+            except RuntimeError:
+                raise httpx.ConnectError("connection failed", request=req)
+
+        context_client = OpenWAClient(
+            base_url="https://api.example.com",
+            api_key="k",
+            transport=httpx.MockTransport(raise_dirty_context),
+        )
+        with pytest.raises(httpx.ConnectError) as caught_context:
+            context_client.sessions.list()
+        assert str(caught_context.value) == "connection failed"
+        assert caught_context.value.__cause__ is None
+        assert caught_context.value.__context__ is None
+
+    def test_keeps_clean_cause_chain_when_only_request_url_is_redacted(self) -> None:
+        orig_cause = OSError("[Errno 61] Connection refused")
+
+        def raise_clean_cause(req: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("connection failed", request=req) from orig_cause
+
+        client = OpenWAClient(
+            base_url="https://api.example.com",
+            api_key="k",
+            transport=httpx.MockTransport(raise_clean_cause),
+        )
+        with pytest.raises(httpx.ConnectError) as caught:
+            client.request("GET", "/api/sessions", query={"limit": 5})
+        assert type(caught.value) is httpx.ConnectError
+        assert caught.value.__cause__ is orig_cause
+        assert "limit" not in str(caught.value.request.url)
+
+        # Clean implicit __context__ and __traceback__ are also kept when only the request URL is redacted.
+        orig_ctx = ValueError("lookup failed")
+
+        def raise_clean_context(req: httpx.Request) -> httpx.Response:
+            try:
+                raise orig_ctx
+            except ValueError:
+                raise httpx.ConnectError("connection failed", request=req)
+
+        ctx_client = OpenWAClient(
+            base_url="https://api.example.com",
+            api_key="k",
+            transport=httpx.MockTransport(raise_clean_context),
+        )
+        with pytest.raises(httpx.ConnectError) as caught_ctx:
+            ctx_client.request("GET", "/api/sessions", query={"limit": 5})
+        assert type(caught_ctx.value) is httpx.ConnectError
+        assert caught_ctx.value.__context__ is orig_ctx
+        assert caught_ctx.value.__suppress_context__ is False
+        assert caught_ctx.value.__traceback__ is not None
+        assert "limit" not in str(caught_ctx.value.request.url)
+
+        # Generic non-RequestError transport exception with clean __cause__ keeps it when message is redacted.
+        generic_cause = OSError("socket reset")
+
+        def raise_clean_cause_generic(_req: httpx.Request) -> httpx.Response:
+            raise RuntimeError("boom https://u:SECRET@proxy.local/a?k=1") from generic_cause
+
+        generic_client = OpenWAClient(
+            base_url="https://api.example.com",
+            api_key="k",
+            transport=httpx.MockTransport(raise_clean_cause_generic),
+        )
+        with pytest.raises(RuntimeError) as caught_generic:
+            generic_client.sessions.list()
+        assert "SECRET" not in str(caught_generic.value)
+        assert caught_generic.value.__cause__ is generic_cause
+
+    def test_redact_message_urls_handles_adjacent_and_nested_urls(self) -> None:
+        assert _redact_message_urls("https://u:p@h/a,https://u2:p2@h2/b") == "https://h/a,https://h2/b"
+        assert _redact_message_urls("https://u:p@h/a;https://u2:p2@h2/b") == "https://h/a;https://h2/b"
+        assert _redact_message_urls("[https://u:p@h/a,https://u2:p2@h2/b]") == "[https://h/a,https://h2/b]"
+        assert _redact_message_urls("http://http://u:p@h/a") == "http://http://h/a"
+        assert _redact_message_urls("http://http://u:p@h/a?s=1") == "http://http://h/a"
+        assert _redact_message_urls("https://h/proxy/https://u:p@t/b") == "https://h/proxy/https://t/b"
+        assert _redact_message_urls("https://u:p@h/a?tokens=secret1,secret2") == "https://h/a"
+        assert _redact_message_urls("https://u:p@h/a?next=https://u2:p2@h2/b&x=1") == "https://h/a"
+        assert _redact_message_urls("https://u:p@h/a#https://u2:p2@h2/b") == "https://h/a"
+        assert _redact_message_urls("http://[::1]:8080,https://u2:p2@h2/b") == "http://[::1]:8080,https://h2/b"
+
+    def test_redact_message_urls_preserves_extended_query_and_embedded_separators(self) -> None:
+        assert (
+            _redact_message_urls("redirect http://host/api?limit=10&token=SECRET", "http://host/api?limit=10")
+            == "redirect http://host/api"
+        )
+        assert (
+            _redact_message_urls(
+                "Invalid URI: https://u:p@my host:2785/api?limit=10&token=SECRET",
+                "https://u:p@my host:2785/api?limit=10",
+            )
+            == "Invalid URI: https://my host:2785/api"
+        )
+        cases: list[tuple[str, tuple[str, ...]]] = [
+            ("err http://u1:p1@h1/foo/://bar?secret=1", ("u1:p1", "secret=1")),
+            ("err http://u1:p1@h1/foo/://u2:p2@h2/bar?secret=1", ("u1:p1", "u2:p2", "secret=1")),
+            ("err https://://user:pw@host/a?secret=1", ("user:pw", "secret=1")),
+            ("err http://123://user:pw@host/a?secret=1", ("user:pw", "secret=1")),
+            ("proxy http://user:my_SECRET_pw://b@host/path?s=1 failed", ("my_SECRET_pw", "s=1", "user:")),
+            ("proxy http://user:pw://b@host/path?s=1 failed", ("user:pw", "s=1")),
+            ("https://u1:p1@h1/a,https://u2:p2@h2/b", ("u1:p1", "u2:p2")),
+            ("http://http://u:p@h/a?s=1", ("u:p", "s=1")),
+            ("https://h/a?tokens=s1,s2", ("tokens", "s1", "s2")),
+        ]
+        for text, forbidden in cases:
+            out = _redact_message_urls(text)
+            for secret in forbidden:
+                assert secret not in out, f"{text!r} leaked {secret!r} in {out!r}"
+        assert (
+            _redact_message_urls("err http://h/api/sessions/s1/contacts/628123@c.us")
+            == "err http://h/api/sessions/s1/contacts/628123@c.us"
+        )
+
+    def test_transport_sanitizer_checks_notes_root_exceptions_and_request_property(self) -> None:
+        proxy_url = "socks5h://socksuser:sockspass@proxy.internal:1080/tunnel?auth=hidden#f"
+
+        # Dirty __notes__ on root exception triggers reconstruction without copying dirty notes.
+        def raise_root_notes(req: httpx.Request) -> httpx.Response:
+            err = httpx.ConnectError("connection failed", request=req)
+            setattr(err, "__notes__", [f"attempted via {proxy_url}"])
+            raise err
+
+        notes_client = OpenWAClient(
+            base_url="https://api.example.com",
+            api_key="k",
+            transport=httpx.MockTransport(raise_root_notes),
+        )
+        with pytest.raises(httpx.ConnectError) as caught_notes:
+            notes_client.sessions.list()
+        assert str(caught_notes.value) == "connection failed"
+        assert getattr(caught_notes.value, "__notes__", None) is None
+
+        # Dirty __notes__ on a clean __cause__ drops the dirty chain.
+        def raise_cause_notes(req: httpx.Request) -> httpx.Response:
+            inner = OSError("dial refused")
+            setattr(inner, "__notes__", [f"proxy {proxy_url}"])
+            raise httpx.ConnectError("connection failed", request=req) from inner
+
+        cause_notes_client = OpenWAClient(
+            base_url="https://api.example.com",
+            api_key="k",
+            transport=httpx.MockTransport(raise_cause_notes),
+        )
+        with pytest.raises(httpx.ConnectError) as caught_cause_notes:
+            cause_notes_client.sessions.list()
+        assert caught_cause_notes.value.__cause__ is None
+
+        # Dirty sub-exception in root.exceptions triggers reconstruction and drops sub-exceptions.
+        class GroupedConnectError(httpx.ConnectError):
+            def __init__(
+                self,
+                message: str,
+                *,
+                request: httpx.Request | None = None,
+                exceptions: tuple[BaseException, ...] = (),
+            ) -> None:
+                super().__init__(message, request=request)
+                if exceptions:
+                    self.exceptions = exceptions
+
+        def raise_root_group(req: httpx.Request) -> httpx.Response:
+            raise GroupedConnectError(
+                "all attempts failed",
+                request=req,
+                exceptions=(OSError(f"proxy {proxy_url} refused"),),
+            )
+
+        group_client = OpenWAClient(
+            base_url="https://api.example.com",
+            api_key="k",
+            transport=httpx.MockTransport(raise_root_group),
+        )
+        with pytest.raises(httpx.ConnectError) as caught_group:
+            group_client.sessions.list()
+        assert str(caught_group.value) == "all attempts failed"
+        assert getattr(caught_group.value, "exceptions", ()) == ()
+
+        # Overridden .request property returning a dirty httpx.Request is redacted.
+        dirty_req = httpx.Request("GET", "https://proxyuser:proxypass@api.example.com/api/sessions?token=topsecret#frag")
+
+        class PropertyRequestError(httpx.ConnectError):
+            def __init__(
+                self,
+                message: str,
+                *,
+                request: httpx.Request | None = None,
+                override: httpx.Request | None = None,
+            ) -> None:
+                super().__init__(message, request=request)
+                self._override = override
+
+            @property
+            def request(self) -> httpx.Request:
+                if self._override is not None:
+                    return self._override
+                return super().request
+
+            @request.setter
+            def request(self, value: httpx.Request) -> None:
+                self._request = value
+
+        prop_client = OpenWAClient(
+            base_url="https://api.example.com",
+            api_key="k",
+            transport=httpx.MockTransport(
+                lambda _: (_ for _ in ()).throw(PropertyRequestError("connection failed", override=dirty_req))
+            ),
+        )
+        with pytest.raises(httpx.ConnectError) as caught_prop:
+            prop_client.sessions.list()
+        assert str(caught_prop.value.request.url) == "https://api.example.com/api/sessions"
+        for secret in ("proxyuser", "proxypass", "topsecret", "frag"):
+            assert secret not in str(caught_prop.value.request.url)
+
+    def test_redact_delimiter_raw_urls_opaque_schemes_and_throwing_exceptions(self) -> None:
+        # Delimiter-bearing raw_url suffixes and subpaths with additional delimiters.
+        assert (
+            _redact_message_urls("err http://host/api/items(1)?token=SECRET", "http://host/api/items(1)")
+            == "err http://host/api/items(1)"
+        )
+        assert (
+            _redact_message_urls("err http://host/api/items(1)/sub?token=SECRET", "http://host/api/items(1)")
+            == "err http://host/api/items(1)/sub"
+        )
+        assert (
+            _redact_message_urls("err http://u:SECRET@host/a(1)/b(2)?k=SECRET2", "http://u:SECRET@host/a(1)")
+            == "err http://host/a(1)/b(2)"
+        )
+        assert (
+            _redact_message_urls("http://u:p@example.com,https://u2:p2@h2/b?s=1")
+            == "http://example.com,https://h2/b"
+        )
+
+        # Opaque, relative-path, and non-RFC-scheme strings containing "://".
+        for raw, expected, forbidden in (
+            ("mailto:foo://user:SECRET@evil.com/x?q=1", "mailto:foo://evil.com/x", ("user:SECRET", "q=1")),
+            ("foo/bar://user:SECRET@evil.com/x?q=1", "foo/bar://evil.com/x", ("user:SECRET", "q=1")),
+            ("bad_scheme://user:SECRET@evil.com/x?q=1", "bad_scheme://evil.com/x", ("user:SECRET", "q=1")),
+            ("123://user:SECRET@evil.com/x?q=1", "123://evil.com/x", ("user:SECRET", "q=1")),
+            ("foo_://u:LEAKME@proxy.local/a?k=1", "foo_://proxy.local/a", ("LEAKME", "k=1")),
+        ):
+            out = _redact_url(raw)
+            assert out == expected
+            for secret in forbidden:
+                assert secret not in out
+
+        # Subclass constructor raising ValueError falls back cleanly without leaking original dirty error on __context__.
+        class ThrowingConnectError(httpx.ConnectError):
+            def __init__(self, message: str, *, request: httpx.Request | None = None, allow: bool = False) -> None:
+                if not allow:
+                    raise ValueError("cannot reconstruct subclass")
+                super().__init__(message, request=request)
+
+        raw_url = "https://proxyuser:proxypass@api.example.com/api/sessions?token=topsecret#frag"
+        throwing_client = OpenWAClient(
+            base_url="https://proxyuser:proxypass@api.example.com",
+            api_key="k",
+            transport=httpx.MockTransport(
+                lambda req: (_ for _ in ()).throw(ThrowingConnectError(f"boom {raw_url}", request=req, allow=True))
+            ),
+        )
+        with pytest.raises(httpx.TransportError) as caught_throwing:
+            throwing_client.request("GET", "/api/sessions?token=topsecret#frag")
+        assert type(caught_throwing.value) is httpx.TransportError
+        assert caught_throwing.value.__context__ is None
+        assert caught_throwing.value.__cause__ is None
+        assert "topsecret" not in str(caught_throwing.value)
+        assert str(caught_throwing.value.request.url) == "https://api.example.com/api/sessions"
+
+        # Custom TimeoutException subclass whose constructor fails falls back to httpx.TimeoutException.
+        class ThrowingTimeoutError(httpx.TimeoutException):
+            def __init__(self, message: str, *, request: httpx.Request | None = None, allow: bool = False) -> None:
+                if not allow:
+                    raise ValueError("cannot reconstruct timeout")
+                super().__init__(message, request=request)
+
+        timeout_client = OpenWAClient(
+            base_url="https://proxyuser:proxypass@api.example.com",
+            api_key="k",
+            timeout=2.0,
+            transport=httpx.MockTransport(
+                lambda req: (_ for _ in ()).throw(ThrowingTimeoutError(f"timed out {raw_url}", request=req, allow=True))
+            ),
+        )
+        with pytest.raises(OpenWATimeoutError) as caught_timeout:
+            timeout_client.request("GET", "/api/sessions?token=topsecret#frag")
+        assert type(caught_timeout.value.__cause__) is httpx.TimeoutException
+        assert caught_timeout.value.__context__ is None
+        assert "topsecret" not in str(caught_timeout.value.__cause__)
+
+        # Failing __str__ on a note or chained cause is treated as dirty without crashing.
+        class BrokenNote:
+            def __str__(self) -> str:
+                raise RuntimeError("broken note")
+
+        def raise_broken_note(req: httpx.Request) -> httpx.Response:
+            err = httpx.ConnectError("clean msg", request=req)
+            setattr(err, "__notes__", [BrokenNote()])
+            raise err
+
+        note_client = OpenWAClient(
+            base_url="https://api.example.com",
+            api_key="k",
+            transport=httpx.MockTransport(raise_broken_note),
+        )
+        with pytest.raises(httpx.ConnectError) as caught_broken_note:
+            note_client.sessions.list()
+        assert str(caught_broken_note.value) == "clean msg"
+        assert getattr(caught_broken_note.value, "__notes__", None) is None
+
+        class BrokenStrCause(Exception):
+            def __str__(self) -> str:
+                raise RuntimeError("broken cause str")
+
+        def raise_broken_cause(req: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("clean msg", request=req) from BrokenStrCause()
+
+        cause_client = OpenWAClient(
+            base_url="https://api.example.com",
+            api_key="k",
+            transport=httpx.MockTransport(raise_broken_cause),
+        )
+        with pytest.raises(httpx.ConnectError) as caught_broken_cause:
+            cause_client.sessions.list()
+        assert str(caught_broken_cause.value) == "clean msg"
+        assert caught_broken_cause.value.__cause__ is None
+
+    def test_redact_scheme_less_proto_rel_subdelims_c0_controls_and_non_request_errors(self) -> None:
+        # Scheme-less ://, non-alpha schemes, protocol-relative, multi-slash, RFC 3986 sub-delims, C0 controls.
+        for raw_msg, expected in (
+            ("err ://user:SECRET@host/a?token=1", "err ://host/a"),
+            ("err 123://user:SECRET@host/a?token=1", "err 123://host/a"),
+            ("err foo_://user:SECRET@host/a?token=1", "err foo_://host/a"),
+            ("err ://", "err ://"),
+            ("//user:SECRET@api.example/v1?token=1#frag", "//api.example/v1"),
+            (
+                'parse "//user:secretpass@api.example:badport/api/sessions?token=SECRET": invalid port',
+                'parse "//api.example:badport/api/sessions": invalid port',
+            ),
+            ("redirect //api.example/v1?token=SECRET#frag", "redirect //api.example/v1"),
+            ("https:///user:SECRET@api.example/v1?token=1#frag", "https:///api.example/v1"),
+            ("https://///user:SECRET@api.example:badport/v1?token=1", "https://///api.example:badport/v1"),
+            ("https://u1:p1@h1/a,//u2:p2@h2/b?s=1", "https://h1/a,//h2/b"),
+            ("// this is a comment ? keep @ keep", "// this is a comment ? keep @ keep"),
+            ("//plain/path/628123@c.us", "//plain/path/628123@c.us"),
+            ("err https://user:p(a)s's@api.example.com/v1?token=SECRET", "err https://api.example.com/v1"),
+            ("err https://user:p)ss@api.example.com/v1?token=SECRET", "err https://api.example.com/v1"),
+            ("err (https://user:p(a)s's@api.example.com/v1?token=SECRET)", "err (https://api.example.com/v1)"),
+            ("err (https://user:p(a)s@api.example.com)", "err (https://api.example.com)"),
+            ("err 'https://user:p(1)@api.example.com'", "err 'https://api.example.com'"),
+            ("err (https://api.example.com)@after", "err (https://api.example.com)@after"),
+            ("err 'https://api.example.com'@after", "err 'https://api.example.com'@after"),
+            ("err https://u:SECRET@host/a\x01tail", "err https://host/a\x01tail"),
+            ("err https://u:SECRET@host/a?k=1\x00tail", "err https://host/a\x00tail"),
+        ):
+            assert _redact_message_urls(raw_msg) == expected
+
+        for raw, expected in (
+            ("//user:SECRET@host:8080/p?k=1#f", "//host:8080/p"),
+            ("//user:p@ss@host:badport/p?k=1", "//host:badport/p"),
+            ("https:///user:SECRET@host/p?k=1#f", "https:///host/p"),
+            ("https://///user:SECRET@host:badport/p?k=1", "https://///host:badport/p"),
+        ):
+            assert _redact_url(raw) == expected
+
+        # C0 control terminates subpath lookahead in _replace_raw_url.
+        assert (
+            _redact_message_urls("err /a(1)/sub\x01other?keep=1", "/a(1)")
+            == "err /a(1)/sub\x01other?keep=1"
+        )
+
+        # Repeated delimiter-bearing scheme-less raw_url strips trailing query (step-count scaling is checked in test_redaction_vectors.py).
+        repeated = "/a(1)" * 4000 + "?token=SECRET"
+        got_rep = _redact_message_urls(repeated, "/a(1)")
+        assert "SECRET" not in got_rep
+        assert got_rep == "/a(1)" * 4000
+
+        # Subclass whose rebuilt __str__ or __notes__ stays dirty falls back to httpx.TransportError.
+        class SelfLeakingStrError(httpx.ConnectError):
+            def __str__(self) -> str:
+                return f"{super().__str__()} via https://u:SECRET@proxy.local/p?k=1"
+
+        leaking_str_client = OpenWAClient(
+            base_url="https://api.example.com",
+            api_key="k",
+            transport=httpx.MockTransport(
+                lambda req: (_ for _ in ()).throw(SelfLeakingStrError("boom", request=req))
+            ),
+        )
+        with pytest.raises(httpx.TransportError) as caught_self_leak:
+            leaking_str_client.sessions.list()
+        assert type(caught_self_leak.value) is httpx.TransportError
+        assert "SECRET" not in str(caught_self_leak.value)
+
+        class SelfLeakingNotesError(httpx.ConnectError):
+            def __init__(self, message: str, *, request: httpx.Request | None = None) -> None:
+                super().__init__(message, request=request)
+                setattr(self, "__notes__", ["note https://u:SECRET@proxy.local/p?k=1"])
+
+        leaking_notes_client = OpenWAClient(
+            base_url="https://api.example.com",
+            api_key="k",
+            transport=httpx.MockTransport(
+                lambda req: (_ for _ in ()).throw(SelfLeakingNotesError("boom", request=req))
+            ),
+        )
+        with pytest.raises(httpx.TransportError) as caught_self_notes:
+            leaking_notes_client.sessions.list()
+        assert type(caught_self_notes.value) is httpx.TransportError
+        assert getattr(caught_self_notes.value, "__notes__", None) is None
+
+        # Throwing __notes__, _request, and exceptions properties are treated as dirty without crashing.
+        def _boom_notes(_self: BaseException) -> list[str]:
+            raise RuntimeError("notes getter exploded")
+
+        def _boom_exceptions(_self: BaseException) -> tuple[BaseException, ...]:
+            raise RuntimeError("exceptions getter exploded")
+
+        ThrowingAttrsError: type[httpx.ConnectError] = type(
+            "ThrowingAttrsError",
+            (httpx.ConnectError,),
+            {"__notes__": property(_boom_notes), "exceptions": property(_boom_exceptions)},
+        )
+
+        throwing_attrs_client = OpenWAClient(
+            base_url="https://api.example.com",
+            api_key="k",
+            transport=httpx.MockTransport(
+                lambda req: (_ for _ in ()).throw(ThrowingAttrsError("clean msg", request=req))
+            ),
+        )
+        with pytest.raises(httpx.TransportError) as caught_throwing_attrs:
+            throwing_attrs_client.sessions.list()
+        assert type(caught_throwing_attrs.value) is httpx.TransportError
+        assert str(caught_throwing_attrs.value) == "clean msg"
+
+        def _boom_internal_req(_self: BaseException) -> httpx.Request | None:
+            raise RuntimeError("_request getter exploded")
+
+        def _noop_set_req(_self: BaseException, _value: httpx.Request | None) -> None:
+            return None
+
+        ThrowingInternalRequestError: type[httpx.ConnectError] = type(
+            "ThrowingInternalRequestError",
+            (httpx.ConnectError,),
+            {"_request": property(_boom_internal_req, _noop_set_req)},
+        )
+
+        throwing_req_client = OpenWAClient(
+            base_url="https://api.example.com",
+            api_key="k",
+            transport=httpx.MockTransport(
+                lambda req: (_ for _ in ()).throw(ThrowingInternalRequestError("clean msg", request=req))
+            ),
+        )
+        with pytest.raises(httpx.TransportError) as caught_throwing_req:
+            throwing_req_client.sessions.list()
+        assert type(caught_throwing_req.value) is httpx.TransportError
+        assert str(caught_throwing_req.value) == "clean msg"
+
+        # Non-RequestError transport exceptions (StreamError, InvalidURL, OSError) are sanitized when dirty.
+        secret_url = "https://u:SECRET@proxy.local:8080/p?token=TOPSECRET#frag"
+        for exc_factory, expected_type in (
+            (lambda: httpx.StreamError(f"stream failed {secret_url}"), httpx.StreamError),
+            (lambda: httpx.InvalidURL(f"bad url {secret_url}"), httpx.InvalidURL),
+            (lambda: OSError(f"os fail {secret_url}"), OSError),
+        ):
+            generic_client = OpenWAClient(
+                base_url="https://api.example.com",
+                api_key="k",
+                transport=httpx.MockTransport(
+                    lambda _req, make=exc_factory: (_ for _ in ()).throw(make())
+                ),
+            )
+            with pytest.raises(expected_type) as caught_generic:
+                generic_client.sessions.list()
+            assert "SECRET" not in str(caught_generic.value)
+            assert "TOPSECRET" not in str(caught_generic.value)
+            assert "https://proxy.local:8080/p" in str(caught_generic.value)
+            assert caught_generic.value.__context__ is None
+
+        # Clean non-RequestError keeps its exact identity.
+        clean_os_err = OSError("network unreachable")
+        clean_generic_client = OpenWAClient(
+            base_url="https://api.example.com",
+            api_key="k",
+            transport=httpx.MockTransport(lambda _req: (_ for _ in ()).throw(clean_os_err)),
+        )
+        with pytest.raises(OSError) as caught_clean_generic:
+            clean_generic_client.sessions.list()
+        assert caught_clean_generic.value is clean_os_err
+
+    def test_transport_errors_strip_credential_headers_across_exception_graph(self) -> None:
+        secret_key = "APIKEY-SECRET-123"
+        proxy_secret = "PROXY-SECRET"
+        trace_secret = "TRACE-SECRET"
+
+        # Single-use generator for default_headers must be consumed once while recording credential names.
+        def make_client(handler: Callable[[httpx.Request], httpx.Response], timeout: float = 30.0) -> OpenWAClient:
+            header_gen = (pair for pair in [("X-Proxy-Auth", proxy_secret), ("X-Trace", trace_secret)])
+            return OpenWAClient(
+                base_url="https://api.example.com",
+                api_key=secret_key,
+                timeout=timeout,
+                default_headers=header_gen,  # type: ignore[arg-type]
+                transport=httpx.MockTransport(handler),
+            )
+
+        def assert_no_cred_headers(req: httpx.Request) -> None:
+            for name in ("x-api-key", "x-proxy-auth", "x-trace"):
+                assert name not in req.headers
+
+        # Positive control: headers are sent on the wire before stripping on error.
+        seen_headers: list[httpx.Headers] = []
+
+        def ok_handler(req: httpx.Request) -> httpx.Response:
+            seen_headers.append(req.headers.copy())
+            return httpx.Response(200, json=[])
+
+        make_client(ok_handler).sessions.list()
+        assert seen_headers[0]["x-api-key"] == secret_key
+        assert seen_headers[0]["x-proxy-auth"] == proxy_secret
+        assert seen_headers[0]["x-trace"] == trace_secret
+
+        # (1) ConnectError without query preserves identity and strips request + _request headers.
+        thrown_no_query: list[httpx.ConnectError] = []
+
+        def raise_no_query(req: httpx.Request) -> httpx.Response:
+            err = httpx.ConnectError("refused", request=req)
+            thrown_no_query.append(err)
+            raise err
+
+        with pytest.raises(httpx.ConnectError) as caught_no_query:
+            make_client(raise_no_query).sessions.list()
+        assert caught_no_query.value is thrown_no_query[0]
+        assert_no_cred_headers(caught_no_query.value.request)
+        assert caught_no_query.value._request is not None
+        assert_no_cred_headers(caught_no_query.value._request)
+
+        # (2) ConnectError with query rebuilds with clean URL and no credential headers.
+        def raise_with_query(req: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("refused", request=req)
+
+        with pytest.raises(httpx.ConnectError) as caught_query:
+            make_client(raise_with_query).request("GET", "/api/sessions", query={"limit": 5})
+        assert str(caught_query.value.request.url) == "https://api.example.com/api/sessions"
+        assert_no_cred_headers(caught_query.value.request)
+
+        # (3) ReadTimeout wraps sanitized cause in OpenWATimeoutError.__cause__ without credential headers.
+        def raise_timeout(req: httpx.Request) -> httpx.Response:
+            raise httpx.ReadTimeout("timed out", request=req)
+
+        with pytest.raises(OpenWATimeoutError) as caught_timeout:
+            make_client(raise_timeout, timeout=1.5).sessions.list()
+        assert isinstance(caught_timeout.value.__cause__, httpx.ReadTimeout)
+        assert_no_cred_headers(caught_timeout.value.__cause__.request)
+
+        # (4) Clean-URL __cause__, __context__, and .exceptions carrying request/_request are all stripped.
+        def raise_cause_with_req(req: httpx.Request) -> httpx.Response:
+            clean_outer_req = httpx.Request("GET", "https://api.example.com/api/sessions")
+            inner = httpx.ConnectError("inner", request=req)
+            raise httpx.ConnectError("outer", request=clean_outer_req) from inner
+
+        with pytest.raises(httpx.ConnectError) as caught_cause_req:
+            make_client(raise_cause_with_req).sessions.list()
+        assert caught_cause_req.value.__cause__ is not None
+        assert_no_cred_headers(caught_cause_req.value.__cause__.request)  # type: ignore[attr-defined]
+
+        def raise_context_with_req(req: httpx.Request) -> httpx.Response:
+            clean_outer_req = httpx.Request("GET", "https://api.example.com/api/sessions")
+            try:
+                raise httpx.ConnectError("ctx", request=req)
+            except httpx.ConnectError:
+                raise httpx.ConnectError("outer", request=clean_outer_req)
+
+        with pytest.raises(httpx.ConnectError) as caught_ctx_req:
+            make_client(raise_context_with_req).sessions.list()
+        assert caught_ctx_req.value.__context__ is not None
+        assert_no_cred_headers(caught_ctx_req.value.__context__.request)  # type: ignore[attr-defined]
+
+        class GroupWrapperError(Exception):
+            def __init__(self, msg: str, exceptions: tuple[BaseException, ...]) -> None:
+                super().__init__(msg)
+                self.exceptions = exceptions
+
+        def raise_group_with_req(req: httpx.Request) -> httpx.Response:
+            sub = httpx.ConnectError("sub", request=req)
+            outer = GroupWrapperError("group", (sub,))
+            sub.__cause__ = outer  # Cycle to exercise cycle guard.
+            raise outer
+
+        with pytest.raises(GroupWrapperError) as caught_group_req:
+            make_client(raise_group_with_req).sessions.list()
+        assert_no_cred_headers(caught_group_req.value.exceptions[0].request)  # type: ignore[attr-defined]
+
+        # (5) HTTPStatusError (non-RequestError) strips both .request and .response.request headers.
+        def raise_status_error(req: httpx.Request) -> httpx.Response:
+            resp_req = httpx.Request("GET", req.url, headers=req.headers.copy())
+            resp = httpx.Response(502, request=resp_req)
+            raise httpx.HTTPStatusError("bad gateway", request=req, response=resp)
+
+        with pytest.raises(httpx.HTTPStatusError) as caught_status:
+            make_client(raise_status_error).sessions.list()
+        assert_no_cred_headers(caught_status.value.request)
+        assert_no_cred_headers(caught_status.value.response.request)
+
+        # (6) RequestError with _request=None does not raise RuntimeError during graph stripping.
+        def raise_unset_request(_req: httpx.Request) -> httpx.Response:
+            raise httpx.RequestError("no request attached")
+
+        with pytest.raises(httpx.RequestError) as caught_unset:
+            make_client(raise_unset_request).sessions.list()
+        assert str(caught_unset.value) == "no request attached"
+
 
 # ── Messages (the critical send-text fix) ──────────────────────────
 
@@ -622,6 +1462,8 @@ class TestMessages:
         template: SendTemplateRequest = {"chatId": "a@c.us", "templateId": "t", "vars": {}}
         poll: SendPollRequest = {"chatId": "a@c.us", "name": "Q", "options": ["A", "B"]}
         reply: ReplyMessageRequest = {"chatId": "a@c.us", "quotedMessageId": "q", "text": "reply"}
+        click: ClickButtonRequest = {"chatId": "a@c.us", "messageId": "p", "buttonId": "yes", "text": "Yes"}
+        album: SendAlbumRequest = {"chatId": "a@c.us", "items": [{"url": "https://media/1"}, {"url": "https://media/2"}]}
         forward: ForwardMessageRequest = {"fromChatId": "a@c.us", "toChatId": "b@c.us", "messageId": "m"}
 
         client.messages.send_text("s", text, idempotency_key=key)
@@ -635,13 +1477,15 @@ class TestMessages:
         client.messages.send_template("s", template, idempotency_key=key)
         client.messages.send_poll("s", poll, idempotency_key=key)
         client.messages.reply("s", reply, idempotency_key=key)
+        client.messages.click_button("s", click, idempotency_key=key)
         client.messages.forward("s", forward, idempotency_key=key)
+        client.messages.send_album("s", album, idempotency_key=key)
 
         expected = [
             ("send-text", text), ("send-image", media), ("send-video", media), ("send-audio", audio),
             ("send-document", media), ("send-sticker", media), ("send-location", location),
             ("send-contact", contact), ("send-template", template), ("send-poll", poll),
-            ("reply", reply), ("forward", forward),
+            ("reply", reply), ("click-button", click), ("forward", forward), ("send-album", album),
         ]
         assert len(backend.calls) == len(expected)
         for call, (segment, body) in zip(backend.calls, expected):
@@ -652,6 +1496,15 @@ class TestMessages:
                 assert "idempotency-key" not in call.headers
             else:
                 assert call.headers["idempotency-key"] == key
+
+    def test_send_album_returns_the_album(self) -> None:
+        answer = {"albumId": "A1", "messages": [{"messageId": "m1", "timestamp": 1}]}
+        backend = MockBackend().on("POST", "/send-album", body=answer)
+        body: SendAlbumRequest = {"chatId": "a@c.us", "items": [{"url": "u1", "caption": "one"}, {"url": "u2"}]}
+
+        assert make_client(backend).messages.send_album("s", body) == answer
+        assert backend.calls[0].url.endswith("/api/sessions/s/messages/send-album")
+        assert backend.calls[0].body == body
 
     def test_send_keys_stay_local_to_each_request(self) -> None:
         backend = MockBackend().on("POST", "/send-text", body={"messageId": "m", "timestamp": 1})
@@ -876,7 +1729,11 @@ class TestSessions:
         client.sessions.create({"name": "n"})
         assert backend.calls[-1].body == {"name": "n"}
         client.sessions.start("s1")
-        assert "/sessions/s1/start" in backend.calls[-1].url
+        assert backend.calls[-1].url == "http://localhost:2785/api/sessions/s1/start"
+        client.sessions.start("s1", relink=True)
+        assert backend.calls[-1].url == "http://localhost:2785/api/sessions/s1/start?relink=true"
+        client.sessions.start("s1", relink=False)
+        assert backend.calls[-1].url == "http://localhost:2785/api/sessions/s1/start?relink=false"
         # The mock answers any path under the generic /api/sessions prefix, so only the URL proves
         # stop did not land on logout (which unlinks the device).
         client.sessions.stop("s1")
@@ -1274,6 +2131,16 @@ class TestChatsAndHealth:
         assert chats[0]["lastMessageType"] == "image"
         assert "lastMessageType" not in chats[1]
 
+    def test_chats_preserve_optional_phone_of_a_privacy_id_chat(self):
+        backend = MockBackend().on("GET", "/chats", body=[
+            {"id": "262813461250072@lid", "name": "", "phone": "15550006666"},
+            {"id": "15550001111@c.us", "name": "Alice"},
+        ])
+        chats = make_client(backend).chats.list("s")
+        assert chats[0]["phone"] == "15550006666"
+        assert chats[0]["name"] == ""
+        assert "phone" not in chats[1]
+
     def test_chats(self):
         backend = MockBackend()
         backend.on("GET", "/chats", body=[])
@@ -1584,7 +2451,18 @@ class TestCallLink:
         assert backend.calls[-1].method == "POST"
         assert backend.calls[-1].url.endswith("/sessions/s/calls/link")
         assert backend.calls[-1].body == {"type": "video", "startTime": 1800000000000}
-        assert "call.whatsapp.com" in res["link"]
+        assert res["link"] == "https://call.whatsapp.com/video/AbC"
+
+    def test_a_fractional_start_time_is_a_type_error(self):
+        # The gateway refuses a fraction with 400, so startTime is typed int. mypy reports the float on the
+        # call below and the ignore silences it; warn_unused_ignores fails the run if the type goes back to float.
+        backend = MockBackend()
+        backend.on("POST", "/calls/link", body={"link": "https://call.whatsapp.com/video/AbC"})
+        client = make_client(backend)
+        client.calls.create_link("s", {"type": "video", "startTime": 1800000000000.5})  # type: ignore[typeddict-item]
+        assert backend.calls[-1].body == {"type": "video", "startTime": 1800000000000.5}
+
+
 class TestChannelAdminOwnership:
     def test_demote_and_transfer(self):
         backend = MockBackend()
@@ -1695,3 +2573,50 @@ class TestRoutesNoOtherTestCalls:
         assert backend.last_call.method == method
         assert backend.last_call.url == url
         assert backend.last_call.body == body
+
+
+class TestStatusAndGroupCreateIdempotency:
+    @pytest.mark.parametrize(
+        ("label", "call", "expected_url"),
+        [
+            (
+                "status.send_text",
+                lambda c, key: c.status.send_text("s", {"text": "hi"}, idempotency_key=key),
+                f"{_BASE}/api/sessions/s/status/send-text",
+            ),
+            (
+                "status.send_image",
+                lambda c, key: c.status.send_image("s", {"image": {"url": "http://img"}}, idempotency_key=key),
+                f"{_BASE}/api/sessions/s/status/send-image",
+            ),
+            (
+                "status.send_video",
+                lambda c, key: c.status.send_video("s", {"video": {"url": "http://vid"}}, idempotency_key=key),
+                f"{_BASE}/api/sessions/s/status/send-video",
+            ),
+            (
+                "status.send_voice",
+                lambda c, key: c.status.send_voice("s", {"audio": {"base64": "T2dnUw=="}}, idempotency_key=key),
+                f"{_BASE}/api/sessions/s/status/send-voice",
+            ),
+            (
+                "groups.create",
+                lambda c, key: c.groups.create("s", {"name": "Team", "participants": ["a@c.us"]}, idempotency_key=key),
+                f"{_BASE}/api/sessions/s/groups",
+            ),
+        ],
+    )
+    def test_forwards_optional_idempotency_key(
+        self, label: str, call: Callable[[OpenWAClient, str | None], object], expected_url: str
+    ) -> None:
+        backend = MockBackend(
+            fallback=lambda _: httpx.Response(201, content=b'{"id":"ok"}', headers={"content-type": "application/json"})
+        )
+        client = make_client(backend)
+        call(client, None)
+        assert backend.last_call.headers.get("idempotency-key") is None
+        call(client, "idem-1")
+        assert backend.last_call.url == expected_url
+        assert backend.last_call.headers.get("idempotency-key") == "idem-1"
+        call(client, None)
+        assert backend.last_call.headers.get("idempotency-key") is None

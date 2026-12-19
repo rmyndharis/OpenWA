@@ -15,12 +15,12 @@
 # security-scan.yml fails once the pin differs from what the tag serves and either the tag has
 # served that image for 7 or more days, or for 3 or more days with the pin last changed 28 or more
 # days ago. Update both stages together.
-FROM --platform=$BUILDPLATFORM docker.io/node:22-slim@sha256:4b150b48b4116e2a22f2c39cc27025fbf4f153e2078fd3b14d159fdb5c7279da AS builder
+FROM --platform=$BUILDPLATFORM docker.io/node:22-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS builder
 
 WORKDIR /app
 
 # Install build dependencies
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update -o Acquire::Retries=3 && apt-get install -y -o Acquire::Retries=3 --no-install-recommends \
     python3 \
     make \
     g++ \
@@ -46,7 +46,7 @@ COPY scripts/postinstall.js ./scripts/
 # This stage only builds dist/ and the dashboard SPA and never launches a browser; the production
 # stage downloads Chrome explicitly. Skip the Puppeteer postinstall download so @puppeteer/browsers 3
 # does not try to extract a zip here, where no archiver is installed.
-RUN PUPPETEER_SKIP_DOWNLOAD=true npm ci --include=dev
+RUN PUPPETEER_SKIP_DOWNLOAD=true npm ci --include=dev --fetch-retries=3 --fetch-retry-mintimeout=2000
 
 # Copy source code
 COPY . .
@@ -59,16 +59,16 @@ COPY . .
 # Drop the incremental-build cache afterwards: it is pinned inside dist/ (so nest's deleteOutDir
 # wipes it with the output), and the production stage copies dist/ wholesale — it would otherwise
 # ship dead compiler metadata in every image.
-RUN npm run build && npm run dashboard:ci -- --include=dev && npm run dashboard:build && rm -f dist/*.tsbuildinfo
+RUN npm run build && npm run dashboard:ci -- --include=dev --fetch-retries=3 --fetch-retry-mintimeout=2000 && npm run dashboard:build && rm -f dist/*.tsbuildinfo
 
 # ===== Stage 2: Production =====
 # Same digest-pinned node:22-slim base as the builder stage.
-FROM docker.io/node:22-slim@sha256:4b150b48b4116e2a22f2c39cc27025fbf4f153e2078fd3b14d159fdb5c7279da AS production
+FROM docker.io/node:22-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS production
 
 # Run the app with production defaults from the first boot: an unset NODE_ENV selects the
 # development branch of the CORS/Swagger/DTO-error-detail/default-secret hardening (main.ts
 # warns about exactly this case). Both compose files and the Helm chart already set it; a plain
-# `docker run` of this image did not. The npm installs below pin --omit=dev explicitly, so this
+# `docker run` of this image did not. The npm install below pins --omit=dev explicitly, so this
 # changes nothing about which dependencies land in the image.
 ENV NODE_ENV=production
 
@@ -85,6 +85,11 @@ ENV NODE_ENV=production
 # --no-sandbox would otherwise get a chromium that can't launch. Verified on real arm64 hardware:
 # with --no-install-recommends the package is dropped, and chromium launches fine under --no-sandbox.
 ARG TARGETARCH
+# Expected Debian bookworm-security Chromium major on arm64. A build from source warns on a mismatch
+# and continues; scripts/smoke-test-engine-libs.sh fails project CI and release builds on drift,
+# and security-scan.yml checks this pin weekly. Update alongside a CHANGELOG upgrade note when
+# Debian moves arm64 chromium to a new major.
+ARG EXPECTED_ARM64_CHROMIUM_MAJOR=156
 # sqlite3 ships the CLI so an in-container scripts/backup.sh run takes online-consistent SQLite
 # snapshots (.backup) instead of plain-copying a live database (which can archive a torn file). The
 # DATABASE_TYPE=postgres half of the same script needs pg_dump, installed further down.
@@ -100,7 +105,7 @@ ARG TARGETARCH
 # (libpcre2, libc, openssl and the rest) keep that snapshot's versions, and `apt-get install` upgrades
 # only the packages it names. A bookworm-security fix published after the snapshot reaches them here,
 # and the release workflow rebuilds this layer without cache so the fix is actually picked up.
-RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
+RUN apt-get update -o Acquire::Retries=3 && apt-get upgrade -y -o Acquire::Retries=3 && apt-get install -y -o Acquire::Retries=3 --no-install-recommends \
     $([ "$TARGETARCH" = arm64 ] && echo "chromium chromium-sandbox") \
     fonts-liberation \
     libappindicator3-1 \
@@ -121,7 +126,6 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-reco
     xdg-utils \
     dumb-init \
     gosu \
-    patch \
     curl \
     unzip \
     procps \
@@ -146,9 +150,8 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-reco
 # host, or a build behind a TLS-intercepting proxy whose root is in the trust store, would swap the
 # trust anchor with nothing to notice. Committed, it is reviewed once and diffable forever. It is not
 # the only such input: this stage re-fetches on every release build (release.yml's
-# `no-cache-filters: production` rebuilds it every tag, on both platforms), and npm and its Undici
-# below are pinned by version over TLS only, as is the amd64 Chrome for Testing archive, which has no
-# checksum.
+# `no-cache-filters: production` rebuilds it every tag, on both platforms). The amd64 Chrome for
+# Testing archive is pinned by sha256 further down.
 # Verify with `gpg --show-keys --with-fingerprint scripts/pgdg-ACCC4CF8.asc`:
 #   B97B0AFC AA1A47F0 44F244A0 7FCC7D46 ACCC4CF8, uid "PostgreSQL Debian Repository".
 #
@@ -170,7 +173,7 @@ COPY scripts/pgdg-ACCC4CF8.asc /usr/share/postgresql-common/pgdg/apt.postgresql.
 RUN sed -i 's/\r$//' /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
     && echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] \
 http://apt.postgresql.org/pub/repos/apt bookworm-pgdg main" > /etc/apt/sources.list.d/pgdg.list \
-    && apt-get update && apt-get install -y --no-install-recommends postgresql-client-17 \
+    && apt-get update -o Acquire::Retries=3 && apt-get install -y -o Acquire::Retries=3 --no-install-recommends postgresql-client-17 \
     && rm -rf /var/lib/apt/lists/*
 
 # Keep puppeteer's postinstall from downloading a browser (the --ignore-scripts install below
@@ -187,14 +190,10 @@ WORKDIR /app
 # Copy package files
 COPY package*.json ./
 
-# Backport upstream whatsapp-web.js#201832 (id._serialized -> id.$1 normalization,
-# broken by WA Web 2.3000.x ~2026-07-14) into the installed dep at build time.
-# The patcher stands down once every site it writes carries the fix; a release that fixes the ids
-# another way fails the build until the backport is retired.
 # scripts/postinstall.js rides along so a bare local `npm ci` keeps working, but the
 # --ignore-scripts install below skips the hook here: the explicit fatal run right
 # after is the sole (and stricter) applier for the image.
-COPY scripts/postinstall.js scripts/atomic-write.js scripts/patch-wwebjs-201832.js scripts/wwebjs-201832.patch scripts/patch-wwebjs-newsletter-preview.js scripts/patch-wwebjs-status.js scripts/patch-wwebjs-ready-sync.js scripts/patch-wwebjs-participant-arity.js scripts/patch-wwebjs-block.js scripts/patch-wwebjs-group-description.js scripts/patch-wwebjs-media-id.js scripts/patch-wwebjs-send-error.js scripts/patch-wwebjs-puppeteer.js scripts/patch-baileys-appstate.js scripts/patch-baileys-newsletter-create.js scripts/patch-baileys-pairing.js scripts/patch-baileys-media-stream.js ./scripts/
+COPY scripts/postinstall.js scripts/atomic-write.js scripts/patch-wwebjs-newsletter-preview.js scripts/patch-wwebjs-status.js scripts/patch-wwebjs-ready-sync.js scripts/patch-wwebjs-participant-arity.js scripts/patch-wwebjs-media-id.js scripts/patch-wwebjs-send-error.js scripts/patch-wwebjs-puppeteer.js scripts/patch-wwebjs-login-route.js scripts/patch-wwebjs-chat-removed.js scripts/patch-baileys-newsletter-create.js scripts/patch-baileys-pairing.js scripts/patch-baileys-status-ack.js scripts/patch-baileys-event-buffer.js scripts/patch-baileys-sync-actions.js ./scripts/
 
 # Install production dependencies only, then apply the backports. Each patcher matches the pristine
 # library on its own and none depends on another's edits, so the order below is not load-bearing:
@@ -215,70 +214,72 @@ COPY scripts/postinstall.js scripts/atomic-write.js scripts/patch-wwebjs-201832.
 # typescript and ts-node come out again at the end of the same RUN. They are root devDependencies
 # and also optional peers of valibot and typeorm, so the lockfile marks them devOptional and
 # `--omit=dev` keeps them: about 24 MiB that nothing loads. `node dist/main` registers no loader,
-# and migration:*:prod run the plain typeorm CLI on the compiled data sources under dist/. Their
-# bin links go with them, or they would dangle. ts-node's small helper packages (acorn, diff and
-# others) stay: they are generic names that a later dependency may come to share. The removal has
-# a line of its own, ahead of the cache clean that docs/10 quotes, and
-# scripts/smoke-test-engine-libs.sh checks the built image on each architecture.
-RUN npm ci --omit=dev --ignore-scripts \
-    && node scripts/patch-wwebjs-201832.js \
+# and `node --run migration:*:prod` runs the plain typeorm CLI on the compiled data sources under
+# dist/. Their bin links go with them, or they would dangle. ts-node's small helper packages
+# (acorn, diff and others) stay: they are generic names that a later dependency may come to share.
+# Global npm, npx, and corepack come out at the end of the same RUN: the runtime image never
+# invokes npm (the entrypoint runs `node dist/main` and runbooks use `node --run migration:*:prod`),
+# so stripping the bundled CLI removes its entire transitive dependency tree from the image.
+# scripts/smoke-test-engine-libs.sh checks both removals on the built image on each architecture.
+RUN npm ci --omit=dev --ignore-scripts --fetch-retries=3 --fetch-retry-mintimeout=2000 \
     && node scripts/patch-wwebjs-newsletter-preview.js \
     && node scripts/patch-wwebjs-status.js \
     && node scripts/patch-wwebjs-ready-sync.js \
     && node scripts/patch-wwebjs-participant-arity.js \
-    && node scripts/patch-wwebjs-block.js \
-    && node scripts/patch-wwebjs-group-description.js \
     && node scripts/patch-wwebjs-media-id.js \
     && node scripts/patch-wwebjs-send-error.js \
-    && node scripts/patch-baileys-appstate.js \
     && node scripts/patch-baileys-newsletter-create.js \
     && node scripts/patch-baileys-pairing.js \
-    && node scripts/patch-baileys-media-stream.js \
+    && node scripts/patch-baileys-status-ack.js \
+    && node scripts/patch-baileys-event-buffer.js \
+    && node scripts/patch-baileys-sync-actions.js \
     && node scripts/patch-wwebjs-puppeteer.js \
+    && node scripts/patch-wwebjs-login-route.js \
+    && node scripts/patch-wwebjs-chat-removed.js \
     && rm -rf node_modules/typescript node_modules/ts-node node_modules/.bin/tsc node_modules/.bin/tsserver \
         node_modules/.bin/ts-script node_modules/.bin/ts-node* \
-    && npm cache clean --force
+    && npm cache clean --force \
+    && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx /usr/local/lib/node_modules/corepack /usr/local/bin/corepack /root/.npm
 
-# Replace the npm the base image bundles. npm is not on the request path — the entrypoint runs
-# `node dist/main` — but it stays in the image because the operator runbooks drive it
-# (`docker compose run --rm openwa-api npm run migration:run:prod`), and its own bundled dependency
-# tree is what the release image scan reports. node:22-slim ships npm 10.9 (10.9.9 at the pinned digest),
-# whose bundle has carried a critical node-tar advisory plus sigstore/picomatch ones; npm 12 fixes
-# all three.
-# Deliberately AFTER `npm ci`, so the application tree is still resolved by the npm the lockfile
-# was generated with and only the global CLI is swapped. Pinned to the exact patch release —
-# a floating npm@12 would make the image's bundled npm tree depend on when the build happened.
-# npm 12.2.1 still bundles Undici 6.29.0. Replace only that package with its compatible patch;
-# npm's bundled private packages prevent reinstalling its dependency tree from the registry.
-RUN npm install -g npm@12.2.1 && \
-    node -e "if (require('/usr/local/lib/node_modules/npm/node_modules/undici/package.json').version !== '6.29.0') throw new Error('Recheck npm Undici replacement');" && \
-    npm_http_patch_dir=$(mktemp -d) && \
-    npm install --prefix "$npm_http_patch_dir" --no-save --package-lock=false --ignore-scripts --no-audit --fund=false undici@6.29.1 && \
-    rm -rf /usr/local/lib/node_modules/npm/node_modules/undici && \
-    mv "$npm_http_patch_dir/node_modules/undici" /usr/local/lib/node_modules/npm/node_modules/undici && \
-    rm -rf "$npm_http_patch_dir" && \
-    npm cache clean --force
-
-# amd64: download Chrome for Testing via Puppeteer and symlink it.
+# amd64: download Chrome for Testing, check its sha256, unpack it where `puppeteer browsers install`
+# would (/opt/puppeteer/chrome/linux-<version>/), and symlink it. The image has no ca-certificates,
+# so curl trusts the root store Node bundles, the one puppeteer's own download used.
 # arm64: use Debian's chromium installed above (a choice; see the note at that install).
 # test -n guards against a future path mismatch failing loudly instead of shipping a broken image.
 #
-# The CfT version is pinned so a rebuild installs the same browser. Nothing bumps it for us:
-# dependabot does not read this line, and the image scans cannot see the binary (no dpkg package owns
-# /opt/puppeteer), so a stale browser never fails a scan. To bump it, take the Stable version from
+# The CfT version is pinned so a rebuild installs the same browser, and the archive's sha256 so it
+# installs the same bytes. `puppeteer browsers install` checks no hash and the CfT version lists
+# publish none, so without it a compromised download host or a TLS-intercepting proxy could put any
+# browser in the image, where no image scan would see it. Nothing bumps the pin for us
+# automatically: dependabot does not read this line, and Trivy cannot see the binary (no dpkg package
+# owns /opt/puppeteer). The `chrome-drift` job in .github/workflows/security-scan.yml backstops
+# staleness by comparing this pin against Chrome for Testing Stable. To bump it, take the Stable version from
 # https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions.json, confirm it has
-# a linux64 chrome download in known-good-versions-with-downloads.json, and update the docs that
-# repeat this command (scripts/dockerfile-patchers.spec.js fails until they match). It may be newer
-# than the revision puppeteer-core pins; the arm64 image already runs whatever chromium Debian ships.
+# a linux64 chrome download in known-good-versions-with-downloads.json, and download that zip into an
+# empty directory. Check its size and md5 against the `content-length` and `x-goog-hash: md5=` that
+# `curl -sI <url>` returns (`openssl dgst -md5 -binary <zip> | base64` prints the md5 in that form),
+# then put its `sha256sum` below and the new version in the URL and the unpack directory. Update the
+# docs that repeat the download URL (scripts/dockerfile-patchers.spec.js fails until they match).
+# It may be newer than the revision puppeteer-core pins; the arm64 image already runs whatever
+# chromium Debian ships.
 # On an amd64 build, check that a session paired under the old browser still reconnects and that a
 # new whatsapp-web.js session reaches its QR code. A new major cannot be rolled back without
 # restoring sessions/ (an older Chrome deletes the IndexedDB a newer one opened), so give the bump a
 # CHANGELOG upgrade note.
 RUN if [ "$TARGETARCH" = arm64 ]; then \
+        actual_major=$(dpkg-query -W -f='${Version}\n' chromium | sed -E 's/^[0-9]+://; s/\..*//') && \
+        if [ "$actual_major" != "$EXPECTED_ARM64_CHROMIUM_MAJOR" ]; then \
+            echo "WARNING: arm64 chromium major is '${actual_major:-unknown}', expected '$EXPECTED_ARM64_CHROMIUM_MAJOR' (a session opened under a newer major cannot roll back to an older chromium without restoring sessions/)" >&2; \
+        fi && \
         ln -s /usr/bin/chromium /usr/local/bin/puppeteer-chrome; \
     else \
-        mkdir -p /opt/puppeteer && \
-        PUPPETEER_CACHE_DIR=/opt/puppeteer ./node_modules/.bin/puppeteer browsers install 'chrome@157.0.8103.38' && \
+        node -p "require('tls').rootCertificates.join('\n')" > /tmp/node-roots.pem && \
+        curl -fsSL --retry 3 --retry-all-errors --cacert /tmp/node-roots.pem -o /tmp/chrome-linux64.zip \
+            https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.107/linux64/chrome-linux64.zip && \
+        echo "76051ef38b0273029d6593f9a6667e626dc7b7ae1651d036c62986782777bc6c  /tmp/chrome-linux64.zip" | sha256sum --check --strict - && \
+        mkdir -p /opt/puppeteer/chrome/linux-159.0.8154.107 && \
+        unzip -q /tmp/chrome-linux64.zip -d /opt/puppeteer/chrome/linux-159.0.8154.107 && \
+        rm /tmp/chrome-linux64.zip /tmp/node-roots.pem && \
         chown -R openwa:openwa /opt/puppeteer && \
         chrome_path=$(find /opt/puppeteer/chrome/linux*/chrome-linux64/chrome | head -n 1) && \
         test -n "$chrome_path" && \
@@ -331,7 +332,7 @@ EXPOSE 2785
 # .env or data/.env.generated), so a non-default PORT must be passed with -e/--env. Shell form on
 # purpose: exec form would not expand it.
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
-    CMD curl -f "http://localhost:${PORT:-2785}/api/health/ready" || exit 1
+    CMD curl -f "http://127.0.0.1:${PORT:-2785}/api/health/ready" || exit 1
 
 # dumb-init is PID 1 and handles signal forwarding.
 # It execs docker-entrypoint.sh (as root), which fixes volume ownership and

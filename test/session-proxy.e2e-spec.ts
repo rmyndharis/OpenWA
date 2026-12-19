@@ -7,6 +7,7 @@ import { Repository } from 'typeorm';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { AppModule } from './../src/app.module';
+import { LoggerService } from './../src/common/services/logger.service';
 import { applyGlobalValidation } from './../src/config/app-validation';
 import { AuthService } from './../src/modules/auth/auth.service';
 import { ApiKeyRole } from './../src/modules/auth/entities/api-key.entity';
@@ -47,11 +48,38 @@ describe('Session request forwarding (e2e)', () => {
       if (req.url?.endsWith('/media')) {
         res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': String(DOWNLOAD_BYTES) });
         if (req.url.includes('/broken/')) {
-          res.write(downloadBytes.subarray(0, FORWARD_BUFFER_LIMIT_BYTES + 1024 * 1024));
-          setTimeout(() => req.socket.destroy(), 50);
+          // Broken off once every byte written has left this process, past what the forwarding node holds. A fixed
+          // wait could end first on a slow loop, and the destroy would drop what was still queued: the forwarding
+          // node, still short of its limit, then answers 502 instead of cutting the relay.
+          res.write(downloadBytes.subarray(0, FORWARD_BUFFER_LIMIT_BYTES + 1024 * 1024), () => req.socket.destroy());
         } else {
           res.end(downloadBytes);
         }
+        return;
+      }
+      if (req.method === 'DELETE') {
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      if (req.url?.includes('direct304=1')) {
+        res.writeHead(304);
+        res.end();
+        return;
+      }
+      if (req.url?.includes('status=404')) {
+        res.writeHead(404, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ statusCode: 404, message: 'Not Found' }));
+        return;
+      }
+      if (req.url?.includes('status=500')) {
+        res.writeHead(500, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ statusCode: 500, message: 'Upstream failure' }));
+        return;
+      }
+      if (req.method === 'POST') {
+        res.writeHead(201, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ createdBy: 'the-peer-owner' }));
         return;
       }
       res.writeHead(200, { 'content-type': 'application/json' });
@@ -77,7 +105,7 @@ describe('Session request forwarding (e2e)', () => {
     else process.env.NODE_URL = prevNodeUrl;
     if (prevNodeId === undefined) delete process.env.NODE_ID;
     else process.env.NODE_ID = prevNodeId;
-    await new Promise<void>(resolve => owner.close(() => resolve()));
+    if (owner) await new Promise<void>(resolve => owner.close(() => resolve()));
     await app?.close();
   });
 
@@ -203,5 +231,62 @@ describe('Session request forwarding (e2e)', () => {
       .expect(503);
 
     expect((res.body as { message: string }).message).toContain('peer-node');
+    expect((res.body as { message: string }).message).toContain('NODE_URL');
+    expect((res.body as { message: string }).message).not.toContain('\u2014');
+  });
+
+  it('forwards 201, 204 (DELETE), 304 (conditional GET If-None-Match and upstream 304), 404, and 500 without ERR_HTTP_HEADERS_SENT', async () => {
+    const session = await seedOwnedElsewhere();
+    const errorLogSpy = jest.spyOn(LoggerService.prototype, 'error');
+
+    try {
+      const r200 = await request(app.getHttpServer())
+        .get(`/api/sessions/${session.id}`)
+        .set('X-API-Key', apiKey)
+        .expect(200);
+      const etag = r200.headers.etag;
+      expect(typeof etag).toBe('string');
+
+      const r304Fresh = await request(app.getHttpServer())
+        .get(`/api/sessions/${session.id}`)
+        .set('X-API-Key', apiKey)
+        .set('If-None-Match', etag)
+        .expect(304);
+      expect(r304Fresh.headers['x-openwa-served-by']).toBe('peer-node');
+
+      const r304Direct = await request(app.getHttpServer())
+        .get(`/api/sessions/${session.id}?direct304=1`)
+        .set('X-API-Key', apiKey)
+        .expect(304);
+      expect(r304Direct.headers['x-openwa-served-by']).toBe('peer-node');
+
+      const r201 = await request(app.getHttpServer())
+        .post(`/api/sessions/${session.id}/start`)
+        .set('X-API-Key', apiKey)
+        .expect(201);
+      expect(r201.headers['x-openwa-served-by']).toBe('peer-node');
+
+      const r204 = await request(app.getHttpServer())
+        .delete(`/api/sessions/${session.id}`)
+        .set('X-API-Key', apiKey)
+        .expect(204);
+      expect(r204.headers['x-openwa-served-by']).toBe('peer-node');
+
+      const r404 = await request(app.getHttpServer())
+        .get(`/api/sessions/${session.id}?status=404`)
+        .set('X-API-Key', apiKey)
+        .expect(404);
+      expect(r404.headers['x-openwa-served-by']).toBe('peer-node');
+
+      const r500 = await request(app.getHttpServer())
+        .get(`/api/sessions/${session.id}?status=500`)
+        .set('X-API-Key', apiKey)
+        .expect(500);
+      expect(r500.headers['x-openwa-served-by']).toBe('peer-node');
+
+      expect(errorLogSpy).not.toHaveBeenCalled();
+    } finally {
+      errorLogSpy.mockRestore();
+    }
   });
 });

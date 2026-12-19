@@ -44,7 +44,7 @@ func (s *GroupsService) JoinInfo(ctx context.Context, sessionID, code string) (*
 	return &out, nil
 }
 
-// Create makes a new group. Baileys only; whatsapp-web.js answers 501. It answers the group SUMMARY, not the detail shape Get returns — there is
+// Create makes a new group. It answers the group SUMMARY, not the detail shape Get returns: there is
 // no participant list, description, owner or creation time on a create response.
 func (s *GroupsService) Create(ctx context.Context, sessionID string, body CreateGroupRequest) (*GroupSummary, error) {
 	var out GroupSummary
@@ -111,7 +111,7 @@ func (s *GroupsService) DemoteParticipants(ctx context.Context, sessionID, group
 
 func (s *GroupsService) participants(ctx context.Context, method, sessionID, groupID, suffix string, participants []string) (*ParticipantsResult, error) {
 	var out ParticipantsResult
-	body := map[string][]string{"participants": participants}
+	body := ParticipantsRequest{Participants: participants}
 	err := s.client.do(ctx, method, s.base(sessionID)+"/"+pathEscape(groupID)+suffix, nil, body, &out)
 	if err != nil {
 		return nil, err
@@ -122,7 +122,7 @@ func (s *GroupsService) participants(ctx context.Context, method, sessionID, gro
 // SetSubject updates the group subject (name).
 func (s *GroupsService) SetSubject(ctx context.Context, sessionID, groupID, subject string) (*SuccessResult, error) {
 	var out SuccessResult
-	body := map[string]string{"subject": subject}
+	body := GroupSubjectRequest{Subject: subject}
 	err := s.client.do(ctx, "PUT", s.base(sessionID)+"/"+pathEscape(groupID)+"/subject", nil, body, &out)
 	if err != nil {
 		return nil, err
@@ -133,7 +133,7 @@ func (s *GroupsService) SetSubject(ctx context.Context, sessionID, groupID, subj
 // SetDescription updates the group description.
 func (s *GroupsService) SetDescription(ctx context.Context, sessionID, groupID, description string) (*SuccessResult, error) {
 	var out SuccessResult
-	body := map[string]string{"description": description}
+	body := GroupDescriptionRequest{Description: description}
 	err := s.client.do(ctx, "PUT", s.base(sessionID)+"/"+pathEscape(groupID)+"/description", nil, body, &out)
 	if err != nil {
 		return nil, err
@@ -146,7 +146,7 @@ func (s *GroupsService) SetDescription(ctx context.Context, sessionID, groupID, 
 // WhatsApp; it cannot be read back.
 func (s *GroupsService) SetMemberLabel(ctx context.Context, sessionID, groupID, label string) (*SuccessResult, error) {
 	var out SuccessResult
-	body := map[string]string{"label": label}
+	body := GroupMemberLabelRequest{Label: label}
 	err := s.client.do(ctx, "PUT", s.base(sessionID)+"/"+pathEscape(groupID)+"/member-label", nil, body, &out)
 	if err != nil {
 		return nil, err
@@ -173,7 +173,7 @@ func (s *GroupsService) GetPicture(ctx context.Context, sessionID, groupID strin
 	return &out, nil
 }
 
-// SetPicture sets the group's picture. Requires admin rights on the group.
+// SetPicture sets the group's picture. Requires the right to edit the group info: an admin, or any member of a group whose info is not restricted to admins.
 func (s *GroupsService) SetPicture(ctx context.Context, sessionID, groupID string, body SetGroupPictureRequest) (*SuccessResult, error) {
 	var out SuccessResult
 	if err := s.client.do(ctx, "PUT", s.base(sessionID)+"/"+pathEscape(groupID)+"/picture", nil, body, &out); err != nil {
@@ -182,7 +182,7 @@ func (s *GroupsService) SetPicture(ctx context.Context, sessionID, groupID strin
 	return &out, nil
 }
 
-// DeletePicture removes the group's picture. Requires admin rights on the group.
+// DeletePicture removes the group's picture. Requires the right to edit the group info: an admin, or any member of a group whose info is not restricted to admins.
 func (s *GroupsService) DeletePicture(ctx context.Context, sessionID, groupID string) (*SuccessResult, error) {
 	var out SuccessResult
 	if err := s.client.do(ctx, "DELETE", s.base(sessionID)+"/"+pathEscape(groupID)+"/picture", nil, nil, &out); err != nil {

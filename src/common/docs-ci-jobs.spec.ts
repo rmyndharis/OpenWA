@@ -232,3 +232,246 @@ describe('base-image-drift grace', () => {
     expect(res.out).toContain('::warning::');
   });
 });
+
+/**
+ * The Chrome for Testing drift step runs against stubbed `curl` and `git`, verifying grace-period
+ * handling and graceful warning when the upstream version feed is unreachable or malformed.
+ */
+describe('chrome-drift grace', () => {
+  const DAY = 86400;
+
+  beforeAll(() => {
+    if (spawnSync('jq', ['--version']).status !== 0) {
+      throw new Error('jq is required: the chrome-drift step parses the Chrome for Testing feed with it');
+    }
+  });
+
+  const script = (): string => {
+    const doc = yaml.load(
+      readFileSync(join(__dirname, '..', '..', '.github', 'workflows', 'security-scan.yml'), 'utf8'),
+    ) as {
+      jobs: Record<string, { steps: { name?: string; run?: string }[] }>;
+    };
+    const step = doc.jobs['chrome-drift'].steps.find(s => s.name === 'Compare the Dockerfile Chrome pin with Stable');
+    if (!step?.run) throw new Error('chrome-drift step not found');
+    return step.run;
+  };
+
+  const run = (opts: {
+    pinned?: string;
+    stable?: string | null;
+    curlFails?: boolean;
+    liveDays?: number | null;
+    headFails?: boolean;
+    badLastModified?: boolean;
+    pinDays?: number;
+  }): { status: number | null; out: string } => {
+    const dir = mkdtempSync(join(tmpdir(), 'chrome-drift-'));
+    try {
+      const bin = join(dir, 'bin');
+      mkdirSync(bin);
+      const now = Math.floor(Date.now() / 1000);
+      const pinned = opts.pinned ?? '159.0.8154.59';
+      writeFileSync(
+        join(dir, 'Dockerfile'),
+        `RUN curl -o /tmp/chrome.zip https://storage.googleapis.com/chrome-for-testing-public/${pinned}/linux64/chrome-linux64.zip\n`,
+      );
+      const payload =
+        opts.stable === null ? '{}' : JSON.stringify({ channels: { Stable: { version: opts.stable ?? pinned } } });
+      const headResponse = (() => {
+        if (opts.headFails) return 'exit 22';
+        if (opts.badLastModified) return `printf 'HTTP/2 200\\r\\nLast-Modified: not-a-date\\r\\n'`;
+        if (opts.liveDays === null || opts.liveDays === undefined) return `printf 'HTTP/2 200\\r\\n'`;
+        const httpDate = new Date((now - opts.liveDays * DAY) * 1000).toUTCString();
+        return `printf 'HTTP/2 200\\r\\nlast-modified: %s\\r\\n' '${httpDate}'`;
+      })();
+      const curlScript = [
+        'case "$*" in',
+        `  *-fsSI*) ${headResponse} ;;`,
+        `  *) ${opts.curlFails ? 'exit 22' : `printf '%s' '${payload}'`} ;;`,
+        'esac',
+      ].join('\n');
+      const stubs: Record<string, string> = {
+        curl: curlScript,
+        git: `echo ${now - (opts.pinDays ?? 14) * DAY}`,
+      };
+      for (const [name, body] of Object.entries(stubs)) {
+        writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`);
+        chmodSync(join(bin, name), 0o755);
+      }
+      const res = spawnSync('bash', ['-e', '-c', script()], {
+        cwd: dir,
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+        encoding: 'utf8',
+      });
+      return { status: res.status, out: res.stdout + res.stderr };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  it('passes when the pinned Chrome matches Stable', () => {
+    expect(run({ pinned: '159.0.8154.59', stable: '159.0.8154.59', pinDays: 90 }).status).toBe(0);
+  });
+
+  it('passes with a notice when an old pin meets a brand-new Stable release (Last-Modified < 7 days)', () => {
+    const res = run({ pinned: '159.0.8154.59', stable: '160.0.8195.19', liveDays: 1, pinDays: 21 });
+    expect(res.status).toBe(0);
+    expect(res.out).toContain('::notice::');
+  });
+
+  it('passes the first move after a quiet month while Last-Modified is under 3 days', () => {
+    const res = run({ pinned: '159.0.8154.59', stable: '160.0.8195.19', liveDays: 1, pinDays: 35 });
+    expect(res.status).toBe(0);
+    expect(res.out).toContain('::notice::');
+  });
+
+  it('fails once Stable has been live for 7 or more days', () => {
+    const res = run({ pinned: '159.0.8154.59', stable: '160.0.8195.19', liveDays: 7, pinDays: 21 });
+    expect(res.status).toBe(1);
+    expect(res.out).toContain('::error file=Dockerfile::');
+  });
+
+  it('fails a pin 28 or more days old once Stable has been live for 3 or more days', () => {
+    const res = run({ pinned: '159.0.8154.59', stable: '160.0.8195.19', liveDays: 3, pinDays: 30 });
+    expect(res.status).toBe(1);
+    expect(res.out).toContain('::error file=Dockerfile::');
+  });
+
+  it('falls back to 7-day pin-age grace when Last-Modified is missing, unparseable, or unreachable', () => {
+    const inside = run({ pinned: '159.0.8154.59', stable: '160.0.8195.19', liveDays: null, pinDays: 3 });
+    expect(inside.status).toBe(0);
+    expect(inside.out).toContain('::notice::');
+
+    const pastMissing = run({ pinned: '159.0.8154.59', stable: '160.0.8195.19', liveDays: null, pinDays: 7 });
+    expect(pastMissing.status).toBe(1);
+    expect(pastMissing.out).toContain('::error file=Dockerfile::');
+
+    const pastHeadFail = run({ pinned: '159.0.8154.59', stable: '160.0.8195.19', headFails: true, pinDays: 7 });
+    expect(pastHeadFail.status).toBe(1);
+
+    const pastBadDate = run({ pinned: '159.0.8154.59', stable: '160.0.8195.19', badLastModified: true, pinDays: 7 });
+    expect(pastBadDate.status).toBe(1);
+  });
+
+  it('warns and passes when the version feed is unreachable or malformed', () => {
+    const net = run({ curlFails: true });
+    expect(net.status).toBe(0);
+    expect(net.out).toContain('::warning::');
+
+    const bad = run({ stable: null });
+    expect(bad.status).toBe(0);
+    expect(bad.out).toContain('::warning::');
+  });
+});
+
+/**
+ * The arm64 Chromium major drift step runs against stubbed `curl` and `xzcat`, confirming that
+ * an upstream Debian bookworm-security major bump fails loudly while network/index errors warn.
+ */
+describe('arm64 chromium major drift', () => {
+  const script = (): string => {
+    const doc = yaml.load(
+      readFileSync(join(__dirname, '..', '..', '.github', 'workflows', 'security-scan.yml'), 'utf8'),
+    ) as {
+      jobs: Record<string, { steps: { name?: string; run?: string }[] }>;
+    };
+    const step = doc.jobs['chrome-drift'].steps.find(
+      s => s.name === 'Compare the Dockerfile arm64 Chromium major pin with Debian bookworm-security',
+    );
+    if (!step?.run) throw new Error('arm64 chromium drift step not found');
+    return step.run;
+  };
+
+  const run = (opts: {
+    dockerfile?: string;
+    packagesText?: string;
+    curlFails?: boolean;
+    xzFails?: boolean;
+  }): { status: number | null; out: string } => {
+    const dir = mkdtempSync(join(tmpdir(), 'arm64-chromium-drift-'));
+    try {
+      const bin = join(dir, 'bin');
+      mkdirSync(bin);
+      writeFileSync(join(dir, 'Dockerfile'), opts.dockerfile ?? 'ARG EXPECTED_ARM64_CHROMIUM_MAJOR=156\n');
+      const packages =
+        opts.packagesText ?? 'Package: chromium\nVersion: 156.0.8078.149-1~deb12u1\nArchitecture: arm64\n\n';
+      writeFileSync(join(dir, 'packages.txt'), packages);
+      const curlScript = opts.curlFails
+        ? 'exit 22'
+        : [
+            'out=""',
+            'while [ $# -gt 0 ]; do',
+            '  if [ "$1" = "-o" ]; then out=$2; shift 2; else shift; fi',
+            'done',
+            `cp '${join(dir, 'packages.txt')}' "$out"`,
+          ].join('\n');
+      const xzScript = opts.xzFails ? 'exit 1' : 'cat "$1"';
+      for (const [name, body] of Object.entries({ curl: curlScript, xzcat: xzScript })) {
+        writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`);
+        chmodSync(join(bin, name), 0o755);
+      }
+      const res = spawnSync('bash', ['-eo', 'pipefail', '-c', script()], {
+        cwd: dir,
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+        encoding: 'utf8',
+      });
+      return { status: res.status, out: res.stdout + res.stderr };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  it('passes when the Dockerfile arm64 Chromium major matches Debian bookworm-security', () => {
+    const res = run({});
+    expect(res.status).toBe(0);
+    expect(res.out).toContain('arm64 Chromium major pin is current: 156');
+  });
+
+  it('passes with an epoch-prefixed Debian version on the same major', () => {
+    const res = run({ packagesText: 'Package: chromium\nVersion: 1:156.0.8078.149-1~deb12u1\n\n' });
+    expect(res.status).toBe(0);
+  });
+
+  it('fails loudly when Debian bookworm-security moves to a new Chromium major', () => {
+    const res = run({ packagesText: 'Package: chromium\nVersion: 157.0.8100.12-1~deb12u1\n\n' });
+    expect(res.status).toBe(1);
+    expect(res.out).toContain('::error file=Dockerfile::');
+    expect(res.out).toContain('major 157');
+  });
+
+  it('selects the highest Chromium version when Packages.xz contains multiple stanzas', () => {
+    const res = run({
+      packagesText: [
+        'Package: chromium',
+        'Version: 157.0.8100.12-1~deb12u1',
+        '',
+        'Package: chromium',
+        'Version: 156.0.8078.149-1~deb12u1',
+        '',
+      ].join('\n'),
+    });
+    expect(res.status).toBe(1);
+    expect(res.out).toContain('157.0.8100.12-1~deb12u1 (major 157)');
+  });
+
+  it('fails when Dockerfile is missing EXPECTED_ARM64_CHROMIUM_MAJOR', () => {
+    const res = run({ dockerfile: 'FROM node:22-slim\n' });
+    expect(res.status).toBe(1);
+    expect(res.out).toContain('expected one EXPECTED_ARM64_CHROMIUM_MAJOR pin');
+  });
+
+  it('warns and passes when the Debian mirror or package index is unreachable or malformed', () => {
+    const net = run({ curlFails: true });
+    expect(net.status).toBe(0);
+    expect(net.out).toContain('::warning::');
+
+    const badXz = run({ xzFails: true });
+    expect(badXz.status).toBe(0);
+    expect(badXz.out).toContain('::warning::');
+
+    const missingPkg = run({ packagesText: 'Package: other\nVersion: 1.0\n\n' });
+    expect(missingPkg.status).toBe(0);
+    expect(missingPkg.out).toContain('::warning::');
+  });
+});

@@ -33,6 +33,6 @@ export class IsMentionWidConstraint implements ValidatorConstraintInterface {
     return isMentionWid(value);
   }
   defaultMessage(): string {
-    return 'each mentions entry must be an individual WID — <phone>@c.us or <lid>@lid';
+    return 'each mentions entry must be an individual WID — <phone>@c.us with the country code, or <lid>@lid';
   }
 }

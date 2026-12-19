@@ -14,6 +14,7 @@ import { Message } from './entities/message.entity';
 import { Session } from '../session/entities/session.entity';
 import { SendPacingService } from './send-pacing.service';
 import { MessageBatch } from './entities/message-batch.entity';
+import { MessageBatchResult } from './entities/message-batch-result.entity';
 import { SendIdempotencyKey } from './entities/send-idempotency-key.entity';
 import { SendIdempotencyService } from './idempotency/send-idempotency.service';
 import { SendIdempotencyInterceptor } from './idempotency/send-idempotency.interceptor';
@@ -21,7 +22,7 @@ import { PLUGIN_MESSAGE_PORT } from '../../core/plugins/plugin-host-ports';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([Message, MessageBatch, Session, SendIdempotencyKey], 'data'),
+    TypeOrmModule.forFeature([Message, MessageBatch, MessageBatchResult, Session, SendIdempotencyKey], 'data'),
     SessionModule,
     TemplateModule,
     ChatMediaModule,
@@ -43,6 +44,6 @@ import { PLUGIN_MESSAGE_PORT } from '../../core/plugins/plugin-host-ports';
     // An alias, not a factory, so lifecycle hooks are not dispatched twice on the same instance.
     { provide: PLUGIN_MESSAGE_PORT, useExisting: MessageService },
   ],
-  exports: [MessageService, BulkMessageService, SendPacingService],
+  exports: [MessageService, BulkMessageService, SendPacingService, SendIdempotencyService],
 })
 export class MessageModule {}

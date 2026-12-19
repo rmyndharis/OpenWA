@@ -15,6 +15,12 @@ import * as path from 'path';
  * legacy name-keyed directories onto them.
  */
 
+/** Marker written inside a whatsapp-web.js `session-<id>/` dir once authentication succeeds. */
+export const OPENWA_WWEBJS_PAIRED_MARKER = '.openwa-paired';
+
+/** Marker written inside a fresh or unlinked whatsapp-web.js `session-<id>/` dir before pairing completes. */
+export const OPENWA_WWEBJS_UNPAIRED_MARKER = '.openwa-unpaired';
+
 /** whatsapp-web.js LocalAuth profile dir: `sessionDataPath` resolved, then `session-<id>` appended. */
 export function wwjsAuthDir(sessionDataPath: string, sessionId: string): string {
   return path.join(path.resolve(sessionDataPath), `session-${sessionId}`);

@@ -1,4 +1,4 @@
-import { createHistogram, performance } from 'node:perf_hooks';
+import { createHistogram } from 'node:perf_hooks';
 import {
   HttpException,
   HttpStatus,
@@ -27,6 +27,7 @@ import { getRestrictedSessionCount } from '../../common/metrics/session-restrict
 import { getSendPacingRefusals } from '../../common/metrics/send-pacing-metrics';
 import { renderHttpRequestMetrics } from '../../common/metrics/request-metrics';
 import { getUnhandledRejections } from '../../common/metrics/process-error-metrics';
+import { getInboundMediaDownloads } from '../../engine/adapters/wwebjs-inbound-media-metrics';
 import { createLogger } from '../../common/services/logger.service';
 
 /**
@@ -147,7 +148,7 @@ export class MetricsService implements OnModuleDestroy {
 
   /** Render the current metrics in Prometheus text exposition format (memoized for a short TTL). */
   async render(): Promise<string> {
-    const now = Date.now();
+    const now = performance.now();
     if (this.cachedRender && now - this.cachedRender.at < METRICS_RENDER_TTL_MS) {
       return this.cachedRender.text;
     }
@@ -266,6 +267,16 @@ export class MetricsService implements OnModuleDestroy {
     lines.push('# TYPE openwa_sessions_restricted gauge');
     lines.push(`openwa_sessions_restricted ${getRestrictedSessionCount()}`);
 
+    const mediaDownloads = getInboundMediaDownloads();
+    lines.push(
+      '# HELP openwa_inbound_media_downloads_total Inbound media download outcomes of the whatsapp-web.js engine since process start; always 0 on Baileys.',
+    );
+    lines.push('# TYPE openwa_inbound_media_downloads_total counter');
+    lines.push(`openwa_inbound_media_downloads_total{outcome="ok"} ${mediaDownloads.ok}`);
+    lines.push(`openwa_inbound_media_downloads_total{outcome="omitted_cap"} ${mediaDownloads.omitted_cap}`);
+    lines.push(`openwa_inbound_media_downloads_total{outcome="omitted_error"} ${mediaDownloads.omitted_error}`);
+    lines.push(`openwa_inbound_media_downloads_total{outcome="omitted_timeout"} ${mediaDownloads.omitted_timeout}`);
+
     // Emitted only once a refusal has actually happened, like the HTTP series: a family that appears
     // at its first occurrence is easier to alert on than one pinned at zero for every reason.
     const refusals = getSendPacingRefusals();
@@ -294,7 +305,7 @@ export class MetricsService implements OnModuleDestroy {
    * A read that only runs late is kept when it completes; a failed one discards what an earlier read kept.
    */
   private readOverviewOrNull(): Promise<OverviewStats | null> {
-    const now = Date.now();
+    const now = performance.now();
     if (this.pendingOverview) {
       const waited = now - this.pendingSince;
       if (waited < STATS_READ_TIMEOUT_MS) return this.pendingOverview;
@@ -345,7 +356,7 @@ export class MetricsService implements OnModuleDestroy {
 
   private recentOverview(): OverviewStats | null {
     const last = this.lastOverview;
-    return last && Date.now() - last.at < STATS_STALE_MAX_MS ? last.overview : null;
+    return last && performance.now() - last.at < STATS_STALE_MAX_MS ? last.overview : null;
   }
 
   /**

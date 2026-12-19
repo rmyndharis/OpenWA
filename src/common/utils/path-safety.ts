@@ -12,8 +12,9 @@ import * as path from 'path';
  */
 export function isPathWithin(root: string, target: string): boolean {
   const resolvedRoot = path.resolve(root);
+  const rootPrefix = resolvedRoot.endsWith(path.sep) ? resolvedRoot : resolvedRoot + path.sep;
   const resolvedTarget = path.resolve(resolvedRoot, target);
-  return resolvedTarget === resolvedRoot || resolvedTarget.startsWith(resolvedRoot + path.sep);
+  return resolvedTarget === resolvedRoot || resolvedTarget.startsWith(rootPrefix);
 }
 
 /**
@@ -29,7 +30,21 @@ export function isSafeStorageKey(key: string): boolean {
   // eslint-disable-next-line no-control-regex
   if (/[\u0000-\u001f]/.test(key)) return false;
   if (path.isAbsolute(key)) return false;
-  return !key.split(/[/\\]/).includes('..');
+  const segments = key.split(/[/\\]/);
+  if (segments.includes('..')) return false;
+  // Reject keys made solely of '.' / empty segments (such as '.' or './.') that resolve to the root itself.
+  if (segments.every(segment => segment === '' || segment === '.')) return false;
+  return true;
+}
+
+/**
+ * Stricter storage-key check for object/filesystem backends (StorageService and archive import):
+ * rejects any '.' path segment and trailing path separators in addition to `isSafeStorageKey`
+ * so keys cannot alias paths like `./file`, `a/./b`, or `file/`, while logical plugin KV storage
+ * can still encode keys such as `./manifest`.
+ */
+export function isSafeObjectStorageKey(key: string): boolean {
+  return isSafeStorageKey(key) && !/[/\\]$/.test(key) && !key.split(/[/\\]/).includes('.');
 }
 
 /**

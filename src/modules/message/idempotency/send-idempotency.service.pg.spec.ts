@@ -11,6 +11,15 @@ import {
 } from './send-idempotency.service';
 import { AddSendIdempotencyKeys1787100000000 } from '../../../database/migrations/1787100000000-AddSendIdempotencyKeys';
 import { postgresUtcExtra } from '../../../database/postgres-utc';
+import { runIdempotentSend } from './run-idempotent-send';
+import { StatusService } from '../../status/status.service';
+import { GroupService } from '../../group/group.service';
+import { EngineRegistry } from '../../../engine/engine-registry.service';
+import { IWhatsAppEngine } from '../../../engine/interfaces/whatsapp-engine.interface';
+import { EngineNotReadyError } from '../../../common/errors/engine-not-ready.error';
+import { SsrfBlockedError } from '../../../common/security/ssrf-guard';
+import { PAGE_RELOADED_DURING_STATUS_POST } from '../../../engine/adapters/wwebjs-status';
+import { SendPacingService } from '../send-pacing.service';
 
 /**
  * The exactly-once claim behind `Idempotency-Key` is a plain INSERT against UNIQUE(sessionId,
@@ -89,9 +98,15 @@ const utcInstant = (wallText: string): number => new Date(`${wallText.replace(' 
     // Without a non-UTC process every timestamp assertion below would hold for the wrong reason.
     expect(new Date().getTimezoneOffset()).not.toBe(0);
 
-    const before = Date.now();
+    // Bracket against PostgreSQL's own clock because claim() stamps expiresAt from clock_timestamp(),
+    // avoiding false failures when the DB host/VM clock differs from the Node process clock by a few ms.
+    const dbClock = async (): Promise<number> => {
+      const [{ now }] = await nodeA.query<Array<{ now: Date }>>('SELECT clock_timestamp() AS now');
+      return now.getTime();
+    };
+    const before = await dbClock();
     const claim = await serviceA.claim(input);
-    const after = Date.now();
+    const after = await dbClock();
 
     if (claim.kind !== 'claimed') throw new Error('expected a claim');
     expect(claim.id).toMatch(UUID);
@@ -104,8 +119,8 @@ const utcInstant = (wallText: string): number => new Date(`${wallText.replace(' 
     expect(utcInstant(raw.expires)).toBeLessThanOrEqual(after + SEND_IDEMPOTENCY_TTL_MS);
     // Parsed as UTC through the driver: the column the service wrote and the one DEFAULT now() filled.
     const stored = await keys.findOneByOrFail({ id: claim.id });
-    expect(stored.expiresAt.getTime()).toBeGreaterThanOrEqual(before + DAY);
-    expect(stored.expiresAt.getTime()).toBeLessThanOrEqual(after + DAY);
+    expect(stored.expiresAt.getTime()).toBe(utcInstant(raw.expires));
+    expect(Math.abs(stored.expiresAt.getTime() - (Date.now() + DAY))).toBeLessThan(60_000);
     expect(Math.abs(stored.createdAt.getTime() - Date.now())).toBeLessThan(60_000);
     // A claim made moments ago is still running, not abandoned: that needs the parsed expiry to be right.
     expect(await serviceB.claim(input)).toEqual({ kind: 'in_progress' });
@@ -134,17 +149,30 @@ const utcInstant = (wallText: string): number => new Date(`${wallText.replace(' 
     expect((await serviceB.claim({ ...input, key: 'k-2', requestHash: 'h2' })).kind).toBe('claimed');
   });
 
-  it('keeps a failed or abandoned key taken, and reclaims and prunes an expired one', async () => {
+  it('keeps a failed key and one abandoned at the engine taken, takes over one abandoned before it, and reclaims and prunes an expired one', async () => {
     const failed = await serviceA.claim({ ...input, key: 'k-failed' });
     if (failed.kind !== 'claimed') throw new Error('expected a claim');
     await serviceA.markFailed(failed.id);
     expect(await serviceB.claim({ ...input, key: 'k-failed' })).toEqual({ kind: 'outcome_unknown' });
 
+    const claimedLongAgo = Date.now() - SEND_IDEMPOTENCY_STALE_PENDING_MS - 1000;
+    // Handed to the engine, then its node stopped: the message may have gone out.
     const abandoned = await serviceA.claim({ ...input, key: 'k-abandoned' });
     if (abandoned.kind !== 'claimed') throw new Error('expected a claim');
-    const claimedLongAgo = Date.now() - SEND_IDEMPOTENCY_STALE_PENDING_MS - 1000;
+    await serviceA.handOver(abandoned.id);
     await keys.update({ id: abandoned.id }, { expiresAt: new Date(claimedLongAgo + SEND_IDEMPOTENCY_TTL_MS) });
     expect(await serviceB.claim({ ...input, key: 'k-abandoned' })).toEqual({ kind: 'outcome_unknown' });
+
+    // Its node stopped before the engine: the next request with the key, on another node, takes it over.
+    const unsent = await serviceA.claim({ ...input, key: 'k-unsent' });
+    if (unsent.kind !== 'claimed') throw new Error('expected a claim');
+    await keys.update({ id: unsent.id }, { expiresAt: new Date(claimedLongAgo + SEND_IDEMPOTENCY_TTL_MS) });
+    const takenOver = await serviceB.claim({ ...input, key: 'k-unsent' });
+    expect(takenOver.kind).toBe('claimed');
+    expect(takenOver).not.toEqual(unsent);
+    await expect(serviceA.handOver(unsent.id)).rejects.toMatchObject({
+      response: { code: 'IDEMPOTENCY_KEY_IN_PROGRESS' },
+    });
 
     const done = await serviceA.claim({ ...input, key: 'k-done' });
     if (done.kind !== 'claimed') throw new Error('expected a claim');
@@ -154,6 +182,114 @@ const utcInstant = (wallText: string): number => new Date(`${wallText.replace(' 
 
     await keys.update({ id: failed.id }, { expiresAt: new Date(Date.now() - 1000) });
     expect(await serviceA.pruneExpired()).toBe(1);
-    expect((await keys.find()).map(row => row.idempotencyKey).sort()).toEqual(['k-abandoned', 'k-done']);
+    expect((await keys.find()).map(row => row.idempotencyKey).sort()).toEqual(['k-abandoned', 'k-done', 'k-unsent']);
+  });
+
+  it('persists status and group create replay, outcome-unknown 409 retention, and SSRF 400 release across nodes', async () => {
+    const engines = new EngineRegistry();
+    const postTextStatus = jest
+      .fn()
+      .mockResolvedValueOnce({
+        statusId: 'st-1',
+        timestamp: '2026-12-17T00:00:00.000Z',
+        expiresAt: '2026-12-18T00:00:00.000Z',
+      })
+      .mockRejectedValueOnce(new EngineNotReadyError(PAGE_RELOADED_DURING_STATUS_POST));
+    const postImageStatus = jest
+      .fn()
+      .mockRejectedValueOnce(new SsrfBlockedError('Blocked internal address: 169.254.169.254'));
+    const createGroup = jest
+      .fn()
+      .mockResolvedValueOnce({ id: '120363000000000001@g.us', name: 'Ops' })
+      .mockRejectedValueOnce(new EngineNotReadyError('disconnected mid-create'));
+    engines.set('s1', { postTextStatus, postImageStatus, createGroup } as unknown as IWhatsAppEngine);
+
+    const statusSvc = new StatusService(
+      engines,
+      { execute: (_e: string, d: unknown) => Promise.resolve({ continue: true, data: d }) } as never,
+      {} as never,
+      {} as never,
+      {
+        assertSendAllowed: jest.fn().mockResolvedValue(undefined),
+        recordSendSuccess: jest.fn(),
+        recordSendFailure: jest.fn(),
+      } as unknown as SendPacingService,
+    );
+    const groupSvc = new GroupService(engines, {
+      assertReachoutAllowed: jest.fn().mockResolvedValue({ coldCount: 1, dayStartMs: 0 }),
+      refundGroupReachouts: jest.fn(),
+    } as unknown as SendPacingService);
+
+    const createdStatus = await runIdempotentSend(
+      serviceA,
+      { sessionId: 's1', key: 'st-ok', route: 'sendTextStatus', body: { text: 'hello' } },
+      () => statusSvc.postTextStatus('s1', 'hello', { recipients: [] }),
+    );
+    expect(
+      await runIdempotentSend(
+        serviceB,
+        { sessionId: 's1', key: 'st-ok', route: 'sendTextStatus', body: { text: 'hello' } },
+        () => statusSvc.postTextStatus('s1', 'hello', { recipients: [] }),
+      ),
+    ).toEqual({ replayed: true, body: createdStatus.body });
+
+    await expect(
+      runIdempotentSend(
+        serviceA,
+        { sessionId: 's1', key: 'st-409', route: 'sendTextStatus', body: { text: 'reload' } },
+        () => statusSvc.postTextStatus('s1', 'reload', { recipients: [] }),
+      ),
+    ).rejects.toBeInstanceOf(EngineNotReadyError);
+    await expect(
+      runIdempotentSend(
+        serviceB,
+        { sessionId: 's1', key: 'st-409', route: 'sendTextStatus', body: { text: 'reload' } },
+        () => statusSvc.postTextStatus('s1', 'reload', { recipients: [] }),
+      ),
+    ).rejects.toMatchObject({ response: { code: 'IDEMPOTENCY_OUTCOME_UNKNOWN' } });
+
+    await expect(
+      runIdempotentSend(
+        serviceA,
+        {
+          sessionId: 's1',
+          key: 'st-ssrf',
+          route: 'sendImageStatus',
+          body: { image: { url: 'http://169.254.169.254/latest' } },
+        },
+        () => statusSvc.postImageStatus('s1', { url: 'http://169.254.169.254/latest' }, { recipients: [] }),
+      ),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(
+      (await serviceB.claim({ sessionId: 's1', key: 'st-ssrf', route: 'sendImageStatus', requestHash: 'other' })).kind,
+    ).toBe('claimed');
+
+    const createdGroup = await runIdempotentSend(
+      serviceA,
+      { sessionId: 's1', key: 'grp-ok', route: 'create', body: { name: 'Ops', participants: ['628111@c.us'] } },
+      () => groupSvc.createGroup('s1', 'Ops', ['628111@c.us']),
+    );
+    expect(
+      await runIdempotentSend(
+        serviceB,
+        { sessionId: 's1', key: 'grp-ok', route: 'create', body: { name: 'Ops', participants: ['628111@c.us'] } },
+        () => groupSvc.createGroup('s1', 'Ops', ['628111@c.us']),
+      ),
+    ).toEqual({ replayed: true, body: createdGroup.body });
+
+    await expect(
+      runIdempotentSend(
+        serviceA,
+        { sessionId: 's1', key: 'grp-409', route: 'create', body: { name: 'Ops 2', participants: ['628111@c.us'] } },
+        () => groupSvc.createGroup('s1', 'Ops 2', ['628111@c.us']),
+      ),
+    ).rejects.toBeInstanceOf(EngineNotReadyError);
+    await expect(
+      runIdempotentSend(
+        serviceB,
+        { sessionId: 's1', key: 'grp-409', route: 'create', body: { name: 'Ops 2', participants: ['628111@c.us'] } },
+        () => groupSvc.createGroup('s1', 'Ops 2', ['628111@c.us']),
+      ),
+    ).rejects.toMatchObject({ response: { code: 'IDEMPOTENCY_OUTCOME_UNKNOWN' } });
   });
 });

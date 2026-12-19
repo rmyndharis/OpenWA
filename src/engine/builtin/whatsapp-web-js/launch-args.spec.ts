@@ -4,6 +4,7 @@ import * as path from 'path';
 import { Client } from 'whatsapp-web.js';
 import { DEFAULT_PUPPETEER_ARGS, PINNED_BROWSER_LOCALE } from '../../../config/configuration';
 import { WhatsAppWebJsPlugin } from './index';
+import { NEW_PROFILE_IDB_BACKEND_ARG } from '../../adapters/wwebjs-lifecycle';
 
 /**
  * The Chromium flags a session launches with when no args are configured. The plugin passes
@@ -50,6 +51,7 @@ describe('whatsapp-web.js launch args', () => {
       '--disable-dev-shm-usage',
       '--disable-gpu',
       `--lang=${PINNED_BROWSER_LOCALE}`,
+      NEW_PROFILE_IDB_BACKEND_ARG,
       `--openwa-session=${SESSION_ID}`,
     ]);
     expect(DEFAULT_PUPPETEER_ARGS).toEqual([
@@ -66,6 +68,7 @@ describe('whatsapp-web.js launch args', () => {
     expect(await launchedArgs({ puppeteer: { args } })).toEqual([
       '--no-sandbox',
       '--lang=de-DE',
+      NEW_PROFILE_IDB_BACKEND_ARG,
       `--openwa-session=${SESSION_ID}`,
     ]);
     expect(args).toEqual(['--no-sandbox', '--lang=de-DE']);

@@ -45,8 +45,9 @@ export const AGNOSTIC_GRANTS: ReadonlyArray<readonly [string, string]> = [
 
 /**
  * The complete set of handlers granted `@ChatQuotedAllowed()`: routes whose `quotedMessageId` is
- * bound to the chat they send into, so a quote cannot name a chat outside the allowlist. Every entry
- * is a deliberate decision; the spec fails if a grant is unused or unlisted.
+ * bound to the chat they send into, so a quote cannot name a chat outside the allowlist, nor copy a
+ * message of another chat for a key blocked from `messages:read`. Every entry is a deliberate
+ * decision; the spec fails if a grant is unused or unlisted.
  */
 export const QUOTED_ALLOWED_GRANTS: ReadonlyArray<readonly [string, string]> = [
   // Reply requires a quotedMessageId and both engines resolve it inside the named chat.
@@ -109,6 +110,7 @@ export const MUST_STAY_MARKED: ReadonlyArray<readonly [string, string, string]> 
   ['message.controller.ts', 'sendLocation', 'fenced'],
   ['message.controller.ts', 'sendContact', 'fenced'],
   ['message.controller.ts', 'sendSticker', 'fenced'],
+  ['message.controller.ts', 'sendAlbum', 'fenced'],
   ['message.controller.ts', 'sendPoll', 'fenced'],
   ['message.controller.ts', 'reply', 'fenced'],
   ['message.controller.ts', 'clickButton', 'fenced'],

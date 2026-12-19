@@ -20,6 +20,21 @@ describe('buildMessageMetadata', () => {
     expect(buildMessageMetadata(msg({ quotedMessage } as Partial<IncomingMessage>))).toEqual({ quotedMessage });
   });
 
+  it('stores which message an HD copy copies', () => {
+    expect(buildMessageMetadata(msg({ type: 'image', hdCopyOf: 'STANDARD' }))).toEqual({ hdCopyOf: 'STANDARD' });
+  });
+
+  it('stores the ad that brought the contact', () => {
+    const adReferral = { sourceType: 'ad', sourceId: '120000000000000001', conversionSource: 'FB_Ads' };
+    expect(buildMessageMetadata(msg({ adReferral }))).toEqual({ adReferral });
+  });
+
+  it('stores the album a photo belongs to', () => {
+    const album = { id: 'HEADER', index: 2 };
+
+    expect(buildMessageMetadata(msg({ type: 'image', album }))).toEqual({ album });
+  });
+
   it('stores call metadata', () => {
     const call = { video: false, missed: false };
 

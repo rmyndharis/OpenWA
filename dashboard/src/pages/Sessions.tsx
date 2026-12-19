@@ -42,7 +42,7 @@ import {
   isValidProxyUrl,
   sessionNameIssues,
 } from '../utils/sessionForm';
-import { useToast } from '../hooks/useToast';
+import { useToast, useToastActions } from '../hooks/useToast';
 import { useRole } from '../hooks/useRole';
 import { useSessionPairing } from '../hooks/useSessionPairing';
 import type { TFunction } from 'i18next';
@@ -55,6 +55,7 @@ import './Sessions.css';
 import { formatLastActive, formatSessionStatus } from '../utils/sessionDisplay';
 import { normalizePhoneText } from '../utils/phone';
 import { isComposingKey } from '../utils/composition';
+import { onTabListKeyDown } from '../utils/tabKeys';
 
 /**
  * The hover title for a restriction: the engine's own cause token, plus when enforcement ends if
@@ -67,6 +68,22 @@ function restrictionTitle(restriction: AccountRestriction, t: TFunction): string
     parts.push(t('sessions.restriction.until', { date: new Date(restriction.expiresAt).toLocaleString() }));
   }
   return parts.join(' · ');
+}
+
+/**
+ * The restriction row of a session card. Shared by both card layouts: a restriction can arrive on a
+ * session that is not linked yet (WhatsApp asking for a passkey while the card still shows its QR), and
+ * the pairing placeholder is the layout that session has.
+ */
+function RestrictionRow({ restriction, t }: { restriction: AccountRestriction; t: TFunction }) {
+  return (
+    <div className="info-row session-restriction">
+      <span className="info-label">{t('sessions.card.restriction')}</span>
+      <span className="info-value restriction-text" title={restrictionTitle(restriction, t)}>
+        {t(`sessions.restriction.${restriction.kind}`)}
+      </span>
+    </div>
+  );
 }
 
 // How long the list reads that pushes ask for are held so that the pushes around them share one read.
@@ -92,10 +109,13 @@ export function Sessions() {
   const { t } = useTranslation();
   useDocumentTitle(t('sessions.title'));
   const toast = useToast();
-  const { canWrite, isAdmin, scoped } = useRole();
+  const { error: showErrorToast } = useToastActions();
+  const { canWrite, isAdmin, scoped, deniedPermissions = [] } = useRole();
   // Creating a session and changing its proxy are refused for any session-scoped key, whatever its role.
   const canCreate = canWrite && !scoped;
-  const canEditProxy = isAdmin && !scoped;
+  const canEditProxy = isAdmin && !scoped && !deniedPermissions.includes('sessions:proxy');
+  // The QR and the pairing code are operator reads of sessions:pair, so a key without them is offered neither.
+  const canPair = canWrite && !deniedPermissions.includes('sessions:pair');
   const queryClient = useQueryClient();
   const [sessions, setSessions] = useState<Session[]>([]);
   const [loading, setLoading] = useState(true);
@@ -113,13 +133,24 @@ export function Sessions() {
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [killConfirmId, setKillConfirmId] = useState<string | null>(null);
   const [unlinkConfirmId, setUnlinkConfirmId] = useState<string | null>(null);
+  const [relinkConfirmId, setRelinkConfirmId] = useState<string | null>(null);
   const [unlinkingId, setUnlinkingId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [killingId, setKillingId] = useState<string | null>(null);
+  const [relinkingId, setRelinkingId] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const deletingRef = useRef(false);
+  const killingRef = useRef(false);
+  const unlinkingRef = useRef(false);
+  const relinkingRef = useRef(false);
   // Sessions whose Start or Reconnect click is still being handled. A start can wait seconds before its
   // engine exists, and a second click in that window is refused as "already starting" while the first
   // one proceeds.
   const [startingIds, setStartingIds] = useState<ReadonlySet<string>>(new Set());
+  const startingIdsRef = useRef(new Set<string>());
+  // Sessions whose Stop click is still in flight; per-session so stopping one does not lock others.
+  const [stoppingIds, setStoppingIds] = useState<ReadonlySet<string>>(new Set());
+  const stoppingIdsRef = useRef(new Set<string>());
   // Session config is not on the list payload — the API never returns the config column, so it is
   // fetched per session when the detail modal opens rather than N times to render the list.
   const [sessionConfig, setSessionConfig] = useState<SessionConfig | null>(null);
@@ -239,6 +270,11 @@ export function Sessions() {
     return pushedRead.current.rows;
   }, [fetchSessions]);
 
+  // A QR read the gateway refused (403) closes the modal; the reason is shown instead.
+  const showQrRefusal = useCallback(
+    (message: string) => showErrorToast(t('sessions.qr.refused'), message),
+    [showErrorToast, t],
+  );
   const {
     qrData,
     pairingMode,
@@ -255,7 +291,7 @@ export function Sessions() {
     applyQrPush,
     dismissQrForSession,
     clearQrCodeForSession,
-  } = useSessionPairing({ sessions, sessionsRef, reloadSessions: fetchSessions });
+  } = useSessionPairing({ sessions, sessionsRef, reloadSessions: fetchSessions, onQrRefused: showQrRefusal });
 
   const {
     showCreateModal,
@@ -317,7 +353,8 @@ export function Sessions() {
     onQRCode: applyQrPush,
     onSessionRestriction: refetchSessions,
     // Everything pushed during a socket gap is lost, and nothing else on this page re-reads the list
-    // after mount, so a card would sit on its pre-gap status until the operator reloaded.
+    // after mount, so a card would sit on its pre-gap status until the operator reloaded. A key that
+    // blocks events:read gets no feed at all, and its banner's Refresh comes here too.
     onReconnect: refetchSessions,
     onSessionStatus: useCallback(
       (event: { sessionId: string; status: string }) => {
@@ -389,9 +426,13 @@ export function Sessions() {
   });
 
   useEffect(() => {
+    mountedRef.current = true;
     fetchSessions();
     // A read still waiting for its window goes with the page, so nothing reads the list for a page that is gone.
-    return () => clearTimeout(pushedRead.current?.timer);
+    return () => {
+      mountedRef.current = false;
+      clearTimeout(pushedRead.current?.timer);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -427,7 +468,8 @@ export function Sessions() {
   const handleDelete = async (id: string) => {
     // The confirm modal stays open until the request answers, so a double-click would delete twice and
     // report the second, failed delete after the first one's success.
-    if (deletingId) return;
+    if (deletingRef.current || deletingId) return;
+    deletingRef.current = true;
     setDeletingId(id);
     const session = sessions.find(s => s.id === id);
     try {
@@ -447,6 +489,7 @@ export function Sessions() {
       console.error('Failed to delete:', err);
       toast.error(t('sessions.delete.errorTitle'), msg);
     } finally {
+      deletingRef.current = false;
       setDeletingId(null);
       setDeleteConfirmId(null);
     }
@@ -455,36 +498,42 @@ export function Sessions() {
   // Start and Reconnect only render for a card with no engine behind it, so they always call the
   // gateway. A leftover `initializing` or `qr_ready` status (a node that died mid-pairing) is no reason
   // to open the QR modal instead: GET /qr answers 400 until something starts the session.
-  const handleStart = async (id: string) => {
+  const handleStart = async (id: string, options?: { relink?: boolean }) => {
+    if (startingIdsRef.current.has(id)) return;
+    startingIdsRef.current.add(id);
     setStartingIds(current => new Set(current).add(id));
     try {
       // Use the authoritative response instead of fabricating a status. The old code wrote a local
-      // `status: 'connecting'` — a value the gateway never emits — while keeping every other field
+      // `status: 'connecting'` (a value the gateway never emits) while keeping every other field
       // from before the start, which now includes `engineLoaded` and would leave the card offering
       // Start for a session that just acquired an engine.
-      const started = await sessionApi.start(id);
+      const started = await sessionApi.start(id, options);
+      if (!mountedRef.current) return;
       rowWrites.current += 1;
       updateSessions(current => replaceSession(current, started));
       // A 200 does not promise the engine is still there when the list is read back: a concurrent stop
       // retires the start, and an engine can fail right after answering. Skip the modal when the re-read
-      // shows the session without one. A failed re-read gives no answer, so the start's success decides.
+      // shows the session without one. A failed re-read gives no answer, so the start response decides.
       const row = (await fetchSessions()).find(s => s.id === id);
-      // A session that came back already linked has nothing to scan. Decided from the re-read rather
-      // than left to handleShowQR's own guard, which reads the sessions state this render still
-      // holds: that state predates both the start response and the re-read, so it would let the
-      // modal open over a connected session and then poll for a QR that can never arrive. A stopped session keeps
-      // its link, and a start answers before the engine connects, so `initializing` with a phone is linked too.
-      if (row?.status === 'ready') return;
-      if (!row || (isSessionStarted(row) && awaitsPairing(row))) handleShowQR(id);
+      if (!mountedRef.current) return;
+      // A session that came back already linked has nothing to scan. Decided from the re-read (or the
+      // start response when the re-read fails transiently) rather than left to handleShowQR's own guard.
+      const effective = row ?? started;
+      if (effective.status === 'ready') return;
+      if (canPair && isSessionStarted(effective) && (awaitsPairing(effective) || options?.relink)) handleShowQR(id);
     } catch (err) {
       console.error('Failed to start:', err);
-      // A credential teardown for this name is still settling — the backend fails closed with 409 +
+      if (!mountedRef.current) return;
+      // A credential teardown for this name is still settling: the backend fails closed with 409 +
       // SESSION_NAME_TEARDOWN_PENDING. It is retryable, so warn with the server message and do NOT
-      // open a QR modal (there is no engine to scan yet). Any other start error re-reads the list. An
-      // engine that is still coming up (a reverse proxy timing out a slow start) gets the QR modal. A
-      // start that left no engine gets the gateway's answer instead: the modal's poll waits for a qr_ready
-      // that cannot arrive, so it would spin until closed, over the card's error row or, for a refusal that
-      // records nothing (the concurrency cap), with the reason only in the console.
+      // open a QR modal (there is no engine to scan yet). When credentials live on another node
+      // (409 + SESSION_CREDENTIALS_ON_OTHER_NODE), prompt the operator before relinking on this node.
+      // Any other start error re-reads the list. An engine that is still coming up (a reverse proxy
+      // timing out a slow start) gets the QR modal. A start that left no engine gets the gateway's
+      // answer instead: the modal's poll waits for a qr_ready that cannot arrive, so it would spin
+      // until closed, over the card's error row or, for a refusal that records nothing (the
+      // concurrency cap), with the reason only in the console.
+      const status = (err as { status?: number } | null | undefined)?.status;
       const code = (err as { code?: string } | null | undefined)?.code;
       if (code === 'SESSION_NAME_TEARDOWN_PENDING') {
         const msg = err instanceof Error && err.message ? err.message : t('sessions.start.teardownPending');
@@ -492,10 +541,17 @@ export function Sessions() {
         await fetchSessions();
         return;
       }
+      if (status === 409 && code === 'SESSION_CREDENTIALS_ON_OTHER_NODE' && !options?.relink) {
+        await fetchSessions();
+        if (!mountedRef.current) return;
+        setRelinkConfirmId(cur => (relinkingRef.current || cur !== null ? cur : id));
+        return;
+      }
       const fresh = await fetchSessions();
+      if (!mountedRef.current) return;
       const current = fresh.find(s => s.id === id);
       if (current && isSessionStarted(current)) {
-        if (awaitsPairing(current)) handleShowQR(id);
+        if (canPair && (awaitsPairing(current) || (options?.relink && current.status !== 'ready'))) handleShowQR(id);
         return;
       }
       // The answer to this request, not the row's lastError: that is shown on the card, and it can be the
@@ -505,11 +561,25 @@ export function Sessions() {
         err instanceof Error && err.message ? err.message : t('common.unknownError'),
       );
     } finally {
+      startingIdsRef.current.delete(id);
       setStartingIds(current => {
         const next = new Set(current);
         next.delete(id);
         return next;
       });
+    }
+  };
+
+  const handleConfirmRelink = async (id: string) => {
+    if (relinkingRef.current || relinkingId !== null) return;
+    relinkingRef.current = true;
+    setRelinkingId(id);
+    try {
+      await handleStart(id, { relink: true });
+    } finally {
+      relinkingRef.current = false;
+      setRelinkingId(null);
+      setRelinkConfirmId(cur => (cur === id ? null : cur));
     }
   };
 
@@ -536,9 +606,12 @@ export function Sessions() {
     };
   }, [selectedSessionId]);
 
+  const savingConfigIdsRef = useRef<Set<string>>(new Set());
   const handleAutoRejectToggle = async (next: boolean) => {
     if (!selectedSessionId || !sessionConfig) return;
     const id = selectedSessionId;
+    if (savingConfigIdsRef.current.has(id)) return;
+    savingConfigIdsRef.current.add(id);
     const previous = sessionConfig;
     setSessionConfig({ ...sessionConfig, autoRejectCalls: next });
     setSavingConfigIds(current => new Set(current).add(id));
@@ -551,6 +624,7 @@ export function Sessions() {
       if (configSessionId.current === id) setSessionConfig(previous);
       toast.error(t('sessions.details.autoRejectCalls'), err instanceof Error ? err.message : t('common.unknownError'));
     } finally {
+      savingConfigIdsRef.current.delete(id);
       setSavingConfigIds(current => {
         const next = new Set(current);
         next.delete(id);
@@ -559,12 +633,19 @@ export function Sessions() {
     }
   };
 
-  const proxySessionId = proxySession?.id ?? null;
+  const openProxyModal = (session: Session) => {
+    if (!canEditProxy) return;
+    setProxySession(session);
+  };
+
+  const proxySessionId = canEditProxy ? (proxySession?.id ?? null) : null;
   // Cancel stays enabled while a save runs, so a save that answers after its modal closed must neither
   // close nor unlock whichever proxy modal is open by then.
   const proxyVisit = useRef(0);
+  const proxySavingVisitRef = useRef<number | null>(null);
   useEffect(() => {
     proxyVisit.current += 1;
+    proxySavingVisitRef.current = null;
     setProxySaving(false);
     setProxyInfo(null);
     setProxyEnabled(false);
@@ -602,6 +683,8 @@ export function Sessions() {
 
   const handleProxySave = async () => {
     if (!proxySession) return;
+    const visit = proxyVisit.current;
+    if (proxySaving || proxySavingVisitRef.current === visit) return;
     if (proxyEnabled) {
       const trimmed = proxyUrl.trim();
       if (!trimmed && !proxyInfo?.enabled) {
@@ -615,7 +698,7 @@ export function Sessions() {
     }
     setProxyUrlError(null);
     const id = proxySession.id;
-    const visit = proxyVisit.current;
+    proxySavingVisitRef.current = visit;
     setProxySaving(true);
     try {
       if (!proxyEnabled) {
@@ -633,26 +716,38 @@ export function Sessions() {
     } catch (err) {
       toast.error(t('sessions.proxy.saveError'), err instanceof Error ? err.message : t('common.unknownError'));
     } finally {
+      if (proxySavingVisitRef.current === visit) proxySavingVisitRef.current = null;
       if (proxyVisit.current === visit) setProxySaving(false);
     }
   };
 
   const handleStop = async (id: string) => {
+    if (stoppingIdsRef.current.has(id)) return;
+    stoppingIdsRef.current.add(id);
+    setStoppingIds(current => new Set(current).add(id));
     try {
       const updated = await sessionApi.stop(id);
       await applySessionResponse(updated);
     } catch (err) {
       console.error('Failed to stop:', err);
       toast.error(t('sessions.toasts.stopFailedTitle'), err instanceof Error ? err.message : t('common.unknownError'));
-      // The error response carries no Session body, so re-fetch the authoritative state — phone:null
+      // The error response carries no Session body, so re-fetch the authoritative state: phone:null
       // and the real status come from the list endpoint, not the error envelope.
       await fetchSessions();
+    } finally {
+      stoppingIdsRef.current.delete(id);
+      setStoppingIds(current => {
+        const next = new Set(current);
+        next.delete(id);
+        return next;
+      });
     }
   };
 
   const handleForceKill = async (id: string) => {
     // Same double-click guard as handleDelete.
-    if (killingId) return;
+    if (killingRef.current || killingId) return;
+    killingRef.current = true;
     setKillingId(id);
     try {
       const updated = await sessionApi.forceKill(id);
@@ -670,6 +765,7 @@ export function Sessions() {
       );
       await fetchSessions();
     } finally {
+      killingRef.current = false;
       setKillingId(null);
       setKillConfirmId(null);
     }
@@ -678,7 +774,8 @@ export function Sessions() {
   const handleUnlink = async (id: string) => {
     // Guard against a second concurrent request: the button is disabled while in flight, but a
     // rapid double-click would otherwise fire overlapping logouts and race the teardown tracking.
-    if (unlinkingId) return;
+    if (unlinkingRef.current || unlinkingId) return;
+    unlinkingRef.current = true;
     setUnlinkingId(id);
     try {
       const updated = await sessionApi.logout(id);
@@ -705,6 +802,7 @@ export function Sessions() {
         toast.error(t('sessions.unlink.failedTitle'), t('sessions.unlink.failed'));
       }
     } finally {
+      unlinkingRef.current = false;
       setUnlinkConfirmId(null);
       setUnlinkingId(null);
     }
@@ -751,8 +849,9 @@ export function Sessions() {
       />
 
       {/* The live feed is dead until the operator retries: the socket exhausted its attempts, or the
-          server closed it. Without this the cards freeze on their last pushed status and a session
-          that has since dropped is indistinguishable from a healthy idle page. */}
+          server closed it, or the key blocks events:read and gets no feed (its Refresh reads the list
+          again). Without this the cards freeze on their last pushed status and a session that has
+          since dropped is indistinguishable from a healthy idle page. */}
       {connectionFailed && (
         <div className="error-banner" role="alert">
           <AlertCircle size={20} />
@@ -890,10 +989,11 @@ export function Sessions() {
         >
           <div style={{ textAlign: 'center' }}>
             {!pairingCode && (
-              <div className="pairing-tabs" role="tablist">
+              <div className="pairing-tabs" role="tablist" onKeyDown={onTabListKeyDown}>
                 <button
                   role="tab"
                   aria-selected={!pairingMode}
+                  tabIndex={!pairingMode ? 0 : -1}
                   className={`pairing-tab-btn ${!pairingMode ? 'active' : ''}`}
                   onClick={() => selectPairingTab(false)}
                 >
@@ -902,6 +1002,7 @@ export function Sessions() {
                 <button
                   role="tab"
                   aria-selected={pairingMode}
+                  tabIndex={pairingMode ? 0 : -1}
                   className={`pairing-tab-btn ${pairingMode ? 'active' : ''}`}
                   onClick={() => selectPairingTab(true)}
                 >
@@ -910,11 +1011,21 @@ export function Sessions() {
               </div>
             )}
 
+            {sessions.find(s => s.id === qrData.sessionId)?.restriction?.kind === 'passkey_required' ? (
+              <p className="qr-restriction-note" role="status">
+                {t('sessions.restriction.passkey_required_note')}
+              </p>
+            ) : null}
+
             {!pairingMode ? (
               // QR Code Content
               qrData.qrCode ? (
                 <>
-                  <img src={qrData.qrCode} alt="QR" style={{ maxWidth: '280px', borderRadius: '12px' }} />
+                  <img
+                    src={qrData.qrCode}
+                    alt={t('sessions.pairing.tabQr')}
+                    style={{ maxWidth: '280px', borderRadius: '12px' }}
+                  />
                   <div className="qr-instructions">
                     <p className="qr-step">
                       <Trans i18nKey="sessions.qr.step1" components={{ strong: <strong /> }} />
@@ -1107,10 +1218,11 @@ export function Sessions() {
         </Modal>
       )}
 
-      {proxySession && (
+      {proxySession && canEditProxy && (
         <Modal
           open
-          onClose={() => setProxySession(null)}
+          onClose={() => !proxySaving && proxySavingVisitRef.current !== proxyVisit.current && setProxySession(null)}
+          hideCloseButton={proxySaving}
           title={
             <span className="modal-title">
               {t('sessions.proxy.title')}
@@ -1214,13 +1326,18 @@ export function Sessions() {
       {deleteConfirmId && (
         <Modal
           open
-          onClose={() => setDeleteConfirmId(null)}
+          onClose={() => !deletingRef.current && deletingId === null && setDeleteConfirmId(null)}
+          hideCloseButton={deletingId !== null}
           title={t('sessions.delete.title')}
           className="confirm-modal"
           closeLabel={t('common.close')}
           footer={
             <>
-              <button className="btn-secondary" onClick={() => setDeleteConfirmId(null)}>
+              <button
+                className="btn-secondary"
+                onClick={() => !deletingRef.current && deletingId === null && setDeleteConfirmId(null)}
+                disabled={deletingId !== null}
+              >
                 {t('common.cancel')}
               </button>
               <button
@@ -1247,13 +1364,18 @@ export function Sessions() {
       {killConfirmId && (
         <Modal
           open
-          onClose={() => setKillConfirmId(null)}
+          onClose={() => !killingRef.current && killingId === null && setKillConfirmId(null)}
+          hideCloseButton={killingId !== null}
           title={t('sessions.forceKill.title')}
           className="confirm-modal"
           closeLabel={t('common.close')}
           footer={
             <>
-              <button className="btn-secondary" onClick={() => setKillConfirmId(null)}>
+              <button
+                className="btn-secondary"
+                onClick={() => !killingRef.current && killingId === null && setKillConfirmId(null)}
+                disabled={killingId !== null}
+              >
                 {t('common.cancel')}
               </button>
               <button
@@ -1280,13 +1402,18 @@ export function Sessions() {
       {unlinkConfirmId && (
         <Modal
           open
-          onClose={() => setUnlinkConfirmId(null)}
+          onClose={() => !unlinkingRef.current && unlinkingId === null && setUnlinkConfirmId(null)}
+          hideCloseButton={unlinkingId !== null}
           title={t('sessions.unlink.title')}
           className="confirm-modal"
           closeLabel={t('common.close')}
           footer={
             <>
-              <button className="btn-secondary" onClick={() => setUnlinkConfirmId(null)}>
+              <button
+                className="btn-secondary"
+                onClick={() => !unlinkingRef.current && unlinkingId === null && setUnlinkConfirmId(null)}
+                disabled={unlinkingId !== null}
+              >
                 {t('common.cancel')}
               </button>
               <button
@@ -1310,12 +1437,56 @@ export function Sessions() {
         </Modal>
       )}
 
+      {relinkConfirmId && (
+        <Modal
+          open
+          onClose={() => !relinkingRef.current && relinkingId === null && setRelinkConfirmId(null)}
+          hideCloseButton={relinkingId !== null}
+          title={t('sessions.relink.title')}
+          className="confirm-modal"
+          closeLabel={t('common.close')}
+          footer={
+            <>
+              <button
+                className="btn-secondary"
+                onClick={() => !relinkingRef.current && relinkingId === null && setRelinkConfirmId(null)}
+                disabled={relinkingId !== null}
+              >
+                {t('common.cancel')}
+              </button>
+              <button
+                className="btn-primary"
+                onClick={() => void handleConfirmRelink(relinkConfirmId)}
+                disabled={relinkingId !== null}
+              >
+                {relinkingId !== null ? <Loader2 className="animate-spin" size={16} /> : t('sessions.relink.confirm')}
+              </button>
+            </>
+          }
+        >
+          <p>
+            <Trans
+              i18nKey="sessions.relink.message"
+              values={{ name: sessions.find(s => s.id === relinkConfirmId)?.name ?? relinkConfirmId }}
+              components={{ strong: <strong /> }}
+            />
+          </p>
+          <p className="text-muted">{t('sessions.relink.warning')}</p>
+        </Modal>
+      )}
+
       <div className="sessions-grid">
         {filteredSessions.length === 0 && !listUnknown ? (
           <div className="empty-state">
             <QrCode size={48} />
             <h3>{t('sessions.empty.title')}</h3>
-            <p>{t('sessions.empty.description')}</p>
+            {/* A list the search or the status filter emptied is not a gateway with no sessions, and only a key
+                that can create one is told to. */}
+            {sessions.length > 0 ? (
+              <p>{t('sessions.empty.filtered')}</p>
+            ) : (
+              canCreate && <p>{t('sessions.empty.description')}</p>
+            )}
           </div>
         ) : (
           filteredSessions.map(session => (
@@ -1326,21 +1497,28 @@ export function Sessions() {
               </div>
 
               {awaitsPairing(session) ? (
-                <div className="qr-placeholder">
-                  <QrCode size={80} className="qr-icon" />
-                  <p>{session.status === 'qr_ready' ? t('sessions.qr.scanToConnect') : t('sessions.qr.preparing')}</p>
-                  {/* The QR is operator-only over REST and the socket, so a read-only key would open a
-                      modal that never gets a code. */}
-                  {canWrite && (
-                    <button
-                      className="btn-sm"
-                      onClick={() => handleShowQR(session.id)}
-                      disabled={session.status !== 'qr_ready'}
-                    >
-                      {session.status === 'qr_ready' ? t('sessions.qr.showQr') : t('sessions.qr.loading')}
-                    </button>
-                  )}
-                </div>
+                <>
+                  <div className="qr-placeholder">
+                    <QrCode size={80} className="qr-icon" />
+                    <p>{session.status === 'qr_ready' ? t('sessions.qr.scanToConnect') : t('sessions.qr.preparing')}</p>
+                    {/* The QR is operator-only over REST and the socket, and needs sessions:pair, so a key without
+                      them would open a modal that never gets a code. */}
+                    {canPair && (
+                      <button
+                        className="btn-sm"
+                        onClick={() => handleShowQR(session.id)}
+                        disabled={session.status !== 'qr_ready'}
+                      >
+                        {session.status === 'qr_ready' ? t('sessions.qr.showQr') : t('sessions.qr.loading')}
+                      </button>
+                    )}
+                  </div>
+                  {session.restriction ? (
+                    <div className="session-info">
+                      <RestrictionRow restriction={session.restriction} t={t} />
+                    </div>
+                  ) : null}
+                </>
               ) : (
                 <div className="session-info">
                   <div className="info-row">
@@ -1366,14 +1544,7 @@ export function Sessions() {
                   {/* Not gated on status, unlike the error above: a reachout timelock applies to a
                       session that is perfectly `ready`, and hiding it behind a status would make it
                       invisible exactly when the operator needs it. */}
-                  {session.restriction ? (
-                    <div className="info-row session-restriction">
-                      <span className="info-label">{t('sessions.card.restriction')}</span>
-                      <span className="info-value restriction-text" title={restrictionTitle(session.restriction, t)}>
-                        {t(`sessions.restriction.${session.restriction.kind}`)}
-                      </span>
-                    </div>
-                  ) : null}
+                  {session.restriction ? <RestrictionRow restriction={session.restriction} t={t} /> : null}
                 </div>
               )}
 
@@ -1382,13 +1553,23 @@ export function Sessions() {
                   <Eye size={16} />
                   {t('sessions.actions.view')}
                 </button>
-                <button className="btn-action" onClick={() => setProxySession(session)}>
-                  <Globe size={16} />
-                  {t('sessions.actions.proxy')}
-                </button>
+                {canEditProxy && (
+                  <button className="btn-action" onClick={() => openProxyModal(session)}>
+                    <Globe size={16} />
+                    {t('sessions.actions.proxy')}
+                  </button>
+                )}
                 {canWrite && isSessionStarted(session) ? (
-                  <button className="btn-action" onClick={() => handleStop(session.id)}>
-                    <Square size={16} />
+                  <button
+                    className="btn-action"
+                    onClick={() => void handleStop(session.id)}
+                    disabled={stoppingIds.has(session.id)}
+                  >
+                    {stoppingIds.has(session.id) ? (
+                      <Loader2 size={16} className="animate-spin" />
+                    ) : (
+                      <Square size={16} />
+                    )}
                     {t('sessions.actions.stop')}
                   </button>
                 ) : canWrite && (session.status === 'created' || session.status === 'disconnected') ? (

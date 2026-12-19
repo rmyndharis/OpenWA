@@ -1,4 +1,5 @@
 import { ConfigService } from '@nestjs/config';
+import { MAX_RETENTION_MS, resolvePositiveIntEnv } from '../../common/utils/env-int';
 
 /**
  * Pacing policy for outbound sends, resolved from the environment.
@@ -63,17 +64,21 @@ function parseSchedule(raw: string | undefined, fallback: number[]): number[] {
     return fallback === DEFAULT_COLD_SCHEDULE ? [] : fallback;
   }
   if (!raw) return fallback;
-  const parts = raw.split(',').map(part => Number(part.trim()));
-  if (parts.length === 0 || parts.some(n => !Number.isFinite(n) || n < MIN_DAILY_CAP || n > MAX_DAILY_CAP)) {
+  const parts = raw.split(',').map(part => resolvePositiveIntEnv(part, 0, MAX_DAILY_CAP));
+  if (parts.length === 0 || parts.some(n => n < MIN_DAILY_CAP)) {
     return fallback;
   }
-  return parts.map(n => Math.floor(n));
+  return parts;
 }
 
-function parsePositiveInt(raw: string | undefined, fallback: number, min: number): number {
-  const value = Number(raw);
-  if (!Number.isFinite(value) || value < min) return fallback;
-  return Math.floor(value);
+function parsePositiveInt(
+  raw: string | undefined,
+  fallback: number,
+  min: number,
+  max = Number.MAX_SAFE_INTEGER,
+): number {
+  const value = resolvePositiveIntEnv(raw, 0, max);
+  return value >= min ? value : fallback;
 }
 
 /** Derive the policy from an environment map. Pure and parameterised for testability. */
@@ -91,6 +96,7 @@ export function computeSendPacingConfig(env: NodeJS.ProcessEnv = process.env): S
       env.SEND_PACING_BREAKER_COOLDOWN_MS,
       DEFAULT_BREAKER_COOLDOWN_MS,
       MIN_BREAKER_COOLDOWN_MS,
+      MAX_RETENTION_MS,
     ),
   };
 }

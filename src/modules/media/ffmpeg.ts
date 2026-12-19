@@ -3,6 +3,9 @@ import type { Dirent } from 'node:fs';
 import { lstat, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
+import { ConcurrencyLimiter } from '../../common/utils/concurrency-limiter';
+import { resolvePositiveIntEnv } from '../../common/utils/env-int';
+import { MAX_TIMER_MS } from '../../common/services/shutdown-budget';
 
 /** The temp directory one conversion works in: mkdtemp appends six random characters to this prefix. */
 const CONVERSION_DIR_PREFIX = 'openwa-convert-';
@@ -167,6 +170,84 @@ export function videoEncodeArgs(): string[] {
 }
 
 /**
+ * Encoder arguments for an animated WebP WhatsApp sticker from a video clip.
+ *
+ * Matches whatsapp-web.js's animated sticker output (libwebp, 512x512 aspect-preserving scale
+ * padded with transparent RGBA pixels, 10 fps, looping, audio stripped, first 5 seconds) while
+ * omitting the removed `-vsync` flag so both Debian ffmpeg and ffmpeg 8+ accept the command.
+ */
+export function videoStickerEncodeArgs(): string[] {
+  return [
+    '-c:v',
+    'libwebp',
+    '-vf',
+    "scale='iw*min(300/iw,300/ih)':'ih*min(300/iw,300/ih)',format=rgba,pad=300:300:'(300-iw)/2':'(300-ih)/2':'#00000000',setsar=1,fps=10",
+    '-loop',
+    '0',
+    '-ss',
+    '00:00:00.0',
+    '-t',
+    '00:00:05.0',
+    '-preset',
+    'default',
+    '-an',
+    '-s',
+    '512:512',
+    '-f',
+    'webp',
+  ];
+}
+
+const DEFAULT_VIDEO_STICKER_CONCURRENCY = 2;
+const DEFAULT_VIDEO_STICKER_TIMEOUT_MS = 60_000;
+const DEFAULT_VIDEO_STICKER_MAX_OUTPUT_BYTES = 50 * 1024 * 1024;
+
+let videoStickerLimiter: ConcurrencyLimiter | undefined;
+let videoStickerLimiterConcurrency: number | undefined;
+
+function getVideoStickerLimiter(): ConcurrencyLimiter {
+  const concurrency = resolvePositiveIntEnv(
+    process.env.MEDIA_CONVERSION_CONCURRENCY,
+    DEFAULT_VIDEO_STICKER_CONCURRENCY,
+  );
+  if (
+    !videoStickerLimiter ||
+    (videoStickerLimiterConcurrency !== concurrency &&
+      videoStickerLimiter.activeCount === 0 &&
+      videoStickerLimiter.queuedCount === 0)
+  ) {
+    videoStickerLimiter = new ConcurrencyLimiter(concurrency, concurrency * 4);
+    videoStickerLimiterConcurrency = concurrency;
+  }
+  return videoStickerLimiter;
+}
+
+export interface VideoStickerConvertOptions extends Partial<FfmpegRunOptions> {
+  /** Optional concurrency gate override (defaults to the shared process-wide sticker limiter). */
+  limiter?: ConcurrencyLimiter;
+}
+
+/**
+ * Convert a video buffer to an animated WebP sticker through bounded ffmpeg execution:
+ * concurrency-limited, time-bounded, output-size-capped (`-fs`), protocol/demuxer-whitelisted,
+ * and isolated inside an `openwa-convert-*` temp directory removed in `finally`.
+ */
+export function convertVideoToWebpSticker(input: Buffer, options: VideoStickerConvertOptions = {}): Promise<Buffer> {
+  const limiter = options.limiter ?? getVideoStickerLimiter();
+  const runOptions: FfmpegRunOptions = {
+    ffmpegPath: options.ffmpegPath ?? (process.env.FFMPEG_PATH?.trim() || 'ffmpeg'),
+    timeoutMs:
+      options.timeoutMs ??
+      resolvePositiveIntEnv(process.env.MEDIA_CONVERSION_TIMEOUT_MS, DEFAULT_VIDEO_STICKER_TIMEOUT_MS, MAX_TIMER_MS),
+    maxOutputBytes:
+      options.maxOutputBytes ??
+      resolvePositiveIntEnv(process.env.MEDIA_CONVERSION_MAX_OUTPUT_BYTES, DEFAULT_VIDEO_STICKER_MAX_OUTPUT_BYTES),
+    ...(options.signal ? { signal: options.signal } : {}),
+  };
+  return limiter.run(() => runFfmpeg(input, 'bin', 'webp', videoStickerEncodeArgs(), runOptions));
+}
+
+/**
  * Convert `input` by running ffmpeg once, and return the produced bytes.
  *
  * The input is written to a freshly created private directory rather than being streamed in, because
@@ -214,7 +295,7 @@ export async function runFfmpeg(
     }
     return await readFile(outputPath);
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 }).catch(() => undefined);
   }
 }
 

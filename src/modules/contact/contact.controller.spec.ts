@@ -1,7 +1,12 @@
+import { BadRequestException } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import request from 'supertest';
+import type { Server } from 'http';
 import { ContactController } from './contact.controller';
 import { ContactService } from './contact.service';
 import { ChatScopeService } from '../auth/chat-scope.service';
 import type { ApiKey } from '../auth/entities/api-key.entity';
+import { applyGlobalValidation } from '../../config/app-validation';
 
 describe('ContactController', () => {
   const service = {
@@ -123,6 +128,39 @@ describe('ContactController', () => {
     service.getBlockedContacts.mockResolvedValue(['628111@c.us', '628222@c.us']);
     await expect(controller.getBlockedContacts('s1')).resolves.toEqual(['628111@c.us', '628222@c.us']);
     expect(service.getBlockedContacts).toHaveBeenCalledWith('s1');
+  });
+
+  it('getProfilePictures rejects repeated, non-string, or NUL ids query values with 400', async () => {
+    for (const bad of [['1@c.us', '2@c.us'], { nested: '1@c.us' }, '1@c.us\0']) {
+      await expect(controller.getProfilePictures('s1', bad as unknown as string)).rejects.toThrow(BadRequestException);
+    }
+    expect(service.getProfilePictures).not.toHaveBeenCalled();
+  });
+
+  it('getProfilePictures rejects repeated and NUL ids over HTTP with global validation enabled', async () => {
+    const getProfilePictures = jest.fn().mockResolvedValue({});
+    const moduleRef = await Test.createTestingModule({
+      controllers: [ContactController],
+      providers: [{ provide: ContactService, useValue: { getProfilePictures } }, ChatScopeService],
+    }).compile();
+    const app = moduleRef.createNestApplication();
+    applyGlobalValidation(app);
+    await app.init();
+    try {
+      for (const query of ['ids=1@c.us&ids=2@c.us', 'ids=1@c.us%00']) {
+        await request(app.getHttpServer() as Server)
+          .get(`/api/sessions/s1/contacts/profile-pictures?${query}`)
+          .expect(400);
+      }
+      expect(getProfilePictures).not.toHaveBeenCalled();
+
+      await request(app.getHttpServer() as Server)
+        .get('/api/sessions/s1/contacts/profile-pictures?ids=1@c.us,2@c.us')
+        .expect(200);
+      expect(getProfilePictures).toHaveBeenCalledWith('s1', ['1@c.us', '2@c.us']);
+    } finally {
+      await app.close();
+    }
   });
 
   it('upsertContact passes first/last name from the DTO', async () => {

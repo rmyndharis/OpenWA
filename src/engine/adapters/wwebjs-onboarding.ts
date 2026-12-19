@@ -194,10 +194,11 @@ const ONBOARDING_MODAL_INTERVAL_MS = 5_000;
 const ONBOARDING_MODAL_MAX_LIFETIME_MS = 5 * 60_000;
 const ONBOARDING_MODAL_PROBE_TIMEOUT_MS = 5_000;
 // Clicking Continue dismisses the modal, so one click is the normal case and the next tick finds
-// nothing. Repeated clicks mean the click is not landing — the only evidence that actually justifies
-// asking a human to intervene. Five, not three: a multi-step "What's new" flow is clicked through
-// one screen per tick, and three screens inside one watcher run must not read as a stuck modal.
-// Five failed clicks still trips in ~25s — far inside the lifetime cap and the ~5m unlink deadline.
+// nothing. A modal that is still there after repeated clicks means the click is not landing: the only
+// evidence that actually justifies asking a human to intervene. Five, not three: a multi-step "What's
+// new" flow is clicked through one screen per tick, and three screens inside one watcher run must not
+// read as a stuck modal. The click that follows five clicks which left the modal in place trips it, in
+// ~30s: far inside the lifetime cap and the ~5m unlink deadline.
 const ONBOARDING_MODAL_MAX_DISMISS_CLICKS = 5;
 
 /**
@@ -226,17 +227,25 @@ export class WwebjsOnboardingWatcher {
   // Self-rescheduling setTimeout so a hung probe can't stall the loop; cleared on teardown exactly
   // like the reconcile timer.
   private onboardingWatcherTimer: ReturnType<typeof setTimeout> | null = null;
+  private onboardingProbeTimer: ReturnType<typeof setTimeout> | null = null;
+  private cancelActiveProbe: (() => void) | null = null;
+  private onboardingStopGeneration = 0;
   private onboardingWatcherStartedAt = 0;
   private onboardingWatcherStarted = false;
-  // How many times we have clicked the modal's Continue button. Not reset by clear(): it counts for
-  // the engine's lifetime, which is what makes "the click is not landing" detectable.
+  // How many times we have clicked the modal's Continue button over the engine's lifetime, for the logs.
   private onboardingDismissClicks = 0;
+  // The clicks since a probe last found the modal gone. A click that dismisses the modal is followed by a probe that
+  // finds nothing, so this only grows while a modal is still there after each click: a stuck one, or one more screen of
+  // a flow. A flow of more screens than the limit therefore trips it, which a person must still click through. Not
+  // reset by clear().
+  private onboardingClickRun = 0;
   // Dialog signatures the watcher already warned about (#1072 follow-up). A signature is the
   // serialized diagnostics of what is on screen, so the warn fires once per DISTINCT unrecognised
   // dialog instead of once per 5s tick. Dies with the engine, exactly like the watcher itself.
   private onboardingDialogSignatures = new Set<string>();
   // Probe ticks run, for the lifetime-cap summary line.
   private onboardingProbes = 0;
+  private onboardingProbeInFlight = false;
 
   constructor(private readonly host: WwebjsOnboardingWatcherHost) {}
 
@@ -298,10 +307,18 @@ export class WwebjsOnboardingWatcher {
   }
 
   clearOnboardingWatcher(): void {
+    this.onboardingStopGeneration += 1;
     if (this.onboardingWatcherTimer) {
       clearTimeout(this.onboardingWatcherTimer);
       this.onboardingWatcherTimer = null;
     }
+    if (this.onboardingProbeTimer) {
+      clearTimeout(this.onboardingProbeTimer);
+      this.onboardingProbeTimer = null;
+    }
+    const cancel = this.cancelActiveProbe;
+    this.cancelActiveProbe = null;
+    cancel?.();
     this.onboardingWatcherStartedAt = 0;
   }
 
@@ -311,8 +328,17 @@ export class WwebjsOnboardingWatcher {
    * ACTION_REQUIRED transition. A rejected evaluate is NOT an operator signal — see the catch.
    */
   private async dismissOnboardingModalIfNeeded(): Promise<void> {
+    if (this.onboardingProbeInFlight) return;
     const client = this.host.getClient();
     if (!client) return;
+    const generation = this.onboardingStopGeneration;
+    const isActive = (): boolean =>
+      generation === this.onboardingStopGeneration &&
+      !this.host.isTearingDown() &&
+      !this.host.isDisconnectReported() &&
+      this.host.getStatus() === EngineStatus.READY;
+    if (!isActive()) return;
+    this.onboardingProbeInFlight = true;
     this.onboardingProbes += 1;
     const page = (
       client as unknown as {
@@ -325,18 +351,35 @@ export class WwebjsOnboardingWatcher {
     const labels = resolveOnboardingContinueLabels();
     const headingOptionalFor = labels.filter(label => label !== ONBOARDING_DEFAULT_CONTINUE_LABEL);
 
-    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const runBounded = async <T>(promise: Promise<T> | undefined, label: string): Promise<T | undefined> => {
+      if (!promise) return undefined;
+      void promise.catch(() => undefined);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let cancel: (() => void) | undefined;
+      try {
+        return await Promise.race([
+          promise,
+          new Promise<undefined>((resolve, reject) => {
+            cancel = () => resolve(undefined);
+            this.cancelActiveProbe = cancel;
+            timer = setTimeout(() => reject(new Error(label)), ONBOARDING_MODAL_PROBE_TIMEOUT_MS);
+            timer.unref?.();
+            this.onboardingProbeTimer = timer;
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+        if (this.onboardingProbeTimer === timer) this.onboardingProbeTimer = null;
+        if (this.cancelActiveProbe === cancel) this.cancelActiveProbe = null;
+      }
+    };
+
     try {
-      const result = await Promise.race([
+      const result = await runBounded(
         page?.evaluate(probeOnboardingModal, { labels, headingOptionalFor }),
-        new Promise<never>((_, reject) => {
-          timeout = setTimeout(
-            () => reject(new Error('onboarding modal probe timed out')),
-            ONBOARDING_MODAL_PROBE_TIMEOUT_MS,
-          );
-          timeout.unref?.();
-        }),
-      ]);
+        'onboarding modal probe timed out',
+      );
+      if (!isActive()) return;
 
       // The probe found nothing to click: ask the page what dialogs ARE on screen, so a modal whose
       // title or button label the detector does not recognise is visible in the logs instead of
@@ -344,7 +387,11 @@ export class WwebjsOnboardingWatcher {
       // dispatch is deliberate: a probe that clicked (dismissed) needs no diagnostics, and an
       // absent/garbled result says the page is in no state to answer a second evaluate either.
       if (result && result.dismissed === false) {
-        const dialogs = await page?.evaluate(collectDialogDiagnostics);
+        const dialogs = await runBounded(
+          page?.evaluate(collectDialogDiagnostics),
+          'onboarding dialog diagnostics timed out',
+        );
+        if (!isActive()) return;
         if (Array.isArray(dialogs) && dialogs.length > 0) {
           const signature = JSON.stringify(dialogs);
           if (!this.onboardingDialogSignatures.has(signature)) {
@@ -365,24 +412,29 @@ export class WwebjsOnboardingWatcher {
         }
       }
 
+      // The modal is gone: whatever was clicked before did land.
+      if (result?.dismissed === false) this.onboardingClickRun = 0;
       if (!result?.dismissed) return;
+      if (!isActive()) return;
 
       // We clicked. A modal that is really dismissed is gone by the next tick, so a click here is
-      // normally a one-off. Repeated clicks mean the click is not taking effect (an overlay is
-      // swallowing it, or WhatsApp keeps re-showing the modal) — that, and only that, is evidence a
-      // human has to acknowledge it on the phone before the companion is unlinked.
+      // normally a one-off. A modal that is still there after repeated clicks means the click is not
+      // taking effect (an overlay is swallowing it, or WhatsApp keeps re-showing the modal): that, and
+      // only that, is evidence a human has to acknowledge it on the phone before the companion is unlinked.
+      const survived = this.onboardingClickRun;
+      this.onboardingClickRun += 1;
       this.onboardingDismissClicks += 1;
       this.host.logger.log('Dismissed the WhatsApp Web onboarding modal', {
         sessionId: this.host.config.sessionId,
         attempt: this.onboardingDismissClicks,
         action: 'onboarding_modal_dismissed',
       });
-      if (this.onboardingDismissClicks >= ONBOARDING_MODAL_MAX_DISMISS_CLICKS) {
+      if (survived >= ONBOARDING_MODAL_MAX_DISMISS_CLICKS) {
         this.reportActionRequired(
-          `WhatsApp is still showing its onboarding modal after ${this.onboardingDismissClicks} ` +
+          `WhatsApp is still showing its onboarding modal after ${survived} ` +
             "attempts to dismiss it. Open WhatsApp Web on the account holder's own browser and click " +
             'through the "What\'s new" screen, or the companion device will be unlinked. Then restart ' +
-            'the session (stop, then start) — acknowledging the modal does not return it to ready on its own.',
+            'the session (stop, then start). Acknowledging the modal does not return it to ready on its own.',
         );
       }
     } catch {
@@ -396,7 +448,7 @@ export class WwebjsOnboardingWatcher {
         action: 'onboarding_modal_probe_skipped',
       });
     } finally {
-      if (timeout) clearTimeout(timeout);
+      this.onboardingProbeInFlight = false;
     }
   }
 

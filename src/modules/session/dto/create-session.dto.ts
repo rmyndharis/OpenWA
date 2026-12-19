@@ -28,18 +28,19 @@ export class CreateSessionDto {
 
   @ApiPropertyOptional({
     description:
-      'Session configuration. Only three keys are read: autoRejectCalls (boolean, default false, ' +
+      'Session configuration. Only four keys are read: autoRejectCalls (boolean, default false, ' +
       'Baileys engine only) rejects incoming calls as soon as they ring, and the call.received event is still emitted ' +
       'first; maxReconnectAttempts (0-20, default unlimited) caps consecutive reconnects (the count ' +
-      'restarts once the session has stayed READY for 5 minutes) and ' +
+      'restarts once the session has stayed READY for 5 minutes); ' +
       'reconnectBaseDelay (1000-300000 ms, default 5000) sets the backoff base, both for the ' +
       "gateway's own reconnect only (on Baileys the engine retries a transient drop itself, with a " +
-      'fixed backoff and no cap). Anything else is ' +
+      'fixed backoff and no cap); and linkPreview (boolean, default unset) is the link preview of a ' +
+      'send-text or send-template that sets neither linkPreview nor customLinkPreview. Anything else is ' +
       'stored but ignored, up to ' +
       `${MAX_SESSION_CONFIG_BYTES} bytes for the whole object serialised as JSON (a larger one is refused with 400). ` +
-      'All three can be changed later with PATCH /api/sessions/{sessionId}/config ' +
-      'without a restart: autoRejectCalls applies from the next incoming call, the two reconnect settings ' +
-      'from the next session start.',
+      'All four can be changed later with PATCH /api/sessions/{sessionId}/config ' +
+      'without a restart: autoRejectCalls applies from the next incoming call, linkPreview from the next ' +
+      'send, the two reconnect settings from the next session start.',
     example: { autoRejectCalls: false, maxReconnectAttempts: 5, reconnectBaseDelay: 5000 },
   })
   @Transform(({ value }) => normaliseSessionConfig(value))
@@ -56,7 +57,7 @@ export class CreateSessionDto {
       'silently blocks the WhatsApp WebSocket (no QR is ever delivered). On whatsapp-web.js the session ' +
       'start then times out (~30s → 504 Gateway Timeout); on Baileys the start succeeds and the session ' +
       'keeps retrying the connection. Leave unset unless your network cannot reach WhatsApp directly. ' +
-      'Setting it requires an ADMIN key (403 otherwise).',
+      'Setting it requires an ADMIN key not blocked from sessions:proxy (403 otherwise).',
     maxLength: 255,
   })
   @IsOptional()

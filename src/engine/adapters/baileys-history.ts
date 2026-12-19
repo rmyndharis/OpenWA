@@ -5,16 +5,22 @@ import { EngineEventCallbacks, IncomingMessage, MessageType } from '../interface
 import {
   BAILEYS_NON_CONTENT_TYPES,
   buildIncomingMessageFromBaileys,
+  contentTypeOf,
   extractBaileysBody,
   extractBaileysButtonReply,
   extractBaileysButtons,
   extractBaileysCommerce,
+  extractBaileysAlbum,
+  extractBaileysHdCopy,
   extractBaileysContext,
   extractBaileysPoll,
   isBaileysCatalogShare,
   keyParticipant,
+  normalizeBaileysContent,
 } from './baileys-message-mapper';
 import { BAILEYS_QUERY_BUDGET_MS, withQueryDeadline } from './baileys-query-deadline';
+import { isDroppedEphemeral } from './inbound-media-cap';
+import { parseBaileysNumber } from './baileys-number';
 import { type createLogger } from '../../common/services/logger.service';
 
 /**
@@ -33,8 +39,11 @@ export interface BaileysHistoryHost {
   normalizedSelfJid(): string;
   /** Lazily loaded @whiskeysockets/baileys module (ESM-only; loaded on first connect, not at boot). */
   loadLib(): Promise<typeof BaileysLib>;
-  /** Seed the chat's last-message preview + sort time from a history/live message. */
-  recordMessage(msg: WAMessage, type?: MessageType, order?: number): void;
+  /**
+   * Seed the chat's last-message preview + sort time from a history/live message. `withhold` keeps its text out of the
+   * preview, for a message the session drops (see isDroppedEphemeral).
+   */
+  recordMessage(msg: WAMessage, type?: MessageType, order?: number, withhold?: boolean): void;
   recordMessageEdit(
     chatId: string,
     messageId: string,
@@ -58,35 +67,28 @@ export interface BaileysHistoryHost {
   getStoredWriteGeneration?(): number;
 }
 
+export { parseBaileysNumber };
+
 /**
- * Baileys timestamps are `number | Long`; normalize to unix seconds.
- *
- * A third shape reaches here that the proto type does not admit: a decimal STRING. The library
- * decodes a message off the wire with `messageTimestamp` as a Long, and a Long serializes to its
- * decimal string, so a message read back out of `baileys_messages` (a JSON round trip) carries a
- * string where the type says number. Not EVERY stored message does: one persisted straight from a
- * send return was built in process with a plain number and round-trips as one. Delete-for-me and
- * edit both read this field off a stored message, so without the string arm they threw
- * `ts.toNumber is not a function` for any message that had come off the wire.
+ * Timestamp shapes produced by Baileys protobuf messages and JSON/BufferJSON round-trips:
+ * plain numbers, decimal strings, `Long` instances (`.toNumber()`), and plain `{ low, high, unsigned }`
+ * objects left when a `Long` is serialized without `.toNumber()` (e.g. placeholder-resent messages).
+ */
+export type BaileysTimestamp =
+  number | string | { toNumber(): number } | { low: number; high: number; unsigned?: boolean } | null | undefined;
+
+/**
+ * Normalize a Baileys timestamp (`number`, decimal `string`, `Long`, or plain `{ low, high, unsigned }`
+ * object from a JSON/BufferJSON round-trip) to unix seconds.
  *
  * Never answers NaN or Infinity, from any arm: a timestamp is not worth failing an operation over,
  * but a non-finite one poisons every arithmetic consumer downstream and would reach the wire. An
- * unusable value falls back to now, like an absent one.
+ * absent or unusable value falls back to `fallback` when provided, or current unix seconds otherwise.
  */
-export function toUnixSeconds(ts: number | string | { toNumber(): number } | null | undefined): number {
-  const now = (): number => Math.floor(Date.now() / 1000);
-  if (ts == null) {
-    return now();
-  }
-  if (typeof ts === 'number') {
-    return Number.isFinite(ts) ? ts : now();
-  }
-  if (typeof ts === 'string') {
-    const parsed = Number(ts);
-    return Number.isFinite(parsed) ? parsed : now();
-  }
-  const converted = ts.toNumber();
-  return Number.isFinite(converted) ? converted : now();
+export function toUnixSeconds(ts: BaileysTimestamp, fallback?: number): number {
+  const parsed = parseBaileysNumber(ts);
+  if (parsed !== undefined) return parsed;
+  return fallback !== undefined ? fallback : Math.floor(Date.now() / 1000);
 }
 
 /**
@@ -167,6 +169,7 @@ export class BaileysHistory {
     const current = (): boolean => generation === this.host.getStoredWriteGeneration?.();
     const b = await this.host.loadLib();
     if (!current()) return;
+    const syncContacts = process.env.BAILEYS_SYNC_CONTACTS !== 'false';
     const nameUpdates: { id: string; notify: string }[] = [];
     const mapped: IncomingMessage[] = [];
     const revokes: { message: WAMessage; target: WAMessageKey }[] = [];
@@ -176,7 +179,7 @@ export class BaileysHistory {
     const targets = new Map<string, WAMessage[]>();
     for (const msg of messages) {
       if (msg.key?.id) targets.set(msg.key.id, [...(targets.get(msg.key.id) ?? []), msg]);
-      if (msg.key?.fromMe !== true && msg.pushName) {
+      if (syncContacts && msg.key?.fromMe !== true && msg.pushName) {
         const sender = keyParticipant(msg.key ?? {}) ?? msg.key?.remoteJid;
         if (sender) {
           nameUpdates.push({ id: sender, notify: msg.pushName });
@@ -187,7 +190,7 @@ export class BaileysHistory {
         mapped.push(incoming);
         sources.set(incoming, msg);
       } else if (msg.key?.remoteJid) {
-        const content = b.normalizeMessageContent(msg.message) ?? msg.message;
+        const content = normalizeBaileysContent(msg.message, b.normalizeMessageContent);
         const protocol = content?.protocolMessage;
         if (protocol && protocol.type === b.proto.Message.ProtocolMessage.Type.REVOKE && protocol.key?.id) {
           revokes.push({ message: msg, target: protocol.key });
@@ -247,7 +250,7 @@ export class BaileysHistory {
           this.rememberLidMessage(incoming.id, incoming.chatId, incoming.fromMe);
         }
         // History has no observed order: equal-time messages keep the first one met, and give way to a live one.
-        this.host.recordMessage(original, deleted ? 'revoked' : incoming.type, 0);
+        this.host.recordMessage(original, deleted ? 'revoked' : incoming.type, 0, isDroppedEphemeral(incoming));
       }
       for (const m of revoked) {
         const kind = parseWaId(m.chatId).kind;
@@ -330,10 +333,8 @@ export class BaileysHistory {
    */
   async hydrateNames(): Promise<void> {
     try {
-      // Same ambiguity getGroups is bounded against: an unanswered query and an account with no groups
-      // both yield `{}`, and query() resolves rather than throwing, so neither the catch below nor an
-      // empty result can tell them apart. Without a clock of our own this step finishes silently — no
-      // warn, because nothing threw, and no debug, because there was nothing to hydrate.
+      // Bounded like getGroups: Baileys gives up on an unanswered query only at its own 60 s, past the
+      // budget every other bounded call keeps.
       const groups = await withQueryDeadline(
         this.sock().groupFetchAllParticipating(),
         BAILEYS_QUERY_BUDGET_MS,
@@ -351,12 +352,15 @@ export class BaileysHistory {
     }
     try {
       const b = await this.host.loadLib();
-      const collections = b.ALL_WA_PATCH_NAMES;
+      const syncContacts = process.env.BAILEYS_SYNC_CONTACTS !== 'false';
+      const collections = b.ALL_WA_PATCH_NAMES?.filter(
+        name => syncContacts || name !== BaileysHistory.ADDRESSBOOK_COLLECTION,
+      );
       if (!collections?.length) {
         return;
       }
       const alreadySynced = (this.sock().authState?.creds?.accountSyncCounter ?? 0) > 0;
-      if (alreadySynced && !this.addressbookRestored) {
+      if (syncContacts && alreadySynced && !this.addressbookRestored) {
         // Set before the await so a second connect cannot start a concurrent pull, and cleared again
         // if it fails, so one bad attempt does not count as the one pull this instance gets.
         this.addressbookRestored = true;
@@ -403,8 +407,8 @@ export class BaileysHistory {
   /**
    * Media-free WAMessage -> IncomingMessage map for bulk history (downloading media for thousands of
    * messages would be ruinous; the type is kept, the payload dropped). Returns null for protocol /
-   * reaction / key / empty messages and for BAILEYS_NON_CONTENT_TYPES, which carry nothing for the
-   * chat view.
+   * reaction / empty messages, for a message of protocol noise alone (sender-key distributions) and for
+   * BAILEYS_NON_CONTENT_TYPES, which carry nothing for the chat view.
    */
   private mapHistoryMessage(b: typeof BaileysLib, msg: WAMessage): IncomingMessage | null {
     const raw = msg.message;
@@ -415,13 +419,12 @@ export class BaileysHistory {
     // else a disappearing-chat message maps to type 'unknown' with an empty body. Identity no-op when
     // already unwrapped. Derive ONE contentType from the normalized content for both the skip-filter and
     // the type mapping, and reuse extractBaileysBody (the same body extraction the live path uses).
-    const content = b.normalizeMessageContent(raw) ?? raw;
-    const contentType = b.getContentType(content);
+    const content = normalizeBaileysContent(raw, b.normalizeMessageContent) ?? raw;
+    const contentType = contentTypeOf(content, b.getContentType);
     if (
       !contentType ||
       contentType === 'protocolMessage' ||
       contentType === 'reactionMessage' ||
-      contentType === 'senderKeyDistributionMessage' ||
       BAILEYS_NON_CONTENT_TYPES.has(contentType)
     ) {
       return null;
@@ -451,7 +454,11 @@ export class BaileysHistory {
         buttons,
         quotedMessage: context.quotedMessage,
         mentionedJids: context.mentionedJids,
+        // A lead who tapped an ad while the session was offline arrives through history sync: keep the attribution.
+        adReferral: context.adReferral,
         isCatalogShare: isBaileysCatalogShare(content),
+        album: extractBaileysAlbum(raw),
+        hdCopyOf: extractBaileysHdCopy(raw),
         // Populate the disappearing-messages timer using the same extraction the live path and the
         // session-store cache share (`msg.ephemeralDuration` primary, `contextInfo.expiration` fallback),
         // so the history sink can apply the STORE_EPHEMERAL_MESSAGES opt-out symmetrically with onMessage.

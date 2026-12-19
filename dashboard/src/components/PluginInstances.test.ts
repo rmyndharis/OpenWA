@@ -38,6 +38,9 @@ const MINTED = {
 const calls: { method: string; path: string; body?: unknown }[] = [];
 // When set, a create or a secret regenerate answers only once this settles.
 let mintGate: Promise<void> | null = null;
+// When set, a PATCH update answers only once this settles (and rejects if patchError is set).
+let patchGate: Promise<void> | null = null;
+let patchError: string | null = null;
 
 function installFetchStub(): void {
   globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -46,7 +49,11 @@ function installFetchStub(): void {
     const method = init?.method ?? 'GET';
     calls.push({ method, path, body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined });
     if (method === 'GET' && path === BASE) return Promise.resolve(jsonResponse([BOUND]));
-    if (method === 'PATCH' && path === `${BASE}/acct1`) return Promise.resolve(jsonResponse(BOUND));
+    if (method === 'PATCH' && path === `${BASE}/acct1`) {
+      return (patchGate ?? Promise.resolve()).then(() =>
+        patchError ? jsonResponse({ message: patchError }, 500) : jsonResponse(BOUND),
+      );
+    }
     if (method === 'POST' && path === BASE) {
       return (mintGate ?? Promise.resolve()).then(() => jsonResponse(MINTED, 201));
     }
@@ -79,15 +86,17 @@ afterEach(() => {
   queryClient = undefined;
   calls.length = 0;
   mintGate = null;
+  patchGate = null;
+  patchError = null;
 });
 
-function renderInstances(): void {
+function renderInstances(onBusyDelta?: (delta: number) => void) {
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 1_000 } } });
-  rtl.render(
+  return rtl.render(
     createElement(
       QueryClientProvider,
       { client: queryClient },
-      createElement(ToastProvider, null, createElement(PluginInstances, { pluginId: 'chatwoot' })),
+      createElement(ToastProvider, null, createElement(PluginInstances, { pluginId: 'chatwoot', onBusyDelta })),
     ),
   );
 }
@@ -188,7 +197,7 @@ test('invalid instance secrets show the matching localized length guidance', asy
       for (const [label, value, key, options] of errors) {
         fireEvent.change(secret, { target: { value } });
         fireEvent.click(screen.getByRole('button', { name: i18n.t('common.create') }));
-        const expected = i18n.t(key, options);
+        const expected = i18n.t(key, options ?? {});
         assert.equal(screen.getByText(expected).textContent, expected, `${language}: ${label}`);
         if (key === 'common.fieldTooLong') {
           assert.match(expected, /512/, language);
@@ -210,4 +219,197 @@ test('invalid instance secrets show the matching localized length guidance', asy
     queryClient?.clear();
     await i18n.changeLanguage('en');
   }
+});
+
+test('the edit modal locks Close, Cancel, Escape, and inputs while an update is pending', async () => {
+  const { screen, fireEvent, within, waitFor } = rtl;
+  let release: () => void = () => {};
+  patchGate = new Promise<void>(resolve => (release = resolve));
+  renderInstances();
+
+  fireEvent.click(await screen.findByTitle('Edit'));
+  const dialog = await screen.findByRole('dialog');
+  fireEvent.change(within(dialog).getByLabelText('Session scope (optional)'), { target: { value: 'sess-b' } });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+
+  await waitFor(() => {
+    assert.equal(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Cancel' }).disabled, true);
+  });
+  assert.equal(
+    within(dialog).queryByRole('button', { name: 'Close' }) === null,
+    true,
+    'close button must hide while saving',
+  );
+  assert.equal((within(dialog).getByLabelText('Session scope (optional)') as HTMLInputElement).disabled, true);
+  fireEvent.keyDown(document, { key: 'Escape' });
+  assert.ok(screen.queryByRole('dialog'), 'Escape must not close the edit modal while saving');
+
+  release();
+  await waitFor(() => assert.equal(screen.queryByRole('dialog') === null, true));
+});
+
+test('a failed edit keeps the modal open with the server error and re-enables Cancel', async () => {
+  const { screen, fireEvent, within, waitFor } = rtl;
+  patchError = 'Update rejected by gateway';
+  renderInstances();
+
+  fireEvent.click(await screen.findByTitle('Edit'));
+  const dialog = await screen.findByRole('dialog');
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+
+  await within(dialog).findByText('Update rejected by gateway');
+  assert.equal(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Cancel' }).disabled, false);
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+  await waitFor(() => assert.equal(screen.queryByRole('dialog') === null, true));
+});
+
+test('an in-flight row toggle disables all sibling row action buttons and Create until it settles', async () => {
+  const { screen, fireEvent, waitFor } = rtl;
+  let releaseToggle!: () => void;
+  patchGate = new Promise<void>(resolve => {
+    releaseToggle = resolve;
+  });
+  renderInstances();
+
+  const toggleBtn = (await screen.findByTitle('Disable')) as HTMLButtonElement;
+  const regenBtn = screen.getByTitle('Regenerate secret') as HTMLButtonElement;
+  const editBtn = screen.getByTitle('Edit') as HTMLButtonElement;
+  const deleteBtn = screen.getByTitle('Delete') as HTMLButtonElement;
+  const createBtn = screen.getByRole('button', { name: 'Create instance' }) as HTMLButtonElement;
+
+  fireEvent.click(toggleBtn);
+
+  await waitFor(() => {
+    assert.equal(toggleBtn.disabled, true);
+    assert.equal(regenBtn.disabled, true);
+    assert.equal(editBtn.disabled, true);
+    assert.equal(deleteBtn.disabled, true);
+    assert.equal(createBtn.disabled, true);
+  });
+
+  // Clicking Edit while toggle is pending must not open a concurrent dialog.
+  fireEvent.click(editBtn);
+  assert.equal(screen.queryByRole('dialog'), null);
+
+  releaseToggle();
+  await waitFor(() => {
+    assert.equal(toggleBtn.disabled, false);
+    assert.equal(regenBtn.disabled, false);
+    assert.equal(editBtn.disabled, false);
+    assert.equal(deleteBtn.disabled, false);
+    assert.equal(createBtn.disabled, false);
+  });
+});
+
+test('row toggle disables the power button while pending and blocks duplicate rapid clicks', async () => {
+  const { screen, fireEvent, waitFor } = rtl;
+  let releaseToggle!: () => void;
+  patchGate = new Promise<void>(resolve => {
+    releaseToggle = resolve;
+  });
+  renderInstances();
+
+  const toggleBtn = (await screen.findByTitle('Disable')) as HTMLButtonElement;
+  assert.equal(toggleBtn.disabled, false);
+
+  // Rapid double-click before React re-renders must issue only one PATCH.
+  rtl.act(() => {
+    fireEvent.click(toggleBtn);
+    fireEvent.click(toggleBtn);
+  });
+  await waitFor(() => assert.equal(toggleBtn.disabled, true));
+  fireEvent.click(toggleBtn);
+
+  const patchCalls = calls.filter(c => c.method === 'PATCH' && c.path === `${BASE}/acct1`);
+  assert.equal(patchCalls.length, 1, 'duplicate toggle clicks while pending must be ignored');
+
+  releaseToggle();
+  await waitFor(() => assert.equal(toggleBtn.disabled, false));
+});
+
+test('rapid double-click on Regenerate Secret fires only one API call and disables row actions while pending', async () => {
+  const { screen, fireEvent, within, waitFor } = rtl;
+  let releaseMint!: () => void;
+  mintGate = new Promise<void>(resolve => {
+    releaseMint = resolve;
+  });
+  const deltas: number[] = [];
+  renderInstances(delta => deltas.push(delta));
+
+  fireEvent.click(await screen.findByTitle('Regenerate secret'));
+  const dialog = await screen.findByRole('dialog', { name: 'Regenerate secret' });
+  const confirmBtn = within(dialog).getByRole('button', { name: 'Regenerate' }) as HTMLButtonElement;
+
+  rtl.act(() => {
+    fireEvent.click(confirmBtn);
+    fireEvent.click(confirmBtn);
+  });
+
+  await waitFor(() => assert.equal(confirmBtn.disabled, true));
+  assert.equal((screen.getByTitle('Disable') as HTMLButtonElement).disabled, true);
+  assert.equal((screen.getByTitle('Edit') as HTMLButtonElement).disabled, true);
+  assert.equal((screen.getByTitle('Delete') as HTMLButtonElement).disabled, true);
+
+  const regenCalls = calls.filter(c => c.method === 'POST' && c.path === `${BASE}/acct1/regenerate-secret`);
+  assert.equal(regenCalls.length, 1, 'rapid double-click on Regenerate Secret must fire only one request');
+  assert.deepEqual(deltas, [1]);
+
+  releaseMint();
+  await screen.findByText('regenerated-secret-89ab');
+  assert.deepEqual(deltas, [1, -1]);
+});
+
+test('rapid double-click on Create fires only one API call and balances onBusyDelta on unmount', async () => {
+  const { screen, fireEvent, within, waitFor } = rtl;
+  let releaseMint!: () => void;
+  mintGate = new Promise<void>(resolve => {
+    releaseMint = resolve;
+  });
+  const deltas: number[] = [];
+  const view = renderInstances(delta => deltas.push(delta));
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Create instance' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Create instance' });
+  fireEvent.change(within(dialog).getByLabelText('Instance ID'), { target: { value: 'acct2' } });
+  const createBtn = within(dialog).getByRole('button', { name: 'Create' }) as HTMLButtonElement;
+
+  rtl.act(() => {
+    fireEvent.click(createBtn);
+    fireEvent.click(createBtn);
+  });
+
+  await waitFor(() => assert.equal(createBtn.disabled, true));
+  const createCalls = calls.filter(c => c.method === 'POST' && c.path === BASE);
+  assert.equal(createCalls.length, 1, 'rapid double-click on Create must fire only one request');
+  assert.deepEqual(deltas, [1]);
+
+  // Unmounting mid-flight must balance the busy delta immediately and not double-decrement when settled later.
+  view.unmount();
+  assert.deepEqual(deltas, [1, -1]);
+
+  releaseMint();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(deltas, [1, -1]);
+});
+
+test('the one-time minted secret modal ignores Escape and backdrop clicks and closes only via its explicit Close button', async () => {
+  const { screen, fireEvent, within } = rtl;
+  renderInstances();
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Create instance' }));
+  fireEvent.change(screen.getByLabelText('Instance ID'), { target: { value: 'acct2' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+
+  const dialog = await screen.findByRole('dialog', { name: 'Instance created' });
+  within(dialog).getByText('plain-signing-secret-0123');
+  // Header close button is hidden; only the explicit footer Close button exists.
+  const closeButtons = within(dialog).getAllByRole('button', { name: 'Close' });
+  assert.equal(closeButtons.length, 1);
+
+  fireEvent.keyDown(document, { key: 'Escape' });
+  fireEvent.mouseDown(document.querySelector('.modal-overlay') as HTMLElement);
+  assert.ok(screen.queryByRole('dialog', { name: 'Instance created' }), 'minted secret modal dismissed prematurely');
+
+  fireEvent.click(closeButtons[0]);
+  assert.equal(screen.queryByRole('dialog', { name: 'Instance created' }) === null, true);
 });

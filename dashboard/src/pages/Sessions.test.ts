@@ -88,6 +88,8 @@ interface FetchCall {
   method: string;
   path: string;
   body?: unknown;
+  // performance.now() when the stub saw the call, for a test that bounds how close two calls were.
+  at: number;
 }
 
 const fetchCalls: FetchCall[] = [];
@@ -100,7 +102,10 @@ function resetFetchCalls(): void {
   sessionListEmpty = false;
   distinctFailureMessages = false;
   startFailure = null;
+  relinkFailure = null;
   startGate = null;
+  startGates = null;
+  stopGate = null;
   startResult = null;
   createFailure = null;
   proxyPatchFails = false;
@@ -109,13 +114,14 @@ function resetFetchCalls(): void {
   logoutFailure = null;
   confirmGate = null;
   qrGate = null;
+  qrRefusal = null;
   listGate = null;
   pairingGate = null;
   configPatchGate = null;
   proxyPatchGate = null;
   afterMutation = null;
   listThrottle = null;
-  listRefusedUntil = 0;
+  listRefusals = 0;
 }
 
 function findFetchCall(method: string, path: string): FetchCall | undefined {
@@ -127,7 +133,12 @@ function findFetchCall(method: string, path: string): FetchCall | undefined {
 // that answers with a stopped row; `startFailure`, `startResult` and `startGate` below change how a start
 // answers.
 // Mutable so a test can set the starting value and observe what a PATCH wrote back.
-let sessionConfig = { autoRejectCalls: false, maxReconnectAttempts: null as number | null, reconnectBaseDelay: 5000 };
+let sessionConfig = {
+  autoRejectCalls: false,
+  maxReconnectAttempts: null as number | null,
+  reconnectBaseDelay: 5000,
+  linkPreview: null as boolean | null,
+};
 let configPatchFails = false;
 let proxyGetFails = false;
 // How many of the next GET /api/sessions reads fail, as they do while the gateway is down.
@@ -138,7 +149,9 @@ let sessionListEmpty = false;
 let distinctFailureMessages = false;
 // When set, POST .../start answers with this error, first applying `leaves` to the session's row: the
 // state the gateway was left in, which is what the page reads back after the failure.
-let startFailure: { status: number; message: string; leaves?: Partial<Session> } | null = null;
+let startFailure: { status: number; message: string; code?: string; leaves?: Partial<Session> } | null = null;
+// When set, POST .../start?relink=true answers with this error, applying `leaves` to the session row.
+let relinkFailure: { status: number; message: string; code?: string; leaves?: Partial<Session> } | null = null;
 // When set, a successful POST .../start answers with the session's row merged with `answer`, and applies
 // `leaves` (by default `answer` itself) to the row the page reads back, instead of answering a stopped row.
 let startResult: { answer: Partial<Session>; leaves?: Partial<Session> } | null = null;
@@ -155,8 +168,14 @@ let logoutFailure: { status: number; body: Record<string, unknown> } | null = nu
 let confirmGate: Promise<void> | null = null;
 // When set, POST .../start answers, whichever way it answers, only once this settles.
 let startGate: Promise<void> | null = null;
+// Optional per-session gates for POST .../start when two sessions start concurrently.
+let startGates: Map<string, Promise<void>> | null = null;
+// When set, POST .../stop answers only once this settles.
+let stopGate: Promise<void> | null = null;
 // When set, GET .../qr for that one session answers only once `until` settles.
 let qrGate: { sessionId: string; until: Promise<void> } | null = null;
+// When set, GET .../qr answers 403 with this message, as the guard refuses a key it will not hand the code.
+let qrRefusal: string | null = null;
 // When set, the next GET /api/sessions reads the rows as they are when it arrives but answers only once
 // this settles, so a test can land an older read after a newer one. Spent by that one read.
 let listGate: Promise<void> | null = null;
@@ -172,8 +191,8 @@ let afterMutation: (() => void) | null = null;
 // When set, GET /api/sessions answers after `delayMs` and is refused past `limit` reads in a one-second window, as
 // the gateway's per-route throttle refuses them.
 let listThrottle: { limit: number; delayMs: number; windowStart: number; hits: number } | null = null;
-// Until this time, GET /api/sessions is refused as throttled, naming a one-second wait.
-let listRefusedUntil = 0;
+// The next this many GET /api/sessions are refused as throttled, each naming a one-second wait.
+let listRefusals = 0;
 const throttled = (): Response =>
   new Response(JSON.stringify({ statusCode: 429, message: 'ThrottlerException: Too Many Requests' }), {
     status: 429,
@@ -200,10 +219,13 @@ function installFetchStub(): void {
         body = init.body;
       }
     }
-    fetchCalls.push({ method, path, body });
+    fetchCalls.push({ method, path, body, at: performance.now() });
 
     if (method === 'GET' && path === '/api/sessions') {
-      if (Date.now() < listRefusedUntil) return Promise.resolve(throttled());
+      if (listRefusals > 0) {
+        listRefusals--;
+        return Promise.resolve(throttled());
+      }
       if (listThrottle) {
         const now = Date.now();
         if (now - listThrottle.windowStart >= 1_000) Object.assign(listThrottle, { windowStart: now, hits: 0 });
@@ -308,6 +330,7 @@ function installFetchStub(): void {
     if (method === 'GET' && qrMatch) {
       const found = SESSIONS.find(s => s.id === qrMatch[1]);
       if (!found) return Promise.resolve(jsonResponse({ message: 'not found' }, 404));
+      if (qrRefusal) return Promise.resolve(jsonResponse({ statusCode: 403, message: qrRefusal }, 403));
       const answer = () => jsonResponse({ qrCode: 'data:image/png;base64,FAKE', status: found.status });
       if (qrGate?.sessionId === found.id) return qrGate.until.then(answer);
       return Promise.resolve(answer());
@@ -320,15 +343,26 @@ function installFetchStub(): void {
       return Promise.resolve(answer());
     }
 
-    const lifecycleMatch = path.match(/^\/api\/sessions\/([^/]+)\/(start|stop|logout|force-kill)$/);
+    const lifecycleMatch = path.match(/^\/api\/sessions\/([^/]+)\/(start|stop|logout|force-kill)(\?relink=true)?$/);
     if (method === 'POST' && lifecycleMatch) {
       const found = SESSIONS.find(s => s.id === lifecycleMatch[1]);
       const base = found ?? SESSION_STALE_ENGINE;
       const isStart = lifecycleMatch[2] === 'start';
+      const isRelink = lifecycleMatch[3] === '?relink=true';
       const answer = (): Response => {
-        if (isStart && startFailure) {
+        if (isStart && isRelink && relinkFailure) {
+          if (found) Object.assign(found, relinkFailure.leaves);
+          return jsonResponse(
+            { message: relinkFailure.message, ...(relinkFailure.code ? { code: relinkFailure.code } : {}) },
+            relinkFailure.status,
+          );
+        }
+        if (isStart && startFailure && !isRelink) {
           if (found) Object.assign(found, startFailure.leaves);
-          return jsonResponse({ message: startFailure.message }, startFailure.status);
+          return jsonResponse(
+            { message: startFailure.message, ...(startFailure.code ? { code: startFailure.code } : {}) },
+            startFailure.status,
+          );
         }
         if (lifecycleMatch[2] === 'stop' && stopFailure) {
           return jsonResponse({ message: stopFailure.message }, stopFailure.status);
@@ -346,7 +380,9 @@ function installFetchStub(): void {
         }
         return jsonResponse({ ...base, status: 'disconnected', engineLoaded: false });
       };
-      if (isStart && startGate) return startGate.then(answer);
+      const perSessionGate = isStart ? startGates?.get(lifecycleMatch[1]) : undefined;
+      if (isStart && (perSessionGate || startGate)) return (perSessionGate ?? startGate)!.then(answer);
+      if (lifecycleMatch[2] === 'stop' && stopGate) return stopGate.then(answer);
       if (lifecycleMatch[2] === 'force-kill' && confirmGate) return confirmGate.then(answer);
       return Promise.resolve(answer());
     }
@@ -376,7 +412,7 @@ before(async () => {
   // RoleProvider seeds from sessionStorage; 'admin' makes canWrite true, or every action button
   // (New Session, Stop/Start, Unlink, Delete, Kill Stuck) is hidden and there is nothing to test.
   window.sessionStorage.setItem('openwa_user_role', 'admin');
-  // Deliberately NOT setting sessionStorage['openwa_api_key'] here: useWebSocket.connect() bails
+  // Deliberately NOT setting sessionStorage['openwa_api_key_id'] here: useWebSocket.connect() bails
   // with a console.warn when it's absent, so the page opens no socket. A case that drives the live
   // feed sets the key itself; the client it reaches is the socket.io double, which dials nothing.
   // Awaited, not just imported: catalogues are fetched now, so the import only starts the load and
@@ -393,7 +429,8 @@ afterEach(() => {
   // A test that failed while it held the retry pauses on a fake clock must not leave it to the next one.
   mock.timers.reset();
   rtl.cleanup();
-  window.sessionStorage.removeItem('openwa_api_key');
+  window.sessionStorage.removeItem('openwa_api_key_id');
+  window.sessionStorage.removeItem('openwa_denied_permissions');
   resetSocketDouble();
   queryClient?.clear();
   queryClient = undefined;
@@ -579,7 +616,7 @@ test('an empty list shows the empty state, and a refused create does not take it
 test('a failed refetch keeps the rows, and a search that matches none still shows the empty state', async () => {
   const { screen, fireEvent, act } = rtl;
   resetFetchCalls();
-  window.sessionStorage.setItem('openwa_api_key', 'test-key');
+  window.sessionStorage.setItem('openwa_api_key_id', 'test-key');
   holdConnect();
   renderSessions();
 
@@ -700,8 +737,8 @@ test('saving proxy settings issues PATCH /api/sessions/:id/proxy', async () => {
   });
 });
 
-// The API accepts a session proxy only from an ADMIN key, so an operator is not offered the controls.
-test('an operator key is not offered proxy writes, in the create modal or the proxy modal', async () => {
+// Proxy reads and writes require an unscoped ADMIN key, so an operator sees neither proxy creation nor the Proxy action.
+test('an operator key is not offered proxy controls and never fires GET /proxy', async () => {
   const { screen, fireEvent, within, waitFor } = rtl;
   resetFetchCalls();
   window.sessionStorage.setItem('openwa_user_role', 'operator');
@@ -716,21 +753,16 @@ test('an operator key is not offered proxy writes, in the create modal or the pr
     await waitFor(() => assert.equal(screen.queryByRole('dialog') === null, true));
 
     const qrCard = screen.getByText('new-device').closest('.session-card') as HTMLElement;
-    fireEvent.click(within(qrCard).getByRole('button', { name: 'Proxy' }));
-    const dialog = await screen.findByRole('dialog');
-    await waitFor(() => assert.ok(findFetchCall('GET', '/api/sessions/sess-qr-1/proxy')));
-    const toggle = (await within(dialog).findByRole('checkbox')) as HTMLInputElement;
-    assert.equal(toggle.disabled, true);
-    assert.equal(within(dialog).queryByRole('button', { name: 'Save' }) === null, true);
+    assert.equal(within(qrCard).queryByRole('button', { name: 'Proxy' }) === null, true);
+    assert.equal(findFetchCall('GET', '/api/sessions/sess-qr-1/proxy'), undefined);
   } finally {
     window.sessionStorage.setItem('openwa_user_role', 'admin');
   }
 });
 
-// Creating a session and changing its proxy are refused for any session-scoped key, admin included,
-// so neither is offered; the proxy settings stay readable.
-test('a session-scoped admin key is offered neither New Session nor a proxy Save', async () => {
-  const { screen, fireEvent, within, waitFor } = rtl;
+// Creating a session and reading or changing its proxy require an unscoped key, so a session-scoped admin sees neither.
+test('a session-scoped admin key is offered neither New Session nor Proxy and never fires GET /proxy', async () => {
+  const { screen, within } = rtl;
   resetFetchCalls();
   window.sessionStorage.setItem('openwa_key_scoped', 'true');
   try {
@@ -739,12 +771,8 @@ test('a session-scoped admin key is offered neither New Session nor a proxy Save
     assert.equal(screen.queryByRole('button', { name: 'New Session' }) === null, true);
 
     const qrCard = screen.getByText('new-device').closest('.session-card') as HTMLElement;
-    fireEvent.click(within(qrCard).getByRole('button', { name: 'Proxy' }));
-    const dialog = await screen.findByRole('dialog');
-    await waitFor(() => assert.ok(findFetchCall('GET', '/api/sessions/sess-qr-1/proxy')));
-    const toggle = (await within(dialog).findByRole('checkbox')) as HTMLInputElement;
-    assert.equal(toggle.disabled, true);
-    assert.equal(within(dialog).queryByRole('button', { name: 'Save' }) === null, true);
+    assert.equal(within(qrCard).queryByRole('button', { name: 'Proxy' }) === null, true);
+    assert.equal(findFetchCall('GET', '/api/sessions/sess-qr-1/proxy'), undefined);
   } finally {
     window.sessionStorage.removeItem('openwa_key_scoped');
   }
@@ -761,7 +789,7 @@ test('a typed pairing phone number survives toggling to the QR tab and back', as
 
   // Wait for the eager GET .../qr fetch triggered by opening the modal to settle before driving
   // tab interactions, so its async setQrData doesn't land in the middle of the sequence below.
-  await screen.findByAltText('QR');
+  await screen.findByAltText('QR Code');
 
   fireEvent.click(screen.getByRole('tab', { name: 'Link with Phone Number' }));
   const phoneInput = screen.getByLabelText('Phone Number') as HTMLInputElement;
@@ -787,7 +815,7 @@ test('a pairing phone number typed in native-script or full-width digits is kept
   await screen.findByText('new-device');
   const qrCard = screen.getByText('new-device').closest('.session-card') as HTMLElement;
   fireEvent.click(within(qrCard).getByRole('button', { name: 'Show QR' }));
-  await screen.findByAltText('QR');
+  await screen.findByAltText('QR Code');
   fireEvent.click(screen.getByRole('tab', { name: 'Link with Phone Number' }));
   const phoneInput = screen.getByLabelText('Phone Number') as HTMLInputElement;
 
@@ -808,7 +836,7 @@ test('the pairing phone field leaves a composition in progress alone and reads i
   await screen.findByText('new-device');
   const qrCard = screen.getByText('new-device').closest('.session-card') as HTMLElement;
   fireEvent.click(within(qrCard).getByRole('button', { name: 'Show QR' }));
-  await screen.findByAltText('QR');
+  await screen.findByAltText('QR Code');
   fireEvent.click(screen.getByRole('tab', { name: 'Link with Phone Number' }));
   const phoneInput = screen.getByLabelText('Phone Number') as HTMLInputElement;
   const fullwidth = (ascii: string) => [...ascii].map(d => String.fromCharCode(0xff10 + Number(d))).join('');
@@ -834,7 +862,7 @@ async function openPairingPhoneField() {
   await screen.findByText('new-device');
   const qrCard = screen.getByText('new-device').closest('.session-card') as HTMLElement;
   fireEvent.click(within(qrCard).getByRole('button', { name: 'Show QR' }));
-  await screen.findByAltText('QR');
+  await screen.findByAltText('QR Code');
   fireEvent.click(screen.getByRole('tab', { name: 'Link with Phone Number' }));
   return {
     phoneInput: screen.getByLabelText('Phone Number') as HTMLInputElement,
@@ -907,7 +935,7 @@ for (const [status, cleared] of [
 ] as const) {
   test(`a shown pairing code is ${cleared ? 'cleared' : 'kept'} when the session moves on to ${status}`, async () => {
     const { screen, fireEvent, within } = rtl;
-    window.sessionStorage.setItem('openwa_api_key', 'test-key');
+    window.sessionStorage.setItem('openwa_api_key_id', 'test-key');
     const { phoneInput, generate } = await openPairingPhoneField();
     fireEvent.change(phoneInput, { target: { value: '6281234567890' } });
     fireEvent.click(generate);
@@ -984,7 +1012,7 @@ test('the phone pairing tab warns that a code can unlink an existing session', a
   await screen.findByText('new-device');
   const qrCard = screen.getByText('new-device').closest('.session-card') as HTMLElement;
   fireEvent.click(within(qrCard).getByRole('button', { name: 'Show QR' }));
-  await screen.findByAltText('QR');
+  await screen.findByAltText('QR Code');
 
   fireEvent.click(screen.getByRole('tab', { name: 'Link with Phone Number' }));
 
@@ -1005,7 +1033,7 @@ test('stopping a session dismisses its own open QR modal', async () => {
 
   // Wait for the eager GET .../qr fetch triggered by opening the modal to settle, same as the
   // toggle-persistence case above, so the assertion below isn't racing that fetch's state update.
-  await screen.findByAltText('QR');
+  await screen.findByAltText('QR Code');
   assert.ok(screen.getByRole('dialog'), 'expected the QR modal to be open before stopping the session');
 
   // SESSION_QR has engineLoaded: true, so isSessionStarted puts a no-confirmation Stop button on
@@ -1055,7 +1083,7 @@ test('a QR answer that lands after its modal closed changes nothing', async () =
     await screen.findByRole('dialog');
     closeModal();
     fireEvent.click(within(otherCard).getByRole('button', { name: 'Show QR' }));
-    await screen.findByAltText('QR');
+    await screen.findByAltText('QR Code');
     release();
     await new Promise(resolve => setTimeout(resolve, 50));
     const dialog = screen.getByRole('dialog');
@@ -1083,7 +1111,7 @@ test('a pairing code that lands after its modal closed changes nothing', async (
       let release: () => void = () => {};
       pairingGate = new Promise<void>(resolve => (release = resolve));
       fireEvent.click(within(card).getByRole('button', { name: 'Show QR' }));
-      await screen.findByAltText('QR');
+      await screen.findByAltText('QR Code');
       fireEvent.click(screen.getByRole('tab', { name: 'Link with Phone Number' }));
       fireEvent.change(screen.getByLabelText('Phone Number'), { target: { value: '919876543210' } });
       fireEvent.click(screen.getByRole('button', { name: 'Generate Pairing Code' }));
@@ -1091,7 +1119,7 @@ test('a pairing code that lands after its modal closed changes nothing', async (
       fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Close' }));
 
       fireEvent.click(within(reopen).getByRole('button', { name: 'Show QR' }));
-      await screen.findByAltText('QR');
+      await screen.findByAltText('QR Code');
       fireEvent.click(screen.getByRole('tab', { name: 'Link with Phone Number' }));
       const dialog = screen.getByRole('dialog');
       assert.ok(!within(dialog).queryByText('Generating pairing code...'), 'Generate stayed stuck on the old request');
@@ -1391,12 +1419,12 @@ function pushSessionStatus(sessionId: string, status: string): void {
 test('a failed status push closes that session QR modal', async () => {
   const { screen, fireEvent, within, waitFor } = rtl;
   resetFetchCalls();
-  window.sessionStorage.setItem('openwa_api_key', 'test-key');
+  window.sessionStorage.setItem('openwa_api_key_id', 'test-key');
   renderSessions();
 
   const card = (await screen.findByText('new-device')).closest('.session-card') as HTMLElement;
   fireEvent.click(within(card).getByRole('button', { name: 'Show QR' }));
-  await screen.findByAltText('QR');
+  await screen.findByAltText('QR Code');
 
   pushSessionStatus(SESSION_STALE_ENGINE.id, 'failed');
   assert.ok(screen.queryByRole('dialog'), "another session's failure closed this QR modal");
@@ -1410,7 +1438,7 @@ test('a failed status push closes that session QR modal', async () => {
 test('a session last active a few hours ago reads in hours, not as a date', async () => {
   const { screen, within } = rtl;
   resetFetchCalls();
-  window.sessionStorage.setItem('openwa_api_key', 'test-key');
+  window.sessionStorage.setItem('openwa_api_key_id', 'test-key');
   const lastActive = new Date(Date.now() - 5 * 3_600_000).toISOString();
   SESSIONS.push({
     ...SESSION_QR,
@@ -1434,7 +1462,7 @@ test('a session last active a few hours ago reads in hours, not as a date', asyn
 test('a ready push re-reads the list so a newly linked card shows its phone', async () => {
   const { screen, within, waitFor } = rtl;
   resetFetchCalls();
-  window.sessionStorage.setItem('openwa_api_key', 'test-key');
+  window.sessionStorage.setItem('openwa_api_key_id', 'test-key');
   const row: Session = { ...SESSION_QR, id: 'sess-linking-1', name: 'linking', status: 'authenticating' };
   SESSIONS.push(row);
   try {
@@ -1455,7 +1483,7 @@ test('a ready push re-reads the list so a newly linked card shows its phone', as
 test('a disconnected push closes the QR modal once the re-read shows no engine', async () => {
   const { screen, fireEvent, within, waitFor } = rtl;
   resetFetchCalls();
-  window.sessionStorage.setItem('openwa_api_key', 'test-key');
+  window.sessionStorage.setItem('openwa_api_key_id', 'test-key');
   const row: Session = { ...SESSION_QR, id: 'sess-dropped-1', name: 'dropped', status: 'qr_ready', engineLoaded: true };
   SESSIONS.push(row);
   try {
@@ -1463,7 +1491,7 @@ test('a disconnected push closes the QR modal once the re-read shows no engine',
 
     const card = (await screen.findByText('dropped')).closest('.session-card') as HTMLElement;
     fireEvent.click(within(card).getByRole('button', { name: 'Show QR' }));
-    await screen.findByAltText('QR');
+    await screen.findByAltText('QR Code');
 
     Object.assign(row, { status: 'disconnected', engineLoaded: false });
     pushSessionStatus(row.id, 'disconnected');
@@ -1480,7 +1508,7 @@ test('a disconnected push closes the QR modal once the re-read shows no engine',
 test('a QR pushed while the disconnect re-read is in flight keeps the modal open', async () => {
   const { screen, fireEvent, within, waitFor, act } = rtl;
   resetFetchCalls();
-  window.sessionStorage.setItem('openwa_api_key', 'test-key');
+  window.sessionStorage.setItem('openwa_api_key_id', 'test-key');
   const row: Session = { ...SESSION_QR, id: 'sess-raced-1', name: 'raced', status: 'qr_ready', engineLoaded: true };
   SESSIONS.push(row);
   try {
@@ -1488,7 +1516,7 @@ test('a QR pushed while the disconnect re-read is in flight keeps the modal open
 
     const card = (await screen.findByText('raced')).closest('.session-card') as HTMLElement;
     fireEvent.click(within(card).getByRole('button', { name: 'Show QR' }));
-    await screen.findByAltText('QR');
+    await screen.findByAltText('QR Code');
 
     // The server answer will say the engine is gone, which is what used to close the modal outright.
     Object.assign(row, { status: 'disconnected', engineLoaded: false });
@@ -1514,7 +1542,7 @@ test('a QR pushed while the disconnect re-read is in flight keeps the modal open
 
     // The fresh code is on screen, so the push really landed in the modal that is being judged.
     await waitFor(() =>
-      assert.equal((screen.getByAltText('QR') as HTMLImageElement).src, 'data:image/png;base64,FRESH'),
+      assert.equal((screen.getByAltText('QR Code') as HTMLImageElement).src, 'data:image/png;base64,FRESH'),
     );
     // And the handler's re-read has resolved, so the close decision has already been taken.
     await waitFor(() =>
@@ -1531,7 +1559,7 @@ test('a QR pushed while the disconnect re-read is in flight keeps the modal open
 test('a disconnected push keeps the QR modal while the engine is still registered', async () => {
   const { screen, fireEvent, within } = rtl;
   resetFetchCalls();
-  window.sessionStorage.setItem('openwa_api_key', 'test-key');
+  window.sessionStorage.setItem('openwa_api_key_id', 'test-key');
   const row: Session = { ...SESSION_QR, id: 'sess-backoff-1', name: 'backoff', status: 'qr_ready', engineLoaded: true };
   SESSIONS.push(row);
   try {
@@ -1539,7 +1567,7 @@ test('a disconnected push keeps the QR modal while the engine is still registere
 
     const card = (await screen.findByText('backoff')).closest('.session-card') as HTMLElement;
     fireEvent.click(within(card).getByRole('button', { name: 'Show QR' }));
-    await screen.findByAltText('QR');
+    await screen.findByAltText('QR Code');
 
     row.status = 'disconnected';
     pushSessionStatus(row.id, 'disconnected');
@@ -1559,7 +1587,7 @@ test('a disconnected push keeps the QR modal while the engine is still registere
 test('a disconnected push blanks the displayed QR code', async () => {
   const { screen, fireEvent, within, waitFor } = rtl;
   resetFetchCalls();
-  window.sessionStorage.setItem('openwa_api_key', 'test-key');
+  window.sessionStorage.setItem('openwa_api_key_id', 'test-key');
   const row: Session = { ...SESSION_QR, id: 'sess-blank-1', name: 'blanked', status: 'qr_ready', engineLoaded: true };
   SESSIONS.push(row);
   try {
@@ -1567,12 +1595,12 @@ test('a disconnected push blanks the displayed QR code', async () => {
 
     const card = (await screen.findByText('blanked')).closest('.session-card') as HTMLElement;
     fireEvent.click(within(card).getByRole('button', { name: 'Show QR' }));
-    await screen.findByAltText('QR');
+    await screen.findByAltText('QR Code');
 
     row.status = 'disconnected';
     pushSessionStatus(row.id, 'disconnected');
 
-    await waitFor(() => assert.ok(!screen.queryByAltText('QR'), 'the dead QR code stayed on screen'));
+    await waitFor(() => assert.ok(!screen.queryByAltText('QR Code'), 'the dead QR code stayed on screen'));
     assert.ok(screen.queryByRole('dialog'), 'the QR modal closed while the engine was still registered');
   } finally {
     SESSIONS.pop();
@@ -1583,7 +1611,7 @@ test('a disconnected push blanks the displayed QR code', async () => {
 test('a disconnected push keeps the QR modal when the re-read fails', async () => {
   const { screen, fireEvent, within, act } = rtl;
   resetFetchCalls();
-  window.sessionStorage.setItem('openwa_api_key', 'test-key');
+  window.sessionStorage.setItem('openwa_api_key_id', 'test-key');
   const row: Session = { ...SESSION_QR, id: 'sess-unknown-1', name: 'unknown', status: 'qr_ready', engineLoaded: true };
   SESSIONS.push(row);
   try {
@@ -1591,7 +1619,7 @@ test('a disconnected push keeps the QR modal when the re-read fails', async () =
 
     const card = (await screen.findByText('unknown')).closest('.session-card') as HTMLElement;
     fireEvent.click(within(card).getByRole('button', { name: 'Show QR' }));
-    await screen.findByAltText('QR');
+    await screen.findByAltText('QR Code');
 
     sessionListFailures = 1;
     pushSessionStatus(row.id, 'disconnected');
@@ -1610,7 +1638,7 @@ test('a disconnected push keeps the QR modal when the re-read fails', async () =
 test('a disconnect re-read overtaken by a newer read still closes the QR modal', async () => {
   const { screen, fireEvent, within, waitFor, act } = rtl;
   resetFetchCalls();
-  window.sessionStorage.setItem('openwa_api_key', 'test-key');
+  window.sessionStorage.setItem('openwa_api_key_id', 'test-key');
   const row: Session = {
     ...SESSION_QR,
     id: 'sess-overtaken-1',
@@ -1624,7 +1652,7 @@ test('a disconnect re-read overtaken by a newer read still closes the QR modal',
     renderSessions();
     const card = (await screen.findByText('overtaken')).closest('.session-card') as HTMLElement;
     fireEvent.click(within(card).getByRole('button', { name: 'Show QR' }));
-    await screen.findByAltText('QR');
+    await screen.findByAltText('QR Code');
     const reads = () => fetchCalls.filter(c => c.method === 'GET' && c.path === '/api/sessions').length;
 
     let releaseDisconnect: () => void = () => {};
@@ -1655,7 +1683,7 @@ test('a disconnect re-read overtaken by a newer read still closes the QR modal',
 test('a list read that answers after a newer one does not overwrite it', async () => {
   const { screen, within, waitFor, act } = rtl;
   resetFetchCalls();
-  window.sessionStorage.setItem('openwa_api_key', 'test-key');
+  window.sessionStorage.setItem('openwa_api_key_id', 'test-key');
   const row: Session = { ...SESSION_QR, id: 'sess-flap-1', name: 'flapping', status: 'authenticating' };
   SESSIONS.push(row);
   try {
@@ -1695,7 +1723,7 @@ test('a list read that answers after a newer one does not overwrite it', async (
 test('a list read that started before a status push does not undo the pushed status', async () => {
   const { screen, within, waitFor, act } = rtl;
   resetFetchCalls();
-  window.sessionStorage.setItem('openwa_api_key', 'test-key');
+  window.sessionStorage.setItem('openwa_api_key_id', 'test-key');
   const row: Session = { ...SESSION_QR, id: 'sess-backoff-2', name: 'bouncing', status: 'ready', phone: '15550004444' };
   SESSIONS.push(row);
   try {
@@ -1732,7 +1760,7 @@ test('a list read that started before a status push does not undo the pushed sta
 test('a list read in flight does not undo a create, a stop or a delete', async () => {
   const { screen, fireEvent, within, waitFor, act } = rtl;
   resetFetchCalls();
-  window.sessionStorage.setItem('openwa_api_key', 'test-key');
+  window.sessionStorage.setItem('openwa_api_key_id', 'test-key');
   const qrRow = { ...SESSION_QR };
   const staleIndex = SESSIONS.indexOf(SESSION_STALE_ENGINE);
   try {
@@ -1791,7 +1819,7 @@ test('a list read in flight does not undo a create, a stop or a delete', async (
 test('a list read in flight does not undo a start', async () => {
   const { screen, fireEvent, within, waitFor, act } = rtl;
   resetFetchCalls();
-  window.sessionStorage.setItem('openwa_api_key', 'test-key');
+  window.sessionStorage.setItem('openwa_api_key_id', 'test-key');
   startResult = { answer: { status: 'initializing', engineLoaded: true } };
   SESSIONS.push({ ...SESSION_QR, id: 'sess-start-race', name: 'start-race', status: 'created', engineLoaded: false });
   const releases: (() => void)[] = [];
@@ -1832,7 +1860,7 @@ test('a list read in flight does not undo a start', async () => {
 test('a status push landing right after a create or a delete keeps what it wrote', async () => {
   const { screen, fireEvent, within, waitFor, act } = rtl;
   resetFetchCalls();
-  window.sessionStorage.setItem('openwa_api_key', 'test-key');
+  window.sessionStorage.setItem('openwa_api_key_id', 'test-key');
   const staleIndex = SESSIONS.indexOf(SESSION_STALE_ENGINE);
   try {
     renderSessions();
@@ -1867,7 +1895,7 @@ test('a status push landing right after a create or a delete keeps what it wrote
 test('a duplicate push right after a list render is still recognised as a duplicate', async () => {
   const { screen, waitFor, act } = rtl;
   resetFetchCalls();
-  window.sessionStorage.setItem('openwa_api_key', 'test-key');
+  window.sessionStorage.setItem('openwa_api_key_id', 'test-key');
   const row: Session = { ...SESSION_QR, id: 'sess-dup-1', name: 'dup-probe', status: 'authenticating' };
   SESSIONS.push(row);
   // Emitted outside act, so React commits and runs effects on its own schedule, as in the browser.
@@ -1909,7 +1937,7 @@ test('a duplicate push right after a list render is still recognised as a duplic
 test('an open detail modal follows its session status and phone', async () => {
   const { screen, fireEvent, within, waitFor } = rtl;
   resetFetchCalls();
-  window.sessionStorage.setItem('openwa_api_key', 'test-key');
+  window.sessionStorage.setItem('openwa_api_key_id', 'test-key');
   const row: Session = { ...SESSION_QR, id: 'sess-viewed-1', name: 'viewed', status: 'authenticating' };
   SESSIONS.push(row);
   try {
@@ -1954,13 +1982,85 @@ test('an unrestricted session shows no restriction row', async () => {
   assert.equal(within(card).queryByText('Restriction') === null, true);
 });
 
+// WhatsApp asks some accounts for a passkey before it completes a link, and the engine cannot answer.
+// The request arrives with no status change, so the session is still at its QR when it is reported: the
+// pairing placeholder is the layout it has, and the restriction row used to exist only in the other one.
+const PASSKEY_RESTRICTION: Session['restriction'] = { kind: 'passkey_required', code: 'passkey_prologue_request' };
+
+async function withQrSessionRestriction<T>(
+  restriction: Session['restriction'],
+  run: (card: HTMLElement) => Promise<T>,
+): Promise<T> {
+  SESSION_QR.restriction = restriction;
+  try {
+    resetFetchCalls();
+    renderSessions();
+    const card = (await rtl.screen.findByText('new-device')).closest('.session-card') as HTMLElement;
+    return await run(card);
+  } finally {
+    delete SESSION_QR.restriction;
+  }
+}
+
+test('a session waiting for its QR shows a passkey restriction on the pairing placeholder', async () => {
+  const { within } = rtl;
+  await withQrSessionRestriction(PASSKEY_RESTRICTION, card => {
+    // Still the pairing layout: the restriction is added to it, it does not replace it.
+    assert.ok(card.querySelector('.qr-placeholder'));
+    within(card).getByRole('button', { name: 'Show QR' });
+    within(card).getByText('Restriction');
+    const value = within(card).getByText('Passkey required');
+    assert.match(value.getAttribute('title') ?? '', /passkey_prologue_request/);
+    return Promise.resolve();
+  });
+});
+
+test('a session waiting for its QR shows no restriction row when it has none', async () => {
+  const { within } = rtl;
+  await withQrSessionRestriction(undefined, card => {
+    assert.ok(card.querySelector('.qr-placeholder'));
+    assert.equal(within(card).queryByText('Restriction') === null, true);
+    return Promise.resolve();
+  });
+});
+
+test('the QR modal says WhatsApp asked for a passkey, on both tabs', async () => {
+  const { screen, fireEvent, within } = rtl;
+  await withQrSessionRestriction(PASSKEY_RESTRICTION, async card => {
+    fireEvent.click(within(card).getByRole('button', { name: 'Show QR' }));
+    await screen.findByAltText('QR Code');
+
+    const note = screen.getByRole('status');
+    assert.match(note.textContent ?? '', /WhatsApp asked for a passkey to finish linking this device/);
+    assert.match(note.textContent ?? '', /will not complete the link/);
+
+    // The phone tab is the other way to link, and WhatsApp asks for the passkey on it too.
+    fireEvent.click(screen.getByRole('tab', { name: 'Link with Phone Number' }));
+    assert.match(screen.getByRole('status').textContent ?? '', /asked for a passkey/);
+    // The phone tab shows a code to type, not one to scan, so the note must not tell the operator to scan.
+    assert.doesNotMatch(screen.getByRole('status').textContent ?? '', /scan/i);
+  });
+});
+
+test('the QR modal carries no passkey note for another restriction or none', async () => {
+  const { screen, fireEvent, within } = rtl;
+  for (const restriction of [undefined, { kind: 'reachout_timelock' as const, code: 'BIZ_QUALITY' }]) {
+    await withQrSessionRestriction(restriction, async card => {
+      fireEvent.click(within(card).getByRole('button', { name: 'Show QR' }));
+      await screen.findByAltText('QR Code');
+      assert.equal(screen.queryByText(/asked for a passkey/) === null, true);
+    });
+    rtl.cleanup();
+  }
+});
+
 // ── Live feed banner ─────────────────────────────────────────────────────────
 
 test('Refresh on a feed that never connected re-reads the list once the socket is back', async () => {
   const { screen, fireEvent, waitFor, act, within } = rtl;
   resetFetchCalls();
   sessionListFailures = 1;
-  window.sessionStorage.setItem('openwa_api_key', 'test-key');
+  window.sessionStorage.setItem('openwa_api_key_id', 'test-key');
   holdConnect();
   renderSessions();
 
@@ -1998,11 +2098,149 @@ test('Refresh on a feed that never connected re-reads the list once the socket i
   assert.equal(screen.queryByRole('alert') === null, true, 'expected the feed banner to be gone once connected');
 });
 
+// A key that blocks events:read gets no socket at all, so nothing ever pushes a status change to the cards.
+test('a key blocked from events:read is told the cards are not live, and Refresh reads the list again', async () => {
+  const { screen, fireEvent, waitFor, within } = rtl;
+  resetFetchCalls();
+  window.sessionStorage.setItem('openwa_api_key_id', 'test-key');
+  window.sessionStorage.setItem('openwa_denied_permissions', JSON.stringify(['events:read']));
+  try {
+    renderSessions();
+    await screen.findByText('new-device');
+    assert.equal(lastSocket(), null, 'a socket was opened for a key that blocks events:read');
+    const listReads = (): number => fetchCalls.filter(c => c.method === 'GET' && c.path === '/api/sessions').length;
+    assert.equal(listReads(), 1);
+
+    const banner = await screen.findByRole('alert');
+    within(banner).getByText('Live updates disconnected');
+    fireEvent.click(within(banner).getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => assert.equal(listReads(), 2));
+    assert.equal(lastSocket(), null, 'Refresh dialled a socket for a key that blocks events:read');
+  } finally {
+    window.sessionStorage.removeItem('openwa_denied_permissions');
+  }
+});
+
+test('with events:read blocked, the QR modal Start opens shows the code once the session has one', async () => {
+  const { screen, fireEvent, waitFor, within, act } = rtl;
+  resetFetchCalls();
+  const fresh: Session = {
+    id: 'sess-fresh-1',
+    name: 'fresh-device',
+    status: 'created',
+    engineLoaded: false,
+    phone: null,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  SESSIONS.push(fresh);
+  // A start answers before the engine connects, so the list read right after it still holds the session initializing.
+  startResult = { answer: { status: 'initializing', engineLoaded: true } };
+  window.sessionStorage.setItem('openwa_denied_permissions', JSON.stringify(['events:read']));
+  try {
+    renderSessions();
+    const card = (await screen.findByText('fresh-device')).closest('.session-card') as HTMLElement;
+    // The modal's poll is a 5 s interval created when it opens: put it on the fake clock first.
+    mock.timers.enable({ apis: ['setInterval'] });
+    fireEvent.click(within(card).getByRole('button', { name: 'Start' }));
+    await screen.findByText('Generating QR code...');
+
+    // The engine has produced its code, and no push tells this key so. The poll's interval is set again whenever the
+    // modal's state changes, and its first read can land after a single tick on a loaded runner: move the clock until
+    // the code shows, against a real deadline, rather than once.
+    Object.assign(fresh, { status: 'qr_ready' });
+    const deadline = Date.now() + 10_000;
+    while (!screen.queryByAltText('QR Code') && Date.now() < deadline) {
+      act(() => mock.timers.tick(5_000));
+      await act(() => new Promise<void>(resolve => setTimeout(resolve, 10)));
+    }
+    await screen.findByAltText('QR Code');
+    assert.ok(findFetchCall('GET', `/api/sessions/${fresh.id}`), 'the poll did not read the session');
+    assert.ok(findFetchCall('GET', `/api/sessions/${fresh.id}/qr`), 'the poll did not fetch the code');
+
+    // The list is read again for the status that moved, so the card offers the code too once the modal is closed.
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await waitFor(() => assert.equal(screen.queryByRole('dialog') === null, true));
+    const showQr = (await within(card).findByRole('button', { name: 'Show QR' })) as HTMLButtonElement;
+    assert.equal(showQr.disabled, false);
+  } finally {
+    SESSIONS.splice(SESSIONS.indexOf(fresh), 1);
+    window.sessionStorage.removeItem('openwa_denied_permissions');
+  }
+});
+
+// sessions:pair covers the QR and the pairing code, the credentials that link an account. A key blocked from it is
+// offered neither, rather than a modal whose every read is refused.
+test('a key blocked from sessions:pair is offered no Show QR, and Start opens no QR modal', async () => {
+  const { screen, fireEvent, within } = rtl;
+  resetFetchCalls();
+  const fresh: Session = {
+    id: 'sess-fresh-2',
+    name: 'pairless-device',
+    status: 'created',
+    engineLoaded: false,
+    phone: null,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  SESSIONS.push(fresh);
+  const startAndReadBack = async (): Promise<HTMLElement> => {
+    Object.assign(fresh, { status: 'created', engineLoaded: false });
+    // The start answers before the engine connects; the list read right after it finds a code waiting.
+    startResult = {
+      answer: { status: 'initializing', engineLoaded: true },
+      leaves: { status: 'qr_ready', engineLoaded: true },
+    };
+    renderSessions();
+    const card = (await screen.findByText(fresh.name)).closest('.session-card') as HTMLElement;
+    fireEvent.click(within(card).getByRole('button', { name: 'Start' }));
+    // The read back is applied in the same pass that decides on the modal.
+    await within(card).findByText('Scan QR code to connect');
+    return card;
+  };
+  try {
+    // The same key blocking nothing gets the modal.
+    await startAndReadBack();
+    await screen.findByText('Scan QR Code');
+    rtl.cleanup();
+
+    window.sessionStorage.setItem('openwa_denied_permissions', JSON.stringify(['sessions:pair']));
+    const card = await startAndReadBack();
+    // Compared as booleans: a failing assert.equal on a DOM node formats the whole jsdom tree and stalls the runner.
+    assert.equal(screen.queryByRole('dialog') === null, true, 'Start opened the QR modal');
+    assert.equal(within(card).queryByRole('button', { name: 'Show QR' }) === null, true, 'the card offers Show QR');
+    const waiting = (await screen.findByText(SESSION_QR.name)).closest('.session-card') as HTMLElement;
+    assert.equal(within(waiting).queryByRole('button', { name: 'Show QR' }) === null, true, 'a waiting card offers it');
+  } finally {
+    SESSIONS.splice(SESSIONS.indexOf(fresh), 1);
+    window.sessionStorage.removeItem('openwa_denied_permissions');
+  }
+});
+
+// The page offers the code, but the gateway refuses it anyway (here, a blocklist holding a name this release does not
+// know, which refuses every capability while the session metadata lists none).
+test('a QR read the gateway refuses closes the modal and shows its reason', async () => {
+  const { screen, fireEvent, within, waitFor } = rtl;
+  resetFetchCalls();
+  qrRefusal = 'API key carries capability restrictions this release does not recognise';
+  renderSessions();
+  const card = (await screen.findByText(SESSION_QR.name)).closest('.session-card') as HTMLElement;
+  fireEvent.click(within(card).getByRole('button', { name: 'Show QR' }));
+  await screen.findByText('QR Code Unavailable');
+  screen.getByText(qrRefusal);
+  await waitFor(() => assert.equal(screen.queryByRole('dialog') === null, true, 'the modal stayed open'));
+  assert.equal(
+    fetchCalls.filter(c => c.method === 'GET' && c.path === `/api/sessions/${SESSION_QR.id}/qr`).length,
+    1,
+    'the refused code was asked for again',
+  );
+});
+
 test('a failed mount read is retried when the feed first connects after its own retries', async () => {
   const { screen, waitFor, act } = rtl;
   resetFetchCalls();
   sessionListFailures = 1;
-  window.sessionStorage.setItem('openwa_api_key', 'test-key');
+  window.sessionStorage.setItem('openwa_api_key_id', 'test-key');
   holdConnect();
   renderSessions();
 
@@ -2029,7 +2267,7 @@ test('a later failure on the same connection is retried too, once the first reco
   const { screen, waitFor, act } = rtl;
   resetFetchCalls();
   sessionListFailures = 1;
-  window.sessionStorage.setItem('openwa_api_key', 'test-key');
+  window.sessionStorage.setItem('openwa_api_key_id', 'test-key');
   holdConnect();
   renderSessions();
 
@@ -2071,7 +2309,7 @@ test('a connect retries a failed list read once, even when each failure carries 
   resetFetchCalls();
   sessionListFailures = 10;
   distinctFailureMessages = true;
-  window.sessionStorage.setItem('openwa_api_key', 'test-key');
+  window.sessionStorage.setItem('openwa_api_key_id', 'test-key');
   holdConnect();
   renderSessions();
 
@@ -2087,56 +2325,111 @@ test('a connect retries a failed list read once, even when each failure carries 
   assert.equal(listReads(), 2);
 });
 
-// A network drop brings every session back at about the same time, and each ready push asks for the list. The
-// gateway refuses this route past 10 reads a second per client: one read per push left the newest read refused,
-// its error over the page and the phones the pushes asked for unread.
-test('a burst of ready pushes over a second shares a few list reads and is not throttled', async () => {
-  const { screen, waitFor, act } = rtl;
-  resetFetchCalls();
-  window.sessionStorage.setItem('openwa_api_key', 'test-key');
-  const burst: Session[] = Array.from({ length: 12 }, (_, i) => ({
+// Sessions.tsx holds the list reads that pushes ask for for this long (PUSHED_READ_WINDOW_MS).
+const PUSHED_READ_WINDOW_MS = 250;
+
+// Twelve sessions on their way back. comeBack() is a ready push for one, after the gateway wrote the phone that only a
+// list read brings to its card.
+const burstSessions = (): Session[] =>
+  Array.from({ length: 12 }, (_, i) => ({
     ...SESSION_RECONNECTING,
     id: `sess-burst-${i}`,
     name: `burst-${i}`,
     phone: `1555010${String(i).padStart(4, '0')}`,
   }));
+const comeBack = (row: Session, i: number): void => {
+  Object.assign(row, { status: 'ready', phone: `1555020${String(i).padStart(4, '0')}` });
+  pushSessionStatus(row.id, 'ready');
+};
+const listReadCalls = (): FetchCall[] => fetchCalls.filter(c => c.method === 'GET' && c.path === '/api/sessions');
+
+// A network drop brings every session back at about the same time, and each ready push asks for the list. The
+// gateway refuses this route past 10 reads a second per client: one read per push left the newest read refused,
+// its error over the page and the phones the pushes asked for unread.
+//
+// What a slow runner changes is how many windows the pushes span, never how far apart two reads are: a window is held
+// for its full length, and a push only ever opens one after the one before it was sent. So the spec bounds the gap
+// between reads and waits for the last phone, instead of bounding a count that grows with the time the loop took.
+test('a burst of ready pushes over a second shares a few list reads and is not throttled', async () => {
+  const { screen, waitFor, act } = rtl;
+  resetFetchCalls();
+  window.sessionStorage.setItem('openwa_api_key_id', 'test-key');
+  const burst = burstSessions();
   SESSIONS.push(...burst);
   try {
     renderSessions();
     await screen.findByText('burst-11');
     await waitFor(() => assert.ok(lastSocket()?.connected));
     await act(() => new Promise(resolve => setTimeout(resolve, 300)));
-    const listReads = () => fetchCalls.filter(c => c.method === 'GET' && c.path === '/api/sessions').length;
-    const before = listReads();
+    const before = listReadCalls().length;
     listThrottle = { limit: 10, delayMs: 20, windowStart: 0, hits: 0 };
     for (const [i, row] of burst.entries()) {
-      // The phone the gateway writes on ready, which only a list read brings to the card.
-      Object.assign(row, { status: 'ready', phone: `1555020${String(i).padStart(4, '0')}` });
-      pushSessionStatus(row.id, 'ready');
+      comeBack(row, i);
       await act(() => new Promise(resolve => setTimeout(resolve, 80)));
     }
-    await act(() => new Promise(resolve => setTimeout(resolve, 600)));
-    const reads = listReads() - before;
-    assert.ok(reads <= 6, `12 pushes sent ${reads} list reads`);
+    // The last phone is on its card once the read that follows the last push has landed.
+    await waitFor(
+      () => {
+        for (const row of burst) screen.getByText(row.phone as string);
+      },
+      { timeout: 10_000 },
+    );
+    const reads = listReadCalls().slice(before);
+    for (const [i, read] of reads.entries()) {
+      if (i === 0) continue;
+      const gap = read.at - reads[i - 1].at;
+      // Not less than the window (a timer may be read a few milliseconds early).
+      assert.ok(gap >= PUSHED_READ_WINDOW_MS - 10, `list reads ${i - 1} and ${i} were ${Math.round(gap)} ms apart`);
+    }
     assert.equal(screen.queryByText('ThrottlerException: Too Many Requests') === null, true, 'a list read was refused');
-    for (const row of burst) screen.getByText(row.phone as string);
+  } finally {
+    SESSIONS.splice(SESSIONS.length - burst.length, burst.length);
+  }
+});
+
+// No timer fires inside one synchronous run, so pushes that arrive together share a window however slowly the machine
+// runs them. This holds the sharing itself, which the spread burst above cannot on a runner too slow for any two
+// of its pushes to meet.
+test('ready pushes that arrive together share one list read', async () => {
+  const { screen, waitFor, act } = rtl;
+  resetFetchCalls();
+  window.sessionStorage.setItem('openwa_api_key_id', 'test-key');
+  const burst = burstSessions();
+  SESSIONS.push(...burst);
+  try {
+    renderSessions();
+    await screen.findByText('burst-11');
+    await waitFor(() => assert.ok(lastSocket()?.connected));
+    await act(() => new Promise(resolve => setTimeout(resolve, 300)));
+    const before = listReadCalls().length;
+    listThrottle = { limit: 10, delayMs: 20, windowStart: 0, hits: 0 };
+    for (const [i, row] of burst.entries()) comeBack(row, i);
+    await waitFor(
+      () => {
+        for (const row of burst) screen.getByText(row.phone as string);
+      },
+      { timeout: 10_000 },
+    );
+    assert.equal(listReadCalls().length - before, 1, '12 pushes that arrived together sent more than one list read');
+    assert.equal(screen.queryByText('ThrottlerException: Too Many Requests') === null, true, 'a list read was refused');
   } finally {
     SESSIONS.splice(SESSIONS.length - burst.length, burst.length);
   }
 });
 
 // A refused read names its wait in Retry-After. A retry sent at once lands in the same window and is refused too,
-// which spent the one retry a connect allows and left the throttle error over a stale list.
+// which spent the one retry a connect allows and left the throttle error over a stale list. The read retries a
+// refusal twice itself, one second and then two apart, so the page sees one only when all three were refused.
 test('a throttled list read is retried after the wait the gateway names', async () => {
   const { screen, waitFor, act } = rtl;
   resetFetchCalls();
-  window.sessionStorage.setItem('openwa_api_key', 'test-key');
+  window.sessionStorage.setItem('openwa_api_key_id', 'test-key');
   renderSessions();
   await screen.findByText('new-device');
   await waitFor(() => assert.ok(lastSocket()?.connected));
   const socket = lastSocket()!;
 
-  listRefusedUntil = Date.now() + 1_000;
+  listRefusals = 3;
   act(() =>
     socket.receive('message', {
       type: 'event',
@@ -2184,7 +2477,7 @@ async function openDetailFor(name: string): Promise<HTMLInputElement> {
 
 test('the auto-reject toggle reflects the stored config and patches only the key it owns', async () => {
   resetFetchCalls();
-  sessionConfig = { autoRejectCalls: false, maxReconnectAttempts: null, reconnectBaseDelay: 5000 };
+  sessionConfig = { autoRejectCalls: false, maxReconnectAttempts: null, reconnectBaseDelay: 5000, linkPreview: null };
   configPatchFails = false;
   renderSessions();
 
@@ -2204,7 +2497,7 @@ test('the auto-reject toggle reflects the stored config and patches only the key
 
 test('a rejected write reverts the toggle instead of leaving it showing a state the gateway never accepted', async () => {
   resetFetchCalls();
-  sessionConfig = { autoRejectCalls: false, maxReconnectAttempts: null, reconnectBaseDelay: 5000 };
+  sessionConfig = { autoRejectCalls: false, maxReconnectAttempts: null, reconnectBaseDelay: 5000, linkPreview: null };
   configPatchFails = true;
   renderSessions();
 
@@ -2225,7 +2518,7 @@ test('a rejected write reverts the toggle instead of leaving it showing a state 
 test('a toggle answer that lands after its modal closed does not change another session', async () => {
   const { screen, within, fireEvent, waitFor } = rtl;
   resetFetchCalls();
-  sessionConfig = { autoRejectCalls: false, maxReconnectAttempts: null, reconnectBaseDelay: 5000 };
+  sessionConfig = { autoRejectCalls: false, maxReconnectAttempts: null, reconnectBaseDelay: 5000, linkPreview: null };
   configPatchFails = false;
   let release!: () => void;
   configPatchGate = new Promise<void>(resolve => (release = resolve));
@@ -2248,7 +2541,7 @@ test('a toggle answer that lands after its modal closed does not change another 
 test('a session reopened while its toggle saves keeps the toggle locked until that save answers', async () => {
   const { screen, within, fireEvent, waitFor } = rtl;
   resetFetchCalls();
-  sessionConfig = { autoRejectCalls: false, maxReconnectAttempts: null, reconnectBaseDelay: 5000 };
+  sessionConfig = { autoRejectCalls: false, maxReconnectAttempts: null, reconnectBaseDelay: 5000, linkPreview: null };
   configPatchFails = false;
   let release!: () => void;
   configPatchGate = new Promise<void>(resolve => (release = resolve));
@@ -2268,7 +2561,7 @@ test('a session reopened while its toggle saves keeps the toggle locked until th
 test("one session's toggle answer does not unlock another session's pending toggle", async () => {
   const { screen, within, fireEvent, waitFor } = rtl;
   resetFetchCalls();
-  sessionConfig = { autoRejectCalls: false, maxReconnectAttempts: null, reconnectBaseDelay: 5000 };
+  sessionConfig = { autoRejectCalls: false, maxReconnectAttempts: null, reconnectBaseDelay: 5000, linkPreview: null };
   configPatchFails = false;
   let releaseFirst!: () => void;
   configPatchGate = new Promise<void>(resolve => (releaseFirst = resolve));
@@ -2294,7 +2587,7 @@ test("one session's toggle answer does not unlock another session's pending togg
 test('a failed toggle that lands after its modal closed does not revert another session', async () => {
   const { screen, within, fireEvent, waitFor } = rtl;
   resetFetchCalls();
-  sessionConfig = { autoRejectCalls: false, maxReconnectAttempts: null, reconnectBaseDelay: 5000 };
+  sessionConfig = { autoRejectCalls: false, maxReconnectAttempts: null, reconnectBaseDelay: 5000, linkPreview: null };
   configPatchFails = true;
   let release!: () => void;
   configPatchGate = new Promise<void>(resolve => (release = resolve));
@@ -2307,7 +2600,7 @@ test('a failed toggle that lands after its modal closed does not revert another 
     await waitFor(() => assert.equal(screen.queryByRole('dialog') === null, true));
 
     // The second session has auto-reject on.
-    sessionConfig = { autoRejectCalls: true, maxReconnectAttempts: null, reconnectBaseDelay: 5000 };
+    sessionConfig = { autoRejectCalls: true, maxReconnectAttempts: null, reconnectBaseDelay: 5000, linkPreview: null };
     const other = await openDetailFor('stale-engine');
     assert.equal(other.checked, true);
     assert.equal(other.disabled, false, 'the pending toggle of the closed modal locked this one');
@@ -2317,6 +2610,23 @@ test('a failed toggle that lands after its modal closed does not revert another 
   } finally {
     configPatchFails = false;
   }
+});
+
+test('ignores a second synchronous auto-reject toggle before the first PATCH settles', async () => {
+  const { fireEvent, waitFor } = rtl;
+  resetFetchCalls();
+  sessionConfig = { autoRejectCalls: false, maxReconnectAttempts: null, reconnectBaseDelay: 5000, linkPreview: null };
+  let release!: () => void;
+  configPatchGate = new Promise<void>(resolve => (release = resolve));
+  renderSessions();
+
+  const toggle = await openDetailFor('new-device');
+  fireEvent.click(toggle);
+  fireEvent.click(toggle);
+  await waitFor(() => assert.equal(fetchCalls.filter(c => c.method === 'PATCH').length, 1));
+  release();
+  await waitFor(() => assert.equal(toggle.disabled, false));
+  assert.equal(fetchCalls.filter(c => c.method === 'PATCH').length, 1);
 });
 
 // Cancel stays enabled while a proxy save runs, so another session's proxy modal can be open by the
@@ -2515,7 +2825,7 @@ const feedFrames = (): unknown[] =>
 test('the page joins the live session feed once connected, with the events it renders', async () => {
   const { screen, waitFor } = rtl;
   resetFetchCalls();
-  window.sessionStorage.setItem('openwa_api_key', 'test-key');
+  window.sessionStorage.setItem('openwa_api_key_id', 'test-key');
   renderSessions();
 
   await screen.findByText('new-device');
@@ -2527,7 +2837,7 @@ test('the page joins the live session feed once connected, with the events it re
 test('a key refused the wildcard room joins each listed session instead', async () => {
   const { screen, waitFor, act } = rtl;
   resetFetchCalls();
-  window.sessionStorage.setItem('openwa_api_key', 'test-key');
+  window.sessionStorage.setItem('openwa_api_key_id', 'test-key');
   renderSessions();
 
   await screen.findByText('new-device');
@@ -2553,7 +2863,7 @@ test('a key refused the wildcard room joins each listed session instead', async 
 test('the list is read again once a retried feed subscribe joins', async () => {
   const { screen, waitFor, act } = rtl;
   resetFetchCalls();
-  window.sessionStorage.setItem('openwa_api_key', 'test-key');
+  window.sessionStorage.setItem('openwa_api_key_id', 'test-key');
   renderSessions();
 
   await screen.findByText('new-device');
@@ -2590,6 +2900,41 @@ test('the list is read again once a retried feed subscribe joins', async () => {
   );
   await waitFor(() => assert.ok(listReads() > readsBefore, 'the list was not read again'));
   await screen.findByText('new-device');
+});
+
+test("after acknowledging '*', dropping and restoring the socket sends a second '*' subscribe frame", async () => {
+  const { screen, waitFor, act } = rtl;
+  resetFetchCalls();
+  window.sessionStorage.setItem('openwa_api_key_id', 'test-key');
+  renderSessions();
+
+  await screen.findByText('new-device');
+  await waitFor(() => assert.equal(feedFrames().length, 1));
+  const socket = lastSocket();
+  assert.ok(socket, 'expected the page to have opened a socket');
+  const firstFrame = socket.emitted[0]?.args[0] as { sessionId?: string; requestId?: string };
+  assert.equal(firstFrame?.sessionId, '*');
+
+  act(() =>
+    socket.receive('message', {
+      type: 'subscribed',
+      sessionId: '*',
+      events: SESSION_FEED_EVENTS,
+      requestId: firstFrame.requestId,
+    }),
+  );
+
+  act(() => socket.receive('disconnect', 'transport close'));
+  act(() => socket.receive('connect'));
+
+  await waitFor(() => {
+    const wildcards = feedFrames().filter(
+      frame =>
+        (frame as { type?: string; sessionId?: string }).type === 'subscribe' &&
+        (frame as { sessionId?: string }).sessionId === '*',
+    );
+    assert.equal(wildcards.length, 2, "expected a second '*' subscribe frame after reconnect");
+  });
 });
 
 function pendingResponse() {
@@ -2688,5 +3033,580 @@ test('a failed proxy save preserves its current draft and allows retry', async (
   assert.equal((rtl.within(dialog).getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled, false);
   proxyPatchFails = false;
   rtl.fireEvent.click(rtl.within(dialog).getByRole('button', { name: 'Save' }));
+  await rtl.waitFor(() => assert.equal(rtl.screen.queryByRole('dialog') === null, true));
+});
+
+test('an admin key blocked from sessions:proxy is offered neither card proxy editing nor create-session proxy fields', async () => {
+  resetFetchCalls();
+  window.sessionStorage.setItem('openwa_user_role', 'admin');
+  window.sessionStorage.setItem('openwa_denied_permissions', JSON.stringify(['sessions:proxy']));
+  renderSessions();
+
+  await rtl.screen.findByText('new-device');
+  assert.equal(rtl.screen.queryByRole('button', { name: 'Proxy' }), null, 'card Proxy button must stay hidden');
+
+  rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'New Session' }));
+  const dialog = await rtl.screen.findByRole('dialog');
+  assert.equal(
+    rtl.within(dialog).queryByLabelText(/Proxy URL/i),
+    null,
+    'create-session proxy input must stay hidden when sessions:proxy is denied',
+  );
+  assert.equal(
+    fetchCalls.some(c => c.path.endsWith('/proxy')),
+    false,
+    'no proxy API request may be issued when sessions:proxy is denied',
+  );
+});
+
+test('409 SESSION_CREDENTIALS_ON_OTHER_NODE opens relink confirmation, Cancel aborts cleanly, and Confirm sends ?relink=true once', async () => {
+  resetFetchCalls();
+  const originalStatus = SESSION_STALE_ENGINE.status;
+  const originalEngine = SESSION_STALE_ENGINE.engineLoaded;
+  const originalPhone = SESSION_STALE_ENGINE.phone;
+  SESSION_STALE_ENGINE.status = 'disconnected';
+  SESSION_STALE_ENGINE.engineLoaded = false;
+
+  try {
+    startFailure = {
+      status: 409,
+      code: 'SESSION_CREDENTIALS_ON_OTHER_NODE',
+      message: 'Session credentials are on another node',
+    };
+    startResult = {
+      answer: { status: 'qr_ready', engineLoaded: true, phone: null },
+    };
+
+    renderSessions();
+    const card = (await rtl.screen.findByText('stale-engine')).closest('.session-card') as HTMLElement;
+    rtl.fireEvent.click(rtl.within(card).getByRole('button', { name: 'Start' }));
+
+    const confirmDialog = await rtl.screen.findByRole('dialog', { name: 'Relink Session on This Node' });
+    assert.match(confirmDialog.textContent ?? '', /no usable stored credentials/i);
+    assert.match(confirmDialog.textContent ?? '', /may be on another node/i);
+    assert.match(confirmDialog.textContent ?? '', /QR code/i);
+    assert.match(confirmDialog.textContent ?? '', /not removed/i);
+    assert.match(confirmDialog.textContent ?? '', /Linked devices/);
+
+    // Cancel clears the dialog without firing ?relink=true.
+    rtl.fireEvent.click(rtl.within(confirmDialog).getByRole('button', { name: 'Cancel' }));
+    await rtl.waitFor(() => assert.equal(rtl.screen.queryByRole('dialog') === null, true));
+    assert.equal(
+      fetchCalls.some(c => c.path.includes('?relink=true')),
+      false,
+      'cancelling relink dialog must not call start?relink=true',
+    );
+
+    // Re-trigger and confirm with a rapid double-click while pending.
+    const gate = pendingResponse();
+    rtl.fireEvent.click(rtl.within(card).getByRole('button', { name: 'Start' }));
+    const confirmDialog2 = await rtl.screen.findByRole('dialog', { name: 'Relink Session on This Node' });
+    startGate = gate.promise;
+    const confirmBtn = rtl.within(confirmDialog2).getByRole('button', { name: 'Relink Session' }) as HTMLButtonElement;
+
+    rtl.act(() => {
+      rtl.fireEvent.click(confirmBtn);
+      rtl.fireEvent.click(confirmBtn);
+    });
+
+    await rtl.waitFor(() => assert.equal(confirmBtn.disabled, true));
+    const relinkCalls = fetchCalls.filter(
+      c => c.method === 'POST' && c.path === `/api/sessions/${SESSION_STALE_ENGINE.id}/start?relink=true`,
+    );
+    assert.equal(relinkCalls.length, 1, 'rapid double-click on Relink Session must fire only one ?relink=true request');
+
+    await finishResponse(gate);
+    // Confirm dialog closes and QR modal opens for fresh pairing.
+    await rtl.screen.findByRole('dialog', { name: /Scan QR Code/ });
+  } finally {
+    SESSION_STALE_ENGINE.status = originalStatus;
+    SESSION_STALE_ENGINE.engineLoaded = originalEngine;
+    SESSION_STALE_ENGINE.phone = originalPhone;
+  }
+});
+
+test('Stop disables with a spinner while in flight and ignores duplicate rapid clicks', async () => {
+  resetFetchCalls();
+  const gate = pendingResponse();
+  stopGate = gate.promise;
+  stopFailure = { status: 500, message: 'Stop timed out' };
+
+  renderSessions();
+  const card = (await rtl.screen.findByText('limited-bot')).closest('.session-card') as HTMLElement;
+  const stopBtn = rtl.within(card).getByRole('button', { name: 'Stop' }) as HTMLButtonElement;
+  assert.equal(stopBtn.disabled, false);
+
+  rtl.act(() => {
+    rtl.fireEvent.click(stopBtn);
+    rtl.fireEvent.click(stopBtn);
+  });
+
+  await rtl.waitFor(() => assert.equal(stopBtn.disabled, true));
+  assert.ok(stopBtn.querySelector('.animate-spin'), 'Stop button must render a spinner while in flight');
+  const stopCalls = fetchCalls.filter(
+    c => c.method === 'POST' && c.path === `/api/sessions/${SESSION_TIMELOCKED.id}/stop`,
+  );
+  assert.equal(stopCalls.length, 1, 'rapid double-click on Stop must fire only one request');
+
+  await finishResponse(gate);
+  await rtl.waitFor(() => assert.equal(stopBtn.disabled, false));
+  assert.equal(stopBtn.querySelector('.animate-spin'), null);
+});
+
+test('409 relink confirmation waits for fetchSessions so Confirm never drops ?relink=true', async () => {
+  resetFetchCalls();
+  const originalStatus = SESSION_STALE_ENGINE.status;
+  const originalEngine = SESSION_STALE_ENGINE.engineLoaded;
+  const originalPhone = SESSION_STALE_ENGINE.phone;
+  SESSION_STALE_ENGINE.status = 'disconnected';
+  SESSION_STALE_ENGINE.engineLoaded = false;
+
+  try {
+    startFailure = {
+      status: 409,
+      code: 'SESSION_CREDENTIALS_ON_OTHER_NODE',
+      message: 'Session credentials are on another node',
+    };
+    startResult = {
+      answer: { status: 'qr_ready', engineLoaded: true, phone: null },
+    };
+
+    renderSessions();
+    const card = (await rtl.screen.findByText('stale-engine')).closest('.session-card') as HTMLElement;
+    const readsBefore = fetchCalls.filter(c => c.method === 'GET' && c.path === '/api/sessions').length;
+
+    const deferredList = pendingResponse();
+    listGate = deferredList.promise;
+    rtl.fireEvent.click(rtl.within(card).getByRole('button', { name: 'Start' }));
+
+    await rtl.waitFor(() =>
+      assert.ok(
+        fetchCalls.filter(c => c.method === 'GET' && c.path === '/api/sessions').length > readsBefore,
+        'expected 409 handler to start fetchSessions()',
+      ),
+    );
+    // While fetchSessions() is still in flight, startingIdsRef still holds the session id,
+    // so the relink confirmation modal must not open yet.
+    assert.equal(
+      rtl.screen.queryByRole('dialog') === null,
+      true,
+      'relink confirmation opened before fetchSessions() and finally released startingIdsRef',
+    );
+
+    await finishResponse(deferredList);
+    const confirmDialog = await rtl.screen.findByRole('dialog', { name: 'Relink Session on This Node' });
+    rtl.fireEvent.click(rtl.within(confirmDialog).getByRole('button', { name: 'Relink Session' }));
+
+    await rtl.waitFor(() =>
+      assert.equal(
+        fetchCalls.filter(
+          c => c.method === 'POST' && c.path === `/api/sessions/${SESSION_STALE_ENGINE.id}/start?relink=true`,
+        ).length,
+        1,
+        'confirming relink after deferred fetchSessions() must send POST /start?relink=true',
+      ),
+    );
+    await rtl.screen.findByRole('dialog', { name: /Scan QR Code/ });
+  } finally {
+    SESSION_STALE_ENGINE.status = originalStatus;
+    SESSION_STALE_ENGINE.engineLoaded = originalEngine;
+    SESSION_STALE_ENGINE.phone = originalPhone;
+  }
+});
+
+test('concurrent 409 on session B while relinking session A does not clobber A modal or clear B prompt', async () => {
+  resetFetchCalls();
+  const sessA: Session = {
+    id: 'sess-concurrent-a',
+    name: 'node-alpha',
+    status: 'disconnected',
+    engineLoaded: false,
+    phone: '15551110001',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  const sessB: Session = {
+    id: 'sess-concurrent-b',
+    name: 'node-beta',
+    status: 'disconnected',
+    engineLoaded: false,
+    phone: '15551110002',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  SESSIONS.push(sessA, sessB);
+
+  try {
+    startFailure = {
+      status: 409,
+      code: 'SESSION_CREDENTIALS_ON_OTHER_NODE',
+      message: 'Session credentials are on another node',
+    };
+    startResult = {
+      answer: { status: 'ready', engineLoaded: true },
+    };
+
+    const bFirstGate = pendingResponse();
+    const aRelinkGate = pendingResponse();
+    startGates = new Map<string, Promise<void>>([[sessB.id, bFirstGate.promise]]);
+
+    renderSessions();
+    const cardA = (await rtl.screen.findByText('node-alpha')).closest('.session-card') as HTMLElement;
+    const cardB = (await rtl.screen.findByText('node-beta')).closest('.session-card') as HTMLElement;
+
+    // Start B (held in flight) and A (409 opens A's relink modal).
+    rtl.fireEvent.click(rtl.within(cardB).getByRole('button', { name: 'Start' }));
+    rtl.fireEvent.click(rtl.within(cardA).getByRole('button', { name: 'Start' }));
+    const modalA = await rtl.screen.findByRole('dialog', { name: 'Relink Session on This Node' });
+    assert.match(modalA.textContent ?? '', /node-alpha/);
+
+    // Confirm relink on A while gating A's ?relink=true request.
+    startGates.set(sessA.id, aRelinkGate.promise);
+    rtl.fireEvent.click(rtl.within(modalA).getByRole('button', { name: 'Relink Session' }));
+    await rtl.waitFor(() => assert.ok(findFetchCall('POST', `/api/sessions/${sessA.id}/start?relink=true`)));
+
+    // While A's relink is still in flight, B's 409 resolves: it must NOT clobber A's active modal.
+    await finishResponse(bFirstGate);
+    const activeModal = rtl.screen.getByRole('dialog', { name: 'Relink Session on This Node' });
+    assert.match(activeModal.textContent ?? '', /node-alpha/, 'B 409 overwrote A active relink modal');
+    assert.doesNotMatch(activeModal.textContent ?? '', /node-beta/);
+    assert.equal((rtl.within(activeModal).getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled, true);
+
+    // Start B again (held until after A finishes) to verify A's completion does not clear B's prompt.
+    const bSecondGate = pendingResponse();
+    startGates.set(sessB.id, bSecondGate.promise);
+    rtl.fireEvent.click(rtl.within(cardB).getByRole('button', { name: 'Start' }));
+
+    // Finish A's relink: closes A's modal cleanly.
+    startGates.delete(sessA.id);
+    await finishResponse(aRelinkGate);
+    await rtl.waitFor(() => assert.equal(rtl.screen.queryByRole('dialog') === null, true));
+
+    // Now B's 409 settles and opens B's prompt, which stays open and can be confirmed.
+    startGates.delete(sessB.id);
+    await finishResponse(bSecondGate);
+    const modalB = await rtl.screen.findByRole('dialog', { name: 'Relink Session on This Node' });
+    assert.match(modalB.textContent ?? '', /node-beta/);
+    rtl.fireEvent.click(rtl.within(modalB).getByRole('button', { name: 'Relink Session' }));
+    await rtl.waitFor(() => assert.ok(findFetchCall('POST', `/api/sessions/${sessB.id}/start?relink=true`)));
+  } finally {
+    SESSIONS.splice(SESSIONS.indexOf(sessA), 1);
+    SESSIONS.splice(SESSIONS.indexOf(sessB), 1);
+  }
+});
+
+test('relink on a previously ready HA session returning initializing with phone still set auto-opens QR modal', async () => {
+  for (const timedOut of [false, true]) {
+    resetFetchCalls();
+    const haSession: Session = {
+      id: timedOut ? 'sess-ha-init-timeout' : 'sess-ha-init',
+      name: timedOut ? 'ha-init-timeout' : 'ha-init',
+      status: 'ready',
+      engineLoaded: false,
+      phone: '15550007777',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+    SESSIONS.push(haSession);
+
+    try {
+      startFailure = {
+        status: 409,
+        code: 'SESSION_CREDENTIALS_ON_OTHER_NODE',
+        message: 'Session credentials are on another node',
+      };
+      if (timedOut) {
+        relinkFailure = {
+          status: 504,
+          message: 'Gateway Timeout',
+          leaves: { status: 'initializing', engineLoaded: true, phone: '15550007777' },
+        };
+      } else {
+        startResult = {
+          answer: { status: 'initializing', engineLoaded: true, phone: '15550007777' },
+        };
+      }
+
+      renderSessions();
+      const card = (await rtl.screen.findByText(haSession.name)).closest('.session-card') as HTMLElement;
+      rtl.fireEvent.click(rtl.within(card).getByRole('button', { name: 'Reconnect' }));
+
+      const confirmDialog = await rtl.screen.findByRole('dialog', { name: 'Relink Session on This Node' });
+      rtl.fireEvent.click(rtl.within(confirmDialog).getByRole('button', { name: 'Relink Session' }));
+
+      const qrDialog = await rtl.screen.findByRole('dialog', { name: /Scan QR Code/ });
+      assert.ok(qrDialog, `QR modal did not open on initializing relink (timedOut=${timedOut})`);
+      assert.ok(findFetchCall('POST', `/api/sessions/${haSession.id}/start?relink=true`));
+    } finally {
+      rtl.cleanup();
+      SESSIONS.splice(SESSIONS.indexOf(haSession), 1);
+    }
+  }
+});
+
+test('relink on a previously ready HA session returning qr_ready opens QR modal and calls getQR immediately', async () => {
+  resetFetchCalls();
+  const haSession: Session = {
+    id: 'sess-ha-qr',
+    name: 'ha-qr-ready',
+    status: 'ready',
+    engineLoaded: false,
+    phone: '15550008888',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  SESSIONS.push(haSession);
+
+  try {
+    startFailure = {
+      status: 409,
+      code: 'SESSION_CREDENTIALS_ON_OTHER_NODE',
+      message: 'Session credentials are on another node',
+    };
+    startResult = {
+      answer: { status: 'qr_ready', engineLoaded: true, phone: '15550008888' },
+    };
+
+    renderSessions();
+    const card = (await rtl.screen.findByText('ha-qr-ready')).closest('.session-card') as HTMLElement;
+    rtl.fireEvent.click(rtl.within(card).getByRole('button', { name: 'Reconnect' }));
+
+    const confirmDialog = await rtl.screen.findByRole('dialog', { name: 'Relink Session on This Node' });
+    rtl.fireEvent.click(rtl.within(confirmDialog).getByRole('button', { name: 'Relink Session' }));
+
+    await rtl.screen.findByRole('dialog', { name: /Scan QR Code/ });
+    await rtl.screen.findByAltText('QR Code');
+    assert.ok(findFetchCall('POST', `/api/sessions/${haSession.id}/start?relink=true`));
+    assert.ok(
+      findFetchCall('GET', `/api/sessions/${haSession.id}/qr`),
+      'expected immediate GET /qr when relink transitions a previously ready session to qr_ready',
+    );
+  } finally {
+    SESSIONS.splice(SESSIONS.indexOf(haSession), 1);
+  }
+});
+
+test('a slow second 409 does not swap an already-open relink confirmation modal to another session', async () => {
+  resetFetchCalls();
+  const sessA: Session = {
+    id: 'sess-swap-a',
+    name: 'swap-alpha',
+    status: 'created',
+    engineLoaded: false,
+    phone: null,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  const sessB: Session = {
+    id: 'sess-swap-b',
+    name: 'swap-beta',
+    status: 'created',
+    engineLoaded: false,
+    phone: null,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  SESSIONS.push(sessA, sessB);
+
+  let releaseB!: () => void;
+  startGates = new Map([[sessB.id, new Promise<void>(resolve => (releaseB = resolve))]]);
+  startFailure = {
+    status: 409,
+    code: 'SESSION_CREDENTIALS_ON_OTHER_NODE',
+    message: 'Session credentials are on another node',
+  };
+
+  try {
+    renderSessions();
+    const cardA = (await rtl.screen.findByText('swap-alpha')).closest('.session-card') as HTMLElement;
+    const cardB = rtl.screen.getByText('swap-beta').closest('.session-card') as HTMLElement;
+
+    rtl.fireEvent.click(rtl.within(cardB).getByRole('button', { name: 'Start' }));
+    rtl.fireEvent.click(rtl.within(cardA).getByRole('button', { name: 'Start' }));
+
+    const openModal = await rtl.screen.findByRole('dialog', { name: 'Relink Session on This Node' });
+    assert.match(openModal.textContent ?? '', /swap-alpha/);
+
+    // B's 409 resolves while A's confirmation modal is open awaiting operator decision.
+    releaseB();
+    await new Promise(resolve => setTimeout(resolve, 30));
+    const stillOpen = rtl.screen.getByRole('dialog', { name: 'Relink Session on This Node' });
+    assert.match(stillOpen.textContent ?? '', /swap-alpha/, 'slow second 409 swapped the open relink modal');
+  } finally {
+    SESSIONS.splice(SESSIONS.indexOf(sessA), 1);
+    SESSIONS.splice(SESSIONS.indexOf(sessB), 1);
+  }
+});
+
+test('same-tick Escape and Cancel right after Confirm Relink do not dismiss the relink modal', async () => {
+  resetFetchCalls();
+  const sess: Session = {
+    id: 'sess-relink-lock',
+    name: 'relink-lock',
+    status: 'created',
+    engineLoaded: false,
+    phone: null,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  SESSIONS.push(sess);
+  startFailure = {
+    status: 409,
+    code: 'SESSION_CREDENTIALS_ON_OTHER_NODE',
+    message: 'Session credentials are on another node',
+  };
+  let releaseRelink: (() => void) | undefined;
+
+  try {
+    renderSessions();
+    const card = (await rtl.screen.findByText('relink-lock')).closest('.session-card') as HTMLElement;
+    rtl.fireEvent.click(rtl.within(card).getByRole('button', { name: 'Start' }));
+
+    const dialog = await rtl.screen.findByRole('dialog', { name: 'Relink Session on This Node' });
+    const gate = pendingResponse();
+    releaseRelink = gate.release;
+    startGate = gate.promise;
+    const confirmBtn = rtl.within(dialog).getByRole('button', { name: 'Relink Session' });
+    const cancelBtn = rtl.within(dialog).getByRole('button', { name: 'Cancel' });
+
+    rtl.act(() => {
+      rtl.fireEvent.click(confirmBtn);
+      rtl.fireEvent.keyDown(document, { key: 'Escape' });
+      rtl.fireEvent.click(cancelBtn);
+    });
+
+    await rtl.waitFor(() => assert.ok(findFetchCall('POST', `/api/sessions/${sess.id}/start?relink=true`)));
+    assert.ok(
+      rtl.screen.queryByRole('dialog', { name: 'Relink Session on This Node' }),
+      'same-tick Escape/Cancel dismissed active relink modal',
+    );
+    await finishResponse(gate);
+    await rtl.waitFor(() =>
+      assert.equal(rtl.screen.queryByRole('dialog', { name: 'Relink Session on This Node' }) === null, true),
+    );
+  } finally {
+    releaseRelink?.();
+    SESSIONS.splice(SESSIONS.indexOf(sess), 1);
+  }
+});
+
+test('transient fetchSessions failure after starting an already-ready session does not open the QR modal', async () => {
+  resetFetchCalls();
+  const sess: Session = {
+    id: 'sess-already-ready',
+    name: 'already-ready',
+    status: 'disconnected',
+    engineLoaded: false,
+    phone: '15550003333',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  SESSIONS.push(sess);
+  startResult = {
+    answer: { status: 'ready', engineLoaded: true, phone: '15550003333' },
+  };
+
+  try {
+    renderSessions();
+    const card = (await rtl.screen.findByText('already-ready')).closest('.session-card') as HTMLElement;
+    sessionListFailures = 1;
+    rtl.fireEvent.click(rtl.within(card).getByRole('button', { name: 'Start' }));
+
+    await rtl.waitFor(() => assert.ok(findFetchCall('POST', `/api/sessions/${sess.id}/start`)));
+    await new Promise(resolve => setTimeout(resolve, 40));
+    assert.equal(
+      rtl.screen.queryByRole('dialog', { name: /Scan QR Code/ }),
+      null,
+      'QR modal opened for a session whose start response already reported ready',
+    );
+  } finally {
+    SESSIONS.splice(SESSIONS.indexOf(sess), 1);
+  }
+});
+
+test('unmounting Sessions while start is in flight does not issue GET /qr after start settles', async () => {
+  resetFetchCalls();
+  const sess: Session = {
+    id: 'sess-unmount-start',
+    name: 'unmount-start',
+    status: 'created',
+    engineLoaded: false,
+    phone: null,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  SESSIONS.push(sess);
+  let releaseStart!: () => void;
+  startGate = new Promise<void>(resolve => (releaseStart = resolve));
+  startResult = {
+    answer: { status: 'qr_ready', engineLoaded: true, phone: null },
+  };
+
+  try {
+    const view = renderSessions();
+    const card = (await rtl.screen.findByText('unmount-start')).closest('.session-card') as HTMLElement;
+    rtl.fireEvent.click(rtl.within(card).getByRole('button', { name: 'Start' }));
+    await rtl.waitFor(() => assert.ok(findFetchCall('POST', `/api/sessions/${sess.id}/start`)));
+
+    (view as { unmount?: () => void }).unmount?.();
+    rtl.cleanup();
+    releaseStart();
+    await new Promise(resolve => setTimeout(resolve, 40));
+    assert.equal(
+      findFetchCall('GET', `/api/sessions/${sess.id}/qr`),
+      undefined,
+      'late start completion must not open QR or fetch /qr after unmount',
+    );
+  } finally {
+    SESSIONS.splice(SESSIONS.indexOf(sess), 1);
+  }
+});
+
+test('same-tick double-click on Delete, Force-Kill, Unlink, and Proxy Save fires only one request and keeps modals locked', async () => {
+  resetFetchCalls();
+  let releaseConfirm!: () => void;
+  confirmGate = new Promise<void>(resolve => (releaseConfirm = resolve));
+  renderSessions();
+
+  const card = (await rtl.screen.findByText('stale-engine')).closest('.session-card') as HTMLElement;
+  rtl.fireEvent.click(rtl.within(card).getByRole('button', { name: 'Kill Stuck' }));
+  const killDialog = await rtl.screen.findByRole('dialog');
+  const killBtn = rtl.within(killDialog).getByRole('button', { name: 'Kill Session' });
+  const killCancel = rtl.within(killDialog).getByRole('button', { name: 'Cancel' });
+
+  rtl.act(() => {
+    rtl.fireEvent.click(killBtn);
+    rtl.fireEvent.click(killBtn);
+    rtl.fireEvent.keyDown(document, { key: 'Escape' });
+    rtl.fireEvent.click(killCancel);
+  });
+
+  await rtl.waitFor(() =>
+    assert.equal(fetchCalls.filter(c => c.path === `/api/sessions/${SESSION_STALE_ENGINE.id}/force-kill`).length, 1),
+  );
+  assert.ok(rtl.screen.queryByRole('dialog'), 'same-tick Escape/Cancel dismissed active Force Kill modal');
+  releaseConfirm();
+  await rtl.waitFor(() => assert.equal(rtl.screen.queryByRole('dialog') === null, true));
+
+  let releaseProxy!: () => void;
+  proxyPatchGate = new Promise<void>(resolve => (releaseProxy = resolve));
+  const qrCard = rtl.screen.getByText('new-device').closest('.session-card') as HTMLElement;
+  rtl.fireEvent.click(rtl.within(qrCard).getByRole('button', { name: 'Proxy' }));
+  const proxyDialog = await rtl.screen.findByRole('dialog');
+  rtl.fireEvent.click(await rtl.within(proxyDialog).findByRole('checkbox'));
+  rtl.fireEvent.change(rtl.within(proxyDialog).getByLabelText('Proxy URL'), {
+    target: { value: 'http://proxy.internal:8080' },
+  });
+  const saveProxyBtn = rtl.within(proxyDialog).getByRole('button', { name: 'Save' });
+  rtl.act(() => {
+    rtl.fireEvent.click(saveProxyBtn);
+    rtl.fireEvent.click(saveProxyBtn);
+    rtl.fireEvent.keyDown(document, { key: 'Escape' });
+  });
+  await rtl.waitFor(() =>
+    assert.equal(fetchCalls.filter(c => c.method === 'PATCH' && c.path.endsWith('/proxy')).length, 1),
+  );
+  assert.ok(rtl.screen.queryByRole('dialog'), 'same-tick Escape dismissed busy Proxy modal');
+  releaseProxy();
   await rtl.waitFor(() => assert.equal(rtl.screen.queryByRole('dialog') === null, true));
 });

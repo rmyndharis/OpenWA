@@ -8,20 +8,48 @@ on:
 
 env:
   NODE_VERSION: '22'
-  DOCKER_PLATFORMS: linux/amd64,linux/arm64
 
 permissions:
   contents: read
 
 # A new push to a pull request cancels that pull request's superseded run. Push runs each get a group
 # of their own (run_id), so pushes to main never queue behind or cancel one another and
-# every commit keeps its tests and its `:<sha>` image; the docker job's last step decides which of
+# every commit keeps its tests and its `:<sha>` image; the publish job's last step decides which of
 # them the branch tag follows.
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
   cancel-in-progress: true
 
 jobs:
+  # Tells the jobs that never read a Markdown file whether a pull request changed anything else, so a
+  # documentation-only change can skip them. `lint`, `audit`, `test` and `test-postgres` never skip: specs
+  # in `test` and `test-postgres` and checks in `lint` read `docs/` and the changelog, and the audit may
+  # not carry a condition. A push to `main` always reads `false`, so the merged result runs every job and
+  # keeps its image. The classifier errs toward running more: an empty or unreadable list, and any path it
+  # does not list, read `false`.
+  changes:
+    name: Changed paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.paths.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
+
+      # The merge commit a pull request run checks out has the base branch as its first parent, so the
+      # diff against it is what the pull request changes now, not what it changed when it was opened.
+      - name: Classify the changed paths
+        id: paths
+        run: |
+          set -euo pipefail
+          docs_only=false
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && git rev-parse --verify --quiet 'HEAD^2' >/dev/null; then
+            docs_only="$(git diff --name-only --no-renames -z HEAD^1 HEAD | ./scripts/ci-docs-only.sh)" || docs_only=false
+          fi
+          echo "docs_only=${docs_only}" >> "$GITHUB_OUTPUT"
+
   lint:
     name: Lint
     runs-on: ubuntu-latest
@@ -30,12 +58,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'npm'
 
       - name: Install dependencies
+        env:
+          OPENWA_SKIP_DASHBOARD_POSTINSTALL: '1'
         run: npm ci
 
       - name: Run ESLint
@@ -92,6 +122,9 @@ jobs:
       - name: Client wire-shape contract check
         run: npm run check:contract-shapes
 
+      - name: Check generated SDK types are up to date
+        run: npm run check:sdk-types
+
   # Deliberately its own job rather than a step inside Lint. `npm audit` reports against the
   # advisory database, not against the diff, so a newly published advisory turns red on unrelated
   # PRs. While it lived as the first step of Lint, that failure aborted the job before ESLint, the
@@ -106,57 +139,53 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: 'npm'
-          # Both trees are installed below, so both lockfiles belong in the cache key.
-          cache-dependency-path: |
-            package-lock.json
-            dashboard/package-lock.json
-
-      - name: Install dependencies
-        run: npm ci
 
       - name: Security audit
         # Same high (not critical) threshold, applied per advisory rather than all-or-nothing: an
         # advisory with no patched version can be excused BY ID in scripts/check-audit.mjs, with its
         # reason recorded, instead of lowering the bar for everything. The script also fails on an
-        # allowlist entry whose advisory has gone, so a carve-out cannot outlive its cause.
+        # allowlist entry whose advisory has gone, so a carve-out cannot outlive its cause. `npm
+        # audit` reads the lockfile alone, so none of the three trees need `npm ci` here.
         run: npm run check:audit
 
       # The dashboard is a SECOND dependency tree, and it is the one that reaches a browser: its
       # runtime deps are bundled into dashboard/dist, which the production image copies and serves.
-      # It went unscanned by every job in both the PR and the tag path — the image scan sees OS
-      # packages and the bundled output, not the npm graph behind it — so a HIGH advisory in a
+      # It went unscanned by every job in both the PR and the tag path (the image scan sees OS
+      # packages and the bundled output, not the npm graph behind it), so a HIGH advisory in a
       # runtime dep could ride a release undetected. Audited here rather than as a step in the
       # `dashboard` job for the same reason this job exists at all: an advisory must not abort that
       # job's lint, typecheck, i18n, build and unit tests before they run.
-      - name: Install dashboard dependencies
-        run: cd dashboard && npm ci
-
       - name: Security audit (dashboard)
-        # A plain `npm audit` has no unavailable handling: when npm's audit endpoint cannot answer,
-        # this step fails even though the root audit above skips, so the job still goes red and the
-        # `build` job that needs it does not run. A re-run clears a transient outage.
-        run: cd dashboard && npm audit --audit-level=high
+        # The same gate and allowlist as the root, read for this tree. It requires the audit: when
+        # npm's audit endpoint cannot answer, this step fails even though the root audit above skips,
+        # so the job still goes red and the `build` job that needs it does not run. A re-run clears a
+        # transient outage.
+        env:
+          CHECK_AUDIT_REQUIRED: '1'
+        run: cd dashboard && node ../scripts/check-audit.mjs
 
       # The JavaScript SDK is the third tree. Its published package has no runtime dependencies, so
-      # what this catches is its build and test toolchain, which otherwise went unscanned. `npm audit`
-      # reads the lockfile alone, so the tree is not installed here.
+      # what this catches is its build and test toolchain, which otherwise went unscanned. `npm audit`,
+      # which the gate runs, reads the lockfile alone, so the tree is not installed here. Required for
+      # the same reason as the dashboard step.
       - name: Security audit (JavaScript SDK)
-        run: cd sdk/javascript && npm audit --audit-level=high
+        env:
+          CHECK_AUDIT_REQUIRED: '1'
+        run: cd sdk/javascript && node ../../scripts/check-audit.mjs
 
   test:
     name: Test
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     # Real Redis for the queue-on and throttler-redis e2e suites (test/queue-on.e2e-spec.ts,
     # test/throttler-redis.e2e-spec.ts); the rest of the e2e family boots QUEUE_ENABLED=false and never
     # connects. Mirrors the test-postgres job's service pattern; the image pin matches docker-compose.yml.
     services:
       redis:
-        image: redis:7-alpine
+        image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
         ports:
           - 6379:6379
         options: >-
@@ -168,23 +197,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'npm'
 
       - name: Install dependencies
+        env:
+          OPENWA_SKIP_DASHBOARD_POSTINSTALL: '1'
         run: npm ci
 
       - name: Run unit tests
         run: npm test -- --coverage
 
       # Repo-file drift gates (docs, manifests, compose, workflows vs the code they describe). They
-      # read files and assert content — no runtime behavior — so they run as their own jest selection
-      # (`test:docs`) instead of padding the unit lane; `testPathIgnorePatterns` in package.json keeps
-      # the default run to behavioral suites only. The two lists must stay in sync.
-      # `--testPathIgnorePatterns` must stay AFTER the positional paths in `test:docs` — jest array
-      # options greedily consume trailing positionals.
+      # read files and assert content (no runtime behavior), so they run as their own jest selection
+      # (`test:docs` via jest.docs.config.cjs) instead of padding the unit lane; jest.config.cjs
+      # derives its testPathIgnorePatterns and coveragePathIgnorePatterns from jest.doc-specs.cjs.
       - name: Run doc-lint tests
         run: npm run test:docs
 
@@ -205,10 +234,10 @@ jobs:
   test-postgres:
     name: Test (PostgreSQL migrations)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     services:
       postgres:
-        image: postgres:16-alpine
+        image: postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
         env:
           POSTGRES_USER: openwa
           POSTGRES_PASSWORD: openwa
@@ -223,23 +252,56 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+      redis:
+        image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'npm'
 
+      - name: Ensure PostgreSQL client tools (pg_dump and psql)
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          if ! command -v pg_dump >/dev/null || ! command -v psql >/dev/null; then
+            sudo apt-get update -o Acquire::Retries=3
+            sudo apt-get install -y -o Acquire::Retries=3 --no-install-recommends postgresql-client
+          fi
+          pg_dump --version
+          psql --version
+
+      # Pre-install uuid-ossp into public so no per-test schema created by TypeORM synchronize can
+      # own or drop the extension while other suites run against the same database.
+      - name: Pre-install uuid-ossp extension in public schema
+        env:
+          PGHOST: localhost
+          PGPORT: '5432'
+          PGUSER: openwa
+          PGPASSWORD: openwa
+          PGDATABASE: openwa
+        run: psql -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION IF NOT EXISTS "uuid-ossp" SCHEMA public;'
+
       - name: Install dependencies
+        env:
+          OPENWA_SKIP_DASHBOARD_POSTINSTALL: '1'
         run: npm ci
 
       - name: Build (compiles the data migrations to dist/)
         run: npm run build
 
       # Applies the full data-migration chain to a real Postgres and asserts every generated-uuid PK
-      # has a DB DEFAULT — the dialect gap SQLite-only tests can't see.
+      # has a DB DEFAULT: the dialect gap SQLite-only tests cannot see.
       - name: Migrate + uuid-default smoke against PostgreSQL
         run: npm run test:pg-smoke
         env:
@@ -250,34 +312,11 @@ jobs:
           DATABASE_PASSWORD: openwa
           DATABASE_NAME: openwa
 
-      # Runtime-proves BuiltInFtsProvider on Postgres (websearch_to_tsquery + ts_headline against the
-      # STORED body_ts tsvector), the boot-migration advisory lock (two concurrent migrators on one
-      # database), that a paged message list has a total order (Postgres sorts a tie group
-      # differently between two statements, so an unstable order drops rows from a page walk), and
-      # that the data entities can build their own schema (raw SQL the ORM passes through verbatim,
-      # such as a partial index predicate, only case-folds on a real server), that the UTC pin
-      # holds across a backup round trip, a retention window and a local-midnight count, that webhook
-      # failure recovery and media metadata updates hold on the real server, that a send
-      # idempotency key is claimed by a unique-violation insert, that a replace-all import runs (its
-      # idempotency-key trim casts a varchar session id against a uuid), and that a schema-scoped backup
-      # of a schema another role owns loads into an empty database. The PostgreSQL-specific suites
-      # self-skip unless DATABASE_TYPE=postgres. Session lifetime, two-node delete, failed takeover start, lid mapping
-      # ownership, chat-media retention marker, message edit re-emission, foreign-chat receipt, API-send
-      # sender, own-sender search, the lid mapping report-source migration, merged-ack status and the
-      # two adapters' lid mapping writes run against SQLite in the default test job and against the
-      # postgres:16 service here. test-lane-partition.spec.ts fails when a spec that switches on
-      # DATABASE_TYPE is missing from the run line below.
-      #
-      # TZ is deliberately NOT UTC: the pin's whole job is to make a `timestamp` column mean the same
-      # instant on a host that runs in another zone, and on a UTC runner every assertion about it
-      # would pass for the wrong reason (the UTC-pin spec fails outright rather than pass vacuously).
+      # Runs every PostgreSQL-only and dialect-switched spec from the shared list in
+      # scripts/run-pg-specs.mjs (verified by test-lane-partition.spec.ts). TZ is deliberately NOT
+      # UTC so the UTC-pin spec validates real timezone override behavior.
       - name: Postgres specs (every PostgreSQL-only and dialect-switched spec)
-        # --runInBand: the specs issue DDL against the one shared service database, and jest's
-        # default file-parallelism races their catalog writes (pg_type duplicate-key). The lock
-        # spec's own two-migrator race is in-file (Promise.all) and unaffected by runInBand. The
-        # synchronize spec additionally CREATEs and DROPs a scratch database of its own, which is
-        # only safe serialized.
-        run: npx jest --runInBand src/database/migrations/__tests__/1782400000000-AddMessagesFts.pg.spec.ts src/modules/search/providers/builtin-fts.provider.contains.pg.spec.ts src/database/migrations/__tests__/pg-boot-migrations.pg.spec.ts src/modules/message/message-list-ordering.pg.spec.ts src/database/migrations/__tests__/pg-entity-synchronize.pg.spec.ts src/database/postgres-utc.pg.spec.ts src/modules/webhook/webhook-recovery.pg.spec.ts src/modules/message/idempotency/send-idempotency.service.pg.spec.ts src/modules/infra/infra-data.import.pg.spec.ts src/modules/infra/infra-data.optional-tables.pg.spec.ts src/modules/message/message-selection-restore.pg.spec.ts src/database/migrations/__tests__/scoped-backup-schema-owner.pg.spec.ts src/modules/session/session-content-lifetime.spec.ts src/modules/session/session-delete-claim.spec.ts src/modules/takeover/session-takeover-failed-adoption.spec.ts src/engine/identity/lid-mapping-store.spec.ts src/modules/chat-media/chat-media-retention-marker.spec.ts src/modules/session/message-edit-persisted.spec.ts src/modules/session/ack-foreign-chat.spec.ts src/modules/message/outgoing-row-sender.spec.ts src/modules/search/search-own-sender.spec.ts src/database/migrations/__tests__/1791400000000-AddLidMappingReportSource.spec.ts src/modules/session/message-projector.merged-ack.spec.ts src/engine/adapters/baileys.adapter.spec.ts src/engine/adapters/whatsapp-web-js.adapter.spec.ts src/engine/adapters/baileys-stored-chat-previews.service.spec.ts src/modules/message/send-pacing-lid-twins.spec.ts
+        run: node scripts/run-pg-specs.mjs
         env:
           TZ: Asia/Jakarta
           DATABASE_TYPE: postgres
@@ -286,16 +325,34 @@ jobs:
           DATABASE_USERNAME: openwa
           DATABASE_PASSWORD: openwa
           DATABASE_NAME: openwa
+          REDIS_HOST: localhost
+          REDIS_PORT: '6379'
+
+      # Spawns two real compiled OpenWA processes sharing PostgreSQL (main + data) and Redis,
+      # verifying boot readiness, cross-replica key revocation (REST 401 + WebSocket eviction),
+      # and bidirectional inter-node request forwarding.
+      - name: Two-node PostgreSQL + Redis HA smoke
+        run: node scripts/ha-ci-smoke.mjs
+        env:
+          DATABASE_HOST: localhost
+          DATABASE_PORT: '5432'
+          DATABASE_USERNAME: openwa
+          DATABASE_PASSWORD: openwa
+          DATABASE_NAME: openwa
+          REDIS_HOST: localhost
+          REDIS_PORT: '6379'
 
   dashboard:
     name: Dashboard
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    needs: [changes]
+    if: needs.changes.outputs.docs_only != 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'npm'
@@ -322,10 +379,11 @@ jobs:
       - name: Build dashboard
         run: cd dashboard && npm run build
 
-      # --test-timeout in test:unit fails a hung test by name; this bounds a hang it cannot see.
-      - name: Run dashboard unit tests
+      # --test-timeout in test:cov fails a hung test by name; this bounds a hang it cannot see.
+      # Runs the full dashboard unit suite once with coverage thresholds enforced.
+      - name: Run dashboard unit tests with coverage
         timeout-minutes: 10
-        run: cd dashboard && npm run test:unit
+        run: cd dashboard && npm run test:cov
 
   # The repo ships several host-level shell smoke scripts (scripts/smoke-test-*.sh, plus
   # scripts/backup.sh / scripts/restore.sh exercised by smoke-test-backup-restore.sh). None of them
@@ -335,6 +393,8 @@ jobs:
     name: Shell scripts
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    needs: [changes]
+    if: needs.changes.outputs.docs_only != 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -372,27 +432,29 @@ jobs:
     name: Helm chart and workflows
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    needs: [changes]
+    if: needs.changes.outputs.docs_only != 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       # For the behaviour check below. No `npm ci`: it imports only node: builtins, so pinning the
       # runtime is the whole dependency — without this the step would silently take whatever Node the
       # runner image happens to ship.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: ${{ env.NODE_VERSION }}
 
       - name: helm lint
-        run: docker run --rm -v "$PWD/charts:/charts:ro" alpine/helm:4.2.3 lint /charts/openwa
+        run: docker run --rm -v "$PWD/charts:/charts:ro" alpine/helm:4.2.3@sha256:b97ba4f9b27fe7af16ee3d37e6815783c9d4a51289b6240a9024ec471611ae9b lint /charts/openwa
 
       # Two value sets: the defaults an operator gets, and every optional resource switched on, so a
       # template that only breaks under a toggle cannot pass unnoticed.
       - name: helm template
         run: |
           mkdir -p rendered
-          docker run --rm -v "$PWD/charts:/charts:ro" alpine/helm:4.2.3 \
+          docker run --rm -v "$PWD/charts:/charts:ro" alpine/helm:4.2.3@sha256:b97ba4f9b27fe7af16ee3d37e6815783c9d4a51289b6240a9024ec471611ae9b \
             template ci /charts/openwa > rendered/default.yaml
-          docker run --rm -v "$PWD/charts:/charts:ro" alpine/helm:4.2.3 \
+          docker run --rm -v "$PWD/charts:/charts:ro" alpine/helm:4.2.3@sha256:b97ba4f9b27fe7af16ee3d37e6815783c9d4a51289b6240a9024ec471611ae9b \
             template ci /charts/openwa \
             --set ingress.enabled=true \
             --set podDisruptionBudget.enabled=true \
@@ -402,7 +464,7 @@ jobs:
       # without it the toggled render exits 1 on a resource whose schema is not in the catalogue.
       - name: Validate rendered manifests
         run: |
-          docker run --rm -v "$PWD/rendered:/w:ro" ghcr.io/yannh/kubeconform:v0.8.0 \
+          docker run --rm -v "$PWD/rendered:/w:ro" ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e \
             -strict -ignore-missing-schemas -summary /w/default.yaml /w/toggled.yaml
 
       # The three steps above all ask whether the chart renders into schema-valid YAML. This one asks
@@ -412,8 +474,13 @@ jobs:
       - name: Check chart behaviour
         run: npm run check:chart
 
+      - name: Validate Docker Compose manifests
+        run: |
+          docker compose -f docker-compose.yml config --quiet
+          docker compose -f docker-compose.dev.yml config --quiet
+
       - name: actionlint
-        run: docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.12 -color
+        run: docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color
 
   build:
     name: Build
@@ -424,12 +491,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'npm'
 
       - name: Install dependencies
+        env:
+          OPENWA_SKIP_DASHBOARD_POSTINSTALL: '1'
         run: npm ci
 
       - name: Build project
@@ -447,26 +516,37 @@ jobs:
           path: dist/
           retention-days: 7
 
+  # Starts with the gates rather than behind them: the image build used to begin only after `build`
+  # passed, which put its ten minutes after the slowest gate. Each architecture builds on a runner of
+  # its own kind, so arm64 is no longer emulated. Nothing here gives the image a name: on pushes each
+  # build pushes an untagged image by digest, and `publish` tags the pair once every gate has passed.
   docker:
     name: Docker Build
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    needs: [build, test-postgres]
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    needs: [changes]
+    if: needs.changes.outputs.docs_only != 'true'
     permissions:
       contents: read
       packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    # One output per architecture: an output a leg leaves empty is not set, so the legs do not
+    # overwrite each other.
+    outputs:
+      digest_amd64: ${{ steps.digest.outputs.amd64 }}
+      digest_arm64: ${{ steps.digest.outputs.arm64 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
       - name: Login to GitHub Container Registry
         if: github.event_name == 'push'
-        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -477,33 +557,71 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
         with:
           images: ghcr.io/${{ github.repository }}
-          # SHA tag only. The branch tag (`:main`) is applied by the last step of this job,
-          # after the non-root smoke passes and only while this commit is still the branch head, so
-          # a slower run for an older commit cannot re-point it. `latest` is deliberately NOT set
-          # here: re-pointing it on every main push would bypass the boot-smoke → promote
-          # discipline in release.yml (a main-push image is build-gated only, never boot-tested).
-          # `latest` moves exclusively through the tested release path.
+          # Only the labels are used here; `publish` applies the tags. The rule stays so that the
+          # version label is the short SHA, as it was when this job tagged the image itself.
           tags: |
             type=sha,prefix=
 
-      - name: Build and optionally push
+      # Derive the lowercase GHCR image name directly from github.repository rather than slicing
+      # metadata-action output, matching release.yml so multi-line tag output can never break it.
+      - name: Name the image
+        id: image
+        env:
+          REPO: ${{ github.repository }}
+        run: echo "name=ghcr.io/${REPO,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Read package version for release metadata check
+        id: pkg
+        run: echo "version=$(jq -er .version package.json)" >> "$GITHUB_OUTPUT"
+
+      # Exercises release.yml's multi-line semver metadata-action tag rules on every PR so
+      # multi-line tag outputs and lowercase image name handling are verified before tag time.
+      - name: Verify release metadata rules
+        id: release_meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
+        with:
+          images: |
+            ghcr.io/${{ github.repository }}
+            docker.io/rmyndharis/openwa
+          flavor: |
+            latest=false
+          tags: |
+            type=semver,pattern={{version}},value=${{ steps.pkg.outputs.version }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ steps.pkg.outputs.version }},enable=${{ !contains(steps.pkg.outputs.version, '-') }}
+            type=raw,value=latest,enable=${{ !contains(steps.pkg.outputs.version, '-') }}
+
+      - name: Verify release image name and multi-line tags
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+          TAGS: ${{ steps.release_meta.outputs.tags }}
+          VERSION: ${{ steps.pkg.outputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "$IMAGE" =~ ^ghcr\.io/[a-z0-9._/-]+$ ]] || { echo "::error::invalid lowercase image name: $IMAGE"; exit 1; }
+          printf '%s\n' "$TAGS" | grep -Fxq "${IMAGE}:${VERSION}" || { echo "::error::expected ${IMAGE}:${VERSION} in release metadata tags"; exit 1; }
+          tag_count="$(printf '%s\n' "$TAGS" | grep -c .)"
+          [ "$tag_count" -ge 2 ] || { echo "::error::expected multi-line release metadata tags, got $tag_count"; exit 1; }
+
+      - name: Build and optionally push by digest
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
+          platforms: linux/${{ matrix.arch }}
           # Fork pull requests receive a read-only token, so they validate both image architectures
-          # without publishing. Trusted branch pushes retain the existing GHCR publication behavior.
-          push: ${{ github.event_name == 'push' }}
-          platforms: ${{ env.DOCKER_PLATFORMS }}
-          tags: ${{ steps.meta.outputs.tags }}
+          # without publishing. Trusted branch pushes push each architecture by digest and give it no
+          # tag, so nothing can pull the image by name before `publish` has seen every gate pass.
+          outputs: ${{ github.event_name == 'push' && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', steps.image.outputs.name) || '' }}
           labels: ${{ steps.meta.outputs.labels }}
           # provenance is generated by default (build-push-action v7); pin it explicitly and opt into
           # an SBOM attestation so each published image carries an in-toto SLSA provenance + SBOM pair,
           # verifiable via `docker buildx imagetools inspect`.
           provenance: true
           sbom: true
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # One cache scope per architecture: each leg exports its cache when its build ends, and a
+          # shared scope would keep only the one that finished last.
+          cache-from: type=gha,scope=docker-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=docker-${{ matrix.arch }}
           # Never serve the production stage's apt layer from cache on branch builds either: a
           # cached hit installs whatever the apt index held when the layer was first built, so a
           # `:main` image can ship OS packages Debian has since patched. The filter names a whole
@@ -512,18 +630,33 @@ jobs:
           # docker build carries the same line plus the incident record that motivated it.
           no-cache-filters: production
 
+      # Handed to `publish` as an output of this job. The shape is checked here, so a build that pushed
+      # nothing cannot reach the tagging step as an empty digest.
+      - name: Record the pushed digest
+        id: digest
+        if: github.event_name == 'push'
+        env:
+          ARCH: ${{ matrix.arch }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::the $ARCH build reported no image digest"; exit 1; }
+          echo "${ARCH}=${DIGEST}" >> "$GITHUB_OUTPUT"
+
       # The image carries no USER directive by design: docker-entrypoint.sh starts as root to fix
       # named-volume ownership, then drops with `exec gosu openwa`. Nothing verified that drop —
       # smoke-test-non-root.sh existed but no job ran it, so a change leaving Node on uid 0 passed
-      # every gate above and reached `latest`. Loaded single-arch from the same gha cache the
-      # multi-arch build just populated, so this reuses those layers rather than building twice.
+      # every gate above and reached `latest`. Each leg loads its image from the layers the build
+      # above just made, so nothing is built twice, and runs the smoke tests on the runner's own
+      # architecture: arm64 runs Debian's chromium and amd64 Chrome for Testing, so neither leg's pass
+      # vouches for the other.
       - name: Load a single-arch image for the runtime smoke test
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           load: true
           tags: openwa-ci:non-root-smoke
-          cache-from: type=gha
+          cache-from: type=gha,scope=docker-${{ matrix.arch }}
 
       - name: Verify the image drops from root to the openwa user
         env:
@@ -538,19 +671,67 @@ jobs:
           OPENWA_SMOKE_IMAGE: openwa-ci:non-root-smoke
         run: ./scripts/smoke-test-engine-libs.sh
 
-      # Re-point the branch tag at the image this run built, by digest. The head check sits seconds
-      # before the re-point rather than a whole build before it: a run whose commit has been
-      # superseded leaves the tag to the newer run.
-      - name: Move the branch tag to this image when it is still the branch head
-        if: github.event_name == 'push'
+  # The only place an image receives a name. It runs for pushes once every gate has passed: the build
+  # and PostgreSQL jobs, and both architectures' image builds with their smoke tests. So `:<sha>` still
+  # exists only for a commit whose whole pipeline was green. The branch tag (`:main`) follows in the
+  # last step, and only while this commit is still the branch head, so a slower run for an older commit
+  # cannot re-point it. `latest` is deliberately NOT set here: re-pointing it on every main push would
+  # bypass the boot-smoke → promote discipline in release.yml (a main-push image is build-gated only,
+  # never boot-tested). `latest` moves exclusively through the tested release path.
+  publish:
+    name: Publish image
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [build, test-postgres, docker]
+    if: github.event_name == 'push'
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
+        with:
+          images: ghcr.io/${{ github.repository }}
+          # SHA tag only; the branch tag is added below once the head check has passed.
+          tags: |
+            type=sha,prefix=
+
+      # Builds the index of the two architectures' images without a name and checks that it lists both,
+      # then gives it the SHA tag, and the branch tag too while this commit is still the branch head.
+      # The head check sits seconds before that last tagging rather than a whole build before it: a run
+      # whose commit has been superseded leaves the branch tag to the newer run.
+      - name: Tag the image, and move the branch tag when it is still the branch head
         env:
           REPO: ${{ github.repository }}
-          DIGEST: ${{ steps.build.outputs.digest }}
+          SHA_TAG: ${{ steps.meta.outputs.tags }}
+          DIGEST_AMD64: ${{ needs.docker.outputs.digest_amd64 }}
+          DIGEST_ARM64: ${{ needs.docker.outputs.digest_arm64 }}
         run: |
           set -euo pipefail
+          for digest in "$DIGEST_AMD64" "$DIGEST_ARM64"; do
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::a build reported no image digest"; exit 1; }
+          done
+          image="ghcr.io/${REPO,,}"
+          sources=("${image}@${DIGEST_AMD64}" "${image}@${DIGEST_ARM64}")
+          archs="$(docker buildx imagetools create --dry-run "${sources[@]}" | jq -r '[.manifests[].platform | select(.os == "linux") | .architecture] | sort | join(",")')"
+          [ "$archs" = "amd64,arm64" ] || { echo "::error::the two images make an index of ${archs:-no linux image}, not of amd64 and arm64"; exit 1; }
+          docker buildx imagetools create --tag "$SHA_TAG" "${sources[@]}"
           head="$(git ls-remote origin "$GITHUB_REF" | cut -f1)"
-          if [ "$head" != "$GITHUB_SHA" ]; then
+          if [ "$head" = "$GITHUB_SHA" ]; then
+            docker buildx imagetools create --tag "${image}:${GITHUB_REF_NAME}" "$SHA_TAG"
+          else
             echo "::notice::$GITHUB_SHA is no longer the head of $GITHUB_REF_NAME ($head); leaving the branch tag alone"
-            exit 0
           fi
-          docker buildx imagetools create --tag "ghcr.io/${REPO,,}:${GITHUB_REF_NAME}" "ghcr.io/${REPO,,}@${DIGEST}"

@@ -46,6 +46,7 @@ function fixture() {
     query[method].mockReturnValue(query);
   }
   const manager = {
+    query: jest.fn().mockResolvedValue([{ shared: true }]),
     delete: jest.fn().mockResolvedValue({ affected: 0 }),
     remove: jest.fn(() => {
       row = null;
@@ -55,6 +56,7 @@ function fixture() {
   };
   const dataSource = {
     options: { type: 'postgres' },
+    query: jest.fn().mockResolvedValue([{ shared: true }]),
     getRepository: (target: unknown) => ({
       target,
       find: jest.fn().mockResolvedValue([]),
@@ -73,7 +75,11 @@ function fixture() {
   const lifecycle = new SessionEngineLifecycle(
     repository as never,
     dataSource as never,
-    { create: jest.fn(() => engine), purgeSessionData: jest.fn().mockResolvedValue(undefined) } as never,
+    {
+      create: jest.fn(() => engine),
+      purgeSessionData: jest.fn().mockResolvedValue(undefined),
+      hasAuthCredentials: jest.fn().mockReturnValue(true),
+    } as never,
     new EngineRegistry(),
     {} as never,
     {} as never,

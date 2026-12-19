@@ -88,7 +88,8 @@ docker compose restart openwa-api
 curl http://localhost:2785/api/health
 
 # Sessions reconnect on their own only with AUTO_START_SESSIONS=true. The production compose
-# leaves it unset (off), so start each session first:
+# leaves it unset (off), so start each session first. The boot log says how many it left down
+# (action=auto_start_disabled):
 #   curl -X POST -H "X-API-Key: $API_KEY" http://localhost:2785/api/sessions/{sessionId}/start
 # Check all sessions reconnected (id alongside status — the send below needs the id)
 curl -H "X-API-Key: $API_KEY" \
@@ -276,7 +277,7 @@ curl -H "X-API-Key: $API_KEY" \
 
 **Trigger:** Webhook success rate < 95%, alert from monitoring
 
-For sustained/high-volume webhook traffic, enable Redis-backed dispatch with `QUEUE_ENABLED=true`.
+For sustained/high-volume webhook traffic, enable Redis-backed dispatch (`QUEUE_ENABLED=true`). In Docker Compose deployments, `QUEUE_ENABLED` is managed in `Dashboard > Infrastructure` (it is intentionally omitted from `docker-compose.yml` `environment:` so `data/.env.generated` applies unless set directly in bare-metal `.env` or Helm `env`).
 The inline fallback deliberately has bounded concurrency and a bounded waiter queue; overflow is recorded
 as a delivery failure rather than retaining payloads without limit.
 
@@ -380,8 +381,11 @@ curl -X POST http://localhost:2785/api/webhooks/delivery-failures/redrive \
 # Expected: {"redriven": N, "delivered": N, "enqueued": 0, "failed": 0, "skipped": 0, "remaining": 0}
 # failed > 0: the replay did not deliver, most often because the receiver still rejects it (the
 # server log names the cause); fix that before calling again. remaining > 0 alone does not mean
-# another call will succeed. skipped > 0: a webhook:before hook cancelled the replay or the webhook
-# changed during the call. A row listed in step 2 but left out of the batch is excluded: it holds
+# another call will succeed. skipped > 0: a webhook:before hook cancelled the replay, the webhook
+# changed during the call, or the message has a delete or an edit still waiting to be stored (that
+# row is not counted in remaining; once the change is stored, an announced revoke (`message.revoked`)
+# leaves it with no event data to replay, and a delete through the API or an edit may keep a changed
+# copy (`replayable: true`)). A row listed in step 2 but left out of the batch is excluded: it holds
 # no event data, retention is now 0 or its window has passed, it has attempts 0, its webhook was
 # deleted, disabled or unsubscribed, or its session is outside the key's allowedSessions or the
 # body's sessionId. Body fields, limits and the full exclusion list are in doc 06
@@ -400,6 +404,150 @@ curl -X POST -H "X-API-Key: $API_KEY" \
 curl -H "X-API-Key: $ADMIN_API_KEY" \
   "http://localhost:2785/api/webhooks/delivery-failures?sessionId={sessionId}&limit=5"
 ```
+
+### Runbook: Database Unavailable (what the gateway keeps)
+
+**Trigger:** the database refuses statements (a dropped PostgreSQL connection, a PostgreSQL server that answers read-only after a failover or has run out of disk space or memory, a PostgreSQL statement canceled past `DATABASE_STATEMENT_TIMEOUT_MS`, as one waiting for another gateway's data import, a full or read-only SQLite volume) and the log shows `message_change_parked`, `webhook_dispatch_parked`, `sent_write_kept`, `message_row_kept`, `baileys_inbound_kept`, `chat_spelling_kept` or `session_row_write_kept`.
+
+**Impact:** message changes (revokes, edits, reactions, receipts), webhook events, session row writes and the SENT state of sends WhatsApp accepted wait in memory, and in the recovery journal, until the database answers; deliveries of a message whose change is waiting are held, and a change of a message whose send is waiting waits behind it. Past the bounds below, they are lost, each with a log line.
+
+**What is kept, and for how long:**
+
+- Session row writes: a session's status (with the connection time a READY writes), the number and push name a READY links, the clear of that number after an unlink or a logout, and an operator's stop record (a force-kill, a stop that landed during a start, the clear after a delete that failed), one per session and column, up to 3,000 records, with no age limit, written first once the database answers. A kept stop makes a start other than an operator's yield on this node, and an operator's start sent after it wins; a delete that begins while a failed delete's refused clear is kept clears the record itself. Each lands only where the row still holds the value it replaced, and one written under this node's claim only while that claim stands; another node writes the row only under a claim of its own, so a later write by this node or another wins and the kept one is dropped. A node hands a session's claim back only once what it kept for the row has landed; until then it keeps the claim, which lapses with its lease, and so does a stop of the node, for its next start. What the last process kept lands at the next start, before the boot reset and auto-start read the rows; a status that said an engine was running lands as `disconnected`. A data import drops what is kept for the sessions it restores, whose restored rows stand, and none of it is tried while the restore runs. The same lane keeps the reap of the batches a vanished node left unfinished, refused as this node took its session over, and runs it once the database answers while that claim stands; it is not journaled, as the next start fails those batches anyway.
+- Sends WhatsApp accepted whose SENT state was refused: up to 1,000 and 60 minutes, written first once the database answers. A single send keeps only that state, its row holding the media meanwhile (the pending reaper leaves it alone); a bulk item keeps its whole row, media included.
+- Received messages whose row the database refused, own sends composed on the phone included, and on Baileys the copy of each received or sent message the engine reads its later changes with: up to 2,000 records and 60 minutes, stored once it answers; a change of such a message waits for its row and its copy. A message received on Baileys takes two records, its row and its copy.
+- Baileys encrypted edits and reactions, poll votes and RSVPs that could not be read because the message they change could not be read, with later edits, reactions, votes and RSVPs of that message: within the same 2,000 records and 60 minutes, read once it answers and the session is connected, in the order they arrived in. Deletes and edits of a copy the database refused are kept in the same lane and applied in the order they came in, a delete winning over an edit. These, the kept copies and their changes are dropped when the account is unlinked, so the next account to link the session gets none of them. A clear of an unlinked account's stored messages and chat states the database refused is kept too, never given up for age, count or bytes (one per session at most), and deletes what the account wrote up to the unlink once it answers, whether or not the session's engine runs on this node; until then those rows read as absent, after a restart and in a backup too. Deleting the session lets it go with the session's rows. A received status the database refused, and a delete of one, are kept in the same lane and stored or applied once it answers, a delete after the status it removes. A kept status carries its media, so it is the first record given up once the lane or the shared byte budget is full. A chat's pin, mute, archive or deletion mark the database refused is kept the same way and written once it answers, unless a newer write of the chat landed first; it goes first too, and an unlink drops it.
+- History messages from a history sync: up to 100 batches and 60 minutes, in a lane of their own, stored once it answers as the sync would have; a change of one of them waits for its row, they go first for bytes, and an unlink drops them.
+- The removal of a cleared or deleted chat's stored messages: one per chat, up to 1,000, whatever its age, run once it answers up to the time of the clear. It also stays kept after it ran while messages of its session the database refused are still to be stored, and runs again after them, so those that arrived before the clear go too.
+- Message changes: up to 1,000 messages and 60 minutes. A revoke or a delete is kept until its lane is full, whatever its age, and is never given up for bytes.
+- Chat spellings of send pacing (the pairs of chat ids its cold-reachout cap reads as one contact) whose write was refused, that a restore on PostgreSQL holds back, or that comes while two others are being written: up to 1,000, whatever their age, stored once the database takes them. The cap reads them meanwhile.
+- Webhook events: up to 10,000 and 60 minutes; a kept `message.revoked` has no age limit. `presence.update`, `session.qr` and `message.receipt` are not kept. A session's state events (`session.status`, `session.authenticated`, `session.disconnected`, `session.reconnect_loop`, `session.restriction`) stay in memory only and are dropped when another node owns the session by then.
+- They share 64 MiB, measured on the data they hold, with inline media shed from events.
+- A delivery whose outbox row could not be written keeps a copy in memory for its retries: up to 10,000 copies and 64 MiB with content, then the oldest keep only what names the message (up to 16 MiB more, about 35,000 to 70,000 messages). Past that the oldest is dropped; a message or `message.edited` delivery keeps only a mark of its message and is not sent but recorded as a delivery failure, with its data for a redrive while `WEBHOOK_FAILURE_PAYLOAD_RETENTION_HOURS` is set, unless a revoke, delete or edit of the message came after. A copy a revoke or a delete reached keeps that state until its delivery ends.
+- What is kept goes into `RECOVERY_JOURNAL_PATH` (default `./data/recovery-journal.jsonl`), so a restart or a crash finds it again. A stop keeps it there for the next start. After a restart under a new node id (no `NODE_ID`, a recreated container), kept edits, reactions and received statuses of a session whose previous lease is still live wait up to one lease TTL instead of being dropped.
+- The journal also keeps, whether or not the database answers, the `message:deleted` of a cleared or deleted chat's removed rows not yet handed to every plugin: one record per batch of up to 500 rows (their ids, message ids, chat and session), from the batch's removal until every plugin is done with each of its rows (its handler returned, ran past the 5 s budget, or the deletion was refused; one still waiting in a plugin's queue is not done). A stop leaves those not done there; the next start hands them to the plugins once the boot restore of the plugins is over, a batch handed over in part again whole, and a plugin that is not back by then does not get them; nor does a plugin disabled, or whose worker exits, while they wait for it and the gateway keeps running (see doc 27).
+
+**Steps:**
+
+1. Restore the database; nothing else is needed. Kept work is retried on its own, every 1 s at first and up to every 30 s on SQLite (5 s on PostgreSQL) while the database keeps failing. A try PostgreSQL cancels takes `DATABASE_STATEMENT_TIMEOUT_MS` first and holds the records behind it, as a refusal does, those with an age limit being given up at that age meanwhile, as through an outage. While a data import runs, such a try counts against nothing, however long the import lasts. Otherwise, as when another gateway's boot migration holds a table or a statement is too slow on its own, a record kept with no age limit is given up within three more tries once PostgreSQL has kept canceling its tries for 60 minutes. The records behind it are tried only after that, each timed from its own first canceled try: several such records are held one after another, each for up to 60 minutes of its own. An outage, or a try canceled while a data import runs, starts the 60 minutes of every kept record again. A try PostgreSQL aborts on a deadlock holds nothing behind it: the next pass tries it again, and it counts only once the record's tries have been aborted or canceled for 60 minutes, as a canceled one does.
+2. Keep the data volume: the journal is on it. When `recovery_journal_write_failed` is logged (the volume is full or read-only, often the same fault as the database), what is kept is in memory only: do not restart the gateway until the database answers and the kept work is written.
+3. Read the log actions:
+
+| Action                             | Meaning                                                                                                                                                                            | What to do                                                                                                                                 |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `session_row_write_kept`           | A write of a session row (its status, phone binding or stop record) is kept until the database answers.                                                                            | Restore the database.                                                                                                                      |
+| `session_status_write_lost`        | A kept status write was given up (`reason`): the row keeps the status before it.                                                                                                   | Start or stop the session again so its status is written.                                                                                  |
+| `batch_reap_kept`                  | The reap of the batches a vanished node left unfinished, refused as this node took the session over, is kept until the database answers.                                           | Restore the database.                                                                                                                      |
+| `batch_reap_lost`                  | A kept reap of those batches was given up (`reason`): they stay unfinished.                                                                                                        | The next start of the gateway fails them.                                                                                                  |
+| `session_phone_write_lost`         | A kept write of the phone binding (the number and push name a READY links, or its clear after an unlink or a logout) was given up (`reason`): the row keeps the binding before it. | After a READY, start the session again. After an unlink, another number is refused until the session is deleted and created again.         |
+| `session_stop_write_lost`          | A kept stop record (a force-kill, a stop during a start, or the clear after a failed delete) was given up (`reason`): the row keeps the record before it.                          | Stop the session again if it must stay down; a session a failed delete left marked starts again with `POST /start`.                        |
+| `message_change_parked`            | A change of a message is kept until the database answers.                                                                                                                          | Restore the database.                                                                                                                      |
+| `message_change_lost`              | A kept change was given up (`reason`: `count`, `age`, `bytes`, `failures`, `conflict`, `ownership`, or `shutdown` when the journal could not take it).                             | The stored message and its pending deliveries miss that change. Apply it again where it matters (a delete through the API, or an edit).    |
+| `sent_write_kept`                  | A send WhatsApp accepted is kept until its row can be stored as sent.                                                                                                              | Restore the database.                                                                                                                      |
+| `sent_write_lost`                  | A kept send was given up (`reason`); its row stays `pending`, and the pending reaper later marks it `failed` and drops its media.                                                  | The message was delivered although its row says otherwise; the media the row held is gone.                                                 |
+| `message_row_kept`                 | A received message (or an own send composed on the phone) is kept until its row can be stored.                                                                                     | Restore the database.                                                                                                                      |
+| `message_row_lost`                 | A kept received message was given up (`reason`): its announcement went out, but it is not in history or search.                                                                    | Re-sync the chat history from the phone if the message matters.                                                                            |
+| `baileys_inbound_kept`             | A Baileys encrypted edit or reaction, poll vote or RSVP is kept: the message it changes could not be read.                                                                         | Restore the database; it is read then as on arrival.                                                                                       |
+| `baileys_inbound_kept_behind`      | A later edit or reaction of that message is kept behind it, so the older one cannot undo it.                                                                                       | None; it lands after the kept one.                                                                                                         |
+| `baileys_inbound_kept_at_teardown` | A Baileys message a stop, shutdown or terminal close cut short is kept for the session's next engine.                                                                              | None; it lands once the session is READY again.                                                                                            |
+| `message_inbound_lost`             | A kept message, or an edit, reaction, vote or RSVP, was given up (`reason`).                                                                                                       | Make the change again where it matters.                                                                                                    |
+| `message_copy_lost`                | A kept Baileys copy of a message was given up (`reason`); later changes of it cannot be read.                                                                                      | Its later edits, reactions, votes and RSVPs are dropped as unreadable.                                                                     |
+| `baileys_copy_change_kept`         | A delete or edit of a Baileys copy of a message, or the server id of a channel post, is kept until the copy can be changed.                                                        | Restore the database; a delete is applied before anything reads the copy again.                                                            |
+| `message_copy_blank_lost`          | A kept delete of a Baileys copy was given up (`reason`): the deleted text may survive in the copy.                                                                                 | A quote, forward or decryption retry of the message may carry the deleted text.                                                            |
+| `message_copy_edit_lost`           | A kept edit of a Baileys copy was given up (`reason`): the copy keeps the text from before it.                                                                                     | A quote or forward of the message carries the old text.                                                                                    |
+| `message_copy_remove_lost`         | A kept removal of a copy a conflicting delivery left was given up (`reason`); the copy stays.                                                                                      | Changes of the real message are judged against that copy; a quote or forward carries it.                                                   |
+| `message_copy_server_id_lost`      | A kept server id of a channel post was given up (`reason`): the stored copy of the post names none.                                                                                | A delete of the post for everyone is refused once the session's engine is built again, as after a stop and start, or the gateway restarts. |
+| `baileys_clear_retry_failed`       | A clear of what an unlinked Baileys account left in its stores failed again; it stays kept.                                                                                        | Restore the database; until it lands, the old rows read as absent.                                                                         |
+| `message_store_wipe_lost`          | A kept clear of an unlinked account's stores was given up: its messages and chat states remain.                                                                                    | Delete and recreate the session, or clear the rows by hand.                                                                                |
+| `status_ingest_kept`               | A received status (story) is kept until the database can store it; it is announced then.                                                                                           | Restore the database.                                                                                                                      |
+| `status_ingest_lost`               | A kept status was given up (`reason`): it is not stored, and `status.received` never went out.                                                                                     | The status is gone from the API; nothing brings it back.                                                                                   |
+| `status_removal_lost`              | A kept delete of a status was given up (`reason`): the status stays listed until it expires.                                                                                       | The deleted status and its media are served until expiry (24 hours).                                                                       |
+| `message_forward_replace_lost`     | A kept replace of a forward placeholder was given up (`reason`): the row stays a bodyless forward.                                                                                 | The forwarded message shows no type, caption or media in history.                                                                          |
+| `chat_state_write_lost`            | A kept pin, mute, archive or deletion mark of a chat was given up (`reason`).                                                                                                      | The chat shows its earlier flags; a deleted chat may be listed again. Set them again.                                                      |
+| `history_messages_kept`            | A batch of history messages (a history sync) is kept until the database can store it.                                                                                              | Restore the database.                                                                                                                      |
+| `history_messages_lost`            | A kept batch of history messages was given up (`reason`, `count`); those are not in history.                                                                                       | Nothing sends them again; re-link the session to sync history once more.                                                                   |
+| `chat_purge_kept`                  | The removal of a cleared or deleted chat's stored messages is kept until the database answers, and while messages of its session the database refused are still to be stored.      | Restore the database; it removes only what arrived before the clear.                                                                       |
+| `chat_purge_lost`                  | A kept removal of a cleared chat was given up (`reason`): its messages stay in the API.                                                                                            | Clear or delete the chat again through the API.                                                                                            |
+| `chat_spelling_kept`               | A send-pacing chat spelling the database refused is kept until it takes it.                                                                                                        | Restore the database.                                                                                                                      |
+| `chat_spelling_lost`               | A kept chat spelling was given up (`reason`): until a send shows it again, history under the other id is not counted for the contact.                                              | Nothing; the next send that shows it stores it.                                                                                            |
+| `webhook_dispatch_parked`          | A session's webhook events are kept until the database answers.                                                                                                                    | Restore the database; they go out under their own idempotency keys.                                                                        |
+| `webhook_dispatch_dropped`         | An event was not delivered: not kept, or a kept one given up (`reason`). Counted in `openwa_webhook_delivery_failures_total`.                                                      | Re-send it from its source if a receiver needs it. `reason: ownership` (a warning) loses nothing: the session's owner sends its own state. |
+| `webhook_copy_lost`                | A copy kept for a delivery with no outbox row lost what it held (`reason`: `count`, `bytes`, `rewrite`, `dropped`, which stops a message's delivery).                              | Past the bounds, in a long outage. `rewrite`: the receiver gets the text from before the edit. `dropped`: redrive its delivery failure.    |
+| `webhook_skipped_retracted`        | A delivery was not sent: its message was taken back, or its outbox row was settled elsewhere.                                                                                      | Nothing; it is expected after a revoke or a delete.                                                                                        |
+| `webhook_outbox_check_failed`      | A delivery could not read its outbox row and sent what it holds.                                                                                                                   | Restore the database. A change of the message made meanwhile may not have reached that delivery.                                           |
+| `webhook_reconcile_recovery_hold`  | Once the database answers, the sweep waits one grace period, so a node's kept changes withdraw their deliveries before a replay.                                                   | Nothing.                                                                                                                                   |
+| `recovery_journal_restored`        | At start, what the last process kept was restored from the journal.                                                                                                                | Nothing; refused writes retry once the database answers, kept deletions once the plugin boot restore is over.                              |
+| `recovery_journal_kept`            | At a stop, what the database had not taken, or a cleared chat's deletions not yet handed to plugins, stay in the journal for the next start.                                       | Start the gateway again on the same data volume.                                                                                           |
+| `recovery_journal_line_skipped`    | A journal line could not be read (a crash in the middle of a write); what it held is lost.                                                                                         | Nothing; the rest is restored.                                                                                                             |
+| `recovery_journal_write_failed`    | The journal could not be written; what is kept is in memory only. Logged at most once a minute.                                                                                    | Free the volume or make it writable; do not restart until the kept work is written.                                                        |
+| `recovery_journal_unclaimed`       | Records of a kind this version does not keep (written by a newer one) are lost.                                                                                                    | Nothing to recover from the file.                                                                                                          |
+| `recovery_journal_orphan`          | A copy kept for a queued delivery whose job is gone (it finished on another node, or Redis lost it) was dropped; checked at start and every 10 minutes.                            | Nothing.                                                                                                                                   |
+| `webhook_job_mark_failed`          | What a queued job with no outbox row must tell a worker of another node could not be written into it (Redis did not answer); tried again every 20 s, logged at most once a minute. | Restore Redis.                                                                                                                             |
+
+**Verification:** `message_change_parked` and `webhook_dispatch_parked` stop appearing, and the journal file is empty once everything kept was written.
+
+---
+
+### Runbook: Remove a Session Whose Paired Pod Is Gone
+
+**Trigger:** `DELETE /api/sessions/{sessionId}` in HA answers `503` naming a retired or permanently lost pod (`Session {id} has stored credentials on node '{nodeId}', which could not be reached; nothing was deleted`).
+
+**Impact:** The session cannot be deleted normally while its pairing pod is unreachable, so its credentials are not stranded silently on another volume.
+
+**Prerequisites:**
+
+- An OPERATOR (or ADMIN) API key
+- Access to the phone's Linked Devices list (to revoke the old companion device) and, if the retired pod left a retained volume or host directory, filesystem/PVC access to delete it
+
+**Steps:**
+
+```bash
+# 1. Confirm the session is stopped and verify whether the paired pod is truly gone for good
+#    (if the pod is only temporarily down, wait for it to return and retry DELETE instead).
+curl -H "X-API-Key: $API_KEY" \
+  http://localhost:2785/api/sessions/{sessionId}
+
+# 2. Start the session with relink=true on a live pod so it clears the gone pod's pairing
+#    affinity and claims ownership locally.
+curl -X POST -H "X-API-Key: $API_KEY" \
+  "http://localhost:2785/api/sessions/{sessionId}/start?relink=true"
+
+# 3. Delete the session through a live pod (now local/owned, no longer paired-routed).
+curl -X DELETE -H "X-API-Key: $API_KEY" \
+  http://localhost:2785/api/sessions/{sessionId}
+```
+
+4. If the retired pod's storage still exists (retained PVC or host directory), remove `<SESSION_DATA_PATH>/session-{sessionId}` (whatsapp-web.js) or `<BAILEYS_AUTH_DIR>/{sessionId}` (Baileys), or delete the retired volume, by hand.
+5. Open WhatsApp on the phone under **Linked devices** and remove the old companion device if it is still listed.
+
+**Verification:** `GET /api/sessions/{sessionId}` answers `404`, and no credential directory for `{sessionId}` remains on the retired volume.
+
+---
+
+### Runbook: Credentials Left by a Relink
+
+**Trigger:** `POST /api/sessions/{sessionId}/start` in HA answers `409 Conflict` with `code: SESSION_CREDENTIALS_SUPERSEDED`, or a session was relinked onto another pod and the previous pod still holds the older credential directory.
+
+**Impact:** The older pod refuses to launch or adopt the superseded credential set so it cannot connect on the old companion device or trigger a logged-out clear on the shared session row.
+
+**Prerequisites:**
+
+- An OPERATOR (or ADMIN) API key
+- Filesystem access to the previous pod's auth volume (`SESSION_DATA_PATH` for whatsapp-web.js or `BAILEYS_AUTH_DIR` for Baileys)
+- Access to the phone's **Linked devices** list
+
+**Steps:**
+
+```bash
+# 1. Confirm which node currently hosts or holds the active pairing
+curl -H "X-API-Key: $API_KEY" \
+  http://localhost:2785/api/sessions/{sessionId}
+```
+
+2. Confirm `{sessionId}` is not running on the previous pod, then remove its stale credential directory on that pod: `<SESSION_DATA_PATH>/session-{sessionId}` (whatsapp-web.js) or `<BAILEYS_AUTH_DIR>/{sessionId}` (Baileys).
+3. On the phone, open **Linked devices** and remove the older companion device if it is still listed.
+
+**Verification:** Only the current pairing pod's auth directory and active companion device remain.
 
 ---
 
@@ -542,7 +690,7 @@ docker cp openwa-api:/app/data/backups/. "$BACKUP_DIR"/ \
   && docker exec openwa-api sh -c 'rm -f /app/data/backups/openwa-backup-*.tar.gz'   # the copy off the volume is the backup
 
 # 3. Export the Data DB as JSON alongside the archive (admin key)
-curl -H "X-API-Key: $ADMIN_API_KEY" \
+curl -f -H "X-API-Key: $ADMIN_API_KEY" \
   http://localhost:2785/api/infra/export-data > "$BACKUP_DIR/export-data.json"
 
 # Started with docker-compose.dev.yml (the README Quick Start)? Add `-f docker-compose.dev.yml`
@@ -562,9 +710,9 @@ git pull
 docker compose build openwa-api
 
 # 7. Run database migrations (if any)
-# Use migration:run:prod in the production image — `migration:run` needs ts-node + the TS
-# source, and the image ships neither: it holds the compiled dist/ only.
-docker compose run --rm openwa-api npm run migration:run:prod
+# Use `node --run migration:run:prod` in the production image: `migration:run` needs ts-node and
+# the TS source, and the production image strips global npm and holds the compiled dist/ only.
+docker compose run --rm openwa-api node --run migration:run:prod
 
 # 8. Start services
 docker compose up -d
@@ -711,8 +859,10 @@ curl -H "X-API-Key: $API_KEY" http://localhost:2785/api/health
 ```
 
 > Restoring `sessions/` is required, not optional, when the rollback crosses a browser major upgrade (on
-> amd64, 0.23.5 moved Chrome for Testing from 146 to 153, 0.26.0 moves it to 156 and 0.29.0 moves it to 157; arm64
-> runs the chromium Debian shipped when each image was built), and the backup must predate the first start
+> amd64, 0.23.5 moved Chrome for Testing from 146 to 153, 0.26.0 moves it to 156, 0.29.0 moves it to 157, 0.31.0 moves it to 158 and 0.37.0 moves it to 159; arm64
+> runs the chromium Debian shipped when each image was built; a source install without
+> `PUPPETEER_EXECUTABLE_PATH` runs the Chrome Puppeteer downloads, which moved from 156 to 157 with Puppeteer
+> 25.17.0 and from 157 to 158 with Puppeteer 25.19.0), and the backup must predate the first start
 > on the newer image; a daily backup taken after the upgrade does not qualify. An older Chrome silently
 > deletes the IndexedDB of a profile a newer Chrome has opened, which is where whatsapp-web.js keeps the
 > WhatsApp login. The symptom: every previously linked whatsapp-web.js session starts at a QR code instead
@@ -746,19 +896,22 @@ curl -H "X-API-Key: $API_KEY" http://localhost:2785/api/health
 
 **Trigger:** Daily schedule, before maintenance, before upgrade
 
-**Impact:** The databases are snapshotted consistently online (`sqlite3 .backup`, `pg_dump`). Each
-SQLite file (`main.sqlite` on every deployment, plus the data database with `DATABASE_TYPE=sqlite`)
-is copied under a read lock, and an app write that meets it waits for the copy to end, failing if the
-copy outlasts the 30 s busy timeout. The SQLite driver waits synchronously, so while a write waits the
-whole gateway stalls with it (API, WebSocket, engine events, health probes), not only that write; run
-the backup in a quiet window, or stop the container for a large database. Engine authentication
-state (`sessions/`, `baileys/`) is copied while the engines write it, so a restored session can need
-re-pairing; for a copy that is consistent by construction, stop the sessions first
-(`POST /api/sessions/:id/stop`), or stop the container and archive the volume. A stopped session
-stays down across restarts, even with `AUTO_START_SESSIONS=true`, so start each one again with
-`POST /api/sessions/:id/start` once the backup is copied. From 0.24.0 the stop is recorded in the
-backed-up database, so a restore of that archive keeps the session stopped too; an archive taken on
-0.23.7 or earlier records no stop.
+**Impact:** The databases are snapshotted consistently online (`sqlite3 .backup`, `pg_dump`). With
+the default `SQLITE_JOURNAL_MODE=WAL`, `sqlite3 .backup` captures both the base `.sqlite` file and
+any uncheckpointed `-wal` transactions consistently without blocking concurrent writers; under
+`SQLITE_JOURNAL_MODE=DELETE` (rollback-journal mode), each SQLite file (`main.sqlite` when
+`MAIN_DATABASE_TYPE=sqlite`, plus the data database when `DATABASE_TYPE=sqlite`) is copied under a read lock, so an
+app write waits up to the 30 s busy timeout (blocking the synchronous SQLite driver on the event
+loop). If the `sqlite3` CLI is unavailable on the backup host and a non-empty `-wal` sidecar exists,
+`scripts/backup.sh` refuses to run rather than silently dropping uncheckpointed WAL transactions:
+install `sqlite3` or stop OpenWA cleanly first (clean shutdown runs `PRAGMA wal_checkpoint(TRUNCATE)`).
+Engine authentication state (`sessions/`, `baileys/`) is copied while the engines write it, so a
+restored session can need re-pairing; for a copy that is consistent by construction, stop the
+sessions first (`POST /api/sessions/:id/stop`), or stop the container and archive the volume. A
+stopped session stays down across restarts, even with `AUTO_START_SESSIONS=true`, so start each one
+again with `POST /api/sessions/:id/start` once the backup is copied. From 0.24.0 the stop is recorded
+in the backed-up database, so a restore of that archive keeps the session stopped too; an archive
+taken on 0.23.7 or earlier records no stop.
 
 **Prerequisites:**
 
@@ -774,7 +927,14 @@ User-managed files outside that list (for example the project-level `.env`) must
 
 ```bash
 # scripts/backup.sh captures:
-#   - main.sqlite   — auth (API keys) + audit log   (ALWAYS SQLite; MAIN_DATABASE_NAME, default ./data/main.sqlite)
+#   - main.sqlite   - auth (API keys), audit log, and plugin state
+#                     (when MAIN_DATABASE_TYPE=sqlite, default: MAIN_DATABASE_NAME / ./data/main.sqlite;
+#                     omitted when MAIN_DATABASE_TYPE=postgres, where it is captured by pg_dump when
+#                     sharing the same PostgreSQL host/port/database/schema as DATABASE_TYPE=postgres.
+#                     When MAIN_DATABASE_TYPE=postgres targets a separate host/port/database/schema or
+#                     DATABASE_TYPE is sqlite, scripts/backup.sh exits non-zero rather than silently
+#                     creating an archive without main state; dump the main PostgreSQL target separately,
+#                     or pass --allow-partial / OPENWA_BACKUP_ALLOW_PARTIAL=1 to opt into a partial archive)
 #   - openwa.sqlite — user data                      (DATABASE_NAME, default ./data/openwa.sqlite;
 #                                                     or a pg_dump when DATABASE_TYPE=postgres; a
 #                                                     POSTGRES_SCHEMA other than public is dumped
@@ -798,6 +958,9 @@ User-managed files outside that list (for example the project-level `.env`) must
 #                        (default: <OPENWA_DATA_DIR>/plugins)
 #   - .env.generated / .api-key — generated configuration and bootstrap secret
 #                                  (.api-key from BOOTSTRAP_KEY_FILE when that is set)
+#   Not in the archive: recovery-journal.jsonl (RECOVERY_JOURNAL_PATH), what a stopped gateway
+#   kept to retry against its own database or to hand to plugins; replayed against a restored one
+#   it would send stale changes, so a restore starts without it.
 #
 # The database paths resolve exactly like the app: MAIN_DATABASE_NAME / DATABASE_NAME from the
 # environment, then ./.env, then <data dir>/.env.generated, otherwise the app's ./data defaults,
@@ -841,7 +1004,7 @@ OPENWA_DATA_DIR=/srv/openwa/data \
 > docker exec -e BACKUP_DIR=/app/data/backups -e TMPDIR=/app/data/backups openwa-api ./scripts/backup.sh
 > docker cp openwa-api:/app/data/backups/. ./backups/ \
 >   && docker exec openwa-api sh -c 'rm -f /app/data/backups/openwa-backup-*.tar.gz'   # do not let archives pile up on the volume
-> # Helm: kubectl exec <pod> -- env BACKUP_DIR=/app/data/backups ./scripts/backup.sh
+> # Helm: kubectl exec <pod> -- env BACKUP_DIR=/app/data/backups TMPDIR=/app/data/backups ./scripts/backup.sh
 > #       kubectl cp <pod>:/app/data/backups ./backups \
 > #         && kubectl exec <pod> -- sh -c 'rm -f /app/data/backups/openwa-backup-*.tar.gz'
 > ```
@@ -850,11 +1013,16 @@ OPENWA_DATA_DIR=/srv/openwa/data \
 > `/tmp` as a tmpfs charged to the container's memory limit, so the compose line points `TMPDIR` at
 > the data volume, which then needs free space for about the size of the data plus the archive;
 > staging in the tmpfs gets the running gateway OOM-killed. The Helm chart's `/tmp` is an `emptyDir`
-> on node disk, so the Helm lines leave it alone. A run killed outright, such as by a container
-> restart mid-backup, leaves its `tmp.*` staging directory behind in `TMPDIR`; delete it.
+> capped at `tmpVolumeSizeLimit` (`512Mi` by default), and the kubelet evicts the pod once it outgrows
+> that, so the Helm line points `TMPDIR` at the data volume too. A run killed outright, such as by a
+> container restart mid-backup, leaves its `tmp.*` staging directory behind in `TMPDIR`; delete it.
 >
-> The scripts resolve every other path the way the application does: an explicit environment value
-> first, then `./.env`, then `<data dir>/.env.generated`. Settings made through Dashboard >
+> The scripts resolve every other path the way the application does (via `scripts/lib-env.sh`): an explicit environment value
+> first, then `./.env`, then `<data dir>/.env.generated`. `scripts/lib-env.sh` preserves `PLUGINS_DIR`,
+> `PLUGIN_STATE_DIR`, `BOOTSTRAP_KEY_FILE`, and `RECOVERY_JOURNAL_PATH` as-written (including surrounding
+> spaces, matching the application's path reads; `backup.sh` archives `PLUGINS_DIR`, `PLUGIN_STATE_DIR`,
+> and `BOOTSTRAP_KEY_FILE`, while `RECOVERY_JOURNAL_PATH` is handled by `restore.sh`), and trims other
+> runtime path/scalar keys identically to the app. Settings made through Dashboard >
 > Infrastructure therefore apply without being restated on the command line. A restore reads that
 > third layer from the archive's `.env.generated` when the archive carries one, because that copy
 > replaces the target's and is the one the restored app reads. A path that copy names has to stay in
@@ -937,8 +1105,10 @@ OPENWA_DATA_DIR=/srv/openwa/data \
 **Verification:**
 
 ```bash
-# The archive MUST contain main.sqlite, the configured data store, and the auth directory for the
-# selected engine (sessions/ for whatsapp-web.js or baileys/ for Baileys). Lists the newest archive.
+# The archive MUST contain main.sqlite (when MAIN_DATABASE_TYPE=sqlite; omitted when
+# MAIN_DATABASE_TYPE=postgres), the configured data store (openwa.sqlite or database.sql), and
+# the auth directory for the selected engine (sessions/ for whatsapp-web.js or baileys/ for Baileys).
+# Lists the newest archive.
 tar -tzf "$(ls -t ./backups/openwa-backup-*.tar.gz | head -n 1)"
 ```
 
@@ -962,11 +1132,26 @@ tar -tzf "$(ls -t ./backups/openwa-backup-*.tar.gz | head -n 1)"
 
 **Steps:**
 
-Use the repo's `scripts/restore.sh`. It restores `main.sqlite` (auth/audit) and a SQLite data store;
-for PostgreSQL it stages `database.sql` for the explicit import below. It also restores
+Use the repo's `scripts/restore.sh`. It restores `main.sqlite` (auth/audit, when present in the archive
+under `MAIN_DATABASE_TYPE=sqlite`; omitted when `MAIN_DATABASE_TYPE=postgres`) and a SQLite data store;
+for PostgreSQL it stages `database.sql` for the explicit import below (covering both data and main
+tables when they share PostgreSQL, or only the data target when `MAIN_DATABASE_TYPE=postgres` points at
+a separate host, database, or non-public schema, which must be restored separately). An archive that
+holds `main.sqlite` is refused, before anything is written, while `MAIN_DATABASE_TYPE` is `postgres`
+(switch `MAIN_DATABASE_TYPE` back to `sqlite` first if you intend to restore `main.sqlite`). Likewise,
+an archive that holds the SQLite data store (`openwa.sqlite`) is refused, before anything is written,
+while `DATABASE_TYPE` is `postgres`: restore it into a SQLite install, then move that install as
+[14.3](./14-migration-guide.md#143-database-migration-sqlite--postgresql) shows. It also restores
 whatsapp-web.js/Baileys auth state, local media, plugins, and generated secret/config files, all as the
-archive holds them, so restore only archives you made. It snapshots the current data dir first so a
-bad restore can be undone:
+archive holds them, so restore only archives you made. It snapshots the
+current data dir first so a bad restore can be undone. SQLite targets are staged to a sibling
+`.restore-tmp` file and atomically renamed into place so an interrupted copy cannot leave a partial
+database, and an `ERR` trap during apply reports the non-zero exit along with the pre-restore safety
+snapshot directory if an apply step fails part-way. When it replaces the SQLite data store or stages
+`database.sql`, it moves the recovery journal (`RECOVERY_JOURNAL_PATH`, default `./data/recovery-journal.jsonl`)
+aside to `recovery-journal.jsonl.pre-restore-<ts>` beside it and prints where: what the stopped app kept to
+retry or to hand to plugins belongs to the data store it replaced, and the restored app starts without it. Read
+that file or delete it:
 
 ```bash
 # 1. Stop the app (so files are quiescent)
@@ -1085,6 +1270,7 @@ curl -s -X POST -H "X-API-Key: <an-existing-key>" http://localhost:2785/api/auth
 >     runAsUser: 997
 >     runAsGroup: 997
 >     fsGroup: 997
+>     fsGroupChangePolicy: OnRootMismatch
 >     seccompProfile: { type: RuntimeDefault }
 >   containers:
 >     - name: restore
@@ -1155,6 +1341,101 @@ curl -H "X-API-Key: $API_KEY" \
 curl -H "X-API-Key: $API_KEY" \
   "http://localhost:2785/api/sessions/{sessionId}/messages?limit=1"
 ```
+
+---
+
+### Runbook: Migrate Main Database (SQLite to PostgreSQL)
+
+**Trigger:** Moving an existing SQLite `main.sqlite` deployment onto `MAIN_DATABASE_TYPE=postgres` (for example before enabling multi-replica HA).
+
+**Impact:** Downtime during the cutover window; existing API keys, audit logs, plugin registry entries, and per-plugin KV data stay intact when `API_KEY_PEPPER` is preserved.
+
+**Prerequisites:**
+
+- Backup of `main.sqlite` and `<dataDir>/plugins/`
+- Reachable PostgreSQL database for `main` (`MAIN_DATABASE_TYPE=postgres` plus `MAIN_DATABASE_*` or inherited `DATABASE_*` connection variables)
+- The same `API_KEY_PEPPER` value configured for the PostgreSQL environment (changing or dropping the pepper invalidates every migrated API key hash)
+
+**Steps:**
+
+1. Stop every OpenWA instance so `main.sqlite` and local plugin files are quiescent.
+2. Run the migration helper **before any node boots on the PostgreSQL main** (a node's first boot on the PostgreSQL main imports only its own `plugins/registry.json` and only into an empty table, seeds a new `Default Admin Key`, and writes default plugin rows; `ctx.storage` values move only through the helper):
+
+```bash
+# Source install (TypeScript CLI)
+MAIN_DATABASE_TYPE=postgres npm run migrate:main-to-postgres
+
+# Container image / production build (no ts-node or npm required)
+docker compose run --rm --no-deps -e MAIN_DATABASE_TYPE=postgres openwa-api \
+  node --run migrate:main-to-postgres:prod
+
+# Direct compiled invocation with explicit paths
+node dist/database/migrate-main-sqlite-to-postgres.js \
+  --sqlite /app/data/main.sqlite \
+  --data-dir /app/data
+```
+
+For Helm (for a release named `openwa`; `kubectl get statefulset,configmap,secret,pvc` shows the names of another), scale the StatefulSet to 0 so no pod boots on PostgreSQL first, apply the PostgreSQL main values with `--set replicaCount=0`, and run the helper in a pod on `data-openwa-0` with both the release's ConfigMap and Secret:
+
+```bash
+kubectl scale statefulset/openwa --replicas=0
+kubectl wait --for=delete pod/openwa-0 --timeout=120s
+# Apply MAIN_DATABASE_* values without starting any pod yet:
+helm upgrade openwa ./charts/openwa -f values-postgres-main.yaml --set replicaCount=0
+kubectl apply -f - <<'EOF'
+apiVersion: v1
+kind: Pod
+metadata:
+  name: openwa-migrate-main
+spec:
+  restartPolicy: Never
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 997
+    runAsGroup: 997
+    fsGroup: 997
+    fsGroupChangePolicy: OnRootMismatch
+    seccompProfile: { type: RuntimeDefault }
+  containers:
+    - name: migrate
+      image: ghcr.io/rmyndharis/openwa:<version>
+      command: ['sleep', 'infinity']
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities: { drop: [ALL] }
+      envFrom:
+        - configMapRef:
+            name: openwa
+        - secretRef:
+            name: openwa
+      volumeMounts:
+        - { name: data, mountPath: /app/data }
+  volumes:
+    - name: data
+      persistentVolumeClaim:
+        claimName: data-openwa-0
+EOF
+kubectl wait --for=condition=Ready pod/openwa-migrate-main --timeout=300s
+kubectl exec openwa-migrate-main -- node --run migrate:main-to-postgres:prod
+kubectl delete pod openwa-migrate-main
+helm upgrade openwa ./charts/openwa -f values-postgres-main.yaml --set replicaCount=2
+```
+
+(If your release uses `existingSecret`, name that Secret in `secretRef` instead of `openwa`; add `--replace-plugin <id>` to the `kubectl exec` command only in the recovery case described below, while `replicaCount` is `0`.)
+
+Flags, re-runs, and exit codes:
+
+- `--sqlite <path>` overrides the source SQLite path (defaults to `MAIN_SQLITE_PATH`, then `./data/main.sqlite`). A missing source `main.sqlite` fails before any write and exits `1`.
+- `--data-dir <path>` overrides the root holding `plugins/registry.json` and `plugins/<id>/` (defaults to `PLUGIN_STATE_DIR`, then `./data`). Both current encoded `key-*.json` files and pre-v0.7.9 `<key>.json` files outside package directories are copied (encoded values take precedence); uncopied root JSON files inside a package directory are named in a warning.
+- `--replace-plugin <id>` (repeatable) replaces the listed `plugin_registry` row with the source entry when operator settings differ. With `--replace-plugin`, stop every OpenWA instance first. The helper copies everything else, then replaces the listed rows in one transaction that locks `plugin_registry` and refuses (`exit 1`, nothing replaced) while any other session of the same database role is connected to the main database. Run it against PostgreSQL itself: set `MAIN_DATABASE_HOST` and `MAIN_DATABASE_PORT` for the helper's run to the database server, not to PgBouncer or another pooler. Through a pooler the helper sees the pooler's connections, not your instances, so it can neither confirm that every instance is stopped nor tell you which one is still running.
+- A re-run skips rows that already hold the same state (`exit 0`). It exits `2` whenever drift or malformed expiry data is detected so cutover does not proceed silently:
+  - **`plugin_registry` differences** (including config keys removed from source, detected in `operatorStateDiff`): differing rows are kept and logged. If the PostgreSQL row holds defaults written by a node that booted early, stop all instances (on Helm, scale to `replicaCount=0`) and re-run with `--replace-plugin <id>` directly against PostgreSQL. If the PostgreSQL copy was intentionally modified after cutover, keep it.
+  - **Unexpected target-only `api_keys`** (any active target-only `admin` key, including a `Default Admin Key` seeded by an early boot, or non-admin target-only keys): confirm you still hold a working source `ADMIN` key (`POST /api/auth/validate`), then revoke or delete unexpected target-only keys via the API or SQL before re-running.
+  - **`api_keys` `id`/`keyHash` conflicts or malformed `expiresAt`**: if an existing target row collides on `id` or `keyHash` with different auth fields (`name`, `keyPrefix`, `role`, `allowedIps`, `allowedSessions`, `allowedChats`, `deniedPermissions`, `isActive`, `expiresAt`), or if a SQLite `expiresAt` string is unparseable (skipped rather than inserting `NULL` and turning an expiring key into a permanent one), inspect both databases, fix or revoke the offending key in SQLite or target PostgreSQL, and re-run until `exit 0`.
+  - **`plugin_kv` mismatches or target-only rows**: differing `valueJson` payloads or target-only `(pluginId, storageKey)` rows are kept and logged; inspect whether SQLite or PostgreSQL holds the desired plugin state and delete/update the stale target rows (with instances stopped) before re-running.
+- Keep the exact same `API_KEY_PEPPER` value when switching to PostgreSQL so migrated key hashes continue authenticating.
+
+3. Start OpenWA with `MAIN_DATABASE_TYPE=postgres` (and matching `API_KEY_PEPPER`), then verify an existing API key with `POST /api/auth/validate`. If a node booted on the PostgreSQL main before the helper ran, it seeded a `Default Admin Key` and replaced that node's `data/.api-key`; the helper names that key. Revoke it only after you have checked that you hold the raw value of another ADMIN key.
 
 ---
 
@@ -1235,14 +1516,29 @@ sudo truncate -s 0 "$(docker inspect --format='{{.LogPath}}' openwa-api)"
 # C. Old backups
 find /backups -name "*.tar.gz" -mtime +30 -delete
 
-# D. Archived chat media: let the app expire it instead of deleting files, which leaves rows
-#    pointing at missing files. Set CHAT_MEDIA_ARCHIVE_TTL_DAYS (default 0, keep forever) in .env and
-#    recreate the container with `docker compose up -d openwa-api`; a plain `docker compose restart`
-#    keeps the old environment. Sessions reconnect on their own only with AUTO_START_SESSIONS=true;
-#    otherwise POST /api/sessions/{sessionId}/start each one. Expiry clears the file and the row's
-#    media columns. Under the production compose the media lives in the openwa_openwa-data volume,
-#    not in ./data in the checkout. With MESSAGE_INLINE_MEDIA=archive the expired file is the only
-#    copy (no inline fallback), so expiry makes that media unreadable for good.
+# D. Message retention & inline media growth:
+#    By default MESSAGE_RETENTION_DAYS=0 (keep forever) and MESSAGE_INLINE_MEDIA=inline (downloaded
+#    media stored inline as base64 at ~4/3 of binary size, up to MEDIA_DOWNLOAD_MAX_BYTES = 50 MiB).
+#    On media-heavy accounts this can fill the default Helm 10Gi PVC or Compose volume quickly.
+#    Options to bound disk growth (set in .env and recreate the container, or Helm values):
+#    1. Set MESSAGE_RETENTION_DAYS (e.g. 30 or 90) so older messages and finished batches prune daily.
+#    2. Offload media to local/S3 storage: set CHAT_MEDIA_ARCHIVE_ENABLED=true and
+#       MESSAGE_INLINE_MEDIA=archive (plus CHAT_MEDIA_ARCHIVE_TTL_DAYS, default 0, to expire old
+#       files). Caveats: CHAT_MEDIA_ARCHIVE_MAX_BYTES defaults to 25 MiB (vs 50 MiB download cap, so
+#       25-50 MiB files stay inline unless raised) and CHAT_MEDIA_ARCHIVE_OUTBOUND defaults to false.
+#    3. Set MEDIA_DOWNLOAD_ENABLED=false for text-only persistence (omits media payloads).
+#    With MESSAGE_INLINE_MEDIA=archive, an expired archive file is the only copy (no inline fallback),
+#    so expiry makes that media unreadable for good. Never delete archived files manually from disk,
+#    which leaves rows pointing at missing files; let CHAT_MEDIA_ARCHIVE_TTL_DAYS expire them.
+#    Under production Compose, data lives in the openwa_openwa-data volume, not ./data in checkout.
+
+# E. SQLite space reclamation (no automatic VACUUM):
+#    OpenWA does NOT run automatic SQLite VACUUM after MESSAGE_RETENTION_DAYS pruning or chat/session
+#    deletion; freed pages stay inside openwa.sqlite/main.sqlite for reuse. To shrink the file on
+#    disk, stop OpenWA completely and run VACUUM offline (requires free disk space >= DB file size):
+#    docker compose stop openwa-api
+#    sqlite3 /path/to/data/openwa.sqlite "VACUUM;"
+#    docker compose start openwa-api
 
 # 4. Verify
 df -h
@@ -1262,7 +1558,11 @@ df -h
 Per Session Requirements (ENGINE_TYPE=whatsapp-web.js):
 - Memory: 300-500MB (average 400MB)
 - CPU: 0.1-0.2 cores idle, 0.5 cores peak
-- Disk: 100MB base + ~1KB per message
+- Disk: 100MB base + ~1 KB per text-only message; with MESSAGE_INLINE_MEDIA=inline (default),
+  add ~4/3 x attachment size per media message (up to ~67 MiB per 50 MiB file at default
+  MEDIA_DOWNLOAD_MAX_BYTES; e.g., 1,000 1-2 MiB attachments add ~1.3-2.7 GiB). Size storage
+  for media volume or enable MESSAGE_RETENTION_DAYS / MESSAGE_INLINE_MEDIA=archive /
+  MEDIA_DOWNLOAD_ENABLED=false (the Helm chart's default 10Gi PVC is sized for auth and light traffic).
 
 Server Sizing:
 ┌──────────────┬─────────┬──────┬───────────┐

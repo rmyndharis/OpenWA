@@ -79,12 +79,16 @@ sequenceDiagram
 
 ## 3.2 Pluggable Architecture Philosophy
 
-OpenWA is designed with a **Pluggable Architecture** that allows infrastructure components to be swapped without changing application code. This enables flexible deployments ranging from minimal single-session bots to larger single-node, multi-session installs.
+OpenWA is designed with a **Pluggable Architecture** that allows infrastructure components to be swapped without changing application code. This enables flexible deployments ranging from minimal single-session bots to multi-replica HA clusters.
 
-> **Note — single-instance:** the live WhatsApp engine layer is stateful and held in-process
-> (an in-memory `Map` in `EngineRegistry`). OpenWA currently runs as **one API instance per
-> session-data volume**; horizontal scaling across multiple API replicas is a future design
-> (not implemented). See [13 - Horizontal Scaling](13-horizontal-scaling.md).
+> **Note (stateful engine ownership & multi-replica HA):** the live WhatsApp engine layer is stateful
+> and held in-process (an in-memory `Map` in `EngineRegistry`), so each session runs on one owning
+> replica at a time. Multi-replica deployments pin sessions via database leases, forward session-scoped
+> HTTP requests to the owning replica over internal HTTP (`SESSION_PROXY_SECRET`), fan out WebSocket
+> events and cross-replica WebSocket evictions through Redis (`@socket.io/redis-adapter` and
+> `openwa:ws:evict`), and share state through PostgreSQL (`DATABASE_TYPE=postgres` and
+> `MAIN_DATABASE_TYPE=postgres`) plus Redis pub/sub.
+> See [13 - Horizontal Scaling](13-horizontal-scaling.md).
 
 ### Design Philosophy
 
@@ -215,6 +219,8 @@ stateDiagram-v2
     Authenticating --> Failed: Credentials rejected
     Ready --> Disconnected: disconnect() / dropped link
     Ready --> Failed: Fatal error
+    Ready --> ActionRequired: Onboarding modal needs a person (whatsapp-web.js)
+    ActionRequired --> Disconnected: disconnect() / dropped link
     Disconnected --> [*]
     Failed --> [*]
 ```
@@ -242,8 +248,9 @@ OpenWA does **not** use a dynamic `AdaptersModule` or string DI tokens. `AppModu
 (`src/app.module.ts`) imports concrete feature modules directly and configures two **named TypeORM
 connections**:
 
-- **`main`** — always SQLite (`./data/main.sqlite`); owns the auth (`api_keys`) and audit
-  (`audit_logs`) entities. Fixed boot config, not pluggable.
+- **`main`** (SQLite by default at `./data/main.sqlite`, or opt-in PostgreSQL via
+  `MAIN_DATABASE_TYPE=postgres`): owns the auth (`api_keys`, `browser_sessions`), audit
+  (`audit_logs`), and shared plugin state (`plugin_registry`, `plugin_kv`) entities.
 - **`data`** — the pluggable user-data connection: `sqlite` (default) or `postgres`, selected by
   `DATABASE_TYPE`. Owns the session/webhook/message/template/engine entities, plus the
   integration-fabric (`plugin_instances`, `ingress_events`, `conversation_mappings`,
@@ -260,8 +267,8 @@ their respective modules.
   imports: [
     ConfigModule.forRoot({ isGlobal: true, load: [configuration], validate: validateEnv }),
 
-    // Auth + audit — always SQLite
-    TypeOrmModule.forRootAsync({ name: 'main' /* ... ./data/main.sqlite ... */ }),
+    // Auth, audit, browser sessions, shared plugin state: sqlite (default) | postgres via MAIN_DATABASE_TYPE
+    TypeOrmModule.forRootAsync({ name: 'main' /* ... ./data/main.sqlite or postgres ... */ }),
 
     // Pluggable user data — sqlite | postgres via DATABASE_TYPE
     TypeOrmModule.forRootAsync({ name: 'data' /* ... */ }),
@@ -945,12 +952,13 @@ export interface EngineEventCallbacks {
   onMessageReaction?: (event: ReactionEvent) => void;
   onMessageEdited?: (message: EditedMessage) => void;
   onEventResponse?: (event: EventResponseEvent) => void; // an RSVP to a WhatsApp event; Baileys only
-  onPollVote?: (event: PollVoteEvent) => void; // a voter's new selection on a poll; whatsapp-web.js only
+  onPollVote?: (event: PollVoteEvent) => void; // a voter's new selection on a poll
+  onChatUpdate?: (event: ChatUpdateEvent) => void; // a chat's mute and archive state after either changed
   onGroupEvent?: (event: GroupEvent) => void; // kind selects group.join / group.leave / group.update / group.join_request
   onCall?: (event: IncomingCallEvent) => void; // incoming call ringing; Baileys can rejectCall() while it rings
   onHistoryMessages?: (messages: IncomingMessage[]) => void | Promise<IncomingMessage[] | void>; // bulk initial sync; persist, don't dispatch
   onDisconnected?: (reason: string) => void; // recoverable -> reconnect
-  onReconnecting?: (attempt: number, nextDelayMs: number) => void; // engines that retry internally (Baileys)
+  onReconnecting?: (attempt: number, nextDelayMs: number, context?: ReconnectContext) => void; // engines that retry internally (Baileys); context: how far the closed connection had got
   onStateChanged?: (state: EngineStatus) => void;
   onActionRequired?: (reason: string) => void; // engine alive, but an operator must act
   onAccountRestriction?: (restriction: AccountRestriction | null) => void; // null = restriction lifted
@@ -1420,8 +1428,9 @@ OpenWA supports SQLite for lightweight deployments and PostgreSQL for high-volum
 
 Database wiring lives inline in `AppModule` (`src/app.module.ts`) as two named
 `TypeOrmModule.forRootAsync` connections — there is no standalone `getDatabaseConfig` helper. The
-`data` connection is the one shown below; the `main` connection is always SQLite (auth + audit). The
-`data` connection's type comes from `DATABASE_TYPE` (`sqlite` default, or `postgres`):
+`data` connection is the one shown below; the `main` connection defaults to SQLite (`./data/main.sqlite`)
+and supports opt-in PostgreSQL (`MAIN_DATABASE_TYPE=postgres`) for auth, audit, browser sessions, and shared
+plugin state. The `data` connection's type comes from `DATABASE_TYPE` (`sqlite` default, or `postgres`):
 
 ```typescript
 // shape of the 'data' connection useFactory in src/app.module.ts
@@ -1462,14 +1471,15 @@ return {
 
 #### SQLite Considerations
 
-> **Note:** OpenWA does not currently apply SQLite-specific concurrency hardening. There is **no**
-> `journal_mode = WAL` PRAGMA, no `SqliteWriteQueueService`, and no application-level write
-> serialization in the source. SQLite is used with TypeORM's defaults apart from a fixed 30 s busy
-> timeout (`SQLITE_BUSY_TIMEOUT_MS`), so its standard single-writer behavior applies. For high
-> write-concurrency or multi-session deployments, use PostgreSQL (`DATABASE_TYPE=postgres`).
-> `MAX_CONCURRENT_SESSIONS` (default `0`, unlimited) caps concurrent sessions on any database.
-> Cross-dialect schema differences are handled at migration time (see below), not by a runtime
-> optimizations layer.
+> **Note:** OpenWA opens every SQLite database file (`openwa.sqlite`, `main.sqlite`) in WAL mode with
+> `synchronous = NORMAL` and a 64 MiB `journal_size_limit` by default, and a statement waits up to 30 s
+> for a busy database (`SQLITE_BUSY_TIMEOUT_MS`); see
+> [05 - SQLite Journal Mode (WAL)](./05-database-design.md#sqlite-journal-mode-wal). On a network
+> filesystem such as NFS or SMB, where SQLite cannot hold WAL, set `SQLITE_JOURNAL_MODE=DELETE`. SQLite
+> still takes one writer at a time, so for high write-concurrency or multi-session deployments, use
+> PostgreSQL (`DATABASE_TYPE=postgres`). `MAX_CONCURRENT_SESSIONS` (default `0`, unlimited) caps
+> concurrent sessions on any database. Cross-dialect schema differences are handled at migration time
+> (see below), not by a runtime optimizations layer.
 
 #### Migration Strategy
 
@@ -1636,9 +1646,10 @@ uncommented key in `.env` pins its value over the one the dashboard saves (see t
 # REDIS_PORT=6379
 ```
 
-> OpenWA runs as a single API instance per session-data volume; there is no cluster-mode flag.
-> "Enterprise" here describes vertical headroom (RAM, Postgres, S3, Redis), not multi-replica
-> horizontal scaling — see the single-instance note in §3.2.
+> The resource profiles above describe vertical headroom (RAM, PostgreSQL, S3, Redis) for one API
+> instance per session-data volume. For multi-replica HA deployments with PostgreSQL (`DATABASE_TYPE=postgres`
+> and `MAIN_DATABASE_TYPE=postgres`), Redis, and `SESSION_PROXY_SECRET`, see the HA note in §3.2 and
+> [13 - Horizontal Scaling](13-horizontal-scaling.md).
 
 ### Choosing a Profile
 
@@ -1647,11 +1658,11 @@ OpenWA does not auto-detect a profile at runtime; pick one by available resource
 | Available RAM | Suggested profile | Backends                                          |
 | ------------- | ----------------- | ------------------------------------------------- |
 | < ~1 GB       | Minimal           | SQLite + Local Storage, Redis disabled (no cache) |
-| ~1–4 GB       | Standard          | PostgreSQL + Local Storage + Redis                |
+| ~1-4 GB       | Standard          | PostgreSQL + Local Storage + Redis                |
 | > ~4 GB       | Enterprise        | PostgreSQL + S3/MinIO + Redis                     |
 
-All profiles still run as a single API instance per session-data volume (see §3.2). Enterprise here
-means more vertical headroom and external backends, not multi-replica clustering.
+Each profile above sizes a single API instance per session-data volume; for multi-replica HA clustering,
+see §3.2 and [13 - Horizontal Scaling](13-horizontal-scaling.md).
 
 ---
 

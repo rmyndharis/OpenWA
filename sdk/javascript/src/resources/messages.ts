@@ -10,6 +10,7 @@ import { encodeSegment } from '../http.js';
 import type { BinaryResponse } from '../http.js';
 import type { OpenWAClient } from '../client.js';
 import type {
+  AlbumResponse,
   BatchCancelResponse,
   BatchStatusResponse,
   BulkMessageResponse,
@@ -30,6 +31,7 @@ import type {
   SendBulkRequest,
   SendContactRequest,
   SendLocationRequest,
+  SendAlbumRequest,
   SendAudioRequest,
   SendMediaRequest,
   StarMessageRequest,
@@ -65,6 +67,20 @@ export class MessagesResource {
   /** Send an image (url or base64). */
   sendImage(sessionId: string, body: SendMediaRequest, idempotencyKey?: string): Promise<MessageResponse> {
     return this.client.sendMedia(sessionId, 'send-image', body, idempotencyKey);
+  }
+
+  /**
+   * Send 2 to 30 photos as one album. Baileys only (whatsapp-web.js answers 501). On a 409 with code
+   * `ALBUM_PARTIALLY_SENT` the error's `body` lists the photos that went out: check the chat rather than sending the
+   * whole album again. An album takes as long as all its uploads, which can pass the client's default 30 s
+   * `timeoutMs`: raise it for a long album, and pass an idempotency key so a retry cannot send it twice.
+   */
+  sendAlbum(sessionId: string, body: SendAlbumRequest, idempotencyKey?: string): Promise<AlbumResponse> {
+    return this.client.request<AlbumResponse>({
+      method: 'POST',
+      path: `/api/sessions/${encodeSegment(sessionId)}/messages/send-album`,
+      body,
+    }, idempotencyKey);
   }
 
   /** Send a video (url or base64). */
@@ -139,12 +155,12 @@ export class MessagesResource {
    * Click a button on a WhatsApp Business prompt. Baileys only (whatsapp-web.js returns 501).
    * Sends a structured reply proto quoted to the prompt, not a native UI tap.
    */
-  clickButton(sessionId: string, body: ClickButtonRequest): Promise<MessageResponse> {
+  clickButton(sessionId: string, body: ClickButtonRequest, idempotencyKey?: string): Promise<MessageResponse> {
     return this.client.request<MessageResponse>({
       method: 'POST',
       path: `/api/sessions/${encodeSegment(sessionId)}/messages/click-button`,
       body,
-    });
+    }, idempotencyKey);
   }
 
   /** Forward a message to another chat. */

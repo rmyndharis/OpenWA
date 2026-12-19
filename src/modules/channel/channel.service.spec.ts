@@ -17,15 +17,59 @@ describe('ChannelService', () => {
     expect(() => makeService(undefined).getSubscribedChannels('s1')).toThrow(BadRequestException);
   });
 
+  const CHANNEL = '120363000000000000@newsletter';
+
   it('maps a missing channel to 404', async () => {
-    const svc = makeService({ getChannelById: jest.fn().mockResolvedValue(null) });
-    await expect(svc.getChannelById('s1', 'ch404')).rejects.toBeInstanceOf(NotFoundException);
+    const getChannelById = jest.fn().mockResolvedValue(null);
+    const svc = makeService({ getChannelById });
+    await expect(svc.getChannelById('s1', CHANNEL)).rejects.toBeInstanceOf(NotFoundException);
+    expect(getChannelById).toHaveBeenCalledWith(CHANNEL);
+  });
+
+  // whatsapp-web.js refuses a bare id in the page, which answered 400 for what both reads answered 404 before, and
+  // Baileys asked WhatsApp about it. The reads refuse it as every other channel route does.
+  it.each(['120363401234567890', '120363401234567890@g.us', '628123456789@c.us'])(
+    'reads refuse %j, which is no channel id, with 404 and never reach the engine',
+    async id => {
+      const getChannelById = jest.fn().mockResolvedValue({ id, name: 'News' });
+      const getChannelMessages = jest.fn().mockResolvedValue([]);
+      const svc = makeService({ getChannelById, getChannelMessages });
+
+      await expect(svc.getChannelById('s1', id)).rejects.toThrow(ChannelNotFoundError);
+      await expect(async () => svc.getChannelMessages('s1', id)).rejects.toThrow(ChannelNotFoundError);
+      expect(getChannelById).not.toHaveBeenCalled();
+      expect(getChannelMessages).not.toHaveBeenCalled();
+    },
+  );
+
+  // WhatsApp writes a channel id in lower case and whatsapp-web.js reads one in any case: the writes refused
+  // `@NEWSLETTER` with a 404 while the reads served it.
+  const UPPER = '120363401234567890@NEWSLETTER';
+  it.each([
+    ['getChannelById', (svc: ChannelService) => svc.getChannelById('s1', UPPER)],
+    ['getChannelMessages', (svc: ChannelService) => svc.getChannelMessages('s1', UPPER)],
+    ['deleteChannel', (svc: ChannelService) => svc.deleteChannel('s1', UPPER)],
+    ['muteChannel', (svc: ChannelService) => svc.muteChannel('s1', UPPER, true)],
+    ['unsubscribeFromChannel', (svc: ChannelService) => svc.unsubscribeFromChannel('s1', UPPER)],
+    ['demoteChannelAdmin', (svc: ChannelService) => svc.demoteChannelAdmin('s1', UPPER, '628123456789@c.us')],
+    [
+      'transferChannelOwnership',
+      (svc: ChannelService) => svc.transferChannelOwnership('s1', UPPER, '628123456789@c.us'),
+    ],
+  ] as const)('%s takes a channel id in any case and hands the engine its lower case', async (method, call) => {
+    const engineCall = jest
+      .fn<Promise<unknown>, [string, ...unknown[]]>()
+      .mockResolvedValue({ id: UPPER.toLowerCase(), name: 'News' });
+
+    await call(makeService({ [method]: engineCall }));
+
+    expect(engineCall.mock.calls.map(([id]) => id)).toStrictEqual(['120363401234567890@newsletter']);
   });
 
   it('forwards an optional message limit to the engine', async () => {
     const getChannelMessages = jest.fn().mockResolvedValue([]);
-    await makeService({ getChannelMessages }).getChannelMessages('s1', 'ch1', 25);
-    expect(getChannelMessages).toHaveBeenCalledWith('ch1', 25);
+    await makeService({ getChannelMessages }).getChannelMessages('s1', CHANNEL, 25);
+    expect(getChannelMessages).toHaveBeenCalledWith(CHANNEL, 25);
   });
 
   // The wwjs engine treats a limit < 1 as "no limit" (fail-open): the service clamps the window
@@ -43,8 +87,8 @@ describe('ChannelService', () => {
     [30.7, 30],
   ])('clamps limit %s to %i before calling the engine', async (input, expected) => {
     const getChannelMessages = jest.fn().mockResolvedValue([]);
-    await makeService({ getChannelMessages }).getChannelMessages('s1', 'ch1', input);
-    expect(getChannelMessages).toHaveBeenCalledWith('ch1', expected);
+    await makeService({ getChannelMessages }).getChannelMessages('s1', CHANNEL, input);
+    expect(getChannelMessages).toHaveBeenCalledWith(CHANNEL, expected);
   });
 
   it('answers a created channel without a description when the body sent null', async () => {

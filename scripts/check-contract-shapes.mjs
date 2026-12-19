@@ -37,6 +37,11 @@
  * loudly instead of being skipped (the vacuous-pass failure mode), and the run refuses to gate
  * fewer than 8 pairs per client for the same reason (the dashboard's mappable surface is smaller than the SDK's; exclusions are explicit and counted either way).
  *
+ * The contract keeps `integer` apart from `number`. A whole-number hand type (Python int, the Go int kinds, Java
+ * int, long, Integer and Long) and JavaScript's one `number` conform to an integer; a fractional one (Python float,
+ * Go float64, Java double and Double) does not, since the gateway answers 400 for a fraction where the field is
+ * validated as an integer. A contract `number` takes every numeric kind.
+ *
  * Not read by the hand parser: the members of a type alias written as an object literal or an
  * intersection (`type X = { ... }`, `A & B`), and of an array of inline objects. A field typed through
  * one of them is held to presence and optionality, and the members behind it are not compared.
@@ -48,11 +53,14 @@
  *
  * An excluded pair listed in NAMES_ONLY is still compared by field NAME in both directions (not by
  * optionality or token), so a renamed or dropped field in it fails the run. Those are the Go and Java
- * response types whose field TYPES are deliberately looser than the contract: a plain string where the
+ * types, and the dashboard types that model client state, whose field TYPES are deliberately looser than the contract: a plain string where the
  * contract lists a vocabulary keeps a value the server adds later decodable and callers' string
- * handling compiling, and a defined type or a changed pointer would be a source break for a
- * published client. Only a pair whose every other field conforms belongs there; one that cannot be
+ * handling compiling, and a defined type, a changed pointer or a changed numeric kind would be a source
+ * break for a published client. Only a pair whose every other field conforms belongs there; one that cannot be
  * read as wire fields at all (a hand-written MarshalJSON, a client-side flag) stays whole-excluded.
+ * Nothing holds a NAMES_ONLY pair to that rule: a field added to it later is compared by name alone.
+ * STRING_FOR_ENUM is the narrower allowance for a field whose vocabulary alone is looser: it lets go of
+ * that vocabulary and compares the rest of the pair in full.
  *
  * A mapping only gates the types somebody remembered to list, so a new DTO used to ship ungated by
  * default. The coverage check closes that: every schema an exposed operation sends or returns
@@ -135,6 +143,9 @@ const MAPPINGS = {
     SendContactRequest: 'SendContactDto',
     SendImageStatusRequest: 'SendImageStatusDto',
     SendLocationRequest: 'SendLocationDto',
+    AlbumItem: 'AlbumItemDto',
+    AlbumResponse: 'AlbumResponseDto',
+    SendAlbumRequest: 'SendAlbumMessageDto',
     SendMediaRequest: 'SendMediaMessageDto',
     SendPollRequest: 'SendPollDto',
     SendProductRequest: 'SendProductDto',
@@ -196,6 +207,8 @@ const MAPPINGS = {
     SessionStatsOverview: 'SessionsOverviewResponseDto',
     StatusMediaInput: 'StatusMediaInput',
     StatusRecord: 'StatusDto',
+    SubscribeChannelRequest: 'SubscribeChannelDto',
+    AddLabelRequest: 'AddLabelDto',
     TemplateRecord: 'TemplateResponseDto',
     WebhookTestResult: 'WebhookTestResponseDto',
   },
@@ -233,11 +246,11 @@ const MAPPINGS = {
  * not: a floor left below its mapping let that many pairs be dropped with nothing failing.
  */
 const MINIMUM_MAPPED = {
-  'sdk/javascript/src/types.ts': 123,
+  'sdk/javascript/src/types.ts': 128,
   'dashboard/src/services/api.ts': 22,
-  'sdk/python/openwa/types.py': 134,
-  'sdk/go': 135,
-  'sdk/java': 140,
+  'sdk/python/openwa/types.py': 139,
+  'sdk/go': 144,
+  'sdk/java': 145,
 };
 
 /** Known drift, deliberately not gated yet — each line is a to-adjudicate follow-up. */
@@ -250,7 +263,7 @@ const EXCLUDED = {
     CreateWebhookRequest:
       'BY DESIGN: `events` carries no omitempty, so a nil slice is sent as null, which the server treats like an absent key (default ["message.received"]), and an empty slice is sent as [] and refused with 400 (ArrayMinSize(1)). Adding omitempty would silently turn that empty slice into the default subscription. The harvester reads the missing omitempty as a required field, which the optional DTO field does not match',
     UpdateSessionConfigRequest:
-      'BY DESIGN: every component is `json:"-"` and MarshalJSON writes the body by hand, because the three fields need an explicit null to reset and Go cannot express "null" and "absent" through one pointer, so the harvester sees no wire fields at all',
+      'BY DESIGN: every component is `json:"-"` and MarshalJSON writes the body by hand, because the four fields need an explicit null to reset and Go cannot express "null" and "absent" through one pointer, so the harvester sees no wire fields at all',
     UpdateSessionProxyRequest:
       'BY DESIGN, same shape as UpdateSessionConfigRequest above: clearing a proxy needs an explicit null and `omitempty` on a nil pointer omits the key instead, so ProxyURL is `json:"-"` with a ClearProxyURL flag and MarshalJSON writes the body, leaving no wire fields for the harvester to see',
     ContactRecord:
@@ -263,18 +276,14 @@ const EXCLUDED = {
       'BY DESIGN: `participants` carries no omitempty so that a non-nil slice always sends the key, empty included, and naming nobody stays a 400 instead of collapsing into the absent key that means every pending request',
     StatusRecord:
       'Type is a plain string holding text, image, video or voice; a defined type would be a source break for callers that pass it on as a string. The other fields conform',
-    AuthValidateResponse:
-      'Role is a plain string holding admin, operator or viewer; a defined type would be a source break for callers that pass it on as a string. The other fields conform',
   },
   'sdk/java': {
     UpdateSessionConfigRequest:
-      'BY DESIGN: the three clear* components are client-side control flags consumed by UpdateSessionConfigRequestSerializer, which is what emits the explicit null; they never reach the wire',
+      'BY DESIGN: the four clear* components are client-side control flags consumed by UpdateSessionConfigRequestSerializer, which is what emits the explicit null; they never reach the wire',
     GroupSettings:
       'memberAddMode is a String because this record is also the PUT body; the MemberAddMode enum that GroupInfo uses would break callers that pass a string. The other components conform',
     StatusRecord:
       'type is a String holding text, image, video or voice; an enum would break callers that compare it as a string. The other components conform',
-    AuthValidateResponse:
-      'role is a String holding admin, operator or viewer; an enum would break callers that compare it as a string. The other components conform',
   },
   'dashboard/src/services/api.ts': {
     Webhook:
@@ -289,8 +298,48 @@ const EXCLUDED = {
  * EXCLUDED: the run fails on one that is not, so a retyped pair cannot keep the weaker comparison.
  */
 const NAMES_ONLY = {
-  'sdk/go': ['ContactRecord', 'GroupPictureResponse', 'GroupSettings', 'StatusRecord', 'AuthValidateResponse'],
-  'sdk/java': ['GroupSettings', 'StatusRecord', 'AuthValidateResponse'],
+  'sdk/go': [
+    'ContactRecord',
+    'GroupPictureResponse',
+    'GroupSettings',
+    'StatusRecord',
+    'CreateWebhookRequest',
+    'UpdateWebhookRequest',
+    'WebhookResponse',
+    'MembershipRequestActionRequest',
+  ],
+  'sdk/java': ['GroupSettings', 'StatusRecord'],
+  'dashboard/src/services/api.ts': ['Webhook', 'Session'],
+};
+
+/**
+ * Fields a client types as a float where the contract says integer (the gateway answers 400 for a fraction), because an
+ * integer type would break callers that pass a float. Only the listed field accepts the float kind: the rest of its pair
+ * stays fully compared, which listing the whole pair in EXCLUDED did not leave. Keyed by client, then hand type name.
+ */
+const FLOAT_FOR_INTEGER = {};
+
+/**
+ * Fields a client types as a plain string, or a list of them, where the contract lists a vocabulary of strings, each
+ * with its reason. Only the vocabulary is let go: the field's kind, its list or null wrapper and its optionality stay
+ * compared, and so does every other field of the pair, which a NAMES_ONLY pair did not leave (a field added to it went
+ * unchecked). Keyed by client, then hand type name, then field.
+ */
+const STRING_FOR_ENUM = {
+  'sdk/go': {
+    AuthValidateResponse: {
+      role: 'holds admin, operator or viewer; a defined type would be a source break for callers that pass it on as a string',
+      deniedPermissions:
+        'a []string like role: the client declares no capability type, so one a newer gateway adds reads like the rest',
+    },
+  },
+  'sdk/java': {
+    AuthValidateResponse: {
+      role: 'holds admin, operator or viewer; an enum would break callers that compare it as a string',
+      deniedPermissions:
+        'a List<String>, so a capability a newer gateway adds keeps its name, which an enum would decode as null',
+    },
+  },
 };
 
 const ACK_SHAPE =
@@ -328,11 +377,7 @@ const UNMAPPED_SCHEMAS = {
  * fails the run, and so does an entry whose operation names its schema now. Naming the DTO in the
  * controller gates it.
  */
-const INLINE_BODIES = {
-  'POST /api/sessions/{sessionId}/labels/chat/{chatId}': 'the body {labelId} is declared inline in label.controller.ts',
-  'POST /api/sessions/{sessionId}/channels/subscribe':
-    'the body {inviteCode} is declared inline in channel.controller.ts',
-};
+const INLINE_BODIES = {};
 
 // UpdateWebhookRequest is mapped on the three clients that declare it as a named type. The
 // JavaScript SDK spells it `Partial<CreateWebhookRequest> & { active?: boolean }`, a type ALIAS
@@ -399,6 +444,9 @@ const PYTHON_MAPPING = {
   SendContactRequest: 'SendContactDto',
   SendImageStatusRequest: 'SendImageStatusDto',
   SendLocationRequest: 'SendLocationDto',
+  AlbumItem: 'AlbumItemDto',
+  AlbumResponse: 'AlbumResponseDto',
+  SendAlbumRequest: 'SendAlbumMessageDto',
   SendMediaRequest: 'SendMediaMessageDto',
   SendPollRequest: 'SendPollDto',
   SendProductRequest: 'SendProductDto',
@@ -473,6 +521,8 @@ const PYTHON_MAPPING = {
   StatusContact: 'StatusContactDto',
   StatusMediaInput: 'StatusMediaInput',
   StatusRecord: 'StatusDto',
+  SubscribeChannelRequest: 'SubscribeChannelDto',
+  AddLabelRequest: 'AddLabelDto',
   TemplateRecord: 'TemplateResponseDto',
   UpdateTemplateRequest: 'UpdateTemplateDto',
   WebhookTestResult: 'WebhookTestResponseDto',
@@ -503,10 +553,13 @@ const GO_MAPPING = {
   DemoteChannelAdminRequest: 'DemoteChannelAdminDto',
   EditMessageRequest: 'EditMessageDto',
   ForwardMessageRequest: 'ForwardMessageDto',
+  GroupDescriptionRequest: 'GroupDescriptionDto',
   GroupInfo: 'GroupInfoDto',
   GroupJoinInfo: 'GroupJoinInfoDto',
+  GroupMemberLabelRequest: 'GroupMemberLabelDto',
   GroupMembershipRequest: 'GroupMembershipRequestDto',
   GroupParticipant: 'GroupParticipantDto',
+  GroupSubjectRequest: 'GroupSubjectDto',
   GroupSummary: 'GroupSummaryDto',
   HealthReadyResponse: 'ReadinessResponseDto',
   JoinGroupRequest: 'JoinGroupDto',
@@ -522,6 +575,7 @@ const GO_MAPPING = {
   MuteChatRequest: 'MuteChatDto',
   PairingCodeResponse: 'PairingCodeResponseDto',
   ParticipantPresence: 'ParticipantPresenceDto',
+  ParticipantsRequest: 'ParticipantsDto',
   PinChatRequest: 'PinChatDto',
   PinMessageRequest: 'PinMessageDto',
   ProfilePictureResponse: 'ProfilePictureResponseDto',
@@ -536,6 +590,9 @@ const GO_MAPPING = {
   SendContactRequest: 'SendContactDto',
   SendImageStatusRequest: 'SendImageStatusDto',
   SendLocationRequest: 'SendLocationDto',
+  AlbumItem: 'AlbumItemDto',
+  AlbumResponse: 'AlbumResponseDto',
+  SendAlbumRequest: 'SendAlbumMessageDto',
   SendMediaRequest: 'SendMediaMessageDto',
   SendPollRequest: 'SendPollDto',
   SendProductRequest: 'SendProductDto',
@@ -613,6 +670,8 @@ const GO_MAPPING = {
   StatusListResponse: 'StatusListResponseDto',
   StatusMediaInput: 'StatusMediaInput',
   StatusRecord: 'StatusDto',
+  SubscribeChannelRequest: 'SubscribeChannelDto',
+  AddLabelRequest: 'AddLabelDto',
   TemplateRecord: 'TemplateResponseDto',
   UpdateTemplateRequest: 'UpdateTemplateDto',
   WebhookTestResult: 'WebhookTestResponseDto',
@@ -681,6 +740,9 @@ const JAVA_MAPPING = {
   SendContactRequest: 'SendContactDto',
   SendImageStatusRequest: 'SendImageStatusDto',
   SendLocationRequest: 'SendLocationDto',
+  AlbumItem: 'AlbumItemDto',
+  AlbumResponse: 'AlbumResponseDto',
+  SendAlbumRequest: 'SendAlbumMessageDto',
   SendMediaRequest: 'SendMediaMessageDto',
   SendPollRequest: 'SendPollDto',
   SendProductRequest: 'SendProductDto',
@@ -758,6 +820,8 @@ const JAVA_MAPPING = {
   StatusListResult: 'StatusListResponseDto',
   StatusMediaInput: 'StatusMediaInput',
   StatusRecord: 'StatusDto',
+  SubscribeChannelRequest: 'SubscribeChannelDto',
+  AddLabelRequest: 'AddLabelDto',
   TemplateRecord: 'TemplateResponseDto',
   UpdateTemplateRequest: 'UpdateTemplateDto',
   WebhookTestResult: 'WebhookTestResponseDto',
@@ -958,9 +1022,7 @@ function baseSchemaToken(node, schemas, depth = 0) {
     );
     return `object(${props.sort().join(',')})`;
   }
-  const t = node.type ?? 'any';
-  if (t === 'integer') return 'number';
-  return t;
+  return node.type ?? 'any';
 }
 
 /** Splits an object(...) token back into { field: { optional, token } } for field-level diffing. */
@@ -1008,9 +1070,23 @@ export function parseObjectToken(token) {
  *  above all, on every client at once. So does a null arm after an enum or an array: a nullable
  *  field was skipped, and with it the vocabulary of SessionProxy.proxyType. */
 function isSimpleToken(token) {
-  return /^(string|number|boolean|unknown|any)(\|null)?$|^enum\(\[[\s\S]*\]\)(\|null)?$|^array<((string|number|boolean)(\|null)?|enum\(\[[\s\S]*\]\))>(\|null)?$/.test(
+  return /^(string|number|integer|float|boolean|unknown|any)(\|null)?$|^enum\(\[[\s\S]*\]\)(\|null)?$|^array<((string|number|integer|float|boolean)(\|null)?|enum\(\[[\s\S]*\]\))>(\|null)?$/.test(
     token,
   );
+}
+
+/**
+ * Whether a hand token conforms to a contract token. Equal tokens do. Beyond that only the numeric kinds differ: a
+ * contract `number` takes every kind, and a contract `integer` takes an integer kind and JavaScript's `number` but
+ * never a float. The wrapper around the kind (an array, a null arm) must be the same on both sides.
+ */
+const NUMERIC_KIND = /^(array<)?(number|integer|float)((?:\|null)?>?(?:\|null)?)$/;
+function tokensAgree(hand, contract) {
+  if (hand === contract) return true;
+  const h = NUMERIC_KIND.exec(hand);
+  const c = NUMERIC_KIND.exec(contract);
+  if (!h || !c || h[1] !== c[1] || h[3] !== c[3]) return false;
+  return c[2] === 'number' || (c[2] === 'integer' && h[2] !== 'float');
 }
 
 function resolveObjectSchema(node, schemas) {
@@ -1036,6 +1112,8 @@ export function comparePair(
   schemas,
   compareOptionality = true,
   namesOnly = false,
+  floatFields = [],
+  stringFields = [],
 ) {
   const diffs = [];
   const ctx = memberContext.get(handMembers);
@@ -1067,6 +1145,8 @@ export function comparePair(
           schemas,
           compareOptionality,
           namesOnly,
+          floatFields,
+          stringFields,
         )) {
           diffs.push(`${field}.${subDiff}`);
         }
@@ -1090,14 +1170,28 @@ export function comparePair(
         // enums and keep comparing by presence.
         const enumMembers = /^enum\((\[[\s\S]*\])\)$/.exec(contract)?.[1];
         const members = enumMembers ? JSON.parse(enumMembers) : [];
-        if (hand === 'number' && members.length > 0 && members.every(value => typeof value === 'number')) {
+        // A scalar only: a list of integers is no stand-in for a scalar enum.
+        if (
+          /^(number|integer|float)$/.test(hand) &&
+          members.length > 0 &&
+          members.every(value => typeof value === 'number')
+        ) {
           hand = contract;
         }
       }
-      const absorbs = handInfo.absorbsNull && contract === `${hand}|null`;
+      // The one field a client deliberately types as a float for an integer contract (see FLOAT_FOR_INTEGER).
+      if (floatFields.includes(field) && /^float(\|null)?$/.test(hand))
+        contract = contract.replace(/^integer/, 'float');
+      // A field a client deliberately types as a plain string for a vocabulary of strings (see STRING_FOR_ENUM).
+      if (stringFields.includes(field)) {
+        contract = contract.replace(/enum\((\[[\s\S]*\])\)/, (token, members) =>
+          JSON.parse(members).every(value => typeof value === 'string') ? 'string' : token,
+        );
+      }
+      const absorbs = handInfo.absorbsNull && tokensAgree(`${hand}|null`, contract);
       // Any other hand token is drift. One no parser could reduce (an alias that is not exported, an enum, a
       // type outside the known kinds) fails too: skipping it left the field uncompared while the run passed.
-      if (hand !== contract && !absorbs) {
+      if (!tokensAgree(hand, contract) && !absorbs) {
         const read = isSimpleToken(hand) || /^(?:union\(|object\(|array<|dict$|object$)/.test(hand);
         diffs.push(
           read
@@ -1282,7 +1376,8 @@ function pythonToken(text, resolve, depth = 0) {
   }
   const base = (() => {
     if (t === 'str') return 'string';
-    if (t === 'int' || t === 'float') return 'number';
+    if (t === 'int') return 'integer';
+    if (t === 'float') return 'float';
     if (t === 'bool') return 'boolean';
     if (t === 'Any') return 'any';
     if (t === 'list' || t === 'List') return 'unknown';
@@ -1326,9 +1421,9 @@ export function parseGoTypes(sources) {
   // A time.Time marshals to an RFC 3339 string.
   const kindMap = {
     string: 'string',
-    int: 'number',
-    int64: 'number',
-    float64: 'number',
+    int: 'integer',
+    int64: 'integer',
+    float64: 'float',
     bool: 'boolean',
     any: 'any',
     'time.Time': 'string',
@@ -1411,23 +1506,23 @@ export function parseJavaTypes(sources) {
   const records = {};
   const primMap = {
     String: 'string',
-    int: 'number',
-    long: 'number',
-    double: 'number',
-    float: 'number',
+    int: 'integer',
+    long: 'integer',
+    double: 'float',
+    float: 'float',
     boolean: 'boolean',
-    Integer: 'number',
-    Long: 'number',
+    Integer: 'integer',
+    Long: 'integer',
     // The boxed numerics as a family: a component typed `Double` resolved to the bare class name,
     // which is not a simple token, so its type went uncompared while the field counted as present.
-    Double: 'number',
-    Float: 'number',
-    Short: 'number',
-    Byte: 'number',
+    Double: 'float',
+    Float: 'float',
+    Short: 'integer',
+    Byte: 'integer',
     Boolean: 'boolean',
     JsonObject: 'any',
     Object: 'any',
-    BigDecimal: 'number',
+    BigDecimal: 'float',
     Instant: 'string',
     LocalDate: 'string',
   };
@@ -1516,14 +1611,20 @@ export function parseJavaTypes(sources) {
 
 // ── schema coverage: nothing an exposed operation sends or returns goes unmapped by default ──
 
+/** Resources intentionally listed as unexposed in sdk/README.md that are not emitted in openapi.json. */
+const NON_OPENAPI_UNEXPOSED = new Set(['mcp', 'docker']);
+
 /**
  * The resources sdk/README.md declares deliberately unexposed, read from the README rather than
  * restated here: a hand-copied second list is what drifts. Entries are kept as written, because
  * `audit` is a whole resource while `auth/api-keys` is one path under /api/auth, next to the
  * exposed `auth/validate`. A parenthetical is commentary on the entry before it, and its own
  * backticks ("key validation itself is the `auth` row above") name no entry.
+ *
+ * When `openapi` is provided, every parsed token is validated against actual `/api/...` paths in
+ * `openapi.json` (or NON_OPENAPI_UNEXPOSED), rejecting stray backticked words or file paths.
  */
-export function unexposedResources(readme) {
+export function unexposedResources(readme, openapi = null) {
   const start = readme.indexOf('Deliberately **not** exposed');
   const end = readme.indexOf('Everything else the gateway publishes', start);
   if (start < 0 || end < 0) {
@@ -1531,10 +1632,32 @@ export function unexposedResources(readme) {
       'sdk/README.md: could not find the "Deliberately not exposed" paragraph, so the gates that derive their scope from it cannot run.',
     );
   }
-  const paragraph = readme.slice(start, end).replace(/\([^)]*\)/g, '');
+  const colon = readme.indexOf(':', start);
+  if (colon < 0 || colon >= end) {
+    throw new Error(
+      'sdk/README.md: expected a ":" introducing the unexposed resource list in the "Deliberately not exposed" paragraph.',
+    );
+  }
+  const paragraph = readme.slice(colon + 1, end).replace(/\([^)]*\)/g, '');
   const names = [...paragraph.matchAll(/`([^`]+)`/g)].map(m => m[1].trim());
   if (names.length < 8) {
     throw new Error(`sdk/README.md: parsed only ${names.length} unexposed resources, expected the full list.`);
+  }
+  for (const name of names) {
+    if (!/^[a-z][a-z0-9-]*(?:\/[a-z][a-z0-9-]*)*$/.test(name)) {
+      throw new Error(`sdk/README.md: invalid unexposed resource token "${name}" in "Deliberately not exposed" list.`);
+    }
+  }
+  if (openapi?.paths) {
+    const apiPaths = Object.keys(openapi.paths);
+    const unknown = names.filter(
+      name => !NON_OPENAPI_UNEXPOSED.has(name) && !apiPaths.some(p => isUnexposedPath(p, new Set([name]))),
+    );
+    if (unknown.length > 0) {
+      throw new Error(
+        `sdk/README.md: unexposed resource token(s) do not match any /api/... route in openapi.json: ${unknown.join(', ')}`,
+      );
+    }
   }
   return new Set(names);
 }
@@ -1625,6 +1748,571 @@ export function schemaCoverageProblems(exposed, compared, unmapped) {
   return problems;
 }
 
+// --- per-operation request/response type bindings ---
+
+const normalizeOpPath = path =>
+  path
+    .replace(/\$\{[^}]*\}/g, '*')
+    .replace(/\{[^}]*\}/g, '*')
+    .replace(/\*+/g, '*')
+    .replace(/\/+$/, '');
+
+const stripCStyleComments = src =>
+  src
+    .replace(/\r\n/g, '\n')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/^\s*\/\/.*$/gm, '');
+
+const splitTopLevelCommas = text => {
+  const parts = [];
+  let depth = 0;
+  let quote = null;
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote) {
+      if (c === '\\') i++;
+      else if (c === quote) quote = null;
+    } else if (c === '"' || c === "'" || c === '`') {
+      quote = c;
+    } else if ('([{<'.includes(c)) {
+      depth++;
+    } else if (')]}>'.includes(c)) {
+      depth = Math.max(0, depth - 1);
+    } else if (c === ',' && depth === 0) {
+      parts.push(text.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  parts.push(text.slice(start).trim());
+  return parts.filter(Boolean);
+};
+
+const schemaRefSpec = schema => {
+  if (!schema || typeof schema !== 'object') return null;
+  if (typeof schema.$ref === 'string') return /^#\/components\/schemas\/(.+)$/.exec(schema.$ref)?.[1] ?? null;
+  if (schema.type === 'array' && schema.items) {
+    const inner = schemaRefSpec(schema.items);
+    return inner ? `array<${inner}>` : null;
+  }
+  if (Array.isArray(schema.allOf) && schema.allOf.length === 1) return schemaRefSpec(schema.allOf[0]);
+  return null;
+};
+
+/** Build a map of `"VERB /normalized/path" -> { req, res }` for exposed OpenAPI operations. */
+export function openApiOperationBindings(openapi, unexposed) {
+  const ops = new Map();
+  for (const [rawPath, item] of Object.entries(openapi.paths ?? {})) {
+    if (isUnexposedPath(rawPath, unexposed)) continue;
+    for (const [verb, op] of Object.entries(item ?? {})) {
+      if (!op || typeof op !== 'object') continue;
+      const method = verb.toUpperCase();
+      if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) continue;
+      const req = schemaRefSpec(op.requestBody?.content?.['application/json']?.schema);
+      let res = null;
+      for (const [status, resp] of Object.entries(op.responses ?? {})) {
+        if (!status.startsWith('2')) continue;
+        const found = schemaRefSpec(resp?.content?.['application/json']?.schema);
+        if (found) {
+          res = found;
+          break;
+        }
+      }
+      ops.set(`${method} ${normalizeOpPath(rawPath)}`, { rawPath, req, res });
+    }
+  }
+  return ops;
+}
+
+const JS_REQUEST_ALIAS_TARGETS = {
+  UpdateGroupSettingsRequest: ['GroupSettingsDto'],
+  UpdateTemplateRequest: ['UpdateTemplateDto'],
+  UpdateWebhookRequest: ['UpdateWebhookDto'],
+};
+
+function extractJsOperationBindings(rootDir) {
+  const files = [
+    `${rootDir}sdk/javascript/src/client.ts`,
+    ...readdirSync(`${rootDir}sdk/javascript/src/resources`)
+      .filter(f => f.endsWith('.ts'))
+      .sort()
+      .map(f => `${rootDir}sdk/javascript/src/resources/${f}`),
+  ];
+  const bindings = [];
+  for (const file of files) {
+    const src = stripCStyleComments(readFileSync(file, 'utf8'));
+    const methodRe = /^ {2}(?:async\s+)?([a-zA-Z]\w*)\s*\(([^)]*)\)\s*:\s*Promise<([^>]+)>\s*\{([\s\S]*?)\n {2}\}/gm;
+    for (const m of src.matchAll(methodRe)) {
+      const [, methodName, params, sigRet, body] = m;
+      if (methodName === 'sendMedia' || methodName === 'request' || methodName === 'requestBytes') continue;
+      let verb = null;
+      let path = null;
+      let reqArg = null;
+      let callRet = null;
+      const mediaM = body.match(/\.sendMedia\(\s*\w+\s*,\s*['"`]([\w-]+)['"`]\s*,\s*(\w+)/);
+      const reqM = body.match(/\.request(?:<([^>]+)>)?\(\s*\{([\s\S]*)\}\s*(?:,\s*[^)]+)?\)/);
+      if (mediaM) {
+        verb = 'POST';
+        path = `/api/sessions/*/messages/${mediaM[1]}`;
+        reqArg = mediaM[2];
+        callRet = 'MessageResponse';
+      } else if (reqM) {
+        callRet = reqM[1]?.trim() ?? null;
+        const obj = reqM[2];
+        verb = obj.match(/method:\s*['"](GET|POST|PUT|PATCH|DELETE)['"]/)?.[1] ?? null;
+        const rawPath = obj.match(/path:\s*[`'"]([^`'"]+)[`'"]/)?.[1] ?? null;
+        path = rawPath ? normalizeOpPath(rawPath) : null;
+        const bodyM = obj.match(/\bbody(?:\s*:\s*([^,\n]+))?/);
+        reqArg = bodyM ? (bodyM[1]?.trim() ?? 'body') : null;
+      }
+      if (!verb || !path) continue;
+      let reqType = null;
+      if (reqArg && /^\w+$/.test(reqArg)) {
+        const paramM = params.match(new RegExp(`\\b${reqArg}\\??\\s*:\\s*([^,)=]+)`));
+        reqType = paramM ? paramM[1].trim() : null;
+      }
+      bindings.push({
+        methodName,
+        op: `${verb} ${path}`,
+        reqType,
+        sigRet: sigRet.trim(),
+        callRet,
+      });
+    }
+  }
+  return bindings;
+}
+
+function extractPythonOperationBindings(rootDir) {
+  const files = [
+    `${rootDir}sdk/python/openwa/client.py`,
+    ...readdirSync(`${rootDir}sdk/python/openwa/resources`)
+      .filter(f => f.endsWith('.py') && f !== '__init__.py')
+      .sort()
+      .map(f => `${rootDir}sdk/python/openwa/resources/${f}`),
+  ];
+  const bindings = [];
+  for (const file of files) {
+    const lines = readFileSync(file, 'utf8').replace(/\r\n/g, '\n').split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      const dm = /^ {4}def ([a-z]\w*)\(/.exec(lines[i]);
+      if (!dm) continue;
+      const methodName = dm[1];
+      if (methodName.startsWith('_')) continue;
+      let j = i;
+      while (j < lines.length && !/\)\s*->\s*[^:]+:/.test(lines.slice(i, j + 1).join(' '))) j++;
+      const sig = lines.slice(i, j + 1).join(' ');
+      const sm = /def \w+\(([\s\S]*)\)\s*->\s*([^:]+):/.exec(sig);
+      if (!sm) continue;
+      let k = j + 1;
+      while (k < lines.length && (lines[k].trim() === '' || lines[k].startsWith('        '))) k++;
+      const body = lines.slice(j + 1, k).join('\n');
+      const params = sm[1];
+      const sigRet = sm[2].trim();
+      let verb = null;
+      let path = null;
+      let reqArg = null;
+      const mediaM = body.match(/self\._send_media\(\s*\w+\s*,\s*"([\w-]+)"\s*,\s*(\w+)/);
+      const reqM = body.match(/\.request\(\s*"(GET|POST|PUT|PATCH|DELETE)"\s*,\s*((?:f?"[^"\n]*"\s*)+)([\s\S]*?)\)/);
+      if (mediaM) {
+        verb = 'POST';
+        path = `/api/sessions/*/messages/${mediaM[1]}`;
+        reqArg = mediaM[2];
+      } else if (reqM) {
+        verb = reqM[1];
+        const rawPath = [...reqM[2].matchAll(/"([^"]*)"/g)].map(x => x[1]).join('');
+        path = rawPath.startsWith('/api/') ? normalizeOpPath(rawPath) : null;
+        const bm = reqM[3].match(/\bbody\s*=\s*([^,)\n]+)/);
+        reqArg = bm ? bm[1].trim() : null;
+      }
+      if (!verb || !path) continue;
+      let reqType = null;
+      if (reqArg && /^\w+$/.test(reqArg)) {
+        const paramM = params.match(new RegExp(`\\b${reqArg}\\s*:\\s*([^,=)]+)`));
+        reqType = paramM ? paramM[1].trim() : null;
+      }
+      bindings.push({
+        methodName,
+        op: `${verb} ${path}`,
+        reqType,
+        sigRet,
+        callRet: null,
+      });
+    }
+  }
+  return bindings;
+}
+
+function extractGoOperationBindings(rootDir) {
+  const files = readdirSync(`${rootDir}sdk/go`)
+    .filter(f => f.endsWith('.go') && !f.endsWith('_test.go') && !f.startsWith('types_') && !f.startsWith('openapi_'))
+    .sort();
+  const bindings = [];
+  for (const file of files) {
+    const src = stripCStyleComments(readFileSync(`${rootDir}sdk/go/${file}`, 'utf8'));
+    const bases = new Map();
+    for (const h of src.matchAll(/func \(\w+ \*\w+Service\) (\w+)\([^)]*\) string \{\s*return ([^\n]+)\n/g)) {
+      const base = normalizeOpPath(
+        h[2]
+          .split('+')
+          .map(t => t.trim())
+          .map(t => /^"([^"]*)"$/.exec(t)?.[1] ?? '*')
+          .join(''),
+      );
+      if (base.startsWith('/api/')) bases.set(h[1], base);
+    }
+    const resolveExpr = (expr, locals) => {
+      const joined = expr
+        .split('+')
+        .map(t => t.trim())
+        .map(t => {
+          const lit = /^"([^"]*)"$/.exec(t)?.[1];
+          if (lit !== undefined) return lit;
+          const helper = /^\w+\.(\w+)\(/.exec(t)?.[1];
+          if (helper && bases.has(helper)) return bases.get(helper);
+          if (locals.has(t)) return locals.get(t);
+          return '*';
+        })
+        .join('');
+      return joined.startsWith('/api/') ? normalizeOpPath(joined) : null;
+    };
+    const fnRe = /^func \(\w+ \*(\w+Service)\) ([A-Z]\w*)\(([^)]*)\)\s*(?:\(([^)]*)\)|(\w+))\s*\{([\s\S]*?)^\}/gm;
+    for (const m of src.matchAll(fnRe)) {
+      const [, , methodName, params, retTuple, retSingle, body] = m;
+      const sigRet = (retTuple ? retTuple.split(',')[0].trim() : retSingle?.trim()) || '';
+      const locals = new Map();
+      for (const lm of body.matchAll(/^\s*(\w+)\s*:=\s*([^\n]+)$/gm)) {
+        const resolved = resolveExpr(lm[2], locals);
+        if (resolved) locals.set(lm[1], resolved);
+      }
+      let verb = null;
+      let path = null;
+      let reqArg = null;
+      let callRet = null;
+      let unwrappedField = false;
+      const statusSendM =
+        file === 'status.go' ? body.match(/s\.send\(\s*ctx\s*,\s*\w+\s*,\s*"(\/[\w-]+)"\s*,\s*(\w+)\s*\)/) : null;
+      const msgSendM =
+        file === 'messages.go' ? body.match(/s\.send\(\s*ctx\s*,\s*\w+\s*,\s*"([\w-]+)"\s*,\s*(\w+)\s*\)/) : null;
+      const chatPostM =
+        file === 'chats.go' ? body.match(/s\.post\(\s*ctx\s*,\s*\w+\s*,\s*"(\/[\w-]+)"\s*,\s*(\w+)\s*\)/) : null;
+      const partM = body.match(
+        /s\.participants\(\s*ctx\s*,\s*"(GET|POST|PUT|PATCH|DELETE)"\s*,\s*\w+\s*,\s*\w+\s*,\s*"([^"]+)"\s*,\s*(\w+)\s*\)/,
+      );
+      const memM = body.match(
+        /s\.membershipRequestAction\(\s*ctx\s*,\s*\w+\s*,\s*\w+\s*,\s*"([\w-]+)"\s*,\s*(\w+)\s*\)/,
+      );
+      const doM = body.match(
+        /\.do\(\s*ctx\s*,\s*"(GET|POST|PUT|PATCH|DELETE)"\s*,\s*([^,]+),\s*([^,]+),\s*([^,]+),\s*([^)]+)\)/,
+      );
+      if (statusSendM) {
+        verb = 'POST';
+        path = normalizeOpPath(`${bases.get('base')}${statusSendM[1]}`);
+        reqArg = statusSendM[2];
+        callRet = 'StatusResult';
+      } else if (msgSendM) {
+        verb = 'POST';
+        path = `/api/sessions/*/messages/${msgSendM[1]}`;
+        reqArg = msgSendM[2];
+        callRet = 'MessageResponse';
+      } else if (chatPostM) {
+        verb = 'POST';
+        path = normalizeOpPath(`${bases.get('base')}${chatPostM[1]}`);
+        reqArg = chatPostM[2];
+        callRet = 'SuccessResult';
+      } else if (partM) {
+        verb = partM[1];
+        path = normalizeOpPath(`${bases.get('base')}/*${partM[2]}`);
+        reqArg = null;
+        callRet = 'ParticipantsResult';
+      } else if (memM) {
+        verb = 'POST';
+        path = `/api/sessions/*/groups/*/membership-requests/${memM[1]}`;
+        reqArg = null;
+        callRet = 'ParticipantsResult';
+      } else if (doM) {
+        verb = doM[1];
+        path = resolveExpr(doM[2].trim(), locals);
+        reqArg = doM[4].trim() === 'nil' ? null : doM[4].trim();
+        const outArg = doM[5].trim();
+        if (outArg.startsWith('&')) {
+          const varName = outArg.slice(1);
+          callRet = body.match(new RegExp(`\\bvar\\s+${varName}\\s+(\\S+)`))?.[1] ?? null;
+          unwrappedField = new RegExp(`return\\s+${varName}\\.[A-Z]\\w*`).test(body);
+        }
+      }
+      if (!verb || !path) continue;
+      let reqType = null;
+      if (reqArg && /^\w+$/.test(reqArg)) {
+        const paramType = params.match(new RegExp(`\\b${reqArg}\\s+(\\*?[A-Za-z0-9_\\[\\]]+)`))?.[1] ?? null;
+        const litType = body.match(new RegExp(`\\b${reqArg}\\s*:=\\s*&?([A-Z]\\w*)\\{`))?.[1] ?? null;
+        reqType = litType ?? (paramType && /^[*\[]*[A-Z]/.test(paramType) ? paramType : null);
+      } else if (reqArg) {
+        const inlineLit = /^&?([A-Z]\w*)\{/.exec(reqArg)?.[1] ?? null;
+        reqType = inlineLit;
+      }
+      bindings.push({
+        methodName,
+        op: `${verb} ${path}`,
+        reqType,
+        sigRet: unwrappedField && callRet ? callRet : sigRet,
+        callRet,
+      });
+    }
+  }
+  return bindings;
+}
+
+function extractJavaOperationBindings(rootDir) {
+  const resDir = `${rootDir}sdk/java/src/main/java/com/rmyndharis/openwa/resources`;
+  const files = [
+    `${rootDir}sdk/java/src/main/java/com/rmyndharis/openwa/OpenWAClient.java`,
+    ...readdirSync(resDir)
+      .filter(f => f.endsWith('.java'))
+      .sort()
+      .map(f => `${resDir}/${f}`),
+  ];
+  const resolveJavaPathExpr = (expr, locals) => {
+    const trimmed = expr.trim();
+    if (/^[A-Za-z_]\w*$/.test(trimmed) && locals.has(trimmed)) {
+      return locals.get(trimmed);
+    }
+    let built = '';
+    let last = 0;
+    for (const lm of expr.matchAll(/"(\/[^"\n]*)"/g)) {
+      const between = expr.slice(last, lm.index);
+      if (!built && /^[A-Za-z_]\w*\s*\+$/.test(between.trim())) {
+        const ident = between.trim().replace(/\s*\+$/, '');
+        if (locals.has(ident)) built = locals.get(ident);
+      } else if (built && /\S/.test(between.replace(/["+\s]+/g, ''))) {
+        built += '*';
+      }
+      built += lm[1];
+      last = lm.index + lm[0].length;
+    }
+    if (built && expr.slice(last).replace(/["+\s,;)\n]+/g, '')) built += '*';
+    return built.startsWith('/api/') ? normalizeOpPath(built) : null;
+  };
+  const bindings = [];
+  for (const file of files) {
+    const src = stripCStyleComments(readFileSync(file, 'utf8'));
+    const methodRe =
+      /^ {4}public (?!final class|class)([A-Za-z0-9_<>, ?\[\]]+)\s+([a-z]\w*)\s*\(([^)]*)\)\s*\{([\s\S]*?)\n {4}\}/gm;
+    for (const m of src.matchAll(methodRe)) {
+      const [, sigRet, methodName, params, body] = m;
+      if (['request', 'requestList', 'requestVoid', 'requestBytes', 'close'].includes(methodName)) continue;
+      const locals = new Map();
+      for (const lm of body.matchAll(/\b(?:final\s+)?String\s+([A-Za-z_]\w*)\s*=\s*([^;]+);/g)) {
+        const resolved = resolveJavaPathExpr(lm[2], locals);
+        if (resolved) locals.set(lm[1], resolved);
+      }
+      let verb = null;
+      let path = null;
+      let reqArg = null;
+      let callRet = null;
+      const mediaM = body.match(/\bsendMedia\(\s*\w+\s*,\s*"([\w-]+)"\s*,\s*(\w+)/);
+      const reqM = body.match(
+        /\b(?:client\.)?(request|requestList|requestVoid)\(\s*HttpMethod\.(GET|POST|PUT|PATCH|DELETE)\s*,\s*([\s\S]*?)\);/,
+      );
+      if (mediaM) {
+        verb = 'POST';
+        path = `/api/sessions/*/messages/${mediaM[1]}`;
+        reqArg = mediaM[2];
+        callRet = 'MessageResponse';
+      } else if (reqM) {
+        const fnKind = reqM[1];
+        verb = reqM[2];
+        const args = splitTopLevelCommas(reqM[3]);
+        path = resolveJavaPathExpr(args[0] ?? '', locals);
+        reqArg = args[2] === 'null' ? null : (args[2] ?? null);
+        if (fnKind === 'requestVoid') {
+          callRet = 'void';
+        } else {
+          const clsM = /^([A-Za-z_]\w*)\.class$/.exec(args[3] ?? '');
+          callRet = clsM ? (fnKind === 'requestList' ? `List<${clsM[1]}>` : clsM[1]) : null;
+        }
+      }
+      if (!verb || !path) continue;
+      let reqType = null;
+      if (reqArg && /^\w+$/.test(reqArg)) {
+        const paramM = params.match(new RegExp(`([A-Za-z0-9_<>]+)\\s+${reqArg}\\b`));
+        const raw = paramM ? paramM[1].trim() : null;
+        if (raw && !['String', 'Object', 'boolean', 'int', 'long'].includes(raw)) reqType = raw;
+      } else if (reqArg) {
+        const ctorM = /^new\s+([A-Z]\w*)\(/.exec(reqArg);
+        if (ctorM) reqType = ctorM[1];
+      }
+      bindings.push({
+        methodName,
+        op: `${verb} ${path}`,
+        reqType,
+        sigRet: sigRet.trim(),
+        callRet,
+      });
+    }
+  }
+  return bindings;
+}
+
+function unwrapClientType(raw, lang) {
+  if (!raw) return null;
+  let s = raw.trim();
+  if (lang === 'javascript') {
+    s = s.replace(/\s*\|\s*(?:null|undefined)\b/g, '').trim();
+    if (s.endsWith('[]')) return { array: true, name: s.slice(0, -2).trim() };
+    const arrM = /^Array<(.+)>$/.exec(s);
+    if (arrM) return { array: true, name: arrM[1].trim() };
+    return { array: false, name: s };
+  }
+  if (lang === 'python') {
+    s = s
+      .replace(/\s*\|\s*None\b/g, '')
+      .replace(/^Optional\[(.+)\]$/, '$1')
+      .trim();
+    const arrM = /^(?:List|list)\[(.+)\]$/.exec(s);
+    if (arrM) return { array: true, name: arrM[1].trim() };
+    return { array: false, name: s };
+  }
+  if (lang === 'go') {
+    if (s.startsWith('[]')) return { array: true, name: s.slice(2).replace(/^\*/, '') };
+    return { array: false, name: s.replace(/^\*/, '') };
+  }
+  if (lang === 'java') {
+    const arrM = /^List<(.+)>$/.exec(s);
+    if (arrM) return { array: true, name: arrM[1].trim() };
+    return { array: false, name: s };
+  }
+  return { array: false, name: s };
+}
+
+function checkUnmappedContractType(raw, contractSpec, lang) {
+  const parsed = unwrapClientType(raw, lang);
+  const contractArray = contractSpec.startsWith('array<') && contractSpec.endsWith('>');
+  const contractName = contractArray ? contractSpec.slice(6, -1) : contractSpec;
+  const reason = UNMAPPED_SCHEMAS[contractName];
+  if (reason === ACK_SHAPE) {
+    return !parsed.array && parsed.name === 'SuccessResult'
+      ? null
+      : `expected SuccessResult for ${contractName}, got ${raw}`;
+  }
+  if (reason === INVITE_CODE_SHAPE) {
+    return !parsed.array && parsed.name === 'InviteCodeResponse'
+      ? null
+      : `expected InviteCodeResponse for ${contractName}, got ${raw}`;
+  }
+  if (contractName === 'SessionGroupSummaryDto') {
+    return parsed.array && parsed.name === 'GroupSummary'
+      ? null
+      : `expected array<GroupSummary> for ${contractSpec}, got ${raw}`;
+  }
+  if (contractName === 'StatusDeletedResponseDto') {
+    const emptyNames = new Set(['void', 'None', 'error']);
+    return !parsed.array && emptyNames.has(parsed.name)
+      ? null
+      : `expected void/None/error for ${contractName}, got ${raw}`;
+  }
+  if (contractName === 'LivenessResponseDto') {
+    if (lang === 'java') {
+      return !parsed.array && parsed.name === 'HealthResponse'
+        ? null
+        : `expected HealthResponse for ${contractName}, got ${raw}`;
+    }
+    const ok =
+      parsed.name === '{ status: string }' ||
+      /^dict\[/.test(parsed.name) ||
+      /^map\[/.test(parsed.name);
+    return ok ? null : `expected inline liveness map for ${contractName}, got ${raw}`;
+  }
+  return null;
+}
+
+function checkInlineContainerType(raw, contractSpec, lang) {
+  if (contractSpec === 'GroupPictureResponseDto') {
+    if (lang === 'javascript' && raw === '{ url: string | null }') return true;
+    if (lang === 'python' && raw === 'dict[str, Any]') return true;
+  }
+  if (contractSpec === 'StatusListResponseDto') {
+    if (lang === 'javascript' && raw === '{ statuses: StatusRecord[] }') return true;
+    if (lang === 'python' && raw === 'dict[str, List[StatusRecord]]') return true;
+  }
+  return false;
+}
+
+function checkBoundType(raw, contractSpec, mapping, lang, direction) {
+  if (!raw || !contractSpec) return null;
+  const parsed = unwrapClientType(raw, lang);
+  const contractArray = contractSpec.startsWith('array<') && contractSpec.endsWith('>');
+  const contractName = contractArray ? contractSpec.slice(6, -1) : contractSpec;
+  if (direction === 'response' && contractName in UNMAPPED_SCHEMAS) {
+    return checkUnmappedContractType(raw, contractSpec, lang);
+  }
+  if (direction === 'response' && checkInlineContainerType(raw, contractSpec, lang)) {
+    return null;
+  }
+  const extraTargets = lang === 'javascript' && direction === 'request' ? JS_REQUEST_ALIAS_TARGETS[parsed.name] : null;
+  const target = mapping[parsed.name] ?? extraTargets;
+  if (!target) {
+    return `${direction} type ${raw} is not mapped to contract ${contractSpec}`;
+  }
+  const targets = [target].flat();
+  if (parsed.array !== contractArray) {
+    return `${direction} type ${raw} (${targets.join('|')}) array-ness disagrees with contract ${contractSpec}`;
+  }
+  if (!targets.includes(contractName)) {
+    return `${direction} type ${raw} maps to ${targets.join('|')}, but contract expects ${contractName}`;
+  }
+  return null;
+}
+
+/**
+ * Verify that each typed SDK method binds its HTTP `(VERB, path)` call to the request and response
+ * schemas declared for that exact operation in `openapi.json`.
+ */
+export function operationBindingProblems(openapi, rootDir, unexposed, clientMappings) {
+  const ops = openApiOperationBindings(openapi, unexposed);
+  const problems = [];
+  const extractors = [
+    { lang: 'javascript', label: 'sdk/javascript', extract: extractJsOperationBindings, mapping: clientMappings.javascript },
+    { lang: 'python', label: 'sdk/python', extract: extractPythonOperationBindings, mapping: clientMappings.python },
+    { lang: 'go', label: 'sdk/go', extract: extractGoOperationBindings, mapping: clientMappings.go },
+    { lang: 'java', label: 'sdk/java', extract: extractJavaOperationBindings, mapping: clientMappings.java },
+  ];
+  let totalChecked = 0;
+
+  for (const { lang, label, extract, mapping } of extractors) {
+    const bindings = extract(rootDir);
+    const seenOps = new Set();
+    for (const b of bindings) {
+      const spec = ops.get(b.op);
+      if (!spec) continue;
+      seenOps.add(b.op);
+      totalChecked++;
+      if (b.callRet && b.sigRet) {
+        const sigUnwrapped = unwrapClientType(b.sigRet, lang);
+        const callUnwrapped = unwrapClientType(b.callRet, lang);
+        if (sigUnwrapped.array !== callUnwrapped.array || sigUnwrapped.name !== callUnwrapped.name) {
+          problems.push(
+            `${label} ${b.methodName} (${b.op}): signature returns ${b.sigRet} but call decodes ${b.callRet}`,
+          );
+        }
+      }
+      if (spec.res) {
+        const resRaw = b.callRet ?? b.sigRet;
+        const resErr = checkBoundType(resRaw, spec.res, mapping, lang, 'response');
+        if (resErr) problems.push(`${label} ${b.methodName} (${b.op}): ${resErr}`);
+      }
+      if (spec.req && b.reqType) {
+        const reqErr = checkBoundType(b.reqType, spec.req, mapping, lang, 'request');
+        if (reqErr) problems.push(`${label} ${b.methodName} (${b.op}): ${reqErr}`);
+      }
+    }
+    if (seenOps.size < 147) {
+      problems.push(`${label}: bound only ${seenOps.size} exposed operations (expected >= 147; extractor drifted)`);
+    }
+  }
+  return { totalChecked, problems };
+}
+
 // ── CLI driver ──
 
 // Resolved-path comparison, not a basename match: splitting on `/` finds no separator in a Windows
@@ -1682,6 +2370,8 @@ if (isDirectRun) {
       excluded: EXCLUDED['sdk/go'] ?? {},
       namesOnly: NAMES_ONLY['sdk/go'] ?? [],
       floor: MINIMUM_MAPPED['sdk/go'],
+      floatFields: FLOAT_FOR_INTEGER['sdk/go'],
+      stringFields: STRING_FOR_ENUM['sdk/go'],
       compareOptionality: true,
       sdk: true,
     },
@@ -1692,6 +2382,8 @@ if (isDirectRun) {
       excluded: EXCLUDED['sdk/java'] ?? {},
       namesOnly: NAMES_ONLY['sdk/java'] ?? [],
       floor: MINIMUM_MAPPED['sdk/java'],
+      floatFields: FLOAT_FOR_INTEGER['sdk/java'],
+      stringFields: STRING_FOR_ENUM['sdk/java'],
       compareOptionality: false,
       sdk: true,
     },
@@ -1732,7 +2424,17 @@ if (isDirectRun) {
         }
         fileCompared++;
         compared++;
-        const diffs = comparePair(handName, hand, schemaName, schema, schemas, client.compareOptionality, namesOnly);
+        const diffs = comparePair(
+          handName,
+          hand,
+          schemaName,
+          schema,
+          schemas,
+          client.compareOptionality,
+          namesOnly,
+          client.floatFields?.[handName],
+          Object.keys(client.stringFields?.[handName] ?? {}),
+        );
         if (diffs.length) {
           fileResults.push(`  ${handName} ↔ ${schemaName}:`, ...diffs.map(d => `    ${d}`));
           failures++;
@@ -1765,7 +2467,7 @@ if (isDirectRun) {
     }
   }
 
-  const unexposed = unexposedResources(readFileSync(`${REPO_ROOT}sdk/README.md`, 'utf8'));
+  const unexposed = unexposedResources(readFileSync(`${REPO_ROOT}sdk/README.md`, 'utf8'), openapi);
   const exposed = exposedSchemas(openapi, unexposed);
   const comparedSchemas = new Set(
     CLIENTS.filter(c => c.sdk)
@@ -1796,6 +2498,23 @@ if (isDirectRun) {
   );
   for (const line of inlineProblems) console.log(`  ${line}`);
   failures += inlineProblems.length;
+
+  const { totalChecked: opBindingsChecked, problems: opBindingProblems } = operationBindingProblems(
+    openapi,
+    REPO_ROOT,
+    unexposed,
+    {
+      javascript: MAPPINGS['sdk/javascript/src/types.ts'],
+      python: PYTHON_MAPPING,
+      go: GO_MAPPING,
+      java: JAVA_MAPPING,
+    },
+  );
+  console.log(
+    `operation bindings: ${opBindingsChecked} method bindings checked across 4 typed SDKs, ${opBindingProblems.length ? 'FAILURES' : 'all conform'}`,
+  );
+  for (const line of opBindingProblems) console.log(`  ${line}`);
+  failures += opBindingProblems.length;
 
   console.log(
     failures

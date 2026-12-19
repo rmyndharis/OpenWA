@@ -14,8 +14,12 @@ describe('buildIngressUrls', () => {
     );
   });
 
-  it('falls back to a relative path when BASE_URL is unset', () => {
+  it('falls back to a relative path when BASE_URL is unset or whitespace-only and trims padded BASE_URL', () => {
     expect(buildIngressUrls(undefined, 'p', 'i', ['r'])).toEqual([{ route: 'r', url: '/api/ingress/p/i/r' }]);
+    expect(buildIngressUrls('   ', 'p', 'i', ['r'])).toEqual([{ route: 'r', url: '/api/ingress/p/i/r' }]);
+    expect(buildIngressUrls('  https://api.example.com/  ', 'p', 'i', ['r'])).toEqual([
+      { route: 'r', url: 'https://api.example.com/api/ingress/p/i/r' },
+    ]);
   });
 
   it('percent-encodes the route so a URL parser keeps it and the router decodes it back', () => {

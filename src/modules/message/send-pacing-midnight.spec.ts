@@ -1,6 +1,7 @@
 import { ConfigService } from '@nestjs/config';
 import { DataSource } from 'typeorm';
 import { Message, MessageDirection } from './entities/message.entity';
+import { PacingChatSpelling } from './entities/pacing-chat-spelling.entity';
 import { Session } from '../session/entities/session.entity';
 import { computeSendPacingConfig } from './send-pacing.config';
 import { SEND_PACING_LIMITED, SendPacingService, type SettleAdmission } from './send-pacing.service';
@@ -25,7 +26,7 @@ describe('send pacing UTC rollover', () => {
     db = await new DataSource({
       type: 'better-sqlite3',
       database: ':memory:',
-      entities: [Message, Session],
+      entities: [Message, Session, PacingChatSpelling],
       synchronize: true,
     }).initialize();
     await db.getRepository(Session).save({ id: 's1', name: 'sender', createdAt: BEFORE_MIDNIGHT });
@@ -162,5 +163,19 @@ describe('send pacing UTC rollover', () => {
     jest.setSystemTime(new Date('2026-08-04T00:04:59.000Z'));
 
     await expect(admit('next@c.us', { whilePreparing: true })).resolves.toBeInstanceOf(Function);
+  });
+
+  it('includes a 19-char SQLite UTC midnight timestamp in today counts and excludes it from prior days', async () => {
+    configure('daily', 1);
+    const midnight = new Date('2026-08-04T00:00:00.000Z');
+    jest.setSystemTime(midnight);
+    await insertRow('at-midnight', 'first@c.us');
+    await db.query(`UPDATE messages SET createdAt = '2026-08-04 00:00:00' WHERE id = 'at-midnight'`);
+
+    await limited('second@c.us');
+
+    // Reset daily to high and check cold daily cap too: the exact-midnight row must count as a new chat today.
+    configure('cold', 1);
+    await limited('third@c.us');
   });
 });

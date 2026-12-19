@@ -53,9 +53,9 @@ flowchart TD
 
 **Symptoms:** A Linux source install exits during startup with an error such as `version GLIBC_2.29 not found` or `version GLIBC_2.33 not found (required by .../better-sqlite3/prebuilds/linux-x64.node)` or `ERR_DLOPEN_FAILED` naming that prebuild.
 
-**Cause:** The shipped `better-sqlite3` Linux x64/arm64 glibc prebuilds require **glibc 2.34 or newer**. The main authentication database always uses SQLite, so selecting PostgreSQL does not avoid this requirement. Node.js can run on older glibc versions while this native driver cannot.
+**Cause:** The shipped `better-sqlite3` Linux x64/arm64 glibc prebuilds require **glibc 2.34 or newer**. Both the data database and the main authentication database default to SQLite, so setting `DATABASE_TYPE=postgres` alone still loads `better-sqlite3` unless `MAIN_DATABASE_TYPE=postgres` is also enabled. Node.js can run on older glibc versions while this native driver cannot.
 
-**Solution:** Use a host with glibc 2.34+ (Ubuntu 22.04+, Debian 12+, RHEL 9+) or the published Docker image. `npm rebuild better-sqlite3 --build-from-source` does not help while the shipped prebuild exists: the package skips an ordinary rebuild when it finds a prebuild, and its loader chooses that file ahead of a local build.
+**Solution:** Use a host with glibc 2.34+ (Ubuntu 22.04+, Debian 12+, RHEL 9+), use the published Docker image, or configure both databases on PostgreSQL (`DATABASE_TYPE=postgres` and `MAIN_DATABASE_TYPE=postgres`). `npm rebuild better-sqlite3 --build-from-source` does not help while the shipped prebuild exists: the package skips an ordinary rebuild when it finds a prebuild, and its loader chooses that file ahead of a local build.
 
 ## 12.2 Podman Compatibility
 
@@ -118,13 +118,13 @@ and `docker-compose.dev.yml` already do; this applies to a healthcheck you wrote
 
 ```dockerfile
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
-    CMD curl -f http://localhost:2785/api/health/ready || exit 1
+    CMD curl -f http://127.0.0.1:2785/api/health/ready || exit 1
 ```
 
 ```yaml
 # docker-compose healthcheck
 healthcheck:
-  test: ['CMD', 'curl', '-f', 'http://localhost:2785/api/health/ready']
+  test: ['CMD', 'curl', '-f', 'http://127.0.0.1:2785/api/health/ready']
 ```
 
 Ensure `curl` is installed in the production stage:
@@ -204,6 +204,28 @@ setting. If you are behind a TLS proxy, ignore that warning — the directive is
 > `docker-compose.yml` has none; see the nginx example in 12.8), which serves the dashboard over
 > HTTPS and makes the upgrade a no-op.
 
+### Issue: Signed in to the dashboard, back at the login form
+
+**Symptoms:**
+
+- The key is accepted, then the login form says the browser did not keep the session cookie
+- DevTools → Network shows `POST /api/auth/session` answering `200` and the requests after it answering `401`
+
+**Cause:** The dashboard signs in by exchanging the key for the `openwa_session` cookie, which is
+`HttpOnly; SameSite=Strict`. A browser does not store such a cookie from another site's response, so a
+dashboard built with `VITE_API_URL` pointing at an API on another site (another registrable domain, or
+`localhost` against `127.0.0.1`) never holds a usable session. The same happens whenever the browser
+refuses the cookie: third-party cookies blocked, or a `Secure` cookie on a page served over plain HTTP.
+
+**Solution:**
+
+- Serve the dashboard from the gateway itself (the bundled UI is same-origin), or keep the dashboard
+  and the API on the same site (`dashboard.example.com` and `api.example.com`) and list the
+  dashboard's origin in `CORS_ORIGINS`.
+- Open the dashboard under the host name its build points at: `localhost` and `127.0.0.1` are
+  different sites.
+- Over plain HTTP, leave `DASHBOARD_SESSION_COOKIE_SECURE` unset or `false`.
+
 ### Issue: Session Won't Connect
 
 **Symptoms:**
@@ -273,10 +295,11 @@ initialization deadline, without it.
 - The phone shows "Create a passkey to log in" or "Continue on your other device" during linking, by QR or by pairing code
 - The session stays `qr_ready` on both engines; on Baileys the log shows `408` or `428` close loops, and a pairing code never appears
 - On whatsapp-web.js the page shows a "Quick security check with Passkey" modal that never succeeds
+- On Baileys the session says so, without a status change: `restriction` on `GET /api/sessions/{sessionId}` is `{ "kind": "passkey_required", "code": "passkey_prologue_request", ... }`, a `session.restriction` webhook announces it, the dashboard card shows "Passkey required" and the QR dialog explains it, and the log carries a warning once per connection (`action=baileys_passkey_required`). Reaching `ready` on a later link lifts it
 
 **Cause:** WhatsApp added a passkey (WebAuthn) step to its companion linking handshake for some
 accounts. That step is enforced server-side inside the linking frames, which live in the engine
-libraries; neither whatsapp-web.js 1.34.7 nor Baileys 7.0.0-rc14 implements it, and OpenWA passes the
+libraries; neither whatsapp-web.js 1.34.8 nor Baileys 7.2.0 implements it, and OpenWA passes the
 QR string and the pairing-code request straight through to those libraries. There is no OpenWA-side
 fix, and nothing on the client side changes the outcome: switching engine, using a pairing code instead
 of a QR, or presenting a different client identity (`BAILEYS_BROWSER_NAME` or otherwise) all end at the
@@ -285,6 +308,10 @@ and did not hold; the block returned on its own within days. Background in
 [#560](https://github.com/rmyndharis/OpenWA/issues/560), upstream work in
 [WhiskeySockets/Baileys#2672](https://github.com/WhiskeySockets/Baileys/issues/2672); the only durable
 change will come from the engine libraries implementing the step.
+
+The request arrives before the link completes, so a session that hits it is never linked. A link
+that is accepted and then never becomes `ready` is a different failure: see _Linking succeeds but the
+session never becomes `ready`_ below.
 
 ### Issue: Phone-number pairing fails with "Couldn't link device" (Baileys)
 
@@ -301,6 +328,52 @@ restart OpenWA itself (the name is read at boot, so stopping and starting the se
 and request a fresh code. The name applies to new pairings only; a session that is already linked
 keeps the name it was paired with until it is re-linked. See the phone-number pairing example in
 `docs/examples/session-phone-number-pairing.md`.
+
+### Issue: Linking succeeds but the session never becomes `ready` (Baileys)
+
+**Symptoms:**
+
+- The scan or pairing code is accepted: the log shows `Baileys link accepted; restarting the connection as WhatsApp asked`
+- `Session ready` never follows. `Baileys connection dropped; reconnecting` repeats with `stage=login_unconfirmed` or `stage=login_confirmed`, and `aliveMs` says how long each attempt lasted; `stage=connecting` is a different problem, the connection never reached WhatsApp, so look at the network, DNS and any proxy
+- From the fifth attempt, `lastError` on `GET /api/sessions/{sessionId}` names the same stage
+
+**What a first login does:** once the link is accepted the device logs in on a new connection.
+WhatsApp confirms the login, and the engine then generates its pre-keys (812 with Baileys 7.2.0),
+writes each one to the session's auth directory with a flush to disk, uploads them in one request of
+about 40 KB and activates the connection. Only then is the session `ready`. On a healthy host all of
+that takes a few seconds; Baileys gives the pre-key step 30. The `stage` on the drop line says how far
+an attempt got.
+
+**`login_confirmed`:** WhatsApp accepted the login and the step after it did not finish. Each attempt
+that gets this far leaves another 812 `pre-key-*` files behind, so the auth directory of a session
+stuck here grows into the thousands, where a linked session holds about 800 or fewer:
+
+```bash
+docker compose exec openwa-api sh -c 'ls /app/data/baileys/<session id> | grep -c "^pre-key-"'
+```
+
+That step needs two things from the host, and both can be measured from inside the container:
+
+```bash
+# 812 small files, each flushed to disk, in the data volume
+docker compose exec openwa-api node -e "const fs=require('fs'),d='/app/data/.flush-probe';fs.mkdirSync(d,{recursive:true});const t=Date.now();Promise.all(Array.from({length:812},async(_,i)=>{const h=await fs.promises.open(d+'/'+i,'w');await h.writeFile('x'.repeat(150));await h.sync();await h.close()})).then(()=>{console.log('812 flushed files in',Date.now()-t,'ms');fs.rmSync(d,{recursive:true})})"
+
+# one request of 100 KB to the host the engine talks to; any HTTP status means it got through
+docker compose exec openwa-api node -e "fetch('https://web.whatsapp.com/',{method:'POST',body:Buffer.alloc(100000),signal:AbortSignal.timeout(20000)}).then(r=>console.log('answered with HTTP',r.status),e=>console.log('no answer:',e.name))"
+```
+
+A write that takes tens of seconds points at the storage behind the volume (network storage, an SD
+card, a throttled cloud disk). A request that gets no answer while the gateway otherwise reaches
+WhatsApp points at a path that drops large outbound packets, typically an MTU below the Docker
+network's 1500 on a VPN, a tunnel or a cloud network. The second probe leaves the container directly,
+so it says nothing about a session that uses a proxy.
+
+**`login_unconfirmed`:** WhatsApp did not confirm the login. Nothing on the gateway's side is known to
+cause this. Whether a different number links on the same host, and whether this number links from a
+different network, separates the account from the host.
+
+For the frames themselves, set `BAILEYS_LOG_LEVEL=trace`, recreate the container and read the
+`baileys-wire` lines between `logging in...` and the drop. They contain the phone number.
 
 ### Issue: No QR code appears, or `POST /api/sessions/:sessionId/start` returns `504`
 
@@ -332,7 +405,12 @@ curl -X POST "$BASE/api/sessions/{sessionId}/start" -H "X-API-Key: $API_KEY"
 
 > ℹ️ Proxy egress, on either engine, is configured **per session** via the
 > `proxyUrl` field on `POST /api/sessions` or `PATCH /api/sessions/:sessionId/proxy` (ADMIN key for
-> both), not via environment variables.
+> both), not via environment variables. When using an `http://` or `https://` proxy with the default
+> `SESSION_PROXY_URL_FETCH=true`, the proxy resolves caller-supplied media and link-preview hostnames
+> itself, so DNS rebinding or split-horizon internal DNS can bypass OpenWA's DNS pinning. Configure
+> proxy-side egress ACLs blocking loopback (`127.0.0.0/8`, `::1`), RFC 1918 (`10.0.0.0/8`,
+> `172.16.0.0/12`, `192.168.0.0/16`), link-local and cloud metadata (`169.254.169.254`, `fe80::/10`),
+> and IPv6 unique-local (`fc00::/7`), or use a SOCKS proxy or `SESSION_PROXY_URL_FETCH=false`.
 
 > ℹ️ A `504` whose body starts with `Engine initialization timed out after ...` is a **different**
 > failure with a different fix: initialization never finished at all. That happens when WhatsApp Web,
@@ -355,33 +433,41 @@ stalls the post-link sync. (If you also see `chrome_crashpad_handler: --database
 session never starts at all_, that is a different problem — see "Session fails to launch …" below.)
 
 **Fix:** OpenWA reconciles a missed `ready` event when WhatsApp Web is connected, the injected
-runtime is available, and whatsapp-web.js has populated the linked account identity. If your
-environment still hits a WA-Web compatibility hang, pin a known-good WA-Web version with
-`WWEBJS_WEB_VERSION`:
+runtime is available, and whatsapp-web.js has populated the linked account identity. By default
+(`WWEBJS_WEB_VERSION` unset or `off`), OpenWA disables remote HTML pinning and loads the first-party
+build served by WhatsApp with zero third-party fetches. If your environment still hits a WA-Web
+compatibility hang, pin a known-good WA-Web build together with its SHA-256 digest:
 
 ```bash
-# Optional workaround — substitute a build that the registry currently serves:
+# Optional verified workaround: substitute a build the registry serves and its SHA-256 hex digest:
 WWEBJS_WEB_VERSION=<a build from that registry's html/ folder>
+WWEBJS_WEB_VERSION_SHA256=<64-char hex sha256 of the downloaded HTML>
 ```
 
 Restart the container after changing it. Pick the build from
-[wppconnect-team/wa-version](https://github.com/wppconnect-team/wa-version) (the `html/` folder) — a
-build the registry no longer serves cannot be fetched, and the session starts on the live build rather
-than the pin you asked for, with a warning at start (action `web_version_html_unavailable`, naming the
-build, the URL and the reason). With
-`WWEBJS_WEB_VERSION` unset, `latest`, or `auto` (the default), OpenWA auto-resolves a settled build
-from that registry and pins its HTML — note this HTML is fetched from a third-party repository and
-executed inside the `web.whatsapp.com` origin without an integrity check. Set
-`WWEBJS_WEB_VERSION=off` to disable pinning and use the first-party build served by WhatsApp. An
-unpinned session (this setting, or an auto-resolve that could not reach the registry) caches nothing to
-disk, so it also works on the image's read-only root filesystem. A pinned build's HTML is downloaded
-at start, with a 10 s bound, into `<SESSION_DATA_PATH>/.wa-web-cache/` on the writable data volume and
-served from there; a build no session has started on for a week is removed. A registry build whose page is
-WhatsApp's logged-out landing page, not the app (its root element is `<html id="whatsapp-web-logged-out">`, the
-value quoted or not), is refused: the auto-resolved pin moves to the next older settled build from the same
-registry read (up to three are tried, with the warning `web_version_html_rejected`), so the fallback needs no
-second registry read. An exact build you set is not swapped, so
-that session starts on the live build with the `web_version_html_unavailable` warning above.
+[wppconnect-team/wa-version](https://github.com/wppconnect-team/wa-version) (the `html/` folder) or
+an operator-controlled mirror (`WWEBJS_WEB_VERSION_REMOTE_PATH`), compute the SHA-256 digest of that
+HTML file, and set `WWEBJS_WEB_VERSION_SHA256`. OpenWA verifies the digest over the raw fetched bytes
+before writing `<SESSION_DATA_PATH>/.wa-web-cache/<version>.html` and re-verifies the digest on every
+subsequent cache hit. If the cached file was modified, OpenWA deletes it and re-fetches; if fetched
+bytes fail verification, OpenWA refuses the pin with warning `web_version_html_hash_mismatch` and
+starts on the live first-party build. A build the registry no longer serves cannot be fetched, and
+the session starts on the live build rather than the pin you asked for, with a warning at start
+(action `web_version_html_unavailable`, naming the build, the URL and the reason).
+
+To opt into unverified remote HTML (either `WWEBJS_WEB_VERSION=auto` / `latest` or an exact build
+without `WWEBJS_WEB_VERSION_SHA256`), you must also set `WWEBJS_WEB_VERSION_ALLOW_UNVERIFIED=true`;
+boot validation refuses unverified remote pins without that explicit opt-in because pinned HTML
+executes inside the authenticated `web.whatsapp.com` origin. An unpinned session (default unset/`off`,
+or an opted-in auto-resolve that could not reach the registry) caches nothing to disk, so it works on
+the image's read-only root filesystem. A pinned build's HTML is downloaded at start, with a 10 s
+bound, into `<SESSION_DATA_PATH>/.wa-web-cache/` on the writable data volume and served from there; a
+build no session has started on for a week is removed. A registry build whose page is WhatsApp's
+logged-out landing page, not the app (its root element is `<html id="whatsapp-web-logged-out">`, the
+value quoted or not), is refused: an opted-in auto-resolved pin moves to the next older settled build
+from the same registry read (up to three are tried, with the warning `web_version_html_rejected`), so
+the fallback needs no second registry read. An exact build you set is not swapped, so that session
+starts on the live build with the `web_version_html_unavailable` warning above.
 
 A pin is not guaranteed to hold. whatsapp-web.js applies it by answering the page's document request
 with the pinned HTML, and that can miss in two ways: a pin whose HTML could not be fetched is dropped
@@ -416,7 +502,12 @@ credentials) and create it anew; or pin `WWEBJS_WEB_VERSION`.
 often inside WSL2 or a resource-constrained container while WhatsApp Web is still loading.
 
 **Cause:** whatsapp-web.js waits a fixed 30000ms for WhatsApp Web to finish its initial load before
-generating the QR. On a slow first boot that window can expire before the page is ready.
+generating the QR, and then up to the same time again for the page's connection to WhatsApp to open. On a
+slow first boot either window can expire before the page is ready. The start then answers `504` and the
+session is marked `failed` with the reason `auth timeout`. Both waits and the browser launch have to fit in
+the start deadline, which is 30 seconds more than `WWEBJS_AUTH_TIMEOUT_MS` (at least 60 seconds). A start
+that is still progressing when that deadline passes also answers `504`, but the engine is stopped and the
+session is `disconnected`, not `failed`.
 
 **Fix:** raise the boot/inject wait (milliseconds) with `WWEBJS_AUTH_TIMEOUT_MS`:
 
@@ -425,7 +516,8 @@ generating the QR. On a slow first boot that window can expire before the page i
 WWEBJS_AUTH_TIMEOUT_MS=120000
 ```
 
-Restart the container after setting it. Leave it unset to keep the default (30000ms).
+Restart the container after setting it; the start deadline grows with it. Leave it unset to keep the default
+(30000ms).
 
 ### Issue: Session fails to launch with `chrome_crashpad_handler: --database is required`
 
@@ -520,7 +612,7 @@ custom container that drops the `XDG_CONFIG_HOME` / `XDG_CACHE_HOME` setup or th
 
 **Cause D — Debian 12 OS Chromium SIGTRAP in non-root Pods.**
 If `Code: null` happens on Kubernetes, and the host kernel logs or `dmesg` shows `Trace/breakpoint trap (core dumped)` with exit code 133, the underlying Debian 12 OS `chromium` package has crashed due to strict non-root or seccomp constraints (even with `--no-zygote` or `Unconfined` seccomp).
-_Fix:_ On amd64, do not use the `chromium` package from Debian's `apt` — it SIGTRAPs under strict non-root/seccomp. Instead, download Chrome for Testing via Puppeteer during the Docker build (`./node_modules/.bin/puppeteer browsers install 'chrome@157.0.8103.38'`) and point `PUPPETEER_EXECUTABLE_PATH` to it. (arm64 keeps Debian's `chromium`, which ships a native arm64 binary, by choice: Chrome for Testing publishes linux-arm64 builds only from 153, and the image has not moved arm64 to one.) The official `Dockerfile` implements this mixed approach.
+_Fix:_ On amd64, do not use the `chromium` package from Debian's `apt` — it SIGTRAPs under strict non-root/seccomp. Instead, download Chrome for Testing during the Docker build (`https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.107/linux64/chrome-linux64.zip`), check it against the sha256 the official `Dockerfile` pins, unzip it, and point `PUPPETEER_EXECUTABLE_PATH` to its `chrome-linux64/chrome`. (arm64 keeps Debian's `chromium`, which ships a native arm64 binary, by choice: Chrome for Testing publishes linux-arm64 builds only from 153, and the image has not moved arm64 to one.) The official `Dockerfile` implements this mixed approach.
 
 **Quick triage:** run `docker stats openwa-api`, click **Start**, and watch which resource spikes toward its
 limit the instant before the failure — that tells you A vs B. If neither moves and you see the crashpad
@@ -553,9 +645,11 @@ the session card) carries a short form of it, so the pointer survives without re
 of a profile a newer Chrome has opened, and that is where whatsapp-web.js keeps the WhatsApp login: every
 previously linked session starts at a QR code instead of reconnecting, the log names no cause (0.23.3 and
 0.23.4 log only a generic `relink_required` warning), and upgrading again does not bring the pairing back. On
-amd64 this follows a rollback from 0.29.0 or later (Chrome for Testing 157) to 0.28.0 or earlier,
-from 0.26.0 or later (156) to 0.25.0 or earlier, and from 0.23.5 or later to 0.23.4 or earlier (146); on arm64, a rollback to an image built with an older Debian
-chromium major. Restoring `sessions/` from a backup taken before the first start on the newer image keeps the
+amd64 this follows a rollback from 0.37.0 or later (Chrome for Testing 159) to 0.36.0 or earlier, from 0.31.0 or later (158) to 0.30.3 or earlier,
+from 0.29.0 or later (157) to 0.28.0 or earlier, from 0.26.0 or later (156) to 0.25.0 or earlier, and from 0.23.5 or later to 0.23.4 or earlier (146); on arm64, a rollback to an image built with an older Debian
+chromium major; on a source install without `PUPPETEER_EXECUTABLE_PATH`, a rollback across the Puppeteer
+25.17.0 update, which moved the Chrome it downloads from 156 to 157, or across the 25.19.0 update, which
+moved it from 157 to 158. Restoring `sessions/` from a backup taken before the first start on the newer image keeps the
 pairing (see the upgrade runbook's rollback in docs/11); without one, scan a new QR.
 
 **Fix:** delete the affected session's profile dir and start the session again to scan a new QR. The
@@ -625,8 +719,9 @@ once, so the session stops instead of being silently unlinked by WhatsApp about 
 > minutes later and the device disappears from the phone's Linked devices list. That miss is not
 > silent: when the watcher finds a visible dialog it cannot match, it logs a warning
 > (`action: onboarding_dialog_unrecognized`) carrying the dialog's heading and button labels, including
-> the label to add, minutes before the unlink would happen. Copy that label as printed: a multi-word
-> label works, and whitespace runs compare as one space. Because that path wipes the stored
+> the label to add, minutes before the unlink would happen. An icon with no text prints under its icon
+> name, so the lists can read `ic-close` beside `Continuar`: the label to add is the word, not the icon.
+> Copy that label as printed: a multi-word label works, and whitespace runs compare as one space. Because that path wipes the stored
 > credentials, the automatic reconnect comes back with a fresh QR on its own, so the session is
 > usually already sitting at `qr_ready` rather than needing a manual start. Acknowledge the modal once
 > in a browser signed in as that account, then scan the QR. It does not recur — the modal is shown
@@ -694,6 +789,26 @@ other drop is retried inside the engine, with a fixed 1s to 60s backoff and no a
 session behind an unreachable network keeps retrying there whatever these keys say. Subscribe to the
 `session.reconnect_loop` webhook to be alerted on every 5th consecutive attempt.
 
+On Baileys, each of those drops writes one log line, `Baileys connection dropped; reconnecting`
+(`action=baileys_connection_dropped`), and the close code on it does not say what failed: `428` ends a
+wait for a QR scan, a login WhatsApp never answered and a session that had been open for a day alike.
+The line therefore also carries `stage`, how far that connection had got, and `aliveMs`, how long it
+had existed:
+
+| `stage`             | The connection closed                                                                                                                                             |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `connecting`        | before the connection to WhatsApp opened (no network, a failing DNS or proxy, a refused upgrade, the connecting deadline); the login was never sent               |
+| `registration`      | while the session waited for a QR scan or a pairing code                                                                                                          |
+| `linked`            | right after the link was accepted                                                                                                                                 |
+| `login_unconfirmed` | before WhatsApp confirmed a linked device's login                                                                                                                 |
+| `login_confirmed`   | after WhatsApp confirmed the login and before the session opened; in between the engine stores and uploads its pre-keys (812 on a first login with Baileys 7.2.0) |
+| `open`              | after the session had opened                                                                                                                                      |
+
+The restart WhatsApp asks for once it has accepted a link (close `515`) is expected, and is logged on
+its own as `Baileys link accepted; restarting the connection as WhatsApp asked`
+(`action=baileys_link_restart`). From the fifth consecutive attempt, `lastError` on
+`GET /api/sessions/{sessionId}` ends with a sentence naming the same stage.
+
 On a slow host, raise the first-boot init wait with `WWEBJS_AUTH_TIMEOUT_MS` (see _QR generation
 times out on slow first boot_ above).
 
@@ -703,20 +818,20 @@ times out on slow first boot_ above).
 
 **Symptoms:**
 
-- API returns 200 but message not delivered
-- "Message send failed" errors
-- Messages stuck in queue
+- API returns `201` but the message is not delivered (`201` means accepted, not delivered; see "Send response" in the API reference)
+- A send fails inside the engine: the gateway logs `Send failed in the engine (<type>)` for an unclassified fault, a WhatsApp rate limit or a WhatsApp refusal (a validation refusal, a not-ready `409`, a `501`, a `503` other than a WhatsApp rate limit, and any failure raised before the message was handed to WhatsApp, such as a Baileys media upload the media host refused, log nothing)
+- A bulk batch stays in `processing`
 
 **Diagnostic:**
 
 ```bash
-# Check message history
+# Read what the gateway stored for the chat (works on both engines)
 curl -H "X-API-Key: $API_KEY" \
-  http://localhost:2785/api/sessions/{sessionId}/messages/{chatId}/history
+  "http://localhost:2785/api/sessions/{sessionId}/messages?chatId={chatId}"
 
-# Check queue / infra status (ADMIN)
+# Read a bulk batch: its status and the counters of its last checkpoint
 curl -H "X-API-Key: $API_KEY" \
-  http://localhost:2785/api/infra/status
+  http://localhost:2785/api/sessions/{sessionId}/messages/batch/{batchId}
 
 # Rate limiting is env-configured, per route and client IP; there is no per-session rate-limit endpoint
 ```
@@ -748,40 +863,39 @@ curl -H "X-API-Key: $API_KEY" \
   "http://localhost:2785/api/sessions/{sessionId}/contacts/check/628123456789"
 ```
 
-### Issue: Sends return 500 "engine returned no message", and chats or media fail with `r: r`
+### Issue: A request answers `409` "WhatsApp Web is reloading its page"
 
-**Symptoms:**
+> **Engine:** This issue applies to the `whatsapp-web.js` engine only.
 
-- `POST /api/sessions/{id}/messages/send-text` returns `{"statusCode":500,"message":"Internal server error"}` — but the message _is_ delivered
-- Logs show `the engine returned no message for this send, so it may not have been delivered`
-- Unrelated operations fail with the minified error `r: r`: `GET /api/sessions/{id}/chats`, media downloads, typing indicators
-- Startup logs may contain `The installed whatsapp-web.js is missing the message-id backport…`, or
-  `The installed whatsapp-web.js carries only part of the message-id backport…` after an interrupted install
+**Symptoms:** A send, or any other call that reaches the engine, answers `409` with
+`WhatsApp Web is reloading its page and the session is re-injecting`, while the session still reads
+`ready`. Often it is the first request of a script that starts right after the gateway, and later
+requests pass. The log shows `Page navigated; whatsapp-web.js is re-injecting` shortly before it, and
+with typing simulation on, a `simulateTyping skipped` line with the same text.
 
-**Cause:** WhatsApp Web 2.3000.x renamed the internal message-id property that whatsapp-web.js
-reads. OpenWA ships a backport that restores it, applied at install time by
-`scripts/patch-wwebjs-201832.js`. When the install cannot run it — neither GNU `patch` nor `git`
-available, or `npm install --ignore-scripts` — whatsapp-web.js stays unpatched and every operation
-that reads a message id fails. Source installs only; the Docker image always applies the backport.
+**Cause:** WhatsApp Web reloads its own page now and then (a first reload a few minutes after
+pairing, a service worker update). Until `whatsapp-web.js` is injected into the new page again, the
+gateway answers this `409` instead of letting a call fail inside the page. A call that arrives in the
+window is refused before it reaches the page, and a read or a repeatable write that was under way when
+the page navigated is answered the same way. The session status does not change and no event marks
+the end of the window. It lasts seconds on most reloads. It is bounded at 60 seconds after the last
+navigation and 180 seconds per reload, and a page that is still without `whatsapp-web.js` after that
+keeps answering it until the liveness watchdog treats the session as disconnected and reconnects it,
+about two more minutes.
 
-**Solution:**
-
-```bash
-# Is the backport missing, or only partly applied? Works on every platform, including Windows without grep.
-node -e "const s=require('./scripts/patch-wwebjs-201832.js').missingSites();const m=require('fs').readFileSync('node_modules/whatsapp-web.js/src/structures/Message.js','utf8');console.log(s.length?'PARTIAL: '+s.join(', '):m.includes('_normalizeId(')?'PATCHED':'NOT PATCHED')"
-
-# Apply it, then restart
-node scripts/patch-wwebjs-201832.js
-```
-
-If that reports a partially patched tree, reinstall the dependency first:
-
-```bash
-rm -rf node_modules/whatsapp-web.js && npm ci
-```
-
-> Pinning `WWEBJS_WEB_VERSION` does **not** work around this — the rename is present in every
-> current WhatsApp Web build, so no pin avoids it.
+**Fix:** Retry on this `409`. Its body carries `code` `ENGINE_PAGE_RELOADING`, which tells it from
+every other conflict, and `retryAfterSeconds`, the interval to ask again at (5 seconds); keep asking
+for up to 5 minutes. A send it refuses was not handed to WhatsApp Web, so nothing was sent and its
+`Idempotency-Key` is freed. The one exception is a send whose first attempt was running, or had run,
+when the reload began: it answers a plain `409` that says the message may or may not have been sent,
+with no `code`, and keeps its key, so a retry with that key answers `409`
+`IDEMPOTENCY_OUTCOME_UNKNOWN`. A status post that the reload cut short answers the same kind of
+`409`, saying the post may or may not have been published: check your status before posting it
+again. A window that does not end, or that opens again and again, shows in the log as
+`could not re-inject` or as repeated `Page navigated` lines: see "Startup logs say install-time
+patches are missing" below and "Frequent Disconnections" above. A warning `onboarding_dialog_unrecognized`
+next to the `Page navigated` line means WhatsApp's "What's new" screen is open in a language the gateway does
+not recognise: see "Session stuck at `action_required`" above.
 
 ### Issue: Startup logs say install-time patches are missing
 
@@ -790,8 +904,12 @@ rm -rf node_modules/whatsapp-web.js && npm ci
 - Startup logs contain `The installed whatsapp-web.js is missing N of OpenWA's install-time patches: …`,
   or the same line naming `@whiskeysockets/baileys`
 - One capability fails while everything around it works: an unnamed `500` from a single route,
-  block/unblock refusing every id, a status media send that never arrives, a group description that
-  cannot be set, an app-state resync that never settles
+  or a status media send that never arrives
+- On Baileys, the log can repeat `Baileys connection dropped; reconnecting` with `statusCode=500` and
+  `reason=Stream Errored (ack)` about every 50 minutes, and the account may stop receiving until the
+  session is restarted (the status-ack patch is missing)
+- On whatsapp-web.js, a session that is not linked yet never shows a QR code, and the start fails with
+  `auth timeout` (the login-route patch is missing)
 
 **Cause:** OpenWA applies fourteen exact source transforms to its engine libraries at install time
 (docs/29 §29.3). The Docker image runs them without `--best-effort`, so a source shape a patcher
@@ -809,20 +927,22 @@ is actually affected rather than in an install log nobody kept.
 node -e "const fs=require('fs'),p=require('path');for(const f of fs.readdirSync('scripts').filter(n=>n.startsWith('patch-')&&n.endsWith('.js')&&!n.endsWith('.spec.js')).sort()){const m=require('./scripts/'+f);if(typeof m.isApplied!=='function')continue;const k=f.startsWith('patch-wwebjs-')?'whatsapp-web.js':'@whiskeysockets/baileys';try{console.log((m.isApplied(p.dirname(require.resolve(k+'/package.json')))?'APPLIED    ':'NOT APPLIED')+' '+f)}catch{}}"
 
 # Apply each one it named, then restart
-node scripts/patch-wwebjs-group-description.js
+node scripts/patch-wwebjs-media-id.js
 ```
 
 If a patcher answers with an unsupported-shape error instead of applying, the installed library has
 moved and the transform needs re-evaluating against it. Reinstalling will not help; open an issue
-quoting the message it printed. The one exception is `patch-baileys-pairing.js` saying the backport
-was cut short: an interrupted install left it half applied, and reinstalling `@whiskeysockets/baileys`
+quoting the message it printed. The exceptions are `patch-baileys-sync-actions.js` saying the patch
+was cut short, and `patch-baileys-pairing.js` or `patch-baileys-status-ack.js` saying
+the tree carries the patch in another shape than the one it writes: an interrupted install or an earlier
+version of the patch left it that way, and reinstalling `@whiskeysockets/baileys`
 (`rm -rf node_modules/@whiskeysockets/baileys && npm ci`) is the fix.
 
-> `patch-wwebjs-201832.js` is not in that list. It carries its own startup check and its own entry
-> above, because a partially applied backport needs different advice than one that never ran.
-
-> A patch that never applied is not fatal on its own: only the capability it repairs is affected and
-> the rest of the gateway runs normally, which is why this is easy to misread as a bug in one route.
+> A patch that never applied is not fatal on its own, with one exception: without
+> `patch-baileys-status-ack.js`, an account that WhatsApp sends contact statuses to as `<status>`
+> stanzas can drop its connection about every 50 minutes. Every other patch
+> affects only the capability it repairs and the rest of the gateway runs normally, which is why this
+> is easy to misread as a bug in one route.
 
 ### Issue: Reads on a large account fail with `did not answer ... in time` or `Runtime.callFunctionOn timed out`
 
@@ -865,6 +985,41 @@ above, not as a default worth pre-emptively setting.
 > fires after 1 ms instead, so every command in the launch handshake fails with this same error and
 > the browser never starts.
 
+A probe that answers alive but takes 5 s or more is logged (`action: watchdog_probe_slow`, with
+`durationMs`), one line per slow probe. The time is measured in the gateway, so a busy page and a
+busy gateway process both show in it. A probe that fails while the gateway itself was held up for
+5 s or more in total (a long synchronous database read, a suspended host) is not counted against the
+session; it is logged as `action: watchdog_probe_inconclusive`, with `heldMs`.
+
+The probe cannot see a session that answers but receives its inbound messages late. That shows when the
+messages arrive: the first that reaches the gateway more than 60 s after it was sent is logged at once
+(`action: inbound_message_late`, with `lagSeconds`), and any others of the following 60 s as one line when
+that minute ends (`action: inbound_messages_late`, with `count` and `maxLagSeconds`), so a long burst costs
+two lines a minute. Messages sent before the page was last ready, the backlog of every start and reload,
+are not counted, nor is one that arrived unreadable and was delivered once decrypted. The lag compares
+WhatsApp's timestamp with the host clock, so a host clock more than a minute fast reports every message.
+
+From the moment the session is ready, WhatsApp Web's own connection state is logged on every change
+(`action: wa_state_changed`, with `state`); the states while the page loads or waits for a QR scan or a
+pairing code are not.
+A reconnect logs `OPENING`, a brief `PAIRING`, then `CONNECTED`; `PAIRING` there is a step of the reconnect
+and does not ask for the device to be linked again. The state can change while the session status stays
+`ready`. Late messages next to such lines mean the connection dropped and came back. Late messages with no
+state line in the gap mean the page held them while connected, or the gateway took them late: the lag is
+taken when the gateway handles a message, so a stalled gateway process shows the same way.
+
+One cause of a page holding messages is the browser's storage. Chrome for Testing keeps the IndexedDB of a
+new profile in SQLite, where one write transaction blocks every other write of the same database, so one
+long write inside WhatsApp Web holds inbound messages back for every chat. OpenWA starts a new browser
+profile on LevelDB instead, by appending `--enable-features=IdbSqliteOnDiskRollout:stage/UseLevelDbForNewStores`
+to the browser flags unless `PUPPETEER_ARGS` names an `IdbSqlite` feature itself or the profile already
+holds a SQLite store (`Default/IndexedDB/https_web.whatsapp.com_0/` in its profile, where LevelDB uses
+`https_web.whatsapp.com_0.indexeddb.leveldb/`). Such a profile, a session linked before this, keeps its
+store until it is logged out and linked again, which starts a new profile. It gets no flag because Chrome
+for Testing 156 deletes an existing SQLite store when given that stage, which logs the session out. For the
+same reason, do not turn the feature off with `--disable-features=IdbSqliteOnDiskRollout`: the browser then
+deletes the existing store on start.
+
 ### Issue: Media Upload Fails
 
 **Symptoms:**
@@ -872,6 +1027,16 @@ above, not as a default worth pre-emptively setting.
 - "File too large" error
 - "Unsupported media type" error
 - Upload timeout
+- A send with a `url` answers `400` `Destination address is not allowed` for an address that is public
+
+**A `url` that redirects:** OpenWA follows a redirect (`3xx`, such as http to https, a CDN or an attachment store) up to
+five hops and checks every hop as it checks the first URL, so a redirect that leads to a public address works. A hop to a
+blocked address answers `400` `Destination address is not allowed`; a host named in `SSRF_ALLOWED_HOSTS` is exempt from
+that check at any hop. A chain of more than five hops, a hop from `https` to `http` (unless
+`PLUGIN_DOWNLOAD_ALLOW_INSECURE_REDIRECTS=true`) and a redirect to a URL with credentials answer `400` `Media URL
+redirect refused`. These rules apply to sends, status posts, pictures, group pictures, conversions and bulk items. The
+server log line `Outbound media fetch blocked by SSRF guard` names a blocked address, and `Media redirect refused` names
+the other cases.
 
 **Solutions:**
 
@@ -1074,8 +1239,8 @@ no mapping to return. Both engines support the lookup.
 
 **Symptoms:**
 
-- Container using > 1GB RAM per session
-- OOM (Out of Memory) kills
+- Container using unexpected RAM (e.g., > 1 GB RSS per busy `whatsapp-web.js` Chromium session, or > 3 GiB on active accounts)
+- OOM (Out of Memory) kills (for example hitting the default `2g` Compose `OPENWA_MEM_LIMIT` or `2Gi` Helm limit)
 - Slow response times
 
 **Diagnostic:**
@@ -1088,8 +1253,11 @@ docker stats openwa-api --no-stream
 curl -H "Authorization: Bearer $METRICS_TOKEN" \
   http://localhost:2785/api/metrics
 
-# Expected: ~300-500MB per session (whatsapp-web.js / Chromium engine)
-# With ENGINE_TYPE=baileys the footprint is significantly lower (no Chromium)
+# Measured baselines vary sharply by engine and activity:
+# - Base process (no active sessions): ~143-188 MiB RSS
+# - Unlinked Baileys session: ~239 MiB RSS steady (browser-free, scales lightly)
+# - whatsapp-web.js (Chromium): ~300-500 MB when idle/light, higher during QR/init,
+#   and busy linked accounts can exceed 3 GiB RSS (beyond the default 2g Compose limit)
 ```
 
 **Solutions:**
@@ -1176,15 +1344,18 @@ DATABASE_STATEMENT_TIMEOUT_MS=30000   # server-side per-query cap (default 30000
 **Solutions:**
 
 ```bash
-# Check for long-running queries (default SQLite file; override with DATABASE_NAME)
-sqlite3 ./data/openwa.sqlite ".timeout 30000"
+# SQLite has no list of running queries. Name the process that holds the file instead (default SQLite file; override
+# with DATABASE_NAME). On a host:
+lsof ./data/openwa.sqlite
+# In the container, which has ps but neither lsof nor fuser: look for a second sqlite3 session or a running
+# scripts/backup.sh
+docker exec <container> ps aux
 
-# Check WAL mode
+# Check the journal mode
 sqlite3 ./data/openwa.sqlite "PRAGMA journal_mode;"
-# Default is: delete (rollback journal) — OpenWA does not force WAL
-
-# Optionally enable WAL mode to reduce writer/reader lock contention
-sqlite3 ./data/openwa.sqlite "PRAGMA journal_mode=WAL;"
+# Default is: wal. OpenWA sets it on every open, so readers do not wait on a writer; it answers delete
+# only with SQLITE_JOURNAL_MODE=DELETE (the opt-out for network filesystems), or when the filesystem
+# cannot hold WAL (the boot log then warns with the mode in effect)
 ```
 
 There is no `DATABASE_SQLITE_BUSY_TIMEOUT`-style env knob — both SQLite connections wait a
@@ -1203,7 +1374,7 @@ flowchart TD
     D -->|Yes| C
     D -->|No| E[Optimize SQLite]
 
-    E --> E1[Enable WAL mode]
+    E --> E1[Keep the default WAL mode]
 ```
 
 ### Issue: Database Migration Failed
@@ -1223,19 +1394,19 @@ npm run migration:show
 # Run all pending migrations
 npm run migration:run
 
-# Inside the released image, which has no ts-node, use the :prod variants against dist/
-docker compose run --rm openwa-api npm run migration:show:prod
-docker compose run --rm openwa-api npm run migration:run:prod
+# Inside the released image, which has no ts-node or global npm, use `node --run` with the :prod variants against dist/
+docker compose run --rm openwa-api node --run migration:show:prod
+docker compose run --rm openwa-api node --run migration:run:prod
 
 # Schema is managed by migrations (there is no schema:sync)
 # The auth/audit DB has parallel :main variants, e.g.:
 npm run migration:run:main
-npm run migration:run:main:prod   # inside the released image
+node --run migration:run:main:prod   # inside the released image
 ```
 
 A failed migration is not recorded: the run executes in one transaction, so the failure rolls back that migration and the rest of the same run, and `migration:show` still lists them as pending. Fix what made it fail and run the migrations again; do not run `migration:revert` for it, which runs the `down()` of the newest migration that succeeded, a downgrade step ([14.6](./14-migration-guide.md#146-rollback-procedures)) that can delete data.
 
-**PostgreSQL crash-loop on boot after upgrade** — if logs show `column "id" is of type uuid but default expression is of type character varying` or `foreign key constraint ... cannot be implemented ... incompatible types: character varying and uuid`, the deployment was previously bootstrapped with `DATABASE_SYNCHRONIZE=true` (native `uuid` columns vs the migrations' `varchar`). A guard migration converts the columns automatically on the next boot; for large `messages` tables, run the migration against the stopped app (`npm run migration:run` from a source checkout, `npm run migration:run:prod` in the image) during a maintenance window. See [14.5 / 14.9 — PostgreSQL crash-loop after upgrading a `DATABASE_SYNCHRONIZE=true` deployment](./14-migration-guide.md). `DATABASE_SYNCHRONIZE=true` is unsupported on PostgreSQL for production.
+**PostgreSQL crash-loop on boot after upgrade** — if logs show `column "id" is of type uuid but default expression is of type character varying` or `foreign key constraint ... cannot be implemented ... incompatible types: character varying and uuid`, the deployment was previously bootstrapped with `DATABASE_SYNCHRONIZE=true` (native `uuid` columns vs the migrations' `varchar`). A guard migration converts the columns automatically on the next boot; for large `messages` tables, run the migration against the stopped app (`npm run migration:run` from a source checkout, `node --run migration:run:prod` in the image) during a maintenance window. See [14.5 / 14.9 — PostgreSQL crash-loop after upgrading a `DATABASE_SYNCHRONIZE=true` deployment](./14-migration-guide.md). `DATABASE_SYNCHRONIZE=true` is unsupported on PostgreSQL for production.
 
 ## 12.7 Docker Issues
 
@@ -1321,24 +1492,24 @@ docker exec openwa-api curl http://host.docker.internal:8080
 
 **Q: How many sessions can I run?**
 
-> A: Depends on your server resources and the engine in use. With the default `whatsapp-web.js` engine (Chromium-based), each session uses ~300-500MB RAM:
+> A: Depends on your server resources, engine, and account activity. Measured baselines show a no-session process takes `~143-188 MiB` RSS and an unlinked Baileys session sits around `~239 MiB` steady. With the default `whatsapp-web.js` engine (Chromium-based), idle or light sessions use ~300-500 MB RAM, whereas busy linked accounts can exceed `3 GiB` RSS on a single session (surpassing the default `2g` Compose `OPENWA_MEM_LIMIT` and `2Gi` Helm memory limit). As rough starting points for light `whatsapp-web.js` sessions:
 >
-> - 2GB RAM: 3-5 sessions
-> - 4GB RAM: 8-10 sessions
-> - 8GB RAM: 15-20 sessions
+> - 2GB RAM: 1-3 light sessions (raise `OPENWA_MEM_LIMIT` / `resources.limits.memory` above `2g`/`2Gi` for busy linked accounts)
+> - 4GB RAM: 4-8 light sessions
+> - 8GB RAM: 10-16 light sessions
 >
-> With `ENGINE_TYPE=baileys` (browser-free), RAM per session is significantly lower — you can run more sessions on the same hardware. Exact figures depend on message volume and group membership.
+> With `ENGINE_TYPE=baileys` (browser-free), RAM per session is much lower and avoids Chromium process overhead. Exact figures depend on chat history size, message volume, media bursts, and group membership.
 >
 > A media burst adds roughly `INBOUND_MEDIA_CONCURRENCY` x `MEDIA_DOWNLOAD_MAX_BYTES` per session on top of that (4 x 50 MiB by default; about a third more on whatsapp-web.js, which holds each payload as base64). On whatsapp-web.js Chromium also holds each file being downloaded, encrypted and decrypted, and a download starts whenever the size the sender declares is within `MEDIA_DOWNLOAD_MAX_BYTES`, so a sender that understates it can make one download exceed that cap. Set `INBOUND_MEDIA_GLOBAL_CONCURRENCY` to cap concurrent inbound media downloads across all sessions. On whatsapp-web.js a download that times out keeps its slot until Puppeteer fails the call (`PUPPETEER_PROTOCOL_TIMEOUT_MS`, 180 s by default), since it cannot be aborted.
 >
-> On PostgreSQL media messages can also wait in memory after the download: received media, and the echo of media this account sends, which is downloaded the same way (every media send on whatsapp-web.js; on Baileys, media sent from a linked phone). Each payload is held as base64, about 4/3 of the file size (roughly 67 MiB for a 50 MiB file), until its message row is stored. A session downloads media only into one of `INBOUND_MEDIA_CONCURRENCY` slots, and a slot stays taken until the row is stored and the engine has let go of the payload, so one session holds at most `INBOUND_MEDIA_CONCURRENCY` x 4 x ceil(`MEDIA_DOWNLOAD_MAX_BYTES` / 3) bytes of payload: 279,620,272 bytes (about 267 MiB) at the defaults, 69,905,068 with `INBOUND_MEDIA_CONCURRENCY=1`. That holds however slow the inserts are, including one that never finishes, and across a reconnect of the session; size a process for sessions x that bound. It does not count a Baileys download in progress (the decoded file, up to `MEDIA_DOWNLOAD_MAX_BYTES`, while it is encoded), the copies the PostgreSQL driver makes while it writes a row, or anything that keeps a message after its row is stored (webhook deliveries, archiving, plugins). Each payload takes a whole slot whatever its size, and a chat's messages are stored in arrival order, so a text waits for media that arrived before it in its chat while other chats keep flowing. When no slot is freed for 2 x `MEDIA_DOWNLOAD_TIMEOUT_MS` (60 s by default), media still waiting for one arrives with the omitted marker, so a stalled database costs media rather than memory. A chat message the sender deletes for everyone before its row is stored is stored cleared on both engines, and media it had not downloaded yet is not downloaded. A delete, edit or reaction from another chat, an edit from someone other than the sender, and a delete from the other side of a one-to-one chat are ignored, as they are for a stored message (a reaction to a message the account sent to a broadcast list or posted as a status is excepted, since its recipients react from their own chats); a delete inside a group counts for someone else's message only from a group admin (on Baileys, as the group roster shows it: a roster that cannot be read in time lets the delete through; a message still being stored is judged by the cached roster alone, so a delete of it is let through when none is cached; a lid with no number beside it that no reported pairing ties to a number cannot be compared with a phone number, whichever of the sender and the author it names, and such a delete is let through, while two lids are always compared as they are; a number other than the one a message was stored under, whether a reported pairing names it or it is sent beside the lid, as for an author whose number has changed, makes that author's own delete read as another member's; and a delete synced from history is applied as before, since today's roster does not say who was an admin when it was made). On SQLite this now also holds while the message is still being downloaded, where Baileys used to pass such a change on. On Baileys, a status post deleted meanwhile, or a message a history sync reports deleted, is dropped instead, as before. On whatsapp-web.js a held message also looks up its sender's contact and its quoted message before it is emitted, and its chat's later messages wait for it: each lookup waits at most `MEDIA_DOWNLOAD_TIMEOUT_MS`, and the message goes out without what did not arrive. On a local PostgreSQL 16 where a 50 MiB row took about 0.4 s to insert, 24 files of 50 MiB arriving at 8 per second held at most 4 payloads (267 MiB; without the slots 17 waited, 1.1 GiB), and a table lock that stalled every insert for 30 s held 4 for the whole stall (without the slots all 24, 1.6 GiB) and shed none, since the 60 s wait had not run out. On SQLite rows are written as messages arrive and none wait, except behind a slow `message:received` or `message:sent` plugin hook, or with `RESOLVE_LID_TO_PHONE=true` a slow phone lookup for a privacy-id sender: there those hold payloads for as long as they run, with no limit on how many, and the chat's later messages wait behind them. On PostgreSQL they run inside the slots: a slot is held until its message's commit settles, which covers the hook chain, the phone lookup, the insert and, on whatsapp-web.js, a timed-out page download (until `PUPPETEER_PROTOCOL_TIMEOUT_MS` fails it). A plugin loaded from the plugins directory delays a slot by at most 5 s per hook (`SANDBOX_HOOK_TIMEOUT_MS`), but a hook registered in-process has no time limit: one that never settles keeps its chat's later messages from being stored, and holds every slot they or its own message took, until the process restarts, since a reconnect does not free them. Once `INBOUND_MEDIA_CONCURRENCY` slots are stuck that way, every media message of the session arrives with the omitted marker. The [high memory runbook](./11-operational-runbooks.md#runbook-high-memory-usage) shows how to find the holder.
+> On PostgreSQL media messages can also wait in memory after the download: received media, and the echo of media this account sends, which is downloaded the same way (every media send on whatsapp-web.js; on Baileys, media sent from a linked phone). Each payload is held as base64, about 4/3 of the file size (roughly 67 MiB for a 50 MiB file), until its message row is stored. A session downloads media only into one of `INBOUND_MEDIA_CONCURRENCY` slots, and a slot stays taken until the row is stored and the engine has let go of the payload, so one session holds at most `INBOUND_MEDIA_CONCURRENCY` x 4 x ceil(`MEDIA_DOWNLOAD_MAX_BYTES` / 3) bytes of payload: 279,620,272 bytes (about 267 MiB) at the defaults, 69,905,068 with `INBOUND_MEDIA_CONCURRENCY=1`. That holds however slow the inserts are, including one that never finishes, and across a reconnect of the session; size a process for sessions x that bound. It does not count a Baileys download in progress (the decoded file, up to `MEDIA_DOWNLOAD_MAX_BYTES`, while it is encoded), the copies the PostgreSQL driver makes while it writes a row, or anything that keeps a message after its row is stored (webhook deliveries, archiving, plugins). Each payload takes a whole slot whatever its size, and a chat's messages are stored in arrival order, so a text waits for media that arrived before it in its chat while other chats keep flowing. When no slot is freed for 2 x `MEDIA_DOWNLOAD_TIMEOUT_MS` (60 s by default), media still waiting for one arrives with the omitted marker, so a stalled database costs media rather than memory. A chat message the sender deletes for everyone before its row is stored is stored cleared on both engines, and media it had not downloaded yet is not downloaded. A delete, edit or reaction from another chat, an edit from someone other than the sender, and a delete from the other side of a one-to-one chat are ignored, as they are for a stored message (a reaction to a message the account sent to a broadcast list or posted as a status is excepted, since its recipients react from their own chats); a delete inside a group counts for someone else's message only from a group admin (on Baileys, as the group roster shows it: a roster that cannot be read in time lets the delete through; a message still being stored is judged by the cached roster alone, so a delete of it is let through when none is cached; a lid with no number beside it that no reported pairing ties to a number cannot be compared with a phone number, whichever of the sender and the author it names, and such a delete is let through, while two lids are always compared as they are; a number other than the one a message was stored under, whether a reported pairing names it or it is sent beside the lid, as for an author whose number has changed, makes that author's own delete read as another member's; and a delete synced from history is applied as before, since today's roster does not say who was an admin when it was made). On SQLite this now also holds while the message is still being downloaded, where Baileys used to pass such a change on. On Baileys, a status post deleted meanwhile, or a message a history sync reports deleted, is dropped instead, as before. On whatsapp-web.js a held message also looks up its sender's contact and its quoted message before it is emitted, and its chat's later messages wait for it: each lookup waits at most `MEDIA_DOWNLOAD_TIMEOUT_MS`, and the message goes out without what did not arrive. On a local PostgreSQL 16 where a 50 MiB row took about 0.4 s to insert, 24 files of 50 MiB arriving at 8 per second held at most 4 payloads (267 MiB; without the slots 17 waited, 1.1 GiB), and a table lock that stalled every insert for 30 s held 4 for the whole stall (without the slots all 24, 1.6 GiB) and shed none, since the 60 s wait had not run out. On SQLite rows are written as messages arrive and none wait, except behind a slow `message:received` or `message:sent` plugin hook, or with `RESOLVE_LID_TO_PHONE=true` a slow phone lookup for a privacy-id sender: there those hold payloads for as long as they run, with no limit on how many, and the chat's later messages wait behind them. On PostgreSQL they run inside the slots: a slot is held until its message's commit settles, which covers the hook chain, the phone lookup, the insert and, on whatsapp-web.js, a timed-out page download (until `PUPPETEER_PROTOCOL_TIMEOUT_MS` fails it). A plugin loaded from the plugins directory delays a slot by at most 5 s per hook (`SANDBOX_HOOK_TIMEOUT_MS`, fixed, not a setting), but a hook registered in-process has no time limit: one that never settles keeps its chat's later messages from being stored, and holds every slot they or its own message took, until the process restarts, since a reconnect does not free them. Once `INBOUND_MEDIA_CONCURRENCY` slots are stuck that way, every media message of the session arrives with the omitted marker. The [high memory runbook](./11-operational-runbooks.md#runbook-high-memory-usage) shows how to find the holder.
 >
 > - `MEDIA_DOWNLOAD_MAX_BYTES` caps each waiting payload (larger media arrive as the omitted marker), and with it the bound. It also caps outbound media sends.
 > - `MEDIA_DOWNLOAD_ENABLED=false` holds no payload at all; every media message arrives as the omitted marker.
 > - Lowering `INBOUND_MEDIA_CONCURRENCY` lowers the bound on PostgreSQL, at the cost of fewer media downloaded and stored at once. On SQLite it only limits downloads in progress.
 > - Archiving (`CHAT_MEDIA_ARCHIVE_ENABLED=true`) adds to it on either database, in both `MESSAGE_INLINE_MEDIA` modes. Each message is archived after its row is written, with no limit on how many archive at once, and each one holds its base64 payload and the decoded bytes until the upload finishes. `MESSAGE_INLINE_MEDIA=archive` also holds the read-back file, the re-read metadata and its snapshot, and saves no memory, since the row is still written with the inline copy first. Only media up to `CHAT_MEDIA_ARCHIVE_MAX_BYTES` (25 MiB by default) are archived; larger media add nothing, so lowering it bounds the cost per message, not how many archive at once. How many overlap grows with storage latency (such as S3) and with how fast downloads complete. On SQLite, 40 files of 20 MiB at 10 per second peaked at about 0.55 GiB RSS without archiving, and at 1.4 GiB with archiving in the default inline mode when each upload took 2 s (17 at once). In a burst of 24 files of 50 MiB at 8 per second, with `CHAT_MEDIA_ARCHIVE_MAX_BYTES` raised so the 50 MiB files were archived to local disk storage, peak RSS on SQLite rose from about 1 GiB to 2.1 to 3 GiB in inline mode and to 4.2 to 5.1 GiB in archive mode (up to 20 archives at once).
 >
-> A media message sent by `url` is downloaded by the gateway before WhatsApp is asked to send it. Each download is capped by `MEDIA_DOWNLOAD_MAX_BYTES` and `MEDIA_DOWNLOAD_TIMEOUT_MS`, holds up to twice its size while the body is joined, and the bytes stay in memory until the send finishes (about a third more on whatsapp-web.js, which hands the file to the page as base64). Nothing limits how many such sends run at once, and the in-flight request body budget does not count them, since the request carries only the URL. What bounds the rate at which they start is the request rate limit (`RATE_LIMIT_*`, per client address), so where several clients hold `OPERATOR` keys, size the process for the URL sends they can have open at once, or lower `MEDIA_DOWNLOAD_MAX_BYTES`.
+> A media message sent by `url` is downloaded by the gateway before WhatsApp is asked to send it. Each download is capped by `MEDIA_DOWNLOAD_MAX_BYTES` and `MEDIA_DOWNLOAD_TIMEOUT_MS`, holds up to twice its size while the body is joined, and the bytes stay in memory until the send finishes (about a third more on whatsapp-web.js, which hands the file to the page as base64, and more while that page call is in flight). Nothing limits how many such sends run at once, and the in-flight request body budget does not count them, since the request carries only the URL. What bounds the rate at which they start is the request rate limit (`RATE_LIMIT_*`, per client address), so where several clients hold `OPERATOR` keys, size the process for the URL sends they can have open at once, or lower `MEDIA_DOWNLOAD_MAX_BYTES`.
 >
 > With the queue off (`QUEUE_ENABLED=false`), every webhook delivery that is running, parked or waiting out a retry backoff also holds its event's payload, including inline media up to `WEBHOOK_MEDIA_INLINE_MAX_BYTES` (1 MiB by default) as base64. Up to `WEBHOOK_DISPATCH_CONCURRENCY` + `WEBHOOK_DISPATCH_MAX_QUEUED` deliveries (1016 by default) wait this way, so receivers that stop answering during a media burst can hold about 1.3 GiB per process at the defaults. Lower either dispatch setting or `WEBHOOK_MEDIA_INLINE_MAX_BYTES`, or enable the queue, which keeps those payloads in Redis instead.
 
@@ -1437,6 +1608,8 @@ server {
 }
 ```
 
+An import whose restore runs longer than `proxy_read_timeout` is answered `504` by nginx while the restore keeps running on the gateway, so raise `proxy_read_timeout` (for example to `3600`) for a large restore.
+
 **Then set `TRUSTED_PROXIES` in your `.env`.** With it empty, OpenWA correctly refuses to trust the
 spoofable `X-Forwarded-For` header, which has a side effect worth knowing: every client appears as
 the proxy's address, so ALL traffic shares one rate-limit bucket (a single abuser rate-limits
@@ -1508,9 +1681,21 @@ The shipped script also covers `main.sqlite`, the selected data store, whatsapp-
 `BAILEYS_AUTH_DIR` (default `./data/baileys`), media, plugin packages/state, and generated secrets. Apply
 retention/encryption to completed archives externally; see the [backup and restore runbooks](./11-operational-runbooks.md#runbook-database-backup).
 
+**Q: Why is disk usage growing rapidly, and why didn't SQLite shrink after enabling retention?**
+
+> A: By default `MESSAGE_RETENTION_DAYS=0` (keep forever) and `MESSAGE_INLINE_MEDIA=inline` (downloaded media stored inline as base64 at ~4/3 of file size, up to `MEDIA_DOWNLOAD_MAX_BYTES` = 50 MiB, or ~67 MiB per max-size file). On media-heavy accounts this can fill the default Helm `10Gi` PVC (`persistence.size: 10Gi`) or Compose volume rapidly (OpenWA logs an advisory warning at boot when retention is `0` while downloads are enabled).
+>
+> - Set `MESSAGE_RETENTION_DAYS` (e.g. `30` or `90`), or disable downloads with `MEDIA_DOWNLOAD_ENABLED=false` for text-only storage (~1 KB/message).
+> - To offload media to `STORAGE_TYPE` (`local` or `s3`), set both `CHAT_MEDIA_ARCHIVE_ENABLED=true` and `MESSAGE_INLINE_MEDIA=archive` (plus `CHAT_MEDIA_ARCHIVE_TTL_DAYS` to expire archive files). Note the archive-mode caveats: `CHAT_MEDIA_ARCHIVE_MAX_BYTES` defaults to `25 MiB` vs `MEDIA_DOWNLOAD_MAX_BYTES` `50 MiB` (25-50 MiB files stay inline unless raised), and `CHAT_MEDIA_ARCHIVE_OUTBOUND` defaults to `false`.
+> - **SQLite `VACUUM`:** OpenWA does not run automatic `VACUUM` after retention pruning or deletes. SQLite reuses freed pages internally; stop OpenWA and run `sqlite3 ./data/openwa.sqlite "VACUUM;"` offline to shrink the file on disk (see [Disk Space Low](./11-operational-runbooks.md#runbook-disk-space-low)).
+
+**Q: Why did my linked sessions stay `disconnected` after restarting OpenWA?**
+
+> A: `AUTO_START_SESSIONS` defaults to `false` in the gateway runtime, production `docker-compose.yml`, and the Helm chart (only `docker-compose.dev.yml` defaults an unset value to `true` for local development). On a single-instance deployment, set `AUTO_START_SESSIONS=true` so previously linked sessions reconnect automatically on boot, or start each session explicitly via `POST /api/sessions/{sessionId}/start`. Sessions stopped with `POST /stop` or `POST /force-kill`, or logged out, stay disconnected until started explicitly. In multi-replica HA, auto-start only boots sessions whose WhatsApp credentials live on the local pod's volume.
+
 **Q: I lost the admin API key. How do I get back in?**
 
-> A: Keys are stored hashed, so the database cannot give it back. Try the key in `data/.api-key` (or `BOOTSTRAP_KEY_FILE`), or the `API_MASTER_KEY` value set when the key table was last seeded, which still works while that key is an active, unscoped ADMIN key. Failing that, use another unscoped ADMIN key to mint a replacement. With neither, stop the instance and write a new key's hash into the lost key's row in the main database, which keeps every other key working. The steps are in [Recovering a lost admin key](./04-security-design.md#recovering-a-lost-admin-key).
+> A: Keys are stored hashed, so the database cannot give it back. Try the key in `data/.api-key` (or `BOOTSTRAP_KEY_FILE`), or the `API_MASTER_KEY` value set when the key table was last seeded, which still works while that key is an active, unscoped ADMIN key. Failing that, use another unscoped ADMIN key that blocks no capability to mint a replacement. With neither, stop the instance and write a new key's hash into the lost key's row in the main database, which keeps every other key working. The steps are in [Recovering a lost admin key](./04-security-design.md#recovering-a-lost-admin-key).
 
 **Q: The key from `data/.api-key` is refused with `Invalid API key`. What is wrong?**
 
@@ -1548,7 +1733,8 @@ available_events:
   - session.restriction # WhatsApp restricted the account, or lifted it (payload: sessionId, active, kind, code, expiresAt)
   - presence.update # A subscribed chat's presence changed (Baileys only; the subscribe route answers 501 on whatsapp-web.js; payload: sessionId, chatId, participants, groupOnlineCount)
   - event.response # A guest answered a WhatsApp event invitation (Baileys only; payload: sessionId, eventMessageId, chatId, responderId, response, responseMessageId, timestamp)
-  - poll.vote # A voter selected or cleared options on a poll (whatsapp-web.js only; payload: sessionId, pollMessageId, chatId, voterId, selectedOptions, pollName, timestamp, timestampMs)
+  - poll.vote # A voter selected or cleared options on a poll (Baileys requires the poll creation message in the session store; payload: sessionId, pollMessageId, chatId, voterId, selectedOptions, pollName, timestamp, timestampMs)
+  - chat.update # A chat was muted, unmuted, archived or unarchived (payload: sessionId, chatId, muted, muteExpiration, archived, changedAt)
   - call.accepted # A ringing call was answered (Baileys only; payload: sessionId, callId, from, outcome, isVideo, isGroup, timestamp)
   - call.rejected # A ringing call was declined (Baileys only)
   - call.missed # A ringing call was never picked up (Baileys only)

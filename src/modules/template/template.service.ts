@@ -20,8 +20,9 @@ export class TemplateService {
 
   async create(sessionId: string, dto: CreateTemplateDto): Promise<Template> {
     // The templates.sessionId FK turns a missing session into a driver error (500) at save time;
-    // check first so the caller gets a truthful 404.
-    if (!(await this.sessionRepository.exists({ where: { id: sessionId } }))) {
+    // check first so the caller gets a truthful 404. PostgreSQL also rejects a NUL in a bound text
+    // parameter (500), and session ids never carry one, so answer 404 without querying.
+    if (sessionId.includes('\u0000') || !(await this.sessionRepository.exists({ where: { id: sessionId } }))) {
       throw new NotFoundException(`Session with id '${sessionId}' not found`);
     }
     const template = this.templateRepository.create({
@@ -49,6 +50,11 @@ export class TemplateService {
   }
 
   async findBySession(sessionId: string): Promise<Template[]> {
+    // PostgreSQL rejects a NUL in a bound text parameter (a 500), and session ids never carry one,
+    // so none can match: return an empty list without querying.
+    if (sessionId.includes('\u0000')) {
+      return [];
+    }
     return this.templateRepository.find({
       where: { sessionId },
       order: { createdAt: 'DESC' },
@@ -56,7 +62,13 @@ export class TemplateService {
   }
 
   async findOne(sessionId: string, id: string): Promise<Template> {
-    const template = await this.templateRepository.findOne({ where: { id, sessionId } });
+    // PostgreSQL rejects a NUL in a bound text parameter (a 500), and neither session ids nor
+    // server-generated template uuids can hold one: answer 404 without querying. Covers the :id
+    // routes and resolve() by id.
+    const template =
+      sessionId.includes('\u0000') || id.includes('\u0000')
+        ? null
+        : await this.templateRepository.findOne({ where: { id, sessionId } });
     if (!template) {
       throw new NotFoundException(`Template with id '${id}' not found`);
     }
@@ -75,6 +87,11 @@ export class TemplateService {
     }
 
     if (templateName) {
+      // PostgreSQL rejects a NUL in a bound text parameter (a 500), and neither session ids nor
+      // stored names can hold one: answer 404 without querying.
+      if (sessionId.includes('\u0000') || templateName.includes('\u0000')) {
+        throw new NotFoundException(`Template with name '${templateName}' not found`);
+      }
       // Order by createdAt ASC so resolution is deterministic if more than one row shares a name
       // (possible only on a DB predating the unique index); the migration keeps the earliest too.
       const template = await this.templateRepository.findOne({
@@ -117,7 +134,7 @@ export class TemplateService {
 
   async delete(sessionId: string, id: string): Promise<void> {
     const template = await this.findOne(sessionId, id);
-    await this.templateRepository.remove(template);
+    await this.templateRepository.remove(template, { transaction: false });
     this.logger.log('Template deleted', { sessionId, templateId: id });
   }
 }

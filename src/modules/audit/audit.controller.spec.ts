@@ -59,4 +59,31 @@ describe('AuditController filter validation', () => {
     await controller.findAll(undefined, undefined, undefined, 's1', 'key-1', '25', '50');
     expect(findAll).toHaveBeenCalledWith({ sessionId: 's1', apiKeyId: 'key-1', limit: 25, offset: 50 }, undefined);
   });
+
+  it('rejects repeated, object-shaped, or NUL-containing sessionId and apiKeyId query params with 400', async () => {
+    await expect(controller.findAll(undefined, undefined, undefined, ['s1', 's2'])).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    await expect(controller.findAll(undefined, undefined, undefined, { foo: 'bar' } as never)).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    await expect(controller.findAll(undefined, undefined, undefined, 's1\0x')).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    await expect(controller.findAll(undefined, undefined, undefined, undefined, ['k1', 'k2'])).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    await expect(
+      controller.findAll(undefined, undefined, undefined, undefined, { foo: 'bar' } as never),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(controller.findAll(undefined, undefined, undefined, undefined, 'k1\0x')).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    expect(findAll).not.toHaveBeenCalled();
+  });
+
+  it('treats empty sessionId and apiKeyId query params as unset filters', async () => {
+    await controller.findAll(undefined, undefined, undefined, '', '');
+    expect(findAll).toHaveBeenCalledWith({}, undefined);
+  });
 });

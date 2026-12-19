@@ -8,6 +8,7 @@ import com.google.gson.annotations.SerializedName;
  * lowercase strings, so each constant carries a {@link SerializedName} mapping.
  */
 public enum WebhookEvent {
+    // BEGIN GENERATED: WebhookEvent
     @SerializedName("message.received")
     MESSAGE_RECEIVED,
     @SerializedName("message.sent")
@@ -24,6 +25,8 @@ public enum WebhookEvent {
     MESSAGE_REACTION,
     @SerializedName("message.edited")
     MESSAGE_EDITED,
+    @SerializedName("status.received")
+    STATUS_RECEIVED,
     @SerializedName("session.status")
     SESSION_STATUS,
     @SerializedName("session.qr")
@@ -42,12 +45,8 @@ public enum WebhookEvent {
     EVENT_RESPONSE,
     @SerializedName("poll.vote")
     POLL_VOTE,
-    @SerializedName("call.accepted")
-    CALL_ACCEPTED,
-    @SerializedName("call.rejected")
-    CALL_REJECTED,
-    @SerializedName("call.missed")
-    CALL_MISSED,
+    @SerializedName("chat.update")
+    CHAT_UPDATE,
     @SerializedName("group.join")
     GROUP_JOIN,
     @SerializedName("group.leave")
@@ -58,8 +57,13 @@ public enum WebhookEvent {
     GROUP_JOIN_REQUEST,
     @SerializedName("call.received")
     CALL_RECEIVED,
-    @SerializedName("status.received")
-    STATUS_RECEIVED,
+    @SerializedName("call.accepted")
+    CALL_ACCEPTED,
+    @SerializedName("call.rejected")
+    CALL_REJECTED,
+    @SerializedName("call.missed")
+    CALL_MISSED,
     @SerializedName("*")
     ALL
+    // END GENERATED: WebhookEvent
 }

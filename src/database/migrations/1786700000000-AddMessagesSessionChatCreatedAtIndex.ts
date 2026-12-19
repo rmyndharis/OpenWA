@@ -1,4 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
+import { dropIndexIfExists } from '../pg-schema-ddl';
 
 /**
  * Composite index on `messages (sessionId, chatId, createdAt)`, backing one chat's thread: the
@@ -31,6 +32,6 @@ export class AddMessagesSessionChatCreatedAtIndex1786700000000 implements Migrat
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(`DROP INDEX IF EXISTS "IDX_messages_sessionId_chatId_createdAt"`);
+    await dropIndexIfExists(queryRunner, 'IDX_messages_sessionId_chatId_createdAt');
   }
 }

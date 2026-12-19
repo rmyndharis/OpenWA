@@ -56,6 +56,27 @@ describe('main CLI DataSource', () => {
     }
   });
 
+  it('trims padded MAIN_DATABASE_NAME and defaults whitespace-only values to ./data/main.sqlite', () => {
+    const previous = process.env.MAIN_DATABASE_NAME;
+    try {
+      process.env.MAIN_DATABASE_NAME = '   ';
+      jest.resetModules();
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const blankMod = require('./data-source-main') as typeof import('./data-source-main');
+      expect(String(blankMod.default.options.database)).toBe('./data/main.sqlite');
+
+      process.env.MAIN_DATABASE_NAME = '  /tmp/padded-main.sqlite  ';
+      jest.resetModules();
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const paddedMod = require('./data-source-main') as typeof import('./data-source-main');
+      expect(String(paddedMod.default.options.database)).toBe('/tmp/padded-main.sqlite');
+    } finally {
+      if (previous !== undefined) process.env.MAIN_DATABASE_NAME = previous;
+      else delete process.env.MAIN_DATABASE_NAME;
+      jest.resetModules();
+    }
+  });
+
   it('refuses to load when DATABASE_NAME resolves to the main DB file (CLI collision guard)', () => {
     // The migration CLI never runs ConfigModule's validate(), so the SQLite main/data collision
     // guard is applied at module load instead — a shared broken env must fail the CLI too, before
@@ -75,6 +96,124 @@ describe('main CLI DataSource', () => {
       else delete process.env.MAIN_DATABASE_NAME;
       if (prevData !== undefined) process.env.DATABASE_NAME = prevData;
       else delete process.env.DATABASE_NAME;
+      jest.resetModules();
+    }
+  });
+
+  it('builds a PostgreSQL DataSource on migrations_main when MAIN_DATABASE_TYPE=postgres', () => {
+    const keys = [
+      'DATABASE_TYPE',
+      'MAIN_DATABASE_TYPE',
+      'MAIN_DATABASE_HOST',
+      'MAIN_DATABASE_PORT',
+      'MAIN_DATABASE_USERNAME',
+      'MAIN_DATABASE_PASSWORD',
+      'MAIN_DATABASE_NAME',
+      'MAIN_DATABASE_SCHEMA',
+      'DATABASE_HOST',
+      'DATABASE_PORT',
+      'DATABASE_USERNAME',
+      'DATABASE_PASSWORD',
+      'DATABASE_NAME',
+      'POSTGRES_SCHEMA',
+    ] as const;
+    const saved = Object.fromEntries(keys.map(k => [k, process.env[k]]));
+    process.env.DATABASE_TYPE = 'postgres';
+    process.env.MAIN_DATABASE_TYPE = 'postgres';
+    process.env.DATABASE_HOST = 'pg-shared.internal';
+    process.env.DATABASE_PORT = '5433';
+    process.env.DATABASE_USERNAME = 'openwa';
+    process.env.DATABASE_PASSWORD = 'secret';
+    process.env.DATABASE_NAME = 'openwa_db';
+    process.env.POSTGRES_SCHEMA = 'app_schema';
+    process.env.MAIN_DATABASE_SCHEMA = 'main_schema';
+    jest.resetModules();
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const mod = require('./data-source-main') as typeof import('./data-source-main');
+      const opts = mod.default.options as unknown as Record<string, unknown>;
+      expect(opts.type).toBe('postgres');
+      expect(opts.migrationsTableName).toBe('migrations_main');
+      expect(opts.host).toBe('pg-shared.internal');
+      expect(opts.port).toBe(5433);
+      expect(opts.username).toBe('openwa');
+      expect(opts.database).toBe('openwa_db');
+      expect(opts.schema).toBe('main_schema');
+      expect((opts.entities as string[]).join(' ')).toContain('core/plugins');
+
+      // When DATABASE_TYPE is not postgres, DATABASE_NAME holds a SQLite path and is NOT inherited.
+      const sqliteDataFallback = mod.buildPostgresMainDataSourceOptions({
+        MAIN_DATABASE_TYPE: 'postgres',
+        DATABASE_TYPE: 'sqlite',
+        DATABASE_NAME: './data/openwa.sqlite',
+      }) as unknown as Record<string, unknown>;
+      expect(sqliteDataFallback.database).toBe('openwa');
+
+      // Whitespace-only MAIN_DATABASE_* overrides fall back to DATABASE_* consistently with env validation.
+      const blankOverride = mod.buildPostgresMainDataSourceOptions({
+        MAIN_DATABASE_TYPE: 'postgres',
+        MAIN_DATABASE_HOST: '   ',
+        MAIN_DATABASE_USERNAME: '  ',
+        MAIN_DATABASE_PASSWORD: '   ',
+        DATABASE_TYPE: 'postgres',
+        DATABASE_HOST: 'pg-data.internal',
+        DATABASE_USERNAME: 'data_user',
+        DATABASE_PASSWORD: 'data-secret-password',
+      }) as unknown as Record<string, unknown>;
+      expect(blankOverride.host).toBe('pg-data.internal');
+      expect(blankOverride.username).toBe('data_user');
+      expect(blankOverride.password).toBe('data-secret-password');
+
+      const paddedAndBlankDbNames = mod.buildPostgresMainDataSourceOptions({
+        MAIN_DATABASE_TYPE: 'postgres',
+        MAIN_DATABASE_NAME: '   ',
+        DATABASE_TYPE: 'postgres',
+        DATABASE_NAME: '  shared_pg_db  ',
+      }) as unknown as Record<string, unknown>;
+      expect(paddedAndBlankDbNames.database).toBe('shared_pg_db');
+
+      const paddedMainDbName = mod.buildPostgresMainDataSourceOptions({
+        MAIN_DATABASE_TYPE: 'postgres',
+        MAIN_DATABASE_NAME: '  dedicated_main  ',
+        DATABASE_TYPE: 'postgres',
+        DATABASE_NAME: 'shared_pg_db',
+      }) as unknown as Record<string, unknown>;
+      expect(paddedMainDbName.database).toBe('dedicated_main');
+
+      const bothBlankDbNames = mod.buildPostgresMainDataSourceOptions({
+        MAIN_DATABASE_TYPE: 'postgres',
+        MAIN_DATABASE_NAME: '   ',
+        DATABASE_TYPE: 'postgres',
+        DATABASE_NAME: '   ',
+      }) as unknown as Record<string, unknown>;
+      expect(bothBlankDbNames.database).toBe('openwa');
+
+      const blankNumericAndUser = mod.buildPostgresMainDataSourceOptions({
+        MAIN_DATABASE_TYPE: 'postgres',
+        MAIN_DATABASE_USERNAME: '   ',
+        DATABASE_USERNAME: ' \t ',
+        DATABASE_PORT: '   ',
+        DATABASE_POOL_SIZE: '   ',
+        DATABASE_IDLE_TIMEOUT_MS: '   ',
+        DATABASE_CONNECTION_TIMEOUT_MS: '   ',
+      }) as unknown as { port?: number; username?: string; extra?: Record<string, unknown> };
+      expect(blankNumericAndUser.username).toBeUndefined();
+      expect(blankNumericAndUser.port).toBe(5432);
+      expect(blankNumericAndUser.extra?.max).toBe(10);
+      expect(blankNumericAndUser.extra?.idleTimeoutMillis).toBe(30000);
+      expect(blankNumericAndUser.extra?.connectionTimeoutMillis).toBe(10000);
+
+      const invalidMainPortFallback = mod.buildPostgresMainDataSourceOptions({
+        MAIN_DATABASE_TYPE: 'postgres',
+        MAIN_DATABASE_PORT: 'not-a-port',
+        DATABASE_PORT: '6432',
+      }) as unknown as { port?: number };
+      expect(invalidMainPortFallback.port).toBe(6432);
+    } finally {
+      for (const key of keys) {
+        if (saved[key] !== undefined) process.env[key] = saved[key];
+        else delete process.env[key];
+      }
       jest.resetModules();
     }
   });

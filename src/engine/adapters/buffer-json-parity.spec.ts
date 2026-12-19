@@ -1,7 +1,7 @@
 import { BufferJSON as stub } from '@whiskeysockets/baileys';
 
 /**
- * `package.json`'s `jest.moduleNameMapper` redirects the whole `@whiskeysockets/baileys` package to a
+ * `jest.config.cjs`'s `moduleNameMapper` redirects the whole `@whiskeysockets/baileys` package to a
  * hand-written stub, so the one test that named the message-store BufferJSON round-trip exercised the
  * stub — and its fixture carried no binary field, so the assertions held under ANY replacer/reviver
  * pair, including identity. A regression in that serialization could not fail CI.
@@ -42,7 +42,7 @@ describe('the BufferJSON stub encodes bytes the way the library does', () => {
   });
 
   it('revives only the shapes the library revives', () => {
-    // Measured from the real @whiskeysockets/baileys 7.0.0-rc14 BufferJSON.reviver: a numeric-key
+    // The real @whiskeysockets/baileys 7.1.1 BufferJSON.reviver revives only these shapes: a numeric-key
     // object of numbers becomes a Buffer, while array-form data and the old `{ buffer, value }`
     // shape come back untouched.
     const revive = (json: string): unknown => (JSON.parse(json, stub.reviver) as { a: unknown }).a;

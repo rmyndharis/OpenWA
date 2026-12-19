@@ -1,11 +1,12 @@
-{{- if .Values.serviceMonitor.enabled }}
+{{- $sm := .Values.serviceMonitor | default dict }}
+{{- if $sm.enabled }}
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
   name: {{ include "openwa.fullname" . }}
   labels:
     {{- include "openwa.labels" . | nindent 4 }}
-    {{- with .Values.serviceMonitor.additionalLabels }}
+    {{- with $sm.additionalLabels }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
 spec:
@@ -21,10 +22,12 @@ spec:
   endpoints:
     - port: http
       path: /api/metrics
-      interval: {{ .Values.serviceMonitor.interval }}
-      {{- if .Values.serviceMonitor.bearerTokenSecret.name }}
+      interval: {{ $sm.interval | default "30s" }}
+      {{- with $sm.bearerTokenSecret }}
+      {{- if .name }}
       bearerTokenSecret:
-        name: {{ .Values.serviceMonitor.bearerTokenSecret.name }}
-        key: {{ .Values.serviceMonitor.bearerTokenSecret.key }}
+        name: {{ .name }}
+        key: {{ .key | default "token" }}
+      {{- end }}
       {{- end }}
 {{- end }}

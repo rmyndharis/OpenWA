@@ -2,6 +2,7 @@ import { ConfigService } from '@nestjs/config';
 import { WebhookReconcilerService, resolveWebhookReconcilerOptions } from './webhook-reconciler.service';
 import { ReplayableDelivery } from './webhook-outbox.service';
 import { MAX_TIMER_MS } from '../../config/configuration';
+import { LoggerService } from '../../common/services/logger.service';
 
 const OPTS = { intervalMs: 60_000, graceMs: 60_000, batchSize: 50, maxAttempts: 3 };
 
@@ -35,6 +36,14 @@ describe('resolveWebhookReconcilerOptions', () => {
     expect(opts.batchSize).toBe(50);
     expect(opts.maxAttempts).toBe(5);
   });
+
+  it('clamps oversized WEBHOOK_RECONCILE_GRACE_MS to 36500 days', () => {
+    expect(
+      resolveWebhookReconcilerOptions({
+        WEBHOOK_RECONCILE_GRACE_MS: String(36500 * 86_400_000 + 1000),
+      }).graceMs,
+    ).toBe(36500 * 86_400_000);
+  });
 });
 
 describe('WebhookReconcilerService', () => {
@@ -45,6 +54,7 @@ describe('WebhookReconcilerService', () => {
     recordReplayExhaustion: jest.Mock;
     isQueueJobPending: jest.Mock;
     hasQueueJobCompleted: jest.Mock;
+    isMessageHeld: jest.Mock;
   };
   let webhooks: { findOne: jest.Mock };
   let service: WebhookReconcilerService;
@@ -61,11 +71,77 @@ describe('WebhookReconcilerService', () => {
       isQueueJobPending: jest.fn().mockResolvedValue(false),
       hasQueueJobCompleted: jest.fn().mockResolvedValue(false),
       isLocallyPending: jest.fn().mockReturnValue(false),
+      isMessageHeld: jest.fn().mockReturnValue(false),
     };
     webhooks = {
       findOne: jest.fn().mockResolvedValue({ id: 'wh-1', sessionId: 'sess-1', active: true, events: ['*'] }),
     };
     service = new WebhookReconcilerService(webhooks as never, outbox as never, delivery as never, new ConfigService());
+  });
+
+  it('leaves the deliveries of a message alone while a change of it is kept on this node', async () => {
+    outbox.findStale.mockResolvedValue([
+      row({ id: 'r1', idempotencyKey: 'msg_sess-1_HELD_wh-1' }),
+      row({ id: 'r2', idempotencyKey: 'msg_sess-1_FREE_wh-1' }),
+    ]);
+    delivery.isMessageHeld.mockImplementation((key: string) => key === 'msg_sess-1_HELD_wh-1');
+
+    const stats = await service.sweep(OPTS);
+
+    expect(delivery.isMessageHeld).toHaveBeenCalledWith('msg_sess-1_HELD_wh-1', 'wh-1', expect.anything());
+    expect(delivery.redeliver.mock.calls.map(([, , , key]: unknown[]) => key)).toEqual(['msg_sess-1_FREE_wh-1']);
+    expect(outbox.countAttempt).toHaveBeenCalledTimes(1);
+    expect(stats).toMatchObject({ scanned: 2, skipped: 1, replayed: 1 });
+  });
+
+  describe('a pass the database failed', () => {
+    const t0 = new Date('2026-11-27T10:00:00Z');
+    const at = (ms: number): Date => new Date(t0.getTime() + ms);
+    const failOnce = async (): Promise<void> => {
+      outbox.findStale.mockRejectedValueOnce(new Error('Connection terminated unexpectedly'));
+      await expect(service.sweep(OPTS, t0)).rejects.toThrow('Connection terminated unexpectedly');
+    };
+
+    it('replays nothing for one grace period from the first pass that reads again', async () => {
+      await failOnce();
+      outbox.findStale.mockResolvedValue([row()]);
+
+      await service.sweep(OPTS, at(5_000));
+      await service.sweep(OPTS, at(5_000 + OPTS.graceMs - 1));
+      expect(delivery.redeliver).not.toHaveBeenCalled();
+      await service.sweep(OPTS, at(5_000 + OPTS.graceMs));
+
+      expect(delivery.redeliver).toHaveBeenCalledTimes(1);
+    });
+
+    // A page the stop of its pass cut short read nothing, so it does not say the database answers again.
+    it('holds nothing back and logs no hold for a page the stop of its pass cut short', async () => {
+      await failOnce();
+      const warn = jest.spyOn(LoggerService.prototype, 'warn');
+      let destroyed: Promise<void> | undefined;
+      outbox.findStale.mockImplementationOnce(() => {
+        destroyed = service.onModuleDestroy();
+        return Promise.resolve([]);
+      });
+      try {
+        await service.sweep(OPTS, at(5_000));
+        await destroyed;
+
+        expect(warn).not.toHaveBeenCalled();
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('holds nothing back with no grace period, nor after a pass that read', async () => {
+      await failOnce();
+      outbox.findStale.mockResolvedValue([row()]);
+      await service.sweep({ ...OPTS, graceMs: 0 }, at(1));
+      expect(delivery.redeliver).toHaveBeenCalledTimes(1);
+
+      await service.sweep(OPTS, at(2));
+      expect(delivery.redeliver).toHaveBeenCalledTimes(2);
+    });
   });
 
   it('replays a stranded delivery with the STORED idempotency key', async () => {
@@ -188,7 +264,7 @@ describe('WebhookReconcilerService', () => {
 
     const stats = await service.sweep(OPTS);
 
-    expect(outbox.close).toHaveBeenCalledWith('wh-1', 'stored-key_wh-1', 'dispatched');
+    expect(outbox.close).toHaveBeenCalledWith('wh-1', 'stored-key_wh-1', 'dispatched', 'message.received');
     expect(stats).toMatchObject({ replayed: 1, failed: 0 });
   });
 
@@ -208,7 +284,7 @@ describe('WebhookReconcilerService', () => {
     const stats = await service.sweep(OPTS);
 
     expect(delivery.redeliver).not.toHaveBeenCalled();
-    expect(outbox.close).toHaveBeenCalledWith('wh-1', 'stored-key_wh-1', 'failed');
+    expect(outbox.close).toHaveBeenCalledWith('wh-1', 'stored-key_wh-1', 'failed', 'message.received');
     expect(stats).toMatchObject({ failed: 1, replayed: 0 });
   });
 
@@ -238,7 +314,7 @@ describe('WebhookReconcilerService', () => {
 
     const stats = await service.sweep(OPTS);
 
-    expect(outbox.close).toHaveBeenCalledWith('wh-1', 'stored-key_wh-1', 'dispatched');
+    expect(outbox.close).toHaveBeenCalledWith('wh-1', 'stored-key_wh-1', 'dispatched', 'message.received');
     expect(delivery.redeliver).not.toHaveBeenCalled();
     expect(outbox.countAttempt).not.toHaveBeenCalled();
     expect(delivery.recordReplayExhaustion).not.toHaveBeenCalled();
@@ -253,7 +329,7 @@ describe('WebhookReconcilerService', () => {
 
     // Replaying here would deliver an event the operator has already unsubscribed from.
     expect(delivery.redeliver).not.toHaveBeenCalled();
-    expect(outbox.close).toHaveBeenCalledWith('wh-1', 'stored-key_wh-1', 'failed');
+    expect(outbox.close).toHaveBeenCalledWith('wh-1', 'stored-key_wh-1', 'failed', 'message.received');
     expect(stats).toMatchObject({ skipped: 1 });
   });
 
@@ -264,7 +340,7 @@ describe('WebhookReconcilerService', () => {
     const stats = await service.sweep(OPTS);
 
     expect(delivery.redeliver).not.toHaveBeenCalled();
-    expect(outbox.close).toHaveBeenCalledWith('wh-1', 'stored-key_wh-1', 'failed');
+    expect(outbox.close).toHaveBeenCalledWith('wh-1', 'stored-key_wh-1', 'failed', 'message.received');
     expect(stats).toMatchObject({ skipped: 1, replayed: 0 });
   });
 
@@ -296,17 +372,85 @@ describe('WebhookReconcilerService', () => {
   });
 
   it('moves its cursor past rows a page read could not return, instead of reading them again', async () => {
-    // A page made only of rows whose stored payload is unreadable returns nothing, but it was scanned.
-    outbox.findStale.mockImplementationOnce((_cutoff, _limit, _after, onScanned?: (lastId: string) => void) => {
-      onScanned?.('row-9');
-      return Promise.resolve([]);
-    });
+    // A page made only of rows whose stored payload is unreadable returns nothing, but it was scanned, and it filled
+    // its batch: more rows may lie behind it.
+    outbox.findStale.mockImplementationOnce(
+      (_cutoff, _limit, _after, onScanned?: (lastId: string, covered: number) => void) => {
+        onScanned?.('row-9', OPTS.batchSize);
+        return Promise.resolve([]);
+      },
+    );
 
     await service.sweep(OPTS);
     expect(outbox.findStale).toHaveBeenCalledTimes(1);
 
     await service.sweep(OPTS);
     expect((outbox.findStale.mock.calls as unknown[][])[1][2]).toBe('row-9');
+  });
+
+  // A page at the cursor that its stop cut short is not the end of the stale rows: no page from the oldest follows it.
+  it('reads no second page once the stop cut the first short', async () => {
+    outbox.findStale.mockImplementationOnce(
+      (_cutoff, _limit, _after, onScanned?: (lastId: string, covered: number) => void) => {
+        onScanned?.('row-9', OPTS.batchSize);
+        return Promise.resolve([]);
+      },
+    );
+    await service.sweep(OPTS);
+    let destroyed: Promise<void> | undefined;
+    outbox.findStale.mockImplementationOnce(() => {
+      destroyed = service.onModuleDestroy();
+      return Promise.resolve([]);
+    });
+    await service.sweep(OPTS);
+    await destroyed;
+
+    expect((outbox.findStale.mock.calls as unknown[][]).map(call => call[2])).toStrictEqual([undefined, 'row-9']);
+  });
+
+  // Both page reads of a pass, the one at its cursor and the one from the oldest row after it, end once it is stopped.
+  it('hands each page read the stop of its pass', async () => {
+    outbox.findStale.mockImplementationOnce(
+      (_cutoff, _limit, _after, onScanned?: (lastId: string, covered: number) => void) => {
+        onScanned?.('row-9', OPTS.batchSize);
+        return Promise.resolve([]);
+      },
+    );
+    await service.sweep(OPTS);
+    await service.sweep(OPTS);
+
+    const calls = outbox.findStale.mock.calls as unknown[][];
+    expect(calls.map(call => call[2])).toStrictEqual([undefined, 'row-9', undefined]);
+    const stops = calls.map(call => call[4] as () => boolean);
+    expect(stops.map(stopped => stopped())).toEqual([false, false, false]);
+    await service.onModuleDestroy();
+    expect(stops.map(stopped => stopped())).toEqual([true, true, true]);
+  });
+
+  it('starts the next pass at the oldest row when a page did not fill its batch', async () => {
+    outbox.findStale.mockImplementationOnce(
+      (_cutoff, _limit, _after, onScanned?: (lastId: string, covered: number) => void) => {
+        onScanned?.('row-3', 3); // three unreadable rows and the end of the stale rows
+        return Promise.resolve([]);
+      },
+    );
+
+    await service.sweep(OPTS);
+    await service.sweep(OPTS);
+
+    expect((outbox.findStale.mock.calls as unknown[][])[1][2]).toBeUndefined();
+  });
+
+  it('keeps its cursor behind a page of readable rows that filled the batch, and drops it behind one that did not', async () => {
+    const page = (size: number) => Array.from({ length: size }, (_, index) => row({ id: `row-${index}` }));
+    outbox.findStale.mockResolvedValueOnce(page(OPTS.batchSize)).mockResolvedValueOnce(page(OPTS.batchSize - 1));
+
+    await service.sweep(OPTS);
+    await service.sweep(OPTS);
+    await service.sweep(OPTS);
+
+    const afters = (outbox.findStale.mock.calls as unknown[][]).map(call => call[2]);
+    expect(afters).toEqual([undefined, `row-${OPTS.batchSize - 1}`, undefined]);
   });
 
   it('never stacks a second pass on top of a slow one', async () => {
@@ -419,5 +563,175 @@ describe('WebhookReconcilerService', () => {
       if (prev === undefined) delete process.env.WEBHOOK_RECONCILE_INTERVAL_MS;
       else process.env.WEBHOOK_RECONCILE_INTERVAL_MS = prev;
     }
+  });
+
+  it('closes a queued outbox row when a terminal WebhookDeliveryFailure (attempts > 0) already exists instead of re-enqueuing', async () => {
+    const failureRepo = {
+      findOne: jest.fn().mockResolvedValue({ id: 'fail-1' }),
+    };
+    const webhooks = {
+      findOne: jest.fn().mockResolvedValue({
+        id: 'wh-1',
+        sessionId: 'sess-1',
+        active: true,
+        events: ['message.received'],
+        url: 'https://example.com/hook',
+      }),
+    };
+    const outbox = {
+      findStale: jest
+        .fn()
+        .mockResolvedValue([row({ state: 'queued', deliveryId: 'dlv-failed-1', attempts: 0 } as never)]),
+      close: jest.fn().mockResolvedValue(undefined),
+      countAttempt: jest.fn().mockResolvedValue(true),
+    };
+    const delivery = {
+      isQueueJobPending: jest.fn().mockResolvedValue(false),
+      hasQueueJobCompleted: jest.fn().mockResolvedValue(false),
+      isLocallyPending: jest.fn().mockReturnValue(false),
+      isMessageHeld: jest.fn().mockReturnValue(false),
+      redeliver: jest.fn().mockResolvedValue(undefined),
+      recordReplayExhaustion: jest.fn().mockResolvedValue(true),
+    };
+    const svc = new WebhookReconcilerService(
+      webhooks as never,
+      outbox as never,
+      delivery as never,
+      new ConfigService(),
+      failureRepo as never,
+    );
+
+    const stats = await svc.sweep(OPTS);
+
+    expect(outbox.close).toHaveBeenCalledWith('wh-1', 'stored-key_wh-1', 'failed', 'message.received');
+    expect(outbox.countAttempt).not.toHaveBeenCalled();
+    expect(delivery.redeliver).not.toHaveBeenCalled();
+    expect(stats.replayed).toBe(0);
+    expect(stats.skipped).toBe(1);
+  });
+
+  it('preserves crash-recovery re-enqueue for a queued outbox row when no terminal WebhookDeliveryFailure exists', async () => {
+    const failureRepo = {
+      findOne: jest.fn().mockResolvedValue(null),
+    };
+    const webhooks = {
+      findOne: jest.fn().mockResolvedValue({
+        id: 'wh-1',
+        sessionId: 'sess-1',
+        active: true,
+        events: ['message.received'],
+        url: 'https://example.com/hook',
+      }),
+    };
+    const outbox = {
+      findStale: jest
+        .fn()
+        .mockResolvedValue([row({ state: 'queued', deliveryId: 'dlv-crashed-1', attempts: 0 } as never)]),
+      close: jest.fn().mockResolvedValue(undefined),
+      countAttempt: jest.fn().mockResolvedValue(true),
+    };
+    const delivery = {
+      isQueueJobPending: jest.fn().mockResolvedValue(false),
+      hasQueueJobCompleted: jest.fn().mockResolvedValue(false),
+      isLocallyPending: jest.fn().mockReturnValue(false),
+      isMessageHeld: jest.fn().mockReturnValue(false),
+      redeliver: jest.fn().mockResolvedValue(undefined),
+      recordReplayExhaustion: jest.fn().mockResolvedValue(true),
+    };
+    const svc = new WebhookReconcilerService(
+      webhooks as never,
+      outbox as never,
+      delivery as never,
+      new ConfigService(),
+      failureRepo as never,
+    );
+
+    const stats = await svc.sweep(OPTS);
+
+    expect(outbox.close).not.toHaveBeenCalled();
+    expect(delivery.redeliver).toHaveBeenCalledTimes(1);
+    expect(stats.replayed).toBe(1);
+  });
+
+  it('scopes isLocallyPending and queued terminal failure checks by event for Note-to-Self deliveries sharing an idempotencyKey', async () => {
+    const failureRepo = {
+      findOne: jest.fn(({ where }: { where: { event?: string } }) =>
+        Promise.resolve(where.event === 'message.sent' ? { id: 'fail-sent' } : null),
+      ),
+    };
+    const webhooks = {
+      findOne: jest.fn().mockResolvedValue({
+        id: 'wh-1',
+        sessionId: 'sess-1',
+        active: true,
+        events: ['*'],
+        url: 'https://example.com/hook',
+      }),
+    };
+    const sentRow = row({
+      id: 'ob-sent',
+      event: 'message.sent',
+      state: 'queued',
+      deliveryId: 'dlv-sent',
+      idempotencyKey: 'note-to-self-key',
+      attempts: 0,
+    } as never);
+    const recvRow = row({
+      id: 'ob-recv',
+      event: 'message.received',
+      state: 'queued',
+      deliveryId: 'dlv-recv',
+      idempotencyKey: 'note-to-self-key',
+      attempts: 0,
+    } as never);
+    const outbox = {
+      findStale: jest.fn().mockResolvedValue([sentRow, recvRow]),
+      close: jest.fn().mockResolvedValue(undefined),
+      countAttempt: jest.fn().mockResolvedValue(true),
+    };
+    const delivery = {
+      isQueueJobPending: jest.fn().mockResolvedValue(false),
+      hasQueueJobCompleted: jest.fn().mockResolvedValue(false),
+      isLocallyPending: jest.fn((key: string, event?: string) => key === 'note-to-self-key' && event === 'other.event'),
+      isMessageHeld: jest.fn().mockReturnValue(false),
+      redeliver: jest.fn().mockResolvedValue(undefined),
+      recordReplayExhaustion: jest.fn().mockResolvedValue(true),
+    };
+    const svc = new WebhookReconcilerService(
+      webhooks as never,
+      outbox as never,
+      delivery as never,
+      new ConfigService(),
+      failureRepo as never,
+    );
+
+    const stats = await svc.sweep(OPTS);
+
+    expect(delivery.isLocallyPending).toHaveBeenCalledWith('note-to-self-key', 'message.sent');
+    expect(delivery.isLocallyPending).toHaveBeenCalledWith('note-to-self-key', 'message.received');
+    expect(
+      (failureRepo.findOne.mock.calls as Array<[{ where: Record<string, unknown> }]>).map(([arg]) => arg.where),
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          webhookId: 'wh-1',
+          idempotencyKey: 'note-to-self-key',
+          event: 'message.received',
+        }),
+      ]),
+    );
+    expect(outbox.close).toHaveBeenCalledTimes(1);
+    expect(outbox.close).toHaveBeenCalledWith('wh-1', 'note-to-self-key', 'failed', 'message.sent');
+    expect(delivery.redeliver).toHaveBeenCalledTimes(1);
+    expect(delivery.redeliver).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'wh-1' }),
+      'sess-1',
+      'message.received',
+      'note-to-self-key',
+      expect.anything(),
+      expect.anything(),
+    );
+    expect(stats.replayed).toBe(1);
+    expect(stats.skipped).toBe(1);
   });
 });

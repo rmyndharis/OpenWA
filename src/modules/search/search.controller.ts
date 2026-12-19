@@ -1,7 +1,8 @@
 import { Controller, Get, Query, BadRequestException } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiQuery } from '@nestjs/swagger';
 import { SearchResultsResponseDto } from './dto/search-response.dto';
-import { ChatScoped, CurrentApiKey, RequireRole } from '../auth/decorators/auth.decorators';
+import { Capability, ChatScoped, CurrentApiKey, RequireRole } from '../auth/decorators/auth.decorators';
+import { ApiKeyCapability } from '../auth/api-key-permissions';
 import { ChatScopeService } from '../auth/chat-scope.service';
 import { ApiKey, ApiKeyRole } from '../auth/entities/api-key.entity';
 import { SearchService } from './search.service';
@@ -23,6 +24,7 @@ export class SearchController {
   ) {}
 
   @ChatScoped('filtered')
+  @Capability(ApiKeyCapability.SEARCH_READ, ApiKeyCapability.MESSAGES_READ)
   @Get()
   @RequireRole(ApiKeyRole.OPERATOR)
   @ApiOperation({ summary: 'Search messages across sessions (active search provider)' })
@@ -34,7 +36,10 @@ export class SearchController {
       'unknown "match"; or a "match=contains" query with no term of 3 or more characters (on PostgreSQL, 3 ' +
       `letters or digits in a row) or with more than ${SEARCH_CONTAINS_TERMS_MAX_LENGTH} characters in its terms`,
   })
-  @ApiResponse({ status: 403, description: 'Chat scope denied or chat-restricted search uses a plugin provider' })
+  @ApiResponse({
+    status: 403,
+    description: 'Chat scope denied, or chat-restricted search hits a plugin provider without built-in fallback',
+  })
   @ApiResponse({
     status: 501,
     description:

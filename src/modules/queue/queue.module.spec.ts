@@ -6,7 +6,9 @@ import { QueueModule, WEBHOOK_QUEUE_JOB_OPTIONS } from './queue.module';
 import { ShutdownSafeQueue } from './shutdown-safe-queue';
 import { WebhookModule } from '../webhook/webhook.module';
 import { WebhookOutboxModule } from '../webhook/webhook-outbox.module';
+import { RecoveryJournal } from '../../common/utils/recovery-journal';
 import { WebhookOutboxService } from '../webhook/webhook-outbox.service';
+import { SessionModule } from '../session/session.module';
 
 // A stub base keeps the factory from opening a Redis connection; ShutdownSafeQueue still extends it.
 jest.mock('bullmq', () => ({
@@ -41,8 +43,8 @@ describe('WEBHOOK_QUEUE_JOB_OPTIONS', () => {
   it('auto-evicts completed jobs on a bounded count and age', () => {
     const opts = WEBHOOK_QUEUE_JOB_OPTIONS.removeOnComplete;
     expect(typeof opts).toBe('object'); // a bounded window, not `false` (keep forever) / `true` (drop all)
-    expect(opts.count).toBeGreaterThan(0);
-    expect(opts.age).toBeGreaterThan(0);
+    expect(opts.count).toBe(10_000);
+    expect(opts.age).toBe(3600);
   });
 
   it('auto-evicts failed jobs on a bounded count and age', () => {
@@ -61,7 +63,21 @@ describe('WebhookOutboxService wiring', () => {
       expect(Reflect.getMetadata('providers', owner)).not.toContain(WebhookOutboxService);
       expect(Reflect.getMetadata('imports', owner)).toContain(WebhookOutboxModule);
     }
-    expect(Reflect.getMetadata('providers', WebhookOutboxModule)).toEqual([WebhookOutboxService]);
-    expect(Reflect.getMetadata('exports', WebhookOutboxModule)).toEqual([WebhookOutboxService]);
+    expect(Reflect.getMetadata('providers', WebhookOutboxModule)).toEqual([
+      WebhookOutboxService,
+      { provide: RecoveryJournal, useFactory: expect.any(Function) as unknown },
+    ]);
+    expect(Reflect.getMetadata('exports', WebhookOutboxModule)).toEqual([WebhookOutboxService, RecoveryJournal]);
+  });
+
+  // The queued copies the outbox journals, the records the delivery service does and the deletions a chat purge has
+  // not handed to the plugins share one file.
+  it('provides one recovery journal, beside the outbox', () => {
+    for (const owner of [QueueModule, WebhookModule, SessionModule]) {
+      expect(Reflect.getMetadata('providers', owner)).not.toContainEqual(
+        expect.objectContaining({ provide: RecoveryJournal }),
+      );
+    }
+    expect(Reflect.getMetadata('imports', SessionModule)).toContain(WebhookOutboxModule);
   });
 });

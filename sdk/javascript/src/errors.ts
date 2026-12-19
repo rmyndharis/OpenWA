@@ -13,7 +13,10 @@
 /**
  * Base class for errors the SDK throws for an API response or a timeout. A network failure rejects with
  * the error `fetch` raised (a `TypeError` on Node), an invalid argument such as an empty or dot id with a
- * `TypeError`, and invalid client options throw an `Error`.
+ * `TypeError`, and invalid client options throw an `Error`. When a transport error's text or request holds
+ * a URL credential or query, the SDK throws a redacted copy instead, of the same class where it can (falling
+ * back to `Error` when the class defines getters or setters); the cause chain is kept unless it holds such
+ * a URL too.
  */
 export class OpenWAError extends Error {
   constructor(message: string) {
@@ -85,23 +88,31 @@ export class OpenWAApiError extends OpenWAError {
       }
     }
     const env = isNestEnvelope(body) ? body : undefined;
-    const messageText = describeMessage(env?.message ?? body ?? res.statusText);
+    const messageText = describeMessage(env?.message ?? body ?? (res.statusText || 'no response body'));
     const message = `OpenWA API ${res.status} ${res.statusText} — ${context}: ${messageText}`;
     return new OpenWAApiError(message, res.status, body, env?.error, res.headers);
   }
 }
 
 /** 401 Unauthorized — missing or invalid API key. */
-export class OpenWAAuthError extends OpenWAApiError {}
+export class OpenWAAuthError extends OpenWAApiError {
+  override name = 'OpenWAAuthError';
+}
 /**
  * 403 Forbidden: the API key's role or scope (session, IP or chat allow-list) refuses the call, or
  * WhatsApp itself refused the operation (for example, missing group admin rights).
  */
-export class OpenWAForbiddenError extends OpenWAApiError {}
+export class OpenWAForbiddenError extends OpenWAApiError {
+  override name = 'OpenWAForbiddenError';
+}
 /** 404 Not Found. */
-export class OpenWANotFoundError extends OpenWAApiError {}
-/** 409 Conflict: a conflicting state, typically a session that is not ready for the operation, or a keyed send that is pending or may already have been sent (see `code`). */
-export class OpenWAConflictError extends OpenWAApiError {}
+export class OpenWANotFoundError extends OpenWAApiError {
+  override name = 'OpenWANotFoundError';
+}
+/** 409 Conflict: a conflicting state, typically a session that is not ready for the operation, or a keyed send that is pending or may already have been sent (see `code`). An album that went out in part is also a 409 (`ALBUM_PARTIALLY_SENT`): do not send it again whole. */
+export class OpenWAConflictError extends OpenWAApiError {
+  override name = 'OpenWAConflictError';
+}
 /**
  * 429 Too Many Requests: rate limited. The global rate limiter's 429 lifts when its window
  * expires (seconds for the per-second tier, up to an hour for the hourly tier by default), and
@@ -111,9 +122,13 @@ export class OpenWAConflictError extends OpenWAApiError {}
  * (`SEND_PACING_BREAKER_COOLDOWN_MS`, 15 minutes by default) after a run of send failures, otherwise
  * up to the next UTC day.
  */
-export class OpenWARateLimitError extends OpenWAApiError {}
+export class OpenWARateLimitError extends OpenWAApiError {
+  override name = 'OpenWARateLimitError';
+}
 /** 501 Not Implemented — the active engine does not support this operation. */
-export class OpenWANotImplementedError extends OpenWAApiError {}
+export class OpenWANotImplementedError extends OpenWAApiError {
+  override name = 'OpenWANotImplementedError';
+}
 
 /**
  * 503 Service Unavailable: the gateway could not complete the request right now. The path to
@@ -122,7 +137,8 @@ export class OpenWANotImplementedError extends OpenWAApiError {}
  * or timed out (code 408) the request; a throttle or timeout names its code in the message.
  * **Retryable**, but back off and retry later instead of at once: repeating a throttled request
  * straight away prolongs the throttle. A catalog 503 can persist because WhatsApp may never answer
- * that query, so bound any retry.
+ * that query, and so can the 503 of deleting a channel post made before the gateway kept its server
+ * id, so bound any retry.
  *
  * On a send or a single write, a throttle turned the request away before it ran, so nothing was
  * sent or applied. A send also sent nothing when its recipient lookup failed, its connection closed
@@ -132,8 +148,9 @@ export class OpenWANotImplementedError extends OpenWAApiError {}
  * throttle included, leaves the earlier ones applied; the message lists them after
  * `already applied:`, so re-read the settings before retrying, or send one field per request. Any
  * other timeout proves nothing: the write may still have been applied, and a keyed send keeps its key
- * taken. The non-idempotent sends (group create, channel create, media send) are deliberately left
- * unbounded by the gateway so a slow WhatsApp reply never answers one, and in a multi-node
+ * taken. Unkeyed non-idempotent sends (such as channel create; message sends, status posts, and group
+ * creation accept `Idempotency-Key`) are deliberately left unbounded by the gateway so a slow WhatsApp
+ * reply never answers one, and in a multi-node
  * deployment a forward that fails before reaching the owner node answers 503. A 503 from the owner
  * itself is relayed unchanged and keeps its meaning, so a bounded write such as a group, channel,
  * contact or profile change that timed out may still have been applied; re-read the state before
@@ -141,7 +158,9 @@ export class OpenWANotImplementedError extends OpenWAApiError {}
  * `OpenWAApiError`): the owner may already have carried it out, so do not repeat a non-idempotent
  * send on those unchecked.
  */
-export class OpenWAServiceUnavailableError extends OpenWAApiError {}
+export class OpenWAServiceUnavailableError extends OpenWAApiError {
+  override name = 'OpenWAServiceUnavailableError';
+}
 
 /**
  * Thrown when a request exceeds the configured timeout. The gateway may still complete the request: retry
@@ -230,7 +249,15 @@ function isNestEnvelope(body: unknown): body is NestErrorEnvelope {
 }
 
 function describeMessage(message: string | string[] | unknown): string {
-  if (Array.isArray(message)) return message.join(', ');
+  if (Array.isArray(message)) {
+    return message
+      .map((item) => {
+        if (typeof item === 'string') return item;
+        if (typeof item === 'object' && item !== null) return JSON.stringify(item);
+        return String(item);
+      })
+      .join(', ');
+  }
   if (typeof message === 'string') return message;
   // A body without the envelope, such as the readiness 503's `{ status, details }`. It came from
   // JSON.parse, so it always stringifies.

@@ -1,4 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
+import { dropIndexIfExists } from '../pg-schema-ddl';
 
 /**
  * Composite index on `integration_delivery_failures (pluginId, instanceId, deliveryId)`, backing the
@@ -28,6 +29,6 @@ export class AddIntegrationDeliveryFailureDeliveryIndex1791100000000 implements 
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(`DROP INDEX IF EXISTS "IDX_integration_delivery_failures_instance_delivery"`);
+    await dropIndexIfExists(queryRunner, 'IDX_integration_delivery_failures_instance_delivery');
   }
 }

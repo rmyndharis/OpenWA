@@ -1,5 +1,5 @@
 import * as path from 'path';
-import { isPathWithin, isSafeStorageKey, isSafeSessionName } from './path-safety';
+import { isPathWithin, isSafeObjectStorageKey, isSafeStorageKey, isSafeSessionName } from './path-safety';
 
 describe('isPathWithin', () => {
   const root = path.resolve('/srv/app/data');
@@ -24,6 +24,12 @@ describe('isPathWithin', () => {
     // "/srv/app/data-evil" must NOT be considered inside "/srv/app/data"
     expect(isPathWithin('/srv/app/data', '/srv/app/data-evil/x')).toBe(false);
   });
+
+  it('allows paths directly beneath the filesystem root without doubling the separator', () => {
+    const fsRoot = path.parse(process.cwd()).root;
+    expect(isPathWithin(fsRoot, path.join(fsRoot, 'my-data'))).toBe(true);
+    expect(isPathWithin(fsRoot, fsRoot)).toBe(true);
+  });
 });
 
 describe('isSafeStorageKey', () => {
@@ -32,6 +38,8 @@ describe('isSafeStorageKey', () => {
     'sessionId/messageId.jpg',
     'a/b/c.txt',
     'group:sid:123@g.us.json', // plugin/JID-style keys must survive (':' '@' '.' '-')
+    'media/back\\slash.bin',
+    './manifest', // logical plugin KV key encoded before reaching the filesystem
   ])('accepts the safe relative key %s', k => {
     expect(isSafeStorageKey(k)).toBe(true);
   });
@@ -42,6 +50,9 @@ describe('isSafeStorageKey', () => {
     'media/../../../secret',
     '/etc/passwd', // absolute
     '..',
+    '.',
+    './',
+    './.',
     'a\\..\\b', // backslash traversal (pins the split on '\\' too)
     '', // empty
   ])('rejects the traversing/absolute key %j', k => {
@@ -52,6 +63,28 @@ describe('isSafeStorageKey', () => {
     expect(isSafeStorageKey(`foo${String.fromCharCode(0)}.txt`)).toBe(false); // NUL
     expect(isSafeStorageKey(`bar${String.fromCharCode(9)}.txt`)).toBe(false); // tab
     expect(isSafeStorageKey(`baz${String.fromCharCode(31)}.txt`)).toBe(false); // unit separator
+  });
+});
+
+describe('isSafeObjectStorageKey', () => {
+  it.each(['file.jpg', 'sessionId/messageId.jpg', 'media/back\\slash.bin'])('accepts %s', k => {
+    expect(isSafeObjectStorageKey(k)).toBe(true);
+  });
+
+  it.each([
+    '.',
+    './file.jpg',
+    'a/./b',
+    'a\\.\\b',
+    'dir/',
+    'a/b/',
+    'a\\b\\',
+    '.fallback-sync-pending/',
+    '../evil.txt',
+    '/etc/passwd',
+    '',
+  ])('rejects %j', k => {
+    expect(isSafeObjectStorageKey(k)).toBe(false);
   });
 });
 

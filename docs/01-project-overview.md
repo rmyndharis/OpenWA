@@ -1,5 +1,8 @@
 # 01 - Project Overview
 
+> [!NOTE]
+> **Historical design snapshot.** This overview preserves the initial project framing and early design goals. For current shipped capabilities, architecture, and operational behavior, consult the [Documentation Index](./README.md), [03 - System Architecture](./03-system-architecture.md), [04 - Security Design](./04-security-design.md), [06 - API Specification](./06-api-specification.md), [11 - Operational Runbooks](./11-operational-runbooks.md), and [29 - Engine Capability Matrix](./29-engine-capability-matrix.md).
+
 ## 1.1 Executive Summary
 
 **OpenWA** is an open-source platform that provides an HTTP API for WhatsApp integration. This project is built as a free and fully open-source alternative to paid solutions such as WAHA Plus.

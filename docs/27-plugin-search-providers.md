@@ -136,8 +136,19 @@ ctx.registerHook('message:deleted', async hookCtx => {
 
 Clearing a chat's messages (`DELETE /api/sessions/:sessionId/chats/:chatId/messages`) or deleting a chat
 (`POST /api/sessions/:sessionId/chats/delete`) also emits `message:deleted` for every stored row it removes, so
-the same handler keeps your index in step.
-Rows removed in bulk emit no `message:deleted`: deleting a session and message retention (`MESSAGE_RETENTION_DAYS`) leave the plugin's copies in its index until the plugin removes them itself.
+the same handler keeps your index in step. The call answers once the rows are gone, and their `message:deleted`
+follow one at a time, each waiting for room among a sandboxed plugin's waiting deletions, so they reach every
+sandboxed subscriber at the pace of the slowest one that keeps up. A deletion that has to wait for room in a plugin
+waits until 5 s (the hook budget) have passed since the latest of the first deletion of its clear that reached that
+plugin (for a plugin enabled, restarted or activated for the session during the clear, the first one after that), the
+plugin's last returned `message:persisted` or `message:deleted` handler, and the plugin taking up such work with none
+of it running or waiting (a clear resuming after a pause), and is then refused; the clear's later
+deletions are refused for that plugin at once, while the others go on at their own pace, until one of its handlers
+returns again. A clear in another session never extends that time. So a plugin that returns nothing within 5 s of
+the first deletion of a clear to reach it is skipped for the rest of that clear, or until one of its handlers
+returns: one whose every handler runs past that budget is skipped unless results of work it began before the clear
+are still coming back, in which case it sets the pace.
+Rows removed in bulk emit no `message:deleted`: deleting a session and message retention (`MESSAGE_RETENTION_DAYS`) leave the plugin's copies in its index until the plugin removes them itself. A cleared chat's deletions are kept in the recovery journal (`RECOVERY_JOURNAL_PATH`) until every plugin is done with each of them (its handler returned, ran past the 5 s budget, or the deletion was refused; one still waiting in a plugin's queue is not done), so after a restart or a crash those not done are delivered once the boot restore of the plugins is over; a plugin that is not back by then (its enable failed, say, with its backend still down) does not get them, and neither does a plugin disabled, or whose worker exits, while deletions still wait for it and the gateway keeps running. That delivery is at least once: a batch of up to 500 rows partly delivered when the gateway stopped is delivered again whole, so a handler can receive a row's `message:deleted` twice and should treat a repeated deletion as done.
 
 **Backfill is the plugin's responsibility.** The hook fires only for live traffic. A plugin installed on
 a deployment with existing message history must perform its own one-time backfill. The only sanctioned
@@ -185,15 +196,17 @@ The host enforces these before/after the RPC, so the plugin doesn't have to:
 - **Session-scope re-filter.** The host re-filters the plugin's returned hits against the caller's
   `allowedSessions` (defense-in-depth — the plugin is trusted to scope, but the host verifies). A scoped
   key never sees an out-of-scope hit even if the plugin leaks one.
-- **Timeout.** The plugin's `search()` handler must answer within **10 seconds** (`SANDBOX_SEARCH_TIMEOUT_MS`).
+- **Timeout.** The plugin's `search()` handler must answer within **10 seconds** (`SANDBOX_SEARCH_TIMEOUT_MS`, fixed, not a setting).
   A slow/wedged handler resolves `ok:false` → the caller sees `503 Service Unavailable`. Fail fast.
 - **Health.** The search provider's health reuses the plugin's general `healthCheck()` (the `health`
   lifecycle method), but search-provider health is not yet exposed on any route. `healthCheck()` still
   feeds the plugin health check (`GET /api/plugins/:id/health`); implement it to report your backend's
   reachability.
 - **Selection.** When `SEARCH_PROVIDER=auto` (the default), the plugin supersedes the built-in
-  `builtin-fts` on enable. Set `SEARCH_PROVIDER=builtin-fts` to keep the built-in active. Selection is
-  not health-gated: the plugin stays active while its `healthCheck()` reports unhealthy.
+  `builtin-fts` on enable for unrestricted callers; chat-restricted callers fall back to `builtin-fts`
+  per request when it is registered. Set `SEARCH_PROVIDER=builtin-fts` to keep the built-in active for
+  all callers. Selection is not health-gated: the plugin stays active while its `healthCheck()` reports
+  unhealthy.
 
 ## 27.5 A minimal full example
 
@@ -304,13 +317,26 @@ ctx interface is planned; for now the search contract types above are the stable
   `query.sessionIds` — the plugin should honor it (filter by `sessionIds` in the backend query) for
   correct results + performance. The host re-filters as defense-in-depth, but a plugin that ignores
   `sessionIds` returns more rows than needed (wasteful) and relies on the host to strip them.
-- **Chat-restricted keys require the built-in provider.** Plugin search returns `403` before invoking
-  the worker for these keys. Filtering a plugin's returned page cannot enforce scoped offsets or
-  counts. Use `SEARCH_PROVIDER=builtin-fts` to enable search for chat-restricted keys. A compiled
-  chat scope with no valid ids returns no hits and a zero total without invoking the worker.
+- **Chat-restricted keys require the built-in provider.** Under `SEARCH_PROVIDER=auto`, the host
+  routes chat-restricted searches to `builtin-fts` when it is registered so restricted keys keep
+  working alongside an active search plugin. When `builtin-fts` is unavailable or `SEARCH_PROVIDER` is
+  not `auto`, plugin search returns `403` before invoking the worker because filtering a plugin's
+  returned page cannot enforce scoped offsets or counts. A compiled chat scope with no valid ids
+  returns no hits and a zero total without invoking the worker.
 - **`message:persisted` is fire-and-forget.** An error in the indexing handler is swallowed (it must not
   break the send/receive pipeline). Log errors via `ctx.logger` and retry/mirror in your backend's own
   retry queue if you need stronger delivery guarantees.
+- **`message:persisted` and `message:deleted` reach a sandboxed plugin at most 16 at a time, those of one message
+  (one `message.id`) in the order they were fired.** A backlog stored at reconnect fires hundreds at once, and a
+  cleared chat hands over one per removed row; paced this way, a handler that makes up to two backend calls at a
+  time stays within the sandbox's bound on concurrent capability calls (32 per plugin), and a slow handler delays
+  the ones after it rather than losing them: an event's turn ends when its handler returns, even after the 5 s
+  hook budget, or 120 s after it was dispatched if it never does (four times `PLUGIN_CAP_TIMEOUT_MS`). A handler
+  that makes more than two capability calls at once can still meet that bound, and the calls past it are refused.
+  Past 10,000 `message:persisted`, or 64 MiB of them with their inline media, waiting per plugin the next one is
+  refused, and the same holds for `message:deleted`, counted apart; a chat clear or delete has a count of its
+  own, so it never takes the room of other deletions, and waits for room instead, for as long as the plugin's
+  handlers keep returning (see [30 - Plugin Sandboxing](./30-plugin-sandboxing.md)).
 
 ---
 

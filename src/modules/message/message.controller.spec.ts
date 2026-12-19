@@ -1,19 +1,24 @@
-import { StreamableFile } from '@nestjs/common';
-import { RESPONSE_PASSTHROUGH_METADATA } from '@nestjs/common/constants';
+import { BadRequestException, StreamableFile } from '@nestjs/common';
+import { INTERCEPTORS_METADATA, RESPONSE_PASSTHROUGH_METADATA } from '@nestjs/common/constants';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import type { Server } from 'http';
 import { EventEmitter } from 'events';
 import { Readable } from 'stream';
 import { MessageController } from './message.controller';
+import { Reflector } from '@nestjs/core';
+import { CAPABILITIES_KEY } from '../auth/decorators/auth.decorators';
+import { ApiKeyCapability } from '../auth/api-key-permissions';
 import { MessageService } from './message.service';
 import { BulkMessageService } from './bulk-message.service';
 import { ChatScopeService } from '../auth/chat-scope.service';
+import { SendIdempotencyInterceptor } from './idempotency/send-idempotency.interceptor';
 import { SendIdempotencyService } from './idempotency/send-idempotency.service';
 import { CHAT_SCOPED_KEY } from '../auth/decorators/auth.decorators';
 import type { ApiKey } from '../auth/entities/api-key.entity';
 import type { SendBulkMessageDto } from './dto/bulk-message.dto';
 import type { Response } from 'express';
+import { applyGlobalValidation } from '../../config/app-validation';
 
 describe('MessageController - message-time selection', () => {
   const getMessages = jest.fn().mockResolvedValue({ messages: [], total: 0, unknownTimestampTotal: 0 });
@@ -478,5 +483,170 @@ describe('MessageController OpenAPI error responses', () => {
     expect(responses['400'].description).toBe('Session not active or invalid request');
     expect(responses['400'].description).not.toMatch(/not found/i);
     expect(Object.keys(responses)).toContain('404');
+  });
+});
+
+describe('MessageController - clickButton send idempotency', () => {
+  it('declares @IdempotentSend() interceptor, Idempotency-Key header, and 422 response metadata', () => {
+    const handler = Object.getOwnPropertyDescriptor(MessageController.prototype, 'clickButton')!.value as object;
+    const interceptors = (Reflect.getMetadata(INTERCEPTORS_METADATA, handler) ?? []) as unknown[];
+    const params = (Reflect.getMetadata('swagger/apiParameters', handler) ?? []) as Array<{
+      name?: string;
+      in?: string;
+    }>;
+    const responses = (Reflect.getMetadata('swagger/apiResponse', handler) ?? {}) as Record<string, unknown>;
+
+    expect(interceptors).toContain(SendIdempotencyInterceptor);
+    expect(params).toContainEqual(expect.objectContaining({ name: 'Idempotency-Key', in: 'header' }));
+    expect(Object.keys(responses)).toContain('422');
+  });
+
+  it('replays identical click-button retries and rejects key reuse with a different body (422)', async () => {
+    const records = new Map<string, { id: string; requestHash: string; status: string; body?: unknown }>();
+    const store: Pick<SendIdempotencyService, 'claim' | 'complete' | 'markFailed' | 'release'> = {
+      claim: jest.fn(({ sessionId, key, requestHash }: { sessionId: string; key: string; requestHash: string }) => {
+        const composite = `${sessionId}:${key}`;
+        const existing = records.get(composite);
+        if (!existing) {
+          const id = `id-${records.size + 1}`;
+          records.set(composite, { id, requestHash, status: 'pending' });
+          return Promise.resolve({ kind: 'claimed' as const, id });
+        }
+        if (existing.requestHash !== requestHash) return Promise.resolve({ kind: 'mismatch' as const });
+        if (existing.status === 'completed') return Promise.resolve({ kind: 'replay' as const, body: existing.body });
+        return Promise.resolve({ kind: 'in_progress' as const });
+      }),
+      complete: jest.fn((id: string, body: unknown) => {
+        for (const rec of records.values()) {
+          if (rec.id === id) {
+            rec.status = 'completed';
+            rec.body = body;
+          }
+        }
+        return Promise.resolve();
+      }),
+      markFailed: jest.fn(() => Promise.resolve()),
+      release: jest.fn((id: string) => {
+        for (const [k, rec] of records.entries()) {
+          if (rec.id === id) records.delete(k);
+        }
+        return Promise.resolve();
+      }),
+    };
+
+    const clickButton = jest.fn().mockResolvedValue({ messageId: 'btn-reply-1', timestamp: 1700000000 });
+    const moduleRef = await Test.createTestingModule({
+      controllers: [MessageController],
+      providers: [
+        { provide: MessageService, useValue: { clickButton } },
+        { provide: BulkMessageService, useValue: {} },
+        ChatScopeService,
+        { provide: SendIdempotencyService, useValue: store },
+      ],
+    }).compile();
+    const app = moduleRef.createNestApplication();
+    await app.init();
+    try {
+      const payload = { chatId: '628123@c.us', messageId: 'prompt-1', buttonId: 'yes' };
+      const first = await request(app.getHttpServer() as Server)
+        .post('/sessions/s1/messages/click-button')
+        .set('Idempotency-Key', 'click-key-1')
+        .send(payload)
+        .expect(201);
+      expect(first.body).toEqual({ messageId: 'btn-reply-1', timestamp: 1700000000 });
+      expect(first.headers['idempotent-replayed']).toBeUndefined();
+      expect(clickButton).toHaveBeenCalledTimes(1);
+
+      const replay = await request(app.getHttpServer() as Server)
+        .post('/sessions/s1/messages/click-button')
+        .set('Idempotency-Key', 'click-key-1')
+        .send(payload)
+        .expect(201);
+      expect(replay.body).toEqual({ messageId: 'btn-reply-1', timestamp: 1700000000 });
+      expect(replay.headers['idempotent-replayed']).toBe('true');
+      expect(clickButton).toHaveBeenCalledTimes(1);
+
+      const conflict = await request(app.getHttpServer() as Server)
+        .post('/sessions/s1/messages/click-button')
+        .set('Idempotency-Key', 'click-key-1')
+        .send({ ...payload, buttonId: 'no' })
+        .expect(422);
+      expect((conflict.body as { code?: string }).code).toBe('IDEMPOTENCY_KEY_REUSED');
+      expect(clickButton).toHaveBeenCalledTimes(1);
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+describe('MessageController capabilities', () => {
+  it('requires messages:read to forward, which hands a stored message to another chat', () => {
+    // Metadata lookup key, never invoked.
+    // eslint-disable-next-line @typescript-eslint/unbound-method
+    const handler = MessageController.prototype.forward;
+    expect(new Reflector().get<ApiKeyCapability[]>(CAPABILITIES_KEY, handler)).toEqual([
+      ApiKeyCapability.MESSAGES_SEND,
+      ApiKeyCapability.MESSAGES_READ,
+    ]);
+  });
+});
+
+describe('MessageController - malformed scalar query filters', () => {
+  it('rejects repeated, object, or NUL chatId, from, and after filters with 400', async () => {
+    const getMessages = jest.fn().mockResolvedValue({ messages: [], total: 0 });
+    const ctrl = new MessageController(
+      { getMessages } as unknown as MessageService,
+      {} as unknown as BulkMessageService,
+      new ChatScopeService(),
+    );
+
+    for (const bad of [['a', 'b'], { nested: 'x' }, 'bad\0val']) {
+      await expect(ctrl.getMessages('s1', bad as unknown as string)).rejects.toThrow(BadRequestException);
+      await expect(ctrl.getMessages('s1', undefined, bad as unknown as string)).rejects.toThrow(BadRequestException);
+      await expect(
+        ctrl.getMessages('s1', undefined, undefined, undefined, undefined, bad as unknown as string),
+      ).rejects.toThrow(BadRequestException);
+    }
+    expect(getMessages).not.toHaveBeenCalled();
+  });
+
+  it('rejects repeated and NUL query parameters over HTTP with global validation enabled', async () => {
+    const getMessages = jest.fn().mockResolvedValue({ messages: [], total: 0 });
+    const moduleRef = await Test.createTestingModule({
+      controllers: [MessageController],
+      providers: [
+        { provide: MessageService, useValue: { getMessages } },
+        { provide: BulkMessageService, useValue: {} },
+        ChatScopeService,
+        { provide: SendIdempotencyService, useValue: {} },
+      ],
+    }).compile();
+    const app = moduleRef.createNestApplication();
+    applyGlobalValidation(app);
+    await app.init();
+    try {
+      for (const query of [
+        'after=a&after=b',
+        'after=a%00b',
+        'chatId=a@c.us&chatId=b@c.us',
+        'chatId=a%00b@c.us',
+        'from=a@c.us&from=b@c.us',
+        'from=a%00b@c.us',
+        'messageId=wa-1&messageId=wa-2',
+        'messageId=wa%001',
+      ]) {
+        await request(app.getHttpServer() as Server)
+          .get(`/api/sessions/s1/messages?${query}`)
+          .expect(400);
+      }
+      expect(getMessages).not.toHaveBeenCalled();
+
+      await request(app.getHttpServer() as Server)
+        .get('/api/sessions/s1/messages?chatId=a@c.us&from=b@c.us&after=cursor-1&messageId=wa-1')
+        .expect(200);
+      expect(getMessages).toHaveBeenCalledTimes(1);
+    } finally {
+      await app.close();
+    }
   });
 });

@@ -22,9 +22,9 @@ describe('PluginsController audit trail', () => {
       enable: jest.fn().mockResolvedValue(done),
       disable: jest.fn().mockResolvedValue(done),
       uninstall: jest.fn().mockResolvedValue(done),
-      updateConfig: jest.fn().mockReturnValue(done),
-      updateSessionConfig: jest.fn().mockReturnValue(done),
-      updateSessions: jest.fn().mockReturnValue(plugin),
+      updateConfig: jest.fn().mockResolvedValue(done),
+      updateSessionConfig: jest.fn().mockResolvedValue(done),
+      updateSessions: jest.fn().mockResolvedValue(plugin),
     };
     logInfo = jest.fn().mockResolvedValue(null);
     controller = new PluginsController(service as unknown as PluginsService, { logInfo } as unknown as AuditService);
@@ -67,8 +67,8 @@ describe('PluginsController audit trail', () => {
     expect(logInfo).toHaveBeenCalledWith(action, { sessionId: undefined, metadata: { pluginId: 'relay' } });
   });
 
-  it('records a configuration change by field name, never by value', () => {
-    controller.updateConfig('relay', { config: { apiKey: 'sk-live-123', baseUrl: 'https://crm.example.com' } });
+  it('records a configuration change by field name, never by value', async () => {
+    await controller.updateConfig('relay', { config: { apiKey: 'sk-live-123', baseUrl: 'https://crm.example.com' } });
 
     const [action, context] = logInfo.mock.calls[0] as [AuditAction, { metadata: Record<string, unknown> }];
     expect(action).toBe(AuditAction.PLUGIN_CONFIG_UPDATED);
@@ -76,8 +76,8 @@ describe('PluginsController audit trail', () => {
     expect(JSON.stringify(context)).not.toContain('sk-live-123');
   });
 
-  it('attributes a per-session configuration change to its session', () => {
-    controller.updateSessionConfig('relay', 'sess-1', { config: { baseUrl: 'https://crm.example.com' } });
+  it('attributes a per-session configuration change to its session', async () => {
+    await controller.updateSessionConfig('relay', 'sess-1', { config: { baseUrl: 'https://crm.example.com' } });
 
     expect(logInfo).toHaveBeenCalledWith(AuditAction.PLUGIN_CONFIG_UPDATED, {
       sessionId: 'sess-1',
@@ -85,8 +85,8 @@ describe('PluginsController audit trail', () => {
     });
   });
 
-  it('records which sessions a plugin was activated for', () => {
-    controller.updateSessions('relay', { sessions: ['sess-1', 'sess-2'] });
+  it('records which sessions a plugin was activated for', async () => {
+    await controller.updateSessions('relay', { sessions: ['sess-1', 'sess-2'] });
 
     expect(logInfo).toHaveBeenCalledWith(AuditAction.PLUGIN_SESSIONS_UPDATED, {
       sessionId: undefined,
@@ -106,13 +106,13 @@ describe('PluginsController audit trail', () => {
 
   // The service answers a refused configuration change with 200 and success false (a masked secret list it
   // cannot restore, for one), so the audit row has to follow the outcome and not the call.
-  it('writes no row for a configuration change the service refused', () => {
+  it('writes no row for a configuration change the service refused', async () => {
     const refused = { success: false, message: 'could not restore the masked secret' };
-    service.updateConfig.mockReturnValueOnce(refused);
-    service.updateSessionConfig.mockReturnValueOnce(refused);
+    service.updateConfig.mockResolvedValueOnce(refused);
+    service.updateSessionConfig.mockResolvedValueOnce(refused);
 
-    controller.updateConfig('relay', { config: { apiKeys: ['********'] } });
-    controller.updateSessionConfig('relay', 'sess-1', { config: { apiKeys: ['********'] } });
+    await controller.updateConfig('relay', { config: { apiKeys: ['********'] } });
+    await controller.updateSessionConfig('relay', 'sess-1', { config: { apiKeys: ['********'] } });
 
     expect(logInfo).not.toHaveBeenCalled();
   });

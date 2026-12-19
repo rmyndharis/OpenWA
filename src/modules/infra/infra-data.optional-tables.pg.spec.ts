@@ -3,11 +3,13 @@ import 'reflect-metadata';
 import { randomUUID } from 'crypto';
 import { DataSource } from 'typeorm';
 import { InfraDataService } from './infra-data.service';
+import { readExport } from '../../../test/helpers/read-export';
 import { EXPORT_TABLES } from './export-tables';
 import { Session, SessionStatus } from '../session/entities/session.entity';
 import { Webhook } from '../webhook/entities/webhook.entity';
 import { Message } from '../message/entities/message.entity';
 import { MessageBatch } from '../message/entities/message-batch.entity';
+import { MessageBatchResult } from '../message/entities/message-batch-result.entity';
 import { Template } from '../template/entities/template.entity';
 import { BaileysStoredMessage } from '../../engine/adapters/baileys-stored-message.entity';
 import { LidMapping } from '../../engine/identity/lid-mapping.entity';
@@ -21,6 +23,7 @@ import { IntegrationDeliveryFailure } from '../integration/entities/integration-
 import { StatusUpdate } from '../status-store/entities/status-update.entity';
 import { SendIdempotencyKey } from '../message/entities/send-idempotency-key.entity';
 import { AutomationRule } from '../automation/entities/automation-rule.entity';
+import { PacingChatSpelling } from '../message/entities/pacing-chat-spelling.entity';
 import { postgresUtcExtra } from '../../database/postgres-utc';
 
 const entities = [
@@ -28,6 +31,7 @@ const entities = [
   Webhook,
   Message,
   MessageBatch,
+  MessageBatchResult,
   Template,
   BaileysStoredMessage,
   LidMapping,
@@ -40,6 +44,7 @@ const entities = [
   IntegrationDeliveryFailure,
   StatusUpdate,
   AutomationRule,
+  PacingChatSpelling,
   SendIdempotencyKey,
 ];
 
@@ -114,14 +119,14 @@ describePostgres('PostgreSQL restore tolerates absent optional archive tables', 
     if (admin?.isInitialized) await admin.destroy();
   });
   it('restores an archive against an intact synchronized schema', async () => {
-    const dump = await service.exportData();
+    const dump = await readExport(service.exportData());
     expect(dump.skippedTables).toEqual([]);
     await expect(service.importData(dump)).resolves.toMatchObject({ imported: true, warnings: [] });
     expect(await ds.getRepository(Session).findOneBy({ id: sessionId })).not.toBeNull();
   });
   it.each(optionalTables)('restores the real empty-table export when $table is absent', async ({ table, key }) => {
     await ds.query(`DROP TABLE "${table}" CASCADE`);
-    const dump = await service.exportData();
+    const dump = await readExport(service.exportData());
     expect(dump.skippedTables).toContain(table);
     expect(dump.tables[key]).toEqual([]);
     await expect(service.importData(dump)).resolves.toMatchObject({ imported: true, warnings: [] });
@@ -135,7 +140,7 @@ describePostgres('PostgreSQL restore tolerates absent optional archive tables', 
   });
   it('rolls back completed clears and inserts after a genuine malformed row', async () => {
     const before = await ds.query<unknown[]>('SELECT * FROM sessions ORDER BY id');
-    const dump = await service.exportData();
+    const dump = await readExport(service.exportData());
     const addedId = randomUUID();
     const kept = dump.tables.sessions[0];
     dump.tables.sessions = [
@@ -149,8 +154,8 @@ describePostgres('PostgreSQL restore tolerates absent optional archive tables', 
     expect(await ds.getRepository(Session).findOneBy({ id: addedId })).toBeNull();
   });
   it('rejects a nonempty table payload that the target schema cannot restore atomically', async () => {
-    const dump = await service.exportData();
-    await ds.query('DROP TABLE message_batches');
+    const dump = await readExport(service.exportData());
+    await ds.query('DROP TABLE message_batches CASCADE');
     const before = await ds.query<unknown[]>('SELECT * FROM sessions ORDER BY id');
     dump.tables.messageBatches = [
       {
@@ -176,7 +181,7 @@ describePostgres('PostgreSQL restore tolerates absent optional archive tables', 
   });
   it('rolls back a genuine DELETE error instead of treating it as an optional table', async () => {
     const before = await ds.query<unknown[]>('SELECT * FROM sessions ORDER BY id');
-    const dump = await service.exportData();
+    const dump = await readExport(service.exportData());
     await ds.query(
       `CREATE FUNCTION fail_clear() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture blocked delete'; END $$`,
     );
@@ -185,5 +190,29 @@ describePostgres('PostgreSQL restore tolerates absent optional archive tables', 
     );
     await expect(service.importData(dump)).rejects.toThrow('fixture blocked delete');
     expect(await ds.query('SELECT * FROM sessions ORDER BY id')).toEqual(before);
+  });
+
+  it('exports PostgreSQL data inside a single READ ONLY REPEATABLE READ transaction with statement_timeout = 0', async () => {
+    const queryCalls: string[] = [];
+    const origCreateRunner = ds.createQueryRunner.bind(ds);
+    const createSpy = jest.spyOn(ds, 'createQueryRunner').mockImplementation((mode?: 'master' | 'slave') => {
+      const runner = origCreateRunner(mode);
+      const origQuery = runner.query.bind(runner) as (...args: unknown[]) => Promise<never>;
+      jest.spyOn(runner, 'query').mockImplementation((sql: string, ...rest: unknown[]) => {
+        queryCalls.push(sql);
+        return origQuery(sql, ...rest);
+      });
+      return runner;
+    });
+
+    try {
+      const dump = await readExport(service.exportData());
+      expect(dump.tables.sessions).toHaveLength(1);
+      expect(queryCalls.some(sql => /REPEATABLE READ/i.test(sql))).toBe(true);
+      expect(queryCalls.some(sql => /SET TRANSACTION READ ONLY/i.test(sql))).toBe(true);
+      expect(queryCalls.some(sql => /SET LOCAL statement_timeout = 0/i.test(sql))).toBe(true);
+    } finally {
+      createSpy.mockRestore();
+    }
   });
 });

@@ -96,6 +96,76 @@ describe('BaileysVersionResolver', () => {
         sessionId: 'test-session',
       });
     });
+
+    it('exits resolveFromBaileys immediately when aborted instead of waiting for timeoutMs', async () => {
+      const teardown = new AbortController();
+      const removeSpy = jest.spyOn(teardown.signal, 'removeEventListener');
+      const hanging = new Promise<{ version: WAVersion; isLatest: boolean }>(() => undefined);
+      const mockLib = {
+        fetchLatestWaWebVersion: jest.fn().mockResolvedValue({ isLatest: false, version: [2, 3000, 0] }),
+        fetchLatestBaileysVersion: jest.fn(() => hanging),
+      };
+
+      const resolver = createResolver(30_000);
+      const started = Date.now();
+      const pending = resolver.resolve(asBaileysLib(mockLib), { signal: teardown.signal });
+      await new Promise(resolve => setImmediate(resolve));
+      teardown.abort();
+
+      const version = await pending;
+      const elapsed = Date.now() - started;
+
+      expect(version).toEqual(DEFAULT_FALLBACK_WA_VERSION);
+      expect(elapsed).toBeLessThan(1_000);
+      expect(removeSpy).toHaveBeenCalledWith('abort', expect.any(Function));
+    });
+
+    it.each(['waWeb', 'baileys'] as const)(
+      'does not write disk cache or recreate authDir when %s resolves isLatest=true after abort',
+      async tier => {
+        const missingAuthDir = path.join(tmpDir, 'removed-auth-dir');
+        const cachePath = path.join(missingAuthDir, 'last_known_wa_version.json');
+        const resolver = new BaileysVersionResolver({
+          authDir: missingAuthDir,
+          sessionId: 'test-session',
+          logger: mockLogger,
+          timeoutMs: 5_000,
+        });
+        const teardown = new AbortController();
+        let resolveFetch!: (value: { version: WAVersion; isLatest: boolean }) => void;
+        let fetchStarted!: () => void;
+        const started = new Promise<void>(resolve => {
+          fetchStarted = resolve;
+        });
+        const pendingFetch = () =>
+          new Promise<{ version: WAVersion; isLatest: boolean }>(resolve => {
+            resolveFetch = resolve;
+            fetchStarted();
+          });
+        const mockLib =
+          tier === 'waWeb'
+            ? {
+                fetchLatestWaWebVersion: jest.fn(pendingFetch),
+                fetchLatestBaileysVersion: jest.fn(),
+              }
+            : {
+                fetchLatestWaWebVersion: jest.fn().mockResolvedValue({ isLatest: false, version: [2, 3000, 0] }),
+                fetchLatestBaileysVersion: jest.fn(pendingFetch),
+              };
+
+        const pending = resolver.resolve(asBaileysLib(mockLib), { signal: teardown.signal });
+        await started;
+        // Resolve the fetch first so Promise.race settles as fulfilled, then abort before the continuation runs.
+        resolveFetch({ isLatest: true, version: [2, 3000, 1045999999] });
+        teardown.abort();
+
+        const version = await pending;
+
+        expect(version).toEqual(DEFAULT_FALLBACK_WA_VERSION);
+        expect(fs.existsSync(cachePath)).toBe(false);
+        expect(fs.existsSync(missingAuthDir)).toBe(false);
+      },
+    );
   });
 
   describe('Tier 1: BAILEYS_WA_VERSION environment variable override', () => {

@@ -1,6 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { quotedIdOf, buildMediaSendPayload, buildOptimisticMetadata } from './composerSend.ts';
+import {
+  quotedIdOf,
+  buildMediaSendPayload,
+  buildOptimisticMetadata,
+  isUncertainSendOutcome,
+  shouldRetainRetryKey,
+} from './composerSend.ts';
 
 /**
  * Replying with an attachment used to drop the quote silently.
@@ -73,4 +79,70 @@ test('a quoted non-text message previews as its labelled type', () => {
 
 test('no attachment and no reply produces no metadata', () => {
   assert.equal(buildOptimisticMetadata(null, null, label), undefined);
+});
+
+test('shouldRetainRetryKey rejects non-reusable gateway idempotency codes and allows normal retries', () => {
+  for (const code of ['IDEMPOTENCY_OUTCOME_UNKNOWN', 'IDEMPOTENCY_KEY_REUSED', 'IDEMPOTENCY_KEY_INVALID']) {
+    const err = Object.assign(new Error('rejected'), { code });
+    assert.equal(shouldRetainRetryKey(err), false, `expected ${code} to drop retry key`);
+  }
+  assert.equal(shouldRetainRetryKey(Object.assign(new Error('busy'), { status: 503 })), true);
+  assert.equal(shouldRetainRetryKey(Object.assign(new Error('not ready'), { code: 'ENGINE_NOT_READY' })), true);
+  assert.equal(shouldRetainRetryKey(new DOMException('Timed out', 'TimeoutError')), true);
+  assert.equal(shouldRetainRetryKey(null), true);
+  assert.equal(shouldRetainRetryKey(undefined), true);
+});
+
+test('isUncertainSendOutcome flags unsettled HTTP, idempotency, timeout, truncated-body, and fetch/stream errors', () => {
+  const uncertainCases: Array<[string, unknown]> = [
+    ['HTTP 500', Object.assign(new Error('Internal Server Error'), { status: 500 })],
+    [
+      'HTTP 500 ENGINE_PAGE_ERROR',
+      Object.assign(new Error('WhatsApp Web rejected'), { status: 500, code: 'ENGINE_PAGE_ERROR' }),
+    ],
+    ['HTTP 503', Object.assign(new Error('Service Unavailable'), { status: 503 })],
+    ['HTTP 408', Object.assign(new Error('Request Timeout'), { status: 408 })],
+    ['HTTP 504', Object.assign(new Error('Gateway Timeout'), { status: 504 })],
+    ['HTTP 502 without code', Object.assign(new Error('HTTP 502'), { status: 502 })],
+    ['SyntaxError truncated JSON body', new SyntaxError('Unexpected end of JSON input')],
+    ['TypeError Failed to fetch', new TypeError('Failed to fetch')],
+    ['TypeError NetworkError', new TypeError('NetworkError when attempting to fetch resource.')],
+    ['TypeError Load failed', new TypeError('Load failed')],
+    ['TypeError terminated stream', new TypeError('terminated')],
+    ['TypeError network error', new TypeError('network error')],
+    ['TypeError Premature close', new TypeError('Premature close')],
+    ['TimeoutError', new DOMException('Timed out', 'TimeoutError')],
+    [
+      '409 IDEMPOTENCY_OUTCOME_UNKNOWN',
+      Object.assign(new Error('Outcome unknown'), { status: 409, code: 'IDEMPOTENCY_OUTCOME_UNKNOWN' }),
+    ],
+    [
+      '409 IDEMPOTENCY_KEY_IN_PROGRESS',
+      Object.assign(new Error('In progress'), { status: 409, code: 'IDEMPOTENCY_KEY_IN_PROGRESS' }),
+    ],
+  ];
+  for (const [labelName, err] of uncertainCases) {
+    assert.equal(isUncertainSendOutcome(err), true, `expected ${labelName} to be uncertain`);
+  }
+
+  const settledCases: Array<[string, unknown]> = [
+    ['HTTP 501', Object.assign(new Error('Not Implemented'), { status: 501 })],
+    [
+      '502 with code',
+      Object.assign(new Error('Logout incomplete'), { status: 502, code: 'SESSION_LOGOUT_INCOMPLETE' }),
+    ],
+    ['HTTP 400', Object.assign(new Error('Bad Request'), { status: 400 })],
+    ['HTTP 413', Object.assign(new Error('Payload Too Large'), { status: 413 })],
+    ['409 without code', Object.assign(new Error('Conflict'), { status: 409 })],
+    ['422 IDEMPOTENCY_KEY_REUSED', Object.assign(new Error('Reused'), { status: 422, code: 'IDEMPOTENCY_KEY_REUSED' })],
+    ['in-page TypeError', new TypeError("Cannot read properties of undefined (reading 'id')")],
+    ['plain Error', new Error('unexpected error')],
+    ['null', null],
+    ['undefined', undefined],
+    ['plain object', { status: 504 }],
+    ['string', 'Failed to fetch'],
+  ];
+  for (const [labelName, err] of settledCases) {
+    assert.equal(isUncertainSendOutcome(err), false, `expected ${labelName} not to be uncertain`);
+  }
 });

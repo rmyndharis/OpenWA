@@ -30,7 +30,8 @@ var (
 	// ErrNotFound is returned for a 404.
 	ErrNotFound = errors.New("openwa: not found")
 	// ErrConflict is returned for a 409: a conflicting state, typically a session that is not ready for the
-	// operation, or a keyed send that is pending or may already have been sent (see the error code).
+	// operation, or a keyed send that is pending or may already have been sent (see the error code). An album that
+	// went out in part is also a 409 (ALBUM_PARTIALLY_SENT): do not send it again whole.
 	ErrConflict = errors.New("openwa: conflict")
 	// ErrRateLimited is returned for a 429 (too many requests). The global rate
 	// limiter's 429 lifts when its window expires (seconds for the per-second
@@ -53,7 +54,9 @@ var (
 	// throttle or timeout names its code in the message. It is retryable, but
 	// back off and retry later instead of at once: repeating a throttled
 	// request straight away prolongs the throttle. A catalog 503 can persist
-	// because WhatsApp may never answer that query, so bound any retry.
+	// because WhatsApp may never answer that query, and so can the 503 of
+	// deleting a channel post made before the gateway kept its server id, so
+	// bound any retry.
 	//
 	// On a send or a single write, a throttle turned the request away before it
 	// ran, so nothing was sent or applied. A send also sent nothing when its

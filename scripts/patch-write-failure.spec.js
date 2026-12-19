@@ -65,15 +65,24 @@ fs.chmodSync = function (target, mode) {
 
 const finds = edits => edits.map(edit => edit.find).join('\n');
 const PATCHERS = [
-  ['patch-baileys-appstate.js', '@whiskeysockets/baileys/lib/Socket/chats.js', m => m.LOOP_FIND],
   ['patch-baileys-newsletter-create.js', '@whiskeysockets/baileys/lib/Socket/newsletter.js', m => m.PARSE_FIND],
-  ['patch-baileys-media-stream.js', '@whiskeysockets/baileys/lib/Utils/messages-media.js', m => m.PIPE_FIND],
+  ['patch-baileys-pairing.js', '@whiskeysockets/baileys/lib/Socket/socket.js', m => m.QR_FIND],
   [
-    'patch-wwebjs-block.js',
-    'whatsapp-web.js/src/structures/Contact.js',
-    m => m.GROUPS.map(group => group.find).join('\n'),
+    'patch-baileys-status-ack.js',
+    '@whiskeysockets/baileys/lib/Socket/messages-recv.js',
+    m => [m.MAP_FIND, m.HANDLER_FIND].join('\n'),
   ],
-  ['patch-wwebjs-group-description.js', 'whatsapp-web.js/src/structures/GroupChat.js', m => m.POSITIONAL_CALL],
+  [
+    'patch-baileys-event-buffer.js',
+    '@whiskeysockets/baileys/lib/Utils/event-buffer.js',
+    m => [...m.SITES, ...m.CHAT_SITES].map(([, find]) => find).join('\n'),
+  ],
+  ['patch-wwebjs-chat-removed.js', 'whatsapp-web.js/src/Client.js', m => m.ANCHOR],
+  [
+    'patch-wwebjs-login-route.js',
+    'whatsapp-web.js/src/Client.js',
+    m => m.REPLACEMENTS.map(([find]) => find).join('\n'),
+  ],
   ['patch-wwebjs-media-id.js', 'whatsapp-web.js/src/util/Injected/Utils.js', m => m.ANCHOR],
   ['patch-wwebjs-newsletter-preview.js', 'whatsapp-web.js/src/util/Injected/Utils.js', m => m.LEGACY_CALL],
   [
@@ -177,55 +186,6 @@ for (const [name, relative, shapeOf] of PATCHERS) {
   }
 }
 
-// The Baileys pairing patch spans two files: staged together, replaced one after the other.
-const pairing = require('./patch-baileys-pairing.js');
-const SOCKET = '@whiskeysockets/baileys/lib/Socket/socket.js';
-const RECV = '@whiskeysockets/baileys/lib/Socket/messages-recv.js';
-const pairingTree = () =>
-  fixture('patch-baileys-pairing.js', {
-    [SOCKET]: `// fixture\n${pairing.QR_FIND}\n`,
-    [RECV]: `// fixture\n${pairing.ACK_FIND}\n`,
-  });
-
-test('patch-baileys-pairing.js patches both files and leaves no temporary file', () => {
-  const tree = pairingTree();
-  assert.equal(patch(tree).status, 0);
-  assert.ok(fs.readFileSync(tree.targets[SOCKET], 'utf8').includes(pairing.QR_REPLACE));
-  assert.ok(fs.readFileSync(tree.targets[RECV], 'utf8').includes(pairing.ACK_REPLACE));
-  assert.deepEqual(leftovers(tree), []);
-});
-
-for (const [label, op, code] of FAULTS) {
-  for (const faulty of [SOCKET, RECV]) {
-    // Whichever file the failure hits before anything is replaced, both stay as they were.
-    if (op === 'rename' && faulty === RECV) continue;
-    test(`patch-baileys-pairing.js skips under --best-effort on ${label} for ${path.basename(faulty)}`, () => {
-      for (const bestEffort of [true, false]) {
-        const tree = pairingTree();
-        const before = Object.values(tree.targets).map(file => fs.readFileSync(file, 'utf8'));
-        const result = patch(tree, { fault: { op, code, file: tree.targets[faulty] }, bestEffort });
-        assert.match(result.stderr, new RegExp(MARKER), 'the injected fault did not fire');
-        assert.deepEqual(
-          Object.values(tree.targets).map(file => fs.readFileSync(file, 'utf8')),
-          before,
-        );
-        assert.deepEqual(leftovers(tree), []);
-        assert.equal(result.status, bestEffort ? 0 : 1, result.stderr);
-      }
-    });
-  }
-}
-
-test('patch-baileys-pairing.js fails even under --best-effort when only the first file was replaced', () => {
-  const tree = pairingTree();
-  const result = patch(tree, { fault: { op: 'rename', code: 'EBUSY', file: tree.targets[RECV] } });
-  assert.match(result.stderr, new RegExp(MARKER), 'the injected fault did not fire');
-  assert.ok(fs.readFileSync(tree.targets[SOCKET], 'utf8').includes(pairing.QR_REPLACE), 'the first file is patched');
-  assert.ok(fs.readFileSync(tree.targets[RECV], 'utf8').includes(pairing.ACK_FIND), 'the second file is not');
-  assert.deepEqual(leftovers(tree), []);
-  assert.equal(result.status, 1);
-});
-
 // A file system that refuses chmod (a bind mount, FAT) must not turn into a failed or skipped patch: the
 // in-place write this replaced needed none. The file is patched, no temporary file is left, and with the
 // restoring chmod refused it keeps the mode the create gave it, which the umask masked; under
@@ -250,14 +210,63 @@ for (const [name, relative, shapeOf] of PATCHERS) {
   });
 }
 
-test('patch-baileys-pairing.js patches both files when the file system refuses chmod', () => {
-  const tree = pairingTree();
+// The Baileys sync-actions patch spans two files: staged together, replaced one after the other.
+const syncActions = require('./patch-baileys-sync-actions.js');
+const CHAT_UTILS = '@whiskeysockets/baileys/lib/Utils/chat-utils.js';
+const CHATS = '@whiskeysockets/baileys/lib/Socket/chats.js';
+const syncActionsTree = () =>
+  fixture('patch-baileys-sync-actions.js', {
+    [CHAT_UTILS]: `// fixture\n${syncActions.ACTION_FIND}`,
+    [CHATS]: `// fixture\n${syncActions.RESYNC_FIND}`,
+  });
+
+test('patch-baileys-sync-actions.js patches both files and leaves no temporary file', () => {
+  const tree = syncActionsTree();
+  assert.equal(patch(tree).status, 0);
+  assert.ok(fs.readFileSync(tree.targets[CHAT_UTILS], 'utf8').includes(syncActions.ACTION_REPLACE));
+  assert.ok(fs.readFileSync(tree.targets[CHATS], 'utf8').includes(syncActions.RESYNC_REPLACE));
+  assert.deepEqual(leftovers(tree), []);
+});
+
+for (const [label, op, code] of FAULTS) {
+  for (const faulty of [CHAT_UTILS, CHATS]) {
+    // Whichever file the failure hits before anything is replaced, both stay as they were.
+    if (op === 'rename' && faulty === CHATS) continue;
+    test(`patch-baileys-sync-actions.js skips under --best-effort on ${label} for ${path.basename(faulty)}`, () => {
+      for (const bestEffort of [true, false]) {
+        const tree = syncActionsTree();
+        const before = Object.values(tree.targets).map(file => fs.readFileSync(file, 'utf8'));
+        const result = patch(tree, { fault: { op, code, file: tree.targets[faulty] }, bestEffort });
+        assert.match(result.stderr, new RegExp(MARKER), 'the injected fault did not fire');
+        assert.deepEqual(
+          Object.values(tree.targets).map(file => fs.readFileSync(file, 'utf8')),
+          before,
+        );
+        assert.deepEqual(leftovers(tree), []);
+        assert.equal(result.status, bestEffort ? 0 : 1, result.stderr);
+      }
+    });
+  }
+}
+
+test('patch-baileys-sync-actions.js fails even under --best-effort when only the first file was replaced', () => {
+  const tree = syncActionsTree();
+  const result = patch(tree, { fault: { op: 'rename', code: 'EBUSY', file: tree.targets[CHATS] } });
+  assert.match(result.stderr, new RegExp(MARKER), 'the injected fault did not fire');
+  assert.ok(fs.readFileSync(tree.targets[CHAT_UTILS], 'utf8').includes(syncActions.ACTION_REPLACE));
+  assert.ok(fs.readFileSync(tree.targets[CHATS], 'utf8').includes(syncActions.RESYNC_FIND), 'the second file is not');
+  assert.deepEqual(leftovers(tree), []);
+  assert.equal(result.status, 1);
+});
+
+test('patch-baileys-sync-actions.js patches both files when the file system refuses chmod', () => {
+  const tree = syncActionsTree();
   const before = Object.fromEntries(
     Object.entries(tree.targets).map(([key, file]) => [key, fs.readFileSync(file, 'utf8')]),
   );
-  // Only socket.js has its chmod refused: messages-recv.js gets its mode back.
-  const result = patch(tree, { fault: { op: 'chmod', code: 'EPERM', file: tree.targets[SOCKET] } });
-  patchedWithoutChmod(tree, result, before, [SOCKET]);
+  // Only chat-utils.js has its chmod refused: chats.js gets its mode back.
+  const result = patch(tree, { fault: { op: 'chmod', code: 'EPERM', file: tree.targets[CHAT_UTILS] } });
+  patchedWithoutChmod(tree, result, before, [CHAT_UTILS]);
 });
 
 // The Puppeteer patch has no --best-effort mode: any failure is fatal, and leaves the file untouched.

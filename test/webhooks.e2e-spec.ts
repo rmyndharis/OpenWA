@@ -107,7 +107,7 @@ describe('Webhooks (e2e)', () => {
   });
 
   afterAll(async () => {
-    await new Promise<void>(resolve => receiver.close(() => resolve()));
+    if (receiver) await new Promise<void>(resolve => receiver.close(() => resolve()));
     if (prevSsrf === undefined) delete process.env.WEBHOOK_SSRF_PROTECT;
     else process.env.WEBHOOK_SSRF_PROTECT = prevSsrf;
     if (prevMaxPerSession === undefined) delete process.env.WEBHOOK_MAX_PER_SESSION;

@@ -1,4 +1,6 @@
 import { ConversationSendEnvelope, PluginContext } from '../plugin.interfaces';
+import { validateConversationSendEnvelope } from '../conversation-send-facade';
+import { validatePluginNetInit } from '../plugin-net';
 import { HandoverState } from '../../../modules/integration/entities/conversation-mapping.entity';
 
 /** The subset of the plugin context a sandboxed plugin reaches across the bridge. */
@@ -32,6 +34,7 @@ export async function dispatchCapabilityVerb(
   context: CapabilityContext,
   verb: string,
   args: unknown[],
+  signal?: AbortSignal,
 ): Promise<unknown> {
   // Worker args cross a trust boundary: validate here so a malformed RPC fails the calling plugin
   // with a clear error instead of reaching the ORM with undefined criteria (TypeORM 1.x throws on
@@ -44,7 +47,11 @@ export async function dispatchCapabilityVerb(
     return v;
   };
   const mappingKey = (index: number): { sessionId: string; chatId: string; instanceId: string } => {
-    const k = args[index] as { sessionId?: unknown; chatId?: unknown; instanceId?: unknown } | null | undefined;
+    const raw = args[index];
+    const k =
+      raw !== null && typeof raw === 'object' && !Array.isArray(raw)
+        ? (raw as { sessionId?: unknown; chatId?: unknown; instanceId?: unknown })
+        : undefined;
     if (!k || [k.sessionId, k.chatId, k.instanceId].some(v => typeof v !== 'string' || v.length === 0)) {
       throw new Error(`Capability ${verb}: argument ${index} must be { sessionId, chatId, instanceId } strings`);
     }
@@ -75,12 +82,23 @@ export async function dispatchCapabilityVerb(
       return context.storage.set(s(0), args[1]);
     case 'storage.delete':
       return context.storage.delete(s(0));
-    case 'storage.list':
-      return context.storage.list(args[0] as string | undefined);
-    case 'net.fetch':
-      return context.net.fetch(s(0), args[1] as Parameters<typeof context.net.fetch>[1]);
-    case 'conversation.send':
-      return context.conversations.send(args[0] as ConversationSendEnvelope);
+    case 'storage.list': {
+      const prefix = args[0];
+      if (prefix !== undefined && typeof prefix !== 'string') {
+        throw new Error(`Capability ${verb}: argument 0 must be a string when provided`);
+      }
+      return context.storage.list(prefix);
+    }
+    case 'net.fetch': {
+      const url = s(0);
+      validatePluginNetInit(args[1]);
+      const init = args[1] as Parameters<typeof context.net.fetch>[1];
+      return signal ? context.net.fetch(url, init, signal) : context.net.fetch(url, init);
+    }
+    case 'conversation.send': {
+      const env = validateConversationSendEnvelope(args[0]);
+      return context.conversations.send(env);
+    }
     case 'handover.set': {
       // Only 'human'/'closed' hold a chat, so any other value would be stored and silently never take over.
       const key = mappingKey(0);

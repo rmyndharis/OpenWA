@@ -96,7 +96,7 @@ function applyNewsletterCreatePatch(baileysDir = DEFAULT_BAILEYS) {
         'before removing this patcher',
     );
   }
-  writeFileAtomic(file, source.replace(PARSE_FIND, PARSE_REPLACE));
+  writeFileAtomic(file, source.replace(PARSE_FIND, () => PARSE_REPLACE));
   return { note: 'made the newsletter-create parse tolerate an absent picture, keeping the new channel id' };
 }
 

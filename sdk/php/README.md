@@ -1,6 +1,6 @@
 # rmyndharis/openwa
 
-This document describes SDK 0.10.0. `messages->receipts` requires OpenWA 0.28.0 or later. `contacts->lid` requires OpenWA 0.27.1 or later. `groups->setMemberLabel` and the `match` search key require OpenWA 0.27.0 or later. Send idempotency, webhook failure redrive, message-window filters, poll choices, last-message types, and the `event.response` webhook event name require OpenWA 0.25.0 or later.
+This document describes SDK 0.20.0. The optional `$relink` parameter on `sessions->start` requires OpenWA 0.39.0 or later. The `chat.update` webhook event name requires OpenWA 0.37.0 or later. `messages->sendAlbum` requires OpenWA 0.34.0 or later. The `deniedPermissions` key of the `auth()` response requires OpenWA 0.33.0 or later. The `$idempotencyKey` parameter on `messages->clickButton` requires OpenWA 0.32.0 or later, and `memoryUsage` in the `sessions->stats()` response is omitted for non-admin or session-scoped keys starting in OpenWA 0.32.0. The `phone` key of a chat summary requires OpenWA 0.31.0 or later. The `linkPreview` key of a session's config requires OpenWA 0.30.3 or later. `messages->receipts` requires OpenWA 0.28.0 or later. `contacts->lid` requires OpenWA 0.27.1 or later. `groups->setMemberLabel` and the `match` search key require OpenWA 0.27.0 or later. Send idempotency, webhook failure redrive, message-window filters, poll choices, last-message types, and the `event.response` webhook event name require OpenWA 0.25.0 or later. The `message.receipt` and `poll.vote` webhook event names require OpenWA 0.26.0 or later.
 
 Official PHP SDK for [OpenWA](https://github.com/rmyndharis/OpenWA), the open-source WhatsApp API Gateway. OpenWA is an independent project, not affiliated with or endorsed by WhatsApp or Meta.
 
@@ -75,8 +75,8 @@ or dot id, a bad raw path or idempotency key) an `\InvalidArgumentException`. 50
 could not complete the request right now: the path to WhatsApp failed, the gateway is draining or short of a dependency,
 or, on Baileys, WhatsApp throttled (code 429) or timed out (code 408) the request. Back off and
 retry later instead of at once, because repeating a throttled request straight away prolongs the
-throttle; a catalog 503 can persist because WhatsApp may never answer that query, so bound any
-retry. A 429 from the global rate limiter lifts when its window expires (seconds for the per-second
+throttle; a catalog 503 can persist because WhatsApp may never answer that query, and so can the 503
+of deleting a channel post made before the gateway kept its server id, so bound any retry. A 429 from the global rate limiter lifts when its window expires (seconds for the per-second
 tier, up to an hour for the hourly tier by default), and `getRetryAfterSeconds()` carries its
 `Retry-After` header. A 429 whose `getErrorCode()` is `"SEND_PACING_LIMITED"` is usually not
 transient: do not retry it before `getRetryAfterSeconds()`, which then comes from the body: a few
@@ -115,6 +115,8 @@ still returns two cut bodies without an error, because neither carries a length 
 chunked body (the gateway sends a `Content-Length` with media whenever the store reports a size) and a
 compressed body the application asked for with its own `Accept-Encoding` default header.
 
+When a transport error's text or request holds a URL credential or query, the SDK raises a redacted copy instead, of the same class where it can (in Go, for PHP's `ConnectException` subclasses, for a Python class that cannot be built from a message, and for a JavaScript class with getters or setters, of a base type); the cause chain is kept unless it holds such a URL too. The request attached to an SDK transport exception never keeps `X-API-Key` or configured default headers, and exceptions thrown or rethrown by the SDK drop call arguments from their stack trace frames.
+
 ```php
 use OpenWA\Exceptions\OpenWANotFoundException;
 
@@ -141,28 +143,32 @@ if (!WebhookSignature::verify($raw, $_SERVER['HTTP_X_OPENWA_SIGNATURE'] ?? null,
     exit;
 }
 $delivery = json_decode($raw, true);
-// Process $delivery['event'] and $delivery['data'] here.
+// Route on $delivery['event'] and deduplicate on $delivery['idempotencyKey'] (headers are unsigned).
 ```
 
-The signature covers the body only and carries no timestamp, so a captured delivery still verifies
-when it is sent again. Dedupe on `$delivery['idempotencyKey']` (also the `X-OpenWA-Idempotency-Key`
-header): the gateway's own retries and an operator's redrive of a failed delivery reuse it, so a key
-you have already handled is the same event arriving again.
+The signature covers the raw JSON body only (not `X-OpenWA-*` headers, which are unsigned) and
+carries no timestamp, so a captured delivery still verifies when it is sent again. Always
+deduplicate on `$delivery['idempotencyKey']` and route on `$delivery['event']` from the verified
+JSON payload rather than trusting the unsigned `X-OpenWA-Idempotency-Key` or `X-OpenWA-Event`
+headers: the gateway's own retries and an operator's redrive of a failed delivery reuse
+`$delivery['idempotencyKey']`, so a key you have already handled is the same event arriving again.
 
 ## Notes
 
 - **Use HTTPS in production** — the API key is sent as `X-API-Key` and is bearer-equivalent.
   Over plaintext `http://` to a non-localhost host the client writes a warning with `error_log()`;
   pass `'allowInsecureHttp' => true` to skip it (for example on a private Docker network).
-- A list you build into a body (`mentions`, poll `options`, status `recipients`) must be a PHP list:
-  `json_encode` writes an array whose keys have gaps, as `array_unique` and `array_filter` leave them,
-  as an object, which the gateway answers with `400`. Pass it through `array_values()`; the SDK does
-  that itself for participant lists and the bulk `messages` list.
+- A list field of a body is sent as a JSON array whatever its keys. `json_encode` writes an array whose
+  keys have gaps, as `array_unique` and `array_filter` leave them, as an object, which the gateway answers
+  with `400`, so the resource methods re-index the lists they send: group `participants`, the bulk
+  `messages` list, `mentions`, poll `options`, status `recipients`, webhook `events`, filter `conditions`
+  and a condition's list `value`, the `ids` of a webhook redrive and the `messageIds` of `chats->markRead`.
+  A body you pass to `$client->request()` is sent as given: pass its lists through `array_values()`.
 - The SDK does **not** retry, and **never follows redirects** (so the key is never re-sent to
   a redirect target). Path segments are percent-encoded; a base-URL path prefix (e.g. behind a
   reverse proxy) is preserved.
 - Escape hatch for endpoints the SDK does not wrap:
-  `$client->request($method, $path, $query, $body)`. A path with a `.` or `..` segment (also after an encoded
+  `$client->request($method, $path, $query = [], $body = null, ?string $idempotencyKey = null)`. Pass a non-null `$idempotencyKey` to forward `Idempotency-Key` (empty or invalid values throw `InvalidArgumentException`). A path with a `.` or `..` segment (also after an encoded
   slash, as in `..%2F`), or one that does not begin with `/`, throws `InvalidArgumentException` before anything
   is sent. An id with a `.` or `..` part between slashes, such as `../x`, is refused the same way.
 
@@ -192,9 +198,12 @@ Cutting a release:
 1. If the minor line changes, update `extra.branch-alias.dev-main` in
    `composer.json` (e.g. `0.1.x-dev` → `0.2.x-dev`) and land it on `main`. The
    release workflow refuses to publish when the alias does not match the tag.
-2. Tag that commit `php-sdk-v<version>` (e.g. `php-sdk-v0.10.0`) and push the
-   tag. The SDK has its own version line — the monorepo's `v*` tags are the app
-   version and never trigger an SDK release.
+2. If this release targets a new gateway version, push the server tag `vX.Y.Z`
+   alone first and wait for `release.yml` (`verify-published`) to pass. Then tag
+   the commit `php-sdk-v<version>` (e.g. `php-sdk-v0.20.0`) and push that tag in
+   its own `git push origin php-sdk-v<version>` command. The SDK has its own
+   version line; the monorepo's `v*` tags are the app version and never trigger
+   an SDK release.
 3. The workflow runs the test suite, then tags the mirror `<version>` (no `v`
    prefix, matching the existing tags there). Packagist picks it up from its
    GitHub hook within a minute or two.
@@ -223,4 +232,4 @@ Supply a unique caller-owned key for one logical send and reuse it when retrying
 $client->messages->sendText($sessionId, ['chatId' => '628123@c.us', 'text' => 'Hello'], 'order-123');
 ```
 
-The gateway supports text, image, video, audio, document, sticker, location, contact, template, poll, reply and forward sends. Completed calls replay their response; a 409 whose `getErrorCode()` is `IDEMPOTENCY_KEY_IN_PROGRESS` means the first request is still running, so retry with the same key later; a 409 `IDEMPOTENCY_OUTCOME_UNKNOWN` means the message may have been sent, so check the chat and, if it did not arrive, send again with a new key (`getErrorCode()` tells them apart from the 409 for a session that is not connected). A changed request with the same key returns 422. The gateway retains keys for 24 hours. Bulk, product and button operations have no such guarantee. Omit the key to preserve existing behavior.
+The gateway supports text, image, album, video, audio, document, sticker, location, contact, template, poll, reply, forward and `clickButton` sends, as well as status posts (`status()->sendText`, `status()->sendImage`, `status()->sendVideo`, `status()->sendVoice`) and `groups()->create`. Completed calls replay their response; a 409 whose `getErrorCode()` is `IDEMPOTENCY_KEY_IN_PROGRESS` means the first request is still running, so retry with the same key later; a 409 `IDEMPOTENCY_OUTCOME_UNKNOWN` means the action may have completed, so check the chat, status, or groups list and, if it did not arrive, retry with a new key (`getErrorCode()` tells them apart from the 409 for a session that is not connected). A changed request with the same key returns 422. The gateway retains keys for 24 hours. Bulk and product operations have no such guarantee. Omit the key to preserve existing behavior.

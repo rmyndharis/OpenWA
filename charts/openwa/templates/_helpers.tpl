@@ -10,6 +10,10 @@
 {{- end }}
 {{- end }}
 
+{{- define "openwa.headlessServiceName" -}}
+{{- printf "%s-headless" (include "openwa.fullname" . | trunc 54 | trimSuffix "-") }}
+{{- end }}
+
 {{- define "openwa.chart" -}}
 {{- printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" }}
 {{- end }}
@@ -29,10 +33,11 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 
 {{- define "openwa.serviceAccountName" -}}
-{{- if .Values.serviceAccount.create }}
-{{- default (include "openwa.fullname" .) .Values.serviceAccount.name }}
+{{- $sa := .Values.serviceAccount | default dict }}
+{{- if $sa.create }}
+{{- default (include "openwa.fullname" .) $sa.name }}
 {{- else }}
-{{- default "default" .Values.serviceAccount.name }}
+{{- default "default" $sa.name }}
 {{- end }}
 {{- end }}
 

@@ -49,6 +49,7 @@ function fixture() {
       return engine;
     }),
     purgeSessionData: jest.fn().mockResolvedValue(undefined),
+    hasAuthCredentials: jest.fn().mockReturnValue(true),
   };
   const state = { attachTo: <T>(value: T): T => value, clear: jest.fn(), set: jest.fn(), get: jest.fn() };
   const restrictions = { attachTo: <T>(value: T): T => value, clear: jest.fn(), clearIfDisprovedByReady: jest.fn() };
@@ -162,5 +163,23 @@ describe('the push name an engine syncs after its ready event', () => {
       'Failed to store the synced push name',
       expect.objectContaining({ sessionId: ID, action: 'push_name_store_failed' }),
     );
+  });
+
+  it('clamps >100-code-point ZWJ emoji push names on ready and synced push-name updates without splitting surrogates', async () => {
+    const f = fixture();
+    await f.lifecycle.start(ID);
+    const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+    const readyLong = '👨‍👩‍👧‍👦'.repeat(20);
+
+    f.callbacks().onReady?.(PHONE, readyLong);
+    await settle();
+    expect(Array.from(f.stored.pushName ?? '')).toHaveLength(100);
+    expect(f.stored.pushName).not.toMatch(loneSurrogate);
+
+    const syncedLong = '👩🏽‍💻'.repeat(35);
+    f.callbacks().onPushNameChanged?.(syncedLong);
+    await settle();
+    expect(Array.from(f.stored.pushName ?? '')).toHaveLength(100);
+    expect(f.stored.pushName).not.toMatch(loneSurrogate);
   });
 });

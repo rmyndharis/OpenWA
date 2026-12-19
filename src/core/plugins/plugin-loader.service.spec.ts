@@ -1,5 +1,7 @@
+import * as os from 'os';
 import * as path from 'path';
-import { resolvePluginMainPath, buildSandboxWorkerEnv } from './plugin-loader.service';
+import { resolvePluginEntryPath, resolvePluginMainPath, buildSandboxWorkerEnv } from './plugin-loader.service';
+import { lstatIfPresent } from './plugin-paths';
 import { dispatchConversationMedia } from './plugin-capability-context';
 
 /** Regression lock: a plugin's manifest.main must not escape its plugin directory. */
@@ -23,6 +25,14 @@ describe('resolvePluginMainPath', () => {
 
   it('rejects climbing into a sibling plugin', () => {
     expect(() => resolvePluginMainPath(dir, 'my-plugin', '../other-plugin/evil.js')).toThrow(/escapes/);
+  });
+
+  it('handles plugin packages mounted directly under the filesystem root', () => {
+    const fsRoot = path.parse(process.cwd()).root;
+    const pkgDir = path.join(fsRoot, 'my-plugin');
+    expect(resolvePluginEntryPath(pkgDir, 'index.js')).toBe(path.join(pkgDir, 'index.js'));
+    expect(() => resolvePluginEntryPath(pkgDir, '../etc/passwd')).toThrow(/escapes/);
+    expect(lstatIfPresent(os.tmpdir(), fsRoot)).not.toBeNull();
   });
 });
 
@@ -115,7 +125,6 @@ describe('dispatchConversationMedia', () => {
 });
 
 import * as fs from 'fs';
-import * as os from 'os';
 import { PLUGIN_SHUTDOWN_WAIT_MS, PluginLoaderService } from './plugin-loader.service';
 import { ConfigService } from '@nestjs/config';
 import { ModuleRef } from '@nestjs/core';
@@ -272,6 +281,53 @@ describe('PluginLoaderService — enable/config persistence', () => {
       headless: true,
       apiKey: 'operator-secret',
     });
+  });
+
+  it('catches and logs both sync throws and async rejections from in-process onConfigChange', async () => {
+    const errorSpy = jest
+      .spyOn((loader as unknown as { logger: { error: jest.Mock } }).logger, 'error')
+      .mockImplementation(() => undefined);
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+
+    let mode: 'sync' | 'async' = 'sync';
+    const onConfigChange = jest.fn(() => {
+      if (mode === 'sync') {
+        throw new Error('sync config failure');
+      }
+      return Promise.reject(new Error('async config failure'));
+    });
+
+    try {
+      loader.registerBuiltInPlugin(manifest, { onConfigChange }, { mode: 'init' });
+      await loader.enablePlugin('persist-test');
+
+      expect(() => loader.updatePluginConfig('persist-test', { mode: 'first' })).not.toThrow();
+      await new Promise(resolve => setImmediate(resolve));
+
+      mode = 'async';
+      expect(() => loader.updatePluginConfig('persist-test', { mode: 'second' })).not.toThrow();
+      await new Promise(resolve => setImmediate(resolve));
+
+      expect(onConfigChange).toHaveBeenCalledTimes(2);
+      expect(unhandled).toEqual([]);
+      expect(errorSpy).toHaveBeenCalledWith(
+        expect.stringContaining('persist-test onConfigChange failed'),
+        expect.stringContaining('sync config failure'),
+        expect.objectContaining({ pluginId: 'persist-test', action: 'plugin_config_change_failed' }),
+      );
+      expect(errorSpy).toHaveBeenCalledWith(
+        expect.stringContaining('persist-test onConfigChange failed'),
+        expect.stringContaining('async config failure'),
+        expect.objectContaining({ pluginId: 'persist-test', action: 'plugin_config_change_failed' }),
+      );
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      errorSpy.mockRestore();
+    }
   });
 });
 
@@ -1078,14 +1134,14 @@ describe('PluginLoaderService — boot plugins directory', () => {
   type WarnCall = [message: string, context?: Record<string, unknown>];
   type WarnMock = jest.Mock<void, WarnCall>;
 
-  const boot = (): { loader: PluginLoaderService; storage: PluginStorageService; warn: WarnMock } => {
+  const boot = async (): Promise<{ loader: PluginLoaderService; storage: PluginStorageService; warn: WarnMock }> => {
     const config = new ConfigService(configuration());
     const storage = new PluginStorageService(config);
     const loader = new PluginLoaderService(config, new HookManager(), storage, {} as unknown as ModuleRef);
     const warn = jest.spyOn(loggerOf(loader), 'warn').mockImplementation(() => undefined) as unknown as WarnMock;
     jest.spyOn(loggerOf(loader), 'log').mockImplementation(() => undefined);
     jest.spyOn(loggerOf(loader), 'debug').mockImplementation(() => undefined);
-    loader.onModuleInit();
+    await loader.onModuleInit();
     return { loader, storage, warn };
   };
 
@@ -1108,10 +1164,10 @@ describe('PluginLoaderService — boot plugins directory', () => {
   });
 
   // THE regression: with PLUGINS_DIR unset, plugin code sitting where the registry lives must load.
-  it('loads plugin code from <dataDir>/plugins when PLUGINS_DIR is unset', () => {
+  it('loads plugin code from <dataDir>/plugins when PLUGINS_DIR is unset', async () => {
     installAt(path.join(tmpDir, 'data', 'plugins'), 'ext-data');
 
-    const { loader } = boot();
+    const { loader } = await boot();
 
     expect(loader.getPlugin('ext-data')).toBeDefined();
     // ...and the registry is written into that same tree, which is the whole point: an install's code
@@ -1119,10 +1175,10 @@ describe('PluginLoaderService — boot plugins directory', () => {
     expect(fs.existsSync(path.join(tmpDir, 'data', 'plugins', 'registry.json'))).toBe(true);
   });
 
-  it('still loads plugins left at the legacy ./plugins location, and says so', () => {
+  it('still loads plugins left at the legacy ./plugins location, and says so', async () => {
     installAt(path.join(tmpDir, 'plugins'), 'ext-legacy');
 
-    const { loader, warn } = boot();
+    const { loader, warn } = await boot();
 
     expect(loader.getPlugin('ext-legacy')).toBeDefined();
     const [message] = warningsMatching(warn, 'plugins_legacy_dir')[0];
@@ -1133,34 +1189,34 @@ describe('PluginLoaderService — boot plugins directory', () => {
     expect(message).toContain('PLUGINS_DIR');
   });
 
-  it('loads plugins from both locations while a host is mid-migration', () => {
+  it('loads plugins from both locations while a host is mid-migration', async () => {
     installAt(path.join(tmpDir, 'data', 'plugins'), 'ext-new');
     installAt(path.join(tmpDir, 'plugins'), 'ext-legacy');
 
-    const { loader } = boot();
+    const { loader } = await boot();
 
     expect(loader.getPlugin('ext-new')).toBeDefined();
     expect(loader.getPlugin('ext-legacy')).toBeDefined();
   });
 
-  it('keeps the copy in the configured dir when the same plugin exists in both, without marking it ERROR', () => {
+  it('keeps the copy in the configured dir when the same plugin exists in both, without marking it ERROR', async () => {
     installAt(path.join(tmpDir, 'data', 'plugins'), 'ext-both');
     installAt(path.join(tmpDir, 'plugins'), 'ext-both');
 
-    const { loader, storage } = boot();
+    const { loader, storage } = await boot();
 
     expect(loader.getPlugin('ext-both')).toBeDefined();
     expect(storage.getPluginStatus('ext-both')).toBe(PluginStatus.INSTALLED);
   });
 
-  it('honors an explicit PLUGINS_DIR over both the default and the legacy fallback', () => {
+  it('honors an explicit PLUGINS_DIR over both the default and the legacy fallback', async () => {
     const custom = path.join(tmpDir, 'custom-plugins');
     process.env.PLUGINS_DIR = custom;
     installAt(custom, 'ext-custom');
     installAt(path.join(tmpDir, 'data', 'plugins'), 'ext-data');
     installAt(path.join(tmpDir, 'plugins'), 'ext-legacy');
 
-    const { loader, warn } = boot();
+    const { loader, warn } = await boot();
 
     expect(loader.getPlugin('ext-custom')).toBeDefined();
     expect(loader.getPlugin('ext-data')).toBeUndefined();
@@ -1168,18 +1224,18 @@ describe('PluginLoaderService — boot plugins directory', () => {
     expect(warningsMatching(warn, 'plugins_legacy_dir')).toHaveLength(0);
   });
 
-  it('ignores a legacy directory that holds no loadable plugin package', () => {
+  it('ignores a legacy directory that holds no loadable plugin package', async () => {
     // <dataDir>/plugins/<id> doubles as the plugin's ctx.storage dir, so "a directory exists" says
     // nothing about whether code is there — only a manifest does.
     fs.mkdirSync(path.join(tmpDir, 'plugins', 'ext-storage-only'), { recursive: true });
     fs.writeFileSync(path.join(tmpDir, 'plugins', 'ext-storage-only', 'key-abc.json'), '{}');
 
-    const { warn } = boot();
+    const { warn } = await boot();
 
     expect(warningsMatching(warn, 'plugins_legacy_dir')).toHaveLength(0);
   });
 
-  it('warns when the registry holds installed plugins whose code is not there', () => {
+  it('warns when the registry holds installed plugins whose code is not there', async () => {
     // A host whose plugin code was destroyed with the container layer: the entry (config, secrets,
     // enabledByOperator) survived on the volume, the code did not.
     const config = new ConfigService(configuration());
@@ -1196,7 +1252,7 @@ describe('PluginLoaderService — boot plugins directory', () => {
       updatedAt: new Date(),
     });
 
-    const { warn } = boot();
+    const { warn } = await boot();
 
     const [message, context] = warningsMatching(warn, 'plugin_registry_without_code')[0];
     expect(message).toContain('ext-gone');
@@ -1204,7 +1260,7 @@ describe('PluginLoaderService — boot plugins directory', () => {
     expect(context?.pluginsDir).toContain(path.join('data', 'plugins'));
   });
 
-  it('warns when the plugins directory does not exist at all but the registry has entries', () => {
+  it('warns when the plugins directory does not exist at all but the registry has entries', async () => {
     const custom = path.join(tmpDir, 'never-created');
     process.env.PLUGINS_DIR = custom;
     const seed = new PluginStorageService(new ConfigService(configuration()));
@@ -1220,14 +1276,14 @@ describe('PluginLoaderService — boot plugins directory', () => {
       updatedAt: new Date(),
     });
 
-    const { warn } = boot();
+    const { warn } = await boot();
 
     const [message] = warningsMatching(warn, 'plugin_registry_without_code')[0];
     expect(message).toContain(custom);
     expect(message).toContain('does not exist');
   });
 
-  it('stays quiet on a genuinely empty install and for built-ins, which never have a package dir', () => {
+  it('stays quiet on a genuinely empty install and for built-ins, which never have a package dir', async () => {
     const seed = new PluginStorageService(new ConfigService(configuration()));
     seed.setPluginEntry({
       id: 'whatsapp-web.js',
@@ -1241,13 +1297,13 @@ describe('PluginLoaderService — boot plugins directory', () => {
       updatedAt: new Date(),
     });
 
-    const { warn } = boot();
+    const { warn } = await boot();
 
     expect(warningsMatching(warn, 'plugin_registry_without_code')).toHaveLength(0);
     expect(warningsMatching(warn, 'plugins_legacy_dir')).toHaveLength(0);
   });
 
-  it("does not report a built-in's storage directory as a stray non-plugin directory", () => {
+  it("does not report a built-in's storage directory as a stray non-plugin directory", async () => {
     // <dataDir>/plugins/<id> is also where ctx.storage writes, so a built-in engine that persists
     // anything gets a manifest-less directory here on every healthy boot. That must not read like a
     // fault, and must not look the same as an installed plugin whose code is gone.
@@ -1265,12 +1321,12 @@ describe('PluginLoaderService — boot plugins directory', () => {
     });
     fs.mkdirSync(path.join(tmpDir, 'data', 'plugins', 'whatsapp-web.js'), { recursive: true });
 
-    const { warn } = boot();
+    const { warn } = await boot();
 
     expect(warningsMatching(warn, 'manifest_missing')).toHaveLength(0);
   });
 
-  it('reports an installed plugin whose storage survived but whose code is gone', () => {
+  it('reports an installed plugin whose storage survived but whose code is gone', async () => {
     const seed = new PluginStorageService(new ConfigService(configuration()));
     seed.setPluginEntry({
       id: 'ext-gone',
@@ -1287,7 +1343,7 @@ describe('PluginLoaderService — boot plugins directory', () => {
     fs.mkdirSync(dataOnly, { recursive: true });
     fs.writeFileSync(path.join(dataOnly, 'key-abc.json'), '{}');
 
-    const { warn } = boot();
+    const { warn } = await boot();
 
     const [message] = warningsMatching(warn, 'plugin_code_missing')[0];
     expect(message).toContain('ext-gone');

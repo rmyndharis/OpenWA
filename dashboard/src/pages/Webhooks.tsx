@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Plus,
@@ -88,9 +88,10 @@ function FilterBadge({ filters }: { filters: WebhookFilters }) {
     });
   }, [anchor]);
 
-  // Escape puts the popover away without moving the pointer or focus, whether hover or focus opened it.
+  // Escape puts the popover away without moving the pointer or focus, whether hover or focus opened it. Bound as the
+  // popover is committed: a hover is no discrete event, so a passive effect would bind after it is on screen.
   const isOpen = anchor !== null;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!isOpen) return;
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || isComposingKey(event) || event.defaultPrevented) return;
@@ -215,6 +216,7 @@ function SecretField({
         disabled={disabled || !value}
         onClick={async () => {
           if (await copyToClipboard(value)) toast.success(t('webhooks.auth.secretCopied'));
+          else toast.error(t('common.copyFailed'));
         }}
       >
         {t('webhooks.auth.copySecret')}
@@ -231,11 +233,15 @@ const emptyEditAuth = { secret: '', removeSecret: false, replaceHeaders: false, 
 export function Webhooks() {
   const { t } = useTranslation();
   useDocumentTitle(t('webhooks.title'));
-  const { canWrite } = useRole();
+  const { canWrite, deniedPermissions = [] } = useRole();
   // GET /webhooks is OPERATOR-only and the gateway records every refusal as a failed authentication, so a key
-  // that cannot write is not sent it.
+  // that cannot write is not sent it. For the same reason a key blocked from sessions:read is not sent the session
+  // list (it only names the cards' sessions and feeds Add webhook's picker, so Add webhook is not offered either),
+  // nor one blocked from the chat list's capabilities the chats behind the filter suggestions.
   const { data: webhooks = [], isLoading: loadingWebhooks, error: webhooksError } = useWebhooksQuery(canWrite);
-  const { data: sessions = [] } = useSessionsQuery();
+  const canReadSessions = !deniedPermissions.includes('sessions:read');
+  const canReadChats = !deniedPermissions.includes('chats:read') && !deniedPermissions.includes('messages:read');
+  const { data: sessions = [] } = useSessionsQuery(undefined, canReadSessions);
   const loading = loadingWebhooks;
   const createMutation = useCreateWebhookMutation();
   const updateMutation = useUpdateWebhookMutation();
@@ -256,11 +262,18 @@ export function Webhooks() {
   // Webhooks whose test delivery is in flight. One id per webhook, so testing another neither ends this
   // one's spinner nor lets a second click send a duplicate delivery.
   const [testingIds, setTestingIds] = useState<ReadonlySet<string>>(new Set());
+  const creatingRef = useRef(false);
+  const deletingRef = useRef(false);
+  const editingRef = useRef(false);
+  const testingIdsRef = useRef(new Set<string>());
   const toast = useToast();
 
   // Single source for the contact/group autocomplete in whichever modal is open.
   const activeSessionId = showEditModal ? (editWebhook?.sessionId ?? '') : newWebhook.sessionId;
-  const { data: chats = [] } = useSessionChatsQuery(activeSessionId, showCreateModal || showEditModal);
+  const { data: chats = [] } = useSessionChatsQuery(
+    activeSessionId,
+    canReadChats && (showCreateModal || showEditModal),
+  );
 
   const eventDescription = (name: string) => {
     if (name === '*') return t('webhooks.eventDescriptions.all');
@@ -306,7 +319,8 @@ export function Webhooks() {
 
   const handleCreate = async () => {
     // The gateway saves every create it receives, so a double click would register the webhook twice.
-    if (!canCreate) return;
+    if (creatingRef.current || !canCreate) return;
+    creatingRef.current = true;
     try {
       await createMutation.mutateAsync({
         sessionId: newWebhook.sessionId,
@@ -328,6 +342,8 @@ export function Webhooks() {
           message: err instanceof Error ? err.message : t('common.unknownError'),
         }),
       );
+    } finally {
+      creatingRef.current = false;
     }
   };
 
@@ -338,7 +354,8 @@ export function Webhooks() {
 
   const handleDelete = async () => {
     // A second click would send a second DELETE, which finds the row gone and reports a failure.
-    if (!deleteTarget || deleteMutation.isPending) return;
+    if (deletingRef.current || !deleteTarget || deleteMutation.isPending) return;
+    deletingRef.current = true;
     try {
       await deleteMutation.mutateAsync({ sessionId: deleteTarget.sessionId, id: deleteTarget.id });
       setShowDeleteModal(false);
@@ -350,10 +367,14 @@ export function Webhooks() {
           message: err instanceof Error ? err.message : t('common.unknownError'),
         }),
       );
+    } finally {
+      deletingRef.current = false;
     }
   };
 
   const handleTest = async (sessionId: string, id: string) => {
+    if (testingIdsRef.current.has(id)) return;
+    testingIdsRef.current.add(id);
     setTestingIds(current => new Set(current).add(id));
     try {
       const result = await webhookApi.test(sessionId, id);
@@ -373,6 +394,7 @@ export function Webhooks() {
         }),
       );
     } finally {
+      testingIdsRef.current.delete(id);
       setTestingIds(current => {
         const next = new Set(current);
         next.delete(id);
@@ -388,7 +410,8 @@ export function Webhooks() {
   };
 
   const handleEdit = async () => {
-    if (!editWebhook || !canSave) return;
+    if (editingRef.current || !editWebhook || !canSave) return;
+    editingRef.current = true;
     try {
       await updateMutation.mutateAsync({
         sessionId: editWebhook.sessionId,
@@ -415,6 +438,8 @@ export function Webhooks() {
           message: err instanceof Error ? err.message : t('common.unknownError'),
         }),
       );
+    } finally {
+      editingRef.current = false;
     }
   };
 
@@ -452,7 +477,8 @@ export function Webhooks() {
         title={t('webhooks.title')}
         subtitle={t('webhooks.subtitle')}
         actions={
-          canWrite && (
+          canWrite &&
+          canReadSessions && (
             <button className="btn-primary" onClick={() => setShowCreateModal(true)}>
               <Plus size={18} />
               {t('webhooks.addWebhook')}
@@ -475,14 +501,15 @@ export function Webhooks() {
       {showCreateModal && (
         <Modal
           open
-          onClose={() => !createMutation.isPending && setShowCreateModal(false)}
+          onClose={() => !creatingRef.current && !createMutation.isPending && setShowCreateModal(false)}
+          hideCloseButton={createMutation.isPending}
           title={t('webhooks.createTitle')}
           closeLabel={t('common.close')}
           footer={
             <>
               <button
                 className="btn-secondary"
-                onClick={() => setShowCreateModal(false)}
+                onClick={() => !creatingRef.current && !createMutation.isPending && setShowCreateModal(false)}
                 disabled={createMutation.isPending}
               >
                 {t('common.cancel')}
@@ -553,7 +580,7 @@ export function Webhooks() {
             <span className="hint error" role="status">
               {t(
                 'webhooks.filters.incomplete',
-                'Give every filter condition a value, and use at most 20 conditions, 100 values per condition and 1000 characters of text.',
+                'Give every filter condition a value, and use at most 20 conditions, 100 values per condition, 128 characters per ID and 1000 characters of text.',
               )}
             </span>
           )}
@@ -583,14 +610,15 @@ export function Webhooks() {
       {showEditModal && editWebhook && (
         <Modal
           open
-          onClose={() => !updateMutation.isPending && setShowEditModal(false)}
+          onClose={() => !editingRef.current && !updateMutation.isPending && setShowEditModal(false)}
+          hideCloseButton={updateMutation.isPending}
           title={t('webhooks.editTitle')}
           closeLabel={t('common.close')}
           footer={
             <>
               <button
                 className="btn-secondary"
-                onClick={() => setShowEditModal(false)}
+                onClick={() => !editingRef.current && !updateMutation.isPending && setShowEditModal(false)}
                 disabled={updateMutation.isPending}
               >
                 {t('common.cancel')}
@@ -647,7 +675,7 @@ export function Webhooks() {
             <span className="hint error" role="status">
               {t(
                 'webhooks.filters.incomplete',
-                'Give every filter condition a value, and use at most 20 conditions, 100 values per condition and 1000 characters of text.',
+                'Give every filter condition a value, and use at most 20 conditions, 100 values per condition, 128 characters per ID and 1000 characters of text.',
               )}
             </span>
           )}
@@ -718,7 +746,8 @@ export function Webhooks() {
       {showDeleteModal && deleteTarget && (
         <Modal
           open
-          onClose={() => !deleteMutation.isPending && setShowDeleteModal(false)}
+          onClose={() => !deletingRef.current && !deleteMutation.isPending && setShowDeleteModal(false)}
+          hideCloseButton={deleteMutation.isPending}
           title={t('webhooks.deleteTitle')}
           className="modal-sm"
           closeLabel={t('common.close')}
@@ -726,7 +755,7 @@ export function Webhooks() {
             <>
               <button
                 className="btn-secondary"
-                onClick={() => setShowDeleteModal(false)}
+                onClick={() => !deletingRef.current && !deleteMutation.isPending && setShowDeleteModal(false)}
                 disabled={deleteMutation.isPending}
               >
                 {t('common.cancel')}
@@ -743,7 +772,7 @@ export function Webhooks() {
               display: 'block',
               marginTop: '0.5rem',
               padding: '0.5rem',
-              background: 'var(--color-bg-secondary)',
+              background: 'var(--bg-light)',
               borderRadius: '4px',
               fontSize: '0.85rem',
               wordBreak: 'break-all',

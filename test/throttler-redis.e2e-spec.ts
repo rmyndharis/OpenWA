@@ -44,14 +44,20 @@ describeWithRedis('RedisThrottlerStorage against a real Redis', () => {
   });
 
   afterEach(async () => {
-    // A script error is swallowed by the fail-open path; this is where it would show.
-    expect(warn).not.toHaveBeenCalled();
-    const keys = await redis.keys(keyOf('*'));
-    if (keys.length) await redis.del(...keys);
+    try {
+      // A script error is swallowed by the fail-open path; this is where it would show.
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn?.mockClear();
+      const keys = await redis?.keys(keyOf('*')).catch(() => []);
+      if (keys?.length) await redis.del(...keys);
+    }
   });
 
   afterAll(async () => {
-    await storage.onModuleDestroy();
+    warn?.mockRestore();
+    await storage?.onModuleDestroy();
+    if (!storage) redis?.disconnect();
   });
 
   it('arms the window TTL on the first hit', async () => {
@@ -101,6 +107,7 @@ describeWithRedis('the throttler client against a Redis that stops answering', (
   let storage: RedisThrottlerStorage;
   let client: Redis;
   let cleaner: Redis;
+  let warn: jest.SpyInstance;
 
   beforeAll(async () => {
     proxy = net.createServer(peer => {
@@ -130,22 +137,29 @@ describeWithRedis('the throttler client against a Redis that stops answering', (
     client.on('error', () => undefined);
     await new Promise<void>(resolve => client.once('ready', () => resolve()));
     storage = new RedisThrottlerStorage(client);
-    jest.spyOn((storage as unknown as { logger: { warn: () => void } }).logger, 'warn').mockImplementation(() => {});
+    warn = jest
+      .spyOn((storage as unknown as { logger: { warn: () => void } }).logger, 'warn')
+      .mockImplementation(() => {});
     cleaner = new Redis({ host: REDIS_HOST, port: REDIS_PORT });
   });
 
   afterAll(async () => {
     blackhole = false;
-    // The client can still report the stall it was put through after this file is done, when the mocked logger is
-    // gone and a log line fails the whole run: its errors have nobody left to tell.
-    client.removeAllListeners('error');
-    client.on('error', () => undefined);
-    const keys = await cleaner.keys(`openwa:throttle:*:${throttler}*`);
-    if (keys.length) await cleaner.del(...keys);
-    cleaner.disconnect();
-    await storage.onModuleDestroy();
-    for (const socket of sockets) socket.destroy();
-    await new Promise<void>(resolve => proxy.close(() => resolve()));
+    try {
+      // The client can still report the stall it was put through after this file is done, when the mocked logger is
+      // gone and a log line fails the whole run: its errors have nobody left to tell.
+      client?.removeAllListeners('error');
+      client?.on('error', () => undefined);
+      const keys = cleaner ? await cleaner.keys(`openwa:throttle:*:${throttler}*`) : [];
+      if (keys.length) await cleaner.del(...keys);
+    } finally {
+      cleaner?.disconnect();
+      await storage?.onModuleDestroy();
+      client?.disconnect();
+      warn?.mockRestore();
+      for (const socket of sockets) socket.destroy();
+      if (proxy) await new Promise<void>(resolve => proxy.close(() => resolve()));
+    }
   });
 
   const timed = async (tier: string): Promise<number> => {

@@ -3,10 +3,12 @@ import {
   SESSION_WATCHDOG_INTERVAL_MS,
   SESSION_WATCHDOG_MAX_FAILURES,
   SESSION_WATCHDOG_PROBE_TIMEOUT_MS,
+  SESSION_WATCHDOG_SLOW_PROBE_MS,
 } from './session-liveness-watchdog.service';
 import { EngineRegistry } from '../../engine/engine-registry.service';
 import { EngineStatus, IWhatsAppEngine } from '../../engine/interfaces/whatsapp-engine.interface';
 import type { ShutdownService } from '../../common/services/shutdown.service';
+import { LoggerService } from '../../common/services/logger.service';
 
 type FakeEngine = {
   getStatus: jest.Mock;
@@ -149,6 +151,112 @@ describe('SessionLivenessWatchdog', () => {
       } finally {
         jest.useRealTimers();
       }
+    });
+  });
+
+  describe('slow answers', () => {
+    /** Probe an engine that answers alive after `ms`, and return the slow-answer warnings it left. */
+    const slowWarningsAfter = async (ms: number): Promise<unknown[]> => {
+      jest.useFakeTimers();
+      const warn = jest.spyOn(LoggerService.prototype, 'warn').mockImplementation(() => undefined);
+      try {
+        const probe = jest.fn(() => new Promise<boolean>(resolve => setTimeout(() => resolve(true), ms)));
+        const engine = engineOf(EngineStatus.READY, probe);
+        engines.set('s1', engine as unknown as IWhatsAppEngine);
+
+        const pending = watchdog.probe('s1', engine as unknown as IWhatsAppEngine);
+        await jest.advanceTimersByTimeAsync(ms);
+        await pending;
+
+        return warn.mock.calls
+          .map(([, meta]) => meta as { action?: string } | undefined)
+          .filter(meta => meta?.action === 'watchdog_probe_slow');
+      } finally {
+        warn.mockRestore();
+        jest.useRealTimers();
+      }
+    };
+
+    it('logs a live answer that took the slow threshold, with the time taken', async () => {
+      expect(await slowWarningsAfter(SESSION_WATCHDOG_SLOW_PROBE_MS)).toEqual([
+        { sessionId: 's1', durationMs: SESSION_WATCHDOG_SLOW_PROBE_MS, action: 'watchdog_probe_slow' },
+      ]);
+    });
+
+    it('stays silent for a live answer just under the threshold', async () => {
+      expect(await slowWarningsAfter(SESSION_WATCHDOG_SLOW_PROBE_MS - 1)).toEqual([]);
+    });
+  });
+
+  // A synchronous database read, a long collection or a suspended host holds the whole process: a probe taken then
+  // times out whatever the page does, and two of them once disconnected a healthy session.
+  describe('a probe the gateway itself was held up during', () => {
+    /** Run `body` with fake timers and the warnings it left, by their action. */
+    const withWarnings = async (body: () => Promise<void>): Promise<string[]> => {
+      jest.useFakeTimers();
+      const warn = jest.spyOn(LoggerService.prototype, 'warn').mockImplementation(() => undefined);
+      try {
+        await body();
+        return warn.mock.calls.map(([, meta]) => String((meta as { action?: string } | undefined)?.action));
+      } finally {
+        watchdog.stop();
+        warn.mockRestore();
+        jest.useRealTimers();
+      }
+    };
+
+    /** An engine one failure short of dead, answering `false` after holding the process for `ms`. */
+    const heldFailure = (ms: number): FakeEngine => {
+      const engine = engineOf(
+        EngineStatus.READY,
+        jest.fn(() => {
+          // The clock moves on and no timer runs, as when the event loop is held.
+          jest.setSystemTime(Date.now() + ms);
+          return Promise.resolve(false);
+        }),
+      );
+      engines.set('s1', engine as unknown as IWhatsAppEngine);
+      watchdog.start(onDead);
+      failuresOf(watchdog).set('s1', SESSION_WATCHDOG_MAX_FAILURES - 1);
+      return engine;
+    };
+
+    it('does not count a failed probe', async () => {
+      const actions = await withWarnings(async () => {
+        const engine = heldFailure(5_000 + 500);
+        await watchdog.probe('s1', engine as unknown as IWhatsAppEngine);
+        expect(failuresOf(watchdog).get('s1')).toBe(SESSION_WATCHDOG_MAX_FAILURES - 1);
+      });
+
+      expect(onDead).not.toHaveBeenCalled();
+      expect(actions).toEqual(['watchdog_probe_inconclusive']);
+    });
+
+    it('counts a failed probe the process was only briefly held during', async () => {
+      await withWarnings(async () => {
+        const engine = heldFailure(4_000);
+        await watchdog.probe('s1', engine as unknown as IWhatsAppEngine);
+      });
+
+      expect(onDead).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not count a hung probe whose deadline passed while the process was held', async () => {
+      const actions = await withWarnings(async () => {
+        const engine = engineOf(EngineStatus.READY, jest.fn().mockReturnValue(new Promise<boolean>(() => {})));
+        engines.set('s1', engine as unknown as IWhatsAppEngine);
+        watchdog.start(onDead);
+        failuresOf(watchdog).set('s1', SESSION_WATCHDOG_MAX_FAILURES - 1);
+
+        const pending = watchdog.probe('s1', engine as unknown as IWhatsAppEngine);
+        jest.setSystemTime(Date.now() + 30_000);
+        await jest.advanceTimersByTimeAsync(SESSION_WATCHDOG_PROBE_TIMEOUT_MS);
+        await pending;
+        expect(jest.getTimerCount()).toBe(1);
+      });
+
+      expect(onDead).not.toHaveBeenCalled();
+      expect(actions).toEqual(['watchdog_probe_inconclusive']);
     });
   });
 
@@ -341,6 +449,30 @@ describe('SessionLivenessWatchdog', () => {
       } finally {
         jest.useRealTimers();
       }
+    });
+
+    it('re-checks isShuttingDown after probeLiveness awaits and skips DISCONNECTED on shutdown', async () => {
+      let shuttingDown = false;
+      const shutdownService = { isShuttingDown: () => shuttingDown } as unknown as ShutdownService;
+      const wd = new SessionLivenessWatchdog(engines, shutdownService);
+      const deadCb = jest.fn().mockResolvedValue(undefined);
+      wd.start(deadCb);
+
+      let resolveProbe!: (alive: boolean) => void;
+      const engine = engineOf(
+        EngineStatus.READY,
+        jest.fn(() => new Promise<boolean>(res => (resolveProbe = res))),
+      );
+      engines.set('s1', engine as unknown as IWhatsAppEngine);
+      failuresOf(wd).set('s1', SESSION_WATCHDOG_MAX_FAILURES - 1);
+
+      const probing = wd.probe('s1', engine as unknown as IWhatsAppEngine);
+      await Promise.resolve();
+      shuttingDown = true;
+      resolveProbe(false);
+      await probing;
+
+      expect(deadCb).not.toHaveBeenCalled();
     });
   });
 });

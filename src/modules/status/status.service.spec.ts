@@ -1,4 +1,4 @@
-import { BadRequestException, NotFoundException, PayloadTooLargeException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException, PayloadTooLargeException } from '@nestjs/common';
 import { Readable } from 'stream';
 import { StatusService } from './status.service';
 import { StatusController } from './status.controller';
@@ -12,6 +12,16 @@ import { validate } from 'class-validator';
 import { SendImageStatusDto, SendVideoStatusDto, SendVoiceStatusDto } from './dto/send-media-status.dto';
 import { SendPacingService } from '../message/send-pacing.service';
 import { LoggerService } from '../../common/services/logger.service';
+import { leastCpuMsAsync } from '../../../test/helpers/cpu-time';
+import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
+import { EngineNotSentError } from '../../common/errors/engine-not-sent.error';
+import { EngineNotSupportedError } from '../../common/errors/engine-not-supported.error';
+import { EngineThrottledError } from '../../common/errors/engine-throttled.error';
+import { SsrfBlockedError } from '../../common/security/ssrf-guard';
+import { PAGE_RELOADED_DURING_STATUS_POST } from '../../engine/adapters/wwebjs-status';
+import { CONNECTION_LOST_DURING_STATUS_POST } from '../../engine/adapters/baileys-messaging';
+import { runIdempotentSend } from '../message/idempotency/run-idempotent-send';
+import type { SendIdempotencyService } from '../message/idempotency/send-idempotency.service';
 
 describe('StatusService media validation and selection', () => {
   const engine = {
@@ -277,11 +287,12 @@ describe('StatusService media validation and selection', () => {
   });
 
   it('refuses a long whitespace run in linear time, without holding the event loop', async () => {
-    const started = Date.now();
-    await expect(
-      service.postImageStatus('s1', { base64: ' '.repeat(200_000) + '!' }, { recipients: ['1@c.us'] }),
-    ).rejects.toThrow('media must be an absolute http(s) URL or base64');
-    expect(Date.now() - started).toBeLessThan(1000);
+    const cpuMs = await leastCpuMsAsync(() =>
+      expect(
+        service.postImageStatus('s1', { base64: ' '.repeat(200_000) + '!' }, { recipients: ['1@c.us'] }),
+      ).rejects.toThrow('media must be an absolute http(s) URL or base64'),
+    );
+    expect(cpuMs).toBeLessThan(1000);
   });
 
   // Most real payloads end in padding (any file whose size is not a multiple of 3), and line-wrapped
@@ -514,6 +525,177 @@ describe('StatusService media validation and selection', () => {
       await service.postImageStatus('s1', { base64: 'QUJD', mimetype: 'image/png' }, { recipients: [] });
 
       expect(engine.postImageStatus).toHaveBeenCalledWith({ mimetype: 'image/png', data: 'UkVX' }, { recipients: [] });
+    });
+
+    it.each(['   ', '\n\t  ', '===', 'data:image/png;base64,   '])(
+      'rejects zero-byte base64 %j with BadRequestException without calling the engine or pacing failure breaker',
+      async base64 => {
+        await expect(
+          service.postImageStatus('s1', { base64, mimetype: 'image/png' }, { recipients: [] }),
+        ).rejects.toThrow('media must be an absolute http(s) URL or base64');
+        await expect(
+          service.postVideoStatus('s1', { base64, mimetype: 'video/mp4' }, { recipients: [] }),
+        ).rejects.toBeInstanceOf(BadRequestException);
+        await expect(service.postVoiceStatus('s1', { base64 }, { recipients: [] })).rejects.toBeInstanceOf(
+          BadRequestException,
+        );
+
+        expect(engine.postImageStatus).not.toHaveBeenCalled();
+        expect(engine.postVideoStatus).not.toHaveBeenCalled();
+        expect(engine.postVoiceStatus).not.toHaveBeenCalled();
+        expect(pacing.recordSendFailure).not.toHaveBeenCalled();
+        expect(pacing.recordSendSuccess).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      ['null media', null],
+      ['undefined media', undefined],
+      ['array media', ['QUJD']],
+      ['empty mimetype', { mimetype: '', data: 'QUJD' }],
+      ['whitespace mimetype', { mimetype: '   ', data: 'QUJD' }],
+      ['empty data string', { mimetype: 'image/png', data: '' }],
+      ['whitespace data string', { mimetype: 'image/png', data: '   ' }],
+      ['null data', { mimetype: 'image/png', data: null }],
+    ])(
+      'rejects plugin rewrite producing %s with BadRequestException without tripping pacing.recordSendFailure',
+      async (_label, rewrittenMedia) => {
+        hookManager.execute.mockResolvedValue({
+          continue: true,
+          data: { input: { media: rewrittenMedia, options: { recipients: [] } } },
+        });
+
+        await expect(
+          service.postImageStatus('s1', { base64: 'QUJD', mimetype: 'image/png' }, { recipients: [] }),
+        ).rejects.toBeInstanceOf(BadRequestException);
+        await expect(
+          service.postVideoStatus('s1', { base64: 'QUJD', mimetype: 'video/mp4' }, { recipients: [] }),
+        ).rejects.toBeInstanceOf(BadRequestException);
+        await expect(service.postVoiceStatus('s1', { base64: 'QUJD' }, { recipients: [] })).rejects.toBeInstanceOf(
+          BadRequestException,
+        );
+
+        expect(engine.postImageStatus).not.toHaveBeenCalled();
+        expect(engine.postVideoStatus).not.toHaveBeenCalled();
+        expect(engine.postVoiceStatus).not.toHaveBeenCalled();
+        expect(pacing.recordSendFailure).not.toHaveBeenCalled();
+        expect(pacing.recordSendSuccess).not.toHaveBeenCalled();
+      },
+    );
+  });
+
+  describe('send idempotency hand-over and failure classification', () => {
+    const makeStore = () => {
+      const events: string[] = [];
+      const mocks = {
+        claim: jest.fn().mockResolvedValue({ kind: 'claimed', id: 'claim-1' }),
+        handOver: jest.fn().mockImplementation(() => {
+          events.push('handOver');
+          return Promise.resolve();
+        }),
+        complete: jest.fn().mockResolvedValue(undefined),
+        release: jest.fn().mockResolvedValue(undefined),
+        markFailed: jest.fn().mockResolvedValue(undefined),
+      };
+      return { events, mocks, store: mocks as unknown as SendIdempotencyService };
+    };
+
+    it('hands over the claim right before each engine status post', async () => {
+      const ops: Array<[string, keyof typeof engine, () => Promise<unknown>]> = [
+        ['text', 'postTextStatus', () => service.postTextStatus('s1', 'hello', { recipients: [] })],
+        [
+          'image',
+          'postImageStatus',
+          () => service.postImageStatus('s1', { base64: 'QUJD', mimetype: 'image/png' }, { recipients: [] }),
+        ],
+        [
+          'video',
+          'postVideoStatus',
+          () => service.postVideoStatus('s1', { base64: 'QUJD', mimetype: 'video/mp4' }, { recipients: [] }),
+        ],
+        ['voice', 'postVoiceStatus', () => service.postVoiceStatus('s1', { base64: 'QUJD' }, { recipients: [] })],
+      ];
+
+      for (const [kind, method, call] of ops) {
+        const { events, mocks, store } = makeStore();
+        engine[method].mockImplementationOnce(() => {
+          events.push(`engine:${kind}`);
+          return Promise.resolve({ statusId: `st-${kind}` });
+        });
+
+        await runIdempotentSend(store, { sessionId: 's1', key: `k-${kind}`, route: `send-${kind}`, body: {} }, call);
+
+        expect(events).toEqual(['handOver', `engine:${kind}`]);
+        expect(mocks.complete).toHaveBeenCalledWith('claim-1', { statusId: `st-${kind}` });
+      }
+    });
+
+    it('does not call the engine when handOver refuses a stale claim, and releases the key', async () => {
+      const { mocks, store } = makeStore();
+      mocks.handOver.mockRejectedValueOnce(new ConflictException({ code: 'IDEMPOTENCY_KEY_IN_PROGRESS' }));
+
+      await expect(
+        runIdempotentSend(store, { sessionId: 's1', key: 'k-stale', route: 'send-text', body: {} }, () =>
+          service.postTextStatus('s1', 'hello', { recipients: [] }),
+        ),
+      ).rejects.toBeInstanceOf(ConflictException);
+
+      expect(engine.postTextStatus).not.toHaveBeenCalled();
+      expect(mocks.release).toHaveBeenCalledWith('claim-1');
+      expect(mocks.markFailed).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['wwebjs reload 409', PAGE_RELOADED_DURING_STATUS_POST],
+      ['baileys connection lost 409', CONNECTION_LOST_DURING_STATUS_POST],
+    ])('keeps the key failed when the engine throws %s after hand-over', async (_label, message) => {
+      const { mocks, store } = makeStore();
+      engine.postTextStatus.mockRejectedValueOnce(new EngineNotReadyError(message));
+
+      await expect(
+        runIdempotentSend(store, { sessionId: 's1', key: 'k-409', route: 'send-text', body: {} }, () =>
+          service.postTextStatus('s1', 'hello', { recipients: [] }),
+        ),
+      ).rejects.toBeInstanceOf(EngineNotReadyError);
+
+      expect(mocks.markFailed).toHaveBeenCalledWith('claim-1');
+      expect(mocks.release).not.toHaveBeenCalled();
+    });
+
+    it('frees the key on SSRF-blocked 400 and EngineNotSupportedError 501', async () => {
+      const ssrf = makeStore();
+      engine.postImageStatus.mockRejectedValueOnce(new SsrfBlockedError('Blocked internal address: 169.254.169.254'));
+      await expect(
+        runIdempotentSend(ssrf.store, { sessionId: 's1', key: 'k-ssrf', route: 'send-image', body: {} }, () =>
+          service.postImageStatus('s1', { url: 'http://169.254.169.254/latest' }, { recipients: [] }),
+        ),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(ssrf.mocks.release).toHaveBeenCalledWith('claim-1');
+      expect(ssrf.mocks.markFailed).not.toHaveBeenCalled();
+
+      const unsupported = makeStore();
+      engine.postVoiceStatus.mockRejectedValueOnce(new EngineNotSupportedError('postVoiceStatus'));
+      await expect(
+        runIdempotentSend(unsupported.store, { sessionId: 's1', key: 'k-501', route: 'send-voice', body: {} }, () =>
+          service.postVoiceStatus('s1', { base64: 'QUJD' }, { recipients: [] }),
+        ),
+      ).rejects.toBeInstanceOf(EngineNotSupportedError);
+      expect(unsupported.mocks.release).toHaveBeenCalledWith('claim-1');
+      expect(unsupported.mocks.markFailed).not.toHaveBeenCalled();
+    });
+
+    it('frees the key on EngineNotSentError and EngineThrottledError', async () => {
+      for (const err of [new EngineNotSentError('socket closed before write'), new EngineThrottledError('429')]) {
+        const { mocks, store } = makeStore();
+        engine.postTextStatus.mockRejectedValueOnce(err);
+        await expect(
+          runIdempotentSend(store, { sessionId: 's1', key: 'k-free', route: 'send-text', body: {} }, () =>
+            service.postTextStatus('s1', 'hello', { recipients: [] }),
+          ),
+        ).rejects.toBe(err);
+        expect(mocks.release).toHaveBeenCalledWith('claim-1');
+        expect(mocks.markFailed).not.toHaveBeenCalled();
+      }
     });
   });
 });

@@ -3,7 +3,8 @@
     "connectionLost": {
       "title": "Server Connection Lost",
       "message": "The backend server is unreachable. Please check if the server is running."
-    }
+    },
+    "requestTimeout": "The gateway did not answer in time. A change may still have been applied: check before trying again."
   },
   "common": {
     "appName": "OpenWA",
@@ -49,15 +50,14 @@
     "refresh": "Refresh",
     "errorGeneric": "An error occurred",
     "unknownError": "Unknown error",
-    "retry": "Retry"
+    "retry": "Retry",
+    "copyFailed": "Could not copy to clipboard",
+    "noDashboardAccess": "This API key is blocked from every dashboard page."
   },
   "theme": {
     "light": "Light",
     "dark": "Dark",
     "system": "System",
-    "label": "Theme: {{value}}",
-    "appearance": "Appearance",
-    "mode": "Mode",
     "toggleTo": "Switch to {{value}}"
   },
   "nav": {
@@ -77,6 +77,7 @@
     "edited": "Edited",
     "media": {
       "location": "Location",
+      "contact": "Contact",
       "call": "Call",
       "callMissed": "Missed call",
       "callVideo": "Video call",
@@ -84,7 +85,6 @@
       "omitted": "Media",
       "image": "Image"
     },
-    "subtitle": "Send and reply to WhatsApp messages in real time",
     "noSessionsTitle": "No connected sessions",
     "noSessionsDesc": "Please connect a WhatsApp session from the <1>Sessions</1> menu first to use the chat feature.",
     "sessionLabel": "WhatsApp session",
@@ -93,6 +93,7 @@
     "loadingChats": "Loading chats...",
     "empty": "No chats",
     "noMessageYet": "No messages yet",
+    "draftLabel": "Draft:",
     "unreadBadge": "{{count}} unread message",
     "unreadBadge_other": "{{count}} unread messages",
     "markedUnread": "Marked as unread",
@@ -100,6 +101,8 @@
     "loadingOlderMessages": "Loading older messages...",
     "loadOlderMessagesError": "Couldn't load older messages. Scroll up to retry.",
     "loadOlderMessagesRetryHint": "Scroll up to retry.",
+    "refreshMessagesError": "Couldn't refresh the messages. Tap to retry.",
+    "refreshMessagesRetryHint": "Tap to retry.",
     "noMessagesInChat": "No messages yet. Send the first message to get started!",
     "downloadDocument": "Download document",
     "actions": {
@@ -162,6 +165,7 @@
       "itemCount_other": "{{count}} updates",
       "empty": "No contacts have an active status.",
       "loadError": "Failed to load statuses.",
+      "readBlocked": "This key cannot read statuses. It can still post one.",
       "mediaUnavailable": "Media unavailable",
       "compose": "Post a status",
       "composeText": "Text",
@@ -187,7 +191,13 @@
       "post": "Post",
       "posted": "Status posted",
       "postFailed": "Could not post the status",
-      "imageFile": "Status image"
+      "postUncertain": "The status may have been posted. Check your status before posting again.",
+      "imageFile": "Status image",
+      "manualRecipientPlaceholder": "Phone number or JID (e.g. +628123456789)",
+      "manualRecipientsEmpty": "Add at least one phone number or JID.",
+      "invalidRecipient": "Enter a valid phone number with country code or WhatsApp ID (@c.us, @s.whatsapp.net, or @lid).",
+      "addRecipient": "Add",
+      "removeRecipient": "Remove {{recipient}}"
     },
     "channels": {
       "notSupported": "Channels are not supported on the Baileys engine.",
@@ -206,7 +216,9 @@
       "clickButton": "Failed to click button",
       "fileTooLarge": "File is too large (max 18 MB)",
       "searchHitSessionNotReady": "The session of this message is not connected",
-      "searchHitChatNotListed": "The chat of this message could not be found in the list"
+      "searchHitChatNotListed": "The chat of this message could not be found in the list",
+      "sendUncertainTitle": "Message outcome uncertain",
+      "sendUncertain": "Outcome uncertain. Check the chat before resending."
     },
     "loadMessagesError": "Couldn't load messages. Check the server logs.",
     "messageStatus": {
@@ -219,6 +231,13 @@
     "today": "Today",
     "switchSession": "Switch session",
     "searchMessages": "Search messages",
+    "alerts": {
+      "toggle": "New message alerts for this session",
+      "blocked": "Notifications are blocked for this site, so only the sound plays. Allow them in the browser's site settings to see who wrote.",
+      "unsupported": "This browser cannot show notifications, so only the sound plays.",
+      "insecure": "Browser notifications need the dashboard over HTTPS or on localhost, so only the sound plays."
+    },
+    "tooManySubscriptions": "Some live updates and alerts are missing: this connection follows too many sessions. Turn off alerts for other sessions, or reduce the number of sessions.",
     "clearSearch": "Clear search",
     "filters": {
       "label": "Filter chats",
@@ -233,7 +252,6 @@
     "moreActions": "More actions",
     "copyChatId": "Copy chat ID",
     "chatIdCopied": "Chat ID copied",
-    "copyFailed": "Could not copy to clipboard",
     "closeChat": "Close chat",
     "phone": "Phone number",
     "chatId": "Chat ID",
@@ -259,6 +277,7 @@
       "create": "Create group",
       "created": "Group \"{{name}}\" created",
       "createFailed": "Could not create the group",
+      "createUncertain": "The group may have been created. Check your chats before trying again.",
       "removeParticipant": "Remove {{name}}"
     },
     "sessionPicker": {
@@ -281,6 +300,7 @@
       "name": "Group name",
       "picture": "Group picture",
       "pictureHint": "Click this field to choose a new group picture.",
+      "pictureUnsupported": "Only JPEG, PNG, and WebP images are supported.",
       "readOnlyHint": "Only group admins can change this group.",
       "description": "Description",
       "descriptionPlaceholder": "Group description (optional)",
@@ -353,6 +373,26 @@
         "always": "Always"
       },
       "saveContactUnavailable": "Needs a known phone number: this chat has only a privacy id (@lid)."
+    },
+    "slash": {
+      "title": "Canned replies",
+      "hint": "Enter inserts the highlighted template. Send it when it is ready.",
+      "placeholder": "Message or /template…",
+      "empty": "No template matches",
+      "needsVars": "Fill in the template's placeholders before sending.",
+      "loading": "Loading templates… Enter waits for them.",
+      "loadError": "Templates could not be loaded",
+      "close": "Close the template list",
+      "more": "More templates match. Keep typing to narrow the list."
+    },
+    "roomSearch": {
+      "title": "Search messages",
+      "placeholder": "Search",
+      "date": "Jump to date",
+      "clearDate": "Clear date",
+      "noDateHits": "No loaded messages on that day",
+      "notLoaded": "Older than the messages loaded in this chat. Scroll up in the chat to load older messages.",
+      "open": "Search in chat"
     }
   },
   "errorBoundary": {
@@ -368,10 +408,12 @@
     "connecting": "Connecting...",
     "invalidKey": "Invalid API key",
     "connectionError": "Unable to connect to server. Please try again.",
+    "sessionNotKept": "The key was accepted, but this browser did not keep the session cookie. The dashboard and the API must be on the same site, or served from the same origin.",
     "help": "Need help?",
     "viewDocs": "View Documentation",
     "footer": "Made with ❤️ by Yudhi Armyndharis and the OpenWA Community",
-    "version": "v{{version}} · {{date}}"
+    "version": "v{{version}} · {{date}}",
+    "logoutIncomplete": "Sign-out did not reach the gateway. Your browser session cookie may still be active until you sign in again or clear site cookies."
   },
   "dashboard": {
     "title": "Dashboard",
@@ -418,9 +460,7 @@
   },
   "sessionStatus": {
     "created": "New",
-    "idle": "Idle",
     "initializing": "Starting...",
-    "connecting": "Connecting...",
     "qr_ready": "Scan QR",
     "ready": "Connected",
     "disconnected": "Disconnected",
@@ -442,7 +482,8 @@
     },
     "empty": {
       "title": "No sessions found",
-      "description": "Create a new session to get started"
+      "description": "Create a new session to get started",
+      "filtered": "No session matches the search or status filter."
     },
     "create": {
       "title": "Create New Session",
@@ -473,6 +514,12 @@
       "teardownPending": "A credential teardown for this session is still settling. Wait a moment and try again.",
       "errorTitle": "Start Failed"
     },
+    "relink": {
+      "title": "Relink Session on This Node",
+      "message": "This node has no usable stored credentials for session <strong>\"{{name}}\"</strong>. They may be on another node.",
+      "warning": "Relinking starts a fresh pairing on this node with a new QR code or pairing code. Credentials stored on another node are not removed there, and the device linked from there stays on the phone until you remove it under Linked devices.",
+      "confirm": "Relink Session"
+    },
     "qr": {
       "title": "Scan QR Code",
       "step1": "<strong>1.</strong> Open WhatsApp on your phone",
@@ -483,7 +530,8 @@
       "preparing": "Preparing QR code...",
       "showQr": "Show QR",
       "loading": "Loading...",
-      "scanToConnect": "Scan QR code to connect"
+      "scanToConnect": "Scan QR code to connect",
+      "refused": "QR Code Unavailable"
     },
     "details": {
       "title": "Session Details",
@@ -587,6 +635,8 @@
       "reachout_timelock": "New chats blocked",
       "tos_block": "Blocked by WhatsApp",
       "proxy_block": "Connection blocked",
+      "passkey_required": "Passkey required",
+      "passkey_required_note": "WhatsApp asked for a passkey to finish linking this device. OpenWA cannot answer that request, so trying again with a new code will not complete the link.",
       "until": "until {{date}}"
     }
   },
@@ -608,7 +658,7 @@
     "filters": {
       "title": "Filters (optional)",
       "hint": "Only fire when all conditions match. Applies to message events.",
-      "incomplete": "Give every filter condition a value, and use at most 20 conditions, 100 values per condition and 1000 characters of text.",
+      "incomplete": "Give every filter condition a value, and use at most 20 conditions, 100 values per condition, 128 characters per ID and 1000 characters of text.",
       "badge": "{{count}} filter",
       "badge_other": "{{count}} filters",
       "addCondition": "Add condition",
@@ -687,16 +737,17 @@
       "session.reconnect_loop": "When a session keeps failing to reconnect",
       "session.restriction": "When WhatsApp restricts the account or lifts a restriction",
       "presence.update": "When a subscribed chat comes online, types or goes offline",
-      "event.response": "When a guest answers a WhatsApp event invitation (going, not going, maybe)",
-      "poll.vote": "When a voter selects or clears options on a poll (whatsapp-web.js)",
+      "event.response": "When a guest answers a WhatsApp event invitation (going, not going, maybe) (Baileys only)",
+      "poll.vote": "When a voter selects or clears options on a poll",
+      "chat.update": "When a chat is muted, unmuted, archived or unarchived",
       "group.join": "When participants join or are added to a group",
       "group.leave": "When participants leave or are removed from a group",
       "group.update": "When a group's name, description or settings change",
       "group.join_request": "When someone asks to join a group this session administers",
       "call.received": "When an incoming call starts ringing",
-      "call.accepted": "When a call is answered",
-      "call.rejected": "When a call is declined",
-      "call.missed": "When a call goes unanswered",
+      "call.accepted": "When a call is answered (Baileys only)",
+      "call.rejected": "When a call is declined (Baileys only)",
+      "call.missed": "When a call goes unanswered (Baileys only)",
       "status.received": "When a contact posts a status",
       "all": "All events except message.receipt, which must be named explicitly"
     },
@@ -779,6 +830,16 @@
     "sessionSelect": "Session"
   },
   "apiKeys": {
+    "capabilities": {
+      "accessLabel": "Permission access",
+      "label": "Blocked capabilities",
+      "hint": "Empty = nothing blocked",
+      "blockAll": "Block all",
+      "clearAll": "Clear all",
+      "inherited": "Restrictions inherited from your current API key cannot be removed.",
+      "selfLocked": "The API key in use cannot change its own restrictions.",
+      "unknownStored": "This key is blocked from everything: its stored list holds names this release does not know ({{names}}). Saving a change to this list replaces it with the capabilities shown here; other edits keep it as stored."
+    },
     "title": "API Keys",
     "subtitle": "Manage API keys for authentication and access control",
     "createBtn": "Create API Key",
@@ -824,8 +885,9 @@
     "confirm": {
       "deleteTitle": "Delete API Key",
       "revokeTitle": "Revoke API Key",
-      "deleteMessage": "Are you sure you want to permanently delete <strong>{{name}}</strong>? This action cannot be undone.",
-      "revokeMessage": "Are you sure you want to revoke <strong>{{name}}</strong>? It will no longer work.",
+      "deleteMessage": "Are you sure you want to permanently delete <name/>? This action cannot be undone.",
+      "revokeMessage": "Are you sure you want to revoke <name/>? It will no longer work.",
+      "signedIn": "This dashboard is signed in with this key. Revoking or deleting it signs you out.",
       "delete": "Delete",
       "revoke": "Revoke"
     },
@@ -842,13 +904,16 @@
       "restricted": "{{count}} selected",
       "save": "Save",
       "choose": "Choose sessions",
-      "leaveAll": "Leave for all sessions"
+      "leaveAll": "Leave for all sessions",
+      "tooMany": "Too many sessions ({{count}}): a key may list at most {{max}}.",
+      "invalid": "Not a session ID a key can hold: {{value}}. Untick it."
     },
     "edit": {
       "title": "Edit key access",
       "signedIn": "This dashboard is signed in with this key. Changing its role, IP addresses, chats or expiry can sign you out."
     },
     "restrictions": {
+      "capabilities": "{{count}} blocked",
       "none": "None",
       "ips": "IPs: {{count}}",
       "chats": "Chats: {{count}}",
@@ -858,7 +923,12 @@
     "ips": {
       "label": "Allowed IP addresses (optional)",
       "hint": "One IP address or CIDR range per line. Leave empty to accept any address.",
-      "invalid": "Not an IPv4 address or CIDR range: {{value}}"
+      "invalid": "Not an IPv4 address or CIDR range: {{value}}",
+      "ownCreateHint": "One IP address or CIDR range per line, within the list of your current API key. Leave empty to use that list.",
+      "ownCreateNamedHint": "One IP address or CIDR range per line, within the list of your current API key. That list is longer than a new key can take, so this field cannot be left empty.",
+      "ownEditHint": "One IP address or CIDR range per line, within the list of your current API key. This key's list cannot be left empty.",
+      "outsideOwn": "Not within the list of your current API key: {{value}}",
+      "tooMany": "Too many IP addresses and ranges ({{count}}): a key may list at most {{max}}."
     },
     "chats": {
       "label": "Chat access (optional)",
@@ -871,7 +941,10 @@
       "label": "Expires at (optional)",
       "hint": "In this browser's time zone. Leave empty for a key that never expires.",
       "clear": "Remove expiry",
-      "invalid": "Enter a complete date and time no later than the year 9999, or clear the field for a key that never expires."
+      "invalid": "Enter a complete date and time no later than the year 9999, or clear the field for a key that never expires.",
+      "ownCreateHint": "In this browser's time zone, no later than the expiry of your current API key. Leave empty to use that expiry.",
+      "ownEditHint": "In this browser's time zone, no later than the expiry of your current API key. This key's expiry cannot be removed.",
+      "ownInvalid": "Enter a complete date and time no later than the expiry of your current API key."
     }
   },
   "logs": {
@@ -1023,8 +1096,11 @@
       },
       "progress": "Sent {{sent}} of {{total}} · {{failed}} failed · {{pending}} pending",
       "cancel": "Cancel Batch",
-      "cancelling": "Cancelling..."
-    }
+      "cancelling": "Cancelling...",
+      "progressUnavailable": "Live progress polling requires the messages:read permission."
+    },
+    "uncertainLabel": "Outcome Uncertain",
+    "sendUncertain": "Outcome uncertain. Check the chat before resending."
   },
   "numberChecker": {
     "subtitle": "Verify if phone numbers have active WhatsApp accounts silently without sending messages",
@@ -1126,6 +1202,7 @@
       "reason409": "The session is not connected",
       "reason429": "The gateway rate limit was reached",
       "reason503": "WhatsApp did not answer a lookup",
+      "reasonReloading": "WhatsApp Web is reloading its page",
       "reasonOther": "The gateway refused a lookup",
       "partial": "{{reason}} (HTTP {{status}}). Stopped at number {{attempted}} of {{total}}; {{count}} number was not sent. Try again later.",
       "partial_other": "{{reason}} (HTTP {{status}}). Stopped at number {{attempted}} of {{total}}; {{count}} numbers were not sent. Try again later.",
@@ -1238,17 +1315,22 @@
       "storageWarning": "Existing media files are not moved to the new storage backend automatically; they'll remain in the old location.",
       "downloadBackup": "Download backup first",
       "backupTitle": "Data backup & restore",
-      "backupHint": "Export all data as JSON before switching databases, then import it after the switch. Webhook signing secrets, custom webhook headers and proxy credentials are not included; re-enter them after restoring. Integration instance secrets and settings are included in plaintext, so store the file securely and delete it after restoring.",
+      "backupHint": "Export all data as JSON before switching databases, then import it after the switch. Webhook signing secrets, custom webhook headers and proxy credentials are not included; re-enter them after restoring. Integration instance secrets are omitted by default and only included when you opt in below.",
+      "includePluginSecrets": "Include plugin instance secrets",
+      "includePluginSecretsHint": "Includes integration ingress secrets and secret plugin config fields in plaintext. Store the file securely and delete it after restoring.",
       "export": "Export data",
       "import": "Import data",
       "exportFailed": "Couldn't export data",
       "exportPartialTitle": "Backup is missing some media",
       "exportPartial": "{{count}} attachment payload(s) exceeded the export media budget and were saved as placeholders. The messages restore; their media does not.",
+      "exportIncomplete": "The download ended before the backup was complete, so nothing was saved. Try again.",
       "importFailed": "Couldn't import data",
       "importOk": "Data imported",
       "importConfirm": "Importing will REPLACE all current data with the backup ({{rows}} rows). This cannot be undone. Continue?",
       "invalidFile": "That file isn't a valid OpenWA data backup.",
-      "importTooLarge": "Backup is too large for the request limit. Increase BODY_SIZE_LIMIT on the server and try again."
+      "importTooLarge": "Backup is too large for the request limit. Increase BODY_SIZE_LIMIT on the server and try again.",
+      "importStopped": "The server stopped during the import and rolled it back, so your data is unchanged. Import the same file again once the server is back.",
+      "importUnknown": "Import outcome unknown"
     },
     "restart": {
       "idleTitle": "Configuration saved",
