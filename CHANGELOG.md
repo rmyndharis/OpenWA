@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - whatsapp-web.js: clear the in-page `window.__openwaInboundResolveSteps` counter on abort or timeout so stalled fallback resolves do not block subsequent inbound media downloads until page reload.
 - Database: `migrate:main-to-postgres` now compares `api_keys` (including `id`/`keyHash` conflicts and target-only revoked or deleted keys), `plugin_kv`, and removed `plugin_registry` config keys on re-runs, skips unparseable `expiresAt` values instead of writing `NULL`, and exits 2 on any drift.
 - Dashboard: classify plain `500` responses and truncated `2xx` bodies on keyed sends as uncertain outcomes across all five send surfaces (while keeping `501` definite), and preserve composer attachments when editing a caption after definite refusals such as `413` or `400`.
+- Dashboard: reword the Arabic locale with a consistent technical glossary and fix stale and RTL-directional strings. Thanks @7odaifa-ab.
 
 ### Documentation
 
