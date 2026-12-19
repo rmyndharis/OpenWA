@@ -143,8 +143,8 @@ describe('main bootstrap pre-Nest warnings', () => {
     const warnings: string[] = [];
     jest.spyOn(LoggerService.prototype, 'log').mockImplementation(() => undefined);
     jest.spyOn(LoggerService.prototype, 'error').mockImplementation(() => undefined);
-    jest.spyOn(LoggerService.prototype, 'warn').mockImplementation((msg: string) => {
-      warnings.push(msg);
+    jest.spyOn(LoggerService.prototype, 'warn').mockImplementation((msg: unknown) => {
+      warnings.push(String(msg));
     });
     jest.spyOn(NestFactory, 'create').mockRejectedValue(new Error('stop-after-preboot'));
 
