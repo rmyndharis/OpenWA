@@ -207,6 +207,7 @@ async function readWaveform(data: Buffer): Promise<{ waveform?: Uint8Array; samp
  * bars. Never rejects.
  */
 export async function describeAudio(data: Buffer, ptt: boolean): Promise<AudioDescription> {
+  ensureLimitersRegistered();
   if (probesSealed) {
     return {
       seconds: 0,
@@ -241,6 +242,7 @@ export async function describeAudio(data: Buffer, ptt: boolean): Promise<AudioDe
  * runFfmpeg instead, under a limiter of its own. Never rejects.
  */
 export async function describeVideo(data: Buffer): Promise<{ jpegThumbnail: string }> {
+  ensureLimitersRegistered();
   if (probesSealed) {
     return { jpegThumbnail: null as unknown as string };
   }

@@ -218,6 +218,9 @@ const inVideoStickerGate = new AsyncLocalStorage<ConcurrencyLimiter>();
 /** Register a module-scoped limiter so shutdown closes parked work before running ffmpeg children are killed. */
 export function registerFfmpegLimiter(limiter: { close(): void; reset?: () => void }): () => void {
   activeLimiters.add(limiter);
+  if (limitersSealed) {
+    limiter.close();
+  }
   return () => {
     activeLimiters.delete(limiter);
   };
@@ -331,6 +334,10 @@ export async function runFfmpeg(
   encodeArgs: string[],
   options: FfmpegRunOptions,
 ): Promise<Buffer> {
+  if (limitersSealed) {
+    throw new FfmpegConversionError('Media conversion aborted during shutdown');
+  }
+  options.signal?.throwIfAborted();
   const dir = await mkdtemp(join(tmpdir(), CONVERSION_DIR_PREFIX));
   const inputPath = join(dir, `in.${inputExtension}`);
   const outputPath = join(dir, `out.${outputExtension}`);
@@ -401,8 +408,8 @@ export async function removeStaleConversionDirs(
   return removed;
 }
 
-/** Active ffmpeg child processes still in flight, so they can be killed when the gateway exits. */
-const runningChildren = new Set<ChildProcess>();
+/** Active ffmpeg child processes still in flight, so they can be killed and settled when the gateway exits. */
+const runningChildren = new Set<{ child: ChildProcess; cancel: (error: Error) => void }>();
 
 /**
  * Close tracked conversion/probe limiters and SIGKILL every ffmpeg process group still running. Each
@@ -413,17 +420,9 @@ const runningChildren = new Set<ChildProcess>();
  */
 export function killRunningConversions(): void {
   closeFfmpegLimiters();
-  for (const child of runningChildren) {
-    try {
-      if (child.pid !== undefined) process.kill(-child.pid, 'SIGKILL');
-      else child.kill('SIGKILL');
-    } catch {
-      try {
-        child.kill('SIGKILL');
-      } catch {
-        // Already gone.
-      }
-    }
+  const shutdownError = new FfmpegConversionError('Media conversion aborted during shutdown');
+  for (const entry of [...runningChildren]) {
+    entry.cancel(shutdownError);
   }
   runningChildren.clear();
 }
@@ -462,57 +461,103 @@ function execute(args: string[], options: FfmpegRunOptions): Promise<void> {
     // filename with a space or a quote is data rather than syntax.
     // `detached` puts the child at the head of its own process group, so the timeout can kill
     // everything under it (see below).
-    options.signal?.throwIfAborted();
+    if (limitersSealed) {
+      reject(new FfmpegConversionError('Media conversion aborted during shutdown'));
+      return;
+    }
+    const toRejectionError = (err: unknown): Error =>
+      err instanceof Error || (typeof err === 'object' && err !== null && 'name' in err && 'message' in err)
+        ? (err as Error)
+        : new Error(String(err));
+    try {
+      options.signal?.throwIfAborted();
+    } catch (error) {
+      reject(toRejectionError(error));
+      return;
+    }
     const child = spawn(options.ffmpegPath, args, {
       stdio: ['ignore', 'ignore', 'pipe'],
       detached: true,
       env: ffmpegEnv(),
     });
-    runningChildren.add(child);
 
     let stderr = '';
-    let timedOut = false;
+    let settled = false;
     // Bounded: a failing codec can produce error output indefinitely, and only the tail is useful.
     child.stderr.on('data', (chunk: Buffer) => {
       stderr = (stderr + chunk.toString()).slice(-4096);
     });
 
-    const timer = setTimeout(() => {
-      timedOut = true;
-      // SIGKILL rather than SIGTERM: the case being defended against is a codec stuck in a loop,
-      // which is exactly the case that would ignore a polite signal. The whole group, because a
-      // wrapper script that runs ffmpeg without `exec` leaves the real worker as a grandchild, and
-      // killing only the wrapper would free the concurrency slot while that worker keeps running.
+    const killGroup = (): void => {
       try {
         // A negative pid addresses the process group; no pid means the spawn failed and nothing runs.
         if (child.pid !== undefined) process.kill(-child.pid, 'SIGKILL');
+        else child.kill('SIGKILL');
       } catch {
         // The group is already gone, or the platform has no process groups: fall back to the child.
-        child.kill('SIGKILL');
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // Already gone.
+        }
       }
+    };
+
+    const cleanup = (): void => {
+      clearTimeout(timer);
+      runningChildren.delete(tracked);
+      if (onAbort) {
+        options.signal?.removeEventListener('abort', onAbort);
+      }
+    };
+
+    const terminate = (error: Error): void => {
+      if (settled) return;
+      settled = true;
+      killGroup();
       // Let go of our end of the stderr pipe too. A descendant of the killed process (ffmpeg under a
       // wrapper script) can still hold the inherited stderr, and the open pipe would keep this
       // process alive until that descendant exits.
       child.stderr.destroy();
-      runningChildren.delete(child);
+      cleanup();
       // Reject as soon as the signal is sent rather than waiting for `close`. `close` fires when the
       // stdio pipes close, not when the process dies, so anything still holding the inherited stderr
-      // keeps it pending — which would leave the timeout bounding nothing at all.
-      reject(new FfmpegConversionError(`Conversion timed out after ${options.timeoutMs}ms`));
+      // keeps it pending, which would leave timeouts and shutdown kills bounding nothing at all.
+      reject(error);
+    };
+
+    const tracked = { child, cancel: terminate };
+    runningChildren.add(tracked);
+
+    const onAbort = options.signal
+      ? (): void => {
+          const reason: unknown = options.signal?.reason;
+          terminate(reason instanceof Error ? reason : new FfmpegConversionError('Media conversion aborted'));
+        }
+      : undefined;
+    if (onAbort) {
+      options.signal!.addEventListener('abort', onAbort, { once: true });
+    }
+
+    const timer = setTimeout(() => {
+      // SIGKILL rather than SIGTERM: the case being defended against is a codec stuck in a loop,
+      // which is exactly the case that would ignore a polite signal.
+      terminate(new FfmpegConversionError(`Conversion timed out after ${options.timeoutMs}ms`));
     }, options.timeoutMs);
+    timer.unref?.();
 
     child.on('error', err => {
-      clearTimeout(timer);
-      runningChildren.delete(child);
-      // Spawn itself failed — almost always a missing binary, which is worth saying plainly.
+      if (settled) return;
+      settled = true;
+      cleanup();
+      // Spawn itself failed: almost always a missing binary, which is worth saying plainly.
       reject(new FfmpegSpawnError(`Could not run ffmpeg: ${err instanceof Error ? err.message : String(err)}`));
     });
 
     child.on('close', code => {
-      clearTimeout(timer);
-      runningChildren.delete(child);
-      // Already rejected by the timer; a late close has nothing left to report.
-      if (timedOut) return;
+      if (settled) return;
+      settled = true;
+      cleanup();
       if (code !== 0) {
         reject(new FfmpegConversionError(`ffmpeg exited with code ${code}`, stderr.trim()));
         return;

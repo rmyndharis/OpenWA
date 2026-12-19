@@ -433,7 +433,22 @@ cleanup_on_exit() {
   fi
 }
 
-STAGE="$(mktemp -d)"
+# Stage outside /tmp when TMPDIR is unset so large restores do not fill a small tmpfs or emptyDir
+# (mirrors backup.sh). Prefer OPENWA_RESTORE_SNAPSHOT_DIR, then the archive's directory if writable,
+# falling back to /tmp only when neither is writable (for example a read-only backup mount).
+if [ -n "${TMPDIR:-}" ]; then
+  RESTORE_STAGE_ROOT="$TMPDIR"
+elif [ -n "${OPENWA_RESTORE_SNAPSHOT_DIR:-}" ] && [ -d "$OPENWA_RESTORE_SNAPSHOT_DIR" ] && [ -w "$OPENWA_RESTORE_SNAPSHOT_DIR" ]; then
+  RESTORE_STAGE_ROOT="$OPENWA_RESTORE_SNAPSHOT_DIR"
+else
+  ARCHIVE_DIR="$(dirname "$ARCHIVE")"
+  if [ -d "$ARCHIVE_DIR" ] && [ -w "$ARCHIVE_DIR" ]; then
+    RESTORE_STAGE_ROOT="$ARCHIVE_DIR"
+  else
+    RESTORE_STAGE_ROOT="/tmp"
+  fi
+fi
+STAGE="$(mktemp -d "${RESTORE_STAGE_ROOT%/}/openwa-restore-stage.XXXXXX")"
 trap 'cleanup_on_exit' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT

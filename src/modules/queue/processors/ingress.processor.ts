@@ -13,10 +13,13 @@ import { HookManager } from '../../../core/hooks';
 import { createLogger } from '../../../common/services/logger.service';
 import { ShutdownService } from '../../../common/services/shutdown.service';
 import { KeyedAsyncLock, orderingKeyFor } from '../../integration/ordering-lock';
-import { requeuedJobIds, resolveIngressJobOptions } from '../../integration/ingress-enqueue.service';
+import {
+  requeuedJobIds,
+  resolveIngressJobOptions,
+  saveOrRefreshOpenDeadLetter,
+} from '../../integration/ingress-enqueue.service';
 import { REDRIVE_CLAIM_EXPIRY_MS } from '../../integration/integration.constants';
 import { DateTransformer } from '../../../common/transformers/date.transformer';
-import { isUniqueViolation } from '../../../common/utils/db-errors';
 
 // BullMQ's failedReason for a job that stalled more than maxStalledCount (see WebhookProcessor).
 const STALL_EXHAUSTION_MESSAGE = 'job stalled more than allowable limit';
@@ -204,6 +207,19 @@ export class IngressProcessor extends WorkerHost {
         },
         { dispatchState: 'dispatched', lastDispatchAt: new Date(), payload: null },
       );
+      if (typeof this.failures.update === 'function') {
+        await this.failures.update(
+          {
+            direction: 'inbound',
+            pluginId: d.pluginId,
+            instanceId: d.instanceId,
+            deliveryId: d.deliveryId,
+            redriven: false,
+            claimedAt: this.unclaimedDeadLetter(),
+          },
+          { redriven: true, claimedAt: null },
+        );
+      }
     } catch (err) {
       this.logger.error(
         'Could not record a settled ingress delivery',
@@ -392,33 +408,23 @@ export class IngressProcessor extends WorkerHost {
       return;
     }
     // No implicit transaction: on SQLite's shared connection its rollback would undo other callers' writes.
-    try {
-      await this.failures.save(
-        {
-          direction: 'inbound',
-          pluginId: d.pluginId,
-          instanceId: d.instanceId,
-          sessionId: d.sessionId ?? null,
-          deliveryId: d.deliveryId,
-          attempts,
-          lastError: errorMessage,
-          // Persist the FULL ingress payload (route + headers/rawBody) so P1 redrive is
-          // self-contained and never has to re-read ingress_events.
-          payload: {
-            route: d.route,
-            method: d.method,
-            providerConversationId: d.providerConversationId,
-            ingress: d.payload,
-          },
-          redriven: false,
-        },
-        { transaction: false },
-      );
-    } catch (err) {
-      // Another path (reconciler or live inline fallback) already persisted an open unclaimed DLQ row
-      // for this delivery; treat as dead-lettered rather than triggering a spurious requeue loop.
-      if (isUniqueViolation(err)) return;
-      throw err;
-    }
+    await saveOrRefreshOpenDeadLetter(this.failures, {
+      direction: 'inbound',
+      pluginId: d.pluginId,
+      instanceId: d.instanceId,
+      sessionId: d.sessionId ?? null,
+      deliveryId: d.deliveryId,
+      attempts,
+      lastError: errorMessage,
+      // Persist the FULL ingress payload (route + headers/rawBody) so P1 redrive is
+      // self-contained and never has to re-read ingress_events.
+      payload: {
+        route: d.route,
+        method: d.method,
+        providerConversationId: d.providerConversationId,
+        ingress: d.payload,
+      },
+      redriven: false,
+    });
   }
 }

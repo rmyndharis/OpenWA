@@ -165,7 +165,7 @@ export class IntegrationRetentionService implements OnModuleInit, OnModuleDestro
       stopped: () => this.stopped,
     }).catch(logFailure('dedup prune'));
     await this.reconciler.deadLetterAgedPending(eventsCutoff).catch(logFailure('undispatched event hand-off'));
-    if (!this.stopped && this.conversationMapping) {
+    if (!this.stopped && failuresDays !== null && this.conversationMapping) {
       await this.conversationMapping
         .cleanupDeletedTargets({ olderThan: failuresCutoff })
         .catch(logFailure('conversation-mapping cleanup'));

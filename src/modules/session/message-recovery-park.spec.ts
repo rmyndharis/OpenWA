@@ -33,6 +33,7 @@ describe('MessageRecoveryPark', () => {
     sessionRepository?: Repository<Session>;
     runtime?: RecoveryParkRuntime;
     hookManager?: HookManager;
+    logger?: LoggerService;
   }) => {
     const recovery = new RecoveryQueue(recoveryQueueOptions(false, 60_000));
     const park = new MessageRecoveryPark(
@@ -42,7 +43,7 @@ describe('MessageRecoveryPark', () => {
       { holdMessage: jest.fn() } as unknown as WebhookService,
       opts.hookManager ??
         ({ execute: jest.fn().mockResolvedValue({ continue: true, data: {} }) } as unknown as HookManager),
-      makeLogger(),
+      opts.logger ?? makeLogger(),
       {} as StatusInboundProjector,
       undefined,
       undefined,
@@ -247,6 +248,46 @@ describe('MessageRecoveryPark', () => {
       } finally {
         await ds.destroy();
       }
+    });
+
+    it('emits history_messages_lost when shutdown drain times out mid-retry instead of silently marking stored', async () => {
+      let releaseStore!: () => void;
+      const storeGate = new Promise<void>(resolve => (releaseStore = resolve));
+      let enteredStore!: () => void;
+      const storeStarted = new Promise<void>(resolve => (enteredStore = resolve));
+      const errorMock = jest.fn();
+      const logger = { ...makeLogger(), error: errorMock } as unknown as LoggerService;
+      const { park, recovery } = makePark({
+        messageRepository: {} as Repository<Message>,
+        logger,
+        runtime: makeRuntime({
+          storeHistory: async () => {
+            enteredStore();
+            await storeGate;
+            return [];
+          },
+        }),
+      });
+
+      park.keepHistory('sess-1', [sampleIncoming('h-lost-1')], new Error('db down'));
+      const flushing = park.retryParkedChanges();
+      await storeStarted;
+
+      // Drain with 0ms budget gives up the in-flight history batch (reason: 'shutdown').
+      await recovery.drain(0);
+      releaseStore();
+      await flushing;
+      await Promise.resolve();
+
+      expect(errorMock).toHaveBeenCalledWith(
+        expect.stringContaining('History messages'),
+        undefined,
+        expect.objectContaining({
+          sessionId: 'sess-1',
+          reason: 'shutdown',
+          action: 'history_messages_lost',
+        }),
+      );
     });
   });
 });

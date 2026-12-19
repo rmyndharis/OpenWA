@@ -11,7 +11,7 @@ import { clientFacingSsrfError } from '../../common/media/client-facing-ssrf-err
 import { isMediaUrl } from '../../common/media/media-url';
 import { createLogger } from '../../common/services/logger.service';
 import { EngineNotSupportedError } from '../../common/errors/engine-not-supported.error';
-import { provesNothingSent } from '../../common/errors/engine-not-sent.error';
+import { markNothingSent, provesNothingSent } from '../../common/errors/engine-not-sent.error';
 import { markEngineSendFailure } from '../../common/errors/engine-send-failure';
 import { handOverSend } from '../message/idempotency/run-idempotent-send';
 
@@ -79,9 +79,14 @@ export class StatusService {
   private async gate<T extends object>(sessionId: string, type: string, input: T): Promise<T> {
     // Pacing first, for the same reason as the chat path: a post the policy forbids is never offered
     // to plugins. A status post is published to the account's contacts, so it counts as outbound
-    // traffic even though it addresses no single chat.
-    await this.pacing.assertSendAllowed(sessionId);
-    return applySendingGate(this.hookManager, sessionId, type, input, 'StatusService');
+    // traffic even though it addresses no single chat. Any pre-handover failure (including transient
+    // DB errors during pacing) proves nothing reached WhatsApp, so idempotency keys are released.
+    try {
+      await this.pacing.assertSendAllowed(sessionId);
+      return await applySendingGate(this.hookManager, sessionId, type, input, 'StatusService');
+    } catch (error) {
+      throw markNothingSent(error);
+    }
   }
 
   /**

@@ -256,11 +256,28 @@ export class DockerService implements OnModuleInit {
     const allowLocalSocket = process.env.DOCKER_ALLOW_LOCAL_SOCKET === 'true';
 
     if (dockerHost) {
-      const match = /^tcp:\/\/([^:]+):(\d+)$/.exec(dockerHost);
-      if (match) {
-        const port = resolvePositiveIntEnv(match[2], 0, 65535);
-        if (!port) return null;
-        return { host: match[1], port, protocol: 'http' };
+      if (dockerHost.startsWith('tcp://')) {
+        if (/\s/.test(dockerHost) || dockerHost.endsWith('/')) return null;
+        try {
+          const parsed = new URL(`http://${dockerHost.slice('tcp://'.length)}`);
+          if (
+            parsed.protocol !== 'http:' ||
+            parsed.username !== '' ||
+            parsed.password !== '' ||
+            parsed.pathname !== '/' ||
+            parsed.search !== '' ||
+            parsed.hash !== '' ||
+            parsed.hostname === '' ||
+            parsed.port === ''
+          ) {
+            return null;
+          }
+          const port = resolvePositiveIntEnv(parsed.port, 0, 65535);
+          if (!port) return null;
+          return { host: parsed.hostname, port, protocol: 'http' };
+        } catch {
+          return null;
+        }
       }
       if (dockerHost.startsWith('unix://')) {
         if (!allowLocalSocket) return null;

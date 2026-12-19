@@ -1412,8 +1412,13 @@ export class MessageSendService {
       // No transaction of its own: the unique violation handled below is routine (the own-send echo wins the
       // race), and on SQLite's single shared connection its rollback would discard what other callers wrote
       // while it was open, after they were told it was stored.
+      let persistedToEmit: Message | null = null;
       const saved = await scope
         .write(() => this.messageRepository.save(message, { transaction: false }))
+        .then(row => {
+          persistedToEmit = row;
+          return row;
+        })
         .catch(async (err: unknown) => {
           const waMessageId = message.waMessageId;
           if (!waMessageId || !isUniqueViolation(err)) throw err;
@@ -1425,9 +1430,16 @@ export class MessageSendService {
               { transaction: false },
             ),
           );
-          return (await this.settleEchoTwin({ ...twin, echoOf: waMessageId })) ?? twin;
+          const surviving = await this.settleEchoTwin({ ...twin, echoOf: waMessageId });
+          if (surviving !== undefined) {
+            persistedToEmit = surviving;
+            return surviving ?? twin;
+          }
+          // Left unsettled (twin may still exist or another writer may have settled/deleted it): confirm before emitting.
+          persistedToEmit = await this.messageRepository.findOne({ where: { id: twin.id } }).catch(() => null);
+          return persistedToEmit ?? twin;
         });
-      this.emitPersisted(sessionId, saved);
+      if (persistedToEmit) this.emitPersisted(sessionId, persistedToEmit);
       return saved;
     } finally {
       if (!lifetime) scope.close();
@@ -1746,7 +1758,7 @@ export class MessageSendService {
           { id: twin.id, echoOf },
           { waMessageId: echoOf, echoOf: null },
         );
-        return claimed?.affected ? this.messageRepository.findOne({ where: { id: twin.id } }) : null;
+        return claimed?.affected ? this.messageRepository.findOne({ where: { id: twin.id } }) : undefined;
       }
       const metadata = twin.metadata;
       if (echo.type !== 'revoked' && metadata && !isUrlPointerMetadata(metadata)) {

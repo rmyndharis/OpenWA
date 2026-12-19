@@ -3,12 +3,14 @@ import { ConfigService } from '@nestjs/config';
 import { InjectQueue } from '@nestjs/bullmq';
 import { JobState, Queue } from 'bullmq';
 import { createHash } from 'crypto';
+import { IsNull, type Repository } from 'typeorm';
 import { PluginLoaderService } from '../../core/plugins/plugin-loader.service';
 import { IngressJobData } from '../queue/processors/ingress.processor';
 import { IntegrationDeliveryFailure } from './entities/integration-delivery-failure.entity';
 import { QUEUE_NAMES } from '../queue/queue-names';
 import { producerReady } from '../queue/redis-connection';
 import { createLogger } from '../../common/services/logger.service';
+import { isUniqueViolation } from '../../common/utils/db-errors';
 import { resolveNonNegativeIntEnv, resolvePositiveIntEnv } from '../../config/configuration';
 
 /**
@@ -102,6 +104,71 @@ export function buildIngressDeadLetterRow(data: IngressJobData, error?: string):
     },
     redriven: false,
   };
+}
+
+/**
+ * Persist an open unclaimed inbound DLQ row without losing payloads on post-dedup-window collisions
+ * or after an instance is rebound to a different session. Returns the newly created row id when a
+ * fresh row was inserted, or undefined when an existing open row for the same session was refreshed.
+ */
+export async function saveOrRefreshOpenDeadLetter(
+  repo: Pick<Repository<IntegrationDeliveryFailure>, 'save' | 'findOne' | 'update'>,
+  row: Partial<IntegrationDeliveryFailure>,
+): Promise<string | undefined> {
+  try {
+    return (await repo.save(row, { transaction: false }))?.id;
+  } catch (err) {
+    if (!isUniqueViolation(err) || !row.deliveryId) throw err;
+  }
+  if (typeof repo.findOne !== 'function' || typeof repo.update !== 'function') return undefined;
+  const existing = await repo.findOne({
+    where: {
+      direction: row.direction ?? 'inbound',
+      pluginId: row.pluginId,
+      instanceId: row.instanceId,
+      deliveryId: row.deliveryId,
+      redriven: false,
+      claimedAt: IsNull(),
+    },
+  });
+  if (!existing) {
+    try {
+      return (await repo.save(row, { transaction: false }))?.id;
+    } catch (retryErr) {
+      if (isUniqueViolation(retryErr)) return undefined;
+      throw retryErr;
+    }
+  }
+  const incomingSession = row.sessionId ?? null;
+  const existingSession = existing.sessionId ?? null;
+  if (existingSession !== null && incomingSession !== null && existingSession !== incomingSession) {
+    // Prior concrete session binding left an open DLQ row for this deliveryId; archive it as redriven
+    // so the rebound session's failure gets its own open redrivable row under its current sessionId.
+    await repo.update(
+      {
+        id: existing.id,
+        redriven: false,
+        claimedAt: IsNull(),
+        sessionId: existingSession,
+      },
+      { redriven: true, claimedAt: null },
+    );
+    try {
+      return (await repo.save(row, { transaction: false }))?.id;
+    } catch (retryErr) {
+      if (isUniqueViolation(retryErr)) return undefined;
+      throw retryErr;
+    }
+  }
+  await repo.update(
+    { id: existing.id, redriven: false, claimedAt: IsNull() },
+    {
+      payload: (row.payload ?? existing.payload) as never,
+      lastError: row.lastError ?? existing.lastError,
+      attempts: Math.max(existing.attempts ?? 0, row.attempts ?? 0),
+    },
+  );
+  return undefined;
 }
 
 /**

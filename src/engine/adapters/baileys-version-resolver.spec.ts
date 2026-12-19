@@ -606,6 +606,23 @@ describe('BaileysVersionResolver', () => {
             dispatcher: sharedDispatcher,
           }),
         ).toEqual([2, 3000, 5555555]);
+
+        // Aborting the sole in-flight waiter deletes the entry synchronously so a same-tick caller starts fresh.
+        rB.invalidateCache(sharedDispatcher);
+        mockLib.fetchLatestWaWebVersion
+          .mockImplementationOnce(() => new Promise(() => undefined))
+          .mockResolvedValueOnce({ isLatest: true, version: [2, 3000, 6666666] });
+        const abortOnly = new AbortController();
+        const pAborted = rB.resolve(asBaileysLib(mockLib), {
+          dispatcher: sharedDispatcher,
+          signal: abortOnly.signal,
+        });
+        abortOnly.abort();
+        const pFresh = rB.resolve(asBaileysLib(mockLib), {
+          dispatcher: sharedDispatcher,
+        });
+        await expect(pAborted).resolves.toEqual(DEFAULT_FALLBACK_WA_VERSION);
+        await expect(pFresh).resolves.toEqual([2, 3000, 6666666]);
       } finally {
         fs.rmSync(dirA, { recursive: true, force: true });
         fs.rmSync(dirB, { recursive: true, force: true });

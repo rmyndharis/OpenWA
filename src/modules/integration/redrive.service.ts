@@ -180,9 +180,10 @@ export class RedriveService implements OnModuleDestroy {
       // receive the delivery twice, under the delivery id it keys its side effects on, rather than never. A take that
       // loses, to another redrive or to the reconciler retiring the row as it replays the delivery itself, touches
       // nothing else, so the event stays with whoever replays it.
+      const claimStamp = new Date();
       const { affected } = await this.repo.update(
         { id: row.id, redriven: false, claimedAt: this.unclaimed() },
-        { claimedAt: new Date() },
+        { claimedAt: claimStamp },
       );
       if (!affected) continue;
       // Then its event, so the reconciler does not replay it: a live-path inline failure leaves it 'pending' beside this
@@ -191,7 +192,7 @@ export class RedriveService implements OnModuleDestroy {
       // persist-before-ack and has no event.
       const heldEvent = row.deliveryId
         ? await this.holdEvent(pluginId, instanceId, row.deliveryId).catch(async (error: unknown) => {
-            await this.putBack(row, false).catch(() => undefined);
+            await this.putBack(row, false, claimStamp).catch(() => undefined);
             throw error;
           })
         : false;
@@ -212,7 +213,7 @@ export class RedriveService implements OnModuleDestroy {
         try {
           existing = await this.ingressEnqueue.existingJobState?.(jobData, row.deliveryId);
         } catch (error: unknown) {
-          await this.putBack(row, heldEvent).catch(() => undefined);
+          await this.putBack(row, heldEvent, claimStamp).catch(() => undefined);
           throw error;
         }
         if (existing === 'unreachable') {
@@ -221,7 +222,7 @@ export class RedriveService implements OnModuleDestroy {
             deliveryId: row.deliveryId,
             action: 'ingress_redrive_queue_unreachable',
           });
-          await this.putBack(row, heldEvent);
+          await this.putBack(row, heldEvent, claimStamp);
           continue;
         }
         if (existing === 'completed') {
@@ -256,7 +257,7 @@ export class RedriveService implements OnModuleDestroy {
           row.deliveryId,
           row.createdAt,
         ).catch(async (error: unknown) => {
-          await this.putBack(row, false).catch(() => undefined);
+          await this.putBack(row, false, claimStamp).catch(() => undefined);
           throw error;
         });
         if (alreadyDispatched) {
@@ -281,11 +282,11 @@ export class RedriveService implements OnModuleDestroy {
       // already be torn down: nothing went out, so what this redrive took is put back.
       const result = await this.ingressEnqueue.enqueue(jobData, jobId, this.stop.signal).catch(async (err: unknown) => {
         if (this.stop.signal.aborted) return undefined;
-        await this.putBack(row, heldEvent).catch(() => undefined);
+        await this.putBack(row, heldEvent, claimStamp).catch(() => undefined);
         throw err;
       });
       if (!result) {
-        await this.putBack(row, heldEvent);
+        await this.putBack(row, heldEvent, claimStamp);
         break;
       }
       const { outcome, error } = result;
@@ -334,7 +335,7 @@ export class RedriveService implements OnModuleDestroy {
           }
         }
       } else {
-        await this.putBack(row, heldEvent, error ?? 'redrive dispatch failed');
+        await this.putBack(row, heldEvent, claimStamp, error ?? 'redrive dispatch failed');
       }
     }
     const remaining = await this.repo.count({ where });
@@ -384,19 +385,30 @@ export class RedriveService implements OnModuleDestroy {
    * the dispatch failed) and its event 'pending'. A database that refuses the row leaves it taken until a redrive takes
    * it again; that is logged with both ids and never answered as a success.
    */
-  private async putBack(row: IntegrationDeliveryFailure, heldEvent: boolean, failure?: string): Promise<void> {
+  private async putBack(
+    row: IntegrationDeliveryFailure,
+    heldEvent: boolean,
+    claimStamp: Date,
+    failure?: string,
+  ): Promise<void> {
+    const ownerWhere = { id: row.id, redriven: false, claimedAt: claimStamp };
+    let owned: boolean;
     try {
-      await this.repo.update(
-        { id: row.id },
+      const updated = await this.repo.update(
+        ownerWhere,
         failure === undefined
           ? { claimedAt: null }
           : { claimedAt: null, attempts: Math.max(0, row.attempts ?? 0) + 1, lastError: failure },
       );
+      owned = updated?.affected !== 0;
     } catch (error) {
       if (isUniqueViolation(error)) {
-        // Another open unclaimed DLQ row already covers this delivery; retire the duplicate claimed row
-        // so it does not stay stuck with a stale claimedAt and re-trigger every five minutes.
-        await this.repo.update({ id: row.id }, { redriven: true, claimedAt: null }).catch(() => undefined);
+        // Another open unclaimed DLQ row already covers this delivery; retire only if we still own the claim
+        // so a stale caller never overwrites a successor replica's claim.
+        const retired = await this.repo
+          .update(ownerWhere, { redriven: true, claimedAt: null })
+          .catch(() => ({ affected: 0 }));
+        owned = retired?.affected !== 0;
       } else {
         this.logger.error(
           'A redrive that did not go out could not be put back; a redrive takes it again five minutes after it was taken',
@@ -406,7 +418,7 @@ export class RedriveService implements OnModuleDestroy {
         throw markAfterEffect(error);
       }
     }
-    if (heldEvent) await this.restoreEvent(row);
+    if (heldEvent && owned) await this.restoreEvent(row);
   }
 
   /** Hands a held event back to the reconciler. Refused, it stays held, and the dead letter still redrives it. */

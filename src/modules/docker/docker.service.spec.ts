@@ -145,6 +145,27 @@ describe('DockerService.buildDockerOptions', () => {
       expect(service.buildDockerOptions()).toBeNull();
     },
   );
+
+  it.each([
+    ['tcp://[::1]:2375', '[::1]', 2375],
+    ['tcp://[fd00::1]:2375', '[fd00::1]', 2375],
+  ])('accepts bracketed IPv6 DOCKER_HOST=%s', (raw, host, port) => {
+    process.env.DOCKER_HOST = raw;
+    expect(service.buildDockerOptions()).toEqual({ host, port, protocol: 'http' });
+  });
+
+  it.each([
+    'tcp://docker-proxy/evil:2375',
+    'tcp://docker-proxy:2375/',
+    'tcp://docker-proxy?a=b:2375',
+    'tcp://docker-proxy#frag:2375',
+    'tcp://user@docker-proxy:2375',
+    'tcp://user:pass@docker-proxy:2375',
+    'tcp://docker proxy:2375',
+  ])('rejects malformed or URL-control-injected DOCKER_HOST=%s', raw => {
+    process.env.DOCKER_HOST = raw;
+    expect(service.buildDockerOptions()).toBeNull();
+  });
 });
 
 describe('DockerService.stopManagedService (stop-only teardown)', () => {

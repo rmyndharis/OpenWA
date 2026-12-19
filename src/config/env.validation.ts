@@ -559,6 +559,7 @@ export function validateEnv(config: EnvConfig): EnvConfig {
     'MEDIA_DOWNLOAD_TIMEOUT_MS',
     'INBOUND_MEDIA_CONCURRENCY',
     'CHAT_HISTORY_MEDIA_BUDGET_BYTES',
+    'STATUS_COLLECT_MEDIA_BUDGET_BYTES',
     // Same parseInt read: `1h` became a 1 ms orphan sweep, re-walking all stored media every tick.
     'CHAT_MEDIA_ARCHIVE_MAX_BYTES',
     'CHAT_MEDIA_ORPHAN_SWEEP_INTERVAL_MS',
@@ -639,7 +640,7 @@ export function validateEnv(config: EnvConfig): EnvConfig {
     ['PLUGIN_REGISTRY_RESYNC_INTERVAL_MS', 'the plugin registry resync timer reruns every millisecond'],
     ['REQUEST_TIMEOUT_MS', 'every HTTP request times out after 1 ms'],
     ['HEADERS_TIMEOUT_MS', 'every HTTP connection closes while reading headers'],
-    ['KEEPALIVE_TIMEOUT_MS', 'every idle keep-alive socket closes after 1 ms'],
+    ['REDIS_CONNECT_TIMEOUT_MS', 'every Redis connection attempt times out after 1 ms'],
     // 0 still disables these three, so they carry only the ceiling, not the positive-only check.
     ['MESSAGE_REAPER_INTERVAL_MS', 'the pending message reaper reruns every millisecond'],
     ['WEBHOOK_RECONCILE_INTERVAL_MS', 'the webhook reconciler reruns every millisecond'],
@@ -656,6 +657,17 @@ export function validateEnv(config: EnvConfig): EnvConfig {
           `timers overflow above that and fire after 1 ms, so ${consequence}`,
       );
     }
+  }
+  // applyHttpTimeouts bumps headersTimeout to keepAliveTimeout + 1000 when headersTimeout <= keepAliveTimeout,
+  // so KEEPALIVE_TIMEOUT_MS must leave at least 1000 ms of headroom below MAX_TIMER_MS.
+  const keepAliveRaw = str('KEEPALIVE_TIMEOUT_MS');
+  const keepAliveNum = keepAliveRaw !== undefined && DECIMAL_INTEGER.test(keepAliveRaw) ? Number(keepAliveRaw) : NaN;
+  const maxKeepAliveMs = MAX_TIMER_MS - 1000;
+  if (Number.isSafeInteger(keepAliveNum) && keepAliveNum > maxKeepAliveMs) {
+    errors.push(
+      `KEEPALIVE_TIMEOUT_MS must not exceed ${maxKeepAliveMs} ms (got "${keepAliveRaw}"): ` +
+        `Node requires headersTimeout > keepAliveTimeout (bumped by 1000 ms) and timers overflow above ${MAX_TIMER_MS} ms`,
+    );
   }
   // Not a Node timer, but the same ceiling: PostgreSQL's statement_timeout is an int capped at
   // 2147483647, and a larger startup value is refused on every runtime connection. 0 still disables.

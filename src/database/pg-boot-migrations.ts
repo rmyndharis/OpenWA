@@ -143,6 +143,7 @@ export async function createLockedPostgresDataSource(
     return createDataSource({
       ...options,
       migrationsRun: false,
+      synchronize: false,
       extra: { ...pool, ...postgresUtcExtra(pool.connectionTimeoutMillis, { statementTimeoutMs, searchPath }) },
     });
   };

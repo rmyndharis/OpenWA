@@ -451,6 +451,7 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
           // still unavailable: leave s3Available false; a later poll retries after the throttle window
           this.lastS3Error = String(error);
         } finally {
+          this.lastS3Check = Date.now();
           this.s3CheckInFlight = null;
         }
       })();
@@ -478,6 +479,7 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
         this.lastS3Error = String(error);
         return false;
       } finally {
+        this.lastS3LiveCheck = Date.now();
         this.s3LiveCheckInFlight = null;
       }
     })();

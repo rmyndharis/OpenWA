@@ -212,6 +212,20 @@ describe('IntegrationRetentionService.pruneOlderThan', () => {
     expect(cleanupDeletedTargets).not.toHaveBeenCalled();
   });
 
+  it('skips ConversationMappingService.cleanupDeletedTargets when failuresDays is null (INGRESS_RETENTION_DAYS <= 0)', async () => {
+    const cleanupDeletedTargets = jest.fn<Promise<number>, [{ olderThan?: Date }]>().mockResolvedValue(0);
+    const svc = new IntegrationRetentionService(
+      ds.getRepository(IngressEvent),
+      ds.getRepository(IntegrationDeliveryFailure),
+      { deadLetterAgedPending: jest.fn().mockResolvedValue(0) } as unknown as IngressReconcilerService,
+      { cleanupDeletedTargets } as unknown as ConversationMappingService,
+    );
+
+    const result = await svc.pruneOlderThan(7, null);
+    expect(result).toEqual({ events: 2, failures: 0 });
+    expect(cleanupDeletedTargets).not.toHaveBeenCalled();
+  });
+
   it('catches and logs ConversationMappingService.cleanupDeletedTargets failures without failing pruneOlderThan', async () => {
     const cleanupDeletedTargets = jest.fn().mockRejectedValue(new Error('mapping cleanup failed'));
     const svc = new IntegrationRetentionService(

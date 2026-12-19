@@ -23,11 +23,11 @@ export interface CreateExportStreamOptions {
 
 const READONLY_FS_CODES = new Set(['EROFS', 'EACCES', 'EPERM']);
 
-async function resolveTempRoot(tmpRoot?: string, logger?: LoggerService): Promise<string> {
-  if (!tmpRoot) return os.tmpdir();
+async function makeTempDir(prefix: string, tmpRoot?: string, logger?: LoggerService): Promise<string> {
+  if (!tmpRoot) return fs.promises.mkdtemp(path.join(os.tmpdir(), prefix));
   try {
     await fs.promises.mkdir(tmpRoot, { recursive: true, mode: 0o700 });
-    return tmpRoot;
+    return await fs.promises.mkdtemp(path.join(tmpRoot, prefix));
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | null | undefined)?.code;
     if (code && READONLY_FS_CODES.has(code)) {
@@ -35,17 +35,17 @@ async function resolveTempRoot(tmpRoot?: string, logger?: LoggerService): Promis
         tmpRoot,
         code,
       });
-      return os.tmpdir();
+      return fs.promises.mkdtemp(path.join(os.tmpdir(), prefix));
     }
     throw error;
   }
 }
 
-function resolveTempRootSync(tmpRoot?: string, logger?: LoggerService): string {
-  if (!tmpRoot) return os.tmpdir();
+function makeTempDirSync(prefix: string, tmpRoot?: string, logger?: LoggerService): string {
+  if (!tmpRoot) return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   try {
     fs.mkdirSync(tmpRoot, { recursive: true, mode: 0o700 });
-    return tmpRoot;
+    return fs.mkdtempSync(path.join(tmpRoot, prefix));
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | null | undefined)?.code;
     if (code && READONLY_FS_CODES.has(code)) {
@@ -53,7 +53,7 @@ function resolveTempRootSync(tmpRoot?: string, logger?: LoggerService): string {
         tmpRoot,
         code,
       });
-      return os.tmpdir();
+      return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
     }
     throw error;
   }
@@ -235,29 +235,38 @@ function writeEntry(
   void (async () => {
     let spillDir: string | undefined;
     try {
-      const rootDir = await resolveTempRoot(tmpRoot, logger);
-      spillDir = await fs.promises.mkdtemp(path.join(rootDir, EXPORT_TMP_DIR_PREFIX));
-      const spillFile = path.join(spillDir, 'entry.bin');
-      await pipelinePromise(source, fs.createWriteStream(spillFile));
       if (output.destroyed) {
-        done();
+        source.destroy();
         return;
       }
+      spillDir = await makeTempDir(EXPORT_TMP_DIR_PREFIX, tmpRoot, logger);
+      const spillFile = path.join(spillDir, 'entry.bin');
+      await pipelinePromise(source, fs.createWriteStream(spillFile));
+      if (output.destroyed) return;
       const { size: measuredSize } = await fs.promises.stat(spillFile);
-      const sink = pack.entry({ ...header, size: measuredSize }, () => done());
+      let resolveEntry!: () => void;
+      let rejectEntry!: (err: Error) => void;
+      const entryDone = new Promise<void>((res, rej) => {
+        resolveEntry = res;
+        rejectEntry = rej;
+      });
+      const sink = pack.entry({ ...header, size: measuredSize }, err => {
+        if (err) rejectEntry(err);
+        else resolveEntry();
+      });
       sink.on('error', () => undefined);
-      await pipelinePromise(fs.createReadStream(spillFile), sink);
+      await Promise.all([pipelinePromise(fs.createReadStream(spillFile), sink), entryDone]);
     } catch (error) {
       if (!output.destroyed) {
         const err = error instanceof Error ? error : new Error(String(error));
         logger.error(`Export failed buffering unsized entry: ${header.name}`, err.message);
         output.destroy(err);
       }
-      done();
     } finally {
       if (spillDir) {
         await fs.promises.rm(spillDir, { recursive: true, force: true }).catch(() => undefined);
       }
+      done();
     }
   })();
 }
@@ -376,7 +385,7 @@ export async function importFromStream(
   let activeUpload: Promise<unknown> | null = null;
   let tmpDir: string;
   try {
-    tmpDir = fs.mkdtempSync(path.join(resolveTempRootSync(options?.tmpRoot, logger), IMPORT_TMP_DIR_PREFIX));
+    tmpDir = makeTempDirSync(IMPORT_TMP_DIR_PREFIX, options?.tmpRoot, logger);
   } catch (error) {
     // Nothing reads the archive yet, so close it here, as `fail` does once the import runs. A file still opening reports
     // a failed open after the close, and an 'error' event nothing listens for would end the process.

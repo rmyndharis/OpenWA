@@ -446,4 +446,26 @@ describe('deduplicateArchivedIntegrationFailures', () => {
       'df-egress',
     ]);
   });
+
+  it('keeps malformed rows (null/non-boolean redriven, non-numeric attempts, bad createdAt) so restore validation catches them', () => {
+    const valid = row({ id: 'df-valid', attempts: 3 });
+    const nullRedriven = row({ id: 'df-null-redriven', redriven: null, attempts: 1 });
+    const stringRedriven = row({ id: 'df-str-redriven', redriven: 'false', attempts: 1 });
+    const badAttempts = row({ id: 'df-bad-attempts', attempts: 'one' });
+    const badDate = row({ id: 'df-bad-date', createdAt: 'not-a-date' });
+    const kept = deduplicateArchivedIntegrationFailures([
+      valid,
+      nullRedriven,
+      stringRedriven,
+      badAttempts,
+      badDate,
+    ] as never);
+    expect(kept.map(r => r.id)).toEqual([
+      'df-valid',
+      'df-null-redriven',
+      'df-str-redriven',
+      'df-bad-attempts',
+      'df-bad-date',
+    ]);
+  });
 });

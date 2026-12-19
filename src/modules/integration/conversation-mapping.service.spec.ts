@@ -539,5 +539,83 @@ describe('ConversationMappingService', () => {
         }),
       ).not.toBeNull();
     });
+
+    it('cleanupDeletedTargets preserves session-keyed adapters (chatwoot-adapter), non-ingress plugins, and handles activeSessionIds: [] without olderThan', async () => {
+      await ds.query(`CREATE TABLE IF NOT EXISTS "sessions" ("id" varchar PRIMARY KEY)`);
+      await ds.query(`INSERT INTO "sessions" ("id") VALUES ('sess-live')`);
+      await ds.query(
+        `INSERT INTO "plugin_instances" ("id", "pluginId", "instanceId", "sessionScope", "secret", "enabled")
+         VALUES ('chatwoot-adapter:main', 'chatwoot-adapter', 'main', 'sess-live', 'sec', 1)`,
+      );
+
+      // Session-keyed adapter row (instanceId === sessionId while plugin_instances has instanceId='main').
+      await service.upsert(
+        { sessionId: 'sess-live', chatId: '10@c.us', pluginId: 'chatwoot-adapter', instanceId: 'sess-live' },
+        'conv-session-keyed',
+      );
+      // Non-ingress plugin row (no rows in plugin_instances for this pluginId).
+      await service.upsert(
+        { sessionId: 'sess-live', chatId: '11@c.us', pluginId: 'notes-plugin', instanceId: 'default' },
+        'conv-non-ingress',
+      );
+      // Orphaned instance row of an ingress-backed plugin.
+      await service.upsert(
+        { sessionId: 'sess-live', chatId: '12@c.us', pluginId: 'chatwoot-adapter', instanceId: 'deleted-inst' },
+        'conv-orphan-inst',
+      );
+
+      const oldIso = new Date('2025-01-01T00:00:00.000Z').toISOString();
+      await ds.query(`UPDATE "conversation_mappings" SET "updatedAt" = ?`, [oldIso]);
+
+      const deleted = await service.cleanupDeletedTargets({
+        olderThan: new Date('2026-01-01T00:00:00.000Z'),
+      });
+      expect(deleted).toBe(1);
+      expect(
+        await service.get({
+          sessionId: 'sess-live',
+          chatId: '10@c.us',
+          pluginId: 'chatwoot-adapter',
+          instanceId: 'sess-live',
+        }),
+      ).not.toBeNull();
+      expect(
+        await service.get({
+          sessionId: 'sess-live',
+          chatId: '11@c.us',
+          pluginId: 'notes-plugin',
+          instanceId: 'default',
+        }),
+      ).not.toBeNull();
+      expect(
+        await service.get({
+          sessionId: 'sess-live',
+          chatId: '12@c.us',
+          pluginId: 'chatwoot-adapter',
+          instanceId: 'deleted-inst',
+        }),
+      ).toBeNull();
+
+      // activeSessionIds: [] with no olderThan must delete all mappings without throwing TypeORMError.
+      const wiped = await service.cleanupDeletedTargets({ activeSessionIds: [] });
+      expect(wiped).toBe(2);
+    });
+
+    it('findHandoverForChat matches @s.whatsapp.net and @c.us aliases even when lidMappingStore is absent', async () => {
+      const targetKey = {
+        sessionId: 'sess-1',
+        chatId: '628111@s.whatsapp.net',
+        pluginId: 'chatwoot',
+        instanceId: 'acct1',
+      };
+      await service.upsert(targetKey, 'conv-wa-net');
+      const saved = await service.get(targetKey);
+      await service.setHandover(saved!.id, 'human');
+
+      expect(await service.findHandoverForChat('sess-1', '628111@c.us')).toEqual({
+        pluginId: 'chatwoot',
+        handoverState: 'human',
+      });
+    });
   });
 });

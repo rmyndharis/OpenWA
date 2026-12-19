@@ -1294,7 +1294,10 @@ export class WwebjsMessaging {
     if (error instanceof Error && error.message === 'ConcurrencyLimiter queue full') {
       return new EngineNotSentError('Video sticker conversion is busy, so nothing was sent. Retry shortly.');
     }
-    if (error instanceof Error && error.message === 'ConcurrencyLimiter closed') {
+    if (
+      error instanceof Error &&
+      (error.message === 'ConcurrencyLimiter closed' || error.message === 'Media conversion aborted during shutdown')
+    ) {
       return new EngineNotSentError('Video sticker conversion is shutting down, so nothing was sent. Retry shortly.');
     }
     if (error instanceof FfmpegSpawnError) {

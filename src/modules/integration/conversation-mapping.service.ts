@@ -145,11 +145,24 @@ export class ConversationMappingService implements PluginConversationMappingPort
     const runner = needsDbCheck ? this.repo.manager.connection.createQueryRunner() : undefined;
 
     try {
+      const dbType = String(this.repo.manager?.connection?.options?.type ?? '');
+      const pgSchema =
+        dbType === 'postgres'
+          ? (this.repo.manager?.connection?.options as { schema?: string } | undefined)?.schema
+          : undefined;
+      const qualifyTable = (name: string): string =>
+        pgSchema ? `"${pgSchema.replace(/"/g, '""')}"."${name}"` : `"${name}"`;
+
       if (options.activeSessionIds !== undefined) {
         const ids = [...options.activeSessionIds];
         if (ids.length === 0) {
-          const result = await this.repo.delete({ ...ageFilter });
-          deleted += result.affected ?? 0;
+          if (options.olderThan) {
+            const result = await this.repo.delete({ ...ageFilter });
+            deleted += result.affected ?? 0;
+          } else {
+            const result = await this.repo.createQueryBuilder().delete().from(ConversationMapping).execute();
+            deleted += result.affected ?? 0;
+          }
         } else if (ids.length <= CHUNK_SIZE) {
           const result = await this.repo.delete({ ...ageFilter, sessionId: Not(In(ids)) });
           deleted += result.affected ?? 0;
@@ -166,12 +179,13 @@ export class ConversationMappingService implements PluginConversationMappingPort
           }
         }
       } else if (runner && (await runner.hasTable('sessions'))) {
+        const sessionsTable = qualifyTable('sessions');
         const qb = this.repo
           .createQueryBuilder()
           .delete()
           .from(ConversationMapping)
           .where(
-            'NOT EXISTS (SELECT 1 FROM "sessions" s WHERE CAST(s."id" AS TEXT) = "conversation_mappings"."sessionId")',
+            `NOT EXISTS (SELECT 1 FROM ${sessionsTable} s WHERE CAST(s."id" AS TEXT) = "conversation_mappings"."sessionId")`,
           );
         if (options.olderThan) {
           qb.andWhere('"updatedAt" < :olderThan', { olderThan: options.olderThan });
@@ -194,12 +208,25 @@ export class ConversationMappingService implements PluginConversationMappingPort
           deleted += result.affected ?? 0;
         }
       } else if (runner && (await runner.hasTable('plugin_instances'))) {
+        const instancesTable = qualifyTable('plugin_instances');
+        // Only prune orphaned instance rows for plugins backed by plugin_instances (non-ingress plugins
+        // hold no rows there and are cleaned on uninstall), and preserve session-keyed adapter rows
+        // (instanceId = sessionId, e.g. chatwoot-adapter) while an instance of that plugin serves the session.
         const qb = this.repo
           .createQueryBuilder()
           .delete()
           .from(ConversationMapping)
           .where(
-            'NOT EXISTS (SELECT 1 FROM "plugin_instances" ii WHERE ii."pluginId" = "conversation_mappings"."pluginId" AND ii."instanceId" = "conversation_mappings"."instanceId")',
+            `EXISTS (SELECT 1 FROM ${instancesTable} p WHERE p."pluginId" = "conversation_mappings"."pluginId")` +
+              ` AND NOT EXISTS (` +
+              `SELECT 1 FROM ${instancesTable} ii ` +
+              `WHERE ii."pluginId" = "conversation_mappings"."pluginId" ` +
+              `AND (` +
+              `ii."instanceId" = "conversation_mappings"."instanceId" ` +
+              `OR ("conversation_mappings"."instanceId" = "conversation_mappings"."sessionId" ` +
+              `AND (ii."sessionScope" = "conversation_mappings"."sessionId" OR ii."sessionScope" IS NULL OR ii."sessionScope" = '*'))` +
+              `)` +
+              `)`,
           );
         if (options.olderThan) {
           qb.andWhere('"updatedAt" < :olderThan', { olderThan: options.olderThan });
@@ -269,10 +296,13 @@ export class ConversationMappingService implements PluginConversationMappingPort
     const { kind, userPart } = parseWaId(chatId);
     const store = this.lidMappingStore;
     const phone = kind === 'lid' ? await store?.findPhoneForLid(userPart) : kind === 'user' ? userPart : null;
-    if (phone && store) {
-      // The whole set: the phone and every lid of it, so a lid reaches its sibling lids as the phone does.
+    if (phone) {
+      // The whole set: every phone dialect and every lid of it, so a lid or @s.whatsapp.net row reaches its siblings.
       ids.add(`${phone}@c.us`);
-      for (const lid of await store.findLidsForPhone(phone)) ids.add(`${lid}@lid`);
+      ids.add(`${phone}@s.whatsapp.net`);
+      if (store) {
+        for (const lid of await store.findLidsForPhone(phone)) ids.add(`${lid}@lid`);
+      }
     }
     return [...ids];
   }

@@ -13,6 +13,7 @@ import {
   IngressEnqueueService,
   buildIngressDeadLetterRow,
   resolveIngressJobOptions,
+  saveOrRefreshOpenDeadLetter,
 } from './ingress-enqueue.service';
 import { extractConversationId } from './ingress.service';
 import { INGRESS_SHUTDOWN_WAIT_MS, REDRIVE_CLAIM_EXPIRY_MS } from './integration.constants';
@@ -21,7 +22,7 @@ import { PluginInstanceService } from './plugin-instance.service';
 import { PluginLoaderService } from '../../core/plugins/plugin-loader.service';
 import { IngressJobData } from '../queue/processors/ingress.processor';
 import { createLogger } from '../../common/services/logger.service';
-import { isTransientDbError, isUniqueViolation } from '../../common/utils/db-errors';
+import { isTransientDbError } from '../../common/utils/db-errors';
 import {
   MAX_RETENTION_MS,
   MAX_TIMER_MS,
@@ -194,6 +195,7 @@ export class IngressReconcilerService implements OnModuleInit, OnModuleDestroy {
     if (this.inFlight || this.stop.signal.aborted) return stats;
     let settle!: () => void;
     this.inFlight = new Promise(resolve => (settle = resolve));
+    const sweepStartMs = Date.now();
     try {
       const cutoff = new Date(now.getTime() - opts.graceMs);
       // Only rows the sweep can act on may take a batch slot: a row of a disabled or deleted instance,
@@ -244,6 +246,8 @@ export class IngressReconcilerService implements OnModuleInit, OnModuleDestroy {
       let goesOn = batch.length === opts.batchSize;
       for (const [index, { id }] of batch.entries()) {
         if (this.stop.signal.aborted) break;
+        const rowNow = new Date(now.getTime() + Math.max(0, Date.now() - sweepStartMs));
+        const rowCutoff = new Date(rowNow.getTime() - opts.graceMs);
         let row: IngressEvent | null;
         try {
           // The payload is stored ahead of the state: read first on a reader thread (see warmFind).
@@ -261,7 +265,7 @@ export class IngressReconcilerService implements OnModuleInit, OnModuleDestroy {
           // A payload that does not parse is told by its error class: the message of a SyntaxError quotes
           // the start of the text, which may read like a connection error.
           if ((err instanceof Error && err.name === 'SyntaxError') || !isTransientDbError(err)) {
-            this.setAside(id, now, UNREADABLE_RETRY_MS);
+            this.setAside(id, rowNow, UNREADABLE_RETRY_MS);
           }
           stats.skipped++;
           continue;
@@ -269,7 +273,7 @@ export class IngressReconcilerService implements OnModuleInit, OnModuleDestroy {
         if (!row || row.dispatchState !== 'pending') continue; // settled or removed since the batch was read
         // A row whose latest attempt is still inside the grace window cools down between replays;
         // it keeps its batch slot (bounded by maxAttempts, so the leak is capped) but is not hit again.
-        if (row.lastDispatchAt && row.lastDispatchAt > cutoff) {
+        if (row.lastDispatchAt && row.lastDispatchAt > rowCutoff) {
           stats.skipped++;
           continue;
         }
@@ -311,7 +315,7 @@ export class IngressReconcilerService implements OnModuleInit, OnModuleDestroy {
             continue;
           }
           stats.scanned++;
-          const outcome = await this.reconcileRow(row, opts.maxAttempts, now, cutoff);
+          const outcome = await this.reconcileRow(row, opts.maxAttempts, rowNow, rowCutoff);
           if (outcome === 'replayed') stats.replayed++;
           else if (outcome === 'failed') stats.failed++;
           else stats.skipped++;
@@ -714,8 +718,14 @@ export class IngressReconcilerService implements OnModuleInit, OnModuleDestroy {
           { lastDispatchAt: now, dispatchAttempts: (row.dispatchAttempts ?? 0) + 1 },
         );
         // When the CAS misses (affected === 0), the worker already settled this event while enqueue() was in
-        // flight and may have written a fresh DLQ row on terminal failure; do not retire that row.
-        retireDeadLetters = (updated.affected ?? 0) > 0;
+        // flight. Retire open DLQ rows if the worker succeeded ('dispatched'), but preserve any fresh DLQ row
+        // written when the worker transitioned the event to 'failed'.
+        if ((updated.affected ?? 0) > 0) {
+          retireDeadLetters = true;
+        } else {
+          const settled = await this.events.findOne({ where: { id: row.id }, select: { dispatchState: true } });
+          retireDeadLetters = settled?.dispatchState === 'dispatched';
+        }
       } else {
         // The inline dispatch ran and succeeded: the plugin has the delivery, so the row retires its payload and
         // slims to its marker.
@@ -827,24 +837,23 @@ export class IngressReconcilerService implements OnModuleInit, OnModuleDestroy {
     attempts: number,
     error?: string,
   ): Promise<string | undefined> {
-    const existing = await this.failures.count({
+    const open = await this.failures.count({
       where: {
         direction: 'inbound',
         pluginId: data.pluginId,
         instanceId: data.instanceId,
         deliveryId: data.deliveryId,
         redriven: false,
+        // Preserve an existing open row unless a different concrete session binding replaced it.
+        ...(data.sessionId
+          ? { sessionId: Raw(column => `(${column} IS NULL OR ${column} = :sessionId)`, { sessionId: data.sessionId }) }
+          : {}),
       },
     });
-    if (existing > 0) return undefined;
+    if (open > 0) return undefined;
     // No implicit transaction: on SQLite's shared connection its rollback would undo other callers' writes.
     const row = { ...buildIngressDeadLetterRow(data, error), attempts };
-    try {
-      return (await this.failures.save(row, { transaction: false })).id;
-    } catch (err) {
-      if (isUniqueViolation(err)) return undefined;
-      throw err;
-    }
+    return saveOrRefreshOpenDeadLetter(this.failures, row);
   }
 }
 

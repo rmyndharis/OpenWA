@@ -409,6 +409,12 @@ describe('assertNoDefaultSecretsInProduction', () => {
     expect(() => assertNoDefaultSecretsInProduction({ nodeEnv: 'production', apiMasterKey: 'dev-master-key' })).toThrow(
       /API_MASTER_KEY/,
     );
+    expect(() =>
+      assertNoDefaultSecretsInProduction({
+        nodeEnv: 'production',
+        apiMasterKey: 'change-me-to-a-long-random-string',
+      }),
+    ).toThrow(/API_MASTER_KEY/);
   });
 
   it('refuses prod when ALLOW_DEV_API_KEY=true (it seeds the public dev-admin-key as ADMIN)', () => {

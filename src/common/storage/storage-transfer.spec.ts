@@ -1144,4 +1144,39 @@ describe('importFromStream directory entries', () => {
       mkdirSpy.mockRestore();
     }
   });
+
+  it('falls back to os.tmpdir() when an existing tmpRoot is unwritable (mkdtemp EACCES) on both export and import', async () => {
+    const roDir = fs.mkdtempSync(path.join(os.tmpdir(), 'owa-ro-tmp-'));
+    try {
+      fs.chmodSync(roDir, 0o555);
+      // Export unsized entry against pre-existing unwritable tmpRoot (mkdir succeeds silently, mkdtemp hits EACCES).
+      const stream = await createExportStream(
+        () => Promise.resolve(['nested/no-size.bin']),
+        () => Promise.resolve({ stream: Readable.from([Buffer.from('payload-ro')]) }),
+        makeLogger() as never,
+        { tmpRoot: roDir },
+      );
+      const chunks: Buffer[] = [];
+      for await (const chunk of stream) chunks.push(chunk as Buffer);
+      const archive = Buffer.concat(chunks);
+      expect(archive.length).toBeGreaterThan(0);
+
+      // Import the generated archive against the same pre-existing unwritable tmpRoot.
+      const saved: Record<string, Buffer> = {};
+      const result = await importFromStream(
+        Readable.from([archive]),
+        (key, data) => {
+          saved[key] = data;
+          return Promise.resolve();
+        },
+        makeLogger() as never,
+        { tmpRoot: roDir },
+      );
+      expect(result.imported).toBe(1);
+      expect(saved['nested/no-size.bin']?.toString()).toBe('payload-ro');
+    } finally {
+      fs.chmodSync(roDir, 0o700);
+      fs.rmSync(roDir, { recursive: true, force: true });
+    }
+  });
 });

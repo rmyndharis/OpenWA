@@ -132,11 +132,13 @@ describe('createBootDataSource (postgres boot migrations)', () => {
     expect(deps.createDataSource).toHaveBeenNthCalledWith(1, {
       ...PG_OPTIONS,
       migrationsRun: false,
+      synchronize: false,
       extra: { connectionTimeoutMillis: 10000, types: utcTimestampTypes, onConnect: postgresUtcExtra().onConnect },
     });
     expect(deps.createDataSource).toHaveBeenNthCalledWith(2, {
       ...PG_OPTIONS,
       migrationsRun: false,
+      synchronize: false,
       extra: { connectionTimeoutMillis: 10000, types: utcTimestampTypes, onConnect: expect.any(Function) as unknown },
     });
     // The resolved config object itself is untouched — the flag stays as the built-in fallback.

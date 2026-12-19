@@ -2322,7 +2322,7 @@ export class BaileysSessionStore {
     const lid = userPart(lidJid);
     const phone = userPart(pnJid);
     const active = this.inFlightLidWrites.get(lid);
-    if (active && active.phone === phone && active.isReported === isReported) {
+    if (active && active.phone === phone && (active.isReported === isReported || active.isReported)) {
       return;
     }
     const entry = { phone, isReported };
@@ -2331,11 +2331,12 @@ export class BaileysSessionStore {
       : this.lidStore.rememberIfUnknown?.(lid, phone, this.sessionId);
     if (pending && typeof (pending as PromiseLike<unknown>).then === 'function') {
       this.inFlightLidWrites.set(lid, entry);
-      void Promise.resolve(pending).finally(() => {
+      const cleanup = (): void => {
         if (this.inFlightLidWrites.get(lid) === entry) {
           this.inFlightLidWrites.delete(lid);
         }
-      });
+      };
+      void Promise.resolve(pending).then(cleanup, cleanup);
     }
   }
 

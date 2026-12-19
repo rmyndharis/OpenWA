@@ -3538,6 +3538,44 @@ describe('BaileysSessionStore LID persistence coalescing and batching', () => {
     expect(remember).toHaveBeenCalledTimes(4);
   });
 
+  it('keeps reported in-flight LID writes ahead of unreported duplicates and swallows write rejections cleanly', async () => {
+    let rejectFirst!: (err: Error) => void;
+    const remember = jest.fn(
+      () =>
+        new Promise<boolean>((_resolve, reject) => {
+          rejectFirst = reject;
+        }),
+    );
+    const rememberIfUnknown = jest.fn().mockResolvedValue(true);
+    const store = new BaileysSessionStore(
+      {
+        getCached: () => undefined,
+        resolveLid: () => null,
+        lidsForPhone: () => [],
+        remember,
+        rememberIfUnknown,
+      },
+      'sess-1',
+    );
+    const unhandled: unknown[] = [];
+    const onUnhandled = (err: unknown) => unhandled.push(err);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      store.addLidMappings([{ lid: '999@lid', pn: '628999@s.whatsapp.net' }], true);
+      // Weaker unreported write for same (lid, phone) coalesces behind the active reported write.
+      store.addLidMappings([{ lid: '999@lid', pn: '628999@s.whatsapp.net' }], false);
+      expect(remember).toHaveBeenCalledTimes(1);
+      expect(rememberIfUnknown).not.toHaveBeenCalled();
+
+      // Rejecting the write clears in-flight state without emitting an unhandledRejection.
+      rejectFirst(new Error('db busy'));
+      await new Promise(resolve => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
   it('uses phonesForLidsPersisted and lidsForPhonesPersisted in markDeleted instead of N+1 queries', async () => {
     const phonesForLidsPersisted = jest.fn().mockResolvedValue({ '111': '628111', '222': '628222' });
     const lidsForPhonesPersisted = jest.fn().mockResolvedValue({ '628333': ['333'] });

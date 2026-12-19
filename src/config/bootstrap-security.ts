@@ -150,6 +150,7 @@ const FORBIDDEN_PROD_SECRETS = new Set([
   'root',
   'test',
   'demo',
+  'change-me-to-a-long-random-string',
 ]);
 
 /**

@@ -332,7 +332,7 @@ export class AutomationRulesService {
             conditions != null &&
             (typeof conditions !== 'object' ||
               Array.isArray(conditions) ||
-              (candidate.conditions?.conditions != null && !Array.isArray(candidate.conditions.conditions)))
+              !Array.isArray(candidate.conditions?.conditions))
           ) {
             throw new TypeError('conditions must be an object with a conditions array');
           }
@@ -436,7 +436,7 @@ export class AutomationRulesService {
       return handover !== null && handover.handoverState !== 'bot';
     } catch (error) {
       this.logger.warn(
-        `Handover gate lookup failed for automation rule session=${sessionId} chat=${chatId}; evaluating normally: ${(error as Error).message}`,
+        `Handover gate lookup failed for automation rule session=${sessionId} chat=${chatId}; evaluating normally: ${error instanceof Error ? error.message : String(error)}`,
       );
       return false;
     }

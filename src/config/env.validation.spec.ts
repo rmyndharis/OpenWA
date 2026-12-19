@@ -1293,11 +1293,26 @@ describe('validateEnv pre-egress hook and browser session knobs', () => {
     expect(nonDecimalAuditMsg).not.toMatch(/must be at most 36500/);
   });
 
-  it.each(['REQUEST_TIMEOUT_MS', 'HEADERS_TIMEOUT_MS', 'KEEPALIVE_TIMEOUT_MS'])(
+  it.each(['REQUEST_TIMEOUT_MS', 'HEADERS_TIMEOUT_MS', 'REDIS_CONNECT_TIMEOUT_MS'])(
     'bounds %s to MAX_TIMER_MS (2147483647)',
     key => {
       expect(() => validateEnv({ [key]: '2147483647' })).not.toThrow();
       expect(() => validateEnv({ [key]: '2147483648' })).toThrow(new RegExp(`${key} must not exceed 2147483647`));
     },
   );
+
+  it('bounds KEEPALIVE_TIMEOUT_MS to MAX_TIMER_MS - 1000 so headersTimeout never overflows 32-bit timers', () => {
+    expect(() => validateEnv({ KEEPALIVE_TIMEOUT_MS: '2147482647' })).not.toThrow();
+    expect(() => validateEnv({ KEEPALIVE_TIMEOUT_MS: '2147482648' })).toThrow(
+      /KEEPALIVE_TIMEOUT_MS must not exceed 2147482647/,
+    );
+  });
+
+  it('validates STATUS_COLLECT_MEDIA_BUDGET_BYTES as a positive integer', () => {
+    expect(() => validateEnv({ STATUS_COLLECT_MEDIA_BUDGET_BYTES: '52428800' })).not.toThrow();
+    expect(() => validateEnv({ STATUS_COLLECT_MEDIA_BUDGET_BYTES: '50mb' })).toThrow(
+      /STATUS_COLLECT_MEDIA_BUDGET_BYTES/,
+    );
+    expect(() => validateEnv({ STATUS_COLLECT_MEDIA_BUDGET_BYTES: '0' })).toThrow(/STATUS_COLLECT_MEDIA_BUDGET_BYTES/);
+  });
 });

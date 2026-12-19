@@ -124,14 +124,17 @@ export function deduplicateArchivedIntegrationFailures(
     new Date(
       /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$/.test(value) ? `${value.replace(' ', 'T')}Z` : value,
     ).getTime();
-  const isRedriven = (value: unknown): boolean => value === true || value === 1;
-  // Malformed archive rows must still reach the normal all-or-nothing restore checks.
+  const isOpen = (value: unknown): boolean => value === false || value === 0;
+  // Malformed archive rows (including null/non-boolean redriven, non-numeric attempts, or unparseable
+  // timestamps) must still reach the normal all-or-nothing restore checks rather than being dropped.
   const eligible = (row: IntegrationDeliveryFailureRow): boolean =>
-    !isRedriven(row.redriven) &&
+    isOpen(row.redriven) &&
     row.deliveryId != null &&
-    [row.id, row.direction, row.pluginId, row.instanceId, row.attempts, row.lastError, row.createdAt].every(
-      value => value != null,
-    );
+    typeof row.attempts === 'number' &&
+    Number.isFinite(row.attempts) &&
+    typeof row.createdAt === 'string' &&
+    !Number.isNaN(timestamp(row.createdAt)) &&
+    [row.id, row.direction, row.pluginId, row.instanceId, row.lastError].every(value => value != null);
   for (const row of rows) {
     if (!eligible(row)) continue;
     const key = identity(row);

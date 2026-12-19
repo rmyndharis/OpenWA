@@ -217,19 +217,20 @@ export class MessageRecoveryPark {
       const sessionRepo = this.sessionRepository;
       const isLive = (): boolean =>
         !this.forgottenHistoryRecords.has(kept) && this.recovery.get('history', kept.key) === kept;
-      if (!isLive() || kept.messages.length === 0) return true;
+      if (kept.messages.length === 0) return true;
+      if (!isLive()) return false;
       for (let i = 0; i < kept.messages.length; i += HISTORY_CHUNK) {
-        if (!isLive()) return true;
+        if (!isLive()) return false;
         if (
           typeof sessionRepo?.exists === 'function' &&
           !(await sessionRepo.exists({ where: { id: kept.sessionId } }))
         ) {
           return true;
         }
-        if (!isLive()) return true;
+        if (!isLive()) return false;
         await this.runtime.storeHistory(kept.sessionId, kept.messages.slice(i, i + HISTORY_CHUNK), isLive);
       }
-      return true;
+      return isLive();
     },
     released: (kept, reason) => {
       this.forgottenHistoryRecords.add(kept);

@@ -420,6 +420,29 @@ describe('a SQLite data import beside the session row writes kept for the databa
       nodeId: 'node-a',
     });
 
+    // When a foreign transaction is open on SQLite at pre-drain refusal, releaseStoppedOrphans waits for
+    // it to end so rolling that transaction back never reverts the orphan's disconnected status or lease release.
+    const outer = ds.createQueryRunner();
+    await outer.connect();
+    await outer.startTransaction();
+    setTimeout(() => {
+      void outer.rollbackTransaction();
+    }, 20);
+    try {
+      await expect(haInfra.importData({ tables: archive, stopOrphans: true })).rejects.toMatchObject({
+        response: { code: 'IMPORT_NESTED_TRANSACTION', stoppedOrphanEngines: [orphanId] },
+      });
+    } finally {
+      if (outer.isTransactionActive) await outer.rollbackTransaction();
+      await outer.release();
+    }
+    expect(ownership.owns(orphanId)).toBe(false);
+    expect(await sessions.findOneByOrFail({ id: orphanId })).toMatchObject({
+      status: SessionStatus.DISCONNECTED,
+      nodeId: null,
+      leaseExpiresAt: null,
+    });
+
     await haLifecycle.shutdown();
   });
 });

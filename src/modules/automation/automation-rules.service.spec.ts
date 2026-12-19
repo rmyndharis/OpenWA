@@ -389,6 +389,9 @@ describe('AutomationRulesService', () => {
       ['an object as the conditions value', { conditions: {} }, inbound()],
       ['a string as the conditions object', 'x', inbound()],
       ['an array as the conditions object', [], inbound()],
+      ['an empty conditions object without a conditions array', {}, inbound()],
+      ['a null conditions array property', { conditions: null }, inbound()],
+      ['a typoed condition key without a conditions array', { condition: [] }, inbound()],
     ])('a rule with %s is skipped on its own; later rules still answer', async (_label, conditions, message) => {
       const broken = await service.create('sessA', { name: 'broken', replyText: 'broken-reply', cooldownSeconds: 0 });
       // Stored the way a restore writes it: the DTO would refuse this value.

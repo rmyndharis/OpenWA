@@ -1444,14 +1444,17 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
       if (uncommittedCleaned || committed) return;
       uncommittedCleaned = true;
       const orphansToRelease = [...stoppedOrphanEngines, ...failedOrphanEngines, ...cancelledOrphanEngines];
+      const hasOrphanRelease =
+        orphansToRelease.length > 0 && typeof this.sessionService?.releaseStoppedOrphans === 'function';
       if (
         foreignTransaction &&
-        (retired.length > 0 || orphansToRelease.length > 0) &&
+        (retired.length > 0 || hasOrphanRelease) &&
         !(await awaitNoOpenTransaction(this.dataDataSource))
       ) {
-        this.logger.warn('Failing the unfinished batches of a refused import inside another open transaction', {
+        this.logger.warn('Running uncommitted import cleanup inside another open transaction', {
           action: 'infra_import_foreign_transaction_open',
           sessionIds: retired.map(({ id }) => id),
+          orphanSessionIds: orphansToRelease,
         });
       }
       for (const { id } of retired) {
@@ -1536,7 +1539,10 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
         const active = restoresAside
           ? isSharedTransactionOpen(this.dataDataSource, sharedRunner)
           : sharedRunner.isTransactionActive;
-        if (active) throw nestedTransaction();
+        if (active) {
+          foreignTransaction = true;
+          throw nestedTransaction();
+        }
       };
       try {
         refuseNestedTransaction();

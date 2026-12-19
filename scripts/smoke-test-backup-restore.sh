@@ -4260,17 +4260,27 @@ pass "(bi) padded SESSION_DATA_PATH and BAILEYS_AUTH_DIR across backup, restore,
 
 # ---------------------------------------------------------------------------
 # (bj) When TMPDIR is unset, backup.sh defaults its staging directory to BACKUP_DIR
-# rather than /tmp and leaves zero openwa-stage.* directories behind.
+# (and restore.sh defaults its staging directory to the archive directory when writable)
+# rather than /tmp, and both leave zero staging directories behind.
 # ---------------------------------------------------------------------------
 BJ="$WORK/bj"
-mkdir -p "$BJ/data" "$BJ/out"
+mkdir -p "$BJ/data" "$BJ/out" "$BJ/bin" "$BJ/restored"
 make_fixture "$BJ/data/main.sqlite" "bj-main"
 make_fixture "$BJ/data/openwa.sqlite" "bj-data"
-STRAY_TMP_BEFORE="$(ls -1d /tmp/openwa-stage.* 2>/dev/null || true)"
-(cd "$BJ" && env -u TMPDIR BACKUP_DIR="$BJ/out" "$BACKUP" >/dev/null 2>&1)
-STRAY_TMP_AFTER="$(ls -1d /tmp/openwa-stage.* 2>/dev/null || true)"
-if [ "$STRAY_TMP_BEFORE" != "$STRAY_TMP_AFTER" ]; then
-  fail "(bj) backup.sh with unset TMPDIR touched /tmp staging directories"
+REAL_MKTEMP="$(command -v mktemp)"
+cat >"$BJ/bin/mktemp" <<EOF
+#!/usr/bin/env bash
+out="\$("$REAL_MKTEMP" "\$@")"
+echo "\$out" >> "$BJ/mktemp.log"
+printf '%s\n' "\$out"
+EOF
+chmod +x "$BJ/bin/mktemp"
+(cd "$BJ" && env -u TMPDIR PATH="$BJ/bin:$PATH" BACKUP_DIR="$BJ/out" "$BACKUP" >/dev/null 2>&1)
+if ! grep -Fq "$BJ/out/openwa-stage." "$BJ/mktemp.log"; then
+  fail "(bj) backup.sh with unset TMPDIR did not stage under BACKUP_DIR (mktemp log: $(cat "$BJ/mktemp.log"))"
+fi
+if grep -Fq "/tmp/openwa-stage." "$BJ/mktemp.log"; then
+  fail "(bj) backup.sh with unset TMPDIR staged under /tmp"
 fi
 if ls -d "$BJ/out"/openwa-stage.* >/dev/null 2>&1; then
   fail "(bj) backup.sh left openwa-stage.* directory in BACKUP_DIR after completion"
@@ -4279,7 +4289,16 @@ ARCHIVE_BJ="$(ls "$BJ"/out/openwa-backup-*.tar.gz)"
 if [ ! -f "$ARCHIVE_BJ" ]; then
   fail "(bj) backup.sh with unset TMPDIR did not produce an archive in BACKUP_DIR"
 fi
-pass "(bj) backup.sh defaults staging to BACKUP_DIR when TMPDIR is unset and cleans up"
+: >"$BJ/mktemp.log"
+mkdir -p "$BJ/restored/data"
+(cd "$BJ/restored" && env -u TMPDIR -u OPENWA_RESTORE_SNAPSHOT_DIR PATH="$BJ/bin:$PATH" OPENWA_DATA_DIR="$BJ/restored/data" "$RESTORE" "$ARCHIVE_BJ" --force >/dev/null 2>&1)
+if ! grep -Fq "$BJ/out/openwa-restore-stage." "$BJ/mktemp.log"; then
+  fail "(bj) restore.sh with unset TMPDIR did not stage under archive dir (mktemp log: $(cat "$BJ/mktemp.log"))"
+fi
+if ls -d "$BJ/out"/openwa-restore-stage.* >/dev/null 2>&1; then
+  fail "(bj) restore.sh left openwa-restore-stage.* directory behind after completion"
+fi
+pass "(bj) backup.sh and restore.sh stage outside /tmp when TMPDIR is unset and clean up"
 
 echo ""
 echo "All smoke tests passed!"

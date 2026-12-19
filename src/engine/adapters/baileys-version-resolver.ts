@@ -56,7 +56,31 @@ interface LibraryCacheBucket {
 
 const sharedBuckets = new WeakMap<object, LibraryCacheBucket>();
 const dispatcherKeys = new WeakMap<object, number>();
+const MAX_TTL_CACHE_ENTRIES = 256;
 let nextDispatcherId = 1;
+
+function setBoundedTtlEntry(
+  cache: Map<string, CachedVersionEntry>,
+  key: string,
+  version: WAVersion,
+  ttlMs: number,
+): void {
+  const now = Date.now();
+  cache.delete(key);
+  if (cache.size >= MAX_TTL_CACHE_ENTRIES) {
+    for (const [candidate, entry] of cache) {
+      if (now - entry.fetchedAt >= ttlMs) {
+        cache.delete(candidate);
+      }
+    }
+    while (cache.size >= MAX_TTL_CACHE_ENTRIES) {
+      const oldest = cache.keys().next().value;
+      if (oldest === undefined) break;
+      cache.delete(oldest);
+    }
+  }
+  cache.set(key, { version, fetchedAt: now });
+}
 
 function getBucket(lib: object): LibraryCacheBucket {
   let bucket = sharedBuckets.get(lib);
@@ -191,7 +215,7 @@ export class BaileysVersionResolver {
     // so tearing down one session's dispatcher never cancels another session's Tier 3 fallback.
     const inFlightKey = getInFlightKey(proxyKey, resolveOptions.dispatcher);
     let entry = bucket.inFlight.get(inFlightKey);
-    if (!entry) {
+    if (!entry || entry.controller.signal.aborted) {
       const controller = new AbortController();
       const created: InFlightLookup = {
         controller,
@@ -223,6 +247,9 @@ export class BaileysVersionResolver {
       released = true;
       entry.waiters = Math.max(0, entry.waiters - 1);
       if (entry.waiters === 0) {
+        if (bucket.inFlight.get(inFlightKey) === entry) {
+          bucket.inFlight.delete(inFlightKey);
+        }
         entry.controller.abort();
       }
     };
@@ -276,7 +303,7 @@ export class BaileysVersionResolver {
         return null;
       }
       if (this.cacheTtlMs > 0 && isCurrent()) {
-        bucket.ttlCache.set(proxyKey, { version: waWebVersion, fetchedAt: Date.now() });
+        setBoundedTtlEntry(bucket.ttlCache, proxyKey, waWebVersion, this.cacheTtlMs);
       }
       return waWebVersion;
     }
@@ -290,7 +317,7 @@ export class BaileysVersionResolver {
         return null;
       }
       if (this.cacheTtlMs > 0 && isCurrent()) {
-        bucket.ttlCache.set(proxyKey, { version: baileysVersion, fetchedAt: Date.now() });
+        setBoundedTtlEntry(bucket.ttlCache, proxyKey, baileysVersion, this.cacheTtlMs);
       }
       return baileysVersion;
     }

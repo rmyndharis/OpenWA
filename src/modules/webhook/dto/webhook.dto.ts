@@ -459,6 +459,7 @@ export class RedriveWebhookDeliveriesDto {
   @IsOptional()
   @ToStrictString()
   @IsString()
+  @MinLength(1)
   @MaxLength(128)
   sessionId?: string;
 

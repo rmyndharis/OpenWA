@@ -228,9 +228,85 @@ describe('conversion process cancellation', () => {
       ffmpeg.killRunningConversions();
       expect(killSpy).toHaveBeenCalledWith(-515151, 'SIGKILL');
       expect(child.kill).toHaveBeenCalledWith('SIGKILL');
+      expect(child.stderr.destroy).toHaveBeenCalledTimes(1);
 
-      emitter.emit('close', null);
+      // killRunningConversions settles execute() immediately without waiting for a late 'close' event.
       await expect(pending).rejects.toBeInstanceOf(ffmpeg.FfmpegConversionError);
+
+      // Sealed state prevents any new runFfmpeg spawn during shutdown.
+      await expect(
+        ffmpeg.runFfmpeg(Buffer.from('after-shutdown'), 'bin', 'raw', [], {
+          ffmpegPath: 'ffmpeg',
+          timeoutMs: 10_000,
+          maxOutputBytes: 1024,
+        }),
+      ).rejects.toBeInstanceOf(ffmpeg.FfmpegConversionError);
+      expect(spawnMock).toHaveBeenCalledTimes(1);
+    } finally {
+      ffmpeg.resetFfmpegLimiters();
+      spawnMock.mockReset();
+      killSpy.mockRestore();
+    }
+  });
+
+  it('aborts an in-flight runFfmpeg child immediately when options.signal aborts', async () => {
+    const emitter = new EventEmitter();
+    const child = Object.assign(emitter, {
+      pid: 616161,
+      kill: jest.fn(),
+      stderr: { on: jest.fn(), destroy: jest.fn() },
+    });
+    let notifySpawned!: () => void;
+    const spawnedOnce = new Promise<void>(resolve => (notifySpawned = resolve));
+    const spawnMock = jest.mocked(childProcess.spawn);
+    spawnMock.mockImplementation(() => {
+      notifySpawned();
+      return child as never;
+    });
+    const killSpy = jest.spyOn(process, 'kill').mockImplementation(() => true);
+    const ac = new AbortController();
+    try {
+      const pending = ffmpeg.runFfmpeg(Buffer.from('abort-me'), 'bin', 'raw', [], {
+        ffmpegPath: 'ffmpeg',
+        timeoutMs: 10_000,
+        maxOutputBytes: 1024,
+        signal: ac.signal,
+      });
+      await spawnedOnce;
+      ac.abort(new Error('caller cancelled'));
+      await expect(pending).rejects.toThrow('caller cancelled');
+      expect(killSpy).toHaveBeenCalledWith(-616161, 'SIGKILL');
+      expect(child.stderr.destroy).toHaveBeenCalledTimes(1);
+    } finally {
+      ffmpeg.resetFfmpegLimiters();
+      spawnMock.mockReset();
+      killSpy.mockRestore();
+    }
+  });
+
+  it('seals limiters registered after closeFfmpegLimiters (first-ever baileys-audio-probe during shutdown)', async () => {
+    const spawnMock = jest.mocked(childProcess.spawn);
+    let audioDesc!: { seconds: number; waveform?: Uint8Array };
+    let videoDesc!: { jpegThumbnail: string };
+    try {
+      let freshFfmpeg!: typeof import('./ffmpeg');
+      let freshProbe!: typeof import('../../engine/adapters/baileys-audio-probe');
+      jest.isolateModules(() => {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        freshFfmpeg = require('./ffmpeg') as typeof import('./ffmpeg');
+        /* eslint-disable @typescript-eslint/no-require-imports */
+        freshProbe =
+          require('../../engine/adapters/baileys-audio-probe') as typeof import('../../engine/adapters/baileys-audio-probe');
+        /* eslint-enable @typescript-eslint/no-require-imports */
+      });
+      freshFfmpeg.closeFfmpegLimiters();
+      audioDesc = await freshProbe.describeAudio(Buffer.from('audio'), true);
+      videoDesc = await freshProbe.describeVideo(Buffer.from('video'));
+      expect(audioDesc.seconds).toBe(0);
+      expect(audioDesc.waveform).toBeInstanceOf(Uint8Array);
+      expect(videoDesc.jpegThumbnail).toBeNull();
+      expect(spawnMock).not.toHaveBeenCalled();
+      freshFfmpeg.resetFfmpegLimiters();
     } finally {
       spawnMock.mockReset();
     }
