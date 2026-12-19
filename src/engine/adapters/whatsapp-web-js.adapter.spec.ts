@@ -7999,7 +7999,7 @@ describe('WhatsAppWebJsAdapter inbound media measured in the page', () => {
     }
   });
 
-  it("releases the caller at the deadline and keeps the slot while the page's resolve step runs", async () => {
+  it("releases the caller at the deadline and keeps the slot while the page's download ignores abort", async () => {
     const origConc = process.env.INBOUND_MEDIA_CONCURRENCY;
     const origTimeout = process.env.MEDIA_DOWNLOAD_TIMEOUT_MS;
     process.env.INBOUND_MEDIA_CONCURRENCY = '1';
@@ -8021,14 +8021,8 @@ describe('WhatsAppWebJsAdapter inbound media measured in the page', () => {
         mimetype: 'video/mp4',
         filename: 'clip1.mp4',
         directPath: '/v/1',
-        mediaData: { mediaStage: 'INIT' },
-        downloadMedia: () =>
-          new Promise<void>(resolve => {
-            releaseStep = () => {
-              pageMsg1.mediaData.mediaStage = 'RESOLVED';
-              resolve();
-            };
-          }),
+        mediaData: { mediaStage: 'RESOLVED' },
+        downloadMedia: () => Promise.resolve(),
       };
       const pageMsg2 = {
         type: 'video',
@@ -8052,8 +8046,11 @@ describe('WhatsAppWebJsAdapter inbound media measured in the page', () => {
           return {
             downloadManager: {
               downloadAndMaybeDecrypt: (opts: Record<string, unknown>) => {
-                if (opts.directPath === '/v/1')
-                  return Promise.reject(Object.assign(new Error('gone'), { status: 404 }));
+                if (opts.directPath === '/v/1') {
+                  return new Promise<ArrayBuffer>(resolve => {
+                    releaseStep = () => resolve(new ArrayBuffer(4));
+                  });
+                }
                 return Promise.resolve(new ArrayBuffer(4));
               },
             },
@@ -8173,7 +8170,7 @@ describe('WhatsAppWebJsAdapter inbound media measured in the page', () => {
       decrypt: notFound,
       msg: { downloadMedia: () => new Promise<void>(() => undefined) },
     });
-    void downloadMediaInPage({ msgId: 'M1', maxBytes: 1000, timeoutMs: 1000, maxResolveSteps: 1 });
+    void downloadMediaInPage({ msgId: 'M1', maxBytes: 1000, timeoutMs: 0, maxResolveSteps: 1 });
     await Promise.resolve();
     await Promise.resolve();
     expect((g.window as { __openwaInboundResolveSteps?: number }).__openwaInboundResolveSteps).toBe(1);
@@ -8201,6 +8198,72 @@ describe('WhatsAppWebJsAdapter inbound media measured in the page', () => {
       elapsedMs: expect.any(Number) as number,
     });
     expect(resolveSpy).not.toHaveBeenCalled();
+  });
+
+  it('decrements __openwaInboundResolveSteps on abort/timeout so the next download is not skipped as busy', async () => {
+    jest.useFakeTimers();
+    try {
+      pageServing(5, {
+        stage: 'INIT',
+        decrypt: notFound,
+        msg: { downloadMedia: () => new Promise<void>(() => undefined) },
+      });
+      (g.window as { Debug?: unknown }).Debug = { VERSION: '2.3000.1' };
+
+      const first = downloadMediaInPage({ msgId: 'M1', maxBytes: 1000, timeoutMs: 50, maxResolveSteps: 1 });
+      const settled = first.catch((err: unknown) => err);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect((g.window as { __openwaInboundResolveSteps?: number }).__openwaInboundResolveSteps).toBe(1);
+
+      await jest.advanceTimersByTimeAsync(50);
+      const err = await settled;
+      expect(err).toBeInstanceOf(Error);
+      expect((err as Error).message).toContain('Inbound media download timed out after 50ms');
+      expect((g.window as { __openwaInboundResolveSteps?: number }).__openwaInboundResolveSteps).toBe(0);
+
+      // Subsequent download on the same window runs its resolve step instead of skipping as busy.
+      const resolveSpy = jest.fn(function (this: { mediaData: { mediaStage: string } }) {
+        this.mediaData.mediaStage = 'RESOLVED';
+        return Promise.resolve();
+      });
+      let attempts = 0;
+      const decrypt = jest.fn(() => {
+        attempts++;
+        if (attempts === 1) return Promise.reject(Object.assign(new Error('not found'), { status: 404 }));
+        return Promise.resolve(new Uint8Array([1, 2, 3, 4]).buffer);
+      });
+      const req = (g.window as { require: (m: string) => unknown }).require;
+      const msg2 = {
+        type: 'video',
+        mimetype: 'video/mp4',
+        filename: 'next.mp4',
+        mediaData: { mediaStage: 'INIT' },
+        downloadMedia: resolveSpy,
+      };
+      (g.window as { require: (m: string) => unknown }).require = (name: string) => {
+        if (name === 'WAWebCollections') {
+          return { Msg: { get: () => msg2, getMessagesById: () => Promise.resolve({ messages: [] }) } };
+        }
+        if (name === 'WAWebDownloadManager') {
+          return { downloadManager: { downloadAndMaybeDecrypt: decrypt } };
+        }
+        return req(name);
+      };
+
+      const second = await downloadMediaInPage({ msgId: 'M2', maxBytes: 1000, timeoutMs: 1000, maxResolveSteps: 1 });
+      expect(resolveSpy).toHaveBeenCalledTimes(1);
+      expect(second).toMatchObject({
+        mimetype: 'video/mp4',
+        filename: 'next.mp4',
+        sizeBytes: 4,
+        via: 'after_resolve',
+      });
+      expect(second).not.toHaveProperty('resolveSkipped');
+      expect((g.window as { __openwaInboundResolveSteps?: number }).__openwaInboundResolveSteps).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('passes only the remaining timeout budget to downloadMediaInPage after waiting in the concurrency queue', async () => {

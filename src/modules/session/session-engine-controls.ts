@@ -173,6 +173,12 @@ export class ServerShuttingDownException extends ServiceUnavailableException {
   }
 }
 
+/** Bounded wait for in-flight inbound commits to settle during explicit session stop(). */
+const INBOUND_COMMIT_DRAIN_STOP_MS = 3_000;
+
+/** Bounded wait for in-flight inbound commits during process shutdown, inside the teardown reserve. */
+const INBOUND_COMMIT_DRAIN_SHUTDOWN_MS = 2_000;
+
 /**
  * Finished marks kept per session. A session stopped again and again must not grow its list without end; the marks of
  * operations still in flight are never counted against this, they go when their operation drops them.
@@ -316,7 +322,7 @@ export interface SessionEngineControlsHost {
   sessionErrors: SessionErrorStore;
   sessionRestrictions: SessionRestrictionStore;
   presence: PresenceStore;
-  projector?: Partial<Pick<MessageProjector, 'forgetSession'>>;
+  projector?: Partial<Pick<MessageProjector, 'forgetSession' | 'drainInboundCommits' | 'drainAllInboundCommits'>>;
   hookManager: HookManager;
   configService?: ConfigService;
   nodeId?: string;
@@ -982,6 +988,7 @@ export class SessionEngineControls {
           });
           tornDown = await this.fences.teardownEngineSafely(id, engine, e => e.forceDestroy(), 'force-destroy');
         }
+        await this.host.projector?.drainInboundCommits?.(id, INBOUND_COMMIT_DRAIN_STOP_MS);
         // Reconciled regardless of the outcome: a wedged engine must not keep holding a concurrency
         // slot or read as "already started" to a later start().
         this.host.retireKeeping?.(id, engine);
@@ -1727,6 +1734,7 @@ export class SessionEngineControls {
     await Promise.allSettled(
       [...this.engines].map(([sessionId, engine]) => this.fences.destroyEngineSafely(sessionId, engine)),
     );
+    await this.host.projector?.drainAllInboundCommits?.(INBOUND_COMMIT_DRAIN_SHUTDOWN_MS);
     for (const [sessionId, engine] of this.engines) this.host.retireKeeping?.(sessionId, engine);
     this.engines.clear();
   }

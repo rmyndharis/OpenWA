@@ -111,9 +111,18 @@ export class MessagePersistOutbox {
     message: IncomingMessage,
     turn?: InboundTurn,
   ): InboundReceipt | undefined {
-    if (!this.isOwnedLive(id, engine)) return;
+    if (!this.isOwnedLive(id, engine)) {
+      this.logger.warn('Dropping inbound message for retired or unowned engine', {
+        sessionId: id,
+        ...(message.id ? { messageId: message.id } : {}),
+        reason: this.engines.isLive(id, engine) ? 'ownership_lost' : 'engine_retired',
+        action: 'inbound_message_dropped',
+      });
+      return;
+    }
     if (message.isStatusBroadcast) {
       const ingest = this.statusProjector.ingestInboundStatus(id, engine, message);
+      this.turns.trackCommit(id, ingest);
       // The status store holds the payload until the ingest settles.
       turn?.holdUntil(ingest);
       // Its own table takes the status whatever the id, and a story is never a row of `messages`: one
@@ -205,7 +214,15 @@ export class MessagePersistOutbox {
 
   /** Receive an own-send echo through hooks, per-chat turn ordering, persist, and dispatch. */
   receiveOwnSendEcho(id: string, engine: IWhatsAppEngine, message: IncomingMessage, turn?: InboundTurn): void {
-    if (!this.isOwnedLive(id, engine)) return;
+    if (!this.isOwnedLive(id, engine)) {
+      this.logger.warn('Dropping own-send echo for retired or unowned engine', {
+        sessionId: id,
+        ...(message.id ? { messageId: message.id } : {}),
+        reason: this.engines.isLive(id, engine) ? 'ownership_lost' : 'engine_retired',
+        action: 'outbound_echo_dropped',
+      });
+      return;
+    }
     // `message_create` fires for every message the account creates, including sends composed on a
     // linked phone, which the `message`/`onMessage` event never delivers. Incoming messages are
     // already handled by `onMessage`, so only outgoing (`fromMe`) ones produce `message.sent` here.
@@ -418,7 +435,15 @@ export class MessagePersistOutbox {
     // (the row has no FK, so a session-delete cleanup would never reap it) or dispatch for a
     // session that no longer exists. Mirrors the synchronous isLiveEngine gate at entry.
     await this.turns.waitForInFlightChanges(id, incoming.id);
-    if (!this.isOwnedLive(id, engine)) return null;
+    if (!this.isOwnedLive(id, engine)) {
+      this.logger.warn('Dropping inbound message persist before insert because engine retired or ownership was lost', {
+        sessionId: id,
+        ...(incoming.id ? { messageId: incoming.id } : {}),
+        reason: this.engines.isLive(id, engine) ? 'ownership_lost' : 'engine_retired',
+        action: 'inbound_persist_dropped',
+      });
+      return null;
+    }
     let insertedCleared = applyHeldChanges(dbMessage, entry);
 
     let prepared: PreparedWebhookDelivery[] | undefined;
@@ -434,7 +459,18 @@ export class MessagePersistOutbox {
         dbMessage,
         insertedCleared,
       );
-      if (prep.stale) return null;
+      if (prep.stale) {
+        this.logger.warn(
+          'Dropping inbound message persist during outbox prepare because engine retired or ownership was lost',
+          {
+            sessionId: id,
+            ...(incoming.id ? { messageId: incoming.id } : {}),
+            reason: this.engines.isLive(id, engine) ? 'ownership_lost' : 'engine_retired',
+            action: 'inbound_prepare_dropped',
+          },
+        );
+        return null;
+      }
       insertedCleared = prep.insertedCleared;
       lookupFailed = prep.failed;
       if (!lookupFailed) {
@@ -460,6 +496,13 @@ export class MessagePersistOutbox {
     const engineMessage = { ...identity, id: incoming.id };
     const claim = claimOf(identity);
     if (!this.isOwnedLive(id, engine)) {
+      this.logger.warn('Engine retired or ownership lost after inbound insert; settling without live dispatch', {
+        sessionId: id,
+        ...(incoming.id ? { messageId: incoming.id } : {}),
+        reason: this.engines.isLive(id, engine) ? 'ownership_lost' : 'engine_retired',
+        landed: outcome.landed,
+        action: 'inbound_post_insert_retired',
+      });
       await this.onSettleOnRetire(id, 'message.received', incoming, entry, outcome, prepared, identity);
       return null;
     }
@@ -477,7 +520,15 @@ export class MessagePersistOutbox {
       }
       return { dbMessage, persisted: true };
     }
-    if (outcome.landed === 'stale') return null;
+    if (outcome.landed === 'stale') {
+      this.logger.warn('Dropping inbound message after stale insert outcome', {
+        sessionId: id,
+        ...(incoming.id ? { messageId: incoming.id } : {}),
+        reason: this.engines.isLive(id, engine) ? 'ownership_lost' : 'engine_retired',
+        action: 'inbound_insert_stale_dropped',
+      });
+      return null;
+    }
     // A duplicate on the first attempt is a re-fire, whose original already persisted and dispatched, or a row
     // another writer stored meanwhile (a history sync, an import): that row still takes a change held for the
     // message, which found no row when it arrived. It clears only a row not cleared already, so a re-fire does not
@@ -1143,7 +1194,15 @@ export class MessagePersistOutbox {
     // webhook/WS dispatch below is identical whether the insert won, lost, or failed: the
     // message.sent contract is unchanged.
     await this.turns.waitForInFlightChanges(id, finalMessage.id);
-    if (!this.isOwnedLive(id, engine)) return;
+    if (!this.isOwnedLive(id, engine)) {
+      this.logger.warn('Dropping own-send echo commit because engine retired or ownership was lost', {
+        sessionId: id,
+        ...(finalMessage.id ? { messageId: finalMessage.id } : {}),
+        reason: this.engines.isLive(id, engine) ? 'ownership_lost' : 'engine_retired',
+        action: 'outbound_echo_commit_dropped',
+      });
+      return;
+    }
     const outgoing: IncomingMessage = finalMessage;
     const metadata = buildMessageMetadata(outgoing, true);
 
@@ -1184,7 +1243,15 @@ export class MessagePersistOutbox {
       // The hook chain above is async; a delete()/teardown can retire this engine while it
       // awaits. Re-check liveness so a late continuation can't persist an orphan row
       // (mirrors onMessage).
-      if (!this.isOwnedLive(id, engine)) return;
+      if (!this.isOwnedLive(id, engine)) {
+        this.logger.warn('Dropping own-send echo persist before insert because engine retired or ownership was lost', {
+          sessionId: id,
+          ...(outgoing.id ? { messageId: outgoing.id } : {}),
+          reason: this.engines.isLive(id, engine) ? 'ownership_lost' : 'engine_retired',
+          action: 'outbound_echo_persist_dropped',
+        });
+        return;
+      }
       let insertedCleared = applyHeldChanges(dbMessage, entry);
       let lookupFailed = false;
       if (this.canTransactWithOutbox()) {
@@ -1197,7 +1264,18 @@ export class MessagePersistOutbox {
           dbMessage,
           insertedCleared,
         );
-        if (prep.stale) return;
+        if (prep.stale) {
+          this.logger.warn(
+            'Dropping own-send echo persist during outbox prepare because engine retired or ownership was lost',
+            {
+              sessionId: id,
+              ...(outgoing.id ? { messageId: outgoing.id } : {}),
+              reason: this.engines.isLive(id, engine) ? 'ownership_lost' : 'engine_retired',
+              action: 'outbound_echo_prepare_dropped',
+            },
+          );
+          return;
+        }
         insertedCleared = prep.insertedCleared;
         lookupFailed = prep.failed;
         if (!lookupFailed) {
@@ -1219,10 +1297,28 @@ export class MessagePersistOutbox {
       const engineMessage = { ...identity, id: outgoing.id };
       const claim = claimOf(identity);
       if (!this.isOwnedLive(id, engine)) {
+        this.logger.warn(
+          'Engine retired or ownership lost after own-send echo insert; settling without live dispatch',
+          {
+            sessionId: id,
+            ...(outgoing.id ? { messageId: outgoing.id } : {}),
+            reason: this.engines.isLive(id, engine) ? 'ownership_lost' : 'engine_retired',
+            landed: outcome.landed,
+            action: 'outbound_echo_post_insert_retired',
+          },
+        );
         await this.onSettleOnRetire(id, 'message.sent', outgoing, entry, outcome, prepared, identity);
         return;
       }
-      if (outcome.landed === 'stale') return;
+      if (outcome.landed === 'stale') {
+        this.logger.warn('Dropping own-send echo after stale insert outcome', {
+          sessionId: id,
+          ...(outgoing.id ? { messageId: outgoing.id } : {}),
+          reason: this.engines.isLive(id, engine) ? 'ownership_lost' : 'engine_retired',
+          action: 'outbound_echo_insert_stale_dropped',
+        });
+        return;
+      }
       // The REST writer may have won either attempt; its row still takes the echo's pending changes.
       if (outcome.landed === 'dup') {
         retriedDup = outcome.retried;
@@ -1279,6 +1375,12 @@ export class MessagePersistOutbox {
     }
 
     if (!this.isOwnedLive(id, engine)) {
+      this.logger.warn('Dropping own-send echo dispatch because engine retired or ownership was lost', {
+        sessionId: id,
+        ...(finalMessage.id ? { messageId: finalMessage.id } : {}),
+        reason: this.engines.isLive(id, engine) ? 'ownership_lost' : 'engine_retired',
+        action: 'outbound_echo_dispatch_dropped',
+      });
       if (preparedCommitted && openedDeliveries?.length) {
         if (entry?.revokeAnnounced) {
           await this.webhookService.cancelPreparedDeliveries?.(openedDeliveries);

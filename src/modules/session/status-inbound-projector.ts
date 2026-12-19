@@ -39,7 +39,15 @@ export class StatusInboundProjector {
 
   /** `isStatusBroadcast` arm of `handleInboundMessage`: ingest into the status store, not the message pipeline. */
   ingestInboundStatus(id: string, engine: IWhatsAppEngine, message: IncomingMessage): Promise<void> {
-    if (!this.isOwnedLive(id, engine)) return Promise.resolve();
+    if (!this.isOwnedLive(id, engine)) {
+      this.logger.warn('Dropping inbound status for retired or unowned engine', {
+        sessionId: id,
+        ...(message.id ? { messageId: message.id } : {}),
+        reason: this.engines.isLive(id, engine) ? 'ownership_lost' : 'engine_retired',
+        action: 'status_ingest_dropped',
+      });
+      return Promise.resolve();
+    }
     // Status/Story posts arrive via the inbound path for some engines; ingest them into the
     // status store instead of the message pipeline. Mirrors the isStatusBroadcast guard in
     // onMessageCreate below: an own-send echo (fromMe) stays a plain drop (never ingested,
@@ -57,13 +65,29 @@ export class StatusInboundProjector {
         .then(({ row, created }) => {
           // The ingest awaited; a stop()/delete() or cluster lease loss can retire this session
           // mid-flight, so do not dispatch once the engine is retired or ownership has moved.
-          if (!this.isOwnedLive(id, engine)) return;
+          if (!this.isOwnedLive(id, engine)) {
+            this.logger.warn('Dropping inbound status dispatch because engine retired or ownership was lost', {
+              sessionId: id,
+              messageId: status.waStatusId,
+              reason: this.engines.isLive(id, engine) ? 'ownership_lost' : 'engine_retired',
+              action: 'status_dispatch_dropped',
+            });
+            return;
+          }
           // One that expired while the ingest ran (a slow media write) is gone from every read: announcing it
           // would point a consumer at a status the API no longer serves.
           if (created && row.expiresAt > Date.now()) this.dispatchStatusReceived(id, row);
         })
         .catch(err => {
-          if (!this.isOwnedLive(id, engine)) return;
+          if (!this.isOwnedLive(id, engine)) {
+            this.logger.warn('Dropping failed inbound status ingest because engine retired or ownership was lost', {
+              sessionId: id,
+              messageId: status.waStatusId,
+              reason: this.engines.isLive(id, engine) ? 'ownership_lost' : 'engine_retired',
+              action: 'status_error_dropped',
+            });
+            return;
+          }
           // Kept rather than lost: no backfill brings a status back on every engine, and it is announced only once stored.
           if (isDatabaseUnavailable(err)) return this.keepStory(id, status, err);
           this.logger.warn('Status ingest failed', {
@@ -99,7 +123,18 @@ export class StatusInboundProjector {
       const owned = nodeOwnsSession(this.ownership, kept.sessionId)
         ? true
         : await nodeOwnsOrUncontested(this.ownership, kept.sessionId);
-      if (!owned) return !(kept.restored && Boolean(this.ownership?.mayHoldUnderPreviousId?.(kept.sessionId)));
+      if (!owned) {
+        const drop = !(kept.restored && Boolean(this.ownership?.mayHoldUnderPreviousId?.(kept.sessionId)));
+        if (drop) {
+          this.logger.warn('Dropping kept inbound status because session ownership moved', {
+            sessionId: kept.sessionId,
+            messageId: statusId,
+            reason: 'ownership_lost',
+            action: 'kept_status_dropped',
+          });
+        }
+        return drop;
+      }
       const ingested = await this.statusStore.ingest(kept.sessionId, JSON.parse(kept.raw) as IncomingStatus);
       if (!ingested.created) return true;
       row = ingested.row;
@@ -109,7 +144,18 @@ export class StatusInboundProjector {
     const stillOwned = nodeOwnsSession(this.ownership, kept.sessionId)
       ? true
       : await nodeOwnsOrUncontested(this.ownership, kept.sessionId);
-    if (!stillOwned) return !(kept.restored && Boolean(this.ownership?.mayHoldUnderPreviousId?.(kept.sessionId)));
+    if (!stillOwned) {
+      const drop = !(kept.restored && Boolean(this.ownership?.mayHoldUnderPreviousId?.(kept.sessionId)));
+      if (drop) {
+        this.logger.warn('Dropping kept inbound status dispatch because session ownership moved', {
+          sessionId: kept.sessionId,
+          messageId: statusId,
+          reason: 'ownership_lost',
+          action: 'kept_status_dispatch_dropped',
+        });
+      }
+      return drop;
+    }
     this.dispatchStatusReceived(kept.sessionId, row);
     return true;
   }
@@ -130,7 +176,15 @@ export class StatusInboundProjector {
     // store as any delete is once the story is there.
     if (this.recovery.get('receive', keptInboundKey(id, statusId, 'story'))) return keep();
     void this.statusStore.removeRevoked(id, statusId, by).catch((err: unknown) => {
-      if (!nodeOwnsSession(this.ownership, id)) return;
+      if (!nodeOwnsSession(this.ownership, id)) {
+        this.logger.warn('Dropping failed status removal because session ownership was lost', {
+          sessionId: id,
+          messageId: statusId,
+          reason: 'ownership_lost',
+          action: 'status_removal_dropped',
+        });
+        return;
+      }
       if (isDatabaseUnavailable(err)) return keep();
       this.logger.warn('Failed to remove a status its poster deleted', {
         sessionId: id,
