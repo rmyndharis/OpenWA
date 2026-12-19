@@ -212,13 +212,19 @@ test('re-attaches ResizeObserver and resets scroll state cleanly across tab swit
     list = container.querySelector('.chats-list') as HTMLElement;
     assert.ok(list);
     assert.notEqual(list, prevList);
+    Object.defineProperty(list, 'clientHeight', { value: 360, configurable: true });
+    rtl.act(() => {
+      observedCallback?.();
+    });
+    assert.ok(container.querySelectorAll('.chat-item-card').length < 30);
     assert.ok(rtl.screen.queryByText('Chat 0'));
 
-    // Scroll down then change filter -> scrollTop resets to 0 so the filtered list is not scrolled into empty space.
+    // Scroll down then change filter -> scrollTop resets to 0 while remaining virtualized.
     Object.defineProperty(list, 'scrollTop', { value: 80 * 72, writable: true, configurable: true });
     rtl.fireEvent.scroll(list);
     rerender(buildTree('chats', 'unread'));
     assert.equal(list.scrollTop, 0);
+    assert.ok(container.querySelectorAll('.chat-item-card').length < 30);
     assert.ok(rtl.screen.queryByText('Chat 0'));
   } finally {
     globalThis.ResizeObserver = origResizeObserver;

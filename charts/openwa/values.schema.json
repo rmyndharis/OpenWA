@@ -37,7 +37,14 @@
         "type": "object",
         "required": [
           "PORT"
-        ]
+        ],
+        "properties": {
+          "PORT": {
+            "not": {
+              "type": "null"
+            }
+          }
+        }
       },
       "additionalProperties": {
         "type": [
@@ -57,7 +64,14 @@
         "type": "object",
         "required": [
           "PORT"
-        ]
+        ],
+        "properties": {
+          "PORT": {
+            "not": {
+              "type": "null"
+            }
+          }
+        }
       },
       "additionalProperties": {
         "type": [

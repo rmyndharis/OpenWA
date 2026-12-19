@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState, type ReactNode, type UIEvent } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type UIEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   AlertCircle,
@@ -280,8 +280,17 @@ function ChatSidebar({
   });
   const [rowHeight, setRowHeight] = useState<number>(CHAT_ROW_HEIGHT_PX);
   const showChatsList = !newChatPanel && activeTab === 'chats';
+  const [prevShowChatsList, setPrevShowChatsList] = useState(showChatsList);
+  if (prevShowChatsList !== showChatsList) {
+    setPrevShowChatsList(showChatsList);
+    if (scrollWindow.scrollTop !== 0) {
+      setScrollWindow(prev => (prev.scrollTop === 0 ? prev : { ...prev, scrollTop: 0 }));
+    }
+  }
+  const totalChats = chatsTab.chats.length;
+  const hasChatRows = showChatsList && !chatsTab.loading && !chatsTab.filterError && totalChats > 0;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = chatsListRef.current;
     if (!el || !showChatsList) return;
     const syncLayout = () => {
@@ -303,7 +312,7 @@ function ChatSidebar({
     const observer = new ResizeObserver(syncLayout);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [showChatsList]);
+  }, [showChatsList, hasChatRows]);
 
   useEffect(() => {
     const el = chatsListRef.current;
@@ -322,7 +331,6 @@ function ChatSidebar({
     );
   }, []);
 
-  const totalChats = chatsTab.chats.length;
   const virtualized =
     !chatsTab.loading &&
     !chatsTab.filterError &&

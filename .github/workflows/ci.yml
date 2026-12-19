@@ -345,7 +345,7 @@ jobs:
   dashboard:
     name: Dashboard
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     needs: [changes]
     if: needs.changes.outputs.docs_only != 'true'
     steps:

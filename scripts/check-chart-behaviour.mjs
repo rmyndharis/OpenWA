@@ -954,8 +954,24 @@ for (const [label, args] of [
   }
   try {
     renderValues('env: null\nsecretEnv: null\n');
+    renderValues('env:\n  PORT: null\nsecretEnv:\n  PORT: null\n');
   } catch (error) {
-    problems.push(`env: null / secretEnv: null failed schema validation: ${String(error.stderr ?? error.message).split('\n')[0]}`);
+    problems.push(`env/secretEnv null handling failed schema validation: ${String(error.stderr ?? error.message).split('\n')[0]}`);
+  }
+  const bigPdb = byKind(
+    renderValues('podDisruptionBudget:\n  enabled: true\n  maxUnavailable: 1000000\n'),
+    'PodDisruptionBudget',
+  )[0] ?? '';
+  if (!/^\s*maxUnavailable:\s*1000000\s*$/m.test(bigPdb)) {
+    problems.push('PodDisruptionBudget with large integer maxUnavailable rendered in scientific notation');
+  }
+  const zeroNotes = execFileSync(
+    'docker',
+    ['run', '--rm', '-v', `${CHARTS}:/charts:ro`, HELM_IMAGE, 'install', 'ci', '/charts/openwa', '--dry-run=client', '--set', 'replicaCount=0'],
+    { encoding: 'utf8', maxBuffer: 1 << 24 },
+  );
+  if (!zeroNotes.includes('Scaled to zero replicas') || zeroNotes.includes('Single-replica mode')) {
+    problems.push('NOTES.txt misreported replicaCount=0 as single-replica mode');
   }
   const pctPdb = byKind(
     renderValues('podDisruptionBudget:\n  enabled: true\n  maxUnavailable: "50%"\n'),

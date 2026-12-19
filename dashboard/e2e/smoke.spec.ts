@@ -10,7 +10,11 @@ function mockDashboardApis(page: import('@playwright/test').Page, opts: { authen
 
     if (path === '/auth/session' && req.method() === 'GET') {
       if (!authed) {
-        return route.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ message: 'Unauthorized' }) });
+        return route.fulfill({
+          status: 401,
+          contentType: 'application/json',
+          body: JSON.stringify({ message: 'Unauthorized' }),
+        });
       }
       return route.fulfill({
         status: 200,
@@ -68,13 +72,40 @@ function mockDashboardApis(page: import('@playwright/test').Page, opts: { authen
       });
     }
 
-    if (path === '/sessions/stats/overview' || path === '/stats/overview') {
+    if (path === '/sessions/stats/overview') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          total: 1,
+          active: 1,
+          ready: 1,
+          disconnected: 0,
+          byStatus: { ready: 1 },
+        }),
+      });
+    }
+
+    if (path === '/stats/overview') {
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({
           sessions: { active: 1, total: 1, byStatus: { ready: 1 } },
           messages: { sent: 12, received: 8, failed: 0, today: { sent: 3, received: 2 } },
+        }),
+      });
+    }
+
+    if (path === '/stats/messages') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          timeSeries: [],
+          byType: {},
+          bySession: [],
+          topChats: [],
         }),
       });
     }
@@ -137,6 +168,8 @@ test('signs in, renders overview, and navigates to Chats list cleanly', async ({
 
   await expect(page.locator('nav')).toBeVisible();
   await expect(page.locator('a[href="/chats"]')).toBeVisible();
+  await expect(page.getByText('1 running')).toBeVisible();
+  await expect(page.locator('body')).not.toContainText('undefined');
 
   await page.locator('a[href="/chats"]').click();
   await expect(page.locator('[role="tablist"]')).toBeVisible();

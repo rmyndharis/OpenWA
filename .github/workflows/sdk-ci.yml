@@ -12,6 +12,8 @@ on:
       [
         'sdk/**',
         '.github/workflows/sdk-ci.yml',
+        '.trivyignore',
+        'scripts/install-trivy.sh',
         'src/**/dto/**',
         'src/**/*.controller.ts',
         'src/**/*.service.ts',
@@ -23,6 +25,8 @@ on:
       [
         'sdk/**',
         '.github/workflows/sdk-ci.yml',
+        '.trivyignore',
+        'scripts/install-trivy.sh',
         'src/**/dto/**',
         'src/**/*.controller.ts',
         'src/**/*.service.ts',
@@ -189,7 +193,10 @@ jobs:
           "$RUNNER_TEMP/pip-audit-venv/bin/pip" install --no-cache-dir pip-audit==2.10.1
           python -m venv "$RUNNER_TEMP/sdk-venv"
           "$RUNNER_TEMP/sdk-venv/bin/pip" install --no-cache-dir ./sdk/python
-          "$RUNNER_TEMP/sdk-venv/bin/pip" freeze | grep -v ' @ file://' | "$RUNNER_TEMP/pip-audit-venv/bin/pip-audit" -r /dev/stdin --no-deps
+          { "$RUNNER_TEMP/sdk-venv/bin/pip" freeze | grep -v ' @ file://' || true; } > "$RUNNER_TEMP/sdk-reqs.txt"
+          if [ -s "$RUNNER_TEMP/sdk-reqs.txt" ]; then
+            "$RUNNER_TEMP/pip-audit-venv/bin/pip-audit" -r "$RUNNER_TEMP/sdk-reqs.txt" --no-deps
+          fi
 
       - name: Setup PHP
         uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
