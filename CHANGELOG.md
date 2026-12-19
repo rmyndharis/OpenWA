@@ -7,9 +7,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.41.0] - 2026-12-19
+
+### Upgrade notes (behavior changes)
+
+- Webhooks: `POST /api/webhooks/delivery-failures/redrive` now returns `403 Forbidden` when the requested `sessionId` is outside the calling key's `allowedSessions` instead of `200 OK` with zero counts.
+- Sessions (HA): with `SESSION_PROXY_SECRET` set, live-owner cross-node session forwarding now verifies peer cluster membership via `GET /api/health/live` challenge/proof before relaying caller credentials (cached for 20 seconds per peer, invalidated on transport or 5xx error, and failing closed with `503` when verification fails without falling back to local execution). Upgrade every node to `>= 0.40.0` before enabling `SESSION_PROXY_SECRET`, and continue using unique per-node DNS (`NODE_URL`) plus mTLS or an isolated private network to protect against rapid IP reuse within the cache window.
+- API & database: `SendIdempotencyKey` is now scoped per `(sessionId, apiKeyId, idempotencyKey)` via migration `ScopeSendIdempotencyKeyByApiKey1793200000000` (pre-existing rows get `apiKeyId = ''`), so distinct API keys on the same session no longer share or collide on `Idempotency-Key` values. Reverting the migration drops cross-key duplicates to the newest row per `(sessionId, idempotencyKey)`.
+- Config: production boots (`NODE_ENV=production`) now reject placeholder `SESSION_PROXY_SECRET` and `API_KEY_PEPPER` values from `.env.example`.
+- API: `POST /api/sessions/:sessionId/messages/send-template` now requires `templates:read` in addition to `messages:send` on capability-restricted API keys.
+- Helm: setting `replicaCount > 1` now requires `env.STORAGE_TYPE=s3` unless `storage.allowLocalWithMultipleReplicas=true` is explicitly set.
+- Database: migrations `AddOpenIntegrationDeliveryFailureUniqueIndex1793000000000`, `AddStatusUpdatesSessionExpiresAtIndex1793100000000`, `ScopeSendIdempotencyKeyByApiKey1793200000000`, and `DropMessagesCreatedAtIndex1793300000000` run at boot; `AddOpenIntegrationDeliveryFailureUniqueIndex1793000000000` deduplicates open unclaimed `integration_delivery_failures` rows before creating `UQ_integration_delivery_failures_open_delivery`, and reverting does not restore removed duplicate rows (see `docs/14-migration-guide.md`).
+
+### Security
+
+- HTTP body budget: reject uncompressed requests declaring `Content-Length > Number.MAX_SAFE_INTEGER` or carrying an indicated body without `Content-Length` or `Transfer-Encoding` with `413` and `Connection: close`.
+- Webhooks: return `403 Forbidden` on `POST /api/webhooks/delivery-failures/redrive` before redrive execution or audit logging when `sessionId` falls outside `apiKey.allowedSessions`.
+- Search: intersect `query.sessionId` with caller session scope in `SearchService`, exclude empty-matching `''::tsvector` queries in `BuiltInFtsProvider`, and treat anomalous `offset === 0` zero-hit responses with `total > 0` in `PluginSearchProvider` as untrusted.
+- Plugins: allow concrete-scoped instances on `sessionScoped: false` plugins to invoke `allowConfigHosts` while keeping off-dispatch multi-tenant wildcard isolation intact.
+- Config: enforce placeholder secret rejection for `SESSION_PROXY_SECRET` and `API_KEY_PEPPER` in `assertNoDefaultSecretsInProduction`.
+- Messages: require `ApiKeyCapability.TEMPLATES_READ` alongside `ApiKeyCapability.MESSAGES_SEND` on `POST /api/sessions/:sessionId/messages/send-template`.
+- Sessions (HA): verify live-owner relay targets with `SESSION_PROXY_SECRET` peer proofs (`20`-second bounded LRU cache, single-flight deduplication, `3`-second probe timeout, immediate invalidation on transport or 5xx errors, failing closed with `503`).
+- WebSocket: immediately disconnect with `UNAUTHORIZED` during `subscribe` whenever any API key authorization field (`role`, `allowedSessions`, `allowedIps`, `allowedChats`, or `deniedPermissions`) has diverged since connection.
+- Integrations: validate webhook ingress signature timestamps strictly against `/^\d+$/`.
+
+### Added
+
+- Helm: add opt-in `NetworkPolicy` template, `updateStrategy`, `topologySpreadConstraints`, `podDisruptionBudget.maxUnavailable` support, `TRUSTED_PROXIES` guidance, and `replicaCount > 1` `STORAGE_TYPE=s3` enforcement (chart `0.1.48`).
+- CI & SDKs: add `pip-audit`, `composer audit`, and Trivy filesystem scans to workflows, PHPStan level-8 static analysis (`sdk/php/phpstan.neon`), Playwright dashboard smoke tests, and a PostgreSQL migration-vs-entity drift gate (`pg-migration-entity-drift.pg.spec.ts`).
+- Status store: add `AddStatusUpdatesSessionExpiresAtIndex1793100000000` (`IDX_status_updates_sessionId_expiresAt`) and optional pagination parameters in `StatusStoreService.list()`.
+
+### Changed
+
+- Idempotency: scope `send_idempotency_keys` per `(sessionId, apiKeyId, idempotencyKey)` (`ScopeSendIdempotencyKeyByApiKey1793200000000`).
+- Webhooks: serialize overlapping `POST /api/webhooks/delivery-failures/redrive` batches per session while running disjoint sessions concurrently, place unscoped batches behind an exclusive barrier, and reject saturated queues with `503`.
+- Database: enforce partial unique index `UQ_integration_delivery_failures_open_delivery` on open unclaimed `integration_delivery_failures` rows (`AddOpenIntegrationDeliveryFailureUniqueIndex1793000000000`) and drop redundant standalone `IDX_messages_createdAt` covered by `IDX_messages_createdAt_direction_sessionId` (`DropMessagesCreatedAtIndex1793300000000`).
+- Python SDK: remove unused private `_generated_schemas.py` from SDK generation and the package tree.
+- Dashboard & engine: virtualize large chat lists in `ChatSidebar` and apply a configurable aggregate media decode budget (`STATUS_COLLECT_MEDIA_BUDGET_BYTES`) in `WwebjsStatus.collectStatuses`.
+
 ### Fixed
 
 - Sessions (HA): strip trailing slashes on path-prefixed `NODE_URL` values during normalization and forwarding so paired-node routing and membership proofs match with or without a trailing slash.
+- Webhooks & integrations: enforce `lastAttemptAt` cooldown filtering and fail-closed `countAttempt()` in `WebhookOutboxService`, add pre-dispatch compare-and-swap transitions and unique-constraint handling in `IngressReconcilerService`, add exponential backoff with jitter on busy-key deferrals in `IngressProcessor`, and wire shutdown tracking in `WebhookProcessor`.
+- HA coordination & shutdown: publish `0 -> 1` restricted socket transitions over `openwa:ws:restricted-invalidate` in `WsRestrictedPresenceTracker`, await active sweeps with abortable stagger and randomized session ordering in `SessionTakeoverService`, wait for connecting clients in `CacheService.isAvailable()`, and add randomized jitter across daily retention and prune timers.
+- Data durability & shutdown: validate `sessionRepository.exists` (propagating DB errors) and track epoch/forgotten state in `MessageRecoveryPark`, hold the SQLite restore gate across `forgetSession`/`clearCache`/`reload` and release strictly before `resyncAfterImport()` (closing `restoreSource` on teardown), replace turn-based transaction waiting with a wall-clock timeout in `shared-connection.ts`, guard `releaseInFlight` and bound `owedReleases` in `SendIdempotencyService`, close `videoStickerLimiter` and audio-probe limiters on shutdown with non-POSIX process kill fallback, and send `pg_cancel_backend` before `migrator.destroy()` on PostgreSQL lock loss.
+- Engine scale & operations: move Baileys `inboundLimiter` inside `resolveInboundMedia` so text/edit/revoke messages are not blocked behind media downloads, prune dominated prefixes in `SendPacingService`, batch `BaileysAuthStore.keys.get`/`set`, deduplicate `persistLidMapping` and batch `LidMappingStoreService` calls in `BaileysSessionStore`, respect human handover in `AutomationRulesService`, match `--user-data-dir` in `killOrphanedChromiumProcesses`, guard dead/terminated workers before `v8.deserialize()` in `PluginWorkerHost`, honor `DATABASE_USERNAME`/`DATABASE_NAME` and log errors in `DockerService`, and tighten `carriesFix` in `scripts/patch-baileys-event-buffer.js`.
+- Storage & backups: default `scripts/backup.sh` staging to `$BACKUP_DIR` and `storage-transfer.ts` temp files to the data volume, hold `importInFlight` until `cleanupTmpDir()` settles, add a live throttled `HeadBucket` probe for `/api/infra/status` while preserving the one-way write latch, and destroy both `S3Client` instances on module shutdown.
+- Hygiene & performance: guard PostgreSQL `commitEntryChange` writes with `mustPersist`, add `--app-role` and warnings in `migrate-main-sqlite-to-postgres`, clean up deleted session/plugin conversation mappings with `human > closed > bot` handover precedence, use `deleted.affected` and DB clock in `PendingMessageReaperService`, bound HTTP timeout env vars to `MAX_TIMER_MS`, harden `process-error-monitor` unhandled-rejection logging, make `exceedsBodyNesting` iterative, switch `hasLocalRestrictedSocket` to `for...of` with room-join guards, short-circuit `planInlineMediaTable` only at zero remaining budget, strip bulk media payloads post-send while tracking `committedLength`, make `MetricsService` loop sampling lazy, write `BaileysVersionResolver` cache atomically with proxy/405 invalidation, skip no-op metadata writes in `ChatMediaArchiveService.dropArchivedMarkers`, deduplicate `disconnect`/`destroy` and `lidsOfPhone` helpers, migrate `engine-capability-matrix` parsing to the TypeScript AST, and fix `Chats.tsx` initial state hook.
 
 ## [0.40.0] - 2026-12-17
 

@@ -4,9 +4,11 @@
 >
 > **Single-replica remains the default (`replicaCount: 1` on SQLite).** Multi-replica HA is
 > supported when all replicas share PostgreSQL for both `data` and `main` (`DATABASE_TYPE=postgres`,
-> `MAIN_DATABASE_TYPE=postgres`), Redis (`REDIS_ENABLED=true`), and a shared `SESSION_PROXY_SECRET`
-> plus per-replica `NODE_ID` and `NODE_URL` (injected automatically by the Helm chart via Downward
-> API and headless Service when `replicaCount > 1`). Every replica must also share the same
+> `MAIN_DATABASE_TYPE=postgres`), Redis (`REDIS_ENABLED=true`), shared media storage
+> (`STORAGE_TYPE=s3`, required by the Helm chart when `replicaCount > 1` unless explicitly opted out
+> via `storage.allowLocalWithMultipleReplicas=true`), and a shared `SESSION_PROXY_SECRET` plus
+> per-replica `NODE_ID` and `NODE_URL` (injected automatically by the Helm chart via Downward API
+> and headless Service when `replicaCount > 1`). Every replica must also share the same
 > `API_KEY_PEPPER`.
 >
 > **Shared control plane (`MAIN_DATABASE_TYPE=postgres`).** Opting into `MAIN_DATABASE_TYPE=postgres`
@@ -313,12 +315,21 @@
 > `X-RateLimit-*` response headers remain intact). Missing, forged, tampered, or expired hop headers
 > fail closed and are throttled normally.
 >
-> Setting `SESSION_PROXY_SECRET` also gates paired-node forwards (`POST /api/sessions/:sessionId/start`
-> and `DELETE /api/sessions/:sessionId` on a stopped session): before forwarding the caller's
-> credentials, the sender probes `GET /api/health/live` with `x-openwa-node-challenge` and requires
-> an `x-openwa-node-proof` response header (`Cache-Control: no-store`) bound to the challenge and the
-> normalized stored `pairedNodeUrl`. Unproven reachable targets fail with `503` without receiving
-> credentials. Use `https` or a private network for inter-node traffic.
+> Setting `SESSION_PROXY_SECRET` also gates both live-owner session relays and paired-node forwards
+> (`POST /api/sessions/:sessionId/start` and `DELETE /api/sessions/:sessionId` on a stopped
+> session): before forwarding caller credentials to `targetNodeUrl`, the sender probes
+> `GET /api/health/live` with `x-openwa-node-challenge` (3-second timeout) and requires a valid
+> `x-openwa-node-proof` response header (`Cache-Control: no-store`) bound to the challenge and the
+> normalized target URL. Verified proofs are cached in a bounded in-memory LRU cache (20-second
+> TTL, max 256 entries, keyed by normalized `nodeUrl`, `nodeId`, and secret digest) with
+> single-flight deduplication per peer and immediate invalidation on transport errors or 5xx
+> responses. If a live owner fails or cannot prove cluster membership, the forwarding node fails
+> closed with `503` without sending credentials or falling back to local execution. Upgrade every
+> node to `>= 0.40.0` (which serves `x-openwa-node-proof` on `/api/health/live`) before enabling
+> `SESSION_PROXY_SECRET`, because older nodes lack the proof header and fail verification with
+> `503`. Because a verified proof stays cached for up to 20 seconds, rapid pod or IP reuse within
+> that window still requires unique per-node DNS (`NODE_URL`, such as StatefulSet pod DNS) plus
+> mTLS or an isolated private network for full network-level protection.
 >
 > Forwards carry the client address in `x-forwarded-for` (inbound chain preserved, the
 > observed peer appended). For an `allowedIps`-restricted key or the per-IP throttler to see
@@ -334,7 +345,9 @@
 > are still process-local. Without `REDIS_ENABLED` the adapter is inert and delivery is single-node,
 > exactly as before. With it, each replica holding at least one chat-restricted socket registers a
 > lightweight Redis presence lease (`openwa:ws:restricted-nodes` set plus a 30-second per-node TTL
-> key refreshed every 10 seconds and removed on disconnect or shutdown). When Redis confirms zero
+> key refreshed every 10 seconds and removed on disconnect or shutdown) and, on a `0 -> 1` restricted
+> socket transition, publishes an invalidation notice on `openwa:ws:restricted-invalidate` so peers
+> clear their 2-second negative check cache (`invalidateCheckCache()`) right away. When Redis confirms zero
 > restricted nodes exist cluster-wide, emitting nodes skip `lid_mappings` lookups and chat-room
 > fan-out completely. If the Redis presence client is absent, disconnected, or errors, or Redis
 > refuses writes (over `maxmemory`, or a read-only replica), the emitting node fails open and
@@ -391,6 +404,17 @@
 > expired, or whose role, `allowedIps`, `allowedSessions`, `allowedChats`, or expiry no longer
 > matches the snapshot the socket authenticated with. With SQLite `main`, each node checks only its
 > own `main.sqlite`.
+>
+> **Multi-replica background coordination.** Overlapping `POST /api/webhooks/delivery-failures/redrive`
+> batches for the same session serialize in arrival order while disjoint sessions run concurrently
+> up to the node limit, unscoped batches (`sessionScope === null`) take an exclusive barrier across all
+> sessions, and excess queued callers are rejected with `503`. `IngressReconcilerService` uses a
+> pre-dispatch compare-and-swap (`dispatchState`) transition before inline replay, backed by the
+> `UQ_integration_delivery_failures_open_delivery` partial unique index on open unclaimed
+> `integration_delivery_failures` rows so concurrent replicas cannot insert duplicate dead letters.
+> Daily retention and prune intervals (`MessageRetentionService`, `IntegrationRetentionService`,
+> `SendIdempotencyService`, and `WebhookOutboxService`) apply randomized jitter across replicas to
+> avoid synchronized DB load.
 >
 > **Remaining pod-local limits in multi-replica HA mode.**
 >
@@ -860,9 +884,16 @@ spec:
 
 The maintained chart is [`charts/openwa`](../charts/openwa), a StatefulSet defaulting to
 `replicaCount: 1` with opt-in multi-replica HA (validating `DATABASE_TYPE=postgres`,
-`MAIN_DATABASE_TYPE=postgres`, `REDIS_ENABLED=true`, and `SESSION_PROXY_SECRET`, and automatically
-injecting Downward-API `POD_NAME`/`NODE_ID` plus headless `NODE_URL` when `replicaCount > 1`);
-prefer it over hand-applied manifests. The raw manifests here stay for operators who do not use
+`MAIN_DATABASE_TYPE=postgres`, `REDIS_ENABLED=true`, `STORAGE_TYPE=s3` unless
+`storage.allowLocalWithMultipleReplicas=true` is explicitly opted in, and `SESSION_PROXY_SECRET`,
+and automatically injecting Downward-API `POD_NAME`/`NODE_ID` plus headless `NODE_URL` when
+`replicaCount > 1`); prefer it over hand-applied manifests. When running behind an Ingress or
+reverse proxy, set `env.TRUSTED_PROXIES` (such as `"loopback, linklocal, uniquelocal"` or your
+proxy CIDRs) so `allowedIps` and per-IP rate limiting evaluate the forwarded client IP across
+hops. The chart also supports opt-in `networkPolicy` (`charts/openwa/templates/networkpolicy.yaml`,
+admitting same-release pod traffic on port 2785 when `ingressFrom` is configured), `updateStrategy`,
+`topologySpreadConstraints`, and `podDisruptionBudget.maxUnavailable` (mutually exclusive with
+`minAvailable`). The raw manifests here stay for operators who do not use
 Helm.
 
 ```bash
