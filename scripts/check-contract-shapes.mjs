@@ -203,6 +203,7 @@ const MAPPINGS = {
     ReactionRecord: 'MessageReactionDto',
     ReactionSender: 'MessageReactionSenderDto',
     SearchResults: 'SearchResultsResponseDto',
+    QuietHoursSetting: 'QuietHoursSettingDto',
     SessionConfig: 'SessionConfigResponseDto',
     SessionStatsOverview: 'SessionsOverviewResponseDto',
     StatusMediaInput: 'StatusMediaInput',
@@ -246,11 +247,11 @@ const MAPPINGS = {
  * not: a floor left below its mapping let that many pairs be dropped with nothing failing.
  */
 const MINIMUM_MAPPED = {
-  'sdk/javascript/src/types.ts': 128,
+  'sdk/javascript/src/types.ts': 129,
   'dashboard/src/services/api.ts': 22,
-  'sdk/python/openwa/types.py': 139,
-  'sdk/go': 144,
-  'sdk/java': 145,
+  'sdk/python/openwa/types.py': 140,
+  'sdk/go': 145,
+  'sdk/java': 146,
 };
 
 /** Known drift, deliberately not gated yet — each line is a to-adjudicate follow-up. */
@@ -516,6 +517,7 @@ const PYTHON_MAPPING = {
   ReactionRecord: 'MessageReactionDto',
   ReactionSender: 'MessageReactionSenderDto',
   SearchResults: 'SearchResultsResponseDto',
+  QuietHoursSetting: 'QuietHoursSettingDto',
   SessionConfig: 'SessionConfigResponseDto',
   SessionStatsOverview: 'SessionsOverviewResponseDto',
   StatusContact: 'StatusContactDto',
@@ -664,6 +666,7 @@ const GO_MAPPING = {
   ReactionRecord: 'MessageReactionDto',
   ReactionSender: 'MessageReactionSenderDto',
   SearchResults: 'SearchResultsResponseDto',
+  QuietHoursSetting: 'QuietHoursSettingDto',
   SessionConfig: 'SessionConfigResponseDto',
   SessionStatsOverview: 'SessionsOverviewResponseDto',
   StatusContact: 'StatusContactDto',
@@ -814,6 +817,7 @@ const JAVA_MAPPING = {
   ReactionRecord: 'MessageReactionDto',
   ReactionSender: 'MessageReactionSenderDto',
   SearchResults: 'SearchResultsResponseDto',
+  QuietHoursSetting: 'QuietHoursSettingDto',
   SessionConfig: 'SessionConfigResponseDto',
   SessionStatsOverview: 'SessionsOverviewResponseDto',
   StatusContact: 'StatusContactDto',

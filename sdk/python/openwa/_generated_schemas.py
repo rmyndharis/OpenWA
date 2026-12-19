@@ -672,6 +672,11 @@ class QRCodeResponseDto(TypedDict):
     qrCode: str
     status: Literal["created", "initializing", "qr_ready", "authenticating", "ready", "disconnected", "action_required", "failed"]
 
+class QuietHoursSettingDto(TypedDict):
+    start: int
+    end: int
+    timeZone: NotRequired[str]
+
 class ReactMessageDto(TypedDict):
     chatId: str
     messageId: str
@@ -811,6 +816,7 @@ class SessionConfigResponseDto(TypedDict):
     maxReconnectAttempts: Optional[float]
     reconnectBaseDelay: float
     linkPreview: Optional[bool]
+    quietHours: Optional[Union[QuietHoursSettingDto, Literal[False]]]
 
 class SessionGroupSummaryDto(TypedDict):
     id: str
@@ -934,6 +940,7 @@ class UpdateSessionConfigDto(TypedDict):
     maxReconnectAttempts: NotRequired[Optional[int]]
     reconnectBaseDelay: NotRequired[Optional[int]]
     linkPreview: NotRequired[Optional[bool]]
+    quietHours: NotRequired[Optional[Union[QuietHoursSettingDto, Literal[False]]]]
 
 class UpdateSessionProxyDto(TypedDict):
     proxyUrl: NotRequired[Optional[str]]

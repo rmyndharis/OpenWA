@@ -8,6 +8,16 @@ describe('validateEnv', () => {
     expect(() => validateEnv({})).not.toThrow();
   });
 
+  it('refuses a malformed SEND_QUIET_HOURS or unknown SEND_QUIET_HOURS_TZ rather than sending all night', () => {
+    expect(() => validateEnv({ SEND_QUIET_HOURS: '22-7', SEND_QUIET_HOURS_TZ: 'Asia/Riyadh' })).not.toThrow();
+    expect(() => validateEnv({ SEND_QUIET_HOURS: 'off' })).not.toThrow();
+    expect(() => validateEnv({ SEND_QUIET_HOURS: '22:00-07:00' })).toThrow(/SEND_QUIET_HOURS must be/);
+    expect(() => validateEnv({ SEND_QUIET_HOURS: '7-7' })).toThrow(/SEND_QUIET_HOURS must be/);
+    expect(() => validateEnv({ SEND_QUIET_HOURS: '22-7', SEND_QUIET_HOURS_TZ: 'Riyadh' })).toThrow(
+      /SEND_QUIET_HOURS_TZ/,
+    );
+  });
+
   it('rejects a DATABASE_TYPE typo instead of silently falling back to SQLite', () => {
     expect(() => validateEnv({ DATABASE_TYPE: 'postgre' })).toThrow(/DATABASE_TYPE/);
   });

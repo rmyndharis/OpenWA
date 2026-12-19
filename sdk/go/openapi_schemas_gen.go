@@ -736,6 +736,12 @@ type OpenAPIQRCodeResponseDto struct {
 	Status string `json:"status"`
 }
 
+type OpenAPIQuietHoursSettingDto struct {
+	Start    int64   `json:"start"`
+	End      int64   `json:"end"`
+	TimeZone *string `json:"timeZone,omitempty"`
+}
+
 type OpenAPIReactMessageDto struct {
 	ChatID    string `json:"chatId"`
 	MessageID string `json:"messageId"`
@@ -912,6 +918,7 @@ type OpenAPISessionConfigResponseDto struct {
 	MaxReconnectAttempts *float64 `json:"maxReconnectAttempts"`
 	ReconnectBaseDelay   float64  `json:"reconnectBaseDelay"`
 	LinkPreview          *bool    `json:"linkPreview"`
+	QuietHours           any      `json:"quietHours"`
 }
 
 type OpenAPISessionGroupSummaryDto struct {
@@ -1058,6 +1065,7 @@ type OpenAPIUpdateSessionConfigDto struct {
 	MaxReconnectAttempts OpenAPINullable[int64] `json:"maxReconnectAttempts,omitempty"`
 	ReconnectBaseDelay   OpenAPINullable[int64] `json:"reconnectBaseDelay,omitempty"`
 	LinkPreview          OpenAPINullable[bool]  `json:"linkPreview,omitempty"`
+	QuietHours           OpenAPINullable[any]   `json:"quietHours,omitempty"`
 }
 
 type OpenAPIUpdateSessionProxyDto struct {

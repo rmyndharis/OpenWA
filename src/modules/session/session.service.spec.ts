@@ -1,3 +1,4 @@
+import { onSessionQuietHoursChanged } from '../../common/utils/quiet-hours';
 import { SessionErrorStore } from './session-error-store.service';
 import { LoggerService } from '../../common/services/logger.service';
 import { SessionRestrictionStore } from './session-restriction-store.service';
@@ -13396,6 +13397,7 @@ describe('SessionService', () => {
         maxReconnectAttempts: null,
         reconnectBaseDelay: 5000,
         linkPreview: null,
+        quietHours: null,
       });
     });
 
@@ -13451,6 +13453,51 @@ describe('SessionService', () => {
       expect(cleared.linkPreview).toBeNull();
     });
 
+    it('stores quiet hours, tells the pacing governor, and clears them on an explicit null', async () => {
+      const changed: unknown[] = [];
+      const off = onSessionQuietHoursChanged((id, config) =>
+        changed.push([id, (config as { quietHours?: unknown }).quietHours]),
+      );
+      try {
+        (repository.findOne as jest.Mock).mockResolvedValue(createMockSession({ config: { autoRejectCalls: true } }));
+
+        const set = await service.updateConfig('sess-uuid-1', {
+          quietHours: { start: 22, end: 7, timeZone: 'Asia/Riyadh' },
+        });
+
+        expect(writtenConfig()).toEqual({
+          autoRejectCalls: true,
+          quietHours: { start: 22, end: 7, timeZone: 'Asia/Riyadh' },
+        });
+        expect(set.quietHours).toEqual({ start: 22, end: 7, timeZone: 'Asia/Riyadh' });
+        expect(changed).toEqual([['sess-uuid-1', { start: 22, end: 7, timeZone: 'Asia/Riyadh' }]]);
+
+        (repository.update as jest.Mock).mockClear();
+        const disabled = await service.updateConfig('sess-uuid-1', { quietHours: false });
+        expect(writtenConfig()).toEqual({ autoRejectCalls: true, quietHours: false });
+        expect(disabled.quietHours).toBe(false);
+
+        (repository.update as jest.Mock).mockClear();
+        const cleared = await service.updateConfig('sess-uuid-1', { quietHours: null });
+        expect(writtenConfig()).toEqual({ autoRejectCalls: true });
+        expect(cleared.quietHours).toBeNull();
+
+        // A write that never mentions quiet hours leaves the governor's copy alone.
+        await service.updateConfig('sess-uuid-1', { autoRejectCalls: false });
+        expect(changed).toHaveLength(3);
+      } finally {
+        off();
+      }
+    });
+
+    it('reports stored quiet hours it would not honour as null, as the governor reads them', async () => {
+      (repository.findOne as jest.Mock).mockResolvedValue(
+        createMockSession({ config: { quietHours: { start: 5, end: 5 } } }),
+      );
+
+      await expect(service.getConfig('sess-uuid-1')).resolves.toMatchObject({ quietHours: null });
+    });
+
     it('does not read a truthy non-boolean as opted in, matching maybeAutoRejectCall', async () => {
       // The column is opaque, so a legacy row can hold anything. maybeAutoRejectCall gates on
       // `=== true`; reporting 'yes' as enabled here would tell an operator calls are being rejected
@@ -13472,6 +13519,7 @@ describe('SessionService', () => {
         maxReconnectAttempts: 20,
         reconnectBaseDelay: 1000,
         linkPreview: null,
+        quietHours: null,
       });
     });
 

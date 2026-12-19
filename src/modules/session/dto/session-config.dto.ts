@@ -1,9 +1,66 @@
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsBoolean, IsInt, IsOptional, Max, Min } from 'class-validator';
+import { ApiExtraModels, ApiProperty, ApiPropertyOptional, getSchemaPath } from '@nestjs/swagger';
+import {
+  IsBoolean,
+  IsInt,
+  IsOptional,
+  Max,
+  Min,
+  Validate,
+  ValidatorConstraint,
+  type ValidationArguments,
+  type ValidatorConstraintInterface,
+} from 'class-validator';
 import { ToStrictBoolean, ToStrictNumber } from '../../../common/utils/strict-boolean';
+import { sessionQuietHoursError } from '../../../common/utils/quiet-hours';
+
+/** A session's own quiet-hours window. Only the schema: the value is validated by SessionQuietHoursConstraint. */
+export class QuietHoursSettingDto {
+  @ApiProperty({
+    description: 'Local hour the window starts, inclusive (0-23)',
+    minimum: 0,
+    maximum: 23,
+    example: 22,
+    type: 'integer',
+  })
+  start!: number;
+
+  @ApiProperty({
+    description: 'Local hour the window ends, exclusive (0-23, not equal to start). A window may wrap midnight.',
+    minimum: 0,
+    maximum: 23,
+    example: 7,
+    type: 'integer',
+  })
+  end!: number;
+
+  @ApiPropertyOptional({
+    description: 'IANA time zone the hours are read in. Defaults to SEND_QUIET_HOURS_TZ, or UTC when that is unset.',
+    example: 'Asia/Riyadh',
+  })
+  timeZone?: string;
+}
 
 /**
- * The four keys the session service actually reads out of the opaque `config` column. Anything
+ * Validates `quietHours` as one property rather than through @ValidateNested, because the value is a
+ * union (`false` or an object) and because configErrors() on the create route reads only top-level
+ * constraints: a nested error would otherwise never reach the 400.
+ */
+@ValidatorConstraint({ name: 'isSessionQuietHours', async: false })
+export class SessionQuietHoursConstraint implements ValidatorConstraintInterface {
+  validate(value: unknown): boolean {
+    return sessionQuietHoursError(value) === null;
+  }
+  defaultMessage(args: ValidationArguments): string {
+    return sessionQuietHoursError(args.value) ?? 'quietHours is invalid';
+  }
+}
+
+const QUIET_HOURS_SCHEMA = {
+  oneOf: [{ $ref: getSchemaPath(QuietHoursSettingDto) }, { type: 'boolean', enum: [false] }],
+};
+
+/**
+ * The keys the session service actually reads out of the opaque `config` column. Anything
  * else stored there is ignored (see docs/05-database-design.md), so this DTO is the whole tunable
  * surface rather than a subset of it.
  *
@@ -15,6 +72,7 @@ import { ToStrictBoolean, ToStrictNumber } from '../../../common/utils/strict-bo
  * silent clamp into a 400 that names the real range — the clamp still runs at use time and remains
  * the authority for rows written before this endpoint existed.
  */
+@ApiExtraModels(QuietHoursSettingDto)
 export class UpdateSessionConfigDto {
   @ApiPropertyOptional({
     description:
@@ -88,6 +146,19 @@ export class UpdateSessionConfigDto {
   @IsOptional()
   @IsBoolean()
   linkPreview?: boolean | null;
+
+  @ApiPropertyOptional({
+    description:
+      'Quiet hours of this session: every send is refused with `429 SEND_PACING_LIMITED` while the local time is ' +
+      'inside the window, and `retryAfterSeconds` counts to its end. An object sets a window of its own, `false` ' +
+      'turns quiet hours off for this session even when `SEND_QUIET_HOURS` sets them, and `null` goes back to ' +
+      '`SEND_QUIET_HOURS`. Takes effect from the next send, and the session is not restarted.',
+    nullable: true,
+    ...QUIET_HOURS_SCHEMA,
+  })
+  @IsOptional()
+  @Validate(SessionQuietHoursConstraint)
+  quietHours?: QuietHoursSettingDto | false | null;
 }
 
 /**
@@ -99,6 +170,7 @@ export class UpdateSessionConfigDto {
  * Values are resolved through resolveReconnectConfig, so what is reported is what the engine will
  * actually do, including for legacy rows whose stored values fall outside the accepted range.
  */
+@ApiExtraModels(QuietHoursSettingDto)
 export class SessionConfigResponseDto {
   @ApiProperty({ description: 'Whether incoming calls are auto-rejected (Baileys engine only)', example: false })
   autoRejectCalls!: boolean;
@@ -128,4 +200,12 @@ export class SessionConfigResponseDto {
     type: Boolean,
   })
   linkPreview!: boolean | null;
+
+  @ApiProperty({
+    description:
+      "This session's own quiet hours: a window, `false` for none, or `null` when it follows `SEND_QUIET_HOURS`",
+    nullable: true,
+    ...QUIET_HOURS_SCHEMA,
+  })
+  quietHours!: QuietHoursSettingDto | false | null;
 }

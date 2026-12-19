@@ -45,6 +45,7 @@ describe('bulk media variable cleanup', () => {
       {
         assertSendAllowed: () => Promise.resolve(),
         recordSendFailure: () => undefined,
+        assertOutsideQuietHours: () => undefined,
         recordSendSuccess: () => undefined,
       } as unknown as SendPacingService,
     );

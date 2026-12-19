@@ -42,10 +42,12 @@ class SessionsResource
 
     /**
      * Update a session's configuration, in any state, without a restart, re-link or QR scan.
-     * `autoRejectCalls` and `linkPreview` apply immediately; `maxReconnectAttempts` and
-     * `reconnectBaseDelay` apply on the next start.
+     * `autoRejectCalls`, `linkPreview` and `quietHours` apply immediately; `maxReconnectAttempts` and
+     * `reconnectBaseDelay` apply on the next start. `quietHours` is `['start' => 22, 'end' => 7,
+     * 'timeZone' => 'Asia/Riyadh']` (timeZone optional), `false` to opt out of SEND_QUIET_HOURS, or
+     * `null` to follow it again.
      *
-     * @param array<string,mixed> $body autoRejectCalls, maxReconnectAttempts, reconnectBaseDelay, linkPreview
+     * @param array<string,mixed> $body autoRejectCalls, maxReconnectAttempts, reconnectBaseDelay, linkPreview, quietHours
      *
      * @return array<string,mixed>
      */
