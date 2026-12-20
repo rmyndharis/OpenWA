@@ -72,4 +72,23 @@ describe('ScrubNonPhoneLidMappings migration', () => {
     await runner.release();
     await empty.destroy();
   });
+
+  it('schema-qualifies lid_mappings and messages on custom PostgreSQL schemas', async () => {
+    const queries: string[] = [];
+    const runner = {
+      dataSource: { options: { type: 'postgres', schema: 'tenant_a' } },
+      hasTable: jest.fn().mockResolvedValue(true),
+      query: jest.fn((sql: string) => {
+        queries.push(sql);
+        return Promise.resolve();
+      }),
+    };
+
+    await ScrubNonPhoneLidMappings1786950000000.scrub(runner as never);
+
+    expect(queries).toHaveLength(2);
+    expect(queries[0]).toContain('DELETE FROM "tenant_a"."lid_mappings"');
+    expect(queries[1]).toContain('DELETE FROM "tenant_a"."lid_mappings"');
+    expect(queries[1]).toContain('FROM "tenant_a"."messages"');
+  });
 });

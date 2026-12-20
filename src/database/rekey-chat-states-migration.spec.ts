@@ -111,4 +111,16 @@ describe('ReKeyChatStatesBySessionId migration', () => {
 
     expect(await states()).toEqual([{ sessionId: 'alice', chatId: 'c1@c.us' }]);
   });
+
+  it('schema-qualifies chat_states and sessions on custom PostgreSQL schemas', () => {
+    const sql = ReKeyChatStatesBySessionId1786500000000.rekey('name', 'id', {
+      skipAlreadyKeyed: true,
+      schemaOptions: { type: 'postgres', schema: 'tenant_a' },
+    });
+
+    expect(sql).toContain('UPDATE "tenant_a"."chat_states" SET "sessionId"');
+    expect(sql).toContain('FROM "tenant_a"."sessions" s');
+    expect(sql).toContain('FROM "tenant_a"."chat_states" c');
+    expect(sql).toContain('FROM "tenant_a"."sessions" s2');
+  });
 });

@@ -1910,7 +1910,10 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
             try {
               if (await queryRunner.hasTable('chat_states')) {
                 await queryRunner.query(
-                  ReKeyChatStatesBySessionId1786500000000.rekey('name', 'id', { skipAlreadyKeyed: true }),
+                  ReKeyChatStatesBySessionId1786500000000.rekey('name', 'id', {
+                    skipAlreadyKeyed: true,
+                    schemaOptions: dataOpts,
+                  }),
                 );
               }
             } catch (error) {

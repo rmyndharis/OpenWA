@@ -1,4 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
+import { qualifyPgTable } from '../pg-schema-ddl';
 
 /**
  * One-time backfill of `messages.type` to the engine-neutral vocabulary (#265).
@@ -22,8 +23,9 @@ export class BackfillLegacyMessageTypes1791300000000 implements MigrationInterfa
 
   static async backfill(queryRunner: QueryRunner, range?: string): Promise<void> {
     if (!(await queryRunner.hasTable('messages'))) return;
+    const messagesTable = qualifyPgTable((queryRunner.dataSource ?? queryRunner.connection)?.options, 'messages', true);
     await queryRunner.query(
-      `UPDATE "messages" SET "type" = CASE "type" ` +
+      `UPDATE ${messagesTable} SET "type" = CASE "type" ` +
         `WHEN 'chat' THEN 'text' WHEN 'buttons_response' THEN 'text' WHEN 'list_response' THEN 'text' ` +
         `WHEN 'template_button_reply' THEN 'text' WHEN 'ptt' THEN 'voice' ` +
         `WHEN 'vcard' THEN 'contact' WHEN 'multi_vcard' THEN 'contact' END ` +
