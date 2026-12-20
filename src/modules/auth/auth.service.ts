@@ -31,6 +31,7 @@ import { EventsGateway, type ApiKeyEvictionReason } from '../events/events.gatew
 import { BrowserSessionService } from './browser-session.service';
 import { isSwaggerEnabled } from '../../config/bootstrap-security';
 import { isSharedMainDatabase } from '../../database/main-connection';
+import { qualifyPgTable } from '../../database/pg-schema-ddl';
 import {
   inspectLocalMainSqliteApiKeys,
   resolveLocalMainSqlitePath,
@@ -630,13 +631,14 @@ export class AuthService implements OnModuleInit, OnApplicationBootstrap, OnModu
     extendsTo?: Date,
   ): T {
     const isPg = this.isPostgres();
+    const apiKeysTable = qualifyPgTable(this.apiKeyRepository.manager?.connection?.options, 'api_keys', true);
     const extension = extendsTo ? `("expiresAt" IS NOT NULL AND "expiresAt" <= :extendsTo) OR ` : '';
     // Cast: the chained this-types collapse to the union across a generic receiver.
     return qb
       .where('"id" = :id', { id })
       .andWhere(
         `(NOT (${AuthService.usableAdminCondition('', isPg)}) OR ${extension}EXISTS (` +
-          `SELECT 1 FROM "api_keys" "other" WHERE "other"."id" <> :id AND ${AuthService.usableAdminCondition('other', isPg)} AND ` +
+          `SELECT 1 FROM ${apiKeysTable} "other" WHERE "other"."id" <> :id AND ${AuthService.usableAdminCondition('other', isPg)} AND ` +
           `${AuthService.OUTLASTS_TARGET}))`,
       )
       .setParameters({

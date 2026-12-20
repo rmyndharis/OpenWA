@@ -99,4 +99,43 @@ describe('AuthService last-admin guard and expiring admins', () => {
     ).rejects.toThrow(ConflictException);
     expect(await repo.findOneByOrFail({ id: sole })).toMatchObject({ role: ApiKeyRole.ADMIN });
   });
+
+  it('schema-qualifies api_keys in the last-admin EXISTS guard on PostgreSQL custom schemas', async () => {
+    const clauses: string[] = [];
+    const qb: Record<string, jest.Mock> = {
+      delete: jest.fn(),
+      from: jest.fn(),
+      where: jest.fn(),
+      andWhere: jest.fn((clause: string) => {
+        clauses.push(clause);
+        return qb;
+      }),
+      setParameters: jest.fn(),
+      execute: jest.fn().mockResolvedValue({ affected: 1 }),
+    };
+    qb.delete.mockReturnValue(qb);
+    qb.from.mockReturnValue(qb);
+    qb.where.mockReturnValue(qb);
+    qb.setParameters.mockReturnValue(qb);
+    const txRepo = {
+      createQueryBuilder: jest.fn().mockReturnValue(qb),
+    };
+    const pgRepo = {
+      manager: {
+        connection: { options: { type: 'postgres', schema: 'custom_main' } },
+        transaction: jest.fn(async (cb: (m: unknown) => Promise<unknown>) =>
+          cb({
+            query: jest.fn().mockResolvedValue([]),
+            getRepository: jest.fn().mockReturnValue(txRepo),
+          }),
+        ),
+      },
+      findOne: jest.fn().mockResolvedValue({ id: 'k1', role: ApiKeyRole.ADMIN }),
+    } as unknown as Repository<ApiKey>;
+    const tracker = { record: jest.fn(), forget: jest.fn() } as unknown as ApiKeyUsageTracker;
+    const pgService = new AuthService(pgRepo, tracker, { get: () => undefined } as never);
+
+    await pgService.delete('k1');
+    expect(clauses.some(c => c.includes('SELECT 1 FROM "custom_main"."api_keys" "other"'))).toBe(true);
+  });
 });

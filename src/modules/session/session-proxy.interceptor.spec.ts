@@ -2151,16 +2151,370 @@ describe('SessionProxyInterceptor URL defense-in-depth and paired-node 409 wordi
         /could not verify node 'pod-b'/,
       );
 
-      // 3. Stale live-owner probe completes with old valid signature; must NOT populate proofCache.
+      // 3. Stale live-owner probe completes with old valid signature; must NOT forward or populate proofCache.
       releaseFirstProbe();
-      await liveP1;
+      await expect(liveP1).rejects.toThrow(/could not verify node 'pod-b'/);
 
       // 4. Subsequent live-owner request must re-probe and fail with 503 rather than reusing stale proofCache.
       const liveCall2 = mkCtx('GET', sidLive, `/api/sessions/${sidLive}`);
       await expect(interceptor.intercept(liveCall2.ctx, liveCall2.next)).rejects.toThrow(
         /could not verify node 'pod-b'/,
       );
-      expect(probeCalls).toBe(3);
+      expect(probeCalls).toBe(4);
+    } finally {
+      peer.closeAllConnections();
+      await new Promise<void>(resolve => peer.close(() => resolve()));
+    }
+  });
+
+  it('evicts in-flight proof probes on invalidation so concurrent post-invalidation callers never forward credentials', async () => {
+    const SECRET = 'shared-cluster-secret-for-inflight-eviction';
+    let peerSecret = SECRET;
+    let probeCalls = 0;
+    let forwardedCalls = 0;
+    let holdFirstProbe = true;
+    let firstProbeEntered!: () => void;
+    const onFirstProbe = new Promise<void>(resolve => (firstProbeEntered = resolve));
+    let releaseFirstProbe!: () => void;
+    const firstProbeGate = new Promise<void>(resolve => (releaseFirstProbe = resolve));
+    let peerUrl = '';
+
+    const peer = http.createServer((req, res) => {
+      if (req.url === '/api/health/live') {
+        probeCalls += 1;
+        const challenge = extractNodeProofChallenge(req.headers) ?? '';
+        const proof = signNodeProof({ secret: peerSecret, challenge, nodeUrl: normalizeNodeUrl(peerUrl) });
+        if (holdFirstProbe) {
+          holdFirstProbe = false;
+          firstProbeEntered();
+          void firstProbeGate.then(() => {
+            res.writeHead(200, { 'content-type': 'application/json', [NODE_PROOF_HEADER]: proof });
+            res.end(JSON.stringify({ status: 'ok' }));
+          });
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'application/json', [NODE_PROOF_HEADER]: proof });
+        res.end(JSON.stringify({ status: 'ok' }));
+        return;
+      }
+      forwardedCalls += 1;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    await new Promise<void>(resolve => peer.listen(0, '127.0.0.1', resolve));
+    peerUrl = `http://127.0.0.1:${(peer.address() as AddressInfo).port}`;
+
+    try {
+      const sidLive = '5f8d1c2a-4b6e-4f0d-9a7c-2e5b8d1f6a31';
+      const sidPaired = '5f8d1c2a-4b6e-4f0d-9a7c-2e5b8d1f6a32';
+      const interceptor = new SessionProxyInterceptor(
+        { getAllAndOverride: jest.fn().mockReturnValue(true) } as never,
+        {} as never,
+        {
+          nodeId: 'pod-a',
+          nodeUrl: 'http://pod-a:2785',
+          findLiveOwner: jest.fn((id: string) =>
+            id === sidLive ? Promise.resolve({ id, nodeId: 'pod-b', nodeUrl: peerUrl }) : Promise.resolve(null),
+          ),
+          findPairedNode: jest.fn((id: string) =>
+            id === sidPaired
+              ? Promise.resolve({
+                  id,
+                  pairedNodeId: 'pod-b',
+                  pairedNodeUrl: peerUrl,
+                  pairedCredential: null,
+                  pairedCredentialAt: null,
+                  connectedAt: new Date(),
+                })
+              : Promise.resolve(null),
+          ),
+        } as never,
+        {
+          get: jest.fn((k: string, d?: unknown) => {
+            if (k === 'session.proxySecret') return SECRET;
+            if (k === 'session.proxyTimeoutMs') return 5000;
+            return d;
+          }),
+        } as never,
+      );
+
+      const mkCtx = (method: string, id: string, url: string) => {
+        const res = {
+          status: jest.fn().mockReturnThis(),
+          setHeader: jest.fn().mockReturnThis(),
+          json: jest.fn().mockReturnThis(),
+          send: jest.fn().mockReturnThis(),
+          end: jest.fn().mockReturnThis(),
+        };
+        const req = {
+          method,
+          originalUrl: url,
+          url,
+          params: { sessionId: id },
+          headers: { 'x-api-key': 'k-secret-caller' },
+        };
+        const ctx = {
+          getType: () => 'http',
+          getHandler: () => undefined,
+          getClass: () => undefined,
+          switchToHttp: () => ({ getRequest: () => req, getResponse: () => res }),
+        } as unknown as ExecutionContext;
+        return { ctx, next: { handle: jest.fn(() => of('local')) } };
+      };
+
+      // 1. Live-owner probe P1 starts before secret rotation and stays in flight.
+      const liveCall1 = mkCtx('GET', sidLive, `/api/sessions/${sidLive}`);
+      const liveP1 = interceptor.intercept(liveCall1.ctx, liveCall1.next);
+      await onFirstProbe;
+
+      // 2. Peer rotates secret; paired-node start fails proof and invalidates peer state.
+      peerSecret = 'rotated-secret-during-inflight-probe';
+      const pairedCall = mkCtx('POST', sidPaired, `/api/sessions/${sidPaired}/start`);
+      await expect(interceptor.intercept(pairedCall.ctx, pairedCall.next)).rejects.toThrow(
+        /could not verify node 'pod-b'/,
+      );
+
+      // 3. While P1 is STILL in flight, a post-invalidation live-owner request arrives.
+      // It must run a fresh probe and reject immediately instead of coalescing onto P1.
+      const liveCall2 = mkCtx('GET', sidLive, `/api/sessions/${sidLive}`);
+      await expect(interceptor.intercept(liveCall2.ctx, liveCall2.next)).rejects.toThrow(
+        /could not verify node 'pod-b'/,
+      );
+      expect(forwardedCalls).toBe(0);
+
+      // 4. Stale P1 finishes with the pre-rotation signature; it must re-verify and reject too.
+      releaseFirstProbe();
+      await expect(liveP1).rejects.toThrow(/could not verify node 'pod-b'/);
+      expect(forwardedCalls).toBe(0);
+      expect(probeCalls).toBe(4);
+    } finally {
+      peer.closeAllConnections();
+      await new Promise<void>(resolve => peer.close(() => resolve()));
+    }
+  });
+
+  it('re-probes once and succeeds when a valid peer is invalidated mid-probe by a transient upstream 500', async () => {
+    const SECRET = 'shared-cluster-secret-for-transient-500';
+    let probeCalls = 0;
+    let forwardedCalls = 0;
+    let holdFirstProbe = true;
+    let firstProbeEntered!: () => void;
+    const onFirstProbe = new Promise<void>(resolve => (firstProbeEntered = resolve));
+    let releaseFirstProbe!: () => void;
+    const firstProbeGate = new Promise<void>(resolve => (releaseFirstProbe = resolve));
+    let peerUrl = '';
+
+    const peer = http.createServer((req, res) => {
+      if (req.url === '/api/health/live') {
+        probeCalls += 1;
+        const challenge = extractNodeProofChallenge(req.headers) ?? '';
+        const proof = signNodeProof({ secret: SECRET, challenge, nodeUrl: normalizeNodeUrl(peerUrl) });
+        if (holdFirstProbe) {
+          holdFirstProbe = false;
+          firstProbeEntered();
+          void firstProbeGate.then(() => {
+            res.writeHead(200, { 'content-type': 'application/json', [NODE_PROOF_HEADER]: proof });
+            res.end(JSON.stringify({ status: 'ok' }));
+          });
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'application/json', [NODE_PROOF_HEADER]: proof });
+        res.end(JSON.stringify({ status: 'ok' }));
+        return;
+      }
+      forwardedCalls += 1;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    await new Promise<void>(resolve => peer.listen(0, '127.0.0.1', resolve));
+    peerUrl = `http://127.0.0.1:${(peer.address() as AddressInfo).port}`;
+
+    try {
+      const sidLive = '6f8d1c2a-4b6e-4f0d-9a7c-2e5b8d1f6a31';
+      const interceptor = new SessionProxyInterceptor(
+        { getAllAndOverride: jest.fn().mockReturnValue(true) } as never,
+        {} as never,
+        {
+          nodeId: 'pod-a',
+          nodeUrl: 'http://pod-a:2785',
+          findLiveOwner: jest.fn().mockResolvedValue({ id: sidLive, nodeId: 'pod-b', nodeUrl: peerUrl }),
+          findPairedNode: jest.fn().mockResolvedValue(null),
+        } as never,
+        {
+          get: jest.fn((k: string, d?: unknown) => {
+            if (k === 'session.proxySecret') return SECRET;
+            if (k === 'session.proxyTimeoutMs') return 5000;
+            return d;
+          }),
+        } as never,
+      );
+
+      const mkCtx = (url: string) => {
+        const res = {
+          status: jest.fn().mockReturnThis(),
+          setHeader: jest.fn().mockReturnThis(),
+          json: jest.fn().mockReturnThis(),
+          send: jest.fn().mockReturnThis(),
+          end: jest.fn().mockReturnThis(),
+        };
+        const req = {
+          method: 'GET',
+          originalUrl: url,
+          url,
+          params: { sessionId: sidLive },
+          headers: { 'x-api-key': 'k-1' },
+        };
+        const ctx = {
+          getType: () => 'http',
+          getHandler: () => undefined,
+          getClass: () => undefined,
+          switchToHttp: () => ({ getRequest: () => req, getResponse: () => res }),
+        } as unknown as ExecutionContext;
+        return { ctx, next: { handle: jest.fn(() => of('local')) } };
+      };
+
+      const call1 = mkCtx(`/api/sessions/${sidLive}`);
+      const p1 = interceptor.intercept(call1.ctx, call1.next);
+      await onFirstProbe;
+
+      // Simulate an in-flight transient upstream 500 invalidation while P1 is awaiting /api/health/live,
+      // plus >256 unrelated invalidations to verify invalidation tracking never suffers LRU eviction aliasing.
+      const internal = interceptor as unknown as {
+        invalidateNodeProof(ownerNodeId: string, ownerNodeUrl: string, proxySecret: string): void;
+      };
+      internal.invalidateNodeProof('pod-b', peerUrl, SECRET);
+      for (let i = 0; i < 300; i++) {
+        internal.invalidateNodeProof(`other-${i}`, `http://10.0.0.1:${3000 + i}`, SECRET);
+      }
+
+      releaseFirstProbe();
+      await p1;
+
+      expect(probeCalls).toBe(2);
+      expect(forwardedCalls).toBe(1);
+
+      // The post-invalidation retry populated proofCache, so the next call reuses it without a 3rd probe.
+      const call2 = mkCtx(`/api/sessions/${sidLive}`);
+      await interceptor.intercept(call2.ctx, call2.next);
+      expect(probeCalls).toBe(2);
+      expect(forwardedCalls).toBe(2);
+    } finally {
+      peer.closeAllConnections();
+      await new Promise<void>(resolve => peer.close(() => resolve()));
+    }
+  });
+
+  it('re-verifies pre-invalidation coalesced waiters and fails closed if the retry probe is invalidated again', async () => {
+    const SECRET = 'shared-cluster-secret-for-coalesced-stale';
+    let probeCalls = 0;
+    let forwardedCalls = 0;
+    let peerUrl = '';
+    const gates: Array<{ entered: () => void; release: () => void; onEntered: Promise<void>; gate: Promise<void> }> =
+      [];
+    for (let i = 0; i < 2; i++) {
+      let entered!: () => void;
+      let release!: () => void;
+      const onEntered = new Promise<void>(resolve => (entered = resolve));
+      const gate = new Promise<void>(resolve => (release = resolve));
+      gates.push({ entered, release, onEntered, gate });
+    }
+
+    const peer = http.createServer((req, res) => {
+      if (req.url === '/api/health/live') {
+        const idx = probeCalls;
+        probeCalls += 1;
+        const challenge = extractNodeProofChallenge(req.headers) ?? '';
+        const proof = signNodeProof({ secret: SECRET, challenge, nodeUrl: normalizeNodeUrl(peerUrl) });
+        const slot = gates[idx];
+        if (slot) {
+          slot.entered();
+          void slot.gate.then(() => {
+            res.writeHead(200, { 'content-type': 'application/json', [NODE_PROOF_HEADER]: proof });
+            res.end(JSON.stringify({ status: 'ok' }));
+          });
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'application/json', [NODE_PROOF_HEADER]: proof });
+        res.end(JSON.stringify({ status: 'ok' }));
+        return;
+      }
+      forwardedCalls += 1;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    await new Promise<void>(resolve => peer.listen(0, '127.0.0.1', resolve));
+    peerUrl = `http://127.0.0.1:${(peer.address() as AddressInfo).port}`;
+
+    try {
+      const sidLive = '7f8d1c2a-4b6e-4f0d-9a7c-2e5b8d1f6a31';
+      const interceptor = new SessionProxyInterceptor(
+        { getAllAndOverride: jest.fn().mockReturnValue(true) } as never,
+        {} as never,
+        {
+          nodeId: 'pod-a',
+          nodeUrl: 'http://pod-a:2785',
+          findLiveOwner: jest.fn().mockResolvedValue({ id: sidLive, nodeId: 'pod-b', nodeUrl: peerUrl }),
+          findPairedNode: jest.fn().mockResolvedValue(null),
+        } as never,
+        {
+          get: jest.fn((k: string, d?: unknown) => {
+            if (k === 'session.proxySecret') return SECRET;
+            if (k === 'session.proxyTimeoutMs') return 5000;
+            return d;
+          }),
+        } as never,
+      );
+
+      const mkCtx = () => {
+        const res = {
+          status: jest.fn().mockReturnThis(),
+          setHeader: jest.fn().mockReturnThis(),
+          json: jest.fn().mockReturnThis(),
+          send: jest.fn().mockReturnThis(),
+          end: jest.fn().mockReturnThis(),
+        };
+        const req = {
+          method: 'GET',
+          originalUrl: `/api/sessions/${sidLive}`,
+          url: `/api/sessions/${sidLive}`,
+          params: { sessionId: sidLive },
+          headers: { 'x-api-key': 'k-1' },
+        };
+        const ctx = {
+          getType: () => 'http',
+          getHandler: () => undefined,
+          getClass: () => undefined,
+          switchToHttp: () => ({ getRequest: () => req, getResponse: () => res }),
+        } as unknown as ExecutionContext;
+        return { ctx, next: { handle: jest.fn(() => of('local')) } };
+      };
+
+      const internal = interceptor as unknown as {
+        invalidateNodeProof(ownerNodeId: string, ownerNodeUrl: string, proxySecret: string): void;
+      };
+
+      // Two concurrent callers share probe #1 before invalidation.
+      const c1 = mkCtx();
+      const c2 = mkCtx();
+      const p1 = interceptor.intercept(c1.ctx, c1.next);
+      await gates[0].onEntered;
+      const p2 = interceptor.intercept(c2.ctx, c2.next);
+      // Wait a tick so p2 reaches proofInFlight.get(cacheKey).
+      await new Promise(resolve => setImmediate(resolve));
+
+      // First invalidation marks probe #1 stale; releasing it triggers retry probe #2 shared by both callers.
+      internal.invalidateNodeProof('pod-b', peerUrl, SECRET);
+      gates[0].release();
+      await gates[1].onEntered;
+
+      // Second invalidation marks retry probe #2 stale too; both callers must fail closed with 503 (no retry loop).
+      internal.invalidateNodeProof('pod-b', peerUrl, SECRET);
+      gates[1].release();
+
+      await expect(p1).rejects.toThrow(/could not verify node 'pod-b'/);
+      await expect(p2).rejects.toThrow(/could not verify node 'pod-b'/);
+      expect(probeCalls).toBe(2);
+      expect(forwardedCalls).toBe(0);
     } finally {
       peer.closeAllConnections();
       await new Promise<void>(resolve => peer.close(() => resolve()));

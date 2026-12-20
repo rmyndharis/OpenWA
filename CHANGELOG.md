@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.41.1] - 2026-12-20
+
+### Fixed
+
+- Sessions (HA): clear `proofInFlight` on peer-proof invalidation and track invalidation on active probe records rather than an LRU-evictable epoch map, so invalidated in-flight probes re-verify once (or fail closed with `503`) instead of forwarding credentials on a stale proof.
+- Database (PostgreSQL): schema-qualify raw `api_keys` and `lid_mappings` subqueries in `AuthService` and `MessageMutationProjector` with `qualifyPgTable` so custom-schema deployments do not depend on `search_path`.
+
 ## [0.41.0] - 2026-12-20
 
 ### Upgrade notes (behavior changes)
