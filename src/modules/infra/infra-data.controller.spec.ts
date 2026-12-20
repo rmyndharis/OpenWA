@@ -4221,4 +4221,109 @@ describe('InfraDataService.exportData PostgreSQL snapshot isolation', () => {
     ).rejects.toThrow(/being deleted/);
     expect(queries.some(q => q.includes('SELECT id FROM "tenant_data"."sessions" WHERE "desiredState"'))).toBe(true);
   });
+
+  it('preserves the root error when rollbackTransaction and release throw after a PostgreSQL replace failure', async () => {
+    const runner = {
+      isTransactionActive: false,
+      connect: jest.fn().mockResolvedValue(undefined),
+      startTransaction: jest.fn(() => {
+        runner.isTransactionActive = true;
+        return Promise.resolve();
+      }),
+      commitTransaction: jest.fn().mockResolvedValue(undefined),
+      rollbackTransaction: jest.fn().mockRejectedValue(new Error('client not queryable during rollback')),
+      release: jest.fn().mockRejectedValue(new Error('client release failed')),
+      hasTable: jest.fn().mockResolvedValue(false),
+      hasColumn: jest.fn().mockResolvedValue(false),
+      query: jest.fn((sql: string) => {
+        if (sql.includes('DELETE FROM')) return Promise.reject(new Error('connection terminated unexpectedly'));
+        return Promise.resolve([]);
+      }),
+    };
+    const pgDs = {
+      options: { type: 'postgres' },
+      query: jest.fn().mockResolvedValue([]),
+      createQueryRunner: jest.fn(() => runner),
+    };
+    const svc = new InfraDataService(
+      { get: (k: string, d?: unknown) => (k === 'dataDatabase.type' ? 'postgres' : d) } as never,
+      pgDs as never,
+    );
+
+    await expect(
+      svc.importData({
+        tables: {
+          sessions: [{ id: 's1', name: 's1', status: 'disconnected', config: '{}' } as never],
+        },
+      }),
+    ).rejects.toThrow('connection terminated unexpectedly');
+    expect(runner.rollbackTransaction).toHaveBeenCalledTimes(1);
+    expect(runner.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops and forgets a session created and started between the pre-transaction read and DELETE FROM sessions', async () => {
+    const stopped: string[][] = [];
+    const forgotten: string[] = [];
+    const activeIds = new Set<string>();
+    const runner = {
+      isTransactionActive: false,
+      connect: jest.fn().mockResolvedValue(undefined),
+      startTransaction: jest.fn(() => {
+        runner.isTransactionActive = true;
+        return Promise.resolve();
+      }),
+      commitTransaction: jest.fn(() => {
+        runner.isTransactionActive = false;
+        return Promise.resolve();
+      }),
+      rollbackTransaction: jest.fn(() => {
+        runner.isTransactionActive = false;
+        return Promise.resolve();
+      }),
+      release: jest.fn().mockResolvedValue(undefined),
+      hasTable: jest.fn().mockResolvedValue(false),
+      hasColumn: jest.fn().mockResolvedValue(false),
+      manager: {
+        getRepository: jest.fn(() => ({ update: jest.fn().mockResolvedValue({ affected: 0 }) })),
+      },
+      query: jest.fn((sql: string) => {
+        // Simulates s-late created and started after the pre-tx SELECT id FROM sessions ran.
+        if (sql === 'SELECT "id" FROM sessions') {
+          activeIds.add('s-late');
+          return Promise.resolve([{ id: 's-late' }]);
+        }
+        return Promise.resolve([]);
+      }),
+    };
+    const pgDs = {
+      options: { type: 'postgres' },
+      query: jest.fn().mockResolvedValue([]),
+      createQueryRunner: jest.fn(() => runner),
+    };
+    const sessionService = {
+      getActiveSessionIds: jest.fn(() => [...activeIds]),
+      stopOrphanEngines: jest.fn((ids: string[]) => {
+        stopped.push(ids);
+        for (const id of ids) activeIds.delete(id);
+        return Promise.resolve({ stopped: ids, notRunning: [], failed: [] });
+      }),
+      forgetSession: jest.fn((id: string) => forgotten.push(id)),
+      forgetRestoredRows: jest.fn(),
+    };
+    const svc = new InfraDataService(
+      { get: (k: string, d?: unknown) => (k === 'dataDatabase.type' ? 'postgres' : d) } as never,
+      pgDs as never,
+      undefined,
+      sessionService as never,
+    );
+
+    const res = await svc.importData({
+      tables: {
+        sessions: [{ id: 's-restored', name: 's-restored', status: 'disconnected', config: '{}' } as never],
+      },
+    });
+    expect(res.imported).toBe(true);
+    expect(stopped).toEqual([['s-late']]);
+    expect(forgotten).toContain('s-late');
+  });
 });

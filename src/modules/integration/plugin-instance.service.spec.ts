@@ -1115,6 +1115,57 @@ describe('PluginInstanceService provisioning', () => {
       expect((await service.resolve('chatwoot', 'inst-race-create'))?.config).toEqual({ label: 'C' });
     });
 
+    it('serializes regenerateSecret with sanitizeForBaseRedirect on the per-plugin mutation chain', async () => {
+      const created = await service.create('chatwoot', 'inst-regen-serial', {
+        sessionScope: 'sess-R',
+        config: { apiKey: 'INST-SECRET', label: 'R' },
+      });
+      const repo = ds.getRepository(PluginInstance);
+      const origUpdate = repo.update.bind(repo);
+      let releaseSanitize!: () => void;
+      const sanitizeGate = new Promise<void>(resolve => (releaseSanitize = resolve));
+      let enteredSanitize!: () => void;
+      const sanitizeEntered = new Promise<void>(resolve => (enteredSanitize = resolve));
+      const events: string[] = [];
+
+      const updateSpy = jest.spyOn(repo, 'update').mockImplementation(async (...args) => {
+        const patch = args[1] as Record<string, unknown>;
+        if ('config' in patch) {
+          events.push('sanitize-start');
+          enteredSanitize();
+          await sanitizeGate;
+          const res = await origUpdate(...args);
+          events.push('sanitize-end');
+          return res;
+        }
+        events.push('regen');
+        return origUpdate(...args);
+      });
+
+      try {
+        const sanitizing = service.sanitizeForBaseRedirect(
+          'chatwoot',
+          { baseUrl: 'https://good.example' },
+          { baseUrl: 'https://moved.example' },
+          manifest,
+        );
+        await sanitizeEntered;
+
+        const regenerating = service.regenerateSecret('chatwoot', 'inst-regen-serial');
+        await new Promise(resolve => setImmediate(resolve));
+        expect(events).toEqual(['sanitize-start']);
+
+        releaseSanitize();
+        const [, rotated] = await Promise.all([sanitizing, regenerating]);
+        expect(events).toEqual(['sanitize-start', 'sanitize-end', 'regen']);
+        expect(rotated?.secret).toBeDefined();
+        expect(rotated?.secret).not.toBe(created.secret);
+        expect(rotated?.config).toEqual({ label: 'R' });
+      } finally {
+        updateSpy.mockRestore();
+      }
+    });
+
     it('drains in-flight sanitizations on onModuleDestroy', async () => {
       await service.create('chatwoot', 'inst-drain', {
         sessionScope: 'sess-A',

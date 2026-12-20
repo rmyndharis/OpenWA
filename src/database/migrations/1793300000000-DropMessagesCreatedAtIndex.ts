@@ -1,5 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
-import { dropIndexIfExists } from '../pg-schema-ddl';
+import { dropIndexIfExists, qualifyPgTable } from '../pg-schema-ddl';
 
 /**
  * Drops the redundant standalone `IDX_messages_createdAt` index on `messages(createdAt)`, whose
@@ -19,11 +19,13 @@ export class DropMessagesCreatedAtIndex1793300000000 implements MigrationInterfa
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
-    if ((queryRunner.dataSource ?? queryRunner.connection).options.type === 'postgres') {
+    const opts = (queryRunner.dataSource ?? queryRunner.connection).options as { type?: string; schema?: string };
+    if (opts.type === 'postgres') {
       await queryRunner.query('SET LOCAL statement_timeout = 0');
     }
     if (await queryRunner.hasTable('messages')) {
-      await queryRunner.query(`CREATE INDEX IF NOT EXISTS "IDX_messages_createdAt" ON "messages" ("createdAt")`);
+      const table = qualifyPgTable(opts, 'messages', true);
+      await queryRunner.query(`CREATE INDEX IF NOT EXISTS "IDX_messages_createdAt" ON ${table} ("createdAt")`);
     }
   }
 }

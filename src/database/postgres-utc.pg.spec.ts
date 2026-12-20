@@ -13,6 +13,7 @@ import { MessageBatch } from '../modules/message/entities/message-batch.entity';
 import { MessageBatchResult } from '../modules/message/entities/message-batch-result.entity';
 import { Template } from '../modules/template/entities/template.entity';
 import { BaileysStoredMessage } from '../engine/adapters/baileys-stored-message.entity';
+import { BaileysMessageStoreService } from '../engine/adapters/baileys-message-store.service';
 import { LidMapping } from '../engine/identity/lid-mapping.entity';
 import { ChatState } from '../engine/adapters/baileys-chat-state.entity';
 import { PluginInstance } from '../modules/integration/entities/plugin-instance.entity';
@@ -511,5 +512,47 @@ const SqliteSession = new EntitySchema<Record<string, unknown>>({
     expect(res.warnings).toHaveLength(1);
     expect(res.warnings[0]).toContain('duplicate key');
     expect((await ds.getRepository(Session).find()).map(s => s.id)).toEqual([SESSION_ID]);
+  });
+
+  it('evicts oldest BaileysStoredMessage rows on PostgreSQL without failing on quoted camelCase columns', async () => {
+    await seedSession(SESSION_ID, new Date('2026-01-01T00:00:00.000Z'));
+    const repo = ds.getRepository(BaileysStoredMessage);
+    const store = new BaileysMessageStoreService(repo);
+    const prevLimit = process.env.BAILEYS_MESSAGE_STORE_LIMIT;
+    process.env.BAILEYS_MESSAGE_STORE_LIMIT = '2';
+    try {
+      await repo.insert([
+        {
+          sessionId: SESSION_ID,
+          waMessageId: 'msg-1',
+          serializedMessage: '{}',
+          createdAt: new Date('2026-01-01T00:00:01.000Z'),
+        },
+        {
+          sessionId: SESSION_ID,
+          waMessageId: 'msg-2',
+          serializedMessage: '{}',
+          createdAt: new Date('2026-01-01T00:00:02.000Z'),
+        },
+      ]);
+      // First put() on this service instance triggers enforceLimit() immediately; with 3 rows and limit 2,
+      // PostgreSQL must evict msg-1 via quoted "sessionId", "createdAt", and "id".
+      await expect(
+        store.put(
+          SESSION_ID,
+          { key: { id: 'msg-3', remoteJid: '100@s.whatsapp.net' }, message: { conversation: 'hello' } },
+          new Date('2026-01-01T00:00:03.000Z'),
+        ),
+      ).resolves.toBeUndefined();
+
+      const remaining = await repo.find({
+        where: { sessionId: SESSION_ID },
+        order: { createdAt: 'ASC', id: 'ASC' },
+      });
+      expect(remaining.map(r => r.waMessageId)).toEqual(['msg-2', 'msg-3']);
+    } finally {
+      if (prevLimit === undefined) delete process.env.BAILEYS_MESSAGE_STORE_LIMIT;
+      else process.env.BAILEYS_MESSAGE_STORE_LIMIT = prevLimit;
+    }
   });
 });
