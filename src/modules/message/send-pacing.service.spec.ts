@@ -856,4 +856,81 @@ describe('SendPacingService dominated-prefix pruning', () => {
     const holds = (service as unknown as { holds: Map<string, { admissions: unknown[] }> }).holds;
     expect(holds.get('s1')?.admissions.length ?? 0).toBe(1);
   });
+
+  it('schema-qualifies messages table in raw PostgreSQL pacing queries under a custom schema', async () => {
+    const clauses: string[] = [];
+    interface MockQb {
+      select: jest.Mock;
+      addSelect: jest.Mock;
+      from: jest.Mock;
+      setParameters: jest.Mock;
+      where: jest.Mock;
+      andWhere: jest.Mock;
+      groupBy: jest.Mock;
+      getQuery: jest.Mock;
+      getParameters: jest.Mock;
+      getRawMany: jest.Mock;
+    }
+    const makeQb = (): MockQb => {
+      const qb: MockQb = {
+        select: jest.fn(),
+        addSelect: jest.fn(),
+        from: jest.fn(),
+        setParameters: jest.fn(),
+        where: jest.fn((sql: string) => {
+          clauses.push(sql);
+          return qb;
+        }),
+        andWhere: jest.fn((sql: string) => {
+          clauses.push(sql);
+          return qb;
+        }),
+        groupBy: jest.fn(),
+        getQuery: jest.fn(() => 'SELECT 1'),
+        getParameters: jest.fn(() => ({})),
+        getRawMany: jest.fn().mockResolvedValue([]),
+      };
+      qb.select.mockReturnValue(qb);
+      qb.addSelect.mockReturnValue(qb);
+      qb.from.mockReturnValue(qb);
+      qb.setParameters.mockReturnValue(qb);
+      qb.groupBy.mockReturnValue(qb);
+      return qb;
+    };
+    const messageRepository = {
+      count: jest.fn().mockResolvedValue(0),
+      exists: jest.fn().mockResolvedValue(false),
+      createQueryBuilder: jest.fn(makeQb),
+      manager: {
+        connection: { options: { type: 'postgres', schema: 'tenant_data' } },
+        createQueryBuilder: jest.fn(makeQb),
+        getRepository: jest.fn(() => ({ find: jest.fn().mockResolvedValue([]) })),
+      },
+    };
+    const sessionRepository = {
+      findOne: jest.fn().mockResolvedValue({ id: 's1', createdAt: new Date('2026-06-01T00:00:00.000Z') }),
+    };
+    const configService = {
+      get: (key: string) =>
+        key === 'sendPacing'
+          ? {
+              enabled: true,
+              warmupSchedule: [5],
+              coldSchedule: [2],
+              breakerThreshold: 5,
+              breakerCooldownMs: 300_000,
+            }
+          : undefined,
+    };
+    const service = new SendPacingService(
+      messageRepository as never,
+      sessionRepository as never,
+      configService as never,
+    );
+
+    const settle = await service.assertSendAllowed('s1', 'new-contact@c.us');
+    settle?.(false);
+
+    expect(clauses.filter(c => c.includes('"tenant_data"."messages"')).length).toBeGreaterThanOrEqual(2);
+  });
 });

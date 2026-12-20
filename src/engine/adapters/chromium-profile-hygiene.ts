@@ -35,10 +35,25 @@ const HYGIENE_DEADLINE_MS = 5_000;
  * the unknown flag; it is purely a `ps` label). Best-effort: never throws — a `ps` failure only
  * logs at debug, so the sweep can never block an engine start.
  */
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 function extractUserDataDir(args: string): string | undefined {
   const match = /(?:^|\s)--user-data-dir=(?:"([^"]+)"|'([^']+)'|(.+?)(?=\s--|\s*$))/.exec(args);
   const raw = match ? (match[1] ?? match[2] ?? match[3]?.trim()) : undefined;
   return raw || undefined;
+}
+
+function matchesExpectedUserDataDir(args: string, expectedDir: string, expectedResolved: string): boolean {
+  const candidates = expectedDir === expectedResolved ? [expectedDir] : [expectedDir, expectedResolved];
+  for (const dir of candidates) {
+    const escaped = escapeRegex(dir);
+    const exact = new RegExp(`(?:^|\\s)--user-data-dir=(?:"${escaped}"|'${escaped}'|${escaped})(?=\\s|$)`);
+    if (exact.test(args)) return true;
+  }
+  const extracted = extractUserDataDir(args);
+  return extracted !== undefined && (extracted === expectedDir || path.resolve(extracted) === expectedResolved);
 }
 
 export async function killOrphanedChromiumProcesses(
@@ -93,11 +108,10 @@ export async function killOrphanedChromiumProcesses(
       const pid = Number(match[1]);
       const args = match[2];
       if (pid === process.pid) continue;
-      const userDataDir = extractUserDataDir(args);
+      const hasUserDataDirFlag = /(?:^|\s)--user-data-dir=/.test(args);
       const userDataDirMatches =
-        userDataDir !== undefined &&
-        (userDataDir === expectedProfileDir || path.resolve(userDataDir) === expectedProfileResolved);
-      if (userDataDir !== undefined && !userDataDirMatches) continue;
+        hasUserDataDirFlag && matchesExpectedUserDataDir(args, expectedProfileDir, expectedProfileResolved);
+      if (hasUserDataDirFlag && !userDataDirMatches) continue;
       if (!userDataDirMatches && !markerRe.test(args)) continue;
       // Never kill a non-browser process that happens to carry the marker string
       // (e.g. a `grep --openwa-session=…` probing the process table).

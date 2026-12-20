@@ -308,14 +308,27 @@ export class ChatMediaArchiveService implements OnModuleInit, OnModuleDestroy {
             delete nonMediaObj.media;
             const mediaMetaObj = { ...(currentMedia as Record<string, unknown>) };
             delete mediaMetaObj.data;
-            const dataMd5 = createHash('md5').update(currentMedia.data).digest('hex');
-            qb.andWhere(`("metadata"::jsonb - 'media') = CAST(:nonMedia AS jsonb)`, {
-              nonMedia: JSON.stringify(nonMediaObj),
-            })
-              .andWhere(`(("metadata"::jsonb -> 'media') - 'data') = CAST(:mediaMeta AS jsonb)`, {
-                mediaMeta: JSON.stringify(mediaMetaObj),
+            const nonMediaJson = JSON.stringify(nonMediaObj);
+            const mediaMetaJson = JSON.stringify(mediaMetaObj);
+            // PostgreSQL jsonb rejects \u0000 escapes (SQLSTATE 22P05) that are valid in text simple-json columns.
+            // Fall back to a compact full-column md5 check when metadata contains an escaped NUL.
+            if (
+              nonMediaJson.includes('\\u0000') ||
+              mediaMetaJson.includes('\\u0000') ||
+              currentMedia.data.includes('\u0000')
+            ) {
+              const metadataMd5 = createHash('md5').update(JSON.stringify(metadata)).digest('hex');
+              qb.andWhere(`md5("metadata") = :metadataMd5`, { metadataMd5 });
+            } else {
+              const dataMd5 = createHash('md5').update(currentMedia.data).digest('hex');
+              qb.andWhere(`("metadata"::jsonb - 'media') = CAST(:nonMedia AS jsonb)`, {
+                nonMedia: nonMediaJson,
               })
-              .andWhere(`md5("metadata"::jsonb -> 'media' ->> 'data') = :dataMd5`, { dataMd5 });
+                .andWhere(`(("metadata"::jsonb -> 'media') - 'data') = CAST(:mediaMeta AS jsonb)`, {
+                  mediaMeta: mediaMetaJson,
+                })
+                .andWhere(`md5("metadata"::jsonb -> 'media' ->> 'data') = :dataMd5`, { dataMd5 });
+            }
           } else {
             const rawSnapshot = JSON.stringify(metadata);
             const dataLiteral = JSON.stringify(currentMedia.data);

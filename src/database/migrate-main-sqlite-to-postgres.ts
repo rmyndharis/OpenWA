@@ -50,6 +50,7 @@ export interface MainMigrationCounts {
   apiKeyInvalidExpiresAtIds: string[];
   pluginKvMismatches: string[];
   targetOnlyPluginKvKeys: string[];
+  writeErrors: string[];
 }
 
 export interface PostgresQueryTarget {
@@ -599,11 +600,18 @@ async function applyPendingReplacements(
         }
       }
       if (stillDiffers) {
-        await target.query(`UPDATE "plugin_registry" SET "entryJson" = $2, "updatedAt" = $3 WHERE "pluginId" = $1`, [
-          pluginId,
-          item.entryJson,
-          new Date(),
-        ]);
+        if (existingRows.length === 0) {
+          await target.query(
+            `INSERT INTO "plugin_registry" ("pluginId", "entryJson", "updatedAt") VALUES ($1, $2, $3)`,
+            [pluginId, item.entryJson, new Date()],
+          );
+        } else {
+          await target.query(`UPDATE "plugin_registry" SET "entryJson" = $2, "updatedAt" = $3 WHERE "pluginId" = $1`, [
+            pluginId,
+            item.entryJson,
+            new Date(),
+          ]);
+        }
         counts.pluginRegistry.skipped--;
         counts.pluginRegistry.inserted++;
         counts.pluginRegistryReplaced.push(pluginId);
@@ -665,6 +673,7 @@ export async function migrateMainSqliteToPostgres(
     apiKeyInvalidExpiresAtIds: [],
     pluginKvMismatches: [],
     targetOnlyPluginKvKeys: [],
+    writeErrors: [],
   };
 
   const registryCtx: RegistryApplyContext = {
@@ -980,74 +989,84 @@ export async function migrateMainSqliteToPostgres(
   const registryPath = path.join(pluginsDir, 'registry.json');
   let registryRead = false;
   if (fs.existsSync(registryPath)) {
+    let parsedRegistry: unknown[] | null = null;
+    let registryMtime = new Date();
+    let registryPresent = false;
     try {
       const stat = fs.lstatSync(registryPath);
       if (stat.isFile() && !stat.isSymbolicLink()) {
+        registryPresent = true;
+        registryMtime = stat.mtime;
         const raw = fs.readFileSync(registryPath, 'utf8');
         const parsed: unknown = JSON.parse(raw);
         if (!Array.isArray(parsed)) {
           warn(`Skipping ${registryPath}: expected a JSON array`);
         } else {
-          registryRead = true;
-          for (const entry of parsed as unknown[]) {
-            if (!isPlainObject(entry)) {
-              warn(`Skipping plugin registry entry in ${registryPath}: expected a JSON object`);
-              recordOutcome(counts.pluginRegistry, false);
-              continue;
-            }
-            const pluginId = validatePgIdentity(entry.id, 120);
-            if (!pluginId) {
-              warn(
-                `Skipping plugin registry entry in ${registryPath}: invalid id (must be a non-empty string <= 120 chars without NUL)`,
-              );
-              recordOutcome(counts.pluginRegistry, false);
-              continue;
-            }
-            if (containsNul(entry)) {
-              warn(`Skipping plugin registry entry "${pluginId}" in ${registryPath}: contains NUL characters`);
-              recordOutcome(counts.pluginRegistry, false);
-              continue;
-            }
-            let entryJson: string | null = null;
-            try {
-              const serialized = JSON.stringify(entry);
-              entryJson = typeof serialized === 'string' ? serialized : null;
-            } catch (error) {
-              warn(
-                `Could not serialize plugin registry entry "${pluginId}" in ${registryPath}: ${
-                  error instanceof Error ? error.message : String(error)
-                }`,
-              );
-              recordOutcome(counts.pluginRegistry, false);
-              continue;
-            }
-            if (entryJson === null) {
-              warn(`Skipping plugin registry entry "${pluginId}" in ${registryPath}: invalid entryJson`);
-              recordOutcome(counts.pluginRegistry, false);
-              continue;
-            }
-            const updatedAt = parseSqliteUtcTimestamp(entry.updatedAt) ?? stat.mtime;
-            try {
-              await applyRegistryEntry(target, pluginId, entry, entryJson, updatedAt, registryCtx);
-            } catch (error) {
-              warn(
-                `Failed to migrate plugin registry entry "${pluginId}" from ${registryPath}: ${
-                  error instanceof Error ? error.message : String(error)
-                }`,
-              );
-              recordOutcome(counts.pluginRegistry, false);
-            }
-          }
+          parsedRegistry = parsed as unknown[];
         }
-      } else {
-        warn(
-          `No plugin registry file at ${registryPath}; plugin settings were not migrated (pass --data-dir <path> if it lives elsewhere)`,
-        );
       }
     } catch (error) {
       warn(`Could not read ${registryPath}: ${error instanceof Error ? error.message : String(error)}`);
     }
-  } else {
+
+    if (parsedRegistry !== null) {
+      registryRead = true;
+      for (const entry of parsedRegistry) {
+        if (!isPlainObject(entry)) {
+          warn(`Skipping plugin registry entry in ${registryPath}: expected a JSON object`);
+          recordOutcome(counts.pluginRegistry, false);
+          continue;
+        }
+        const pluginId = validatePgIdentity(entry.id, 120);
+        if (!pluginId) {
+          warn(
+            `Skipping plugin registry entry in ${registryPath}: invalid id (must be a non-empty string <= 120 chars without NUL)`,
+          );
+          recordOutcome(counts.pluginRegistry, false);
+          continue;
+        }
+        if (containsNul(entry)) {
+          warn(`Skipping plugin registry entry "${pluginId}" in ${registryPath}: contains NUL characters`);
+          recordOutcome(counts.pluginRegistry, false);
+          continue;
+        }
+        let entryJson: string | null;
+        try {
+          const serialized = JSON.stringify(entry);
+          entryJson = typeof serialized === 'string' ? serialized : null;
+        } catch (error) {
+          warn(
+            `Could not serialize plugin registry entry "${pluginId}" in ${registryPath}: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+          recordOutcome(counts.pluginRegistry, false);
+          continue;
+        }
+        if (entryJson === null) {
+          warn(`Skipping plugin registry entry "${pluginId}" in ${registryPath}: invalid entryJson`);
+          recordOutcome(counts.pluginRegistry, false);
+          continue;
+        }
+        const updatedAt = parseSqliteUtcTimestamp(entry.updatedAt) ?? registryMtime;
+        try {
+          await applyRegistryEntry(target, pluginId, entry, entryJson, updatedAt, registryCtx);
+        } catch (error) {
+          warn(
+            `Failed to migrate plugin registry entry "${pluginId}" from ${registryPath}: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+          counts.writeErrors.push(`plugin_registry:${pluginId}`);
+          recordOutcome(counts.pluginRegistry, false);
+        }
+      }
+    } else if (!registryPresent && counts.pluginRegistry.read === 0) {
+      warn(
+        `No plugin registry file at ${registryPath}; plugin settings were not migrated (pass --data-dir <path> if it lives elsewhere)`,
+      );
+    }
+  } else if (counts.pluginRegistry.read === 0) {
     warn(
       `No plugin registry file at ${registryPath}; plugin settings were not migrated (pass --data-dir <path> if it lives elsewhere)`,
     );
@@ -1126,10 +1145,11 @@ export async function migrateMainSqliteToPostgres(
           await applyPluginKvEntry(target, pluginId, storageKey, valueJson, byteSize, fileStat.mtime, pluginKvCtx);
         } catch (error) {
           warn(
-            `Failed to migrate plugin KV file ${filePath} (plugin "${pluginId}", key "${storageKey}"): ${
+            `Failed to migrate plugin KV file ${filePath} (key "${storageKey}"): ${
               error instanceof Error ? error.message : String(error)
             }`,
           );
+          counts.writeErrors.push(`plugin_kv:${pluginId}:${storageKey}`);
           recordOutcome(counts.pluginKv, false);
         }
       }
@@ -1185,10 +1205,11 @@ export async function migrateMainSqliteToPostgres(
           await applyPluginKvEntry(target, pluginId, storageKey, valueJson, byteSize, fileStat.mtime, pluginKvCtx);
         } catch (error) {
           warn(
-            `Failed to migrate legacy plugin KV file ${filePath} (plugin "${pluginId}", key "${storageKey}"): ${
+            `Failed to migrate legacy plugin KV file ${filePath} (key "${storageKey}"): ${
               error instanceof Error ? error.message : String(error)
             }`,
           );
+          counts.writeErrors.push(`plugin_kv:${pluginId}:${storageKey}`);
           recordOutcome(counts.pluginKv, false);
         }
       }
@@ -1320,6 +1341,9 @@ export function parseCliArgs(argv: string[]): {
 }
 
 export function resolveCliExitCode(counts: MainMigrationCounts): number {
+  if ((counts.writeErrors?.length ?? 0) > 0) {
+    return 1;
+  }
   const hasDrift =
     counts.pluginRegistryKept.length > 0 ||
     counts.targetOnlyApiKeyIds.length > 0 ||

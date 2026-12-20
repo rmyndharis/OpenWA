@@ -808,4 +808,46 @@ describe('createBootDataSource (postgres boot migrations)', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('keeps the 2s cancel control timeout when DATABASE_CONNECTION_TIMEOUT_MS is 0 (no timeout)', async () => {
+    let finishChain: () => void = () => undefined;
+    const chain = new Promise<void>(resolve => (finishChain = resolve));
+    const { dataSource, deps } = makeFakes(() => chain);
+    const pool = new EventEmitter();
+    (dataSource as unknown as { driver: { master: EventEmitter } }).driver.master = pool;
+
+    let onLost: (error: Error) => void = () => undefined;
+    const createLockClient = deps.createLockClient as jest.Mock;
+    const lockClient = createLockClient.getMockImplementation()!() as AdvisoryLockClient;
+    createLockClient.mockImplementation((_config: ClientConfig, lost: (error: Error) => void) => {
+      onLost = lost;
+      return lockClient;
+    });
+
+    const cancelClient: AdvisoryLockClient = {
+      connect: jest.fn(() => Promise.resolve()),
+      query: jest.fn(() => Promise.resolve()),
+      end: jest.fn(() => Promise.resolve()),
+    };
+    const createCancelClient = jest.fn(() => cancelClient);
+
+    const boot = createBootDataSource(
+      { ...PG_OPTIONS, extra: { connectionTimeoutMillis: 0 } },
+      { ...deps, createCancelClient },
+    );
+    await new Promise(resolve => setImmediate(resolve));
+    pool.emit('acquire', { processID: 55555 });
+
+    onLost(new Error('Connection terminated unexpectedly'));
+    await new Promise(resolve => setImmediate(resolve));
+    await new Promise(resolve => setImmediate(resolve));
+
+    expect(createCancelClient).toHaveBeenCalledWith(
+      expect.objectContaining({ connectionTimeoutMillis: 2000 }),
+      expect.any(Function),
+    );
+
+    finishChain();
+    await expect(boot).rejects.toThrow(/lock connection lost while migrating/);
+  });
 });

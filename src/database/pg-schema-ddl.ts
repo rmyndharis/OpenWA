@@ -9,6 +9,22 @@ function quoteIdent(ident: string): string {
   return `"${ident.replace(/"/g, '""')}"`;
 }
 
+/**
+ * Formats a table identifier for raw SQL, schema-qualifying `"<schema>"."<table>"` on PostgreSQL
+ * whenever a custom `schema` option is configured so statements never depend on session
+ * `search_path` or fall through to `public`.
+ */
+export function qualifyPgTable(
+  options: { type?: string; schema?: string } | undefined,
+  table: string,
+  quotedUnqualified = false,
+): string {
+  if (options?.type === 'postgres' && typeof options.schema === 'string' && options.schema.length > 0) {
+    return `${quoteIdent(options.schema)}.${quoteIdent(table)}`;
+  }
+  return quotedUnqualified ? quoteIdent(table) : table;
+}
+
 function runnerOptions(queryRunner: QueryRunner): { type?: string; schema?: string } | undefined {
   const r = queryRunner as unknown as RunnerWithOptions;
   return (r.dataSource ?? r.connection)?.options;

@@ -276,4 +276,30 @@ describe('removeStaleSingletonFiles: a removal that does not return', () => {
       answerAtOnce = prevAnswer;
     }
   });
+
+  it('matches --user-data-dir followed by trailing non-flag arguments such as about:blank', async () => {
+    const dataPath = path.join(os.tmpdir(), 'openwa data trailing');
+    const matchingProfile = path.resolve(dataPath, 'session-trail');
+    const otherProfile = path.resolve(os.tmpdir(), 'other-trailing', 'session-trail');
+    const prevAnswer = answerAtOnce;
+    answerAtOnce = [
+      `4301 /usr/bin/chromium --headless --user-data-dir=${matchingProfile} about:blank`,
+      `4302 /usr/bin/chromium --headless --openwa-session=trail --user-data-dir=${matchingProfile} about:blank`,
+      `4303 /usr/bin/chromium --headless --openwa-session=trail --user-data-dir=${otherProfile} about:blank`,
+    ].join('\n');
+    try {
+      const killed: number[] = [];
+      jest.spyOn(process, 'kill').mockImplementation((pid: number) => {
+        killed.push(pid);
+        return true;
+      });
+      const logger = { debug: jest.fn(), log: jest.fn() };
+
+      await killOrphanedChromiumProcesses('trail', logger, 1000, dataPath);
+
+      expect(killed).toEqual([4301, 4302]);
+    } finally {
+      answerAtOnce = prevAnswer;
+    }
+  });
 });

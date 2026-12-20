@@ -2,6 +2,7 @@ import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, IsNull, Not, Raw, Repository } from 'typeorm';
 import { LidMapping } from './lid-mapping.entity';
+import { qualifyPgTable } from '../../database/pg-schema-ddl';
 import { userPart } from './wa-id';
 import { createLogger } from '../../common/services/logger.service';
 import { outsideRequest } from '../../common/services/request-context';
@@ -851,6 +852,7 @@ export class LidMappingStoreService implements LidMappingStore, OnModuleInit, On
       .values({ lid, phone: null, sessionId, isReported: true, updatedAt })
       .orIgnore()
       .execute();
+    const sessionsTable = qualifyPgTable(this.repo.manager?.connection?.options, 'sessions');
     const replaceable = [
       { lid, phone: IsNull() },
       { lid, sessionId: IsNull() },
@@ -860,7 +862,7 @@ export class LidMappingStoreService implements LidMappingStore, OnModuleInit, On
       {
         lid,
         sessionId: Raw(
-          owner => `${owner} NOT IN (SELECT CAST(s."id" AS TEXT) FROM sessions s WHERE s."phone" IS NOT NULL)`,
+          owner => `${owner} NOT IN (SELECT CAST(s."id" AS TEXT) FROM ${sessionsTable} s WHERE s."phone" IS NOT NULL)`,
         ),
       },
       ...(sessionId ? [{ lid, sessionId }] : []),

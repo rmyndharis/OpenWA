@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, MoreThanOrEqual, Raw, Repository } from 'typeorm';
 import { Message, MessageDirection } from './entities/message.entity';
+import { qualifyPgTable } from '../../database/pg-schema-ddl';
 import { PacingChatSpelling } from './entities/pacing-chat-spelling.entity';
 import { Session } from '../session/entities/session.entity';
 import { phoneKey, phoneSpellings } from '../session/message-mutation-guard';
@@ -998,6 +999,7 @@ export class SendPacingService {
       .andWhere('m.direction = :direction', { direction: MessageDirection.OUTGOING })
       .andWhere('m.createdAt >= :dayStart', { dayStart: dayStartParam })
       .groupBy(canonicalExpr);
+    const messagesTable = qualifyPgTable(this.messageRepository.manager?.connection?.options, 'messages', true);
     const pair = `t."chatId", REPLACE(t."chatId", '@c.us', '@s.whatsapp.net')`;
     return this.messageRepository.manager
       .createQueryBuilder()
@@ -1005,10 +1007,10 @@ export class SendPacingService {
       .from(`(${inner.getQuery()})`, 't')
       .setParameters(inner.getParameters())
       .where(
-        `NOT EXISTS (SELECT 1 FROM "messages" p WHERE p."sessionId" = :sessionId AND p."chatId" IN (${pair}) AND p."createdAt" < :dayStart)`,
+        `NOT EXISTS (SELECT 1 FROM ${messagesTable} p WHERE p."sessionId" = :sessionId AND p."chatId" IN (${pair}) AND p."createdAt" < :dayStart)`,
       )
       .andWhere(
-        `NOT EXISTS (SELECT 1 FROM "messages" i WHERE i."sessionId" = :sessionId AND i."chatId" IN (${pair}) AND i."direction" = :incoming AND i."createdAt" < t."firstOut")`,
+        `NOT EXISTS (SELECT 1 FROM ${messagesTable} i WHERE i."sessionId" = :sessionId AND i."chatId" IN (${pair}) AND i."direction" = :incoming AND i."createdAt" < t."firstOut")`,
         { incoming: MessageDirection.INCOMING },
       )
       .getRawMany<{ chatId: string }>()
@@ -1110,13 +1112,14 @@ export class SendPacingService {
   private answeredUnderOtherForm(sessionId: string, dayStart: Date, chatId: string, twins: string[]): Promise<boolean> {
     const own = dialectVariants(chatId);
     const dayStartParam = this.toBoundaryParam(dayStart);
+    const messagesTable = qualifyPgTable(this.messageRepository.manager?.connection?.options, 'messages', true);
     return this.messageRepository
       .createQueryBuilder('t')
       .where('t.sessionId = :sessionId', { sessionId })
       .andWhere('t.chatId IN (:...twins)', { twins })
       .andWhere('t.direction = :incoming', { incoming: MessageDirection.INCOMING })
       .andWhere(
-        `t."createdAt" < (SELECT MIN(o."createdAt") FROM "messages" o WHERE o."sessionId" = :sessionId AND o."chatId" IN (:...own) AND o."direction" = :direction AND o."createdAt" >= :dayStart)`,
+        `t."createdAt" < (SELECT MIN(o."createdAt") FROM ${messagesTable} o WHERE o."sessionId" = :sessionId AND o."chatId" IN (:...own) AND o."direction" = :direction AND o."createdAt" >= :dayStart)`,
         { dayStart: dayStartParam, direction: MessageDirection.OUTGOING, own },
       )
       .getExists();

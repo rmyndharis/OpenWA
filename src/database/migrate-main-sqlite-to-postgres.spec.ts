@@ -358,6 +358,7 @@ describe('migrateMainSqliteToPostgres', () => {
       apiKeyInvalidExpiresAtIds: [],
       pluginKvMismatches: [],
       targetOnlyPluginKvKeys: [],
+      writeErrors: [],
     });
 
     expect(pg.apiKeys.get('key-1')).toMatchObject({
@@ -419,6 +420,7 @@ describe('migrateMainSqliteToPostgres', () => {
       apiKeyInvalidExpiresAtIds: [],
       pluginKvMismatches: [],
       targetOnlyPluginKvKeys: [],
+      writeErrors: [],
     });
   });
 
@@ -596,6 +598,7 @@ describe('migrateMainSqliteToPostgres', () => {
       apiKeyInvalidExpiresAtIds: [],
       pluginKvMismatches: [],
       targetOnlyPluginKvKeys: [],
+      writeErrors: [],
     });
 
     const migratedKey = pg.apiKeys.get('key-dirty')!;
@@ -764,7 +767,9 @@ describe('migrateMainSqliteToPostgres', () => {
       apiKeyInvalidExpiresAtIds: [],
       pluginKvMismatches: [],
       targetOnlyPluginKvKeys: [],
+      writeErrors: ['plugin_registry:failing-reg-plugin', 'plugin_kv:surviving-kv-plugin:a-failing-kv'],
     });
+    expect(resolveCliExitCode(counts)).toBe(1);
 
     // Malformed usageCount coerced to 0; invalid keyHash rows skipped cleanly.
     expect(pg.apiKeys.has('key-overlong-hash')).toBe(false);
@@ -900,6 +905,7 @@ describe('migrateMainSqliteToPostgres', () => {
       apiKeyInvalidExpiresAtIds: [],
       pluginKvMismatches: [],
       targetOnlyPluginKvKeys: [],
+      writeErrors: [],
     });
 
     // Empty/null/all-NUL ids skipped; negative usageCount clamped to 0.
@@ -2023,6 +2029,7 @@ describe('migrateMainSqliteToPostgres', () => {
       apiKeyInvalidExpiresAtIds: [],
       pluginKvMismatches: [],
       targetOnlyPluginKvKeys: [],
+      writeErrors: [],
     });
 
     const makeFakeDataSource = () => {
@@ -2125,6 +2132,65 @@ describe('migrateMainSqliteToPostgres', () => {
         error: () => undefined,
       });
       expect(code).toBe(2);
+    });
+
+    it('returns 1 when writeErrors are recorded even alongside drift', async () => {
+      const { ds } = makeFakeDataSource();
+      const code = await runCli({
+        argv: ['--sqlite', sqlitePath, '--data-dir', dataDir],
+        env: { MAIN_DATABASE_TYPE: 'postgres' },
+        loadEnv: () => undefined,
+        createDataSource: jest.fn().mockResolvedValue(ds),
+        migrate: jest.fn().mockResolvedValue({
+          ...emptyCounts(),
+          pluginRegistryKept: ['baileys'],
+          writeErrors: ['plugin_kv:p1:k1'],
+        }),
+        log: () => undefined,
+        error: () => undefined,
+      });
+      expect(code).toBe(1);
+    });
+  });
+
+  it('inserts a --replace-plugin row inside the lock when it was deleted before the lock was acquired', async () => {
+    const db = openSqliteWrite(sqlitePath);
+    db.close();
+    fs.mkdirSync(path.join(dataDir, 'plugins'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dataDir, 'plugins', 'registry.json'),
+      JSON.stringify([{ id: 'baileys', activeSessions: ['s1'] }]),
+    );
+
+    let locked = false;
+    const pg = createFakePostgresTarget({
+      onQuery: sql => {
+        if (sql.startsWith('LOCK TABLE "plugin_registry"')) {
+          locked = true;
+          pg.pluginRegistry.delete('baileys');
+        }
+      },
+    });
+    pg.pluginRegistry.set('baileys', {
+      pluginId: 'baileys',
+      entryJson: JSON.stringify({ id: 'baileys' }),
+      updatedAt: new Date(),
+    });
+
+    const counts = await migrateMainSqliteToPostgres({
+      sqlitePath,
+      dataDir,
+      target: pg.target,
+      replacePluginIds: ['baileys'],
+      log: () => undefined,
+      warn: () => undefined,
+    });
+
+    expect(locked).toBe(true);
+    expect(counts.pluginRegistryReplaced).toEqual(['baileys']);
+    expect(JSON.parse(pg.pluginRegistry.get('baileys')!.entryJson as string)).toEqual({
+      id: 'baileys',
+      activeSessions: ['s1'],
     });
   });
 });

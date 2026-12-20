@@ -259,9 +259,13 @@ async function cancelMigratorBackends(
 ): Promise<void> {
   if (pids.length === 0) return;
   const base = lockClientConfig(options);
+  const configuredTimeout =
+    base.connectionTimeoutMillis && base.connectionTimeoutMillis > 0
+      ? base.connectionTimeoutMillis
+      : CANCEL_BACKEND_TIMEOUT_MS;
   const controlConfig: ClientConfig = {
     ...base,
-    connectionTimeoutMillis: Math.min(base.connectionTimeoutMillis ?? 10_000, CANCEL_BACKEND_TIMEOUT_MS),
+    connectionTimeoutMillis: Math.min(configuredTimeout, CANCEL_BACKEND_TIMEOUT_MS),
   };
   const control = createCancelClient(controlConfig, () => undefined);
   let timer: ReturnType<typeof setTimeout> | undefined;

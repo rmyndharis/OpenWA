@@ -4168,4 +4168,36 @@ describe('InfraDataService.exportData PostgreSQL snapshot isolation', () => {
     expect(runner.release).toHaveBeenCalledTimes(1);
     expect(pgDs.query).not.toHaveBeenCalled();
   });
+
+  it('schema-qualifies raw PostgreSQL queries in exportData() under a custom schema', async () => {
+    const runnerQueries: string[] = [];
+    const runner = {
+      connect: jest.fn().mockResolvedValue(undefined),
+      startTransaction: jest.fn().mockResolvedValue(undefined),
+      commitTransaction: jest.fn().mockResolvedValue(undefined),
+      rollbackTransaction: jest.fn().mockResolvedValue(undefined),
+      release: jest.fn().mockResolvedValue(undefined),
+      query: jest.fn((sql: string) => {
+        runnerQueries.push(sql);
+        return Promise.resolve([]);
+      }),
+      isTransactionActive: true,
+    };
+    const entityMetadatas = EXPORT_TABLES.map(e => ({ tableName: e.table }));
+    const pgDs = {
+      options: { type: 'postgres', schema: 'tenant_data' },
+      entityMetadatas,
+      createQueryRunner: jest.fn().mockReturnValue(runner),
+      query: jest.fn().mockResolvedValue([]),
+    };
+    const svc = new InfraDataService(
+      { get: (k: string, d?: unknown) => (k === 'dataDatabase.type' ? 'postgres' : d) } as never,
+      pgDs as never,
+    );
+
+    await readExport(svc.exportData());
+
+    expect(runnerQueries.some(q => q.includes('"tenant_data"."sessions"'))).toBe(true);
+    expect(runnerQueries.some(q => q.includes('"tenant_data"."messages"'))).toBe(true);
+  });
 });

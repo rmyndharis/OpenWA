@@ -113,6 +113,9 @@ export async function queryOffThread<T = unknown>(
     readersUnavailable(dataSource, error);
     return dataSource.query(sql, params);
   }
+  if (ended.has(dataSource)) {
+    throw new ReaderUnavailableError('The database reader was closed while it was being read');
+  }
   try {
     const { rows } = await reader.request('query', { sql, params: bound(params) });
     // Node takes replies already waiting in one turn of the event loop, so each read gives one up itself.
@@ -152,6 +155,7 @@ export async function warmOffThread(dataSource: DataSource, sql: string, params:
   if (!file) return;
   try {
     const reader = await readerOf(dataSource, file, 'warm');
+    if (unwarmed.has(dataSource) || ended.has(dataSource)) return;
     await reader.request('drain', { sql, params: bound(params) }).catch((error: unknown) => {
       // Closed by a stop, the reader says nothing of the others.
       if (error instanceof ReaderUnavailableError && !unwarmed.has(dataSource)) readersUnavailable(dataSource, error);

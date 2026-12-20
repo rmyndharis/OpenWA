@@ -1159,4 +1159,32 @@ describe('PluginStorageService pre-stringify size and binary guards', () => {
       /commitEntryChangeDurable/,
     );
   });
+
+  it('schema-qualifies plugin_registry, plugin_kv, and advisory lock keys under a custom PostgreSQL schema', async () => {
+    const queries: Array<{ sql: string; params?: unknown[] }> = [];
+    const txQuery = jest.fn((sql: string, params?: unknown[]) => {
+      queries.push({ sql, params });
+      if (sql.includes('SUM("byteSize")')) return Promise.resolve([{ total: '0' }]);
+      return Promise.resolve([]);
+    });
+    const fakeMainDs = {
+      isInitialized: true,
+      options: { type: 'postgres', schema: 'tenant_main' },
+      query: txQuery,
+      transaction: jest.fn((fn: (manager: { query: typeof txQuery }) => Promise<unknown>) => fn({ query: txQuery })),
+    };
+    const config = { get: (k: string) => (k === 'dataDir' ? dataDir : undefined) } as unknown as ConfigService;
+    const pgService = new PluginStorageService(config, fakeMainDs as never);
+
+    const storage = pgService.createPluginStorage('plug-1');
+    await storage.get('k1');
+    await storage.set('k1', { ok: true });
+
+    expect(queries.some(q => q.sql.includes('"tenant_main"."plugin_kv"'))).toBe(true);
+    expect(
+      queries.some(
+        q => q.sql.includes('pg_advisory_xact_lock') && Array.isArray(q.params) && q.params[1] === 'tenant_main:plug-1',
+      ),
+    ).toBe(true);
+  });
 });

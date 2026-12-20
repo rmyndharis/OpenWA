@@ -814,12 +814,19 @@ describe('plugin worker — real worker_threads round-trip (B1)', () => {
     try {
       const markerFile = path.join(tempDir, 'preload-runs.log');
       const preloadFile = path.join(tempDir, 'preload.js');
+      const nodeOptionsPreloadFile = path.join(tempDir, 'node-options-preload.js');
       const workerFile = path.join(tempDir, 'worker.js');
       writeFileSync(
         preloadFile,
         `const fs = require('fs');
         const { threadId } = require('node:worker_threads');
-        fs.appendFileSync(${JSON.stringify(markerFile)}, String(threadId) + '\\n');\n`,
+        fs.appendFileSync(${JSON.stringify(markerFile)}, 'exec:' + String(threadId) + '\\n');\n`,
+      );
+      writeFileSync(
+        nodeOptionsPreloadFile,
+        `const fs = require('fs');
+        const { threadId } = require('node:worker_threads');
+        fs.appendFileSync(${JSON.stringify(markerFile)}, 'env:' + String(threadId) + '\\n');\n`,
       );
       writeFileSync(
         workerFile,
@@ -843,14 +850,19 @@ describe('plugin worker — real worker_threads round-trip (B1)', () => {
           })();`,
           workerFile,
         ],
-        { cwd: ROOT, encoding: 'utf8', timeout: 30_000 },
+        {
+          cwd: ROOT,
+          env: { ...process.env, NODE_OPTIONS: `-r ${nodeOptionsPreloadFile}` },
+          encoding: 'utf8',
+          timeout: 30_000,
+        },
       );
 
       expect({ output: run.stdout.trim(), status: run.status }).toEqual({
         output: '{"kind":"ready"}',
         status: 0,
       });
-      expect(readFileSync(markerFile, 'utf8').trim().split('\n')).toEqual(['0']);
+      expect(readFileSync(markerFile, 'utf8').trim().split('\n').sort()).toEqual(['env:0', 'exec:0']);
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }

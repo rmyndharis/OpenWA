@@ -46,6 +46,7 @@ import { Session as SessionEntity, SessionStatus } from '../session/entities/ses
 import { In } from 'typeorm';
 import type { BetterSqlite3DataSourceOptions } from 'typeorm/driver/better-sqlite3/BetterSqlite3DataSourceOptions';
 import { checkpointOffThread } from '../../database/sqlite-checkpoint';
+import { qualifyPgTable } from '../../database/pg-schema-ddl';
 import { warmOffThread } from '../../database/off-thread-reads';
 import { cutRunsByBytes } from '../../common/utils/batched-prune';
 import { DateUtils } from 'typeorm/util/DateUtils';
@@ -115,8 +116,17 @@ async function readSessionOwnership(queryRunner: QueryRunner): Promise<SessionOw
     columns.push('"pairedCredentialAt"');
     predicates.push('"pairedCredentialAt" IS NOT NULL');
   }
+  const runnerOpts =
+    (
+      queryRunner as unknown as {
+        dataSource?: { options?: { type?: string; schema?: string } };
+        connection?: { options?: { type?: string; schema?: string } };
+      }
+    ).dataSource?.options ??
+    (queryRunner as unknown as { connection?: { options?: { type?: string; schema?: string } } }).connection?.options;
+  const sessionsTable = qualifyPgTable(runnerOpts, 'sessions');
   return (await queryRunner.query(
-    `SELECT ${columns.join(', ')} FROM sessions WHERE ${predicates.join(' OR ')}`,
+    `SELECT ${columns.join(', ')} FROM ${sessionsTable} WHERE ${predicates.join(' OR ')}`,
   )) as SessionOwnershipRow[];
 }
 
@@ -900,7 +910,7 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
           ? this.readPayloadBoundedRows(snapshot, entry, entry.chunkByPayloadColumn, open, inlineMediaBudget.bytes)
           : await open(
               entry,
-              `SELECT ${entry.columns?.map(column => `"${column}"`).join(', ') ?? '*'} FROM ${entry.table}${orderClause}`,
+              `SELECT ${entry.columns?.map(column => `"${column}"`).join(', ') ?? '*'} FROM ${this.pgTable(entry.table)}${orderClause}`,
               EXPORT_READ_BATCH_ROWS,
             );
       summary.counts[entry.key] = 0;
@@ -950,7 +960,7 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
     const ids = [...new Set((rows as Array<{ sessionId: string }>).map(row => row.sessionId))];
     if (ids.length === 0) return rows;
     const archived = await snapshot.query<Array<{ id: string }>>(
-      `SELECT CAST(id AS TEXT) AS "id" FROM sessions WHERE CAST(id AS TEXT) IN (${ids.map((_, i) => snapshot.placeholder(i + 1)).join(', ')})`,
+      `SELECT CAST(id AS TEXT) AS "id" FROM ${qualifyPgTable(this.dataDataSource.options, 'sessions')} WHERE CAST(id AS TEXT) IN (${ids.map((_, i) => snapshot.placeholder(i + 1)).join(', ')})`,
       ids,
     );
     const present = new Set(archived.map(session => session.id));
@@ -982,7 +992,7 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
   ): Promise<InlineMediaPlan | undefined> {
     // Every row, although only those with a payload matter here: left to the database to pass over,
     // a history without media would be walked in one step, however long it is.
-    const keySql = `SELECT id, "${media.recencyColumn}", OCTET_LENGTH("${media.payloadColumn}") AS "payloadBytes" FROM ${entry.table}`;
+    const keySql = `SELECT id, "${media.recencyColumn}", OCTET_LENGTH("${media.payloadColumn}") AS "payloadBytes" FROM ${this.pgTable(entry.table)}`;
     // Only this first statement may find the table missing.
     let opened = await open(entry, keySql, EXPORT_KEY_BATCH_ROWS);
     if (!opened) return undefined;
@@ -1048,7 +1058,7 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
     omitted: ExportSummary['omittedInlineMedia'],
   ): AsyncGenerator<unknown[], void, undefined> {
     const keys = await snapshot.scan(
-      `SELECT id, OCTET_LENGTH("${media.payloadColumn}") AS "payloadBytes" FROM ${entry.table}`,
+      `SELECT id, OCTET_LENGTH("${media.payloadColumn}") AS "payloadBytes" FROM ${this.pgTable(entry.table)}`,
       EXPORT_KEY_BATCH_ROWS,
     );
     const chunkLimit = Math.max(budgetBytes, EXPORT_READ_CHUNK_MIN_BYTES);
@@ -1098,7 +1108,7 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
       : '';
     const keys = await open(
       entry,
-      `SELECT id, OCTET_LENGTH("${payloadColumn}") AS "payloadBytes" FROM ${entry.table}${orderClause}`,
+      `SELECT id, OCTET_LENGTH("${payloadColumn}") AS "payloadBytes" FROM ${this.pgTable(entry.table)}${orderClause}`,
       EXPORT_KEY_BATCH_ROWS,
     );
     if (!keys) return;
@@ -1116,6 +1126,10 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
     }
   }
 
+  private pgTable(table: string): string {
+    return qualifyPgTable(this.dataDataSource.options, table);
+  }
+
   /** One chunk of full rows by id. */
   private async readRowsById(
     snapshot: ExportSnapshot,
@@ -1125,7 +1139,7 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
     if (ids.length === 0) return new Map();
     const selectList = entry.columns?.map(column => `"${column}"`).join(', ') ?? '*';
     const rows = await snapshot.query<Array<{ id: unknown }>>(
-      `SELECT ${selectList} FROM ${entry.table} WHERE id IN (${ids.map((_, i) => snapshot.placeholder(i + 1)).join(', ')})`,
+      `SELECT ${selectList} FROM ${this.pgTable(entry.table)} WHERE id IN (${ids.map((_, i) => snapshot.placeholder(i + 1)).join(', ')})`,
       ids,
     );
     return new Map(rows.map(row => [row.id, row]));
@@ -1550,8 +1564,9 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
         // before this runner takes a pooled client on PostgreSQL, where the write may still need one: with a
         // pool of one it would wait for the import while the import waits for it. So the ids are read on a
         // client that goes back at once there; on SQLite this runner is the one connection anyway.
+        const dataOpts = this.dataDataSource.options as { type?: string; schema?: string };
         const existing = await this.dataDataSource.query<Array<{ id: string }>>(
-          'SELECT id FROM sessions',
+          `SELECT id FROM ${qualifyPgTable(dataOpts, 'sessions')}`,
           [],
           sharesOneConnection ? sharedRunner : undefined,
         );
@@ -1593,7 +1608,9 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
       // Undefined once committed, otherwise the answer of a restore that rolled back.
       const replace = async (): Promise<InfraImportDataResult | undefined> => {
         try {
-          const isPostgres = this.dataDataSource.options.type === 'postgres';
+          const dataOpts = this.dataDataSource.options as { type?: string; schema?: string };
+          const isPostgres = dataOpts.type === 'postgres';
+          const tableRef = (table: string): string => qualifyPgTable(dataOpts, table);
           if (isPostgres) {
             // The runtime pool carries a statement_timeout sized for request traffic (30 s by default), but
             // the clears and scrubs below scale with the live tables, not with the archive: restoring an
@@ -1622,7 +1639,7 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
             // Locked before a row of it is cleared, so a send storing a chat spelling waits here holding nothing. Any
             // later, it would wait for a row or a session this restore deletes while the restore came to wait for it.
             if (await queryRunner.hasTable('pacing_chat_spellings')) {
-              await queryRunner.query('LOCK TABLE pacing_chat_spellings IN SHARE ROW EXCLUSIVE MODE');
+              await queryRunner.query(`LOCK TABLE ${tableRef('pacing_chat_spellings')} IN SHARE ROW EXCLUSIVE MODE`);
             }
           }
           // Clear existing data (in correct order due to foreign keys). templates,
@@ -1653,7 +1670,7 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
           // There it deletes in chunks too (no table is WITHOUT ROWID), and `affected` counts the rows a chunk took.
           const deleteRows = async (table: string, where = ''): Promise<void> => {
             if (!turn) {
-              await queryRunner.query(`DELETE FROM ${table}${where}`);
+              await queryRunner.query(`DELETE FROM ${tableRef(table)}${where}`);
               return;
             }
             const payload = PAYLOAD_COLUMNS[table];
@@ -1713,11 +1730,18 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
           // and strict binding rejects booleans/undefined — which a Postgres-made backup carries (real
           // booleans survive the JSON round-trip). Postgres needs `$N` and binds booleans natively, so both
           // rewrites apply only on the SQLite path. Safe: every `$N` below occurs once, in ascending order.
-          const insert = (text: string, params: unknown[]): Promise<unknown> =>
-            queryRunner.query(
-              isPostgres ? text : text.replace(/\$\d+/g, '?'),
+          const insert = (text: string, params: unknown[]): Promise<unknown> => {
+            const sql = isPostgres
+              ? text.replace(
+                  /^(INSERT INTO|UPDATE)\s+([a-z_][a-z0-9_]*)\b/i,
+                  (_, verb: string, tbl: string) => `${verb} ${tableRef(tbl)}`,
+                )
+              : text.replace(/\$\d+/g, '?');
+            return queryRunner.query(
+              sql,
               isPostgres ? params : params.map(v => (typeof v === 'boolean' ? Number(v) : (v ?? null))),
             );
+          };
           await deleteRows('webhooks');
           await clearTable('messages');
           await clearTable('message_batch_results');
@@ -1742,12 +1766,12 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
           // writes between this read and the delete below would be dropped unread, and the binding it made never
           // retired. On SQLite the shared connection is held.
           if (hasPluginInstances && isPostgres) {
-            await queryRunner.query('LOCK TABLE plugin_instances IN SHARE ROW EXCLUSIVE MODE');
+            await queryRunner.query(`LOCK TABLE ${tableRef('plugin_instances')} IN SHARE ROW EXCLUSIVE MODE`);
           }
           previousPluginBindings = hasPluginInstances
             ? (
                 (await queryRunner.query(
-                  'SELECT "pluginId", "instanceId", "sessionScope", enabled, config FROM plugin_instances',
+                  `SELECT "pluginId", "instanceId", "sessionScope", enabled, config FROM ${tableRef('plugin_instances')}`,
                 )) as Array<{
                   pluginId: string;
                   instanceId?: string;
@@ -1922,7 +1946,7 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
               // compare.
               await clearTable(
                 'send_idempotency_keys',
-                ' WHERE "sessionId" NOT IN (SELECT CAST("id" AS TEXT) FROM sessions)',
+                ` WHERE "sessionId" NOT IN (SELECT CAST("id" AS TEXT) FROM ${tableRef('sessions')})`,
               );
             } catch (error) {
               warnings.push(
