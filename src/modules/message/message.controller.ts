@@ -278,7 +278,7 @@ export class MessageController {
   }
 
   @ChatScoped('fenced')
-  @Capability(ApiKeyCapability.MESSAGES_SEND)
+  @Capability(ApiKeyCapability.MESSAGES_SEND, ApiKeyCapability.TEMPLATES_READ)
   @Post('send-template')
   @IdempotentSend()
   @RequireRole(ApiKeyRole.OPERATOR)

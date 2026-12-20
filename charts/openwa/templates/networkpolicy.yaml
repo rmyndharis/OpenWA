@@ -1,0 +1,43 @@
+{{- $np := .Values.networkPolicy | default dict }}
+{{- if $np.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "openwa.fullname" . }}
+  labels:
+    {{- include "openwa.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "openwa.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    {{- if $np.egress }}
+    - Egress
+    {{- end }}
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 2785
+      {{- if $np.ingressFrom }}
+      from:
+        - podSelector:
+            matchLabels:
+              {{- include "openwa.selectorLabels" . | nindent 14 }}
+        {{- toYaml $np.ingressFrom | nindent 8 }}
+      {{- end }}
+    {{- with $np.extraIngress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with $np.egress }}
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "openwa.selectorLabels" $ | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 2785
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end }}

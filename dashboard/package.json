@@ -7,14 +7,15 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "eslint .",
-    "format": "prettier --write \"src/**/*.{ts,tsx,css}\"",
-    "format:check": "prettier --check \"src/**/*.{ts,tsx,css}\"",
-    "typecheck": "tsc --noEmit -p tsconfig.test.json",
+    "format": "prettier --write \"src/**/*.{ts,tsx,css}\" \"e2e/**/*.{ts,mjs}\" playwright.config.ts",
+    "format:check": "prettier --check \"src/**/*.{ts,tsx,css}\" \"e2e/**/*.{ts,mjs}\" playwright.config.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json && tsc --noEmit -p tsconfig.node.json",
     "preview": "vite preview",
     "i18n:check": "node scripts/check-i18n-parity.mjs",
     "test": "npm run test:unit",
     "test:unit": "node --experimental-strip-types --test --test-concurrency=4 --test-timeout=120000 \"src/**/*.test.ts\"",
-    "test:cov": "node --experimental-strip-types --test --test-concurrency=4 --test-timeout=240000 --experimental-test-coverage --test-coverage-lines=82 --test-coverage-branches=88 --test-coverage-functions=86 --test-coverage-exclude=\"src/**/*.test.ts\" --test-coverage-exclude=\"src/test-helpers/**\" --test-coverage-exclude=\"src/**/*.css\" --test-coverage-exclude=\"src/**/*.svg\" --test-coverage-exclude=\"src/**/*.png\" --test-coverage-exclude=\"src/**/*.jpg\" --test-coverage-exclude=\"src/**/*.jpeg\" --test-coverage-exclude=\"src/**/*.webp\" --test-coverage-exclude=\"src/**/*.gif\" --test-coverage-exclude=\"src/**/*.json\" \"src/**/*.test.ts\""
+    "test:cov": "node --experimental-strip-types --test --test-concurrency=4 --test-timeout=240000 --experimental-test-coverage --test-coverage-lines=82 --test-coverage-branches=88 --test-coverage-functions=86 --test-coverage-exclude=\"src/**/*.test.ts\" --test-coverage-exclude=\"src/test-helpers/**\" --test-coverage-exclude=\"src/**/*.css\" --test-coverage-exclude=\"src/**/*.svg\" --test-coverage-exclude=\"src/**/*.png\" --test-coverage-exclude=\"src/**/*.jpg\" --test-coverage-exclude=\"src/**/*.jpeg\" --test-coverage-exclude=\"src/**/*.webp\" --test-coverage-exclude=\"src/**/*.gif\" --test-coverage-exclude=\"src/**/*.json\" \"src/**/*.test.ts\"",
+    "test:e2e": "node e2e/run-e2e.mjs"
   },
   "dependencies": {
     "@fontsource-variable/heebo": "^5.3.1",
@@ -39,6 +40,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@playwright/test": "1.66.1",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",
     "@types/node": "^22",

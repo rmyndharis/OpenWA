@@ -4,10 +4,12 @@ import { In, LessThan, Repository } from 'typeorm';
 import { Message } from './entities/message.entity';
 import { MessageBatch, TERMINAL_BATCH_STATUSES } from './entities/message-batch.entity';
 import { createLogger } from '../../common/services/logger.service';
+import { SHUTDOWN_MAINTENANCE_WAIT_MS } from '../../common/services/shutdown-budget';
 import { PRUNE_BATCH_SIZE, pruneInBatches } from '../../common/utils/batched-prune';
 import { MAX_RETENTION_DAYS, resolveNonNegativeIntEnv } from '../../config/configuration';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+export const DAILY_MESSAGE_RETENTION_JITTER_MS = 60 * 60 * 1000;
 
 /**
  * Rows removed per run and table: 200 statements of PRUNE_BATCH_SIZE rows. The statements are short and give up
@@ -99,7 +101,8 @@ export class MessageRetentionService implements OnModuleInit, OnModuleDestroy {
         );
     };
     run();
-    this.timer = setInterval(run, DAY_MS);
+    const jitterMs = Math.floor(Math.random() * DAILY_MESSAGE_RETENTION_JITTER_MS);
+    this.timer = setInterval(run, DAY_MS + jitterMs);
     this.timer.unref?.();
   }
 
@@ -107,7 +110,19 @@ export class MessageRetentionService implements OnModuleInit, OnModuleDestroy {
     this.stopped = true;
     if (this.timer) clearInterval(this.timer);
     clearTimeout(this.followUp);
-    await this.inFlight?.catch(() => undefined);
+    if (!this.inFlight) return;
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        this.inFlight.catch(() => undefined),
+        new Promise<void>(resolve => {
+          timer = setTimeout(resolve, SHUTDOWN_MAINTENANCE_WAIT_MS);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /** One bounded pass. Overlap-guarded, and a no-op while retention is off or stopped. */

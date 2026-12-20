@@ -281,8 +281,9 @@ Persist-before-acknowledge; best-effort de-duplication keyed by a stable provide
 job id; per-instance fairness via a token bucket; and a dead-letter record with bounded redrive. On the
 queued worker path, an **in-process** per-conversation lock prevents concurrent starts for the same lane;
 strict FIFO is not preserved across retry/redrive, nor on a busy key: a delivery whose key is already
-running goes back to the delayed set for 250 ms, so another delivery for that key arriving in between can
-run first. The lock is single-node state rather than Redis or PostgreSQL state. When the queue is
+running goes back to the delayed set starting at 250 ms and backing off exponentially with jitter on
+repeated bounces (up to a 16 s base / 32 s with jitter), so another delivery for that key arriving in
+between can run first. The lock is single-node state rather than Redis or PostgreSQL state. When the queue is
 disabled, ingress dispatches inline after persisting and does not serialize concurrent same-conversation
 deliveries. A queued delivery falls back to the same inline
 dispatch when Redis is unreachable. Before Redis has ever connected, queue calls wait for it at most
@@ -432,10 +433,10 @@ row), and a row whose instance or bound session was deleted is dropped, since re
 deleted instance and a session delete purges its dead letters. A delivery whose completed job was
 already removed from the queue, or whose job lookup failed while Redis was down (or, for a Redis
 slow to start at boot, not yet connected within that first-connect wait), is dead-lettered anyway and
-may already have been delivered: check before redriving it. The check that avoids a second open
-dead-letter row for one delivery reads before it writes, so two nodes pruning the same row at the same
-moment (replicas started together) can leave two, and redriving both delivers it twice. A dead-letter
-row the prune writes takes
+may already have been delivered: check before redriving it. The partial unique index
+`UQ_integration_delivery_failures_open_delivery` prevents duplicate open unclaimed dead-letter rows for
+the same delivery across concurrent replicas: a colliding write refreshes the existing open row's attempt
+count and error instead of leaving two rows. A dead-letter row the prune writes takes
 its conversation id from the plugin's current manifest route, as the live path does, so a row whose
 plugin package or route is gone, whose route declares no `conversationId` pointer, or whose pointer
 does not resolve in that delivery carries none and its redrive takes the per-instance lane. There is

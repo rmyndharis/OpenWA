@@ -1227,4 +1227,38 @@ describe('StorageService S3 re-probe and recovery', () => {
       MockPut.mockReset();
     }
   });
+
+  it('refreshS3Availability runs a throttled live HeadBucket probe when s3Available is latched true without resetting s3Available', async () => {
+    let headHealthy = true;
+    let headCalls = 0;
+    mockSend.mockImplementation((cmd: unknown) => {
+      if (cmd instanceof HeadBucketCommand) {
+        headCalls += 1;
+        return headHealthy ? Promise.resolve({}) : Promise.reject(s3Error('NetworkingError'));
+      }
+      return Promise.resolve({});
+    });
+
+    const svc = new StorageService(makeConfig());
+    await flush();
+    expect(s3AvailableOf(svc)).toBe(true);
+    const callsAfterBoot = headCalls;
+
+    // Outage after boot: live probe reports false while the s3Available write latch stays true.
+    headHealthy = false;
+    await expect(svc.refreshS3Availability()).resolves.toBe(false);
+    expect(s3AvailableOf(svc)).toBe(true);
+    expect(headCalls).toBe(callsAfterBoot + 1);
+
+    // Within the 10s throttle window a subsequent call uses the cached live result.
+    await expect(svc.refreshS3Availability()).resolves.toBe(false);
+    expect(headCalls).toBe(callsAfterBoot + 1);
+
+    // Once the throttle window expires and S3 responds again, live reachability recovers.
+    headHealthy = true;
+    (svc as unknown as { lastS3LiveCheck: number }).lastS3LiveCheck = 0;
+    await expect(svc.refreshS3Availability()).resolves.toBe(true);
+    expect(headCalls).toBe(callsAfterBoot + 2);
+    await svc.onModuleDestroy?.();
+  });
 });

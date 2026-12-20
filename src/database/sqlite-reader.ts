@@ -1,4 +1,5 @@
 import { Worker } from 'node:worker_threads';
+import { envWithoutNodeOptions } from '../common/utils/worker-env';
 
 /**
  * Reads of a SQLite file made on a thread of their own. better-sqlite3 reads from disk synchronously, and on a slow
@@ -32,7 +33,14 @@ const operations = {
     }
     return { rows: batch };
   },
-  end: ({ scan }) => (scans.get(scan)?.return(), scans.delete(scan), {}),
+  end: ({ scan }) => {
+    try {
+      scans.get(scan)?.return();
+    } finally {
+      scans.delete(scan);
+    }
+    return {};
+  },
 };
 parentPort.on('message', ({ id, op, ...args }) => {
   try {
@@ -107,6 +115,10 @@ export async function openSqliteReader(file: string, options: SqliteReaderOption
       : DEFAULT_READER_BUSY_TIMEOUT_MS;
   const worker = new Worker(READER_WORKER, {
     eval: true,
+    // Plain inline JavaScript: do not inherit host process.execArgv or NODE_OPTIONS preloads
+    // (-r preloads, ts-node, --inspect), which would re-execute host hooks inside every SQLite reader thread.
+    execArgv: [],
+    env: envWithoutNodeOptions(),
     workerData: { driver: require.resolve('better-sqlite3'), file, transaction: options.transaction, busyTimeoutMs },
   });
   const waiting = new Map<number, { resolve: (reply: ReaderReply) => void; reject: (error: unknown) => void }>();
@@ -156,8 +168,12 @@ export async function openSqliteReader(file: string, options: SqliteReaderOption
     request(op, args) {
       if (closing) return Promise.reject(new ReaderUnavailableError(closedMessage));
       const next = id + 1;
-      // Sent first: a request the thread refuses (a parameter that cannot be cloned) throws here, waiting for nothing.
-      worker.postMessage({ id: next, op, ...args });
+      // Sent first: a request the thread refuses (a parameter that cannot be cloned) rejects here, waiting for nothing.
+      try {
+        worker.postMessage({ id: next, op, ...args });
+      } catch (error) {
+        return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+      }
       id = next;
       const reply = answer(next);
       if (options.background) worker.ref();

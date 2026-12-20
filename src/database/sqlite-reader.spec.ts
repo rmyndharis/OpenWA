@@ -1,5 +1,5 @@
 import { spawnSync } from 'child_process';
-import { rmSync } from 'fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { openWalDataSource } from '../../test/helpers/main-thread-statements';
@@ -191,6 +191,60 @@ describe('a background reader thread', () => {
         status: 0,
       });
     } finally {
+      await close();
+    }
+  });
+
+  it('does not inherit parent execArgv or NODE_OPTIONS preloads in reader or checkpoint worker threads', async () => {
+    const { dataSource, close } = await openWalDataSource([]);
+    const tempDir = mkdtempSync(path.join(os.tmpdir(), 'owa-worker-execargv-'));
+    try {
+      const markerFile = path.join(tempDir, 'preload-runs.log');
+      const preloadFile = path.join(tempDir, 'preload.js');
+      const nodeOptionsPreloadFile = path.join(tempDir, 'node-options-preload.js');
+      writeFileSync(
+        preloadFile,
+        `const fs = require('fs');
+        const { threadId } = require('node:worker_threads');
+        fs.appendFileSync(${JSON.stringify(markerFile)}, 'exec:' + String(threadId) + '\\n');\n`,
+      );
+      writeFileSync(
+        nodeOptionsPreloadFile,
+        `const fs = require('fs');
+        const { threadId } = require('node:worker_threads');
+        fs.appendFileSync(${JSON.stringify(markerFile)}, 'env:' + String(threadId) + '\\n');\n`,
+      );
+      const run = spawnSync(
+        process.execPath,
+        [
+          '-r',
+          'ts-node/register/transpile-only',
+          '-r',
+          preloadFile,
+          '-e',
+          `const { openSqliteReader } = require('./src/database/sqlite-reader');
+          const { checkpointOffThread } = require('./src/database/sqlite-checkpoint');
+          (async () => {
+            const reader = await openSqliteReader(process.argv[1], { transaction: false, background: true });
+            const { rows } = await reader.request('query', { sql: 'SELECT 1 AS ok', params: [] });
+            await reader.close();
+            await checkpointOffThread(process.argv[1]);
+            console.log(JSON.stringify(rows));
+          })();`,
+          String(dataSource.options.database),
+        ],
+        {
+          cwd: path.resolve(__dirname, '../..'),
+          env: { ...process.env, NODE_OPTIONS: `-r ${nodeOptionsPreloadFile}` },
+          encoding: 'utf8',
+          timeout: 60_000,
+        },
+      );
+
+      expect({ output: run.stdout.trim(), status: run.status }).toEqual({ output: '[{"ok":1}]', status: 0 });
+      expect(readFileSync(markerFile, 'utf8').trim().split('\n').sort()).toEqual(['env:0', 'exec:0']);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
       await close();
     }
   });

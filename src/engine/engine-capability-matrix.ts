@@ -51,8 +51,9 @@
  * whatsapp-web.js; their rows say `supported` and the adapter really does read stories, so they no
  * longer belong here.
  */
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import * as ts from 'typescript';
 
 export type CapabilityStatus = 'supported' | 'not-available';
 export type RootCause = 'adapter-gap' | 'library-limitation' | 'uncertain';
@@ -478,39 +479,58 @@ export const CURATED_CAPABILITY_EXCEPTIONS: Record<string, MethodCapability> = {
 };
 
 /**
- * The `IWhatsAppEngine` method inventory, read from the interface file itself — the same source of
- * truth `engine-parity.spec.ts` walks with its own copy of this regex. The two readers are bound
- * together by the parity gate's correspondence check: if either drifted, the derived matrix keys
- * and the spec's inventory would disagree and the spec would fail. `\??` is load-bearing — an
- * optional member (`probeLiveness?()`) is still a member.
+ * Extract every callable method name on `IWhatsAppEngine` (including optional and inherited
+ * members across extended capability interfaces) using the TypeScript AST and type checker.
  */
-const MEMBER_RE = /^\s{2}([a-zA-Z][a-zA-Z0-9]*)\??\s*\(/;
+export function extractInterfaceMethodsFromFile(interfacePath: string): string[] {
+  const program = ts.createProgram([interfacePath], {
+    noLib: true,
+    types: [],
+    target: ts.ScriptTarget.ES2022,
+    moduleResolution: ts.ModuleResolutionKind.Node10,
+    skipLibCheck: true,
+  });
+  const sourceFile = program.getSourceFile(interfacePath);
+  if (!sourceFile) {
+    throw new Error(`Cannot derive the engine capability matrix: failed to parse ${interfacePath}`);
+  }
+  const iface = sourceFile.statements.find(
+    (stmt): stmt is ts.InterfaceDeclaration => ts.isInterfaceDeclaration(stmt) && stmt.name.text === 'IWhatsAppEngine',
+  );
+  if (!iface) {
+    throw new Error(`Cannot derive the engine capability matrix: IWhatsAppEngine not found in ${interfacePath}`);
+  }
+  const checker = program.getTypeChecker();
+  const type = checker.getTypeAtLocation(iface);
+  const names = new Set<string>();
+  for (const sym of type.getProperties()) {
+    const isMethod =
+      (sym.flags & ts.SymbolFlags.Method) !== 0 ||
+      Boolean(sym.valueDeclaration && ts.isMethodSignature(sym.valueDeclaration));
+    if (isMethod) {
+      names.add(sym.name);
+    }
+  }
+  return [...names].sort();
+}
 
 function readInterfaceMethods(): string[] {
   // The interface SOURCE is the inventory's source of truth, so it is read from disk when the
-  // matrix is first derived — lazily, on the first engineCapabilityMatrix() call, never at import.
+  // matrix is first derived - lazily, on the first engineCapabilityMatrix() call, never at import.
   // Two layouts resolve it: this file among its sources (ts-jest / ts-node), and this file compiled
-  // into dist inside a checkout (dist/engine → ../../src/engine). A deployment image that ships
-  // only dist cannot read it — a dist-only runtime consumer would still fail at CALL time with the
-  // error below; making the matrix a build-time artifact is the fix if such a consumer ever appears.
+  // into dist inside a checkout (dist/engine -> ../../src/engine).
   const candidates = [
     join(__dirname, 'interfaces', 'whatsapp-engine.interface.ts'),
     join(__dirname, '..', '..', 'src', 'engine', 'interfaces', 'whatsapp-engine.interface.ts'),
   ];
-  const path = candidates.find(p => existsSync(p));
-  if (!path) {
+  const interfacePath = candidates.find(p => existsSync(p));
+  if (!interfacePath) {
     throw new Error(
       `Cannot derive the engine capability matrix: the interface source was not found (tried ${candidates.join(', ')}). ` +
         'The matrix is derived from src/engine/interfaces/whatsapp-engine.interface.ts, which must be present.',
     );
   }
-  const src = readFileSync(path, 'utf8');
-  const names = new Set<string>();
-  for (const line of src.split('\n')) {
-    const match = line.match(MEMBER_RE);
-    if (match) names.add(match[1]);
-  }
-  return [...names].sort();
+  return extractInterfaceMethodsFromFile(interfacePath);
 }
 
 /**

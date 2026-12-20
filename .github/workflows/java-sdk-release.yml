@@ -90,6 +90,23 @@ jobs:
       - name: Verify
         run: mvn -B verify
 
+      - name: Install Trivy
+        working-directory: .
+        run: ./scripts/install-trivy.sh
+
+      - name: Trivy filesystem scan (Java SDK)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          skip-setup-trivy: 'true'
+          scan-type: fs
+          scan-ref: sdk/java
+          format: table
+          vuln-type: library
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: '1'
+          trivyignores: .trivyignore
+
   publish:
     # Runs only after the guards and the full test run above passed.
     needs: verify

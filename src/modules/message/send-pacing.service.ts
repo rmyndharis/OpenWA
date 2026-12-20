@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, MoreThanOrEqual, Raw, Repository } from 'typeorm';
 import { Message, MessageDirection } from './entities/message.entity';
+import { qualifyPgTable } from '../../database/pg-schema-ddl';
 import { PacingChatSpelling } from './entities/pacing-chat-spelling.entity';
 import { Session } from '../session/entities/session.entity';
 import { phoneKey, phoneSpellings } from '../session/message-mutation-guard';
@@ -129,6 +130,8 @@ interface Admission {
   until: number;
   /** An untilSettled caller still has no engine outcome to count in the persisted day. */
   unsettled: boolean;
+  /** True once settle(true) has been called (cannot be handed back via settle() anymore). */
+  settledSent: boolean;
   /** Epoch ms it stops being held, so only its row counts from then on; refreshed by heldAdmissions. */
   heldUntil: number;
   /** Reset at UTC rollover, then filled from the first current-day count. */
@@ -480,6 +483,7 @@ export class SendPacingService {
       const admission: Admission = {
         until,
         unsettled: opts.untilSettled === true,
+        settledSent: false,
         heldUntil: until,
         sentToday,
         cold: coldAdmission,
@@ -489,10 +493,11 @@ export class SendPacingService {
       else this.holds.set(sessionId, { dayStartMs: dayStart.getTime(), admissions: [admission] });
       let settled = false;
       return (mayHaveSent = false) => {
-        if (settled) return;
+        if (settled || admission.settledSent) return;
         settled = true;
         admission.unsettled = false;
         if (mayHaveSent) {
+          admission.settledSent = true;
           admission.until = Date.now() + ADMISSION_WINDOW_MS;
           return;
         }
@@ -549,6 +554,36 @@ export class SendPacingService {
     // wrote no row counted for as long as warm sends keep arriving. Cleared rather than skipped, so a cold
     // admission taken later cannot bring them back.
     if (!hold.admissions.some(a => a.cold && a.until > now)) for (const a of hold.admissions) a.cold = null;
+    // Prune dominated prefix entries once expired, cold-cleared, and dominated by a later settled
+    // admission whose persisted count already accounts for this prefix plus all intervening entries.
+    const admissions = hold.admissions;
+    if (
+      admissions.length > 1 &&
+      admissions[0].until <= now &&
+      admissions[0].cold === null &&
+      admissions[0].sentToday !== null
+    ) {
+      let maxDominator = -Infinity;
+      const suffixDominator = new Array<number>(admissions.length);
+      for (let j = admissions.length - 1; j >= 0; j--) {
+        suffixDominator[j] = maxDominator;
+        const candidate = admissions[j];
+        if (!candidate.settledSent && !candidate.unsettled && candidate.until <= now) {
+          candidate.settledSent = true;
+        }
+        if (candidate.settledSent && candidate.sentToday !== null) {
+          maxDominator = Math.max(maxDominator, candidate.sentToday - j);
+        }
+      }
+      let pruneCount = 0;
+      while (pruneCount < admissions.length - 1) {
+        const head = admissions[pruneCount];
+        if (head.until > now || head.cold !== null || head.sentToday === null) break;
+        if (suffixDominator[pruneCount] < head.sentToday - pruneCount) break;
+        pruneCount++;
+      }
+      if (pruneCount > 0) admissions.splice(0, pruneCount);
+    }
     // Newest first: an admission stays held while the next one is. Each one taken after it may have read
     // its count before this one's row landed, and its own term counts this one and each later one once, on
     // a count read before any of their rows.
@@ -964,6 +999,7 @@ export class SendPacingService {
       .andWhere('m.direction = :direction', { direction: MessageDirection.OUTGOING })
       .andWhere('m.createdAt >= :dayStart', { dayStart: dayStartParam })
       .groupBy(canonicalExpr);
+    const messagesTable = qualifyPgTable(this.messageRepository.manager?.connection?.options, 'messages', true);
     const pair = `t."chatId", REPLACE(t."chatId", '@c.us', '@s.whatsapp.net')`;
     return this.messageRepository.manager
       .createQueryBuilder()
@@ -971,10 +1007,10 @@ export class SendPacingService {
       .from(`(${inner.getQuery()})`, 't')
       .setParameters(inner.getParameters())
       .where(
-        `NOT EXISTS (SELECT 1 FROM "messages" p WHERE p."sessionId" = :sessionId AND p."chatId" IN (${pair}) AND p."createdAt" < :dayStart)`,
+        `NOT EXISTS (SELECT 1 FROM ${messagesTable} p WHERE p."sessionId" = :sessionId AND p."chatId" IN (${pair}) AND p."createdAt" < :dayStart)`,
       )
       .andWhere(
-        `NOT EXISTS (SELECT 1 FROM "messages" i WHERE i."sessionId" = :sessionId AND i."chatId" IN (${pair}) AND i."direction" = :incoming AND i."createdAt" < t."firstOut")`,
+        `NOT EXISTS (SELECT 1 FROM ${messagesTable} i WHERE i."sessionId" = :sessionId AND i."chatId" IN (${pair}) AND i."direction" = :incoming AND i."createdAt" < t."firstOut")`,
         { incoming: MessageDirection.INCOMING },
       )
       .getRawMany<{ chatId: string }>()
@@ -1076,13 +1112,14 @@ export class SendPacingService {
   private answeredUnderOtherForm(sessionId: string, dayStart: Date, chatId: string, twins: string[]): Promise<boolean> {
     const own = dialectVariants(chatId);
     const dayStartParam = this.toBoundaryParam(dayStart);
+    const messagesTable = qualifyPgTable(this.messageRepository.manager?.connection?.options, 'messages', true);
     return this.messageRepository
       .createQueryBuilder('t')
       .where('t.sessionId = :sessionId', { sessionId })
       .andWhere('t.chatId IN (:...twins)', { twins })
       .andWhere('t.direction = :incoming', { incoming: MessageDirection.INCOMING })
       .andWhere(
-        `t."createdAt" < (SELECT MIN(o."createdAt") FROM "messages" o WHERE o."sessionId" = :sessionId AND o."chatId" IN (:...own) AND o."direction" = :direction AND o."createdAt" >= :dayStart)`,
+        `t."createdAt" < (SELECT MIN(o."createdAt") FROM ${messagesTable} o WHERE o."sessionId" = :sessionId AND o."chatId" IN (:...own) AND o."direction" = :direction AND o."createdAt" >= :dayStart)`,
         { dayStart: dayStartParam, direction: MessageDirection.OUTGOING, own },
       )
       .getExists();

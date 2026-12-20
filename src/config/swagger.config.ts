@@ -250,8 +250,9 @@ export function createSwaggerConfig(): Omit<OpenAPIObject, 'paths'> {
           'body would be admitted on its compressed size and then inflated past the memory it is ' +
           'meant to bound. Send the body uncompressed.\n' +
           '- `413 Payload Too Large`: the declared `Content-Length` is more than the gateway could ' +
-          'hold in flight for this caller even when idle. The body is not read; retrying it unchanged ' +
-          'cannot succeed.\n' +
+          'hold in flight for this caller even when idle, exceeds `Number.MAX_SAFE_INTEGER`, or is ' +
+          'non-canonical/unparseable without `Transfer-Encoding`. The body is not read; retrying it ' +
+          'unchanged cannot succeed.\n' +
           '- `503 Service Unavailable` with `Retry-After` — the gateway already has too much ' +
           'request body data in flight (the body is not read; retry after the given delay), or, without ' +
           '`Retry-After`, shutdown teardown has begun: every route except `/api/health` and ' +

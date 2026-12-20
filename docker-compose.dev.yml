@@ -210,6 +210,7 @@ services:
       - QUEUE_PREFIX=${QUEUE_PREFIX:-}
       # Fetch statuses on ready (off unless the exact string 'true', matching docker-compose.yml).
       - STATUS_SEED_ON_READY=${STATUS_SEED_ON_READY:-false}
+      - STATUS_COLLECT_MEDIA_BUDGET_BYTES=${STATUS_COLLECT_MEDIA_BUDGET_BYTES:-}
       - AUTOMATION_MAX_PER_SESSION=${AUTOMATION_MAX_PER_SESSION:-}
       # HTTP server tuning.
       - REQUEST_TIMEOUT_MS=${REQUEST_TIMEOUT_MS:-}

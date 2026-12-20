@@ -79,7 +79,7 @@ class Client
      *     baseUrl:string,
      *     apiKey:string,
      *     timeout?:float,
-     *     httpClient?:?\GuzzleHttp\ClientInterface|null,
+     *     httpClient?:\GuzzleHttp\ClientInterface|null,
      *     defaultHeaders?:array<string,scalar|null|non-empty-array<array-key,scalar|null>>,
      *     allowInsecureHttp?:bool
      * } $config

@@ -45,6 +45,7 @@ describe('RedriveService', () => {
     { claimedAt: expect.any(Date) as Date },
   ];
   const retire = (id: string) => [{ id }, { redriven: true, claimedAt: null }];
+  const owned = (id: string) => ({ id, redriven: false, claimedAt: expect.any(Date) as Date });
 
   function makeSvc(): RedriveService {
     return new RedriveService(
@@ -226,10 +227,11 @@ describe('RedriveService', () => {
 
     expect(res.redriven).toBe(0);
     expect(ingressEnqueue.enqueue).toHaveBeenCalledTimes(1);
-    expect(repo.update).toHaveBeenLastCalledWith(
-      { id: 'f9' },
-      { claimedAt: null, attempts: 1, lastError: 'redrive dispatch failed' },
-    );
+    expect(repo.update).toHaveBeenLastCalledWith(owned('f9'), {
+      claimedAt: null,
+      attempts: 1,
+      lastError: 'redrive dispatch failed',
+    });
     expect(events.update).toHaveBeenLastCalledWith(
       {
         pluginId: 'p',
@@ -412,7 +414,7 @@ describe('RedriveService', () => {
 
     expect(ingressEnqueue.enqueue).not.toHaveBeenCalled();
     // Nothing went out, so no attempt is spent; the event, never held, is not written again.
-    expect((repo.update as jest.Mock).mock.calls).toEqual([claim('f3'), [{ id: 'f3' }, { claimedAt: null }]]);
+    expect((repo.update as jest.Mock).mock.calls).toEqual([claim('f3'), [owned('f3'), { claimedAt: null }]]);
     expect(events.update).toHaveBeenCalledTimes(1);
   });
 
@@ -464,10 +466,11 @@ describe('RedriveService', () => {
 
     try {
       await expect(makeSvc().redriveInstance('p', 'i', null)).resolves.toMatchObject({ redriven: 0 });
-      expect(repo.update).toHaveBeenLastCalledWith(
-        { id: 'f2' },
-        { claimedAt: null, attempts: 1, lastError: 'redrive dispatch failed' },
-      );
+      expect(repo.update).toHaveBeenLastCalledWith(owned('f2'), {
+        claimedAt: null,
+        attempts: 1,
+        lastError: 'redrive dispatch failed',
+      });
       expect(warned).toHaveBeenCalledWith(
         expect.stringContaining('could not be handed back'),
         expect.objectContaining({
@@ -605,7 +608,7 @@ describe('RedriveService', () => {
       await destroyed;
       expect(ingressEnqueue.enqueue).toHaveBeenCalledTimes(1);
       // Nothing went out, so nothing is counted as an attempt either.
-      expect((repo.update as jest.Mock).mock.calls).toEqual([claim('f1'), [{ id: 'f1' }, { claimedAt: null }]]);
+      expect((repo.update as jest.Mock).mock.calls).toEqual([claim('f1'), [owned('f1'), { claimedAt: null }]]);
       expect(events.update).toHaveBeenLastCalledWith(
         {
           pluginId: 'p',
@@ -624,7 +627,7 @@ describe('RedriveService', () => {
 
       await expect(makeSvc().redriveInstance('p', 'i', null)).rejects.toThrow('database is gone');
 
-      expect((repo.update as jest.Mock).mock.calls).toEqual([claim('f1'), [{ id: 'f1' }, { claimedAt: null }]]);
+      expect((repo.update as jest.Mock).mock.calls).toEqual([claim('f1'), [owned('f1'), { claimedAt: null }]]);
       expect(events.update).toHaveBeenLastCalledWith(
         {
           pluginId: 'p',
@@ -923,7 +926,7 @@ describe('RedriveService', () => {
           expect.stringMatching(/^redrive:f-next:0:.+/),
           expect.any(AbortSignal),
         );
-        expect(repo.update).toHaveBeenCalledWith({ id: 'f-unreach' }, { claimedAt: null });
+        expect(repo.update).toHaveBeenCalledWith(owned('f-unreach'), { claimedAt: null });
         expect(events.update).toHaveBeenCalledWith(
           {
             pluginId: 'p',
@@ -957,7 +960,7 @@ describe('RedriveService', () => {
       expect(ingressEnqueue.enqueue).not.toHaveBeenCalled();
       expect((repo.update as jest.Mock).mock.calls).toEqual([
         claim('f-guard'),
-        [{ id: 'f-guard' }, { claimedAt: null }],
+        [owned('f-guard'), { claimedAt: null }],
       ]);
       expect(events.update).toHaveBeenLastCalledWith(
         {
@@ -1000,6 +1003,54 @@ describe('RedriveService', () => {
       expect(res.redriven).toBe(0);
       expect(ingressEnqueue.enqueue).not.toHaveBeenCalled();
       expect(repo.update).toHaveBeenLastCalledWith({ id: 'f-guard' }, { redriven: true, claimedAt: null });
+    });
+
+    it('retires duplicate row and restores held event when putBack hits a unique-constraint collision', async () => {
+      const uniqueErr = Object.assign(new Error('UNIQUE constraint failed'), { code: 'SQLITE_CONSTRAINT_UNIQUE' });
+      const enqueueErr = new Error('redis unreachable');
+      setRows([makeRow()]);
+      (ingressEnqueue.enqueue as jest.Mock).mockRejectedValueOnce(enqueueErr);
+      (repo.update as jest.Mock)
+        .mockResolvedValueOnce({ affected: 1 }) // claim
+        .mockRejectedValueOnce(uniqueErr) // putBack claimedAt: null hits UQ_integration_delivery_failures_open_delivery
+        .mockResolvedValueOnce({ affected: 1 }); // retire duplicate with redriven: true, claimedAt: null
+
+      await expect(makeSvc().redriveInstance('p', 'i', null)).rejects.toBe(enqueueErr);
+
+      expect(repo.update).toHaveBeenNthCalledWith(
+        3,
+        { id: 'f-guard', redriven: false, claimedAt: expect.any(Date) as Date },
+        { redriven: true, claimedAt: null },
+      );
+      expect(events.update).toHaveBeenLastCalledWith(
+        {
+          pluginId: 'p',
+          instanceId: 'i',
+          providerDeliveryId: 'd-guard',
+          dispatchState: 'dispatched',
+          payload: Not(IsNull()),
+        },
+        { dispatchState: 'pending' },
+      );
+    });
+
+    it('does not overwrite a successor claim or restore held event when putBack loses claim ownership', async () => {
+      const enqueueErr = new Error('stalled timeout');
+      setRows([makeRow()]);
+      (ingressEnqueue.enqueue as jest.Mock).mockRejectedValueOnce(enqueueErr);
+      (repo.update as jest.Mock)
+        .mockResolvedValueOnce({ affected: 1 }) // initial claim
+        .mockResolvedValueOnce({ affected: 0 }); // successor replica already took over claim
+
+      await expect(makeSvc().redriveInstance('p', 'i', null)).rejects.toBe(enqueueErr);
+
+      expect(repo.update).toHaveBeenNthCalledWith(
+        2,
+        { id: 'f-guard', redriven: false, claimedAt: expect.any(Date) as Date },
+        { claimedAt: null },
+      );
+      // Only the initial holdEvent update ran; restoreEvent must NOT flip the event back to pending.
+      expect(events.update).toHaveBeenCalledTimes(1);
     });
   });
 });

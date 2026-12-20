@@ -12,6 +12,8 @@ on:
       [
         'sdk/**',
         '.github/workflows/sdk-ci.yml',
+        '.trivyignore',
+        'scripts/install-trivy.sh',
         'src/**/dto/**',
         'src/**/*.controller.ts',
         'src/**/*.service.ts',
@@ -23,6 +25,8 @@ on:
       [
         'sdk/**',
         '.github/workflows/sdk-ci.yml',
+        '.trivyignore',
+        'scripts/install-trivy.sh',
         'src/**/dto/**',
         'src/**/*.controller.ts',
         'src/**/*.service.ts',
@@ -128,6 +132,8 @@ jobs:
         if: matrix.guzzle == '7'
       - name: Syntax check PHP files
         run: find src tests -name '*.php' -print0 | xargs -0 -n1 php -l
+      - name: Run PHPStan static analysis
+        run: ./vendor/bin/phpstan analyse --no-progress
       - run: ./vendor/bin/phpunit
 
   java:
@@ -168,3 +174,50 @@ jobs:
           fi
       - run: go vet ./...
       - run: go test -race ./...
+
+  security:
+    name: SDK security audits and Trivy scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.12'
+
+      - name: Security audit (Python SDK)
+        run: |
+          python -m venv "$RUNNER_TEMP/pip-audit-venv"
+          "$RUNNER_TEMP/pip-audit-venv/bin/pip" install --no-cache-dir pip-audit==2.10.1
+          python -m venv "$RUNNER_TEMP/sdk-venv"
+          "$RUNNER_TEMP/sdk-venv/bin/pip" install --no-cache-dir ./sdk/python
+          "$RUNNER_TEMP/sdk-venv/bin/pip" freeze > "$RUNNER_TEMP/sdk-freeze.txt"
+          grep -v ' @ file://' "$RUNNER_TEMP/sdk-freeze.txt" > "$RUNNER_TEMP/sdk-reqs.txt" || [ "$?" -eq 1 ]
+          test -s "$RUNNER_TEMP/sdk-reqs.txt"
+          "$RUNNER_TEMP/pip-audit-venv/bin/pip-audit" -r "$RUNNER_TEMP/sdk-reqs.txt" --no-deps
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
+        with:
+          php-version: '8.2'
+
+      - name: Security audit (PHP SDK)
+        run: cd sdk/php && composer audit --locked --no-interaction
+
+      - name: Install Trivy
+        run: ./scripts/install-trivy.sh
+
+      - name: Trivy filesystem scan (SDKs)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          skip-setup-trivy: 'true'
+          scan-type: fs
+          scan-ref: sdk
+          format: table
+          vuln-type: library
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: '1'
+          trivyignores: .trivyignore

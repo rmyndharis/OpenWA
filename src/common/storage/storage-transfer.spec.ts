@@ -11,6 +11,7 @@ import {
   DEFAULT_IMPORT_MAX_BYTES,
   DEFAULT_IMPORT_MAX_ENTRIES,
   DEFAULT_IMPORT_MAX_TOTAL_BYTES,
+  EXPORT_TMP_DIR_PREFIX,
   ExportFileSource,
   IMPORT_TMP_DIR_PREFIX,
   importFromStream,
@@ -1025,6 +1026,157 @@ describe('importFromStream directory entries', () => {
     if (outcome.kind === 'rejected') {
       expect(outcome.error).toBeInstanceOf(Error);
       expect((outcome.error as Error).message).toMatch(/directory entry "bad-dir\/" declares non-zero size \(5\)/);
+    }
+  });
+
+  it('spills oversized streams into options.tmpRoot rather than os.tmpdir()', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'owa-custom-tmproot-'));
+    try {
+      const files = ['nested/no-size.bin'];
+      const stream = await createExportStream(
+        () => Promise.resolve(files),
+        () => Promise.resolve({ stream: Readable.from([Buffer.from('payload-without-size')]) }),
+        makeLogger() as never,
+        { tmpRoot },
+      );
+
+      const chunks: Buffer[] = [];
+      for await (const chunk of stream) chunks.push(chunk as Buffer);
+      await new Promise(resolve => setTimeout(resolve, 30));
+      expect(Buffer.concat(chunks).length).toBeGreaterThan(0);
+      expect(fs.existsSync(tmpRoot)).toBe(true);
+      expect(fs.readdirSync(tmpRoot)).toEqual([]);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('exposes cleanupPromise on mid-import abort so callers can wait for staging removal after prompt rejection', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'owa-imp-cleanup-'));
+    try {
+      const pack = tar.pack();
+      pack.entry({ name: 'a.txt', type: 'file' }, Buffer.from('alpha'));
+      pack.entry({ name: 'b.txt', type: 'file' }, Buffer.from('beta'));
+      pack.finalize();
+      const archive = await new Promise<Buffer>((resolve, reject) => {
+        const chunks: Buffer[] = [];
+        const gz = pack.pipe(createGzip());
+        gz.on('data', (c: Buffer) => chunks.push(c));
+        gz.on('end', () => resolve(Buffer.concat(chunks)));
+        gz.on('error', reject);
+      });
+
+      const input = new PassThrough();
+      let releaseUpload!: () => void;
+      const uploadGate = new Promise<void>(resolve => {
+        releaseUpload = resolve;
+      });
+      let errCaught: (Error & { cleanupPromise?: Promise<void> }) | undefined;
+      const importing = importFromStream(input, () => Promise.resolve(), makeLogger() as never, {
+        tmpRoot,
+        putStream: async () => {
+          input.destroy(new Error('mid-import abort'));
+          await uploadGate;
+        },
+      }).catch(err => {
+        errCaught = err as Error & { cleanupPromise?: Promise<void> };
+      });
+      input.write(archive);
+      await new Promise(resolve => setTimeout(resolve, 20));
+      // Rejection settles promptly even while putStream + tmpDir cleanup are still pending.
+      await importing;
+      expect(errCaught).toBeInstanceOf(Error);
+      expect(errCaught?.cleanupPromise).toBeDefined();
+      releaseUpload();
+      await errCaught!.cleanupPromise;
+
+      expect(fs.readdirSync(tmpRoot)).toEqual([]);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('sweeps both stale import and export staging directories in sweepStaleImportTempDirs', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'owa-sweep-both-'));
+    try {
+      const impDir = fs.mkdtempSync(path.join(root, IMPORT_TMP_DIR_PREFIX));
+      const expDir = fs.mkdtempSync(path.join(root, EXPORT_TMP_DIR_PREFIX));
+      const freshImpDir = fs.mkdtempSync(path.join(root, IMPORT_TMP_DIR_PREFIX));
+      const keepDir = fs.mkdtempSync(path.join(root, 'unrelated-'));
+      const past = new Date(Date.now() - 10_000);
+      fs.utimesSync(impDir, past, past);
+      fs.utimesSync(expDir, past, past);
+      fs.utimesSync(keepDir, past, past);
+      const removed = await sweepStaleImportTempDirs(root, 1_000, makeLogger() as never);
+      expect(removed).toBe(2);
+      expect(fs.existsSync(impDir)).toBe(false);
+      expect(fs.existsSync(expDir)).toBe(false);
+      expect(fs.existsSync(freshImpDir)).toBe(true);
+      expect(fs.existsSync(keepDir)).toBe(true);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('falls back to os.tmpdir() when tmpRoot mkdir fails with EROFS or EACCES', async () => {
+    const realFs = jest.requireActual<typeof import('fs')>('fs');
+    const origMkdir = realFs.promises.mkdir.bind(realFs.promises);
+    const mkdirSpy = jest.spyOn(realFs.promises, 'mkdir').mockImplementation(((
+      target: fs.PathLike,
+      options?: fs.MakeDirectoryOptions,
+    ) => {
+      if (String(target) === '/readonly-volume/tmp') {
+        return Promise.reject(Object.assign(new Error('EROFS: read-only file system'), { code: 'EROFS' }));
+      }
+      return origMkdir(target, options);
+    }) as typeof fs.promises.mkdir);
+    try {
+      const stream = await createExportStream(
+        () => Promise.resolve(['nested/no-size.bin']),
+        () => Promise.resolve({ stream: Readable.from([Buffer.from('payload')]) }),
+        makeLogger() as never,
+        { tmpRoot: '/readonly-volume/tmp' },
+      );
+      const chunks: Buffer[] = [];
+      for await (const chunk of stream) chunks.push(chunk as Buffer);
+      expect(Buffer.concat(chunks).length).toBeGreaterThan(0);
+    } finally {
+      mkdirSpy.mockRestore();
+    }
+  });
+
+  it('falls back to os.tmpdir() when an existing tmpRoot is unwritable (mkdtemp EACCES) on both export and import', async () => {
+    const roDir = fs.mkdtempSync(path.join(os.tmpdir(), 'owa-ro-tmp-'));
+    try {
+      fs.chmodSync(roDir, 0o555);
+      // Export unsized entry against pre-existing unwritable tmpRoot (mkdir succeeds silently, mkdtemp hits EACCES).
+      const stream = await createExportStream(
+        () => Promise.resolve(['nested/no-size.bin']),
+        () => Promise.resolve({ stream: Readable.from([Buffer.from('payload-ro')]) }),
+        makeLogger() as never,
+        { tmpRoot: roDir },
+      );
+      const chunks: Buffer[] = [];
+      for await (const chunk of stream) chunks.push(chunk as Buffer);
+      const archive = Buffer.concat(chunks);
+      expect(archive.length).toBeGreaterThan(0);
+
+      // Import the generated archive against the same pre-existing unwritable tmpRoot.
+      const saved: Record<string, Buffer> = {};
+      const result = await importFromStream(
+        Readable.from([archive]),
+        (key, data) => {
+          saved[key] = data;
+          return Promise.resolve();
+        },
+        makeLogger() as never,
+        { tmpRoot: roDir },
+      );
+      expect(result.imported).toBe(1);
+      expect(saved['nested/no-size.bin']?.toString()).toBe('payload-ro');
+    } finally {
+      fs.chmodSync(roDir, 0o700);
+      fs.rmSync(roDir, { recursive: true, force: true });
     }
   });
 });

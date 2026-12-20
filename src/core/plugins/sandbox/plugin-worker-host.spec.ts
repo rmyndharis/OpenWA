@@ -6047,5 +6047,39 @@ describe('capability cancellation, unsettled zombie cap, idle liveness, and orig
         }
       }
     });
+
+    it('skips deserialize and dispatchHookNow on queued paced hooks drained after terminate or crash', async () => {
+      const ch = new FakeChannel();
+      const host = new PluginWorkerHost(ch);
+      const dispatchSpy = jest.spyOn(
+        host as unknown as { dispatchHookNow: (...args: unknown[]) => unknown },
+        'dispatchHookNow',
+      );
+      const first = host.dispatchHook({
+        event: 'message:deleted',
+        data: { chatId: '1@c.us', id: 'first' },
+        sessionId: 's1',
+        source: 'test',
+        timeoutMs: 60_000,
+        burstId: 1,
+      });
+      await Promise.resolve();
+      expect(dispatchSpy).toHaveBeenCalledTimes(1);
+      const queued = host.dispatchHook({
+        event: 'message:deleted',
+        data: { chatId: '1@c.us', id: 'queued-after-death' },
+        sessionId: 's1',
+        source: 'test',
+        timeoutMs: 60_000,
+        burstId: 1,
+      });
+
+      await host.terminate();
+      ch.crash(0);
+
+      await expect(queued).resolves.toEqual({ continue: true, error: 'plugin worker is no longer running' });
+      expect(dispatchSpy).toHaveBeenCalledTimes(1);
+      await first;
+    });
   });
 });

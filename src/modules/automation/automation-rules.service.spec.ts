@@ -389,6 +389,9 @@ describe('AutomationRulesService', () => {
       ['an object as the conditions value', { conditions: {} }, inbound()],
       ['a string as the conditions object', 'x', inbound()],
       ['an array as the conditions object', [], inbound()],
+      ['an empty conditions object without a conditions array', {}, inbound()],
+      ['a null conditions array property', { conditions: null }, inbound()],
+      ['a typoed condition key without a conditions array', { condition: [] }, inbound()],
     ])('a rule with %s is skipped on its own; later rules still answer', async (_label, conditions, message) => {
       const broken = await service.create('sessA', { name: 'broken', replyText: 'broken-reply', cooldownSeconds: 0 });
       // Stored the way a restore writes it: the DTO would refuse this value.
@@ -1071,6 +1074,86 @@ describe('AutomationRulesService', () => {
 
       expect(sends).toHaveLength(1);
       expect(sends[0].chatId).toBe('628111@s.whatsapp.net');
+    });
+
+    it('suppresses autoreply and avoids consuming cooldown while a chat is handed over, then resumes on bot state', async () => {
+      let handoverState: 'bot' | 'human' | 'closed' | null = 'human';
+      const findHandoverForChat = jest.fn((_s: string, _c: string, isHolderInstalled?: (h: string) => boolean) =>
+        Promise.resolve().then(() => {
+          if (isHolderInstalled && !isHolderInstalled('chatwoot')) return null;
+          return handoverState ? { pluginId: 'chatwoot', handoverState } : null;
+        }),
+      );
+      const wired = new AutomationRulesService(
+        ds.getRepository(AutomationRule),
+        ds.getRepository(Session),
+        { get: () => ({ sendText: (s: string, d: { chatId: string; text: string }) => sendImpl(s, d) }) } as never,
+        undefined,
+        undefined,
+        undefined,
+        { findHandoverForChat } as never,
+        { getPlugin: (id: string) => (id === 'chatwoot' ? {} : undefined) } as never,
+      );
+      await wired.create('sessA', { name: 'greet', replyText: 'hello', cooldownSeconds: 300 });
+
+      // Human state suppresses reply without arming cooldown.
+      await wired.evaluateInbound('sessA', inbound({ id: 'm1' }));
+      expect(sends).toHaveLength(0);
+
+      // Closed state also suppresses reply.
+      handoverState = 'closed';
+      await wired.evaluateInbound('sessA', inbound({ id: 'm2' }));
+      expect(sends).toHaveLength(0);
+
+      // Returning to bot state fires immediately because cooldown was not consumed during handover.
+      handoverState = 'bot';
+      await wired.evaluateInbound('sessA', inbound({ id: 'm3' }));
+      expect(sends).toHaveLength(1);
+    });
+
+    it('fails open and still sends autoreply when handover lookup rejects', async () => {
+      const wired = new AutomationRulesService(
+        ds.getRepository(AutomationRule),
+        ds.getRepository(Session),
+        { get: () => ({ sendText: (s: string, d: { chatId: string; text: string }) => sendImpl(s, d) }) } as never,
+        undefined,
+        undefined,
+        undefined,
+        { findHandoverForChat: jest.fn().mockRejectedValue(new Error('db timeout')) } as never,
+      );
+      await wired.create('sessA', { name: 'greet', replyText: 'hello', cooldownSeconds: 0 });
+
+      await wired.evaluateInbound('sessA', inbound({ id: 'm1' }));
+      expect(sends).toHaveLength(1);
+    });
+
+    it('re-checks cooldown after awaiting handover lookup so concurrent burst messages send only one autoreply', async () => {
+      let releaseHandover!: () => void;
+      const handoverGate = new Promise<void>(resolve => {
+        releaseHandover = resolve;
+      });
+      const findHandoverForChat = jest.fn(async () => {
+        await handoverGate;
+        return null;
+      });
+      const wired = new AutomationRulesService(
+        ds.getRepository(AutomationRule),
+        ds.getRepository(Session),
+        { get: () => ({ sendText: (s: string, d: { chatId: string; text: string }) => sendImpl(s, d) }) } as never,
+        undefined,
+        undefined,
+        undefined,
+        { findHandoverForChat } as never,
+      );
+      await wired.create('sessA', { name: 'greet', replyText: 'hello', cooldownSeconds: 60 });
+
+      const first = wired.evaluateInbound('sessA', inbound({ id: 'm-burst-1' }));
+      const second = wired.evaluateInbound('sessA', inbound({ id: 'm-burst-2' }));
+      await new Promise<void>(resolve => setImmediate(resolve));
+      releaseHandover();
+      await Promise.all([first, second]);
+
+      expect(sends).toHaveLength(1);
     });
   });
 });

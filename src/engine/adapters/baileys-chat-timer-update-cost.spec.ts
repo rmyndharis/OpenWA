@@ -30,7 +30,7 @@ describe('Baileys chat timer update cost', () => {
     const { store, walks } = storeWithMappings(20);
     store.upsertChats([timed(phone(3))]);
 
-    expect(walks).toHaveBeenCalledTimes(1);
+    expect(walks).not.toHaveBeenCalled();
     expect(store.getEphemeralExpiration(phone(3))).toBe(DAY);
     expect(store.getEphemeralExpiration(lid(3))).toBe(DAY);
   });
@@ -39,7 +39,7 @@ describe('Baileys chat timer update cost', () => {
     const { store, walks } = storeWithMappings(20);
     store.upsertChats([timed(lid(3))]);
 
-    expect(walks).toHaveBeenCalledTimes(1);
+    expect(walks).not.toHaveBeenCalled();
     expect(store.getEphemeralExpiration(lid(3))).toBe(DAY);
     expect(store.getEphemeralExpiration(phone(3))).toBe(DAY);
   });
@@ -49,7 +49,7 @@ describe('Baileys chat timer update cost', () => {
     const records = Array.from({ length: 50 }, (_, i) => timed(i % 2 ? lid(i) : phone(i)));
     store.upsertChats(records);
 
-    expect(walks).toHaveBeenCalledTimes(1);
+    expect(walks).not.toHaveBeenCalled();
     for (const i of [0, 1, 48, 49]) {
       expect(store.getEphemeralExpiration(phone(i))).toBe(DAY);
       expect(store.getEphemeralExpiration(lid(i))).toBe(DAY);
@@ -77,7 +77,7 @@ describe('Baileys chat timer update cost', () => {
     walks.mockClear();
     store.upsertChats(Array.from({ length: 50 }, (_, i) => ({ id: i % 2 ? lid(i) : phone(i), pinned: 1_800_000_000 })));
 
-    expect(walks).toHaveBeenCalledTimes(1);
+    expect(walks).not.toHaveBeenCalled();
     expect(store.listChats().map(chat => chat.pinned)).toEqual(Array.from({ length: 50 }, () => true));
   });
 
@@ -91,7 +91,7 @@ describe('Baileys chat timer update cost', () => {
     ]);
     store.upsertChats([timed(OLD, 1_800_000_100, DAY), timed(NEW, 1_800_000_050, WEEK)]);
 
-    expect(walks).toHaveBeenCalledTimes(1);
+    expect(walks).not.toHaveBeenCalled();
     expect(store.getEphemeralExpiration(OLD)).toBe(DAY);
     expect(store.getEphemeralExpiration(NEW)).toBe(WEEK);
     expect(store.getEphemeralExpiration(PEER)).toBeUndefined();
@@ -101,7 +101,7 @@ describe('Baileys chat timer update cost', () => {
     const { store, walks } = storeWithMappings(20);
     store.upsertChats([timed(phone(4), 1_799_500_000, null), timed(lid(4), 1_799_000_000, DAY)]);
 
-    expect(walks).toHaveBeenCalledTimes(1);
+    expect(walks).not.toHaveBeenCalled();
     expect(store.getEphemeralExpiration(phone(4))).toBeUndefined();
     expect(store.getEphemeralExpiration(lid(4))).toBeUndefined();
   });

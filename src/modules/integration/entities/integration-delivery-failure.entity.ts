@@ -13,6 +13,10 @@ import { NulFreeTransformer } from '../../../common/transformers/nul-free.transf
 @Index('IDX_integration_delivery_failures_createdAt', ['createdAt'])
 @Index('IDX_integration_delivery_failures_sessionId', ['sessionId'])
 @Index('IDX_integration_delivery_failures_redrive', ['pluginId', 'instanceId', 'redriven', 'attempts', 'createdAt'])
+@Index('UQ_integration_delivery_failures_open_delivery', ['direction', 'pluginId', 'instanceId', 'deliveryId'], {
+  unique: true,
+  where: '"redriven" = false AND "claimedAt" IS NULL',
+})
 export class IntegrationDeliveryFailure {
   @PrimaryGeneratedColumn('uuid')
   id!: string;

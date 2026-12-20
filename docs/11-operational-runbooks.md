@@ -1001,21 +1001,21 @@ OPENWA_DATA_DIR=/srv/openwa/data \
 > volume as the data does not survive losing that volume:
 >
 > ```bash
-> docker exec -e BACKUP_DIR=/app/data/backups -e TMPDIR=/app/data/backups openwa-api ./scripts/backup.sh
+> docker exec -e BACKUP_DIR=/app/data/backups openwa-api ./scripts/backup.sh
 > docker cp openwa-api:/app/data/backups/. ./backups/ \
 >   && docker exec openwa-api sh -c 'rm -f /app/data/backups/openwa-backup-*.tar.gz'   # do not let archives pile up on the volume
-> # Helm: kubectl exec <pod> -- env BACKUP_DIR=/app/data/backups TMPDIR=/app/data/backups ./scripts/backup.sh
+> # Helm: kubectl exec <pod> -- env BACKUP_DIR=/app/data/backups ./scripts/backup.sh
 > #       kubectl cp <pod>:/app/data/backups ./backups \
 > #         && kubectl exec <pod> -- sh -c 'rm -f /app/data/backups/openwa-backup-*.tar.gz'
 > ```
 >
-> The script stages a full copy of the data in `TMPDIR` before archiving it. The compose file mounts
-> `/tmp` as a tmpfs charged to the container's memory limit, so the compose line points `TMPDIR` at
-> the data volume, which then needs free space for about the size of the data plus the archive;
-> staging in the tmpfs gets the running gateway OOM-killed. The Helm chart's `/tmp` is an `emptyDir`
-> capped at `tmpVolumeSizeLimit` (`512Mi` by default), and the kubelet evicts the pod once it outgrows
-> that, so the Helm line points `TMPDIR` at the data volume too. A run killed outright, such as by a
-> container restart mid-backup, leaves its `tmp.*` staging directory behind in `TMPDIR`; delete it.
+> The script stages a full copy of the data in `${TMPDIR:-$BACKUP_DIR}` before archiving it, so when
+> `TMPDIR` is unset it stages under `BACKUP_DIR` instead of `/tmp` (where the compose tmpfs can get
+> the gateway OOM-killed and the Helm chart's `/tmp` `emptyDir` is capped at `tmpVolumeSizeLimit`,
+> `512Mi` by default). Setting `TMPDIR` explicitly still overrides the staging root; in either case
+> the staging filesystem needs free space for about the size of the data plus the archive. A run
+> killed outright, such as by a container restart mid-backup, leaves its `openwa-stage.*` staging
+> directory behind in `${TMPDIR:-$BACKUP_DIR}`; delete it.
 >
 > The scripts resolve every other path the way the application does (via `scripts/lib-env.sh`): an explicit environment value
 > first, then `./.env`, then `<data dir>/.env.generated`. `scripts/lib-env.sh` preserves `PLUGINS_DIR`,
@@ -1239,8 +1239,10 @@ curl -s -X POST -H "X-API-Key: <an-existing-key>" http://localhost:2785/api/auth
 > there fills a directory the container never reads and still reports success. Run the script from the
 > image against the volume instead, in place of step 2. Both mount the container root read-only, so
 > `OPENWA_RESTORE_SNAPSHOT_DIR` (0.23.7 or later) puts the pre-restore snapshots, of the data dir and of
-> any state directory mounted outside it, on a writable, persistent path, and `TMPDIR` keeps the
-> extracted archive there too; allow free space for about twice the data plus the archive. `--force` is
+> any state directory mounted outside it, on a writable, persistent path. When `TMPDIR` is unset,
+> `restore.sh` stages the extracted archive under `OPENWA_RESTORE_SNAPSHOT_DIR` (or the archive directory
+> if writable) automatically instead of `/tmp`; setting `TMPDIR` overrides that staging root (and must
+> stay outside `OPENWA_DATA_DIR`). Allow free space for about twice the data plus the archive. `--force` is
 > included because the volume of an existing install still holds its databases:
 >
 > ```bash
@@ -1427,7 +1429,8 @@ Flags, re-runs, and exit codes:
 
 - `--sqlite <path>` overrides the source SQLite path (defaults to `MAIN_SQLITE_PATH`, then `./data/main.sqlite`). A missing source `main.sqlite` fails before any write and exits `1`.
 - `--data-dir <path>` overrides the root holding `plugins/registry.json` and `plugins/<id>/` (defaults to `PLUGIN_STATE_DIR`, then `./data`). Both current encoded `key-*.json` files and pre-v0.7.9 `<key>.json` files outside package directories are copied (encoded values take precedence); uncopied root JSON files inside a package directory are named in a warning.
-- `--replace-plugin <id>` (repeatable) replaces the listed `plugin_registry` row with the source entry when operator settings differ. With `--replace-plugin`, stop every OpenWA instance first. The helper copies everything else, then replaces the listed rows in one transaction that locks `plugin_registry` and refuses (`exit 1`, nothing replaced) while any other session of the same database role is connected to the main database. Run it against PostgreSQL itself: set `MAIN_DATABASE_HOST` and `MAIN_DATABASE_PORT` for the helper's run to the database server, not to PgBouncer or another pooler. Through a pooler the helper sees the pooler's connections, not your instances, so it can neither confirm that every instance is stopped nor tell you which one is still running.
+- `--replace-plugin <id>` (repeatable) replaces the listed `plugin_registry` row with the source entry when operator settings differ. With `--replace-plugin`, stop every OpenWA instance first. The helper copies everything else, then replaces the listed rows in one transaction that locks `plugin_registry` and refuses (`exit 1`, nothing replaced) while any other session of the checked database role (`--app-role` if provided, otherwise the helper's own connection role) is connected to the main database. If you run the helper under a different admin role than OpenWA's runtime role, pass `--app-role <role>` so the check catches live app sessions (otherwise the helper warns that connections under other roles are not blocked). Run it against PostgreSQL itself: set `MAIN_DATABASE_HOST` and `MAIN_DATABASE_PORT` for the helper's run to the database server, not to PgBouncer or another pooler. Through a pooler the helper sees the pooler's connections, not your instances, so it can neither confirm that every instance is stopped nor tell you which one is still running.
+- `--app-role <role>` (used with `--replace-plugin`, defaults to the helper's connection role) names the PostgreSQL role used by OpenWA instances so the active-session guard rejects replacement while any session of that role is still connected to the main database.
 - A re-run skips rows that already hold the same state (`exit 0`). It exits `2` whenever drift or malformed expiry data is detected so cutover does not proceed silently:
   - **`plugin_registry` differences** (including config keys removed from source, detected in `operatorStateDiff`): differing rows are kept and logged. If the PostgreSQL row holds defaults written by a node that booted early, stop all instances (on Helm, scale to `replicaCount=0`) and re-run with `--replace-plugin <id>` directly against PostgreSQL. If the PostgreSQL copy was intentionally modified after cutover, keep it.
   - **Unexpected target-only `api_keys`** (any active target-only `admin` key, including a `Default Admin Key` seeded by an early boot, or non-admin target-only keys): confirm you still hold a working source `ADMIN` key (`POST /api/auth/validate`), then revoke or delete unexpected target-only keys via the API or SQL before re-running.

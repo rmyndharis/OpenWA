@@ -15,5 +15,5 @@ spec:
     {{- include "openwa.selectorLabels" . | nindent 4 }}
   ports:
     - name: http
-      port: {{ .Values.service.port }}
+      port: {{ int64 .Values.service.port }}
       targetPort: http

@@ -1,4 +1,5 @@
 import type { DataSource, DataSourceOptions } from 'typeorm';
+import { qualifyPgTable } from './pg-schema-ddl';
 import { PG_NOW_UTC } from './postgres-utc';
 
 /**
@@ -53,9 +54,10 @@ export const awaitRestoreShare = (query: Query, options: DataSourceOptions): Pro
  * The sessions being deleted: recorded as a delete's (see SessionService.keepDownForDelete), under a claim still running
  * by the database's clock, which the claims are renewed by.
  */
-export const sessionsBeingDeleted = async (query: Query): Promise<string[]> => {
+export const sessionsBeingDeleted = async (query: Query, options?: DataSourceOptions): Promise<string[]> => {
+  const sessionsTable = qualifyPgTable(options, 'sessions');
   const rows = await query(
-    `SELECT id FROM sessions WHERE "desiredState" IN ('deleting', 'deleting-stopped') AND "leaseExpiresAt" > ${PG_NOW_UTC}`,
+    `SELECT id FROM ${sessionsTable} WHERE "desiredState" IN ('deleting', 'deleting-stopped') AND "leaseExpiresAt" > ${PG_NOW_UTC}`,
     [],
   );
   return (rows as Array<{ id: string }>).map(row => row.id);

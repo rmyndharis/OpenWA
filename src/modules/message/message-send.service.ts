@@ -1,7 +1,9 @@
 import { Injectable, BadRequestException, NotFoundException, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { markEngineSendFailure } from '../../common/errors/engine-send-failure';
-import { markNothingSent } from '../../common/errors/engine-not-sent.error';
+import { markNothingSent, provesNothingSent } from '../../common/errors/engine-not-sent.error';
+import { EngineNotSupportedError } from '../../common/errors/engine-not-supported.error';
+import { EngineThrottledError } from '../../common/errors/engine-throttled.error';
 import { handOverSend, isHandOverRefusal } from './idempotency/run-idempotent-send';
 import { mergeSentMetadata, updateMessageMetadata } from './message-metadata';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -538,13 +540,19 @@ export class MessageSendService {
       await this.saveFailedMessage(message).catch(() => undefined);
       throw error;
     }
+    const out = clientFacingSsrfError(error);
+    const knownNothingSent =
+      provesNothingSent(out) || out instanceof EngineNotSupportedError || out instanceof EngineThrottledError;
     try {
       await this.reportSendFailure(sessionId, type, error, input, message.chatId, message);
-      throw clientFacingSsrfError(error);
     } catch (failure) {
-      // HTTP status alone cannot prove whether an engine accepted the message before failing.
+      // Preserve a proven-nothing-sent engine failure even if bookkeeping threw; otherwise keep
+      // the failure marked as an unknown send outcome so an idempotent retry cannot duplicate.
+      if (knownNothingSent) throw out;
       throw markEngineSendFailure(failure);
     }
+    // HTTP status alone cannot prove whether an engine accepted the message before failing.
+    throw knownNothingSent ? out : markEngineSendFailure(out);
   }
 
   /** What every failed engine send records: the breaker and its log line, the FAILED row if one exists, the hook. */
@@ -574,7 +582,16 @@ export class MessageSendService {
         ...(error instanceof Error && error.cause instanceof Error ? { cause: error.cause.message } : {}),
       });
     }
-    if (row) await this.saveFailedMessage(row);
+    if (row) {
+      await this.saveFailedMessage(row).catch((saveErr: unknown) =>
+        this.logger.warn(`Could not mark failed ${type} message row; leaving it for the pending reaper`, {
+          sessionId,
+          chatId,
+          messageId: row.id,
+          error: saveErr instanceof Error ? saveErr.message : String(saveErr),
+        }),
+      );
+    }
     // Sanitize the hook payload: an SSRF block's raw .message names the resolved internal address
     // (a recon/DNS-rebind oracle); the client-facing answer already maps it to a generic
     // message via clientFacingSsrfError, and the message:failed hook must not expose more than the
@@ -808,13 +825,17 @@ export class MessageSendService {
     if (isHandOverRefusal(error)) throw error;
     if (albumId === undefined) {
       // No photo was started, so the engine's own answer stands, as for a single send.
+      const out = clientFacingSsrfError(error);
+      const knownNothingSent =
+        provesNothingSent(out) || out instanceof EngineNotSupportedError || out instanceof EngineThrottledError;
       try {
         const input = { chatId, items: photos.map(photo => photo.input) };
         await this.reportSendFailure(sessionId, 'album', error, input, chatId);
-        throw clientFacingSsrfError(error);
       } catch (failure) {
+        if (knownNothingSent) throw out;
         throw markEngineSendFailure(failure);
       }
+      throw knownNothingSent ? out : markEngineSendFailure(out);
     }
     this.logger.warn('An album failed after its header went out', {
       sessionId,
@@ -1438,8 +1459,13 @@ export class MessageSendService {
       // No transaction of its own: the unique violation handled below is routine (the own-send echo wins the
       // race), and on SQLite's single shared connection its rollback would discard what other callers wrote
       // while it was open, after they were told it was stored.
+      let persistedToEmit: Message | null = null;
       const saved = await scope
         .write(() => this.messageRepository.save(message, { transaction: false }))
+        .then(row => {
+          persistedToEmit = row;
+          return row;
+        })
         .catch(async (err: unknown) => {
           const waMessageId = message.waMessageId;
           if (!waMessageId || !isUniqueViolation(err)) throw err;
@@ -1451,9 +1477,16 @@ export class MessageSendService {
               { transaction: false },
             ),
           );
-          return (await this.settleEchoTwin({ ...twin, echoOf: waMessageId })) ?? twin;
+          const surviving = await this.settleEchoTwin({ ...twin, echoOf: waMessageId });
+          if (surviving !== undefined) {
+            persistedToEmit = surviving;
+            return surviving ?? twin;
+          }
+          // Left unsettled (twin may still exist or another writer may have settled/deleted it): confirm before emitting.
+          persistedToEmit = await this.messageRepository.findOne({ where: { id: twin.id } }).catch(() => null);
+          return persistedToEmit ?? twin;
         });
-      this.emitPersisted(sessionId, saved);
+      if (persistedToEmit) this.emitPersisted(sessionId, persistedToEmit);
       return saved;
     } finally {
       if (!lifetime) scope.close();
@@ -1772,7 +1805,7 @@ export class MessageSendService {
           { id: twin.id, echoOf },
           { waMessageId: echoOf, echoOf: null },
         );
-        return claimed?.affected ? this.messageRepository.findOne({ where: { id: twin.id } }) : null;
+        return claimed?.affected ? await this.messageRepository.findOne({ where: { id: twin.id } }) : undefined;
       }
       const metadata = twin.metadata;
       if (echo.type !== 'revoked' && metadata && !isUrlPointerMetadata(metadata)) {
@@ -1785,13 +1818,14 @@ export class MessageSendService {
       if (twin.timestamp != null) await this.messageRepository.update(where, { timestamp: twin.timestamp });
       if (twin.engineRef?.addressed) await this.moveEchoRow(sessionId, echoOf, twin.chatId, twin.engineRef);
       const deleted = await this.messageRepository.delete({ id: twin.id, echoOf });
-      // Only for a row that is gone (#906): a delete that failed or found nothing leaves the provider's copy right.
-      if (deleted?.affected && announced) {
+      // Only for a row that is gone (#906): if nothing was deleted, another writer already settled or removed it.
+      if (!deleted?.affected) return undefined;
+      if (announced) {
         void this.hookManager
           .execute('message:deleted', { sessionId, message: announced }, { sessionId, source: 'MessageService' })
           .catch(() => undefined);
       }
-      return this.messageRepository.findOne({ where });
+      return await this.messageRepository.findOne({ where });
     } catch (error) {
       this.logger.warn(`Merging a sent row onto the echo-persisted row failed (id=${echoOf})`, {
         error: error instanceof Error ? error.message : String(error),

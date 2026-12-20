@@ -3,11 +3,13 @@ import { DataSource, Repository } from 'typeorm';
 import { Message, MessageDirection } from './entities/message.entity';
 import { BatchStatus, MessageBatch } from './entities/message-batch.entity';
 import {
+  DAILY_MESSAGE_RETENTION_JITTER_MS,
   MessageRetentionService,
   resolveMessageRetentionCutoff,
   resolveMessageRetentionDays,
 } from './message-retention.service';
 import { AddMessagesFts1782400000000 } from '../../database/migrations/1782400000000-AddMessagesFts';
+import { SHUTDOWN_MAINTENANCE_WAIT_MS } from '../../common/services/shutdown-budget';
 
 describe('resolveMessageRetentionDays', () => {
   it.each([
@@ -243,6 +245,7 @@ describe('MessageRetentionService against a real database', () => {
 
   it('runs at startup, then daily on an unref-ed timer that destroy clears', () => {
     process.env.MESSAGE_RETENTION_DAYS = '30';
+    jest.spyOn(Math, 'random').mockReturnValue(0);
     const prune = jest.spyOn(service, 'prune').mockResolvedValue({ messages: 0, batches: 0 });
     const unref = jest.fn();
     const interval = jest
@@ -265,6 +268,7 @@ describe('MessageRetentionService against a real database', () => {
    */
   it('runs again a minute later while a run keeps hitting its cap, then waits a day', async () => {
     process.env.MESSAGE_RETENTION_DAYS = '30';
+    jest.spyOn(Math, 'random').mockReturnValue(0);
     jest.useFakeTimers();
     try {
       const prune = jest
@@ -352,5 +356,50 @@ describe('MessageRetentionService against a real database', () => {
     const findSpy = jest.spyOn(messages, 'find');
     expect(await service.prune(NOW)).toEqual({ messages: 0, batches: 0 });
     expect(findSpy).not.toHaveBeenCalled();
+  });
+
+  it('adds randomized jitter to the daily retention interval across replicas', () => {
+    process.env.MESSAGE_RETENTION_DAYS = '30';
+    jest.spyOn(service, 'prune').mockResolvedValue({ messages: 0, batches: 0 });
+    jest.spyOn(Math, 'random').mockReturnValue(0.25);
+    const interval = jest
+      .spyOn(global, 'setInterval')
+      .mockReturnValue({ unref: jest.fn() } as unknown as ReturnType<typeof setInterval>);
+
+    service.onModuleInit();
+
+    expect(interval).toHaveBeenCalledWith(
+      expect.any(Function),
+      DAY_MS + Math.floor(0.25 * DAILY_MESSAGE_RETENTION_JITTER_MS),
+    );
+  });
+
+  it('bounds onModuleDestroy wait to SHUTDOWN_MAINTENANCE_WAIT_MS when a prune hangs', async () => {
+    process.env.MESSAGE_RETENTION_DAYS = '30';
+    const hangingFind = jest.fn(() => new Promise<Message[]>(() => undefined));
+    const fakeRepo = {
+      find: hangingFind,
+      manager: { connection: { options: { type: 'better-sqlite3', database: ':memory:' } } },
+    };
+    const hangingSvc = new MessageRetentionService(fakeRepo as never, fakeRepo as never);
+
+    void hangingSvc.prune(NOW);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(hangingFind).toHaveBeenCalledTimes(1);
+
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    try {
+      let destroyed = false;
+      const destroyP = hangingSvc.onModuleDestroy().then(() => {
+        destroyed = true;
+      });
+      await jest.advanceTimersByTimeAsync(SHUTDOWN_MAINTENANCE_WAIT_MS - 1);
+      expect(destroyed).toBe(false);
+      await jest.advanceTimersByTimeAsync(1);
+      await destroyP;
+      expect(destroyed).toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

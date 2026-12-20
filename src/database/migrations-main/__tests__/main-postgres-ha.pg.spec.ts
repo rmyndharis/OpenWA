@@ -590,7 +590,7 @@ async function waitForCondition(predicate: () => boolean, timeoutMs = 5000): Pro
       const seedStarted = new Promise<void>(resolve => (seedUpdateStarted = resolve));
       let gateSeedUpdate = true;
       const querySpyB = jest.spyOn(dsB, 'query').mockImplementation(((sql: string, params?: unknown[]) => {
-        if (gateSeedUpdate && sql.includes('UPDATE "plugin_registry"') && sql.includes('jsonb_set')) {
+        if (gateSeedUpdate && /UPDATE (?:"[^"]+"\.)?"plugin_registry"/.test(sql) && sql.includes('jsonb_set')) {
           gateSeedUpdate = false;
           seedUpdateStarted();
           return new Promise(resolve => {
@@ -667,7 +667,7 @@ async function waitForCondition(predicate: () => boolean, timeoutMs = 5000): Pro
       const origQueryB2 = dsB.query.bind(dsB);
       let pausedRepair = false;
       const querySpyB2 = jest.spyOn(dsB, 'query').mockImplementation(((sql: string, params?: unknown[]) => {
-        if (!pausedRepair && sql.replace(/\s+/g, ' ').trim().startsWith('UPDATE "plugin_registry"')) {
+        if (!pausedRepair && /^UPDATE (?:"[^"]+"\.)?"plugin_registry"/.test(sql.replace(/\s+/g, ' ').trim())) {
           pausedRepair = true;
           repairUpdateStarted();
           return new Promise(resolve => {

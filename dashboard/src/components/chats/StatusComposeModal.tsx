@@ -192,6 +192,12 @@ function StatusComposeModal({ sessionId, onClose, onPosted }: Props) {
       // data URL through as `base64` is safe — no need to slice it ourselves.
       setComposeImageBase64(event.target?.result as string);
     };
+    reader.onerror = () => {
+      if (composeImageReadSeq.current !== myRead) return;
+      setComposeImageBase64(null);
+      if (composeFileInputRef.current) composeFileInputRef.current.value = '';
+      showErrorToast(t('common.errorGeneric'));
+    };
     reader.readAsDataURL(file);
   };
 

@@ -117,6 +117,7 @@ export class PluginSearchProvider implements SearchProvider {
     const pluginQuery: SearchQuery = { ...query };
     delete pluginQuery.chatIdAliases;
     delete pluginQuery.fromAliases;
+    delete pluginQuery.callerScoped;
     const reply = await this.transport.dispatchSearch({ query: pluginQuery, timeoutMs: this.timeoutMs });
     if (!reply.ok) throw new ServiceUnavailableException(reply.error);
     // A plugin can answer with more hits than were asked for; cap raw hits before validation and mapping.
@@ -157,9 +158,10 @@ export class PluginSearchProvider implements SearchProvider {
         leaked++;
       }
     }
+    const anomalousEmptyPage = limit > 0 && scoped.length === 0 && (query.offset ?? 0) < total;
     return {
       hits: scoped,
-      total: leaked > 0 ? inScopeCount : total,
+      total: leaked > 0 || anomalousEmptyPage ? inScopeCount : total,
       tookMs,
       provider,
     };

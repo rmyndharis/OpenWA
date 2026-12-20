@@ -4241,7 +4241,7 @@ describe('BaileysEvents preparation room and unlink fencing', () => {
 
   it('does not underflow inboundLimiter or leak changesParked when fenceStoredWrites retires a change awaiting readTarget', async () => {
     const otherChat = '6282222222222@s.whatsapp.net';
-    let releaseOriginal!: (v: WAMessage | null) => void;
+    let releaseOriginalDownload!: () => void;
     let releaseForeignRead!: (v: WAMessage | null) => void;
     let originalReadOnce = false;
     const limiter = new ConcurrencyLimiter(2);
@@ -4253,7 +4253,7 @@ describe('BaileysEvents preparation room and unlink fencing', () => {
         getStoredMessage: (id: string) => {
           if (id === 'ORIG-1' && !originalReadOnce) {
             originalReadOnce = true;
-            return new Promise<WAMessage | null>(r => (releaseOriginal = r));
+            return Promise.resolve(null);
           }
           if (id === 'ORIG-1') {
             return new Promise<WAMessage | null>(r => (releaseForeignRead = r));
@@ -4264,15 +4264,19 @@ describe('BaileysEvents preparation room and unlink fencing', () => {
         getOnMessageReaction: () => onMessageReaction,
       }),
     );
+    (events as unknown as { media: { downloadInboundMediaCapped: unknown } }).media.downloadInboundMediaCapped = () =>
+      new Promise<Buffer>(resolve => {
+        releaseOriginalDownload = () => resolve(Buffer.from('img'));
+      });
 
-    // Start an in-flight original in `chat` (stays pending in `inboundInFlight`).
+    // Start an in-flight media original in `chat` (holds inboundLimiter slot and stays in `inboundInFlight`).
     events.handleMessagesUpsert({
       type: 'notify',
       messages: [
         {
           key: { id: 'ORIG-1', remoteJid: chat, fromMe: false },
           messageTimestamp: 1_700_000_000,
-          message: { conversation: 'hello' },
+          message: { imageMessage: { mimetype: 'image/jpeg', fileLength: 100 } },
         },
       ],
     });
@@ -4293,8 +4297,8 @@ describe('BaileysEvents preparation room and unlink fencing', () => {
     });
     await flush();
 
-    // Fence while the reaction's readTarget is still pending: retires prepareMessageChange so
-    // inboundLimiter.run() finishes while the detached targetsForeignMessage still holds releaseForeignRead.
+    // Fence while the reaction's readTarget is still pending: retires prepareMessageChange while
+    // the detached targetsForeignMessage still holds releaseForeignRead.
     events.fenceStoredWrites();
     await flush();
 
@@ -4305,9 +4309,9 @@ describe('BaileysEvents preparation room and unlink fencing', () => {
 
     const internals = events as unknown as { changesParked: number };
     expect(internals.changesParked).toBe(0);
-    expect(limiter.activeCount).toBe(1); // only ORIG-1 still active
+    expect(limiter.activeCount).toBe(1); // only ORIG-1 download still active
 
-    releaseOriginal(null);
+    releaseOriginalDownload();
     await flush(20);
 
     expect(limiter.activeCount).toBe(0);
@@ -4704,11 +4708,13 @@ describe('BaileysEvents preparation room and unlink fencing', () => {
           {
             key: { id: 'QUEUED-1', remoteJid: '628111@s.whatsapp.net', fromMe: false },
             messageTimestamp: 1_700_000_000,
-            message: { conversation: 'queued during teardown' },
+            message: { imageMessage: { mimetype: 'image/jpeg', fileLength: 100 } },
           },
         ],
       });
 
+      // Let QUEUED-1 reach inboundLimiter.run() inside resolveInboundMedia before fencing and closing.
+      await new Promise(resolve => setTimeout(resolve, 10));
       events.fenceStoredWrites();
       limiter.close();
       await new Promise(resolve => setTimeout(resolve, 25));
@@ -4719,6 +4725,103 @@ describe('BaileysEvents preparation room and unlink fencing', () => {
       expect(putStoredMessage).not.toHaveBeenCalled();
       expect(onMessage).not.toHaveBeenCalled();
       expect(recordMessage).not.toHaveBeenCalled();
+    });
+
+    it('never head-of-line blocks text, edit, or revoke messages when inboundLimiter is saturated by slow media downloads', async () => {
+      const limiter = new ConcurrencyLimiter(1);
+      const releaseDownloads: Array<() => void> = [];
+      const onMessage = jest.fn();
+      const onMessageEdited = jest.fn();
+      const onMessageRevoked = jest.fn();
+      const storedTarget: WAMessage = {
+        key: { id: 'TARGET-ORIG', remoteJid: '628111@s.whatsapp.net', fromMe: false },
+        messageTimestamp: 1_700_000_000,
+        message: { conversation: 'original' },
+      };
+      const libWithProto = {
+        ...libStub,
+        proto: { Message: { ProtocolMessage: { Type: { REVOKE: 0, MESSAGE_EDIT: 14 } } } },
+      } as unknown as Awaited<ReturnType<BaileysEventsHost['loadLib']>>;
+      const events = new BaileysEvents(
+        makeHost({
+          inboundLimiter: limiter,
+          loadLib: () => Promise.resolve(libWithProto),
+          getStoredMessage: (id: string) => Promise.resolve(id === 'TARGET-ORIG' ? storedTarget : null),
+          getOnMessage: () => onMessage,
+          getOnMessageEdited: () => onMessageEdited,
+          getOnMessageRevoked: () => onMessageRevoked,
+        }),
+      );
+      (events as unknown as { media: { downloadInboundMediaCapped: unknown } }).media.downloadInboundMediaCapped = () =>
+        new Promise<Buffer>(resolve => {
+          releaseDownloads.push(() => resolve(Buffer.from('media')));
+        });
+
+      // Saturate the 1-slot media limiter and queue a second slow download behind it.
+      events.handleMessagesUpsert({
+        type: 'notify',
+        messages: [
+          {
+            key: { id: 'MEDIA-1', remoteJid: '628111@s.whatsapp.net', fromMe: false },
+            messageTimestamp: 1_700_000_001,
+            message: { imageMessage: { mimetype: 'image/jpeg', fileLength: 100 } },
+          },
+          {
+            key: { id: 'MEDIA-2', remoteJid: '628111@s.whatsapp.net', fromMe: false },
+            messageTimestamp: 1_700_000_002,
+            message: { imageMessage: { mimetype: 'image/jpeg', fileLength: 100 } },
+          },
+        ],
+      });
+      await new Promise(resolve => setTimeout(resolve, 15));
+      expect(limiter.activeCount).toBe(1);
+      expect(limiter.queuedCount).toBe(1);
+      expect(onMessage).not.toHaveBeenCalled();
+
+      // Plain text, edit, and revoke arrive while media slots are saturated: all three process immediately.
+      events.handleMessagesUpsert({
+        type: 'notify',
+        messages: [
+          {
+            key: { id: 'FAST-TEXT', remoteJid: '628111@s.whatsapp.net', fromMe: false },
+            messageTimestamp: 1_700_000_003,
+            message: { conversation: 'hello right away' },
+          },
+          {
+            key: { id: 'FAST-EDIT', remoteJid: '628111@s.whatsapp.net', fromMe: false },
+            messageTimestamp: 1_700_000_004,
+            message: {
+              protocolMessage: {
+                type: 14,
+                key: { id: 'TARGET-ORIG', remoteJid: '628111@s.whatsapp.net', fromMe: false },
+                editedMessage: { conversation: 'edited' },
+              },
+            },
+          },
+          {
+            key: { id: 'FAST-REVOKE', remoteJid: '628111@s.whatsapp.net', fromMe: false },
+            messageTimestamp: 1_700_000_005,
+            message: {
+              protocolMessage: {
+                type: 0,
+                key: { id: 'TARGET-ORIG', remoteJid: '628111@s.whatsapp.net', fromMe: false },
+              },
+            },
+          },
+        ],
+      });
+      await new Promise(resolve => setTimeout(resolve, 25));
+
+      expect(onMessage).toHaveBeenCalledTimes(1);
+      expect(onMessage).toHaveBeenCalledWith(expect.objectContaining({ id: 'FAST-TEXT', body: 'hello right away' }));
+      expect(onMessageEdited).toHaveBeenCalledTimes(1);
+      expect(onMessageRevoked).toHaveBeenCalledTimes(1);
+
+      for (let i = 0; i < 5 && onMessage.mock.calls.length < 3; i++) {
+        while (releaseDownloads.length) releaseDownloads.shift()!();
+        await new Promise(resolve => setTimeout(resolve, 15));
+      }
+      expect(onMessage).toHaveBeenCalledTimes(3);
     });
 
     it('suppresses error logging in processInboundMessage catch when yieldSlot rejects after fenceStoredWrites', async () => {

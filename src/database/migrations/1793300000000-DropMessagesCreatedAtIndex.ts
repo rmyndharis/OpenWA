@@ -1,0 +1,29 @@
+import { MigrationInterface, QueryRunner } from 'typeorm';
+import { dropIndexIfExists } from '../pg-schema-ddl';
+
+/**
+ * Drops the redundant standalone `IDX_messages_createdAt` index on `messages(createdAt)`, whose
+ * createdAt-only range queries are fully covered by the leading column of the composite
+ * `IDX_messages_createdAt_direction_sessionId` index added in `1792600000000`.
+ */
+export class DropMessagesCreatedAtIndex1793300000000 implements MigrationInterface {
+  name = 'DropMessagesCreatedAtIndex1793300000000';
+
+  public async up(queryRunner: QueryRunner): Promise<void> {
+    if ((queryRunner.dataSource ?? queryRunner.connection).options.type === 'postgres') {
+      await queryRunner.query('SET LOCAL statement_timeout = 0');
+    }
+    if (await queryRunner.hasTable('messages')) {
+      await dropIndexIfExists(queryRunner, 'IDX_messages_createdAt');
+    }
+  }
+
+  public async down(queryRunner: QueryRunner): Promise<void> {
+    if ((queryRunner.dataSource ?? queryRunner.connection).options.type === 'postgres') {
+      await queryRunner.query('SET LOCAL statement_timeout = 0');
+    }
+    if (await queryRunner.hasTable('messages')) {
+      await queryRunner.query(`CREATE INDEX IF NOT EXISTS "IDX_messages_createdAt" ON "messages" ("createdAt")`);
+    }
+  }
+}

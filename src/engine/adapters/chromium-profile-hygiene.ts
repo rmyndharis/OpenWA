@@ -35,10 +35,32 @@ const HYGIENE_DEADLINE_MS = 5_000;
  * the unknown flag; it is purely a `ps` label). Best-effort: never throws — a `ps` failure only
  * logs at debug, so the sweep can never block an engine start.
  */
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function extractUserDataDir(args: string): string | undefined {
+  const match = /(?:^|\s)--user-data-dir=(?:"([^"]+)"|'([^']+)'|(.+?)(?=\s--|\s*$))/.exec(args);
+  const raw = match ? (match[1] ?? match[2] ?? match[3]?.trim()) : undefined;
+  return raw || undefined;
+}
+
+function matchesExpectedUserDataDir(args: string, expectedDir: string, expectedResolved: string): boolean {
+  const candidates = expectedDir === expectedResolved ? [expectedDir] : [expectedDir, expectedResolved];
+  for (const dir of candidates) {
+    const escaped = escapeRegex(dir);
+    const exact = new RegExp(`(?:^|\\s)--user-data-dir=(?:"${escaped}"|'${escaped}'|${escaped})(?=\\s|$)`);
+    if (exact.test(args)) return true;
+  }
+  const extracted = extractUserDataDir(args);
+  return extracted !== undefined && (extracted === expectedDir || path.resolve(extracted) === expectedResolved);
+}
+
 export async function killOrphanedChromiumProcesses(
   sessionId: string,
   logger: HygieneLogger,
   deadlineMs = HYGIENE_DEADLINE_MS,
+  sessionDataPath?: string,
 ): Promise<void> {
   if (process.platform !== 'darwin' && process.platform !== 'linux') {
     logger.debug(`Skipping orphaned Chromium sweep: unsupported platform ${process.platform}`);
@@ -74,6 +96,9 @@ export async function killOrphanedChromiumProcesses(
     // Token-exact marker match: the marker is a single argv token, so it must appear delimited by
     // whitespace or string boundaries. A plain substring test would let restarting session
     // `sales` SIGKILL the LIVE browser of sibling `sales2` (their markers share a prefix).
+    const resolvedDataPath = sessionDataPath?.trim() || process.env.SESSION_DATA_PATH?.trim() || './data/sessions';
+    const expectedProfileDir = wwjsAuthDir(resolvedDataPath, sessionId);
+    const expectedProfileResolved = path.resolve(expectedProfileDir);
     const marker = `--openwa-session=${sessionId}`;
     const markerRe = new RegExp('(?:^|\\s)' + marker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?=\\s|$)');
     const killedPids: number[] = [];
@@ -82,7 +107,12 @@ export async function killOrphanedChromiumProcesses(
       if (!match) continue;
       const pid = Number(match[1]);
       const args = match[2];
-      if (pid === process.pid || !markerRe.test(args)) continue;
+      if (pid === process.pid) continue;
+      const hasUserDataDirFlag = /(?:^|\s)--user-data-dir=/.test(args);
+      const userDataDirMatches =
+        hasUserDataDirFlag && matchesExpectedUserDataDir(args, expectedProfileDir, expectedProfileResolved);
+      if (hasUserDataDirFlag && !userDataDirMatches) continue;
+      if (!userDataDirMatches && !markerRe.test(args)) continue;
       // Never kill a non-browser process that happens to carry the marker string
       // (e.g. a `grep --openwa-session=…` probing the process table).
       if (!/chrome|chromium|headless/i.test(args)) continue;

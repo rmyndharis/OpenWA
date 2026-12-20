@@ -2062,8 +2062,16 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
               }
               const outcome = await this.deliverOne(target, deliveryId, idempotencyKey, { ...occurrence, yieldSlot });
               // Retire only after queue ownership, success, cancellation or a durable terminal row.
-              if (outcome !== 'unrecorded' && outcome !== 'enqueued')
-                await this.outbox.close(webhook.id, idempotencyKey, 'dispatched', event);
+              // Keep 'failed' distinct from 'dispatched' so reconciler races never mistake a durable
+              // failure row for a delivered event and clear webhook_delivery_failures.
+              if (outcome !== 'unrecorded' && outcome !== 'enqueued') {
+                await this.outbox.close(
+                  webhook.id,
+                  idempotencyKey,
+                  outcome === 'failed' ? 'failed' : 'dispatched',
+                  event,
+                );
+              }
               if (outcome === 'unrecorded') ctx.onUnrecorded?.();
             } finally {
               this.inFlightDeliveries.delete(deliveryId);
@@ -2260,6 +2268,17 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
     });
     if (recorded === true) incrementWebhookDeliveryFailures();
     return recorded !== null;
+  }
+
+  /**
+   * Remove exhaustion failure rows if the outbox row concurrently settled as 'dispatched' before
+   * the reconciler could transition it to 'failed', preventing already-delivered events from
+   * staying redrivable in webhook_delivery_failures.
+   */
+  async clearExhaustionIfSettled(row: ReplayableDelivery): Promise<void> {
+    if (typeof this.outbox.isDispatched !== 'function') return;
+    if (!(await this.outbox.isDispatched(row.id))) return;
+    await clearDeliveryFailureRows(this.failureRepository, this.logger, row.webhookId, row.idempotencyKey, row.event);
   }
 
   /**

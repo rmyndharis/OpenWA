@@ -3,7 +3,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DataSource, In } from 'typeorm';
 import { RecoveryJournal } from '../../common/utils/recovery-journal';
-import { type MessageCopyChange, redactedMessagePayload, WebhookOutboxService } from './webhook-outbox.service';
+import {
+  DAILY_OUTBOX_PRUNE_JITTER_MS,
+  type MessageCopyChange,
+  redactedMessagePayload,
+  WebhookOutboxService,
+} from './webhook-outbox.service';
 import { WebhookOutboxEvent } from './entities/webhook-outbox-event.entity';
 import { WebhookDeliveryFailure } from './entities/webhook-delivery-failure.entity';
 import { LoggerService } from '../../common/services/logger.service';
@@ -55,8 +60,9 @@ describe('WebhookOutboxService', () => {
 
     repo.update.mockRejectedValue(new Error('disk full'));
     await expect(service.close('wh-1', 'key_wh-1', 'dispatched', 'message.received')).resolves.toBeUndefined();
-    // A failed count must not block the replay: the write is best-effort like the rest.
-    await expect(service.countAttempt('row-1', 0)).resolves.toBe(true);
+    // countAttempt propagates DB errors so WebhookReconcilerService fails closed, preserves its
+    // cursor, and triggers post-outage recovery grace instead of silently skipping rows.
+    await expect(service.countAttempt('row-1', 0)).rejects.toThrow('disk full');
   });
 
   it('retires the payload when recording an outcome, so a settled row stops carrying a message body', async () => {
@@ -147,6 +153,38 @@ describe('WebhookOutboxService', () => {
     repo.update.mockResolvedValue({ affected: 0 });
 
     await expect(service.countAttempt('row-1', 2)).resolves.toBe(false);
+  });
+
+  it('filters out rows whose lastAttemptAt is still within the cooldown window in findStale()', async () => {
+    const ds = await new DataSource({
+      type: 'better-sqlite3',
+      database: ':memory:',
+      entities: [WebhookOutboxEvent],
+      synchronize: true,
+    }).initialize();
+    try {
+      const outboxRepo = ds.getRepository(WebhookOutboxEvent);
+      const outbox = new WebhookOutboxService(outboxRepo);
+      const oldCreatedAt = '2026-01-01 00:00:00';
+      const insertRow = (id: string, key: string, lastAttemptAt: string | null): Promise<unknown> =>
+        ds.query(
+          `INSERT INTO webhook_outbox_events (id, webhookId, sessionId, event, idempotencyKey, deliveryId, payload, state, attempts, lastAttemptAt, createdAt)
+           VALUES (?, 'wh-1', 'sess-1', 'message.received', ?, ?, '{"from":"a"}', 'pending', 1, ?, ?)`,
+          [id, key, `dlv-${key}`, lastAttemptAt, oldCreatedAt],
+        );
+
+      await insertRow('00000000-0000-4000-8000-000000000001', 'never-attempted', null);
+      await insertRow('00000000-0000-4000-8000-000000000002', 'cooled-down', '2026-01-10T00:00:00.000Z');
+      await insertRow('00000000-0000-4000-8000-000000000003', 'in-cooldown', '2026-01-20T00:05:00.000Z');
+      await insertRow('00000000-0000-4000-8000-000000000004', 'just-after-boundary', '2026-01-20T00:00:00.001Z');
+      await insertRow('00000000-0000-4000-8000-000000000005', 'at-boundary', '2026-01-20T00:00:00.000Z');
+
+      const cutoff = new Date('2026-01-20T00:00:00.000Z');
+      const stale = await outbox.findStale(cutoff, 20);
+      expect(stale.map(r => r.idempotencyKey)).toEqual(['never-attempted', 'cooled-down', 'at-boundary']);
+    } finally {
+      await ds.destroy();
+    }
   });
 });
 
@@ -326,6 +364,7 @@ describe('WebhookOutboxService retention', () => {
    * caught up while the next pass waited a whole day, and the table grew without bound.
    */
   it('runs again a minute later while a pass keeps hitting its cap, then waits a day', async () => {
+    const rand = jest.spyOn(Math, 'random').mockReturnValue(0);
     jest.useFakeTimers();
     try {
       const prune = jest
@@ -347,6 +386,7 @@ describe('WebhookOutboxService retention', () => {
       await jest.advanceTimersByTimeAsync(1);
       expect(prune).toHaveBeenCalledTimes(4);
     } finally {
+      rand.mockRestore();
       await service.onModuleDestroy();
       jest.useRealTimers();
     }
@@ -370,6 +410,7 @@ describe('WebhookOutboxService retention', () => {
   });
 
   it('does not follow a failed pass with another one before the next day', async () => {
+    const rand = jest.spyOn(Math, 'random').mockReturnValue(0);
     jest.useFakeTimers();
     try {
       const prune = jest
@@ -388,8 +429,25 @@ describe('WebhookOutboxService retention', () => {
       await jest.advanceTimersByTimeAsync(1);
       expect(prune).toHaveBeenCalledTimes(3);
     } finally {
+      rand.mockRestore();
       await service.onModuleDestroy();
       jest.useRealTimers();
+    }
+  });
+
+  it('adds randomized jitter to the daily outbox prune interval across replicas', async () => {
+    const rand = jest.spyOn(Math, 'random').mockReturnValue(0.5);
+    const setIntervalSpy = jest.spyOn(global, 'setInterval');
+    try {
+      service.onModuleInit();
+      expect(setIntervalSpy).toHaveBeenCalledWith(
+        expect.any(Function),
+        DAY_MS + Math.floor(0.5 * DAILY_OUTBOX_PRUNE_JITTER_MS),
+      );
+      await service.onModuleDestroy();
+    } finally {
+      setIntervalSpy.mockRestore();
+      rand.mockRestore();
     }
   });
 

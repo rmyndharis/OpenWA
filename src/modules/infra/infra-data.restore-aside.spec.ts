@@ -115,7 +115,9 @@ describe.each<SqliteJournalMode>(['WAL', 'DELETE'])('a SQLite file restore (%s j
       entities: ENTITIES,
       synchronize: true,
     }).initialize();
-  const service = (overrides: { ownership?: object; lidMappingStore?: object } = {}): InfraDataService =>
+  const service = (
+    overrides: { ownership?: object; lidMappingStore?: object; moduleRef?: object } = {},
+  ): InfraDataService =>
     new InfraDataService(
       config as never,
       ds,
@@ -123,6 +125,8 @@ describe.each<SqliteJournalMode>(['WAL', 'DELETE'])('a SQLite file restore (%s j
       sessionsService as never,
       overrides.lidMappingStore as never,
       overrides.ownership as never,
+      undefined,
+      overrides.moduleRef as never,
     );
   const names = async (): Promise<string[]> =>
     (await ds.getRepository(Session).find()).map(session => session.name).sort();
@@ -441,10 +445,11 @@ describe.each<SqliteJournalMode>(['WAL', 'DELETE'])('a SQLite file restore (%s j
     await expectReleased();
   });
 
-  it('reloads what it caches before a caller held meanwhile reads', async () => {
+  it('reloads what it caches across macrotask turns before a caller held meanwhile reads', async () => {
     const order: string[] = [];
     const lidMappingStore = {
       reload: async () => {
+        await new Promise(resolve => setImmediate(resolve));
         await ds.query('SELECT 1');
         order.push('reload');
       },
@@ -457,6 +462,63 @@ describe.each<SqliteJournalMode>(['WAL', 'DELETE'])('a SQLite file restore (%s j
     await expectReleased();
 
     expect(order).toEqual(['reload', 'held read']);
+  });
+
+  it('releases the shared connection hold even when post-commit reload throws', async () => {
+    const lidMappingStore = {
+      reload: async () => {
+        await new Promise(resolve => setImmediate(resolve));
+        throw new Error('reload boom');
+      },
+    };
+    let heldDone = false;
+    atRestoreStatement(ds, /^INSERT INTO "?messages/i, () => {
+      void ds.query('SELECT 2').then(() => (heldDone = true));
+    });
+
+    await expect(service({ lidMappingStore }).importData({ tables: archive })).rejects.toThrow('reload boom');
+    await expectReleased();
+    await new Promise(resolve => setImmediate(resolve));
+    expect(heldDone).toBe(true);
+  });
+
+  it('releases the shared connection hold before resyncAfterImport runs so sanitization waits never deadlock', async () => {
+    const order: string[] = [];
+    const lidMappingStore = {
+      reload: async () => {
+        await new Promise(resolve => setImmediate(resolve));
+        order.push('reload');
+      },
+    };
+    let sanitizedReleased = false;
+    const holdSanitization = jest.fn(() =>
+      Promise.resolve(() => {
+        sanitizedReleased = true;
+      }),
+    );
+    const resyncAfterImport = jest.fn(async () => {
+      expect(sanitizedReleased).toBe(true);
+      // If hold were still active here, querying ds directly outside asOwner would hang forever.
+      await ds.query('SELECT 1');
+      order.push('resync');
+      return [];
+    });
+    const moduleRef = {
+      get: (token: { name?: string }) => {
+        if (token?.name === 'ScopeBindingService') {
+          return { holdChanges: () => Promise.resolve(() => undefined), resyncAfterImport };
+        }
+        if (token?.name === 'PluginInstanceService') {
+          return { holdSanitization };
+        }
+        return undefined;
+      },
+    };
+
+    const result = await service({ lidMappingStore, moduleRef }).importData({ tables: archive });
+    expect(result.imported).toBe(true);
+    expect(order).toEqual(['reload', 'resync']);
+    await expectReleased();
   });
 
   it.each([
@@ -546,6 +608,42 @@ describe.each<SqliteJournalMode>(['WAL', 'DELETE'])('a SQLite file restore (%s j
     jest.mocked(Date.now).mockRestore();
     expect(await names()).toEqual(['before']);
     expect(await ds.getRepository(Message).count()).toBe(1);
+    await expectReleased();
+  });
+
+  it('releases stopped orphans inside the hold BEFORE releasing queued callers when a restore rolls back', async () => {
+    const order: string[] = [];
+    const customSessions = {
+      ...sessionsService,
+      getActiveSessionIds: () => ['s-before'],
+      stopOrphanEngines: jest.fn().mockResolvedValue({ stopped: ['s-before'], notRunning: [], failed: [] }),
+      releaseStoppedOrphans: jest.fn().mockImplementation(async () => {
+        await ds.query('SELECT 1');
+        order.push('release-orphans');
+      }),
+    };
+    const svc = new InfraDataService(config as never, ds, undefined, customSessions as never);
+    // Corrupt last message row to force rollback after the hold is acquired and work has started.
+    const badTables = {
+      ...archive,
+      messages: [...(archive.messages ?? []), { id: 'bad', sessionId: 's1' } as never],
+    };
+    let heldCaller!: Promise<unknown>;
+    atRestoreStatement(ds, /^INSERT INTO "?messages/i, () => {
+      heldCaller = ds
+        .getRepository(Session)
+        .count()
+        .then(() => {
+          order.push('held-caller');
+        });
+    });
+
+    const result = await svc.importData({ tables: badTables, stopOrphans: true });
+    await heldCaller;
+
+    expect(result.imported).toBe(false);
+    expect(customSessions.releaseStoppedOrphans).toHaveBeenCalledWith(['s-before']);
+    expect(order).toEqual(['release-orphans', 'held-caller']);
     await expectReleased();
   });
 });

@@ -1,6 +1,6 @@
 {{- $env := .Values.env | default dict }}
 {{- $secretEnv := ternary (dict) (.Values.secretEnv | default dict) (ne (toString (.Values.existingSecret | default "")) "") }}
-{{- $replicas := int .Values.replicaCount }}
+{{- $replicas := int64 .Values.replicaCount }}
 {{- $hasNodeId := or (ne (toString (get $env "NODE_ID" | default "")) "") (ne (toString (get $secretEnv "NODE_ID" | default "")) "") }}
 {{- $hasNodeUrl := or (ne (toString (get $env "NODE_URL" | default "")) "") (ne (toString (get $secretEnv "NODE_URL" | default "")) "") }}
 {{- if gt $replicas 1 }}
@@ -18,8 +18,14 @@
 {{- if not $hasProxySecret }}
 {{- $missing = append $missing "SESSION_PROXY_SECRET (via secretEnv.SESSION_PROXY_SECRET or existingSecret)" }}
 {{- end }}
+{{- $storage := .Values.storage | default dict }}
+{{- $allowLocalMulti := eq (toString ($storage.allowLocalWithMultipleReplicas | default false)) "true" }}
+{{- $storageType := toString (get $env "STORAGE_TYPE" | default "") }}
+{{- if and (ne $storageType "s3") (not $allowLocalMulti) }}
+{{- $missing = append $missing "env.STORAGE_TYPE=s3 (or storage.allowLocalWithMultipleReplicas=true)" }}
+{{- end }}
 {{- if gt (len $missing) 0 }}
-{{- fail (printf "replicaCount > 1 requires shared PostgreSQL (data + main), Redis, and SESSION_PROXY_SECRET; missing: %s (see docs/13-horizontal-scaling.md)" (join ", " $missing)) }}
+{{- fail (printf "replicaCount > 1 requires shared PostgreSQL (data + main), Redis, S3 storage (unless opted out), and SESSION_PROXY_SECRET; missing: %s (see docs/13-horizontal-scaling.md)" (join ", " $missing)) }}
 {{- end }}
 {{- end }}
 apiVersion: apps/v1
@@ -30,7 +36,11 @@ metadata:
     {{- include "openwa.labels" . | nindent 4 }}
 spec:
   serviceName: {{ include "openwa.headlessServiceName" . }}
-  replicas: {{ .Values.replicaCount }}
+  replicas: {{ $replicas }}
+  {{- with .Values.updateStrategy }}
+  updateStrategy:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
   selector:
     matchLabels:
       {{- include "openwa.selectorLabels" . | nindent 6 }}
@@ -50,7 +60,11 @@ spec:
       labels:
         {{- include "openwa.selectorLabels" . | nindent 8 }}
     spec:
-      terminationGracePeriodSeconds: {{ ternary 90 .Values.terminationGracePeriodSeconds (kindIs "invalid" .Values.terminationGracePeriodSeconds) }}
+      {{- $grace := 90 }}
+      {{- if not (kindIs "invalid" .Values.terminationGracePeriodSeconds) }}
+      {{- $grace = int64 .Values.terminationGracePeriodSeconds }}
+      {{- end }}
+      terminationGracePeriodSeconds: {{ $grace }}
       serviceAccountName: {{ include "openwa.serviceAccountName" . }}
       # The app never calls the Kubernetes API — don't mount a token it can't use.
       automountServiceAccountToken: false
@@ -132,9 +146,9 @@ spec:
             httpGet:
               path: /api/health/live
               port: http
-            periodSeconds: {{ (.Values.startupProbe | default dict).periodSeconds | default 5 }}
+            periodSeconds: {{ int64 ((.Values.startupProbe | default dict).periodSeconds | default 5) }}
             timeoutSeconds: 5
-            failureThreshold: {{ (.Values.startupProbe | default dict).failureThreshold | default 60 }}
+            failureThreshold: {{ int64 ((.Values.startupProbe | default dict).failureThreshold | default 60) }}
           livenessProbe:
             httpGet:
               path: /api/health/live
@@ -177,6 +191,10 @@ spec:
       {{- end }}
       {{- with .Values.tolerations }}
       tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.topologySpreadConstraints }}
+      topologySpreadConstraints:
         {{- toYaml . | nindent 8 }}
       {{- end }}
   volumeClaimTemplates:

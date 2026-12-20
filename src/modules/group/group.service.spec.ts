@@ -1113,4 +1113,36 @@ describe('GroupService: createGroup send idempotency hand-over and failure class
     expect(createGroup).toHaveBeenCalledTimes(1);
     expect(mocks.complete).toHaveBeenCalledWith('s1:k-unstarted', created);
   });
+
+  it('frees the idempotency key when pacing throws a transient database error before createGroup hand-over', async () => {
+    const mocks = {
+      claim: jest.fn().mockResolvedValue({ kind: 'claimed', id: 's1:k-pacing-db' }),
+      handOver: jest.fn().mockResolvedValue(undefined),
+      complete: jest.fn().mockResolvedValue(undefined),
+      release: jest.fn().mockResolvedValue(undefined),
+      markFailed: jest.fn().mockResolvedValue(undefined),
+    };
+    const dbErr = Object.assign(new Error('SQLITE_BUSY'), { code: 'SQLITE_BUSY' });
+    const pacing = {
+      assertReachoutAllowed: jest.fn().mockRejectedValueOnce(dbErr),
+      refundGroupReachouts: jest.fn(),
+    };
+    const engines = new EngineRegistry();
+    const createGroup = jest.fn();
+    engines.set('s1', { createGroup } as unknown as IWhatsAppEngine);
+    const svc = new GroupService(engines, pacing as unknown as SendPacingService);
+
+    await expect(
+      runIdempotentSend(
+        mocks as unknown as SendIdempotencyService,
+        { sessionId: 's1', key: 'k-pacing-db', route: 'create', body: {} },
+        () => svc.createGroup('s1', 'Ops Team', [MEMBER]),
+      ),
+    ).rejects.toBe(dbErr);
+
+    expect(createGroup).not.toHaveBeenCalled();
+    expect(mocks.handOver).not.toHaveBeenCalled();
+    expect(mocks.release).toHaveBeenCalledWith('s1:k-pacing-db');
+    expect(mocks.markFailed).not.toHaveBeenCalled();
+  });
 });

@@ -223,4 +223,83 @@ describe('removeStaleSingletonFiles: a removal that does not return', () => {
     expect(outcome).toBe('settled');
     expect(logger.debug).toHaveBeenCalledWith(expect.stringMatching(/took over 100 ms; starting without it/));
   });
+
+  it('kills an orphan matching --user-data-dir=<wwjsAuthDir> and ignores one pointing at another SESSION_DATA_PATH', async () => {
+    const dataPath = path.join(os.tmpdir(), 'openwa-hygiene-test-data');
+    const matchingProfile = path.resolve(dataPath, 'session-shared');
+    const otherProfile = path.resolve(os.tmpdir(), 'other-instance', 'session-shared');
+    const prevAnswer = answerAtOnce;
+    answerAtOnce = [
+      `4101 /usr/bin/chromium --headless --user-data-dir=${matchingProfile}`,
+      `4102 /usr/bin/chromium --headless --openwa-session=shared --user-data-dir=${otherProfile}`,
+      `4103 /usr/bin/chromium --headless --openwa-session=shared`,
+    ].join('\n');
+    try {
+      const killed: number[] = [];
+      jest.spyOn(process, 'kill').mockImplementation((pid: number) => {
+        killed.push(pid);
+        return true;
+      });
+      const logger = { debug: jest.fn(), log: jest.fn() };
+
+      await killOrphanedChromiumProcesses('shared', logger, 1000, dataPath);
+
+      expect(killed).toContain(4101);
+      expect(killed).toContain(4103);
+      expect(killed).not.toContain(4102);
+    } finally {
+      answerAtOnce = prevAnswer;
+    }
+  });
+
+  it('matches unquoted --user-data-dir paths containing spaces', async () => {
+    const dataPath = path.join(os.tmpdir(), 'openwa data with spaces');
+    const matchingProfile = path.resolve(dataPath, 'session-spaced');
+    const otherProfile = path.resolve(os.tmpdir(), 'other dir with spaces', 'session-spaced');
+    const prevAnswer = answerAtOnce;
+    answerAtOnce = [
+      `4201 /usr/bin/chromium --headless --user-data-dir=${matchingProfile} --no-sandbox`,
+      `4202 /usr/bin/chromium --headless --user-data-dir=${otherProfile} --no-sandbox`,
+    ].join('\n');
+    try {
+      const killed: number[] = [];
+      jest.spyOn(process, 'kill').mockImplementation((pid: number) => {
+        killed.push(pid);
+        return true;
+      });
+      const logger = { debug: jest.fn(), log: jest.fn() };
+
+      await killOrphanedChromiumProcesses('spaced', logger, 1000, dataPath);
+
+      expect(killed).toEqual([4201]);
+    } finally {
+      answerAtOnce = prevAnswer;
+    }
+  });
+
+  it('matches --user-data-dir followed by trailing non-flag arguments such as about:blank', async () => {
+    const dataPath = path.join(os.tmpdir(), 'openwa data trailing');
+    const matchingProfile = path.resolve(dataPath, 'session-trail');
+    const otherProfile = path.resolve(os.tmpdir(), 'other-trailing', 'session-trail');
+    const prevAnswer = answerAtOnce;
+    answerAtOnce = [
+      `4301 /usr/bin/chromium --headless --user-data-dir=${matchingProfile} about:blank`,
+      `4302 /usr/bin/chromium --headless --openwa-session=trail --user-data-dir=${matchingProfile} about:blank`,
+      `4303 /usr/bin/chromium --headless --openwa-session=trail --user-data-dir=${otherProfile} about:blank`,
+    ].join('\n');
+    try {
+      const killed: number[] = [];
+      jest.spyOn(process, 'kill').mockImplementation((pid: number) => {
+        killed.push(pid);
+        return true;
+      });
+      const logger = { debug: jest.fn(), log: jest.fn() };
+
+      await killOrphanedChromiumProcesses('trail', logger, 1000, dataPath);
+
+      expect(killed).toEqual([4301, 4302]);
+    } finally {
+      answerAtOnce = prevAnswer;
+    }
+  });
 });

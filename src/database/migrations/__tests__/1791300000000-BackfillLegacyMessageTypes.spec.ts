@@ -71,4 +71,21 @@ describe('BackfillLegacyMessageTypes migration', () => {
 
     await expect(BackfillLegacyMessageTypes1791300000000.backfill(ds.createQueryRunner())).resolves.toBeUndefined();
   });
+
+  it('schema-qualifies messages on custom PostgreSQL schemas', async () => {
+    const queries: string[] = [];
+    const runner = {
+      dataSource: { options: { type: 'postgres', schema: 'tenant_a' } },
+      hasTable: jest.fn().mockResolvedValue(true),
+      query: jest.fn((sql: string) => {
+        queries.push(sql);
+        return Promise.resolve();
+      }),
+    };
+
+    await BackfillLegacyMessageTypes1791300000000.backfill(runner as never);
+
+    expect(queries).toHaveLength(1);
+    expect(queries[0]).toContain('UPDATE "tenant_a"."messages" SET "type"');
+  });
 });

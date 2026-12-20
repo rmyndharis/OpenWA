@@ -55,8 +55,10 @@ export class SendIdempotencyInterceptor implements NestInterceptor {
     }
 
     const sessionId = String((request.params as Record<string, string | undefined>).sessionId ?? '');
+    const apiKeyId = (request as { apiKey?: { id?: string } }).apiKey?.id ?? '';
     const claim = await claimIdempotentSend(this.store, {
       sessionId,
+      apiKeyId,
       key,
       route: context.getHandler().name,
       body: request.body,
