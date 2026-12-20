@@ -1,7 +1,8 @@
 import { Injectable, BadRequestException, NotFoundException, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { markEngineSendFailure } from '../../common/errors/engine-send-failure';
-import { markNothingSent } from '../../common/errors/engine-not-sent.error';
+import { markNothingSent, provesNothingSent } from '../../common/errors/engine-not-sent.error';
+import { EngineNotSupportedError } from '../../common/errors/engine-not-supported.error';
 import { handOverSend, isHandOverRefusal } from './idempotency/run-idempotent-send';
 import { mergeSentMetadata, updateMessageMetadata } from './message-metadata';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -540,9 +541,15 @@ export class MessageSendService {
     }
     try {
       await this.reportSendFailure(sessionId, type, error, input, message.chatId, message);
-      throw clientFacingSsrfError(error);
-    } catch (failure) {
+      const out = clientFacingSsrfError(error);
       // HTTP status alone cannot prove whether an engine accepted the message before failing.
+      throw provesNothingSent(out) || out instanceof EngineNotSupportedError ? out : markEngineSendFailure(out);
+    } catch (failure) {
+      // Preserve a proven-nothing-sent engine failure even if bookkeeping threw; otherwise keep
+      // the failure marked as an unknown send outcome so an idempotent retry cannot duplicate.
+      if (provesNothingSent(error) || error instanceof EngineNotSupportedError) {
+        throw clientFacingSsrfError(error);
+      }
       throw markEngineSendFailure(failure);
     }
   }
@@ -574,7 +581,16 @@ export class MessageSendService {
         ...(error instanceof Error && error.cause instanceof Error ? { cause: error.cause.message } : {}),
       });
     }
-    if (row) await this.saveFailedMessage(row);
+    if (row) {
+      await this.saveFailedMessage(row).catch((saveErr: unknown) =>
+        this.logger.warn(`Could not mark failed ${type} message row; leaving it for the pending reaper`, {
+          sessionId,
+          chatId,
+          messageId: row.id,
+          error: saveErr instanceof Error ? saveErr.message : String(saveErr),
+        }),
+      );
+    }
     // Sanitize the hook payload: an SSRF block's raw .message names the resolved internal address
     // (a recon/DNS-rebind oracle); the client-facing answer already maps it to a generic
     // message via clientFacingSsrfError, and the message:failed hook must not expose more than the
@@ -793,8 +809,12 @@ export class MessageSendService {
       try {
         const input = { chatId, items: photos.map(photo => photo.input) };
         await this.reportSendFailure(sessionId, 'album', error, input, chatId);
-        throw clientFacingSsrfError(error);
+        const out = clientFacingSsrfError(error);
+        throw provesNothingSent(out) || out instanceof EngineNotSupportedError ? out : markEngineSendFailure(out);
       } catch (failure) {
+        if (provesNothingSent(error) || error instanceof EngineNotSupportedError) {
+          throw clientFacingSsrfError(error);
+        }
         throw markEngineSendFailure(failure);
       }
     }
@@ -1758,7 +1778,7 @@ export class MessageSendService {
           { id: twin.id, echoOf },
           { waMessageId: echoOf, echoOf: null },
         );
-        return claimed?.affected ? this.messageRepository.findOne({ where: { id: twin.id } }) : undefined;
+        return claimed?.affected ? await this.messageRepository.findOne({ where: { id: twin.id } }) : undefined;
       }
       const metadata = twin.metadata;
       if (echo.type !== 'revoked' && metadata && !isUrlPointerMetadata(metadata)) {
@@ -1778,7 +1798,7 @@ export class MessageSendService {
           .execute('message:deleted', { sessionId, message: announced }, { sessionId, source: 'MessageService' })
           .catch(() => undefined);
       }
-      return this.messageRepository.findOne({ where });
+      return await this.messageRepository.findOne({ where });
     } catch (error) {
       this.logger.warn(`Merging a sent row onto the echo-persisted row failed (id=${echoOf})`, {
         error: error instanceof Error ? error.message : String(error),

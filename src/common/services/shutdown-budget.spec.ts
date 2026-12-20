@@ -13,6 +13,7 @@ import { QUEUE_NAMES } from '../../modules/queue/queue-names';
 import { QUEUE_CLOSE_TIMEOUT_MS } from '../../modules/queue/shutdown-safe-queue';
 import { ENGINE_TEARDOWN_TIMEOUT_MS } from '../../modules/session/session-lifecycle-fences';
 import { AUTOSTART_SHUTDOWN_WAIT_MS } from '../../modules/session/session.service';
+import { TAKEOVER_SHUTDOWN_WAIT_MS } from '../../modules/takeover/session-takeover.service';
 import { PARKED_CHANGES_SHUTDOWN_PASS_MS } from '../../modules/session/message-projector.service';
 import { BULK_SHUTDOWN_DRAIN_MS } from '../../modules/message/bulk-message.service';
 import * as shutdownBudget from './shutdown-budget';
@@ -103,6 +104,7 @@ describe('shutdown time budget', () => {
     { name: 'engine teardown', tier: 'base', capMs: ENGINE_TEARDOWN_TIMEOUT_MS },
     { name: 'kept rows and changes pass', tier: 'base', capMs: PARKED_CHANGES_SHUTDOWN_PASS_MS },
     { name: 'auto-start wait', tier: 'base', capMs: AUTOSTART_SHUTDOWN_WAIT_MS },
+    { name: 'takeover sweep drain', tier: 'base', capMs: TAKEOVER_SHUTDOWN_WAIT_MS },
     { name: 'bulk batch drain', tier: 'base', capMs: BULK_SHUTDOWN_DRAIN_MS },
     {
       name: `maintenance prune/index waits (${SEQUENTIAL_MAINTENANCE_CALLERS.length} x 1s)`,

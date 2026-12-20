@@ -601,6 +601,77 @@ describe('ConversationMappingService', () => {
       expect(wiped).toBe(2);
     });
 
+    it('preserves operator-activated session-keyed rows when another concrete instance exists and prunes orphaned ingress rows when zero instances remain', async () => {
+      await ds.query('CREATE TABLE IF NOT EXISTS sessions (id VARCHAR PRIMARY KEY)');
+      await ds.query(
+        'CREATE TABLE IF NOT EXISTS plugin_instances (id VARCHAR PRIMARY KEY, "pluginId" VARCHAR NOT NULL, "instanceId" VARCHAR NOT NULL, "sessionScope" VARCHAR)',
+      );
+      await ds.query(`INSERT INTO sessions (id) VALUES ('sess-a'), ('sess-b')`);
+      // chatwoot-adapter has a concrete instance only for sess-b, while operator activated '*' globally.
+      await ds.query(
+        `INSERT INTO plugin_instances (id, "pluginId", "instanceId", "sessionScope", secret) VALUES ('cw:inst-b', 'chatwoot-adapter', 'inst-b', 'sess-b', 'test-secret-0123456789')`,
+      );
+      // direct-ingress has 0 rows in plugin_instances (sole instance deleted), but is loaded with manifest.ingress.
+      const loader = {
+        getAllPlugins: () => [
+          { manifest: { id: 'chatwoot-adapter', ingress: [{ route: 'cw' }] }, activeSessions: ['*'] },
+          { manifest: { id: 'direct-ingress', ingress: [{ route: 'di' }] }, activeSessions: [] },
+        ],
+        getPlugin: (id: string) =>
+          id === 'chatwoot-adapter'
+            ? { manifest: { id, ingress: [{ route: 'cw' }] }, activeSessions: ['*'] }
+            : id === 'direct-ingress'
+              ? { manifest: { id, ingress: [{ route: 'di' }] }, activeSessions: [] }
+              : undefined,
+        restorePendingIds: () => [],
+      };
+      const loaderAware = new ConversationMappingService(
+        ds.getRepository(ConversationMapping),
+        undefined,
+        loader as never,
+      );
+
+      await loaderAware.upsert(
+        { sessionId: 'sess-a', chatId: '1@c.us', pluginId: 'chatwoot-adapter', instanceId: 'sess-a' },
+        'cw-a',
+      );
+      await loaderAware.upsert(
+        { sessionId: 'sess-a', chatId: '2@c.us', pluginId: 'direct-ingress', instanceId: 'deleted-only-inst' },
+        'di-orphan',
+      );
+      await loaderAware.upsert(
+        { sessionId: 'sess-a', chatId: '3@c.us', pluginId: 'notes-plugin', instanceId: 'default' },
+        'notes-live',
+      );
+
+      const removed = await loaderAware.cleanupDeletedTargets();
+      expect(removed).toBe(1);
+      expect(
+        await loaderAware.get({
+          sessionId: 'sess-a',
+          chatId: '1@c.us',
+          pluginId: 'chatwoot-adapter',
+          instanceId: 'sess-a',
+        }),
+      ).not.toBeNull();
+      expect(
+        await loaderAware.get({
+          sessionId: 'sess-a',
+          chatId: '2@c.us',
+          pluginId: 'direct-ingress',
+          instanceId: 'deleted-only-inst',
+        }),
+      ).toBeNull();
+      expect(
+        await loaderAware.get({
+          sessionId: 'sess-a',
+          chatId: '3@c.us',
+          pluginId: 'notes-plugin',
+          instanceId: 'default',
+        }),
+      ).not.toBeNull();
+    });
+
     it('findHandoverForChat matches @s.whatsapp.net and @c.us aliases even when lidMappingStore is absent', async () => {
       const targetKey = {
         sessionId: 'sess-1',

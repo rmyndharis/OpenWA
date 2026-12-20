@@ -163,6 +163,12 @@ fi
 # writable above) so an unconfigured container run never spills a full dataset into /tmp (tmpfs in
 # docker compose or capped emptyDir in Kubernetes) and OOM-kills/evicts the running gateway.
 STAGE_ROOT="${TMPDIR:-$BACKUP_DIR}"
+while [ "$STAGE_ROOT" != "/" ] && [ "${STAGE_ROOT%/}" != "$STAGE_ROOT" ]; do
+  STAGE_ROOT="${STAGE_ROOT%/}"
+done
+case "$STAGE_ROOT" in
+  -*) STAGE_ROOT="./$STAGE_ROOT" ;;
+esac
 STAGE="$(mktemp -d "${STAGE_ROOT%/}/openwa-stage.XXXXXX")"
 # The archive is written under a name no restore, listing or retention glob matches and renamed once the
 # min-content check passes: a tar that fails part way (the volume fills) must not leave a truncated

@@ -11,6 +11,7 @@ import { QUEUE_NAMES } from '../queue/queue-names';
 import { producerReady } from '../queue/redis-connection';
 import { createLogger } from '../../common/services/logger.service';
 import { isUniqueViolation } from '../../common/utils/db-errors';
+import { isAllSessionsScope } from '../../core/plugins/plugin-activation';
 import { resolveNonNegativeIntEnv, resolvePositiveIntEnv } from '../../config/configuration';
 
 /**
@@ -115,60 +116,63 @@ export async function saveOrRefreshOpenDeadLetter(
   repo: Pick<Repository<IntegrationDeliveryFailure>, 'save' | 'findOne' | 'update'>,
   row: Partial<IntegrationDeliveryFailure>,
 ): Promise<string | undefined> {
-  try {
-    return (await repo.save(row, { transaction: false }))?.id;
-  } catch (err) {
-    if (!isUniqueViolation(err) || !row.deliveryId) throw err;
-  }
-  if (typeof repo.findOne !== 'function' || typeof repo.update !== 'function') return undefined;
-  const existing = await repo.findOne({
-    where: {
-      direction: row.direction ?? 'inbound',
-      pluginId: row.pluginId,
-      instanceId: row.instanceId,
-      deliveryId: row.deliveryId,
-      redriven: false,
-      claimedAt: IsNull(),
-    },
-  });
-  if (!existing) {
+  const MAX_CONFLICT_ATTEMPTS = 3;
+  for (let attempt = 0; attempt < MAX_CONFLICT_ATTEMPTS; attempt++) {
     try {
       return (await repo.save(row, { transaction: false }))?.id;
-    } catch (retryErr) {
-      if (isUniqueViolation(retryErr)) return undefined;
-      throw retryErr;
+    } catch (err) {
+      if (!isUniqueViolation(err) || !row.deliveryId) throw err;
     }
-  }
-  const incomingSession = row.sessionId ?? null;
-  const existingSession = existing.sessionId ?? null;
-  if (existingSession !== null && incomingSession !== null && existingSession !== incomingSession) {
-    // Prior concrete session binding left an open DLQ row for this deliveryId; archive it as redriven
-    // so the rebound session's failure gets its own open redrivable row under its current sessionId.
-    await repo.update(
-      {
-        id: existing.id,
+    if (typeof repo.findOne !== 'function' || typeof repo.update !== 'function') return undefined;
+    const existing = await repo.findOne({
+      where: {
+        direction: row.direction ?? 'inbound',
+        pluginId: row.pluginId,
+        instanceId: row.instanceId,
+        deliveryId: row.deliveryId,
         redriven: false,
         claimedAt: IsNull(),
-        sessionId: existingSession,
       },
-      { redriven: true, claimedAt: null },
+    });
+    if (!existing) {
+      // The conflicting row was concurrently claimed or retired; retry inserting ours.
+      continue;
+    }
+    const incomingSession = row.sessionId ?? null;
+    const existingSession = existing.sessionId ?? null;
+    const sameScope = isAllSessionsScope(existingSession)
+      ? isAllSessionsScope(incomingSession)
+      : existingSession === incomingSession;
+    if (!sameScope) {
+      // A prior session binding (concrete or wildcard) left an open DLQ row for this deliveryId;
+      // archive it as redriven so the rebound binding gets its own open redrivable row matching RedriveService.
+      await repo.update(
+        {
+          id: existing.id,
+          redriven: false,
+          claimedAt: IsNull(),
+          sessionId: existingSession === null ? IsNull() : existingSession,
+        },
+        { redriven: true, claimedAt: null },
+      );
+      continue;
+    }
+    const updated = await repo.update(
+      { id: existing.id, redriven: false, claimedAt: IsNull() },
+      {
+        payload: (row.payload ?? existing.payload) as never,
+        lastError: row.lastError ?? existing.lastError,
+        attempts: Math.max(existing.attempts ?? 0, row.attempts ?? 0),
+      },
     );
-    try {
-      return (await repo.save(row, { transaction: false }))?.id;
-    } catch (retryErr) {
-      if (isUniqueViolation(retryErr)) return undefined;
-      throw retryErr;
+    // If affected === 0, the row was concurrently claimed or retired before our update landed;
+    // loop to re-insert our row instead of silently losing the failed delivery.
+    if (updated?.affected !== 0) {
+      return undefined;
     }
   }
-  await repo.update(
-    { id: existing.id, redriven: false, claimedAt: IsNull() },
-    {
-      payload: (row.payload ?? existing.payload) as never,
-      lastError: row.lastError ?? existing.lastError,
-      attempts: Math.max(existing.attempts ?? 0, row.attempts ?? 0),
-    },
-  );
-  return undefined;
+  // Final attempt: let any error propagate so callers retain ingress_events.payload or re-queue.
+  return (await repo.save(row, { transaction: false }))?.id;
 }
 
 /**

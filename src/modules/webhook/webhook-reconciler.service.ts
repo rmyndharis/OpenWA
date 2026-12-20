@@ -245,10 +245,25 @@ export class WebhookReconcilerService implements OnModuleInit, OnModuleDestroy {
             }
           }
           if (row.attempts >= opts.maxAttempts) {
+            // Re-check that the outbox row is still open before recording exhaustion: a concurrent
+            // replica, worker, or redrive may have delivered and closed it while earlier rows in
+            // this batch were replaying.
+            if (typeof this.outbox.isOpen === 'function' && !(await this.outbox.isOpen(row.id))) {
+              stats.skipped++;
+              continue;
+            }
             // A database fault may have prevented every terminal failure write. Keep the outbox
             // payload until this handoff succeeds, without sending beyond the replay budget.
             if (await this.delivery.recordReplayExhaustion(row, webhook.url)) {
-              await this.outbox.close(row.webhookId, row.idempotencyKey, 'failed', row.event);
+              const closed =
+                typeof this.outbox.closeIfOpen === 'function'
+                  ? await this.outbox.closeIfOpen(row.webhookId, row.idempotencyKey, 'failed', row.event)
+                  : (await this.outbox.close(row.webhookId, row.idempotencyKey, 'failed', row.event), true);
+              if (!closed) {
+                await this.delivery.clearExhaustionIfSettled?.(row);
+                stats.skipped++;
+                continue;
+              }
             }
             stats.failed++;
             continue;

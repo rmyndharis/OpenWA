@@ -800,7 +800,7 @@ export class WwebjsMessaging {
         throw markNothingSent(new EnginePageReloadingError());
       if (isProtocolTimeout(error))
         throw new EngineNotSentError(`WhatsApp Web did not answer the ${context} read in time`);
-      throw error;
+      throw markNothingSent(error);
     }
   }
 

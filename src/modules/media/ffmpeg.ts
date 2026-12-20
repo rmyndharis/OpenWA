@@ -532,7 +532,10 @@ function execute(args: string[], options: FfmpegRunOptions): Promise<void> {
     const onAbort = options.signal
       ? (): void => {
           const reason: unknown = options.signal?.reason;
-          terminate(reason instanceof Error ? reason : new FfmpegConversionError('Media conversion aborted'));
+          const isErrorLike =
+            reason instanceof Error ||
+            (typeof reason === 'object' && reason !== null && 'name' in reason && 'message' in reason);
+          terminate(isErrorLike ? (reason as Error) : new FfmpegConversionError('Media conversion aborted'));
         }
       : undefined;
     if (onAbort) {

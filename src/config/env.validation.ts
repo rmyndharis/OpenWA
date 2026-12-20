@@ -630,7 +630,6 @@ export function validateEnv(config: EnvConfig): EnvConfig {
     ['SESSION_TAKEOVER_SWEEP_MS', 'the takeover sweep reruns every millisecond'],
     ['SESSION_LEASE_HEARTBEAT_MS', 'the lease heartbeat renews every millisecond'],
     ['SESSION_PROXY_TIMEOUT_MS', 'every proxied request times out after 1 ms'],
-    ['MEDIA_DOWNLOAD_TIMEOUT_MS', 'every media download fails'],
     ['WEBHOOK_TIMEOUT', 'every webhook delivery fails'],
     ['RATE_LIMIT_SHORT_TTL', 'each hit expires after 1 ms and that rate-limit tier never blocks'],
     ['RATE_LIMIT_MEDIUM_TTL', 'each hit expires after 1 ms and that rate-limit tier never blocks'],
@@ -686,6 +685,12 @@ export function validateEnv(config: EnvConfig): EnvConfig {
   // retryCount of 5.
   for (const [key, factor, multiple, consequence] of [
     ['PLUGIN_CAP_TIMEOUT_MS', 4, 'send verbs wait four times this long', 'every plugin send times out'],
+    [
+      'MEDIA_DOWNLOAD_TIMEOUT_MS',
+      3,
+      'inbound media stall and change-guard timers wait up to three times this long',
+      'inbound media wait timers overflow and spin or release parked changes immediately',
+    ],
     [
       'WEBHOOK_RETRY_DELAY',
       8,

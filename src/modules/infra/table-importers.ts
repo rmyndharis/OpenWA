@@ -129,12 +129,12 @@ export function deduplicateArchivedIntegrationFailures(
   // timestamps) must still reach the normal all-or-nothing restore checks rather than being dropped.
   const eligible = (row: IntegrationDeliveryFailureRow): boolean =>
     isOpen(row.redriven) &&
-    row.deliveryId != null &&
+    typeof row.deliveryId === 'string' &&
     typeof row.attempts === 'number' &&
-    Number.isFinite(row.attempts) &&
+    Number.isInteger(row.attempts) &&
     typeof row.createdAt === 'string' &&
     !Number.isNaN(timestamp(row.createdAt)) &&
-    [row.id, row.direction, row.pluginId, row.instanceId, row.lastError].every(value => value != null);
+    [row.id, row.direction, row.pluginId, row.instanceId, row.lastError].every(value => typeof value === 'string');
   for (const row of rows) {
     if (!eligible(row)) continue;
     const key = identity(row);
@@ -163,13 +163,16 @@ export function deduplicateArchivedWebhookFailures(rows: WebhookDeliveryFailureR
     new Date(
       /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$/.test(value) ? `${value.replace(' ', 'T')}Z` : value,
     ).getTime();
-  // Malformed archive rows must still reach the normal all-or-nothing restore checks.
+  // Malformed archive rows (non-integer/non-numeric attempts, unparseable timestamps, or non-string
+  // columns) must still reach the normal all-or-nothing restore checks rather than being dropped.
   const eligible = (row: WebhookDeliveryFailureRow): boolean =>
+    typeof row.attempts === 'number' &&
+    Number.isInteger(row.attempts) &&
     row.attempts > 0 &&
-    row.idempotencyKey != null &&
-    [row.id, row.webhookId, row.sessionId, row.event, row.url, row.lastError, row.createdAt].every(
-      value => value != null,
-    );
+    typeof row.idempotencyKey === 'string' &&
+    typeof row.createdAt === 'string' &&
+    !Number.isNaN(timestamp(row.createdAt)) &&
+    [row.id, row.webhookId, row.sessionId, row.event, row.url, row.lastError].every(value => typeof value === 'string');
   for (const row of rows) {
     if (!eligible(row)) continue;
     const key = identity(row);

@@ -198,17 +198,19 @@ describe('IntegrationRetentionService.pruneOlderThan', () => {
     expect(arg.olderThan!.getTime()).toBeLessThanOrEqual(after - expectedMs + 60_000);
   });
 
-  it('skips ConversationMappingService.cleanupDeletedTargets after onModuleDestroy stops the service', async () => {
+  it('skips ConversationMappingService.cleanupDeletedTargets after onModuleDestroy stops the service while still calling deadLetterAgedPending', async () => {
+    const deadLetterAgedPending = jest.fn().mockResolvedValue(0);
     const cleanupDeletedTargets = jest.fn<Promise<number>, [{ olderThan?: Date }]>().mockResolvedValue(0);
     const svc = new IntegrationRetentionService(
       ds.getRepository(IngressEvent),
       ds.getRepository(IntegrationDeliveryFailure),
-      { deadLetterAgedPending: jest.fn().mockResolvedValue(0) } as unknown as IngressReconcilerService,
+      { deadLetterAgedPending } as unknown as IngressReconcilerService,
       { cleanupDeletedTargets } as unknown as ConversationMappingService,
     );
     await svc.onModuleDestroy();
 
     await svc.pruneOlderThan(7, 10);
+    expect(deadLetterAgedPending).toHaveBeenCalledTimes(1);
     expect(cleanupDeletedTargets).not.toHaveBeenCalled();
   });
 
@@ -590,6 +592,7 @@ describe('IntegrationRetentionService.pruneOlderThan with undispatched events', 
       direction: 'inbound',
       pluginId: 'plug',
       instanceId: 'inst',
+      sessionId: SESSION_ID,
       deliveryId: 'd-inline-failed',
       attempts: 1,
       lastError: 'sandbox 5xx',
@@ -680,6 +683,7 @@ describe('IntegrationRetentionService.pruneOlderThan with undispatched events', 
         direction: 'inbound',
         pluginId: 'plug',
         instanceId: 'inst',
+        sessionId: SESSION_ID,
         deliveryId: 'd-raced',
         attempts: 0,
         lastError: 'not dispatched within the ingress dedup retention window',

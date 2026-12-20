@@ -20,6 +20,7 @@ import { INGRESS_SHUTDOWN_WAIT_MS, REDRIVE_CLAIM_EXPIRY_MS } from './integration
 import { DateTransformer } from '../../common/transformers/date.transformer';
 import { PluginInstanceService } from './plugin-instance.service';
 import { PluginLoaderService } from '../../core/plugins/plugin-loader.service';
+import { isAllSessionsScope } from '../../core/plugins/plugin-activation';
 import { IngressJobData } from '../queue/processors/ingress.processor';
 import { createLogger } from '../../common/services/logger.service';
 import { isTransientDbError } from '../../common/utils/db-errors';
@@ -451,6 +452,9 @@ export class IngressReconcilerService implements OnModuleInit, OnModuleDestroy {
               continue;
             }
             const jobData = this.jobDataFor(row);
+            // Snapshot any pre-existing open unclaimed DLQ rows BEFORE the queue lookup so a live
+            // job failing concurrently right after existingJobState() never has its fresh DLQ row retired.
+            const preLookupDlq = await this.snapshotOpenUnclaimedDeadLetters(row);
             // A job still in the queue (or completed) owns the delivery, as in reconcileRow: no dead
             // letter while a copy can still deliver. A failed one falls through to its existing DLQ row.
             const looked = await this.ingressEnqueue.existingJobState(jobData, row.providerDeliveryId);
@@ -465,7 +469,15 @@ export class IngressReconcilerService implements OnModuleInit, OnModuleDestroy {
                 { dispatchState: 'dispatched', payload: null },
               );
               // As in reconcileRow: the job delivers it, so an inline-failure dead letter must close.
-              if (settled.affected) await this.retireOpenDeadLetters(row);
+              // On a non-completed live job, retire only the pre-lookup snapshot rows whose error/attempts
+              // did not change so a fresh worker DLQ written concurrently is never destroyed.
+              if (settled.affected) {
+                if (existing === 'completed') {
+                  await this.retireOpenDeadLetters(row);
+                } else {
+                  await this.retireSnapshottedDeadLetters(preLookupDlq);
+                }
+              }
               continue;
             }
             const written = await this.ensureDeadLetterRow(
@@ -540,7 +552,15 @@ export class IngressReconcilerService implements OnModuleInit, OnModuleDestroy {
     return state;
   }
 
-  // An open dead letter for the row's delivery, or only one with an id below `below` when given.
+  // Scope predicate matching RedriveService's concrete vs all-sessions isolation.
+  private sessionScopeWhere(sessionId: string | null | undefined) {
+    return isAllSessionsScope(sessionId)
+      ? Raw(column => `(${column} IS NULL OR ${column} = '*')`)
+      : (sessionId as string);
+  }
+
+  // An open dead letter for the row's delivery and session scope, or only an unclaimed one with an
+  // id below `below` when given (so a claimed or other-session row never retires a fresh DLQ row).
   private async hasOpenDeadLetter(row: IngressEvent, below?: string): Promise<boolean> {
     const open = await this.failures.count({
       where: {
@@ -548,11 +568,47 @@ export class IngressReconcilerService implements OnModuleInit, OnModuleDestroy {
         pluginId: row.pluginId,
         instanceId: row.instanceId,
         deliveryId: row.providerDeliveryId,
+        sessionId: this.sessionScopeWhere(row.sessionId),
         redriven: false,
-        ...(below !== undefined && { id: LessThan(below) }),
+        ...(below !== undefined && { id: LessThan(below), claimedAt: IsNull() }),
       },
     });
     return open > 0;
+  }
+
+  private async snapshotOpenUnclaimedDeadLetters(
+    row: IngressEvent,
+  ): Promise<Array<{ id: string; attempts: number; lastError: string }>> {
+    if (typeof this.failures.find !== 'function') return [];
+    const found = await this.failures.find({
+      where: {
+        direction: 'inbound',
+        pluginId: row.pluginId,
+        instanceId: row.instanceId,
+        deliveryId: row.providerDeliveryId,
+        redriven: false,
+        claimedAt: this.unclaimedDeadLetter(),
+      },
+      select: { id: true, attempts: true, lastError: true },
+    });
+    return found.map(f => ({ id: f.id, attempts: f.attempts, lastError: f.lastError }));
+  }
+
+  private async retireSnapshottedDeadLetters(
+    snapshots: Array<{ id: string; attempts: number; lastError: string }>,
+  ): Promise<void> {
+    for (const snap of snapshots) {
+      await this.failures.update(
+        {
+          id: snap.id,
+          attempts: snap.attempts,
+          lastError: snap.lastError,
+          redriven: false,
+          claimedAt: this.unclaimedDeadLetter(),
+        },
+        { redriven: true, claimedAt: null },
+      );
+    }
   }
 
   private unclaimedDeadLetter() {
@@ -594,6 +650,9 @@ export class IngressReconcilerService implements OnModuleInit, OnModuleDestroy {
     cutoff: Date,
   ): Promise<'replayed' | 'failed' | 'interrupted' | 'unreachable'> {
     const jobData = this.jobDataFor(row);
+    // Snapshot any pre-existing open unclaimed DLQ rows BEFORE the queue lookup so a live job failing
+    // concurrently right after existingJobState() cannot have its newly written DLQ row retired below.
+    const preLookupDlq = this.ingressEnqueue.isQueueActive() ? await this.snapshotOpenUnclaimedDeadLetters(row) : [];
     // jobId = the ORIGINAL deliveryId, so the replay lands on any job the live path did enqueue before
     // its outcome mark was lost. BullMQ resolves a duplicate add() whatever that job's state, so look
     // first: a live job already owns the delivery, and a failed one would swallow the replay.
@@ -653,9 +712,10 @@ export class IngressReconcilerService implements OnModuleInit, OnModuleDestroy {
     }
     if (existing) {
       // The job is waiting behind a backlog, running or delayed, and the worker settles the row when it
-      // finishes: the row keeps its payload until then and is looked at again after a while. Any dead
-      // letter the live path wrote for it (the inline-failure case) closes, since the job delivers it.
-      await this.retireOpenDeadLetters(row);
+      // finishes: the row keeps its payload until then and is looked at again after a while. Close only
+      // pre-existing inline-failure dead letters captured before the lookup so a fresh worker DLQ written
+      // after a concurrent failure is never retired.
+      await this.retireSnapshottedDeadLetters(preLookupDlq);
       this.setAside(row.id, now, LIVE_JOB_RETRY_MS);
       return 'interrupted';
     }
@@ -708,7 +768,6 @@ export class IngressReconcilerService implements OnModuleInit, OnModuleDestroy {
     if (!result) return 'interrupted';
     const { outcome, error } = result;
     if (outcome !== 'failed') {
-      let retireDeadLetters: boolean;
       if (outcome === 'queued') {
         // The new job is how the delivery reaches the plugin again: the row keeps its payload until the worker
         // settles it, and the replay counts against the budget, so a job that keeps vanishing ends in a dead
@@ -717,27 +776,27 @@ export class IngressReconcilerService implements OnModuleInit, OnModuleDestroy {
           { id: row.id, dispatchState: 'pending', dispatchAttempts: row.dispatchAttempts ?? 0 },
           { lastDispatchAt: now, dispatchAttempts: (row.dispatchAttempts ?? 0) + 1 },
         );
-        // When the CAS misses (affected === 0), the worker already settled this event while enqueue() was in
-        // flight. Retire open DLQ rows if the worker succeeded ('dispatched'), but preserve any fresh DLQ row
-        // written when the worker transitioned the event to 'failed'.
-        if ((updated.affected ?? 0) > 0) {
-          retireDeadLetters = true;
-        } else {
-          const settled = await this.events.findOne({ where: { id: row.id }, select: { dispatchState: true } });
-          retireDeadLetters = settled?.dispatchState === 'dispatched';
+        // Retire only pre-existing unclaimed inline-failure DLQ rows captured BEFORE enqueue() so a
+        // worker that immediately fails and inserts a fresh DLQ row (or refreshes attempts/error)
+        // never loses its dead letter.
+        const shouldRetirePrior =
+          (updated.affected ?? 0) > 0 ||
+          (await this.events.findOne({ where: { id: row.id }, select: { dispatchState: true } }))?.dispatchState ===
+            'dispatched';
+        if (shouldRetirePrior) {
+          await this.retireSnapshottedDeadLetters(preLookupDlq);
         }
       } else {
-        // The inline dispatch ran and succeeded: the plugin has the delivery, so the row retires its payload and
-        // slims to its marker.
-        const updated = await this.events.update(
-          { id: row.id, dispatchState: 'pending' },
+        // The inline dispatch ran and succeeded: the plugin has the delivery, so retire the payload
+        // regardless of whether a concurrent worker or RedriveService.holdEvent already moved the
+        // event out of 'pending', and retire any unclaimed open dead-letter rows so redrive cannot
+        // deliver a duplicate.
+        await this.events.update(
+          { id: row.id, dispatchState: In(['pending', 'dispatched', 'failed']) },
           { dispatchState: 'dispatched', lastDispatchAt: now, payload: null },
         );
-        retireDeadLetters = (updated.affected ?? 0) > 0;
+        await this.retireOpenDeadLetters(row);
       }
-      // Retire any dead-letter row the live path already wrote for this delivery (the inline-failure
-      // case): the replay delivers it, so a later manual redrive must not deliver it again.
-      if (retireDeadLetters) await this.retireOpenDeadLetters(row);
       this.logger.log('Replayed stranded ingress event', {
         pluginId: row.pluginId,
         instanceId: row.instanceId,
@@ -843,11 +902,8 @@ export class IngressReconcilerService implements OnModuleInit, OnModuleDestroy {
         pluginId: data.pluginId,
         instanceId: data.instanceId,
         deliveryId: data.deliveryId,
+        sessionId: this.sessionScopeWhere(data.sessionId),
         redriven: false,
-        // Preserve an existing open row unless a different concrete session binding replaced it.
-        ...(data.sessionId
-          ? { sessionId: Raw(column => `(${column} IS NULL OR ${column} = :sessionId)`, { sessionId: data.sessionId }) }
-          : {}),
       },
     });
     if (open > 0) return undefined;

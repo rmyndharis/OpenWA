@@ -2263,6 +2263,17 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * Remove exhaustion failure rows if the outbox row concurrently settled as 'dispatched' before
+   * the reconciler could transition it to 'failed', preventing already-delivered events from
+   * staying redrivable in webhook_delivery_failures.
+   */
+  async clearExhaustionIfSettled(row: ReplayableDelivery): Promise<void> {
+    if (typeof this.outbox.isDispatched !== 'function') return;
+    if (!(await this.outbox.isDispatched(row.id))) return;
+    await clearDeliveryFailureRows(this.failureRepository, this.logger, row.webhookId, row.idempotencyKey, row.event);
+  }
+
+  /**
    * WEBHOOK_FAILURE_PAYLOAD_RETENTION_HOURS > 0: a terminal failure row keeps the event data it was
    * built from, so an operator can redrive it. Off (0) by default, which stores nothing new.
    */

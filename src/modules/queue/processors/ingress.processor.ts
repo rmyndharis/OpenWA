@@ -9,6 +9,7 @@ import { closeWorkerIfStarted, MAX_WORKER_CLOSE_WAIT_MS, startedWorker } from '.
 import { IntegrationDeliveryFailure } from '../../integration/entities/integration-delivery-failure.entity';
 import { IngressEvent } from '../../integration/entities/ingress-event.entity';
 import { PluginLoaderService } from '../../../core/plugins/plugin-loader.service';
+import { isAllSessionsScope } from '../../../core/plugins/plugin-activation';
 import { HookManager } from '../../../core/hooks';
 import { createLogger } from '../../../common/services/logger.service';
 import { ShutdownService } from '../../../common/services/shutdown.service';
@@ -400,6 +401,9 @@ export class IngressProcessor extends WorkerHost {
           pluginId: d.pluginId,
           instanceId: d.instanceId,
           deliveryId: d.deliveryId,
+          sessionId: isAllSessionsScope(d.sessionId)
+            ? Raw(column => `(${column} IS NULL OR ${column} = '*')`)
+            : d.sessionId,
           redriven: false,
           claimedAt: this.unclaimedDeadLetter(),
         },

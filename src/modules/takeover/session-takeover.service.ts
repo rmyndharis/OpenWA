@@ -1,4 +1,11 @@
-import { ConflictException, Injectable, OnApplicationBootstrap, OnModuleDestroy, Optional } from '@nestjs/common';
+import {
+  BeforeApplicationShutdown,
+  ConflictException,
+  Injectable,
+  OnApplicationBootstrap,
+  OnModuleDestroy,
+  Optional,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createLogger } from '../../common/services/logger.service';
 import { resolveFeatureFlags } from '../../config/feature-flags';
@@ -37,6 +44,9 @@ const TAKEOVER_STATUSES = new Set<SessionStatus>([
 /** Pause between successive engine launches, matching the boot auto-start's Chromium stagger. */
 const TAKEOVER_START_STAGGER_MS = 2000;
 
+/** Upper bound on waiting for an in-flight takeover sweep in beforeApplicationShutdown (after engines shut down). */
+export const TAKEOVER_SHUTDOWN_WAIT_MS = 1_000;
+
 /**
  * How many lease TTLs past its expiry a lease must be before the status correction treats its holder
  * as "really gone".
@@ -68,7 +78,7 @@ const STRANDED_LEASE_TTL_MULTIPLE = 2;
  * /start, so the sweep only starts sessions.
  */
 @Injectable()
-export class SessionTakeoverService implements OnApplicationBootstrap, OnModuleDestroy {
+export class SessionTakeoverService implements OnApplicationBootstrap, OnModuleDestroy, BeforeApplicationShutdown {
   private readonly logger = createLogger('SessionTakeoverService');
   private sweepTimer?: ReturnType<typeof setInterval>;
   private sweepPromise: Promise<void> | null = null;
@@ -94,7 +104,11 @@ export class SessionTakeoverService implements OnApplicationBootstrap, OnModuleD
     // source session-engine-lifecycle and the liveness watchdog already consult.
     @Optional()
     private readonly shutdownService?: ShutdownService,
-  ) {}
+  ) {
+    this.shutdownService?.onShutdown?.(() => {
+      this.staggerAbort?.abort();
+    });
+  }
 
   /** True once EITHER the drain has begun or Nest has torn this module down. */
   private get stopping(): boolean {
@@ -124,14 +138,41 @@ export class SessionTakeoverService implements OnApplicationBootstrap, OnModuleD
     this.sweepTimer.unref?.();
   }
 
-  async onModuleDestroy(): Promise<void> {
+  /**
+   * Stop scheduling new sweeps and abort any stagger delay immediately, WITHOUT awaiting
+   * `this.sweepPromise`: Nest destroys TakeoverModule before SessionModule, so awaiting an
+   * in-flight `sessionService.start()` here would deadlock graceful shutdown until
+   * `SessionService.onModuleDestroy()` (`engineLifecycle.shutdown()`) could run.
+   */
+  onModuleDestroy(): void {
     this.shuttingDown = true;
     if (this.sweepTimer) {
       clearInterval(this.sweepTimer);
       this.sweepTimer = undefined;
     }
     this.staggerAbort?.abort();
-    await this.sweepPromise?.catch(() => undefined);
+  }
+
+  /**
+   * Drain any in-flight takeover sweep AFTER every `onModuleDestroy()` hook (including
+   * `SessionService.onModuleDestroy()` tearing down in-flight engines) and BEFORE the database
+   * closes in `onApplicationShutdown()`, bounded by {@link TAKEOVER_SHUTDOWN_WAIT_MS}.
+   */
+  async beforeApplicationShutdown(): Promise<void> {
+    const running = this.sweepPromise;
+    if (!running) return;
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        running.catch(() => undefined),
+        new Promise<void>(resolve => {
+          timer = setTimeout(resolve, TAKEOVER_SHUTDOWN_WAIT_MS);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   /**

@@ -11,6 +11,7 @@
  *   engine teardown                         10 s     always
  *   kept rows and changes pass               1 s     a session row or change the database refused (what it leaves stays journaled)
  *   auto-start wait                          5 s     shutdown during the boot window
+ *   takeover sweep drain                     1 s     active takeover sweep in beforeApplicationShutdown
  *   bulk batch drain                         5 s     an in-flight batch at shutdown
  *   maintenance prune/index waits (4 x 1s)   4 s     active archive/status/fts/outbox pass
  *   storage fallback sync drain              1 s     active S3 recovery sync in StorageModule
@@ -26,11 +27,11 @@
  *   SQLite reader threads close              1 s     a read on a reader thread (SQLite on disk, in WAL mode)
  *   HTTP close                               0 s     main.ts sets forceCloseConnections
  *
- * Base (single replica, no plugins): 3 + 5 + 10 + 1 + 5 + 5 + 4 + 1 + 5 + 5 + 1 = 45 s. With a plugin enabled: 55 s.
- * Clustered (QUEUE + REDIS + plugins): 77 s, of which 3 s is the grace.
+ * Base (single replica, no plugins): 3 + 5 + 10 + 1 + 5 + 1 + 5 + 4 + 1 + 5 + 5 + 1 = 46 s. With a plugin enabled: 56 s.
+ * Clustered (QUEUE + REDIS + plugins): 78 s, of which 3 s is the grace.
  *
- * The teardown after the grace has SHUTDOWN_TEARDOWN_LIMIT_MS (82 s), against 74 s of stages in the
- * clustered case. The 8 s left over is the reserve for the waits that have no cap of their own, before
+ * The teardown after the grace has SHUTDOWN_TEARDOWN_LIMIT_MS (82 s), against 75 s of stages in the
+ * clustered case. The 7 s left over is the reserve for the waits that have no cap of their own, before
  * and after the HTTP close: the database waits listed at the end, the BullModule
  * re-await of the worker close (closeWorkerIfStarted settles it once its cap is hit), the DataSource
  * close and the ffmpeg kill. They take milliseconds when nothing is wedged, except the wait for a

@@ -842,7 +842,6 @@ describe('validateEnv', () => {
     'INGRESS_RECONCILE_INTERVAL_MS',
     'SESSION_TAKEOVER_SWEEP_MS',
     'SESSION_PROXY_TIMEOUT_MS',
-    'MEDIA_DOWNLOAD_TIMEOUT_MS',
     'WEBHOOK_TIMEOUT',
     'RATE_LIMIT_SHORT_TTL',
     'RATE_LIMIT_MEDIUM_TTL',
@@ -910,6 +909,14 @@ describe('validateEnv', () => {
       /PLUGIN_CAP_TIMEOUT_MS must not exceed 536870911 ms/,
     );
     expect(() => validateEnv({ PLUGIN_CAP_TIMEOUT_MS: '536870911' })).not.toThrow();
+  });
+
+  // Inbound media wait and change-guard timers arm up to 3x MEDIA_DOWNLOAD_TIMEOUT_MS.
+  it('rejects a MEDIA_DOWNLOAD_TIMEOUT_MS whose 3x derived timers overflow the Node timer ceiling', () => {
+    expect(() => validateEnv({ MEDIA_DOWNLOAD_TIMEOUT_MS: '715827883' })).toThrow(
+      /MEDIA_DOWNLOAD_TIMEOUT_MS must not exceed 715827882 ms/,
+    );
+    expect(() => validateEnv({ MEDIA_DOWNLOAD_TIMEOUT_MS: '715827882' })).not.toThrow();
   });
 
   // A direct (queue-off) delivery doubles the delay on each retry, up to 2^3 for the maximum retryCount of 5.

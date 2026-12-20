@@ -710,7 +710,7 @@ describePostgres('InfraDataController.importData (postgres)', () => {
         const query = runner.query.bind(runner) as (sql: string, ...rest: unknown[]) => Promise<unknown>;
         runner.query = (async (sql: string, ...rest: unknown[]) => {
           const result = await query(sql, ...rest);
-          if (!started && sql.startsWith('LOCK TABLE plugin_instances')) {
+          if (!started && /^LOCK TABLE (?:"[^"]+"\.)?"?plugin_instances"?\b/.test(sql)) {
             const run = start();
             started = run;
             let ended = false;

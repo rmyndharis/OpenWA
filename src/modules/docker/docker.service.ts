@@ -257,14 +257,18 @@ export class DockerService implements OnModuleInit {
 
     if (dockerHost) {
       if (dockerHost.startsWith('tcp://')) {
-        if (/\s/.test(dockerHost) || dockerHost.endsWith('/')) return null;
+        const authority = dockerHost.slice('tcp://'.length);
+        // Reject whitespace, paths, query/fragment delimiters, userinfo, and backslashes up front
+        // (WHATWG URL normalizes empty ?, #, and @ away), and parse as non-special tcp: so an
+        // explicit default port such as :80 is preserved rather than stripped to "".
+        if (!authority || /[\s/?#@\\]/.test(authority)) return null;
         try {
-          const parsed = new URL(`http://${dockerHost.slice('tcp://'.length)}`);
+          const parsed = new URL(dockerHost);
           if (
-            parsed.protocol !== 'http:' ||
+            parsed.protocol !== 'tcp:' ||
             parsed.username !== '' ||
             parsed.password !== '' ||
-            parsed.pathname !== '/' ||
+            parsed.pathname !== '' ||
             parsed.search !== '' ||
             parsed.hash !== '' ||
             parsed.hostname === '' ||

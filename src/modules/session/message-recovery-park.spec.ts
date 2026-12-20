@@ -289,5 +289,53 @@ describe('MessageRecoveryPark', () => {
         }),
       );
     });
+
+    it('preserves an off-chain READ ack merged while advanceKeptAcks awaits the DB for DELIVERED', async () => {
+      let releaseFirstAck!: () => void;
+      const firstAckGate = new Promise<void>(resolve => (releaseFirstAck = resolve));
+      let enteredFirstAck!: () => void;
+      const firstAckEntered = new Promise<void>(resolve => (enteredFirstAck = resolve));
+      const appliedStatuses: MessageStatus[] = [];
+
+      const { park } = makePark({
+        messageRepository: {} as Repository<Message>,
+        runtime: makeRuntime({
+          advanceKeptAcks: async (_sid, _mid, slot) => {
+            const statuses = [...slot.acks.values()];
+            appliedStatuses.push(...statuses);
+            if (appliedStatuses.length === 1) {
+              enteredFirstAck();
+              await firstAckGate;
+            }
+          },
+        }),
+      });
+
+      const judge = { kind: 'reaction' as const, chatId: '' };
+      await park.parkChange(
+        'sess-1',
+        'wa-ack-race',
+        { acks: { judge, acks: new Map([['', MessageStatus.DELIVERED]]) } },
+        new Error('db down'),
+      );
+
+      const firstPass = park.retryParkedChanges();
+      await firstAckEntered;
+
+      // Off-chain READ ack merges into the same parked record while advanceKeptAcks(DELIVERED) is in flight.
+      await park.parkChange(
+        'sess-1',
+        'wa-ack-race',
+        { acks: { judge, acks: new Map([['', MessageStatus.READ]]) } },
+        new Error('db down'),
+      );
+
+      releaseFirstAck();
+      await firstPass;
+
+      // The READ ack must survive the first pass and be applied on the next retry pass.
+      await park.retryParkedChanges();
+      expect(appliedStatuses).toEqual([MessageStatus.DELIVERED, MessageStatus.READ]);
+    });
   });
 });

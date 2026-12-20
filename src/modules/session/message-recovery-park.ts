@@ -967,12 +967,22 @@ export class MessageRecoveryPark {
       );
       const changes = Object.fromEntries(alike.map(([sender, r]) => [sender, r.value]));
       await this.runtime.storeReactions(sessionId, waMessageId, changes, first.judge, first.own);
-      for (const [sender] of alike) slots.reactions.delete(sender);
+      for (const [sender, r] of alike) {
+        if (slots.reactions.get(sender) === r) slots.reactions.delete(sender);
+      }
     }
     if (slots.reactions && !slots.reactions.size) delete slots.reactions;
     if (slots.acks) {
-      await this.runtime.advanceKeptAcks(sessionId, waMessageId, slots.acks);
-      delete slots.acks;
+      // Snapshot before awaiting the DB write: an off-chain parkChange() (for example from the ack
+      // reconcile timer or a receipt without a chat id) can merge a further status or another chat key
+      // into slot.acks while advanceKeptAcks is in flight. Delete only entries still matching the snapshot.
+      const slot = slots.acks;
+      const snapshot = new Map(slot.acks);
+      await this.runtime.advanceKeptAcks(sessionId, waMessageId, { ...slot, acks: snapshot });
+      for (const [chat, status] of snapshot) {
+        if (slot.acks.get(chat) === status) slot.acks.delete(chat);
+      }
+      if (slot.acks.size === 0 && slots.acks === slot) delete slots.acks;
     }
   }
 

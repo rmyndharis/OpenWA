@@ -385,6 +385,7 @@ describe('IngressProcessor', () => {
         pluginId: 'chatwoot',
         instanceId: 'acct1',
         deliveryId: 'd1',
+        sessionId: expect.objectContaining({ _type: 'raw' }) as unknown,
         redriven: false,
         claimedAt: expect.objectContaining({ _type: 'raw' }) as unknown,
       },

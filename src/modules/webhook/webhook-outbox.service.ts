@@ -457,6 +457,7 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
       // message reaches that copy by what the row says the engine reported. Few rows have one, so only looked for then.
       const moved = { ...settled, engineRef: Not(IsNull()) };
       const hasMoved = typeof this.outbox.exists === 'function' && (await this.outbox.exists({ where: moved }));
+      const failuresTable = this.qualifyTable('webhook_delivery_failures');
       const movedDeleted = hasMoved
         ? await pruneInBatches({
             repository: this.outbox,
@@ -464,7 +465,7 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
               ...moved,
               idempotencyKey: Raw(
                 key =>
-                  `NOT EXISTS (SELECT 1 FROM "webhook_delivery_failures" "kept" WHERE "kept"."idempotencyKey" = ${key} AND "kept"."payload" IS NOT NULL)`,
+                  `NOT EXISTS (SELECT 1 FROM ${failuresTable} "kept" WHERE "kept"."idempotencyKey" = ${key} AND "kept"."payload" IS NOT NULL)`,
               ),
             },
             payload: 'payload',
@@ -1204,6 +1205,30 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
     return row.state && OPEN_STATES.includes(row.state) && row.payload ? row.payload : undefined;
   }
 
+  private qualifyTable(name: string): string {
+    const opts = this.outbox.manager?.connection?.options as { type?: string; schema?: string } | undefined;
+    const pgSchema = opts?.type === 'postgres' ? opts.schema : undefined;
+    return pgSchema ? `"${pgSchema.replace(/"/g, '""')}"."${name}"` : `"${name}"`;
+  }
+
+  /** Whether an outbox row is still in an open (unsettled) state. */
+  async isOpen(id: string): Promise<boolean> {
+    if (typeof this.outbox.existsBy === 'function') {
+      return this.outbox.existsBy({ id, state: In(OPEN_STATES) });
+    }
+    const row = await this.outbox.findOne({ where: { id }, select: { state: true } });
+    return Boolean(row?.state && OPEN_STATES.includes(row.state));
+  }
+
+  /** Whether an outbox row has already settled as 'dispatched'. */
+  async isDispatched(id: string): Promise<boolean> {
+    if (typeof this.outbox.existsBy === 'function') {
+      return this.outbox.existsBy({ id, state: 'dispatched' });
+    }
+    const row = await this.outbox.findOne({ where: { id }, select: { state: true } });
+    return row?.state === 'dispatched';
+  }
+
   /**
    * Retire replay data after successful delivery, cancellation or durable failure handoff: the row under the key and
    * event, and the copy kept for the delivery of `event`.
@@ -1214,14 +1239,31 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
     state: Exclude<WebhookOutboxState, 'pending' | 'queued'>,
     event: string,
   ): Promise<void> {
+    await this.closeIfOpen(webhookId, idempotencyKey, state, event);
+  }
+
+  /**
+   * Like {@link close}, returning whether a row was updated. When transitioning to 'failed', only
+   * open rows are updated so a concurrent delivery that already marked the row 'dispatched' is
+   * never overwritten with 'failed'.
+   */
+  async closeIfOpen(
+    webhookId: string,
+    idempotencyKey: string,
+    state: Exclude<WebhookOutboxState, 'pending' | 'queued'>,
+    event: string,
+  ): Promise<boolean> {
     this.forgetUnwritten(webhookId, idempotencyKey, event);
     try {
-      await this.outbox.update(
-        { webhookId, idempotencyKey, event },
-        { state, payload: null, lastAttemptAt: new Date() },
-      );
+      const where =
+        state === 'failed'
+          ? { webhookId, idempotencyKey, event, state: In(OPEN_STATES) }
+          : { webhookId, idempotencyKey, event };
+      const result = await this.outbox.update(where, { state, payload: null, lastAttemptAt: new Date() });
+      return result?.affected !== 0;
     } catch (error) {
       this.logger.warn(`Could not close outbound delivery record: ${String(error)}`);
+      return false;
     }
   }
 
@@ -1289,17 +1331,16 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
       // Skip rows already attempted within the cooldown window so parallel replicas do not burn maxAttempts together.
       lastAttemptAt: Raw(alias => `(${alias} IS NULL OR ${alias} <= :cooldownCutoff)`, { cooldownCutoff }),
     };
+    const outboxTable = this.qualifyTable('webhook_outbox_events');
     const stale = afterId
       ? {
           ...pending,
           // Compare in SQL so PostgreSQL's sub-millisecond timestamps are never rounded through Date.
           createdAt: And(
             LessThan(olderThan),
-            Raw(
-              alias =>
-                `(${alias}, "id") > (SELECT "createdAt", "id" FROM "webhook_outbox_events" WHERE "id" = :afterId)`,
-              { afterId },
-            ),
+            Raw(alias => `(${alias}, "id") > (SELECT "createdAt", "id" FROM ${outboxTable} WHERE "id" = :afterId)`, {
+              afterId,
+            }),
           ),
         }
       : pending;

@@ -177,7 +177,8 @@ describe('Credential-aware HA session placement', () => {
     );
     const takeover = new SessionTakeoverService(service, ownership, config);
     cleanups.push(async () => {
-      await takeover.onModuleDestroy();
+      takeover.onModuleDestroy();
+      await takeover.beforeApplicationShutdown();
       ownership.stopHeartbeat();
       await lifecycle.shutdown();
     });

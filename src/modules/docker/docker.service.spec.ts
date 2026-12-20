@@ -149,7 +149,9 @@ describe('DockerService.buildDockerOptions', () => {
   it.each([
     ['tcp://[::1]:2375', '[::1]', 2375],
     ['tcp://[fd00::1]:2375', '[fd00::1]', 2375],
-  ])('accepts bracketed IPv6 DOCKER_HOST=%s', (raw, host, port) => {
+    ['tcp://docker-proxy:80', 'docker-proxy', 80],
+    ['tcp://[::1]:80', '[::1]', 80],
+  ])('accepts bracketed IPv6 and explicit port 80 DOCKER_HOST=%s', (raw, host, port) => {
     process.env.DOCKER_HOST = raw;
     expect(service.buildDockerOptions()).toEqual({ host, port, protocol: 'http' });
   });
@@ -158,8 +160,12 @@ describe('DockerService.buildDockerOptions', () => {
     'tcp://docker-proxy/evil:2375',
     'tcp://docker-proxy:2375/',
     'tcp://docker-proxy?a=b:2375',
+    'tcp://docker-proxy:2375?',
     'tcp://docker-proxy#frag:2375',
+    'tcp://docker-proxy:2375#',
     'tcp://user@docker-proxy:2375',
+    'tcp://@docker-proxy:2375',
+    'tcp://:@docker-proxy:2375',
     'tcp://user:pass@docker-proxy:2375',
     'tcp://docker proxy:2375',
   ])('rejects malformed or URL-control-injected DOCKER_HOST=%s', raw => {

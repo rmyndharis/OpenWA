@@ -1139,7 +1139,7 @@ export class BuiltInFtsProvider implements SearchProvider, OnModuleInit, OnAppli
   // openwa_unaccent folds accents, and each term has its `%`, `_` and `\` escaped after that fold so it
   // matches literally (postgresLikePattern). unaccent also transliterates letters remove_diacritics
   // leaves alone (Ł, ß, Ø, œ), so Postgres finds some matches SQLite does not (docs/26). The most
-  // recently stored first, as on SQLite: IDX_messages_createdAt lets the planner walk them backward and
+  // recently stored first, as on SQLite: IDX_messages_createdAt_direction_sessionId lets the planner walk them backward and
   // stop at the window when a term is common, while for a rare one it reads the few matches from the
   // GIN index and sorts them. The early stop needs PostgreSQL 13's incremental sort for the `id` tiebreak;
   // PostgreSQL 12 sorts every match.

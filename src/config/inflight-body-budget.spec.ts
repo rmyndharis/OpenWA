@@ -202,16 +202,19 @@ describe('createInflightBodyBudget middleware', () => {
     expect(budget.currentBytes()).toBe(0);
   });
 
-  it('rejects an uncompressed body with an unsafe non-integer Content-Length and no Transfer-Encoding with 413', () => {
-    const budget = createInflightBodyBudget(1000, { perClientShare: 1 });
-    const req = makeReq({ 'content-length': '12.5' });
-    const { state, headers, next } = run(budget, req);
+  it.each(['', '   ', 'abc', '-1', '12.5', '0x10', '1e2', '+5'])(
+    'rejects an uncompressed body with non-canonical Content-Length=%j and no Transfer-Encoding with 413',
+    raw => {
+      const budget = createInflightBodyBudget(1000, { perClientShare: 1 });
+      const req = makeReq({ 'content-length': raw });
+      const { state, headers, next } = run(budget, req);
 
-    expect(next).not.toHaveBeenCalled();
-    expect(state.code).toBe(413);
-    expect(headers['connection']).toBe('close');
-    expect(budget.currentBytes()).toBe(0);
-  });
+      expect(next).not.toHaveBeenCalled();
+      expect(state.code).toBe(413);
+      expect(headers['connection']).toBe('close');
+      expect(budget.currentBytes()).toBe(0);
+    },
+  );
 
   it('sends the configured Retry-After value', () => {
     const budget = createInflightBodyBudget(100, { retryAfterSeconds: 5, perClientShare: 1 });

@@ -82,7 +82,7 @@ describe('SessionTakeoverService', () => {
     it('adopts nothing once the module is being destroyed', async () => {
       const { svc, start } = build([lapsed({ name: 'a' }), lapsed({ name: 'b' })]);
 
-      await svc.onModuleDestroy();
+      svc.onModuleDestroy();
       await svc.sweep();
 
       expect(start).not.toHaveBeenCalled();
@@ -343,14 +343,14 @@ describe('SessionTakeoverService', () => {
     expect(graceMs).toBe(120_000);
   });
 
-  it('arms the timer when auto-start is on, and tears it down on destroy', async () => {
+  it('arms the timer when auto-start is on, and tears it down on destroy', () => {
     jest.useFakeTimers();
     const { svc } = build([]);
 
     svc.onApplicationBootstrap();
     expect(jest.getTimerCount()).toBe(1);
 
-    await svc.onModuleDestroy();
+    svc.onModuleDestroy();
     expect(jest.getTimerCount()).toBe(0);
   });
 
@@ -387,7 +387,8 @@ describe('SessionTakeoverService', () => {
     expect(ownershipCalls).toHaveBeenCalledTimes(1);
 
     resolveFirst();
-    await svc.onModuleDestroy();
+    svc.onModuleDestroy();
+    await svc.beforeApplicationShutdown();
   });
 
   /**
@@ -441,7 +442,7 @@ describe('SessionTakeoverService', () => {
       config,
     );
 
-    await svc.onModuleDestroy(); // flips the shutting-down signal
+    svc.onModuleDestroy(); // flips the shutting-down signal
     await svc.sweep();
 
     expect(ownershipCalls).not.toHaveBeenCalled();
@@ -581,7 +582,42 @@ describe('SessionTakeoverService', () => {
     expect(start).toHaveBeenCalledTimes(1);
   });
 
-  it('aborts the 2s stagger timer and awaits sweepPromise in async onModuleDestroy()', async () => {
+  it('aborts the 2s stagger timer in synchronous onModuleDestroy() without blocking on an in-flight start() and bounds drain in beforeApplicationShutdown()', async () => {
+    jest.useFakeTimers();
+    let releaseStart!: () => void;
+    const startGate = new Promise<void>(resolve => (releaseStart = resolve));
+    const start = jest
+      .fn()
+      .mockImplementationOnce(() => startGate)
+      .mockResolvedValue({});
+    const { svc } = build([lapsed({ name: 'a' }), lapsed({ name: 'b' })], { startImpl: start });
+
+    const sweep = svc.sweep();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(start).toHaveBeenCalledTimes(1);
+
+    // onModuleDestroy must return synchronously without waiting for start(), so SessionModule can tear down engines.
+    svc.onModuleDestroy();
+    expect(start).toHaveBeenCalledTimes(1);
+
+    // beforeApplicationShutdown bounds waiting on a stuck sweep to TAKEOVER_SHUTDOWN_WAIT_MS (1s).
+    let shutdownDone = false;
+    const shutdownPromise = svc.beforeApplicationShutdown().then(() => {
+      shutdownDone = true;
+    });
+    await jest.advanceTimersByTimeAsync(999);
+    expect(shutdownDone).toBe(false);
+    await jest.advanceTimersByTimeAsync(1);
+    await shutdownPromise;
+    expect(shutdownDone).toBe(true);
+
+    releaseStart();
+    await sweep;
+    expect(start).toHaveBeenCalledTimes(1);
+  });
+
+  it('aborts the 2s stagger timer and drains sweepPromise in beforeApplicationShutdown()', async () => {
     jest.useFakeTimers();
     const start = jest.fn().mockResolvedValue({});
     const { svc } = build([lapsed({ name: 'a' }), lapsed({ name: 'b' })], { startImpl: start });
@@ -591,13 +627,9 @@ describe('SessionTakeoverService', () => {
     await Promise.resolve();
     expect(start).toHaveBeenCalledTimes(1);
 
-    let destroyed = false;
-    const destroy = svc.onModuleDestroy().then(() => {
-      destroyed = true;
-    });
-    await destroy;
+    svc.onModuleDestroy();
+    await svc.beforeApplicationShutdown();
     await sweep;
-    expect(destroyed).toBe(true);
     expect(start).toHaveBeenCalledTimes(1);
   });
 
@@ -624,9 +656,10 @@ describe('SessionTakeoverService', () => {
     );
 
     const sweep = svc.sweep();
-    const destroy = svc.onModuleDestroy();
+    svc.onModuleDestroy();
+    const shutdown = svc.beforeApplicationShutdown();
     resolveLapsed([lapsed({ name: 'a' })]);
-    await Promise.all([sweep, destroy]);
+    await Promise.all([sweep, shutdown]);
 
     expect(markLapsedDisconnected).not.toHaveBeenCalled();
     expect(start).not.toHaveBeenCalled();

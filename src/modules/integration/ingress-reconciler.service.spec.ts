@@ -608,6 +608,7 @@ describe('IngressReconcilerService.sweep', () => {
         direction: 'inbound',
         pluginId: 'plug',
         instanceId: 'inst',
+        sessionId: 'sess-1',
         deliveryId: 'd-1',
         attempts: 0,
         lastError: 'not dispatched within the ingress dedup retention window',
@@ -1025,6 +1026,136 @@ describe('IngressReconcilerService.sweep', () => {
       await service.sweep(OPTS);
 
       expect(await stored(id)).toMatchObject({ dispatchState: 'dispatched', dispatchAttempts: 0, payload: null });
+    });
+
+    it('does not retire a fresh DLQ row when the worker fails after enqueue before or after the event CAS', async () => {
+      await insertEvent();
+      queue.getJobState.mockResolvedValue('unknown');
+      let freshDlqId = '';
+      queue.add.mockImplementation(async () => {
+        // Worker picks up the queued job and writes a fresh DLQ row while the event is still pending
+        // (before retireDeadLettered marks it failed).
+        const saved = await failures.save(
+          failures.create({
+            direction: 'inbound',
+            pluginId: 'plug',
+            instanceId: 'inst',
+            sessionId: 'sess-1',
+            deliveryId: 'd-1',
+            attempts: 3,
+            lastError: 'worker final failure',
+            payload: { route: 'chatwoot', ingress: { headers: {}, query: {}, body: '{}', rawBody: '{}' } },
+            redriven: false,
+          }),
+        );
+        freshDlqId = saved.id;
+      });
+
+      await service.sweep(OPTS);
+
+      expect((await failures.findOneByOrFail({ id: freshDlqId })).redriven).toBe(false);
+    });
+
+    it('does not retire a fresh worker DLQ written right after existingJobState reported a live job', async () => {
+      await insertEvent();
+      let freshDlqId = '';
+      queue.getJobState.mockImplementation(async () => {
+        const saved = await failures.save(
+          failures.create({
+            direction: 'inbound',
+            pluginId: 'plug',
+            instanceId: 'inst',
+            sessionId: 'sess-1',
+            deliveryId: 'd-1',
+            attempts: 3,
+            lastError: 'worker failed right after lookup',
+            payload: { route: 'chatwoot', ingress: { headers: {}, query: {}, body: '{}', rawBody: '{}' } },
+            redriven: false,
+          }),
+        );
+        freshDlqId = saved.id;
+        return 'active';
+      });
+
+      await service.sweep(OPTS);
+
+      expect((await failures.findOneByOrFail({ id: freshDlqId })).redriven).toBe(false);
+    });
+
+    it('keeps a new session DLQ open when an older session holds a lower-UUID claimed row', async () => {
+      await insertEvent({ sessionId: 'sess-new', dispatchAttempts: 4 });
+      await failures.insert({
+        id: '00000000-0000-4000-8000-000000000001',
+        direction: 'inbound',
+        pluginId: 'plug',
+        instanceId: 'inst',
+        sessionId: 'sess-old',
+        deliveryId: 'd-1',
+        attempts: 1,
+        lastError: 'old session failure',
+        payload: null,
+        redriven: false,
+        claimedAt: new Date(),
+      });
+      queue.getJobState.mockResolvedValue('failed');
+
+      await service.sweep(OPTS);
+
+      const newRows = await failures.find({ where: { deliveryId: 'd-1', sessionId: 'sess-new', redriven: false } });
+      expect(newRows).toHaveLength(1);
+    });
+
+    it('archives a prior concrete-session DLQ when rebound to wildcard and vice versa', async () => {
+      const concrete = await failures.save(
+        failures.create({
+          direction: 'inbound',
+          pluginId: 'plug',
+          instanceId: 'inst',
+          sessionId: 'sess-old',
+          deliveryId: 'd-rebind',
+          attempts: 1,
+          lastError: 'old concrete failure',
+          payload: { route: 'chatwoot', ingress: { rawBody: '{"old":1}' } },
+          redriven: false,
+        }),
+      );
+      await insertEvent({ providerDeliveryId: 'd-rebind', sessionId: null, dispatchAttempts: 4 });
+      queue.getJobState.mockResolvedValue('failed');
+
+      await service.sweep(OPTS);
+
+      expect((await failures.findOneByOrFail({ id: concrete.id })).redriven).toBe(true);
+      const openWildcard = await failures.find({ where: { deliveryId: 'd-rebind', redriven: false } });
+      expect(openWildcard).toHaveLength(1);
+      expect(openWildcard[0].sessionId).toBeNull();
+    });
+
+    it('settles payload and retires open DLQ on inline dispatch even if RedriveService concurrently held the event', async () => {
+      const id = await insertEvent();
+      const dlq = await failures.save(
+        failures.create({
+          direction: 'inbound',
+          pluginId: 'plug',
+          instanceId: 'inst',
+          sessionId: 'sess-1',
+          deliveryId: 'd-1',
+          attempts: 1,
+          lastError: 'prior inline failure',
+          payload: null,
+          redriven: false,
+        }),
+      );
+      queue.getJobState.mockResolvedValue('unknown');
+      queue.add.mockRejectedValue(new Error('redis down'));
+      dispatchInline.mockImplementation(async () => {
+        // RedriveService.holdEvent moves the event to dispatched while payload is still non-null.
+        await events.update({ id }, { dispatchState: 'dispatched' });
+      });
+
+      await service.sweep(OPTS);
+
+      expect(await stored(id)).toMatchObject({ dispatchState: 'dispatched', payload: null });
+      expect((await failures.findOneByOrFail({ id: dlq.id })).redriven).toBe(true);
     });
 
     it('does not retire a fresh DLQ row when the worker already settled the event as failed before the CAS update', async () => {

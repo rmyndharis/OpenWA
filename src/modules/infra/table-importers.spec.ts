@@ -352,6 +352,25 @@ describe('deduplicateArchivedWebhookFailures', () => {
     const kept = deduplicateArchivedWebhookFailures([olderWithoutPayload, newerWithPayload] as never);
     expect(kept.map(r => r.id)).toEqual(['wf-2']);
   });
+
+  it('retains malformed webhook failure rows (non-integer/string/Infinity attempts, invalid createdAt, non-string fields) for rollback validation', () => {
+    const valid = row({ id: 'wf-valid', attempts: 3, createdAt: '2026-01-01T00:01:00.000Z' });
+    const badDate = row({ id: 'wf-bad-date', attempts: 1, createdAt: 'not-a-date' });
+    const floatAttempts = row({ id: 'wf-float', attempts: 1.5 });
+    const infAttempts = row({ id: 'wf-inf', attempts: Infinity });
+    const strAttempts = row({ id: 'wf-str', attempts: '2' });
+    const badErrorObj = row({ id: 'wf-obj', lastError: { bad: true } });
+
+    const kept = deduplicateArchivedWebhookFailures([
+      valid,
+      badDate,
+      floatAttempts,
+      infAttempts,
+      strAttempts,
+      badErrorObj,
+    ] as never);
+    expect(kept.map(r => r.id)).toEqual(['wf-valid', 'wf-bad-date', 'wf-float', 'wf-inf', 'wf-str', 'wf-obj']);
+  });
 });
 
 describe('deduplicateArchivedIntegrationFailures', () => {
