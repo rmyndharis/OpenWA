@@ -619,7 +619,7 @@ describe('import-data and the writes of the sessions it removes', () => {
       expect(h.runtimeSessionService.stopOrphanEngines).not.toHaveBeenCalled();
     });
 
-    it('leaves a session created and started after the retired snapshot alone so its claim stays owned', async () => {
+    it('stops and forgets a session created and started after the retired snapshot when the restore deletes its row', async () => {
       engines.delete('s1');
       const h = setupHarness();
       onRunner(runner => {
@@ -645,6 +645,39 @@ describe('import-data and the writes of the sessions it removes', () => {
       const res = await h.runImport({});
 
       expect(res.imported).toBe(true);
+      expect(await ds.getRepository(Session).findOneBy({ id: 's3' })).toBeNull();
+      expect(engines.has('s3')).toBe(false);
+      expect(res.orphanedEngines).toEqual(['s3']);
+      expect(res.stoppedOrphanEngines).toEqual(['s3']);
+      expect(h.calls).toEqual(['stop:s3', 'forget:s1:engineRegistered=false', 'forget:s3:engineRegistered=false']);
+    });
+
+    it('leaves a session created and started after commit alone so its claim stays owned', async () => {
+      engines.delete('s1');
+      const h = setupHarness();
+      onRunner(runner => {
+        let injected = false;
+        const commit = runner.commitTransaction.bind(runner);
+        runner.commitTransaction = async () => {
+          await commit();
+          if (!injected) {
+            injected = true;
+            await ds
+              .getRepository(Session)
+              .save(
+                ds
+                  .getRepository(Session)
+                  .create({ id: 's3', name: 'session-s3', status: SessionStatus.READY, config: {} }),
+              );
+            engines.set('s3', engine as unknown as IWhatsAppEngine);
+          }
+        };
+      });
+
+      const res = await h.runImport({});
+
+      expect(res.imported).toBe(true);
+      expect(await ds.getRepository(Session).findOneBy({ id: 's3' })).not.toBeNull();
       expect(engines.has('s3')).toBe(true);
       expect(h.runtimeSessionService.stopOrphanEngines).not.toHaveBeenCalled();
       expect(h.runtimeSessionService.forgetSession).toHaveBeenCalledWith('s1');
