@@ -4,7 +4,7 @@ import { IntegrationDeliveryFailure } from './entities/integration-delivery-fail
 import { PluginInstance } from './entities/plugin-instance.entity';
 import { IngressReconcilerService, IngressReconcilerOptions } from './ingress-reconciler.service';
 import { AddOpenIntegrationDeliveryFailureUniqueIndex1793000000000 } from '../../database/migrations/1793000000000-AddOpenIntegrationDeliveryFailureUniqueIndex';
-import { IngressEnqueueService, sanitizeIngressJobId } from './ingress-enqueue.service';
+import { IngressEnqueueService, sanitizeIngressJobId, saveOrRefreshOpenDeadLetter } from './ingress-enqueue.service';
 import { PluginInstanceService } from './plugin-instance.service';
 import { PluginLoaderService } from '../../core/plugins/plugin-loader.service';
 import { RedriveService } from './redrive.service';
@@ -1174,6 +1174,43 @@ describe('IngressReconcilerService.sweep', () => {
 
       expect(await stored(id)).toMatchObject({ dispatchState: 'failed', dispatchAttempts: 0, payload: null });
       expect((await failures.findOneByOrFail({ id: freshDlqId })).redriven).toBe(false);
+    });
+
+    it('advances attempts on saveOrRefreshOpenDeadLetter so a refreshed DLQ with identical lastError is never retired by a stale snapshot', async () => {
+      await insertEvent();
+      const prior = await failures.save(
+        failures.create({
+          direction: 'inbound',
+          pluginId: 'plug',
+          instanceId: 'inst',
+          sessionId: 'sess-1',
+          deliveryId: 'd-1',
+          attempts: 3,
+          lastError: 'same failure text',
+          payload: null,
+          redriven: false,
+        }),
+      );
+      queue.getJobState.mockImplementation(async () => {
+        // Worker refreshes the same open DLQ row with identical (attempts=3, lastError) after snapshot was taken.
+        await saveOrRefreshOpenDeadLetter(failures, {
+          direction: 'inbound',
+          pluginId: 'plug',
+          instanceId: 'inst',
+          sessionId: 'sess-1',
+          deliveryId: 'd-1',
+          attempts: 3,
+          lastError: 'same failure text',
+          payload: { route: 'chatwoot', ingress: { headers: {}, query: {}, body: '{}', rawBody: '{}' } },
+        });
+        return 'active';
+      });
+
+      await service.sweep(OPTS);
+
+      const refreshed = await failures.findOneByOrFail({ id: prior.id });
+      expect(refreshed.attempts).toBe(4);
+      expect(refreshed.redriven).toBe(false);
     });
 
     it('spends one attempt of the budget per replay of a job that keeps vanishing, then dead-letters it', async () => {

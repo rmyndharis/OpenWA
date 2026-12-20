@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { markEngineSendFailure } from '../../common/errors/engine-send-failure';
 import { markNothingSent, provesNothingSent } from '../../common/errors/engine-not-sent.error';
 import { EngineNotSupportedError } from '../../common/errors/engine-not-supported.error';
+import { EngineThrottledError } from '../../common/errors/engine-throttled.error';
 import { handOverSend, isHandOverRefusal } from './idempotency/run-idempotent-send';
 import { mergeSentMetadata, updateMessageMetadata } from './message-metadata';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -539,19 +540,19 @@ export class MessageSendService {
       await this.saveFailedMessage(message).catch(() => undefined);
       throw error;
     }
+    const out = clientFacingSsrfError(error);
+    const knownNothingSent =
+      provesNothingSent(out) || out instanceof EngineNotSupportedError || out instanceof EngineThrottledError;
     try {
       await this.reportSendFailure(sessionId, type, error, input, message.chatId, message);
-      const out = clientFacingSsrfError(error);
-      // HTTP status alone cannot prove whether an engine accepted the message before failing.
-      throw provesNothingSent(out) || out instanceof EngineNotSupportedError ? out : markEngineSendFailure(out);
     } catch (failure) {
       // Preserve a proven-nothing-sent engine failure even if bookkeeping threw; otherwise keep
       // the failure marked as an unknown send outcome so an idempotent retry cannot duplicate.
-      if (provesNothingSent(error) || error instanceof EngineNotSupportedError) {
-        throw clientFacingSsrfError(error);
-      }
+      if (knownNothingSent) throw out;
       throw markEngineSendFailure(failure);
     }
+    // HTTP status alone cannot prove whether an engine accepted the message before failing.
+    throw knownNothingSent ? out : markEngineSendFailure(out);
   }
 
   /** What every failed engine send records: the breaker and its log line, the FAILED row if one exists, the hook. */
@@ -806,17 +807,17 @@ export class MessageSendService {
     if (isHandOverRefusal(error)) throw error;
     if (albumId === undefined) {
       // No photo was started, so the engine's own answer stands, as for a single send.
+      const out = clientFacingSsrfError(error);
+      const knownNothingSent =
+        provesNothingSent(out) || out instanceof EngineNotSupportedError || out instanceof EngineThrottledError;
       try {
         const input = { chatId, items: photos.map(photo => photo.input) };
         await this.reportSendFailure(sessionId, 'album', error, input, chatId);
-        const out = clientFacingSsrfError(error);
-        throw provesNothingSent(out) || out instanceof EngineNotSupportedError ? out : markEngineSendFailure(out);
       } catch (failure) {
-        if (provesNothingSent(error) || error instanceof EngineNotSupportedError) {
-          throw clientFacingSsrfError(error);
-        }
+        if (knownNothingSent) throw out;
         throw markEngineSendFailure(failure);
       }
+      throw knownNothingSent ? out : markEngineSendFailure(out);
     }
     this.logger.warn('An album failed after its header went out', {
       sessionId,

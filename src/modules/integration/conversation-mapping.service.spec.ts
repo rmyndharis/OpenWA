@@ -688,5 +688,63 @@ describe('ConversationMappingService', () => {
         handoverState: 'human',
       });
     });
+
+    it('preserves mappings for sessionScoped:false plugins and plugins with omitted activeSessions', async () => {
+      await ds.query('CREATE TABLE IF NOT EXISTS sessions (id VARCHAR PRIMARY KEY)');
+      await ds.query(
+        'CREATE TABLE IF NOT EXISTS plugin_instances (id VARCHAR PRIMARY KEY, "pluginId" VARCHAR NOT NULL, "instanceId" VARCHAR NOT NULL, "sessionScope" VARCHAR)',
+      );
+      await ds.query(`INSERT INTO sessions (id) VALUES ('sess-live')`);
+
+      const loader = {
+        getAllPlugins: () => [
+          { manifest: { id: 'global-ingress', sessionScoped: false, ingress: [{ route: 'gl' }] }, activeSessions: [] },
+          { manifest: { id: 'default-star-ingress', ingress: [{ route: 'ds' }] } },
+        ],
+        getPlugin: (id: string) =>
+          id === 'global-ingress'
+            ? {
+                manifest: { id: 'global-ingress', sessionScoped: false, ingress: [{ route: 'gl' }] },
+                activeSessions: [],
+              }
+            : id === 'default-star-ingress'
+              ? { manifest: { id: 'default-star-ingress', ingress: [{ route: 'ds' }] } }
+              : undefined,
+        restorePendingIds: () => [],
+      };
+      const loaderAware = new ConversationMappingService(
+        ds.getRepository(ConversationMapping),
+        undefined,
+        loader as never,
+      );
+
+      await loaderAware.upsert(
+        { sessionId: 'sess-live', chatId: '1@c.us', pluginId: 'global-ingress', instanceId: 'sess-live' },
+        'conv-global',
+      );
+      await loaderAware.upsert(
+        { sessionId: 'sess-live', chatId: '2@c.us', pluginId: 'default-star-ingress', instanceId: 'sess-live' },
+        'conv-star',
+      );
+
+      const removed = await loaderAware.cleanupDeletedTargets();
+      expect(removed).toBe(0);
+      expect(
+        await loaderAware.get({
+          sessionId: 'sess-live',
+          chatId: '1@c.us',
+          pluginId: 'global-ingress',
+          instanceId: 'sess-live',
+        }),
+      ).not.toBeNull();
+      expect(
+        await loaderAware.get({
+          sessionId: 'sess-live',
+          chatId: '2@c.us',
+          pluginId: 'default-star-ingress',
+          instanceId: 'sess-live',
+        }),
+      ).not.toBeNull();
+    });
   });
 });

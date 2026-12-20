@@ -644,7 +644,7 @@ describe('WebhookProcessor', () => {
       await processor.onWorkerFailed(makeStalledJob(), new Error('job stalled more than allowable limit'));
 
       expect(outbox.close).toHaveBeenCalledTimes(1);
-      expect(outbox.close).toHaveBeenCalledWith('wh-1', 'k', 'dispatched', 'message.received');
+      expect(outbox.close).toHaveBeenCalledWith('wh-1', 'k', 'failed', 'message.received');
     });
 
     it('keeps the outbox row when the stall row cannot be written', async () => {
@@ -1463,7 +1463,7 @@ describe('WebhookProcessor', () => {
 
       expect(mockFetch).not.toHaveBeenCalled();
       expect(failureRepo.insert).toHaveBeenCalledWith(expect.objectContaining({ attempts: 0 }));
-      expect(outbox.close).toHaveBeenCalledWith('wh-1', 'k', 'dispatched', 'message.received');
+      expect(outbox.close).toHaveBeenCalledWith('wh-1', 'k', 'failed', 'message.received');
     });
 
     it('delays the job when the rebuilt body is refused and the refusal cannot be recorded', async () => {

@@ -2062,8 +2062,16 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
               }
               const outcome = await this.deliverOne(target, deliveryId, idempotencyKey, { ...occurrence, yieldSlot });
               // Retire only after queue ownership, success, cancellation or a durable terminal row.
-              if (outcome !== 'unrecorded' && outcome !== 'enqueued')
-                await this.outbox.close(webhook.id, idempotencyKey, 'dispatched', event);
+              // Keep 'failed' distinct from 'dispatched' so reconciler races never mistake a durable
+              // failure row for a delivered event and clear webhook_delivery_failures.
+              if (outcome !== 'unrecorded' && outcome !== 'enqueued') {
+                await this.outbox.close(
+                  webhook.id,
+                  idempotencyKey,
+                  outcome === 'failed' ? 'failed' : 'dispatched',
+                  event,
+                );
+              }
               if (outcome === 'unrecorded') ctx.onUnrecorded?.();
             } finally {
               this.inFlightDeliveries.delete(deliveryId);

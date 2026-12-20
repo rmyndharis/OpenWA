@@ -284,8 +284,15 @@ export class WebhookProcessor extends WorkerHost {
         });
         if (rebuilt === 'unrecorded') return await this.delayWithoutAttempt(job, token);
         if (!rebuilt || rebuilt === 'cancelled') {
-          // Cancelled by a plugin, or refused and recorded as undelivered: nothing more to send, as on dispatch.
-          await this.outbox.close(webhookId, payload.idempotencyKey, 'dispatched', payload.event);
+          // Cancelled by a plugin writes no failure row ('dispatched'); preflight refusal already
+          // recorded an undelivered failure row and must settle as 'failed' so reconciler races do
+          // not mistake it for a delivered event and clear the failure row.
+          await this.outbox.close(
+            webhookId,
+            payload.idempotencyKey,
+            rebuilt === 'cancelled' ? 'dispatched' : 'failed',
+            payload.event,
+          );
           return { statusCode: 0, success: false, error: 'not dispatched', responseTime: 0 };
         }
         ctx.payload = rebuilt.finalPayload;
@@ -469,7 +476,7 @@ export class WebhookProcessor extends WorkerHost {
         ...this.failurePayload(await this.replayCopy(job)),
       });
       if (recorded !== false) incrementWebhookDeliveryFailures();
-      if (recorded !== null) await this.outbox.close(webhookId, payload.idempotencyKey, 'dispatched', payload.event);
+      if (recorded !== null) await this.outbox.close(webhookId, payload.idempotencyKey, 'failed', payload.event);
     }
   }
 
@@ -523,7 +530,7 @@ export class WebhookProcessor extends WorkerHost {
       },
       { sessionId, source: 'WebhookProcessor' },
     );
-    await this.outbox.close(webhookId, payload.idempotencyKey, 'dispatched', payload.event);
+    await this.outbox.close(webhookId, payload.idempotencyKey, 'failed', payload.event);
     return { statusCode: 0, success: false, error: LOST_COPY_ERROR, responseTime: 0 };
   }
 
@@ -778,6 +785,6 @@ export class WebhookProcessor extends WorkerHost {
       ...this.failurePayload(await this.replayCopy(job)),
     });
     if (recorded !== false) incrementWebhookDeliveryFailures();
-    if (recorded !== null) await this.outbox.close(webhookId, payload.idempotencyKey, 'dispatched', payload.event);
+    if (recorded !== null) await this.outbox.close(webhookId, payload.idempotencyKey, 'failed', payload.event);
   }
 }

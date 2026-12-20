@@ -275,8 +275,8 @@ export class ConversationMappingService implements PluginConversationMappingPort
           const staleIds = candidates
             .filter(row => {
               const plugin = this.pluginLoader?.getPlugin(row.pluginId);
-              if (!plugin) return false;
-              const active = plugin.activeSessions ?? [];
+              if (!plugin || plugin.manifest.sessionScoped === false) return false;
+              const active = plugin.activeSessions ?? ['*'];
               return !active.some(scope => isAllSessionsScope(scope) || scope === row.sessionId);
             })
             .map(row => row.id);

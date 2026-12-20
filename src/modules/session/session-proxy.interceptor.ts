@@ -345,6 +345,7 @@ function sanitizeNodeUrlForLog(rawUrl: string): string {
 export class SessionProxyInterceptor implements NestInterceptor {
   private readonly logger = createLogger('SessionProxyInterceptor');
   private readonly proofCache = new Map<string, number>();
+  private readonly proofEpoch = new Map<string, number>();
   private readonly proofInFlight = new Map<string, Promise<'verified' | 'fallback' | 'unverified'>>();
 
   constructor(
@@ -898,8 +899,20 @@ export class SessionProxyInterceptor implements NestInterceptor {
     this.proofCache.set(key, Date.now() + NODE_PROOF_CACHE_TTL_MS);
   }
 
+  private bumpProofEpoch(key: string): void {
+    this.proofCache.delete(key);
+    const next = (this.proofEpoch.get(key) ?? 0) + 1;
+    this.proofEpoch.delete(key);
+    while (this.proofEpoch.size >= NODE_PROOF_CACHE_MAX_ENTRIES) {
+      const oldest = this.proofEpoch.keys().next().value;
+      if (oldest === undefined) break;
+      this.proofEpoch.delete(oldest);
+    }
+    this.proofEpoch.set(key, next);
+  }
+
   private invalidateNodeProof(ownerNodeId: string, ownerNodeUrl: string, proxySecret: string): void {
-    this.proofCache.delete(this.proofCacheKey(ownerNodeId, ownerNodeUrl, proxySecret));
+    this.bumpProofEpoch(this.proofCacheKey(ownerNodeId, ownerNodeUrl, proxySecret));
   }
 
   private async provePairedNode(
@@ -939,6 +952,7 @@ export class SessionProxyInterceptor implements NestInterceptor {
       return outcome;
     }
 
+    const startEpoch = this.proofEpoch.get(cacheKey) ?? 0;
     const probePromise = (async (): Promise<'verified' | 'fallback' | 'unverified'> => {
       const configuredTimeout = this.configService?.get<number>('session.proxyTimeoutMs', 60_000) ?? 60_000;
       const timeoutMs = Math.min(configuredTimeout, NODE_PROOF_TIMEOUT_MS, MAX_TIMER_MS);
@@ -967,7 +981,7 @@ export class SessionProxyInterceptor implements NestInterceptor {
             proof,
           });
         if (!valid) {
-          this.proofCache.delete(cacheKey);
+          this.bumpProofEpoch(cacheKey);
           this.logger.warn(
             `Paired node '${ownerNodeId}' answered the membership probe without a valid proof; nothing was forwarded`,
             {
@@ -980,10 +994,12 @@ export class SessionProxyInterceptor implements NestInterceptor {
           );
           return 'unverified';
         }
-        this.cacheNodeProof(cacheKey);
+        if ((this.proofEpoch.get(cacheKey) ?? 0) === startEpoch) {
+          this.cacheNodeProof(cacheKey);
+        }
         return 'verified';
       } catch (error) {
-        this.proofCache.delete(cacheKey);
+        this.bumpProofEpoch(cacheKey);
         const failure = (error ?? {}) as { name?: unknown; code?: unknown; cause?: { code?: unknown } };
         const code =
           typeof failure.cause?.code === 'string'

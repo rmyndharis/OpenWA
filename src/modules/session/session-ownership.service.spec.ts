@@ -1758,5 +1758,33 @@ describe('SessionOwnershipService', () => {
       (owner as unknown as { now: () => number }).now = () => performance.now() + 15_001;
       expect(owner.mayHoldUnderPreviousId('other-session')).toBe(false);
     });
+
+    it('rolls back releaseCaptured DB update and retains ownership when inUse flips true mid-UPDATE', async () => {
+      const session = await seed();
+      const owner = service('node-a');
+      await expect(owner.claim(session.id)).resolves.toBe(true);
+
+      let active = false;
+      const origTx = dataSource.transaction.bind(dataSource);
+      jest.spyOn(dataSource, 'transaction').mockImplementation(async (...args: unknown[]) => {
+        const fn = (typeof args[0] === 'function' ? args[0] : args[1]) as (manager: unknown) => Promise<unknown>;
+        return origTx(async manager => {
+          const origUpdate = manager.update.bind(manager);
+          jest.spyOn(manager, 'update').mockImplementation(async (...updateArgs) => {
+            const res = await origUpdate(...updateArgs);
+            // Session becomes active after the UPDATE executes, before the transaction commits.
+            active = true;
+            return res;
+          });
+          return fn(manager);
+        });
+      });
+
+      await owner.release(session.id, () => active);
+
+      const row = await sessions.findOneByOrFail({ id: session.id });
+      expect(row.nodeId).toBe('node-a');
+      expect(owner.owns(session.id)).toBe(true);
+    });
   });
 });

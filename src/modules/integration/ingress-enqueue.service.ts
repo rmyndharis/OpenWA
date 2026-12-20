@@ -162,7 +162,9 @@ export async function saveOrRefreshOpenDeadLetter(
       {
         payload: (row.payload ?? existing.payload) as never,
         lastError: row.lastError ?? existing.lastError,
-        attempts: Math.max(existing.attempts ?? 0, row.attempts ?? 0),
+        // Strictly advance attempts on refresh so optimistic retirement snapshots
+        // (retireSnapshottedDeadLetters) cannot match and retire a freshly updated DLQ row.
+        attempts: Math.max((existing.attempts ?? 0) + 1, row.attempts ?? 1),
       },
     );
     // If affected === 0, the row was concurrently claimed or retired before our update landed;
