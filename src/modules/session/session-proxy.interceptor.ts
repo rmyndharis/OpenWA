@@ -496,7 +496,13 @@ export class SessionProxyInterceptor implements NestInterceptor {
     const response = context.switchToHttp().getResponse<Response>();
     let result: { outcome: 'relayed'; status?: number } | { outcome: 'fallback' };
     if (proxySecret) {
-      const probeOutcome = await this.provePairedNode(sessionId, targetNodeId, targetNodeUrl, proxySecret);
+      const probeOutcome = await this.provePairedNode(sessionId, targetNodeId, targetNodeUrl, proxySecret, {
+        // Paired-node forwards (POST /start, DELETE on stopped sessions) are low-frequency
+        // lifecycle operations and always verify peer membership fresh so a peer restarted with
+        // a different secret or wrong NODE_URL is rejected immediately instead of reusing a
+        // cached live-owner proof.
+        useCache: !fallbackIfNotDispatched,
+      });
       if (probeOutcome === 'fallback') {
         if (!fallbackIfNotDispatched) {
           throw new ServiceUnavailableException(
@@ -901,7 +907,9 @@ export class SessionProxyInterceptor implements NestInterceptor {
     ownerNodeId: string,
     ownerNodeUrl: string,
     proxySecret: string,
+    options: { useCache?: boolean } = {},
   ): Promise<'verified' | 'fallback'> {
+    const useCache = options.useCache !== false;
     const normalizedUrl = normalizeNodeUrl(ownerNodeUrl);
     const probeTarget = forwardTarget('/api/health/live', normalizedUrl);
     if (!probeTarget) {
@@ -914,18 +922,19 @@ export class SessionProxyInterceptor implements NestInterceptor {
     }
 
     const cacheKey = this.proofCacheKey(ownerNodeId, normalizedUrl, proxySecret);
-    if (this.hasCachedNodeProof(cacheKey)) {
+    if (useCache && this.hasCachedNodeProof(cacheKey)) {
       return 'verified';
     }
 
-    const existingProbe = this.proofInFlight.get(cacheKey);
+    const unverifiedMessage =
+      `Session ${sessionId} could not verify node '${ownerNodeId}'; nothing was done; ` +
+      'check that NODE_URL matches the peer node and every node runs this release with the same SESSION_PROXY_SECRET';
+
+    const existingProbe = useCache ? this.proofInFlight.get(cacheKey) : undefined;
     if (existingProbe) {
       const outcome = await existingProbe;
       if (outcome === 'unverified') {
-        throw new ServiceUnavailableException(
-          `Session ${sessionId} could not verify node '${ownerNodeId}'; nothing was done; ` +
-            'check that NODE_URL is reachable by peer nodes and every node runs this release with the same SESSION_PROXY_SECRET',
-        );
+        throw new ServiceUnavailableException(unverifiedMessage);
       }
       return outcome;
     }
@@ -1009,19 +1018,19 @@ export class SessionProxyInterceptor implements NestInterceptor {
       }
     })();
 
-    this.proofInFlight.set(cacheKey, probePromise);
+    if (useCache) {
+      this.proofInFlight.set(cacheKey, probePromise);
+    }
     let outcome: 'verified' | 'fallback' | 'unverified';
     try {
       outcome = await probePromise;
     } finally {
-      if (this.proofInFlight.get(cacheKey) === probePromise) {
+      if (useCache && this.proofInFlight.get(cacheKey) === probePromise) {
         this.proofInFlight.delete(cacheKey);
       }
     }
     if (outcome === 'unverified') {
-      throw new ServiceUnavailableException(
-        `Session ${sessionId} could not verify node '${ownerNodeId}'; nothing was done; retry once every node runs this release with the same SESSION_PROXY_SECRET`,
-      );
+      throw new ServiceUnavailableException(unverifiedMessage);
     }
     return outcome;
   }

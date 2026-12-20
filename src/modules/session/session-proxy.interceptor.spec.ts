@@ -1947,6 +1947,104 @@ describe('SessionProxyInterceptor URL defense-in-depth and paired-node 409 wordi
       await new Promise<void>(resolve => peer.close(() => resolve()));
     }
   });
+
+  it('always runs a fresh membership probe on paired-node start/delete even within the live-owner proof cache TTL', async () => {
+    const SECRET = 'shared-cluster-secret-for-paired-fresh';
+    let peerSecret = SECRET;
+    let probeCalls = 0;
+    let forwardedCalls = 0;
+    let peerUrl = '';
+    const peer = http.createServer((req, res) => {
+      if (req.url === '/api/health/live') {
+        probeCalls += 1;
+        const challenge = extractNodeProofChallenge(req.headers) ?? '';
+        const proof = signNodeProof({ secret: peerSecret, challenge, nodeUrl: normalizeNodeUrl(peerUrl) });
+        res.writeHead(200, { 'content-type': 'application/json', [NODE_PROOF_HEADER]: proof });
+        res.end(JSON.stringify({ status: 'ok' }));
+        return;
+      }
+      forwardedCalls += 1;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    await new Promise<void>(resolve => peer.listen(0, '127.0.0.1', resolve));
+    const { port } = peer.address() as AddressInfo;
+    peerUrl = `http://127.0.0.1:${port}`;
+
+    try {
+      const sid = '3f8d1c2a-4b6e-4f0d-9a7c-2e5b8d1f6a3c';
+      const interceptor = new SessionProxyInterceptor(
+        { getAllAndOverride: jest.fn().mockReturnValue(true) } as never,
+        {} as never,
+        {
+          nodeId: 'pod-a',
+          nodeUrl: 'http://pod-a:2785',
+          findLiveOwner: jest.fn().mockResolvedValue(null),
+          findPairedNode: jest.fn().mockResolvedValue({
+            id: sid,
+            pairedNodeId: 'node-b',
+            pairedNodeUrl: peerUrl,
+            pairedCredential: null,
+            pairedCredentialAt: null,
+            connectedAt: new Date(),
+          }),
+        } as never,
+        {
+          get: jest.fn((k: string, d?: unknown) => {
+            if (k === 'session.proxySecret') return SECRET;
+            if (k === 'session.proxyTimeoutMs') return 5000;
+            return d;
+          }),
+        } as never,
+      );
+
+      const makePairedCtx = (method: 'POST' | 'DELETE', url: string) => {
+        const res = {
+          status: jest.fn().mockReturnThis(),
+          setHeader: jest.fn().mockReturnThis(),
+          json: jest.fn().mockReturnThis(),
+          send: jest.fn().mockReturnThis(),
+          end: jest.fn().mockReturnThis(),
+          headersSent: false,
+        };
+        const req = {
+          method,
+          originalUrl: url,
+          url,
+          params: { sessionId: sid },
+          headers: { 'x-api-key': 'owa_test_key' },
+          socket: { remoteAddress: '127.0.0.1' },
+        };
+        const ctx = {
+          getType: () => 'http',
+          getHandler: () => ({}),
+          getClass: () => ({}),
+          switchToHttp: () => ({ getRequest: () => req, getResponse: () => res }),
+        } as unknown as ExecutionContext;
+        return { ctx, next: { handle: jest.fn(() => of({ local: true })) } as CallHandler };
+      };
+
+      // First paired-node POST /start verifies peer and populates proofCache.
+      const first = makePairedCtx('POST', `/api/sessions/${sid}/start`);
+      await interceptor.intercept(first.ctx, first.next);
+      expect(probeCalls).toBe(1);
+      expect(forwardedCalls).toBe(1);
+
+      // Peer restarts on the same URL with a mismatched secret well within the 20s TTL.
+      peerSecret = 'different-peer-secret-after-restart!';
+      const startCtx = makePairedCtx('POST', `/api/sessions/${sid}/start`);
+      await expect(interceptor.intercept(startCtx.ctx, startCtx.next)).rejects.toThrow(
+        /could not verify node 'node-b'/,
+      );
+      const delCtx = makePairedCtx('DELETE', `/api/sessions/${sid}`);
+      await expect(interceptor.intercept(delCtx.ctx, delCtx.next)).rejects.toThrow(/could not verify node 'node-b'/);
+      expect(probeCalls).toBe(3);
+      expect(forwardedCalls).toBe(1);
+    } finally {
+      peer.closeAllConnections();
+      await new Promise<void>(resolve => peer.close(() => resolve()));
+    }
+  });
 });
 
 describe('SessionProxyInterceptor NestJS + Express 5 HTTP status relay', () => {

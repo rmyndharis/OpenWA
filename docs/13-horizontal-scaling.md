@@ -329,10 +329,11 @@
 > header; cookie-only dashboard forwarding returns `409` when `MAIN_DATABASE_TYPE=sqlite`) to
 > `targetNodeUrl`, the sender probes `GET /api/health/live` with `x-openwa-node-challenge`
 > (3-second timeout) and requires a valid `x-openwa-node-proof` response header
-> (`Cache-Control: no-store`) bound to the challenge and the normalized target URL. Verified proofs
-> are cached in a bounded in-memory LRU cache (20-second TTL, max 256 entries, keyed by normalized
-> `nodeUrl`, `nodeId`, and secret digest) with single-flight deduplication per peer and immediate
-> invalidation on transport errors, 5xx, `401`, `409`, or `421` responses. If a live owner fails or
+> (`Cache-Control: no-store`) bound to the challenge and the normalized target URL. Paired-node
+> forwards always run a fresh probe; for live-owner relays, verified proofs are cached in a bounded
+> in-memory LRU cache (20-second TTL, max 256 entries, keyed by normalized `nodeUrl`, `nodeId`, and
+> secret digest) with single-flight deduplication per peer and immediate invalidation on transport
+> errors, 5xx, `401`, `409`, `421`, or a failed probe. If a live owner fails or
 > cannot prove cluster membership, the forwarding node fails closed with `503` without sending
 > credentials or falling back to local execution. `SESSION_PROXY_SECRET` is required by the Helm
 > chart when `replicaCount > 1` (note the `existingSecret` caveat below), and remains optional in
