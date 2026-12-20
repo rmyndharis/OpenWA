@@ -822,15 +822,18 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
     return created;
   }
 
-  onApplicationBootstrap(): void {
-    this.stopQuietHoursReload = startGuardedInterval(
-      () => this.reloadQuietHoursIndex(),
-      QUIET_HOURS_RELOAD_MS,
-      error =>
-        this.logger.warn(
-          `Reloading session quiet hours failed: ${error instanceof Error ? error.message : String(error)}`,
-        ),
-    );
+  async onApplicationBootstrap(): Promise<void> {
+    const warn = (error: unknown) =>
+      this.logger.warn(
+        `Reloading session quiet hours failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    // The first load is awaited, so the app does not take sends before each session's own window (or its
+    // false opt-out) is known: otherwise a session with its own night window could send in the first
+    // moments after a restart. A failed load is logged and the next tick retries; it never stops boot.
+    await this.reloadQuietHoursIndex().catch(warn);
+    this.stopQuietHoursReload = startGuardedInterval(() => this.reloadQuietHoursIndex(), QUIET_HOURS_RELOAD_MS, warn, {
+      runImmediately: false,
+    });
   }
 
   onModuleDestroy(): void {

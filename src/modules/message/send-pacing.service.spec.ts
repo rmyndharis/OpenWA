@@ -327,6 +327,29 @@ describe('SendPacingService', () => {
       await expect(service.assertSendAllowed('s3')).resolves.toBeUndefined();
     });
 
+    it('applies stored settings before boot finishes, then reloads on the interval', async () => {
+      jest.useFakeTimers({ now: new Date('2026-03-10T12:00:00Z') });
+      const { service, sessionFind } = build({ enabled: false });
+      sessionFind.mockResolvedValue([{ id: 's1', config: { quietHours: { start: 11, end: 13 } } }]);
+
+      await service.onApplicationBootstrap();
+
+      await expectPacingRefusal(service.assertSendAllowed('s1'));
+      expect(sessionFind).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(60_000);
+      expect(sessionFind).toHaveBeenCalledTimes(2);
+      service.onModuleDestroy();
+      jest.useRealTimers();
+    });
+
+    it('still boots when the first load fails', async () => {
+      const { service, sessionFind } = build({ enabled: false });
+      sessionFind.mockRejectedValue(new Error('db down'));
+
+      await expect(service.onApplicationBootstrap()).resolves.toBeUndefined();
+      service.onModuleDestroy();
+    });
+
     it('forgets the setting of a session whose row is gone', async () => {
       at('2026-03-10T12:00:00Z');
       let forget!: (sessionId: string) => void;

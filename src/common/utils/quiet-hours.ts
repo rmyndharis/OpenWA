@@ -27,9 +27,29 @@ export type SessionQuietHours = QuietHoursWindow | false | undefined;
 const HOUR_MS = 3_600_000;
 const RANGE = /^(\d{1,2})\s*-\s*(\d{1,2})$/;
 
+// One formatter per zone. Building one is costly and the quiet-hours check runs on every send, stepping
+// up to 26 local hours, so each send would otherwise build dozens. Only zones that construct are cached,
+// and those are the finite IANA set, so the map cannot grow without bound.
+const formatters = new Map<string, Intl.DateTimeFormat>();
+
+function formatterFor(timeZone: string): Intl.DateTimeFormat {
+  let formatter = formatters.get(timeZone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      hourCycle: 'h23',
+      hour: 'numeric',
+      minute: 'numeric',
+      second: 'numeric',
+    });
+    formatters.set(timeZone, formatter);
+  }
+  return formatter;
+}
+
 export function isValidTimeZone(timeZone: string): boolean {
   try {
-    new Intl.DateTimeFormat('en-US', { timeZone });
+    formatterFor(timeZone);
     return true;
   } catch {
     return false;
@@ -109,13 +129,7 @@ export function sessionQuietHours(config: unknown, defaultTimeZone: string): Ses
 
 /** The wall-clock time of `now` in `timeZone`. */
 function localTime(now: Date, timeZone: string): { hour: number; minute: number; second: number } {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone,
-    hourCycle: 'h23',
-    hour: 'numeric',
-    minute: 'numeric',
-    second: 'numeric',
-  }).formatToParts(now);
+  const parts = formatterFor(timeZone).formatToParts(now);
   const get = (type: string) => Number(parts.find(p => p.type === type)?.value ?? 0);
   return { hour: get('hour'), minute: get('minute'), second: get('second') };
 }

@@ -146,3 +146,17 @@ describe('secondsUntilQuietHoursEnd', () => {
     expect(secondsUntilQuietHoursEnd(at('2026-11-01T05:00:00Z'), ny)).toBe(2 * 3600);
   });
 });
+
+describe('time zone formatters', () => {
+  it('builds one formatter per zone, not one per check', () => {
+    const spy = jest.spyOn(Intl, 'DateTimeFormat');
+    // A zone no other test uses, so the module-level cache starts empty for it.
+    const window = { startHour: 0, endHour: 23, timeZone: 'Pacific/Chatham' };
+
+    secondsUntilQuietHoursEnd(new Date('2026-03-10T12:00:00Z'), window);
+    secondsUntilQuietHoursEnd(new Date('2026-03-10T13:00:00Z'), window);
+
+    expect(spy).toHaveBeenCalledTimes(1);
+    spy.mockRestore();
+  });
+});

@@ -10,6 +10,7 @@ export function startGuardedInterval(
   task: () => Promise<unknown>,
   intervalMs: number,
   onError: (error: unknown) => void,
+  { runImmediately = true }: { runImmediately?: boolean } = {},
 ): () => void {
   let running = false;
   const run = (): void => {
@@ -21,7 +22,7 @@ export function startGuardedInterval(
       .catch(onError)
       .finally(() => (running = false));
   };
-  run();
+  if (runImmediately) run();
   const timer = setInterval(run, intervalMs);
   timer.unref?.();
   return () => clearInterval(timer);
