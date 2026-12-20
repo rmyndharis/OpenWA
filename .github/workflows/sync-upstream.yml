@@ -3,6 +3,10 @@ name: Sync Upstream
 # Enable Actions on the fork. UPSTREAM_SYNC_TOKEN needs Contents, Workflows and
 # Pull requests read/write on this fork only. See .github/upstream-sync.md.
 on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/sync-upstream.yml'
   schedule:
     - cron: '17 */6 * * *'
   workflow_dispatch:
@@ -64,7 +68,7 @@ jobs:
             else
               {
                 echo 'Merge failed. See .github/upstream-sync.md for recovery. Unresolved paths:'
-                printf '    %s\\n' "${conflicts[@]}"
+                printf '    %s\n' "${conflicts[@]}"
               } >> "$GITHUB_STEP_SUMMARY"
               exit 1
             fi
