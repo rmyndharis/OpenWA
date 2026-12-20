@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Database (PostgreSQL): schema-qualify the raw `messages` cursor-anchor subquery in `MessageService`, the `sessions` delete-check query in `postgres-restore-lock`, and the `migrate-main-sqlite-to-postgres` helper queries with `qualifyPgTable` so custom-schema deployments do not depend on `search_path`.
+
 ## [0.41.1] - 2026-12-20
 
 ### Fixed

@@ -13,6 +13,7 @@ import { isSafeStorageKey } from '../common/utils/path-safety';
 import { containsNul } from '../common/validation/no-nul-character';
 import { loadCliEnv } from './load-cli-env';
 import { createMainDataSource, POSTGRES_MAIN_MIGRATIONS_TABLE } from './main-connection';
+import { qualifyPgTable } from './pg-schema-ddl';
 import { postgresUtcExtra } from './postgres-utc';
 
 interface SqliteStatement {
@@ -55,6 +56,14 @@ export interface MainMigrationCounts {
 
 export interface PostgresQueryTarget {
   query: (sql: string, parameters?: unknown[]) => Promise<unknown>;
+  options?: { type?: string; schema?: string };
+  dataSource?: { options?: { type?: string; schema?: string } };
+  connection?: { options?: { type?: string; schema?: string } };
+}
+
+function targetTable(target: PostgresQueryTarget, table: string): string {
+  const options = target.options ?? target.dataSource?.options ?? target.connection?.options;
+  return qualifyPgTable(options, table, true);
 }
 
 export interface MigrateMainSqliteToPostgresOptions {
@@ -409,8 +418,9 @@ async function applyPluginKvEntry(
     return;
   }
 
+  const pluginKvTable = targetTable(target, 'plugin_kv');
   const result = await target.query(
-    `INSERT INTO "plugin_kv" ("pluginId", "storageKey", "valueJson", "byteSize", "updatedAt")
+    `INSERT INTO ${pluginKvTable} ("pluginId", "storageKey", "valueJson", "byteSize", "updatedAt")
      VALUES ($1, $2, $3, $4, $5)
      ON CONFLICT ("pluginId", "storageKey") DO NOTHING
      RETURNING "storageKey"`,
@@ -424,10 +434,10 @@ async function applyPluginKvEntry(
   }
 
   const existingRows = extractQueryRows<{ valueJson: unknown; byteSize: unknown }>(
-    await target.query(`SELECT "valueJson", "byteSize" FROM "plugin_kv" WHERE "pluginId" = $1 AND "storageKey" = $2`, [
-      pluginId,
-      storageKey,
-    ]),
+    await target.query(
+      `SELECT "valueJson", "byteSize" FROM ${pluginKvTable} WHERE "pluginId" = $1 AND "storageKey" = $2`,
+      [pluginId, storageKey],
+    ),
   );
   const existing = existingRows[0];
   const label = `${pluginId}:${storageKey}`;
@@ -489,8 +499,9 @@ async function applyRegistryEntry(
     return;
   }
 
+  const pluginRegistryTable = targetTable(target, 'plugin_registry');
   const result = await target.query(
-    `INSERT INTO "plugin_registry" ("pluginId", "entryJson", "updatedAt")
+    `INSERT INTO ${pluginRegistryTable} ("pluginId", "entryJson", "updatedAt")
      VALUES ($1, $2, $3)
      ON CONFLICT ("pluginId") DO NOTHING
      RETURNING "pluginId"`,
@@ -504,7 +515,7 @@ async function applyRegistryEntry(
   }
 
   const existingRows = extractQueryRows<{ entryJson: unknown }>(
-    await target.query(`SELECT "entryJson" FROM "plugin_registry" WHERE "pluginId" = $1`, [pluginId]),
+    await target.query(`SELECT "entryJson" FROM ${pluginRegistryTable} WHERE "pluginId" = $1`, [pluginId]),
   );
   const existingRaw = existingRows[0]?.entryJson;
   let diffs: string[];
@@ -551,12 +562,13 @@ async function applyPendingReplacements(
 ): Promise<Error | null> {
   if (pending.size === 0) return null;
 
+  const pluginRegistryTable = targetTable(target, 'plugin_registry');
   await target.query('BEGIN');
   let closed = false;
   try {
     await target.query(`SET LOCAL lock_timeout = '10s'`);
     try {
-      await target.query(`LOCK TABLE "plugin_registry" IN ACCESS EXCLUSIVE MODE`);
+      await target.query(`LOCK TABLE ${pluginRegistryTable} IN ACCESS EXCLUSIVE MODE`);
     } catch (error) {
       const pgCode =
         (error as { code?: string; driverError?: { code?: string } } | undefined)?.code ??
@@ -585,7 +597,7 @@ async function applyPendingReplacements(
 
     for (const [pluginId, item] of pending.entries()) {
       const existingRows = extractQueryRows<{ entryJson: unknown }>(
-        await target.query(`SELECT "entryJson" FROM "plugin_registry" WHERE "pluginId" = $1`, [pluginId]),
+        await target.query(`SELECT "entryJson" FROM ${pluginRegistryTable} WHERE "pluginId" = $1`, [pluginId]),
       );
       const existingRaw = existingRows[0]?.entryJson;
       let stillDiffers = true;
@@ -602,15 +614,14 @@ async function applyPendingReplacements(
       if (stillDiffers) {
         if (existingRows.length === 0) {
           await target.query(
-            `INSERT INTO "plugin_registry" ("pluginId", "entryJson", "updatedAt") VALUES ($1, $2, $3)`,
+            `INSERT INTO ${pluginRegistryTable} ("pluginId", "entryJson", "updatedAt") VALUES ($1, $2, $3)`,
             [pluginId, item.entryJson, new Date()],
           );
         } else {
-          await target.query(`UPDATE "plugin_registry" SET "entryJson" = $2, "updatedAt" = $3 WHERE "pluginId" = $1`, [
-            pluginId,
-            item.entryJson,
-            new Date(),
-          ]);
+          await target.query(
+            `UPDATE ${pluginRegistryTable} SET "entryJson" = $2, "updatedAt" = $3 WHERE "pluginId" = $1`,
+            [pluginId, item.entryJson, new Date()],
+          );
         }
         counts.pluginRegistry.skipped--;
         counts.pluginRegistry.inserted++;
@@ -651,6 +662,9 @@ export async function migrateMainSqliteToPostgres(
     );
   }
 
+  const apiKeysTable = targetTable(target, 'api_keys');
+  const auditLogsTable = targetTable(target, 'audit_logs');
+  const pluginKvTable = targetTable(target, 'plugin_kv');
   const appRole = options.appRole?.trim() || undefined;
   const replaceSet = new Set((options.replacePluginIds ?? []).filter(Boolean));
   if (replaceSet.size > 0) {
@@ -732,7 +746,7 @@ export async function migrateMainSqliteToPostgres(
         const createdAt = parseSqliteUtcTimestamp(row.createdAt) ?? new Date();
         const updatedAt = parseSqliteUtcTimestamp(row.updatedAt) ?? createdAt;
         const result = await target.query(
-          `INSERT INTO "api_keys" (
+          `INSERT INTO ${apiKeysTable} (
              "id", "name", "keyHash", "keyPrefix", "role",
              "allowedIps", "allowedSessions", "allowedChats", "deniedPermissions",
              "isActive", "expiresAt", "lastUsedAt", "usageCount", "createdAt", "updatedAt"
@@ -765,7 +779,7 @@ export async function migrateMainSqliteToPostgres(
               `SELECT "id", "name", "keyHash", "keyPrefix", "role",
                       "allowedIps", "allowedSessions", "allowedChats", "deniedPermissions",
                       "isActive", "expiresAt"
-               FROM "api_keys"
+               FROM ${apiKeysTable}
                WHERE "id" = $1 OR "keyHash" = $2`,
               [id, keyHash],
             ),
@@ -822,7 +836,7 @@ export async function migrateMainSqliteToPostgres(
         }
         const createdAt = parseSqliteUtcTimestamp(row.createdAt) ?? new Date();
         const result = await target.query(
-          `INSERT INTO "audit_logs" (
+          `INSERT INTO ${auditLogsTable} (
              "id", "action", "severity", "apiKeyId", "apiKeyName",
              "sessionId", "sessionName", "ipAddress", "userAgent",
              "method", "path", "statusCode", "metadata", "errorMessage", "createdAt"
@@ -943,7 +957,7 @@ export async function migrateMainSqliteToPostgres(
   }>(
     await target.query(
       `SELECT "id", "name", "keyHash", "role", "isActive", "expiresAt", "createdAt"
-       FROM "api_keys"`,
+       FROM ${apiKeysTable}`,
     ),
   );
   const nowMs = Date.now();
@@ -1225,7 +1239,7 @@ export async function migrateMainSqliteToPostgres(
   }
 
   const targetKvRows = extractQueryRows<{ pluginId: unknown; storageKey: unknown }>(
-    await target.query(`SELECT "pluginId", "storageKey" FROM "plugin_kv"`),
+    await target.query(`SELECT "pluginId", "storageKey" FROM ${pluginKvTable}`),
   );
   for (const row of targetKvRows) {
     const pluginId = typeof row.pluginId === 'string' ? row.pluginId : '';

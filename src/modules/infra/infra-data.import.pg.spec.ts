@@ -285,7 +285,7 @@ describePostgres('InfraDataController.importData (postgres)', () => {
           const runner = realCreate(...args);
           const query = runner.query.bind(runner);
           runner.query = ((...queryArgs: Parameters<typeof query>) => {
-            if (/^SELECT id FROM sessions/.test(queryArgs[0])) reading();
+            if (/^SELECT id FROM (?:"[^"]+"\.)?"?sessions"?/.test(queryArgs[0])) reading();
             return query(...queryArgs);
           }) as typeof runner.query;
           return runner;

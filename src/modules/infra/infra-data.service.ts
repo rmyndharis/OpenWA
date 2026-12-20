@@ -1220,7 +1220,7 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
     query: (sql: string, parameters: unknown[]) => Promise<unknown>,
     after?: Partial<InfraImportDataResult>,
   ): Promise<void> {
-    const deleting = await sessionsBeingDeleted(query);
+    const deleting = await sessionsBeingDeleted(query, this.dataDataSource.options);
     if (deleting.length === 0) return;
     throw gaveWayToDeletes(`${deleting.length} session(s) are being deleted (${deleting.join(', ')})`, after);
   }
