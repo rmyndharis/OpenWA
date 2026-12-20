@@ -107,6 +107,9 @@ export async function openSqliteReader(file: string, options: SqliteReaderOption
       : DEFAULT_READER_BUSY_TIMEOUT_MS;
   const worker = new Worker(READER_WORKER, {
     eval: true,
+    // Plain inline JavaScript: do not inherit host process.execArgv (-r preloads, ts-node, --inspect),
+    // which would re-execute host bootstrap or preload hooks inside every SQLite reader thread.
+    execArgv: [],
     workerData: { driver: require.resolve('better-sqlite3'), file, transaction: options.transaction, busyTimeoutMs },
   });
   const waiting = new Map<number, { resolve: (reply: ReaderReply) => void; reject: (error: unknown) => void }>();

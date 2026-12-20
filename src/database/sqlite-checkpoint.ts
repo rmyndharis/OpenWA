@@ -14,6 +14,8 @@ export function checkpointOffThread(file: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const worker = new Worker(CHECKPOINT_WORKER, {
       eval: true,
+      // Plain inline JavaScript: do not inherit host process.execArgv (-r preloads, ts-node, --inspect).
+      execArgv: [],
       workerData: { file, driver: require.resolve('better-sqlite3') },
     });
     // An error ends the worker and is emitted before its exit, so a failed checkpoint has rejected by then.

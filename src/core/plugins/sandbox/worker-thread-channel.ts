@@ -22,7 +22,8 @@ export class WorkerThreadChannel implements PluginWorkerChannel {
 
   constructor(options: WorkerThreadChannelOptions) {
     this.worker = new Worker(options.workerEntry, {
-      execArgv: options.execArgv,
+      // Default to an empty execArgv so sandboxed plugin workers never inherit host -r preloads or debug flags.
+      execArgv: options.execArgv ?? [],
       env: options.env,
       resourceLimits:
         options.maxOldGenerationSizeMb !== undefined

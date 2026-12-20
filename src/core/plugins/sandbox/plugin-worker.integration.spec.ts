@@ -1,4 +1,7 @@
 import { AsyncLocalStorage } from 'async_hooks';
+import { spawnSync } from 'child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import { ConfigService } from '@nestjs/config';
 import { DataSource, type Repository } from 'typeorm';
@@ -803,6 +806,53 @@ describe('plugin worker — real worker_threads round-trip (B1)', () => {
     } finally {
       await host?.terminate();
       await db.destroy();
+    }
+  });
+
+  it('defaults WorkerThreadChannel execArgv to empty so sandbox workers do not inherit host preloads', () => {
+    const tempDir = mkdtempSync(path.join(os.tmpdir(), 'owa-sandbox-execargv-'));
+    try {
+      const markerFile = path.join(tempDir, 'preload-runs.log');
+      const preloadFile = path.join(tempDir, 'preload.js');
+      const workerFile = path.join(tempDir, 'worker.js');
+      writeFileSync(
+        preloadFile,
+        `const fs = require('fs');
+        const { threadId } = require('node:worker_threads');
+        fs.appendFileSync(${JSON.stringify(markerFile)}, String(threadId) + '\\n');\n`,
+      );
+      writeFileSync(
+        workerFile,
+        `const { parentPort } = require('node:worker_threads');
+        parentPort.postMessage({ kind: 'ready' });\n`,
+      );
+      const run = spawnSync(
+        process.execPath,
+        [
+          '-r',
+          'ts-node/register/transpile-only',
+          '-r',
+          preloadFile,
+          '-e',
+          `const { WorkerThreadChannel } = require('./src/core/plugins/sandbox/worker-thread-channel');
+          (async () => {
+            const channel = new WorkerThreadChannel({ workerEntry: process.argv[1] });
+            const msg = await new Promise(resolve => channel.onMessage(resolve));
+            await channel.terminate();
+            console.log(JSON.stringify(msg));
+          })();`,
+          workerFile,
+        ],
+        { cwd: ROOT, encoding: 'utf8', timeout: 30_000 },
+      );
+
+      expect({ output: run.stdout.trim(), status: run.status }).toEqual({
+        output: '{"kind":"ready"}',
+        status: 0,
+      });
+      expect(readFileSync(markerFile, 'utf8').trim().split('\n')).toEqual(['0']);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
     }
   });
 });
