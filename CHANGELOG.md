@@ -7,9 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.41.2] - 2026-12-20
+
 ### Fixed
 
-- Database (PostgreSQL): schema-qualify the raw `messages` cursor-anchor subquery in `MessageService`, the `sessions` delete-check query in `postgres-restore-lock`, the post-restore migration cleanup helpers invoked by `InfraDataService.importData` (`ReKeyChatStatesBySessionId`, `ScrubRevokedMessageContent`, `ScrubNonPhoneLidMappings`, and `BackfillLegacyMessageTypes`), the `information_schema.columns` check in `main-connection`, and the `migrate-main-sqlite-to-postgres` helper queries so custom-schema deployments do not depend on `search_path`.
+- Database (PostgreSQL): schema-qualify the raw `messages` cursor-anchor subquery in `MessageService`, the `sessions` delete-check query in `postgres-restore-lock`, the post-restore migration cleanup helpers invoked by `InfraDataService.importData` (`ReKeyChatStatesBySessionId`, `ScrubRevokedMessageContent`, `ScrubNonPhoneLidMappings`, and `BackfillLegacyMessageTypes`), the `plugin_instances` table lock in `PluginInstanceService`, the `information_schema.columns` check in `main-connection`, and the `migrate-main-sqlite-to-postgres` helper queries so custom-schema deployments do not depend on `search_path`.
 
 ## [0.41.1] - 2026-12-20
 
