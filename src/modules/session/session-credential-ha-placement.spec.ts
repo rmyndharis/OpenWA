@@ -9,6 +9,7 @@ import {
   NODE_PROOF_CHALLENGE_HEADER,
   NODE_PROOF_HEADER,
   signForwardedHop,
+  signNodeProof,
   verifyNodeProof,
 } from '../../common/security/inter-node-proxy-auth';
 import { Session, SessionStatus } from './entities/session.entity';
@@ -177,6 +178,7 @@ describe('Credential-aware HA session placement', () => {
     const takeover = new SessionTakeoverService(service, ownership, config);
     cleanups.push(async () => {
       takeover.onModuleDestroy();
+      await takeover.beforeApplicationShutdown();
       ownership.stopHeartbeat();
       await lifecycle.shutdown();
     });
@@ -747,9 +749,24 @@ describe('Credential-aware HA session placement', () => {
   });
 
   describe('SessionProxyInterceptor paired-node forwarding', () => {
-    const startPeer = async () => {
+    const startPeer = async (proofOpts?: { secret: string }) => {
       const seen: Array<{ method?: string; url?: string; forwarded?: string }> = [];
+      let peerNodeUrl = '';
       const server = http.createServer((req, res) => {
+        if (proofOpts && req.method === 'GET' && req.url === '/api/health/live') {
+          const challenge = req.headers[NODE_PROOF_CHALLENGE_HEADER];
+          if (typeof challenge === 'string') {
+            res.setHeader(
+              NODE_PROOF_HEADER,
+              signNodeProof({ secret: proofOpts.secret, challenge, nodeUrl: peerNodeUrl }),
+            );
+            res.setHeader('Cache-Control', 'no-store');
+          }
+          res.statusCode = 200;
+          res.setHeader('content-type', 'application/json');
+          res.end(JSON.stringify({ status: 'ok' }));
+          return;
+        }
         seen.push({
           method: req.method,
           url: req.url,
@@ -765,8 +782,10 @@ describe('Credential-aware HA session placement', () => {
       });
       await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
       const { port } = server.address() as AddressInfo;
+      const url = `http://127.0.0.1:${port}`;
+      peerNodeUrl = normalizeNodeUrl(url);
       return {
-        url: `http://127.0.0.1:${port}`,
+        url,
         seen,
         close: () => new Promise<void>(resolve => server.close(() => resolve())),
       };
@@ -1858,7 +1877,7 @@ describe('Credential-aware HA session placement', () => {
     it('emits x-openwa-node-proof and Cache-Control: no-store only on GET /api/health/live and not on non-probe, forwarded, or error routes', async () => {
       const secret = 'x'.repeat(32);
       const challenge = 'd'.repeat(64);
-      const peer = await startPeer();
+      const peer = await startPeer({ secret });
       try {
         // 1. GET /api/health/live emits proof and Cache-Control: no-store
         const { interceptor: localNode } = makeInterceptor(null, {

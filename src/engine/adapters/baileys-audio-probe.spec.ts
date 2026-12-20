@@ -1,6 +1,13 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { describeAudio, describeVideo, MEDIA_PROBE_MAX_QUEUED, WAVEFORM_BARS } from './baileys-audio-probe';
+import {
+  closeAudioProbeLimiters,
+  describeAudio,
+  describeVideo,
+  MEDIA_PROBE_MAX_QUEUED,
+  resetAudioProbeLimiters,
+  WAVEFORM_BARS,
+} from './baileys-audio-probe';
 import { runFfmpeg } from '../../modules/media/ffmpeg';
 
 // ffmpeg is the one dependency of the waveform; the duration read runs the real child process.
@@ -56,7 +63,11 @@ describe('describeAudio', () => {
   // The duration read is a Node process that loads a parser.
   jest.setTimeout(60_000);
 
-  beforeEach(() => ffmpeg.mockReset());
+  beforeEach(() => {
+    resetAudioProbeLimiters();
+    ffmpeg.mockReset();
+  });
+  afterEach(() => resetAudioProbeLimiters());
 
   it('reads the duration of an audio file and decodes nothing for a plain audio file', async () => {
     const described = await describeAudio(wav(3), false);
@@ -137,7 +148,11 @@ describe('describeAudio', () => {
 });
 
 describe('describeVideo', () => {
-  beforeEach(() => ffmpeg.mockReset());
+  beforeEach(() => {
+    resetAudioProbeLimiters();
+    ffmpeg.mockReset();
+  });
+  afterEach(() => resetAudioProbeLimiters());
 
   it('makes the 32-pixel first-frame JPEG Baileys would, through the bounded ffmpeg run', async () => {
     const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
@@ -188,6 +203,33 @@ describe('describeVideo', () => {
     }
     const results = await Promise.all(admitted);
     expect(results.every(r => r.jpegThumbnail === jpeg.toString('base64'))).toBe(true);
+  });
+
+  it('rejects parked probe tasks cleanly when closeAudioProbeLimiters runs on shutdown', async () => {
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+    const releases: Array<() => void> = [];
+    ffmpeg.mockImplementation(
+      () =>
+        new Promise<Buffer>(resolve => {
+          releases.push(() => resolve(jpeg));
+        }),
+    );
+
+    const active = [describeVideo(Buffer.from('v1')), describeVideo(Buffer.from('v2'))];
+    await new Promise(resolve => setImmediate(resolve));
+    expect(releases).toHaveLength(2);
+
+    const parked = describeVideo(Buffer.from('v3'));
+    closeAudioProbeLimiters();
+    expect(await parked).toEqual({ jpegThumbnail: null });
+    expect(ffmpeg).toHaveBeenCalledTimes(2);
+
+    // Post-shutdown arrivals must stay sealed and never spawn another ffmpeg process.
+    expect(await describeVideo(Buffer.from('v4'))).toEqual({ jpegThumbnail: null });
+    expect(ffmpeg).toHaveBeenCalledTimes(2);
+
+    while (releases.length > 0) releases.shift()!();
+    await Promise.all(active);
   });
 
   it('trims padded FFMPEG_PATH and falls back to ffmpeg when whitespace-only', async () => {

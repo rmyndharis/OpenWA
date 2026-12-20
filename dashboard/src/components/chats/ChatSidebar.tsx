@@ -1,4 +1,14 @@
-import { memo, useCallback, useRef, useState, type ReactNode } from 'react';
+import {
+  memo,
+  useCallback,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+  type UIEvent,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   AlertCircle,
@@ -30,6 +40,11 @@ import type { ChatRowActions } from './chatActionItems';
 
 export type ChatsTab = 'chats' | 'channels' | 'status';
 
+// Uniform-row windowing kicks in above 40 rows so small lists render directly without scroll-container math.
+const CHAT_LIST_VIRTUALIZE_THRESHOLD = 40;
+const CHAT_ROW_HEIGHT_PX = 72;
+const CHAT_LIST_OVERSCAN = 6;
+
 interface ChatSidebarProps {
   /** The ready sessions the page can open. */
   sessions: Session[];
@@ -51,6 +66,8 @@ interface ChatSidebarProps {
   onNewChat?: () => void;
   /** The new-chat panel, rendered in place of the lists while it is open. */
   newChatPanel?: ReactNode;
+  /** Imperative hook letting the page reveal and focus a virtualized chat row when a room closes. */
+  revealChatRowRef?: RefObject<((chatId: string) => boolean) | null>;
   chatsTab: {
     loading: boolean;
     /** Set when the filter in use cannot be decided because the address book could not be read. */
@@ -246,6 +263,7 @@ function ChatSidebar({
   messageAlerts,
   onNewChat,
   newChatPanel,
+  revealChatRowRef,
   chatsTab,
   channelsTab,
   statusTab,
@@ -268,12 +286,161 @@ function ChatSidebar({
   const [showMessageSearch, setShowMessageSearch] = useState(false);
   const searchRef = useRef<HTMLInputElement | null>(null);
 
+  const chatsListRef = useRef<HTMLDivElement | null>(null);
+  const [scrollWindow, setScrollWindow] = useState<{ scrollTop: number; viewportHeight: number }>({
+    scrollTop: 0,
+    viewportHeight: 0,
+  });
+  const [rowHeight, setRowHeight] = useState<number>(CHAT_ROW_HEIGHT_PX);
+  const showChatsList = !newChatPanel && activeTab === 'chats';
+  const scrollResetKey = `${showChatsList ? 1 : 0}:${selectedSessionId}:${searchQuery}:${chatsTab.filter}:${chatsTab.archive?.showing ? 1 : 0}`;
+  const [prevScrollResetKey, setPrevScrollResetKey] = useState(scrollResetKey);
+  if (prevScrollResetKey !== scrollResetKey) {
+    setPrevScrollResetKey(scrollResetKey);
+    if (scrollWindow.scrollTop !== 0) {
+      setScrollWindow(prev => (prev.scrollTop === 0 ? prev : { ...prev, scrollTop: 0 }));
+    }
+  }
+  const totalChats = chatsTab.chats.length;
+  const hasChatRows = showChatsList && !chatsTab.loading && !chatsTab.filterError && totalChats > 0;
+  const pendingFocusChatIdRef = useRef<string | null>(null);
+  const [pendingFocusSeq, setPendingFocusSeq] = useState(0);
+
+  useLayoutEffect(() => {
+    const el = chatsListRef.current;
+    if (el && el.scrollTop !== 0) el.scrollTop = 0;
+  }, [scrollResetKey]);
+
+  useLayoutEffect(() => {
+    const el = chatsListRef.current;
+    if (!el || !showChatsList) return;
+    const syncLayout = () => {
+      const nextHeight = el.clientHeight;
+      // Preserving the last positive viewport height across display:none collapse (such as opening
+      // a chat on narrow screens) avoids de-virtualizing and mounting the entire list off-screen.
+      if (nextHeight <= 0) return;
+      const nextTop = el.scrollTop;
+      setScrollWindow(prev =>
+        prev.viewportHeight === nextHeight && prev.scrollTop === nextTop
+          ? prev
+          : { scrollTop: nextTop, viewportHeight: nextHeight },
+      );
+      const firstRow = el.querySelector<HTMLElement>('.chat-item-wrap, .chat-item-card');
+      const measured = firstRow ? Math.round(firstRow.getBoundingClientRect().height) : 0;
+      if (measured > 0) {
+        setRowHeight(prev => (prev === measured ? prev : measured));
+      }
+    };
+    syncLayout();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(syncLayout);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [showChatsList, hasChatRows]);
+
+  useImperativeHandle(
+    revealChatRowRef,
+    () => (chatId: string) => {
+      if (!showChatsList || chatsTab.loading || chatsTab.filterError) return false;
+      const index = chatsTab.chats.findIndex(chat => chat.id === chatId);
+      if (index === -1) return false;
+      const el = chatsListRef.current;
+      const viewport = el && el.clientHeight > 0 ? el.clientHeight : scrollWindow.viewportHeight;
+      if (viewport <= 0) return false;
+      const maxScrollTop = Math.max(0, totalChats * rowHeight - viewport);
+      const rowTop = index * rowHeight;
+      const rowBottom = rowTop + rowHeight;
+      const currentTop = el && el.clientHeight > 0 ? el.scrollTop : scrollWindow.scrollTop;
+      let nextTop = currentTop;
+      if (rowTop < currentTop) nextTop = rowTop;
+      else if (rowBottom > currentTop + viewport) nextTop = rowBottom - viewport;
+      nextTop = Math.min(Math.max(0, nextTop), maxScrollTop);
+      if (el) el.scrollTop = nextTop;
+      setScrollWindow(prev =>
+        prev.scrollTop === nextTop && prev.viewportHeight === viewport
+          ? prev
+          : { scrollTop: nextTop, viewportHeight: viewport },
+      );
+      pendingFocusChatIdRef.current = chatId;
+      setPendingFocusSeq(seq => seq + 1);
+      return true;
+    },
+    [
+      showChatsList,
+      chatsTab.loading,
+      chatsTab.filterError,
+      chatsTab.chats,
+      totalChats,
+      rowHeight,
+      scrollWindow.viewportHeight,
+      scrollWindow.scrollTop,
+    ],
+  );
+
+  useLayoutEffect(() => {
+    const chatId = pendingFocusChatIdRef.current;
+    if (!chatId) return;
+    pendingFocusChatIdRef.current = null;
+    const active = document.activeElement;
+    if (active && active !== document.body && active.isConnected) return;
+    const el = chatsListRef.current;
+    const target = Array.from(el?.querySelectorAll<HTMLElement>('[data-chat-id]') ?? []).find(
+      row => row.dataset.chatId === chatId,
+    );
+    if (target) {
+      const listRect = el?.getBoundingClientRect();
+      const rowRect = target.getBoundingClientRect();
+      const visible = !listRect || (rowRect.top >= listRect.top && rowRect.bottom <= listRect.bottom);
+      if (!visible) target.scrollIntoView({ block: 'nearest' });
+      target.focus({ preventScroll: visible });
+    } else {
+      searchRef.current?.focus({ preventScroll: true });
+    }
+  }, [pendingFocusSeq]);
+
+  const onChatsListScroll = useCallback((e: UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    const nextTop = el.scrollTop;
+    const nextHeight = el.clientHeight;
+    setScrollWindow(prev => {
+      const viewportHeight = nextHeight > 0 ? nextHeight : prev.viewportHeight;
+      return prev.scrollTop === nextTop && prev.viewportHeight === viewportHeight
+        ? prev
+        : { scrollTop: nextTop, viewportHeight };
+    });
+  }, []);
+
+  const virtualized =
+    !chatsTab.loading &&
+    !chatsTab.filterError &&
+    totalChats > CHAT_LIST_VIRTUALIZE_THRESHOLD &&
+    scrollWindow.viewportHeight > 0;
+  let visibleChats = chatsTab.chats;
+  let topSpacerHeight = 0;
+  let bottomSpacerHeight = 0;
+  if (virtualized) {
+    const viewport = scrollWindow.viewportHeight;
+    const maxScrollTop = Math.max(0, totalChats * rowHeight - viewport);
+    const clampedTop = Math.min(Math.max(0, scrollWindow.scrollTop), maxScrollTop);
+    const firstVisible = Math.floor(clampedTop / rowHeight);
+    const visibleCount = Math.ceil(viewport / rowHeight);
+    const startIndex = Math.max(0, firstVisible - CHAT_LIST_OVERSCAN);
+    const endIndex = Math.min(totalChats, firstVisible + visibleCount + CHAT_LIST_OVERSCAN);
+    visibleChats = chatsTab.chats.slice(startIndex, endIndex);
+    topSpacerHeight = startIndex * rowHeight;
+    bottomSpacerHeight = Math.max(0, (totalChats - endIndex) * rowHeight);
+  }
+
   // The one row whose menu is open (opening another closes it), drawn again as the page's actions change.
   const [menuChatId, setMenuChatId] = useState<string | null>(null);
   const onMenuOpenChange = useCallback(
     (chatId: string, open: boolean) => setMenuChatId(current => (open ? chatId : current === chatId ? null : current)),
     [],
   );
+  // Clear an open row menu when its chat leaves the rendered window so scrolling back does not reopen it.
+  if (menuChatId !== null && !visibleChats.some(chat => chat.id === menuChatId)) {
+    setMenuChatId(null);
+  }
   // Read on every render of the list, so the rows' Today and Yesterday move on with the first render of a new day.
   const today = new Date().toDateString();
 
@@ -409,7 +576,7 @@ function ChatSidebar({
 
       {/* Chat list */}
       {activeTab === 'chats' && (
-        <div className="chats-list">
+        <div className="chats-list" ref={chatsListRef} onScroll={onChatsListScroll}>
           {/* The archive's entry heads the list, and its view says where it is and leads back. */}
           {!chatsTab.loading && chatsTab.archive && (chatsTab.archive.showing || chatsTab.archive.count > 0) && (
             <button type="button" className="chat-archive-entry" onClick={chatsTab.archive.onToggle}>
@@ -454,21 +621,37 @@ function ChatSidebar({
               </span>
             </div>
           ) : (
-            chatsTab.chats.map(chat => (
-              <ChatListRow
-                key={chat.id}
-                chat={chat}
-                active={chatsTab.activeChatId === chat.id}
-                pictureUrl={chatsTab.pictures?.[chat.id]}
-                formatChatTime={formatChatTime}
-                today={today}
-                draft={chatsTab.drafts?.[chat.id]}
-                onSelectChat={chatsTab.onSelectChat}
-                rowActions={chatsTab.rowActions}
-                menuOpen={menuChatId === chat.id}
-                onMenuOpenChange={onMenuOpenChange}
-              />
-            ))
+            <>
+              {topSpacerHeight > 0 && (
+                <div
+                  className="chats-list-spacer-top"
+                  aria-hidden="true"
+                  style={{ height: `${topSpacerHeight}px`, flexShrink: 0 }}
+                />
+              )}
+              {visibleChats.map(chat => (
+                <ChatListRow
+                  key={chat.id}
+                  chat={chat}
+                  active={chatsTab.activeChatId === chat.id}
+                  pictureUrl={chatsTab.pictures?.[chat.id]}
+                  formatChatTime={formatChatTime}
+                  today={today}
+                  draft={chatsTab.drafts?.[chat.id]}
+                  onSelectChat={chatsTab.onSelectChat}
+                  rowActions={chatsTab.rowActions}
+                  menuOpen={menuChatId === chat.id}
+                  onMenuOpenChange={onMenuOpenChange}
+                />
+              ))}
+              {bottomSpacerHeight > 0 && (
+                <div
+                  className="chats-list-spacer-bottom"
+                  aria-hidden="true"
+                  style={{ height: `${bottomSpacerHeight}px`, flexShrink: 0 }}
+                />
+              )}
+            </>
           )}
         </div>
       )}

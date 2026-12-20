@@ -3,6 +3,7 @@ import { SendIdempotencyKey } from '../entities/send-idempotency-key.entity';
 import {
   hashSendRequest,
   isValidIdempotencyKey,
+  PRUNE_JITTER_MS,
   SEND_IDEMPOTENCY_STALE_PENDING_MS,
   SEND_IDEMPOTENCY_TTL_MS,
   SendIdempotencyService,
@@ -45,9 +46,25 @@ describe('SendIdempotencyService (sqlite)', () => {
     expect(results.filter(r => r.kind === 'in_progress')).toHaveLength(1);
   });
 
-  it('scopes keys per session', async () => {
+  it('scopes keys per session and per apiKeyId', async () => {
     expect((await service.claim(input)).kind).toBe('claimed');
     expect((await service.claim({ ...input, sessionId: 's2' })).kind).toBe('claimed');
+    expect((await service.claim({ ...input, apiKeyId: 'key-a' })).kind).toBe('claimed');
+    expect((await service.claim({ ...input, apiKeyId: 'key-b' })).kind).toBe('claimed');
+    expect(await service.claim({ ...input, apiKeyId: 'key-a' })).toEqual({ kind: 'in_progress' });
+  });
+
+  it('isolates completed replays and body mismatches across apiKeyId on the same session', async () => {
+    const claimA = await service.claim({ ...input, apiKeyId: 'key-a' });
+    if (claimA.kind !== 'claimed') throw new Error('expected a claim');
+    await service.complete(claimA.id, { messageId: 'm-a' });
+
+    expect(await service.claim({ ...input, apiKeyId: 'key-a' })).toEqual({
+      kind: 'replay',
+      body: { messageId: 'm-a' },
+    });
+    const claimB = await service.claim({ ...input, apiKeyId: 'key-b', requestHash: 'different-hash' });
+    expect(claimB.kind).toBe('claimed');
   });
 
   it('replays the stored body once the send completed', async () => {
@@ -478,10 +495,66 @@ describe('SendIdempotencyService (sqlite)', () => {
       await jest.advanceTimersByTimeAsync(1000);
       expect(del).toHaveBeenCalledTimes(2);
 
-      await service.onModuleDestroy();
+      let destroyDone = false;
+      const destroying = service.onModuleDestroy().then(() => {
+        destroyDone = true;
+      });
+      await Promise.resolve();
+      expect(destroyDone).toBe(false);
+
       refuseRunning(refused);
+      await destroying;
+      expect(destroyDone).toBe(true);
       await jest.advanceTimersByTimeAsync(60_000);
       expect(del).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not arm a duplicate retry timer while retryReleases is in flight', async () => {
+      jest.useFakeTimers();
+      const refused = new Error('Connection terminated unexpectedly');
+      let resolveInFlight!: (res: { raw: unknown[]; affected: number }) => void;
+      const del = jest
+        .spyOn(repo, 'delete')
+        .mockRejectedValueOnce(refused)
+        .mockImplementationOnce(() => new Promise(resolve => (resolveInFlight = resolve)))
+        .mockRejectedValueOnce(refused)
+        .mockResolvedValue({ raw: [], affected: 1 });
+
+      await expect(service.release('claim-a')).rejects.toBe(refused);
+      await jest.advanceTimersByTimeAsync(1000);
+      expect(del).toHaveBeenCalledTimes(2);
+
+      // A second release fails while the first retry pass is still awaiting the database.
+      await expect(service.release('claim-b')).rejects.toBe(refused);
+      expect(jest.getTimerCount()).toBe(0);
+
+      resolveInFlight({ raw: [], affected: 1 });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      // claim-b was picked up cleanly without overlapping loops; onModuleDestroy cancels any remaining timer.
+      await service.onModuleDestroy();
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('bounds owedReleases by max size and TTL', async () => {
+      jest.useFakeTimers({ now: new Date('2026-06-01T00:00:00.000Z') });
+      const refused = new Error('Connection terminated unexpectedly');
+      jest.spyOn(repo, 'delete').mockRejectedValue(refused);
+
+      await expect(service.release('oldest-claim')).rejects.toThrow();
+      jest.advanceTimersByTime(SEND_IDEMPOTENCY_TTL_MS + 1);
+      await expect(service.release('fresh-claim')).rejects.toThrow();
+      const owed = (service as unknown as { owedReleases: Map<string, number> }).owedReleases;
+      expect(owed.has('oldest-claim')).toBe(false);
+      expect(owed.has('fresh-claim')).toBe(true);
+
+      for (let i = 0; i < 10_005; i++) {
+        await expect(service.release(`bulk-${i}`)).rejects.toThrow();
+      }
+      expect(owed.size).toBe(10_000);
+      expect(owed.has('fresh-claim')).toBe(false);
+      expect(owed.has('bulk-10004')).toBe(true);
     });
 
     it('is not tried again once the module stopped', async () => {
@@ -516,6 +589,7 @@ describe('SendIdempotencyService (sqlite)', () => {
     });
 
     it('starts at module init, runs every hour, and stops at module destroy', async () => {
+      const rand = jest.spyOn(Math, 'random').mockReturnValue(0);
       jest.useFakeTimers();
       const prune = jest.spyOn(service, 'pruneExpired').mockResolvedValue(0);
 
@@ -530,6 +604,20 @@ describe('SendIdempotencyService (sqlite)', () => {
       await service.onModuleDestroy();
       jest.advanceTimersByTime(2 * hour);
       expect(prune).toHaveBeenCalledTimes(2);
+      rand.mockRestore();
+    });
+
+    it('adds randomized jitter to the hourly prune interval across replicas', async () => {
+      const rand = jest.spyOn(Math, 'random').mockReturnValue(0.5);
+      const setIntervalSpy = jest.spyOn(global, 'setInterval');
+      try {
+        service.onModuleInit();
+        expect(setIntervalSpy).toHaveBeenCalledWith(expect.any(Function), hour + Math.floor(0.5 * PRUNE_JITTER_MS));
+        await service.onModuleDestroy();
+      } finally {
+        setIntervalSpy.mockRestore();
+        rand.mockRestore();
+      }
     });
   });
 });

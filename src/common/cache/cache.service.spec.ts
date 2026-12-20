@@ -666,4 +666,32 @@ describe('CacheService pub/sub (publish, subscribe, awaitSubscriptionsReady, par
       jest.useRealTimers();
     }
   });
+
+  it('isAvailable() awaits client readiness when status is connecting or connect before pinging', async () => {
+    const client = new FakePubSubClient();
+    client.status = 'connecting';
+    RedisMock.mockImplementation(() => client);
+
+    const service = new CacheService(enabledConfig());
+    const pending = service.isAvailable();
+    expect(client.ping).not.toHaveBeenCalled();
+
+    client.status = 'ready';
+    client.emit('ready');
+    await expect(pending).resolves.toBe(true);
+    expect(client.ping).toHaveBeenCalledTimes(1);
+
+    // If connect/connecting fails before ready, isAvailable() returns false without pinging.
+    const failing = new FakePubSubClient();
+    failing.status = 'connect';
+    RedisMock.mockImplementation(() => failing);
+    const service2 = new CacheService(enabledConfig());
+    const failingPending = service2.isAvailable();
+    failing.emit('error', new Error('connect refused'));
+    await expect(failingPending).resolves.toBe(false);
+    expect(failing.ping).not.toHaveBeenCalled();
+
+    await service.onModuleDestroy();
+    await service2.onModuleDestroy();
+  });
 });

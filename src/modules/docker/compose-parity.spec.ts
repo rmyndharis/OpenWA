@@ -283,12 +283,8 @@ describe('DockerService managed specs ↔ docker-compose.yml parity', () => {
 
   it('postgres: healthcheck resolves to the same pg_isready command as compose', async () => {
     const cfg = await capture('postgres');
-    const composeTest = compose.services.postgres.healthcheck!.test;
-    // Compose interpolates the manual-path user default; the built-in user is always openwa.
-    expect(cfg.Healthcheck!.Test[0]).toBe(composeTest[0]);
-    expect(cfg.Healthcheck!.Test[1]).toBe(
-      composeTest[1].replace('${DATABASE_USERNAME:-${MAIN_DATABASE_USERNAME:-openwa}}', 'openwa'),
-    );
+    const composeTest = compose.services.postgres.healthcheck!.test.map(unescapeComposeDollar);
+    expect(cfg.Healthcheck!.Test).toEqual(composeTest);
   });
 
   it('postgres: publishes no host ports, like compose', async () => {

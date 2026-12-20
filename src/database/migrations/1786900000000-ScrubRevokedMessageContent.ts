@@ -1,4 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
+import { qualifyPgTable } from '../pg-schema-ddl';
 
 /**
  * Clear what earlier releases kept on a revoked message's row.
@@ -18,8 +19,9 @@ export class ScrubRevokedMessageContent1786900000000 implements MigrationInterfa
 
   static async scrub(queryRunner: QueryRunner, range?: string): Promise<void> {
     if (!(await queryRunner.hasTable('messages'))) return;
+    const messagesTable = qualifyPgTable((queryRunner.dataSource ?? queryRunner.connection)?.options, 'messages', true);
     await queryRunner.query(
-      `UPDATE "messages" SET "body" = '', "metadata" = NULL, "mediaPath" = NULL, "mediaMimetype" = NULL WHERE "type" = 'revoked'` +
+      `UPDATE ${messagesTable} SET "body" = '', "metadata" = NULL, "mediaPath" = NULL, "mediaMimetype" = NULL WHERE "type" = 'revoked'` +
         (range ? ` AND ${range}` : ''),
     );
   }

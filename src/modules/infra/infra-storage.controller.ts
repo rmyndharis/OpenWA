@@ -84,6 +84,10 @@ export class InfraStorageController implements OnApplicationBootstrap {
    */
   async onApplicationBootstrap(): Promise<void> {
     await this.sweepStaleExportArchives();
+    const transferTmpRoot = this.storageService?.getTransferTmpRoot?.();
+    if (transferTmpRoot) {
+      await sweepStaleImportTempDirs(transferTmpRoot, undefined, this.logger);
+    }
     await sweepStaleImportTempDirs(undefined, undefined, this.logger);
   }
 
@@ -333,15 +337,25 @@ export class InfraStorageController implements OnApplicationBootstrap {
       );
     }
     this.importInFlight = true;
+    let pendingCleanup: Promise<void> | undefined;
     try {
-      return await this.runImportStorage(body);
+      return await this.runImportStorage(body, cleanup => {
+        pendingCleanup = cleanup;
+      });
     } finally {
-      this.importInFlight = false;
+      if (pendingCleanup) {
+        void pendingCleanup.finally(() => {
+          this.importInFlight = false;
+        });
+      } else {
+        this.importInFlight = false;
+      }
     }
   }
 
   private async runImportStorage(
     body: ImportStorageDto,
+    onCleanup?: (cleanup: Promise<void>) => void,
   ): Promise<{ imported: boolean; count: number; failed: number; storageType: string }> {
     await this.assertStorageBackendReady();
     const { filePath } = body;
@@ -387,6 +401,8 @@ export class InfraStorageController implements OnApplicationBootstrap {
     try {
       ({ imported: count, failed } = await this.storageService.importFromStream(readStream));
     } catch (error) {
+      const cleanup = (error as { cleanupPromise?: Promise<void> } | null | undefined)?.cleanupPromise;
+      if (cleanup) onCleanup?.(cleanup);
       readStream.destroy();
       const message = error instanceof Error ? error.message : String(error);
       // An abort keeps the entries written before it (there is no rollback), so it is audited too,

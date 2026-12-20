@@ -375,7 +375,7 @@ export class SessionOwnershipService {
               nodeId: this.nodeId,
               claimedAt: () => `CASE WHEN "nodeId" = :me THEN "claimedAt" ELSE ${PG_NOW_UTC} END`,
               leaseExpiresAt: () => PG_EXPIRY_UTC,
-              nodeUrl: this.nodeUrl || null,
+              nodeUrl: this.nodeUrl ? normalizeNodeUrl(this.nodeUrl) : null,
             })
             .where('id = :id', { id: sessionId })
             .andWhere(`("nodeId" IS NULL OR "nodeId" = :me OR "leaseExpiresAt" < ${PG_NOW_UTC})`, {
@@ -391,7 +391,7 @@ export class SessionOwnershipService {
               nodeId: this.nodeId,
               claimedAt: () => 'CASE WHEN "nodeId" = :me THEN "claimedAt" ELSE :now END',
               leaseExpiresAt,
-              nodeUrl: this.nodeUrl || null,
+              nodeUrl: this.nodeUrl ? normalizeNodeUrl(this.nodeUrl) : null,
             })
             .where('id = :id', { id: sessionId })
             .andWhere('("nodeId" IS NULL OR "nodeId" = :me OR "leaseExpiresAt" < :now)', {
@@ -554,35 +554,52 @@ export class SessionOwnershipService {
     if (!ownsClaim()) return 'done';
     const dataSource = this.sessions.manager.connection;
     if (!(await awaitNoOpenTransaction(dataSource))) throw new Error('Another database transaction stayed open');
+    const abortRelease = new Error('abort-captured-release');
     let restoring = false;
-    await dataSource.transaction(async manager => {
-      // A restore puts the row back with the claim it read, so a release beside one could miss that row. Asked before
-      // `inUse`: what runs under the claim may fail on the restore, handing nothing back, so a try follows it.
-      if (!(await this.shareRestore(manager))) {
-        restoring = true;
-        return;
-      }
-      // A delete releases only its captured ownership, even when a peer's newer lease has expired.
-      const { affected } = await manager
-        .createQueryBuilder()
-        .update(Session)
-        .set({ nodeId: this.nodeId, updatedAt: () => '"updatedAt"' })
-        .where({ id: sessionId, nodeId: this.nodeId })
-        .execute();
-      // Check after the lock: a same-node start may have completed while this statement waited.
-      if (!ownsClaim() || inUse()) return;
-      if (affected === 1) {
-        await manager.update(
-          Session,
-          { id: sessionId, nodeId: this.nodeId },
-          { nodeId: null, claimedAt: null, leaseExpiresAt: null, nodeUrl: null },
-        );
-      }
-      if (ownsClaim() && !inUse()) {
-        this.owned.delete(sessionId);
-        this.claimGen.delete(sessionId);
-      }
-    });
+    let aborted = false;
+    let shouldClearMemory = false;
+    try {
+      await dataSource.transaction(async manager => {
+        // A restore puts the row back with the claim it read, so a release beside one could miss that row. Asked before
+        // `inUse`: what runs under the claim may fail on the restore, handing nothing back, so a try follows it.
+        if (!(await this.shareRestore(manager))) {
+          restoring = true;
+          return;
+        }
+        // A delete releases only its captured ownership, even when a peer's newer lease has expired.
+        const { affected } = await manager
+          .createQueryBuilder()
+          .update(Session)
+          .set({ nodeId: this.nodeId, updatedAt: () => '"updatedAt"' })
+          .where({ id: sessionId, nodeId: this.nodeId })
+          .execute();
+        // Check after the lock: a same-node start may have completed while this statement waited.
+        if (!ownsClaim() || inUse()) {
+          aborted = true;
+          return;
+        }
+        if (affected === 1) {
+          await manager.update(
+            Session,
+            { id: sessionId, nodeId: this.nodeId },
+            { nodeId: null, claimedAt: null, leaseExpiresAt: null, nodeUrl: null },
+          );
+          // If another same-node operation claimed inUse() or superseded the claim while the UPDATE awaited
+          // the database, roll back the transaction so nodeId = NULL is never committed while in-memory state stays owned.
+          if (!ownsClaim() || inUse()) {
+            aborted = true;
+            throw abortRelease;
+          }
+        }
+        shouldClearMemory = true;
+      });
+    } catch (error) {
+      if (error !== abortRelease) throw error;
+    }
+    if (!restoring && !aborted && shouldClearMemory && ownsClaim() && !inUse()) {
+      this.owned.delete(sessionId);
+      this.claimGen.delete(sessionId);
+    }
     return restoring ? 'later' : 'done';
   }
 
@@ -1069,8 +1086,9 @@ export class SessionOwnershipService {
   async findLiveOwner(
     sessionId: string,
   ): Promise<Pick<Session, 'id' | 'nodeId' | 'nodeUrl' | 'leaseExpiresAt'> | null> {
+    let owner: Pick<Session, 'id' | 'nodeId' | 'nodeUrl' | 'leaseExpiresAt'> | null;
     if (this.isPostgres) {
-      return this.sessions.findOne({
+      owner = await this.sessions.findOne({
         where: {
           id: sessionId,
           nodeId: Not(IsNull()),
@@ -1078,13 +1096,17 @@ export class SessionOwnershipService {
         },
         select: { id: true, nodeId: true, nodeUrl: true, leaseExpiresAt: true },
       });
+    } else {
+      owner = await this.sessions.findOne({
+        where: { id: sessionId },
+        select: { id: true, nodeId: true, nodeUrl: true, leaseExpiresAt: true },
+      });
+      if (!owner?.nodeId || owner.leaseExpiresAt == null || owner.leaseExpiresAt <= new Date()) {
+        return null;
+      }
     }
-    const owner = await this.sessions.findOne({
-      where: { id: sessionId },
-      select: { id: true, nodeId: true, nodeUrl: true, leaseExpiresAt: true },
-    });
-    if (!owner?.nodeId || owner.leaseExpiresAt == null || owner.leaseExpiresAt <= new Date()) {
-      return null;
+    if (owner?.nodeUrl) {
+      owner.nodeUrl = normalizeNodeUrl(owner.nodeUrl);
     }
     return owner;
   }
@@ -1111,6 +1133,7 @@ export class SessionOwnershipService {
       },
     });
     if (!row?.pairedNodeId) return null;
+    if (row.pairedNodeUrl) row.pairedNodeUrl = normalizeNodeUrl(row.pairedNodeUrl);
     return row;
   }
 

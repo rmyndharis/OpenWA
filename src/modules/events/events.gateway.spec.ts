@@ -671,8 +671,23 @@ describe('EventsGateway connection auth + subscribe re-validation', () => {
     expect(sock.join).toHaveBeenCalledWith(buildRoomName('sess-1', 'message.received'));
   });
 
-  it('enforces scope using the FRESH re-validated key, not the connect-time key', async () => {
-    // Connect with an unrestricted key, but the key is narrowed to ['sess-1'] by the subscribe re-check.
+  it('rejects a session outside connect-time allowlist with FORBIDDEN_SESSION without disconnecting', async () => {
+    authService.validateApiKey.mockResolvedValue({ name: 'k', allowedSessions: ['sess-1'] });
+    const sock = makeSocket({ apiKey: 'good' });
+    await gateway.handleConnection(asSocket(sock));
+
+    const res = (await gateway.handleMessage(
+      asSocket(sock),
+      subscribeMsg('sess-2', ['message.received']),
+    )) as WSErrorResponse;
+
+    expect(res.code).toBe('FORBIDDEN_SESSION');
+    expect(sessionRoomJoins(sock)).toEqual([]);
+    expect(sock.disconnect).not.toHaveBeenCalled();
+  });
+
+  it('rejects with UNAUTHORIZED and disconnects when allowedSessions narrows between connect and subscribe', async () => {
+    // Connect with an unrestricted key, then allowedSessions is narrowed to ['sess-1'] before subscribe.
     authService.validateApiKey.mockResolvedValueOnce({ name: 'k', allowedSessions: null }); // connect
     const sock = makeSocket({ apiKey: 'good' });
     await gateway.handleConnection(asSocket(sock));
@@ -683,8 +698,9 @@ describe('EventsGateway connection auth + subscribe re-validation', () => {
       subscribeMsg('sess-2', ['message.received']),
     )) as WSErrorResponse;
 
-    expect(res.code).toBe('FORBIDDEN_SESSION');
+    expect(res.code).toBe('UNAUTHORIZED');
     expect(sessionRoomJoins(sock)).toEqual([]);
+    expect(sock.disconnect).toHaveBeenCalledWith(true);
   });
 
   describe('pending subscription cancellation', () => {
@@ -1232,20 +1248,31 @@ describe('EventsGateway session.qr role gate', () => {
     expect(viewer.received.map(m => m.payload.event)).toEqual(['session.status']);
   });
 
-  it('follows the role re-validated on subscribe: a narrowed key stops receiving the QR, a widened one starts', async () => {
+  it('rejects with UNAUTHORIZED and disconnects both narrowed and widened sockets when role changes between connect and subscribe', async () => {
     const narrowed = await connect('operator');
     const widened = await connect('viewer');
     await subscribe(widened, 'sess-1', ['*']);
     expect(widened.rooms.has(QR_DENIED_ROOM)).toBe(true);
     keys.operator.role = 'viewer';
     keys.viewer.role = 'operator';
-    await subscribe(narrowed, 'sess-1', ['*']);
-    await subscribe(widened, 'sess-1', ['*']);
+
+    const narrowedRes = (await subscribe(narrowed, 'sess-1', ['*'])) as WSErrorResponse;
+    const widenedRes = (await subscribe(widened, 'sess-1', ['*'])) as WSErrorResponse;
+
+    expect(narrowedRes).toMatchObject({ type: 'error', code: 'UNAUTHORIZED' });
+    expect(widenedRes).toMatchObject({ type: 'error', code: 'UNAUTHORIZED' });
+    expect(narrowed.disconnect).toHaveBeenCalledWith(true);
+    expect(widened.disconnect).toHaveBeenCalledWith(true);
 
     gateway.emitQRCode('sess-1', 'data:image/png;base64,QR');
 
     expect(qrEvents(narrowed)).toEqual([]);
-    expect(qrEvents(widened)).toHaveLength(1);
+    expect(qrEvents(widened)).toEqual([]);
+
+    const reconnected = await connect('viewer');
+    await subscribe(reconnected, 'sess-1', ['*']);
+    gateway.emitQRCode('sess-1', 'data:image/png;base64,QR');
+    expect(qrEvents(reconnected)).toHaveLength(1);
   });
 
   it('denies the QR to a key with an unrecognised role', async () => {

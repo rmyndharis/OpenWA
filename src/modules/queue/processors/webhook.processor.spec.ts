@@ -17,6 +17,7 @@ import { getWebhookDeliveryFailuresTotal } from '../../../common/metrics/webhook
 import { fetch as undiciFetch } from 'undici';
 import { createHmac } from 'crypto';
 import { LoggerService } from '../../../common/services/logger.service';
+import { ShutdownService } from '../../../common/services/shutdown.service';
 
 // Delivery goes through undici's fetch (via the SSRF-pinning helper), so mock that, not global fetch.
 jest.mock('undici', () => {
@@ -643,7 +644,7 @@ describe('WebhookProcessor', () => {
       await processor.onWorkerFailed(makeStalledJob(), new Error('job stalled more than allowable limit'));
 
       expect(outbox.close).toHaveBeenCalledTimes(1);
-      expect(outbox.close).toHaveBeenCalledWith('wh-1', 'k', 'dispatched', 'message.received');
+      expect(outbox.close).toHaveBeenCalledWith('wh-1', 'k', 'failed', 'message.received');
     });
 
     it('keeps the outbox row when the stall row cannot be written', async () => {
@@ -1462,7 +1463,7 @@ describe('WebhookProcessor', () => {
 
       expect(mockFetch).not.toHaveBeenCalled();
       expect(failureRepo.insert).toHaveBeenCalledWith(expect.objectContaining({ attempts: 0 }));
-      expect(outbox.close).toHaveBeenCalledWith('wh-1', 'k', 'dispatched', 'message.received');
+      expect(outbox.close).toHaveBeenCalledWith('wh-1', 'k', 'failed', 'message.received');
     });
 
     it('delays the job when the rebuilt body is refused and the refusal cannot be recorded', async () => {
@@ -2197,6 +2198,28 @@ describe('WebhookProcessor', () => {
       expect(internal.failingWebhooks.has('wh-0')).toBe(true);
       expect(internal.failingWebhooks.has('wh-1')).toBe(false);
       expect(internal.failingWebhooks.has('wh-10000')).toBe(true);
+    });
+  });
+
+  describe('shutdown coordinator wiring', () => {
+    it('closes a started worker immediately when ShutdownService fires onShutdown()', () => {
+      const shutdown = new ShutdownService();
+      const proc = new WebhookProcessor(
+        repo as unknown as Repository<Webhook>,
+        failureRepo as unknown as Repository<WebhookDeliveryFailure>,
+        hookManager as unknown as HookManager,
+        configService as unknown as ConfigService,
+        outbox as unknown as WebhookOutboxService,
+        undefined,
+        undefined,
+        undefined,
+        shutdown,
+      );
+      const close = jest.fn().mockResolvedValue(undefined);
+      (proc as unknown as { _worker: unknown })._worker = { name: 'webhook', close };
+
+      shutdown.markShuttingDown();
+      expect(close).toHaveBeenCalledTimes(1);
     });
   });
 });

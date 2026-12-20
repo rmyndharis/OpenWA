@@ -184,3 +184,73 @@ describe('getContactStatuses on the adapter when a media download fails', () => 
     expect(adapter.getStatus()).toBe(EngineStatus.READY);
   });
 });
+
+describe('collectStatuses aggregate media budget cap', () => {
+  const prevBudget = process.env.STATUS_COLLECT_MEDIA_BUDGET_BYTES;
+
+  afterEach(() => {
+    if (prevBudget === undefined) delete process.env.STATUS_COLLECT_MEDIA_BUDGET_BYTES;
+    else process.env.STATUS_COLLECT_MEDIA_BUDGET_BYTES = prevBudget;
+  });
+
+  it('omits media and preserves text metadata once STATUS_COLLECT_MEDIA_BUDGET_BYTES is exhausted', async () => {
+    // 6 bytes decoded per status ('QUJDREVGRw==' is 8 bytes; 'QUJDREVG' is 6 bytes).
+    process.env.STATUS_COLLECT_MEDIA_BUDGET_BYTES = '8';
+    const capInboundMediaFor = jest.fn().mockResolvedValue({
+      mimetype: 'image/jpeg',
+      data: 'QUJDREVG', // 6 decoded bytes
+    });
+    const host = {
+      ensureReady: jest.fn(),
+      getClient: () => ({}) as unknown as Client,
+      isPageTransportError: () => false,
+      reportIfPageTransportError: jest.fn(),
+      capInboundMediaFor,
+      logger: createLogger('wwebjs-status-budget.spec'),
+    } as unknown as WwebjsEngineHost;
+    const status = new WwebjsStatus(host) as unknown as {
+      collectStatuses(
+        broadcasts: unknown[],
+        since: number,
+      ): Promise<
+        Array<{ id: string; caption?: string; media?: { data?: string; omitted?: boolean; sizeBytes?: number } }>
+      >;
+    };
+    const mediaStory = (n: number) => ({
+      id: { _serialized: `false_status@broadcast_${n}` },
+      type: 'image',
+      body: `caption ${n}`,
+      hasMedia: true,
+      timestamp: 1_700_000_000 + n,
+      _data: { size: 6, mimetype: 'image/jpeg' },
+    });
+
+    const collected = await status.collectStatuses(
+      [
+        {
+          msgs: [mediaStory(1), mediaStory(2), mediaStory(3)],
+          getContact: jest.fn().mockResolvedValue({ id: { _serialized: '628111@c.us' } }),
+        },
+      ],
+      0,
+    );
+
+    expect(collected).toHaveLength(3);
+    expect(collected[0]).toMatchObject({
+      id: 'false_status@broadcast_1',
+      caption: 'caption 1',
+      media: { data: 'QUJDREVG' },
+    });
+    // Second status consumes the remaining 2 bytes via capInboundMediaFor -> still 6 > 2? Mock returns data here, leaving 0 budget for the third.
+    expect(collected[1].caption).toBe('caption 2');
+    // Third status sees remainingMediaBudget <= 0 and skips capInboundMediaFor completely with omitted marker.
+    expect(collected[2]).toMatchObject({
+      id: 'false_status@broadcast_3',
+      caption: 'caption 3',
+      media: { mimetype: 'image/jpeg', omitted: true, sizeBytes: 6 },
+    });
+    expect(capInboundMediaFor).toHaveBeenCalledTimes(2);
+    expect(capInboundMediaFor).toHaveBeenNthCalledWith(1, expect.anything(), 8, undefined, expect.any(Function));
+    expect(capInboundMediaFor).toHaveBeenNthCalledWith(2, expect.anything(), 2, undefined, expect.any(Function));
+  });
+});

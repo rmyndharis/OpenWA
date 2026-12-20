@@ -1,4 +1,4 @@
-import { Injectable, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, OnModuleDestroy, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, IsNull, MoreThan, Not, Repository } from 'typeorm';
@@ -23,6 +23,8 @@ export const MAX_WEBHOOK_REDRIVE_LIMIT = 500;
  */
 const REDRIVE_CONCURRENCY = 4;
 const MAX_HELD_SKIPS = MAX_WEBHOOK_REDRIVE_LIMIT;
+export const MAX_CONCURRENT_WEBHOOK_REDRIVES = 4;
+export const MAX_QUEUED_WEBHOOK_REDRIVES = 16;
 
 /**
  * PostgreSQL 12-18 portable POSIX ARE matching a JSON array of plain event-name strings with exact
@@ -89,11 +91,17 @@ export const emptyWebhookRedriveResult = (): WebhookRedriveResult => ({
 export class WebhookRedriveService implements OnModuleDestroy {
   private readonly logger = createLogger('WebhookRedrive');
   /**
-   * One redrive at a time on this node, so two overlapping calls (a double click, a retrying script)
-   * do not replay the same rows side by side. Across nodes a duplicate replay carries the same
-   * idempotency key, which the receiver dedups on.
+   * Overlapping calls on disjoint sessions run concurrently up to MAX_CONCURRENT_WEBHOOK_REDRIVES,
+   * while overlapping session scopes serialize via per-session locks and unscoped calls
+   * (sessionScope === null) act as an exclusive barrier across all sessions. Across nodes a
+   * duplicate replay carries the same idempotency key, which the receiver dedups on.
    */
-  private running: Promise<unknown> = Promise.resolve();
+  private readonly inFlight = new Set<Promise<unknown>>();
+  private readonly sessionTails = new Map<string, Promise<unknown>>();
+  private barrierTail: Promise<unknown> | null = null;
+  private activeCount = 0;
+  private waitingCount = 0;
+  private readonly slotWaiters: Array<() => void> = [];
   // Aborted on destroy: a batch in progress takes no further row.
   private readonly stop = new AbortController();
 
@@ -118,6 +126,7 @@ export class WebhookRedriveService implements OnModuleDestroy {
    */
   async onModuleDestroy(): Promise<void> {
     this.stop.abort();
+    if (this.inFlight.size === 0) return;
     // Above MAX_TIMER_MS a Node timer fires after 1 ms; the delivery drain honours such a value in full.
     const waitMs = Math.min(
       this.configService.get<number>('webhook.shutdownDrainMs', DEFAULT_WEBHOOK_SHUTDOWN_DRAIN_MS),
@@ -125,7 +134,7 @@ export class WebhookRedriveService implements OnModuleDestroy {
     );
     let timer: NodeJS.Timeout | undefined;
     const settled = await Promise.race([
-      this.running.then(() => true),
+      Promise.allSettled([...this.inFlight]).then(() => true),
       new Promise<false>(resolve => (timer = setTimeout(resolve, waitMs, false))),
     ]);
     clearTimeout(timer);
@@ -143,19 +152,96 @@ export class WebhookRedriveService implements OnModuleDestroy {
     allowedSessions?: string[] | null,
     result: WebhookRedriveResult = emptyWebhookRedriveResult(),
   ): Promise<WebhookRedriveResult> {
-    const run = this.running.then(() => this.redriveBatch(request, allowedSessions, result));
-    // The chain must survive a failed batch, or every later call would inherit its rejection.
-    this.running = run.catch(() => undefined);
+    // The calling key's allowedSessions is authoritative; the body's sessionId may only narrow it.
+    const sessionScope = resolveSessionScope(allowedSessions, request.sessionId);
+    if (sessionScope !== null && sessionScope.length === 0) {
+      return Promise.resolve(result);
+    }
+
+    const sessions = sessionScope === null ? null : [...new Set(sessionScope)].sort();
+    const deps: Promise<unknown>[] = [];
+    if (this.barrierTail) deps.push(this.barrierTail);
+    if (sessions === null) {
+      for (const tail of this.sessionTails.values()) deps.push(tail);
+    } else {
+      for (const sessionId of sessions) {
+        const tail = this.sessionTails.get(sessionId);
+        if (tail) deps.push(tail);
+      }
+    }
+
+    const mustWait = deps.length > 0 || this.activeCount >= MAX_CONCURRENT_WEBHOOK_REDRIVES;
+    if (mustWait && this.waitingCount >= MAX_QUEUED_WEBHOOK_REDRIVES) {
+      return Promise.reject(new ServiceUnavailableException('Webhook redrive queue is saturated; try again later'));
+    }
+
+    let releaseLock!: () => void;
+    const lockDone = new Promise<void>(resolve => {
+      releaseLock = resolve;
+    });
+    if (sessions === null) {
+      this.barrierTail = lockDone;
+    } else {
+      for (const sessionId of sessions) {
+        this.sessionTails.set(sessionId, lockDone);
+      }
+    }
+
+    let waiting = mustWait;
+    if (waiting) {
+      this.waitingCount++;
+    } else {
+      this.activeCount++;
+    }
+
+    const run = (async () => {
+      let holdsSlot = !mustWait;
+      try {
+        if (deps.length > 0) {
+          await Promise.allSettled(deps);
+        }
+        if (!holdsSlot) {
+          while (this.activeCount >= MAX_CONCURRENT_WEBHOOK_REDRIVES) {
+            await new Promise<void>(resolve => this.slotWaiters.push(resolve));
+          }
+          this.waitingCount--;
+          waiting = false;
+          this.activeCount++;
+          holdsSlot = true;
+        }
+        return await this.redriveBatch(request, sessionScope, result);
+      } finally {
+        if (waiting) {
+          this.waitingCount--;
+        }
+        if (holdsSlot) {
+          this.activeCount--;
+          this.slotWaiters.shift()?.();
+        }
+        if (sessions === null) {
+          if (this.barrierTail === lockDone) this.barrierTail = null;
+        } else {
+          for (const sessionId of sessions) {
+            if (this.sessionTails.get(sessionId) === lockDone) {
+              this.sessionTails.delete(sessionId);
+            }
+          }
+        }
+        releaseLock();
+      }
+    })();
+
+    this.inFlight.add(run);
+    const forget = () => void this.inFlight.delete(run);
+    run.then(forget, forget);
     return run;
   }
 
   private async redriveBatch(
     request: WebhookRedriveRequest,
-    allowedSessions: string[] | null | undefined,
+    sessionScope: string[] | null,
     result: WebhookRedriveResult,
   ): Promise<WebhookRedriveResult> {
-    // The calling key's allowedSessions is authoritative; the body's sessionId may only narrow it.
-    const sessionScope = resolveSessionScope(allowedSessions, request.sessionId);
     if (sessionScope !== null && sessionScope.length === 0) return result;
     const retentionHours = this.configService.get<number>('webhook.failurePayloadRetentionHours', 0);
     if (retentionHours <= 0 || request.ids?.length === 0) return result;

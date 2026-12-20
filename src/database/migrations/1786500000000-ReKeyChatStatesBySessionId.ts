@@ -1,4 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
+import { qualifyPgTable } from '../pg-schema-ddl';
 
 /**
  * Re-key `chat_states` from `Session.name` to `Session.id`.
@@ -21,12 +22,16 @@ export class ReKeyChatStatesBySessionId1786500000000 implements MigrationInterfa
 
   public async up(queryRunner: QueryRunner): Promise<void> {
     if (!(await queryRunner.hasTable('chat_states'))) return;
-    await queryRunner.query(ReKeyChatStatesBySessionId1786500000000.rekey('name', 'id', { skipAlreadyKeyed: true }));
+    const schemaOptions = (queryRunner.dataSource ?? queryRunner.connection)?.options;
+    await queryRunner.query(
+      ReKeyChatStatesBySessionId1786500000000.rekey('name', 'id', { skipAlreadyKeyed: true, schemaOptions }),
+    );
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
     if (!(await queryRunner.hasTable('chat_states'))) return;
-    await queryRunner.query(ReKeyChatStatesBySessionId1786500000000.rekey('id', 'name'));
+    const schemaOptions = (queryRunner.dataSource ?? queryRunner.connection)?.options;
+    await queryRunner.query(ReKeyChatStatesBySessionId1786500000000.rekey('id', 'name', { schemaOptions }));
   }
 
   /**
@@ -41,18 +46,24 @@ export class ReKeyChatStatesBySessionId1786500000000 implements MigrationInterfa
    * has no `=` operator against the varchar `chat_states.sessionId`. The migration's own SQL is left
    * unchanged, since the migration chain keeps `sessions.id` varchar.
    */
-  static rekey(from: 'name' | 'id', to: 'name' | 'id', opts: { skipAlreadyKeyed?: boolean } = {}): string {
+  static rekey(
+    from: 'name' | 'id',
+    to: 'name' | 'id',
+    opts: { skipAlreadyKeyed?: boolean; schemaOptions?: { type?: string; schema?: string } } = {},
+  ): string {
+    const chatStatesTable = qualifyPgTable(opts.schemaOptions, 'chat_states');
+    const sessionsTable = qualifyPgTable(opts.schemaOptions, 'sessions');
     const col = (alias: string, name: string): string =>
       opts.skipAlreadyKeyed ? `CAST(${alias}."${name}" AS varchar)` : `${alias}."${name}"`;
-    const target = `(SELECT ${col('s', to)} FROM sessions s WHERE ${col('s', from)} = chat_states."sessionId")`;
+    const target = `(SELECT ${col('s', to)} FROM ${sessionsTable} s WHERE ${col('s', from)} = chat_states."sessionId")`;
     const alreadyKeyed = opts.skipAlreadyKeyed
       ? `
-        AND NOT EXISTS (SELECT 1 FROM sessions s2 WHERE ${col('s2', to)} = chat_states."sessionId")`
+        AND NOT EXISTS (SELECT 1 FROM ${sessionsTable} s2 WHERE ${col('s2', to)} = chat_states."sessionId")`
       : '';
-    return `UPDATE chat_states SET "sessionId" = ${target}
-      WHERE EXISTS (SELECT 1 FROM sessions s WHERE ${col('s', from)} = chat_states."sessionId")
+    return `UPDATE ${chatStatesTable} SET "sessionId" = ${target}
+      WHERE EXISTS (SELECT 1 FROM ${sessionsTable} s WHERE ${col('s', from)} = chat_states."sessionId")
         AND NOT EXISTS (
-          SELECT 1 FROM chat_states c WHERE c."chatId" = chat_states."chatId" AND c."sessionId" = ${target}
+          SELECT 1 FROM ${chatStatesTable} c WHERE c."chatId" = chat_states."chatId" AND c."sessionId" = ${target}
         )${alreadyKeyed}`;
   }
 }

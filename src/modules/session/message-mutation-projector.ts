@@ -1,5 +1,6 @@
 import { type FindOneOptions, type FindOptionsWhere, In, IsNull, Like, Not, Or, Raw, Repository } from 'typeorm';
 import { warmFind } from '../../database/off-thread-reads';
+import { qualifyPgTable } from '../../database/pg-schema-ddl';
 import { Message, MessageDirection } from '../message/entities/message.entity';
 import { KeyedMutationQueue } from '../../common/utils/keyed-mutation-queue';
 import { LoggerService } from '../../common/services/logger.service';
@@ -43,7 +44,7 @@ export const unreadRowError = (verdict: StoredRowVerdict): unknown =>
  * no reported row, or only rows the store refuses ({@link LidRowVetoes}, bound as `:vetoUnreported`, `:vetoRevoking`
  * and `:vetoHeld`, one JSON list each). Its user part is what precedes `@` or a `:device` suffix.
  */
-const unpairedLid = (author: string, postgres: boolean): string => {
+const unpairedLid = (author: string, postgres: boolean, lidMappingsTable = '"lid_mappings"'): string => {
   const lid = postgres
     ? `split_part(replace(${author}, ':', '@'), '@', 1)`
     : `substr(${author}, 1, instr(replace(${author}, ':', '@'), '@') - 1)`;
@@ -55,7 +56,7 @@ const unpairedLid = (author: string, postgres: boolean): string => {
     : 'json_each(:vetoHeld) "held"';
   const heldAt = (at: number) => (postgres ? `("held"."value" ->> ${at})` : `json_extract("held"."value", '$[${at}]')`);
   return (
-    `((${author} LIKE '%@lid' OR ${author} LIKE '%@hosted.lid') AND NOT EXISTS (SELECT 1 FROM "lid_mappings" "paired" ` +
+    `((${author} LIKE '%@lid' OR ${author} LIKE '%@hosted.lid') AND NOT EXISTS (SELECT 1 FROM ${lidMappingsTable} "paired" ` +
     `WHERE "paired"."lid" = ${lid} AND "paired"."phone" IS NOT NULL AND ${reported} ` +
     `AND "paired"."lid" NOT IN (${lids(':vetoUnreported')}) AND "paired"."lid" NOT IN (${lids(':vetoRevoking')}) ` +
     `AND NOT EXISTS (SELECT 1 FROM ${held} WHERE ${heldAt(0)} = "paired"."lid" ` +
@@ -90,6 +91,7 @@ async function claimedRow(
   directory?: ContactDirectory,
   postgres = false,
   lidRowVetoes?: () => LidRowVetoes,
+  lidMappingsTable = '"lid_mappings"',
 ): Promise<FindOptionsWhere<Message>> {
   const group = Boolean(source.chatId?.endsWith('@g.us'));
   const memberRevoke = source.kind === 'revoke' && group && source.fromMe === false && source.admin === false;
@@ -126,7 +128,7 @@ async function claimedRow(
     if (memberRevoke && named.kind === 'user') {
       const vetoes = lidRowVetoes?.() ?? { unreported: [], revoking: [], held: [] };
       authors.push(
-        Raw(author => unpairedLid(author, postgres), {
+        Raw(author => unpairedLid(author, postgres, lidMappingsTable), {
           vetoUnreported: JSON.stringify(vetoes.unreported),
           vetoRevoking: JSON.stringify(vetoes.revoking),
           vetoHeld: JSON.stringify(vetoes.held),
@@ -299,6 +301,7 @@ export class MessageMutationProjector {
     if (verdict.exists && verdict.rowId) return { id: verdict.rowId };
     if (verdict.unread || verdict.exists) return { sessionId, waMessageId };
     const resolveLid = this.resolveLid;
+    const connectionOptions = this.messageRepository.manager?.connection?.options;
     return claimedRow(
       sessionId,
       waMessageId,
@@ -307,8 +310,9 @@ export class MessageMutationProjector {
         resolveLid: lid => resolveLid(`${lid}@lid`).catch(() => null),
         lidsForPhone: phone => this.lidsForPhone?.(phone).catch(() => []) ?? [],
       },
-      this.messageRepository.manager?.connection?.options?.type === 'postgres',
+      connectionOptions?.type === 'postgres',
       this.lidRowVetoes,
+      qualifyPgTable(connectionOptions, 'lid_mappings', true),
     );
   }
 

@@ -10,6 +10,7 @@ import { LidMapping } from '../../engine/identity/lid-mapping.entity';
 import { userPart } from '../../engine/identity/wa-id';
 import { StatusUpdate } from './entities/status-update.entity';
 import { StatusStoreService } from './status-store.service';
+import { AddStatusUpdatesSessionExpiresAtIndex1793100000000 } from '../../database/migrations/1793100000000-AddStatusUpdatesSessionExpiresAtIndex';
 
 /** A ConfigService stub that returns each call's default unless overridden by `overrides`. */
 function fakeConfigService(overrides: Record<string, unknown> = {}): ConfigService {
@@ -330,6 +331,74 @@ describe('StatusStoreService (ingest / list / getMedia)', () => {
     });
     expect((await service.list('sess')).map(s => s.id)).not.toContain('stale');
     expect((await service.listByContact('sess', '628111@c.us')).map(s => s.id)).not.toContain('stale');
+  });
+
+  it('list supports take/limit and skip/offset pagination while preserving unpaginated calls', async () => {
+    const base = Date.now() + 60_000;
+    await service.ingest('sess-page', {
+      waStatusId: 'p1',
+      contactJid: '628999@c.us',
+      type: 'text',
+      postedAt: base + 100,
+    });
+    await service.ingest('sess-page', {
+      waStatusId: 'p2',
+      contactJid: '628999@c.us',
+      type: 'text',
+      postedAt: base + 200,
+    });
+    await service.ingest('sess-page', {
+      waStatusId: 'p3',
+      contactJid: '628999@c.us',
+      type: 'text',
+      postedAt: base + 300,
+    });
+    await service.ingest('sess-page', {
+      waStatusId: 'p4',
+      contactJid: '628999@c.us',
+      type: 'text',
+      postedAt: base + 400,
+    });
+
+    const all = await service.list('sess-page');
+    expect(all.map(s => s.id)).toEqual(['p4', 'p3', 'p2', 'p1']);
+
+    const firstTwo = await service.list('sess-page', { limit: 2, offset: 0 });
+    expect(firstTwo.map(s => s.id)).toEqual(['p4', 'p3']);
+
+    const nextTwo = await service.list('sess-page', { take: 2, skip: 2 });
+    expect(nextTwo.map(s => s.id)).toEqual(['p2', 'p1']);
+  });
+
+  it('uses IDX_status_updates_sessionId_expiresAt and IDX_status_updates_expiresAt on SQLite, and migration up/down is idempotent', async () => {
+    const migration = new AddStatusUpdatesSessionExpiresAtIndex1793100000000();
+    const runner = repository.manager.connection.createQueryRunner();
+    try {
+      await migration.up(runner);
+      await migration.up(runner);
+
+      const listPlan = await repository.query<Array<{ detail: string }>>(
+        `EXPLAIN QUERY PLAN SELECT "id" FROM "status_updates" WHERE "sessionId" = ? AND "expiresAt" > ?`,
+        ['sess', Date.now()],
+      );
+      expect(listPlan.map(r => r.detail).join(' ')).toContain('IDX_status_updates_sessionId_expiresAt');
+
+      const purgePlan = await repository.query<Array<{ detail: string }>>(
+        `EXPLAIN QUERY PLAN SELECT "s"."id", "s"."mediaPath" FROM "status_updates" "s" WHERE "s"."expiresAt" < ? ORDER BY +s.id ASC LIMIT 200`,
+        [Date.now()],
+      );
+      expect(purgePlan.map(r => r.detail).join(' ')).toContain('IDX_status_updates_expiresAt');
+
+      await migration.down(runner);
+      const indexesAfterDown = await repository.query<Array<{ name: string }>>(`PRAGMA index_list('status_updates')`);
+      expect(indexesAfterDown.map(r => r.name)).not.toContain('IDX_status_updates_sessionId_expiresAt');
+
+      await migration.up(runner);
+      const indexesAfterUp = await repository.query<Array<{ name: string }>>(`PRAGMA index_list('status_updates')`);
+      expect(indexesAfterUp.map(r => r.name)).toContain('IDX_status_updates_sessionId_expiresAt');
+    } finally {
+      await runner.release();
+    }
   });
 
   it('getMedia treats an expired row as absent (404, matching "not found or expired")', async () => {

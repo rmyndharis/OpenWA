@@ -303,6 +303,22 @@ describe('MessageService', () => {
       delete (repository as unknown as { manager?: unknown }).manager;
     });
 
+    it('schema-qualifies messages in the cursor anchor subquery on PostgreSQL custom schemas', async () => {
+      const qb = makeCursorQb([{ id: 'm-2' } as Message]);
+      (repository.createQueryBuilder as jest.Mock).mockReturnValue(qb);
+      (repository as unknown as { manager: unknown }).manager = {
+        connection: { options: { type: 'postgres', schema: 'custom_data' } },
+      };
+
+      try {
+        await service.getMessages('sess-1', { after: 'm-1' });
+        const [clause] = qb.andWhere.mock.calls[0] as [string];
+        expect(clause).toContain('FROM "custom_data"."messages" anchor');
+      } finally {
+        delete (repository as unknown as { manager?: unknown }).manager;
+      }
+    });
+
     /**
      * The unary `+` sort key is SQLite-only. PostgreSQL has no unary `+` for timestamps, and TypeORM
      * leaves the bare `message.createdAt` after it unquoted, so a chat page there would 500.

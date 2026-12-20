@@ -99,11 +99,8 @@ export class MetricsService implements OnModuleDestroy {
    */
   private readonly loopDelay = createHistogram();
   private lastTick = performance.now();
-  private readonly loopSampler = setInterval(() => {
-    const now = performance.now();
-    this.loopDelay.record(Math.max(1, Math.round((now - this.lastTick) * 1e6)));
-    this.lastTick = now;
-  }, LOOP_DELAY_RESOLUTION_MS).unref();
+  private loopSampler: ReturnType<typeof setInterval> | null = null;
+  private destroyed = false;
 
   constructor(
     private readonly config: ConfigService,
@@ -111,10 +108,29 @@ export class MetricsService implements OnModuleDestroy {
     // Registered only with QUEUE_ENABLED=true (see metrics.module.ts); absent otherwise.
     @Optional() @InjectQueue(QUEUE_NAMES.WEBHOOK) private readonly webhookQueue?: Queue,
     @Optional() @InjectQueue(QUEUE_NAMES.INGRESS) private readonly ingressQueue?: Queue,
-  ) {}
+  ) {
+    if (this.token) {
+      this.ensureLoopSampler();
+    }
+  }
+
+  private ensureLoopSampler(): void {
+    if (this.destroyed || this.loopSampler) return;
+    this.lastTick = performance.now();
+    this.loopSampler = setInterval(() => {
+      const now = performance.now();
+      this.loopDelay.record(Math.max(1, Math.round((now - this.lastTick) * 1e6)));
+      this.lastTick = now;
+    }, LOOP_DELAY_RESOLUTION_MS);
+    this.loopSampler.unref?.();
+  }
 
   onModuleDestroy(): void {
-    clearInterval(this.loopSampler);
+    this.destroyed = true;
+    if (this.loopSampler) {
+      clearInterval(this.loopSampler);
+      this.loopSampler = null;
+    }
   }
 
   private get token(): string {
@@ -148,6 +164,7 @@ export class MetricsService implements OnModuleDestroy {
 
   /** Render the current metrics in Prometheus text exposition format (memoized for a short TTL). */
   async render(): Promise<string> {
+    this.ensureLoopSampler();
     const now = performance.now();
     if (this.cachedRender && now - this.cachedRender.at < METRICS_RENDER_TTL_MS) {
       return this.cachedRender.text;

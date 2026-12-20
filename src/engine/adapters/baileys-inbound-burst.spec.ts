@@ -41,19 +41,33 @@ describe('BaileysEvents inbound media burst', () => {
     let inFlight = 0;
     let maxInFlight = 0;
     const warns: string[] = [];
+    const inboundLimiter = new ConcurrencyLimiter(CONCURRENCY);
+    const stubLib = {
+      normalizeMessageContent: (c: unknown) => c,
+      extractMessageContent: (c: unknown) => c,
+      getContentType: (c: Record<string, unknown> | undefined) =>
+        Object.keys(c ?? {}).find(k => k === 'conversation' || k.includes('Message')),
+      BufferJSON: { replacer: (_k: string, v: unknown) => v, reviver: (_k: string, v: unknown) => v },
+      proto: { Message: { ProtocolMessage: { Type: { REVOKE: 0, MESSAGE_EDIT: 14 } } } },
+    };
 
     const events = new BaileysEvents({
       getSocket: () => ({ updateMediaMessage: jest.fn() }) as unknown as WASocket,
       getSocketOrNull: () => null,
       logger: { ...createLogger('BurstSpec'), warn: (m: string) => warns.push(m) },
+      loadLib: () => Promise.resolve(stubLib),
+      getLoadedLib: () => stubLib,
+      getFetchDispatcher: () => undefined,
       toNeutralJid: (jid: string) => jid,
       normalizedSelfJid: () => '6280000000000@s.whatsapp.net',
       connectedAt: CONNECTED_AT,
-      // The production wiring, not a test-only limiter — the point of this spec.
-      inboundLimiter: new ConcurrencyLimiter(CONCURRENCY),
+      // The production wiring, not a test-only limiter - the point of this spec.
+      inboundLimiter,
       recordKeyLidMappings: () => undefined,
       recordMessage: () => undefined,
       recordMessageEdit: () => undefined,
+      consumeOwnSend: () => false,
+      getStoredMessage: () => undefined,
       putStoredMessage: () => undefined,
       getOnMessage: () => undefined,
       getOnMessageCreate: () => undefined,
@@ -68,21 +82,19 @@ describe('BaileysEvents inbound media burst', () => {
       getOnCallOutcome: () => undefined,
     } as never);
 
-    // Stand in for the download: records that media was fetched, and tracks concurrency while it runs.
-    (events as unknown as { processInboundMessage: unknown }).processInboundMessage = async (
-      msg: WAMessage,
-      opts?: { skipMedia?: boolean },
-    ): Promise<void> => {
-      if (opts?.skipMedia) return;
+    // Stand in for the download inside resolveInboundMedia: records that media was fetched and tracks concurrency.
+    const media = (events as unknown as { media: { downloadInboundMediaCapped: unknown } }).media;
+    media.downloadInboundMediaCapped = async (msg: WAMessage): Promise<Buffer> => {
       inFlight++;
       maxInFlight = Math.max(maxInFlight, inFlight);
       await Promise.resolve();
       downloaded.push(msg.key?.id ?? '?');
       inFlight--;
+      return Buffer.from('ok');
     };
 
     const messages = Array.from({ length: batch }, (_, i) => mediaMessage(i + 1));
-    return { events, messages, downloaded, warns, peak: () => maxInFlight };
+    return { events, inboundLimiter, media, messages, downloaded, warns, peak: () => maxInFlight };
   };
 
   it.each([12, 40])('keeps the media of every message in a batch of %i', async batch => {
@@ -109,21 +121,22 @@ describe('BaileysEvents inbound media burst', () => {
   // Two different failures reach the rejection handler and they are not the same event. Reporting a
   // failed download as "limiter saturated" sends an operator to look at concurrency settings for a
   // problem that was never there.
-  it.each([
-    ['ConcurrencyLimiter closed', 'closed during teardown'],
-    ['socket hung up', 'download failed'],
-  ])('says which failure happened when a submission rejects with "%s"', async (message, expected) => {
-    const h = build(1);
-    (h.events as unknown as { processInboundMessage: unknown }).processInboundMessage = (
-      _msg: WAMessage,
-      opts?: { skipMedia?: boolean },
-    ): Promise<void> => (opts?.skipMedia ? Promise.resolve() : Promise.reject(new Error(message)));
-
-    h.events.handleMessagesUpsert({ messages: h.messages, type: 'notify' });
+  it('says which failure happened when the media limiter closes vs when a download fails', async () => {
+    const closedHarness = build(1);
+    closedHarness.inboundLimiter.close();
+    closedHarness.events.handleMessagesUpsert({ messages: closedHarness.messages, type: 'notify' });
     await settle();
 
-    expect(h.warns).toHaveLength(1);
-    expect(h.warns[0]).toContain(expected);
+    expect(closedHarness.warns).toHaveLength(1);
+    expect(closedHarness.warns[0]).toContain('closed during teardown');
+
+    const failedHarness = build(1);
+    failedHarness.media.downloadInboundMediaCapped = (): Promise<Buffer> => Promise.reject(new Error('socket hung up'));
+    failedHarness.events.handleMessagesUpsert({ messages: failedHarness.messages, type: 'notify' });
+    await settle();
+
+    expect(failedHarness.warns).toHaveLength(1);
+    expect(failedHarness.warns[0]).toContain('download failed');
   });
 
   // The tests above build their own limiter, so they cannot see how the adapter builds its one.

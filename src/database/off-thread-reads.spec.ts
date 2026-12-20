@@ -408,4 +408,16 @@ describe('reads made off the main thread', () => {
 
     expect(turns).toBeGreaterThanOrEqual(5);
   });
+
+  it('does not submit a warm read to the worker when stopReadingAhead fires while opening the reader', async () => {
+    const ds = await open('WAL');
+    const messages = asked();
+
+    const warmP = warmOffThread(ds, 'SELECT * FROM rows', []);
+    // Shutdown starts synchronously while openSqliteReader is still starting in the background.
+    const closeP = closeOffThreadReads(ds);
+
+    await Promise.all([warmP, closeP]);
+    expect(messages.filter(m => m.op === 'warm')).toEqual([]);
+  });
 });

@@ -456,7 +456,6 @@ export class PluginCapabilityContext {
   /** Whether an enabled PluginInstance row's scope is currently admissible for `plugin`. */
   private isInstanceRowScopeActive(plugin: PluginInstance, row: Pick<PluginInstanceRecord, 'sessionScope'>): boolean {
     if (isAllSessionsScope(row.sessionScope)) return true;
-    if (plugin.manifest.sessionScoped === false) return false;
     return this.isSessionActiveForNet(plugin, row.sessionScope as string);
   }
 
@@ -497,7 +496,7 @@ export class PluginCapabilityContext {
       resolvePluginConfig(plugin.config ?? {}, plugin.sessionConfig, sessionId, scoped, plugin.manifest),
     ];
     for (const row of rows) {
-      if (isAllSessionsScope(row.sessionScope) || (scoped && row.sessionScope === sessionId)) {
+      if (isAllSessionsScope(row.sessionScope) || row.sessionScope === sessionId) {
         configs.push(row.config ?? {});
       }
     }

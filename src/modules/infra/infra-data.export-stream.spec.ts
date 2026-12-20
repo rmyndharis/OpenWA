@@ -632,6 +632,56 @@ describe('GET /infra/export-data over HTTP', () => {
     expect(Math.max(...pieces.map(piece => piece.length))).toBeLessThan(64 * 1024 + 4096);
     expect(pieces.length).toBeGreaterThan(30);
   });
+
+  it('short-circuits immediately when inline media budget is 0 without calling readRowsById, and keeps packing smaller items when a large item fails budget', async () => {
+    await seedSession('s1');
+    await insertMessages([
+      message(1, 'old', { media: { data: 'a'.repeat(128) } }),
+      message(2, 'new', { media: { data: 'b'.repeat(2048) } }),
+    ]);
+
+    const prevBudget = process.env.EXPORT_INLINE_MEDIA_BUDGET_BYTES;
+    try {
+      process.env.EXPORT_INLINE_MEDIA_BUDGET_BYTES = '0';
+      const planReadCounts = new Map<string, number>();
+      const origReadRows = (service as unknown as { readRowsById: (...a: unknown[]) => unknown }).readRowsById.bind(
+        service,
+      );
+      const readSpy = jest
+        .spyOn(service as unknown as { readRowsById: (...a: unknown[]) => unknown }, 'readRowsById')
+        .mockImplementation((...args: unknown[]) => {
+          const entry = args[1] as { table: string };
+          planReadCounts.set(entry.table, (planReadCounts.get(entry.table) ?? 0) + 1);
+          return origReadRows(...args);
+        });
+      let zeroDoc = '';
+      for await (const piece of service.exportData()) zeroDoc += piece;
+      // messages is read once by readInlineMediaRows (never once for planning + once for streaming).
+      expect(planReadCounts.get('messages')).toBe(1);
+      const zeroParsed = JSON.parse(zeroDoc) as InfraExportDataResult;
+      expect(zeroParsed.omittedInlineMedia.messages).toBe(2);
+      readSpy.mockRestore();
+
+      process.env.EXPORT_INLINE_MEDIA_BUDGET_BYTES = '512';
+      let fitDoc = '';
+      for await (const piece of service.exportData()) fitDoc += piece;
+      const fitParsed = JSON.parse(fitDoc) as InfraExportDataResult;
+      const msgs = fitParsed.tables.messages as Array<{ id: string; metadata?: string }>;
+      const hugeMeta = JSON.parse(msgs.find(m => m.id === 'm-00002')!.metadata!) as {
+        media?: { data?: string; omitted?: boolean };
+      };
+      const smallMeta = JSON.parse(msgs.find(m => m.id === 'm-00001')!.metadata!) as {
+        media?: { data?: string; omitted?: boolean };
+      };
+      expect(hugeMeta.media?.data).toBeUndefined();
+      expect(hugeMeta.media?.omitted).toBe(true);
+      expect(smallMeta.media?.data).toBe('a'.repeat(128));
+      expect(fitParsed.omittedInlineMedia.messages).toBe(1);
+    } finally {
+      if (prevBudget === undefined) delete process.env.EXPORT_INLINE_MEDIA_BUDGET_BYTES;
+      else process.env.EXPORT_INLINE_MEDIA_BUDGET_BYTES = prevBudget;
+    }
+  });
 });
 
 describe('InfraDataService.exportData on PostgreSQL', () => {
@@ -856,5 +906,38 @@ describe('InfraDataController.exportData and a reader that stops', () => {
       if (prev === undefined) delete process.env.EXPORT_INLINE_MEDIA_BUDGET_BYTES;
       else process.env.EXPORT_INLINE_MEDIA_BUDGET_BYTES = prev;
     }
+  });
+
+  it('closes PostgreSQL cursors when scan().return() is called before the first next()', async () => {
+    const queries: string[] = [];
+    const runner = {
+      connect: jest.fn().mockResolvedValue(undefined),
+      startTransaction: jest.fn().mockResolvedValue(undefined),
+      commitTransaction: jest.fn().mockResolvedValue(undefined),
+      rollbackTransaction: jest.fn().mockResolvedValue(undefined),
+      query: jest.fn((sql: string) => {
+        queries.push(sql);
+        return Promise.resolve([]);
+      }),
+      release: jest.fn().mockResolvedValue(undefined),
+    };
+    const fakePg = {
+      options: { type: 'postgres' },
+      createQueryRunner: () => runner,
+    } as unknown as DataSource;
+
+    const snapshot = await exportSnapshot.openExportSnapshot(fakePg);
+    try {
+      const scan = await snapshot.scan('SELECT * FROM messages', 100);
+      await scan.return(undefined);
+      // Calling return() twice is idempotent and issues CLOSE exactly once.
+      await scan.return(undefined);
+    } finally {
+      await snapshot.close(true);
+    }
+
+    expect(queries.filter(q => q.startsWith('DECLARE infra_export_cursor_'))).toHaveLength(1);
+    expect(queries.filter(q => q.startsWith('CLOSE infra_export_cursor_'))).toHaveLength(1);
+    expect(queries.filter(q => q.startsWith('FETCH '))).toHaveLength(0);
   });
 });

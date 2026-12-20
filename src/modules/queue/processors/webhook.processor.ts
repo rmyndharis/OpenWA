@@ -8,7 +8,8 @@ import { warmFind } from '../../../database/off-thread-reads';
 import { createLogger } from '../../../common/services/logger.service';
 import { QUEUE_NAMES } from '../queue-names';
 import { workerConnectionOptions, webhookWorkerConcurrency } from '../redis-connection';
-import { closeWorkerIfStarted } from './close-worker';
+import { closeWorkerIfStarted, startedWorker } from './close-worker';
+import { ShutdownService } from '../../../common/services/shutdown.service';
 import { WebhookJobData, WebhookPayload } from '../../webhook/webhook.service';
 import { Webhook } from '../../webhook/entities/webhook.entity';
 import {
@@ -113,6 +114,7 @@ export class WebhookProcessor extends WorkerHost {
     @Optional()
     @InjectQueue(QUEUE_NAMES.WEBHOOK)
     private readonly webhookQueue?: Queue<WebhookJobData>,
+    @Optional() shutdown?: ShutdownService,
   ) {
     super();
     // WEBHOOK_DEGRADED_SESSION_CONCURRENCY, else a quarter of the worker pool.
@@ -120,6 +122,11 @@ export class WebhookProcessor extends WorkerHost {
       this.configService.get<number | undefined>('webhook.degradedSessionConcurrency') ??
       Math.max(1, Math.floor(webhookWorkerConcurrency() / 4));
     this.preflight = new DeliveryPreflight(failureRepository, configService, hookManager, this.logger);
+    // Stop pulling new jobs as soon as graceful shutdown begins so teardown does not race in-flight deliveries.
+    shutdown?.onShutdown(() => {
+      const worker = startedWorker(this);
+      void worker?.close().catch(() => undefined);
+    });
   }
 
   // Stop taking jobs before the plugins are torn down, so a final attempt's webhook:error hook still
@@ -277,8 +284,15 @@ export class WebhookProcessor extends WorkerHost {
         });
         if (rebuilt === 'unrecorded') return await this.delayWithoutAttempt(job, token);
         if (!rebuilt || rebuilt === 'cancelled') {
-          // Cancelled by a plugin, or refused and recorded as undelivered: nothing more to send, as on dispatch.
-          await this.outbox.close(webhookId, payload.idempotencyKey, 'dispatched', payload.event);
+          // Cancelled by a plugin writes no failure row ('dispatched'); preflight refusal already
+          // recorded an undelivered failure row and must settle as 'failed' so reconciler races do
+          // not mistake it for a delivered event and clear the failure row.
+          await this.outbox.close(
+            webhookId,
+            payload.idempotencyKey,
+            rebuilt === 'cancelled' ? 'dispatched' : 'failed',
+            payload.event,
+          );
           return { statusCode: 0, success: false, error: 'not dispatched', responseTime: 0 };
         }
         ctx.payload = rebuilt.finalPayload;
@@ -462,7 +476,7 @@ export class WebhookProcessor extends WorkerHost {
         ...this.failurePayload(await this.replayCopy(job)),
       });
       if (recorded !== false) incrementWebhookDeliveryFailures();
-      if (recorded !== null) await this.outbox.close(webhookId, payload.idempotencyKey, 'dispatched', payload.event);
+      if (recorded !== null) await this.outbox.close(webhookId, payload.idempotencyKey, 'failed', payload.event);
     }
   }
 
@@ -516,7 +530,7 @@ export class WebhookProcessor extends WorkerHost {
       },
       { sessionId, source: 'WebhookProcessor' },
     );
-    await this.outbox.close(webhookId, payload.idempotencyKey, 'dispatched', payload.event);
+    await this.outbox.close(webhookId, payload.idempotencyKey, 'failed', payload.event);
     return { statusCode: 0, success: false, error: LOST_COPY_ERROR, responseTime: 0 };
   }
 
@@ -771,6 +785,6 @@ export class WebhookProcessor extends WorkerHost {
       ...this.failurePayload(await this.replayCopy(job)),
     });
     if (recorded !== false) incrementWebhookDeliveryFailures();
-    if (recorded !== null) await this.outbox.close(webhookId, payload.idempotencyKey, 'dispatched', payload.event);
+    if (recorded !== null) await this.outbox.close(webhookId, payload.idempotencyKey, 'failed', payload.event);
   }
 }

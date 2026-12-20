@@ -61,11 +61,11 @@ services:
     restart: unless-stopped
     # Give the ordered teardown room to finish before Docker SIGKILLs the container, which would cut
     # Chromium, the usage flush and the database close short. Bounded stages in order: drain 3s
-    # (SHUTDOWN_DELAY_MS) + ingress reconciler 5s + engines 10s + kept message changes 1s + auto-start
-    # wait 5s + bulk batch drain 5s + maintenance prune/index waits 4s + storage fallback sync drain 1s
-    # + webhook drain 5s (WEBHOOK_SHUTDOWN_DRAIN_MS) + usage flush 5s + SQLite reader threads close 1s = 45s.
+    # (SHUTDOWN_DELAY_MS) + ingress reconciler 5s + engines 10s + inbound commit drain 2s + kept message changes 1s + auto-start
+    # wait 5s + takeover sweep drain 1s + message module drains 5s + maintenance prune/index waits 4s + storage fallback sync drain 1s
+    # + webhook drain 5s (WEBHOOK_SHUTDOWN_DRAIN_MS) + usage flush 5s + SQLite reader threads close 1s = 48s.
     # An enabled plugin adds 10s. QUEUE_ENABLED and REDIS_ENABLED add 22s (worker close 10s, producer queue
-    # close 2s for each of two queues, four Redis quits 2s each): 77s worst case. The process force-exits 82s
+    # close 2s for each of two queues, four Redis quits 2s each): 80s worst case. The process force-exits 82s
     # after the drain and 5s before this deadline. Raising SHUTDOWN_DELAY_MS or WEBHOOK_SHUTDOWN_DRAIN_MS
     # moves that exit later by the same amount, so raise this by the same amount too. The session count does
     # not add: engines stop in parallel.
@@ -237,6 +237,7 @@ services:
       - MESSAGE_LIST_INLINE_MEDIA_BUDGET_BYTES=${MESSAGE_LIST_INLINE_MEDIA_BUDGET_BYTES:-}
       - MEDIA_DOWNLOAD_ENABLED=${MEDIA_DOWNLOAD_ENABLED:-}
       - MEDIA_DOWNLOAD_MAX_BYTES=${MEDIA_DOWNLOAD_MAX_BYTES:-}
+      - STATUS_COLLECT_MEDIA_BUDGET_BYTES=${STATUS_COLLECT_MEDIA_BUDGET_BYTES:-}
       - MEDIA_DOWNLOAD_TIMEOUT_MS=${MEDIA_DOWNLOAD_TIMEOUT_MS:-}
       - INBOUND_MEDIA_CONCURRENCY=${INBOUND_MEDIA_CONCURRENCY:-}
       - INBOUND_MEDIA_GLOBAL_CONCURRENCY=${INBOUND_MEDIA_GLOBAL_CONCURRENCY:-}
@@ -512,7 +513,7 @@ services:
       # on an already-initialized volume (see the note in scripts/postgres-init-schema.sh).
       - ./scripts/postgres-init-schema.sh:/docker-entrypoint-initdb.d/01-create-schema.sh:ro
     healthcheck:
-      test: ['CMD-SHELL', 'pg_isready -U ${DATABASE_USERNAME:-${MAIN_DATABASE_USERNAME:-openwa}}']
+      test: ['CMD-SHELL', 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
       interval: 5s
       timeout: 3s
       retries: 5

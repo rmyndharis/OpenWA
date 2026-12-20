@@ -80,8 +80,8 @@ export interface SharedConnectionHold {
 /** The runner methods that reach the connection. */
 const HELD_METHODS = ['query', 'startTransaction', 'connect'] as const;
 
-/** Turns a release waits for a transaction a caller let through left open, before it lets the next one through. */
-const OPEN_TRANSACTION_TURNS = 50;
+/** Wall-clock bound a release waits for a transaction a caller let through left open, before it lets the next one through. */
+const OPEN_TRANSACTION_WAIT_MS = FOREIGN_TRANSACTION_WAIT_MS;
 
 interface Gate {
   runner: QueryRunner;
@@ -90,7 +90,7 @@ interface Gate {
   released: boolean;
   /** A caller let through runs: every statement passes until its chain of microtasks has run. */
   passing: boolean;
-  waitedTurns: number;
+  waitUntil: number | undefined;
   restoreToken: object;
   ownerToken: object;
 }
@@ -108,8 +108,20 @@ export function sharedConnectionHeld(): Promise<void> | undefined {
   return closedHolds.size > 0 ? Promise.all(closedHolds).then(() => undefined) : undefined;
 }
 
+/**
+ * Authoritative open-transaction check for a shared-connection DataSource. Prefers the native
+ * better-sqlite3 `connection.inTransaction` boolean (which clears accurately even after a failed
+ * `BEGIN` leaves TypeORM's `runner.isTransactionActive` stuck `true`), falling back to
+ * `runner.isTransactionActive` when the underlying driver does not expose a boolean handle.
+ */
+export function isSharedTransactionOpen(dataSource: DataSource, runner?: QueryRunner): boolean {
+  const connection = sharedConnectionOf(dataSource);
+  if (typeof connection?.inTransaction === 'boolean') return connection.inTransaction;
+  return runner?.isTransactionActive ?? false;
+}
+
 const transactionOpen = (gate: Gate): boolean =>
-  gate.connection.inTransaction === true || gate.runner.isTransactionActive;
+  typeof gate.connection?.inTransaction === 'boolean' ? gate.connection.inTransaction : gate.runner.isTransactionActive;
 
 /** Undefined when the caller goes on at once, otherwise a promise that resolves on its turn. */
 function admission(gate: Gate): Promise<void> | undefined {
@@ -147,15 +159,17 @@ export async function holdSharedConnection(
 function tryHold(dataSource: DataSource): SharedConnectionHold | undefined {
   const connection = sharedConnectionOf(dataSource);
   const runner = dataSource.createQueryRunner();
-  // A hold still letting callers through is waited out like a transaction.
-  if (gates.has(dataSource) || connection?.inTransaction !== false || runner.isTransactionActive) return undefined;
+  // A hold still letting callers through is waited out like a transaction. Rely on the driver's
+  // native `inTransaction` boolean rather than TypeORM's `runner.isTransactionActive` (which stays
+  // stuck `true` after a failed `BEGIN`), because this hold never calls `runner.startTransaction()`.
+  if (gates.has(dataSource) || connection?.inTransaction !== false) return undefined;
   const gate: Gate = {
     runner,
     connection,
     queue: [],
     released: false,
     passing: false,
-    waitedTurns: 0,
+    waitUntil: undefined,
     restoreToken: {},
     ownerToken: {},
   };
@@ -174,12 +188,14 @@ function tryHold(dataSource: DataSource): SharedConnectionHold | undefined {
   closedHolds.add(closed);
 
   const nextTurn = (): void => {
-    if (transactionOpen(gate) && gate.waitedTurns < OPEN_TRANSACTION_TURNS) {
-      gate.waitedTurns++;
-      globalThis.setImmediate(nextTurn);
-      return;
+    if (transactionOpen(gate)) {
+      gate.waitUntil ??= Date.now() + OPEN_TRANSACTION_WAIT_MS;
+      if (Date.now() < gate.waitUntil) {
+        globalThis.setTimeout(nextTurn, 5);
+        return;
+      }
     }
-    gate.waitedTurns = 0;
+    gate.waitUntil = undefined;
     const next = gate.queue.shift();
     if (!next) {
       // Put back exactly what was there: an own property (a spy) stays, an inherited method is uncovered again.

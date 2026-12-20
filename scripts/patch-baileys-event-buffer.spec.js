@@ -742,3 +742,31 @@ test(
     assert.deepEqual(delivered, [[{ id: CHAT, muteEndTime: -1, firstSync: true }]]);
   },
 );
+
+test('fails loudly when upstream reformats groupUpdates guard, absorbingChatUpdate, or flush/release tails instead of silently skipping', t => {
+  // Reformatting `if (!data.groupUpdates[` without space must not satisfy carriesEventFix.
+  const reformattedGroup = shape().replace('if (!data.groupUpdates[', 'if(!data.groupUpdates[');
+  const { dir: d1 } = fakeBaileys(t, reformattedGroup);
+  assert.throws(() => applyEventBufferPatch(d1), /expected exactly 1/);
+
+  // Removing/renaming absorbingChatUpdate body while conditional updates still exist must not skip Part 3.
+  const renamedAbsorb = shape()
+    .replace(/absorbingChatUpdate/g, 'mergePendingChatUpdate')
+    .replace(DATED_SITES[0][1], '                Object.assign(existing, concatChats(update, existing), {});\n');
+  const { dir: d2 } = fakeBaileys(t, renamedAbsorb);
+  assert.throws(() => applyEventBufferPatch(d2), /expected exactly 1/);
+
+  // Removing FIXED_FLUSH_TAIL without LEGACY_FLUSH_TAIL must not silently stamp FLUSH_ORDER_MARKER upstream.
+  let brokenFlush = shape();
+  for (const [, find, replace] of ALL_SITES) brokenFlush = brokenFlush.replace(find, () => replace);
+  brokenFlush = brokenFlush.replace(FLUSH_ORDER_MARKER, 'other-marker').replace(FIXED_FLUSH_TAIL, '// altered flush tail');
+  const { dir: d3 } = fakeBaileys(t, brokenFlush);
+  assert.throws(() => applyEventBufferPatch(d3), /expected exactly 1/);
+
+  // Removing FIXED_EMIT_RELEASE without LEGACY_EMIT_RELEASE must not silently skip RELEASE_DRAIN_MARKER.
+  let brokenDrain = shape();
+  for (const [, find, replace] of ALL_SITES) brokenDrain = brokenDrain.replace(find, () => replace);
+  brokenDrain = brokenDrain.replace(RELEASE_DRAIN_MARKER, 'other-marker').replace(FIXED_EMIT_RELEASE, '// altered emit release');
+  const { dir: d4 } = fakeBaileys(t, brokenDrain);
+  assert.throws(() => applyEventBufferPatch(d4), /expected exactly 1/);
+});

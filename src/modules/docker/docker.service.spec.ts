@@ -145,6 +145,33 @@ describe('DockerService.buildDockerOptions', () => {
       expect(service.buildDockerOptions()).toBeNull();
     },
   );
+
+  it.each([
+    ['tcp://[::1]:2375', '[::1]', 2375],
+    ['tcp://[fd00::1]:2375', '[fd00::1]', 2375],
+    ['tcp://docker-proxy:80', 'docker-proxy', 80],
+    ['tcp://[::1]:80', '[::1]', 80],
+  ])('accepts bracketed IPv6 and explicit port 80 DOCKER_HOST=%s', (raw, host, port) => {
+    process.env.DOCKER_HOST = raw;
+    expect(service.buildDockerOptions()).toEqual({ host, port, protocol: 'http' });
+  });
+
+  it.each([
+    'tcp://docker-proxy/evil:2375',
+    'tcp://docker-proxy:2375/',
+    'tcp://docker-proxy?a=b:2375',
+    'tcp://docker-proxy:2375?',
+    'tcp://docker-proxy#frag:2375',
+    'tcp://docker-proxy:2375#',
+    'tcp://user@docker-proxy:2375',
+    'tcp://@docker-proxy:2375',
+    'tcp://:@docker-proxy:2375',
+    'tcp://user:pass@docker-proxy:2375',
+    'tcp://docker proxy:2375',
+  ])('rejects malformed or URL-control-injected DOCKER_HOST=%s', raw => {
+    process.env.DOCKER_HOST = raw;
+    expect(service.buildDockerOptions()).toBeNull();
+  });
 });
 
 describe('DockerService.stopManagedService (stop-only teardown)', () => {
@@ -1822,6 +1849,109 @@ describe('DockerService service-label lookup and call timeouts', () => {
         if (saved[key] === undefined) delete process.env[key];
         else process.env[key] = saved[key];
       }
+      recordPinnedEnvKeys({});
+    }
+  });
+
+  it('honors DATABASE_USERNAME and DATABASE_NAME in getContainerSpec("postgres") env and pg_isready healthcheck', () => {
+    const keys = [
+      'DATABASE_TYPE',
+      'DATABASE_USERNAME',
+      'DATABASE_PASSWORD',
+      'DATABASE_NAME',
+      'MAIN_DATABASE_TYPE',
+      'MAIN_DATABASE_USERNAME',
+      'MAIN_DATABASE_PASSWORD',
+      'MAIN_DATABASE_NAME',
+    ] as const;
+    const saved = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+    try {
+      for (const key of keys) delete process.env[key];
+      process.env.DATABASE_TYPE = 'postgres';
+      process.env.DATABASE_USERNAME = 'alice';
+      process.env.DATABASE_PASSWORD = 'pw1';
+      process.env.DATABASE_NAME = 'custom_db';
+      recordPinnedEnvKeys({
+        DATABASE_TYPE: 'postgres',
+        DATABASE_USERNAME: 'alice',
+        DATABASE_PASSWORD: 'pw1',
+        DATABASE_NAME: 'custom_db',
+      });
+      const service = new DockerService();
+      const getSpec = (profile: string): { env?: string[]; healthcheck?: { test: string[] } } | null =>
+        (
+          service as unknown as {
+            getContainerSpec(p: string): { env?: string[]; healthcheck?: { test: string[] } } | null;
+          }
+        ).getContainerSpec(profile);
+
+      const dataSpec = getSpec('postgres');
+      expect(dataSpec?.env).toEqual(['POSTGRES_USER=alice', 'POSTGRES_PASSWORD=pw1', 'POSTGRES_DB=custom_db']);
+      expect(dataSpec?.healthcheck?.test).toEqual(['CMD-SHELL', 'pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"']);
+
+      // mainOnlyBundledPostgres uses MAIN_DATABASE_* and ignores sqlite DATABASE_NAME path
+      process.env.DATABASE_TYPE = 'sqlite';
+      process.env.DATABASE_NAME = './data/openwa.sqlite';
+      process.env.MAIN_DATABASE_TYPE = 'postgres';
+      process.env.MAIN_DATABASE_HOST = 'postgres';
+      process.env.MAIN_DATABASE_USERNAME = 'main_admin';
+      process.env.MAIN_DATABASE_PASSWORD = 'pw2';
+      process.env.MAIN_DATABASE_NAME = 'main_only_db';
+      recordPinnedEnvKeys({
+        DATABASE_TYPE: 'sqlite',
+        DATABASE_NAME: './data/openwa.sqlite',
+        MAIN_DATABASE_TYPE: 'postgres',
+        MAIN_DATABASE_HOST: 'postgres',
+        MAIN_DATABASE_USERNAME: 'main_admin',
+        MAIN_DATABASE_PASSWORD: 'pw2',
+        MAIN_DATABASE_NAME: 'main_only_db',
+      });
+      const mainSpec = getSpec('postgres');
+      expect(mainSpec?.env).toEqual(['POSTGRES_USER=main_admin', 'POSTGRES_PASSWORD=pw2', 'POSTGRES_DB=main_only_db']);
+      expect(mainSpec?.healthcheck?.test).toEqual(['CMD-SHELL', 'pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"']);
+    } finally {
+      for (const key of keys) {
+        if (saved[key] === undefined) delete process.env[key];
+        else process.env[key] = saved[key];
+      }
+      recordPinnedEnvKeys({});
+    }
+  });
+
+  it('logs bootstrap errors even when result.success is true', async () => {
+    const savedRedis = process.env.REDIS_BUILTIN;
+    const savedRedisEnabled = process.env.REDIS_ENABLED;
+    process.env.REDIS_BUILTIN = 'true';
+    process.env.REDIS_ENABLED = 'true';
+    recordPinnedEnvKeys({ REDIS_BUILTIN: 'true', REDIS_ENABLED: 'true' });
+    try {
+      const service = new DockerService();
+      const internal = service as unknown as {
+        bootstrapOrchestration(): Promise<void>;
+        isAvailable: boolean;
+        logger: { log: jest.Mock; warn: jest.Mock };
+      };
+      internal.isAvailable = true;
+      jest.spyOn(service, 'orchestrateProfiles').mockResolvedValue({
+        success: true,
+        message: 'partial',
+        containersStarted: ['openwa-redis'],
+        containersStopped: [],
+        estimatedTime: 15,
+        errors: ['minio: failed to start'],
+      });
+      const warnSpy = jest.spyOn(internal.logger, 'warn').mockImplementation(() => undefined);
+      const logSpy = jest.spyOn(internal.logger, 'log').mockImplementation(() => undefined);
+
+      await internal.bootstrapOrchestration();
+
+      expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('Started 1 container(s)'));
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('minio: failed to start'));
+    } finally {
+      if (savedRedis === undefined) delete process.env.REDIS_BUILTIN;
+      else process.env.REDIS_BUILTIN = savedRedis;
+      if (savedRedisEnabled === undefined) delete process.env.REDIS_ENABLED;
+      else process.env.REDIS_ENABLED = savedRedisEnabled;
       recordPinnedEnvKeys({});
     }
   });

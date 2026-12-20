@@ -13,6 +13,7 @@ import { isSafeStorageKey } from '../common/utils/path-safety';
 import { containsNul } from '../common/validation/no-nul-character';
 import { loadCliEnv } from './load-cli-env';
 import { createMainDataSource, POSTGRES_MAIN_MIGRATIONS_TABLE } from './main-connection';
+import { qualifyPgTable } from './pg-schema-ddl';
 import { postgresUtcExtra } from './postgres-utc';
 
 interface SqliteStatement {
@@ -50,10 +51,19 @@ export interface MainMigrationCounts {
   apiKeyInvalidExpiresAtIds: string[];
   pluginKvMismatches: string[];
   targetOnlyPluginKvKeys: string[];
+  writeErrors: string[];
 }
 
 export interface PostgresQueryTarget {
   query: (sql: string, parameters?: unknown[]) => Promise<unknown>;
+  options?: { type?: string; schema?: string };
+  dataSource?: { options?: { type?: string; schema?: string } };
+  connection?: { options?: { type?: string; schema?: string } };
+}
+
+function targetTable(target: PostgresQueryTarget, table: string): string {
+  const options = target.options ?? target.dataSource?.options ?? target.connection?.options;
+  return qualifyPgTable(options, table, true);
 }
 
 export interface MigrateMainSqliteToPostgresOptions {
@@ -69,6 +79,8 @@ export interface MigrateMainSqliteToPostgresOptions {
   target: PostgresQueryTarget;
   /** Plugin IDs whose PostgreSQL registry row should be replaced by the source entry when operator state differs. */
   replacePluginIds?: readonly string[];
+  /** PostgreSQL role used by OpenWA runtime instances when the migration runs under a different admin role. */
+  appRole?: string;
   /** Informational output callback (defaults to console.log). */
   log?: (message: string) => void;
   /** Warning output callback (defaults to console.warn). */
@@ -324,22 +336,50 @@ interface PgStatActivityClient {
   client_addr: string | null;
   backend_start: Date | string;
   datname?: string;
+  current_user_name?: string;
 }
 
-async function otherMainClients(target: PostgresQueryTarget): Promise<PgStatActivityClient[]> {
+const SYSTEM_MONITOR_ROLES = new Set(['rdsadmin', 'postgres_exporter', 'cloudsqladmin', 'azure_superuser', 'azuresu']);
+
+async function otherMainClients(
+  target: PostgresQueryTarget,
+  appRole?: string,
+  warn?: (message: string) => void,
+): Promise<PgStatActivityClient[]> {
+  const trimmedRole = appRole?.trim() || undefined;
   const result = await target.query(
-    `SELECT pid, usename, application_name, client_addr, backend_start, current_database() AS datname
+    `SELECT pid, usename, application_name, client_addr, backend_start,
+            current_database() AS datname, current_user AS current_user_name
      FROM pg_stat_activity
      WHERE datname = current_database()
-       AND usename = current_user
        AND backend_type = 'client backend'
        AND pid <> pg_backend_pid()`,
   );
-  return extractQueryRows<PgStatActivityClient>(result);
+  const rows = extractQueryRows<PgStatActivityClient>(result);
+  const matching: PgStatActivityClient[] = [];
+  const otherRoles: PgStatActivityClient[] = [];
+  for (const row of rows) {
+    const currentUser = row.current_user_name;
+    const isCurrentOrMissing = currentUser === undefined || row.usename === currentUser;
+    const isAppRole = trimmedRole !== undefined && row.usename === trimmedRole;
+    if (trimmedRole ? isAppRole || (currentUser !== undefined && row.usename === currentUser) : isCurrentOrMissing) {
+      matching.push(row);
+    } else if (!SYSTEM_MONITOR_ROLES.has(row.usename)) {
+      otherRoles.push(row);
+    }
+  }
+  if (otherRoles.length > 0 && warn) {
+    const roleList = [...new Set(otherRoles.map(r => r.usename || '<unknown>'))].join(', ');
+    warn(
+      `Detected ${otherRoles.length} other PostgreSQL client connection(s) on this database under different role(s) (${roleList}). ` +
+        'If OpenWA runs as one of those roles, pass --app-role <role> so --replace-plugin refuses while instances are running.',
+    );
+  }
+  return matching;
 }
 
 function formatReplaceRefusal(prefix: string, clients: PgStatActivityClient[], middleSentence: string): string {
-  const role = clients[0]?.usename || '<current_user>';
+  const role = [...new Set(clients.map(c => c.usename || '<current_user>'))].join(', ') || '<current_user>';
   const db = clients[0]?.datname || '<main>';
   const details = clients
     .map(c => {
@@ -378,8 +418,9 @@ async function applyPluginKvEntry(
     return;
   }
 
+  const pluginKvTable = targetTable(target, 'plugin_kv');
   const result = await target.query(
-    `INSERT INTO "plugin_kv" ("pluginId", "storageKey", "valueJson", "byteSize", "updatedAt")
+    `INSERT INTO ${pluginKvTable} ("pluginId", "storageKey", "valueJson", "byteSize", "updatedAt")
      VALUES ($1, $2, $3, $4, $5)
      ON CONFLICT ("pluginId", "storageKey") DO NOTHING
      RETURNING "storageKey"`,
@@ -393,10 +434,10 @@ async function applyPluginKvEntry(
   }
 
   const existingRows = extractQueryRows<{ valueJson: unknown; byteSize: unknown }>(
-    await target.query(`SELECT "valueJson", "byteSize" FROM "plugin_kv" WHERE "pluginId" = $1 AND "storageKey" = $2`, [
-      pluginId,
-      storageKey,
-    ]),
+    await target.query(
+      `SELECT "valueJson", "byteSize" FROM ${pluginKvTable} WHERE "pluginId" = $1 AND "storageKey" = $2`,
+      [pluginId, storageKey],
+    ),
   );
   const existing = existingRows[0];
   const label = `${pluginId}:${storageKey}`;
@@ -458,8 +499,9 @@ async function applyRegistryEntry(
     return;
   }
 
+  const pluginRegistryTable = targetTable(target, 'plugin_registry');
   const result = await target.query(
-    `INSERT INTO "plugin_registry" ("pluginId", "entryJson", "updatedAt")
+    `INSERT INTO ${pluginRegistryTable} ("pluginId", "entryJson", "updatedAt")
      VALUES ($1, $2, $3)
      ON CONFLICT ("pluginId") DO NOTHING
      RETURNING "pluginId"`,
@@ -473,7 +515,7 @@ async function applyRegistryEntry(
   }
 
   const existingRows = extractQueryRows<{ entryJson: unknown }>(
-    await target.query(`SELECT "entryJson" FROM "plugin_registry" WHERE "pluginId" = $1`, [pluginId]),
+    await target.query(`SELECT "entryJson" FROM ${pluginRegistryTable} WHERE "pluginId" = $1`, [pluginId]),
   );
   const existingRaw = existingRows[0]?.entryJson;
   let diffs: string[];
@@ -516,15 +558,17 @@ async function applyPendingReplacements(
   pending: Map<string, { entry: Record<string, unknown>; entryJson: string }>,
   counts: MainMigrationCounts,
   warn: (message: string) => void,
+  appRole?: string,
 ): Promise<Error | null> {
   if (pending.size === 0) return null;
 
+  const pluginRegistryTable = targetTable(target, 'plugin_registry');
   await target.query('BEGIN');
   let closed = false;
   try {
     await target.query(`SET LOCAL lock_timeout = '10s'`);
     try {
-      await target.query(`LOCK TABLE "plugin_registry" IN ACCESS EXCLUSIVE MODE`);
+      await target.query(`LOCK TABLE ${pluginRegistryTable} IN ACCESS EXCLUSIVE MODE`);
     } catch (error) {
       const pgCode =
         (error as { code?: string; driverError?: { code?: string } } | undefined)?.code ??
@@ -538,7 +582,7 @@ async function applyPendingReplacements(
       throw error;
     }
 
-    const others = await otherMainClients(target);
+    const others = await otherMainClients(target, appRole, warn);
     if (others.length > 0) {
       await target.query('ROLLBACK');
       closed = true;
@@ -553,7 +597,7 @@ async function applyPendingReplacements(
 
     for (const [pluginId, item] of pending.entries()) {
       const existingRows = extractQueryRows<{ entryJson: unknown }>(
-        await target.query(`SELECT "entryJson" FROM "plugin_registry" WHERE "pluginId" = $1`, [pluginId]),
+        await target.query(`SELECT "entryJson" FROM ${pluginRegistryTable} WHERE "pluginId" = $1`, [pluginId]),
       );
       const existingRaw = existingRows[0]?.entryJson;
       let stillDiffers = true;
@@ -568,11 +612,17 @@ async function applyPendingReplacements(
         }
       }
       if (stillDiffers) {
-        await target.query(`UPDATE "plugin_registry" SET "entryJson" = $2, "updatedAt" = $3 WHERE "pluginId" = $1`, [
-          pluginId,
-          item.entryJson,
-          new Date(),
-        ]);
+        if (existingRows.length === 0) {
+          await target.query(
+            `INSERT INTO ${pluginRegistryTable} ("pluginId", "entryJson", "updatedAt") VALUES ($1, $2, $3)`,
+            [pluginId, item.entryJson, new Date()],
+          );
+        } else {
+          await target.query(
+            `UPDATE ${pluginRegistryTable} SET "entryJson" = $2, "updatedAt" = $3 WHERE "pluginId" = $1`,
+            [pluginId, item.entryJson, new Date()],
+          );
+        }
         counts.pluginRegistry.skipped--;
         counts.pluginRegistry.inserted++;
         counts.pluginRegistryReplaced.push(pluginId);
@@ -612,9 +662,13 @@ export async function migrateMainSqliteToPostgres(
     );
   }
 
+  const apiKeysTable = targetTable(target, 'api_keys');
+  const auditLogsTable = targetTable(target, 'audit_logs');
+  const pluginKvTable = targetTable(target, 'plugin_kv');
+  const appRole = options.appRole?.trim() || undefined;
   const replaceSet = new Set((options.replacePluginIds ?? []).filter(Boolean));
   if (replaceSet.size > 0) {
-    const others = await otherMainClients(target);
+    const others = await otherMainClients(target, appRole, warn);
     if (others.length > 0) {
       throw new Error(formatReplaceRefusal('', others, 'Nothing was written.'));
     }
@@ -633,6 +687,7 @@ export async function migrateMainSqliteToPostgres(
     apiKeyInvalidExpiresAtIds: [],
     pluginKvMismatches: [],
     targetOnlyPluginKvKeys: [],
+    writeErrors: [],
   };
 
   const registryCtx: RegistryApplyContext = {
@@ -691,7 +746,7 @@ export async function migrateMainSqliteToPostgres(
         const createdAt = parseSqliteUtcTimestamp(row.createdAt) ?? new Date();
         const updatedAt = parseSqliteUtcTimestamp(row.updatedAt) ?? createdAt;
         const result = await target.query(
-          `INSERT INTO "api_keys" (
+          `INSERT INTO ${apiKeysTable} (
              "id", "name", "keyHash", "keyPrefix", "role",
              "allowedIps", "allowedSessions", "allowedChats", "deniedPermissions",
              "isActive", "expiresAt", "lastUsedAt", "usageCount", "createdAt", "updatedAt"
@@ -724,7 +779,7 @@ export async function migrateMainSqliteToPostgres(
               `SELECT "id", "name", "keyHash", "keyPrefix", "role",
                       "allowedIps", "allowedSessions", "allowedChats", "deniedPermissions",
                       "isActive", "expiresAt"
-               FROM "api_keys"
+               FROM ${apiKeysTable}
                WHERE "id" = $1 OR "keyHash" = $2`,
               [id, keyHash],
             ),
@@ -781,7 +836,7 @@ export async function migrateMainSqliteToPostgres(
         }
         const createdAt = parseSqliteUtcTimestamp(row.createdAt) ?? new Date();
         const result = await target.query(
-          `INSERT INTO "audit_logs" (
+          `INSERT INTO ${auditLogsTable} (
              "id", "action", "severity", "apiKeyId", "apiKeyName",
              "sessionId", "sessionName", "ipAddress", "userAgent",
              "method", "path", "statusCode", "metadata", "errorMessage", "createdAt"
@@ -902,7 +957,7 @@ export async function migrateMainSqliteToPostgres(
   }>(
     await target.query(
       `SELECT "id", "name", "keyHash", "role", "isActive", "expiresAt", "createdAt"
-       FROM "api_keys"`,
+       FROM ${apiKeysTable}`,
     ),
   );
   const nowMs = Date.now();
@@ -948,74 +1003,84 @@ export async function migrateMainSqliteToPostgres(
   const registryPath = path.join(pluginsDir, 'registry.json');
   let registryRead = false;
   if (fs.existsSync(registryPath)) {
+    let parsedRegistry: unknown[] | null = null;
+    let registryMtime = new Date();
+    let registryPresent = false;
     try {
       const stat = fs.lstatSync(registryPath);
       if (stat.isFile() && !stat.isSymbolicLink()) {
+        registryPresent = true;
+        registryMtime = stat.mtime;
         const raw = fs.readFileSync(registryPath, 'utf8');
         const parsed: unknown = JSON.parse(raw);
         if (!Array.isArray(parsed)) {
           warn(`Skipping ${registryPath}: expected a JSON array`);
         } else {
-          registryRead = true;
-          for (const entry of parsed as unknown[]) {
-            if (!isPlainObject(entry)) {
-              warn(`Skipping plugin registry entry in ${registryPath}: expected a JSON object`);
-              recordOutcome(counts.pluginRegistry, false);
-              continue;
-            }
-            const pluginId = validatePgIdentity(entry.id, 120);
-            if (!pluginId) {
-              warn(
-                `Skipping plugin registry entry in ${registryPath}: invalid id (must be a non-empty string <= 120 chars without NUL)`,
-              );
-              recordOutcome(counts.pluginRegistry, false);
-              continue;
-            }
-            if (containsNul(entry)) {
-              warn(`Skipping plugin registry entry "${pluginId}" in ${registryPath}: contains NUL characters`);
-              recordOutcome(counts.pluginRegistry, false);
-              continue;
-            }
-            let entryJson: string | null = null;
-            try {
-              const serialized = JSON.stringify(entry);
-              entryJson = typeof serialized === 'string' ? serialized : null;
-            } catch (error) {
-              warn(
-                `Could not serialize plugin registry entry "${pluginId}" in ${registryPath}: ${
-                  error instanceof Error ? error.message : String(error)
-                }`,
-              );
-              recordOutcome(counts.pluginRegistry, false);
-              continue;
-            }
-            if (entryJson === null) {
-              warn(`Skipping plugin registry entry "${pluginId}" in ${registryPath}: invalid entryJson`);
-              recordOutcome(counts.pluginRegistry, false);
-              continue;
-            }
-            const updatedAt = parseSqliteUtcTimestamp(entry.updatedAt) ?? stat.mtime;
-            try {
-              await applyRegistryEntry(target, pluginId, entry, entryJson, updatedAt, registryCtx);
-            } catch (error) {
-              warn(
-                `Failed to migrate plugin registry entry "${pluginId}" from ${registryPath}: ${
-                  error instanceof Error ? error.message : String(error)
-                }`,
-              );
-              recordOutcome(counts.pluginRegistry, false);
-            }
-          }
+          parsedRegistry = parsed as unknown[];
         }
-      } else {
-        warn(
-          `No plugin registry file at ${registryPath}; plugin settings were not migrated (pass --data-dir <path> if it lives elsewhere)`,
-        );
       }
     } catch (error) {
       warn(`Could not read ${registryPath}: ${error instanceof Error ? error.message : String(error)}`);
     }
-  } else {
+
+    if (parsedRegistry !== null) {
+      registryRead = true;
+      for (const entry of parsedRegistry) {
+        if (!isPlainObject(entry)) {
+          warn(`Skipping plugin registry entry in ${registryPath}: expected a JSON object`);
+          recordOutcome(counts.pluginRegistry, false);
+          continue;
+        }
+        const pluginId = validatePgIdentity(entry.id, 120);
+        if (!pluginId) {
+          warn(
+            `Skipping plugin registry entry in ${registryPath}: invalid id (must be a non-empty string <= 120 chars without NUL)`,
+          );
+          recordOutcome(counts.pluginRegistry, false);
+          continue;
+        }
+        if (containsNul(entry)) {
+          warn(`Skipping plugin registry entry "${pluginId}" in ${registryPath}: contains NUL characters`);
+          recordOutcome(counts.pluginRegistry, false);
+          continue;
+        }
+        let entryJson: string | null;
+        try {
+          const serialized = JSON.stringify(entry);
+          entryJson = typeof serialized === 'string' ? serialized : null;
+        } catch (error) {
+          warn(
+            `Could not serialize plugin registry entry "${pluginId}" in ${registryPath}: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+          recordOutcome(counts.pluginRegistry, false);
+          continue;
+        }
+        if (entryJson === null) {
+          warn(`Skipping plugin registry entry "${pluginId}" in ${registryPath}: invalid entryJson`);
+          recordOutcome(counts.pluginRegistry, false);
+          continue;
+        }
+        const updatedAt = parseSqliteUtcTimestamp(entry.updatedAt) ?? registryMtime;
+        try {
+          await applyRegistryEntry(target, pluginId, entry, entryJson, updatedAt, registryCtx);
+        } catch (error) {
+          warn(
+            `Failed to migrate plugin registry entry "${pluginId}" from ${registryPath}: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+          counts.writeErrors.push(`plugin_registry:${pluginId}`);
+          recordOutcome(counts.pluginRegistry, false);
+        }
+      }
+    } else if (!registryPresent && counts.pluginRegistry.read === 0) {
+      warn(
+        `No plugin registry file at ${registryPath}; plugin settings were not migrated (pass --data-dir <path> if it lives elsewhere)`,
+      );
+    }
+  } else if (counts.pluginRegistry.read === 0) {
     warn(
       `No plugin registry file at ${registryPath}; plugin settings were not migrated (pass --data-dir <path> if it lives elsewhere)`,
     );
@@ -1094,10 +1159,11 @@ export async function migrateMainSqliteToPostgres(
           await applyPluginKvEntry(target, pluginId, storageKey, valueJson, byteSize, fileStat.mtime, pluginKvCtx);
         } catch (error) {
           warn(
-            `Failed to migrate plugin KV file ${filePath} (plugin "${pluginId}", key "${storageKey}"): ${
+            `Failed to migrate plugin KV file ${filePath} (key "${storageKey}"): ${
               error instanceof Error ? error.message : String(error)
             }`,
           );
+          counts.writeErrors.push(`plugin_kv:${pluginId}:${storageKey}`);
           recordOutcome(counts.pluginKv, false);
         }
       }
@@ -1153,10 +1219,11 @@ export async function migrateMainSqliteToPostgres(
           await applyPluginKvEntry(target, pluginId, storageKey, valueJson, byteSize, fileStat.mtime, pluginKvCtx);
         } catch (error) {
           warn(
-            `Failed to migrate legacy plugin KV file ${filePath} (plugin "${pluginId}", key "${storageKey}"): ${
+            `Failed to migrate legacy plugin KV file ${filePath} (key "${storageKey}"): ${
               error instanceof Error ? error.message : String(error)
             }`,
           );
+          counts.writeErrors.push(`plugin_kv:${pluginId}:${storageKey}`);
           recordOutcome(counts.pluginKv, false);
         }
       }
@@ -1172,7 +1239,7 @@ export async function migrateMainSqliteToPostgres(
   }
 
   const targetKvRows = extractQueryRows<{ pluginId: unknown; storageKey: unknown }>(
-    await target.query(`SELECT "pluginId", "storageKey" FROM "plugin_kv"`),
+    await target.query(`SELECT "pluginId", "storageKey" FROM ${pluginKvTable}`),
   );
   for (const row of targetKvRows) {
     const pluginId = typeof row.pluginId === 'string' ? row.pluginId : '';
@@ -1184,7 +1251,7 @@ export async function migrateMainSqliteToPostgres(
     }
   }
 
-  const refusalError = await applyPendingReplacements(target, registryCtx.pendingReplace, counts, warn);
+  const refusalError = await applyPendingReplacements(target, registryCtx.pendingReplace, counts, warn, appRole);
 
   log(
     `Migration summary: ` +
@@ -1260,11 +1327,13 @@ export function parseCliArgs(argv: string[]): {
   sqlitePath?: string;
   dataDir?: string;
   replacePluginIds: string[];
+  appRole?: string;
   help: boolean;
 } {
   let sqlitePath: string | undefined;
   let dataDir: string | undefined;
   const replacePluginIds: string[] = [];
+  let appRole: string | undefined;
   let help = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -1276,14 +1345,19 @@ export function parseCliArgs(argv: string[]): {
       dataDir = argv[++i];
     } else if (arg === '--replace-plugin' && argv[i + 1]) {
       replacePluginIds.push(argv[++i]);
+    } else if (arg === '--app-role' && argv[i + 1]) {
+      appRole = argv[++i];
     } else {
       throw new Error(`Unknown or incomplete argument: ${arg}`);
     }
   }
-  return { sqlitePath, dataDir, replacePluginIds, help };
+  return { sqlitePath, dataDir, replacePluginIds, ...(appRole !== undefined ? { appRole } : {}), help };
 }
 
 export function resolveCliExitCode(counts: MainMigrationCounts): number {
+  if ((counts.writeErrors?.length ?? 0) > 0) {
+    return 1;
+  }
   const hasDrift =
     counts.pluginRegistryKept.length > 0 ||
     counts.targetOnlyApiKeyIds.length > 0 ||
@@ -1317,10 +1391,10 @@ export async function runCli(deps: RunCliDependencies = {}): Promise<number> {
 
   try {
     loadEnvFn();
-    const { sqlitePath, dataDir, replacePluginIds, help } = parseCliArgs(argv);
+    const { sqlitePath, dataDir, replacePluginIds, appRole, help } = parseCliArgs(argv);
     if (help) {
       log(
-        'Usage: node dist/database/migrate-main-sqlite-to-postgres.js [--sqlite <path>] [--data-dir <path>] [--replace-plugin <id>]\n' +
+        'Usage: node dist/database/migrate-main-sqlite-to-postgres.js [--sqlite <path>] [--data-dir <path>] [--replace-plugin <id>] [--app-role <role>]\n' +
           'Migrates api_keys, audit_logs, plugin_registry, and plugin KV files from SQLite/local files to PostgreSQL main.',
       );
       return 0;
@@ -1337,6 +1411,7 @@ export async function runCli(deps: RunCliDependencies = {}): Promise<number> {
         sqlitePath,
         dataDir,
         replacePluginIds,
+        ...(appRole !== undefined ? { appRole } : {}),
         target: runner,
         ...(deps.log ? { log } : {}),
         ...(deps.warn ? { warn: deps.warn } : {}),

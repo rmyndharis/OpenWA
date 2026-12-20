@@ -1,4 +1,5 @@
 import { ConcurrencyLimiter } from '../../common/utils/concurrency-limiter';
+import { MAX_TIMER_MS } from '../../common/services/shutdown-budget';
 import { inboundMediaConcurrency, inboundMediaTimeoutMs } from '../../engine';
 
 export interface Deferred<T> {
@@ -66,17 +67,27 @@ export class InboundRoom {
     if (s.granted) return Promise.resolve(true);
     const window = 2 * inboundMediaTimeoutMs();
     const asked = Date.now();
+    let activeTimer: ReturnType<typeof setTimeout> | undefined;
     const arm = (delay: number): void => {
-      const timer = setTimeout(() => {
-        if (s.granted || s.abandoned) return;
-        const idle = Date.now() - Math.max(this.lastRelease, asked);
-        if (idle < window) return arm(window - idle);
-        s.abandoned = true;
-        s.grant.resolve(false);
-      }, delay);
-      timer.unref?.();
-      void s.grant.promise.then(() => clearTimeout(timer));
+      activeTimer = setTimeout(
+        () => {
+          activeTimer = undefined;
+          if (s.granted || s.abandoned) return;
+          const idle = Date.now() - Math.max(this.lastRelease, asked);
+          if (idle < window) return arm(window - idle);
+          s.abandoned = true;
+          s.grant.resolve(false);
+        },
+        Math.min(Math.max(0, delay), MAX_TIMER_MS),
+      );
+      activeTimer.unref?.();
     };
+    void s.grant.promise.then(() => {
+      if (activeTimer !== undefined) {
+        clearTimeout(activeTimer);
+        activeTimer = undefined;
+      }
+    });
     arm(window);
     return s.grant.promise;
   }

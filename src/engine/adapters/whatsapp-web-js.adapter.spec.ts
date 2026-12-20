@@ -4156,6 +4156,73 @@ describe('WhatsAppWebJsAdapter status methods', () => {
     expect(badDownload).not.toHaveBeenCalled();
     expect(skippedContact).not.toHaveBeenCalled();
   });
+
+  it('getContactStatuses omits later media and preserves captions once STATUS_COLLECT_MEDIA_BUDGET_BYTES is exhausted', async () => {
+    const prev = process.env.STATUS_COLLECT_MEDIA_BUDGET_BYTES;
+    process.env.STATUS_COLLECT_MEDIA_BUDGET_BYTES = '4';
+    try {
+      const download1 = jest.fn().mockResolvedValue({ mimetype: 'image/png', data: 'QUJD' }); // 3 decoded bytes
+      const download2 = jest.fn().mockResolvedValue({ mimetype: 'image/png', data: 'QUJDRA==' }); // 4 decoded bytes (> 1 remaining)
+      const download3 = jest.fn().mockResolvedValue({ mimetype: 'image/png', data: 'QUJD' });
+      const broadcast = {
+        getContact: () => Promise.resolve({ id: { _serialized: '628333@c.us' }, name: 'Carol' }),
+        msgs: [
+          {
+            id: { _serialized: 'ST_CAP_1' },
+            type: 'image',
+            body: 'cap 1',
+            timestamp: 1700000060,
+            hasMedia: true,
+            _data: { mimetype: 'image/png', size: 3 },
+            ...onPage(download1),
+          },
+          {
+            id: { _serialized: 'ST_CAP_2' },
+            type: 'image',
+            body: 'cap 2',
+            timestamp: 1700000061,
+            hasMedia: true,
+            _data: { mimetype: 'image/png', size: 4 },
+            ...onPage(download2),
+          },
+          {
+            id: { _serialized: 'ST_CAP_3' },
+            type: 'image',
+            body: 'cap 3',
+            timestamp: 1700000062,
+            hasMedia: true,
+            _data: { mimetype: 'image/png', size: 3 },
+            ...onPage(download3),
+          },
+        ],
+      };
+      const getBroadcasts = jest.fn().mockResolvedValue([broadcast]);
+      const result = await readyAdapter({ sendMessage: jest.fn(), getBroadcasts }).getContactStatuses();
+
+      expect(result).toHaveLength(3);
+      expect(result[0]).toMatchObject({
+        id: 'ST_CAP_1',
+        caption: 'cap 1',
+        media: { mimetype: 'image/png', data: 'QUJD' },
+      });
+      expect(result[1]).toMatchObject({
+        id: 'ST_CAP_2',
+        caption: 'cap 2',
+        media: { mimetype: 'image/png', omitted: true, sizeBytes: 4 },
+      });
+      expect(result[2]).toMatchObject({
+        id: 'ST_CAP_3',
+        caption: 'cap 3',
+        media: { mimetype: 'image/png', omitted: true, sizeBytes: 3 },
+      });
+      expect(download1).toHaveBeenCalledTimes(1);
+      expect(download2).not.toHaveBeenCalled();
+      expect(download3).not.toHaveBeenCalled();
+    } finally {
+      if (prev === undefined) delete process.env.STATUS_COLLECT_MEDIA_BUDGET_BYTES;
+      else process.env.STATUS_COLLECT_MEDIA_BUDGET_BYTES = prev;
+    }
+  });
 });
 
 describe('resolveWebVersionPin (#251/#488: explicit pin + opt-in auto-resolve current WA-Web build)', () => {

@@ -21,6 +21,7 @@ import {
   killRunningConversions,
   probeFfmpeg,
   removeStaleConversionDirs,
+  resetFfmpegLimiters,
   runFfmpeg,
   videoEncodeArgs,
   voiceEncodeArgs,
@@ -73,6 +74,7 @@ export class MediaConversionService implements OnModuleInit, OnApplicationShutdo
    * than any conversion still running under the same settings in a process that shares the temp dir.
    */
   onModuleInit(): void {
+    resetFfmpegLimiters();
     const timeoutMs = this.configService.get<number>('mediaConversion.timeoutMs', 60_000);
     void removeStaleConversionDirs(Math.max(STALE_CONVERSION_DIR_MIN_AGE_MS, 2 * timeoutMs), (message, error) =>
       this.logger.warn(message, { error: String(error) }),

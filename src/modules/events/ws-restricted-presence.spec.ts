@@ -29,6 +29,8 @@ jest.mock('ioredis', () => ({ __esModule: true, default: MockIoredis }));
 import { WS_REDIS_COMMAND_TIMEOUT_MS, WS_REDIS_QUIT_TIMEOUT_MS, WS_REDIS_SOCKET_TIMEOUT_MS } from './redis-io.adapter';
 import {
   type RestrictedPresenceRedisClient,
+  type RestrictedPresenceSubscriberClient,
+  WS_RESTRICTED_INVALIDATE_CHANNEL,
   WS_RESTRICTED_NODES_KEY,
   WS_RESTRICTED_NODE_KEY_PREFIX,
   WsRestrictedPresenceTracker,
@@ -589,6 +591,227 @@ describe('WsRestrictedPresenceTracker', () => {
       expect(mocks.smembers).toHaveBeenCalledTimes(3);
     } finally {
       jest.useRealTimers();
+    }
+  });
+
+  it('publishes an invalidation signal on 0 -> 1 transitions and clears peer negative caches immediately', async () => {
+    const { client, mocks, strings, sets } = createFakeRedis();
+    const subscribers: Array<{
+      handlers: Record<string, (...args: unknown[]) => void>;
+      sub: RestrictedPresenceSubscriberClient;
+    }> = [];
+    const makeSubscriber = (): RestrictedPresenceSubscriberClient => {
+      const handlers: Record<string, (...args: unknown[]) => void> = {};
+      const sub: RestrictedPresenceSubscriberClient = {
+        status: 'ready',
+        subscribe: jest.fn().mockResolvedValue(1),
+        ping: jest.fn().mockResolvedValue('PONG'),
+        on: jest.fn((event: string, listener: (...args: unknown[]) => void) => {
+          handlers[event] = listener;
+          return sub;
+        }),
+      };
+      subscribers.push({ handlers, sub });
+      return sub;
+    };
+
+    const publish = jest.fn((channel: string, message: string) => {
+      for (const entry of subscribers) {
+        entry.handlers.message?.(channel, message);
+      }
+      return Promise.resolve(subscribers.length);
+    });
+    client.publish = publish;
+
+    const nodeA = new WsRestrictedPresenceTracker(client, {
+      nodeId: 'node-a',
+      cacheTtlMs: 2_000,
+      subscriber: makeSubscriber(),
+    });
+    const nodeB = new WsRestrictedPresenceTracker(client, {
+      nodeId: 'node-b',
+      cacheTtlMs: 2_000,
+      subscriber: makeSubscriber(),
+    });
+
+    // Node A caches a negative result (0 restricted nodes).
+    expect(await nodeA.hasRestrictedNodes()).toBe(false);
+    expect(await nodeA.hasRestrictedNodes()).toBe(false);
+    expect(mocks.smembers).toHaveBeenCalledTimes(1);
+
+    // Node B transitions 0 -> 1: publishes invalidation so Node A drops its 2s negative cache immediately.
+    await nodeB.syncLocal(true);
+    expect(publish).toHaveBeenCalledTimes(1);
+    expect(publish).toHaveBeenCalledWith(WS_RESTRICTED_INVALIDATE_CHANNEL, nodeB.nodeKey);
+
+    expect(await nodeA.hasRestrictedNodes()).toBe(true);
+    expect(mocks.smembers).toHaveBeenCalledTimes(2);
+
+    // Routine heartbeat renewal while already registered does not re-publish invalidation.
+    await nodeB.syncLocal(true);
+    expect(publish).toHaveBeenCalledTimes(1);
+
+    // Going 1 -> 0 and back 0 -> 1 publishes again.
+    await nodeB.syncLocal(false);
+    expect(strings.has(`${WS_RESTRICTED_NODE_KEY_PREFIX}${nodeB.nodeKey}`)).toBe(false);
+    expect(sets.get(WS_RESTRICTED_NODES_KEY)?.has(nodeB.nodeKey)).toBeFalsy();
+    await nodeB.syncLocal(true);
+    expect(publish).toHaveBeenCalledTimes(2);
+
+    await nodeA.destroy();
+    await nodeB.destroy();
+  });
+
+  it('invalidates in-flight negative checks when a peer invalidation message arrives mid-query', async () => {
+    const { client, mocks, strings, sets } = createFakeRedis();
+    let onMessage: ((channel: string, message: string) => void) | undefined;
+    const subscriber: RestrictedPresenceSubscriberClient = {
+      status: 'ready',
+      subscribe: jest.fn().mockResolvedValue(1),
+      on: jest.fn((event: string, listener: (...args: unknown[]) => void) => {
+        if (event === 'message') onMessage = listener;
+        return subscriber;
+      }),
+    };
+
+    const smembersGate = deferred<string[]>();
+    mocks.smembers.mockImplementationOnce(() => smembersGate.promise);
+
+    const nodeA = new WsRestrictedPresenceTracker(client, {
+      nodeId: 'node-a',
+      cacheTtlMs: 2_000,
+      subscriber,
+    });
+
+    const firstCheck = nodeA.hasRestrictedNodes();
+    // Peer registers and invalidates while nodeA's SMEMBERS is still in flight.
+    strings.set(`${WS_RESTRICTED_NODE_KEY_PREFIX}node-b:1111`, '1');
+    sets.set(WS_RESTRICTED_NODES_KEY, new Set(['node-b:1111']));
+    onMessage?.(WS_RESTRICTED_INVALIDATE_CHANNEL, 'node-b:1111');
+
+    smembersGate.resolve([]);
+    await firstCheck;
+
+    // A follow-up check must NOT reuse the stale false cache from the invalidated epoch.
+    expect(await nodeA.hasRestrictedNodes()).toBe(true);
+    expect(mocks.smembers).toHaveBeenCalledTimes(2);
+    await nodeA.destroy();
+  });
+
+  it('handles subscriber ready re-subscription, heartbeat ping, publish errors, and createDefault duplicate errors', async () => {
+    jest.useFakeTimers();
+    try {
+      const { client, mocks } = createFakeRedis();
+      const handlers: Record<string, (...args: unknown[]) => void> = {};
+      const subscribe = jest
+        .fn()
+        .mockRejectedValueOnce(new Error('init-sub-failed'))
+        .mockRejectedValueOnce(new Error('resubscribe-failed'));
+      const ping = jest.fn().mockResolvedValueOnce('PONG').mockRejectedValueOnce(new Error('ping-failed'));
+      const subscriber: RestrictedPresenceSubscriberClient = {
+        status: 'ready',
+        subscribe,
+        ping,
+        on: jest.fn((event: string, listener: (...args: unknown[]) => void) => {
+          handlers[event] = listener;
+          return subscriber;
+        }),
+      };
+
+      const publish = jest.fn().mockRejectedValueOnce(new Error('publish-err')).mockRejectedValueOnce('publish-str');
+      client.publish = publish;
+
+      const tracker = new WsRestrictedPresenceTracker(client, {
+        nodeId: 'node-sub',
+        cacheTtlMs: 2_000,
+        heartbeatMs: 1_000,
+        subscriber,
+        hasLocalRestricted: () => false,
+      });
+
+      // Prime the 2s negative cache, then fire subscriber ready: invalidates cache and re-subscribes.
+      expect(await tracker.hasRestrictedNodes()).toBe(false);
+      handlers.ready?.();
+      await Promise.resolve();
+      expect(subscribe).toHaveBeenCalledTimes(2);
+      expect(await tracker.hasRestrictedNodes()).toBe(false);
+      expect(mocks.smembers).toHaveBeenCalledTimes(2);
+
+      // Start heartbeat: first tick succeeds on ping, second tick swallows ping failure.
+      tracker.start();
+      await jest.advanceTimersByTimeAsync(1_000);
+      await jest.advanceTimersByTimeAsync(1_000);
+      expect(ping).toHaveBeenCalledTimes(2);
+
+      // 0 -> 1 publish errors (Error and non-Error) are logged at debug without failing registration.
+      await tracker.syncLocal(true);
+      await tracker.syncLocal(false);
+      await tracker.syncLocal(true);
+      expect(publish).toHaveBeenCalledTimes(2);
+
+      await tracker.destroy();
+      // Ready event after destroy is ignored.
+      handlers.ready?.();
+      expect(subscribe).toHaveBeenCalledTimes(2);
+    } finally {
+      jest.useRealTimers();
+    }
+
+    // Exercise createDefault() subscriber creation and error handler when ioredis provides duplicate().
+    const subHandlers: Record<string, (...args: unknown[]) => void> = {};
+    const duplicatedSub: RestrictedPresenceSubscriberClient & {
+      connect: jest.Mock<Promise<void>, []>;
+    } = {
+      status: 'connecting',
+      on: jest.fn((event: string, handler: (...args: unknown[]) => void) => {
+        subHandlers[event] = handler;
+        return duplicatedSub;
+      }),
+      subscribe: jest.fn().mockResolvedValue(1),
+      connect: jest.fn<Promise<void>, []>().mockRejectedValue(new Error('sub-connect-failed')),
+      quit: jest.fn().mockRejectedValue(new Error('sub-quit-failed')),
+      disconnect: jest.fn(),
+    };
+    const proto = MockIoredis.prototype as unknown as {
+      duplicate?: jest.Mock<RestrictedPresenceSubscriberClient, []>;
+    };
+    proto.duplicate = jest.fn<RestrictedPresenceSubscriberClient, []>(() => duplicatedSub);
+    try {
+      const tracker = WsRestrictedPresenceTracker.createDefault('node-dup', () => false);
+      redisInstances[redisInstances.length - 1].quit.mockRejectedValueOnce(new Error('pub-quit-failed'));
+      expect(proto.duplicate).toHaveBeenCalledTimes(1);
+      expect(() => subHandlers.error?.(new Error('sub-reset'))).not.toThrow();
+      expect(() => subHandlers.error?.('sub-reset-string')).not.toThrow();
+      await tracker.destroy();
+    } finally {
+      delete proto.duplicate;
+    }
+  });
+
+  it('resets registered flag and republishes invalidation when Redis reconnects while local restricted sockets are active', async () => {
+    const { client, mocks } = createFakeRedis();
+    const publish = jest.fn().mockResolvedValue(1);
+    client.publish = publish;
+
+    const tracker = new WsRestrictedPresenceTracker(client, {
+      nodeId: 'node-reconn',
+      cacheTtlMs: 2_000,
+      hasLocalRestricted: () => true,
+    });
+    try {
+      await tracker.syncLocal(true);
+      expect(publish).toHaveBeenCalledTimes(1);
+
+      // Simulate Redis restart/reconnect while the restricted socket is still connected locally:
+      // handleRedisReady must clear `registered` so re-registration publishes invalidation again.
+      tracker.handleRedisReady();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      await new Promise<void>(resolve => setImmediate(resolve));
+
+      expect(mocks.set).toHaveBeenCalledTimes(2);
+      expect(publish).toHaveBeenCalledTimes(2);
+    } finally {
+      await tracker.destroy();
     }
   });
 });

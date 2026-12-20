@@ -15,7 +15,9 @@ describe('MetricsService concurrent scrapes', () => {
     Number(/^openwa_event_loop_delay_max_seconds (\S+)$/m.exec(text)?.[1] ?? Number.NaN);
 
   const makeService = (): { svc: MetricsService; getOverview: jest.Mock } => {
-    const config = { get: () => undefined } as unknown as ConfigService;
+    const config = {
+      get: (k: string) => (k === 'METRICS_TOKEN' ? 'test-metrics-token' : undefined),
+    } as unknown as ConfigService;
     const getOverview = jest.fn(() => new Promise<OverviewStats>(resolve => setTimeout(() => resolve(overview), 20)));
     const stats = { getOverview } as unknown as StatsService;
     return { svc: new MetricsService(config, stats), getOverview };

@@ -10,7 +10,11 @@ import { IngressEventService } from './ingress-event.service';
 import { IngressService, IngressRouteDescriptor } from './ingress.service';
 import { IngressController } from './ingress.controller';
 import { admitIngressInstance } from './ingress-instance-limit';
-import { IngressEnqueueService, buildIngressDeadLetterRow } from './ingress-enqueue.service';
+import {
+  IngressEnqueueService,
+  buildIngressDeadLetterRow,
+  saveOrRefreshOpenDeadLetter,
+} from './ingress-enqueue.service';
 import { IngressReconcilerService, resolveIngressReconcilerOptions } from './ingress-reconciler.service';
 import { RedriveService } from './redrive.service';
 import { RedriveController } from './redrive.controller';
@@ -134,7 +138,7 @@ if (process.env.QUEUE_ENABLED === 'true') {
             if (result.outcome === 'failed') {
               try {
                 // No implicit transaction: on SQLite's shared connection its rollback would undo other writes.
-                await failures.save(buildIngressDeadLetterRow(data, result.error), { transaction: false });
+                await saveOrRefreshOpenDeadLetter(failures, buildIngressDeadLetterRow(data, result.error));
               } catch (err) {
                 dlqLogger.error(
                   'Failed to persist ingress dead-letter row after inline dispatch failure',

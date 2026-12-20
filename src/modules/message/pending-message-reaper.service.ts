@@ -5,12 +5,14 @@ import { warmFind } from '../../database/off-thread-reads';
 import { Message, MessageDirection, MessageStatus } from './entities/message.entity';
 import { HookManager } from '../../core/hooks';
 import { createLogger } from '../../common/services/logger.service';
+import { SHUTDOWN_MAINTENANCE_WAIT_MS } from '../../common/services/shutdown-budget';
 import {
   MAX_RETENTION_MS,
   MAX_TIMER_MS,
   resolveNonNegativeIntEnv,
   resolvePositiveIntEnv,
 } from '../../config/configuration';
+import { PG_NOW_UTC } from '../../database/postgres-utc';
 import { MessageSendService } from './message-send.service';
 import { SessionOwnershipService } from '../session/session-ownership.service';
 
@@ -102,7 +104,19 @@ export class PendingMessageReaperService implements OnModuleInit, OnModuleDestro
   async onModuleDestroy(): Promise<void> {
     this.stopping = true;
     if (this.timer) clearInterval(this.timer);
-    await this.inFlight;
+    if (!this.inFlight) return;
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        this.inFlight.catch(() => undefined),
+        new Promise<void>(resolve => {
+          timer = setTimeout(resolve, SHUTDOWN_MAINTENANCE_WAIT_MS);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /**
@@ -110,18 +124,49 @@ export class PendingMessageReaperService implements OnModuleInit, OnModuleDestro
    * stacks a second pass on top of itself. Each reap write is guarded on the row still being
    * PENDING, so a send that resolves between the find and the write keeps its own outcome.
    */
-  async sweep(opts: PendingMessageReaperOptions, now: Date = new Date()): Promise<PendingMessageReaperStats> {
+  private get isPostgres(): boolean {
+    return this.messages.manager?.connection?.options?.type === 'postgres';
+  }
+
+  private async getDbNow(): Promise<Date> {
+    if (!this.isPostgres) return new Date();
+    if (typeof this.ownership?.getDbNow === 'function') {
+      return this.ownership.getDbNow();
+    }
+    try {
+      const rows = await this.messages.manager.query<Array<{ now?: unknown }>>(`SELECT ${PG_NOW_UTC} AS now`);
+      const raw = rows[0]?.now;
+      if (raw instanceof Date && !Number.isNaN(raw.getTime())) return raw;
+      if (typeof raw === 'string') {
+        const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$/.test(raw)
+          ? `${raw.replace(' ', 'T')}Z`
+          : raw;
+        const parsed = new Date(normalized);
+        if (!Number.isNaN(parsed.getTime())) return parsed;
+      } else if (typeof raw === 'number') {
+        const parsed = new Date(raw);
+        if (!Number.isNaN(parsed.getTime())) return parsed;
+      }
+    } catch {
+      // Fall back to process clock when query is unavailable on a mock repository.
+    }
+    return new Date();
+  }
+
+  async sweep(opts: PendingMessageReaperOptions, now?: Date): Promise<PendingMessageReaperStats> {
     const stats: PendingMessageReaperStats = { scanned: 0, reaped: 0, failed: 0 };
     if (this.inFlight || this.stopping) return stats;
     let settle!: () => void;
     this.inFlight = new Promise(resolve => (settle = resolve));
     try {
+      const effectiveNow = now ?? (await this.getDbNow());
+      if (this.stopping) return stats;
       // Exclude sessions leased by a live peer and locally parked SENT writes in SQL so neither can
       // fill the batchSize slice and starve reapable rows behind them.
       const heldElsewhere = this.ownership ? [...new Set(await this.ownership.heldByOtherNodes())] : [];
       if (this.stopping) return stats;
       const keptRowIds = this.sender?.pendingSentWriteIds?.() ?? [];
-      const cutoff = new Date(now.getTime() - opts.graceMs);
+      const cutoff = new Date(effectiveNow.getTime() - opts.graceMs);
       const stuck: FindManyOptions<Message> = {
         where: {
           direction: MessageDirection.OUTGOING,
@@ -143,7 +188,7 @@ export class PendingMessageReaperService implements OnModuleInit, OnModuleDestro
         if (this.sender?.hasPendingSentWrite(row.id)) continue;
         stats.scanned++;
         try {
-          if (await this.reapRow(row, now)) {
+          if (await this.reapRow(row, effectiveNow)) {
             stats.reaped++;
           }
         } catch (err) {
@@ -162,7 +207,7 @@ export class PendingMessageReaperService implements OnModuleInit, OnModuleDestro
           action: 'pending_messages_reaped',
         });
       }
-      await this.reconcileEchoTwins(now, opts.batchSize);
+      await this.reconcileEchoTwins(effectiveNow, opts.batchSize);
       return stats;
     } finally {
       this.inFlight = undefined;

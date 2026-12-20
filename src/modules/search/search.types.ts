@@ -33,6 +33,13 @@ export interface SearchQuery {
   sessionIds?: string[];
   /** Host-set, lid-expanded chat scope: undefined is unrestricted, [] denies every chat. */
   chatIds?: string[];
+  /**
+   * Host-set: true when the calling key has session or chat restrictions (`allowedSessions` or
+   * `allowedChats`), false when unrestricted (even if the caller narrowed the query via `?sessionId=`).
+   * Stripped before plugin dispatch; used by BuiltInFtsProvider to withhold global-corpus BM25 ranks
+   * only for restricted callers.
+   */
+  callerScoped?: boolean;
   sessionId?: string;
   chatId?: string;
   /**

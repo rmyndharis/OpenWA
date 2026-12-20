@@ -56,6 +56,7 @@ export async function runBootstrapOrExit(bootstrap: () => Promise<unknown>, deps
   }
 
   if (deps.closeApp) {
+    let closeTimer: NodeJS.Timeout | undefined;
     try {
       const closeApp = deps.closeApp;
       await Promise.race([
@@ -63,11 +64,13 @@ export async function runBootstrapOrExit(bootstrap: () => Promise<unknown>, deps
         // Not unref'd: a teardown parked on a promise that holds no handle would let the loop drain, and
         // the process would exit 0 on its own before the exit below ran.
         new Promise<void>(resolve => {
-          setTimeout(resolve, deps.closeTimeoutMs ?? DEFAULT_BOOTSTRAP_CLOSE_TIMEOUT_MS);
+          closeTimer = setTimeout(resolve, deps.closeTimeoutMs ?? DEFAULT_BOOTSTRAP_CLOSE_TIMEOUT_MS);
         }),
       ]);
     } catch {
-      /* best-effort teardown — the exit below is what matters */
+      /* best-effort teardown: the exit below is what matters */
+    } finally {
+      clearTimeout(closeTimer);
     }
   }
 

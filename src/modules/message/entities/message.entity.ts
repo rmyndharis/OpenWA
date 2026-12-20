@@ -171,11 +171,8 @@ export class Message {
   })
   status!: MessageStatus;
 
-  // Standalone index for the createdAt-only range predicates of the stats aggregates — the
-  // composite above leads with sessionId, so it can't serve them (SQLite needs ANALYZE stats for
-  // a skip-scan; Postgres has none). The explicit name matches the migration that creates it on
-  // synchronize-disabled deployments, so both schema paths converge on one index.
+  // createdAt-only range predicates are served by the leading column of
+  // IDX_messages_createdAt_direction_sessionId, so no standalone createdAt index is needed.
   @CreateDateColumn()
-  @Index('IDX_messages_createdAt')
   createdAt!: Date;
 }

@@ -51,7 +51,12 @@ const INSTANCE_SANITIZATION_DRAIN_MS = 5000;
 const LEASE_RECHECK_MARGIN_MS = 5_000;
 
 // The mode a data import's restore takes: it conflicts with itself and with every row write.
-const LOCK_INSTANCES = 'LOCK TABLE plugin_instances IN SHARE ROW EXCLUSIVE MODE';
+function lockInstancesSql(options: { type?: string; schema?: string }): string {
+  const schema = options.type === 'postgres' ? options.schema : undefined;
+  const table =
+    schema && schema !== 'public' ? `"${schema.replace(/"/g, '""')}"."plugin_instances"` : 'plugin_instances';
+  return `LOCK TABLE ${table} IN SHARE ROW EXCLUSIVE MODE`;
+}
 
 interface SanitizationBarrier {
   promise: Promise<void>;
@@ -212,7 +217,7 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
       throw new ServiceUnavailableException('Another database transaction stayed open. Retry the change.');
     }
     return this.repo.manager.transaction(async manager => {
-      if (postgres) await manager.query(LOCK_INSTANCES);
+      if (postgres) await manager.query(lockInstancesSql(dataSource.options as { type?: string; schema?: string }));
       return work(manager.withRepository(this.repo));
     });
   }
@@ -463,7 +468,11 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
       }
       return this.repo.manager.transaction(async manager => {
         // See exclusive(): this transaction also writes the conversation mappings, so it takes the table itself.
-        if (this.repo.manager.dataSource.options.type === 'postgres') await manager.query(LOCK_INSTANCES);
+        if (this.repo.manager.dataSource.options.type === 'postgres') {
+          await manager.query(
+            lockInstancesSql(this.repo.manager.dataSource.options as { type?: string; schema?: string }),
+          );
+        }
         const id = `${pluginId}:${instanceId}`;
         const inst = await manager.findOneBy(PluginInstance, { id });
         if (!inst || !sessionScopeVisible(sessions, inst.sessionScope)) return null;
