@@ -26,7 +26,7 @@ import { ConfigService } from '@nestjs/config';
 import * as crypto from 'crypto';
 import { fetch as undiciFetch } from 'undici';
 import { WebhookDeliveryService, WebhookPayload, WebhookJobData } from './webhook-delivery.service';
-import { WebhookOutboxService } from './webhook-outbox.service';
+import { LOST_COPY_ERROR, WebhookOutboxService } from './webhook-outbox.service';
 import { dataHash } from './utils/deliver-once';
 import { Webhook } from './entities/webhook.entity';
 import { WebhookOutboxEvent } from './entities/webhook-outbox-event.entity';
@@ -3154,6 +3154,39 @@ describe('WebhookDeliveryService', () => {
         webhookQueue.getJob = jest.fn().mockResolvedValue(undefined);
         expect(await queueService.isQueueJobPending('job-1')).toBe(false);
         expect(await queueService.hasQueueJobCompleted('job-1')).toBe(false);
+        expect(await queueService.completedQueueJobOutcome('job-1')).toBeNull();
+      });
+
+      it('reports completed jobs that recorded a durable failure row as failed instead of dispatched', async () => {
+        const queueService = await buildQueueService(queueOn);
+        webhookQueue.getJob = jest.fn().mockResolvedValue({
+          getState: jest.fn().mockResolvedValue('completed'),
+          returnvalue: {
+            statusCode: 0,
+            success: false,
+            error: 'not dispatched',
+            responseTime: 0,
+            outboxState: 'failed',
+          },
+        });
+        expect(await queueService.completedQueueJobOutcome('job-preflight-refused')).toBe('failed');
+
+        webhookQueue.getJob = jest.fn().mockResolvedValue({
+          getState: jest.fn().mockResolvedValue('completed'),
+          returnvalue: {
+            statusCode: 0,
+            success: false,
+            error: LOST_COPY_ERROR,
+            responseTime: 0,
+          },
+        });
+        expect(await queueService.completedQueueJobOutcome('job-lost-copy')).toBe('failed');
+
+        webhookQueue.getJob = jest.fn().mockResolvedValue({
+          getState: jest.fn().mockResolvedValue('completed'),
+          returnvalue: { statusCode: 200, success: true, responseTime: 10, outboxState: 'dispatched' },
+        });
+        expect(await queueService.completedQueueJobOutcome('job-ok')).toBe('dispatched');
       });
 
       it('reads an unreadable queue as pending, and never as completed', async () => {
@@ -5392,6 +5425,83 @@ describe('WebhookDeliveryService', () => {
       });
       expect(recvFailure.attempts).toBe(5);
       expect(recvFailure.lastError).toBe('Webhook replay budget exhausted');
+
+      // When the outbox row closes as 'failed' (terminal delivery failure), clearExhaustionIfSettled must keep the failure row.
+      await realOutbox.close(wh.id, sharedKey, 'failed', 'message.received');
+      await delivery.clearExhaustionIfSettled(recvRow);
+      expect(
+        await failuresRepo.count({ where: { webhookId: wh.id, idempotencyKey: sharedKey, event: 'message.received' } }),
+      ).toBe(1);
+    });
+
+    it('settles direct retry rebuilt preflight refusal as failed instead of cancelled', async () => {
+      const ds = await new DataSource({
+        type: 'better-sqlite3',
+        database: ':memory:',
+        entities: [Session, Webhook, WebhookOutboxEvent, WebhookDeliveryFailure],
+        synchronize: true,
+      }).initialize();
+      const sessionsRepo = ds.getRepository(Session);
+      const webhooksRepo = ds.getRepository(Webhook);
+      const outboxRepo = ds.getRepository(WebhookOutboxEvent);
+      const failuresRepo = ds.getRepository(WebhookDeliveryFailure);
+      const realOutbox = new WebhookOutboxService(outboxRepo);
+      const cfg = {
+        get: (key: string, def?: unknown) =>
+          key === 'webhook.retryDelay' ? 1 : key === 'webhook.timeout' ? 1000 : def,
+      };
+      const hooks = { execute: jest.fn().mockResolvedValue({ continue: true, data: {} }) };
+      const delivery = new WebhookDeliveryService(webhooksRepo, failuresRepo, cfg as never, hooks as never, realOutbox);
+      try {
+        const session = await sessionsRepo.save({
+          id: 'sess-rebuild',
+          name: 'sess-rebuild',
+          config: {},
+        });
+        const wh = await webhooksRepo.save({
+          sessionId: session.id,
+          url: 'https://8.8.8.8/hook',
+          events: ['message.received'],
+          active: true,
+          retryCount: 2,
+          headers: {},
+        });
+        const key = `msg_${wh.sessionId}_m-rb-1_${wh.id}`;
+        await realOutbox.open({
+          webhookId: wh.id,
+          sessionId: wh.sessionId,
+          event: 'message.received',
+          idempotencyKey: key,
+          deliveryId: 'del-rb-1',
+          payload: { id: 'm-rb-1', body: 'v1' },
+        });
+        const fetchMock = undiciFetch as jest.Mock;
+        fetchMock.mockImplementationOnce(async () => {
+          // Mutate the outbox payload before attempt 2 triggers rebuild.
+          await realOutbox.updatePendingPayload(wh.id, key, { id: 'm-rb-1', body: 'v2' }, 'message.received');
+          return new Response('err', { status: 503 });
+        });
+        const preflight = (
+          delivery as unknown as { preflight: { preflightDelivery: (...a: unknown[]) => Promise<unknown> } }
+        ).preflight;
+        const origPreflight = preflight.preflightDelivery.bind(preflight);
+        let calls = 0;
+        jest.spyOn(preflight, 'preflightDelivery').mockImplementation(async (...args: unknown[]) => {
+          calls += 1;
+          if (calls === 1) return origPreflight(...args);
+          // Rebuilt preflight refusal (returns null after recording undelivered failure).
+          return null;
+        });
+
+        const outcome = await delivery.redeliver(wh, wh.sessionId, 'message.received', key, {
+          id: 'm-rb-1',
+          body: 'v1',
+        });
+        expect(outcome).toBe('failed');
+      } finally {
+        await delivery.onModuleDestroy();
+        await ds.destroy();
+      }
     });
   });
 });

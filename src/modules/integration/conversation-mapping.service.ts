@@ -1,10 +1,12 @@
 import { Injectable, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, QueryDeepPartialEntity, Repository } from 'typeorm';
+import { In, LessThan, Not, QueryDeepPartialEntity, Repository } from 'typeorm';
 import { ConversationMapping, HandoverState } from './entities/conversation-mapping.entity';
 import { isUniqueViolation } from '../../common/utils/db-errors';
 import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.service';
 import { parseWaId } from '../../engine/identity/wa-id';
+import { PluginLoaderService } from '../../core/plugins/plugin-loader.service';
+import { isAllSessionsScope } from '../../core/plugins/plugin-activation';
 // Type-only: PluginsModule binds this class to PLUGIN_CONVERSATION_MAPPING_PORT with a `useExisting`
 // alias, which TypeScript does not check, so `implements` is what keeps the two in step.
 import type { PluginConversationMappingPort } from '../../core/plugins/plugin-host-ports';
@@ -39,6 +41,7 @@ export class ConversationMappingService implements PluginConversationMappingPort
   constructor(
     @InjectRepository(ConversationMapping, 'data') private readonly repo: Repository<ConversationMapping>,
     @Optional() private readonly lidMappingStore?: LidMappingStoreService,
+    @Optional() private readonly pluginLoader?: PluginLoaderService,
   ) {}
 
   async upsert(key: MappingKey, providerConversationId: string, patch?: Partial<ConversationMapping>): Promise<void> {
@@ -105,6 +108,191 @@ export class ConversationMappingService implements PluginConversationMappingPort
     await this.repo.delete({ pluginId });
   }
 
+  /**
+   * Delete every mapping row belonging to a deleted session. Callers only invoke this when a
+   * session is retired permanently without re-pair rebinding.
+   */
+  async deleteForSession(sessionId: string): Promise<number> {
+    const result = await this.repo.delete({ sessionId });
+    return result.affected ?? 0;
+  }
+
+  /**
+   * Delete every mapping row belonging to a deleted plugin instance, releasing any handover state
+   * or reverse-key bindings that instance held.
+   */
+  async deleteForInstance(pluginId: string, instanceId: string): Promise<number> {
+    const result = await this.repo.delete({ pluginId, instanceId });
+    return result.affected ?? 0;
+  }
+
+  /**
+   * Remove stale mappings whose session or plugin instance no longer exists. When `activeSessionIds`
+   * or `activeInstances` are provided, prunes rows outside those live sets (optionally gated by
+   * `olderThan` to preserve recent mappings during session re-pair windows). Without explicit sets,
+   * queries the `sessions` and `plugin_instances` tables when available.
+   */
+  async cleanupDeletedTargets(
+    options: {
+      activeSessionIds?: ReadonlySet<string> | readonly string[];
+      activeInstances?: ReadonlyArray<{ pluginId: string; instanceId: string }>;
+      olderThan?: Date;
+    } = {},
+  ): Promise<number> {
+    let deleted = 0;
+    const ageFilter = options.olderThan ? { updatedAt: LessThan(options.olderThan) } : {};
+    const CHUNK_SIZE = 500;
+    const needsDbCheck =
+      (options.activeSessionIds === undefined || options.activeInstances === undefined) &&
+      Boolean(this.repo.manager?.connection);
+    const runner = needsDbCheck ? this.repo.manager.connection.createQueryRunner() : undefined;
+
+    try {
+      const dbType = String(this.repo.manager?.connection?.options?.type ?? '');
+      const pgSchema =
+        dbType === 'postgres'
+          ? (this.repo.manager?.connection?.options as { schema?: string } | undefined)?.schema
+          : undefined;
+      const qualifyTable = (name: string): string =>
+        pgSchema ? `"${pgSchema.replace(/"/g, '""')}"."${name}"` : `"${name}"`;
+
+      if (options.activeSessionIds !== undefined) {
+        const ids = [...options.activeSessionIds];
+        if (ids.length === 0) {
+          if (options.olderThan) {
+            const result = await this.repo.delete({ ...ageFilter });
+            deleted += result.affected ?? 0;
+          } else {
+            const result = await this.repo.createQueryBuilder().delete().from(ConversationMapping).execute();
+            deleted += result.affected ?? 0;
+          }
+        } else if (ids.length <= CHUNK_SIZE) {
+          const result = await this.repo.delete({ ...ageFilter, sessionId: Not(In(ids)) });
+          deleted += result.affected ?? 0;
+        } else {
+          const liveSessions = new Set(ids);
+          const candidates = await this.repo.find({
+            where: ageFilter,
+            select: { id: true, sessionId: true },
+          });
+          const staleIds = candidates.filter(row => !liveSessions.has(row.sessionId)).map(row => row.id);
+          for (let i = 0; i < staleIds.length; i += CHUNK_SIZE) {
+            const result = await this.repo.delete({ id: In(staleIds.slice(i, i + CHUNK_SIZE)) });
+            deleted += result.affected ?? 0;
+          }
+        }
+      } else if (runner && (await runner.hasTable('sessions'))) {
+        const sessionsTable = qualifyTable('sessions');
+        const qb = this.repo
+          .createQueryBuilder()
+          .delete()
+          .from(ConversationMapping)
+          .where(
+            `NOT EXISTS (SELECT 1 FROM ${sessionsTable} s WHERE CAST(s."id" AS TEXT) = "conversation_mappings"."sessionId")`,
+          );
+        if (options.olderThan) {
+          qb.andWhere('"updatedAt" < :olderThan', { olderThan: options.olderThan });
+        }
+        const result = await qb.execute();
+        deleted += result.affected ?? 0;
+      }
+
+      if (options.activeInstances !== undefined) {
+        const liveSet = new Set(options.activeInstances.map(i => `${i.pluginId}\0${i.instanceId}`));
+        const candidates = await this.repo.find({
+          where: options.olderThan ? { updatedAt: LessThan(options.olderThan) } : {},
+          select: { id: true, pluginId: true, instanceId: true },
+        });
+        const staleIds = candidates
+          .filter(row => !liveSet.has(`${row.pluginId}\0${row.instanceId}`))
+          .map(row => row.id);
+        for (let i = 0; i < staleIds.length; i += CHUNK_SIZE) {
+          const result = await this.repo.delete({ id: In(staleIds.slice(i, i + CHUNK_SIZE)) });
+          deleted += result.affected ?? 0;
+        }
+      } else if (runner && (await runner.hasTable('plugin_instances'))) {
+        const instancesTable = qualifyTable('plugin_instances');
+        const loadedPlugins = this.pluginLoader?.getAllPlugins() ?? [];
+        const restoringPlugins = new Set(this.pluginLoader?.restorePendingIds?.() ?? []);
+        const ingressPluginIds = loadedPlugins
+          .filter(p => (p.manifest.ingress?.length ?? 0) > 0 && !restoringPlugins.has(p.manifest.id))
+          .map(p => p.manifest.id);
+
+        // Pass 1: prune orphaned direct-instance rows (instanceId != sessionId) for plugins that either
+        // have rows in plugin_instances or declare manifest.ingress (covering the case where the last
+        // plugin_instances row was deleted). Non-ingress plugins are never touched here.
+        const directQb = this.repo
+          .createQueryBuilder()
+          .delete()
+          .from(ConversationMapping)
+          .where('"conversation_mappings"."instanceId" != "conversation_mappings"."sessionId"');
+        if (ingressPluginIds.length > 0) {
+          directQb.andWhere(
+            `(EXISTS (SELECT 1 FROM ${instancesTable} p WHERE p."pluginId" = "conversation_mappings"."pluginId") ` +
+              `OR "conversation_mappings"."pluginId" IN (:...ingressPluginIds))`,
+            { ingressPluginIds },
+          );
+        } else {
+          directQb.andWhere(
+            `EXISTS (SELECT 1 FROM ${instancesTable} p WHERE p."pluginId" = "conversation_mappings"."pluginId")`,
+          );
+        }
+        directQb.andWhere(
+          `NOT EXISTS (SELECT 1 FROM ${instancesTable} ii ` +
+            `WHERE ii."pluginId" = "conversation_mappings"."pluginId" ` +
+            `AND ii."instanceId" = "conversation_mappings"."instanceId")`,
+        );
+        if (restoringPlugins.size > 0) {
+          directQb.andWhere('"conversation_mappings"."pluginId" NOT IN (:...restoringPlugins)', {
+            restoringPlugins: [...restoringPlugins],
+          });
+        }
+        if (options.olderThan) {
+          directQb.andWhere('"updatedAt" < :olderThan', { olderThan: options.olderThan });
+        }
+        const directResult = await directQb.execute();
+        deleted += directResult.affected ?? 0;
+
+        // Pass 2: for session-keyed adapter rows (instanceId = sessionId, e.g. chatwoot-adapter),
+        // only prune when PluginLoaderService is present so we can verify neither a plugin_instances row
+        // nor the plugin's operator-managed activeSessions still binds that session. Without the loader,
+        // live sessions are preserved (dead sessions were already pruned by the sessions pass above).
+        if (this.pluginLoader && ingressPluginIds.length > 0) {
+          const candidates = await this.repo
+            .createQueryBuilder('cm')
+            .select(['cm.id', 'cm.pluginId', 'cm.sessionId'])
+            .where('cm.instanceId = cm.sessionId')
+            .andWhere('cm.pluginId IN (:...ingressPluginIds)', { ingressPluginIds })
+            .andWhere(
+              `NOT EXISTS (SELECT 1 FROM ${instancesTable} ii ` +
+                `WHERE ii."pluginId" = cm."pluginId" ` +
+                `AND (ii."instanceId" = cm."instanceId" OR ii."sessionScope" = cm."sessionId" OR ii."sessionScope" IS NULL OR ii."sessionScope" = '*'))`,
+            )
+            .andWhere(options.olderThan ? 'cm.updatedAt < :olderThan' : '1=1', {
+              ...(options.olderThan ? { olderThan: options.olderThan } : {}),
+            })
+            .getMany();
+          const staleIds = candidates
+            .filter(row => {
+              const plugin = this.pluginLoader?.getPlugin(row.pluginId);
+              if (!plugin || plugin.manifest.sessionScoped === false) return false;
+              const active = plugin.activeSessions ?? ['*'];
+              return !active.some(scope => isAllSessionsScope(scope) || scope === row.sessionId);
+            })
+            .map(row => row.id);
+          for (let i = 0; i < staleIds.length; i += CHUNK_SIZE) {
+            const res = await this.repo.delete({ id: In(staleIds.slice(i, i + CHUNK_SIZE)) });
+            deleted += res.affected ?? 0;
+          }
+        }
+      }
+    } finally {
+      await runner?.release();
+    }
+
+    return deleted;
+  }
+
   get(key: MappingKey): Promise<ConversationMapping | null> {
     return this.repo.findOne({ where: key });
   }
@@ -144,7 +332,9 @@ export class ConversationMappingService implements PluginConversationMappingPort
     const others = (await this.chatIdAliases(key.chatId)).filter(id => id !== key.chatId);
     if (!others.length) return 'bot';
     const prior = await this.repo.find({ where: { ...key, chatId: In(others) } });
-    return prior.find(row => row.handoverState !== 'bot')?.handoverState ?? 'bot';
+    if (prior.some(row => row.handoverState === 'human')) return 'human';
+    if (prior.some(row => row.handoverState === 'closed')) return 'closed';
+    return 'bot';
   }
 
   /**
@@ -158,10 +348,13 @@ export class ConversationMappingService implements PluginConversationMappingPort
     const { kind, userPart } = parseWaId(chatId);
     const store = this.lidMappingStore;
     const phone = kind === 'lid' ? await store?.findPhoneForLid(userPart) : kind === 'user' ? userPart : null;
-    if (phone && store) {
-      // The whole set: the phone and every lid of it, so a lid reaches its sibling lids as the phone does.
+    if (phone) {
+      // The whole set: every phone dialect and every lid of it, so a lid or @s.whatsapp.net row reaches its siblings.
       ids.add(`${phone}@c.us`);
-      for (const lid of await store.findLidsForPhone(phone)) ids.add(`${lid}@lid`);
+      ids.add(`${phone}@s.whatsapp.net`);
+      if (store) {
+        for (const lid of await store.findLidsForPhone(phone)) ids.add(`${lid}@lid`);
+      }
     }
     return [...ids];
   }

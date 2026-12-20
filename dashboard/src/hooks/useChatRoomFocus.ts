@@ -22,6 +22,7 @@ interface UseChatRoomFocusParams {
   setContactInfoFor: Dispatch<SetStateAction<string>>;
   setShowNewChat: Dispatch<SetStateAction<boolean>>;
   setReplyingTo: Dispatch<SetStateAction<ChatMessageView | null>>;
+  revealChatRowRef?: RefObject<((chatId: string) => boolean) | null>;
 }
 
 export function useChatRoomFocus({
@@ -41,6 +42,7 @@ export function useChatRoomFocus({
   setContactInfoFor,
   setShowNewChat,
   setReplyingTo,
+  revealChatRowRef,
 }: UseChatRoomFocusParams) {
   const chatPageRef = useRef<HTMLDivElement>(null);
   const contactToggleRef = useRef<HTMLButtonElement | null>(null);
@@ -119,6 +121,9 @@ export function useChatRoomFocus({
           row => row.dataset.chatId === previous.id,
         );
     if (!target) {
+      if (!previous.newChat && previous.id !== null && revealChatRowRef?.current?.(previous.id)) {
+        return;
+      }
       sidebar?.querySelector<HTMLInputElement>('.chat-search-input input')?.focus({ preventScroll: true });
       return;
     }
@@ -129,7 +134,7 @@ export function useChatRoomFocus({
     // Focusing a row that is off screen scrolls it to the middle of the list, so align it to the nearest edge first.
     if (!visible) target.scrollIntoView({ block: 'nearest' });
     target.focus({ preventScroll: visible });
-  }, [viewId, showNewChat, selectedSessionId, chatPageRef]);
+  }, [viewId, showNewChat, selectedSessionId, chatPageRef, revealChatRowRef]);
 
   // Escape closes the open view and returns to the list. Anything that owns the key already keeps
   // it: a modal (Modal renders role="dialog" only while open) is skipped here, and so is the media

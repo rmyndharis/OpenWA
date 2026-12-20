@@ -4,6 +4,7 @@ import { NulFreeTransformer } from '../../../common/transformers/nul-free.transf
 
 @Entity('status_updates')
 @Index('IDX_status_updates_sessionId_contactJid', ['sessionId', 'contactJid'])
+@Index('IDX_status_updates_sessionId_expiresAt', ['sessionId', 'expiresAt'])
 @Index('UQ_status_updates_sessionId_waStatusId', ['sessionId', 'waStatusId'], { unique: true })
 export class StatusUpdate {
   @PrimaryGeneratedColumn('uuid')

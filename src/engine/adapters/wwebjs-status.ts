@@ -11,7 +11,8 @@ import { SerializedWid, readWid } from '../types/whatsapp-web-js.types';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
 import { markNothingSent } from '../../common/errors/engine-not-sent.error';
-import { throwIfCutByReload, toMessageMedia } from './wwebjs-messaging';
+import { declaredOnlyMedia, throwIfCutByReload, toMessageMedia } from './wwebjs-messaging';
+import { resolvePositiveIntEnv } from '../../common/utils/env-int';
 import { isNotice, isUnlistedContentless } from './wwebjs-message-events';
 import {
   type WwebjsEngineHost,
@@ -56,6 +57,16 @@ export function toStatusResult(msg: Message | undefined): StatusResult {
     timestamp: ts,
     expiresAt: new Date(ts.getTime() + 24 * 3_600_000),
   };
+}
+
+/** Default aggregate decoded media byte budget per collectStatuses() call (50 MiB). */
+const DEFAULT_STATUS_COLLECT_MEDIA_BUDGET_BYTES = 50 * 1024 * 1024;
+
+export function statusCollectMediaBudgetBytes(): number {
+  return resolvePositiveIntEnv(
+    process.env.STATUS_COLLECT_MEDIA_BUDGET_BYTES,
+    DEFAULT_STATUS_COLLECT_MEDIA_BUDGET_BYTES,
+  );
 }
 
 /**
@@ -134,6 +145,7 @@ export class WwebjsStatus {
     since: number,
   ): Promise<Status[]> {
     const statuses: Status[] = [];
+    let remainingMediaBudget = statusCollectMediaBudgetBytes();
     for (const broadcast of broadcasts) {
       if (!broadcast?.msgs?.length) {
         continue;
@@ -169,17 +181,27 @@ export class WwebjsStatus {
         // uses (capInboundMediaFor), so a seeded status renders identically to one that arrived live.
         let media: IncomingMessage['media'];
         if (msg.hasMedia) {
-          try {
-            media = await this.host.capInboundMediaFor(msg, undefined, undefined, error =>
-              endsPageRead(this.host, error, since),
-            );
-          } catch (error) {
-            rethrowIfNavigation(this.host, error, since);
-            if (this.host.isPageTransportError(error)) {
-              this.host.reportIfPageTransportError(error, 'collectStatuses');
-              throw new EngineTransportError('Transport died during collectStatuses');
+          if (remainingMediaBudget <= 0) {
+            media = declaredOnlyMedia(msg);
+          } else {
+            try {
+              const capped = await this.host.capInboundMediaFor(msg, remainingMediaBudget, undefined, error =>
+                endsPageRead(this.host, error, since),
+              );
+              if (capped) {
+                media = capped;
+                if (capped.data) {
+                  remainingMediaBudget = Math.max(0, remainingMediaBudget - Buffer.byteLength(capped.data, 'base64'));
+                }
+              }
+            } catch (error) {
+              rethrowIfNavigation(this.host, error, since);
+              if (this.host.isPageTransportError(error)) {
+                this.host.reportIfPageTransportError(error, 'collectStatuses');
+                throw new EngineTransportError('Transport died during collectStatuses');
+              }
+              this.host.logger.warn(`Failed to download media for status ${msg.id._serialized}: ${String(error)}`);
             }
-            this.host.logger.warn(`Failed to download media for status ${msg.id._serialized}: ${String(error)}`);
           }
         }
         statuses.push({

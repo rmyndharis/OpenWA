@@ -80,7 +80,9 @@ describe('idempotencyKey on the send tools', () => {
       tool.handler({ sessionId: 's1', idempotencyKey: 'k1' } as never, { id: 'k1' } as never),
     ).resolves.toEqual({ messageId: 'first' });
 
-    expect(claim).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 's1', key: 'k1', route: `mcp:${name}` }));
+    expect(claim).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: 's1', apiKeyId: 'k1', key: 'k1', route: `mcp:${name}` }),
+    );
   });
 
   it.each(SEND_TOOLS)('%s refuses a key it cannot honor instead of sending unclaimed', async name => {
@@ -104,6 +106,7 @@ describe('idempotencyKey on the send tools', () => {
 
     expect(claim).toHaveBeenCalledWith({
       sessionId: 's1',
+      apiKeyId: 'k1',
       key: 'order-42',
       route: 'mcp:MessageSendText',
       requestHash: hashSendRequest('mcp:MessageSendText', input),
@@ -191,5 +194,18 @@ describe('idempotencyKey on the send tools', () => {
     ).rejects.toBeInstanceOf(UnprocessableEntityException);
 
     expect(sendText).not.toHaveBeenCalled();
+  });
+
+  it('scopes MCP send idempotency claims per API key so distinct keys do not share replay state', async () => {
+    const { claim, store } = makeStore();
+    const sendText = jest.fn().mockResolvedValue({ messageId: 'm1' });
+    const tool = find('MessageSendText', { sendText }, store);
+    const input = { sessionId: 's1', chatId: '628111@c.us', text: 'hi', idempotencyKey: 'shared-key' };
+
+    await tool.handler(input as never, { id: 'key-a' } as never);
+    await tool.handler(input as never, { id: 'key-b' } as never);
+
+    expect(claim).toHaveBeenNthCalledWith(1, expect.objectContaining({ apiKeyId: 'key-a', key: 'shared-key' }));
+    expect(claim).toHaveBeenNthCalledWith(2, expect.objectContaining({ apiKeyId: 'key-b', key: 'shared-key' }));
   });
 });

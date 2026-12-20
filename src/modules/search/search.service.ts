@@ -6,6 +6,7 @@ import { searchTermCount } from './search-terms';
 import type { SearchQuery, SearchResults } from './search.types';
 import { ChatScopeService } from '../auth/chat-scope.service';
 import { parseWaId } from '../../engine/identity/wa-id';
+import { resolveSessionScope } from '../../common/security/session-scope';
 
 const BUILTIN_FTS_PROVIDER_ID = 'builtin-fts';
 
@@ -42,6 +43,16 @@ export class SearchService {
     if (searchTermCount(query.q) > SEARCH_TERMS_MAX) {
       throw new BadRequestException(`q may hold at most ${SEARCH_TERMS_MAX} words, punctuation included.`);
     }
+    const resolvedSessionIds = resolveSessionScope(callerSessionIds, query.sessionId);
+    if (
+      (resolvedSessionIds !== null && resolvedSessionIds.length === 0) ||
+      (query.sessionId !== undefined &&
+        callerSessionIds !== undefined &&
+        callerSessionIds.length > 0 &&
+        !callerSessionIds.includes(query.sessionId))
+    ) {
+      return { hits: [], total: 0, tookMs: 0, provider: provider.id };
+    }
     // Auth scoping is authoritative — a caller cannot override it via the query. This covers both
     // fences: sessions (allowedSessions) and chats (allowedChats, expanded lid-aware by the caller),
     // each undefined for an unrestricted key. Bound pagination host-side so EVERY provider
@@ -60,8 +71,9 @@ export class SearchService {
       // An API send stored by an earlier version names the account by its bare phone digits; the sender filter matches
       // those rows too. Added here, not in candidatesFor, which also expands the chat filter.
       fromAliases: fromAliases && [...new Set([...fromAliases, ...fromAliases.flatMap(bareUserDigits)])],
-      sessionIds: callerSessionIds,
+      sessionIds: resolvedSessionIds ?? callerSessionIds,
       chatIds: callerChatIds,
+      callerScoped: callerChatIds !== undefined || (callerSessionIds?.length ?? 0) > 0,
       limit: Math.min(query.limit ?? SEARCH_DEFAULT_LIMIT, SEARCH_LIMIT_MAX),
       offset: Math.min(query.offset ?? 0, SEARCH_OFFSET_MAX),
     };

@@ -35,6 +35,7 @@ import { provesNothingSent } from '../../common/errors/engine-not-sent.error';
 import { BaileysMessaging, type BaileysMessagingHost } from '../../engine/adapters/baileys-messaging';
 import { WhatsAppWebJsAdapter } from '../../engine/adapters/whatsapp-web-js.adapter';
 import { EngineNotSupportedError } from '../../common/errors/engine-not-supported.error';
+import { EngineThrottledError } from '../../common/errors/engine-throttled.error';
 import { createLogger } from '../../common/services/logger.service';
 import * as sessionWriteScope from '../../common/utils/session-write-scope';
 import type { SendTextMessageDto } from './dto';
@@ -2948,6 +2949,43 @@ describe('MessageSendService', () => {
 
     expect(provesNothingSent(refused)).toBe(true);
     expect(mockEngine.sendTextMessage).not.toHaveBeenCalled();
+  });
+
+  it('surfaces SsrfBlockedError as BadRequestException and provesNothingSent even when failure bookkeeping throws in failSend and failAlbum', async () => {
+    const ssrf = new SsrfBlockedError('blocked private IP');
+    mockEngine.sendImageMessage.mockRejectedValueOnce(ssrf);
+    (repository.update as jest.Mock).mockRejectedValueOnce(new Error('db busy'));
+
+    const singleErr = await service
+      .sendImage('sess-1', { chatId: 'test@c.us', url: 'https://example.com/a.png' })
+      .catch((e: unknown) => e);
+    expect(singleErr).toBeInstanceOf(BadRequestException);
+    expect(provesNothingSent(singleErr)).toBe(true);
+
+    // EngineThrottledError is not marked as a post-dispatch engine failure when bookkeeping throws.
+    const throttled = new EngineThrottledError('rate limited');
+    mockEngine.sendTextMessage.mockRejectedValueOnce(throttled);
+    (repository.update as jest.Mock).mockRejectedValueOnce(new Error('db busy'));
+    const throttledErr = await service.sendText('sess-1', { chatId: 'test@c.us', text: 'hi' }).catch((e: unknown) => e);
+    expect(throttledErr).toBe(throttled);
+    expect(sendFailureProvesNothingSent(throttledErr)).toBe(true);
+
+    // Album failure path (failAlbum) surfaces SsrfBlockedError cleanly without catching it inside the bookkeeping try.
+    const albumEngine = mockEngine as unknown as { sendAlbumMessage?: jest.Mock };
+    albumEngine.sendAlbumMessage = jest.fn().mockRejectedValueOnce(ssrf);
+    (repository.update as jest.Mock).mockRejectedValueOnce(new Error('db busy'));
+    try {
+      const albumErr = await service
+        .sendAlbum('sess-1', {
+          chatId: 'test@c.us',
+          items: [{ url: 'https://example.com/1.png' }, { url: 'https://example.com/2.png' }],
+        })
+        .catch((e: unknown) => e);
+      expect(albumErr).toBeInstanceOf(BadRequestException);
+      expect(provesNothingSent(albumErr)).toBe(true);
+    } finally {
+      delete albumEngine.sendAlbumMessage;
+    }
   });
 });
 

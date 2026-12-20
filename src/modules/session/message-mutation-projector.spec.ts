@@ -165,4 +165,34 @@ describe('an allowed edit whose update changes no row', () => {
     expect(emitMessageEdited).not.toHaveBeenCalled();
     expect(dispatch).not.toHaveBeenCalled();
   });
+
+  it('schema-qualifies lid_mappings in writeTarget NOT EXISTS predicate on PostgreSQL custom schemas', async () => {
+    const pgRepo = {
+      manager: { connection: { options: { type: 'postgres', schema: 'custom_data' } } },
+    };
+    const pgProjector = new MessageMutationProjector(
+      pgRepo as never,
+      { emitMessageEdited: jest.fn() } as unknown as EventsGateway,
+      { dispatch: jest.fn() } as unknown as WebhookService,
+      new KeyedMutationQueue(),
+      { error: jest.fn(), warn: jest.fn() } as unknown as LoggerService,
+    );
+    const target = await pgProjector.writeTarget(
+      's1',
+      'WA-REV',
+      {
+        kind: 'revoke',
+        chatId: '120363@g.us',
+        fromMe: false,
+        admin: false,
+        author: '628111@c.us',
+      },
+      { exists: false, reason: null },
+    );
+    const authorOpt = target?.author as unknown as {
+      _value: Array<{ _type?: string; _getSql?: (alias: string) => string }>;
+    };
+    const rawClause = authorOpt?._value?.find(v => v?._type === 'raw')?._getSql?.('"Message"."author"');
+    expect(rawClause).toContain('FROM "custom_data"."lid_mappings" "paired"');
+  });
 });

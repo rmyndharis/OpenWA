@@ -3827,4 +3827,52 @@ describe('BulkMessageService normalized message_batch_results storage', () => {
     expect(Array.from(rows[1].messageId!).length).toBe(255);
     expect(rows[2].messageId).toBe('wa-id');
   });
+
+  it('strips inline media payload from each batch item immediately once processed while tracking committedLength', async () => {
+    const batch = await batchRepo.save(
+      batchRepo.create({
+        id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+        batchId: 'strip-per-item',
+        sessionId: 's1',
+        status: BatchStatus.PENDING,
+        messages: [
+          { chatId: 'a@c.us', type: 'image', content: { image: { base64: 'AAAA', mimetype: 'image/png' } } },
+          { chatId: 'b@c.us', type: 'image', content: { image: { base64: 'BBBB', mimetype: 'image/png' } } },
+        ],
+        options: { delayBetweenMessages: 0, randomizeDelay: false, stopOnError: false },
+        progress: { total: 2, sent: 0, failed: 0, pending: 2, cancelled: 0 },
+        results: [],
+        currentIndex: 0,
+      }),
+    );
+
+    let liveBatch: MessageBatch | null = null;
+    const origFindOne = batchRepo.findOne.bind(batchRepo);
+    const findOneSpy = jest.spyOn(batchRepo, 'findOne').mockImplementation(async opts => {
+      const found = await origFindOne(opts);
+      if (found && !liveBatch) liveBatch = found;
+      return found;
+    });
+
+    let seenSecondDuringFirst: string | undefined;
+    let seenFirstDuringSecond: string | undefined;
+    engine.sendImageMessage
+      .mockImplementationOnce(() => {
+        seenSecondDuringFirst = (liveBatch?.messages[1]?.content as { image?: { base64?: string } })?.image?.base64;
+        return Promise.resolve({ id: 'wa-1', timestamp: 100 });
+      })
+      .mockImplementationOnce(() => {
+        seenFirstDuringSecond = (liveBatch?.messages[0]?.content as { image?: { base64?: string } })?.image?.base64;
+        return Promise.resolve({ id: 'wa-2', timestamp: 101 });
+      });
+
+    try {
+      await runBatchSync(batch);
+    } finally {
+      findOneSpy.mockRestore();
+    }
+    expect(seenSecondDuringFirst).toBe('BBBB');
+    expect(seenFirstDuringSecond).toBeUndefined();
+    expect((liveBatch!.messages[1].content as { image?: { base64?: string } }).image?.base64).toBeUndefined();
+  });
 });

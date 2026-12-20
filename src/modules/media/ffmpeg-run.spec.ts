@@ -8,6 +8,7 @@ import {
   FfmpegSpawnError,
   killRunningConversions,
   probeFfmpeg,
+  resetFfmpegLimiters,
   runFfmpeg,
 } from './ffmpeg';
 import { ConcurrencyLimiter } from '../../common/utils/concurrency-limiter';
@@ -217,6 +218,7 @@ esac
       await waitUntil(() => !alive());
       expect(alive()).toBe(false);
     } finally {
+      resetFfmpegLimiters();
       if (alive()) process.kill(grandchild, 'SIGKILL');
     }
   }, 60_000);
@@ -253,6 +255,7 @@ esac
       expect(alive()).toBe(false);
       expect(Date.now() - killedAt).toBeLessThan(6_000);
     } finally {
+      resetFfmpegLimiters();
       if (alive()) process.kill(grandchild, 'SIGKILL');
     }
   }, 60_000);

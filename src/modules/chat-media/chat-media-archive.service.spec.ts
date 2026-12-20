@@ -1652,5 +1652,68 @@ describe('ChatMediaArchiveService', () => {
       const dupSaved = await repository.findOneByOrFail({ id: dupRow.id });
       expect((dupSaved.metadata as { quoted: { data: string } }).quoted.data).toBe(base64);
     });
+
+    it('skips repository.update in dropArchivedMarkers when metadata has no archived marker', async () => {
+      const row = await saveRow(
+        { mimetype: 'image/png', data: 'abc' },
+        { waMessageId: 'wa-no-marker', mediaPath: 'chat-media/s1/missing.png' },
+      );
+      const svc = enabled({ 'chatMedia.inlineMode': 'archive' });
+      const updateSpy = jest.spyOn(repository, 'update');
+
+      await (svc as unknown as { dropArchivedMarkers: (ids: string[]) => Promise<Set<string>> }).dropArchivedMarkers([
+        row.id,
+      ]);
+      expect(updateSpy).not.toHaveBeenCalled();
+    });
+
+    it('falls back to md5("metadata") CAS on PostgreSQL when metadata contains a NUL byte so ::jsonb never fails', async () => {
+      const bytes = Buffer.from('hello-pg-nul');
+      const base64 = bytes.toString('base64');
+      const andWheres: Array<{ clause: string; params: Record<string, unknown> }> = [];
+      const qbMock = {
+        update: () => qbMock,
+        set: () => qbMock,
+        where: () => qbMock,
+        andWhere: (clause: string, params: Record<string, unknown>) => {
+          andWheres.push({ clause, params });
+          return qbMock;
+        },
+        execute: () => Promise.resolve({ affected: 1 }),
+      };
+      const mockRepo = {
+        manager: { connection: { options: { type: 'postgres' }, isInitialized: true } },
+        findOne: () =>
+          Promise.resolve({
+            id: 'pg-nul-1',
+            waMessageId: 'wamid-pg-nul-1',
+            metadata: { media: { mimetype: 'image/png', data: base64 }, caption: 'before\u0000after' },
+          }),
+        createQueryBuilder: () => qbMock,
+      };
+      const mockStorage = {
+        putFile: jest.fn().mockResolvedValue(undefined),
+        getFile: jest.fn().mockResolvedValue(bytes),
+        deleteFile: jest.fn().mockResolvedValue(undefined),
+      };
+      const pgSvc = new ChatMediaArchiveService(
+        mockRepo as never,
+        mockStorage as never,
+        fakeConfigService({ 'chatMedia.archiveEnabled': true, 'chatMedia.inlineMode': 'archive' }),
+      );
+
+      const key = await pgSvc.archive({
+        id: 'pg-nul-1',
+        sessionId: 'sess-pg',
+        mediaPath: undefined,
+        metadata: { media: { mimetype: 'image/png', data: base64 }, caption: 'before\u0000after' },
+      });
+
+      expect(key).toMatch(/^chat-media\/sess-pg\//);
+      expect(andWheres.some(w => w.clause.includes('::jsonb'))).toBe(false);
+      expect(
+        andWheres.some(w => w.clause === 'md5("metadata") = :metadataMd5' && typeof w.params.metadataMd5 === 'string'),
+      ).toBe(true);
+    });
   });
 });

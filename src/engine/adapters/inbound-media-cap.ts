@@ -70,12 +70,23 @@ export function __resetGlobalInboundMediaGate(): void {
 const DEFAULT_INBOUND_MEDIA_TIMEOUT_MS = 30_000;
 
 /**
+ * Maximum safe MEDIA_DOWNLOAD_TIMEOUT_MS: downstream timers in InboundRoom (2x) and
+ * BaileysChangeGuard (3x) multiply this timeout, so capping at floor(MAX_TIMER_MS / 3)
+ * keeps every derived setTimeout within Node's 32-bit timer ceiling.
+ */
+export const MAX_INBOUND_MEDIA_TIMEOUT_MS = Math.floor(MAX_TIMER_MS / 3);
+
+/**
  * Resolved per-download wall-clock timeout. Requires a plain positive decimal integer within
- * Node's timer ceiling (`MAX_TIMER_MS`). Unset, blank, unit-suffixed (`30s`), non-decimal,
+ * {@link MAX_INBOUND_MEDIA_TIMEOUT_MS}. Unset, blank, unit-suffixed (`30s`), non-decimal,
  * non-positive, or overflowing values fall back to the 30s default.
  */
 export function inboundMediaTimeoutMs(): number {
-  return resolvePositiveIntEnv(process.env.MEDIA_DOWNLOAD_TIMEOUT_MS, DEFAULT_INBOUND_MEDIA_TIMEOUT_MS, MAX_TIMER_MS);
+  return resolvePositiveIntEnv(
+    process.env.MEDIA_DOWNLOAD_TIMEOUT_MS,
+    DEFAULT_INBOUND_MEDIA_TIMEOUT_MS,
+    MAX_INBOUND_MEDIA_TIMEOUT_MS,
+  );
 }
 
 /**

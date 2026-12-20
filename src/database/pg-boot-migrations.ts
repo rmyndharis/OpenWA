@@ -4,6 +4,7 @@ import { createLogger } from '../common/services/logger.service';
 import { markConnectFailures } from '../common/utils/db-errors';
 import { assertDataConnectionUtc, postgresUtcExtra } from './postgres-utc';
 import { ScopeTerminalWebhookFailureIndexByEvent1792800000000 } from './migrations/1792800000000-ScopeTerminalWebhookFailureIndexByEvent';
+import { AddOpenIntegrationDeliveryFailureUniqueIndex1793000000000 } from './migrations/1793000000000-AddOpenIntegrationDeliveryFailureUniqueIndex';
 import { repairSqliteMessageFts } from './sqlite-message-fts';
 
 const logger = createLogger('PgBootMigrations');
@@ -38,10 +39,19 @@ export interface AdvisoryLockClient {
   end: () => Promise<unknown>;
 }
 
-// Test seams over the two constructions this module performs.
+// Test seams over the constructions this module performs.
 export interface BootDataSourceDeps {
   createDataSource?: (options: DataSourceOptions) => DataSource;
   createLockClient?: (config: ClientConfig, onLost: (error: Error) => void) => AdvisoryLockClient;
+  createCancelClient?: (config: ClientConfig, onLost: (error: Error) => void) => AdvisoryLockClient;
+}
+
+const CANCEL_BACKEND_TIMEOUT_MS = 2_000;
+
+interface PgPoolEmitter {
+  on?: (event: string, listener: (...args: unknown[]) => void) => void;
+  off?: (event: string, listener: (...args: unknown[]) => void) => void;
+  removeListener?: (event: string, listener: (...args: unknown[]) => void) => void;
 }
 
 type PostgresOptions = Extract<DataSourceOptions, { type: 'postgres' }>;
@@ -72,6 +82,9 @@ export async function createBootDataSource(
       try {
         if (await runner.hasTable('webhook_delivery_failures')) {
           await new ScopeTerminalWebhookFailureIndexByEvent1792800000000().up(runner);
+        }
+        if (await runner.hasTable('integration_delivery_failures')) {
+          await new AddOpenIntegrationDeliveryFailureUniqueIndex1793000000000().up(runner);
         }
       } finally {
         await runner.release();
@@ -112,6 +125,7 @@ export async function createLockedPostgresDataSource(
 ): Promise<DataSource> {
   const createDataSource = deps.createDataSource ?? (opts => new DataSource(opts));
   const createLockClient = deps.createLockClient ?? createPgLockClient;
+  const createCancelClient = deps.createCancelClient ?? createPgLockClient;
 
   // This connection's migrations run HERE, under the lock: neutralize migrationsRun and synchronize
   // so DataSource.initialize() never starts DDL unsynchronized. The UTC pin is merged in at the
@@ -129,6 +143,7 @@ export async function createLockedPostgresDataSource(
     return createDataSource({
       ...options,
       migrationsRun: false,
+      synchronize: false,
       extra: { ...pool, ...postgresUtcExtra(pool.connectionTimeoutMillis, { statementTimeoutMs, searchPath }) },
     });
   };
@@ -141,10 +156,35 @@ export async function createLockedPostgresDataSource(
     await assertDataConnectionUtc(migrator);
     let holding = false;
     let lockLost = false;
+    let cancelInFlight: Promise<void> | undefined;
+    const activePids = new Set<number>();
+    const driver = migrator.driver as
+      | {
+          master?: PgPoolEmitter;
+          connectedQueryRunners?: Array<{ databaseConnection?: { processID?: unknown } }>;
+        }
+      | undefined;
+    const onAcquire = (client: unknown): void => {
+      const pid = (client as { processID?: unknown } | undefined)?.processID;
+      if (typeof pid === 'number' && Number.isInteger(pid) && pid > 0) activePids.add(pid);
+    };
+    const onRelease = (_err: unknown, client: unknown): void => {
+      const pid = (client as { processID?: unknown } | undefined)?.processID;
+      if (typeof pid === 'number') activePids.delete(pid);
+    };
+    driver?.master?.on?.('acquire', onAcquire);
+    driver?.master?.on?.('release', onRelease);
     const lockClient = createLockClient(lockClientConfig(options), () => {
-      if (!holding) return;
+      if (!holding || lockLost) return;
       lockLost = true;
-      void migrator.destroy().catch(() => undefined);
+      const pids = collectMigratorPids(driver, activePids);
+      if (pids.length === 0) {
+        void migrator.destroy().catch(() => undefined);
+        return;
+      }
+      cancelInFlight = cancelMigratorBackends(options, pids, createCancelClient)
+        .catch(() => undefined)
+        .finally(() => void migrator.destroy().catch(() => undefined));
     });
     try {
       await lockClient.connect();
@@ -161,10 +201,14 @@ export async function createLockedPostgresDataSource(
         if (lockLost) throw new Error('Boot migration lock connection lost while migrating; retrying the boot');
       } finally {
         holding = false;
+        const remove = driver?.master?.off ?? driver?.master?.removeListener;
+        remove?.call(driver?.master, 'acquire', onAcquire);
+        remove?.call(driver?.master, 'release', onRelease);
         await lockClient.query('SELECT pg_advisory_unlock($1, $2)', [...config.lockKeys]).catch(() => undefined);
       }
     } finally {
       await lockClient.end().catch(() => undefined);
+      await cancelInFlight;
     }
   } finally {
     await migrator.destroy().catch(() => undefined);
@@ -194,6 +238,83 @@ function createPgLockClient(config: ClientConfig, onLost: (error: Error) => void
     onLost(error);
   });
   return client;
+}
+
+function collectMigratorPids(
+  driver: { connectedQueryRunners?: Array<{ databaseConnection?: { processID?: unknown } }> } | undefined,
+  activePids: Set<number>,
+): number[] {
+  const pids = new Set<number>(activePids);
+  for (const runner of driver?.connectedQueryRunners ?? []) {
+    const pid = runner?.databaseConnection?.processID;
+    if (typeof pid === 'number' && Number.isInteger(pid) && pid > 0) pids.add(pid);
+  }
+  return [...pids];
+}
+
+async function cancelMigratorBackends(
+  options: PostgresOptions,
+  pids: readonly number[],
+  createCancelClient: (config: ClientConfig, onLost: (error: Error) => void) => AdvisoryLockClient,
+): Promise<void> {
+  if (pids.length === 0) return;
+  const base = lockClientConfig(options);
+  const configuredTimeout =
+    base.connectionTimeoutMillis && base.connectionTimeoutMillis > 0
+      ? base.connectionTimeoutMillis
+      : CANCEL_BACKEND_TIMEOUT_MS;
+  const controlConfig: ClientConfig = {
+    ...base,
+    connectionTimeoutMillis: Math.min(configuredTimeout, CANCEL_BACKEND_TIMEOUT_MS),
+  };
+  const control = createCancelClient(controlConfig, () => undefined);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timed = <T>(work: Promise<T>): Promise<T> =>
+    Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('pg_cancel_backend timed out')), CANCEL_BACKEND_TIMEOUT_MS);
+        timer.unref?.();
+      }),
+    ]).finally(() => {
+      clearTimeout(timer);
+      timer = undefined;
+    });
+  let timedOut = false;
+  try {
+    await timed(
+      (async () => {
+        await control.connect();
+        await control.query(`SET statement_timeout = ${CANCEL_BACKEND_TIMEOUT_MS}`).catch(() => undefined);
+        for (const pid of pids) {
+          await control.query('SELECT pg_cancel_backend($1)', [pid]).catch(() => undefined);
+        }
+      })(),
+    );
+  } catch (error) {
+    timedOut = true;
+    logger.warn(`Could not cancel boot migration backend(s) on lock loss: ${String(error)}`);
+  } finally {
+    const stream = (control as { connection?: { stream?: { destroy?: () => void } } }).connection?.stream;
+    if (timedOut) {
+      stream?.destroy?.();
+    }
+    let endTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        control.end().catch(() => undefined),
+        new Promise<void>(resolve => {
+          endTimer = setTimeout(() => {
+            stream?.destroy?.();
+            resolve();
+          }, 1_000);
+          endTimer.unref?.();
+        }),
+      ]);
+    } finally {
+      clearTimeout(endTimer);
+    }
+  }
 }
 
 function lockClientConfig(options: PostgresOptions): ClientConfig {

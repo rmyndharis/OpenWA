@@ -192,3 +192,15 @@ test('a first search that fails is said alone, and a gateway without search is s
   await waitFor(() => assert.ok(screen.getByText('Search failed. Try again.')), DEADLINE);
   assert.equal(screen.getByRole('listbox').children.length, 1, 'something besides the failure is listed');
 });
+
+test('an empty next page stops offering Show more even if total exceeds offset', async () => {
+  const { screen, fireEvent, waitFor } = rtl;
+  globalThis.fetch = ((input: RequestInfo | URL) => {
+    if (offsetOf(input) === 0) return Promise.resolve(json({ hits: page(1, 20), total: 45 }));
+    return Promise.resolve(json({ hits: [], total: 45 }));
+  }) as typeof fetch;
+  await listFirstPage();
+  fireEvent.click(screen.getByRole('button', { name: /Show more/ }));
+  await waitFor(() => assert.equal(screen.queryByRole('button', { name: /Show more/ }), null), DEADLINE);
+  assert.equal(screen.queryAllByRole('option').length, 20);
+});

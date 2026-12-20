@@ -17,6 +17,7 @@ import { getWebhookDeliveryFailuresTotal } from '../../../common/metrics/webhook
 import { fetch as undiciFetch } from 'undici';
 import { createHmac } from 'crypto';
 import { LoggerService } from '../../../common/services/logger.service';
+import { ShutdownService } from '../../../common/services/shutdown.service';
 
 // Delivery goes through undici's fetch (via the SSRF-pinning helper), so mock that, not global fetch.
 jest.mock('undici', () => {
@@ -643,7 +644,7 @@ describe('WebhookProcessor', () => {
       await processor.onWorkerFailed(makeStalledJob(), new Error('job stalled more than allowable limit'));
 
       expect(outbox.close).toHaveBeenCalledTimes(1);
-      expect(outbox.close).toHaveBeenCalledWith('wh-1', 'k', 'dispatched', 'message.received');
+      expect(outbox.close).toHaveBeenCalledWith('wh-1', 'k', 'failed', 'message.received');
     });
 
     it('keeps the outbox row when the stall row cannot be written', async () => {
@@ -1462,7 +1463,7 @@ describe('WebhookProcessor', () => {
 
       expect(mockFetch).not.toHaveBeenCalled();
       expect(failureRepo.insert).toHaveBeenCalledWith(expect.objectContaining({ attempts: 0 }));
-      expect(outbox.close).toHaveBeenCalledWith('wh-1', 'k', 'dispatched', 'message.received');
+      expect(outbox.close).toHaveBeenCalledWith('wh-1', 'k', 'failed', 'message.received');
     });
 
     it('delays the job when the rebuilt body is refused and the refusal cannot be recorded', async () => {
@@ -1783,6 +1784,7 @@ describe('WebhookProcessor', () => {
         const result = await processor.process(job);
 
         expect(result.success).toBe(false);
+        expect(result.outboxState).toBe('failed');
         expect(mockFetch).not.toHaveBeenCalled();
         expect(failureRepo.insert).toHaveBeenCalledTimes(1);
         const inserted = (failureRepo.insert.mock.calls[0] as [Record<string, unknown>])[0];
@@ -2197,6 +2199,69 @@ describe('WebhookProcessor', () => {
       expect(internal.failingWebhooks.has('wh-0')).toBe(true);
       expect(internal.failingWebhooks.has('wh-1')).toBe(false);
       expect(internal.failingWebhooks.has('wh-10000')).toBe(true);
+    });
+  });
+
+  describe('shutdown coordinator wiring', () => {
+    it('closes a started worker immediately when ShutdownService fires onShutdown()', () => {
+      const shutdown = new ShutdownService();
+      const proc = new WebhookProcessor(
+        repo as unknown as Repository<Webhook>,
+        failureRepo as unknown as Repository<WebhookDeliveryFailure>,
+        hookManager as unknown as HookManager,
+        configService as unknown as ConfigService,
+        outbox as unknown as WebhookOutboxService,
+        undefined,
+        undefined,
+        undefined,
+        shutdown,
+      );
+      const close = jest.fn().mockResolvedValue(undefined);
+      (proc as unknown as { _worker: unknown })._worker = { name: 'webhook', close };
+
+      shutdown.markShuttingDown();
+      expect(close).toHaveBeenCalledTimes(1);
+    });
+
+    it('marks outboxState failed on rebuilt preflight refusal and dispatched on plugin cancellation', async () => {
+      repo.findOne.mockResolvedValue({
+        id: 'wh-1',
+        sessionId: 'sess-1',
+        url: 'https://8.8.8.8/hook',
+        events: ['message.received'],
+        active: true,
+        secret: null,
+        headers: {},
+      });
+      outbox.currentMessagePayload.mockResolvedValue({ id: 'm-1', body: 'edited body' });
+      const job = makeJob({
+        webhookId: 'wh-1',
+        baseHash: 'different-hash',
+      });
+
+      // Case 1: rebuilt preflight refused (e.g. plugin hook throws -> null after recording attempts:0 failure).
+      jest
+        .spyOn((processor as unknown as { preflight: { preflightDelivery: jest.Mock } }).preflight, 'preflightDelivery')
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce('cancelled');
+
+      const refused = await processor.process(job);
+      expect(refused).toMatchObject({ success: false, error: 'not dispatched', outboxState: 'failed' });
+      expect(outbox.close).toHaveBeenLastCalledWith(
+        'wh-1',
+        job.data.payload.idempotencyKey,
+        'failed',
+        'message.received',
+      );
+
+      const cancelled = await processor.process(job);
+      expect(cancelled).toMatchObject({ success: false, error: 'not dispatched', outboxState: 'dispatched' });
+      expect(outbox.close).toHaveBeenLastCalledWith(
+        'wh-1',
+        job.data.payload.idempotencyKey,
+        'dispatched',
+        'message.received',
+      );
     });
   });
 });

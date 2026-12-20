@@ -1610,7 +1610,7 @@ describe('SessionOwnershipService', () => {
       const linked = await seed({
         phone: '628111',
         pairedNodeId: 'pod-a',
-        pairedNodeUrl: 'http://pod-a:2785',
+        pairedNodeUrl: 'HTTP://POD-A:2785///',
       });
       const owner = service('pod-b');
 
@@ -1618,7 +1618,7 @@ describe('SessionOwnershipService', () => {
       await expect(owner.findPairedNode(linked.id)).resolves.toMatchObject({
         id: linked.id,
         pairedNodeId: 'pod-a',
-        pairedNodeUrl: 'http://pod-a:2785',
+        pairedNodeUrl: 'http://pod-a:2785/',
       });
     });
 
@@ -1757,6 +1757,193 @@ describe('SessionOwnershipService', () => {
       expect(owner.mayHoldUnderPreviousId('other-session')).toBe(true);
       (owner as unknown as { now: () => number }).now = () => performance.now() + 15_001;
       expect(owner.mayHoldUnderPreviousId('other-session')).toBe(false);
+    });
+
+    it('rolls back releaseCaptured DB update and retains ownership when inUse flips true mid-UPDATE', async () => {
+      const session = await seed();
+      const owner = service('node-a');
+      let ownsClaim: (() => boolean) | undefined;
+      await expect(owner.claim(session.id, captured => (ownsClaim = captured))).resolves.toBe(true);
+      expect(ownsClaim).toBeDefined();
+
+      let active = false;
+      let updateCalls = 0;
+      const origTx = dataSource.transaction.bind(dataSource);
+      jest.spyOn(dataSource, 'transaction').mockImplementation(async (...args: unknown[]) => {
+        const fn = (typeof args[0] === 'function' ? args[0] : args[1]) as (manager: unknown) => Promise<unknown>;
+        return origTx(async manager => {
+          const origUpdate = manager.update.bind(manager);
+          jest.spyOn(manager, 'update').mockImplementation(async (...updateArgs) => {
+            updateCalls += 1;
+            const res = await origUpdate(...updateArgs);
+            // Session becomes active after the UPDATE executes, before the transaction commits.
+            active = true;
+            return res;
+          });
+          return fn(manager);
+        });
+      });
+
+      await owner.release(session.id, ownsClaim, { inUse: () => active });
+
+      expect(updateCalls).toBe(1);
+      const row = await sessions.findOneByOrFail({ id: session.id });
+      expect(row.nodeId).toBe('node-a');
+      expect(owner.owns(session.id)).toBe(true);
+    });
+
+    it('clears in-memory ownership before COMMIT so inUse flipping during COMMIT never leaves phantom ownership and a concurrent claim succeeds', async () => {
+      const session = await seed();
+      const owner = service('node-a');
+      let ownsClaim: (() => boolean) | undefined;
+      await expect(owner.claim(session.id, captured => (ownsClaim = captured))).resolves.toBe(true);
+      expect(ownsClaim).toBeDefined();
+
+      let active = false;
+      let releaseCommit!: () => void;
+      const commitGate = new Promise<void>(resolve => (releaseCommit = resolve));
+      let enteredCommit!: () => void;
+      const commitEntered = new Promise<void>(resolve => (enteredCommit = resolve));
+      const origTx = dataSource.transaction.bind(dataSource);
+      jest.spyOn(dataSource, 'transaction').mockImplementationOnce(async (...args: unknown[]) => {
+        const fn = (typeof args[0] === 'function' ? args[0] : args[1]) as (manager: unknown) => Promise<unknown>;
+        const result = await origTx(async manager => fn(manager));
+        // Transaction has committed nodeId = NULL; simulate a concurrent operation flipping inUse() before release() resumes.
+        active = true;
+        enteredCommit();
+        await commitGate;
+        return result;
+      });
+
+      const releasing = owner.release(session.id, ownsClaim, { inUse: () => active });
+      await commitEntered;
+
+      // In-memory state was already cleared synchronously before COMMIT; no phantom ownership remains.
+      expect(owner.owns(session.id)).toBe(false);
+      expect(ownsClaim!()).toBe(false);
+
+      // A concurrent claim arriving during COMMIT sees no stale generation and acquires a fresh claim cleanly.
+      const reclaimed = owner.claim(session.id);
+      releaseCommit();
+      await releasing;
+      await expect(reclaimed).resolves.toBe(true);
+      expect(owner.owns(session.id)).toBe(true);
+      expect((await sessions.findOneByOrFail({ id: session.id })).nodeId).toBe('node-a');
+    });
+
+    it('restores in-memory ownership if releaseCaptured COMMIT fails and no newer claim replaced it', async () => {
+      const session = await seed();
+      const owner = service('node-a');
+      let ownsClaim: (() => boolean) | undefined;
+      await expect(owner.claim(session.id, captured => (ownsClaim = captured))).resolves.toBe(true);
+
+      const origTx = dataSource.transaction.bind(dataSource);
+      jest.spyOn(dataSource, 'transaction').mockImplementationOnce(async (...args: unknown[]) => {
+        const fn = (typeof args[0] === 'function' ? args[0] : args[1]) as (manager: unknown) => Promise<unknown>;
+        await origTx(async manager => {
+          await fn(manager);
+          throw new Error('simulated commit failure');
+        });
+      });
+
+      await expect(owner.release(session.id, ownsClaim, { inUse: () => false })).rejects.toThrow(
+        'simulated commit failure',
+      );
+      expect(owner.owns(session.id)).toBe(true);
+      expect(ownsClaim!()).toBe(true);
+      expect((await sessions.findOneByOrFail({ id: session.id })).nodeId).toBe('node-a');
+    });
+
+    it('rolls back a transactional PostgreSQL claim when superseded after UPDATE instead of committing an orphaned lease', async () => {
+      let rolledBack = false;
+      const updateQb = {
+        update: jest.fn().mockReturnThis(),
+        set: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        setParameter: jest.fn().mockReturnThis(),
+        returning: jest.fn().mockReturnThis(),
+        execute: jest.fn(),
+      };
+      const txSessions = {
+        createQueryBuilder: jest.fn(() => updateQb),
+        findOne: jest.fn().mockResolvedValue({ id: 's1', nodeId: null, leaseExpiresAt: null }),
+      };
+      const txManager = {
+        connection: { options: { type: 'postgres' } },
+        getRepository: jest.fn(() => txSessions),
+      };
+      const fakeDataSource = {
+        options: { type: 'postgres' },
+        transaction: jest.fn(async (cb: (m: typeof txManager) => Promise<unknown>) => {
+          try {
+            return await cb(txManager);
+          } catch (err) {
+            rolledBack = true;
+            throw err;
+          }
+        }),
+      };
+      const repo = {
+        manager: { connection: fakeDataSource },
+        createQueryBuilder: jest.fn(() => updateQb),
+        update: jest.fn().mockResolvedValue({ affected: 0 }),
+      };
+      const owner = new SessionOwnershipService(repo as never, nodeConfig('node-a'));
+      owner.onAdoption(jest.fn().mockResolvedValue(undefined), true);
+
+      let call = 0;
+      updateQb.execute.mockImplementation(() => {
+        call += 1;
+        if (call === 2) {
+          // Supersede this generation right after the conditional UPDATE matches 1 row.
+          (owner as unknown as { claimGen: Map<string, number> }).claimGen.delete('s1');
+          return Promise.resolve({ affected: 1, raw: [{ id: 's1', leaseExpiresAt: new Date(Date.now() + 60_000) }] });
+        }
+        return Promise.resolve({ affected: 1, raw: [] });
+      });
+
+      await expect(owner.claim('s1')).resolves.toBe(false);
+      expect(rolledBack).toBe(true);
+      expect(owner.owns('s1')).toBe(false);
+    });
+
+    it('clears an orphaned DB row if a non-transactional claim UPDATE lands after a concurrent release already ended', async () => {
+      const session = await seed();
+      const owner = service('node-a');
+
+      const origCreateQb = sessions.createQueryBuilder.bind(sessions);
+      let releaseUpdate!: () => void;
+      const updateGate = new Promise<void>(resolve => (releaseUpdate = resolve));
+      let enteredUpdate!: () => void;
+      const updateEntered = new Promise<void>(resolve => (enteredUpdate = resolve));
+      const qbSpy = jest.spyOn(sessions, 'createQueryBuilder').mockImplementationOnce((...args) => {
+        const qb = origCreateQb(...args);
+        const origUpdate = qb.update.bind(qb);
+        qb.update = jest.fn((...uArgs: Parameters<typeof origUpdate>) => {
+          const upd = origUpdate(...uArgs);
+          const origExec = upd.execute.bind(upd);
+          upd.execute = jest.fn(async () => {
+            enteredUpdate();
+            await updateGate;
+            return origExec();
+          });
+          return upd;
+        }) as unknown as typeof qb.update;
+        return qb;
+      });
+
+      const claiming = owner.claim(session.id);
+      await updateEntered;
+
+      // Concurrent voluntary release clears memory and runs clearRow while the claim's UPDATE is still paused.
+      await owner.release(session.id);
+      releaseUpdate();
+
+      await expect(claiming).resolves.toBe(false);
+      qbSpy.mockRestore();
+      expect(owner.owns(session.id)).toBe(false);
+      expect((await sessions.findOneByOrFail({ id: session.id })).nodeId).toBeNull();
     });
   });
 });

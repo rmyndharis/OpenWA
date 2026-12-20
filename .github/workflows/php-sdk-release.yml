@@ -88,10 +88,12 @@ jobs:
           # catches syntax the floor does not allow. The 8.1/8.2 matrix runs on every push to main.
           php-version: '8.1'
 
-      - name: PHP SDK tests
+      - name: PHP SDK static analysis, security audit, and tests
         working-directory: sdk/php
         run: |
           composer install --no-interaction --no-progress
+          composer audit --locked --no-interaction
+          ./vendor/bin/phpstan analyse --no-progress
           ./vendor/bin/phpunit
 
   release:

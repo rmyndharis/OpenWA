@@ -9,11 +9,16 @@ import { closeWorkerIfStarted, MAX_WORKER_CLOSE_WAIT_MS, startedWorker } from '.
 import { IntegrationDeliveryFailure } from '../../integration/entities/integration-delivery-failure.entity';
 import { IngressEvent } from '../../integration/entities/ingress-event.entity';
 import { PluginLoaderService } from '../../../core/plugins/plugin-loader.service';
+import { isAllSessionsScope } from '../../../core/plugins/plugin-activation';
 import { HookManager } from '../../../core/hooks';
 import { createLogger } from '../../../common/services/logger.service';
 import { ShutdownService } from '../../../common/services/shutdown.service';
 import { KeyedAsyncLock, orderingKeyFor } from '../../integration/ordering-lock';
-import { requeuedJobIds, resolveIngressJobOptions } from '../../integration/ingress-enqueue.service';
+import {
+  requeuedJobIds,
+  resolveIngressJobOptions,
+  saveOrRefreshOpenDeadLetter,
+} from '../../integration/ingress-enqueue.service';
 import { REDRIVE_CLAIM_EXPIRY_MS } from '../../integration/integration.constants';
 import { DateTransformer } from '../../../common/transformers/date.transformer';
 
@@ -131,7 +136,13 @@ export class IngressProcessor extends WorkerHost {
     if (this.activeKeys.has(key) && token !== undefined && typeof job.moveToDelayed === 'function') {
       // Another delivery for this ordering key is currently executing: release this worker slot
       // immediately back to BullMQ's delayed set without spending an attempt or triggering DLQ.
-      await job.moveToDelayed(Date.now() + BUSY_KEY_REQUEUE_DELAY_MS, token);
+      // Bounce 0 uses exact BUSY_KEY_REQUEUE_DELAY_MS (250ms); repeated bounces back off
+      // exponentially with jitter to prevent hot-looping on a congested key.
+      const attemptsStarted = typeof job.attemptsStarted === 'number' ? job.attemptsStarted : 1;
+      const bounces = Math.max(0, attemptsStarted - (job.attemptsMade ?? 0) - 1);
+      const baseDelay = BUSY_KEY_REQUEUE_DELAY_MS * 2 ** Math.min(bounces, 6);
+      const jitter = bounces > 0 ? Math.floor(Math.random() * baseDelay) : 0;
+      await job.moveToDelayed(Date.now() + baseDelay + jitter, token);
       throw new DelayedError();
     }
 
@@ -197,6 +208,19 @@ export class IngressProcessor extends WorkerHost {
         },
         { dispatchState: 'dispatched', lastDispatchAt: new Date(), payload: null },
       );
+      if (typeof this.failures.update === 'function') {
+        await this.failures.update(
+          {
+            direction: 'inbound',
+            pluginId: d.pluginId,
+            instanceId: d.instanceId,
+            deliveryId: d.deliveryId,
+            redriven: false,
+            claimedAt: this.unclaimedDeadLetter(),
+          },
+          { redriven: true, claimedAt: null },
+        );
+      }
     } catch (err) {
       this.logger.error(
         'Could not record a settled ingress delivery',
@@ -377,6 +401,9 @@ export class IngressProcessor extends WorkerHost {
           pluginId: d.pluginId,
           instanceId: d.instanceId,
           deliveryId: d.deliveryId,
+          sessionId: isAllSessionsScope(d.sessionId)
+            ? Raw(column => `(${column} IS NULL OR ${column} = '*')`)
+            : d.sessionId,
           redriven: false,
           claimedAt: this.unclaimedDeadLetter(),
         },
@@ -385,26 +412,23 @@ export class IngressProcessor extends WorkerHost {
       return;
     }
     // No implicit transaction: on SQLite's shared connection its rollback would undo other callers' writes.
-    await this.failures.save(
-      {
-        direction: 'inbound',
-        pluginId: d.pluginId,
-        instanceId: d.instanceId,
-        sessionId: d.sessionId ?? null,
-        deliveryId: d.deliveryId,
-        attempts,
-        lastError: errorMessage,
-        // Persist the FULL ingress payload (route + headers/rawBody) so P1 redrive is
-        // self-contained and never has to re-read ingress_events.
-        payload: {
-          route: d.route,
-          method: d.method,
-          providerConversationId: d.providerConversationId,
-          ingress: d.payload,
-        },
-        redriven: false,
+    await saveOrRefreshOpenDeadLetter(this.failures, {
+      direction: 'inbound',
+      pluginId: d.pluginId,
+      instanceId: d.instanceId,
+      sessionId: d.sessionId ?? null,
+      deliveryId: d.deliveryId,
+      attempts,
+      lastError: errorMessage,
+      // Persist the FULL ingress payload (route + headers/rawBody) so P1 redrive is
+      // self-contained and never has to re-read ingress_events.
+      payload: {
+        route: d.route,
+        method: d.method,
+        providerConversationId: d.providerConversationId,
+        ingress: d.payload,
       },
-      { transaction: false },
-    );
+      redriven: false,
+    });
   }
 }

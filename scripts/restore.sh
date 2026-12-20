@@ -433,7 +433,69 @@ cleanup_on_exit() {
   fi
 }
 
-STAGE="$(mktemp -d)"
+# Stage outside /tmp when TMPDIR is unset so large restores do not fill a small tmpfs or emptyDir
+# (mirrors backup.sh). Never stage inside / or OPENWA_DATA_DIR (otherwise cp -pRH "$DATA_DIR" "$SAFETY"
+# would copy unpacked secrets permanently into the safety snapshot, or replace_tree would delete STAGE
+# mid-apply). Prefer OPENWA_RESTORE_SNAPSHOT_DIR (or its nearest existing writable ancestor if it does
+# not exist yet), then the archive's directory if writable and safe, falling back to /tmp otherwise.
+stage_root_safe() {
+  local cand="$1" resolved
+  [ -n "$cand" ] || return 1
+  if [ "$cand" -ef / ]; then return 1; fi
+  resolved="$(resolve_path "$cand")"
+  if [ "$resolved" = / ]; then return 1; fi
+  case "$resolved" in
+    "$RESOLVED_DATA_DIR" | "${RESOLVED_DATA_DIR%/}/"*) return 1 ;;
+  esac
+  return 0
+}
+normalize_stage_root() {
+  local p="$1"
+  while [ "$p" != "/" ] && [ "${p%/}" != "$p" ]; do
+    p="${p%/}"
+  done
+  case "$p" in
+    -*) p="./$p" ;;
+  esac
+  printf '%s' "$p"
+}
+RESTORE_STAGE_ROOT=""
+if [ -n "${TMPDIR:-}" ]; then
+  RESOLVED_TMPDIR="$(resolve_path "$TMPDIR")"
+  if [ "$RESOLVED_TMPDIR" = / ] || [ "$TMPDIR" -ef / ]; then
+    log "ERROR: refusing unsafe TMPDIR target: $TMPDIR"
+    exit 1
+  fi
+  case "$RESOLVED_TMPDIR" in
+    "$RESOLVED_DATA_DIR" | "${RESOLVED_DATA_DIR%/}/"*)
+      log "ERROR: restore staging directory must not equal or lie inside OPENWA_DATA_DIR: $TMPDIR (set TMPDIR outside OPENWA_DATA_DIR)"
+      exit 1
+      ;;
+  esac
+  RESTORE_STAGE_ROOT="$TMPDIR"
+elif [ -n "${OPENWA_RESTORE_SNAPSHOT_DIR:-}" ] && stage_root_safe "$OPENWA_RESTORE_SNAPSHOT_DIR"; then
+  if [ -d "$OPENWA_RESTORE_SNAPSHOT_DIR" ] && [ -w "$OPENWA_RESTORE_SNAPSHOT_DIR" ]; then
+    RESTORE_STAGE_ROOT="$OPENWA_RESTORE_SNAPSHOT_DIR"
+  elif openwa_writable "$OPENWA_RESTORE_SNAPSHOT_DIR"; then
+    ancestor="$OPENWA_RESTORE_SNAPSHOT_DIR"
+    while [ ! -e "$ancestor" ] && [ "$ancestor" != "/" ]; do
+      ancestor="$(dirname "$ancestor")"
+    done
+    if [ -d "$ancestor" ] && [ -w "$ancestor" ] && stage_root_safe "$ancestor"; then
+      RESTORE_STAGE_ROOT="$ancestor"
+    fi
+  fi
+fi
+if [ -z "$RESTORE_STAGE_ROOT" ]; then
+  ARCHIVE_DIR="$(dirname "$ARCHIVE")"
+  if [ -d "$ARCHIVE_DIR" ] && [ -w "$ARCHIVE_DIR" ] && stage_root_safe "$ARCHIVE_DIR"; then
+    RESTORE_STAGE_ROOT="$ARCHIVE_DIR"
+  else
+    RESTORE_STAGE_ROOT="/tmp"
+  fi
+fi
+RESTORE_STAGE_ROOT="$(normalize_stage_root "$RESTORE_STAGE_ROOT")"
+STAGE="$(mktemp -d "${RESTORE_STAGE_ROOT%/}/openwa-restore-stage.XXXXXX")"
 trap 'cleanup_on_exit' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
@@ -692,9 +754,9 @@ while [ "$i" -lt "${#TARGET_KEYS[@]}" ]; do
   i=$((i + 1))
 done
 
-# Fail fast BEFORE copying if OPENWA_RESTORE_SNAPSHOT_DIR resolves equal to or inside the data
-# directory or any directory target that replace_tree empties/refills (which would cause self-copy
-# recursion or destroy the snapshot before refill).
+# Fail fast BEFORE copying if OPENWA_RESTORE_SNAPSHOT_DIR resolves to / or equal to / inside
+# OPENWA_DATA_DIR. Target-directory containment is checked right after PHASE=check validates
+# every target path (so unsafe broad targets such as / are reported as unsafe targets first).
 if [ -n "${OPENWA_RESTORE_SNAPSHOT_DIR:-}" ]; then
   RESOLVED_SNAPSHOT_DIR="$(resolve_path "$OPENWA_RESTORE_SNAPSHOT_DIR")"
   if [ "$RESOLVED_SNAPSHOT_DIR" = / ] || [ "$OPENWA_RESTORE_SNAPSHOT_DIR" -ef / ]; then
@@ -707,19 +769,17 @@ if [ -n "${OPENWA_RESTORE_SNAPSHOT_DIR:-}" ]; then
       exit 1
       ;;
   esac
-  snap_idx=0
-  while [ "$snap_idx" -lt "${#TARGET_PATHS[@]}" ]; do
-    if [ "${TARGET_KINDS[snap_idx]}" = dir ]; then
-      case "$RESOLVED_SNAPSHOT_DIR" in
-        "${TARGET_PATHS[snap_idx]}" | "${TARGET_PATHS[snap_idx]%/}/"*)
-          log "ERROR: OPENWA_RESTORE_SNAPSHOT_DIR must not equal or lie inside ${TARGET_KEYS[snap_idx]}: $OPENWA_RESTORE_SNAPSHOT_DIR"
-          exit 1
-          ;;
-      esac
-    fi
-    snap_idx=$((snap_idx + 1))
-  done
 fi
+
+# Ensure STAGE itself never lies inside OPENWA_DATA_DIR (external directory targets are checked
+# right after PHASE=check validates them).
+RESOLVED_STAGE="$(resolve_path "$STAGE")"
+case "$RESOLVED_STAGE" in
+  "$RESOLVED_DATA_DIR" | "${RESOLVED_DATA_DIR%/}/"*)
+    log "ERROR: restore staging directory must not equal or lie inside OPENWA_DATA_DIR: $STAGE (set TMPDIR outside OPENWA_DATA_DIR)"
+    exit 1
+    ;;
+esac
 
 # A backup taken without sqlite3 .backup carries this marker: the database snapshots were
 # plain-copied from a possibly-live app and may be torn. Warn loudly and continue — unless
@@ -927,6 +987,35 @@ if [ -f "$STAGE/database.sql" ]; then
   openwa_writable "$(dirname "$pg_dump_target")" ||
     refuse_unwritable "$(dirname "$pg_dump_target")" "PostgreSQL dump"
 fi
+
+# Now that every target directory passed safety checks, verify neither OPENWA_RESTORE_SNAPSHOT_DIR
+# nor STAGE lies equal to or inside any directory target that replace_tree empties/refills.
+if [ -n "${OPENWA_RESTORE_SNAPSHOT_DIR:-}" ]; then
+  snap_idx=0
+  while [ "$snap_idx" -lt "${#TARGET_PATHS[@]}" ]; do
+    if [ "${TARGET_KINDS[snap_idx]}" = dir ]; then
+      case "$RESOLVED_SNAPSHOT_DIR" in
+        "${TARGET_PATHS[snap_idx]}" | "${TARGET_PATHS[snap_idx]%/}/"*)
+          log "ERROR: OPENWA_RESTORE_SNAPSHOT_DIR must not equal or lie inside ${TARGET_KEYS[snap_idx]}: $OPENWA_RESTORE_SNAPSHOT_DIR"
+          exit 1
+          ;;
+      esac
+    fi
+    snap_idx=$((snap_idx + 1))
+  done
+fi
+stage_idx=0
+while [ "$stage_idx" -lt "${#TARGET_PATHS[@]}" ]; do
+  if [ "${TARGET_KINDS[stage_idx]}" = dir ]; then
+    case "$RESOLVED_STAGE" in
+      "${TARGET_PATHS[stage_idx]}" | "${TARGET_PATHS[stage_idx]%/}/"*)
+        log "ERROR: restore staging directory must not equal or lie inside ${TARGET_KEYS[stage_idx]}: $STAGE (set TMPDIR outside target directories)"
+        exit 1
+        ;;
+    esac
+  fi
+  stage_idx=$((stage_idx + 1))
+done
 
 # Take the data-dir and external safety snapshots only after all preflight validation checks pass.
 SAFETY=""

@@ -1,13 +1,20 @@
 import type { QueryRunner } from 'typeorm';
 import { dropIndexIfExists, dropTableIfExists } from '../../pg-schema-ddl';
 import { CreateAuthAuditTables1779900000000 } from '../../migrations-main/1779900000000-CreateAuthAuditTables';
+import { AddApiKeyAllowedChats1786600000000 } from '../../migrations-main/1786600000000-AddApiKeyAllowedChats';
 import { DropSynchronizeIndexDuplicates1786610000000 } from '../../migrations-main/1786610000000-DropSynchronizeIndexDuplicates';
 import { CreateBrowserSessions1792000000000 } from '../../migrations-main/1792000000000-CreateBrowserSessions';
+import { AddApiKeyDeniedPermissions1794000000000 } from '../../migrations-main/1794000000000-AddApiKeyDeniedPermissions';
 import { CreatePluginRegistryAndKvTables1795000000000 } from '../../migrations-main/1795000000000-CreatePluginRegistryAndKvTables';
 import { AddMessagesWaMessageIdUnique1781300000000 } from '../1781300000000-AddMessagesWaMessageIdUnique';
 import { DropRedundantMessagesSessionIdIndex1781600000000 } from '../1781600000000-DropRedundantMessagesSessionIdIndex';
 import { AddBaileysStoredMessagesSessionCreatedIdIndex1786800000000 } from '../1786800000000-AddBaileysStoredMessagesSessionCreatedIdIndex';
 import { AddMessageBatchResultsAndMessageIndexes1792600000000 } from '../1792600000000-AddMessageBatchResultsAndMessageIndexes';
+import { ScopeTerminalWebhookFailureIndexByEvent1792800000000 } from '../1792800000000-ScopeTerminalWebhookFailureIndexByEvent';
+import { AddOpenIntegrationDeliveryFailureUniqueIndex1793000000000 } from '../1793000000000-AddOpenIntegrationDeliveryFailureUniqueIndex';
+import { AddStatusUpdatesSessionExpiresAtIndex1793100000000 } from '../1793100000000-AddStatusUpdatesSessionExpiresAtIndex';
+import { ScopeSendIdempotencyKeyByApiKey1793200000000 } from '../1793200000000-ScopeSendIdempotencyKeyByApiKey';
+import { DropMessagesCreatedAtIndex1793300000000 } from '../1793300000000-DropMessagesCreatedAtIndex';
 
 function makePgRunner(currentSchema: string | null, configuredSchema?: string) {
   const queries: string[] = [];
@@ -49,10 +56,10 @@ describe('pg-schema-ddl', () => {
     expect(queries[1]).toBe('DROP INDEX IF EXISTS "odd""schema"."IDX_a"');
   });
 
-  it('falls back to configured options.schema or public when current_schema() returns no rows', async () => {
-    const withConfigured = makePgRunner(null, 'custom_main');
+  it('prefers configured options.schema over current_schema(), falling back to current_schema() and public when unset', async () => {
+    const withConfigured = makePgRunner('public', 'custom_main');
     await dropTableIfExists(withConfigured.runner, 'api_keys');
-    expect(withConfigured.queries[1]).toBe('DROP TABLE IF EXISTS "custom_main"."api_keys"');
+    expect(withConfigured.queries).toEqual(['DROP TABLE IF EXISTS "custom_main"."api_keys"']);
 
     const withDefault = makePgRunner(null);
     await dropIndexIfExists(withDefault.runner, 'IDX_fallback');
@@ -110,6 +117,77 @@ describe('pg-schema-ddl', () => {
       expect({ label, hasDrops: drops.length > 0 }).toEqual({ label, hasDrops: true });
       for (const sql of drops) {
         expect(sql).toMatch(new RegExp(`^DROP (INDEX|TABLE) IF EXISTS "${schema}"\\."[^"]+"$`));
+      }
+    }
+  });
+
+  it('qualifies raw DDL and information_schema probes against configured options.schema even if current_schema() is public', async () => {
+    const schema = 'tenant_isolated';
+    const makeRunner = (hasCol = false) => {
+      const queries: Array<{ sql: string; params?: unknown[] }> = [];
+      const runner = {
+        dataSource: { options: { type: 'postgres', schema } },
+        hasTable: jest.fn().mockResolvedValue(true),
+        hasColumn: jest.fn().mockResolvedValue(hasCol),
+        query: jest.fn((sql: string, params?: unknown[]) => {
+          queries.push({ sql, params });
+          if (sql.includes('to_regprocedure')) return Promise.resolve([{ missing: false }]);
+          if (sql.includes('current_schema()')) return Promise.resolve([{ schema: 'public' }]);
+          if (sql.includes('information_schema.columns')) return Promise.resolve(hasCol ? [{ '?column?': 1 }] : []);
+          return Promise.resolve([]);
+        }),
+      } as unknown as QueryRunner;
+      return { runner, queries };
+    };
+
+    const migrations: Array<[string, (r: QueryRunner) => Promise<void>, boolean]> = [
+      ['CreateAuthAuditTables.up', r => new CreateAuthAuditTables1779900000000().up(r), false],
+      ['AddApiKeyAllowedChats.up', r => new AddApiKeyAllowedChats1786600000000().up(r), false],
+      ['AddApiKeyAllowedChats.down', r => new AddApiKeyAllowedChats1786600000000().down(r), true],
+      ['DropSynchronizeIndexDuplicates.up', r => new DropSynchronizeIndexDuplicates1786610000000().up(r), false],
+      ['CreateBrowserSessions.up', r => new CreateBrowserSessions1792000000000().up(r), false],
+      ['AddApiKeyDeniedPermissions.up', r => new AddApiKeyDeniedPermissions1794000000000().up(r), false],
+      ['AddApiKeyDeniedPermissions.down', r => new AddApiKeyDeniedPermissions1794000000000().down(r), true],
+      ['CreatePluginRegistryAndKvTables.up', r => new CreatePluginRegistryAndKvTables1795000000000().up(r), false],
+      [
+        'ScopeTerminalWebhookFailureIndexByEvent.up',
+        r => new ScopeTerminalWebhookFailureIndexByEvent1792800000000().up(r),
+        true,
+      ],
+      [
+        'ScopeTerminalWebhookFailureIndexByEvent.down',
+        r => new ScopeTerminalWebhookFailureIndexByEvent1792800000000().down(r),
+        true,
+      ],
+      [
+        'AddOpenIntegrationDeliveryFailureUniqueIndex.up',
+        r => new AddOpenIntegrationDeliveryFailureUniqueIndex1793000000000().up(r),
+        true,
+      ],
+      [
+        'AddStatusUpdatesSessionExpiresAtIndex.up',
+        r => new AddStatusUpdatesSessionExpiresAtIndex1793100000000().up(r),
+        true,
+      ],
+      ['ScopeSendIdempotencyKeyByApiKey.up', r => new ScopeSendIdempotencyKeyByApiKey1793200000000().up(r), false],
+      ['ScopeSendIdempotencyKeyByApiKey.down', r => new ScopeSendIdempotencyKeyByApiKey1793200000000().down(r), true],
+      ['DropMessagesCreatedAtIndex.down', r => new DropMessagesCreatedAtIndex1793300000000().down(r), true],
+    ];
+
+    for (const [label, run, hasCol] of migrations) {
+      const { runner, queries } = makeRunner(hasCol);
+      await run(runner);
+      const ddlOrDml = queries.filter(
+        ({ sql }) => /^(CREATE|ALTER|DELETE|DROP)\b/i.test(sql.trim()) || sql.includes('information_schema.columns'),
+      );
+      expect({ label, hasStatements: ddlOrDml.length > 0 }).toEqual({ label, hasStatements: true });
+      for (const { sql, params } of ddlOrDml) {
+        if (sql.includes('information_schema.columns')) {
+          expect(sql).toContain('table_schema = $1');
+          expect(params?.[0]).toBe(schema);
+        } else {
+          expect(sql).toContain(`"${schema}".`);
+        }
       }
     }
   });

@@ -66,6 +66,7 @@ function setup(options: { libLoaded?: boolean } = {}) {
   const limiter = new ConcurrencyLimiter(1);
   const delivered: string[] = [];
   let releaseHeld: () => void = () => undefined;
+  let heldWaiting = false;
   let order = 0;
   const host = {
     getSocket: () => ({}) as WASocket,
@@ -82,8 +83,13 @@ function setup(options: { libLoaded?: boolean } = {}) {
     nextMessageOrder: () => ++order,
     recordMessageEdit: () => undefined,
     consumeOwnSend: () => false,
-    getStoredMessage: (id: string) =>
-      id === 'HELD' ? new Promise<null>(resolve => (releaseHeld = () => resolve(null))) : Promise.resolve(null),
+    getStoredMessage: (id: string) => {
+      if (id === 'HELD') {
+        heldWaiting = true;
+        return new Promise<null>(resolve => (releaseHeld = () => resolve(null)));
+      }
+      return Promise.resolve(null);
+    },
     putStoredMessage: () => undefined,
     updateStoredMessage: () => undefined,
     removeStoredMessage: () => undefined,
@@ -107,14 +113,17 @@ function setup(options: { libLoaded?: boolean } = {}) {
   return {
     events,
     upsert,
-    /** The first message takes the only slot and waits there; whatever follows waits for the slot. */
+    /** The first message reaches the store read and waits there so receivedInFlight retains it. */
     hold: async (): Promise<void> => {
       upsert(incoming('HELD', { conversation: 'held' }));
-      await until(() => limiter.activeCount === 1, 'the held message to take the slot');
+      await until(() => heldWaiting, 'the held message to reach the store read');
     },
     drain: async (): Promise<void> => {
       releaseHeld();
-      await until(() => limiter.activeCount === 0 && limiter.queuedCount === 0, 'the limiter to drain');
+      await until(
+        () => events.receivedInFlight().length === 0 && limiter.activeCount === 0 && limiter.queuedCount === 0,
+        'in-flight messages and limiter to drain',
+      );
     },
     delivered,
   };

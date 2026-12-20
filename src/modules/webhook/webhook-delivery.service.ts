@@ -1774,8 +1774,9 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
       ctx.signal?.throwIfAborted();
       this.shutdownAbort.signal.throwIfAborted();
       try {
-        // Removed, disabled or unsubscribed before a retry: nothing to report, as on the queued path.
-        if (!(await this.deliverWebhook(webhook, finalPayload, body, this.directOptions(ctx)))) return 'cancelled';
+        // Removed, disabled, unsubscribed, retracted, cancelled or refused on rebuild: nothing more to send.
+        const directOutcome = await this.deliverWebhook(webhook, finalPayload, body, this.directOptions(ctx));
+        if (directOutcome !== 'delivered') return directOutcome;
 
         await this.hookManager.execute(
           'webhook:delivered',
@@ -1838,8 +1839,9 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
   ): Promise<WebhookDeliveryOutcome> {
     const { sessionId, event } = ctx;
     try {
-      // Removed, disabled or unsubscribed before a retry: nothing to report, as on the queued path.
-      if (!(await this.deliverWebhook(webhook, finalPayload, body, this.directOptions(ctx)))) return 'cancelled';
+      // Removed, disabled, unsubscribed, retracted, cancelled or refused on rebuild: nothing more to send.
+      const directOutcome = await this.deliverWebhook(webhook, finalPayload, body, this.directOptions(ctx));
+      if (directOutcome !== 'delivered') return directOutcome;
 
       // Execute hook after successful delivery
       await this.hookManager.execute(
@@ -2062,8 +2064,16 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
               }
               const outcome = await this.deliverOne(target, deliveryId, idempotencyKey, { ...occurrence, yieldSlot });
               // Retire only after queue ownership, success, cancellation or a durable terminal row.
-              if (outcome !== 'unrecorded' && outcome !== 'enqueued')
-                await this.outbox.close(webhook.id, idempotencyKey, 'dispatched', event);
+              // Keep 'failed' distinct from 'dispatched' so reconciler races never mistake a durable
+              // failure row for a delivered event and clear webhook_delivery_failures.
+              if (outcome !== 'unrecorded' && outcome !== 'enqueued') {
+                await this.outbox.close(
+                  webhook.id,
+                  idempotencyKey,
+                  outcome === 'failed' ? 'failed' : 'dispatched',
+                  event,
+                );
+              }
               if (outcome === 'unrecorded') ctx.onUnrecorded?.();
             } finally {
               this.inFlightDeliveries.delete(deliveryId);
@@ -2165,20 +2175,32 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * The terminal outbox state of a completed queue job, or null when the job has not completed or
+   * the queue cannot be read. Completed jobs that filed a durable failure row (lost kept copy or
+   * rebuilt preflight refusal) report 'failed' so the reconciler never marks them 'dispatched'.
+   */
+  async completedQueueJobOutcome(deliveryId: string): Promise<'dispatched' | 'failed' | null> {
+    if (!this.webhookQueue) return null;
+    try {
+      await producerReady(this.webhookQueue);
+      const job = await this.webhookQueue.getJob(deliveryId);
+      if (!job || (await job.getState()) !== 'completed') return null;
+      const result = job.returnvalue as { outboxState?: 'dispatched' | 'failed'; error?: string } | undefined;
+      if (result?.outboxState === 'failed' || result?.error === LOST_COPY_ERROR) return 'failed';
+      return 'dispatched';
+    } catch (error) {
+      this.logger.warn('Could not inspect queued webhook delivery', { deliveryId, error: String(error) });
+      return null;
+    }
+  }
+
+  /**
    * A finished job: its worker settled the delivery, so an outbox row still queued for it is a leftover and
    * not a stranded send. Anything unreadable answers false here; isQueueJobPending already holds the
    * conservative answer for that case.
    */
   async hasQueueJobCompleted(deliveryId: string): Promise<boolean> {
-    if (!this.webhookQueue) return false;
-    try {
-      await producerReady(this.webhookQueue);
-      const job = await this.webhookQueue.getJob(deliveryId);
-      return job ? (await job.getState()) === 'completed' : false;
-    } catch (error) {
-      this.logger.warn('Could not inspect queued webhook delivery', { deliveryId, error: String(error) });
-      return false;
-    }
+    return (await this.completedQueueJobOutcome(deliveryId)) !== null;
   }
 
   /** Finish a spent outbox replay budget only after its failure record is durable. */
@@ -2260,6 +2282,17 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
     });
     if (recorded === true) incrementWebhookDeliveryFailures();
     return recorded !== null;
+  }
+
+  /**
+   * Remove exhaustion failure rows if the outbox row concurrently settled as 'dispatched' before
+   * the reconciler could transition it to 'failed', preventing already-delivered events from
+   * staying redrivable in webhook_delivery_failures.
+   */
+  async clearExhaustionIfSettled(row: ReplayableDelivery): Promise<void> {
+    if (typeof this.outbox.isDispatched !== 'function') return;
+    if (!(await this.outbox.isDispatched(row.id))) return;
+    await clearDeliveryFailureRows(this.failureRepository, this.logger, row.webhookId, row.idempotencyKey, row.event);
   }
 
   /**
@@ -2345,7 +2378,7 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
     payload: WebhookPayload,
     body: string,
     options: DirectDeliveryOptions = {},
-  ): Promise<boolean> {
+  ): Promise<'delivered' | 'cancelled' | 'failed'> {
     const yieldSlot = options.yieldSlot ?? (<R>(fn: () => Promise<R>): Promise<R> => fn());
     const delay = this.configService.get<number>('webhook.retryDelay', 5000);
     const backoffSignal = options.signal
@@ -2365,7 +2398,7 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
         });
         if (changed === null) {
           this.logSkippedRetracted(webhook.id, payload.event, payload.deliveryId, payload.idempotencyKey);
-          return false;
+          return 'cancelled';
         }
         if (
           this.isMessageHeld(payload.idempotencyKey, webhook.id, {
@@ -2390,8 +2423,10 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
             baseData: changed,
           });
           if (rebuilt === 'unrecorded') throw new UnrecordedWebhookFailure('a rebuilt delivery could not be recorded');
-          // Cancelled by a plugin, or refused and recorded as undelivered: nothing more to send.
-          if (!rebuilt || rebuilt === 'cancelled') return false;
+          // Cancelled by a plugin writes no failure row; preflight refusal already recorded an
+          // undelivered row and must settle as 'failed' rather than 'cancelled'.
+          if (rebuilt === 'cancelled') return 'cancelled';
+          if (!rebuilt) return 'failed';
           ({ finalPayload: payload, body } = rebuilt);
           baseData = changed;
           storedHash = undefined;
@@ -2418,7 +2453,7 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
             action: 'webhook_skipped_stale',
           });
           this.failingWebhooks.delete(webhook.id);
-          return false;
+          return 'cancelled';
         }
         current = row;
         const headers = buildDeliveryHeaders(
@@ -2464,7 +2499,7 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
           deliveryId: payload.deliveryId,
           action: 'webhook_delivered',
         });
-        return true;
+        return 'delivered';
       } catch (error) {
         if (isAbortedBackoff(error, backoffSignal)) throw error;
         this.markFailingWebhook(webhook.id, payload.sessionId);

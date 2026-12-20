@@ -355,9 +355,8 @@ function carriesEventFix(source) {
   const groups = GROUPS_CASE.exec(source);
   return (
     !!groups &&
-    !/if \(!data\.groupUpdates\[/.test(groups[1]) &&
-    source.includes('lidPnMappings') &&
-    source.includes('eventResponses')
+    !/if\s*\([^)]*groupUpdates/.test(groups[1]) &&
+    /\blidPnMappings\b/.test(source) && /\beventResponses\b/.test(source)
   );
 }
 
@@ -385,14 +384,16 @@ const PARTS = [
   {
     marker: DATED_MARKER,
     sites: DATED_SITES,
-    carriesFix: source => !/\babsorbingChatUpdate\b/.test(source),
+    carriesFix: source =>
+      carriesChatFix(source) || (!/\babsorbingChatUpdate\b/.test(source) && !/concatChats\s*\(\s*update\b/.test(source)),
     upstream: 'the library merges no held chat update into a chunk of its chat',
     note: 'a dated change of a chat wins over the history chunk the event buffer merges it into',
   },
   {
     marker: FLUSH_ORDER_MARKER,
     sites: FLUSH_ORDER_SITES,
-    carriesFix: source => carriesChatFix(source) || !source.includes(LEGACY_FLUSH_TAIL),
+    carriesFix: source =>
+      carriesChatFix(source) || (source.includes(FIXED_FLUSH_TAIL) && !source.includes(LEGACY_FLUSH_TAIL)),
     upstream: 'the library has no first-sync chat updates waiting on their chats',
     note: 'released first-sync chat updates emit after swapping the event buffer',
   },
@@ -400,7 +401,11 @@ const PARTS = [
     marker: RELEASE_DRAIN_MARKER,
     sites: RELEASE_DRAIN_SITES,
     carriesFix: source =>
-      carriesChatFix(source) || (!source.includes(LEGACY_EMIT_RELEASE) && !source.includes(LEGACY_HANDOVER_RELEASE)),
+      carriesChatFix(source) ||
+      (source.includes(FIXED_EMIT_RELEASE) &&
+        source.includes(FIXED_HANDOVER_RELEASE) &&
+        !source.includes(LEGACY_EMIT_RELEASE) &&
+        !source.includes(LEGACY_HANDOVER_RELEASE)),
     upstream: 'the library has no first-sync chat updates waiting on their chats',
     note: 'released first-sync chat updates drain before emitting on settle and handover',
   },

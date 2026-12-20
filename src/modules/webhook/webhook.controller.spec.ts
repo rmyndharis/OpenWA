@@ -1,3 +1,4 @@
+import { ForbiddenException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Reflector } from '@nestjs/core';
 import { WebhookController } from './webhook.controller';
@@ -223,6 +224,29 @@ describe('Webhook controllers (secret leak + read authz)', () => {
       sessionId: 'sess-1',
       metadata: { webhookId: undefined, ids: undefined, redriven: 2, failed: 1, skipped: 0, remaining: 4 },
     });
+  });
+
+  it('refuses delivery-failure redrive with 403 and writes no audit row when sessionId is outside allowedSessions', async () => {
+    const apiKey = { id: 'key-1', allowedSessions: ['sess-1'] } as unknown as ApiKey;
+
+    for (const badSessionId of ['sess-other', '']) {
+      await expect(listController.redriveDeliveryFailures({ sessionId: badSessionId }, apiKey)).rejects.toBeInstanceOf(
+        ForbiddenException,
+      );
+    }
+
+    expect(redrive.redrive).not.toHaveBeenCalled();
+    expect(audit.logInfo).not.toHaveBeenCalled();
+  });
+
+  it('allows delivery-failure redrive when a scoped key omits sessionId', async () => {
+    const result = { redriven: 1, delivered: 1, enqueued: 0, failed: 0, skipped: 0, remaining: 0 };
+    redrive.redrive.mockResolvedValue(result);
+    const apiKey = { id: 'key-1', allowedSessions: ['sess-1'] } as unknown as ApiKey;
+
+    await expect(listController.redriveDeliveryFailures({}, apiKey)).resolves.toBe(result);
+    expect(redrive.redrive).toHaveBeenCalledWith({}, ['sess-1'], expect.any(Object));
+    expect(audit.logInfo).toHaveBeenCalledTimes(1);
   });
 
   // ── a webhook streams a session's events to a URL: creating, changing and deleting one is audited ─────

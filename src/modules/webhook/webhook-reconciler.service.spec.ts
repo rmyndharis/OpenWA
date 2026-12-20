@@ -734,4 +734,195 @@ describe('WebhookReconcilerService', () => {
     expect(stats.replayed).toBe(1);
     expect(stats.skipped).toBe(1);
   });
+
+  it('restores cursor and engages outage recovery grace when countAttempt throws a DB error', async () => {
+    const t1 = new Date('2026-01-01T00:00:01.000Z');
+    const t2 = new Date('2026-01-01T00:00:02.000Z');
+    const row1 = { ...row({ id: 'ob-1', idempotencyKey: 'k1', attempts: 0 }), createdAt: t1 };
+    const row2 = { ...row({ id: 'ob-2', idempotencyKey: 'k2', attempts: 0 }), createdAt: t2 };
+    const webhooks = {
+      findOne: jest.fn().mockResolvedValue({
+        id: 'wh-1',
+        sessionId: 'sess-1',
+        active: true,
+        events: ['*'],
+        url: 'https://example.com/hook',
+      }),
+    };
+    const outbox = {
+      findStale: jest
+        .fn()
+        .mockResolvedValueOnce([row1, row2])
+        .mockResolvedValueOnce([row1, row2])
+        .mockResolvedValueOnce([row1, row2]),
+      close: jest.fn().mockResolvedValue(undefined),
+      countAttempt: jest.fn().mockRejectedValueOnce(new Error('SQLITE_BUSY')).mockResolvedValue(true),
+    };
+    const delivery = {
+      isQueueJobPending: jest.fn().mockResolvedValue(false),
+      hasQueueJobCompleted: jest.fn().mockResolvedValue(false),
+      isLocallyPending: jest.fn().mockReturnValue(false),
+      isMessageHeld: jest.fn().mockReturnValue(false),
+      redeliver: jest.fn().mockResolvedValue('delivered'),
+      recordReplayExhaustion: jest.fn().mockResolvedValue(true),
+    };
+    const svc = new WebhookReconcilerService(
+      webhooks as never,
+      outbox as never,
+      delivery as never,
+      new ConfigService(),
+    );
+
+    const t0 = new Date('2026-01-01T01:00:00.000Z');
+    // First sweep hits DB error during countAttempt: rethrows, does not replay, and restores cursor.
+    await expect(svc.sweep({ ...OPTS, batchSize: 2 }, t0)).rejects.toThrow('SQLITE_BUSY');
+    expect(delivery.redeliver).not.toHaveBeenCalled();
+
+    // Next sweep verifies DB answers from restored cursor (undefined) and engages post-outage grace hold.
+    const tRecover = new Date(t0.getTime() + 1_000);
+    const held = await svc.sweep({ ...OPTS, batchSize: 2 }, tRecover);
+    expect(held.replayed).toBe(0);
+    expect(outbox.findStale).toHaveBeenNthCalledWith(
+      2,
+      expect.any(Date),
+      2,
+      undefined,
+      expect.any(Function),
+      expect.any(Function),
+    );
+    expect(delivery.redeliver).not.toHaveBeenCalled();
+
+    // Once the recovery grace elapses, sweep replays both rows from the restored cursor.
+    const tAfterHold = new Date(tRecover.getTime() + OPTS.graceMs);
+    const resumed = await svc.sweep({ ...OPTS, batchSize: 2 }, tAfterHold);
+    expect(resumed.replayed).toBe(2);
+    expect(outbox.findStale).toHaveBeenNthCalledWith(
+      3,
+      expect.any(Date),
+      2,
+      undefined,
+      expect.any(Function),
+      expect.any(Function),
+    );
+    expect(delivery.redeliver).toHaveBeenCalledTimes(2);
+  });
+
+  it('skips exhaustion recording when an exhausted non-message outbox row was concurrently settled', async () => {
+    const settledRow = row({ id: 'row-settled', event: 'session.status', attempts: OPTS.maxAttempts });
+    const webhooks = {
+      findOne: jest.fn().mockResolvedValue({
+        id: 'wh-1',
+        sessionId: 'sess-1',
+        url: 'https://example.test/wh',
+        active: true,
+        events: ['session.status'],
+      }),
+    };
+    const outbox = {
+      findStale: jest.fn().mockResolvedValue([settledRow]),
+      isOpen: jest.fn().mockResolvedValue(false),
+      close: jest.fn(),
+      closeIfOpen: jest.fn().mockResolvedValue(false),
+      countAttempt: jest.fn(),
+    };
+    const delivery = {
+      isQueueJobPending: jest.fn().mockResolvedValue(false),
+      hasQueueJobCompleted: jest.fn().mockResolvedValue(false),
+      isLocallyPending: jest.fn().mockReturnValue(false),
+      isMessageHeld: jest.fn().mockReturnValue(false),
+      redeliver: jest.fn(),
+      recordReplayExhaustion: jest.fn().mockResolvedValue(true),
+      clearExhaustionIfSettled: jest.fn().mockResolvedValue(undefined),
+    };
+    const svc = new WebhookReconcilerService(
+      webhooks as never,
+      outbox as never,
+      delivery as never,
+      new ConfigService(),
+    );
+
+    const stats = await svc.sweep(OPTS);
+    expect(stats).toEqual({ scanned: 1, replayed: 0, failed: 0, skipped: 1 });
+    expect(delivery.recordReplayExhaustion).not.toHaveBeenCalled();
+    expect(outbox.closeIfOpen).not.toHaveBeenCalled();
+  });
+
+  it('clears a freshly written exhaustion failure when closeIfOpen loses a race to concurrent dispatch', async () => {
+    const racedRow = row({ id: 'row-raced', event: 'session.status', attempts: OPTS.maxAttempts });
+    const webhooks = {
+      findOne: jest.fn().mockResolvedValue({
+        id: 'wh-1',
+        sessionId: 'sess-1',
+        url: 'https://example.test/wh',
+        active: true,
+        events: ['session.status'],
+      }),
+    };
+    const outbox = {
+      findStale: jest.fn().mockResolvedValue([racedRow]),
+      isOpen: jest.fn().mockResolvedValue(true),
+      close: jest.fn(),
+      closeIfOpen: jest.fn().mockResolvedValue(false),
+      countAttempt: jest.fn(),
+    };
+    const delivery = {
+      isQueueJobPending: jest.fn().mockResolvedValue(false),
+      hasQueueJobCompleted: jest.fn().mockResolvedValue(false),
+      isLocallyPending: jest.fn().mockReturnValue(false),
+      isMessageHeld: jest.fn().mockReturnValue(false),
+      redeliver: jest.fn(),
+      recordReplayExhaustion: jest.fn().mockResolvedValue(true),
+      clearExhaustionIfSettled: jest.fn().mockResolvedValue(undefined),
+    };
+    const svc = new WebhookReconcilerService(
+      webhooks as never,
+      outbox as never,
+      delivery as never,
+      new ConfigService(),
+    );
+
+    const stats = await svc.sweep(OPTS);
+    expect(stats).toEqual({ scanned: 1, replayed: 0, failed: 0, skipped: 1 });
+    expect(delivery.recordReplayExhaustion).toHaveBeenCalledTimes(1);
+    expect(outbox.closeIfOpen).toHaveBeenCalledWith('wh-1', 'stored-key_wh-1', 'failed', 'session.status');
+    expect(delivery.clearExhaustionIfSettled).toHaveBeenCalledWith(racedRow);
+  });
+
+  it('closes a queued row as failed when completedQueueJobOutcome reports a completed terminal failure job', async () => {
+    const queuedRow = row({ state: 'queued', deliveryId: 'job-failed-complete' });
+    const webhooks = {
+      findOne: jest.fn().mockResolvedValue({
+        id: 'wh-1',
+        sessionId: 'sess-1',
+        url: 'https://example.test/wh',
+        active: true,
+        events: ['message.received'],
+      }),
+    };
+    const outbox = {
+      findStale: jest.fn().mockResolvedValue([queuedRow]),
+      close: jest.fn().mockResolvedValue(undefined),
+      countAttempt: jest.fn(),
+    };
+    const delivery = {
+      isQueueJobPending: jest.fn().mockResolvedValue(false),
+      hasQueueJobCompleted: jest.fn().mockResolvedValue(true),
+      completedQueueJobOutcome: jest.fn().mockResolvedValue('failed'),
+      isLocallyPending: jest.fn().mockReturnValue(false),
+      isMessageHeld: jest.fn().mockReturnValue(false),
+      redeliver: jest.fn(),
+      recordReplayExhaustion: jest.fn(),
+    };
+    const svc = new WebhookReconcilerService(
+      webhooks as never,
+      outbox as never,
+      delivery as never,
+      new ConfigService(),
+    );
+
+    const stats = await svc.sweep(OPTS);
+    expect(stats).toEqual({ scanned: 1, replayed: 0, failed: 0, skipped: 1 });
+    expect(outbox.close).toHaveBeenCalledWith('wh-1', 'stored-key_wh-1', 'failed', 'message.received');
+    expect(delivery.redeliver).not.toHaveBeenCalled();
+  });
 });

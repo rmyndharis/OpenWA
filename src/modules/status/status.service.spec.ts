@@ -697,5 +697,22 @@ describe('StatusService media validation and selection', () => {
         expect(mocks.markFailed).not.toHaveBeenCalled();
       }
     });
+
+    it('frees the key when pacing throws a transient database error before hand-over', async () => {
+      const { mocks, store } = makeStore();
+      const dbErr = Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+      pacing.assertSendAllowed.mockRejectedValueOnce(dbErr);
+
+      await expect(
+        runIdempotentSend(store, { sessionId: 's1', key: 'k-db-err', route: 'send-text', body: {} }, () =>
+          service.postTextStatus('s1', 'hello', { recipients: [] }),
+        ),
+      ).rejects.toBe(dbErr);
+
+      expect(engine.postTextStatus).not.toHaveBeenCalled();
+      expect(mocks.handOver).not.toHaveBeenCalled();
+      expect(mocks.release).toHaveBeenCalledWith('claim-1');
+      expect(mocks.markFailed).not.toHaveBeenCalled();
+    });
   });
 });

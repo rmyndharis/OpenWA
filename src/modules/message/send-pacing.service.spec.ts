@@ -863,3 +863,177 @@ describe('sentNothing', () => {
     expect(sentNothing(new BadRequestException('recipients is required'))).toBe(true);
   });
 });
+
+describe('SendPacingService dominated-prefix pruning', () => {
+  beforeEach(() => {
+    jest
+      .useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] })
+      .setSystemTime(new Date('2026-08-03T12:00:00.000Z'));
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('bounds heldAdmissions in O(1) across continuous < 10s sends without premature daily-cap refusals', async () => {
+    let persisted = 0;
+    const messageRepository = {
+      count: jest.fn(() => Promise.resolve(persisted)),
+    };
+    const sessionRepository = {
+      findOne: jest.fn(() => Promise.resolve({ id: 's1', createdAt: new Date('2026-06-01T00:00:00.000Z') })),
+    };
+    const configService = {
+      get: (key: string) =>
+        key === 'sendPacing'
+          ? {
+              enabled: true,
+              warmupSchedule: [500],
+              coldSchedule: [],
+              breakerThreshold: 5,
+              breakerCooldownMs: 300_000,
+            }
+          : undefined,
+    };
+    const service = new SendPacingService(
+      messageRepository as never,
+      sessionRepository as never,
+      configService as never,
+    );
+    const holds = (service as unknown as { holds: Map<string, { admissions: unknown[] }> }).holds;
+
+    let maxAdmissions = 0;
+    for (let i = 0; i < 500; i++) {
+      const settle = await service.assertSendAllowed('s1', 'known@c.us', { whilePreparing: true });
+      settle?.(true);
+      persisted += 1;
+      maxAdmissions = Math.max(maxAdmissions, holds.get('s1')?.admissions.length ?? 0);
+      jest.advanceTimersByTime(3_000);
+    }
+
+    expect(persisted).toBe(500);
+    // 10s window / 3s cadence holds at most 4-5 overlapping entries at any point instead of 500.
+    expect(maxAdmissions).toBeLessThanOrEqual(5);
+    expect(holds.get('s1')?.admissions.length ?? 0).toBeLessThanOrEqual(5);
+
+    const refusal = await service.assertSendAllowed('s1', 'known@c.us').catch((err: unknown) => err);
+    expect(refusal).toBeInstanceOf(HttpException);
+    expect((refusal as HttpException).getStatus()).toBe(429);
+  });
+
+  it('does not allow a late settle(false) to release an expired dominator that was already promoted', async () => {
+    const messageRepository = {
+      count: jest.fn(() => Promise.resolve(0)),
+    };
+    const sessionRepository = {
+      findOne: jest.fn(() => Promise.resolve({ id: 's1', createdAt: new Date('2026-06-01T00:00:00.000Z') })),
+    };
+    const configService = {
+      get: (key: string) =>
+        key === 'sendPacing'
+          ? {
+              enabled: true,
+              warmupSchedule: [2],
+              coldSchedule: [],
+              breakerThreshold: 5,
+              breakerCooldownMs: 300_000,
+            }
+          : undefined,
+    };
+    const service = new SendPacingService(
+      messageRepository as never,
+      sessionRepository as never,
+      configService as never,
+    );
+
+    // Admission #1 holds a settle handle (untilSettled: false) that expires after 10s.
+    const settleFirst = await service.assertSendAllowed('s1', 'known@c.us');
+    jest.advanceTimersByTime(11_000);
+
+    // Admission #2 settles as sent; pruning promotes #1 (expired) as settled before dropping it.
+    const settleSecond = await service.assertSendAllowed('s1', 'known@c.us', { whilePreparing: true });
+    settleSecond?.(true);
+
+    // Calling settleFirst(false) late must be a no-op and must not splice an unrelated hold.
+    settleFirst?.(false);
+    const holds = (service as unknown as { holds: Map<string, { admissions: unknown[] }> }).holds;
+    expect(holds.get('s1')?.admissions.length ?? 0).toBe(1);
+  });
+
+  it('schema-qualifies messages table in raw PostgreSQL pacing queries under a custom schema', async () => {
+    const clauses: string[] = [];
+    interface MockQb {
+      select: jest.Mock;
+      addSelect: jest.Mock;
+      from: jest.Mock;
+      setParameters: jest.Mock;
+      where: jest.Mock;
+      andWhere: jest.Mock;
+      groupBy: jest.Mock;
+      getQuery: jest.Mock;
+      getParameters: jest.Mock;
+      getRawMany: jest.Mock;
+    }
+    const makeQb = (): MockQb => {
+      const qb: MockQb = {
+        select: jest.fn(),
+        addSelect: jest.fn(),
+        from: jest.fn(),
+        setParameters: jest.fn(),
+        where: jest.fn((sql: string) => {
+          clauses.push(sql);
+          return qb;
+        }),
+        andWhere: jest.fn((sql: string) => {
+          clauses.push(sql);
+          return qb;
+        }),
+        groupBy: jest.fn(),
+        getQuery: jest.fn(() => 'SELECT 1'),
+        getParameters: jest.fn(() => ({})),
+        getRawMany: jest.fn().mockResolvedValue([]),
+      };
+      qb.select.mockReturnValue(qb);
+      qb.addSelect.mockReturnValue(qb);
+      qb.from.mockReturnValue(qb);
+      qb.setParameters.mockReturnValue(qb);
+      qb.groupBy.mockReturnValue(qb);
+      return qb;
+    };
+    const messageRepository = {
+      count: jest.fn().mockResolvedValue(0),
+      exists: jest.fn().mockResolvedValue(false),
+      createQueryBuilder: jest.fn(makeQb),
+      manager: {
+        connection: { options: { type: 'postgres', schema: 'tenant_data' } },
+        createQueryBuilder: jest.fn(makeQb),
+        getRepository: jest.fn(() => ({ find: jest.fn().mockResolvedValue([]) })),
+      },
+    };
+    const sessionRepository = {
+      findOne: jest.fn().mockResolvedValue({ id: 's1', createdAt: new Date('2026-06-01T00:00:00.000Z') }),
+    };
+    const configService = {
+      get: (key: string) =>
+        key === 'sendPacing'
+          ? {
+              enabled: true,
+              warmupSchedule: [5],
+              coldSchedule: [2],
+              breakerThreshold: 5,
+              breakerCooldownMs: 300_000,
+            }
+          : undefined,
+    };
+    const service = new SendPacingService(
+      messageRepository as never,
+      sessionRepository as never,
+      configService as never,
+    );
+
+    const settle = await service.assertSendAllowed('s1', 'new-contact@c.us');
+    settle?.(false);
+
+    expect(clauses.filter(c => c.includes('"tenant_data"."messages"')).length).toBeGreaterThanOrEqual(2);
+  });
+});

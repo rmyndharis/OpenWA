@@ -856,7 +856,6 @@ describe('validateEnv', () => {
     'INGRESS_RECONCILE_INTERVAL_MS',
     'SESSION_TAKEOVER_SWEEP_MS',
     'SESSION_PROXY_TIMEOUT_MS',
-    'MEDIA_DOWNLOAD_TIMEOUT_MS',
     'WEBHOOK_TIMEOUT',
     'RATE_LIMIT_SHORT_TTL',
     'RATE_LIMIT_MEDIUM_TTL',
@@ -924,6 +923,14 @@ describe('validateEnv', () => {
       /PLUGIN_CAP_TIMEOUT_MS must not exceed 536870911 ms/,
     );
     expect(() => validateEnv({ PLUGIN_CAP_TIMEOUT_MS: '536870911' })).not.toThrow();
+  });
+
+  // Inbound media wait and change-guard timers arm up to 3x MEDIA_DOWNLOAD_TIMEOUT_MS.
+  it('rejects a MEDIA_DOWNLOAD_TIMEOUT_MS whose 3x derived timers overflow the Node timer ceiling', () => {
+    expect(() => validateEnv({ MEDIA_DOWNLOAD_TIMEOUT_MS: '715827883' })).toThrow(
+      /MEDIA_DOWNLOAD_TIMEOUT_MS must not exceed 715827882 ms/,
+    );
+    expect(() => validateEnv({ MEDIA_DOWNLOAD_TIMEOUT_MS: '715827882' })).not.toThrow();
   });
 
   // A direct (queue-off) delivery doubles the delay on each retry, up to 2^3 for the maximum retryCount of 5.
@@ -1305,5 +1312,28 @@ describe('validateEnv pre-egress hook and browser session knobs', () => {
     }
     expect(nonDecimalAuditMsg).toMatch(/AUDIT_RETENTION_DAYS must be an integer/);
     expect(nonDecimalAuditMsg).not.toMatch(/must be at most 36500/);
+  });
+
+  it.each(['REQUEST_TIMEOUT_MS', 'HEADERS_TIMEOUT_MS', 'REDIS_CONNECT_TIMEOUT_MS'])(
+    'bounds %s to MAX_TIMER_MS (2147483647)',
+    key => {
+      expect(() => validateEnv({ [key]: '2147483647' })).not.toThrow();
+      expect(() => validateEnv({ [key]: '2147483648' })).toThrow(new RegExp(`${key} must not exceed 2147483647`));
+    },
+  );
+
+  it('bounds KEEPALIVE_TIMEOUT_MS to MAX_TIMER_MS - 1000 so headersTimeout never overflows 32-bit timers', () => {
+    expect(() => validateEnv({ KEEPALIVE_TIMEOUT_MS: '2147482647' })).not.toThrow();
+    expect(() => validateEnv({ KEEPALIVE_TIMEOUT_MS: '2147482648' })).toThrow(
+      /KEEPALIVE_TIMEOUT_MS must not exceed 2147482647/,
+    );
+  });
+
+  it('validates STATUS_COLLECT_MEDIA_BUDGET_BYTES as a positive integer', () => {
+    expect(() => validateEnv({ STATUS_COLLECT_MEDIA_BUDGET_BYTES: '52428800' })).not.toThrow();
+    expect(() => validateEnv({ STATUS_COLLECT_MEDIA_BUDGET_BYTES: '50mb' })).toThrow(
+      /STATUS_COLLECT_MEDIA_BUDGET_BYTES/,
+    );
+    expect(() => validateEnv({ STATUS_COLLECT_MEDIA_BUDGET_BYTES: '0' })).toThrow(/STATUS_COLLECT_MEDIA_BUDGET_BYTES/);
   });
 });

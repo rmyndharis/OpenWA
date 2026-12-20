@@ -10,6 +10,7 @@ import {
   SendIdempotencyService,
 } from './send-idempotency.service';
 import { AddSendIdempotencyKeys1787100000000 } from '../../../database/migrations/1787100000000-AddSendIdempotencyKeys';
+import { ScopeSendIdempotencyKeyByApiKey1793200000000 } from '../../../database/migrations/1793200000000-ScopeSendIdempotencyKeyByApiKey';
 import { postgresUtcExtra } from '../../../database/postgres-utc';
 import { runIdempotentSend } from './run-idempotent-send';
 import { StatusService } from '../../status/status.service';
@@ -73,6 +74,7 @@ const utcInstant = (wallText: string): number => new Date(`${wallText.replace(' 
     const runner = nodeA.createQueryRunner();
     try {
       await new AddSendIdempotencyKeys1787100000000().up(runner);
+      await new ScopeSendIdempotencyKeyByApiKey1793200000000().up(runner);
     } finally {
       await runner.release();
     }
@@ -132,6 +134,19 @@ const utcInstant = (wallText: string): number => new Date(`${wallText.replace(' 
     expect(claims.filter(c => c.kind === 'claimed')).toHaveLength(1);
     expect(claims.filter(c => c.kind === 'in_progress')).toHaveLength(19);
     expect(await keys.count()).toBe(1);
+  });
+
+  it('isolates identical idempotency keys across distinct apiKeyId callers on the same session', async () => {
+    const claimA = await serviceA.claim({ ...input, apiKeyId: 'api-key-1' });
+    if (claimA.kind !== 'claimed') throw new Error('expected claim for api-key-1');
+    await serviceA.complete(claimA.id, { messageId: 'm-1' });
+
+    const claimB = await serviceB.claim({ ...input, apiKeyId: 'api-key-2', requestHash: 'h-other' });
+    expect(claimB.kind).toBe('claimed');
+    expect(await serviceB.claim({ ...input, apiKeyId: 'api-key-1' })).toEqual({
+      kind: 'replay',
+      body: { messageId: 'm-1' },
+    });
   });
 
   it('replays a completed send, refuses a different request, and frees a released key', async () => {

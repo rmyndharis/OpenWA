@@ -47,6 +47,7 @@ import {
   warmFind,
   warmQuery,
 } from '../../database/off-thread-reads';
+import { qualifyPgTable } from '../../database/pg-schema-ddl';
 
 // Re-exported for existing importers (bulk send shares the rendered-template cap with the send path).
 export { DEFAULT_TEMPLATE_RENDER_MAX_CHARS } from './message-send.service';
@@ -518,9 +519,10 @@ export class MessageService implements PluginMessagePort {
       // JS Date writes 23) and compares them as text, while node-postgres truncates the column's
       // microseconds to a millisecond Date. Both mis-seek silently, which is the very failure this
       // cursor exists to remove.
+      const messagesTable = qualifyPgTable(this.messageRepository.manager?.connection?.options, 'messages');
       query.andWhere(
         `(message.${orderColumn}, message.${tiebreak}) < ` +
-          `(SELECT anchor."${orderColumn}", anchor."${tiebreak}" FROM messages anchor ` +
+          `(SELECT anchor."${orderColumn}", anchor."${tiebreak}" FROM ${messagesTable} anchor ` +
           'WHERE anchor."id" = :after AND anchor."sessionId" = :sessionId)',
         { after, sessionId },
       );

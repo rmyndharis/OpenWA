@@ -91,6 +91,17 @@ jobs:
 
       # Same gate as SDK CI, and for the same reason the Java release runs its tests: the artifact
       # that reaches the index must be the one that passed, not a rebuild nobody checked.
+      - name: Security audit (Python SDK)
+        run: |
+          python -m venv "$RUNNER_TEMP/pip-audit-venv"
+          "$RUNNER_TEMP/pip-audit-venv/bin/pip" install --no-cache-dir pip-audit==2.10.1
+          python -m venv "$RUNNER_TEMP/sdk-venv"
+          "$RUNNER_TEMP/sdk-venv/bin/pip" install --no-cache-dir ./sdk/python
+          "$RUNNER_TEMP/sdk-venv/bin/pip" freeze > "$RUNNER_TEMP/sdk-freeze.txt"
+          grep -v ' @ file://' "$RUNNER_TEMP/sdk-freeze.txt" > "$RUNNER_TEMP/sdk-reqs.txt" || [ "$?" -eq 1 ]
+          test -s "$RUNNER_TEMP/sdk-reqs.txt"
+          "$RUNNER_TEMP/pip-audit-venv/bin/pip-audit" -r "$RUNNER_TEMP/sdk-reqs.txt" --no-deps
+
       - name: Test
         working-directory: sdk/python
         run: |

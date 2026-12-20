@@ -176,8 +176,8 @@ export class ServerShuttingDownException extends ServiceUnavailableException {
 /** Bounded wait for in-flight inbound commits to settle during explicit session stop(). */
 const INBOUND_COMMIT_DRAIN_STOP_MS = 3_000;
 
-/** Bounded wait for in-flight inbound commits during process shutdown, inside the teardown reserve. */
-const INBOUND_COMMIT_DRAIN_SHUTDOWN_MS = 2_000;
+/** Bounded wait for in-flight inbound commits during process shutdown, inside the shutdown budget. */
+export const INBOUND_COMMIT_DRAIN_SHUTDOWN_MS = 2_000;
 
 /**
  * Finished marks kept per session. A session stopped again and again must not grow its list without end; the marks of

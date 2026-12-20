@@ -22,14 +22,14 @@ class PluginStorageModule {}
 @Module({
   imports: [PluginStorageModule, TypeOrmModule.forFeature([ConversationMapping], 'data')],
   // ConversationMappingService lives here (its own module never provides it) and is reached by the
-  // plugin runtime only through the core-owned port token, resolved lazily via ModuleRef by
-  // PluginHostServices — so neither the service nor the port needs re-exporting.
+  // plugin runtime via PLUGIN_CONVERSATION_MAPPING_PORT (resolved lazily via ModuleRef) and by
+  // IntegrationRetentionService via @Optional() global DI export.
   providers: [
     PluginLoaderService,
     ConversationMappingService,
     // An alias, not a factory, so lifecycle hooks are not dispatched twice on the same instance.
     { provide: PLUGIN_CONVERSATION_MAPPING_PORT, useExisting: ConversationMappingService },
   ],
-  exports: [PluginLoaderService, PluginStorageModule],
+  exports: [PluginLoaderService, PluginStorageModule, ConversationMappingService],
 })
 export class PluginsModule {}

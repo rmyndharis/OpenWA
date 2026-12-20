@@ -1,0 +1,64 @@
+parameters:
+    level: 8
+    paths:
+        - src
+        - tests
+    excludePaths:
+        # Mock anonymous/fixture subclasses override Guzzle 7 constructors marked final in Guzzle 8.
+        - tests/Fixtures/NonPublicBadResponseException.php
+        - tests/HttpExecutorTest.php
+    reportUnmatchedIgnoredErrors: false
+    ignoreErrors:
+        # Existing SDK resource/test signatures use untyped array parameters and returns
+        # to preserve array<string, mixed> wire compatibility across PHP/Guzzle consumers.
+        - identifier: missingType.iterableValue
+          paths:
+              - src/Client.php
+              - src/Http/HttpExecutor.php
+              - src/Resources/*
+              - tests/*
+
+        - identifier: return.type
+          paths:
+              - src/Resources/*
+
+        # Client::__construct validates required config keys at runtime for untyped callers.
+        - message: "#^Offset '(baseUrl|apiKey)' on array\\{.*\\} on left side of \\?\\? always exists and is not nullable\\.$#"
+          path: src/Client.php
+        - message: "#^Call to function is_string\\(\\) with string will always evaluate to true\\.$#"
+          path: src/Client.php
+
+        # HttpExecutor handles both Guzzle 7 and Guzzle 8 exception classes/signatures and
+        # runtime method_exists() probes across supported PHP/Guzzle versions.
+        - message: "#GuzzleHttp\\\\{1,2}Exception\\\\{1,2}#"
+          paths:
+              - src/Http/HttpExecutor.php
+              - tests/ClientTest.php
+              - tests/Fixtures/*
+        - message: "#^Call to an undefined method Throwable::(getRequest|getHandlerContext|hasResponse)\\(\\)\\.$#"
+          path: src/Http/HttpExecutor.php
+        - message: '#^Comparison operation ">=" between [78] and 8 is always (true|false)\.$#'
+          paths:
+              - src/Http/HttpExecutor.php
+              - tests/ClientTest.php
+        - message: "#^(Instanceof between Error and Error|Strict comparison using !== between ('Error'\\|'Exception'|Psr\\\\Http\\\\Message\\\\RequestInterface|null) and null|Call to function is_array\\(\\) with array) will always evaluate to (true|false)\\.$#"
+          path: src/Http/HttpExecutor.php
+
+        # ClientTest deliberately passes invalid config shapes to test runtime validation.
+        - message: "#^Parameter \\#1 \\$config of class OpenWA\\\\Client constructor expects #"
+          path: tests/ClientTest.php
+        - message: "#^If condition is always true\\.$#"
+          path: tests/ClientTest.php
+        - message: "#^Parameter \\#2 \\$code of method Exception::__construct\\(\\) expects int, Psr\\\\Http\\\\Message\\\\RequestInterface given\\.$#"
+          path: tests/Fixtures/NonPublicTransferException.php
+
+        - identifiers:
+              - method.alreadyNarrowedType
+              - offsetAccess.notFound
+          path: tests/MessagesTest.php
+
+        - identifier: match.unhandled
+          path: tests/ResourcesTest.php
+
+        - identifier: assign.propertyType
+          path: tests/TruncatedMediaBodyTest.php

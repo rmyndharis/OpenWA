@@ -345,7 +345,7 @@ jobs:
   dashboard:
     name: Dashboard
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     needs: [changes]
     if: needs.changes.outputs.docs_only != 'true'
     steps:
@@ -384,6 +384,14 @@ jobs:
       - name: Run dashboard unit tests with coverage
         timeout-minutes: 10
         run: cd dashboard && npm run test:cov
+
+      - name: Install Playwright Chromium
+        timeout-minutes: 5
+        run: cd dashboard && npx playwright install --with-deps chromium
+
+      - name: Run dashboard browser smoke tests
+        timeout-minutes: 10
+        run: cd dashboard && npm run test:e2e
 
   # The repo ships several host-level shell smoke scripts (scripts/smoke-test-*.sh, plus
   # scripts/backup.sh / scripts/restore.sh exercised by smoke-test-backup-restore.sh). None of them
@@ -458,7 +466,8 @@ jobs:
             template ci /charts/openwa \
             --set ingress.enabled=true \
             --set podDisruptionBudget.enabled=true \
-            --set serviceMonitor.enabled=true > rendered/toggled.yaml
+            --set serviceMonitor.enabled=true \
+            --set networkPolicy.enabled=true > rendered/toggled.yaml
 
       # -ignore-missing-schemas so the ServiceMonitor CRD is skipped rather than failing the run;
       # without it the toggled render exits 1 on a resource whose schema is not in the catalogue.

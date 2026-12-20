@@ -274,6 +274,7 @@ export class BaileysInboundMedia {
       skipMediaDownload?: boolean;
       ticket?: InboundTicket;
       yieldSlot?: <R>(fn: () => Promise<R>) => Promise<R>;
+      isFenced?: () => boolean;
     },
   ): Promise<IncomingMessage> {
     const b = await this.host.loadLib();
@@ -536,7 +537,7 @@ export class BaileysInboundMedia {
     content: NonNullable<WAMessage['message']>,
     b: typeof BaileysLib,
     skipMediaDownload: boolean,
-    room?: { ticket?: InboundTicket; yieldSlot?: <R>(fn: () => Promise<R>) => Promise<R> },
+    room?: { ticket?: InboundTicket; yieldSlot?: <R>(fn: () => Promise<R>) => Promise<R>; isFenced?: () => boolean },
   ): Promise<IncomingMessage['media']> {
     if (!isBaileysMediaType(contentType)) {
       return undefined;
@@ -603,8 +604,15 @@ export class BaileysInboundMedia {
         }
       }
       // Stream-download with a running-total abort so a sender who understates fileLength still
-      // can't materialise an over-cap blob. For under-cap media this yields the identical buffer.
-      const buf = await this.downloadInboundMediaCapped(msg, maxBytes);
+      // can't materialise an over-cap blob. Bound concurrent media downloads through inboundLimiter
+      // here (after ticket.reserve()) so non-media traffic never queues behind downloads.
+      const buf = await this.host.inboundLimiter.run(async () => {
+        if (ticket?.revoked) return undefined;
+        return this.downloadInboundMediaCapped(msg, maxBytes);
+      });
+      if (buf === undefined) {
+        return { mimetype, filename, omitted: true, sizeBytes: declared };
+      }
       if (buf === null) {
         // Nothing proves the real size, so report the declared one, as the failure branch below does.
         this.host.logger.warn('Inbound media download passed MEDIA_DOWNLOAD_TIMEOUT_MS; emitting omitted marker', {
@@ -635,10 +643,19 @@ export class BaileysInboundMedia {
       // A download failure yields the omitted marker, never a propagated throw: the media field stays
       // present, matching the skip/pre-gate/abort exits above. The declared size is the honest number
       // here: the download never completed, so no measured size exists.
-      this.host.logger.warn('Inbound media download failed; emitting the omitted marker', {
-        error: err instanceof Error ? err.message : String(err),
-        msgId: msg.key.id,
-      });
+      const closed = err instanceof Error && err.message.startsWith('ConcurrencyLimiter closed');
+      if (closed && room?.isFenced?.()) {
+        return { mimetype, filename, omitted: true, sizeBytes: declared };
+      }
+      this.host.logger.warn(
+        closed
+          ? 'Inbound media limiter closed during teardown; emitting the omitted marker'
+          : 'Inbound media download failed; emitting the omitted marker',
+        {
+          ...(closed ? {} : { error: err instanceof Error ? err.message : String(err) }),
+          msgId: msg.key.id,
+        },
+      );
       return { mimetype, filename, omitted: true, sizeBytes: declared };
     }
   }

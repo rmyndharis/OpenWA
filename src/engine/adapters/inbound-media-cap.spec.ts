@@ -55,14 +55,26 @@ describe('inbound media cap', () => {
       expect(inboundMediaTimeoutMs()).toBe(5000);
     });
     it('falls back to the default for a non-positive, unit-suffixed, non-decimal, unsafe, or overflowing override', () => {
-      for (const bad of ['0', '-1', 'abc', '30s', '1e4', '0x100', '2.5', '   ', '2147483648', '9007199254740992']) {
+      for (const bad of [
+        '0',
+        '-1',
+        'abc',
+        '30s',
+        '1e4',
+        '0x100',
+        '2.5',
+        '   ',
+        '715827883',
+        '2147483648',
+        '9007199254740992',
+      ]) {
         process.env[TMO] = bad;
         expect(inboundMediaTimeoutMs()).toBe(30_000);
       }
       process.env[TMO] = '  5000  ';
       expect(inboundMediaTimeoutMs()).toBe(5000);
-      process.env[TMO] = '2147483647';
-      expect(inboundMediaTimeoutMs()).toBe(2_147_483_647);
+      process.env[TMO] = '715827882';
+      expect(inboundMediaTimeoutMs()).toBe(715_827_882);
     });
   });
 

@@ -121,9 +121,10 @@ export function Chats() {
   }
 
   // Leaving a conversation closes its in-chat search.
-  const roomSearchChatRef = useRef<string | null>(null);
-  if (roomSearchChatRef.current !== (activeChat?.id ?? null)) {
-    roomSearchChatRef.current = activeChat?.id ?? null;
+  const [roomSearchChatId, setRoomSearchChatId] = useState<string | null>(null);
+  const currentActiveChatId = activeChat?.id ?? null;
+  if (roomSearchChatId !== currentActiveChatId) {
+    setRoomSearchChatId(currentActiveChatId);
     if (roomSearchOpen) setRoomSearchOpen(false);
   }
 
@@ -262,6 +263,7 @@ export function Chats() {
     : [...shownChats.filter(c => c.pinned), ...shownChats.filter(c => !c.pinned)];
 
   // 11. Focus restoration, composer focus, Escape handling, and media play capture
+  const revealChatRowRef = useRef<((chatId: string) => boolean) | null>(null);
   const {
     chatPageRef,
     contactToggleRef,
@@ -287,6 +289,7 @@ export function Chats() {
     setContactInfoFor,
     setShowNewChat,
     setReplyingTo: draftsAndMedia.setReplyingTo,
+    revealChatRowRef,
   });
 
   const handleOpenNewChat = (chat: Chat, sessionId: string) => {
@@ -361,6 +364,7 @@ export function Chats() {
                 : undefined
             }
             onNewChat={canWrite ? () => setShowNewChat(true) : undefined}
+            revealChatRowRef={revealChatRowRef}
             newChatPanel={
               canWrite && showNewChat ? (
                 <NewChatPanel

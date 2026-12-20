@@ -35,7 +35,7 @@ jobs:
   audit:
     name: Security audit
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -67,6 +67,46 @@ jobs:
           CHECK_AUDIT_REQUIRED: '1'
         run: cd sdk/javascript && node ../../scripts/check-audit.mjs
 
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.12'
+
+      - name: Security audit (Python SDK)
+        run: |
+          python -m venv "$RUNNER_TEMP/pip-audit-venv"
+          "$RUNNER_TEMP/pip-audit-venv/bin/pip" install --no-cache-dir pip-audit==2.10.1
+          python -m venv "$RUNNER_TEMP/sdk-venv"
+          "$RUNNER_TEMP/sdk-venv/bin/pip" install --no-cache-dir ./sdk/python
+          "$RUNNER_TEMP/sdk-venv/bin/pip" freeze > "$RUNNER_TEMP/sdk-freeze.txt"
+          grep -v ' @ file://' "$RUNNER_TEMP/sdk-freeze.txt" > "$RUNNER_TEMP/sdk-reqs.txt" || [ "$?" -eq 1 ]
+          test -s "$RUNNER_TEMP/sdk-reqs.txt"
+          "$RUNNER_TEMP/pip-audit-venv/bin/pip-audit" -r "$RUNNER_TEMP/sdk-reqs.txt" --no-deps
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
+        with:
+          php-version: '8.2'
+
+      - name: Security audit (PHP SDK)
+        run: cd sdk/php && composer audit --locked --no-interaction
+
+      - name: Install Trivy
+        run: ./scripts/install-trivy.sh
+
+      - name: Trivy filesystem scan
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          skip-setup-trivy: 'true'
+          scan-type: fs
+          scan-ref: .
+          format: table
+          vuln-type: library
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: '1'
+          trivyignores: .trivyignore
+
   # Dependabot proposes refreshed node:22-slim digests, yet the pin has trailed the tag for weeks
   # (a refresh that is late or left unmerged), and a stale base ages silently: Node patch releases
   # and Debian fixes that the image scan below does not flag (medium/low, or not yet fixed upstream)
@@ -89,7 +129,7 @@ jobs:
 
       - name: Compare the Dockerfile pin with node:22-slim
         run: |
-          pins=$(grep -oE 'node:22-slim@sha256:[0-9a-f]{64}' Dockerfile | sort -u)
+          pins=$(grep -oE 'node:22-slim@sha256:[0-9a-f]{64}' Dockerfile | sort -u || true)
           if [ "$(printf '%s\n' "$pins" | grep -c .)" -ne 1 ]; then
             echo "::error file=Dockerfile::expected one node:22-slim digest shared by both stages, found: ${pins:-none}"
             exit 1
@@ -137,7 +177,7 @@ jobs:
 
       - name: Compare the Dockerfile Chrome pin with Stable
         run: |
-          pins=$(grep -oE 'chrome-for-testing-public/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' Dockerfile | sort -u)
+          pins=$(grep -oE 'chrome-for-testing-public/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' Dockerfile | sort -u || true)
           if [ "$(printf '%s\n' "$pins" | grep -c .)" -ne 1 ]; then
             echo "::error file=Dockerfile::expected one Chrome for Testing version pin, found: ${pins:-none}"
             exit 1

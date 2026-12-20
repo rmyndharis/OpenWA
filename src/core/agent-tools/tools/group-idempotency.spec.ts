@@ -85,6 +85,7 @@ describe('idempotencyKey on GroupCreate', () => {
 
     expect(claim).toHaveBeenCalledWith({
       sessionId: 's1',
+      apiKeyId: 'k1',
       key: 'grp-1',
       route: 'mcp:GroupCreate',
       requestHash: hashSendRequest('mcp:GroupCreate', input),

@@ -18,6 +18,7 @@ export const PG_SPECS = [
   'src/database/migrations/__tests__/pg-boot-migrations.pg.spec.ts',
   'src/modules/message/message-list-ordering.pg.spec.ts',
   'src/database/migrations/__tests__/pg-entity-synchronize.pg.spec.ts',
+  'src/database/migrations/__tests__/pg-migration-entity-drift.pg.spec.ts',
   'src/database/postgres-utc.pg.spec.ts',
   'src/modules/webhook/webhook-recovery.pg.spec.ts',
   'src/modules/session/message-change-park.pg.spec.ts',

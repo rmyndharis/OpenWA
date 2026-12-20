@@ -1,5 +1,6 @@
 import { KeyedMutationQueue } from '../../common/utils/keyed-mutation-queue';
 import { isDatabaseUnavailable } from '../../common/utils/recovery-queue';
+import { MAX_TIMER_MS } from '../../common/services/shutdown-budget';
 import type * as BaileysLib from '@whiskeysockets/baileys';
 import type { WAMessage, WAMessageKey } from '@whiskeysockets/baileys';
 import type { InboundReceipt, InboundTicket } from '../interfaces/whatsapp-engine.interface';
@@ -332,7 +333,10 @@ export class BaileysChangeGuard {
       waiting.announce.push(entry);
       return;
     }
-    const timer = setTimeout(() => this.handOverChanges(messageId), 3 * inboundMediaTimeoutMs());
+    const timer = setTimeout(
+      () => this.handOverChanges(messageId),
+      Math.min(3 * inboundMediaTimeoutMs(), MAX_TIMER_MS),
+    );
     timer.unref();
     this.changesAwaitingEmit.set(messageId, { announce: [entry], timer, generation: this.storeGeneration });
   }

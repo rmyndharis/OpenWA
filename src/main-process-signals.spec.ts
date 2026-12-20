@@ -36,6 +36,7 @@ const WATCHED = [
 // past the end of a WebAssembly memory. Once the WRITE_MARKER file exists it writes a log line every 50 ms,
 // the way the gateway's logger does.
 const PRELOAD = `
+if (require('node:worker_threads').isMainThread) {
 const http = require('http');
 const fs = require('fs');
 const timer = setInterval(() => {
@@ -69,6 +70,7 @@ if (process.env.WRITE_MARKER) {
     if (fs.existsSync(process.env.WRITE_MARKER)) console.log('a log line for an output that is gone');
   }, 50);
   writer.unref();
+}
 }
 `;
 

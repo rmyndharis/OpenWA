@@ -5,8 +5,10 @@ Helm chart for [OpenWA](https://github.com/rmyndharis/OpenWA) — WhatsApp API.
 > **Single-replica default, opt-in multi-replica HA.** Single-node installs default to
 > `replicaCount: 1` with SQLite. To run `replicaCount > 1`, configure shared PostgreSQL for
 > both `data` and `main` (`env.DATABASE_TYPE=postgres`, `env.MAIN_DATABASE_TYPE=postgres`),
-> Redis (`env.REDIS_ENABLED=true`), and `SESSION_PROXY_SECRET` (`secretEnv.SESSION_PROXY_SECRET`
-> or `existingSecret`). The chart automatically injects Downward-API `NODE_ID` and headless
+> Redis (`env.REDIS_ENABLED=true`), shared media storage (`env.STORAGE_TYPE=s3`, unless
+> explicitly opted out via `storage.allowLocalWithMultipleReplicas=true`), and
+> `SESSION_PROXY_SECRET` (`secretEnv.SESSION_PROXY_SECRET` or `existingSecret`). The chart
+> automatically injects Downward-API `NODE_ID` and headless
 > `NODE_URL` when `replicaCount > 1`. Session credentials stay on each StatefulSet pod's own
 > PVC (`/app/data/sessions` and `/app/data/baileys`), so sessions remain pinned to the pod that paired them: cross-pod
 > start, delete, and session requests forward while the pairing pod is alive, and another pod

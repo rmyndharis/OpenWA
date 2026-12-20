@@ -1,4 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
+import { qualifyPgTable } from '../pg-schema-ddl';
 
 /**
  * Drop the `lid_mappings` rows earlier releases wrote with a broadcast id as the phone.
@@ -23,12 +24,14 @@ export class ScrubNonPhoneLidMappings1786950000000 implements MigrationInterface
 
   static async scrub(queryRunner: QueryRunner): Promise<void> {
     if (!(await queryRunner.hasTable('lid_mappings'))) return;
-    const notDigits =
-      queryRunner.dataSource.options.type === 'postgres' ? `"phone" !~ '^[0-9]+$'` : `"phone" GLOB '*[^0-9]*'`;
-    await queryRunner.query(`DELETE FROM "lid_mappings" WHERE ${notDigits} OR "phone" = ''`);
+    const opts = (queryRunner.dataSource ?? queryRunner.connection)?.options;
+    const lidMappingsTable = qualifyPgTable(opts, 'lid_mappings', true);
+    const messagesTable = qualifyPgTable(opts, 'messages', true);
+    const notDigits = opts?.type === 'postgres' ? `"phone" !~ '^[0-9]+$'` : `"phone" GLOB '*[^0-9]*'`;
+    await queryRunner.query(`DELETE FROM ${lidMappingsTable} WHERE ${notDigits} OR "phone" = ''`);
     if (!(await queryRunner.hasTable('messages'))) return;
     await queryRunner.query(
-      `DELETE FROM "lid_mappings" WHERE "phone" IN (SELECT DISTINCT substr("chatId", 1, length("chatId") - 10) FROM "messages" WHERE "chatId" LIKE '%@broadcast')`,
+      `DELETE FROM ${lidMappingsTable} WHERE "phone" IN (SELECT DISTINCT substr("chatId", 1, length("chatId") - 10) FROM ${messagesTable} WHERE "chatId" LIKE '%@broadcast')`,
     );
   }
 
