@@ -54,12 +54,20 @@ jobs:
 
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          # Generated Python schema snapshots were removed upstream. Regenerate after
+          # merging instead of keeping a stale snapshot from this fork.
           if ! git merge --no-ff --no-edit "$tip"; then
-            {
-              echo 'Merge failed. See .github/upstream-sync.md for recovery. Unresolved paths:'
-              git diff --name-only --diff-filter=U | sed 's/^/    /'
-            } >> "$GITHUB_STEP_SUMMARY"
-            exit 1
+            mapfile -t conflicts < <(git diff --name-only --diff-filter=U)
+            if [ "${#conflicts[@]}" -eq 1 ] && [ "${conflicts[0]}" = 'sdk/python/openwa/_generated_schemas.py' ]; then
+              git rm -- sdk/python/openwa/_generated_schemas.py
+              git commit --no-edit
+            else
+              {
+                echo 'Merge failed. See .github/upstream-sync.md for recovery. Unresolved paths:'
+                printf '    %s\\n' "${conflicts[@]}"
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
           fi
           git push origin "HEAD:refs/heads/$SYNC_BRANCH"
           echo "head=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
