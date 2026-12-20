@@ -12,6 +12,7 @@ import { MAX_WORKER_CLOSE_WAIT_MS } from '../../modules/queue/processors/close-w
 import { QUEUE_NAMES } from '../../modules/queue/queue-names';
 import { QUEUE_CLOSE_TIMEOUT_MS } from '../../modules/queue/shutdown-safe-queue';
 import { ENGINE_TEARDOWN_TIMEOUT_MS } from '../../modules/session/session-lifecycle-fences';
+import { INBOUND_COMMIT_DRAIN_SHUTDOWN_MS } from '../../modules/session/session-engine-controls';
 import { AUTOSTART_SHUTDOWN_WAIT_MS } from '../../modules/session/session.service';
 import { TAKEOVER_SHUTDOWN_WAIT_MS } from '../../modules/takeover/session-takeover.service';
 import { PARKED_CHANGES_SHUTDOWN_PASS_MS } from '../../modules/session/message-projector.service';
@@ -95,17 +96,23 @@ describe('shutdown time budget', () => {
     'src/modules/status-store/status-store.service.ts',
     'src/modules/webhook/webhook-outbox.service.ts',
   ].sort();
-  // Runs in parallel inside IntegrationModule under INGRESS_SHUTDOWN_WAIT_MS.
-  const PARALLEL_MAINTENANCE_CALLERS = ['src/modules/integration/integration-retention.service.ts'];
+  // Runs in parallel inside IntegrationModule under INGRESS_SHUTDOWN_WAIT_MS,
+  // or inside MessageModule under BULK_SHUTDOWN_DRAIN_MS.
+  const PARALLEL_MAINTENANCE_CALLERS = [
+    'src/modules/integration/integration-retention.service.ts',
+    'src/modules/message/message-retention.service.ts',
+    'src/modules/message/pending-message-reaper.service.ts',
+  ].sort();
 
   const STAGES: readonly BudgetStage[] = [
     { name: 'SHUTDOWN_DELAY_MS drain', tier: 'base', capMs: DEFAULT_SHUTDOWN_DELAY_MS },
     { name: 'ingress module drains (prune 1s || 5s)', tier: 'base', capMs: INGRESS_SHUTDOWN_WAIT_MS },
     { name: 'engine teardown', tier: 'base', capMs: ENGINE_TEARDOWN_TIMEOUT_MS },
+    { name: 'inbound commit drain', tier: 'base', capMs: INBOUND_COMMIT_DRAIN_SHUTDOWN_MS },
     { name: 'kept rows and changes pass', tier: 'base', capMs: PARKED_CHANGES_SHUTDOWN_PASS_MS },
     { name: 'auto-start wait', tier: 'base', capMs: AUTOSTART_SHUTDOWN_WAIT_MS },
     { name: 'takeover sweep drain', tier: 'base', capMs: TAKEOVER_SHUTDOWN_WAIT_MS },
-    { name: 'bulk batch drain', tier: 'base', capMs: BULK_SHUTDOWN_DRAIN_MS },
+    { name: 'message module drains (reaper/prune 1s || 5s)', tier: 'base', capMs: BULK_SHUTDOWN_DRAIN_MS },
     {
       name: `maintenance prune/index waits (${SEQUENTIAL_MAINTENANCE_CALLERS.length} x 1s)`,
       tier: 'base',
@@ -141,6 +148,8 @@ describe('shutdown time budget', () => {
     expect(WEBHOOK_PRUNE_SHUTDOWN_WAIT_MS).toBeLessThanOrEqual(DEFAULT_WEBHOOK_SHUTDOWN_DRAIN_MS);
     // The integration retention prune waits beside the ingress reconciler and redrive, in the same module.
     expect(SHUTDOWN_MAINTENANCE_WAIT_MS).toBeLessThanOrEqual(INGRESS_SHUTDOWN_WAIT_MS);
+    // The pending-message reaper and message retention prune wait beside bulk drain, in MessageModule.
+    expect(SHUTDOWN_MAINTENANCE_WAIT_MS).toBeLessThanOrEqual(BULK_SHUTDOWN_DRAIN_MS);
   });
 
   it('accounts for every numeric export in shutdown-budget.ts so a new wait constant cannot drift silently', () => {

@@ -5,33 +5,34 @@
  * another in Nest destroy order (modules in sequence, hooks inside one module in parallel); sessions
  * do not add up, because engines are torn down in parallel under one per-engine deadline.
  *
- *   stage                                   cap      applies when
- *   SHUTDOWN_DELAY_MS drain                  3 s     always (default; the grace before teardown)
- *   ingress module drains (prune 1s || 5s)   5 s     reconciler/redrive/retention prune (parallel in module)
- *   engine teardown                         10 s     always
- *   kept rows and changes pass               1 s     a session row or change the database refused (what it leaves stays journaled)
- *   auto-start wait                          5 s     shutdown during the boot window
- *   takeover sweep drain                     1 s     active takeover sweep in beforeApplicationShutdown
- *   bulk batch drain                         5 s     an in-flight batch at shutdown
- *   maintenance prune/index waits (4 x 1s)   4 s     active archive/status/fts/outbox pass
- *   storage fallback sync drain              1 s     active S3 recovery sync in StorageModule
- *   throttler Redis quit                     2 s     REDIS_ENABLED
- *   webhook module drains (prune 1s || 5s)   5 s     delivery/reconciler/redrive/prune (parallel in module)
- *   queue worker close                      10 s     QUEUE_ENABLED
- *   producer queue close                     4 s     QUEUE_ENABLED (2 s per queue, one queue module each)
- *   API-key usage flush                      5 s     pending counters
- *   cache Redis quit                         2 s     REDIS_ENABLED
- *   plugin phase (disable + pending enable) 10 s     a plugin is enabled
- *   WS restricted presence destroy           2 s     REDIS_ENABLED (shared across unregister + quit)
- *   WebSocket adapter Redis quit             2 s     REDIS_ENABLED
- *   SQLite reader threads close              1 s     a read on a reader thread (SQLite on disk, in WAL mode)
- *   HTTP close                               0 s     main.ts sets forceCloseConnections
+ *   stage                                           cap      applies when
+ *   SHUTDOWN_DELAY_MS drain                          3 s     always (default; the grace before teardown)
+ *   ingress module drains (prune 1s || 5s)           5 s     reconciler/redrive/retention prune (parallel in module)
+ *   engine teardown                                 10 s     always
+ *   inbound commit drain                             2 s     in-flight inbound message commits at shutdown
+ *   kept rows and changes pass                       1 s     a session row or change the database refused (what it leaves stays journaled)
+ *   auto-start wait                                  5 s     shutdown during the boot window
+ *   takeover sweep drain                             1 s     active takeover sweep in beforeApplicationShutdown
+ *   message module drains (reaper/prune 1s || 5s)    5 s     bulk batch/reaper/retention prune (parallel in module)
+ *   maintenance prune/index waits (4 x 1s)           4 s     active archive/status/fts/outbox pass
+ *   storage fallback sync drain                      1 s     active S3 recovery sync in StorageModule
+ *   throttler Redis quit                             2 s     REDIS_ENABLED
+ *   webhook module drains (prune 1s || 5s)           5 s     delivery/reconciler/redrive/prune (parallel in module)
+ *   queue worker close                              10 s     QUEUE_ENABLED
+ *   producer queue close                             4 s     QUEUE_ENABLED (2 s per queue, one queue module each)
+ *   API-key usage flush                              5 s     pending counters
+ *   cache Redis quit                                 2 s     REDIS_ENABLED
+ *   plugin phase (disable + pending enable)         10 s     a plugin is enabled
+ *   WS restricted presence destroy                   2 s     REDIS_ENABLED (shared across unregister + quit)
+ *   WebSocket adapter Redis quit                     2 s     REDIS_ENABLED
+ *   SQLite reader threads close                      1 s     a read on a reader thread (SQLite on disk, in WAL mode)
+ *   HTTP close                                       0 s     main.ts sets forceCloseConnections
  *
- * Base (single replica, no plugins): 3 + 5 + 10 + 1 + 5 + 1 + 5 + 4 + 1 + 5 + 5 + 1 = 46 s. With a plugin enabled: 56 s.
- * Clustered (QUEUE + REDIS + plugins): 78 s, of which 3 s is the grace.
+ * Base (single replica, no plugins): 3 + 5 + 10 + 2 + 1 + 5 + 1 + 5 + 4 + 1 + 5 + 5 + 1 = 48 s. With a plugin enabled: 58 s.
+ * Clustered (QUEUE + REDIS + plugins): 80 s, of which 3 s is the grace.
  *
- * The teardown after the grace has SHUTDOWN_TEARDOWN_LIMIT_MS (82 s), against 75 s of stages in the
- * clustered case. The 7 s left over is the reserve for the waits that have no cap of their own, before
+ * The teardown after the grace has SHUTDOWN_TEARDOWN_LIMIT_MS (82 s), against 77 s of stages in the
+ * clustered case. The 5 s left over is the reserve for the waits that have no cap of their own, before
  * and after the HTTP close: the database waits listed at the end, the BullModule
  * re-await of the worker close (closeWorkerIfStarted settles it once its cap is hit), the DataSource
  * close and the ffmpeg kill. They take milliseconds when nothing is wedged, except the wait for a
@@ -56,10 +57,8 @@
  * other signal starts a teardown, and the one after a failed boot is cut at 5 s by bootstrap-fatal.ts.
  *
  * Waits with no cap of their own, which only the force-exit bounds: the bulk-message destroy hook (a
- * lookup and an update per processing batch), the pending-message reaper (it awaits its running
- * sweep, which is database statements only: the message:persisted re-emission of its in-hand row is
- * not awaited), the message retention and send idempotency prunes (each awaits its running pass,
- * which stops after the batch in hand) and the session ownership release. They wait on the database,
+ * lookup and an update per processing batch), the send idempotency prune (which awaits its running
+ * pass, stopping after the batch in hand), and the session ownership release. They wait on the database,
  * and on no read ahead of a SQLite reader thread: the stop releases those as it begins
  * (stopReadingAhead). A wedged database ends the stop at the force-exit, with status 1, before the
  * kill; the stages behind these waits (worker close, usage flush, plugin onDisable) get only the time
@@ -89,8 +88,9 @@ export const DEFAULT_SHUTDOWN_DELAY_MS = 3_000;
 export const DEFAULT_WEBHOOK_SHUTDOWN_DRAIN_MS = 5_000;
 
 /**
- * Shared cap of each bounded 1 s maintenance prune/index destroy hook (chat-media, status-store, fts, outbox), and of
- * the integration retention prune, which runs beside the 5 s ingress waits of its module.
+ * Shared cap of each bounded 1 s maintenance prune/index destroy hook (chat-media, status-store, fts, outbox), of
+ * the integration retention prune (beside the 5 s ingress waits in IntegrationModule), and of the pending-message
+ * reaper and message retention prune (beside the 5 s bulk drain in MessageModule).
  */
 export const SHUTDOWN_MAINTENANCE_WAIT_MS = 1_000;
 

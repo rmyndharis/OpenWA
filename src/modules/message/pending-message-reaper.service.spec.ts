@@ -8,6 +8,7 @@ import {
 import { HookManager } from '../../core/hooks';
 import { Session } from '../session/entities/session.entity';
 import { SessionOwnershipService } from '../session/session-ownership.service';
+import { SHUTDOWN_MAINTENANCE_WAIT_MS } from '../../common/services/shutdown-budget';
 import * as offThreadReads from '../../database/off-thread-reads';
 
 const OPTS: PendingMessageReaperOptions = { intervalMs: 600_000, graceMs: 3_600_000, batchSize: 50 };
@@ -568,5 +569,33 @@ describe('PendingMessageReaperService PG DB clock', () => {
 
     const firstCall = (find.mock.calls as Array<[{ where: { createdAt: { _value: Date } } }]>)[0];
     expect(firstCall?.[0].where.createdAt._value.toISOString()).toBe('2030-01-01T11:59:00.250Z');
+  });
+
+  it('bounds onModuleDestroy wait to SHUTDOWN_MAINTENANCE_WAIT_MS when a sweep hangs', async () => {
+    const find = jest.fn(() => new Promise<Message[]>(() => undefined));
+    const repo = {
+      find,
+      manager: { connection: { options: { type: 'better-sqlite3', database: ':memory:' } } },
+    } as unknown as Repository<Message>;
+    const svc = new PendingMessageReaperService(repo, { execute: jest.fn() } as unknown as HookManager);
+
+    void svc.sweep({ intervalMs: 600_000, graceMs: 60_000, batchSize: 10 }, new Date());
+    await new Promise(resolve => setImmediate(resolve));
+    expect(find).toHaveBeenCalledTimes(1);
+
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    try {
+      let destroyed = false;
+      const destroyP = svc.onModuleDestroy().then(() => {
+        destroyed = true;
+      });
+      await jest.advanceTimersByTimeAsync(SHUTDOWN_MAINTENANCE_WAIT_MS - 1);
+      expect(destroyed).toBe(false);
+      await jest.advanceTimersByTimeAsync(1);
+      await destroyP;
+      expect(destroyed).toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

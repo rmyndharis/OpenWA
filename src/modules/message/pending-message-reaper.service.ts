@@ -5,6 +5,7 @@ import { warmFind } from '../../database/off-thread-reads';
 import { Message, MessageDirection, MessageStatus } from './entities/message.entity';
 import { HookManager } from '../../core/hooks';
 import { createLogger } from '../../common/services/logger.service';
+import { SHUTDOWN_MAINTENANCE_WAIT_MS } from '../../common/services/shutdown-budget';
 import {
   MAX_RETENTION_MS,
   MAX_TIMER_MS,
@@ -103,7 +104,19 @@ export class PendingMessageReaperService implements OnModuleInit, OnModuleDestro
   async onModuleDestroy(): Promise<void> {
     this.stopping = true;
     if (this.timer) clearInterval(this.timer);
-    await this.inFlight;
+    if (!this.inFlight) return;
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        this.inFlight.catch(() => undefined),
+        new Promise<void>(resolve => {
+          timer = setTimeout(resolve, SHUTDOWN_MAINTENANCE_WAIT_MS);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /**

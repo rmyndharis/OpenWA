@@ -9,6 +9,7 @@ import {
   resolveMessageRetentionDays,
 } from './message-retention.service';
 import { AddMessagesFts1782400000000 } from '../../database/migrations/1782400000000-AddMessagesFts';
+import { SHUTDOWN_MAINTENANCE_WAIT_MS } from '../../common/services/shutdown-budget';
 
 describe('resolveMessageRetentionDays', () => {
   it.each([
@@ -371,5 +372,34 @@ describe('MessageRetentionService against a real database', () => {
       expect.any(Function),
       DAY_MS + Math.floor(0.25 * DAILY_MESSAGE_RETENTION_JITTER_MS),
     );
+  });
+
+  it('bounds onModuleDestroy wait to SHUTDOWN_MAINTENANCE_WAIT_MS when a prune hangs', async () => {
+    process.env.MESSAGE_RETENTION_DAYS = '30';
+    const hangingFind = jest.fn(() => new Promise<Message[]>(() => undefined));
+    const fakeRepo = {
+      find: hangingFind,
+      manager: { connection: { options: { type: 'better-sqlite3', database: ':memory:' } } },
+    };
+    const hangingSvc = new MessageRetentionService(fakeRepo as never, fakeRepo as never);
+
+    void hangingSvc.prune(NOW);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(hangingFind).toHaveBeenCalledTimes(1);
+
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    try {
+      let destroyed = false;
+      const destroyP = hangingSvc.onModuleDestroy().then(() => {
+        destroyed = true;
+      });
+      await jest.advanceTimersByTimeAsync(SHUTDOWN_MAINTENANCE_WAIT_MS - 1);
+      expect(destroyed).toBe(false);
+      await jest.advanceTimersByTimeAsync(1);
+      await destroyP;
+      expect(destroyed).toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

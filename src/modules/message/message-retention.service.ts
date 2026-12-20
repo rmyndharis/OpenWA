@@ -4,6 +4,7 @@ import { In, LessThan, Repository } from 'typeorm';
 import { Message } from './entities/message.entity';
 import { MessageBatch, TERMINAL_BATCH_STATUSES } from './entities/message-batch.entity';
 import { createLogger } from '../../common/services/logger.service';
+import { SHUTDOWN_MAINTENANCE_WAIT_MS } from '../../common/services/shutdown-budget';
 import { PRUNE_BATCH_SIZE, pruneInBatches } from '../../common/utils/batched-prune';
 import { MAX_RETENTION_DAYS, resolveNonNegativeIntEnv } from '../../config/configuration';
 
@@ -109,7 +110,19 @@ export class MessageRetentionService implements OnModuleInit, OnModuleDestroy {
     this.stopped = true;
     if (this.timer) clearInterval(this.timer);
     clearTimeout(this.followUp);
-    await this.inFlight?.catch(() => undefined);
+    if (!this.inFlight) return;
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        this.inFlight.catch(() => undefined),
+        new Promise<void>(resolve => {
+          timer = setTimeout(resolve, SHUTDOWN_MAINTENANCE_WAIT_MS);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /** One bounded pass. Overlap-guarded, and a no-op while retention is off or stopped. */
