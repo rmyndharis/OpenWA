@@ -558,51 +558,48 @@ export class SessionOwnershipService {
     let restoring = false;
     let aborted = false;
     let shouldClearMemory = false;
-    const txWork = (async (): Promise<void> => {
-      try {
-        await dataSource.transaction(async manager => {
-          // A restore puts the row back with the claim it read, so a release beside one could miss that row. Asked before
-          // `inUse`: what runs under the claim may fail on the restore, handing nothing back, so a try follows it.
-          if (!(await this.shareRestore(manager))) {
-            restoring = true;
-            return;
-          }
-          // A delete releases only its captured ownership, even when a peer's newer lease has expired.
-          const { affected } = await manager
-            .createQueryBuilder()
-            .update(Session)
-            .set({ nodeId: this.nodeId, updatedAt: () => '"updatedAt"' })
-            .where({ id: sessionId, nodeId: this.nodeId })
-            .execute();
-          // Check after the lock: a same-node start may have completed while this statement waited.
+    try {
+      await dataSource.transaction(async manager => {
+        // A restore puts the row back with the claim it read, so a release beside one could miss that row. Asked before
+        // `inUse`: what runs under the claim may fail on the restore, handing nothing back, so a try follows it.
+        if (!(await this.shareRestore(manager))) {
+          restoring = true;
+          return;
+        }
+        // A delete releases only its captured ownership, even when a peer's newer lease has expired.
+        const { affected } = await manager
+          .createQueryBuilder()
+          .update(Session)
+          .set({ nodeId: this.nodeId, updatedAt: () => '"updatedAt"' })
+          .where({ id: sessionId, nodeId: this.nodeId })
+          .execute();
+        // Check after the lock: a same-node start may have completed while this statement waited.
+        if (!ownsClaim() || inUse()) {
+          aborted = true;
+          return;
+        }
+        if (affected === 1) {
+          await manager.update(
+            Session,
+            { id: sessionId, nodeId: this.nodeId },
+            { nodeId: null, claimedAt: null, leaseExpiresAt: null, nodeUrl: null },
+          );
+          // If another same-node operation claimed inUse() or superseded the claim while the UPDATE awaited
+          // the database, roll back the transaction so nodeId = NULL is never committed while in-memory state stays owned.
           if (!ownsClaim() || inUse()) {
             aborted = true;
-            return;
+            throw abortRelease;
           }
-          if (affected === 1) {
-            await manager.update(
-              Session,
-              { id: sessionId, nodeId: this.nodeId },
-              { nodeId: null, claimedAt: null, leaseExpiresAt: null, nodeUrl: null },
-            );
-            // If another same-node operation claimed inUse() or superseded the claim while the UPDATE awaited
-            // the database, roll back the transaction so nodeId = NULL is never committed while in-memory state stays owned.
-            if (!ownsClaim() || inUse()) {
-              aborted = true;
-              throw abortRelease;
-            }
-          }
-          shouldClearMemory = true;
-        });
-      } catch (error) {
-        if (error !== abortRelease) throw error;
-      }
-      if (!restoring && !aborted && shouldClearMemory && ownsClaim()) {
-        this.owned.delete(sessionId);
-        this.claimGen.delete(sessionId);
-      }
-    })();
-    await this.whileReleasing([sessionId], txWork);
+        }
+        shouldClearMemory = true;
+      });
+    } catch (error) {
+      if (error !== abortRelease) throw error;
+    }
+    if (!restoring && !aborted && shouldClearMemory && ownsClaim() && !inUse()) {
+      this.owned.delete(sessionId);
+      this.claimGen.delete(sessionId);
+    }
     return restoring ? 'later' : 'done';
   }
 

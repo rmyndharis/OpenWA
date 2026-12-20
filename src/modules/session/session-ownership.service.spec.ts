@@ -1762,15 +1762,19 @@ describe('SessionOwnershipService', () => {
     it('rolls back releaseCaptured DB update and retains ownership when inUse flips true mid-UPDATE', async () => {
       const session = await seed();
       const owner = service('node-a');
-      await expect(owner.claim(session.id)).resolves.toBe(true);
+      let ownsClaim: (() => boolean) | undefined;
+      await expect(owner.claim(session.id, captured => (ownsClaim = captured))).resolves.toBe(true);
+      expect(ownsClaim).toBeDefined();
 
       let active = false;
+      let updateCalls = 0;
       const origTx = dataSource.transaction.bind(dataSource);
       jest.spyOn(dataSource, 'transaction').mockImplementation(async (...args: unknown[]) => {
         const fn = (typeof args[0] === 'function' ? args[0] : args[1]) as (manager: unknown) => Promise<unknown>;
         return origTx(async manager => {
           const origUpdate = manager.update.bind(manager);
           jest.spyOn(manager, 'update').mockImplementation(async (...updateArgs) => {
+            updateCalls += 1;
             const res = await origUpdate(...updateArgs);
             // Session becomes active after the UPDATE executes, before the transaction commits.
             active = true;
@@ -1780,8 +1784,9 @@ describe('SessionOwnershipService', () => {
         });
       });
 
-      await owner.release(session.id, () => active);
+      await owner.release(session.id, ownsClaim, { inUse: () => active });
 
+      expect(updateCalls).toBe(1);
       const row = await sessions.findOneByOrFail({ id: session.id });
       expect(row.nodeId).toBe('node-a');
       expect(owner.owns(session.id)).toBe(true);
