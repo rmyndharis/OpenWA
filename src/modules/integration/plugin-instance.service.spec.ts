@@ -1440,4 +1440,32 @@ describe('PluginInstanceService, takeovers on sessions another node runs', () =>
 
     expect(await states()).toStrictEqual({ peerLive: 'bot', ownLive: 'bot', peerLapsed: 'bot', free: 'bot' });
   });
+
+  it.each([
+    ['public', 'LOCK TABLE "public"."plugin_instances" IN SHARE ROW EXCLUSIVE MODE'],
+    ['tenant_a', 'LOCK TABLE "tenant_a"."plugin_instances" IN SHARE ROW EXCLUSIVE MODE'],
+  ])('schema-qualifies the PostgreSQL plugin_instances table lock for schema %s', async (schema, expectedSql) => {
+    const queries: string[] = [];
+    const manager = {
+      query: jest.fn((sql: string) => {
+        queries.push(sql);
+        return Promise.resolve([]);
+      }),
+      findOneBy: jest.fn().mockResolvedValue(null),
+    };
+    const fakeRepo = {
+      manager: {
+        dataSource: { options: { type: 'postgres', schema } },
+        transaction: jest.fn((cb: (m: typeof manager) => Promise<unknown>) => cb(manager)),
+      },
+    };
+    const pgService = new PluginInstanceService(fakeRepo as never);
+    try {
+      await expect(pgService.remove('chatwoot', 'default')).resolves.toBeNull();
+    } finally {
+      await pgService.onModuleDestroy();
+    }
+
+    expect(queries).toEqual([expectedSql]);
+  });
 });

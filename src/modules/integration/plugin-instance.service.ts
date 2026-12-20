@@ -26,6 +26,7 @@ import type { PluginInstancePort } from '../../core/plugins/plugin-host-ports';
 import { PluginLoaderService } from '../../core/plugins/plugin-loader.service';
 import { createLogger } from '../../common/services/logger.service';
 import { SessionOwnershipService } from '../session/session-ownership.service';
+import { qualifyPgTable } from '../../database/pg-schema-ddl';
 
 // A supplied ingress secret must be a real, guessing-resistant value; an empty/short one would make the
 // public HMAC forgeable. Absent => auto-generate. Trimmed so pasted whitespace can't slip a weak secret in.
@@ -52,10 +53,7 @@ const LEASE_RECHECK_MARGIN_MS = 5_000;
 
 // The mode a data import's restore takes: it conflicts with itself and with every row write.
 function lockInstancesSql(options: { type?: string; schema?: string }): string {
-  const schema = options.type === 'postgres' ? options.schema : undefined;
-  const table =
-    schema && schema !== 'public' ? `"${schema.replace(/"/g, '""')}"."plugin_instances"` : 'plugin_instances';
-  return `LOCK TABLE ${table} IN SHARE ROW EXCLUSIVE MODE`;
+  return `LOCK TABLE ${qualifyPgTable(options, 'plugin_instances')} IN SHARE ROW EXCLUSIVE MODE`;
 }
 
 interface SanitizationBarrier {
