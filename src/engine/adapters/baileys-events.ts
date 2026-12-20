@@ -9,6 +9,7 @@ import {
   isNoiseOnly,
   isNonContent,
   mapBaileysStatus,
+  normalizeBaileysContent,
   setBaileysText,
   withoutFastRatchetDistribution,
 } from './baileys-message-mapper';
@@ -314,7 +315,7 @@ export class BaileysEvents {
     for (const [id, { key, message, timestamp, order }] of this.inboundInFlight) {
       if (key.fromMe === true || !key.remoteJid) continue;
       if (b) {
-        const content = b.normalizeMessageContent(message ?? undefined) ?? message ?? undefined;
+        const content = normalizeBaileysContent(message, b.normalizeMessageContent);
         if (!b.isRealMessage({ key, message }) || isNonContent(content, b.getContentType)) continue;
       }
       received.push({ chatJid: baileysChatJid(key.remoteJid, key.participant, false), id, timestamp, order });
@@ -551,7 +552,7 @@ export class BaileysEvents {
       // sender resolves to its phone in this message and for later contact lookups (#362).
       if (!opts.ticket) this.host.recordKeyLidMappings(msg.key);
       // Normalize ONCE so the true inner type drives routing here AND mapMessage.
-      const normalizedRoot = b.normalizeMessageContent(msg.message ?? undefined) ?? msg.message ?? undefined;
+      const normalizedRoot = normalizeBaileysContent(msg.message, b.normalizeMessageContent);
       const contentType = contentTypeOf(normalizedRoot, b.getContentType);
       // A contact's edit, and a reaction in some chats, arrive encrypted under the secret of the message
       // they change. Read with the stored original's secret inside the target message's queue so changes
@@ -696,7 +697,7 @@ export class BaileysEvents {
       if (editedBody !== undefined) {
         // A copy, so the edit reaches neither Baileys' object nor anyone else holding it.
         toStore = JSON.parse(JSON.stringify(msg, b.BufferJSON.replacer), b.BufferJSON.reviver) as WAMessage;
-        const content = b.normalizeMessageContent(toStore.message ?? undefined);
+        const content = normalizeBaileysContent(toStore.message, b.normalizeMessageContent);
         if (content) setBaileysText(content, editedBody);
         if (editedBody !== incoming.body || edit?.afterOtherText) incoming.originalBody = incoming.body;
         incoming.body = editedBody;

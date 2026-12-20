@@ -7,6 +7,8 @@ import {
   migrateMainSqliteToPostgres,
   parseCliArgs,
   parseSqliteUtcTimestamp,
+  resolveCliExitCode,
+  runCli,
   type PostgresQueryTarget,
 } from './migrate-main-sqlite-to-postgres';
 import { createMainDataSource, mainConnectionOptions } from './main-connection';
@@ -117,26 +119,11 @@ function createFakePostgresTarget(options?: {
       }
 
       if (normalizedSql.includes('FROM "api_keys"') && normalizedSql.startsWith('SELECT')) {
-        const now = Date.now();
-        return Array.from(apiKeys.values())
-          .filter(
-            row =>
-              row.name === 'Default Admin Key' &&
-              row.role === 'admin' &&
-              row.isActive === true &&
-              (row.expiresAt === null ||
-                row.expiresAt === undefined ||
-                (row.expiresAt instanceof Date
-                  ? row.expiresAt.getTime()
-                  : typeof row.expiresAt === 'string'
-                    ? Date.parse(row.expiresAt)
-                    : 0) > now),
-          )
-          .map(row => ({
-            id: row.id,
-            keyHash: row.keyHash,
-            createdAt: row.createdAt,
-          }));
+        if (normalizedSql.includes('WHERE "id" = $1 OR "keyHash" = $2')) {
+          const [matchId, matchKeyHash] = params;
+          return Array.from(apiKeys.values()).filter(row => row.id === matchId || row.keyHash === matchKeyHash);
+        }
+        return Array.from(apiKeys.values());
       }
 
       if (sql.includes('INSERT INTO "audit_logs"')) {
@@ -211,6 +198,18 @@ function createFakePostgresTarget(options?: {
         }
         pluginKv.set(composite, { pluginId, storageKey, valueJson, byteSize, updatedAt });
         return [{ storageKey }];
+      }
+
+      if (normalizedSql.includes('FROM "plugin_kv"') && normalizedSql.startsWith('SELECT')) {
+        if (normalizedSql.includes('WHERE "pluginId" = $1 AND "storageKey" = $2')) {
+          const composite = `${String(params[0])}\u0000${String(params[1])}`;
+          const row = pluginKv.get(composite);
+          return row ? [{ valueJson: row.valueJson, byteSize: row.byteSize }] : [];
+        }
+        return Array.from(pluginKv.values()).map(row => ({
+          pluginId: row.pluginId,
+          storageKey: row.storageKey,
+        }));
       }
 
       throw new Error(`Unexpected SQL in fake PG target: ${sql}`);
@@ -354,6 +353,11 @@ describe('migrateMainSqliteToPostgres', () => {
       pluginRegistryKept: [],
       pluginRegistryReplaced: [],
       targetOnlyApiKeyIds: [],
+      targetOnlyOtherApiKeyIds: [],
+      apiKeyMismatches: [],
+      apiKeyInvalidExpiresAtIds: [],
+      pluginKvMismatches: [],
+      targetOnlyPluginKvKeys: [],
     });
 
     expect(pg.apiKeys.get('key-1')).toMatchObject({
@@ -410,6 +414,11 @@ describe('migrateMainSqliteToPostgres', () => {
       pluginRegistryKept: [],
       pluginRegistryReplaced: [],
       targetOnlyApiKeyIds: [],
+      targetOnlyOtherApiKeyIds: [],
+      apiKeyMismatches: [],
+      apiKeyInvalidExpiresAtIds: [],
+      pluginKvMismatches: [],
+      targetOnlyPluginKvKeys: [],
     });
   });
 
@@ -582,6 +591,11 @@ describe('migrateMainSqliteToPostgres', () => {
       pluginRegistryKept: [],
       pluginRegistryReplaced: [],
       targetOnlyApiKeyIds: [],
+      targetOnlyOtherApiKeyIds: [],
+      apiKeyMismatches: [],
+      apiKeyInvalidExpiresAtIds: [],
+      pluginKvMismatches: [],
+      targetOnlyPluginKvKeys: [],
     });
 
     const migratedKey = pg.apiKeys.get('key-dirty')!;
@@ -745,6 +759,11 @@ describe('migrateMainSqliteToPostgres', () => {
       pluginRegistryKept: [],
       pluginRegistryReplaced: [],
       targetOnlyApiKeyIds: [],
+      targetOnlyOtherApiKeyIds: [],
+      apiKeyMismatches: [],
+      apiKeyInvalidExpiresAtIds: [],
+      pluginKvMismatches: [],
+      targetOnlyPluginKvKeys: [],
     });
 
     // Malformed usageCount coerced to 0; invalid keyHash rows skipped cleanly.
@@ -876,6 +895,11 @@ describe('migrateMainSqliteToPostgres', () => {
       pluginRegistryKept: [],
       pluginRegistryReplaced: [],
       targetOnlyApiKeyIds: [],
+      targetOnlyOtherApiKeyIds: [],
+      apiKeyMismatches: [],
+      apiKeyInvalidExpiresAtIds: [],
+      pluginKvMismatches: [],
+      targetOnlyPluginKvKeys: [],
     });
 
     // Empty/null/all-NUL ids skipped; negative usageCount clamped to 0.
@@ -974,7 +998,7 @@ describe('migrateMainSqliteToPostgres', () => {
     expect(replaceLogs.some(l => l.includes('plugin config values'))).toBe(true);
   });
 
-  it('treats a row rewritten by a boot (jsonb order, status, version, extra default config key) as already migrated', async () => {
+  it('treats a row rewritten by a boot (jsonb order, status, version) as already migrated, and detects removed config keys', async () => {
     const db = openSqliteWrite(sqlitePath);
     db.close();
 
@@ -1004,7 +1028,7 @@ describe('migrateMainSqliteToPostgres', () => {
         type: 'extension',
         status: 'enabled',
         version: '1.0.1',
-        config: { token: 'x', pollMs: 5000 },
+        config: { token: 'x' },
         enabledByOperator: true,
         updatedAt: '2026-12-16T12:00:00.000Z',
       }),
@@ -1025,6 +1049,28 @@ describe('migrateMainSqliteToPostgres', () => {
     expect((counts as unknown as { pluginRegistryKept?: string[] }).pluginRegistryKept).toEqual([]);
     expect(warns).toEqual([]);
     expect(logs.some(l => l.includes('Preserved existing API key hashes and plugin config values'))).toBe(true);
+
+    // A config key present on PostgreSQL that was removed from source must be flagged as config.<key> drift.
+    pg.pluginRegistry.set('webhook-relay', {
+      pluginId: 'webhook-relay',
+      entryJson: JSON.stringify({
+        id: 'webhook-relay',
+        status: 'enabled',
+        config: { token: 'x', legacySecret: 'stale-on-pg' },
+        enabledByOperator: true,
+      }),
+      updatedAt: new Date('2026-12-16T12:00:00.000Z'),
+    });
+    const removedKeyWarns: string[] = [];
+    const removedKeyCounts = await migrateMainSqliteToPostgres({
+      sqlitePath,
+      dataDir,
+      target: pg.target,
+      log: () => undefined,
+      warn: m => removedKeyWarns.push(m),
+    });
+    expect(removedKeyCounts.pluginRegistryKept).toEqual(['webhook-relay']);
+    expect(removedKeyWarns.some(w => w.includes('config.legacySecret'))).toBe(true);
   });
 
   it('derives enablement from status for an entry without enabledByOperator', async () => {
@@ -1688,6 +1734,398 @@ describe('migrateMainSqliteToPostgres', () => {
         warn: () => undefined,
       }),
     ).rejects.toThrow(/openwa_app[\s\S]*9102/);
+  });
+
+  it('skips unparseable non-empty expiresAt instead of turning it into NULL', async () => {
+    const db = openSqliteWrite(sqlitePath);
+    try {
+      db.exec(`
+        CREATE TABLE "api_keys" (
+          "id" varchar PRIMARY KEY NOT NULL,
+          "name" varchar(100) NOT NULL,
+          "keyHash" varchar(64) NOT NULL,
+          "keyPrefix" varchar(12) NOT NULL,
+          "role" varchar(20) NOT NULL DEFAULT ('operator'),
+          "isActive" boolean NOT NULL DEFAULT (1),
+          "expiresAt" datetime,
+          "createdAt" datetime NOT NULL,
+          "updatedAt" datetime NOT NULL
+        );
+        INSERT INTO "api_keys" ("id", "name", "keyHash", "keyPrefix", "role", "isActive", "expiresAt", "createdAt", "updatedAt")
+        VALUES
+          ('bad-exp', 'Bad Expiry', '${'a'.repeat(64)}', 'owa_k1_badex', 'operator', 1, 'not-a-timestamp', '2026-01-01 00:00:00', '2026-01-01 00:00:00'),
+          ('null-exp', 'Null Expiry', '${'b'.repeat(64)}', 'owa_k1_nullex', 'operator', 1, NULL, '2026-01-01 00:00:00', '2026-01-01 00:00:00');
+      `);
+    } finally {
+      db.close();
+    }
+    fs.mkdirSync(path.join(dataDir, 'plugins'), { recursive: true });
+    fs.writeFileSync(path.join(dataDir, 'plugins', 'registry.json'), '[]');
+
+    const pg = createFakePostgresTarget();
+    const warns: string[] = [];
+    const counts = await migrateMainSqliteToPostgres({
+      sqlitePath,
+      dataDir,
+      target: pg.target,
+      log: () => undefined,
+      warn: m => warns.push(m),
+    });
+
+    expect(pg.apiKeys.has('bad-exp')).toBe(false);
+    expect(pg.apiKeys.has('null-exp')).toBe(true);
+    expect(pg.apiKeys.get('null-exp')?.expiresAt).toBeNull();
+    expect(counts.apiKeys).toEqual({ read: 2, inserted: 1, skipped: 1 });
+    expect(counts.apiKeyInvalidExpiresAtIds).toEqual(['bad-exp']);
+    expect(warns.some(w => w.includes('bad-exp') && w.includes('expiresAt'))).toBe(true);
+    expect(resolveCliExitCode(counts)).toBe(2);
+  });
+
+  it('detects api_keys mismatches on id or keyHash conflict while normalizing equivalent expiresAt timestamps', async () => {
+    const db = openSqliteWrite(sqlitePath);
+    try {
+      db.exec(`
+        CREATE TABLE "api_keys" (
+          "id" varchar PRIMARY KEY NOT NULL,
+          "name" varchar(100) NOT NULL,
+          "keyHash" varchar(64) NOT NULL,
+          "keyPrefix" varchar(12) NOT NULL,
+          "role" varchar(20) NOT NULL DEFAULT ('operator'),
+          "allowedIps" text,
+          "allowedSessions" text,
+          "allowedChats" text,
+          "deniedPermissions" text,
+          "isActive" boolean NOT NULL DEFAULT (1),
+          "expiresAt" datetime,
+          "createdAt" datetime NOT NULL,
+          "updatedAt" datetime NOT NULL
+        );
+        INSERT INTO "api_keys" ("id", "name", "keyHash", "keyPrefix", "role", "allowedIps", "allowedSessions", "allowedChats", "deniedPermissions", "isActive", "expiresAt", "createdAt", "updatedAt")
+        VALUES
+          ('k-same', 'Matching Key', '${'1'.repeat(64)}', 'owa_k1_same1', 'operator', '10.0.0.1', 's1', 'c1@g.us', 'sessions:delete', 1, '2027-06-01 12:00:00.000', '2026-01-01 00:00:00', '2026-01-01 00:00:00'),
+          ('k-revoked', 'Revoked In Source', '${'2'.repeat(64)}', 'owa_k1_rev01', 'viewer', '10.0.0.2', 's2', 'c2@g.us', 'messages:send', 0, '2027-06-01 12:00:00.000', '2026-01-01 00:00:00', '2026-01-01 00:00:00'),
+          ('k-hash-dup', 'Hash Collision', '${'3'.repeat(64)}', 'owa_k1_hdup1', 'operator', NULL, NULL, NULL, NULL, 1, NULL, '2026-01-01 00:00:00', '2026-01-01 00:00:00');
+      `);
+    } finally {
+      db.close();
+    }
+    fs.mkdirSync(path.join(dataDir, 'plugins'), { recursive: true });
+    fs.writeFileSync(path.join(dataDir, 'plugins', 'registry.json'), '[]');
+
+    const pg = createFakePostgresTarget();
+    pg.apiKeys.set('k-same', {
+      id: 'k-same',
+      name: 'Matching Key',
+      keyHash: '1'.repeat(64),
+      keyPrefix: 'owa_k1_same1',
+      role: 'operator',
+      allowedIps: '10.0.0.1',
+      allowedSessions: 's1',
+      allowedChats: 'c1@g.us',
+      deniedPermissions: 'sessions:delete',
+      isActive: true,
+      expiresAt: new Date('2027-06-01T12:00:00.000Z'),
+      createdAt: new Date('2026-01-01T00:00:00.000Z'),
+    });
+    pg.apiKeys.set('k-revoked', {
+      id: 'k-revoked',
+      name: 'Revoked In Source',
+      keyHash: '2'.repeat(64),
+      keyPrefix: 'owa_k1_rev01',
+      role: 'admin',
+      allowedIps: '10.0.0.99',
+      allowedSessions: null,
+      allowedChats: 'c2@g.us',
+      deniedPermissions: null,
+      isActive: true,
+      expiresAt: null,
+      createdAt: new Date('2026-01-01T00:00:00.000Z'),
+    });
+    pg.apiKeys.set('other-id-same-hash', {
+      id: 'other-id-same-hash',
+      name: 'Hash Collision',
+      keyHash: '3'.repeat(64),
+      keyPrefix: 'owa_k1_hdup1',
+      role: 'operator',
+      allowedIps: null,
+      allowedSessions: null,
+      allowedChats: null,
+      deniedPermissions: null,
+      isActive: true,
+      expiresAt: null,
+      createdAt: new Date('2026-01-01T00:00:00.000Z'),
+    });
+    pg.apiKeyHashes.add('1'.repeat(64));
+    pg.apiKeyHashes.add('2'.repeat(64));
+    pg.apiKeyHashes.add('3'.repeat(64));
+
+    const warns: string[] = [];
+    const counts = await migrateMainSqliteToPostgres({
+      sqlitePath,
+      dataDir,
+      target: pg.target,
+      log: () => undefined,
+      warn: m => warns.push(m),
+    });
+
+    expect(counts.apiKeyMismatches).toEqual(['k-revoked', 'k-hash-dup']);
+    expect(
+      warns.some(
+        w => w.includes('k-revoked') && w.includes('role') && w.includes('isActive') && w.includes('expiresAt'),
+      ),
+    ).toBe(true);
+    expect(warns.some(w => w.includes('k-hash-dup') && w.includes('other-id-same-hash') && w.includes('id'))).toBe(
+      true,
+    );
+    expect(warns.some(w => w.includes('k-same'))).toBe(false);
+    expect(resolveCliExitCode(counts)).toBe(2);
+  });
+
+  it('flags non-default active target-only admin keys and target-only non-admin keys', async () => {
+    const db = openSqliteWrite(sqlitePath);
+    db.close();
+    fs.mkdirSync(path.join(dataDir, 'plugins'), { recursive: true });
+    fs.writeFileSync(path.join(dataDir, 'plugins', 'registry.json'), '[]');
+
+    const pg = createFakePostgresTarget();
+    pg.apiKeys.set('custom-admin-1', {
+      id: 'custom-admin-1',
+      name: 'Rogue Admin',
+      keyHash: 'hash-custom-admin',
+      keyPrefix: 'owa_k1_rogue',
+      role: 'admin',
+      isActive: true,
+      expiresAt: null,
+      createdAt: new Date('2026-12-16T00:00:00.000Z'),
+    });
+    pg.apiKeys.set('extra-op-1', {
+      id: 'extra-op-1',
+      name: 'Extra Operator',
+      keyHash: 'hash-extra-op',
+      keyPrefix: 'owa_k1_extop',
+      role: 'operator',
+      isActive: true,
+      expiresAt: null,
+      createdAt: new Date('2026-12-16T00:00:00.000Z'),
+    });
+
+    const warns: string[] = [];
+    const counts = await migrateMainSqliteToPostgres({
+      sqlitePath,
+      dataDir,
+      target: pg.target,
+      log: () => undefined,
+      warn: m => warns.push(m),
+    });
+
+    expect(counts.targetOnlyApiKeyIds).toEqual(['custom-admin-1']);
+    expect(counts.targetOnlyOtherApiKeyIds).toEqual(['extra-op-1']);
+    expect(warns.some(w => w.includes('custom-admin-1') && w.includes('Rogue Admin'))).toBe(true);
+    expect(warns.some(w => w.includes('extra-op-1') && w.includes('role=operator'))).toBe(true);
+    expect(resolveCliExitCode(counts)).toBe(2);
+  });
+
+  it('compares plugin_kv conflicts across all passes without intra-run false drift and detects target-only rows', async () => {
+    const db = openSqliteWrite(sqlitePath);
+    try {
+      db.exec(`
+        CREATE TABLE "plugin_kv" (
+          "pluginId" varchar(120) NOT NULL,
+          "storageKey" varchar(255) NOT NULL,
+          "valueJson" text,
+          "byteSize" integer,
+          "updatedAt" datetime,
+          PRIMARY KEY ("pluginId", "storageKey")
+        );
+        INSERT INTO "plugin_kv" ("pluginId", "storageKey", "valueJson", "byteSize", "updatedAt") VALUES
+          ('p1', 'same-semantic', '{"a":1,"b":2}', 13, '2026-01-01 00:00:00'),
+          ('p1', 'drift-sql', '{"cursor":10}', 13, '2026-01-01 00:00:00');
+      `);
+    } finally {
+      db.close();
+    }
+
+    const pluginsDir = path.join(dataDir, 'plugins');
+    const p1Dir = path.join(pluginsDir, 'p1');
+    const p2Dir = path.join(pluginsDir, 'p2');
+    fs.mkdirSync(p1Dir, { recursive: true });
+    fs.mkdirSync(p2Dir, { recursive: true });
+    fs.writeFileSync(path.join(pluginsDir, 'registry.json'), '[]');
+    // Same key as SQLite p1/same-semantic with different local value -> intra-run duplicate, no false target drift.
+    fs.writeFileSync(path.join(p1Dir, encodeKeyFileName('same-semantic')), JSON.stringify({ a: 99, b: 99 }));
+    fs.writeFileSync(path.join(p2Dir, encodeKeyFileName('drift-encoded')), JSON.stringify({ token: 'src' }));
+    fs.writeFileSync(path.join(p2Dir, 'drift-legacy.json'), JSON.stringify({ v: 'src' }));
+
+    const pg = createFakePostgresTarget();
+    pg.pluginKv.set('p1\u0000same-semantic', {
+      pluginId: 'p1',
+      storageKey: 'same-semantic',
+      valueJson: '{ "b": 2, "a": 1 }',
+      byteSize: 18,
+      updatedAt: new Date(),
+    });
+    pg.pluginKv.set('p1\u0000drift-sql', {
+      pluginId: 'p1',
+      storageKey: 'drift-sql',
+      valueJson: '{"cursor":999}',
+      byteSize: 14,
+      updatedAt: new Date(),
+    });
+    pg.pluginKv.set('p2\u0000drift-encoded', {
+      pluginId: 'p2',
+      storageKey: 'drift-encoded',
+      valueJson: '{"token":"pg"}',
+      byteSize: 14,
+      updatedAt: new Date(),
+    });
+    pg.pluginKv.set('p2\u0000drift-legacy', {
+      pluginId: 'p2',
+      storageKey: 'drift-legacy',
+      valueJson: '{"v":"pg"}',
+      byteSize: 10,
+      updatedAt: new Date(),
+    });
+    pg.pluginKv.set('p3\u0000pg-only-key', {
+      pluginId: 'p3',
+      storageKey: 'pg-only-key',
+      valueJson: '{"only":"pg"}',
+      byteSize: 13,
+      updatedAt: new Date(),
+    });
+
+    const warns: string[] = [];
+    const counts = await migrateMainSqliteToPostgres({
+      sqlitePath,
+      dataDir,
+      target: pg.target,
+      log: () => undefined,
+      warn: m => warns.push(m),
+    });
+
+    expect(counts.pluginKvMismatches).toEqual(['p1:drift-sql', 'p2:drift-encoded', 'p2:drift-legacy']);
+    expect(counts.targetOnlyPluginKvKeys).toEqual(['p3:pg-only-key']);
+    expect(warns.some(w => w.includes('same-semantic'))).toBe(false);
+    expect(warns.some(w => w.includes('p3, pg-only-key'))).toBe(true);
+    expect(resolveCliExitCode(counts)).toBe(2);
+  });
+
+  describe('runCli exit codes', () => {
+    const emptyCounts = () => ({
+      apiKeys: { read: 0, inserted: 0, skipped: 0 },
+      auditLogs: { read: 0, inserted: 0, skipped: 0 },
+      pluginRegistry: { read: 0, inserted: 0, skipped: 0 },
+      pluginKv: { read: 0, inserted: 0, skipped: 0 },
+      pluginRegistryKept: [],
+      pluginRegistryReplaced: [],
+      targetOnlyApiKeyIds: [],
+      targetOnlyOtherApiKeyIds: [],
+      apiKeyMismatches: [],
+      apiKeyInvalidExpiresAtIds: [],
+      pluginKvMismatches: [],
+      targetOnlyPluginKvKeys: [],
+    });
+
+    const makeFakeDataSource = () => {
+      const runner = {
+        connect: jest.fn().mockResolvedValue(undefined),
+        release: jest.fn().mockResolvedValue(undefined),
+        query: jest.fn().mockResolvedValue([]),
+      };
+      const ds = {
+        createQueryRunner: jest.fn(() => runner),
+        destroy: jest.fn().mockResolvedValue(undefined),
+      };
+      return { ds, runner };
+    };
+
+    it('returns 0 on --help and on clean migration', async () => {
+      const logs: string[] = [];
+      const helpCode = await runCli({
+        argv: ['--help'],
+        loadEnv: () => undefined,
+        log: m => logs.push(m),
+        error: () => undefined,
+      });
+      expect(helpCode).toBe(0);
+      expect(logs[0]).toContain('Usage:');
+
+      const { ds, runner } = makeFakeDataSource();
+      const db = openSqliteWrite(sqlitePath);
+      db.close();
+      fs.mkdirSync(path.join(dataDir, 'plugins'), { recursive: true });
+      fs.writeFileSync(path.join(dataDir, 'plugins', 'registry.json'), '[]');
+      const pg = createFakePostgresTarget();
+      runner.query.mockImplementation((sql: string, params?: unknown[]) => pg.target.query(sql, params));
+
+      const cleanCode = await runCli({
+        argv: ['--sqlite', sqlitePath, '--data-dir', dataDir],
+        env: { MAIN_DATABASE_TYPE: 'postgres' },
+        loadEnv: () => undefined,
+        createDataSource: jest.fn().mockResolvedValue(ds),
+        log: () => undefined,
+        warn: () => undefined,
+        error: () => undefined,
+      });
+      expect(cleanCode).toBe(0);
+      expect(runner.release).toHaveBeenCalledTimes(1);
+      expect(ds.destroy).toHaveBeenCalledTimes(1);
+    });
+
+    it('returns 1 on invalid CLI args, non-postgres MAIN_DATABASE_TYPE, or missing sqlite file', async () => {
+      const errors: string[] = [];
+      expect(
+        await runCli({
+          argv: ['--unknown-flag'],
+          loadEnv: () => undefined,
+          error: m => errors.push(m),
+        }),
+      ).toBe(1);
+      expect(
+        await runCli({
+          argv: [],
+          env: { MAIN_DATABASE_TYPE: 'sqlite' },
+          loadEnv: () => undefined,
+          error: m => errors.push(m),
+        }),
+      ).toBe(1);
+
+      const { ds } = makeFakeDataSource();
+      expect(
+        await runCli({
+          argv: ['--sqlite', path.join(tmpDir, 'missing.sqlite'), '--data-dir', dataDir],
+          env: { MAIN_DATABASE_TYPE: 'postgres' },
+          loadEnv: () => undefined,
+          createDataSource: jest.fn().mockResolvedValue(ds),
+          log: () => undefined,
+          warn: () => undefined,
+          error: m => errors.push(m),
+        }),
+      ).toBe(1);
+      expect(ds.destroy).toHaveBeenCalledTimes(1);
+      expect(errors).toHaveLength(3);
+    });
+
+    it.each([
+      ['pluginRegistryKept', { pluginRegistryKept: ['baileys'] }],
+      ['targetOnlyApiKeyIds', { targetOnlyApiKeyIds: ['admin-1'] }],
+      ['targetOnlyOtherApiKeyIds', { targetOnlyOtherApiKeyIds: ['op-1'] }],
+      ['apiKeyMismatches', { apiKeyMismatches: ['key-1'] }],
+      ['apiKeyInvalidExpiresAtIds', { apiKeyInvalidExpiresAtIds: ['key-bad-exp'] }],
+      ['pluginKvMismatches', { pluginKvMismatches: ['p1:k1'] }],
+      ['targetOnlyPluginKvKeys', { targetOnlyPluginKvKeys: ['p2:k2'] }],
+    ] as const)('returns 2 when %s reports drift', async (_label, patch) => {
+      const { ds } = makeFakeDataSource();
+      const code = await runCli({
+        argv: ['--sqlite', sqlitePath, '--data-dir', dataDir],
+        env: { MAIN_DATABASE_TYPE: 'postgres' },
+        loadEnv: () => undefined,
+        createDataSource: jest.fn().mockResolvedValue(ds),
+        migrate: jest.fn().mockResolvedValue({ ...emptyCounts(), ...patch }),
+        log: () => undefined,
+        error: () => undefined,
+      });
+      expect(code).toBe(2);
+    });
   });
 });
 

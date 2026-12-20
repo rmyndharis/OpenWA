@@ -4,7 +4,7 @@ import type { Dispatcher } from 'undici';
 import type { ConcurrencyLimiter } from '../../common/utils/concurrency-limiter';
 import { type createLogger } from '../../common/services/logger.service';
 import { Contact, EngineEventCallbacks, MessageType, PresenceState } from '../interfaces/whatsapp-engine.interface';
-import { keyParticipant } from './baileys-message-mapper';
+import { keyParticipant, normalizeBaileysContent } from './baileys-message-mapper';
 import { parseBaileysNumber, toUnixSeconds, type BaileysTimestamp } from './baileys-history';
 import { senderForms, withoutDevice } from './baileys-secret-payload';
 import { parseWaId, userPart } from '../identity/wa-id';
@@ -435,7 +435,7 @@ export function keptBehindFor(
 
 /** The message a kept message waits behind once handed back: the one it changes, else its own. */
 export function keptTargetId(b: typeof BaileysLib | undefined, msg: WAMessage): string | undefined {
-  const content = (b ? b.normalizeMessageContent(msg.message ?? undefined) : msg.message) ?? msg.message ?? undefined;
+  const content = normalizeBaileysContent(msg.message, b?.normalizeMessageContent);
   return (
     content?.protocolMessage?.key?.id ??
     content?.reactionMessage?.key?.id ??

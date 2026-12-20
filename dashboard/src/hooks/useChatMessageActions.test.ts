@@ -92,7 +92,7 @@ test('handleClickButton attaches Idempotency-Key, retains it across retriable er
   });
   assert.equal(sentKeys.length, 1);
   assert.ok(sentKeys[0], 'expected Idempotency-Key header on clickButton');
-  assert.ok(document.querySelector('.toast-error[role="alert"]'), 'expected error toast on HTTP 500');
+  assert.ok(document.querySelector('.toast-warning[role="alert"]'), 'expected warning toast on HTTP 500');
 
   // Retry reuses the same key, clears it on success, and marks the prompt settled.
   nextStatus = 200;
@@ -109,14 +109,24 @@ test('handleClickButton attaches Idempotency-Key, retains it across retriable er
   });
   assert.equal(sentKeys.length, 2, 'settled prompt must block subsequent clicks');
 
-  // Clicking a distinct prompt mints a fresh Idempotency-Key.
+  // A definite 400 refusal on a distinct prompt surfaces an error toast.
+  const msgDefinite: ChatMessageView = { ...MSG, id: 'db-err', waMessageId: 'wamid.btn-err' };
+  nextStatus = 400;
+  await rtl.act(async () => {
+    await assert.rejects(result.current.handleClickButton(msgDefinite, { id: 'yes', text: 'Yes' }));
+  });
+  assert.equal(sentKeys.length, 3);
+  assert.ok(document.querySelector('.toast-error[role="alert"]'), 'expected error toast on HTTP 400');
+
+  // Clicking a distinct prompt mints a fresh Idempotency-Key and succeeds.
   const msg2: ChatMessageView = { ...MSG, id: 'db-2', waMessageId: 'wamid.btn-2' };
+  nextStatus = 200;
   await rtl.act(async () => {
     await result.current.handleClickButton(msg2, { id: 'yes', text: 'Yes' });
   });
-  assert.equal(sentKeys.length, 3);
-  assert.ok(sentKeys[2]);
-  assert.notEqual(sentKeys[2], sentKeys[0], 'distinct prompt click must mint a fresh Idempotency-Key');
+  assert.equal(sentKeys.length, 4);
+  assert.ok(sentKeys[3]);
+  assert.notEqual(sentKeys[3], sentKeys[0], 'distinct prompt click must mint a fresh Idempotency-Key');
 });
 
 test('handleClickButton warns on uncertain outcomes and drops non-retriable Idempotency-Key errors', async () => {

@@ -29,6 +29,7 @@ import {
   isNoiseOnly,
   mapBaileysMessageType,
   mapBaileysStatus,
+  normalizeBaileysContent,
   setBaileysText,
   storedKeyInChatPersisted,
   withoutFastRatchetDistribution,
@@ -2158,5 +2159,43 @@ describe('the associations a Baileys message names', () => {
   it('carries both onto the neutral message', () => {
     expect(neutral({ album: { id: 'PARENT' } }).album).toEqual({ id: 'PARENT' });
     expect(neutral({ hdCopyOf: 'STANDARD' }).hdCopyOf).toBe('STANDARD');
+  });
+});
+
+describe('normalizeBaileysContent', () => {
+  const fakeBaileysNormalize = (msg: proto.IMessage | null | undefined): proto.IMessage | undefined => {
+    let cur = msg ?? undefined;
+    for (let i = 0; i < 5 && cur?.ephemeralMessage?.message; i++) {
+      cur = cur.ephemeralMessage.message;
+    }
+    return cur;
+  };
+
+  it('unwraps audioStickerMessage directly and when nested with ephemeralMessage', () => {
+    const inner = { stickerMessage: { mimetype: 'image/webp' } } as proto.IMessage;
+    expect(normalizeBaileysContent({ audioStickerMessage: { message: inner } }, fakeBaileysNormalize)).toEqual(inner);
+    expect(
+      normalizeBaileysContent(
+        { ephemeralMessage: { message: { audioStickerMessage: { message: inner } } } },
+        fakeBaileysNormalize,
+      ),
+    ).toEqual(inner);
+    expect(
+      normalizeBaileysContent(
+        { audioStickerMessage: { message: { ephemeralMessage: { message: inner } } } },
+        fakeBaileysNormalize,
+      ),
+    ).toEqual(inner);
+  });
+
+  it('returns undefined for nullish input and leaves empty wrappers or self-cycles bounded', () => {
+    expect(normalizeBaileysContent(undefined, fakeBaileysNormalize)).toBeUndefined();
+    expect(normalizeBaileysContent(null, fakeBaileysNormalize)).toBeUndefined();
+    const empty = { audioStickerMessage: {} } as proto.IMessage;
+    expect(normalizeBaileysContent(empty, fakeBaileysNormalize)).toEqual(empty);
+
+    const looped: proto.IMessage = {};
+    looped.audioStickerMessage = { message: looped };
+    expect(normalizeBaileysContent(looped, fakeBaileysNormalize)).toBe(looped);
   });
 });

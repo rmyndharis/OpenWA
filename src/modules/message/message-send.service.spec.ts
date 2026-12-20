@@ -908,6 +908,20 @@ describe('MessageSendService', () => {
       );
     });
 
+    it('omits an empty header without adding a leading blank-line separator', async () => {
+      (templateService.resolve as jest.Mock).mockResolvedValue(
+        mockTemplate({ header: '', body: 'Hello {{customer}}', footer: null }),
+      );
+
+      await service.sendTemplate('sess-1', {
+        chatId: 'test@c.us',
+        templateId: 'tpl-1',
+        vars: { customer: 'Bob' },
+      });
+
+      expect(mockEngine.sendTextMessage).toHaveBeenCalledWith('test@c.us', 'Hello Bob');
+    });
+
     it('should leave unmatched placeholders literal', async () => {
       (templateService.resolve as jest.Mock).mockResolvedValue(mockTemplate({ body: 'Hi {{customer}} {{unknown}}' }));
 

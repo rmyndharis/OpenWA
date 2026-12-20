@@ -354,6 +354,9 @@ export async function downloadMediaInPage(args: {
         : 1;
     const stepWindow = window as unknown as { __openwaInboundResolveSteps?: number };
     const runResolveStep = async (opts: object): Promise<boolean> => {
+      if (controller.signal.aborted) {
+        return false;
+      }
       const active =
         typeof stepWindow.__openwaInboundResolveSteps === 'number' &&
         Number.isFinite(stepWindow.__openwaInboundResolveSteps) &&
@@ -383,11 +386,25 @@ export async function downloadMediaInPage(args: {
         done();
         return true;
       }
-      step.then(done, done);
+      if (controller.signal.aborted) {
+        done();
+        return true;
+      }
+      let onAbort: (() => void) | undefined;
+      const aborted = new Promise<void>(resolve => {
+        onAbort = () => {
+          done();
+          resolve();
+        };
+        controller.signal.addEventListener('abort', onAbort, { once: true });
+      });
+      void step.then(done, done);
       try {
-        await step;
+        await Promise.race([step, aborted]);
       } catch {
         // Swallow page-step rejections so the bounded direct fetch decides.
+      } finally {
+        if (onAbort) controller.signal.removeEventListener('abort', onAbort);
       }
       return true;
     };

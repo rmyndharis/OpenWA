@@ -537,6 +537,105 @@ describe('WebhookRedriveService', () => {
     expect(res).toMatchObject({ failed: 1, skipped: 1, remaining: 1 });
   });
 
+  it('pages past held rows when earlier rows fast-fail without skipping valid rows or looping', async () => {
+    const baseTime = Date.now() - 120_000;
+    const heldKeys = new Set<string>();
+    const heldIds: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const key = `msg_${primary.sessionId}_fast-held-${i}_${primary.id}`;
+      heldKeys.add(key);
+      const row = await addFailure({
+        idempotencyKey: key,
+        attempts: 1,
+        createdAt: new Date(baseTime + i * 1000),
+        payload: { id: `fast-held-${i}`, body: 'held' },
+      });
+      heldIds.push(row.id);
+    }
+    const refused = await addFailure({
+      attempts: 1,
+      createdAt: new Date(baseTime + 3_000),
+      payload: { id: 'fast-refused', refuse: true },
+    });
+    const failed = await addFailure({
+      attempts: 1,
+      createdAt: new Date(baseTime + 4_000),
+      payload: { id: 'fast-failed', fail: true },
+    });
+    const validRows = [
+      await addFailure({
+        attempts: 1,
+        createdAt: new Date(baseTime + 5_000),
+        payload: { id: 'valid-1', body: 'ok-1' },
+      }),
+      await addFailure({
+        attempts: 1,
+        createdAt: new Date(baseTime + 6_000),
+        payload: { id: 'valid-2', body: 'ok-2' },
+      }),
+    ];
+    delivery.isMessageHeld.mockImplementation(key => heldKeys.has(key));
+
+    let pageSelects = 0;
+    const origCreateQb = failures.createQueryBuilder.bind(failures);
+    const qbSpy = jest.spyOn(failures, 'createQueryBuilder').mockImplementation((...args) => {
+      const qb = origCreateQb(...args);
+      const origClone = qb.clone.bind(qb);
+      jest.spyOn(qb, 'clone').mockImplementation(() => {
+        const cloned = origClone();
+        const origGetMany = cloned.getMany.bind(cloned);
+        jest.spyOn(cloned, 'getMany').mockImplementation(async () => {
+          pageSelects++;
+          if (pageSelects > 6) {
+            void service.onModuleDestroy();
+            throw new Error(`Redrive paged ${pageSelects} times without terminating`);
+          }
+          return origGetMany();
+        });
+        return cloned;
+      });
+      return qb;
+    });
+
+    try {
+      // First batch (limit: 2): skips all 3 held rows and processes the 2 fast-failing rows across bounded pages.
+      const first = await service.redrive({ limit: 2 });
+      expect(first).toEqual({
+        redriven: 0,
+        delivered: 0,
+        enqueued: 0,
+        failed: 2,
+        skipped: 3,
+        remaining: 4,
+      });
+      expect((await failures.findOneByOrFail({ id: refused.id })).attempts).toBe(2);
+      expect((await failures.findOneByOrFail({ id: failed.id })).attempts).toBe(2);
+
+      // Second batch (limit: 2): skips the 3 held rows again and delivers both valid rows behind them.
+      const second = await service.redrive({ limit: 2 });
+      expect(second).toEqual({
+        redriven: 2,
+        delivered: 2,
+        enqueued: 0,
+        failed: 0,
+        skipped: 3,
+        remaining: 2,
+      });
+      expect(delivery.redeliver.mock.calls.map(call => call[3])).toEqual([
+        refused.idempotencyKey,
+        failed.idempotencyKey,
+        validRows[0].idempotencyKey,
+        validRows[1].idempotencyKey,
+      ]);
+      for (const id of heldIds) {
+        expect((await failures.findOneByOrFail({ id })).attempts).toBe(1);
+      }
+      expect(pageSelects).toBe(6);
+    } finally {
+      qbSpy.mockRestore();
+    }
+  }, 2000);
+
   it('selects eligible subscriptions before the batch limit, past more than 100 old unavailable rows', async () => {
     const disabled = await webhooks.save(webhooks.create({ ...primary, id: randomUUID(), active: false }));
     const unsubscribed = await webhooks.save(

@@ -452,6 +452,16 @@ export class MessageProjector implements OnModuleDestroy {
     }
   }
 
+  /** Wait up to `timeoutMs` for accepted inbound commits of `sessionId` to finish before engine retirement. */
+  drainInboundCommits(sessionId: string, timeoutMs: number): Promise<boolean> {
+    return this.turns.drainSessionCommits(sessionId, timeoutMs);
+  }
+
+  /** Wait up to `timeoutMs` for accepted inbound commits across all sessions to finish before shutdown eviction. */
+  drainAllInboundCommits(timeoutMs: number): Promise<boolean> {
+    return this.turns.drainAllCommits(timeoutMs);
+  }
+
   /**
    * The inbound message a `message:received` chain is carrying, as the chain last rewrote it, from the
    * moment the chain starts until the message's row is written; undefined otherwise.

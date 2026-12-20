@@ -185,13 +185,12 @@ describe('assertNoRedirect (redirect bypass)', () => {
     );
   });
 
-  it('throws on a 3xx status (node-fetch manual)', () => {
-    expect(() => assertNoRedirect({ status: 302 }, 'http://evil.example')).toThrow(SsrfBlockedError);
-    expect(() => assertNoRedirect({ status: 301 }, 'http://evil.example')).toThrow(SsrfBlockedError);
+  it.each([300, 301, 302, 399])('throws SsrfBlockedError on redirect status %i (node-fetch manual)', status => {
+    expect(() => assertNoRedirect({ status }, 'http://evil.example')).toThrow(SsrfBlockedError);
   });
 
-  it('passes a normal 2xx response', () => {
-    expect(() => assertNoRedirect({ status: 200, type: 'basic' }, 'http://ok.example')).not.toThrow();
+  it.each([200, 299, 400])('passes non-redirect status %i', status => {
+    expect(() => assertNoRedirect({ status, type: 'basic' }, 'http://ok.example')).not.toThrow();
   });
 });
 

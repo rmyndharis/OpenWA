@@ -552,6 +552,20 @@ describe('AutomationRulesService', () => {
       expect(sends).toHaveLength(2);
     });
 
+    it('evaluates messages at the exact 300s age boundary and skips messages older than 300s', async () => {
+      await service.create('sessA', { name: 'all', replyText: 'ack', cooldownSeconds: 0 });
+      const nowSec = 1_700_000_000;
+      const now = jest.spyOn(Date, 'now').mockReturnValue(nowSec * 1000);
+      try {
+        await service.evaluateInbound('sessA', inbound({ id: 'wamid.at-300', timestamp: nowSec - 300 }));
+        await service.evaluateInbound('sessA', inbound({ id: 'wamid.at-301', timestamp: nowSec - 301 }));
+      } finally {
+        now.mockRestore();
+      }
+
+      expect(sends).toHaveLength(1);
+    });
+
     it('ignores messages without a chatId', async () => {
       await service.create('sessA', { name: 'all', replyText: 'ack' });
 

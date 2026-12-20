@@ -984,7 +984,8 @@ describe('Credential-aware HA session placement', () => {
       const secret = 'x'.repeat(32);
       const app = express();
       let receiver!: SessionProxyInterceptor;
-      app.use((req, res, next) => {
+      let receiverCalls = 0;
+      const dispatchReceiver = (req: express.Request, res: express.Response, next: express.NextFunction) => {
         const context = {
           getType: () => 'http',
           getHandler: () => undefined,
@@ -996,6 +997,7 @@ describe('Credential-aware HA session placement', () => {
             res.status(200).json({ status: 'ok' });
             return of({ status: 'ok' });
           }
+          receiverCalls++;
           if (req.method === 'DELETE') {
             res.status(204).end();
             return of(undefined);
@@ -1012,18 +1014,23 @@ describe('Credential-aware HA session placement', () => {
             res.status(status).json({ statusCode: status, message: (err as Error).message });
           },
         );
-      });
+      };
+      app.get('/api/health/live', dispatchReceiver);
+      app.post('/api/sessions/:id/start', dispatchReceiver);
+      app.delete('/api/sessions/:id', dispatchReceiver);
       const server = http.createServer(app);
       await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
       const serverUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
       try {
         const row = { id: SID, pairedNodeId: 'pod-a', pairedNodeUrl: serverUrl };
-        receiver = makeInterceptor(row, {
+        let receiverHasCreds = true;
+        const receiverSetup = makeInterceptor(row, {
           nodeId: 'pod-a2',
           nodeUrl: serverUrl,
           proxySecret: secret,
-          hasAuthCredentials: () => true,
-        }).interceptor;
+          hasAuthCredentials: () => receiverHasCreds,
+        });
+        receiver = receiverSetup.interceptor;
         const sender = makeInterceptor(row, {
           nodeId: 'pod-a2',
           nodeUrl: serverUrl,
@@ -1038,6 +1045,18 @@ describe('Credential-aware HA session placement', () => {
         const delRes = await run(sender, { method: 'DELETE', originalUrl: `/api/sessions/${SID}` });
         expect(delRes.handle).not.toHaveBeenCalled();
         expect(delRes.res.status).toHaveBeenCalledWith(204);
+
+        // Confirm the receiver's paired-node branch actually ran using req.params.id (not skipped via empty params).
+        expect(receiverCalls).toBe(2);
+        expect(receiverSetup.ownership.findPairedNode).toHaveBeenCalledWith(SID);
+        expect(receiverSetup.engineFactory.hasAuthCredentials).toHaveBeenCalledWith(SID);
+
+        // When the receiver no longer holds credentials, the same parameterized route hits the 421 guard instead of running locally.
+        receiverHasCreds = false;
+        const misdirectedRes = await run(sender, { method: 'POST', originalUrl: `/api/sessions/${SID}/start` });
+        expect(misdirectedRes.value).toBe('local');
+        expect(misdirectedRes.handle).toHaveBeenCalledTimes(1);
+        expect(receiverCalls).toBe(2);
       } finally {
         server.closeAllConnections();
         await new Promise<void>(resolve => server.close(() => resolve()));
@@ -1385,7 +1404,7 @@ describe('Credential-aware HA session placement', () => {
       expect((await nodeA.sessions.findOneByOrFail({ id: SID })).pairedNodeUrl).toBe('http://pod-a:2785/');
       expect((await nodeA.sessions.findOneByOrFail({ id: OTHER_ID })).pairedNodeUrl).toBe('http://pod-c:2785/');
       expect(warn).toHaveBeenCalledWith(
-        expect.stringContaining('without checking which server answers there'),
+        expect.stringContaining('without verifying the target server'),
         expect.objectContaining({ action: 'session_proxy_secret_missing', nodeId: 'pod-a' }),
       );
 

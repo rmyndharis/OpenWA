@@ -114,6 +114,7 @@ const WRAPPERS = [
   'groupStatusMessage',
   'groupStatusMessageV2',
   'pollCreationMessageV4',
+  'audioStickerMessage',
 ] as const;
 
 /** The secret a message carries, at the top level or inside the wrappers a disappearing chat adds. */

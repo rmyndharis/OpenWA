@@ -159,6 +159,9 @@ describe('env-path helpers', () => {
       expect(paddedEnvNote('PLUGIN_STATE_DIR', '/x ', '/x', true)).toBe(
         'PLUGIN_STATE_DIR="/x " has surrounding blanks; using "/x". "/x " exists and is not used; backup.sh still archives it',
       );
+      expect(paddedEnvNote('RECOVERY_JOURNAL_PATH', '/j ', '/j', 'restore')).toBe(
+        'RECOVERY_JOURNAL_PATH="/j " has surrounding blanks; using "/j". "/j " exists on disk and is not used (restore.sh checks the path as written)',
+      );
     });
 
     it('detects non-empty files and non-empty directories in pathHasContent', () => {
@@ -194,12 +197,16 @@ describe('env-path helpers', () => {
       const sessionsPadded = `${sessionsTrimmed} `;
       fs.mkdirSync(path.join(sessionsPadded, 'session-1'), { recursive: true });
 
+      const journalPadded = path.join(tmp, 'recovery-journal.jsonl ');
+      fs.writeFileSync(journalPadded, '{"op":"x"}\n');
+
       const warnings = collectPaddedEnvWarnings(
         {
           SESSION_DATA_PATH: sessionsPadded,
           BAILEYS_AUTH_DIR: '   ',
           PLUGIN_STATE_DIR: statePadded,
           PLUGINS_DIR: '   ',
+          RECOVERY_JOURNAL_PATH: journalPadded,
           S3_KEY_PREFIX: ' staging/ ',
           STORAGE_LOCAL_PATH: ' ./data/media ',
           REDIS_HOST: 'redis',
@@ -207,13 +214,16 @@ describe('env-path helpers', () => {
         key => (key === 'SESSION_DATA_PATH' ? './.env' : 'the environment'),
       );
 
-      expect(warnings).toHaveLength(4);
+      expect(warnings).toHaveLength(5);
       expect(warnings[0]).toContain(`SESSION_DATA_PATH=${JSON.stringify(sessionsPadded)}`);
       expect(warnings[0]).toContain('in ./.env');
       expect(warnings[1]).toContain(`PLUGIN_STATE_DIR=${JSON.stringify(statePadded)}`);
       expect(warnings[1]).toContain('exists and is not used; backup.sh still archives it');
-      expect(warnings[2]).toBe('S3_KEY_PREFIX=" staging/ " has surrounding blanks; using "staging/"');
-      expect(warnings[3]).toBe('STORAGE_LOCAL_PATH=" ./data/media " has surrounding blanks; using "./data/media"');
+      expect(warnings[2]).toContain(`RECOVERY_JOURNAL_PATH=${JSON.stringify(journalPadded)}`);
+      expect(warnings[2]).toContain('exists on disk and is not used (restore.sh checks the path as written)');
+      expect(warnings[2]).not.toContain('backup.sh');
+      expect(warnings[3]).toBe('S3_KEY_PREFIX=" staging/ " has surrounding blanks; using "staging/"');
+      expect(warnings[4]).toBe('STORAGE_LOCAL_PATH=" ./data/media " has surrounding blanks; using "./data/media"');
     });
   });
 });

@@ -76,6 +76,12 @@ persistence:
   # this volume loses the linked WhatsApp sessions and the API keys.
   # Empty storageClass means the cluster's default StorageClass; the PVC pends if
   # the cluster has none.
+  # 10Gi is sized for session auth, SQLite metadata, and light traffic. Because
+  # MESSAGE_RETENTION_DAYS defaults to 0 and MESSAGE_INLINE_MEDIA defaults to inline,
+  # downloaded media is stored inline in the database without automatic pruning and
+  # can exhaust 10Gi on media-heavy accounts. Raise persistence.size or configure
+  # MESSAGE_RETENTION_DAYS, MESSAGE_INLINE_MEDIA=archive (with CHAT_MEDIA_ARCHIVE_ENABLED=true
+  # and CHAT_MEDIA_ARCHIVE_TTL_DAYS), STORAGE_TYPE=s3, or MEDIA_DOWNLOAD_ENABLED=false.
   size: 10Gi
   storageClass: ""
   accessModes:

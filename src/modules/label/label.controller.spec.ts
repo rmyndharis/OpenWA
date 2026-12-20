@@ -1,8 +1,17 @@
-import { ExecutionContext, NotImplementedException } from '@nestjs/common';
+import {
+  ExecutionContext,
+  INestApplication,
+  NotFoundException,
+  NotImplementedException,
+  ValidationPipe,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Reflector } from '@nestjs/core';
+import { Test } from '@nestjs/testing';
+import request from 'supertest';
+import type { App } from 'supertest/types';
 import { LabelController } from './label.controller';
-import type { LabelService } from './label.service';
+import { LabelService } from './label.service';
 import { ChatScopeService } from '../auth/chat-scope.service';
 import { ApiKeyRole, type ApiKey } from '../auth/entities/api-key.entity';
 import { ApiKeyCapability } from '../auth/api-key-permissions';
@@ -106,5 +115,101 @@ describe('LabelController OpenAPI error responses', () => {
       Object.getOwnPropertyDescriptor(LabelController.prototype, method)!.value as object,
     ) as Record<string, unknown>;
     expect(Object.keys(responses)).toContain('400');
+  });
+});
+
+describe('LabelController over HTTP (write routes & @HttpCode)', () => {
+  let app: INestApplication<App>;
+  let labelService: {
+    getLabels: jest.Mock;
+    getLabelById: jest.Mock;
+    getChatsByLabel: jest.Mock;
+    upsertLabel: jest.Mock;
+    deleteLabel: jest.Mock;
+    getChatLabels: jest.Mock;
+    addLabelToChat: jest.Mock;
+    removeLabelFromChat: jest.Mock;
+  };
+
+  beforeAll(async () => {
+    labelService = {
+      getLabels: jest.fn().mockResolvedValue([]),
+      getLabelById: jest.fn().mockResolvedValue({ id: 'l1', name: 'VIP' }),
+      getChatsByLabel: jest.fn().mockResolvedValue([{ id: '123@c.us' }]),
+      upsertLabel: jest.fn().mockResolvedValue(undefined),
+      deleteLabel: jest.fn().mockResolvedValue(undefined),
+      getChatLabels: jest.fn().mockResolvedValue([]),
+      addLabelToChat: jest.fn().mockResolvedValue(undefined),
+      removeLabelFromChat: jest.fn().mockResolvedValue(undefined),
+    };
+    const mod = await Test.createTestingModule({
+      controllers: [LabelController],
+      providers: [{ provide: LabelService, useValue: labelService }, ChatScopeService],
+    }).compile();
+    app = mod.createNestApplication({ logger: false });
+    app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
+    await app.init();
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('PUT /sessions/:sessionId/labels/:labelId invokes upsertLabel and answers HTTP 200', async () => {
+    const res = await request(app.getHttpServer()).put('/sessions/s1/labels/lbl-1').send({ name: 'VIP', color: 3 });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ success: true });
+    expect(labelService.upsertLabel).toHaveBeenCalledWith('s1', 'lbl-1', { name: 'VIP', color: 3 });
+  });
+
+  it('DELETE /sessions/:sessionId/labels/:labelId invokes deleteLabel and answers HTTP 200', async () => {
+    const res = await request(app.getHttpServer()).delete('/sessions/s1/labels/lbl-1');
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ success: true });
+    expect(labelService.deleteLabel).toHaveBeenCalledWith('s1', 'lbl-1');
+  });
+
+  it('POST /sessions/:sessionId/labels/chat/:chatId honors @HttpCode(200) instead of 201 and invokes addLabelToChat', async () => {
+    const res = await request(app.getHttpServer())
+      .post('/sessions/s1/labels/chat/628111@c.us')
+      .send({ labelId: 'lbl-1' });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ success: true });
+    expect(labelService.addLabelToChat).toHaveBeenCalledWith('s1', '628111@c.us', 'lbl-1');
+  });
+
+  it('DELETE /sessions/:sessionId/labels/chat/:chatId/:labelId invokes removeLabelFromChat and answers HTTP 200', async () => {
+    const res = await request(app.getHttpServer()).delete('/sessions/s1/labels/chat/628111@c.us/lbl-1');
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ success: true });
+    expect(labelService.removeLabelFromChat).toHaveBeenCalledWith('s1', '628111@c.us', 'lbl-1');
+  });
+
+  it('rejects invalid write payloads with HTTP 400 and surfaces service errors with their HTTP status', async () => {
+    const badUpsert = await request(app.getHttpServer()).put('/sessions/s1/labels/lbl-1').send({ color: 99 });
+    expect(badUpsert.status).toBe(400);
+    expect(labelService.upsertLabel).not.toHaveBeenCalled();
+
+    const badAdd = await request(app.getHttpServer())
+      .post('/sessions/s1/labels/chat/628111@c.us')
+      .send({ labelId: '' });
+    expect(badAdd.status).toBe(400);
+    expect(labelService.addLabelToChat).not.toHaveBeenCalled();
+
+    labelService.deleteLabel.mockRejectedValueOnce(new NotImplementedException('unsupported'));
+    const unsupported = await request(app.getHttpServer()).delete('/sessions/s1/labels/lbl-1');
+    expect(unsupported.status).toBe(501);
+
+    labelService.removeLabelFromChat.mockRejectedValueOnce(new NotFoundException('chat missing'));
+    const missing = await request(app.getHttpServer()).delete('/sessions/s1/labels/chat/628111@c.us/lbl-1');
+    expect(missing.status).toBe(404);
   });
 });

@@ -866,6 +866,32 @@ describe('EngineFactory', () => {
       }
     });
 
+    it('whatsapp-web.js: derives distinct fingerprints for two distinct pairing tokens across credential dirs', () => {
+      const { tmpRoot, factory } = buildCredsFactory('whatsapp-web.js');
+      try {
+        const sessionDataPath = (factory as unknown as { sessionDataPath(): string }).sessionDataPath();
+        const sessA = '00000000-0000-4000-8000-0000000000a1';
+        const sessB = '00000000-0000-4000-8000-0000000000b2';
+        const dirA = wwjsAuthDir(sessionDataPath, sessA);
+        const dirB = wwjsAuthDir(sessionDataPath, sessB);
+        fs.mkdirSync(dirA, { recursive: true });
+        fs.mkdirSync(dirB, { recursive: true });
+        fs.writeFileSync(path.join(dirA, OPENWA_WWEBJS_PAIRED_MARKER), 'token-alpha\n');
+        fs.writeFileSync(path.join(dirB, OPENWA_WWEBJS_PAIRED_MARKER), 'token-beta\n');
+
+        const readFp = (id: string) =>
+          (factory as unknown as { credentialFingerprint(id: string): string | null }).credentialFingerprint(id);
+        const fpA = readFp(sessA);
+        const fpB = readFp(sessB);
+        expect(fpA).toMatch(/^[0-9a-f]{64}$/);
+        expect(fpB).toMatch(/^[0-9a-f]{64}$/);
+        expect(fpA).not.toBe(fpB);
+        expect(readFp(sessA)).toBe(fpA);
+      } finally {
+        fs.rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    });
+
     it('returns null for custom engines or unsafe session keys', () => {
       const { tmpRoot, factory } = buildCredsFactory('custom-cloud-engine');
       try {

@@ -99,11 +99,14 @@ export function paddedEnvNote(
   key: string,
   raw: string | undefined,
   used: string,
-  unusedPathHoldsData = false,
+  unusedPathHoldsData: boolean | 'backup' | 'restore' = false,
 ): string | null {
   const trimmed = raw?.trim();
   if (!trimmed || raw === trimmed) return null;
   const base = `${key}=${JSON.stringify(raw)} has surrounding blanks; using ${JSON.stringify(used)}`;
+  if (unusedPathHoldsData === 'restore') {
+    return `${base}. ${JSON.stringify(raw)} exists on disk and is not used (restore.sh checks the path as written)`;
+  }
   if (unusedPathHoldsData) {
     return `${base}. ${JSON.stringify(raw)} exists and is not used; backup.sh still archives it`;
   }
@@ -115,12 +118,9 @@ const SESSION_PATH_DEFAULTS: ReadonlyArray<readonly [EnvPathKey, string]> = [
   ['BAILEYS_AUTH_DIR', './data/baileys'],
 ];
 
-const UNMIGRATED_PATH_KEYS: readonly string[] = [
-  'PLUGINS_DIR',
-  'PLUGIN_STATE_DIR',
-  'RECOVERY_JOURNAL_PATH',
-  'BOOTSTRAP_KEY_FILE',
-];
+const UNMIGRATED_PATH_KEYS: readonly string[] = ['PLUGINS_DIR', 'PLUGIN_STATE_DIR', 'BOOTSTRAP_KEY_FILE'];
+
+const RESTORE_ONLY_UNMIGRATED_PATH_KEYS: readonly string[] = ['RECOVERY_JOURNAL_PATH'];
 
 const TRIMMED_SETTING_KEYS: readonly string[] = [
   'DATABASE_HOST',
@@ -159,6 +159,13 @@ export function collectPaddedEnvWarnings(env: NodeJS.ProcessEnv, resolveSource: 
     const trimmed = raw?.trim();
     if (!trimmed) continue;
     const note = paddedEnvNote(key, raw, trimmed, raw !== trimmed && pathHasContent(raw!));
+    if (note) notes.push(note);
+  }
+  for (const key of RESTORE_ONLY_UNMIGRATED_PATH_KEYS) {
+    const raw = env[key];
+    const trimmed = raw?.trim();
+    if (!trimmed) continue;
+    const note = paddedEnvNote(key, raw, trimmed, raw !== trimmed && pathHasContent(raw!) ? 'restore' : false);
     if (note) notes.push(note);
   }
   for (const key of TRIMMED_SETTING_KEYS) {

@@ -4,22 +4,30 @@ import express from 'express';
 import { of, lastValueFrom } from 'rxjs';
 import {
   BadRequestException,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  Post,
   ServiceUnavailableException,
   type CallHandler,
   type ExecutionContext,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Reflector } from '@nestjs/core';
+import { APP_INTERCEPTOR, Reflector } from '@nestjs/core';
+import { Test } from '@nestjs/testing';
+import { getRepositoryToken } from '@nestjs/typeorm';
 import { ThrottlerException, ThrottlerStorageService } from '@nestjs/throttler';
 import configuration from '../../config/configuration';
+import { Session } from './entities/session.entity';
+import { SessionOwnershipService, normalizeNodeUrl } from './session-ownership.service';
 import {
   NODE_PROOF_CACHE_TTL_MS,
   SessionProxyInterceptor,
   FORWARDED_HEADER,
   forwardTarget,
 } from './session-proxy.interceptor';
-import { normalizeNodeUrl } from './session-ownership.service';
-import type { Session } from './entities/session.entity';
+import { LoggerService } from '../../common/services/logger.service';
 import { runWithRequestId } from '../../common/services/request-context';
 import {
   FORWARDED_HOP_SIG_HEADER,
@@ -733,6 +741,8 @@ describe('SessionProxyInterceptor', () => {
       const errorBody = (res.json.mock.calls[0] as [{ statusCode: number; message: string }])[0];
       expect(errorBody.statusCode).toBe(503);
       expect(errorBody.message).toContain('peer-node');
+      expect(errorBody.message).toContain('NODE_URL');
+      expect(errorBody.message).not.toContain('\u2014');
       expect(handle).not.toHaveBeenCalled();
     });
 
@@ -1935,6 +1945,168 @@ describe('SessionProxyInterceptor URL defense-in-depth and paired-node 409 wordi
     } finally {
       peer.closeAllConnections();
       await new Promise<void>(resolve => peer.close(() => resolve()));
+    }
+  });
+});
+
+describe('SessionProxyInterceptor NestJS + Express 5 HTTP status relay', () => {
+  const SID = '3f8d1c2a-4b6e-4f0d-9a7c-2e5b8d1f6a3c';
+
+  const sendRawHttp = (
+    baseUrl: string,
+    method: string,
+    reqPath: string,
+    headers: Record<string, string> = {},
+  ): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }> =>
+    new Promise((resolve, reject) => {
+      const req = http.request(`${baseUrl}${reqPath}`, { method, headers }, res => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('end', () => {
+          resolve({
+            status: res.statusCode ?? 0,
+            headers: res.headers,
+            body: Buffer.concat(chunks).toString('utf8'),
+          });
+        });
+      });
+      req.on('error', reject);
+      req.end();
+    });
+
+  @Controller('api/sessions')
+  class TestSessionsController {
+    @Get(':sessionId')
+    getOne(): { ok: boolean } {
+      return { ok: true };
+    }
+
+    @Post(':sessionId/action')
+    @HttpCode(201)
+    doAction(): { ok: boolean } {
+      return { ok: true };
+    }
+
+    @Delete(':sessionId')
+    @HttpCode(204)
+    remove(): void {}
+  }
+
+  it('forwards 200, 201, 204, 304 (upstream 304 and Express req.fresh), 404, and 500 through Express 5 without ERR_HTTP_HEADERS_SENT', async () => {
+    const etag = '"session-v1"';
+    const ownerServer = http.createServer((req, res) => {
+      if (req.method === 'DELETE') {
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      if (req.method === 'POST') {
+        res.writeHead(201, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ created: true }));
+        return;
+      }
+      if (req.url?.includes('direct304=1')) {
+        res.writeHead(304);
+        res.end();
+        return;
+      }
+      if (req.url?.includes('notfound=1')) {
+        res.writeHead(404, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ statusCode: 404, message: 'Not Found' }));
+        return;
+      }
+      if (req.url?.includes('err500=1')) {
+        res.writeHead(500, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ statusCode: 500, message: 'Upstream failure' }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json', etag });
+      res.end(JSON.stringify({ id: SID, status: 'READY' }));
+    });
+    await new Promise<void>(resolve => ownerServer.listen(0, '127.0.0.1', resolve));
+    const ownerUrl = `http://127.0.0.1:${(ownerServer.address() as AddressInfo).port}`;
+
+    const uncaught: unknown[] = [];
+    const onUncaught = (err: unknown): void => {
+      uncaught.push(err);
+    };
+    process.on('uncaughtException', onUncaught);
+    const errorLogSpy = jest.spyOn(LoggerService.prototype, 'error').mockImplementation(() => undefined);
+
+    const moduleRef = await Test.createTestingModule({
+      controllers: [TestSessionsController],
+      providers: [
+        { provide: APP_INTERCEPTOR, useClass: SessionProxyInterceptor },
+        { provide: getRepositoryToken(Session, 'data'), useValue: { exists: jest.fn().mockResolvedValue(true) } },
+        {
+          provide: SessionOwnershipService,
+          useValue: {
+            nodeId: 'local-node',
+            nodeUrl: 'http://127.0.0.1:2785',
+            findLiveOwner: jest.fn().mockResolvedValue({
+              id: SID,
+              nodeId: 'peer-node',
+              nodeUrl: ownerUrl,
+              leaseExpiresAt: new Date(Date.now() + 60_000),
+            }),
+            findPairedNode: jest.fn().mockResolvedValue(null),
+          },
+        },
+        { provide: ConfigService, useValue: { get: jest.fn((_k: string, d?: unknown) => d) } },
+      ],
+    }).compile();
+
+    const app = moduleRef.createNestApplication();
+    await app.init();
+    await app.listen(0, '127.0.0.1');
+    const server = app.getHttpServer() as http.Server;
+    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+    try {
+      const r200 = await sendRawHttp(baseUrl, 'GET', `/api/sessions/${SID}`, { 'x-api-key': 'k' });
+      expect(r200.status).toBe(200);
+      expect(r200.headers['x-openwa-served-by']).toBe('peer-node');
+      const computedEtag = r200.headers.etag;
+      expect(typeof computedEtag).toBe('string');
+
+      const r304Fresh = await sendRawHttp(baseUrl, 'GET', `/api/sessions/${SID}`, {
+        'x-api-key': 'k',
+        'if-none-match': String(computedEtag),
+      });
+      expect(r304Fresh.status).toBe(304);
+      expect(r304Fresh.headers['x-openwa-served-by']).toBe('peer-node');
+      expect(r304Fresh.body).toBe('');
+
+      const r304Direct = await sendRawHttp(baseUrl, 'GET', `/api/sessions/${SID}?direct304=1`, { 'x-api-key': 'k' });
+      expect(r304Direct.status).toBe(304);
+      expect(r304Direct.headers['x-openwa-served-by']).toBe('peer-node');
+      expect(r304Direct.body).toBe('');
+
+      const r201 = await sendRawHttp(baseUrl, 'POST', `/api/sessions/${SID}/action`, { 'x-api-key': 'k' });
+      expect(r201.status).toBe(201);
+      expect(r201.headers['x-openwa-served-by']).toBe('peer-node');
+
+      const r204 = await sendRawHttp(baseUrl, 'DELETE', `/api/sessions/${SID}`, { 'x-api-key': 'k' });
+      expect(r204.status).toBe(204);
+      expect(r204.headers['x-openwa-served-by']).toBe('peer-node');
+      expect(r204.body).toBe('');
+
+      const r404 = await sendRawHttp(baseUrl, 'GET', `/api/sessions/${SID}?notfound=1`, { 'x-api-key': 'k' });
+      expect(r404.status).toBe(404);
+      expect(r404.headers['x-openwa-served-by']).toBe('peer-node');
+
+      const r500 = await sendRawHttp(baseUrl, 'GET', `/api/sessions/${SID}?err500=1`, { 'x-api-key': 'k' });
+      expect(r500.status).toBe(500);
+      expect(r500.headers['x-openwa-served-by']).toBe('peer-node');
+
+      expect(uncaught).toEqual([]);
+      expect(errorLogSpy).not.toHaveBeenCalled();
+    } finally {
+      process.off('uncaughtException', onUncaught);
+      errorLogSpy.mockRestore();
+      await app.close();
+      ownerServer.closeAllConnections();
+      await new Promise<void>(resolve => ownerServer.close(() => resolve()));
     }
   });
 });
