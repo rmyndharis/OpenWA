@@ -351,7 +351,7 @@ function ChatSidebar({
       const rowTop = index * rowHeight;
       const rowBottom = rowTop + rowHeight;
       const currentTop = el && el.clientHeight > 0 ? el.scrollTop : scrollWindow.scrollTop;
-      let nextTop = rowTop;
+      let nextTop = currentTop;
       if (rowTop < currentTop) nextTop = rowTop;
       else if (rowBottom > currentTop + viewport) nextTop = rowBottom - viewport;
       nextTop = Math.min(Math.max(0, nextTop), maxScrollTop);

@@ -41,11 +41,11 @@ if (!existsSync(chromium.executablePath()) || process.env.PW_INSTALL_BROWSER ===
 }
 
 const e2ePort = process.env.E2E_PORT || String(await pickFreePort());
-const child = spawn(
-  process.execPath,
-  [cliPath, 'test', '--config=playwright.config.ts', ...process.argv.slice(2)],
-  { cwd: dashboardDir, stdio: 'inherit', env: { ...process.env, E2E_PORT: e2ePort } },
-);
+const child = spawn(process.execPath, [cliPath, 'test', '--config=playwright.config.ts', ...process.argv.slice(2)], {
+  cwd: dashboardDir,
+  stdio: 'inherit',
+  env: { ...process.env, E2E_PORT: e2ePort },
+});
 
 const forwardSignal = signal => {
   if (!child.killed) {

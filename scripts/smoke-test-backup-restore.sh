@@ -4315,13 +4315,17 @@ fi
 if find "$BJ/snaps" -name 'openwa-restore-stage.*' | grep -q .; then
   fail "(bj) restore.sh leaked staging directory inside snapshot tree"
 fi
-# Explicit TMPDIR pointing inside OPENWA_DATA_DIR must be refused before modifying data.
+# Explicit TMPDIR pointing inside OPENWA_DATA_DIR must be refused before staging or extracting anything.
+: >"$BJ/mktemp.log"
 set +e
-OUT_BJ_BAD="$(cd "$BJ/in-data" && TMPDIR="$BJ/in-data/data/backups" OPENWA_DATA_DIR="$BJ/in-data/data" OPENWA_RESTORE_SNAPSHOT_DIR="$BJ/snaps/run-2" "$RESTORE" "$ARCHIVE_BJ" --force 2>&1)"
+OUT_BJ_BAD="$(cd "$BJ/in-data" && TMPDIR="$BJ/in-data/data/backups" PATH="$BJ/bin:$PATH" OPENWA_DATA_DIR="$BJ/in-data/data" OPENWA_RESTORE_SNAPSHOT_DIR="$BJ/snaps/run-2" "$RESTORE" "$ARCHIVE_BJ" --force 2>&1)"
 RC_BJ_BAD=$?
 set -e
 if [ "$RC_BJ_BAD" -eq 0 ] || ! grep -Fq "must not equal or lie inside OPENWA_DATA_DIR" <<<"$OUT_BJ_BAD"; then
   fail "(bj) restore.sh did not refuse TMPDIR inside OPENWA_DATA_DIR (rc=$RC_BJ_BAD): $OUT_BJ_BAD"
+fi
+if [ -s "$BJ/mktemp.log" ]; then
+  fail "(bj) restore.sh created a staging dir before refusing unsafe TMPDIR: $(cat "$BJ/mktemp.log")"
 fi
 pass "(bj) backup.sh and restore.sh stage safely outside /tmp and OPENWA_DATA_DIR and clean up"
 

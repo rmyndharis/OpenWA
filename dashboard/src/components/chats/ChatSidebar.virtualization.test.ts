@@ -345,6 +345,17 @@ test('revealChatRowRef mounts and focuses a virtualized row outside the current 
     const targetRow = rtl.screen.getByText('Chat 300').closest('[data-chat-id]') as HTMLElement;
     assert.equal(document.activeElement, targetRow);
     assert.ok(list.scrollTop > 0);
+
+    // Revealing a row already fully visible inside the current viewport must keep scrollTop unchanged.
+    const visibleTop = list.scrollTop;
+    const visibleIndex = Math.floor(visibleTop / 72) + 2;
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    let kept = false;
+    rtl.act(() => {
+      kept = Boolean(revealChatRowRef.current?.(chats[visibleIndex].id));
+    });
+    assert.equal(kept, true);
+    assert.equal(list.scrollTop, visibleTop);
   } finally {
     Element.prototype.scrollIntoView = origScrollIntoView;
     globalThis.ResizeObserver = origResizeObserver;

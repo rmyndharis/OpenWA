@@ -461,6 +461,17 @@ normalize_stage_root() {
 }
 RESTORE_STAGE_ROOT=""
 if [ -n "${TMPDIR:-}" ]; then
+  RESOLVED_TMPDIR="$(resolve_path "$TMPDIR")"
+  if [ "$RESOLVED_TMPDIR" = / ] || [ "$TMPDIR" -ef / ]; then
+    log "ERROR: refusing unsafe TMPDIR target: $TMPDIR"
+    exit 1
+  fi
+  case "$RESOLVED_TMPDIR" in
+    "$RESOLVED_DATA_DIR" | "${RESOLVED_DATA_DIR%/}/"*)
+      log "ERROR: restore staging directory must not equal or lie inside OPENWA_DATA_DIR: $TMPDIR (set TMPDIR outside OPENWA_DATA_DIR)"
+      exit 1
+      ;;
+  esac
   RESTORE_STAGE_ROOT="$TMPDIR"
 elif [ -n "${OPENWA_RESTORE_SNAPSHOT_DIR:-}" ] && stage_root_safe "$OPENWA_RESTORE_SNAPSHOT_DIR"; then
   if [ -d "$OPENWA_RESTORE_SNAPSHOT_DIR" ] && [ -w "$OPENWA_RESTORE_SNAPSHOT_DIR" ]; then
