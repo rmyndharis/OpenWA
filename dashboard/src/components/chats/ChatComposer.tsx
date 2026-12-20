@@ -492,6 +492,11 @@ function ChatComposer({
         filename: file.name,
       });
     };
+    reader.onerror = () => {
+      if (attachmentReadSeq.current !== myRead) return;
+      setPreviewUrl(null);
+      showErrorToast(t('common.errorGeneric'));
+    };
     reader.readAsDataURL(file);
   };
 

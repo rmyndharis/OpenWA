@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
+import { constants as osConstants } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -40,9 +41,33 @@ if (!existsSync(chromium.executablePath()) || process.env.PW_INSTALL_BROWSER ===
 }
 
 const e2ePort = process.env.E2E_PORT || String(await pickFreePort());
-const res = spawnSync(
+const child = spawn(
   process.execPath,
   [cliPath, 'test', '--config=playwright.config.ts', ...process.argv.slice(2)],
   { cwd: dashboardDir, stdio: 'inherit', env: { ...process.env, E2E_PORT: e2ePort } },
 );
-process.exit(res.status ?? 1);
+
+const forwardSignal = signal => {
+  if (!child.killed) {
+    try {
+      child.kill(signal);
+    } catch {
+      // Child already exited.
+    }
+  }
+};
+process.on('SIGINT', () => forwardSignal('SIGINT'));
+process.on('SIGTERM', () => forwardSignal('SIGTERM'));
+
+child.on('error', err => {
+  console.error('Failed to launch Playwright:', err);
+  process.exit(1);
+});
+
+child.on('exit', (code, signal) => {
+  if (signal) {
+    const signum = osConstants.signals[signal] ?? 0;
+    process.exit(signum > 0 ? 128 + signum : 1);
+  }
+  process.exit(code ?? 1);
+});

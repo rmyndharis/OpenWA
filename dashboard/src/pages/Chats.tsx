@@ -263,6 +263,7 @@ export function Chats() {
     : [...shownChats.filter(c => c.pinned), ...shownChats.filter(c => !c.pinned)];
 
   // 11. Focus restoration, composer focus, Escape handling, and media play capture
+  const revealChatRowRef = useRef<((chatId: string) => boolean) | null>(null);
   const {
     chatPageRef,
     contactToggleRef,
@@ -288,6 +289,7 @@ export function Chats() {
     setContactInfoFor,
     setShowNewChat,
     setReplyingTo: draftsAndMedia.setReplyingTo,
+    revealChatRowRef,
   });
 
   const handleOpenNewChat = (chat: Chat, sessionId: string) => {
@@ -362,6 +364,7 @@ export function Chats() {
                 : undefined
             }
             onNewChat={canWrite ? () => setShowNewChat(true) : undefined}
+            revealChatRowRef={revealChatRowRef}
             newChatPanel={
               canWrite && showNewChat ? (
                 <NewChatPanel

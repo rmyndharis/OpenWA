@@ -78,10 +78,10 @@ jobs:
           "$RUNNER_TEMP/pip-audit-venv/bin/pip" install --no-cache-dir pip-audit==2.10.1
           python -m venv "$RUNNER_TEMP/sdk-venv"
           "$RUNNER_TEMP/sdk-venv/bin/pip" install --no-cache-dir ./sdk/python
-          { "$RUNNER_TEMP/sdk-venv/bin/pip" freeze | grep -v ' @ file://' || true; } > "$RUNNER_TEMP/sdk-reqs.txt"
-          if [ -s "$RUNNER_TEMP/sdk-reqs.txt" ]; then
-            "$RUNNER_TEMP/pip-audit-venv/bin/pip-audit" -r "$RUNNER_TEMP/sdk-reqs.txt" --no-deps
-          fi
+          "$RUNNER_TEMP/sdk-venv/bin/pip" freeze > "$RUNNER_TEMP/sdk-freeze.txt"
+          grep -v ' @ file://' "$RUNNER_TEMP/sdk-freeze.txt" > "$RUNNER_TEMP/sdk-reqs.txt" || [ "$?" -eq 1 ]
+          test -s "$RUNNER_TEMP/sdk-reqs.txt"
+          "$RUNNER_TEMP/pip-audit-venv/bin/pip-audit" -r "$RUNNER_TEMP/sdk-reqs.txt" --no-deps
 
       - name: Setup PHP
         uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
@@ -129,7 +129,7 @@ jobs:
 
       - name: Compare the Dockerfile pin with node:22-slim
         run: |
-          pins=$(grep -oE 'node:22-slim@sha256:[0-9a-f]{64}' Dockerfile | sort -u)
+          pins=$(grep -oE 'node:22-slim@sha256:[0-9a-f]{64}' Dockerfile | sort -u || true)
           if [ "$(printf '%s\n' "$pins" | grep -c .)" -ne 1 ]; then
             echo "::error file=Dockerfile::expected one node:22-slim digest shared by both stages, found: ${pins:-none}"
             exit 1
@@ -177,7 +177,7 @@ jobs:
 
       - name: Compare the Dockerfile Chrome pin with Stable
         run: |
-          pins=$(grep -oE 'chrome-for-testing-public/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' Dockerfile | sort -u)
+          pins=$(grep -oE 'chrome-for-testing-public/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' Dockerfile | sort -u || true)
           if [ "$(printf '%s\n' "$pins" | grep -c .)" -ne 1 ]; then
             echo "::error file=Dockerfile::expected one Chrome for Testing version pin, found: ${pins:-none}"
             exit 1

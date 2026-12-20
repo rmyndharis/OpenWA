@@ -1,4 +1,14 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type UIEvent } from 'react';
+import {
+  memo,
+  useCallback,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+  type UIEvent,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   AlertCircle,
@@ -56,6 +66,8 @@ interface ChatSidebarProps {
   onNewChat?: () => void;
   /** The new-chat panel, rendered in place of the lists while it is open. */
   newChatPanel?: ReactNode;
+  /** Imperative hook letting the page reveal and focus a virtualized chat row when a room closes. */
+  revealChatRowRef?: RefObject<((chatId: string) => boolean) | null>;
   chatsTab: {
     loading: boolean;
     /** Set when the filter in use cannot be decided because the address book could not be read. */
@@ -251,6 +263,7 @@ function ChatSidebar({
   messageAlerts,
   onNewChat,
   newChatPanel,
+  revealChatRowRef,
   chatsTab,
   channelsTab,
   statusTab,
@@ -280,22 +293,33 @@ function ChatSidebar({
   });
   const [rowHeight, setRowHeight] = useState<number>(CHAT_ROW_HEIGHT_PX);
   const showChatsList = !newChatPanel && activeTab === 'chats';
-  const [prevShowChatsList, setPrevShowChatsList] = useState(showChatsList);
-  if (prevShowChatsList !== showChatsList) {
-    setPrevShowChatsList(showChatsList);
+  const scrollResetKey = `${showChatsList ? 1 : 0}:${selectedSessionId}:${searchQuery}:${chatsTab.filter}:${chatsTab.archive?.showing ? 1 : 0}`;
+  const [prevScrollResetKey, setPrevScrollResetKey] = useState(scrollResetKey);
+  if (prevScrollResetKey !== scrollResetKey) {
+    setPrevScrollResetKey(scrollResetKey);
     if (scrollWindow.scrollTop !== 0) {
       setScrollWindow(prev => (prev.scrollTop === 0 ? prev : { ...prev, scrollTop: 0 }));
     }
   }
   const totalChats = chatsTab.chats.length;
   const hasChatRows = showChatsList && !chatsTab.loading && !chatsTab.filterError && totalChats > 0;
+  const pendingFocusChatIdRef = useRef<string | null>(null);
+  const [pendingFocusSeq, setPendingFocusSeq] = useState(0);
+
+  useLayoutEffect(() => {
+    const el = chatsListRef.current;
+    if (el && el.scrollTop !== 0) el.scrollTop = 0;
+  }, [scrollResetKey]);
 
   useLayoutEffect(() => {
     const el = chatsListRef.current;
     if (!el || !showChatsList) return;
     const syncLayout = () => {
-      const nextTop = el.scrollTop;
       const nextHeight = el.clientHeight;
+      // Preserving the last positive viewport height across display:none collapse (such as opening
+      // a chat on narrow screens) avoids de-virtualizing and mounting the entire list off-screen.
+      if (nextHeight <= 0) return;
+      const nextTop = el.scrollTop;
       setScrollWindow(prev =>
         prev.viewportHeight === nextHeight && prev.scrollTop === nextTop
           ? prev
@@ -314,21 +338,76 @@ function ChatSidebar({
     return () => observer.disconnect();
   }, [showChatsList, hasChatRows]);
 
-  useEffect(() => {
+  useImperativeHandle(
+    revealChatRowRef,
+    () => (chatId: string) => {
+      if (!showChatsList || chatsTab.loading || chatsTab.filterError) return false;
+      const index = chatsTab.chats.findIndex(chat => chat.id === chatId);
+      if (index === -1) return false;
+      const el = chatsListRef.current;
+      const viewport = el && el.clientHeight > 0 ? el.clientHeight : scrollWindow.viewportHeight;
+      if (viewport <= 0) return false;
+      const maxScrollTop = Math.max(0, totalChats * rowHeight - viewport);
+      const rowTop = index * rowHeight;
+      const rowBottom = rowTop + rowHeight;
+      const currentTop = el && el.clientHeight > 0 ? el.scrollTop : scrollWindow.scrollTop;
+      let nextTop = rowTop;
+      if (rowTop < currentTop) nextTop = rowTop;
+      else if (rowBottom > currentTop + viewport) nextTop = rowBottom - viewport;
+      nextTop = Math.min(Math.max(0, nextTop), maxScrollTop);
+      if (el) el.scrollTop = nextTop;
+      setScrollWindow(prev =>
+        prev.scrollTop === nextTop && prev.viewportHeight === viewport
+          ? prev
+          : { scrollTop: nextTop, viewportHeight: viewport },
+      );
+      pendingFocusChatIdRef.current = chatId;
+      setPendingFocusSeq(seq => seq + 1);
+      return true;
+    },
+    [
+      showChatsList,
+      chatsTab.loading,
+      chatsTab.filterError,
+      chatsTab.chats,
+      totalChats,
+      rowHeight,
+      scrollWindow.viewportHeight,
+      scrollWindow.scrollTop,
+    ],
+  );
+
+  useLayoutEffect(() => {
+    const chatId = pendingFocusChatIdRef.current;
+    if (!chatId) return;
+    pendingFocusChatIdRef.current = null;
+    const active = document.activeElement;
+    if (active && active !== document.body && active.isConnected) return;
     const el = chatsListRef.current;
-    if (el) el.scrollTop = 0;
-    setScrollWindow(prev => (prev.scrollTop === 0 ? prev : { ...prev, scrollTop: 0 }));
-  }, [selectedSessionId, searchQuery, chatsTab.filter, chatsTab.archive?.showing]);
+    const target = Array.from(el?.querySelectorAll<HTMLElement>('[data-chat-id]') ?? []).find(
+      row => row.dataset.chatId === chatId,
+    );
+    if (target) {
+      const listRect = el?.getBoundingClientRect();
+      const rowRect = target.getBoundingClientRect();
+      const visible = !listRect || (rowRect.top >= listRect.top && rowRect.bottom <= listRect.bottom);
+      if (!visible) target.scrollIntoView({ block: 'nearest' });
+      target.focus({ preventScroll: visible });
+    } else {
+      searchRef.current?.focus({ preventScroll: true });
+    }
+  }, [pendingFocusSeq]);
 
   const onChatsListScroll = useCallback((e: UIEvent<HTMLDivElement>) => {
     const el = e.currentTarget;
     const nextTop = el.scrollTop;
     const nextHeight = el.clientHeight;
-    setScrollWindow(prev =>
-      prev.scrollTop === nextTop && prev.viewportHeight === nextHeight
+    setScrollWindow(prev => {
+      const viewportHeight = nextHeight > 0 ? nextHeight : prev.viewportHeight;
+      return prev.scrollTop === nextTop && prev.viewportHeight === viewportHeight
         ? prev
-        : { scrollTop: nextTop, viewportHeight: nextHeight },
-    );
+        : { scrollTop: nextTop, viewportHeight };
+    });
   }, []);
 
   const virtualized =

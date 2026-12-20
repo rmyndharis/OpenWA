@@ -88,7 +88,7 @@ export function RoomSearch({ sessionId, chatId, onClose, onHit, onJumpToDate }: 
           return [...prev, ...res.hits.filter(h => !seen.has(h.messageId))];
         });
         setTotal(res.total);
-        setNextOffset(offset + res.hits.length);
+        setNextOffset(res.hits.length === 0 ? res.total : offset + res.hits.length);
       } catch (e: unknown) {
         if (id !== requestId.current) return;
         const status = (e as { status?: number }).status;

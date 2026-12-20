@@ -1,6 +1,6 @@
 {{- $env := .Values.env | default dict }}
 {{- $secretEnv := ternary (dict) (.Values.secretEnv | default dict) (ne (toString (.Values.existingSecret | default "")) "") }}
-{{- $replicas := int .Values.replicaCount }}
+{{- $replicas := int64 .Values.replicaCount }}
 {{- $hasNodeId := or (ne (toString (get $env "NODE_ID" | default "")) "") (ne (toString (get $secretEnv "NODE_ID" | default "")) "") }}
 {{- $hasNodeUrl := or (ne (toString (get $env "NODE_URL" | default "")) "") (ne (toString (get $secretEnv "NODE_URL" | default "")) "") }}
 {{- if gt $replicas 1 }}
@@ -36,7 +36,7 @@ metadata:
     {{- include "openwa.labels" . | nindent 4 }}
 spec:
   serviceName: {{ include "openwa.headlessServiceName" . }}
-  replicas: {{ .Values.replicaCount }}
+  replicas: {{ $replicas }}
   {{- with .Values.updateStrategy }}
   updateStrategy:
     {{- toYaml . | nindent 4 }}
@@ -60,7 +60,11 @@ spec:
       labels:
         {{- include "openwa.selectorLabels" . | nindent 8 }}
     spec:
-      terminationGracePeriodSeconds: {{ ternary 90 .Values.terminationGracePeriodSeconds (kindIs "invalid" .Values.terminationGracePeriodSeconds) }}
+      {{- $grace := 90 }}
+      {{- if not (kindIs "invalid" .Values.terminationGracePeriodSeconds) }}
+      {{- $grace = int64 .Values.terminationGracePeriodSeconds }}
+      {{- end }}
+      terminationGracePeriodSeconds: {{ $grace }}
       serviceAccountName: {{ include "openwa.serviceAccountName" . }}
       # The app never calls the Kubernetes API — don't mount a token it can't use.
       automountServiceAccountToken: false
@@ -142,9 +146,9 @@ spec:
             httpGet:
               path: /api/health/live
               port: http
-            periodSeconds: {{ (.Values.startupProbe | default dict).periodSeconds | default 5 }}
+            periodSeconds: {{ int64 ((.Values.startupProbe | default dict).periodSeconds | default 5) }}
             timeoutSeconds: 5
-            failureThreshold: {{ (.Values.startupProbe | default dict).failureThreshold | default 60 }}
+            failureThreshold: {{ int64 ((.Values.startupProbe | default dict).failureThreshold | default 60) }}
           livenessProbe:
             httpGet:
               path: /api/health/live

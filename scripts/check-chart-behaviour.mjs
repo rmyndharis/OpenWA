@@ -998,6 +998,53 @@ for (const [label, args] of [
   );
 }
 
+// Large integer values render as exact decimals (never float64 scientific notation), and required
+// top-level blocks / enabled ingress fields fail schema validation when null or empty.
+{
+  const problems = [];
+  const bigSts = byKind(
+    renderValues(
+      'terminationGracePeriodSeconds: 1000000\n' +
+      'startupProbe:\n' +
+      '  periodSeconds: 1000000\n' +
+      '  failureThreshold: 1000000\n',
+    ),
+    'StatefulSet',
+  )[0] ?? '';
+  if (!/^\s*terminationGracePeriodSeconds:\s*1000000\s*$/m.test(bigSts)) {
+    problems.push('terminationGracePeriodSeconds=1000000 rendered in scientific notation');
+  }
+  if (!/^\s*periodSeconds:\s*1000000\s*$/m.test(bigSts)) {
+    problems.push('startupProbe.periodSeconds=1000000 rendered in scientific notation');
+  }
+  if (!/^\s*failureThreshold:\s*1000000\s*$/m.test(bigSts)) {
+    problems.push('startupProbe.failureThreshold=1000000 rendered in scientific notation');
+  }
+  for (const [label, yamlText] of [
+    ['image: null', 'image: null\n'],
+    ['service: null', 'service: null\n'],
+    ['persistence: null', 'persistence: null\n'],
+    ['service.port out of range', 'service:\n  port: 70000\n'],
+    ['enabled ingress with empty host', 'ingress:\n  enabled: true\n  host: ""\n'],
+    ['enabled ingress with empty paths', 'ingress:\n  enabled: true\n  paths: []\n'],
+  ]) {
+    let rejected = false;
+    try {
+      renderValues(yamlText);
+    } catch {
+      rejected = true;
+    }
+    if (!rejected) {
+      problems.push(`values.schema.json accepted invalid configuration: ${label}`);
+    }
+  }
+  check(
+    'integer-formatting-and-core-block-schema-guards',
+    problems.length === 0,
+    problems.length ? problems.join('; ') : 'large integers format as decimal and null/invalid image, service, persistence, and enabled ingress values are rejected',
+  );
+}
+
 const failed = results.filter(r => !r.ok);
 if (failed.length) {
   console.error('\n✖ Chart behaviour check failed:');

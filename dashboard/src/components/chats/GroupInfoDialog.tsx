@@ -132,6 +132,10 @@ function GroupInfoDialog({ session, group, onClose, onRenamed }: GroupInfoDialog
       const base64 = String(event.target?.result ?? '').split(',')[1] ?? '';
       setNewPicture({ base64, mimetype: mime, preview: URL.createObjectURL(file) });
     };
+    reader.onerror = () => {
+      if (pictureReadSeq.current !== seq || savingRef.current) return;
+      showError(t('common.errorGeneric'));
+    };
     reader.readAsDataURL(file);
   };
 

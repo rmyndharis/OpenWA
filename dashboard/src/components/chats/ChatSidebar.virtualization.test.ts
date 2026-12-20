@@ -2,7 +2,7 @@
 import '../../test-helpers/register-hooks.ts';
 import { test, before, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { createElement } from 'react';
+import { createElement, createRef } from 'react';
 import type { UseQueryResult } from '@tanstack/react-query';
 import type { Channel, Chat } from '../../services/api.ts';
 
@@ -227,6 +227,126 @@ test('re-attaches ResizeObserver and resets scroll state cleanly across tab swit
     assert.ok(container.querySelectorAll('.chat-item-card').length < 30);
     assert.ok(rtl.screen.queryByText('Chat 0'));
   } finally {
+    globalThis.ResizeObserver = origResizeObserver;
+  }
+});
+
+test('keeps virtualization active when container collapses to 0 height (mobile display:none)', () => {
+  const origResizeObserver = globalThis.ResizeObserver;
+  let observedCallback: (() => void) | undefined;
+  globalThis.ResizeObserver = class {
+    constructor(cb: () => void) {
+      observedCallback = cb;
+    }
+    observe() {}
+    disconnect() {}
+    unobserve() {}
+  } as unknown as typeof ResizeObserver;
+
+  try {
+    const { container } = renderChats(makeChats(500));
+    const list = container.querySelector('.chats-list') as HTMLElement;
+    Object.defineProperty(list, 'clientHeight', { value: 360, configurable: true });
+    rtl.act(() => {
+      observedCallback?.();
+    });
+    assert.ok(container.querySelectorAll('.chat-item-card').length < 30);
+
+    // Simulate mobile has-active-chat setting sidebar to display: none (clientHeight becomes 0).
+    Object.defineProperty(list, 'clientHeight', { value: 0, configurable: true });
+    rtl.act(() => {
+      observedCallback?.();
+    });
+    assert.ok(
+      container.querySelectorAll('.chat-item-card').length < 30,
+      '0-height collapse must not de-virtualize and mount all 500 rows',
+    );
+  } finally {
+    globalThis.ResizeObserver = origResizeObserver;
+  }
+});
+
+test('revealChatRowRef mounts and focuses a virtualized row outside the current window', () => {
+  const origResizeObserver = globalThis.ResizeObserver;
+  let observedCallback: (() => void) | undefined;
+  globalThis.ResizeObserver = class {
+    constructor(cb: () => void) {
+      observedCallback = cb;
+    }
+    observe() {}
+    disconnect() {}
+    unobserve() {}
+  } as unknown as typeof ResizeObserver;
+
+  const origScrollIntoView = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = function () {};
+
+  try {
+    const role = {
+      role: 'operator' as const,
+      setRole: noop,
+      isAdmin: false,
+      isOperator: true,
+      isViewer: false,
+      canWrite: true,
+      engineType: 'whatsapp-web.js',
+      setEngineType: noop,
+      scoped: false,
+      setScoped: noop,
+    };
+    const query = { isLoading: false, error: null, data: [] } as unknown as UseQueryResult<Channel[], Error>;
+    const chats = makeChats(500);
+    const revealChatRowRef = createRef<((chatId: string) => boolean) | null>();
+
+    const { container } = rtl.render(
+      createElement(
+        RoleContext.Provider,
+        { value: role },
+        createElement(ChatSidebar, {
+          sessions: [],
+          selectedSessionId: 's1',
+          onSelectSession: noop,
+          activeTab: 'chats',
+          onSwitchTab: noop,
+          searchQuery: '',
+          onSearchQueryChange: noop,
+          onComposeStatus: noop,
+          formatChatTime: () => '',
+          revealChatRowRef,
+          chatsTab: {
+            loading: false,
+            chats,
+            filter: 'all',
+            onFilterChange: noop,
+            onSelectChat: noop,
+          },
+          channelsTab: { engineLoading: false, supported: true, query, channels: [], onSelectChannel: noop },
+          statusTab: { loading: false, error: false, groups: [], activeContactId: null, onSelectContact: noop },
+        }),
+      ),
+    );
+
+    const list = container.querySelector('.chats-list') as HTMLElement;
+    Object.defineProperty(list, 'clientHeight', { value: 360, configurable: true });
+    rtl.act(() => {
+      observedCallback?.();
+    });
+    assert.equal(rtl.screen.queryByText('Chat 300'), null);
+
+    // Non-existent chat ID returns false so caller can fall back to search input.
+    assert.equal(revealChatRowRef.current?.('missing@c.us'), false);
+
+    // Revealing an off-window chat scrolls, mounts, and focuses its row.
+    let revealed = false;
+    rtl.act(() => {
+      revealed = Boolean(revealChatRowRef.current?.(chats[300].id));
+    });
+    assert.equal(revealed, true);
+    const targetRow = rtl.screen.getByText('Chat 300').closest('[data-chat-id]') as HTMLElement;
+    assert.equal(document.activeElement, targetRow);
+    assert.ok(list.scrollTop > 0);
+  } finally {
+    Element.prototype.scrollIntoView = origScrollIntoView;
     globalThis.ResizeObserver = origResizeObserver;
   }
 });

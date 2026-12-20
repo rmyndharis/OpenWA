@@ -1,9 +1,12 @@
 import { expect, test } from '@playwright/test';
 
-function mockDashboardApis(page: import('@playwright/test').Page, opts: { authenticated: boolean }) {
+async function mockDashboardApis(page: import('@playwright/test').Page, opts: { authenticated: boolean }) {
   let authed = opts.authenticated;
 
-  return page.route('**/api/**', async route => {
+  await page.route('**/socket.io/**', route => route.abort());
+  await page.routeWebSocket('**/socket.io/**', ws => ws.close());
+
+  await page.route('**/api/**', async route => {
     const req = route.request();
     const url = new URL(req.url());
     const path = url.pathname.replace(/^\/api/, '');
