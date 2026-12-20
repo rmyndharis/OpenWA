@@ -151,16 +151,16 @@ write carries its privilege level, and a read carries the role its REST twin req
 about a third party). `GroupGetInviteCode` sits in the **write tier** at OPERATOR (excluded from default
 `MCP_READONLY=true` mounts): the invite code is a transferable join capability, not plain read data.
 
-| Domain         | Read tools                                                         | Write tools                                                                                   |
-| -------------- | ------------------------------------------------------------------ | --------------------------------------------------------------------------------------------- |
-| **Session**    | list, get, chats, stats, presence                                  | mark read/unread, typing, subscribe presence                                                  |
-| **Message**    | list, history, reactions, search (OPERATOR)                        | send text/image/video/audio/document/location/contact/sticker/template, reply, forward, react |
-| **Contact**    | list, get, check-number (OPERATOR), resolve-phone, profile-picture | block, unblock                                                                                |
-| **Group**      | list, get                                                          | create, add participants, invite-code (OPERATOR), set subject, set description                |
-| **Webhook**    | list, get (OPERATOR)                                               | —                                                                                             |
-| **Label**      | list, get, chats for a label, labels on a chat                     | upsert, delete, add to chat, remove from chat                                                 |
-| **Automation** | rules list, get (OPERATOR)                                         | —                                                                                             |
-| **Template**   | list, get (OPERATOR)                                               | create, update, delete                                                                        |
+| Domain         | Read tools                                                         | Write tools                                                                                         |
+| -------------- | ------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------- |
+| **Session**    | list, get, chats, stats, presence                                  | mark read/unread, typing, subscribe presence                                                        |
+| **Message**    | list, history, reactions, search (OPERATOR)                        | send text/image/album/video/audio/document/location/contact/sticker/template, reply, forward, react |
+| **Contact**    | list, get, check-number (OPERATOR), resolve-phone, profile-picture | block, unblock                                                                                      |
+| **Group**      | list, get                                                          | create, add participants, invite-code (OPERATOR), set subject, set description                      |
+| **Webhook**    | list, get (OPERATOR)                                               | —                                                                                                   |
+| **Label**      | list, get, chats for a label, labels on a chat                     | upsert, delete, add to chat, remove from chat                                                       |
+| **Automation** | rules list, get (OPERATOR)                                         | —                                                                                                   |
+| **Template**   | list, get (OPERATOR)                                               | create, update, delete                                                                              |
 
 Each tool is advertised with a `title` and the MCP annotations `readOnlyHint`, `destructiveHint` and
 `idempotentHint`. The `title` is the human name a client shows, the tool name split into words
