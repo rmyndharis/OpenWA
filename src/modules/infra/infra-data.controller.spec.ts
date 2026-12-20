@@ -2796,11 +2796,23 @@ describe('InfraDataController.exportData optional-table strictness', () => {
     expect(dump.omittedInlineMedia).toEqual({ messages: 1, messageBatches: 0 });
   });
 
-  it('keeps a payload of no bytes whatever the budget, without holding its row', async () => {
+  it('short-circuits planning when budget is 0 while still keeping 0-byte payloads in streaming reads', async () => {
     const rows = [photoRow('m0', 1_700_000_000, ''), photoRow('m1', 1_700_000_001, 'QUJD')];
     const query = messagesTable(rows);
 
     const dump = await withExportBudget(0, () => build(query).exportData().then(readExport));
+
+    // Planning skips reading chunks when budget is 0; only the streaming read reads the rows.
+    expect(chunkReads(query).map(([, ids]) => ids)).toEqual([['m0', 'm1']]);
+    expect(dump.tables.messages.map(row => mediaData(row as never))).toEqual(['', undefined]);
+    expect(dump.omittedInlineMedia).toEqual({ messages: 1, messageBatches: 0 });
+  });
+
+  it('keeps a payload of no bytes when budget has headroom, without holding its row', async () => {
+    const rows = [photoRow('m0', 1_700_000_000, ''), photoRow('m1', 1_700_000_001, 'QUJD')];
+    const query = messagesTable(rows);
+
+    const dump = await withExportBudget(1, () => build(query).exportData().then(readExport));
 
     // Both rows are read twice: neither kept a payload the budget had to pay for.
     expect(chunkReads(query).map(([, ids]) => ids)).toEqual([
@@ -4155,5 +4167,37 @@ describe('InfraDataService.exportData PostgreSQL snapshot isolation', () => {
     expect(runner.commitTransaction).toHaveBeenCalledTimes(1);
     expect(runner.release).toHaveBeenCalledTimes(1);
     expect(pgDs.query).not.toHaveBeenCalled();
+  });
+
+  it('schema-qualifies raw PostgreSQL queries in exportData() under a custom schema', async () => {
+    const runnerQueries: string[] = [];
+    const runner = {
+      connect: jest.fn().mockResolvedValue(undefined),
+      startTransaction: jest.fn().mockResolvedValue(undefined),
+      commitTransaction: jest.fn().mockResolvedValue(undefined),
+      rollbackTransaction: jest.fn().mockResolvedValue(undefined),
+      release: jest.fn().mockResolvedValue(undefined),
+      query: jest.fn((sql: string) => {
+        runnerQueries.push(sql);
+        return Promise.resolve([]);
+      }),
+      isTransactionActive: true,
+    };
+    const entityMetadatas = EXPORT_TABLES.map(e => ({ tableName: e.table }));
+    const pgDs = {
+      options: { type: 'postgres', schema: 'tenant_data' },
+      entityMetadatas,
+      createQueryRunner: jest.fn().mockReturnValue(runner),
+      query: jest.fn().mockResolvedValue([]),
+    };
+    const svc = new InfraDataService(
+      { get: (k: string, d?: unknown) => (k === 'dataDatabase.type' ? 'postgres' : d) } as never,
+      pgDs as never,
+    );
+
+    await readExport(svc.exportData());
+
+    expect(runnerQueries.some(q => q.includes('"tenant_data"."sessions"'))).toBe(true);
+    expect(runnerQueries.some(q => q.includes('"tenant_data"."messages"'))).toBe(true);
   });
 });

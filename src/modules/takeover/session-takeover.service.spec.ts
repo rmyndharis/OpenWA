@@ -145,20 +145,19 @@ describe('SessionTakeoverService', () => {
     expect(start.mock.calls).toEqual([['id-dropped']]);
   });
 
-  it('a lost claim race is a non-event: the next candidate still starts', async () => {
-    jest.useFakeTimers();
-    const start = jest.fn().mockRejectedValueOnce(new ConflictException('held elsewhere')).mockResolvedValueOnce({});
-    const { svc } = build([lapsed({ name: 'raced' }), lapsed({ name: 'ours' })], { startImpl: start });
+  it('a lost claim race is a non-event: the next candidate starts immediately without stagger', async () => {
+    const rand = jest.spyOn(Math, 'random').mockReturnValue(0.9999);
+    try {
+      jest.useFakeTimers();
+      const start = jest.fn().mockRejectedValueOnce(new ConflictException('held elsewhere')).mockResolvedValueOnce({});
+      const { svc } = build([lapsed({ name: 'raced' }), lapsed({ name: 'ours' })], { startImpl: start });
 
-    const sweep = svc.sweep();
-    // The second launch waits out the inter-launch stagger, to the millisecond.
-    await jest.advanceTimersByTimeAsync(1999);
-    expect(start).toHaveBeenCalledTimes(1);
-    await jest.advanceTimersByTimeAsync(1);
-    expect(start).toHaveBeenCalledTimes(2);
-    await sweep;
+      await svc.sweep();
 
-    expect(start.mock.calls).toEqual([['id-raced'], ['id-ours']]);
+      expect(start.mock.calls).toEqual([['id-raced'], ['id-ours']]);
+    } finally {
+      rand.mockRestore();
+    }
   });
 
   // A start the cap refuses still claims the lapsed lease first, and the refusal then releases it to
@@ -193,40 +192,50 @@ describe('SessionTakeoverService', () => {
   });
 
   it('a start refused by shutdown ends the sweep quietly instead of logging a failed takeover', async () => {
-    const start = jest.fn().mockRejectedValueOnce(new ServerShuttingDownException()).mockResolvedValue({});
-    const { svc } = build([lapsed({ name: 'late' }), lapsed({ name: 'next' })], { startImpl: start });
-    const logger = (svc as unknown as { logger: { warn: jest.Mock; debug: jest.Mock } }).logger;
-    const warn = jest.spyOn(logger, 'warn');
-    const debug = jest.spyOn(logger, 'debug');
+    const rand = jest.spyOn(Math, 'random').mockReturnValue(0.9999);
+    try {
+      const start = jest.fn().mockRejectedValueOnce(new ServerShuttingDownException()).mockResolvedValue({});
+      const { svc } = build([lapsed({ name: 'late' }), lapsed({ name: 'next' })], { startImpl: start });
+      const logger = (svc as unknown as { logger: { warn: jest.Mock; debug: jest.Mock } }).logger;
+      const warn = jest.spyOn(logger, 'warn');
+      const debug = jest.spyOn(logger, 'debug');
 
-    await svc.sweep();
+      await svc.sweep();
 
-    expect(start).toHaveBeenCalledTimes(1);
-    expect(warn).not.toHaveBeenCalled();
-    expect(debug.mock.calls.map(([message]) => message as string)).toEqual([
-      'Takeover of session late abandoned: shutting down',
-    ]);
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(warn).not.toHaveBeenCalled();
+      expect(debug.mock.calls.map(([message]) => message as string)).toEqual([
+        'Takeover of session late abandoned: shutting down',
+      ]);
+    } finally {
+      rand.mockRestore();
+    }
   });
 
   it('a non-conflict start failure is logged and does not abort the rest of the sweep', async () => {
-    jest.useFakeTimers();
-    const start = jest.fn().mockRejectedValueOnce(new Error('chromium died')).mockResolvedValueOnce({});
-    const { svc } = build([lapsed({ name: 'boom' }), lapsed({ name: 'fine' })], { startImpl: start });
-    const logger = (svc as unknown as { logger: { warn: jest.Mock; debug: jest.Mock } }).logger;
-    const warn = jest.spyOn(logger, 'warn');
-    const debug = jest.spyOn(logger, 'debug');
+    const rand = jest.spyOn(Math, 'random').mockReturnValue(0.9999);
+    try {
+      jest.useFakeTimers();
+      const start = jest.fn().mockRejectedValueOnce(new Error('chromium died')).mockResolvedValueOnce({});
+      const { svc } = build([lapsed({ name: 'boom' }), lapsed({ name: 'fine' })], { startImpl: start });
+      const logger = (svc as unknown as { logger: { warn: jest.Mock; debug: jest.Mock } }).logger;
+      const warn = jest.spyOn(logger, 'warn');
+      const debug = jest.spyOn(logger, 'debug');
 
-    const sweep = svc.sweep();
-    await jest.advanceTimersByTimeAsync(2000); // the inter-launch stagger
-    await expect(sweep).resolves.toBeUndefined();
+      const sweep = svc.sweep();
+      await jest.advanceTimersByTimeAsync(2000); // the inter-launch stagger
+      await expect(sweep).resolves.toBeUndefined();
 
-    expect(start).toHaveBeenCalledTimes(2);
-    expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn).toHaveBeenCalledWith(
-      'Takeover start failed for session boom',
-      expect.objectContaining({ sessionId: 'id-boom', error: 'chromium died' }),
-    );
-    expect(debug).not.toHaveBeenCalled();
+      expect(start).toHaveBeenCalledTimes(2);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(
+        'Takeover start failed for session boom',
+        expect.objectContaining({ sessionId: 'id-boom', error: 'chromium died' }),
+      );
+      expect(debug).not.toHaveBeenCalled();
+    } finally {
+      rand.mockRestore();
+    }
   });
 
   it('the AUTO_START_SESSIONS opt-out arms the sweep but starts nothing', async () => {
@@ -369,7 +378,9 @@ describe('SessionTakeoverService', () => {
       config,
     );
 
+    const rand = jest.spyOn(Math, 'random').mockReturnValue(0);
     svc.onApplicationBootstrap();
+    rand.mockRestore();
     await jest.advanceTimersByTimeAsync(1000); // tick 1: sweep starts, hangs in start()
     await jest.advanceTimersByTimeAsync(2000); // ticks 2-3 fire while it is in flight
 
@@ -377,6 +388,7 @@ describe('SessionTakeoverService', () => {
 
     resolveFirst();
     svc.onModuleDestroy();
+    await svc.beforeApplicationShutdown();
   });
 
   /**
@@ -486,35 +498,42 @@ describe('SessionTakeoverService', () => {
   });
 
   it('catches SessionCredentialsMissingException and SessionCredentialsSupersededException thrown by start()', async () => {
-    const start = jest
-      .fn()
-      .mockRejectedValueOnce(new SessionCredentialsMissingException('missing'))
-      .mockRejectedValueOnce(new SessionCredentialsSupersededException('superseded'))
-      .mockResolvedValueOnce({});
-    const { svc } = build(
-      [
-        lapsed({ name: 'a', pairedNodeId: 'node-a' }),
-        lapsed({ name: 'b', pairedNodeId: 'node-b' }),
-        lapsed({ name: 'c' }),
-      ],
-      { startImpl: start },
-    );
-    const warnSpy = jest.spyOn((svc as unknown as { logger: { warn: jest.Mock } }).logger, 'warn').mockImplementation();
+    const rand = jest.spyOn(Math, 'random').mockReturnValue(0.9999);
+    try {
+      const start = jest
+        .fn()
+        .mockRejectedValueOnce(new SessionCredentialsMissingException('missing'))
+        .mockRejectedValueOnce(new SessionCredentialsSupersededException('superseded'))
+        .mockResolvedValueOnce({});
+      const { svc } = build(
+        [
+          lapsed({ name: 'a', pairedNodeId: 'node-a' }),
+          lapsed({ name: 'b', pairedNodeId: 'node-b' }),
+          lapsed({ name: 'c' }),
+        ],
+        { startImpl: start },
+      );
+      const warnSpy = jest
+        .spyOn((svc as unknown as { logger: { warn: jest.Mock } }).logger, 'warn')
+        .mockImplementation();
 
-    await svc.sweep();
+      await svc.sweep();
 
-    expect(start).toHaveBeenCalledTimes(3);
-    expect(warnSpy).toHaveBeenCalledTimes(2);
-    expect(warnSpy.mock.calls[0]?.[1]).toMatchObject({
-      sessionId: 'id-a',
-      pairedNodeId: 'node-a',
-      action: 'takeover_skipped_no_credentials',
-    });
-    expect(warnSpy.mock.calls[1]?.[1]).toMatchObject({
-      sessionId: 'id-b',
-      pairedNodeId: 'node-b',
-      action: 'credentials_superseded',
-    });
+      expect(start).toHaveBeenCalledTimes(3);
+      expect(warnSpy).toHaveBeenCalledTimes(2);
+      expect(warnSpy.mock.calls[0]?.[1]).toMatchObject({
+        sessionId: 'id-a',
+        pairedNodeId: 'node-a',
+        action: 'takeover_skipped_no_credentials',
+      });
+      expect(warnSpy.mock.calls[1]?.[1]).toMatchObject({
+        sessionId: 'id-b',
+        pairedNodeId: 'node-b',
+        action: 'credentials_superseded',
+      });
+    } finally {
+      rand.mockRestore();
+    }
   });
 
   it('skips absent credentials once per streak and clears the warning when the session leaves the lapsed set', async () => {
@@ -561,5 +580,104 @@ describe('SessionTakeoverService', () => {
     hasCreds = true;
     await svc.sweep();
     expect(start).toHaveBeenCalledTimes(1);
+  });
+
+  it('aborts the 2s stagger timer in synchronous onModuleDestroy() without blocking on an in-flight start() and bounds drain in beforeApplicationShutdown()', async () => {
+    jest.useFakeTimers();
+    let releaseStart!: () => void;
+    const startGate = new Promise<void>(resolve => (releaseStart = resolve));
+    const start = jest
+      .fn()
+      .mockImplementationOnce(() => startGate)
+      .mockResolvedValue({});
+    const { svc } = build([lapsed({ name: 'a' }), lapsed({ name: 'b' })], { startImpl: start });
+
+    const sweep = svc.sweep();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(start).toHaveBeenCalledTimes(1);
+
+    // onModuleDestroy must return synchronously without waiting for start(), so SessionModule can tear down engines.
+    svc.onModuleDestroy();
+    expect(start).toHaveBeenCalledTimes(1);
+
+    // beforeApplicationShutdown bounds waiting on a stuck sweep to TAKEOVER_SHUTDOWN_WAIT_MS (1s).
+    let shutdownDone = false;
+    const shutdownPromise = svc.beforeApplicationShutdown().then(() => {
+      shutdownDone = true;
+    });
+    await jest.advanceTimersByTimeAsync(999);
+    expect(shutdownDone).toBe(false);
+    await jest.advanceTimersByTimeAsync(1);
+    await shutdownPromise;
+    expect(shutdownDone).toBe(true);
+
+    releaseStart();
+    await sweep;
+    expect(start).toHaveBeenCalledTimes(1);
+  });
+
+  it('aborts the 2s stagger timer and drains sweepPromise in beforeApplicationShutdown()', async () => {
+    jest.useFakeTimers();
+    const start = jest.fn().mockResolvedValue({});
+    const { svc } = build([lapsed({ name: 'a' }), lapsed({ name: 'b' })], { startImpl: start });
+
+    const sweep = svc.sweep();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(start).toHaveBeenCalledTimes(1);
+
+    svc.onModuleDestroy();
+    await svc.beforeApplicationShutdown();
+    await sweep;
+    expect(start).toHaveBeenCalledTimes(1);
+  });
+
+  it('checks stopping before calling markLapsedDisconnected() when shutdown begins during ownership lookup', async () => {
+    let resolveLapsed!: (rows: Session[]) => void;
+    const lapsedGate = new Promise<Session[]>(resolve => {
+      resolveLapsed = resolve;
+    });
+    const markLapsedDisconnected = jest.fn().mockResolvedValue([]);
+    const start = jest.fn().mockResolvedValue({});
+    const svc = new SessionTakeoverService(
+      {
+        start,
+        markLapsedDisconnected,
+        noteSessionsLeftDown: jest.fn(),
+        hasStartCapacity: jest.fn().mockReturnValue(true),
+        hasLocalCredentials: jest.fn().mockReturnValue(true),
+      } as unknown as SessionService,
+      {
+        lapsedHeldByOthers: jest.fn(() => lapsedGate),
+        leaseTtlMs: 60_000,
+      } as unknown as SessionOwnershipService,
+      { get: (_k: string, d?: unknown) => d } as unknown as ConfigService,
+    );
+
+    const sweep = svc.sweep();
+    svc.onModuleDestroy();
+    const shutdown = svc.beforeApplicationShutdown();
+    resolveLapsed([lapsed({ name: 'a' })]);
+    await Promise.all([sweep, shutdown]);
+
+    expect(markLapsedDisconnected).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it('shuffles eligible sessions across sweeps and adds jitter to the sweep interval', () => {
+    jest.useFakeTimers();
+    const setIntervalSpy = jest.spyOn(global, 'setInterval');
+    const rand = jest.spyOn(Math, 'random').mockReturnValue(0.5);
+    try {
+      const { svc } = build([]);
+      svc.onApplicationBootstrap();
+      // sweepMs=30_000, jitterCap=5_000, rand=0.5 => 32_500ms
+      expect(setIntervalSpy).toHaveBeenCalledWith(expect.any(Function), 32_500);
+      void svc.onModuleDestroy();
+    } finally {
+      rand.mockRestore();
+      setIntervalSpy.mockRestore();
+    }
   });
 });

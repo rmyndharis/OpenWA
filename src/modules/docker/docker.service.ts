@@ -213,7 +213,8 @@ export class DockerService implements OnModuleInit {
 
     if (result.success) {
       this.logger.log(`[Bootstrap Orchestration] Started ${result.containersStarted.length} container(s)`);
-    } else {
+    }
+    if (result.errors.length > 0) {
       this.logger.warn(`[Bootstrap Orchestration] Issues: ${result.errors.join('; ')}`);
     }
   }
@@ -255,11 +256,32 @@ export class DockerService implements OnModuleInit {
     const allowLocalSocket = process.env.DOCKER_ALLOW_LOCAL_SOCKET === 'true';
 
     if (dockerHost) {
-      const match = /^tcp:\/\/([^:]+):(\d+)$/.exec(dockerHost);
-      if (match) {
-        const port = resolvePositiveIntEnv(match[2], 0, 65535);
-        if (!port) return null;
-        return { host: match[1], port, protocol: 'http' };
+      if (dockerHost.startsWith('tcp://')) {
+        const authority = dockerHost.slice('tcp://'.length);
+        // Reject whitespace, paths, query/fragment delimiters, userinfo, and backslashes up front
+        // (WHATWG URL normalizes empty ?, #, and @ away), and parse as non-special tcp: so an
+        // explicit default port such as :80 is preserved rather than stripped to "".
+        if (!authority || /[\s/?#@\\]/.test(authority)) return null;
+        try {
+          const parsed = new URL(dockerHost);
+          if (
+            parsed.protocol !== 'tcp:' ||
+            parsed.username !== '' ||
+            parsed.password !== '' ||
+            parsed.pathname !== '' ||
+            parsed.search !== '' ||
+            parsed.hash !== '' ||
+            parsed.hostname === '' ||
+            parsed.port === ''
+          ) {
+            return null;
+          }
+          const port = resolvePositiveIntEnv(parsed.port, 0, 65535);
+          if (!port) return null;
+          return { host: parsed.hostname, port, protocol: 'http' };
+        } catch {
+          return null;
+        }
       }
       if (dockerHost.startsWith('unix://')) {
         if (!allowLocalSocket) return null;
@@ -493,6 +515,14 @@ export class DockerService implements OnModuleInit {
     const postgresPassword = mainOnlyBundledPostgres
       ? (rawMainPassword?.trim() ? rawMainPassword : nextBoot('DATABASE_PASSWORD')) || 'openwa'
       : nextBoot('DATABASE_PASSWORD') || 'openwa';
+    const rawMainUser = nextBoot('MAIN_DATABASE_USERNAME')?.trim();
+    const rawDataUser = nextBoot('DATABASE_USERNAME')?.trim();
+    const postgresUser = mainOnlyBundledPostgres
+      ? rawMainUser || rawDataUser || 'openwa'
+      : rawDataUser || rawMainUser || 'openwa';
+    const rawMainDb = nextBoot('MAIN_DATABASE_NAME')?.trim();
+    const rawDataDb = nextBoot('DATABASE_NAME')?.trim();
+    const postgresDb = mainOnlyBundledPostgres ? rawMainDb || 'openwa' : rawDataDb || 'openwa';
     const specs: Record<string, ReturnType<typeof this.getContainerSpec>> = {
       redis: {
         image: 'redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe',
@@ -539,10 +569,10 @@ export class DockerService implements OnModuleInit {
         // one the next boot dials with, like the MinIO keys below: a custom one saved with the built-in
         // database would otherwise never match the role this container initializes, and the app would
         // exit on its first connection.
-        env: ['POSTGRES_USER=openwa', `POSTGRES_PASSWORD=${postgresPassword}`, 'POSTGRES_DB=openwa'],
+        env: [`POSTGRES_USER=${postgresUser}`, `POSTGRES_PASSWORD=${postgresPassword}`, `POSTGRES_DB=${postgresDb}`],
         volumes: [{ name: 'openwa_postgres-data', path: '/var/lib/postgresql/data' }],
         healthcheck: {
-          test: ['CMD-SHELL', 'pg_isready -U openwa'],
+          test: ['CMD-SHELL', 'pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"'],
           interval: 5000000000,
           timeout: 3000000000,
           retries: 5,

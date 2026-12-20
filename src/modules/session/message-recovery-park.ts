@@ -1,6 +1,7 @@
 import { ConfigService } from '@nestjs/config';
-import { QueryDeepPartialEntity, Repository } from 'typeorm';
+import { Repository } from 'typeorm';
 import { Message, MessageStatus } from '../message/entities/message.entity';
+import { Session } from './entities/session.entity';
 import { EngineRegistry } from '../../engine/engine-registry.service';
 import { captureSessionWrites } from '../../common/utils/session-write-scope';
 import { SessionOwnershipService, nodeOwnsOrUncontested, nodeOwnsSession } from './session-ownership.service';
@@ -95,6 +96,7 @@ export class MessageRecoveryPark {
 
   // How many kept history batches hold each message, by session and message id: a change of one waits for its row.
   private readonly historyRows = new Map<string, number>();
+  private readonly forgottenHistoryRecords = new WeakSet<KeptHistory>();
   private historySeq = 0;
 
   private readonly parkSteps: ParkedChangeSteps = {
@@ -211,10 +213,27 @@ export class MessageRecoveryPark {
     store: async kept => {
       // Stored as the sync stores it: insert-or-ignore, so a row written meanwhile stands. Nothing goes back to the
       // engine: the chat previews the sync clears are its own, and the next message of the chat refreshes them.
-      await this.runtime.storeHistory(kept.sessionId, kept.messages, () => true);
-      return true;
+      const HISTORY_CHUNK = 400;
+      const sessionRepo = this.sessionRepository;
+      const isLive = (): boolean =>
+        !this.forgottenHistoryRecords.has(kept) && this.recovery.get('history', kept.key) === kept;
+      if (kept.messages.length === 0) return true;
+      if (!isLive()) return false;
+      for (let i = 0; i < kept.messages.length; i += HISTORY_CHUNK) {
+        if (!isLive()) return false;
+        if (
+          typeof sessionRepo?.exists === 'function' &&
+          !(await sessionRepo.exists({ where: { id: kept.sessionId } }))
+        ) {
+          return true;
+        }
+        if (!isLive()) return false;
+        await this.runtime.storeHistory(kept.sessionId, kept.messages.slice(i, i + HISTORY_CHUNK), isLive);
+      }
+      return isLive();
     },
     released: (kept, reason) => {
+      this.forgottenHistoryRecords.add(kept);
       for (const message of kept.messages) {
         const key = `${kept.sessionId}:${message.id}`;
         const held = (this.historyRows.get(key) ?? 1) - 1;
@@ -249,7 +268,19 @@ export class MessageRecoveryPark {
     private readonly baileysMessageStore: BaileysMessageStoreService | undefined,
     private readonly chatStateStore: ChatStateStoreService | undefined,
     private readonly runtime: RecoveryParkRuntime,
+    private readonly sessionRepositoryArg?: Repository<Session>,
   ) {}
+
+  private get sessionRepository(): Repository<Session> | undefined {
+    if (this.sessionRepositoryArg) return this.sessionRepositoryArg;
+    const manager = this.messageRepository.manager;
+    if (!manager || typeof manager.getRepository !== 'function') return undefined;
+    try {
+      return manager.getRepository(Session);
+    } catch {
+      return undefined;
+    }
+  }
 
   /** Register recovery journal codecs and chat-state refused-write listeners after all collaborators exist. */
   registerCodecs(): void {
@@ -489,6 +520,7 @@ export class MessageRecoveryPark {
    */
   private async storeReceivedRow(record: ReceivedRow): Promise<boolean> {
     const { sessionId, direction } = record;
+    const sessionRepo = this.sessionRepository;
     // Stamped when it arrived, as a live insert is, not when the database answers: the message list orders by it.
     const row = { ...record.row, createdAt: new Date(record.since) };
     const connection = this.messageRepository.manager?.connection;
@@ -496,8 +528,14 @@ export class MessageRecoveryPark {
     let stored: Message;
     try {
       const result = await writes
-        .write(() => this.messageRepository.insert(row as QueryDeepPartialEntity<Message>))
+        .write(async () => {
+          if (typeof sessionRepo?.exists === 'function' && !(await sessionRepo.exists({ where: { id: sessionId } }))) {
+            return null;
+          }
+          return this.messageRepository.insert(row);
+        })
         .finally(() => writes.close());
+      if (!result) return true;
       stored = Object.assign(
         this.messageRepository.create(row as Partial<Message>),
         result.identifiers[0] ?? {},
@@ -929,12 +967,22 @@ export class MessageRecoveryPark {
       );
       const changes = Object.fromEntries(alike.map(([sender, r]) => [sender, r.value]));
       await this.runtime.storeReactions(sessionId, waMessageId, changes, first.judge, first.own);
-      for (const [sender] of alike) slots.reactions.delete(sender);
+      for (const [sender, r] of alike) {
+        if (slots.reactions.get(sender) === r) slots.reactions.delete(sender);
+      }
     }
     if (slots.reactions && !slots.reactions.size) delete slots.reactions;
     if (slots.acks) {
-      await this.runtime.advanceKeptAcks(sessionId, waMessageId, slots.acks);
-      delete slots.acks;
+      // Snapshot before awaiting the DB write: an off-chain parkChange() (for example from the ack
+      // reconcile timer or a receipt without a chat id) can merge a further status or another chat key
+      // into slot.acks while advanceKeptAcks is in flight. Delete only entries still matching the snapshot.
+      const slot = slots.acks;
+      const snapshot = new Map(slot.acks);
+      await this.runtime.advanceKeptAcks(sessionId, waMessageId, { ...slot, acks: snapshot });
+      for (const [chat, status] of snapshot) {
+        if (slot.acks.get(chat) === status) slot.acks.delete(chat);
+      }
+      if (slot.acks.size === 0 && slots.acks === slot) delete slots.acks;
     }
   }
 

@@ -5392,6 +5392,13 @@ describe('WebhookDeliveryService', () => {
       });
       expect(recvFailure.attempts).toBe(5);
       expect(recvFailure.lastError).toBe('Webhook replay budget exhausted');
+
+      // When the outbox row closes as 'failed' (terminal delivery failure), clearExhaustionIfSettled must keep the failure row.
+      await realOutbox.close(wh.id, sharedKey, 'failed', 'message.received');
+      await delivery.clearExhaustionIfSettled(recvRow);
+      expect(
+        await failuresRepo.count({ where: { webhookId: wh.id, idempotencyKey: sharedKey, event: 'message.received' } }),
+      ).toBe(1);
     });
   });
 });

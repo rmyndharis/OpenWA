@@ -11,6 +11,7 @@ import { DEFAULT_DATA_DIR } from '../../config/configuration';
 import { createLogger } from '../../common/services/logger.service';
 import { isPathWithin, isSafeStorageKey } from '../../common/utils/path-safety';
 import { containsNul } from '../../common/validation/no-nul-character';
+import { qualifyPgTable } from '../../database/pg-schema-ddl';
 import { PluginManifest, PluginStatus, PluginStorage, PluginRegistryEntry } from './plugin.interfaces';
 
 /** Redis pub/sub channel used to broadcast plugin_registry changes across replicas. */
@@ -459,11 +460,23 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
     return parsed;
   }
 
+  private pgTable(table: 'plugin_registry' | 'plugin_kv'): string {
+    return qualifyPgTable(this.mainDataSource?.options, table, true);
+  }
+
+  private pgKvLockKey(pluginId: string): string {
+    const opts = this.mainDataSource?.options as { type?: string; schema?: string } | undefined;
+    const schema =
+      opts?.type === 'postgres' && typeof opts.schema === 'string' && opts.schema.length > 0 ? opts.schema : undefined;
+    return schema ? `${schema}:${pluginId}` : pluginId;
+  }
+
   private async hydrateRegistryFromPostgres(): Promise<void> {
     if (!this.mainDataSource) return;
+    const registryTable = this.pgTable('plugin_registry');
     type RegistryRow = { pluginId: string; entryJson: string; updatedAt: Date | string };
     let rows = await this.mainDataSource.query<RegistryRow[]>(
-      'SELECT "pluginId", "entryJson", "updatedAt" FROM "plugin_registry"',
+      `SELECT "pluginId", "entryJson", "updatedAt" FROM ${registryTable}`,
     );
 
     if (rows.length === 0 && fs.existsSync(this.registryPath)) {
@@ -485,7 +498,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
           const parsedDate = rawEntry.updatedAt ? new Date(rawEntry.updatedAt) : null;
           const updatedAt = parsedDate && !Number.isNaN(parsedDate.getTime()) ? parsedDate : new Date();
           await this.mainDataSource.query(
-            `INSERT INTO "plugin_registry" ("pluginId", "entryJson", "updatedAt")
+            `INSERT INTO ${registryTable} ("pluginId", "entryJson", "updatedAt")
              VALUES ($1, $2, $3)
              ON CONFLICT ("pluginId") DO NOTHING`,
             [rawEntry.id, JSON.stringify(rawEntry), updatedAt],
@@ -499,7 +512,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
           });
         }
         rows = await this.mainDataSource.query<RegistryRow[]>(
-          'SELECT "pluginId", "entryJson", "updatedAt" FROM "plugin_registry"',
+          `SELECT "pluginId", "entryJson", "updatedAt" FROM ${registryTable}`,
         );
       } catch (error) {
         this.logger.error('Failed to import local plugin registry into PostgreSQL', String(error), {
@@ -558,10 +571,11 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
 
   private async fetchRegistryFromDb(pluginId?: string): Promise<void> {
     if (!this.isPostgresBacked() || !this.mainDataSource) return;
+    const registryTable = this.pgTable('plugin_registry');
     type RegistryRow = { pluginId: string; entryJson: string; updatedAt: Date | string };
     if (pluginId) {
       const rows = await this.mainDataSource.query<RegistryRow[]>(
-        'SELECT "pluginId", "entryJson", "updatedAt" FROM "plugin_registry" WHERE "pluginId" = $1',
+        `SELECT "pluginId", "entryJson", "updatedAt" FROM ${registryTable} WHERE "pluginId" = $1`,
         [pluginId],
       );
       if (rows.length === 0) {
@@ -573,7 +587,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
     }
 
     const rows = await this.mainDataSource.query<RegistryRow[]>(
-      'SELECT "pluginId", "entryJson", "updatedAt" FROM "plugin_registry"',
+      `SELECT "pluginId", "entryJson", "updatedAt" FROM ${registryTable}`,
     );
     const next = new Map<string, PluginRegistryEntry>();
     for (const row of rows) {
@@ -665,7 +679,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
   private async upsertRegistryRow(pluginId: string, serialized: string, updatedAt: Date): Promise<void> {
     if (!this.mainDataSource) return;
     await this.mainDataSource.query(
-      `INSERT INTO "plugin_registry" ("pluginId", "entryJson", "updatedAt")
+      `INSERT INTO ${this.pgTable('plugin_registry')} ("pluginId", "entryJson", "updatedAt")
        VALUES ($1, $2, $3)
        ON CONFLICT ("pluginId") DO UPDATE
        SET "entryJson" = EXCLUDED."entryJson",
@@ -676,7 +690,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
 
   private async deleteRegistryRow(pluginId: string): Promise<void> {
     if (!this.mainDataSource) return;
-    await this.mainDataSource.query('DELETE FROM "plugin_registry" WHERE "pluginId" = $1', [pluginId]);
+    await this.mainDataSource.query(`DELETE FROM ${this.pgTable('plugin_registry')} WHERE "pluginId" = $1`, [pluginId]);
   }
 
   private unwrapReturningRows<T>(rawResult: T[] | [T[], number]): T[] {
@@ -737,7 +751,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
     // TypeORM's PostgresQueryRunner returns [rows, affected] for UPDATE ... RETURNING, whereas unit-test
     // fakes return rows directly. Unwrap both shapes cleanly.
     const rawResult = await this.mainDataSource.query<RegistryRow[] | [RegistryRow[], number]>(
-      `UPDATE "plugin_registry"
+      `UPDATE ${this.pgTable('plugin_registry')}
        SET "entryJson" = ${entryExpr},
            "updatedAt" = $3
        WHERE "pluginId" = $1
@@ -762,11 +776,12 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
     if (sessionConfig !== undefined) {
       assertNoNulForPostgres(sessionConfig);
     }
+    const registryTable = this.pgTable('plugin_registry');
     const updatedAtPatch = JSON.stringify({ updatedAt });
     const rawResult =
       sessionConfig !== undefined
         ? await query<RegistryRow[] | [RegistryRow[], number]>(
-            `UPDATE "plugin_registry"
+            `UPDATE ${registryTable}
              SET "entryJson" = (
                jsonb_set(
                  CASE
@@ -785,7 +800,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
             [pluginId, sessionId, JSON.stringify(sessionConfig), updatedAt, updatedAtPatch],
           )
         : await query<RegistryRow[] | [RegistryRow[], number]>(
-            `UPDATE "plugin_registry"
+            `UPDATE ${registryTable}
              SET "entryJson" = (
                CASE
                  WHEN jsonb_typeof("entryJson"::jsonb->'sessionConfig') = 'object' THEN
@@ -848,7 +863,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
       query: <T = unknown>(sql: string, params?: unknown[]) => Promise<T>,
     ): Promise<{ kind: 'missing' } | { kind: 'updated'; entry: PluginRegistryEntry }> => {
       const currentRows = await query<RegistryRow[]>(
-        'SELECT "pluginId", "entryJson", "updatedAt" FROM "plugin_registry" WHERE "pluginId" = $1 FOR UPDATE',
+        `SELECT "pluginId", "entryJson", "updatedAt" FROM ${this.pgTable('plugin_registry')} WHERE "pluginId" = $1 FOR UPDATE`,
         [pluginId],
       );
       if (currentRows.length === 0) return { kind: 'missing' };
@@ -882,8 +897,9 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
     const runWithQuery = async (
       query: <T = unknown>(sql: string, params?: unknown[]) => Promise<T>,
     ): Promise<PluginRegistryEntry | null> => {
+      const registryTable = this.pgTable('plugin_registry');
       const currentRows = await query<RegistryRow[]>(
-        'SELECT "pluginId", "entryJson", "updatedAt" FROM "plugin_registry" WHERE "pluginId" = $1 FOR UPDATE',
+        `SELECT "pluginId", "entryJson", "updatedAt" FROM ${registryTable} WHERE "pluginId" = $1 FOR UPDATE`,
         [pluginId],
       );
       if (currentRows.length === 0) return null;
@@ -892,7 +908,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
       assertNoNulForPostgres(nextSessions);
       const patch = JSON.stringify({ activeSessions: nextSessions, updatedAt });
       const rawResult = await query<RegistryRow[] | [RegistryRow[], number]>(
-        `UPDATE "plugin_registry"
+        `UPDATE ${registryTable}
          SET "entryJson" = ("entryJson"::jsonb || $2::jsonb)::text,
              "updatedAt" = $3
          WHERE "pluginId" = $1
@@ -929,8 +945,9 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
     const runWithQuery = async (
       query: <T = unknown>(sql: string, params?: unknown[]) => Promise<T>,
     ): Promise<{ kind: 'aborted' } | { kind: 'missing' } | { kind: 'updated'; entry: PluginRegistryEntry }> => {
+      const registryTable = this.pgTable('plugin_registry');
       const currentRows = await query<RegistryRow[]>(
-        'SELECT "pluginId", "entryJson", "updatedAt" FROM "plugin_registry" WHERE "pluginId" = $1 FOR UPDATE',
+        `SELECT "pluginId", "entryJson", "updatedAt" FROM ${registryTable} WHERE "pluginId" = $1 FOR UPDATE`,
         [pluginId],
       );
       if (currentRows.length === 0) return { kind: 'missing' };
@@ -944,7 +961,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
         updatedAt,
       });
       const rawResult = await query<RegistryRow[] | [RegistryRow[], number]>(
-        `UPDATE "plugin_registry"
+        `UPDATE ${registryTable}
          SET "entryJson" = ("entryJson"::jsonb || $2::jsonb)::text,
              "updatedAt" = $3
          WHERE "pluginId" = $1
@@ -1156,6 +1173,11 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
     { mustPersist = false }: RegistryWriteOptions = {},
   ): void {
     if (this.isPostgresBacked()) {
+      if (mustPersist) {
+        throw new Error(
+          'PluginStorageService.commitEntryChange with mustPersist=true is not supported on PostgreSQL; use commitEntryChangeDurable',
+        );
+      }
       this.enqueueBestEffortPostgresPatch(pluginId, change);
       return;
     }
@@ -1392,8 +1414,9 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
       if (this.destroyed || !this.mainDataSource) return null;
       type RegistryRow = { pluginId: string; entryJson: string; updatedAt: Date | string };
       try {
+        const registryTable = this.pgTable('plugin_registry');
         let rows = await this.mainDataSource.query<RegistryRow[]>(
-          'SELECT "pluginId", "entryJson", "updatedAt" FROM "plugin_registry" WHERE "pluginId" = $1',
+          `SELECT "pluginId", "entryJson", "updatedAt" FROM ${registryTable} WHERE "pluginId" = $1`,
           [manifest.id],
         );
         if (this.destroyed) return null;
@@ -1416,7 +1439,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
           const rawInserted = await this.mainDataSource.query<
             Array<{ pluginId: string }> | [Array<{ pluginId: string }>, number]
           >(
-            `INSERT INTO "plugin_registry" ("pluginId", "entryJson", "updatedAt")
+            `INSERT INTO ${registryTable} ("pluginId", "entryJson", "updatedAt")
              VALUES ($1, $2, $3)
              ON CONFLICT ("pluginId") DO NOTHING
              RETURNING "pluginId"`,
@@ -1430,7 +1453,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
             return null;
           }
           rows = await this.mainDataSource.query<RegistryRow[]>(
-            'SELECT "pluginId", "entryJson", "updatedAt" FROM "plugin_registry" WHERE "pluginId" = $1',
+            `SELECT "pluginId", "entryJson", "updatedAt" FROM ${registryTable} WHERE "pluginId" = $1`,
             [manifest.id],
           );
           if (this.destroyed) return null;
@@ -2161,7 +2184,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
       if (safeDir === root || !safeDir.startsWith(root + path.sep)) return;
       try {
         if (this.isPostgresBacked() && this.mainDataSource) {
-          await this.mainDataSource.query('DELETE FROM "plugin_kv" WHERE "pluginId" = $1', [pluginId]);
+          await this.mainDataSource.query(`DELETE FROM ${this.pgTable('plugin_kv')} WHERE "pluginId" = $1`, [pluginId]);
         }
         await fs.promises.rm(safeDir, { recursive: true, force: true });
         this.storageUsage.delete(pluginId);
@@ -2518,6 +2541,9 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
     const logger = this.logger;
     const ds = this.mainDataSource!;
 
+    const kvTable = this.pgTable('plugin_kv');
+    const kvLockKey = this.pgKvLockKey(pluginId);
+
     return {
       get: async <T = unknown>(key: string): Promise<T | null> => {
         if (!isStorableKey(key)) {
@@ -2526,7 +2552,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
         }
         try {
           const rows = await ds.query<Array<{ valueJson: string }>>(
-            'SELECT "valueJson" FROM "plugin_kv" WHERE "pluginId" = $1 AND "storageKey" = $2',
+            `SELECT "valueJson" FROM ${kvTable} WHERE "pluginId" = $1 AND "storageKey" = $2`,
             [pluginId, key],
           );
           if (rows.length === 0) return null;
@@ -2551,11 +2577,11 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
             await ds.transaction(async manager => {
               await manager.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [
                 POSTGRES_PLUGIN_KV_LOCK_NAMESPACE,
-                pluginId,
+                kvLockKey,
               ]);
               const sumRows = await manager.query<Array<{ used: string | number }>>(
                 `SELECT COALESCE(SUM("byteSize"), 0)::bigint AS "used"
-                 FROM "plugin_kv"
+                 FROM ${kvTable}
                  WHERE "pluginId" = $1 AND "storageKey" <> $2`,
                 [pluginId, key],
               );
@@ -2568,7 +2594,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
                 );
               }
               await manager.query(
-                `INSERT INTO "plugin_kv" ("pluginId", "storageKey", "valueJson", "byteSize", "updatedAt")
+                `INSERT INTO ${kvTable} ("pluginId", "storageKey", "valueJson", "byteSize", "updatedAt")
                  VALUES ($1, $2, $3, $4, $5)
                  ON CONFLICT ("pluginId", "storageKey") DO UPDATE
                  SET "valueJson" = EXCLUDED."valueJson",
@@ -2590,7 +2616,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
         }
         return this.enqueuePluginMutation(pluginId, async () => {
           try {
-            await ds.query('DELETE FROM "plugin_kv" WHERE "pluginId" = $1 AND "storageKey" = $2', [pluginId, key]);
+            await ds.query(`DELETE FROM ${kvTable} WHERE "pluginId" = $1 AND "storageKey" = $2`, [pluginId, key]);
           } catch (error) {
             logger.error(`Failed to delete plugin data: ${pluginId}/${key}`, String(error));
             throw new Error(error instanceof Error ? error.message : String(error), { cause: error });
@@ -2605,11 +2631,11 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
         try {
           const rows = prefix
             ? await ds.query<Array<{ storageKey: string }>>(
-                'SELECT "storageKey" FROM "plugin_kv" WHERE "pluginId" = $1 AND LEFT("storageKey", LENGTH($2)) = $2 ORDER BY "storageKey"',
+                `SELECT "storageKey" FROM ${kvTable} WHERE "pluginId" = $1 AND LEFT("storageKey", LENGTH($2)) = $2 ORDER BY "storageKey"`,
                 [pluginId, prefix],
               )
             : await ds.query<Array<{ storageKey: string }>>(
-                'SELECT "storageKey" FROM "plugin_kv" WHERE "pluginId" = $1 ORDER BY "storageKey"',
+                `SELECT "storageKey" FROM ${kvTable} WHERE "pluginId" = $1 ORDER BY "storageKey"`,
                 [pluginId],
               );
           return rows.map(row => row.storageKey);

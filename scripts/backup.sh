@@ -155,15 +155,21 @@ log() { echo "[backup] $*"; }
 # read-only, so the default ./backups (/app/backups) cannot be created there; failing only at the
 # end would first copy every database, session and media file into the staging directory.
 if ! mkdir -p "$BACKUP_DIR" 2>/dev/null || [ ! -w "$BACKUP_DIR" ]; then
-  log "ERROR: BACKUP_DIR=$BACKUP_DIR is not writable; point BACKUP_DIR at a writable, persistent directory (inside the container use BACKUP_DIR=/app/data/backups and also TMPDIR=/app/data/backups: under docker compose /tmp is a tmpfs charged to the container's memory, and the Helm chart caps it at tmpVolumeSizeLimit)"
+  log "ERROR: BACKUP_DIR=$BACKUP_DIR is not writable; point BACKUP_DIR at a writable, persistent directory (inside the container use BACKUP_DIR=/app/data/backups: staging defaults to BACKUP_DIR unless TMPDIR is set, keeping large copies out of the container /tmp tmpfs or capped emptyDir)"
   exit 1
 fi
 
-# The staging copy goes to TMPDIR. Under docker compose that is a tmpfs charged to the container's
-# memory limit, and the Helm chart caps its /tmp emptyDir (the kubelet evicts the pod past it), so an
-# in-container run points TMPDIR at the data volume (docs/11); staging the data in the tmpfs gets the
-# running gateway OOM-killed once the data outgrows its headroom.
-STAGE="$(mktemp -d)"
+# Stage inside TMPDIR if the operator set one; otherwise default to BACKUP_DIR (already verified
+# writable above) so an unconfigured container run never spills a full dataset into /tmp (tmpfs in
+# docker compose or capped emptyDir in Kubernetes) and OOM-kills/evicts the running gateway.
+STAGE_ROOT="${TMPDIR:-$BACKUP_DIR}"
+while [ "$STAGE_ROOT" != "/" ] && [ "${STAGE_ROOT%/}" != "$STAGE_ROOT" ]; do
+  STAGE_ROOT="${STAGE_ROOT%/}"
+done
+case "$STAGE_ROOT" in
+  -*) STAGE_ROOT="./$STAGE_ROOT" ;;
+esac
+STAGE="$(mktemp -d "${STAGE_ROOT%/}/openwa-stage.XXXXXX")"
 # The archive is written under a name no restore, listing or retention glob matches and renamed once the
 # min-content check passes: a tar that fails part way (the volume fills) must not leave a truncated
 # archive that reads as the newest backup.

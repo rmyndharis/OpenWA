@@ -1256,7 +1256,12 @@ export class BaileysMessaging {
     const quoted = await this.requireStored(messageId);
     await this.assertStoredInChat(quoted, chatId, messageId, socket);
 
-    const b = await this.host.loadLib();
+    let b: Awaited<ReturnType<typeof this.host.loadLib>>;
+    try {
+      b = await this.host.loadLib();
+    } catch (error) {
+      throw markNothingSent(error);
+    }
     const normalized = normalizeBaileysContent(quoted.message, b.normalizeMessageContent) ?? {};
     const contentType = b.getContentType(normalized);
     const resolved = resolveBaileysButtonClick(normalized, contentType, buttonId, text);
@@ -1881,21 +1886,27 @@ export class BaileysMessaging {
    * for it again. It holds no content, so it is not found here, as a received header, never stored, is not.
    */
   private async requireStored(messageId: string, allowDeleted = false): Promise<WAMessage> {
-    // A row an earlier version wrote may still hold a fast-ratchet distribution, which Baileys would quote and click by.
-    const found = withoutFastRatchetDistribution(await this.host.getStoredMessage(messageId));
-    const deleted = !found?.message || this.host.wasDeletedForEveryone(messageId);
-    if (!found?.key || (deleted && !allowDeleted)) {
-      // Every caller looks the message up before it writes anything, so nothing was sent.
-      throw markNothingSent(new MessageNotFoundError(messageId));
+    // Every lookup/clone below runs strictly before any WhatsApp write, so any DB/parse/loader failure
+    // proves nothing was sent.
+    try {
+      // A row an earlier version wrote may still hold a fast-ratchet distribution, which Baileys would quote and click by.
+      const found = withoutFastRatchetDistribution(await this.host.getStoredMessage(messageId));
+      const deleted = !found?.message || this.host.wasDeletedForEveryone(messageId);
+      if (!found?.key || (deleted && !allowDeleted)) {
+        // Every caller looks the message up before it writes anything, so nothing was sent.
+        throw markNothingSent(new MessageNotFoundError(messageId));
+      }
+      if (isBaileysAlbumHeader(found.message)) throw markNothingSent(new MessageNotFoundError(messageId));
+      const edited = deleted ? undefined : this.host.pendingEditOf(messageId, found.key);
+      if (edited === undefined) return found;
+      const b = await this.host.loadLib();
+      const copy = JSON.parse(JSON.stringify(found, b.BufferJSON.replacer), b.BufferJSON.reviver) as WAMessage;
+      const content = normalizeBaileysContent(copy.message, b.normalizeMessageContent);
+      if (content) setBaileysText(content, edited);
+      return copy;
+    } catch (error) {
+      throw markNothingSent(error);
     }
-    if (isBaileysAlbumHeader(found.message)) throw markNothingSent(new MessageNotFoundError(messageId));
-    const edited = deleted ? undefined : this.host.pendingEditOf(messageId, found.key);
-    if (edited === undefined) return found;
-    const b = await this.host.loadLib();
-    const copy = JSON.parse(JSON.stringify(found, b.BufferJSON.replacer), b.BufferJSON.reviver) as WAMessage;
-    const content = normalizeBaileysContent(copy.message, b.normalizeMessageContent);
-    if (content) setBaileysText(content, edited);
-    return copy;
   }
 
   /**
@@ -1960,7 +1971,12 @@ export class BaileysMessaging {
       const phone = requested.kind === 'user' ? requested.userPart : stored.userPart;
       const lid = requested.kind === 'lid' ? requested.userPart : stored.userPart;
       if (typeof socket.executeUSyncQuery === 'function') {
-        const library = await this.host.loadLib();
+        let library: Awaited<ReturnType<typeof this.host.loadLib>>;
+        try {
+          library = await this.host.loadLib();
+        } catch (error) {
+          throw markNothingSent(error);
+        }
         this.sock(socket);
         let confirmed: boolean;
         try {

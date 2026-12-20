@@ -804,4 +804,47 @@ describe('InfraStorageController export setup failure', () => {
       (fs.existsSync as jest.Mock).mockReturnValue(false);
     }
   });
+
+  it('keeps importInFlight locked after prompt import failure until error.cleanupPromise settles', async () => {
+    const cwdSpy = jest.spyOn(process, 'cwd').mockReturnValue('/srv/openwa');
+    (fs.existsSync as jest.Mock).mockReturnValue(true);
+    (fs.createReadStream as jest.Mock).mockReturnValueOnce(Readable.from(['corrupt']));
+    let resolveCleanup!: () => void;
+    const cleanupPromise = new Promise<void>(resolve => {
+      resolveCleanup = resolve;
+    });
+    const importError = Object.assign(new Error('corrupt tar'), { cleanupPromise });
+    const createExportStream = jest.fn().mockResolvedValue(Readable.from(['archive']));
+    const sink = new Writable({
+      write(_chunk, _enc, cb) {
+        cb();
+      },
+    });
+    (fs.createWriteStream as jest.Mock).mockReturnValueOnce(sink);
+
+    const controller = new InfraStorageController({
+      getCurrentStorageType: () => 'local',
+      createExportStream,
+      importFromStream: jest.fn().mockRejectedValueOnce(importError),
+    } as never);
+
+    try {
+      await expect(controller.importStorage({ filePath: 'data/exports/x.tar.gz' })).rejects.toThrow(/corrupt tar/);
+
+      // Mutex must remain held while temp directory cleanup is still running.
+      await expect(controller.exportStorage()).rejects.toBeInstanceOf(ConflictException);
+      expect(createExportStream).not.toHaveBeenCalled();
+
+      resolveCleanup();
+      await cleanupPromise;
+      await Promise.resolve();
+
+      const exported = await controller.exportStorage();
+      expect(exported.download).toMatch(/^data\/exports\/storage-export-/);
+      expect(createExportStream).toHaveBeenCalledTimes(1);
+    } finally {
+      cwdSpy.mockRestore();
+      (fs.existsSync as jest.Mock).mockReturnValue(false);
+    }
+  });
 });

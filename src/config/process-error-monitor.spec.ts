@@ -53,6 +53,13 @@ describe('registerUncaughtExceptionMonitor', () => {
     expect(() => handler('a bare string', 'uncaughtException')).not.toThrow();
     expect(calls[0][1]).toContain('a bare string');
   });
+
+  it('logs a null-prototype thrown object cleanly without throwing', () => {
+    const calls: Array<[string, string | undefined]> = [];
+    const handler = register({ error: (m, d) => calls.push([m, d]) });
+    expect(() => handler(Object.create(null), 'uncaughtException')).not.toThrow();
+    expect(calls[0][1]).toBe('[object Object]');
+  });
 });
 
 describe('registerUnhandledRejectionHandler', () => {
@@ -153,6 +160,42 @@ describe('registerUnhandledRejectionHandler', () => {
     const { handler, errors } = register();
     expect(() => handler(Object.create(null))).not.toThrow();
     expect(errors).toEqual([['Unhandled promise rejection', '[object Object]']]);
+  });
+
+  it('swallows a logger throw inside unhandledRejection handler without masking', () => {
+    const before = process.listeners(EVENT);
+    registerUnhandledRejectionHandler({
+      error: () => {
+        throw new Error('logger failure');
+      },
+      warn: () => {
+        throw new Error('warn failure');
+      },
+    });
+    const fresh = process.listeners(EVENT).filter(l => !before.includes(l)) as Array<(...a: unknown[]) => void>;
+    added.push(...fresh);
+    const handler = fresh[fresh.length - 1];
+    expect(() => handler(new Error('boom'))).not.toThrow();
+    expect(() => handler(new Error('Execution context was destroyed'))).not.toThrow();
+  });
+
+  it('still increments unhandled rejection metrics and logs safely when an Error getter throws', () => {
+    const { handler, errors } = register();
+    const poisoned = new Error('boom');
+    Object.defineProperty(poisoned, 'message', {
+      get() {
+        throw new Error('poisoned message getter');
+      },
+    });
+    Object.defineProperty(poisoned, 'stack', {
+      get() {
+        throw new Error('poisoned stack getter');
+      },
+    });
+    const before = getUnhandledRejections();
+    expect(() => handler(poisoned)).not.toThrow();
+    expect(getUnhandledRejections().other).toBe(before.other + 1);
+    expect(errors).toHaveLength(1);
   });
 });
 

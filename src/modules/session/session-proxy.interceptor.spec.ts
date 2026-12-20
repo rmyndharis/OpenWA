@@ -9,6 +9,7 @@ import {
   Get,
   HttpCode,
   Post,
+  ServiceUnavailableException,
   type CallHandler,
   type ExecutionContext,
 } from '@nestjs/common';
@@ -19,13 +20,21 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import { ThrottlerException, ThrottlerStorageService } from '@nestjs/throttler';
 import configuration from '../../config/configuration';
 import { Session } from './entities/session.entity';
-import { SessionOwnershipService } from './session-ownership.service';
-import { SessionProxyInterceptor, FORWARDED_HEADER, forwardTarget } from './session-proxy.interceptor';
+import { SessionOwnershipService, normalizeNodeUrl } from './session-ownership.service';
+import {
+  NODE_PROOF_CACHE_TTL_MS,
+  SessionProxyInterceptor,
+  FORWARDED_HEADER,
+  forwardTarget,
+} from './session-proxy.interceptor';
 import { LoggerService } from '../../common/services/logger.service';
 import { runWithRequestId } from '../../common/services/request-context';
 import {
   FORWARDED_HOP_SIG_HEADER,
   FORWARDED_HOP_TS_HEADER,
+  NODE_PROOF_HEADER,
+  extractNodeProofChallenge,
+  signNodeProof,
   verifyForwardedHop,
 } from '../../common/security/inter-node-proxy-auth';
 import { ProxyAwareThrottlerGuard } from '../../common/security/proxy-aware-throttler.guard';
@@ -312,6 +321,20 @@ describe('SessionProxyInterceptor', () => {
     beforeAll(async () => {
       seen = [];
       server = http.createServer((req, res) => {
+        const challenge = extractNodeProofChallenge(req.headers);
+        if (req.method === 'GET' && req.url === '/api/health/live' && challenge) {
+          res.writeHead(200, {
+            'content-type': 'application/json',
+            [NODE_PROOF_HEADER]: signNodeProof({
+              secret: 'shared-inter-node-secret-32chars!',
+              challenge,
+              nodeUrl: normalizeNodeUrl(serverUrl),
+            }),
+            'cache-control': 'no-store',
+          });
+          res.end(JSON.stringify({ status: 'ok' }));
+          return;
+        }
         let body = '';
         req.on('data', c => (body += c));
         req.on('end', () => {
@@ -896,14 +919,29 @@ describe('SessionProxyInterceptor', () => {
         row: row({ nodeUrl: 'not-a-valid-url' }),
         proxySecret: 'shared-inter-node-secret-32chars!',
       });
-      await signed.interceptor.intercept(signed.context, signed.next);
-
-      expect(signed.res.status).toHaveBeenCalledWith(503);
+      await expect(signed.interceptor.intercept(signed.context, signed.next)).rejects.toBeInstanceOf(
+        ServiceUnavailableException,
+      );
+      expect(signed.handle).not.toHaveBeenCalled();
     });
 
     it('preserves Node A rate-limit headers when the owner skips throttling and emits none', async () => {
       await withOwner(
-        (_req, res) => {
+        (req, res) => {
+          const challenge = extractNodeProofChallenge(req.headers);
+          if (req.method === 'GET' && req.url === '/api/health/live' && challenge) {
+            res.writeHead(200, {
+              'content-type': 'application/json',
+              [NODE_PROOF_HEADER]: signNodeProof({
+                secret: 'shared-inter-node-secret-32chars!',
+                challenge,
+                nodeUrl: normalizeNodeUrl(`http://${req.headers.host}`),
+              }),
+              'cache-control': 'no-store',
+            });
+            res.end(JSON.stringify({ status: 'ok' }));
+            return;
+          }
           res.writeHead(200, { 'content-type': 'application/json' });
           res.end(JSON.stringify({ ok: true }));
         },
@@ -972,8 +1010,17 @@ describe('SessionProxyInterceptor', () => {
       const guardB = await makeNodeGuard();
 
       let ownerCalls = 0;
+      let urlB = '';
       const appB = express();
       appB.use(express.json());
+      appB.get('/api/health/live', (req, res) => {
+        const challenge = extractNodeProofChallenge(req.headers);
+        if (challenge) {
+          res.setHeader(NODE_PROOF_HEADER, signNodeProof({ secret, challenge, nodeUrl: normalizeNodeUrl(urlB) }));
+          res.setHeader('Cache-Control', 'no-store');
+        }
+        res.status(200).json({ status: 'ok' });
+      });
       appB.post('/api/sessions/:sessionId/messages/send-text', async (req, res) => {
         const ctx = {
           getType: () => 'http',
@@ -996,7 +1043,7 @@ describe('SessionProxyInterceptor', () => {
 
       const serverB = http.createServer(appB);
       await new Promise<void>(resolve => serverB.listen(0, '127.0.0.1', resolve));
-      const urlB = `http://127.0.0.1:${(serverB.address() as AddressInfo).port}`;
+      urlB = `http://127.0.0.1:${(serverB.address() as AddressInfo).port}`;
 
       const { interceptor: interceptorA } = build({
         row: row({ nodeId: 'node-b', nodeUrl: urlB }),
@@ -1236,9 +1283,24 @@ describe('SessionProxyInterceptor', () => {
       const sendText = function sendText(): void {};
 
       const serverErrors: unknown[] = [];
+      let prefixedBase = '';
       const prefixedServer = http.createServer((req, res) => {
         // Simulate a path-stripping reverse proxy in front of Node B that strips `/openwa`.
         const strippedUrl = (req.url ?? '/').replace(/^\/openwa/, '') || '/';
+        const challenge = extractNodeProofChallenge(req.headers);
+        if (req.method === 'GET' && strippedUrl === '/api/health/live' && challenge) {
+          res.writeHead(200, {
+            'content-type': 'application/json',
+            [NODE_PROOF_HEADER]: signNodeProof({
+              secret,
+              challenge,
+              nodeUrl: normalizeNodeUrl(prefixedBase),
+            }),
+            'cache-control': 'no-store',
+          });
+          res.end(JSON.stringify({ status: 'ok' }));
+          return;
+        }
         seen.push({ method: req.method, url: req.url, headers: req.headers, body: '' });
         const ownerReq = {
           ip: '203.0.113.55',
@@ -1269,7 +1331,7 @@ describe('SessionProxyInterceptor', () => {
         );
       });
       await new Promise<void>(resolve => prefixedServer.listen(0, '127.0.0.1', resolve));
-      const prefixedBase = `http://127.0.0.1:${(prefixedServer.address() as AddressInfo).port}/openwa`;
+      prefixedBase = `http://127.0.0.1:${(prefixedServer.address() as AddressInfo).port}/openwa`;
 
       try {
         for (let i = 0; i < 2; i++) {
@@ -1408,6 +1470,102 @@ describe('SessionProxyInterceptor', () => {
         }
       },
     );
+  });
+
+  describe('live-owner peer membership proof cache and 503 enforcement', () => {
+    it('caches live-owner proof within TTL, deduplicates concurrent probes, and invalidates on 5xx', async () => {
+      const secret = 'shared-inter-node-secret-32chars!';
+      let probeCount = 0;
+      let forwardStatus = 200;
+      let peerUrl = '';
+      const peer = http.createServer((req, res) => {
+        const challenge = extractNodeProofChallenge(req.headers);
+        if (req.method === 'GET' && req.url === '/api/health/live' && challenge) {
+          probeCount++;
+          res.writeHead(200, {
+            'content-type': 'application/json',
+            [NODE_PROOF_HEADER]: signNodeProof({
+              secret,
+              challenge,
+              nodeUrl: normalizeNodeUrl(peerUrl),
+            }),
+            'cache-control': 'no-store',
+          });
+          res.end(JSON.stringify({ status: 'ok' }));
+          return;
+        }
+        res.writeHead(forwardStatus, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: forwardStatus < 500 }));
+      });
+      await new Promise<void>(resolve => peer.listen(0, '127.0.0.1', resolve));
+      peerUrl = `http://127.0.0.1:${(peer.address() as AddressInfo).port}`;
+
+      let fakeNow = Date.now();
+      const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+      try {
+        const { interceptor } = build({ row: row({ nodeUrl: peerUrl }), proxySecret: secret });
+        const sendOne = () => {
+          const b = build({ row: row({ nodeUrl: peerUrl }), proxySecret: secret });
+          return interceptor.intercept(b.context, b.next);
+        };
+
+        // Concurrent calls share one single-flight probe.
+        await Promise.all([sendOne(), sendOne(), sendOne()]);
+        expect(probeCount).toBe(1);
+
+        // Subsequent call inside TTL reuses cached proof.
+        fakeNow += NODE_PROOF_CACHE_TTL_MS - 1;
+        await sendOne();
+        expect(probeCount).toBe(1);
+
+        // After TTL expires, probe runs again.
+        fakeNow += 2;
+        await sendOne();
+        expect(probeCount).toBe(2);
+
+        // A 5xx response from the peer invalidates the cached proof immediately.
+        forwardStatus = 502;
+        await sendOne();
+        expect(probeCount).toBe(2);
+        forwardStatus = 200;
+        await sendOne();
+        expect(probeCount).toBe(3);
+      } finally {
+        nowSpy.mockRestore();
+        peer.closeAllConnections();
+        await new Promise<void>(resolve => peer.close(() => resolve()));
+      }
+    });
+
+    it('rejects live-owner forwards with 503 immediately on failed or unreachable proof without calling next.handle()', async () => {
+      const secret = 'shared-inter-node-secret-32chars!';
+      const deadPort = await closedPort();
+      const unreachable = build({
+        row: row({ nodeUrl: `http://127.0.0.1:${deadPort}` }),
+        proxySecret: secret,
+      });
+      await expect(unreachable.interceptor.intercept(unreachable.context, unreachable.next)).rejects.toBeInstanceOf(
+        ServiceUnavailableException,
+      );
+      expect(unreachable.handle).not.toHaveBeenCalled();
+
+      const unverified = http.createServer((_req, res) => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ status: 'ok' }));
+      });
+      await new Promise<void>(resolve => unverified.listen(0, '127.0.0.1', resolve));
+      const badUrl = `http://127.0.0.1:${(unverified.address() as AddressInfo).port}`;
+      try {
+        const badPeer = build({ row: row({ nodeUrl: badUrl }), proxySecret: secret });
+        await expect(badPeer.interceptor.intercept(badPeer.context, badPeer.next)).rejects.toBeInstanceOf(
+          ServiceUnavailableException,
+        );
+        expect(badPeer.handle).not.toHaveBeenCalled();
+      } finally {
+        unverified.closeAllConnections();
+        await new Promise<void>(resolve => unverified.close(() => resolve()));
+      }
+    });
   });
 });
 
@@ -1669,6 +1827,340 @@ describe('SessionProxyInterceptor URL defense-in-depth and paired-node 409 wordi
       await mismatchedId.interceptor.intercept(mismatchedId.context, mismatchedId.next);
       expect(mismatchedId.findPairedNode).not.toHaveBeenCalled();
       expect(mismatchedId.handle).toHaveBeenCalledTimes(1);
+    } finally {
+      peer.closeAllConnections();
+      await new Promise<void>(resolve => peer.close(() => resolve()));
+    }
+  });
+
+  it('does not leak peer caller sessionId across coalesced single-flight probe failures and invalidates proofCache on 401/409/421', async () => {
+    const SECRET = 'shared-cluster-secret-for-proof-tests';
+    let liveCalls = 0;
+    let prove = false;
+    let upstreamStatus = 200;
+    let releaseProbe!: () => void;
+    let probeStarted!: () => void;
+    const probeInFlight = new Promise<void>(r => (probeStarted = r));
+
+    let peerUrl = '';
+    const peer = http.createServer((req, res) => {
+      if (req.url === '/api/health/live') {
+        liveCalls++;
+        if (!prove) {
+          probeStarted();
+          void new Promise<void>(r => (releaseProbe = r)).then(() => {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ status: 'ok' }));
+          });
+          return;
+        }
+        const challenge = extractNodeProofChallenge(req.headers) ?? '';
+        const proof = signNodeProof({ secret: SECRET, challenge, nodeUrl: normalizeNodeUrl(peerUrl) });
+        res.writeHead(200, { 'content-type': 'application/json', [NODE_PROOF_HEADER]: proof });
+        res.end(JSON.stringify({ status: 'ok' }));
+        return;
+      }
+      res.writeHead(upstreamStatus, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ statusCode: upstreamStatus }));
+    });
+    await new Promise<void>(resolve => peer.listen(0, '127.0.0.1', resolve));
+    peerUrl = `http://127.0.0.1:${(peer.address() as AddressInfo).port}`;
+
+    try {
+      const sidA = '11111111-1111-4111-8111-111111111111';
+      const sidB = '22222222-2222-4222-8222-222222222222';
+      const interceptor = new SessionProxyInterceptor(
+        { getAllAndOverride: jest.fn().mockReturnValue(true) } as never,
+        {} as never,
+        {
+          nodeId: 'pod-b',
+          nodeUrl: 'http://pod-b:2785',
+          findLiveOwner: jest.fn((id: string) => Promise.resolve({ id, nodeId: 'pod-a', nodeUrl: peerUrl })),
+          findPairedNode: jest.fn().mockResolvedValue(null),
+        } as never,
+        {
+          get: jest.fn((k: string, d?: unknown) => {
+            if (k === 'session.proxySecret') return SECRET;
+            if (k === 'session.proxyTimeoutMs') return 5000;
+            return d;
+          }),
+        } as never,
+      );
+
+      const mkCtx = (id: string) => {
+        const res = {
+          status: jest.fn().mockReturnThis(),
+          setHeader: jest.fn().mockReturnThis(),
+          json: jest.fn().mockReturnThis(),
+          send: jest.fn().mockReturnThis(),
+          end: jest.fn().mockReturnThis(),
+        };
+        const req = {
+          method: 'GET',
+          originalUrl: `/api/sessions/${id}`,
+          url: `/api/sessions/${id}`,
+          params: { sessionId: id },
+          headers: { 'x-api-key': 'k-1' },
+        };
+        const ctx = {
+          getType: () => 'http',
+          getHandler: () => undefined,
+          getClass: () => undefined,
+          switchToHttp: () => ({ getRequest: () => req, getResponse: () => res }),
+        } as unknown as ExecutionContext;
+        return { ctx, res, next: { handle: jest.fn(() => of('local')) } };
+      };
+
+      const callA = mkCtx(sidA);
+      const callB = mkCtx(sidB);
+      const pA = interceptor.intercept(callA.ctx, callA.next).catch((err: unknown) => err);
+      await probeInFlight;
+      const pB = interceptor.intercept(callB.ctx, callB.next).catch((err: unknown) => err);
+      releaseProbe();
+
+      const [errA, errB] = await Promise.all([pA, pB]);
+      // Single-flight probed once, and each caller got a 503 naming ONLY its own sessionId.
+      expect(liveCalls).toBe(1);
+      expect(errA).toMatchObject({ status: 503, message: expect.stringContaining(sidA) as string });
+      expect((errA as Error).message).not.toContain(sidB);
+      expect(errB).toMatchObject({ status: 503, message: expect.stringContaining(sidB) as string });
+      expect((errB as Error).message).not.toContain(sidA);
+
+      // Now enable valid proofs and verify 401/409/421 invalidate proofCache (forcing a fresh probe).
+      prove = true;
+      for (const status of [401, 409, 421]) {
+        upstreamStatus = status;
+        const before = liveCalls;
+        const c1 = mkCtx(sidA);
+        await interceptor.intercept(c1.ctx, c1.next);
+        expect(c1.res.status).toHaveBeenCalledWith(status);
+        expect(liveCalls).toBe(before + 1);
+      }
+      // Next call after 421 must re-probe because proofCache was invalidated.
+      upstreamStatus = 200;
+      const beforeFinal = liveCalls;
+      const c2 = mkCtx(sidA);
+      await interceptor.intercept(c2.ctx, c2.next);
+      expect(liveCalls).toBe(beforeFinal + 1);
+    } finally {
+      peer.closeAllConnections();
+      await new Promise<void>(resolve => peer.close(() => resolve()));
+    }
+  });
+
+  it('always runs a fresh membership probe on paired-node start/delete even within the live-owner proof cache TTL', async () => {
+    const SECRET = 'shared-cluster-secret-for-paired-fresh';
+    let peerSecret = SECRET;
+    let probeCalls = 0;
+    let forwardedCalls = 0;
+    let peerUrl = '';
+    const peer = http.createServer((req, res) => {
+      if (req.url === '/api/health/live') {
+        probeCalls += 1;
+        const challenge = extractNodeProofChallenge(req.headers) ?? '';
+        const proof = signNodeProof({ secret: peerSecret, challenge, nodeUrl: normalizeNodeUrl(peerUrl) });
+        res.writeHead(200, { 'content-type': 'application/json', [NODE_PROOF_HEADER]: proof });
+        res.end(JSON.stringify({ status: 'ok' }));
+        return;
+      }
+      forwardedCalls += 1;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    await new Promise<void>(resolve => peer.listen(0, '127.0.0.1', resolve));
+    const { port } = peer.address() as AddressInfo;
+    peerUrl = `http://127.0.0.1:${port}`;
+
+    try {
+      const sid = '3f8d1c2a-4b6e-4f0d-9a7c-2e5b8d1f6a3c';
+      const interceptor = new SessionProxyInterceptor(
+        { getAllAndOverride: jest.fn().mockReturnValue(true) } as never,
+        {} as never,
+        {
+          nodeId: 'pod-a',
+          nodeUrl: 'http://pod-a:2785',
+          findLiveOwner: jest.fn().mockResolvedValue(null),
+          findPairedNode: jest.fn().mockResolvedValue({
+            id: sid,
+            pairedNodeId: 'node-b',
+            pairedNodeUrl: peerUrl,
+            pairedCredential: null,
+            pairedCredentialAt: null,
+            connectedAt: new Date(),
+          }),
+        } as never,
+        {
+          get: jest.fn((k: string, d?: unknown) => {
+            if (k === 'session.proxySecret') return SECRET;
+            if (k === 'session.proxyTimeoutMs') return 5000;
+            return d;
+          }),
+        } as never,
+      );
+
+      const makePairedCtx = (method: 'POST' | 'DELETE', url: string) => {
+        const res = {
+          status: jest.fn().mockReturnThis(),
+          setHeader: jest.fn().mockReturnThis(),
+          json: jest.fn().mockReturnThis(),
+          send: jest.fn().mockReturnThis(),
+          end: jest.fn().mockReturnThis(),
+          headersSent: false,
+        };
+        const req = {
+          method,
+          originalUrl: url,
+          url,
+          params: { sessionId: sid },
+          headers: { 'x-api-key': 'owa_test_key' },
+          socket: { remoteAddress: '127.0.0.1' },
+        };
+        const ctx = {
+          getType: () => 'http',
+          getHandler: () => ({}),
+          getClass: () => ({}),
+          switchToHttp: () => ({ getRequest: () => req, getResponse: () => res }),
+        } as unknown as ExecutionContext;
+        return { ctx, next: { handle: jest.fn(() => of({ local: true })) } as CallHandler };
+      };
+
+      // First paired-node POST /start verifies peer and populates proofCache.
+      const first = makePairedCtx('POST', `/api/sessions/${sid}/start`);
+      await interceptor.intercept(first.ctx, first.next);
+      expect(probeCalls).toBe(1);
+      expect(forwardedCalls).toBe(1);
+
+      // Peer restarts on the same URL with a mismatched secret well within the 20s TTL.
+      peerSecret = 'different-peer-secret-after-restart!';
+      const startCtx = makePairedCtx('POST', `/api/sessions/${sid}/start`);
+      await expect(interceptor.intercept(startCtx.ctx, startCtx.next)).rejects.toThrow(
+        /could not verify node 'node-b'/,
+      );
+      const delCtx = makePairedCtx('DELETE', `/api/sessions/${sid}`);
+      await expect(interceptor.intercept(delCtx.ctx, delCtx.next)).rejects.toThrow(/could not verify node 'node-b'/);
+      expect(probeCalls).toBe(3);
+      expect(forwardedCalls).toBe(1);
+    } finally {
+      peer.closeAllConnections();
+      await new Promise<void>(resolve => peer.close(() => resolve()));
+    }
+  });
+
+  it('does not repopulate proofCache from a pre-invalidation in-flight live-owner probe', async () => {
+    const SECRET = 'shared-cluster-secret-for-epoch-race';
+    let peerSecret = SECRET;
+    let probeCalls = 0;
+    let holdFirstProbe = true;
+    let firstProbeEntered!: () => void;
+    const onFirstProbe = new Promise<void>(resolve => (firstProbeEntered = resolve));
+    let releaseFirstProbe!: () => void;
+    const firstProbeGate = new Promise<void>(resolve => (releaseFirstProbe = resolve));
+    let peerUrl = '';
+
+    const peer = http.createServer((req, res) => {
+      if (req.url === '/api/health/live') {
+        probeCalls += 1;
+        const challenge = extractNodeProofChallenge(req.headers) ?? '';
+        const proof = signNodeProof({ secret: peerSecret, challenge, nodeUrl: normalizeNodeUrl(peerUrl) });
+        if (holdFirstProbe) {
+          holdFirstProbe = false;
+          firstProbeEntered();
+          void firstProbeGate.then(() => {
+            res.writeHead(200, { 'content-type': 'application/json', [NODE_PROOF_HEADER]: proof });
+            res.end(JSON.stringify({ status: 'ok' }));
+          });
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'application/json', [NODE_PROOF_HEADER]: proof });
+        res.end(JSON.stringify({ status: 'ok' }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    await new Promise<void>(resolve => peer.listen(0, '127.0.0.1', resolve));
+    peerUrl = `http://127.0.0.1:${(peer.address() as AddressInfo).port}`;
+
+    try {
+      const sidLive = '4f8d1c2a-4b6e-4f0d-9a7c-2e5b8d1f6a31';
+      const sidPaired = '4f8d1c2a-4b6e-4f0d-9a7c-2e5b8d1f6a32';
+      const interceptor = new SessionProxyInterceptor(
+        { getAllAndOverride: jest.fn().mockReturnValue(true) } as never,
+        {} as never,
+        {
+          nodeId: 'pod-a',
+          nodeUrl: 'http://pod-a:2785',
+          findLiveOwner: jest.fn((id: string) =>
+            id === sidLive ? Promise.resolve({ id, nodeId: 'pod-b', nodeUrl: peerUrl }) : Promise.resolve(null),
+          ),
+          findPairedNode: jest.fn((id: string) =>
+            id === sidPaired
+              ? Promise.resolve({
+                  id,
+                  pairedNodeId: 'pod-b',
+                  pairedNodeUrl: peerUrl,
+                  pairedCredential: null,
+                  pairedCredentialAt: null,
+                  connectedAt: new Date(),
+                })
+              : Promise.resolve(null),
+          ),
+        } as never,
+        {
+          get: jest.fn((k: string, d?: unknown) => {
+            if (k === 'session.proxySecret') return SECRET;
+            if (k === 'session.proxyTimeoutMs') return 5000;
+            return d;
+          }),
+        } as never,
+      );
+
+      const mkCtx = (method: string, id: string, url: string) => {
+        const res = {
+          status: jest.fn().mockReturnThis(),
+          setHeader: jest.fn().mockReturnThis(),
+          json: jest.fn().mockReturnThis(),
+          send: jest.fn().mockReturnThis(),
+          end: jest.fn().mockReturnThis(),
+        };
+        const req = {
+          method,
+          originalUrl: url,
+          url,
+          params: { sessionId: id },
+          headers: { 'x-api-key': 'k-1' },
+        };
+        const ctx = {
+          getType: () => 'http',
+          getHandler: () => undefined,
+          getClass: () => undefined,
+          switchToHttp: () => ({ getRequest: () => req, getResponse: () => res }),
+        } as unknown as ExecutionContext;
+        return { ctx, next: { handle: jest.fn(() => of('local')) } };
+      };
+
+      // 1. Live-owner probe starts with old valid secret and suspends in flight.
+      const liveCall1 = mkCtx('GET', sidLive, `/api/sessions/${sidLive}`);
+      const liveP1 = interceptor.intercept(liveCall1.ctx, liveCall1.next);
+      await onFirstProbe;
+
+      // 2. Peer rotates secret; concurrent paired-node /start fails verification and bumps proofEpoch.
+      peerSecret = 'rotated-secret-during-inflight-probe';
+      const pairedCall = mkCtx('POST', sidPaired, `/api/sessions/${sidPaired}/start`);
+      await expect(interceptor.intercept(pairedCall.ctx, pairedCall.next)).rejects.toThrow(
+        /could not verify node 'pod-b'/,
+      );
+
+      // 3. Stale live-owner probe completes with old valid signature; must NOT populate proofCache.
+      releaseFirstProbe();
+      await liveP1;
+
+      // 4. Subsequent live-owner request must re-probe and fail with 503 rather than reusing stale proofCache.
+      const liveCall2 = mkCtx('GET', sidLive, `/api/sessions/${sidLive}`);
+      await expect(interceptor.intercept(liveCall2.ctx, liveCall2.next)).rejects.toThrow(
+        /could not verify node 'pod-b'/,
+      );
+      expect(probeCalls).toBe(3);
     } finally {
       peer.closeAllConnections();
       await new Promise<void>(resolve => peer.close(() => resolve()));

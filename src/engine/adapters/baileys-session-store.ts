@@ -608,6 +608,8 @@ export class BaileysSessionStore {
    * with the state from before both.
    */
   private readonly reportedStates: LruMap<string, ReportedState>;
+  /** In-flight (lid -> { phone, isReported }) writes to lidStore, coalescing concurrent burst duplicates without stale TTL suppression. */
+  private readonly inFlightLidWrites = new Map<string, { phone: string; isReported: boolean }>();
   /** When WhatsApp linked this device, epoch ms (see {@link setLinkedAt}). */
   private linkedAt?: number;
 
@@ -1221,26 +1223,7 @@ export class BaileysSessionStore {
         return folded;
       }),
     );
-    // Each chat's lookup is its own, so they run at once.
-    const found = await Promise.all(
-      ids.map(async (id): Promise<string[]> => {
-        const parsed = parseWaId(id);
-        try {
-          // A phone mapped to more than one lid is no one holder's chat: its row and the other lid's are not this one's.
-          if (parsed.kind === 'lid') {
-            const phone = await this.lidStore?.findPhoneForLid?.(id);
-            if (phone && !this.mapsManyLids(userPart(phone))) return [`${userPart(phone)}@s.whatsapp.net`];
-          } else if (parsed.kind === 'user') {
-            const lids = (await this.lidStore?.findLidsForPhone?.(parsed.userPart)) ?? [];
-            if (lids.length === 1 && !this.mapsManyLids(parsed.userPart)) return [`${lids[0]}@lid`];
-          }
-        } catch {
-          // The table cannot be read; the keys the caches knew are already going.
-        }
-        return [];
-      }),
-    );
-    const extra = new Set(found.flat());
+    const extra = await this.persistedExtraKeys(ids);
     await marked;
     if ((this.accountClears?.() ?? 0) !== clearCount) return;
     const missed = [...extra].filter(k => !keys.has(k) && !twinsOf.has(k));
@@ -1446,27 +1429,114 @@ export class BaileysSessionStore {
    * not pair: the phone of a lid chat, the lids of a phone chat ({@link markDeleted} forgets the rows under them the same
    * way). A table that cannot be read leaves the spellings the session knows.
    */
+  /** Batch-lookup persisted cross-dialect keys for markDeleted. */
+  private async persistedExtraKeys(ids: string[]): Promise<Set<string>> {
+    const lidIds: string[] = [];
+    const userParts: string[] = [];
+    for (const id of ids) {
+      const parsed = parseWaId(id);
+      if (parsed.kind === 'lid') lidIds.push(id);
+      else if (parsed.kind === 'user') userParts.push(parsed.userPart);
+    }
+    const { phonesByLid, lidsByPhone } = await this.batchPersistedLidLookups(lidIds, userParts);
+    const extra = new Set<string>();
+    for (const id of lidIds) {
+      const phone = phonesByLid.get(userPart(id));
+      if (phone && !this.mapsManyLids(userPart(phone))) extra.add(`${userPart(phone)}@s.whatsapp.net`);
+    }
+    for (const phone of userParts) {
+      const lids = lidsByPhone.get(phone) ?? [];
+      if (lids.length === 1 && !this.mapsManyLids(phone)) extra.add(`${lids[0]}@lid`);
+    }
+    return extra;
+  }
+
+  private async batchPersistedLidLookups(
+    lidJids: string[],
+    phoneParts: string[],
+  ): Promise<{ phonesByLid: Map<string, string | null>; lidsByPhone: Map<string, string[]> }> {
+    const phonesByLid = new Map<string, string | null>();
+    const lidsByPhone = new Map<string, string[]>();
+    const uniqueLids = [...new Set(lidJids.map(userPart))];
+    const uniquePhones = [...new Set(phoneParts)];
+    const store = this.lidStore;
+    if (!store) return { phonesByLid, lidsByPhone };
+
+    const lidTask =
+      uniqueLids.length === 0
+        ? Promise.resolve()
+        : store.phonesForLidsPersisted
+          ? store
+              .phonesForLidsPersisted(uniqueLids)
+              .then(map => {
+                for (const lid of uniqueLids) phonesByLid.set(lid, map[lid] ?? null);
+              })
+              .catch(() => undefined)
+          : Promise.all(
+              lidJids.map(async jid => {
+                try {
+                  const phone = (await store.findPhoneForLid?.(jid)) ?? null;
+                  phonesByLid.set(userPart(jid), phone);
+                } catch {
+                  // The table cannot be read; fall back to the session cache.
+                }
+              }),
+            );
+
+    const phoneTask =
+      uniquePhones.length === 0
+        ? Promise.resolve()
+        : store.lidsForPhonesPersisted
+          ? store
+              .lidsForPhonesPersisted(uniquePhones)
+              .then(map => {
+                for (const phone of uniquePhones) lidsByPhone.set(phone, map[phone] ?? []);
+              })
+              .catch(() => undefined)
+          : Promise.all(
+              uniquePhones.map(async phone => {
+                try {
+                  const lids = (await store.findLidsForPhone?.(phone)) ?? [];
+                  lidsByPhone.set(phone, lids);
+                } catch {
+                  // The table cannot be read; fall back to the session cache.
+                }
+              }),
+            );
+
+    await Promise.all([lidTask, phoneTask]);
+    return { phonesByLid, lidsByPhone };
+  }
+
   private async persistedSpellings(ids: string[], lidIndex: Map<string, string[]>): Promise<Map<string, string[]>> {
-    // Each chat's lookup is its own, so they run at once; the answers keep the order of the chats.
-    const found = await Promise.all(
-      ids.map(async (id): Promise<string[]> => {
-        const parsed = parseWaId(id);
-        try {
-          if (parsed.kind === 'lid' && !this.resolveConfirmedPhone(id)) {
-            const phone = await this.lidStore?.findPhoneForLid?.(id);
-            if (phone && !this.mapsManyLids(userPart(phone))) return [`${userPart(phone)}@s.whatsapp.net`];
-          } else if (parsed.kind === 'user' && !this.chatTwins(id, lidIndex).some(k => parseWaId(k).kind === 'lid')) {
-            const lids = (await this.lidStore?.findLidsForPhone?.(parsed.userPart)) ?? [];
-            // A phone the table maps to more than one lid is no one holder's chat ({@link markDeleted}).
-            if (lids.length === 1) return lids.map(lid => `${lid}@lid`);
-          }
-        } catch {
-          // The table cannot be read; the spellings the session knows are asked for.
-        }
-        return [];
-      }),
-    );
-    return new Map(ids.flatMap((id, i) => (found[i].length ? [[id, found[i]] as const] : [])));
+    const needLidPhone: string[] = [];
+    const needPhoneLids: string[] = [];
+    for (const id of ids) {
+      const parsed = parseWaId(id);
+      if (parsed.kind === 'lid' && !this.resolveConfirmedPhone(id)) {
+        needLidPhone.push(id);
+      } else if (parsed.kind === 'user' && !this.chatTwins(id, lidIndex).some(k => parseWaId(k).kind === 'lid')) {
+        needPhoneLids.push(parsed.userPart);
+      }
+    }
+    const { phonesByLid, lidsByPhone } = await this.batchPersistedLidLookups(needLidPhone, needPhoneLids);
+    const result = new Map<string, string[]>();
+    for (const id of ids) {
+      const parsed = parseWaId(id);
+      if (parsed.kind === 'lid' && !this.resolveConfirmedPhone(id)) {
+        const phone = phonesByLid.get(parsed.userPart);
+        if (phone && !this.mapsManyLids(userPart(phone))) result.set(id, [`${userPart(phone)}@s.whatsapp.net`]);
+      } else if (parsed.kind === 'user' && !this.chatTwins(id, lidIndex).some(k => parseWaId(k).kind === 'lid')) {
+        const lids = lidsByPhone.get(parsed.userPart) ?? [];
+        // A phone the table maps to more than one lid is no one holder's chat ({@link markDeleted}).
+        if (lids.length === 1)
+          result.set(
+            id,
+            lids.map(lid => `${lid}@lid`),
+          );
+      }
+    }
+    return result;
   }
 
   /**
@@ -2248,8 +2318,26 @@ export class BaileysSessionStore {
 
   /** Write a learned lid->phone pair through to the persistent table (bare digits, fire-and-forget). */
   private persistLidMapping(lidJid: string, pnJid: string, isReported: boolean): void {
-    if (isReported) void this.lidStore?.remember(userPart(lidJid), userPart(pnJid), this.sessionId);
-    else void this.lidStore?.rememberIfUnknown?.(userPart(lidJid), userPart(pnJid), this.sessionId);
+    if (!this.lidStore) return;
+    const lid = userPart(lidJid);
+    const phone = userPart(pnJid);
+    const active = this.inFlightLidWrites.get(lid);
+    if (active && active.phone === phone && (active.isReported === isReported || active.isReported)) {
+      return;
+    }
+    const entry = { phone, isReported };
+    const pending = isReported
+      ? this.lidStore.remember(lid, phone, this.sessionId)
+      : this.lidStore.rememberIfUnknown?.(lid, phone, this.sessionId);
+    if (pending && typeof (pending as PromiseLike<unknown>).then === 'function') {
+      this.inFlightLidWrites.set(lid, entry);
+      const cleanup = (): void => {
+        if (this.inFlightLidWrites.get(lid) === entry) {
+          this.inFlightLidWrites.delete(lid);
+        }
+      };
+      void Promise.resolve(pending).then(cleanup, cleanup);
+    }
   }
 
   /**
@@ -2741,6 +2829,7 @@ export class BaileysSessionStore {
   /** Forget every note: the socket that held the replays is gone, and its event buffer with them. */
   dropReadEchoes(): void {
     this.readEchoes.clear();
+    this.inFlightLidWrites.clear();
   }
 
   /**
@@ -3156,7 +3245,9 @@ export class BaileysSessionStore {
    */
   setLinkedAt(at: number | undefined): void {
     // The deletions kept for a chat's state a late collection brings are those of the account this link synced.
-    if (at !== this.linkedAt) this.bygoneDeletions.clear();
+    if (at !== this.linkedAt) {
+      this.bygoneDeletions.clear();
+    }
     this.linkedAt = at;
   }
 
@@ -3251,25 +3342,25 @@ export class BaileysSessionStore {
     return [...twins];
   }
 
-  /** Phone digits to the lid keys this session maps to them as {@link chatTwins} finds them, raw, in one walk. */
-  private lidKeysByPhone(): Map<string, string[]> {
+  /**
+   * Project the incrementally maintained {@link lidsOfPhone} index as a Map of phone digits to lid
+   * arrays (raw when `normalize` is false, `<digits>@lid` when true), avoiding an O(N) walk over `lidToPn`.
+   */
+  private lidKeysByPhone(normalize = false): Map<string, string[]> {
     const index = new Map<string, string[]>();
-    for (const [lid, pn] of this.lidToPn.entries()) {
-      const lids = index.get(userPart(pn));
-      if (lids) lids.push(lid);
-      else index.set(userPart(pn), [lid]);
+    for (const [phone, lids] of this.lidsOfPhone) {
+      const list: string[] = [];
+      for (const lid of lids) {
+        list.push(normalize ? `${userPart(lid)}@lid` : lid);
+      }
+      index.set(phone, list);
     }
     return index;
   }
 
-  /** Phone digits to the lid JIDs this session maps to them, built once per listing. */
+  /** Phone digits to the normalized lid JIDs this session maps to them, derived from {@link lidsOfPhone}. */
   private lidsByPhone(): Map<string, string[]> {
-    const index = new Map<string, string[]>();
-    for (const [lid, pn] of [...this.lidToPn.entries()]) {
-      const phone = userPart(pn);
-      index.set(phone, [...(index.get(phone) ?? []), `${userPart(lid)}@lid`]);
-    }
-    return index;
+    return this.lidKeysByPhone(true);
   }
 
   /**

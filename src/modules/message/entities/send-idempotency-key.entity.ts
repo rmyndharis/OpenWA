@@ -22,15 +22,15 @@ export type SendIdempotencyState = 'claimed' | 'pending' | 'completed' | 'failed
  * retry after a timeout or a dropped connection replays the first answer instead of sending the
  * message again. Opt-in per request: a send without the header never touches this table.
  *
- * UNIQUE(sessionId, idempotencyKey) is the claim: the insert that wins it runs the send, every other
- * request with the pair reads the row. It holds across nodes sharing one database, because the claim
- * is the insert itself rather than a read followed by a write.
+ * UNIQUE(sessionId, apiKeyId, idempotencyKey) is the claim: the insert that wins it runs the send,
+ * every other request with the tuple reads the row. It holds across nodes sharing one database,
+ * because the claim is the insert itself rather than a read followed by a write.
  *
  * Lives on the `data` connection (auto-loaded by the message entity glob). Not exported by
  * `GET /infra/export-data`: a key outlives its purpose within a day.
  */
 @Entity('send_idempotency_keys')
-@Index('UQ_send_idempotency_keys_session_key', ['sessionId', 'idempotencyKey'], { unique: true })
+@Index('UQ_send_idempotency_keys_session_apikey_key', ['sessionId', 'apiKeyId', 'idempotencyKey'], { unique: true })
 @Index('IDX_send_idempotency_keys_expiresAt', ['expiresAt'])
 export class SendIdempotencyKey {
   @PrimaryGeneratedColumn('uuid')
@@ -38,6 +38,10 @@ export class SendIdempotencyKey {
 
   @Column()
   sessionId!: string;
+
+  /** API key id that claimed this key (or '' when unauthenticated/default). */
+  @Column({ default: '' })
+  apiKeyId!: string;
 
   /** The client's `Idempotency-Key` header value, verbatim (1-255 visible ASCII characters). */
   @Column()

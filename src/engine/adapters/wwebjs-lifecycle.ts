@@ -751,7 +751,12 @@ export class WwebjsLifecycle {
     // Puppeteer exit hook never ran, leaving an orphaned browser holding the profile). Safe here:
     // this runs before this attempt's browser exists, so the only thing it can kill is an orphan —
     // including attempt 1's browser when the bounded inter-attempt destroy did not finish it.
-    await killOrphanedChromiumProcesses(this.host.config.sessionId, this.host.logger);
+    await killOrphanedChromiumProcesses(
+      this.host.config.sessionId,
+      this.host.logger,
+      undefined,
+      this.host.config.sessionDataPath,
+    );
     // Clear stale Chromium Singleton* files left by a hard kill before launching — see
     // removeStaleSingletonFiles. This runs after the orphan kill above and before this attempt's
     // browser exists, so it cannot pull the files out from under a running Chromium.

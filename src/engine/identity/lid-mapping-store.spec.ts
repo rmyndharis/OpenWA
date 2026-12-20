@@ -5633,4 +5633,31 @@ describe('LidMappingStoreService concurrency and releaseSession guards', () => {
     expect(inner.failedWrites.has('rel-lid')).toBe(false);
     store.onModuleDestroy();
   });
+
+  it('schema-qualifies sessions table in clear() under a custom PostgreSQL schema', async () => {
+    const qb = {
+      insert: jest.fn().mockReturnThis(),
+      values: jest.fn().mockReturnThis(),
+      orIgnore: jest.fn().mockReturnThis(),
+      execute: jest.fn().mockResolvedValue({}),
+    };
+    const update = jest.fn().mockResolvedValue({ affected: 1 });
+    const repo = {
+      ...makeFakeRepo([]),
+      createQueryBuilder: jest.fn(() => qb),
+      update,
+      manager: {
+        connection: { options: { type: 'postgres', schema: 'tenant_data' } },
+      },
+    };
+    const store = new LidMappingStoreService(repo as unknown as Repository<LidMapping>);
+    await store.remember('lid-schema-test', null, 'sess-1');
+
+    expect(update).toHaveBeenCalledTimes(1);
+    const [where] = update.mock.calls[0] as [Array<{ sessionId?: { getSql?: (alias: string) => string } }>];
+    expect(where.some(clause => clause.sessionId?.getSql?.('"sessionId"').includes('"tenant_data"."sessions"'))).toBe(
+      true,
+    );
+    store.onModuleDestroy();
+  });
 });

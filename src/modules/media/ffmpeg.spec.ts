@@ -69,6 +69,10 @@ describe('ffmpeg encoder arguments', () => {
     it('caps the frame rate at the 30 fps level 3.1 allows for a 720p frame', () => {
       expect(valueOf(args, '-fpsmax')).toBe('30');
     });
+
+    it('bounds ffmpeg encoder threads', () => {
+      expect(valueOf(args, '-threads')).toBe('2');
+    });
   });
 
   describe('video sticker', () => {
@@ -84,6 +88,7 @@ describe('ffmpeg encoder arguments', () => {
       expect(valueOf(args, '-f')).toBe('webp');
       expect(args).toContain('-an');
       expect(args).not.toContain('-vsync');
+      expect(valueOf(args, '-threads')).toBe('2');
     });
 
     it('quotes the aspect-preserving scale and pad filter expressions', () => {

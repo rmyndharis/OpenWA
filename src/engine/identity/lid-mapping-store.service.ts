@@ -2,6 +2,7 @@ import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, IsNull, Not, Raw, Repository } from 'typeorm';
 import { LidMapping } from './lid-mapping.entity';
+import { qualifyPgTable } from '../../database/pg-schema-ddl';
 import { userPart } from './wa-id';
 import { createLogger } from '../../common/services/logger.service';
 import { outsideRequest } from '../../common/services/request-context';
@@ -149,6 +150,10 @@ export interface LidMappingStore {
   findPhoneForLid?(jid: string): Promise<string | null>;
   /** The lids the table maps to these phone digits, read from the database. */
   findLidsForPhone?(phone: string): Promise<string[]>;
+  /** Batched forward lookup: bare lid user-parts -> phone digits (or null). */
+  phonesForLidsPersisted?(lids: string[]): Promise<Record<string, string | null>>;
+  /** Batched reverse lookup: phone digits -> bare lid user-parts. */
+  lidsForPhonesPersisted?(phones: string[]): Promise<Record<string, string[]>>;
   /**
    * Write-through: update the cache + persist. A phone is last-write-wins. A session reporting the phone
    * this node already holds takes the row, unless this node already counted a report of it from that
@@ -847,6 +852,7 @@ export class LidMappingStoreService implements LidMappingStore, OnModuleInit, On
       .values({ lid, phone: null, sessionId, isReported: true, updatedAt })
       .orIgnore()
       .execute();
+    const sessionsTable = qualifyPgTable(this.repo.manager?.connection?.options, 'sessions');
     const replaceable = [
       { lid, phone: IsNull() },
       { lid, sessionId: IsNull() },
@@ -856,7 +862,7 @@ export class LidMappingStoreService implements LidMappingStore, OnModuleInit, On
       {
         lid,
         sessionId: Raw(
-          owner => `${owner} NOT IN (SELECT CAST(s."id" AS TEXT) FROM sessions s WHERE s."phone" IS NOT NULL)`,
+          owner => `${owner} NOT IN (SELECT CAST(s."id" AS TEXT) FROM ${sessionsTable} s WHERE s."phone" IS NOT NULL)`,
         ),
       },
       ...(sessionId ? [{ lid, sessionId }] : []),

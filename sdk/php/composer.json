@@ -20,6 +20,7 @@
         "guzzlehttp/guzzle": "^7.9 || ^8.0"
     },
     "require-dev": {
+        "phpstan/phpstan": "^2.4",
         "phpunit/phpunit": "^10.0"
     },
     "autoload": {

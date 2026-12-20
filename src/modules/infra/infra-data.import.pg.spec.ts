@@ -526,8 +526,16 @@ describePostgres('InfraDataController.importData (postgres)', () => {
   // for it: through its row, once the restore has cleared a pairing it changes, or through its foreign key check, once
   // the restore has deleted the sessions and still has the archive's pairings to write.
   it.each([
-    ['a pairing the archive holds, once the sessions are deleted', 'DELETE FROM sessions', undefined],
-    ['a changed pairing, once the pairings are cleared', 'DELETE FROM pacing_chat_spellings', '15550000003@c.us'],
+    [
+      'a pairing the archive holds, once the sessions are deleted',
+      /^DELETE FROM (?:"[^"]+"\.)?"?sessions"?$/,
+      undefined,
+    ],
+    [
+      'a changed pairing, once the pairings are cleared',
+      /^DELETE FROM (?:"[^"]+"\.)?"?pacing_chat_spellings"?$/,
+      '15550000003@c.us',
+    ],
   ])(
     'restores while a send stores %s',
     async (_case, after, changed) => {
@@ -553,7 +561,7 @@ describePostgres('InfraDataController.importData (postgres)', () => {
         const query = runner.query.bind(runner) as (sql: string, ...rest: unknown[]) => Promise<unknown>;
         runner.query = (async (sql: string, ...rest: unknown[]) => {
           const result = await query(sql, ...rest);
-          if (!write && sql === after) {
+          if (!write && after.test(sql)) {
             write = sender.getRepository(PacingChatSpelling).upsert(sent, ['sessionId', 'written']);
             let ended = false;
             const end = (): void => void (ended = true);
@@ -710,7 +718,7 @@ describePostgres('InfraDataController.importData (postgres)', () => {
         const query = runner.query.bind(runner) as (sql: string, ...rest: unknown[]) => Promise<unknown>;
         runner.query = (async (sql: string, ...rest: unknown[]) => {
           const result = await query(sql, ...rest);
-          if (!started && sql.startsWith('LOCK TABLE plugin_instances')) {
+          if (!started && /^LOCK TABLE (?:"[^"]+"\.)?"?plugin_instances"?\b/.test(sql)) {
             const run = start();
             started = run;
             let ended = false;

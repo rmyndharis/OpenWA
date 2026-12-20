@@ -1,4 +1,5 @@
 import { Worker } from 'worker_threads';
+import { envWithoutNodeOptions } from '../../../common/utils/worker-env';
 import { PluginWorkerChannel, HostToWorkerMessage, WorkerToHostMessage } from './protocol';
 
 export interface WorkerThreadChannelOptions {
@@ -22,8 +23,10 @@ export class WorkerThreadChannel implements PluginWorkerChannel {
 
   constructor(options: WorkerThreadChannelOptions) {
     this.worker = new Worker(options.workerEntry, {
-      execArgv: options.execArgv,
-      env: options.env,
+      // Default to an empty execArgv and NODE_OPTIONS-free env so sandboxed plugin workers never inherit
+      // host -r preloads or debug flags when options.execArgv / options.env are omitted.
+      execArgv: options.execArgv ?? [],
+      env: options.env ?? envWithoutNodeOptions(),
       resourceLimits:
         options.maxOldGenerationSizeMb !== undefined
           ? { maxOldGenerationSizeMb: options.maxOldGenerationSizeMb }

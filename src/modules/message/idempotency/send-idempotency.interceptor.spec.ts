@@ -29,13 +29,20 @@ describe('SendIdempotencyInterceptor', () => {
     body: unknown = { chatId: 'c', text: 't' },
     rawHeaders?: string[],
     sessionId = 's1',
+    apiKeyId?: string,
   ) => {
     setHeader = jest.fn();
     return {
       getType: () => 'http',
       getHandler: () => ({ name: 'sendText' }),
       switchToHttp: () => ({
-        getRequest: () => ({ headers, params: { sessionId }, body, rawHeaders }),
+        getRequest: () => ({
+          headers,
+          params: { sessionId },
+          body,
+          rawHeaders,
+          ...(apiKeyId !== undefined ? { apiKey: { id: apiKeyId } } : {}),
+        }),
         getResponse: () => ({ setHeader }),
       }),
     } as unknown as ExecutionContext;
@@ -77,11 +84,27 @@ describe('SendIdempotencyInterceptor', () => {
     expect(out).toEqual({ messageId: 'm1' });
     expect(store.claim).toHaveBeenCalledWith({
       sessionId: 's1',
+      apiKeyId: '',
       key: 'k-1',
       route: 'sendText',
       requestHash: hashSendRequest('sendText', body),
     });
     expect(store.complete).toHaveBeenCalledWith('row-1', { messageId: 'm1' });
+  });
+
+  it('scopes claims by request.apiKey.id when authenticated via API key', async () => {
+    const body = { chatId: 'c', text: 't' };
+    await run(contextFor({ 'idempotency-key': 'k-1' }, body, undefined, 's1', 'key-123'), () =>
+      of({ messageId: 'm2' }),
+    );
+
+    expect(store.claim).toHaveBeenCalledWith({
+      sessionId: 's1',
+      apiKeyId: 'key-123',
+      key: 'k-1',
+      route: 'sendText',
+      requestHash: hashSendRequest('sendText', body),
+    });
   });
 
   it('leaves a path segment no session id can be to the handler, claiming nothing', async () => {

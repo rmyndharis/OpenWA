@@ -3768,7 +3768,7 @@ describe('A session deleted on one node while a peer shares the database', () =>
       const query = runner.query.bind(runner) as (sql: string, ...rest: unknown[]) => Promise<unknown>;
       runner.query = (async (sql: string, ...rest: unknown[]) => {
         const result = await query(sql, ...rest);
-        if (!deletion && sql === 'DELETE FROM webhooks') {
+        if (!deletion && /^DELETE FROM (?:"[^"]+"\.)?"?webhooks"?$/.test(sql)) {
           deletion = a.service.delete(id);
           const end = (): void => void (settled = true);
           deletion.then(end, end);
@@ -4020,7 +4020,7 @@ describe('A session deleted on one node while a peer shares the database', () =>
         const query = runner.query.bind(runner) as (sql: string, ...rest: unknown[]) => Promise<unknown>;
         runner.query = (async (sql: string, ...rest: unknown[]) => {
           const result = await query(sql, ...rest);
-          if (sql === 'DELETE FROM sessions') {
+          if (/^DELETE FROM (?:"[^"]+"\.)?"?sessions"?$/.test(sql)) {
             cleared();
             await new Promise(resolve => setTimeout(resolve, 2500));
           }
@@ -4333,7 +4333,7 @@ describe('A session deleted on one node while a peer shares the database', () =>
       const query = runner.query.bind(runner) as (sql: string, ...rest: unknown[]) => Promise<unknown>;
       runner.query = (async (sql: string, ...rest: unknown[]) => {
         const result = await query(sql, ...rest);
-        if (sql === 'DELETE FROM sessions') {
+        if (/^DELETE FROM (?:"[^"]+"\.)?"?sessions"?$/.test(sql)) {
           cleared();
           await new Promise(resolve => setTimeout(resolve, 4000));
         }

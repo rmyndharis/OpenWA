@@ -198,7 +198,7 @@ describe('IngressProcessor', () => {
     );
 
     await proc.process(job({ id: 'ing-abc' }));
-    // An original or redrive job settles pending, held-dispatched, or failed rows, and closes no dead letter.
+    // An original or redrive job settles pending, held-dispatched, or failed rows, and retires open unclaimed DLQ rows.
     expect(events.update).toHaveBeenCalledWith(
       {
         pluginId: 'chatwoot',
@@ -208,7 +208,17 @@ describe('IngressProcessor', () => {
       },
       { dispatchState: 'dispatched', lastDispatchAt: expect.any(Date) as Date, payload: null },
     );
-    expect(failures.update).not.toHaveBeenCalled();
+    expect(failures.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        direction: 'inbound',
+        pluginId: 'chatwoot',
+        instanceId: 'acct1',
+        deliveryId: 'd1',
+        redriven: false,
+      }),
+      { redriven: true, claimedAt: null },
+    );
+    failures.update.mockClear();
     events.update.mockClear();
 
     await proc.process(job({ id: 'ing-abc-requeued-1' }));
@@ -375,6 +385,7 @@ describe('IngressProcessor', () => {
         pluginId: 'chatwoot',
         instanceId: 'acct1',
         deliveryId: 'd1',
+        sessionId: expect.objectContaining({ _type: 'raw' }) as unknown,
         redriven: false,
         claimedAt: expect.objectContaining({ _type: 'raw' }) as unknown,
       },
@@ -932,6 +943,52 @@ describe('IngressProcessor busy-key deferral (head-of-line slot isolation)', () 
     }
   });
 
+  it('applies exponential backoff with jitter on repeated busy-key deferrals while starting at 250ms on bounce 0', async () => {
+    let releaseFirst!: () => void;
+    let markFirstStarted!: () => void;
+    const firstInFlight = new Promise<void>(resolve => (markFirstStarted = resolve));
+
+    const loader = {
+      isRestorePending: () => false,
+      dispatchWebhookForInstance: jest.fn(async (d: { deliveryId: string }) => {
+        if (d.deliveryId === 'c1-1') {
+          markFirstStarted();
+          await new Promise<void>(resolve => (releaseFirst = resolve));
+        }
+      }),
+    };
+    const proc = new IngressProcessor(
+      loader as never,
+      { save: jest.fn() } as never,
+      { execute: jest.fn() } as never,
+      {} as never,
+      { update: jest.fn().mockResolvedValue(undefined) } as never,
+    );
+
+    const first = proc.process(mkJob('c1-1', 'c1', { moveToDelayed: jest.fn() }) as never, 'tok-1');
+    await firstInFlight;
+
+    const rand = jest.spyOn(Math, 'random').mockReturnValue(0.5);
+    try {
+      const moveBounce2 = jest.fn().mockResolvedValue(undefined);
+      const before = Date.now();
+      await expect(
+        // attemptsStarted=3, attemptsMade=0 => bounces = 2 => baseDelay = 250 * 4 = 1000, jitter = 500
+        proc.process(
+          mkJob('c1-2', 'c1', { attemptsStarted: 3, attemptsMade: 0, moveToDelayed: moveBounce2 }) as never,
+          'tok-b2',
+        ),
+      ).rejects.toBeInstanceOf(DelayedError);
+      const [when] = moveBounce2.mock.calls[0] as [number, string];
+      expect(when).toBeGreaterThanOrEqual(before + 1500);
+      expect(when).toBeLessThanOrEqual(Date.now() + 1500);
+    } finally {
+      rand.mockRestore();
+      releaseFirst();
+      await first;
+    }
+  });
+
   it('executes a concurrent job for an unrelated key immediately in parallel', async () => {
     let releaseC1!: () => void;
     let markC1Started!: () => void;
@@ -1294,5 +1351,126 @@ describe('IngressProcessor dead letter beside other writes on one SQLite connect
     } finally {
       await ds.destroy();
     }
+  });
+
+  it('treats unique-violation on concurrent DLQ insert as already dead-lettered and retires the event without requeuing', async () => {
+    const uniqueErr = Object.assign(new Error('duplicate key value violates unique constraint'), { code: '23505' });
+    const failures = {
+      save: jest.fn().mockRejectedValue(uniqueErr),
+      count: jest.fn().mockResolvedValue(0),
+    };
+    const events = { update: jest.fn().mockResolvedValue({ affected: 1 }) };
+    const queue = {
+      waitUntilReady: jest.fn().mockResolvedValue(undefined),
+      add: jest.fn().mockResolvedValue(undefined),
+      remove: jest.fn().mockResolvedValue(1),
+    };
+    const proc = new IngressProcessor(
+      {
+        isRestorePending: () => false,
+        dispatchWebhookForInstance: jest.fn().mockRejectedValue(new Error('boom')),
+      } as never,
+      failures as never,
+      { execute: jest.fn().mockResolvedValue({ continue: true }) } as never,
+      queue as never,
+      events as never,
+    );
+
+    await expect(
+      proc.process(job({ id: 'ing-race-1', name: 'ingress', attemptsMade: 2, opts: { attempts: 3 } })),
+    ).rejects.toThrow('boom');
+
+    expect(failures.save).toHaveBeenCalledTimes(1);
+    expect(queue.add).not.toHaveBeenCalled();
+    expect(events.update).toHaveBeenCalledWith(
+      {
+        pluginId: 'chatwoot',
+        instanceId: 'acct1',
+        providerDeliveryId: 'd1',
+        dispatchState: In(['pending', 'dispatched']),
+      },
+      { dispatchState: 'failed', payload: null },
+    );
+  });
+
+  it('retires open unclaimed inline-failure DLQ rows on successful queue settlement and refreshes/rebinds on DLQ unique violation', async () => {
+    const failures = {
+      save: jest.fn(),
+      findOne: jest.fn(),
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
+      count: jest.fn().mockResolvedValue(0),
+    };
+    const events = { update: jest.fn().mockResolvedValue({ affected: 1 }) };
+    const queue = {
+      waitUntilReady: jest.fn().mockResolvedValue(undefined),
+      add: jest.fn().mockResolvedValue(undefined),
+      remove: jest.fn().mockResolvedValue(1),
+    };
+    const proc = new IngressProcessor(
+      {
+        isRestorePending: () => false,
+        dispatchWebhookForInstance: jest.fn().mockResolvedValue(undefined),
+      } as never,
+      failures as never,
+      { execute: jest.fn().mockResolvedValue({ continue: true }) } as never,
+      queue as never,
+      events as never,
+    );
+
+    await proc.process(job({ id: 'ing-ok-1', name: 'ingress', attemptsMade: 0, opts: { attempts: 3 } }));
+    expect(failures.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        direction: 'inbound',
+        pluginId: 'chatwoot',
+        instanceId: 'acct1',
+        deliveryId: 'd1',
+        redriven: false,
+      }),
+      { redriven: true, claimedAt: null },
+    );
+
+    // On unique violation against a prior session binding, archive the stale row and save the new session's row.
+    const uniqueErr = Object.assign(new Error('duplicate key'), { code: '23505' });
+    failures.save.mockRejectedValueOnce(uniqueErr).mockResolvedValueOnce({ id: 'dlq-new' });
+    failures.findOne.mockResolvedValueOnce({
+      id: 'dlq-old',
+      sessionId: 'sess-old',
+      attempts: 1,
+      lastError: 'old err',
+      payload: { old: true },
+    });
+    const procFail = new IngressProcessor(
+      {
+        isRestorePending: () => false,
+        dispatchWebhookForInstance: jest.fn().mockRejectedValue(new Error('still failing')),
+      } as never,
+      failures as never,
+      { execute: jest.fn().mockResolvedValue({ continue: true }) } as never,
+      queue as never,
+      events as never,
+    );
+    await expect(
+      procFail.process(
+        job({
+          id: 'ing-rebind-1',
+          name: 'ingress',
+          attemptsMade: 2,
+          opts: { attempts: 3 },
+          data: {
+            pluginId: 'chatwoot',
+            instanceId: 'acct1',
+            sessionId: 'sess-new',
+            route: 'chatwoot',
+            deliveryId: 'd1',
+            payload: { headers: {}, query: {}, body: '{"v":2}', rawBody: '{"v":2}' },
+          },
+        }),
+      ),
+    ).rejects.toThrow('still failing');
+    expect(failures.update).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'dlq-old', redriven: false, sessionId: 'sess-old' }),
+      { redriven: true, claimedAt: null },
+    );
+    expect(failures.save).toHaveBeenCalledTimes(2);
   });
 });

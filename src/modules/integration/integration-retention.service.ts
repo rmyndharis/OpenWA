@@ -1,9 +1,10 @@
-import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Injectable, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { IsNull, LessThan, Not, Repository } from 'typeorm';
 import { IngressEvent } from './entities/ingress-event.entity';
 import { IntegrationDeliveryFailure } from './entities/integration-delivery-failure.entity';
 import { IngressReconcilerService } from './ingress-reconciler.service';
+import { ConversationMappingService } from './conversation-mapping.service';
 import { createLogger } from '../../common/services/logger.service';
 import { SHUTDOWN_MAINTENANCE_WAIT_MS } from '../../common/services/shutdown-budget';
 import { pruneInBatches } from '../../common/utils/batched-prune';
@@ -14,6 +15,7 @@ import { MAX_RETENTION_DAYS, resolveSignedIntEnv } from '../../common/utils/env-
 // redrive payload and have audit value, so they keep the longer INGRESS_RETENTION_DAYS window.
 const DEFAULT_DEDUP_RETENTION_DAYS = 7;
 const DEFAULT_FAILURE_RETENTION_DAYS = 90;
+export const DAILY_INGRESS_RETENTION_JITTER_MS = 60 * 60 * 1000;
 
 /**
  * Bounds the growth of two append-only integration-fabric tables that otherwise grow without bound:
@@ -47,6 +49,7 @@ export class IntegrationRetentionService implements OnModuleInit, OnModuleDestro
     @InjectRepository(IntegrationDeliveryFailure, 'data')
     private readonly failureRepository: Repository<IntegrationDeliveryFailure>,
     private readonly reconciler: IngressReconcilerService,
+    @Optional() private readonly conversationMapping?: ConversationMappingService,
   ) {}
 
   onModuleInit(): void {
@@ -86,7 +89,8 @@ export class IntegrationRetentionService implements OnModuleInit, OnModuleDestro
       void run.finally(() => this.inFlight.delete(run));
     };
     runPrune(); // prune once at startup
-    this.cleanupTimer = setInterval(runPrune, 24 * 60 * 60 * 1000);
+    const jitterMs = Math.floor(Math.random() * DAILY_INGRESS_RETENTION_JITTER_MS);
+    this.cleanupTimer = setInterval(runPrune, 24 * 60 * 60 * 1000 + jitterMs);
     this.cleanupTimer.unref?.();
   }
 
@@ -161,6 +165,11 @@ export class IntegrationRetentionService implements OnModuleInit, OnModuleDestro
       stopped: () => this.stopped,
     }).catch(logFailure('dedup prune'));
     await this.reconciler.deadLetterAgedPending(eventsCutoff).catch(logFailure('undispatched event hand-off'));
+    if (!this.stopped && failuresDays !== null && this.conversationMapping) {
+      await this.conversationMapping
+        .cleanupDeletedTargets({ olderThan: failuresCutoff })
+        .catch(logFailure('conversation-mapping cleanup'));
+    }
     return { events, failures };
   }
 }

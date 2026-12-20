@@ -67,7 +67,7 @@ export function registerUncaughtExceptionMonitor(logger: FatalLogger): void {
     try {
       logger.error(
         `Uncaught exception (${origin}) — process will exit`,
-        err instanceof Error ? err.stack : String(err),
+        err instanceof Error ? err.stack : safeString(err),
       );
     } catch {
       /* never mask the original fatal error */
@@ -95,24 +95,37 @@ export function registerUncaughtExceptionMonitor(logger: FatalLogger): void {
  * from inside `engine.initialize()`, where the adapter catches it and logs its own advisory, so it
  * never reaches this handler. And only the severity changes: the full reason is still logged.
  */
+function readErrorText(reason: Error, field: 'message' | 'stack'): string {
+  try {
+    const value = reason[field];
+    return typeof value === 'string' ? value : safeString(reason);
+  } catch {
+    return safeString(reason);
+  }
+}
+
 export function registerUnhandledRejectionHandler(logger: RejectionLogger): void {
   process.on('unhandledRejection', (reason: unknown) => {
-    const message = reason instanceof Error ? reason.message : safeString(reason);
-    const detail = reason instanceof Error ? reason.stack : safeString(reason);
-    const pageContextLost = PAGE_CONTEXT_LOST_REJECTION.test(message);
-    incrementUnhandledRejections(pageContextLost ? 'page_context_lost' : 'other');
-    if (pageContextLost) {
-      // The stack goes in the context object, not the second positional slot: `warn`'s second
-      // parameter is the log context, and a string there becomes the line's scope name.
-      logger.warn(
-        'Puppeteer rejection after the page it was evaluating went away (navigation or engine ' +
-          "teardown) — expected; the session recovers on its own. Check the session's own " +
-          'disconnect/failure logs for the outcome.',
-        { reason: detail, action: 'page_context_lost_rejection' },
-      );
-      return;
+    try {
+      const message = reason instanceof Error ? readErrorText(reason, 'message') : safeString(reason);
+      const detail = reason instanceof Error ? readErrorText(reason, 'stack') : safeString(reason);
+      const pageContextLost = PAGE_CONTEXT_LOST_REJECTION.test(message);
+      incrementUnhandledRejections(pageContextLost ? 'page_context_lost' : 'other');
+      if (pageContextLost) {
+        // The stack goes in the context object, not the second positional slot: `warn`'s second
+        // parameter is the log context, and a string there becomes the line's scope name.
+        logger.warn(
+          'Puppeteer rejection after the page it was evaluating went away (navigation or engine ' +
+            "teardown) - expected; the session recovers on its own. Check the session's own " +
+            'disconnect/failure logs for the outcome.',
+          { reason: detail, action: 'page_context_lost_rejection' },
+        );
+        return;
+      }
+      logger.error('Unhandled promise rejection', detail);
+    } catch {
+      /* never let a poisoned reason or downed logger turn an unhandled rejection into an uncaught exception */
     }
-    logger.error('Unhandled promise rejection', detail);
   });
 }
 

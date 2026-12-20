@@ -368,7 +368,7 @@ describe('Changes to a stored message and the copies its deliveries hold (SQLite
         .getOneOrFail();
       expect(failed.payload).toMatchObject({ messageId: 'E-4', body: 'kept edit' });
       expect((await ds.getRepository(WebhookOutboxEvent).findOneByOrFail({ event: 'message.edited' })).state).toBe(
-        'dispatched',
+        'failed',
       );
 
       await redrive.redrive({ sessionId });

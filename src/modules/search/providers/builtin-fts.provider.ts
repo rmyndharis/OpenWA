@@ -1081,7 +1081,7 @@ export class BuiltInFtsProvider implements SearchProvider, OnModuleInit, OnAppli
     // scoped to some sessions or chats may read still reflects the ones it may not. It keeps ordering the
     // hits; only the value is withheld. An empty session list is no restriction (applyFilters), an empty
     // chat list is a restriction to nothing.
-    const scoped = q.chatIds !== undefined || (q.sessionIds?.length ?? 0) > 0;
+    const scoped = q.callerScoped ?? (q.chatIds !== undefined || (q.sessionIds?.length ?? 0) > 0);
     const score = scoped ? 'NULL' : 'rank';
     const cols = `m."id", m."waMessageId" AS wa_message_id, m."sessionId" AS session_id, m."chatId" AS chat_id, m."from" AS "from", m."body", m."timestamp", m."type", m."direction", snippet(messages_fts, 0, '<mark>', '</mark>', '…', ${MAX_SNIPPET_WORDS}) AS snippet, ${score} AS score`;
     const sql = `SELECT ${cols} FROM messages_fts JOIN messages m ON m."rowid" = messages_fts."rowid" WHERE ${where.join(' AND ')} ORDER BY rank, m."timestamp" DESC, m."id" DESC LIMIT ${ph()} OFFSET ${ph()}`;
@@ -1099,7 +1099,7 @@ export class BuiltInFtsProvider implements SearchProvider, OnModuleInit, OnAppli
     const params: unknown[] = [];
     const ftsParam = ph();
     params.push(q.q);
-    const where: string[] = [`m.body_ts @@ fts_query.query`];
+    const where: string[] = [`m.body_ts @@ fts_query.query`, `NOT (''::tsvector @@ fts_query.query)`];
     this.applyFilters(where, params, q, 'm.', ph);
     const limitPh = ph();
     const offsetPh = ph();
@@ -1139,7 +1139,7 @@ export class BuiltInFtsProvider implements SearchProvider, OnModuleInit, OnAppli
   // openwa_unaccent folds accents, and each term has its `%`, `_` and `\` escaped after that fold so it
   // matches literally (postgresLikePattern). unaccent also transliterates letters remove_diacritics
   // leaves alone (Ł, ß, Ø, œ), so Postgres finds some matches SQLite does not (docs/26). The most
-  // recently stored first, as on SQLite: IDX_messages_createdAt lets the planner walk them backward and
+  // recently stored first, as on SQLite: IDX_messages_createdAt_direction_sessionId lets the planner walk them backward and
   // stop at the window when a term is common, while for a rare one it reads the few matches from the
   // GIN index and sorts them. The early stop needs PostgreSQL 13's incremental sort for the `id` tiebreak;
   // PostgreSQL 12 sorts every match.
@@ -1227,9 +1227,9 @@ export class BuiltInFtsProvider implements SearchProvider, OnModuleInit, OnAppli
     const params: unknown[] = [];
     if (isPostgres) {
       const ph = this.pgPlaceholder();
-      const ftsTerm = `websearch_to_tsquery('simple', ${ph()}) AS q(query)`;
+      const ftsTerm = `websearch_to_tsquery('simple', ${ph()}) AS fts_query(query)`;
       params.push(q.q);
-      where.push(`m.body_ts @@ q.query`);
+      where.push(`m.body_ts @@ fts_query.query`, `NOT (''::tsvector @@ fts_query.query)`);
       this.applyFilters(where, params, q, 'm.', ph);
       const sql = `SELECT count(*)::int AS n FROM messages m, ${ftsTerm} WHERE ${where.join(' AND ')}`;
       const rows = await this.dataSource.query<CountRow[]>(sql, params);

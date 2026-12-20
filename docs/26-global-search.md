@@ -104,7 +104,7 @@ time blocks the event loop every session shares) and 1.6 s on Postgres. So `cont
 1. The database returns at most **1,000 candidates**: the most recently stored messages that contain
    every term, newest first. Both dialects answer that order from an index and stop once they hold
    1,000 matches. SQLite reads its trigram index in insertion order; Postgres walks the existing
-   `IDX_messages_createdAt` b-tree backward for a common term, or reads the few matches of a rare one
+   `IDX_messages_createdAt_direction_sessionId` b-tree backward for a common term, or reads the few matches of a rare one
    from the GIN index. That early stop needs PostgreSQL 13 or newer, whose incremental sort breaks
    `createdAt` ties by `id` during the walk: PostgreSQL 12 reads and sorts every match, so there a
    common term costs in proportion to the messages holding it (about 40 ms for 80,000 matches).
@@ -340,7 +340,7 @@ answering its health probe (a boot that outlasts the Helm startup probe is resta
   different `POSTGRES_SCHEMA`s of one database do not wait on each other: one builds, the others answer
   `501` until the index is valid, trying the lock again every 30 seconds in case the one building
   dies or fails. A build that died (a killed pod) leaves an INVALID index, which the next build drops
-  and rebuilds. The candidate query walks the existing `IDX_messages_createdAt` index, so contains search
+  and rebuilds. The candidate query walks the existing `IDX_messages_createdAt_direction_sessionId` index, so contains search
   adds no other index.
 
   The index holds `openwa_unaccent(body)`, which PostgreSQL only indexes because the wrapper is declared

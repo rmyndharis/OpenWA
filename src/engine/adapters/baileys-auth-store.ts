@@ -24,6 +24,7 @@ export const DEFAULT_MESSAGE_SECRET_FLUSH_DEBOUNCE_MS = 15 * 60 * 1000;
 const MESSAGE_SECRETS_FILE = 'message-secrets.json';
 const LEGACY_SECRET_PREFIX = 'message-secret-';
 const LEGACY_MIGRATION_CONCURRENCY = 64;
+const KEY_IO_CONCURRENCY = 32;
 
 interface StoredMessageSecret {
   value: unknown;
@@ -630,19 +631,17 @@ export async function useAtomicMultiFileAuthState(
             if (dropped) scheduleSecretsFlush();
             return data;
           }
-          await Promise.all(
-            ids.map(async id => {
-              let value = await readKey(`${type}-${id}.json`);
-              if (type === 'app-state-sync-key' && value) {
-                value = proto.Message.AppStateSyncKeyData.fromObject(value);
-              }
-              data[id] = value as SignalDataTypeMap[T];
-            }),
-          );
+          await runBatched(ids, KEY_IO_CONCURRENCY, async id => {
+            let value = await readKey(`${type}-${id}.json`);
+            if (type === 'app-state-sync-key' && value) {
+              value = proto.Message.AppStateSyncKeyData.fromObject(value);
+            }
+            data[id] = value as SignalDataTypeMap[T];
+          });
           return data;
         },
         set: async data => {
-          const tasks: Promise<void>[] = [];
+          const tasks: Array<() => Promise<void>> = [];
           for (const category in data) {
             const entries = data[category as keyof SignalDataTypeMap] ?? {};
             if (category === 'message-secret') {
@@ -668,10 +667,10 @@ export async function useAtomicMultiFileAuthState(
             for (const id in entries) {
               const value = entries[id];
               const file = `${category}-${id}.json`;
-              tasks.push(value ? writeData(value, file) : removeData(file));
+              tasks.push(() => (value ? writeData(value, file) : removeData(file)));
             }
           }
-          await Promise.all(tasks);
+          await runBatched(tasks, KEY_IO_CONCURRENCY, task => task());
         },
         listIds: async function* (type) {
           if (type === 'message-secret') {

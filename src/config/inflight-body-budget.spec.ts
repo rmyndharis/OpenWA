@@ -191,6 +191,31 @@ describe('createInflightBodyBudget middleware', () => {
     expect(headers['retry-after']).toBeUndefined();
   });
 
+  it('rejects an uncompressed body with Content-Length > Number.MAX_SAFE_INTEGER with 413 and Connection: close', () => {
+    const budget = createInflightBodyBudget(1000, { perClientShare: 1 });
+    const req = makeReq({ 'content-length': String(Number.MAX_SAFE_INTEGER + 2) });
+    const { state, headers, next } = run(budget, req);
+
+    expect(next).not.toHaveBeenCalled();
+    expect(state.code).toBe(413);
+    expect(headers['connection']).toBe('close');
+    expect(budget.currentBytes()).toBe(0);
+  });
+
+  it.each(['', '   ', 'abc', '-1', '12.5', '0x10', '1e2', '+5'])(
+    'rejects an uncompressed body with non-canonical Content-Length=%j and no Transfer-Encoding with 413',
+    raw => {
+      const budget = createInflightBodyBudget(1000, { perClientShare: 1 });
+      const req = makeReq({ 'content-length': raw });
+      const { state, headers, next } = run(budget, req);
+
+      expect(next).not.toHaveBeenCalled();
+      expect(state.code).toBe(413);
+      expect(headers['connection']).toBe('close');
+      expect(budget.currentBytes()).toBe(0);
+    },
+  );
+
   it('sends the configured Retry-After value', () => {
     const budget = createInflightBodyBudget(100, { retryAfterSeconds: 5, perClientShare: 1 });
     run(budget, makeReq({ 'content-length': '100' }));
@@ -1198,6 +1223,23 @@ describe('compressed request bodies', () => {
 
     expect(reply.status).toBe(415);
     expect((JSON.parse(reply.body) as { error?: string }).error).toBe('Unsupported Media Type');
+  });
+
+  it('refuses an uncompressed body whose Content-Length exceeds Number.MAX_SAFE_INTEGER over HTTP with 413', async () => {
+    await listen();
+    const plain = Buffer.from(JSON.stringify({ data: 'small' }));
+
+    const reply = await send(
+      {
+        'Content-Type': 'application/json',
+        'Content-Length': String(Number.MAX_SAFE_INTEGER + 2),
+      },
+      plain,
+    );
+
+    expect(reply.status).toBe(413);
+    expect((JSON.parse(reply.body) as { error?: string }).error).toBe('Payload Too Large');
+    expect(budget.currentBytes()).toBe(0);
   });
 
   it('refuses an encoding LIST, matching what the parser would do with it', async () => {

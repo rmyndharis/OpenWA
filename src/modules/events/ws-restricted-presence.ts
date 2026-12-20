@@ -5,6 +5,7 @@ import {
   WS_REDIS_COMMAND_TIMEOUT_MS,
   WS_REDIS_QUIT_TIMEOUT_MS,
   WS_REDIS_SOCKET_TIMEOUT_MS,
+  WS_REDIS_SUBSCRIBER_SOCKET_TIMEOUT_MS,
   wsRedisOptions,
 } from './redis-io.adapter';
 
@@ -20,6 +21,8 @@ export const WS_RESTRICTED_TTL_MS = 30_000;
 export const WS_RESTRICTED_HEARTBEAT_MS = 10_000;
 /** Short TTL cache for {@link WsRestrictedPresenceTracker.hasRestrictedNodes} between Redis checks. */
 export const WS_RESTRICTED_CACHE_TTL_MS = 2_000;
+/** Pub/sub channel carrying nodeKey invalidations when a replica transitions 0 -> 1 restricted sockets. */
+export const WS_RESTRICTED_INVALIDATE_CHANNEL = 'openwa:ws:restricted-invalidate';
 
 /** Max stale node members pruned per atomic Lua EVAL call to stay well below Redis arg limits. */
 const PRUNE_CHUNK_SIZE = 500;
@@ -68,6 +71,16 @@ function parsePruneAliveCount(reply: unknown): number | null {
  * Minimal Redis command surface needed by WsRestrictedPresenceTracker.
  * Satisfied structurally by ioredis.Redis and trivial to stub in unit tests.
  */
+export interface RestrictedPresenceSubscriberClient {
+  readonly status?: string;
+  subscribe(...channels: string[]): Promise<unknown>;
+  connect?(): Promise<unknown>;
+  ping?(): Promise<unknown>;
+  on(event: string, listener: (...args: any[]) => void): unknown;
+  quit?(): Promise<unknown>;
+  disconnect?(): void;
+}
+
 export interface RestrictedPresenceRedisClient {
   readonly status?: string;
   set(key: string, value: string, pxToken: 'PX', ttlMs: number): Promise<unknown>;
@@ -77,6 +90,8 @@ export interface RestrictedPresenceRedisClient {
   smembers(key: string): Promise<string[]>;
   mget(...keys: string[]): Promise<Array<string | null>>;
   eval(script: string, numkeys: number, ...args: string[]): Promise<unknown>;
+  publish?(channel: string, message: string): Promise<unknown>;
+  duplicate?(overrides?: Record<string, unknown>): RestrictedPresenceSubscriberClient;
   quit?(): Promise<unknown>;
   disconnect?(): void;
 }
@@ -88,6 +103,7 @@ export interface WsRestrictedPresenceOptions {
   heartbeatMs?: number;
   cacheTtlMs?: number;
   hasLocalRestricted?: () => boolean;
+  subscriber?: RestrictedPresenceSubscriberClient | null;
 }
 
 /**
@@ -111,6 +127,7 @@ export class WsRestrictedPresenceTracker {
   private readonly heartbeatMs: number;
   private readonly cacheTtlMs: number;
   private readonly ownsClient: boolean;
+  private readonly subscriber: RestrictedPresenceSubscriberClient | null;
   private localCheck?: () => boolean;
   private desiredLocal = false;
   private destroyed = false;
@@ -136,7 +153,23 @@ export class WsRestrictedPresenceTracker {
     this.heartbeatMs = options.heartbeatMs ?? WS_RESTRICTED_HEARTBEAT_MS;
     this.cacheTtlMs = options.cacheTtlMs ?? WS_RESTRICTED_CACHE_TTL_MS;
     this.ownsClient = options.ownsClient ?? false;
+    this.subscriber = options.subscriber ?? null;
     this.localCheck = options.hasLocalRestricted;
+    if (this.subscriber) {
+      this.subscriber.on('message', (channel: string, message: string) => {
+        if (!this.destroyed && channel === WS_RESTRICTED_INVALIDATE_CHANNEL && message !== this.nodeKey) {
+          this.invalidateCheckCache();
+        }
+      });
+      this.subscriber.on('ready', () => {
+        if (this.destroyed) return;
+        this.invalidateCheckCache();
+        void this.subscriber!.subscribe(WS_RESTRICTED_INVALIDATE_CHANNEL).catch(() => undefined);
+      });
+      if (this.subscriber.status === undefined || this.subscriber.status === 'ready') {
+        void this.subscriber.subscribe(WS_RESTRICTED_INVALIDATE_CHANNEL).catch(() => undefined);
+      }
+    }
   }
 
   /** Create a tracker backed by its own lightweight, fail-fast ioredis client. */
@@ -151,15 +184,33 @@ export class WsRestrictedPresenceTracker {
       lazyConnect: true,
     });
     redis.on('error', err => logger.warn(`WebSocket restricted-presence Redis error: ${err.message}`));
+    const subscriber =
+      typeof (redis as unknown as { duplicate?: unknown }).duplicate === 'function'
+        ? redis.duplicate({
+            commandTimeout: undefined,
+            socketTimeout: WS_REDIS_SUBSCRIBER_SOCKET_TIMEOUT_MS,
+            enableOfflineQueue: true,
+            autoResendUnfulfilledCommands: true,
+            maxRetriesPerRequest: null,
+            lazyConnect: true,
+          })
+        : null;
+    subscriber?.on('error', err =>
+      logger.warn(
+        `WebSocket restricted-presence subscriber Redis error: ${err instanceof Error ? err.message : String(err)}`,
+      ),
+    );
     const tracker = new WsRestrictedPresenceTracker(redis, {
       nodeId,
       ownsClient: true,
       hasLocalRestricted,
+      subscriber,
     });
     redis.on('ready', () => {
       tracker.handleRedisReady();
     });
     redis.connect().catch(() => undefined);
+    subscriber?.connect().catch(() => undefined);
     return tracker;
   }
 
@@ -179,6 +230,9 @@ export class WsRestrictedPresenceTracker {
       } else if (this.registered || this.dirty) {
         void this.scheduleSync(false);
       }
+      if (this.subscriber && (this.subscriber.status === undefined || this.subscriber.status === 'ready')) {
+        void this.subscriber.ping?.().catch(() => undefined);
+      }
     }, this.heartbeatMs);
     this.heartbeatTimer.unref?.();
   }
@@ -189,6 +243,9 @@ export class WsRestrictedPresenceTracker {
     this.invalidateCheckCache();
     if (this.localCheck) this.desiredLocal = this.localCheck();
     if (this.desiredLocal) {
+      // A brief Redis restart/failover can wipe the presence set while `this.registered` stayed true;
+      // resetting forces `registerLocal()` to publish an invalidation signal to clear peer negative caches.
+      this.registered = false;
       void this.scheduleSync(true);
     } else if (this.registered || this.dirty) {
       void this.scheduleSync(false);
@@ -203,9 +260,10 @@ export class WsRestrictedPresenceTracker {
     return this.scheduleSync(false);
   }
 
-  private invalidateCheckCache(): void {
+  invalidateCheckCache(): void {
     this.checkEpoch++;
     this.cachedCheck = null;
+    this.pendingCheck = null;
   }
 
   /**
@@ -254,11 +312,17 @@ export class WsRestrictedPresenceTracker {
       }
     };
     await raceDeadline(this.scheduleSync(false));
-    if (!this.ownsClient || !this.client) return;
+    if (!this.ownsClient) return;
+    const quits: Array<Promise<unknown>> = [];
+    if (this.client?.quit) quits.push(this.client.quit().catch(() => undefined));
+    if (this.subscriber?.quit) quits.push(this.subscriber.quit().catch(() => undefined));
     try {
-      await raceDeadline(this.client.quit?.().catch(() => undefined) ?? Promise.resolve());
+      if (quits.length > 0) {
+        await raceDeadline(Promise.all(quits));
+      }
     } finally {
-      this.client.disconnect?.();
+      this.client?.disconnect?.();
+      this.subscriber?.disconnect?.();
     }
   }
 
@@ -327,6 +391,7 @@ export class WsRestrictedPresenceTracker {
       this.registered = false;
       return;
     }
+    const wasRegistered = this.registered;
     this.dirty = true;
     try {
       await this.client!.set(this.leaseKey(this.nodeKey), '1', 'PX', this.ttlMs);
@@ -336,6 +401,15 @@ export class WsRestrictedPresenceTracker {
       }
       await this.client!.sadd(WS_RESTRICTED_NODES_KEY, this.nodeKey);
       this.registered = true;
+      if (!wasRegistered && !this.destroyed && typeof this.client!.publish === 'function') {
+        void this.client!.publish(WS_RESTRICTED_INVALIDATE_CHANNEL, this.nodeKey).catch(err => {
+          this.logger.debug(
+            `Could not publish restricted-socket presence invalidation: ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          );
+        });
+      }
     } catch (err) {
       this.registered = false;
       this.logger.debug(

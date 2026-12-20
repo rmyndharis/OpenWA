@@ -70,8 +70,8 @@ describe('CacheService connected response deadlines', () => {
       return client;
     });
     service = new CacheService({ get: () => true } as unknown as ConfigService);
-    expect(await service.isAvailable()).toBe(false);
-    if (client.status !== 'ready') await once(client, 'ready');
+    expect(await service.isAvailable()).toBe(true);
+    expect(client.status).toBe('ready');
   });
 
   afterEach(async () => {

@@ -14,7 +14,7 @@ import { Reflector } from '@nestjs/core';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Observable, of } from 'rxjs';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import type { Request, Response } from 'express';
 import { Session } from './entities/session.entity';
@@ -121,6 +121,13 @@ async function* relayBody(
     await reader.cancel().catch(() => undefined);
   }
 }
+
+/** TTL for cached peer membership proofs before re-probing /api/health/live. */
+export const NODE_PROOF_CACHE_TTL_MS = 20_000;
+/** Max peer proof entries retained in memory (LRU-bounded). */
+export const NODE_PROOF_CACHE_MAX_ENTRIES = 256;
+/** Probe timeout cap for inter-node membership proof checks. */
+export const NODE_PROOF_TIMEOUT_MS = 3_000;
 
 /** The longest delay a Node timer takes; a longer one fires after 1 ms. */
 const MAX_TIMER_MS = 2 ** 31 - 1;
@@ -337,6 +344,9 @@ function sanitizeNodeUrlForLog(rawUrl: string): string {
 @Injectable()
 export class SessionProxyInterceptor implements NestInterceptor {
   private readonly logger = createLogger('SessionProxyInterceptor');
+  private readonly proofCache = new Map<string, number>();
+  private readonly proofEpoch = new Map<string, number>();
+  private readonly proofInFlight = new Map<string, Promise<'verified' | 'fallback' | 'unverified'>>();
 
   constructor(
     private readonly reflector: Reflector,
@@ -486,14 +496,33 @@ export class SessionProxyInterceptor implements NestInterceptor {
 
     const response = context.switchToHttp().getResponse<Response>();
     let result: { outcome: 'relayed'; status?: number } | { outcome: 'fallback' };
-    if (fallbackIfNotDispatched && proxySecret) {
-      const probeOutcome = await this.provePairedNode(sessionId, targetNodeId, targetNodeUrl, proxySecret);
-      result =
-        probeOutcome === 'fallback'
-          ? { outcome: 'fallback' }
-          : await this.forward(request, response, targetNodeId, targetNodeUrl, sharedMainDb && isCookieAuthenticated, {
-              fallbackIfNotDispatched,
-            });
+    if (proxySecret) {
+      const probeOutcome = await this.provePairedNode(sessionId, targetNodeId, targetNodeUrl, proxySecret, {
+        // Paired-node forwards (POST /start, DELETE on stopped sessions) are low-frequency
+        // lifecycle operations and always verify peer membership fresh so a peer restarted with
+        // a different secret or wrong NODE_URL is rejected immediately instead of reusing a
+        // cached live-owner proof.
+        useCache: !fallbackIfNotDispatched,
+      });
+      if (probeOutcome === 'fallback') {
+        if (!fallbackIfNotDispatched) {
+          throw new ServiceUnavailableException(
+            `Session ${sessionId} is hosted on node '${targetNodeId}', which could not be verified; nothing was done, retry`,
+          );
+        }
+        result = { outcome: 'fallback' };
+      } else {
+        result = await this.forward(
+          request,
+          response,
+          targetNodeId,
+          targetNodeUrl,
+          sharedMainDb && isCookieAuthenticated,
+          {
+            fallbackIfNotDispatched,
+          },
+        );
+      }
     } else {
       result = await this.forward(
         request,
@@ -505,6 +534,11 @@ export class SessionProxyInterceptor implements NestInterceptor {
       );
     }
     if (result.outcome === 'fallback') {
+      if (!fallbackIfNotDispatched) {
+        throw new ServiceUnavailableException(
+          `Session ${sessionId} is hosted on node '${targetNodeId}', which could not be reached; nothing was done, retry`,
+        );
+      }
       if (request.method.toUpperCase() === 'DELETE') {
         if (paired && credentialState(this.engineFactory, sessionId, paired) === 'current') {
           return next.handle();
@@ -715,6 +749,12 @@ export class SessionProxyInterceptor implements NestInterceptor {
         signal: abort.signal,
         redirect: 'manual',
       });
+      if (
+        proxySecret &&
+        (upstream.status >= 500 || upstream.status === 401 || upstream.status === 409 || upstream.status === 421)
+      ) {
+        this.invalidateNodeProof(ownerNodeId, ownerNodeUrl, proxySecret);
+      }
       if (options.fallbackIfNotDispatched && upstream.status === 421) {
         await upstream.body?.cancel().catch(() => undefined);
         return { outcome: 'fallback' };
@@ -768,6 +808,11 @@ export class SessionProxyInterceptor implements NestInterceptor {
       // errors are not guaranteed to share this context's Error class.
       const failure = (error ?? {}) as { name?: unknown; code?: unknown; cause?: { code?: unknown } };
       const code = failure.cause?.code;
+      const clientAbortedMidStream =
+        response.headersSent && (abort.signal.aborted || failure.code === 'ERR_STREAM_PREMATURE_CLOSE');
+      if (proxySecret && !clientAbortedMidStream) {
+        this.invalidateNodeProof(ownerNodeId, ownerNodeUrl, proxySecret);
+      }
       // The answer had begun (status and bytes are out): nothing honest is left to say, so the connection is cut and a
       // short body cannot pass for the whole one. A client that left is no failure of the owner. The response closing
       // aborts the fetch and the timer is cleared by now, so an aborted signal here can only mean that. It is judged by
@@ -826,13 +871,60 @@ export class SessionProxyInterceptor implements NestInterceptor {
     }
   }
 
+  private proofCacheKey(ownerNodeId: string, ownerNodeUrl: string, proxySecret: string): string {
+    const normalizedUrl = normalizeNodeUrl(ownerNodeUrl);
+    const secretDigest = createHash('sha256').update(proxySecret).digest('hex');
+    return JSON.stringify([normalizedUrl, ownerNodeId, secretDigest]);
+  }
+
+  private hasCachedNodeProof(key: string): boolean {
+    const expiresAt = this.proofCache.get(key);
+    if (expiresAt === undefined) return false;
+    if (expiresAt <= Date.now()) {
+      this.proofCache.delete(key);
+      return false;
+    }
+    this.proofCache.delete(key);
+    this.proofCache.set(key, expiresAt);
+    return true;
+  }
+
+  private cacheNodeProof(key: string): void {
+    this.proofCache.delete(key);
+    while (this.proofCache.size >= NODE_PROOF_CACHE_MAX_ENTRIES) {
+      const oldest = this.proofCache.keys().next().value;
+      if (oldest === undefined) break;
+      this.proofCache.delete(oldest);
+    }
+    this.proofCache.set(key, Date.now() + NODE_PROOF_CACHE_TTL_MS);
+  }
+
+  private bumpProofEpoch(key: string): void {
+    this.proofCache.delete(key);
+    const next = (this.proofEpoch.get(key) ?? 0) + 1;
+    this.proofEpoch.delete(key);
+    while (this.proofEpoch.size >= NODE_PROOF_CACHE_MAX_ENTRIES) {
+      const oldest = this.proofEpoch.keys().next().value;
+      if (oldest === undefined) break;
+      this.proofEpoch.delete(oldest);
+    }
+    this.proofEpoch.set(key, next);
+  }
+
+  private invalidateNodeProof(ownerNodeId: string, ownerNodeUrl: string, proxySecret: string): void {
+    this.bumpProofEpoch(this.proofCacheKey(ownerNodeId, ownerNodeUrl, proxySecret));
+  }
+
   private async provePairedNode(
     sessionId: string,
     ownerNodeId: string,
     ownerNodeUrl: string,
     proxySecret: string,
+    options: { useCache?: boolean } = {},
   ): Promise<'verified' | 'fallback'> {
-    const probeTarget = forwardTarget('/api/health/live', ownerNodeUrl);
+    const useCache = options.useCache !== false;
+    const normalizedUrl = normalizeNodeUrl(ownerNodeUrl);
+    const probeTarget = forwardTarget('/api/health/live', normalizedUrl);
     if (!probeTarget) {
       this.logger.warn(`Paired-node probe target for '${ownerNodeId}' is invalid; falling back`, {
         sessionId,
@@ -842,84 +934,121 @@ export class SessionProxyInterceptor implements NestInterceptor {
       return 'fallback';
     }
 
-    const timeoutMs = this.configService?.get<number>('session.proxyTimeoutMs', 60_000) ?? 60_000;
-    const challenge = randomBytes(32).toString('hex');
-    const abort = new AbortController();
-    const timer = setTimeout(
-      () => abort.abort(new DOMException(`No answer within ${timeoutMs}ms`, 'TimeoutError')),
-      Math.min(timeoutMs, MAX_TIMER_MS),
-    );
-    try {
-      const probeResponse = await fetch(probeTarget, {
-        method: 'GET',
-        headers: { [NODE_PROOF_CHALLENGE_HEADER]: challenge },
-        signal: abort.signal,
-        redirect: 'manual',
-      });
-      await probeResponse.body?.cancel().catch(() => undefined);
+    const cacheKey = this.proofCacheKey(ownerNodeId, normalizedUrl, proxySecret);
+    if (useCache && this.hasCachedNodeProof(cacheKey)) {
+      return 'verified';
+    }
 
-      const proof = probeResponse.headers.get(NODE_PROOF_HEADER);
-      const valid =
-        probeResponse.status === 200 &&
-        verifyNodeProof({
-          secret: proxySecret,
-          challenge,
-          nodeUrl: normalizeNodeUrl(ownerNodeUrl),
-          proof,
+    const unverifiedMessage =
+      `Session ${sessionId} could not verify node '${ownerNodeId}'; nothing was done; ` +
+      'check that NODE_URL matches the peer node and every node runs this release with the same SESSION_PROXY_SECRET';
+
+    const existingProbe = useCache ? this.proofInFlight.get(cacheKey) : undefined;
+    if (existingProbe) {
+      const outcome = await existingProbe;
+      if (outcome === 'unverified') {
+        throw new ServiceUnavailableException(unverifiedMessage);
+      }
+      return outcome;
+    }
+
+    const startEpoch = this.proofEpoch.get(cacheKey) ?? 0;
+    const probePromise = (async (): Promise<'verified' | 'fallback' | 'unverified'> => {
+      const configuredTimeout = this.configService?.get<number>('session.proxyTimeoutMs', 60_000) ?? 60_000;
+      const timeoutMs = Math.min(configuredTimeout, NODE_PROOF_TIMEOUT_MS, MAX_TIMER_MS);
+      const challenge = randomBytes(32).toString('hex');
+      const abort = new AbortController();
+      const timer = setTimeout(
+        () => abort.abort(new DOMException(`No answer within ${timeoutMs}ms`, 'TimeoutError')),
+        timeoutMs,
+      );
+      try {
+        const probeResponse = await fetch(probeTarget, {
+          method: 'GET',
+          headers: { [NODE_PROOF_CHALLENGE_HEADER]: challenge },
+          signal: abort.signal,
+          redirect: 'manual',
         });
-      if (!valid) {
+        await probeResponse.body?.cancel().catch(() => undefined);
+
+        const proof = probeResponse.headers.get(NODE_PROOF_HEADER);
+        const valid =
+          probeResponse.status === 200 &&
+          verifyNodeProof({
+            secret: proxySecret,
+            challenge,
+            nodeUrl: normalizedUrl,
+            proof,
+          });
+        if (!valid) {
+          this.bumpProofEpoch(cacheKey);
+          this.logger.warn(
+            `Paired node '${ownerNodeId}' answered the membership probe without a valid proof; nothing was forwarded`,
+            {
+              sessionId,
+              action: 'paired_node_proof_failed',
+              status: probeResponse.status,
+              ownerNodeId,
+              ownerNodeUrl: sanitizeNodeUrlForLog(normalizedUrl),
+            },
+          );
+          return 'unverified';
+        }
+        if ((this.proofEpoch.get(cacheKey) ?? 0) === startEpoch) {
+          this.cacheNodeProof(cacheKey);
+        }
+        return 'verified';
+      } catch (error) {
+        this.bumpProofEpoch(cacheKey);
+        const failure = (error ?? {}) as { name?: unknown; code?: unknown; cause?: { code?: unknown } };
+        const code =
+          typeof failure.cause?.code === 'string'
+            ? failure.cause.code
+            : typeof failure.code === 'string'
+              ? failure.code
+              : undefined;
+        if (code && NOT_DISPATCHED_CODES.has(code)) {
+          this.logger.warn(`Paired node '${ownerNodeId}' could not be reached for membership probe`, {
+            sessionId,
+            ownerNodeId,
+            ownerNodeUrl: sanitizeNodeUrlForLog(normalizedUrl),
+            error: error instanceof Error ? error.message : String(error),
+            cause: code,
+          });
+          return 'fallback';
+        }
         this.logger.warn(
-          `Paired node '${ownerNodeId}' answered the membership probe without a valid proof; nothing was forwarded`,
+          `Membership probe to paired node '${ownerNodeId}' failed without a valid proof; nothing was forwarded`,
           {
             sessionId,
             action: 'paired_node_proof_failed',
-            status: probeResponse.status,
             ownerNodeId,
-            ownerNodeUrl: sanitizeNodeUrlForLog(ownerNodeUrl),
+            ownerNodeUrl: sanitizeNodeUrlForLog(normalizedUrl),
+            error: error instanceof Error ? error.message : String(error),
+            cause: code,
           },
         );
-        throw new ServiceUnavailableException(
-          `Session ${sessionId} could not verify node '${ownerNodeId}'; nothing was done; ` +
-            'check that NODE_URL is reachable by peer nodes and every node runs this release with the same SESSION_PROXY_SECRET',
-        );
+        return 'unverified';
+      } finally {
+        clearTimeout(timer);
       }
-      return 'verified';
-    } catch (error) {
-      if (error instanceof ServiceUnavailableException) throw error;
-      const failure = (error ?? {}) as { name?: unknown; code?: unknown; cause?: { code?: unknown } };
-      const code =
-        typeof failure.cause?.code === 'string'
-          ? failure.cause.code
-          : typeof failure.code === 'string'
-            ? failure.code
-            : undefined;
-      if (code && NOT_DISPATCHED_CODES.has(code)) {
-        this.logger.warn(`Paired node '${ownerNodeId}' could not be reached for membership probe`, {
-          sessionId,
-          ownerNodeId,
-          ownerNodeUrl: sanitizeNodeUrlForLog(ownerNodeUrl),
-          error: error instanceof Error ? error.message : String(error),
-          cause: code,
-        });
-        return 'fallback';
-      }
-      this.logger.warn(
-        `Membership probe to paired node '${ownerNodeId}' failed without a valid proof; nothing was forwarded`,
-        {
-          sessionId,
-          action: 'paired_node_proof_failed',
-          ownerNodeId,
-          ownerNodeUrl: sanitizeNodeUrlForLog(ownerNodeUrl),
-          error: error instanceof Error ? error.message : String(error),
-          cause: code,
-        },
-      );
-      throw new ServiceUnavailableException(
-        `Session ${sessionId} could not verify node '${ownerNodeId}'; nothing was done; retry once every node runs this release with the same SESSION_PROXY_SECRET`,
-      );
-    } finally {
-      clearTimeout(timer);
+    })();
+
+    if (useCache) {
+      this.proofInFlight.set(cacheKey, probePromise);
     }
+    let outcome: 'verified' | 'fallback' | 'unverified';
+    try {
+      outcome = await probePromise;
+    } finally {
+      if (useCache && this.proofInFlight.get(cacheKey) === probePromise) {
+        this.proofInFlight.delete(cacheKey);
+      }
+    }
+    if (outcome === 'unverified') {
+      throw new ServiceUnavailableException(unverifiedMessage);
+    }
+    return outcome;
   }
 
   private resolveProxySecret(): string | undefined {

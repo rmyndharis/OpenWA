@@ -488,4 +488,145 @@ describe('BaileysVersionResolver', () => {
       );
     });
   });
+
+  describe('Coalescing, proxy-isolated TTL cache & invalidation', () => {
+    it('coalesces concurrent resolves with matching proxyKey and shares TTL cache until invalidated', async () => {
+      const dispatcherA = { proxy: 'a' };
+      const dispatcherB = { proxy: 'b' };
+      let releaseA!: (v: { isLatest: boolean; version: WAVersion }) => void;
+      const mockLib = {
+        fetchLatestWaWebVersion: jest.fn(
+          () =>
+            new Promise<{ isLatest: boolean; version: WAVersion }>(resolve => {
+              releaseA = resolve;
+            }),
+        ),
+        fetchLatestBaileysVersion: jest.fn(),
+      };
+
+      const r1 = createResolver();
+      const r2 = createResolver();
+      const p1 = r1.resolve(asBaileysLib(mockLib), { dispatcher: dispatcherA });
+      const p2 = r2.resolve(asBaileysLib(mockLib), { dispatcher: dispatcherA });
+      expect(mockLib.fetchLatestWaWebVersion).toHaveBeenCalledTimes(1);
+
+      releaseA({ isLatest: true, version: [2, 3000, 1234567] });
+      expect(await Promise.all([p1, p2])).toEqual([
+        [2, 3000, 1234567],
+        [2, 3000, 1234567],
+      ]);
+
+      // Subsequent call within TTL reuses cached value without refetching
+      expect(await r1.resolve(asBaileysLib(mockLib), { dispatcher: dispatcherA })).toEqual([2, 3000, 1234567]);
+      expect(mockLib.fetchLatestWaWebVersion).toHaveBeenCalledTimes(1);
+
+      // Different proxy dispatcher does not reuse dispatcherA cache
+      mockLib.fetchLatestWaWebVersion.mockResolvedValueOnce({ isLatest: true, version: [2, 3000, 7654321] });
+      expect(await r1.resolve(asBaileysLib(mockLib), { dispatcher: dispatcherB })).toEqual([2, 3000, 7654321]);
+      expect(mockLib.fetchLatestWaWebVersion).toHaveBeenCalledTimes(2);
+
+      // Invalidating clears TTL cache for dispatcherA
+      r1.invalidateCache(dispatcherA);
+      mockLib.fetchLatestWaWebVersion.mockResolvedValueOnce({ isLatest: true, version: [2, 3000, 9999999] });
+      expect(await r1.resolve(asBaileysLib(mockLib), { dispatcher: dispatcherA })).toEqual([2, 3000, 9999999]);
+      expect(mockLib.fetchLatestWaWebVersion).toHaveBeenCalledTimes(3);
+    });
+
+    it('persists disk cache to secondary coalesced callers own authDir, avoids writing into deleted aborted authDir, and blocks stale in-flight writes after invalidateCache', async () => {
+      const dirA = fs.mkdtempSync(path.join(os.tmpdir(), 'baileys-ver-a-'));
+      const dirB = fs.mkdtempSync(path.join(os.tmpdir(), 'baileys-ver-b-'));
+      try {
+        const sharedDispatcher = { proxy: 'shared' };
+        let releaseFetch!: (v: { isLatest: boolean; version: WAVersion }) => void;
+        const mockLib = {
+          fetchLatestWaWebVersion: jest.fn(
+            () =>
+              new Promise<{ isLatest: boolean; version: WAVersion }>(resolve => {
+                releaseFetch = resolve;
+              }),
+          ),
+          fetchLatestBaileysVersion: jest.fn(),
+        };
+
+        const rA = new BaileysVersionResolver({
+          authDir: dirA,
+          sessionId: 'sess-a',
+          logger: mockLogger,
+          proxyUrl: 'http://proxy.internal:8080',
+        });
+        const rB = new BaileysVersionResolver({
+          authDir: dirB,
+          sessionId: 'sess-b',
+          logger: mockLogger,
+          proxyUrl: 'http://proxy.internal:8080',
+        });
+        const abortA = new AbortController();
+
+        const pA = rA.resolve(asBaileysLib(mockLib), {
+          dispatcher: sharedDispatcher,
+          signal: abortA.signal,
+        });
+        const pB = rB.resolve(asBaileysLib(mockLib), {
+          dispatcher: sharedDispatcher,
+        });
+
+        // Caller A aborts and deletes its authDir while fetch is still in flight.
+        abortA.abort();
+        fs.rmSync(dirA, { recursive: true, force: true });
+        await expect(pA).resolves.toEqual(DEFAULT_FALLBACK_WA_VERSION);
+
+        // Fetch completes: caller B writes its own disk cache, while deleted dirA is NOT recreated.
+        releaseFetch({ isLatest: true, version: [2, 3000, 4444444] });
+        expect(await pB).toEqual([2, 3000, 4444444]);
+        expect(fs.existsSync(dirA)).toBe(false);
+        expect(JSON.parse(fs.readFileSync(path.join(dirB, 'last_known_wa_version.json'), 'utf8'))).toEqual([
+          2, 3000, 4444444,
+        ]);
+
+        // In-flight fetch invalidated mid-flight (e.g. 405) must NOT repopulate ttlCache on settlement.
+        rB.invalidateCache(sharedDispatcher);
+        let releaseStale!: (v: { isLatest: boolean; version: WAVersion }) => void;
+        mockLib.fetchLatestWaWebVersion.mockImplementationOnce(
+          () =>
+            new Promise<{ isLatest: boolean; version: WAVersion }>(resolve => {
+              releaseStale = resolve;
+            }),
+        );
+        const pStale = rB.resolve(asBaileysLib(mockLib), {
+          dispatcher: sharedDispatcher,
+        });
+        rB.invalidateCache(sharedDispatcher);
+        releaseStale({ isLatest: true, version: [2, 3000, 1111111] });
+        await pStale;
+
+        // Next resolve after invalidation must refetch instead of reading the stale 1111111 value.
+        mockLib.fetchLatestWaWebVersion.mockResolvedValueOnce({ isLatest: true, version: [2, 3000, 5555555] });
+        expect(
+          await rB.resolve(asBaileysLib(mockLib), {
+            dispatcher: sharedDispatcher,
+          }),
+        ).toEqual([2, 3000, 5555555]);
+
+        // Aborting the sole in-flight waiter deletes the entry synchronously so a same-tick caller starts fresh.
+        rB.invalidateCache(sharedDispatcher);
+        mockLib.fetchLatestWaWebVersion
+          .mockImplementationOnce(() => new Promise(() => undefined))
+          .mockResolvedValueOnce({ isLatest: true, version: [2, 3000, 6666666] });
+        const abortOnly = new AbortController();
+        const pAborted = rB.resolve(asBaileysLib(mockLib), {
+          dispatcher: sharedDispatcher,
+          signal: abortOnly.signal,
+        });
+        abortOnly.abort();
+        const pFresh = rB.resolve(asBaileysLib(mockLib), {
+          dispatcher: sharedDispatcher,
+        });
+        await expect(pAborted).resolves.toEqual(DEFAULT_FALLBACK_WA_VERSION);
+        await expect(pFresh).resolves.toEqual([2, 3000, 6666666]);
+      } finally {
+        fs.rmSync(dirA, { recursive: true, force: true });
+        fs.rmSync(dirB, { recursive: true, force: true });
+      }
+    });
+  });
 });

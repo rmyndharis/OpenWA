@@ -382,4 +382,40 @@ describe('a sent row the own-send echo row took the id from, kept as its twin un
       .sort();
     expect(peerTwins).toEqual(['P1', 'P2']);
   });
+
+  it('skips settled count and event emissions when delete reports affected=0 (twin already settled by another node)', async () => {
+    await messages.insert({
+      sessionId: 's1',
+      waMessageId: ID,
+      chatId: PHONE,
+      from: '628999@c.us',
+      to: PHONE,
+      type: 'text',
+      direction: MessageDirection.OUTGOING,
+      status: MessageStatus.SENT,
+      createdAt: new Date(Date.now() - 120_000),
+    });
+    await messages.insert({
+      sessionId: 's1',
+      echoOf: ID,
+      chatId: PHONE,
+      from: '628999@c.us',
+      to: PHONE,
+      body: 'twin',
+      type: 'text',
+      direction: MessageDirection.OUTGOING,
+      status: MessageStatus.SENT,
+      createdAt: new Date(Date.now() - 120_000),
+    });
+
+    const delSpy = jest.spyOn(messages, 'delete').mockResolvedValueOnce({ raw: [], affected: 0 });
+    announced.mockClear();
+
+    const settled = await sender.reconcileEchoTwins(new Date(), 10);
+    delSpy.mockRestore();
+
+    expect(settled).toBe(0);
+    expect(announced.mock.calls.filter(([event]) => event === 'message:deleted')).toHaveLength(0);
+    expect(announced.mock.calls.filter(([event]) => event === 'message:persisted')).toHaveLength(0);
+  });
 });

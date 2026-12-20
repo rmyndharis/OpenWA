@@ -5,7 +5,7 @@ import { SendIdempotencyInterceptor } from './send-idempotency.interceptor';
 export const IDEMPOTENCY_KEY_HEADER_DESCRIPTION =
   'Optional. Makes the send safe to retry: within 24 hours, a retry with the same key and body replays ' +
   'the first response (marked `Idempotent-Replayed: true`) instead of sending again. 1-255 visible ' +
-  'ASCII characters, unique per session. While the first request runs a retry gets 409 ' +
+  'ASCII characters, unique per session and API key. While the first request runs a retry gets 409 ' +
   '`IDEMPOTENCY_KEY_IN_PROGRESS`; after a failure that may have sent the message it gets 409 ' +
   '`IDEMPOTENCY_OUTCOME_UNKNOWN`. A 4xx or 501 refusal, or a 503 the database answered, before the engine call ' +
   'frees the key. ' +

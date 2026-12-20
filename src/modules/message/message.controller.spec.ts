@@ -589,6 +589,15 @@ describe('MessageController capabilities', () => {
       ApiKeyCapability.MESSAGES_READ,
     ]);
   });
+
+  it('requires templates:read alongside messages:send to send a template', () => {
+    // eslint-disable-next-line @typescript-eslint/unbound-method
+    const handler = MessageController.prototype.sendTemplate;
+    expect(new Reflector().get<ApiKeyCapability[]>(CAPABILITIES_KEY, handler)).toEqual([
+      ApiKeyCapability.MESSAGES_SEND,
+      ApiKeyCapability.TEMPLATES_READ,
+    ]);
+  });
 });
 
 describe('MessageController - malformed scalar query filters', () => {

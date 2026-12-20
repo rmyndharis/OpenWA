@@ -4258,5 +4258,76 @@ if [ "$(resolve_bi "$BI/r12" SESSION_DATA_PATH ./data/sessions)" != "./data/sess
 fi
 pass "(bi) padded SESSION_DATA_PATH and BAILEYS_AUTH_DIR across backup, restore, and R11/R12 recovery"
 
+# ---------------------------------------------------------------------------
+# (bj) When TMPDIR is unset, backup.sh defaults its staging directory to BACKUP_DIR
+# (and restore.sh defaults its staging directory to the archive directory when writable)
+# rather than /tmp, and both leave zero staging directories behind.
+# ---------------------------------------------------------------------------
+BJ="$WORK/bj"
+mkdir -p "$BJ/data" "$BJ/out" "$BJ/bin" "$BJ/restored"
+make_fixture "$BJ/data/main.sqlite" "bj-main"
+make_fixture "$BJ/data/openwa.sqlite" "bj-data"
+REAL_MKTEMP="$(command -v mktemp)"
+cat >"$BJ/bin/mktemp" <<EOF
+#!/usr/bin/env bash
+out="\$("$REAL_MKTEMP" "\$@")"
+echo "\$out" >> "$BJ/mktemp.log"
+printf '%s\n' "\$out"
+EOF
+chmod +x "$BJ/bin/mktemp"
+(cd "$BJ" && env -u TMPDIR PATH="$BJ/bin:$PATH" BACKUP_DIR="$BJ/out" "$BACKUP" >/dev/null 2>&1)
+if ! grep -Fq "$BJ/out/openwa-stage." "$BJ/mktemp.log"; then
+  fail "(bj) backup.sh with unset TMPDIR did not stage under BACKUP_DIR (mktemp log: $(cat "$BJ/mktemp.log"))"
+fi
+if grep -Fq "/tmp/openwa-stage." "$BJ/mktemp.log"; then
+  fail "(bj) backup.sh with unset TMPDIR staged under /tmp"
+fi
+if ls -d "$BJ/out"/openwa-stage.* >/dev/null 2>&1; then
+  fail "(bj) backup.sh left openwa-stage.* directory in BACKUP_DIR after completion"
+fi
+ARCHIVE_BJ="$(ls "$BJ"/out/openwa-backup-*.tar.gz)"
+if [ ! -f "$ARCHIVE_BJ" ]; then
+  fail "(bj) backup.sh with unset TMPDIR did not produce an archive in BACKUP_DIR"
+fi
+: >"$BJ/mktemp.log"
+mkdir -p "$BJ/restored/data"
+(cd "$BJ/restored" && env -u TMPDIR -u OPENWA_RESTORE_SNAPSHOT_DIR PATH="$BJ/bin:$PATH" OPENWA_DATA_DIR="$BJ/restored/data" "$RESTORE" "$ARCHIVE_BJ" --force >/dev/null 2>&1)
+if ! grep -Fq "$BJ/out/openwa-restore-stage." "$BJ/mktemp.log"; then
+  fail "(bj) restore.sh with unset TMPDIR did not stage under archive dir (mktemp log: $(cat "$BJ/mktemp.log"))"
+fi
+if ls -d "$BJ/out"/openwa-restore-stage.* >/dev/null 2>&1; then
+  fail "(bj) restore.sh left openwa-restore-stage.* directory behind after completion"
+fi
+# Archive inside OPENWA_DATA_DIR/backups (official container layout) must NOT stage inside DATA_DIR
+# or leak unpacked staging files into the safety snapshot.
+: >"$BJ/mktemp.log"
+mkdir -p "$BJ/in-data/data/backups" "$BJ/snaps"
+make_fixture "$BJ/in-data/data/main.sqlite" "bj-old-main"
+make_fixture "$BJ/in-data/data/openwa.sqlite" "bj-old-data"
+cp "$ARCHIVE_BJ" "$BJ/in-data/data/backups/archive.tar.gz"
+(cd "$BJ/in-data" && env -u TMPDIR PATH="$BJ/bin:$PATH" OPENWA_DATA_DIR="$BJ/in-data/data" OPENWA_RESTORE_SNAPSHOT_DIR="$BJ/snaps/run-1" "$RESTORE" "$BJ/in-data/data/backups/archive.tar.gz" --force >/dev/null 2>&1)
+if grep -Fq "$BJ/in-data/data/" "$BJ/mktemp.log"; then
+  fail "(bj) restore.sh staged inside OPENWA_DATA_DIR when archive was under DATA_DIR/backups: $(cat "$BJ/mktemp.log")"
+fi
+if ! grep -Fq "$BJ/snaps/openwa-restore-stage." "$BJ/mktemp.log"; then
+  fail "(bj) restore.sh did not stage under nearest existing writable ancestor of not-yet-created OPENWA_RESTORE_SNAPSHOT_DIR: $(cat "$BJ/mktemp.log")"
+fi
+if find "$BJ/snaps" -name 'openwa-restore-stage.*' | grep -q .; then
+  fail "(bj) restore.sh leaked staging directory inside snapshot tree"
+fi
+# Explicit TMPDIR pointing inside OPENWA_DATA_DIR must be refused before staging or extracting anything.
+: >"$BJ/mktemp.log"
+set +e
+OUT_BJ_BAD="$(cd "$BJ/in-data" && TMPDIR="$BJ/in-data/data/backups" PATH="$BJ/bin:$PATH" OPENWA_DATA_DIR="$BJ/in-data/data" OPENWA_RESTORE_SNAPSHOT_DIR="$BJ/snaps/run-2" "$RESTORE" "$ARCHIVE_BJ" --force 2>&1)"
+RC_BJ_BAD=$?
+set -e
+if [ "$RC_BJ_BAD" -eq 0 ] || ! grep -Fq "must not equal or lie inside OPENWA_DATA_DIR" <<<"$OUT_BJ_BAD"; then
+  fail "(bj) restore.sh did not refuse TMPDIR inside OPENWA_DATA_DIR (rc=$RC_BJ_BAD): $OUT_BJ_BAD"
+fi
+if [ -s "$BJ/mktemp.log" ]; then
+  fail "(bj) restore.sh created a staging dir before refusing unsafe TMPDIR: $(cat "$BJ/mktemp.log")"
+fi
+pass "(bj) backup.sh and restore.sh stage safely outside /tmp and OPENWA_DATA_DIR and clean up"
+
 echo ""
 echo "All smoke tests passed!"
