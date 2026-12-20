@@ -72,4 +72,21 @@ describe('ScrubRevokedMessageContent migration', () => {
     await runner.release();
     await empty.destroy();
   });
+
+  it('schema-qualifies messages on custom PostgreSQL schemas', async () => {
+    const queries: string[] = [];
+    const runner = {
+      dataSource: { options: { type: 'postgres', schema: 'tenant_a' } },
+      hasTable: jest.fn().mockResolvedValue(true),
+      query: jest.fn((sql: string) => {
+        queries.push(sql);
+        return Promise.resolve();
+      }),
+    };
+
+    await ScrubRevokedMessageContent1786900000000.scrub(runner as never);
+
+    expect(queries).toHaveLength(1);
+    expect(queries[0]).toContain('UPDATE "tenant_a"."messages" SET');
+  });
 });

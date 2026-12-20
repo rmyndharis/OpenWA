@@ -769,7 +769,7 @@ describe('InfraDataController.importData round-trips export-data (no silent mess
           return Promise.resolve([]);
         }
         // No session is being deleted.
-        if (sql.startsWith('SELECT id FROM sessions WHERE "desiredState"')) return Promise.resolve([]);
+        if (/^SELECT id FROM (?:"[^"]+"\.)?"?sessions"? WHERE "desiredState"/.test(sql)) return Promise.resolve([]);
         if (aborted && sql !== 'ROLLBACK') {
           return Promise.reject(
             new Error('current transaction is aborted, commands ignored until end of transaction block'),
@@ -4199,5 +4199,26 @@ describe('InfraDataService.exportData PostgreSQL snapshot isolation', () => {
 
     expect(runnerQueries.some(q => q.includes('"tenant_data"."sessions"'))).toBe(true);
     expect(runnerQueries.some(q => q.includes('"tenant_data"."messages"'))).toBe(true);
+  });
+
+  it('schema-qualifies the sessionsBeingDeleted pre-flight query during importData() on a custom PostgreSQL schema', async () => {
+    const queries: string[] = [];
+    const pgDs = {
+      options: { type: 'postgres', schema: 'tenant_data' },
+      query: jest.fn((sql: string) => {
+        queries.push(sql);
+        if (sql.includes('"desiredState"')) return Promise.resolve([{ id: 's-deleting' }]);
+        return Promise.resolve([]);
+      }),
+    };
+    const svc = new InfraDataService(
+      { get: (k: string, d?: unknown) => (k === 'dataDatabase.type' ? 'postgres' : d) } as never,
+      pgDs as never,
+    );
+
+    await expect(
+      svc.importData({ tables: { sessions: [{ id: 's1', name: 's1', status: 'disconnected' } as never] } }),
+    ).rejects.toThrow(/being deleted/);
+    expect(queries.some(q => q.includes('SELECT id FROM "tenant_data"."sessions" WHERE "desiredState"'))).toBe(true);
   });
 });

@@ -386,4 +386,59 @@ describe('main connection', () => {
       expect(isSharedMainDatabase(undefined)).toBe(false);
     });
   });
+
+  describe('PostgreSQL custom schema column verification', () => {
+    it('queries information_schema.columns with the configured schema instead of current_schema()', async () => {
+      const queries: Array<{ sql: string; params?: unknown[] }> = [];
+      const fakeMigrator = {
+        options: { type: 'postgres', schema: 'tenant_main', database: 'openwa' },
+        migrations: [],
+        entityMetadatas: [{ tableName: 'api_keys', columns: [{ databaseName: 'id' }] }],
+        initialize: jest.fn().mockResolvedValue(undefined),
+        destroy: jest.fn().mockResolvedValue(undefined),
+        runMigrations: jest.fn().mockResolvedValue([]),
+        createQueryRunner: jest.fn().mockReturnValue({
+          hasTable: jest.fn().mockResolvedValue(false),
+          release: jest.fn().mockResolvedValue(undefined),
+        }),
+        driver: {
+          options: { type: 'postgres', schema: 'tenant_main', database: 'openwa' },
+          escape: (name: string) => `"${name}"`,
+          buildTableName: (name: string) => name,
+        },
+        query: jest.fn((sql: string, params?: unknown[]) => {
+          queries.push({ sql, params });
+          if (sql.includes('EXTRACT(TIMEZONE')) {
+            return Promise.resolve([{ zone: 'UTC', offset_seconds: 0, offset_seconds_later: 0 }]);
+          }
+          return Promise.resolve([{ name: 'id' }]);
+        }),
+      };
+      const fakeRuntime = {
+        options: { type: 'postgres', schema: 'tenant_main', database: 'openwa' },
+        initialize: jest.fn().mockResolvedValue(undefined),
+        destroy: jest.fn().mockResolvedValue(undefined),
+        query: jest.fn().mockResolvedValue([{ offset_seconds: 0, offset_seconds_later: 0 }]),
+        driver: { master: { on: jest.fn(), off: jest.fn() }, obtainMasterConnection: jest.fn() },
+      };
+      let created = 0;
+      const ds = await createMainDataSource(
+        { type: 'postgres', host: '127.0.0.1', port: 5432, database: 'openwa', schema: 'tenant_main' },
+        {
+          createLockClient: () => ({
+            connect: jest.fn().mockResolvedValue(undefined),
+            query: jest.fn().mockResolvedValue({ rows: [] }),
+            end: jest.fn().mockResolvedValue(undefined),
+          }),
+          createDataSource: () => (created++ === 0 ? fakeMigrator : fakeRuntime) as unknown as DataSource,
+        },
+      );
+
+      expect(ds).toBe(fakeRuntime);
+      expect(queries).toContainEqual({
+        sql: 'SELECT column_name AS name FROM information_schema.columns WHERE table_schema = $1 AND table_name = $2',
+        params: ['tenant_main', 'api_keys'],
+      });
+    });
+  });
 });

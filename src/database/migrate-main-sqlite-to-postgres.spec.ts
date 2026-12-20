@@ -2353,4 +2353,76 @@ describe('buildPostgresMainOptionsFromEnv', () => {
     }) as unknown as { port?: number };
     expect(opts.port).toBe(6432);
   });
+
+  it('schema-qualifies all target PostgreSQL tables when target carries custom schema options', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'openwa-mig-schema-'));
+    try {
+      const sqlitePath = path.join(dir, 'main.sqlite');
+      const db = openSqliteWrite(sqlitePath);
+      try {
+        db.exec(`
+          CREATE TABLE "api_keys" (
+            "id" varchar PRIMARY KEY, "name" varchar, "keyHash" varchar, "keyPrefix" varchar,
+            "role" varchar, "allowedIps" text, "allowedSessions" text,
+            "isActive" integer, "expiresAt" datetime, "lastUsedAt" datetime,
+            "usageCount" integer, "createdAt" datetime, "updatedAt" datetime
+          );
+          CREATE TABLE "audit_logs" (
+            "id" varchar PRIMARY KEY, "action" varchar, "severity" varchar, "apiKeyId" varchar,
+            "apiKeyName" varchar, "sessionId" varchar, "sessionName" varchar, "ipAddress" varchar,
+            "userAgent" varchar, "method" varchar, "path" varchar, "statusCode" integer,
+            "metadata" text, "errorMessage" text, "createdAt" datetime
+          );
+          CREATE TABLE "plugin_registry" ("pluginId" varchar PRIMARY KEY, "entryJson" text, "updatedAt" datetime);
+          CREATE TABLE "plugin_kv" ("pluginId" varchar, "storageKey" varchar, "valueJson" text, "byteSize" integer, "updatedAt" datetime);
+          INSERT INTO "api_keys" VALUES ('k1','Admin','h1','ow_','admin',NULL,NULL,1,NULL,NULL,0,'2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z');
+          INSERT INTO "audit_logs" VALUES ('a1','boot','info',NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,200,NULL,NULL,'2026-01-01T00:00:00.000Z');
+          INSERT INTO "plugin_registry" VALUES ('p1','{"id":"p1","enabled":true,"config":{"a":1}}','2026-01-01T00:00:00.000Z');
+          INSERT INTO "plugin_kv" VALUES ('p1','k','{"v":1}',7,'2026-01-01T00:00:00.000Z');
+        `);
+      } finally {
+        db.close();
+      }
+
+      const statements: string[] = [];
+      const target: PostgresQueryTarget = {
+        dataSource: { options: { type: 'postgres', schema: 'custom_main' } },
+        query: jest.fn((sql: string) => {
+          const normalized = sql.replace(/\s+/g, ' ').trim();
+          statements.push(normalized);
+          if (normalized.includes('INSERT INTO "custom_main"."plugin_registry"')) return Promise.resolve([]);
+          if (normalized.includes('SELECT "entryJson" FROM "custom_main"."plugin_registry"')) {
+            return Promise.resolve([{ entryJson: JSON.stringify({ id: 'p1', enabled: false, config: { a: 2 } }) }]);
+          }
+          if (normalized.startsWith('INSERT INTO')) return Promise.resolve([{ id: 'ok' }]);
+          return Promise.resolve([]);
+        }),
+      };
+
+      await migrateMainSqliteToPostgres({
+        sqlitePath,
+        dataDir: dir,
+        target,
+        replacePluginIds: ['p1'],
+        log: () => undefined,
+        warn: () => undefined,
+      });
+
+      expect(statements.some(s => s.includes('INSERT INTO "custom_main"."api_keys"'))).toBe(true);
+      expect(statements.some(s => s.includes('FROM "custom_main"."api_keys"'))).toBe(true);
+      expect(statements.some(s => s.includes('INSERT INTO "custom_main"."audit_logs"'))).toBe(true);
+      expect(statements.some(s => s.includes('INSERT INTO "custom_main"."plugin_registry"'))).toBe(true);
+      expect(statements.some(s => s.includes('LOCK TABLE "custom_main"."plugin_registry"'))).toBe(true);
+      expect(statements.some(s => s.includes('UPDATE "custom_main"."plugin_registry"'))).toBe(true);
+      expect(statements.some(s => s.includes('INSERT INTO "custom_main"."plugin_kv"'))).toBe(true);
+      expect(statements.some(s => s.includes('FROM "custom_main"."plugin_kv"'))).toBe(true);
+      expect(
+        statements.every(
+          s => !/(?:FROM|INTO|UPDATE|LOCK TABLE)\s+"(api_keys|audit_logs|plugin_registry|plugin_kv)"/.test(s),
+        ),
+      ).toBe(true);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

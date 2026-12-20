@@ -161,14 +161,24 @@ async function runCheckedMainMigrations(ds: DataSource, dbLabel: string): Promis
   await ds.runMigrations({ transaction: 'all' });
 
   const isPostgres = ds.options.type === 'postgres';
+  const configuredSchema =
+    isPostgres && typeof (ds.options as { schema?: unknown }).schema === 'string'
+      ? (ds.options as { schema: string }).schema.trim() || undefined
+      : undefined;
   const missing: string[] = [];
   for (const metadata of ds.entityMetadatas) {
     const rows = isPostgres
-      ? await ds.query<Array<{ name: string }>>(
-          `SELECT column_name AS name FROM information_schema.columns ` +
-            `WHERE table_schema = current_schema() AND table_name = $1`,
-          [metadata.tableName],
-        )
+      ? configuredSchema
+        ? await ds.query<Array<{ name: string }>>(
+            `SELECT column_name AS name FROM information_schema.columns ` +
+              `WHERE table_schema = $1 AND table_name = $2`,
+            [configuredSchema, metadata.tableName],
+          )
+        : await ds.query<Array<{ name: string }>>(
+            `SELECT column_name AS name FROM information_schema.columns ` +
+              `WHERE table_schema = current_schema() AND table_name = $1`,
+            [metadata.tableName],
+          )
       : await ds.query<Array<{ name: string }>>(`PRAGMA table_info("${metadata.tableName}")`);
     const present = new Set(rows.map(r => r.name));
     for (const column of metadata.columns) {

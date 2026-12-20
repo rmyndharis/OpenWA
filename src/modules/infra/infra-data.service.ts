@@ -1220,7 +1220,7 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
     query: (sql: string, parameters: unknown[]) => Promise<unknown>,
     after?: Partial<InfraImportDataResult>,
   ): Promise<void> {
-    const deleting = await sessionsBeingDeleted(query);
+    const deleting = await sessionsBeingDeleted(query, this.dataDataSource.options);
     if (deleting.length === 0) return;
     throw gaveWayToDeletes(`${deleting.length} session(s) are being deleted (${deleting.join(', ')})`, after);
   }
@@ -1910,7 +1910,10 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
             try {
               if (await queryRunner.hasTable('chat_states')) {
                 await queryRunner.query(
-                  ReKeyChatStatesBySessionId1786500000000.rekey('name', 'id', { skipAlreadyKeyed: true }),
+                  ReKeyChatStatesBySessionId1786500000000.rekey('name', 'id', {
+                    skipAlreadyKeyed: true,
+                    schemaOptions: dataOpts,
+                  }),
                 );
               }
             } catch (error) {
