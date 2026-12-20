@@ -58,11 +58,37 @@ jobs:
 
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          # Generated Python schema snapshots were removed upstream. Regenerate after
-          # merging instead of keeping a stale snapshot from this fork.
+          # Resolve only the two verified conflicts from this fork; fail closed on any others.
           if ! git merge --no-ff --no-edit "$tip"; then
             mapfile -t conflicts < <(git diff --name-only --diff-filter=U)
-            if [ "${#conflicts[@]}" -eq 1 ] && [ "${conflicts[0]}" = 'sdk/python/openwa/_generated_schemas.py' ]; then
+            if [ "${#conflicts[@]}" -eq 2 ] &&
+               [ "${conflicts[0]}" = 'docs/14-migration-guide.md' ] &&
+               [ "${conflicts[1]}" = 'sdk/python/openwa/_generated_schemas.py' ]; then
+              # The fork's migration guide must be exactly upstream's guide plus
+              # our one image-template migration note. Validate before keeping it.
+              python3 - <<'PY'
+          from pathlib import Path
+          import subprocess
+
+          path = 'docs/14-migration-guide.md'
+          ours = subprocess.check_output(['git', 'show', ':2:' + path], text=True)
+          upstream = subprocess.check_output(['git', 'show', ':3:' + path], text=True)
+          prefix = '| `0.40.0` | Data-DB migration `AddMediaTemplateFields1790770000000`'
+          rows = [line for line in ours.splitlines(keepends=True) if line.startswith(prefix)]
+          if len(rows) != 1 or ours.replace(rows[0], '', 1) != upstream:
+              raise SystemExit('Migration guide has additional differences; manual review required')
+          Path(path).write_text(ours)
+          PY
+              git add -- docs/14-migration-guide.md
+
+              # Upstream intentionally removed this generated file. Accept only
+              # an actual upstream deletion (stage 1 + stage 2, no stage 3).
+              stages=$(git ls-files -u -- sdk/python/openwa/_generated_schemas.py |
+                awk '{print $3}' | sort -u | tr '\n' ' ')
+              if [ "$stages" != '1 2 ' ]; then
+                echo 'Unexpected SDK conflict: manual review required' >&2
+                exit 1
+              fi
               git rm -- sdk/python/openwa/_generated_schemas.py
               git commit --no-edit
             else
