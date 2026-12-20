@@ -1150,4 +1150,80 @@ describe('WebhookOutboxService Note-to-Self event isolation (SQLite)', () => {
     const conflicts = await outbox.findCrossEventConflicts([sentConflict, sameEventDup, nonMessageEvent]);
     expect(conflicts).toEqual([sentConflict]);
   });
+
+  it('guards changeUnwrittenForMessage against concurrent close, redact, and boundShed across async predicates and filters', async () => {
+    const key1 = 'msg_sess-1_m-race-1_wh-1';
+    const key2 = 'msg_sess-1_m-race-2_wh-1';
+    const key3 = 'msg_sess-1_m-race-3_wh-1';
+    outbox.holdUnwritten([
+      {
+        webhookId: 'wh-1',
+        sessionId: 'sess-1',
+        event: 'message.received',
+        idempotencyKey: key1,
+        deliveryId: 'del-1',
+        payload: { id: 'm-race-1', body: 'orig 1' },
+      },
+      {
+        webhookId: 'wh-1',
+        sessionId: 'sess-1',
+        event: 'message.received',
+        idempotencyKey: key2,
+        deliveryId: 'del-2',
+        payload: { id: 'm-race-2', body: 'orig 2' },
+      },
+      {
+        webhookId: 'wh-1',
+        sessionId: 'sess-1',
+        event: 'message.received',
+        idempotencyKey: key3,
+        deliveryId: 'del-3',
+        payload: { id: 'm-race-3', body: 'orig 3' },
+      },
+    ]);
+
+    // Case 1: copy is dropped to lost='kept' while shouldApply awaits -> no TypeError and transitions to 'taken'.
+    const lostEvents: Array<[string, Record<string, unknown> | null, 'kept' | 'taken' | undefined]> = [];
+    outbox.onQueuedCopyChanged((deliveryId, data, lost) => lostEvents.push([deliveryId, data, lost]));
+    outbox.queuedUnwritten('wh-1', key1, 'del-1', 'message.received');
+    await outbox.changeUnwrittenForMessage('sess-1', 'm-race-1', { kind: 'rewrite', body: 'edited 1' }, () => {
+      const internal = outbox as unknown as { unwritten: Map<string, { lost?: string; data: unknown }> };
+      const entry = internal.unwritten.get(`wh-1\0${key1}\0message.received`)!;
+      entry.lost = 'kept';
+      entry.data = null;
+      return Promise.resolve(true);
+    });
+    expect(outbox.unwrittenCopy('wh-1', key1, 'message.received')).toBeNull();
+    expect(lostEvents).toContainEqual(['del-1', null, 'taken']);
+
+    // Case 2: concurrent close withdraws copy while passes awaits -> rewrite must not resurrect it.
+    await outbox.changeUnwrittenForMessage(
+      'sess-1',
+      'm-race-2',
+      { kind: 'rewrite', body: 'edited 2' },
+      undefined,
+      async () => {
+        await outbox.changeUnwrittenForMessage('sess-1', 'm-race-2', { kind: 'close' });
+        return true;
+      },
+    );
+    expect(outbox.unwrittenCopy('wh-1', key2, 'message.received')).toBeNull();
+
+    // Case 3: concurrent redact replaces copy with deleted placeholder while passes awaits -> rewrite must not un-redact it.
+    await outbox.changeUnwrittenForMessage(
+      'sess-1',
+      'm-race-3',
+      { kind: 'rewrite', body: 'edited 3' },
+      undefined,
+      async () => {
+        await outbox.changeUnwrittenForMessage('sess-1', 'm-race-3', { kind: 'redact' });
+        return true;
+      },
+    );
+    expect(outbox.unwrittenCopy('wh-1', key3, 'message.received')).toMatchObject({
+      id: 'm-race-3',
+      type: 'revoked',
+      body: '',
+    });
+  });
 });

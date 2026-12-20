@@ -887,4 +887,42 @@ describe('WebhookReconcilerService', () => {
     expect(outbox.closeIfOpen).toHaveBeenCalledWith('wh-1', 'stored-key_wh-1', 'failed', 'session.status');
     expect(delivery.clearExhaustionIfSettled).toHaveBeenCalledWith(racedRow);
   });
+
+  it('closes a queued row as failed when completedQueueJobOutcome reports a completed terminal failure job', async () => {
+    const queuedRow = row({ state: 'queued', deliveryId: 'job-failed-complete' });
+    const webhooks = {
+      findOne: jest.fn().mockResolvedValue({
+        id: 'wh-1',
+        sessionId: 'sess-1',
+        url: 'https://example.test/wh',
+        active: true,
+        events: ['message.received'],
+      }),
+    };
+    const outbox = {
+      findStale: jest.fn().mockResolvedValue([queuedRow]),
+      close: jest.fn().mockResolvedValue(undefined),
+      countAttempt: jest.fn(),
+    };
+    const delivery = {
+      isQueueJobPending: jest.fn().mockResolvedValue(false),
+      hasQueueJobCompleted: jest.fn().mockResolvedValue(true),
+      completedQueueJobOutcome: jest.fn().mockResolvedValue('failed'),
+      isLocallyPending: jest.fn().mockReturnValue(false),
+      isMessageHeld: jest.fn().mockReturnValue(false),
+      redeliver: jest.fn(),
+      recordReplayExhaustion: jest.fn(),
+    };
+    const svc = new WebhookReconcilerService(
+      webhooks as never,
+      outbox as never,
+      delivery as never,
+      new ConfigService(),
+    );
+
+    const stats = await svc.sweep(OPTS);
+    expect(stats).toEqual({ scanned: 1, replayed: 0, failed: 0, skipped: 1 });
+    expect(outbox.close).toHaveBeenCalledWith('wh-1', 'stored-key_wh-1', 'failed', 'message.received');
+    expect(delivery.redeliver).not.toHaveBeenCalled();
+  });
 });

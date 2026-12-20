@@ -1784,6 +1784,7 @@ describe('WebhookProcessor', () => {
         const result = await processor.process(job);
 
         expect(result.success).toBe(false);
+        expect(result.outboxState).toBe('failed');
         expect(mockFetch).not.toHaveBeenCalled();
         expect(failureRepo.insert).toHaveBeenCalledTimes(1);
         const inserted = (failureRepo.insert.mock.calls[0] as [Record<string, unknown>])[0];
@@ -2220,6 +2221,47 @@ describe('WebhookProcessor', () => {
 
       shutdown.markShuttingDown();
       expect(close).toHaveBeenCalledTimes(1);
+    });
+
+    it('marks outboxState failed on rebuilt preflight refusal and dispatched on plugin cancellation', async () => {
+      repo.findOne.mockResolvedValue({
+        id: 'wh-1',
+        sessionId: 'sess-1',
+        url: 'https://8.8.8.8/hook',
+        events: ['message.received'],
+        active: true,
+        secret: null,
+        headers: {},
+      });
+      outbox.currentMessagePayload.mockResolvedValue({ id: 'm-1', body: 'edited body' });
+      const job = makeJob({
+        webhookId: 'wh-1',
+        baseHash: 'different-hash',
+      });
+
+      // Case 1: rebuilt preflight refused (e.g. plugin hook throws -> null after recording attempts:0 failure).
+      jest
+        .spyOn((processor as unknown as { preflight: { preflightDelivery: jest.Mock } }).preflight, 'preflightDelivery')
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce('cancelled');
+
+      const refused = await processor.process(job);
+      expect(refused).toMatchObject({ success: false, error: 'not dispatched', outboxState: 'failed' });
+      expect(outbox.close).toHaveBeenLastCalledWith(
+        'wh-1',
+        job.data.payload.idempotencyKey,
+        'failed',
+        'message.received',
+      );
+
+      const cancelled = await processor.process(job);
+      expect(cancelled).toMatchObject({ success: false, error: 'not dispatched', outboxState: 'dispatched' });
+      expect(outbox.close).toHaveBeenLastCalledWith(
+        'wh-1',
+        job.data.payload.idempotencyKey,
+        'dispatched',
+        'message.received',
+      );
     });
   });
 });

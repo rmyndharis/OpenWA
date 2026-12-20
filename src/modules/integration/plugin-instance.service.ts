@@ -391,18 +391,16 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
   // updatedAt the write left. `sessions`, the allowedSessions of a restricted key, must hold the
   // row they write: the caller checked them on its own read, which another gateway's change or a data
   // import can have replaced by then. Either answers null for a row it does not write.
-  async regenerateSecret(
-    pluginId: string,
-    instanceId: string,
-    sessions?: string[] | null,
-  ): Promise<PluginInstance | null> {
-    await this.awaitPendingSanitization(pluginId);
-    const id = `${pluginId}:${instanceId}`;
-    return this.exclusive(async rows => {
-      const inst = await rows.findOneBy({ id });
-      if (!inst || !sessionScopeVisible(sessions, inst.sessionScope)) return null;
-      const { affected } = await rows.update({ id }, { secret: randomBytes(32).toString('hex') });
-      return affected ? rows.findOneBy({ id }) : null;
+  regenerateSecret(pluginId: string, instanceId: string, sessions?: string[] | null): Promise<PluginInstance | null> {
+    return this.serializeMutation(pluginId, async () => {
+      await this.awaitPendingSanitization(pluginId);
+      const id = `${pluginId}:${instanceId}`;
+      return this.exclusive(async rows => {
+        const inst = await rows.findOneBy({ id });
+        if (!inst || !sessionScopeVisible(sessions, inst.sessionScope)) return null;
+        const { affected } = await rows.update({ id }, { secret: randomBytes(32).toString('hex') });
+        return affected ? rows.findOneBy({ id }) : null;
+      });
     });
   }
 
