@@ -58,7 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Sessions (HA): strip trailing slashes on path-prefixed `NODE_URL` values during normalization, paired-node lookup, and forwarding so routing and membership proofs match consistently, guard `proofCache` population with an invalidation epoch so stale pre-invalidation probes cannot repopulate it, and protect `SessionOwnershipService.releaseCaptured` with transactional rollback and release tracking if a session becomes active mid-release.
+- Sessions (HA): strip trailing slashes on path-prefixed `NODE_URL` values during normalization, paired-node lookup, and forwarding so routing and membership proofs match consistently, guard `proofCache` population with an invalidation epoch so stale pre-invalidation probes cannot repopulate it, and protect `SessionOwnershipService.releaseCaptured` with transactional rollback and a post-commit `inUse` guard if a session becomes active mid-release.
 - Sessions (HA): stop sending a second Express response after forwarding `204` or conditional `304` answers in `SessionProxyInterceptor`, eliminating `ERR_HTTP_HEADERS_SENT` error logs on forwarding nodes, and mention `NODE_URL` mismatches alongside version/secret mismatches in `503` proof-failure messages.
 - Sessions: drain in-flight inbound commits on orderly `stop()` (up to 3 s) and process `shutdown()` (up to 2 s) before retiring engines, and log a warning whenever a retired inbound turn is dropped.
 - whatsapp-web.js: clear the in-page `window.__openwaInboundResolveSteps` counter on abort or timeout so stalled fallback resolves do not block subsequent inbound media downloads until page reload.
