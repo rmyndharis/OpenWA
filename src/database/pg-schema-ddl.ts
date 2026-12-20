@@ -37,16 +37,18 @@ function runnerOptions(queryRunner: QueryRunner): { type?: string; schema?: stri
  * `DROP INDEX IF EXISTS "name"` or `DROP TABLE IF EXISTS "name"` falls through to `public` if
  * the object does not exist in `<schema>`, which can drop an unrelated object in `public`.
  *
- * Reads `current_schema()` first (the live PostgreSQL search_path head), falling back to the
- * DataSource `schema` option (or `'public'` when unset) if a mocked query runner returns no rows.
+ * Prefers the DataSource `schema` option first so a pooler `search_path` reset or `$user` schema
+ * cannot redirect DDL to the wrong schema, falling back to `current_schema()` and then `'public'`
+ * only when `options.schema` is unset.
  */
 async function resolvePostgresSchema(queryRunner: QueryRunner): Promise<string> {
+  const configured = runnerOptions(queryRunner)?.schema?.trim();
+  if (configured) return configured;
   const rows = (await queryRunner.query(`SELECT current_schema() AS "schema"`)) as
     Array<{ schema?: string | null }> | undefined;
   const current = rows?.[0]?.schema;
   if (typeof current === 'string' && current.length > 0) return current;
-  const configured = runnerOptions(queryRunner)?.schema;
-  return typeof configured === 'string' && configured.length > 0 ? configured : 'public';
+  return 'public';
 }
 
 /**

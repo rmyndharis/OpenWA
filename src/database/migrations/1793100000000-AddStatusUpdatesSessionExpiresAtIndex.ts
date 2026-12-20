@@ -1,5 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
-import { dropIndexIfExists } from '../pg-schema-ddl';
+import { dropIndexIfExists, qualifyPgTable } from '../pg-schema-ddl';
 
 /**
  * Adds composite index (sessionId, expiresAt) on `status_updates` so active status listings
@@ -9,13 +9,15 @@ export class AddStatusUpdatesSessionExpiresAtIndex1793100000000 implements Migra
   name = 'AddStatusUpdatesSessionExpiresAtIndex1793100000000';
 
   public async up(queryRunner: QueryRunner): Promise<void> {
-    if ((queryRunner.dataSource ?? queryRunner.connection).options.type === 'postgres') {
+    const opts = (queryRunner.dataSource ?? queryRunner.connection).options as { type?: string; schema?: string };
+    if (opts.type === 'postgres') {
       await queryRunner.query('SET LOCAL statement_timeout = 0');
     }
 
     if (await queryRunner.hasTable('status_updates')) {
+      const table = qualifyPgTable(opts, 'status_updates', true);
       await queryRunner.query(
-        `CREATE INDEX IF NOT EXISTS "IDX_status_updates_sessionId_expiresAt" ON "status_updates" ("sessionId", "expiresAt")`,
+        `CREATE INDEX IF NOT EXISTS "IDX_status_updates_sessionId_expiresAt" ON ${table} ("sessionId", "expiresAt")`,
       );
     }
   }

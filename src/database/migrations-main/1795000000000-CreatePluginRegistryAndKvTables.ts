@@ -1,5 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
-import { dropTableIfExists } from '../pg-schema-ddl';
+import { dropTableIfExists, qualifyPgTable } from '../pg-schema-ddl';
 
 /**
  * Creates `plugin_registry` and `plugin_kv` on the main connection so multi-replica PostgreSQL
@@ -11,11 +11,14 @@ export class CreatePluginRegistryAndKvTables1795000000000 implements MigrationIn
   name = 'CreatePluginRegistryAndKvTables1795000000000';
 
   public async up(queryRunner: QueryRunner): Promise<void> {
-    const isPostgres = (queryRunner.dataSource ?? queryRunner.connection).options.type === 'postgres';
+    const opts = (queryRunner.dataSource ?? queryRunner.connection).options as { type?: string; schema?: string };
+    const isPostgres = opts.type === 'postgres';
     const tsType = isPostgres ? 'timestamp' : 'datetime';
+    const registryTable = qualifyPgTable(opts, 'plugin_registry', true);
+    const kvTable = qualifyPgTable(opts, 'plugin_kv', true);
 
     await queryRunner.query(
-      `CREATE TABLE IF NOT EXISTS "plugin_registry" (` +
+      `CREATE TABLE IF NOT EXISTS ${registryTable} (` +
         `"pluginId" varchar(120) PRIMARY KEY NOT NULL, ` +
         `"entryJson" text NOT NULL, ` +
         `"updatedAt" ${tsType} NOT NULL` +
@@ -23,7 +26,7 @@ export class CreatePluginRegistryAndKvTables1795000000000 implements MigrationIn
     );
 
     await queryRunner.query(
-      `CREATE TABLE IF NOT EXISTS "plugin_kv" (` +
+      `CREATE TABLE IF NOT EXISTS ${kvTable} (` +
         `"pluginId" varchar(120) NOT NULL, ` +
         `"storageKey" varchar(255) NOT NULL, ` +
         `"valueJson" text NOT NULL, ` +
