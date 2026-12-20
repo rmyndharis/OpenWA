@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { DataSource, getMetadataArgsStorage } from 'typeorm';
-import { EXPORT_TABLES, EXPORT_TABLE_EXCLUSIONS } from './export-tables';
+import { EXPORT_TABLES, EXPORT_TABLE_EXCLUSIONS, parseUtcTimestampMs } from './export-tables';
 import { TABLE_IMPORTERS } from './table-importers';
 import { InfraDataService } from './infra-data.service';
 import { readExport } from '../../../test/helpers/read-export';
@@ -240,5 +240,18 @@ describe('the import clears every re-inserted table that DELETE FROM sessions ca
     const clear = src.indexOf(`clearTable('${table}')`);
     expect(clear).toBeGreaterThan(-1);
     expect(clear).toBeLessThan(sessionsDelete);
+  });
+});
+
+describe('parseUtcTimestampMs (messageBatches newestFirst ordering)', () => {
+  it('preserves millisecond precision for PostgreSQL Date values and parses SQLite naive UTC strings in UTC', () => {
+    const t1 = new Date('2026-11-01T01:30:00.125Z');
+    const t2 = new Date('2026-11-01T01:30:00.875Z');
+    expect(parseUtcTimestampMs(t1)).toBe(t1.getTime());
+    expect(parseUtcTimestampMs(t2)).toBe(t2.getTime());
+    expect(parseUtcTimestampMs(t2)).toBeGreaterThan(parseUtcTimestampMs(t1));
+
+    expect(parseUtcTimestampMs('2026-11-01 01:30:00.250')).toBe(Date.parse('2026-11-01T01:30:00.250Z'));
+    expect(parseUtcTimestampMs('2026-11-01 01:30:00')).toBe(Date.parse('2026-11-01T01:30:00Z'));
   });
 });
