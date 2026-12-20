@@ -140,6 +140,13 @@ interface ForwardPayload {
   contentType?: string;
 }
 
+type NodeProofProbeOutcome = 'verified' | 'fallback' | 'unverified' | 'stale';
+
+interface InFlightProofProbe {
+  promise: Promise<NodeProofProbeOutcome>;
+  invalidated: boolean;
+}
+
 function mediaTypeOf(contentType: string | undefined): string | undefined {
   return contentType?.split(';', 1)[0].trim().toLowerCase();
 }
@@ -345,8 +352,8 @@ function sanitizeNodeUrlForLog(rawUrl: string): string {
 export class SessionProxyInterceptor implements NestInterceptor {
   private readonly logger = createLogger('SessionProxyInterceptor');
   private readonly proofCache = new Map<string, number>();
-  private readonly proofEpoch = new Map<string, number>();
-  private readonly proofInFlight = new Map<string, Promise<'verified' | 'fallback' | 'unverified'>>();
+  private readonly proofInFlight = new Map<string, InFlightProofProbe>();
+  private readonly activeProofProbes = new Map<string, Set<InFlightProofProbe>>();
 
   constructor(
     private readonly reflector: Reflector,
@@ -899,20 +906,19 @@ export class SessionProxyInterceptor implements NestInterceptor {
     this.proofCache.set(key, Date.now() + NODE_PROOF_CACHE_TTL_MS);
   }
 
-  private bumpProofEpoch(key: string): void {
+  private invalidatePeerProof(key: string): void {
     this.proofCache.delete(key);
-    const next = (this.proofEpoch.get(key) ?? 0) + 1;
-    this.proofEpoch.delete(key);
-    while (this.proofEpoch.size >= NODE_PROOF_CACHE_MAX_ENTRIES) {
-      const oldest = this.proofEpoch.keys().next().value;
-      if (oldest === undefined) break;
-      this.proofEpoch.delete(oldest);
+    this.proofInFlight.delete(key);
+    const active = this.activeProofProbes.get(key);
+    if (active) {
+      for (const probe of active) {
+        probe.invalidated = true;
+      }
     }
-    this.proofEpoch.set(key, next);
   }
 
   private invalidateNodeProof(ownerNodeId: string, ownerNodeUrl: string, proxySecret: string): void {
-    this.bumpProofEpoch(this.proofCacheKey(ownerNodeId, ownerNodeUrl, proxySecret));
+    this.invalidatePeerProof(this.proofCacheKey(ownerNodeId, ownerNodeUrl, proxySecret));
   }
 
   private async provePairedNode(
@@ -920,9 +926,10 @@ export class SessionProxyInterceptor implements NestInterceptor {
     ownerNodeId: string,
     ownerNodeUrl: string,
     proxySecret: string,
-    options: { useCache?: boolean } = {},
+    options: { useCache?: boolean; retried?: boolean } = {},
   ): Promise<'verified' | 'fallback'> {
     const useCache = options.useCache !== false;
+    const retried = options.retried === true;
     const normalizedUrl = normalizeNodeUrl(ownerNodeUrl);
     const probeTarget = forwardTarget('/api/health/live', normalizedUrl);
     if (!probeTarget) {
@@ -945,15 +952,35 @@ export class SessionProxyInterceptor implements NestInterceptor {
 
     const existingProbe = useCache ? this.proofInFlight.get(cacheKey) : undefined;
     if (existingProbe) {
-      const outcome = await existingProbe;
+      const rawOutcome = await existingProbe.promise;
+      const outcome = rawOutcome === 'verified' && existingProbe.invalidated ? 'stale' : rawOutcome;
+      if (outcome === 'stale') {
+        if (!retried) {
+          return this.provePairedNode(sessionId, ownerNodeId, ownerNodeUrl, proxySecret, {
+            useCache,
+            retried: true,
+          });
+        }
+        throw new ServiceUnavailableException(unverifiedMessage);
+      }
       if (outcome === 'unverified') {
         throw new ServiceUnavailableException(unverifiedMessage);
       }
       return outcome;
     }
 
-    const startEpoch = this.proofEpoch.get(cacheKey) ?? 0;
-    const probePromise = (async (): Promise<'verified' | 'fallback' | 'unverified'> => {
+    const probe: InFlightProofProbe = {
+      promise: undefined as unknown as Promise<NodeProofProbeOutcome>,
+      invalidated: false,
+    };
+    let activeForKey = this.activeProofProbes.get(cacheKey);
+    if (!activeForKey) {
+      activeForKey = new Set();
+      this.activeProofProbes.set(cacheKey, activeForKey);
+    }
+    activeForKey.add(probe);
+
+    const probePromise = (async (): Promise<NodeProofProbeOutcome> => {
       const configuredTimeout = this.configService?.get<number>('session.proxyTimeoutMs', 60_000) ?? 60_000;
       const timeoutMs = Math.min(configuredTimeout, NODE_PROOF_TIMEOUT_MS, MAX_TIMER_MS);
       const challenge = randomBytes(32).toString('hex');
@@ -981,7 +1008,7 @@ export class SessionProxyInterceptor implements NestInterceptor {
             proof,
           });
         if (!valid) {
-          this.bumpProofEpoch(cacheKey);
+          this.invalidatePeerProof(cacheKey);
           this.logger.warn(
             `Paired node '${ownerNodeId}' answered the membership probe without a valid proof; nothing was forwarded`,
             {
@@ -994,12 +1021,13 @@ export class SessionProxyInterceptor implements NestInterceptor {
           );
           return 'unverified';
         }
-        if ((this.proofEpoch.get(cacheKey) ?? 0) === startEpoch) {
-          this.cacheNodeProof(cacheKey);
+        if (probe.invalidated) {
+          return 'stale';
         }
+        this.cacheNodeProof(cacheKey);
         return 'verified';
       } catch (error) {
-        this.bumpProofEpoch(cacheKey);
+        this.invalidatePeerProof(cacheKey);
         const failure = (error ?? {}) as { name?: unknown; code?: unknown; cause?: { code?: unknown } };
         const code =
           typeof failure.cause?.code === 'string'
@@ -1034,16 +1062,31 @@ export class SessionProxyInterceptor implements NestInterceptor {
       }
     })();
 
+    probe.promise = probePromise;
     if (useCache) {
-      this.proofInFlight.set(cacheKey, probePromise);
+      this.proofInFlight.set(cacheKey, probe);
     }
-    let outcome: 'verified' | 'fallback' | 'unverified';
+    let rawOutcome: NodeProofProbeOutcome;
     try {
-      outcome = await probePromise;
+      rawOutcome = await probePromise;
     } finally {
-      if (useCache && this.proofInFlight.get(cacheKey) === probePromise) {
+      activeForKey.delete(probe);
+      if (activeForKey.size === 0 && this.activeProofProbes.get(cacheKey) === activeForKey) {
+        this.activeProofProbes.delete(cacheKey);
+      }
+      if (useCache && this.proofInFlight.get(cacheKey) === probe) {
         this.proofInFlight.delete(cacheKey);
       }
+    }
+    const outcome = rawOutcome === 'verified' && probe.invalidated ? 'stale' : rawOutcome;
+    if (outcome === 'stale') {
+      if (!retried) {
+        return this.provePairedNode(sessionId, ownerNodeId, ownerNodeUrl, proxySecret, {
+          useCache,
+          retried: true,
+        });
+      }
+      throw new ServiceUnavailableException(unverifiedMessage);
     }
     if (outcome === 'unverified') {
       throw new ServiceUnavailableException(unverifiedMessage);
