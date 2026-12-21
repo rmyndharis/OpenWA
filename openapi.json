@@ -19305,7 +19305,7 @@
   "info": {
     "title": "OpenWA API",
     "description": "Open Source WhatsApp API Gateway - Free, Self-Hosted HTTP API\n\n**Gateway-wide responses.** Three statuses are returned by middleware before routing, so any operation can emit them:\n\n- `415 Unsupported Media Type` — the request body carries a `Content-Encoding` other than `identity`. The aggregate in-flight body cap counts wire bytes, so a compressed body would be admitted on its compressed size and then inflated past the memory it is meant to bound. Send the body uncompressed.\n- `413 Payload Too Large`: the declared `Content-Length` is more than the gateway could hold in flight for this caller even when idle, exceeds `Number.MAX_SAFE_INTEGER`, or is non-canonical/unparseable without `Transfer-Encoding`. The body is not read; retrying it unchanged cannot succeed.\n- `503 Service Unavailable` with `Retry-After` — the gateway already has too much request body data in flight (the body is not read; retry after the given delay), or, without `Retry-After`, shutdown teardown has begun: every route except `/api/health` and `/api/health/*` then answers it with `Connection: close`.\n\nEvery operation that takes an API key can also answer `429 Too Many Requests` (the per-IP rate-limit windows; with send pacing on, a send can also be refused with `code: SEND_PACING_LIMITED` and `retryAfterSeconds`) and `500 Internal Server Error` (an unexpected failure, or `code: ENGINE_PAGE_ERROR` when WhatsApp Web threw inside the page during a whatsapp-web.js send or status post). Error bodies follow the `ErrorResponse` schema.",
-    "version": "0.41.1",
+    "version": "0.41.2",
     "contact": {
       "name": "OpenWA",
       "url": "https://github.com/rmyndharis/OpenWA",
@@ -20249,7 +20249,7 @@
           },
           "config": {
             "type": "object",
-            "description": "Session configuration. Only four keys are read: autoRejectCalls (boolean, default false, Baileys engine only) rejects incoming calls as soon as they ring, and the call.received event is still emitted first; maxReconnectAttempts (0-20, default unlimited) caps consecutive reconnects (the count restarts once the session has stayed READY for 5 minutes); reconnectBaseDelay (1000-300000 ms, default 5000) sets the backoff base, both for the gateway's own reconnect only (on Baileys the engine retries a transient drop itself, with a fixed backoff and no cap); and linkPreview (boolean, default unset) is the link preview of a send-text or send-template that sets neither linkPreview nor customLinkPreview. Anything else is stored but ignored, up to 16384 bytes for the whole object serialised as JSON (a larger one is refused with 400). All four can be changed later with PATCH /api/sessions/{sessionId}/config without a restart: autoRejectCalls applies from the next incoming call, linkPreview from the next send, the two reconnect settings from the next session start.",
+            "description": "Session configuration. Only five keys are read: autoRejectCalls (boolean, default false, Baileys engine only) rejects incoming calls as soon as they ring, and the call.received event is still emitted first; maxReconnectAttempts (0-20, default unlimited) caps consecutive reconnects (the count restarts once the session has stayed READY for 5 minutes); reconnectBaseDelay (1000-300000 ms, default 5000) sets the backoff base, both for the gateway's own reconnect only (on Baileys the engine retries a transient drop itself, with a fixed backoff and no cap); linkPreview (boolean, default unset) is the link preview of a send-text or send-template that sets neither linkPreview nor customLinkPreview; and quietHours (false, or { start, end, timeZone? } in whole hours 0-23 with start != end and an IANA zone) is the session's own quiet hours, overriding SEND_QUIET_HOURS. Anything else is stored but ignored, up to 16384 bytes for the whole object serialised as JSON (a larger one is refused with 400). All five can be changed later with PATCH /api/sessions/{sessionId}/config without a restart: autoRejectCalls applies from the next incoming call, linkPreview and quietHours from the next send, the two reconnect settings from the next session start.",
             "example": {
               "autoRejectCalls": false,
               "maxReconnectAttempts": 5,
@@ -20397,6 +20397,34 @@
           "engineLoaded"
         ]
       },
+      "QuietHoursSettingDto": {
+        "type": "object",
+        "properties": {
+          "start": {
+            "type": "integer",
+            "description": "Local hour the window starts, inclusive (0-23)",
+            "minimum": 0,
+            "maximum": 23,
+            "example": 22
+          },
+          "end": {
+            "type": "integer",
+            "description": "Local hour the window ends, exclusive (0-23, not equal to start). A window may wrap midnight.",
+            "minimum": 0,
+            "maximum": 23,
+            "example": 7
+          },
+          "timeZone": {
+            "type": "string",
+            "description": "IANA time zone the hours are read in. Defaults to SEND_QUIET_HOURS_TZ, or UTC when that is unset.",
+            "example": "Asia/Riyadh"
+          }
+        },
+        "required": [
+          "start",
+          "end"
+        ]
+      },
       "SessionConfigResponseDto": {
         "type": "object",
         "properties": {
@@ -20421,13 +20449,29 @@
             "description": "Link preview default of a `send-text` or `send-template` that sets none; `null` means the engine's own default (a preview on whatsapp-web.js, none on Baileys)",
             "example": false,
             "nullable": true
+          },
+          "quietHours": {
+            "description": "This session's own quiet hours: a window, `false` for none, or `null` when it follows `SEND_QUIET_HOURS`",
+            "nullable": true,
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/QuietHoursSettingDto"
+              },
+              {
+                "type": "boolean",
+                "enum": [
+                  false
+                ]
+              }
+            ]
           }
         },
         "required": [
           "autoRejectCalls",
           "maxReconnectAttempts",
           "reconnectBaseDelay",
-          "linkPreview"
+          "linkPreview",
+          "quietHours"
         ]
       },
       "UpdateSessionConfigDto": {
@@ -20460,6 +20504,21 @@
             "description": "Link preview for a send-text or send-template that sets neither `linkPreview` nor `customLinkPreview`; a value in the request always wins. `false` sends without a preview on both engines. `true` asks for one: on whatsapp-web.js that is already the default, on Baileys it makes the gateway fetch the page before every such send. Send `null` to go back to the engine's default. Takes effect from the next send, and the session is not restarted.",
             "example": false,
             "nullable": true
+          },
+          "quietHours": {
+            "description": "Quiet hours of this session: every send is refused with `429 SEND_PACING_LIMITED` while the local time is inside the window, and `retryAfterSeconds` counts to its end. An object sets a window of its own, `false` turns quiet hours off for this session even when `SEND_QUIET_HOURS` sets them, and `null` goes back to `SEND_QUIET_HOURS`. Takes effect from the next send, and the session is not restarted.",
+            "nullable": true,
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/QuietHoursSettingDto"
+              },
+              {
+                "type": "boolean",
+                "enum": [
+                  false
+                ]
+              }
+            ]
           }
         }
       },

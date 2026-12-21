@@ -1,6 +1,6 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
 import { ensurePostgresUuidGenerator } from '../pgcrypto-search-path';
-import { dropIndexIfExists, dropTableIfExists } from '../pg-schema-ddl';
+import { dropIndexIfExists, dropTableIfExists, qualifyPgTable } from '../pg-schema-ddl';
 
 /**
  * Creates the `api_keys` (auth) and `audit_logs` tables on the **main** connection.
@@ -12,12 +12,15 @@ export class CreateAuthAuditTables1779900000000 implements MigrationInterface {
   name = 'CreateAuthAuditTables1779900000000';
 
   public async up(queryRunner: QueryRunner): Promise<void> {
-    const isPostgres = (queryRunner.dataSource ?? queryRunner.connection).options.type === 'postgres';
+    const opts = (queryRunner.dataSource ?? queryRunner.connection).options as { type?: string; schema?: string };
+    const isPostgres = opts.type === 'postgres';
+    const apiKeysTable = qualifyPgTable(opts, 'api_keys', true);
+    const auditLogsTable = qualifyPgTable(opts, 'audit_logs', true);
 
     if (isPostgres) {
       await ensurePostgresUuidGenerator(queryRunner);
       await queryRunner.query(
-        `CREATE TABLE IF NOT EXISTS "api_keys" (` +
+        `CREATE TABLE IF NOT EXISTS ${apiKeysTable} (` +
           `"id" varchar PRIMARY KEY NOT NULL DEFAULT gen_random_uuid()::varchar, ` +
           `"name" varchar(100) NOT NULL, ` +
           `"keyHash" varchar(64) NOT NULL, ` +
@@ -33,10 +36,12 @@ export class CreateAuthAuditTables1779900000000 implements MigrationInterface {
           `"updatedAt" timestamp NOT NULL DEFAULT now()` +
           `)`,
       );
-      await queryRunner.query(`CREATE UNIQUE INDEX IF NOT EXISTS "IDX_api_keys_keyHash" ON "api_keys" ("keyHash")`);
+      await queryRunner.query(
+        `CREATE UNIQUE INDEX IF NOT EXISTS "IDX_api_keys_keyHash" ON ${apiKeysTable} ("keyHash")`,
+      );
 
       await queryRunner.query(
-        `CREATE TABLE IF NOT EXISTS "audit_logs" (` +
+        `CREATE TABLE IF NOT EXISTS ${auditLogsTable} (` +
           `"id" varchar PRIMARY KEY NOT NULL DEFAULT gen_random_uuid()::varchar, ` +
           `"action" varchar(50) NOT NULL, ` +
           `"severity" varchar(10) NOT NULL DEFAULT 'info', ` +
@@ -56,7 +61,7 @@ export class CreateAuthAuditTables1779900000000 implements MigrationInterface {
       );
     } else {
       await queryRunner.query(
-        `CREATE TABLE IF NOT EXISTS "api_keys" (` +
+        `CREATE TABLE IF NOT EXISTS ${apiKeysTable} (` +
           `"id" varchar PRIMARY KEY NOT NULL, ` +
           `"name" varchar(100) NOT NULL, ` +
           `"keyHash" varchar(64) NOT NULL, ` +
@@ -72,10 +77,12 @@ export class CreateAuthAuditTables1779900000000 implements MigrationInterface {
           `"updatedAt" datetime NOT NULL DEFAULT (datetime('now'))` +
           `)`,
       );
-      await queryRunner.query(`CREATE UNIQUE INDEX IF NOT EXISTS "IDX_api_keys_keyHash" ON "api_keys" ("keyHash")`);
+      await queryRunner.query(
+        `CREATE UNIQUE INDEX IF NOT EXISTS "IDX_api_keys_keyHash" ON ${apiKeysTable} ("keyHash")`,
+      );
 
       await queryRunner.query(
-        `CREATE TABLE IF NOT EXISTS "audit_logs" (` +
+        `CREATE TABLE IF NOT EXISTS ${auditLogsTable} (` +
           `"id" varchar PRIMARY KEY NOT NULL, ` +
           `"action" varchar(50) NOT NULL, ` +
           `"severity" varchar(10) NOT NULL DEFAULT ('info'), ` +
@@ -94,10 +101,10 @@ export class CreateAuthAuditTables1779900000000 implements MigrationInterface {
           `)`,
       );
     }
-    await queryRunner.query(`CREATE INDEX IF NOT EXISTS "IDX_audit_logs_action" ON "audit_logs" ("action")`);
-    await queryRunner.query(`CREATE INDEX IF NOT EXISTS "IDX_audit_logs_apiKeyId" ON "audit_logs" ("apiKeyId")`);
-    await queryRunner.query(`CREATE INDEX IF NOT EXISTS "IDX_audit_logs_sessionId" ON "audit_logs" ("sessionId")`);
-    await queryRunner.query(`CREATE INDEX IF NOT EXISTS "IDX_audit_logs_createdAt" ON "audit_logs" ("createdAt")`);
+    await queryRunner.query(`CREATE INDEX IF NOT EXISTS "IDX_audit_logs_action" ON ${auditLogsTable} ("action")`);
+    await queryRunner.query(`CREATE INDEX IF NOT EXISTS "IDX_audit_logs_apiKeyId" ON ${auditLogsTable} ("apiKeyId")`);
+    await queryRunner.query(`CREATE INDEX IF NOT EXISTS "IDX_audit_logs_sessionId" ON ${auditLogsTable} ("sessionId")`);
+    await queryRunner.query(`CREATE INDEX IF NOT EXISTS "IDX_audit_logs_createdAt" ON ${auditLogsTable} ("createdAt")`);
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {

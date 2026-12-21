@@ -1122,6 +1122,16 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
+  private markLostCopyTaken(key: string, copy: UnwrittenCopy, change: MessageCopyChange): void {
+    if (copy.lost !== 'kept') return;
+    // Its content is gone, so the change cannot be judged on it: whatever names the message keeps the delivery's
+    // data off its failure row, as withholding is the safe side.
+    if (MESSAGE_CHANGE_EVENTS.includes(copy.event) && change.kind === 'rewrite') return;
+    copy.lost = 'taken';
+    this.journalCopy(key, copy);
+    if (copy.queued !== undefined) this.queuedCopyChanged?.(copy.queued, null, 'taken');
+  }
+
   /**
    * A change of a message reaches the copies kept for its deliveries whose outbox rows could not be written, as it
    * reaches their rows: a close withdraws them, a redaction leaves the placeholder, a rewrite the edited text unless the
@@ -1136,19 +1146,22 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
   ): Promise<void> {
     for (const [key, copy] of this.unwritten) {
       if (copy.lost === 'kept' && copy.sessionId === sessionId && copy.messageId === waMessageId) {
-        // Its content is gone, so the change cannot be judged on it: whatever names the message keeps the delivery's
-        // data off its failure row, as withholding is the safe side.
-        if (MESSAGE_CHANGE_EVENTS.includes(copy.event) && change.kind === 'rewrite') continue;
-        copy.lost = 'taken';
-        this.journalCopy(key, copy);
-        if (copy.queued !== undefined) this.queuedCopyChanged?.(copy.queued, null, 'taken');
+        this.markLostCopyTaken(key, copy, change);
         continue;
       }
       if (copy.sessionId !== sessionId || !copy.data) continue;
       const edit = MESSAGE_CHANGE_EVENTS.includes(copy.event) && copy.data.messageId === waMessageId;
       const message = MESSAGE_DELIVERY_EVENTS.includes(copy.event) && copy.data.id === waMessageId;
       if (!(message || (edit && change.kind !== 'rewrite'))) continue;
+      if (copy.changed === 'redact' && change.kind === 'rewrite') continue;
       if (shouldApply && !(await shouldApply(copy.data, copy.engineRef))) continue;
+      // Re-check copy state after awaiting shouldApply: concurrent close, redact, or boundShed may have mutated it.
+      if (this.unwritten.get(key) !== copy) continue;
+      if (copy.lost) {
+        this.markLostCopyTaken(key, copy, change);
+        continue;
+      }
+      if (!copy.data || (copy.changed === 'redact' && change.kind === 'rewrite')) continue;
       const data = copy.shed || edit ? null : changedMessagePayload(copy.data, change);
       const taken =
         !data ||
@@ -1156,8 +1169,13 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
         (await Promise.resolve(passes({ webhookId: splitUnwrittenKey(key)[0], event: copy.event }, data)).catch(
           () => true,
         ));
-      // Settled while the change was judged: nothing left to change.
+      // Re-check copy state after awaiting passes: a settled, dropped, withdrawn, or redacted copy must not be revived.
       if (this.unwritten.get(key) !== copy) continue;
+      if (copy.lost) {
+        this.markLostCopyTaken(key, copy, change);
+        continue;
+      }
+      if (!copy.data || (copy.changed === 'redact' && change.kind === 'rewrite')) continue;
       // A copy whose content was let go is withdrawn by a revoke or a delete, never sent with a placeholder of it.
       if (copy.shed && change.kind === 'rewrite') this.logLostCopy(key, copy, 'rewrite');
       else {

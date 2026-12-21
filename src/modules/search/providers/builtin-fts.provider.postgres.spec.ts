@@ -462,4 +462,82 @@ describe('BuiltInFtsProvider contains index build lock (postgres)', () => {
     expect(limitIdx).toBeGreaterThan(-1);
     expect(headlineIdx).toBeGreaterThan(limitIdx);
   });
+
+  it('schema-qualifies messages, openwa_unaccent, and idx_messages_body_trgm when a custom PostgreSQL schema is configured', async () => {
+    const dataQueries: string[] = [];
+    const runnerQueries: string[] = [];
+    const runner = {
+      connect: jest.fn().mockResolvedValue(undefined),
+      release: jest.fn().mockResolvedValue(undefined),
+      query: jest.fn((sql: string) => {
+        runnerQueries.push(sql);
+        return Promise.resolve([]);
+      }),
+      manager: {
+        query: jest.fn((sql: string) => {
+          runnerQueries.push(sql);
+          if (/pg_database/.test(sql) && !/pg_extension/.test(sql)) return Promise.resolve([{ ctype: 'C.UTF-8' }]);
+          if (/pg_try_advisory_lock/.test(sql)) return Promise.resolve([{ locked: true }]);
+          if (/SHOW statement_timeout/.test(sql)) return Promise.resolve([{ statement_timeout: '30s' }]);
+          if (/pg_extension/.test(sql)) {
+            return Promise.resolve([{ trgm: 'public', unaccent: 'public', fn: false, idx: false, ctype: 'C.UTF-8' }]);
+          }
+          return Promise.resolve([]);
+        }),
+      },
+    };
+    const ds = {
+      options: { type: 'postgres', schema: 'tenant_search' },
+      createQueryRunner: jest.fn(() => runner),
+      query: jest.fn((sql: string) => {
+        dataQueries.push(sql);
+        if (/AS col/.test(sql)) return Promise.resolve([{ col: false, idx: false }]);
+        if (/pg_attribute/.test(sql)) return Promise.resolve([{ attname: 'body_ts' }]);
+        return Promise.resolve([]);
+      }),
+      manager: {
+        query: jest.fn((sql: string) => {
+          dataQueries.push(sql);
+          return Promise.resolve([{ trgm: 'public', unaccent: 'public', fn: true, idx: true, ctype: 'C.UTF-8' }]);
+        }),
+      },
+    } as unknown as DataSource;
+    const provider = new BuiltInFtsProvider(ds, new ConfigService({ search: { containsEnabled: true } }));
+
+    await provider.onModuleInit();
+    await provider.buildContainsIndex();
+    await provider.search({ q: 'hello', match: 'word', limit: 5, offset: 0 });
+    await provider.search({ q: 'hello', match: 'contains', limit: 5, offset: 0 });
+
+    expect(dataQueries.some(sql => sql.includes(`to_regclass('"tenant_search"."messages"')`))).toBe(true);
+    expect(dataQueries.some(sql => sql.includes('ALTER TABLE "tenant_search"."messages"'))).toBe(true);
+    expect(dataQueries.some(sql => sql.includes('ON "tenant_search"."messages" USING GIN ("body_ts")'))).toBe(true);
+    expect(dataQueries.some(sql => sql.includes('FROM "tenant_search"."messages" m, fts_query'))).toBe(true);
+    expect(dataQueries.some(sql => sql.includes('"tenant_search"."openwa_unaccent"(m."body") ILIKE'))).toBe(true);
+    expect(dataQueries.some(sql => sql.includes('FROM "tenant_search"."messages" m WHERE'))).toBe(true);
+
+    expect(
+      runnerQueries.some(sql =>
+        sql.includes(`pg_try_advisory_lock($1, to_regclass('"tenant_search"."messages"')::oid::int)`),
+      ),
+    ).toBe(true);
+    expect(runnerQueries.some(sql => sql.includes(`to_regprocedure('"tenant_search"."openwa_unaccent"(text)')`))).toBe(
+      true,
+    );
+    expect(
+      runnerQueries.some(sql => sql.includes('CREATE OR REPLACE FUNCTION "tenant_search"."openwa_unaccent"(text)')),
+    ).toBe(true);
+    expect(
+      runnerQueries.some(sql =>
+        sql.includes('DROP INDEX CONCURRENTLY IF EXISTS "tenant_search"."idx_messages_body_trgm"'),
+      ),
+    ).toBe(true);
+    expect(
+      runnerQueries.some(sql =>
+        sql.includes(
+          'CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_messages_body_trgm" ON "tenant_search"."messages" USING GIN ("tenant_search"."openwa_unaccent"("body") "public".gin_trgm_ops)',
+        ),
+      ),
+    ).toBe(true);
+  });
 });

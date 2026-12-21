@@ -89,17 +89,18 @@ describe('ScopeTerminalWebhookFailureIndexByEvent migration', () => {
 
     await migration.up(pgRunner);
     expect(queries[0]).toBe('SET LOCAL statement_timeout = 0');
+    expect(queries[1]).toContain('DELETE FROM "tenant"."webhook_delivery_failures"');
     expect(queries[1]).toContain('PARTITION BY "webhookId", "idempotencyKey", "event"');
-    expect(queries[2]).toBe('SELECT current_schema() AS "schema"');
-    expect(queries[3]).toBe('DROP INDEX IF EXISTS "tenant"."UQ_webhook_delivery_failures_terminal"');
-    expect(queries[4]).toContain('("webhookId", "idempotencyKey", "event") WHERE "attempts" > 0');
+    expect(queries[2]).toBe('DROP INDEX IF EXISTS "tenant"."UQ_webhook_delivery_failures_terminal"');
+    expect(queries[3]).toContain('ON "tenant"."webhook_delivery_failures"');
+    expect(queries[3]).toContain('("webhookId", "idempotencyKey", "event") WHERE "attempts" > 0');
 
     queries.length = 0;
     await migration.down(pgRunner);
     expect(queries[0]).toBe('SET LOCAL statement_timeout = 0');
-    expect(queries[1]).toBe('SELECT current_schema() AS "schema"');
-    expect(queries[2]).toBe('DROP INDEX IF EXISTS "tenant"."UQ_webhook_delivery_failures_terminal"');
-    expect(queries[3]).toContain('DELETE FROM "webhook_delivery_failures"');
-    expect(queries[4]).toContain('("webhookId", "idempotencyKey") WHERE "attempts" > 0');
+    expect(queries[1]).toBe('DROP INDEX IF EXISTS "tenant"."UQ_webhook_delivery_failures_terminal"');
+    expect(queries[2]).toContain('DELETE FROM "tenant"."webhook_delivery_failures"');
+    expect(queries[3]).toContain('ON "tenant"."webhook_delivery_failures"');
+    expect(queries[3]).toContain('("webhookId", "idempotencyKey") WHERE "attempts" > 0');
   });
 });

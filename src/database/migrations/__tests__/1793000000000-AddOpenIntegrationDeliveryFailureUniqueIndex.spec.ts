@@ -84,11 +84,13 @@ describe('AddOpenIntegrationDeliveryFailureUniqueIndex1793000000000 migration', 
     const migration = new AddOpenIntegrationDeliveryFailureUniqueIndex1793000000000();
     await migration.up(pgRunner);
     expect(queries[0]).toBe('SET LOCAL statement_timeout = 0');
+    expect(queries[1]).toContain('DELETE FROM "tenant"."integration_delivery_failures"');
+    expect(queries[2]).toContain('ON "tenant"."integration_delivery_failures"');
     expect(queries[2]).toContain('UQ_integration_delivery_failures_open_delivery');
 
     queries.length = 0;
     await migration.down(pgRunner);
     expect(queries[0]).toBe('SET LOCAL statement_timeout = 0');
-    expect(queries[2]).toBe('DROP INDEX IF EXISTS "tenant"."UQ_integration_delivery_failures_open_delivery"');
+    expect(queries[1]).toBe('DROP INDEX IF EXISTS "tenant"."UQ_integration_delivery_failures_open_delivery"');
   });
 });

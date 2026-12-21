@@ -47,11 +47,11 @@ describe('DropMessagesCreatedAtIndex1793300000000 migration', () => {
     const migration = new DropMessagesCreatedAtIndex1793300000000();
     await migration.up(pgRunner);
     expect(queries[0]).toBe('SET LOCAL statement_timeout = 0');
-    expect(queries[2]).toBe('DROP INDEX IF EXISTS "public"."IDX_messages_createdAt"');
+    expect(queries[1]).toBe('DROP INDEX IF EXISTS "public"."IDX_messages_createdAt"');
 
     queries.length = 0;
     await migration.down(pgRunner);
     expect(queries[0]).toBe('SET LOCAL statement_timeout = 0');
-    expect(queries[1]).toContain('CREATE INDEX IF NOT EXISTS "IDX_messages_createdAt"');
+    expect(queries[1]).toContain('CREATE INDEX IF NOT EXISTS "IDX_messages_createdAt" ON "public"."messages"');
   });
 });

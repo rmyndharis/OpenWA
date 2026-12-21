@@ -1603,6 +1603,7 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
       }
 
       // Read inside the transaction, used once it has committed.
+      const removedSessionIds = new Set(retired.map(({ id }) => id));
       let previousPluginBindings: Parameters<ScopeBindingService['resyncAfterImport']>[0] = [];
       let counts = {} as TableCounts;
       // Undefined once committed, otherwise the answer of a restore that rolled back.
@@ -1818,6 +1819,14 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
           // Stamped AFTER the read, so the remaining lease time carried forward later is measured from
           // the latest moment these values are known to have been true — never longer than they were.
           const ownershipReadAt = new Date();
+          // Re-read the sessions present right before DELETE so any session created and started after
+          // the pre-transaction read is still stopped and forgotten post-commit without touching
+          // sessions created legitimately after commit.
+          const preDeleteSessions = (await queryRunner.query(`SELECT "id" FROM ${tableRef('sessions')}`)) as
+            Array<{ id: string }> | undefined;
+          for (const { id } of preDeleteSessions ?? []) {
+            if (!importedSessionIds.has(id) && !leftRunning.has(id)) removedSessionIds.add(id);
+          }
 
           await deleteRows('sessions');
 
@@ -2032,10 +2041,12 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
           committed = true;
           return undefined;
         } catch (error) {
-          await queryRunner.rollbackTransaction();
+          if (queryRunner.isTransactionActive) {
+            await queryRunner.rollbackTransaction().catch(() => undefined);
+          }
           throw error;
         } finally {
-          await queryRunner.release();
+          await queryRunner.release().catch(() => undefined);
         }
       };
       let rolledBack: InfraImportDataResult | undefined;
@@ -2055,7 +2066,7 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
           // pre-flight orphan teardown settled) before forgetting its ownership claim below; left
           // unstopped, forgetSession() would drop the claim and hide the missing row from the heartbeat.
           const startedMeanwhile = (this.sessionService?.getActiveSessionIds() ?? []).filter(id =>
-            retired.some(removed => removed.id === id),
+            removedSessionIds.has(id),
           );
           if (this.sessionService && startedMeanwhile.length > 0) {
             await stopAndRecordOrphans(startedMeanwhile);
@@ -2064,7 +2075,7 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
           // replaced.
           this.sessionService?.forgetRestoredRows?.(importedSessionIds);
           // The replace removed these sessions without a delete, so what this process keeps for them goes here.
-          for (const { id } of retired) this.sessionService?.forgetSession(id);
+          for (const id of removedSessionIds) this.sessionService?.forgetSession(id);
           // Retained live sessions and force-kept orphans bypass forgetSession() above, so clear all cached
           // automation rules and pre-import cooldowns immediately after commit.
           if (this.moduleRef) {

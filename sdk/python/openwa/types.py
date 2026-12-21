@@ -398,6 +398,19 @@ class UpdateSessionProxyRequest(TypedDict, total=False):
     proxyUrl: str | None
 
 
+class QuietHoursSetting(TypedDict):
+    """A quiet-hours window in whole local hours.
+
+    ``start`` is inclusive and ``end`` exclusive (0-23, not equal), wrapping midnight when ``start > end``;
+    ``timeZone`` is an IANA zone and defaults to ``SEND_QUIET_HOURS_TZ``, or UTC. Sends inside the window
+    are refused with ``429 SEND_PACING_LIMITED``.
+    """
+
+    start: int
+    end: int
+    timeZone: NotRequired[str]
+
+
 class SessionConfig(TypedDict):
     """A session's effective runtime configuration.
 
@@ -410,6 +423,7 @@ class SessionConfig(TypedDict):
     maxReconnectAttempts: int | None
     reconnectBaseDelay: int
     linkPreview: bool | None
+    quietHours: QuietHoursSetting | Literal[False] | None
 
 
 class UpdateSessionConfigRequest(TypedDict, total=False):
@@ -426,6 +440,7 @@ class UpdateSessionConfigRequest(TypedDict, total=False):
     maxReconnectAttempts: int | None
     reconnectBaseDelay: int | None
     linkPreview: bool | None
+    quietHours: QuietHoursSetting | Literal[False] | None
 
 
 class CreateSessionRequest(TypedDict):

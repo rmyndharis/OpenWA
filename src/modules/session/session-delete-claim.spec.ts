@@ -3094,6 +3094,7 @@ describe('A session deleted on one node while a peer shares the database', () =>
           {} as never,
           node.hooks as never,
           {
+            assertOutsideQuietHours: () => undefined,
             assertSendAllowed: async () => {
               sending.resolve();
               await sendGo.promise;
@@ -3447,6 +3448,7 @@ describe('A session deleted on one node while a peer shares the database', () =>
         {} as never,
         a.hooks as never,
         {
+          assertOutsideQuietHours: () => undefined,
           assertSendAllowed: async () => {
             sending.resolve();
             await sendGo.promise;

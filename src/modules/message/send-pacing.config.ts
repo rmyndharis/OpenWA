@@ -1,5 +1,6 @@
 import { ConfigService } from '@nestjs/config';
 import { MAX_RETENTION_MS, resolvePositiveIntEnv } from '../../common/utils/env-int';
+import { parseQuietHours, type QuietHoursWindow } from '../../common/utils/quiet-hours';
 
 /**
  * Pacing policy for outbound sends, resolved from the environment.
@@ -33,6 +34,15 @@ export interface SendPacingConfig {
   breakerThreshold: number;
   /** How long the breaker stays open before it lets traffic through again. */
   breakerCooldownMs: number;
+  /**
+   * `SEND_QUIET_HOURS`: local hours during which every send is refused until the window ends, or null
+   * for none. Independent of `enabled`: it applies whenever it is set, and a session's own
+   * `config.quietHours` overrides it (see SendPacingService.assertOutsideQuietHours). Boot refuses a
+   * malformed value (quietHoursEnvError), so null here only ever means unset or `off`.
+   */
+  quietHours: QuietHoursWindow | null;
+  /** `SEND_QUIET_HOURS_TZ`, default UTC: the zone of the window above and of a session window that names none. */
+  quietHoursTimeZone: string;
 }
 
 /** A cautious two-week ramp: ~1 message every 3 minutes on day one, ~2/minute by the second week. */
@@ -98,6 +108,8 @@ export function computeSendPacingConfig(env: NodeJS.ProcessEnv = process.env): S
       MIN_BREAKER_COOLDOWN_MS,
       MAX_RETENTION_MS,
     ),
+    quietHours: parseQuietHours(env.SEND_QUIET_HOURS, env.SEND_QUIET_HOURS_TZ),
+    quietHoursTimeZone: env.SEND_QUIET_HOURS_TZ?.trim() || 'UTC',
   };
 }
 

@@ -34,6 +34,7 @@ describe('bulk mentions', () => {
       {
         assertSendAllowed: () => Promise.resolve(),
         recordSendFailure: () => undefined,
+        assertOutsideQuietHours: () => undefined,
         recordSendSuccess: () => undefined,
       } as unknown as SendPacingService,
     );
