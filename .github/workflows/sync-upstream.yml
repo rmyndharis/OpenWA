@@ -42,6 +42,8 @@ jobs:
       - name: Prepare a clean merge without overwriting pending work
         id: merge
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
         run: |
           git fetch --no-tags "https://github.com/${UPSTREAM_REPO}.git" refs/heads/main
           tip=$(git rev-parse FETCH_HEAD)
@@ -49,15 +51,37 @@ jobs:
           echo "Fork main is $behind commits behind $UPSTREAM_REPO at $tip." >> "$GITHUB_STEP_SUMMARY"
           if [ "$behind" -eq 0 ]; then exit 0; fi
 
-          pending="refs/remotes/origin/$SYNC_BRANCH"
-          if git show-ref --verify --quiet "$pending" && ! git merge-base --is-ancestor "$pending" HEAD; then
-            echo 'pending=true' >> "$GITHUB_OUTPUT"
-            echo "Pending $SYNC_BRANCH preserved. Merge its PR first or review the branch before deleting it." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          pending="refs/remotes/origin/$SYNC_BRANCH"
+          if git show-ref --verify --quiet "$pending" && ! git merge-base --is-ancestor "$pending" HEAD; then
+            open=$(gh pr list --repo "$GITHUB_REPOSITORY" --base main --head "$SYNC_BRANCH" --state open --json url,isCrossRepository --jq '[.[] | select(.isCrossRepository == false)][0].url // empty')
+            if [ -n "$open" ]; then
+              echo "Waiting for $open" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            pending_sha=$(git rev-parse "$pending")
+            merged=$(gh pr list --repo "$GITHUB_REPOSITORY" --base main --head "$SYNC_BRANCH" --state merged --limit 30 --json headRefOid,mergeCommit,isCrossRepository |
+              jq -r --arg head "$pending_sha" '[.[] | select(.isCrossRepository == false and .headRefOid == $head) | .mergeCommit.oid | select(. != null)][0] // empty')
+            if [ -z "$merged" ] || ! git merge-base --is-ancestor "$merged" HEAD ||
+               [ "$(git rev-parse "$merged^{tree}")" != "$(git rev-parse "$pending_sha^{tree}")" ]; then
+              echo "::error::The sync branch has no open PR and its exact contents are not verified as merged. Review it without deleting or overwriting it."
+              exit 1
+            fi
+            # The two trees are identical and the squash result is already on main.
+            # Restore ancestry in the candidate, without changing any main files.
+            git merge --no-ff -s ours -m "chore(sync): restore verified upstream ancestry" "$pending_sha"
+            echo "Restored ancestry of the previously squash-merged sync branch." >> "$GITHUB_STEP_SUMMARY"
+            echo 'recovered=true' >> "$GITHUB_OUTPUT"
+            behind=$(git rev-list --count "HEAD..$tip")
+          fi
+
+          if [ "$behind" -eq 0 ]; then
+            git push origin "HEAD:refs/heads/$SYNC_BRANCH"
+            echo "head=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+            echo 'behind=0' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           # Resolve only the two verified conflicts from this fork; fail closed on any others.
           if ! git merge --no-ff --no-edit "$tip"; then
             mapfile -t conflicts < <(git diff --name-only --diff-filter=U)
@@ -103,30 +127,20 @@ jobs:
           echo "head=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "behind=$behind" >> "$GITHUB_OUTPUT"
 
-      - name: Flag a pending branch with no open PR
-        if: steps.merge.outputs.pending == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
-        run: |
-          url=$(gh pr list --repo "$GITHUB_REPOSITORY" --base main --head "$SYNC_BRANCH" --state open --json url --jq '.[0].url // empty')
-          if [ -z "$url" ]; then
-            echo '::error::Review sync/upstream and open a PR to main or remove the stale branch.'
-            exit 1
-          fi
-          echo "Waiting for $url" >> "$GITHUB_STEP_SUMMARY"
-
       - name: Open sync PR for CI and review
         if: steps.merge.outputs.head != ''
         env:
           GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
           BEHIND: ${{ steps.merge.outputs.behind }}
         run: |
+          title="chore(sync): merge $BEHIND upstream commits"
+          if [ "$BEHIND" = 0 ]; then title="chore(sync): restore upstream merge history"; fi
           gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$SYNC_BRANCH" \
-            --title "chore(sync): merge $BEHIND upstream commits" \
+            --title "$title" \
             --body "Sync from $UPSTREAM_REPO. Review changes and CI, then use Create a merge commit to preserve upstream ancestry."
 
       - name: Request auto-merge for this new PR only
-        if: steps.merge.outputs.head != '' && (inputs.automerge || (github.event_name == 'schedule' && vars.UPSTREAM_AUTO_MERGE == 'true'))
+        if: steps.merge.outputs.head != '' && steps.merge.outputs.recovered != 'true' && (inputs.automerge || (github.event_name == 'schedule' && vars.UPSTREAM_AUTO_MERGE == 'true'))
         env:
           GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
           EXPECTED_HEAD: ${{ steps.merge.outputs.head }}
