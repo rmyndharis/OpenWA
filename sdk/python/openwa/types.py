@@ -887,6 +887,9 @@ class BulkMessageResponse(TypedDict):
 class BatchError(TypedDict):
     code: str
     message: str
+    # With SEND_PACING_LIMITED: the rule that refused, and the seconds to wait from then on.
+    reason: NotRequired[str]
+    retryAfterSeconds: NotRequired[int]
 
 
 class BatchMessageResult(TypedDict):

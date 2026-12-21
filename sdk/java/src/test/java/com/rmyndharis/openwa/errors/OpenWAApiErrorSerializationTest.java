@@ -29,7 +29,7 @@ class OpenWAApiErrorSerializationTest {
     @Test
     void anErrorWithAJsonBodyKeepsItsBodyAndFields() throws Exception {
         String body = "{\"statusCode\":429,\"message\":\"slow down\",\"error\":\"Too Many Requests\","
-            + "\"code\":\"SEND_PACING_LIMITED\",\"retryAfterSeconds\":7,\"details\":{\"nested\":[1,null,\"x\"]}}";
+            + "\"code\":\"SEND_PACING_LIMITED\",\"reason\":\"daily_cap\",\"retryAfterSeconds\":7,\"details\":{\"nested\":[1,null,\"x\"]}}";
         OpenWAApiError error = OpenWAApiError.fromResponse(
             429, "", body, "POST /api/sessions/s/messages/send-text", Map.of("Retry-After", List.of("1")));
 
@@ -40,6 +40,7 @@ class OpenWAApiErrorSerializationTest {
         assertEquals(error.getMessage(), copy.getMessage());
         assertEquals("Too Many Requests", copy.errorKind());
         assertEquals("SEND_PACING_LIMITED", copy.code());
+        assertEquals("daily_cap", copy.reason());
         assertEquals(Long.valueOf(7), copy.retryAfterSeconds());
         assertEquals(List.of("1"), copy.headers().get("retry-after"));
         assertInstanceOf(JsonObject.class, copy.body());

@@ -130,7 +130,9 @@ tier by default); `APIError.RetryAfter` carries its `Retry-After` header, which
 is usually not transient: do not retry it before `RetryAfter`, which then comes
 from the body: a few seconds when only sends still in flight caused it, the rest
 of the failure breaker's cooldown (`SEND_PACING_BREAKER_COOLDOWN_MS`, 15 minutes
-by default) after a run of send failures, otherwise up to the next UTC day.
+by default) after a run of send failures, the end of the window during quiet hours,
+otherwise up to the next UTC day. `APIError.Reason` names the rule that refused
+(`daily_cap`, `cold_daily_cap`, `breaker_open` or `quiet_hours`).
 `APIError.Header` holds the response headers. A timeout surfaces as
 `*openwa.TimeoutError`, though the gateway may still complete the request: retry
 a send only with the same `Idempotency-Key`. A 503 does not always prove a write was never carried

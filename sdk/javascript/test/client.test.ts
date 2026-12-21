@@ -521,6 +521,7 @@ describe('OpenWAClient', () => {
     expect(throttled).toBeInstanceOf(OpenWARateLimitError);
     expect(throttled.retryAfterSeconds).toBe(7);
     expect(throttled.code).toBeUndefined();
+    expect(throttled.reason).toBeUndefined();
     expect(throttled.headers?.get('retry-after')).toBe('7');
 
     // Send pacing puts its wait in the body; a header must not shorten it.
@@ -529,11 +530,13 @@ describe('OpenWAClient', () => {
       error: 'Too Many Requests',
       message: 'Daily send cap reached',
       code: 'SEND_PACING_LIMITED',
+      reason: 'daily_cap',
       retryAfterSeconds: 34521,
     };
     for (const headers of [undefined, { 'Retry-After': '1' }]) {
       const err = await fail({ status: 429, headers, body: pacing });
       expect(err.code).toBe('SEND_PACING_LIMITED');
+      expect(err.reason).toBe('daily_cap');
       expect(err.retryAfterSeconds).toBe(34521);
     }
 

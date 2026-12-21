@@ -35,6 +35,7 @@ public class OpenWAApiError extends OpenWAError {
     private final String errorKind;
     private final Map<String, List<String>> headers;
     private final String code;
+    private final String reason;
     private final Long retryAfterSeconds;
 
     public OpenWAApiError(String message, int status, Object body, String errorKind) {
@@ -59,10 +60,8 @@ public class OpenWAApiError extends OpenWAError {
         }
         this.headers = Collections.unmodifiableMap(copy);
         JsonObject fields = body instanceof JsonObject obj ? obj : new JsonObject();
-        JsonElement codeEl = fields.get("code");
-        this.code = codeEl != null && codeEl.isJsonPrimitive() && codeEl.getAsJsonPrimitive().isString()
-            ? codeEl.getAsString()
-            : null;
+        this.code = text(fields.get("code"));
+        this.reason = text(fields.get("reason"));
         this.retryAfterSeconds = retryAfter(fields.get("retryAfterSeconds"), header(this.headers, "Retry-After"));
     }
 
@@ -87,6 +86,15 @@ public class OpenWAApiError extends OpenWAError {
     }
 
     /**
+     * The body's {@code reason}: with {@code SEND_PACING_LIMITED}, the rule that refused the send
+     * ({@code daily_cap}, {@code cold_daily_cap}, {@code breaker_open} or {@code quiet_hours}; later
+     * gateways can add rules). {@code null} on every other error and from a gateway that does not send it.
+     */
+    public String reason() {
+        return reason;
+    }
+
+    /**
      * Seconds to wait before retrying: the body's {@code retryAfterSeconds} when present, else the
      * {@code Retry-After} header (seconds or an HTTP date), else {@code null}. A body value beyond the
      * range of a {@code long} reads as {@code Long.MAX_VALUE}; a header of more than 18 digits, or a
@@ -99,6 +107,10 @@ public class OpenWAApiError extends OpenWAError {
     /** The response headers (empty when the error did not come from a response). */
     public Map<String, List<String>> headers() {
         return headers;
+    }
+
+    private static String text(JsonElement el) {
+        return el != null && el.isJsonPrimitive() && el.getAsJsonPrimitive().isString() ? el.getAsString() : null;
     }
 
     private static String header(Map<String, List<String>> headers, String name) {

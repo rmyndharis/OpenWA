@@ -393,10 +393,10 @@ func TestAPIErrorCodeRetryAfterAndHeader(t *testing.T) {
 	}
 
 	// Send pacing puts its wait in the body; a header must not shorten it.
-	pacing := `{"statusCode":429,"error":"Too Many Requests","message":"Daily send cap reached","code":"SEND_PACING_LIMITED","retryAfterSeconds":34521}`
+	pacing := `{"statusCode":429,"error":"Too Many Requests","message":"Daily send cap reached","code":"SEND_PACING_LIMITED","reason":"daily_cap","retryAfterSeconds":34521}`
 	for _, h := range []http.Header{nil, {"Retry-After": {"1"}}} {
 		e := fail(429, pacing, h)
-		if e.Code != "SEND_PACING_LIMITED" || e.RetryAfter != 34521*time.Second {
+		if e.Code != "SEND_PACING_LIMITED" || e.Reason != "daily_cap" || e.RetryAfter != 34521*time.Second {
 			t.Fatalf("pacing with header %v = %+v", h, e)
 		}
 	}
@@ -414,7 +414,7 @@ func TestAPIErrorCodeRetryAfterAndHeader(t *testing.T) {
 	if e := fail(502, `{"statusCode":502,"message":"x","code":"SESSION_LOGOUT_INCOMPLETE"}`, nil); e.Code != "SESSION_LOGOUT_INCOMPLETE" {
 		t.Fatalf("Code = %q", e.Code)
 	}
-	if e := fail(500, "oops", nil); e.Code != "" || e.RetryAfter != 0 {
+	if e := fail(500, "oops", nil); e.Code != "" || e.Reason != "" || e.RetryAfter != 0 {
 		t.Fatalf("plain-text error = %+v", e)
 	}
 }
