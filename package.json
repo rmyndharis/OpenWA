@@ -89,7 +89,7 @@
     "@nestjs/typeorm": "^11.0.3",
     "@nestjs/websockets": "^11.2.12",
     "@socket.io/redis-adapter": "^8.3.0",
-    "@whiskeysockets/baileys": "7.2.0",
+    "@whiskeysockets/baileys": "7.2.4",
     "adm-zip": "^0.6.1",
     "audio-decode": "^2.2.3",
     "better-sqlite3": "^13.2.0",
