@@ -297,7 +297,7 @@ class ClientTest {
             HttpMethod.PATCH,
             "/api/sessions/s1/config",
             null,
-            new OpenApiSchemas.UpdateSessionConfigDto(true, null, null, null),
+            new OpenApiSchemas.UpdateSessionConfigDto(true, null, null, null, null),
             SuccessResult.class);
         assertEquals("{\"autoRejectCalls\":true}", tx.lastRequest().body());
     }

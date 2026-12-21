@@ -453,16 +453,18 @@ clears it, and so does a gateway restart.
   "maxReconnectAttempts": 5,
   "reconnectBaseDelay": 5000,
   "autoRejectCalls": false,
-  "linkPreview": false
+  "linkPreview": false,
+  "quietHours": { "start": 22, "end": 7, "timeZone": "Asia/Riyadh" }
 }
 ```
 
-| Key                    | Default   | Effect                                                                                                                                                                                                 |
-| ---------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `maxReconnectAttempts` | unlimited | Reconnect attempt cap, clamped to 0-20 (`0` disables reconnect entirely). Bounds the gateway's own reconnect: every reconnect on whatsapp-web.js, and on Baileys only the one after a logged-out close |
-| `reconnectBaseDelay`   | `5000` ms | Base delay of the reconnect backoff, clamped to 1000-300000 ms. Same engine scope as `maxReconnectAttempts`                                                                                            |
-| `autoRejectCalls`      | `false`   | Auto-reject an incoming call as soon as it rings (Baileys only)                                                                                                                                        |
-| `linkPreview`          | unset     | Link preview of a `send-text` or `send-template` that sets neither `linkPreview` nor `customLinkPreview`. Unset keeps the engine's default: a preview on whatsapp-web.js, none on Baileys              |
+| Key                    | Default   | Effect                                                                                                                                                                                                                                                                      |
+| ---------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `maxReconnectAttempts` | unlimited | Reconnect attempt cap, clamped to 0-20 (`0` disables reconnect entirely). Bounds the gateway's own reconnect: every reconnect on whatsapp-web.js, and on Baileys only the one after a logged-out close                                                                      |
+| `reconnectBaseDelay`   | `5000` ms | Base delay of the reconnect backoff, clamped to 1000-300000 ms. Same engine scope as `maxReconnectAttempts`                                                                                                                                                                 |
+| `autoRejectCalls`      | `false`   | Auto-reject an incoming call as soon as it rings (Baileys only)                                                                                                                                                                                                             |
+| `linkPreview`          | unset     | Link preview of a `send-text` or `send-template` that sets neither `linkPreview` nor `customLinkPreview`. Unset keeps the engine's default: a preview on whatsapp-web.js, none on Baileys                                                                                   |
+| `quietHours`           | unset     | The session's quiet hours: `{ start, end, timeZone? }` in whole local hours (end exclusive, wrapping midnight) refuses every send inside the window with `429 SEND_PACING_LIMITED`; `false` turns `SEND_QUIET_HOURS` off for this session. Unset follows `SEND_QUIET_HOURS` |
 
 The gateway's reconnect attempt count restarts only once the session has stayed READY for 5 minutes,
 so a session that keeps dropping sooner than that spends a finite `maxReconnectAttempts` and ends
@@ -479,11 +481,13 @@ stored row above it, restored or created earlier, still loads and still takes th
 
 When each takes effect differs, because each is read at a different moment: `autoRejectCalls` is
 re-read from this row on every incoming call, so a patch applies to the next call, and `linkPreview` on every
-text send that leaves the preview to the session, so a patch applies to the next send. The two reconnect
+text send that leaves the preview to the session, so a patch applies to the next send. `quietHours` is held in
+memory by the send pacing governor, which reloads every session's value once a minute; a patch updates that copy,
+so it applies to the next send. The two reconnect
 keys are read once per `start()` into the in-memory reconnect state, so a patch applies on the next
 start and leaves a reconnect sequence already in flight alone.
 
-`GET /api/sessions/{sessionId}/config` reports the effective values. It reports only these four keys and
+`GET /api/sessions/{sessionId}/config` reports the effective values. It reports only these five keys and
 never the raw column — `config` is stripped from `SessionResponseDto` alongside the
 credential-bearing `proxyUrl`, and echoing an opaque blob back would defeat that.
 

@@ -53,7 +53,7 @@ class SessionsResource:
     def update_config(self, session_id: str, body: UpdateSessionConfigRequest) -> SessionConfig:
         """Update a session's configuration, in any state, with no restart, re-link or QR scan.
 
-        ``autoRejectCalls`` and ``linkPreview`` apply immediately; ``maxReconnectAttempts`` and
+        ``autoRejectCalls``, ``linkPreview`` and ``quietHours`` apply immediately; ``maxReconnectAttempts`` and
         ``reconnectBaseDelay`` apply on the next start.
         """
         return self._http.request(

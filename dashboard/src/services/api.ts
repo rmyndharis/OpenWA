@@ -41,6 +41,7 @@ export interface SessionConfig {
   maxReconnectAttempts: number | null;
   reconnectBaseDelay: number;
   linkPreview: boolean | null;
+  quietHours: { start: number; end: number; timeZone?: string } | false | null;
 }
 
 export type SessionProxyType = 'http' | 'https' | 'socks4' | 'socks5';
@@ -1278,7 +1279,7 @@ export const sessionApi = {
     request<void>(`/sessions/${enc(id)}`, { method: 'DELETE', timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
   getConfig: (id: string) => request<SessionConfig>(`/sessions/${enc(id)}/config`),
   // PATCH merges: only the keys sent are touched. Send null to clear one back to its default.
-  updateConfig: (id: string, patch: Partial<Record<keyof SessionConfig, boolean | number | null>>) =>
+  updateConfig: (id: string, patch: Partial<SessionConfig>) =>
     request<SessionConfig>(`/sessions/${enc(id)}/config`, {
       method: 'PATCH',
       body: JSON.stringify(patch),
