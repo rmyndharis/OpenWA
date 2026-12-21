@@ -16,6 +16,7 @@ import { awaitNoOpenTransaction } from '../../../common/utils/shared-connection'
 import { isTransientDbError } from '../../../common/utils/db-errors';
 import { repairSqliteMessageFts } from '../../../database/sqlite-message-fts';
 import { queryOffThread } from '../../../database/off-thread-reads';
+import { qualifyPgTable } from '../../../database/pg-schema-ddl';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, QueryRunner } from 'typeorm';
 import type { MessageType } from '../../../engine/interfaces/whatsapp-engine.interface';
@@ -150,6 +151,10 @@ function quoteIdent(name: string): string {
   return `"${name.replace(/"/g, '""')}"`;
 }
 
+function escapeSqlLiteral(value: string): string {
+  return value.replace(/'/g, "''");
+}
+
 /**
  * `unaccent()` is STABLE (its result depends on a dictionary that could change), and Postgres only
  * indexes IMMUTABLE expressions, so the trigram index is built on this wrapper. Naming the dictionary
@@ -157,9 +162,10 @@ function quoteIdent(name: string): string {
  * caller's search_path, which is what makes declaring it IMMUTABLE safe. The schema is whatever the
  * unaccent extension was installed into, read from the catalog.
  */
-export function postgresUnaccentFunctionDdl(unaccentSchema: string): string {
+export function postgresUnaccentFunctionDdl(unaccentSchema: string, targetSchema?: string): string {
   const schema = quoteIdent(unaccentSchema);
-  return `CREATE OR REPLACE FUNCTION openwa_unaccent(text) RETURNS text LANGUAGE sql IMMUTABLE PARALLEL SAFE STRICT AS $$ SELECT ${schema}.unaccent('${schema.replace(/'/g, "''")}.unaccent'::regdictionary, $1) $$`;
+  const fnName = targetSchema ? `${quoteIdent(targetSchema)}."openwa_unaccent"` : 'openwa_unaccent';
+  return `CREATE OR REPLACE FUNCTION ${fnName}(text) RETURNS text LANGUAGE sql IMMUTABLE PARALLEL SAFE STRICT AS $$ SELECT ${schema}.unaccent('${schema.replace(/'/g, "''")}.unaccent'::regdictionary, $1) $$`;
 }
 
 /** A LIKE/ILIKE pattern that finds `term` anywhere, with its own `\`, `%` and `_` matched literally. */
@@ -173,8 +179,8 @@ function likePattern(term: string): string {
  * literals, which read them the same whatever standard_conforming_strings says; with it off, a plain
  * `'\'` escapes its closing quote.
  */
-function postgresLikePattern(placeholder: string): string {
-  return String.raw`'%' || replace(replace(replace(openwa_unaccent(${placeholder}), E'\\', E'\\\\'), '%', E'\\%'), '_', E'\\_') || '%'`;
+function postgresLikePattern(placeholder: string, unaccentFn = 'openwa_unaccent'): string {
+  return String.raw`'%' || replace(replace(replace(${unaccentFn}(${placeholder}), E'\\', E'\\\\'), '%', E'\\%'), '_', E'\\_') || '%'`;
 }
 
 /** Shorter than a trigram once folded, so no trigram index can look it up. */
@@ -316,25 +322,47 @@ export class BuiltInFtsProvider implements SearchProvider, OnModuleInit, OnAppli
    * `messages` table the search queries resolve — see the to_regclass note below. Safe to call
    * repeatedly; only the first successful probe hits the DB and caches.
    */
+  private pgOptions(): { type?: string; schema?: string } {
+    return this.dataSource.options;
+  }
+
+  private pgSchema(): string | undefined {
+    const opts = this.pgOptions();
+    if (opts.type !== 'postgres') return undefined;
+    const schema = opts.schema?.trim();
+    return schema ? schema : undefined;
+  }
+
+  private pgMessagesRef(): string {
+    return qualifyPgTable(this.pgOptions(), 'messages');
+  }
+
+  private pgMessagesIdent(): string {
+    return qualifyPgTable(this.pgOptions(), 'messages', true);
+  }
+
+  private pgUnaccentFn(): string {
+    return qualifyPgTable(this.pgOptions(), 'openwa_unaccent');
+  }
+
+  private pgTrgmIndexIdent(): string {
+    return qualifyPgTable(this.pgOptions(), 'idx_messages_body_trgm', true);
+  }
+
+  private pgTrigramBuildLock(): string {
+    const schema = this.pgSchema();
+    if (!schema) return TRIGRAM_BUILD_LOCK;
+    return `$1, to_regclass('${escapeSqlLiteral(this.pgMessagesRef())}')::oid::int`;
+  }
+
   private async probeFts(): Promise<boolean> {
     if (this.ftsAvailable !== null) return this.ftsAvailable;
     if (this.dataSource.options.type === 'postgres') {
-      // to_regclass('messages') resolves the name through the session search_path — the identical
-      // resolution the runtime queries (`FROM messages m`) use, and the data connection pins
-      // search_path to `<schema>,public` when POSTGRES_SCHEMA is non-public (app.module.ts). So the
-      // probe inspects the table search will actually hit, in the active schema. An unqualified
-      // information_schema scan would instead peek across EVERY visible schema and can lie both ways
-      // on a custom-schema deployment: a namesake public.messages.body_ts reports FTS present when
-      // the active schema lacks it, and a >1-row match (both schemas carry the column) reports it
-      // absent. to_regclass returns NULL when `messages` is unresolvable on the path → zero rows →
-      // unavailable, so an undeterminable schema fails closed by construction.
-      // Fail-closed on probe error (degraded state, e.g. boot ensure left the pool mid-recovery):
-      // report unavailable WITHOUT caching, so search() 501s via ensureFts — the same clean posture
-      // as a genuinely absent index, never a raw 500 — and a later call re-probes after recovery.
+      const messagesRegclass = escapeSqlLiteral(this.pgMessagesRef());
       let rows: unknown[];
       try {
         rows = await this.dataSource.query(
-          `SELECT a.attname FROM pg_attribute a WHERE a.attrelid = to_regclass('messages') AND a.attname = 'body_ts' AND NOT a.attisdropped`,
+          `SELECT a.attname FROM pg_attribute a WHERE a.attrelid = to_regclass('${messagesRegclass}') AND a.attname = 'body_ts' AND NOT a.attisdropped`,
         );
       } catch (e) {
         this.logger.warn(
@@ -380,20 +408,22 @@ export class BuiltInFtsProvider implements SearchProvider, OnModuleInit, OnAppli
   private async ensureFtsSchema(): Promise<boolean> {
     const isPostgres = this.dataSource.options.type === 'postgres';
     if (isPostgres) {
+      const messagesRegclass = escapeSqlLiteral(this.pgMessagesRef());
+      const messagesIdent = this.pgMessagesIdent();
       // Uncached on purpose (probeFts caches and swallows errors). Both objects are looked up on the
       // table to_regclass resolves, the same one the runtime queries hit; only a missing one is created.
       const rows: Array<{ col: boolean; idx: boolean }> = await this.dataSource.query(
-        `SELECT EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = to_regclass('messages') AND a.attname = 'body_ts' AND NOT a.attisdropped) AS col,
-                EXISTS (SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE i.indrelid = to_regclass('messages') AND c.relname = 'idx_messages_body_ts') AS idx`,
+        `SELECT EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = to_regclass('${messagesRegclass}') AND a.attname = 'body_ts' AND NOT a.attisdropped) AS col,
+                EXISTS (SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE i.indrelid = to_regclass('${messagesRegclass}') AND c.relname = 'idx_messages_body_ts') AS idx`,
       );
       if (!rows[0]?.col) {
         await this.dataSource.query(
-          `ALTER TABLE "messages" ADD COLUMN IF NOT EXISTS "body_ts" tsvector GENERATED ALWAYS AS (to_tsvector('simple', coalesce(body, ''))) STORED`,
+          `ALTER TABLE ${messagesIdent} ADD COLUMN IF NOT EXISTS "body_ts" tsvector GENERATED ALWAYS AS (to_tsvector('simple', coalesce(body, ''))) STORED`,
         );
       }
       if (!rows[0]?.idx) {
         await this.dataSource.query(
-          `CREATE INDEX IF NOT EXISTS "idx_messages_body_ts" ON "messages" USING GIN ("body_ts")`,
+          `CREATE INDEX IF NOT EXISTS "idx_messages_body_ts" ON ${messagesIdent} USING GIN ("body_ts")`,
         );
       }
       return true;
@@ -770,8 +800,9 @@ export class BuiltInFtsProvider implements SearchProvider, OnModuleInit, OnAppli
       );
       this.postgresAsciiTrigrams = isPostgresAsciiCtype(ctype);
       if (this.destroyed) return CONTAINS_UNAVAILABLE.building;
+      const buildLock = this.pgTrigramBuildLock();
       const [{ locked }] = await runner.manager.query<Array<{ locked: boolean }>>(
-        `SELECT pg_try_advisory_lock(${TRIGRAM_BUILD_LOCK}) AS locked`,
+        `SELECT pg_try_advisory_lock(${buildLock}) AS locked`,
         [TRIGRAM_BUILD_LOCK_KEY],
       );
       if (!locked) return CONTAINS_UNAVAILABLE.building;
@@ -794,7 +825,7 @@ export class BuiltInFtsProvider implements SearchProvider, OnModuleInit, OnAppli
           }
         }
         try {
-          await runner.query(`SELECT pg_advisory_unlock(${TRIGRAM_BUILD_LOCK})`, [TRIGRAM_BUILD_LOCK_KEY]);
+          await runner.query(`SELECT pg_advisory_unlock(${buildLock})`, [TRIGRAM_BUILD_LOCK_KEY]);
         } catch (err) {
           cleanupErr ??= err;
         }
@@ -839,30 +870,32 @@ export class BuiltInFtsProvider implements SearchProvider, OnModuleInit, OnAppli
     if (!trgm || !unaccent) return CONTAINS_UNAVAILABLE.postgresExtensions;
     if (!fn) {
       if (this.destroyed) return CONTAINS_UNAVAILABLE.building;
-      await runner.query(postgresUnaccentFunctionDdl(unaccent));
+      await runner.query(postgresUnaccentFunctionDdl(unaccent, this.pgSchema()));
     }
     if (this.destroyed) return CONTAINS_UNAVAILABLE.building;
-    if (idx === false) await runner.query(`DROP INDEX CONCURRENTLY IF EXISTS "idx_messages_body_trgm"`);
+    if (idx === false) await runner.query(`DROP INDEX CONCURRENTLY IF EXISTS ${this.pgTrgmIndexIdent()}`);
     if (this.destroyed) return CONTAINS_UNAVAILABLE.building;
     if (idx !== true) {
       await runner.query(
-        `CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_messages_body_trgm" ON "messages" USING GIN (openwa_unaccent("body") ${quoteIdent(trgm)}.gin_trgm_ops)`,
+        `CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_messages_body_trgm" ON ${this.pgMessagesIdent()} USING GIN (${this.pgUnaccentFn()}("body") ${quoteIdent(trgm)}.gin_trgm_ops)`,
       );
     }
     return this.destroyed ? CONTAINS_UNAVAILABLE.building : null;
   }
 
   /**
-   * One catalog read of everything contains search needs on Postgres. The function and the index are
-   * looked up through the session search_path, the same resolution the runtime queries use (see the
-   * to_regclass note in probeFts).
+   * One catalog read of everything contains search needs on Postgres. When a schema is configured
+   * on the DataSource, both the wrapper function and the `messages` relation are resolved directly
+   * in that schema rather than falling through to `public`.
    */
   private postgresTrigramState(runner?: QueryRunner): Promise<TrigramStateRow[]> {
+    const fnRegproc = escapeSqlLiteral(this.pgUnaccentFn());
+    const messagesRegclass = escapeSqlLiteral(this.pgMessagesRef());
     return (runner ?? this.dataSource).manager.query<TrigramStateRow[]>(
       `SELECT (SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'pg_trgm') AS trgm,
               (SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'unaccent') AS unaccent,
-              to_regprocedure('openwa_unaccent(text)') IS NOT NULL AS fn,
-              (SELECT i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE i.indrelid = to_regclass('messages') AND c.relname = 'idx_messages_body_trgm') AS idx,
+              to_regprocedure('${fnRegproc}(text)') IS NOT NULL AS fn,
+              (SELECT i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE i.indrelid = to_regclass('${messagesRegclass}') AND c.relname = 'idx_messages_body_trgm') AS idx,
               (SELECT datctype FROM pg_database WHERE datname = current_database()) AS ctype`,
     );
   }
@@ -1106,7 +1139,8 @@ export class BuiltInFtsProvider implements SearchProvider, OnModuleInit, OnAppli
     params.push(limit, offset);
     // Evaluate ts_headline only in the outer SELECT over the already paginated CTE so snippets are not
     // computed for discarded non-page matches. StartSel/StopSel keep <mark>/</mark> to match SQLite.
-    const sql = `WITH fts_query AS (SELECT websearch_to_tsquery('simple', ${ftsParam}) AS query), ranked AS (SELECT m."id", m."waMessageId" AS wa_message_id, m."sessionId" AS session_id, m."chatId" AS chat_id, m."from", m."body", m."timestamp", m."type", m."direction", ts_rank(m.body_ts, fts_query.query) AS score FROM messages m, fts_query WHERE ${where.join(' AND ')} ORDER BY score DESC, m."timestamp" DESC, m."id" DESC LIMIT ${limitPh} OFFSET ${offsetPh}) SELECT r."id", r.wa_message_id, r.session_id, r.chat_id, r."from", r."body", r."timestamp", r."type", r."direction", ts_headline('simple', r."body", fts_query.query, 'MaxFragments=1, MaxWords=${MAX_SNIPPET_WORDS}, StartSel=<mark>, StopSel=</mark>') AS snippet, r.score FROM ranked r, fts_query ORDER BY r.score DESC, r."timestamp" DESC, r."id" DESC`;
+    const messagesTable = this.pgMessagesRef();
+    const sql = `WITH fts_query AS (SELECT websearch_to_tsquery('simple', ${ftsParam}) AS query), ranked AS (SELECT m."id", m."waMessageId" AS wa_message_id, m."sessionId" AS session_id, m."chatId" AS chat_id, m."from", m."body", m."timestamp", m."type", m."direction", ts_rank(m.body_ts, fts_query.query) AS score FROM ${messagesTable} m, fts_query WHERE ${where.join(' AND ')} ORDER BY score DESC, m."timestamp" DESC, m."id" DESC LIMIT ${limitPh} OFFSET ${offsetPh}) SELECT r."id", r.wa_message_id, r.session_id, r.chat_id, r."from", r."body", r."timestamp", r."type", r."direction", ts_headline('simple', r."body", fts_query.query, 'MaxFragments=1, MaxWords=${MAX_SNIPPET_WORDS}, StartSel=<mark>, StopSel=</mark>') AS snippet, r.score FROM ranked r, fts_query ORDER BY r.score DESC, r."timestamp" DESC, r."id" DESC`;
     return { sql, params };
   }
 
@@ -1146,13 +1180,14 @@ export class BuiltInFtsProvider implements SearchProvider, OnModuleInit, OnAppli
   private buildPostgresCandidates(q: SearchQuery, terms: string[]) {
     const ph = this.pgPlaceholder();
     const params: unknown[] = [];
+    const unaccentFn = this.pgUnaccentFn();
     const where = terms.map(term => {
       const placeholder = ph();
       params.push(term);
-      return `openwa_unaccent(m."body") ILIKE ${postgresLikePattern(placeholder)}`;
+      return `${unaccentFn}(m."body") ILIKE ${postgresLikePattern(placeholder, unaccentFn)}`;
     });
     this.applyFilters(where, params, q, 'm.', ph);
-    const sql = `SELECT ${CONTAINS_COLUMNS} FROM messages m WHERE ${where.join(' AND ')} ORDER BY m."createdAt" DESC, m."id" DESC LIMIT ${ph()}`;
+    const sql = `SELECT ${CONTAINS_COLUMNS} FROM ${this.pgMessagesRef()} m WHERE ${where.join(' AND ')} ORDER BY m."createdAt" DESC, m."id" DESC LIMIT ${ph()}`;
     params.push(SEARCH_CONTAINS_WINDOW);
     return { sql, params };
   }
@@ -1231,7 +1266,7 @@ export class BuiltInFtsProvider implements SearchProvider, OnModuleInit, OnAppli
       params.push(q.q);
       where.push(`m.body_ts @@ fts_query.query`, `NOT (''::tsvector @@ fts_query.query)`);
       this.applyFilters(where, params, q, 'm.', ph);
-      const sql = `SELECT count(*)::int AS n FROM messages m, ${ftsTerm} WHERE ${where.join(' AND ')}`;
+      const sql = `SELECT count(*)::int AS n FROM ${this.pgMessagesRef()} m, ${ftsTerm} WHERE ${where.join(' AND ')}`;
       const rows = await this.dataSource.query<CountRow[]>(sql, params);
       return Number(rows[0]?.n ?? 0);
     }

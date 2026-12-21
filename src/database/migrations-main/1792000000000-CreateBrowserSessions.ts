@@ -1,6 +1,6 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
 import { ensurePostgresUuidGenerator } from '../pgcrypto-search-path';
-import { dropIndexIfExists, dropTableIfExists } from '../pg-schema-ddl';
+import { dropIndexIfExists, dropTableIfExists, qualifyPgTable } from '../pg-schema-ddl';
 
 /**
  * Creates the `browser_sessions` table on the main (auth/audit) connection so dashboard
@@ -10,11 +10,13 @@ export class CreateBrowserSessions1792000000000 implements MigrationInterface {
   name = 'CreateBrowserSessions1792000000000';
 
   public async up(queryRunner: QueryRunner): Promise<void> {
-    const isPostgres = (queryRunner.dataSource ?? queryRunner.connection).options.type === 'postgres';
+    const opts = (queryRunner.dataSource ?? queryRunner.connection).options as { type?: string; schema?: string };
+    const isPostgres = opts.type === 'postgres';
+    const table = qualifyPgTable(opts, 'browser_sessions', true);
     if (isPostgres) {
       await ensurePostgresUuidGenerator(queryRunner);
       await queryRunner.query(
-        `CREATE TABLE IF NOT EXISTS "browser_sessions" (` +
+        `CREATE TABLE IF NOT EXISTS ${table} (` +
           `"id" varchar PRIMARY KEY NOT NULL DEFAULT gen_random_uuid()::varchar, ` +
           `"tokenHash" varchar(64) NOT NULL, ` +
           `"apiKeyId" varchar(36) NOT NULL, ` +
@@ -25,7 +27,7 @@ export class CreateBrowserSessions1792000000000 implements MigrationInterface {
       );
     } else {
       await queryRunner.query(
-        `CREATE TABLE IF NOT EXISTS "browser_sessions" (` +
+        `CREATE TABLE IF NOT EXISTS ${table} (` +
           `"id" varchar PRIMARY KEY NOT NULL, ` +
           `"tokenHash" varchar(64) NOT NULL, ` +
           `"apiKeyId" varchar(36) NOT NULL, ` +
@@ -36,14 +38,10 @@ export class CreateBrowserSessions1792000000000 implements MigrationInterface {
       );
     }
     await queryRunner.query(
-      `CREATE UNIQUE INDEX IF NOT EXISTS "UQ_browser_sessions_tokenHash" ON "browser_sessions" ("tokenHash")`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS "UQ_browser_sessions_tokenHash" ON ${table} ("tokenHash")`,
     );
-    await queryRunner.query(
-      `CREATE INDEX IF NOT EXISTS "IDX_browser_sessions_apiKeyId" ON "browser_sessions" ("apiKeyId")`,
-    );
-    await queryRunner.query(
-      `CREATE INDEX IF NOT EXISTS "IDX_browser_sessions_expiresAt" ON "browser_sessions" ("expiresAt")`,
-    );
+    await queryRunner.query(`CREATE INDEX IF NOT EXISTS "IDX_browser_sessions_apiKeyId" ON ${table} ("apiKeyId")`);
+    await queryRunner.query(`CREATE INDEX IF NOT EXISTS "IDX_browser_sessions_expiresAt" ON ${table} ("expiresAt")`);
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {

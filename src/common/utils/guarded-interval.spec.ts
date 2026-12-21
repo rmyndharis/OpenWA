@@ -15,6 +15,17 @@ describe('startGuardedInterval', () => {
     stop();
   });
 
+  it('waits for the first interval when told not to run at once', async () => {
+    const task = jest.fn().mockResolvedValue(undefined);
+    const stop = startGuardedInterval(task, 1000, jest.fn(), { runImmediately: false });
+    expect(task).not.toHaveBeenCalled();
+
+    await jest.advanceTimersByTimeAsync(1000);
+
+    expect(task).toHaveBeenCalledTimes(1);
+    stop();
+  });
+
   it('skips a tick while the previous run is still going, and resumes once it ends', async () => {
     let finish!: () => void;
     const task = jest

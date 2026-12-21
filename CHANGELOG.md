@@ -7,9 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Send pacing: opt-in quiet hours. `SEND_QUIET_HOURS` (e.g. `22-7`) with `SEND_QUIET_HOURS_TZ`, or a session's own `config.quietHours` (`false` opts out), refuses every send inside the window with `429 SEND_PACING_LIMITED` and `retryAfterSeconds` until it ends, independently of `SEND_PACING_ENABLED`. Thanks @7odaifa-ab.
+
+## [0.41.2] - 2026-12-20
+
 ### Fixed
 
-- Database (PostgreSQL): schema-qualify the raw `messages` cursor-anchor subquery in `MessageService`, the `sessions` delete-check query in `postgres-restore-lock`, the post-restore migration cleanup helpers invoked by `InfraDataService.importData` (`ReKeyChatStatesBySessionId`, `ScrubRevokedMessageContent`, `ScrubNonPhoneLidMappings`, and `BackfillLegacyMessageTypes`), the `information_schema.columns` check in `main-connection`, and the `migrate-main-sqlite-to-postgres` helper queries so custom-schema deployments do not depend on `search_path`.
+- Database (PostgreSQL): double-quote `"sessionId"`, `"createdAt"`, and `"id"` in `BaileysMessageStoreService.enforceLimit()` so message-store eviction works on PostgreSQL instead of failing with `42703` once a session exceeds `BAILEYS_MESSAGE_STORE_LIMIT`.
+- Database (PostgreSQL): prefer configured `options.schema` over `current_schema()` in `pg-schema-ddl`, schema-qualify raw DDL and `information_schema.columns` probes in `migrations-main/*` and recent data migrations, and schema-qualify `messages`, `openwa_unaccent`, and `idx_messages_body_trgm` in `BuiltInFtsProvider` alongside `MessageService`, `postgres-restore-lock`, `InfraDataService` post-restore migration helpers, `PluginInstanceService`, `main-connection`, and `migrate-main-sqlite-to-postgres` so custom-schema deployments do not depend on `search_path`.
+- Sessions (HA): clear in-memory ownership synchronously before `COMMIT` in `SessionOwnershipService.releaseCaptured()` (restoring on `COMMIT` failure if unclaimed) so concurrent same-node starts or deletes arriving during `COMMIT` neither keep phantom ownership nor fail on a retired generation, and roll back or clean up superseded `claimOnce()` writes so cancelled claims never orphan a live lease.
+- Webhooks & Integrations: filter `claimedAt` in `IngressReconcilerService.ensureDeadLetterRow()` so an actively claimed redrive row never suppresses writing a replacement dead letter, settle rebuilt preflight refusals and completed terminal-failure webhook queue jobs (`stopLostCopy` / rebuilt preflight refusal) as `'failed'` instead of `'dispatched'`, re-check unwritten copy state across async awaits in `WebhookOutboxService.changeUnwrittenForMessage()`, and serialize `PluginInstanceService.regenerateSecret()` on the per-plugin mutation chain.
+- Infra import/export: guard `rollbackTransaction()` and `release()` during `InfraDataService.importData()` failure handling so secondary cleanup errors cannot mask the root failure, stop and forget sessions created between the pre-transaction read and `DELETE FROM sessions`, and parse `message_batches.created_at` in UTC without truncating PostgreSQL milliseconds.
+- SDK docs: fix PHP (`status->...`, `groups->create`) and Java (`status.send...`, `groups.create`) property syntax in send-idempotency examples and align the OpenWA `0.40.0` server-version note across JavaScript, Python, Java, and PHP SDK READMEs.
 
 ## [0.41.1] - 2026-12-20
 

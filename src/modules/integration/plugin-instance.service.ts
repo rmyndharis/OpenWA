@@ -26,6 +26,7 @@ import type { PluginInstancePort } from '../../core/plugins/plugin-host-ports';
 import { PluginLoaderService } from '../../core/plugins/plugin-loader.service';
 import { createLogger } from '../../common/services/logger.service';
 import { SessionOwnershipService } from '../session/session-ownership.service';
+import { qualifyPgTable } from '../../database/pg-schema-ddl';
 
 // A supplied ingress secret must be a real, guessing-resistant value; an empty/short one would make the
 // public HMAC forgeable. Absent => auto-generate. Trimmed so pasted whitespace can't slip a weak secret in.
@@ -52,10 +53,7 @@ const LEASE_RECHECK_MARGIN_MS = 5_000;
 
 // The mode a data import's restore takes: it conflicts with itself and with every row write.
 function lockInstancesSql(options: { type?: string; schema?: string }): string {
-  const schema = options.type === 'postgres' ? options.schema : undefined;
-  const table =
-    schema && schema !== 'public' ? `"${schema.replace(/"/g, '""')}"."plugin_instances"` : 'plugin_instances';
-  return `LOCK TABLE ${table} IN SHARE ROW EXCLUSIVE MODE`;
+  return `LOCK TABLE ${qualifyPgTable(options, 'plugin_instances')} IN SHARE ROW EXCLUSIVE MODE`;
 }
 
 interface SanitizationBarrier {
@@ -393,18 +391,16 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
   // updatedAt the write left. `sessions`, the allowedSessions of a restricted key, must hold the
   // row they write: the caller checked them on its own read, which another gateway's change or a data
   // import can have replaced by then. Either answers null for a row it does not write.
-  async regenerateSecret(
-    pluginId: string,
-    instanceId: string,
-    sessions?: string[] | null,
-  ): Promise<PluginInstance | null> {
-    await this.awaitPendingSanitization(pluginId);
-    const id = `${pluginId}:${instanceId}`;
-    return this.exclusive(async rows => {
-      const inst = await rows.findOneBy({ id });
-      if (!inst || !sessionScopeVisible(sessions, inst.sessionScope)) return null;
-      const { affected } = await rows.update({ id }, { secret: randomBytes(32).toString('hex') });
-      return affected ? rows.findOneBy({ id }) : null;
+  regenerateSecret(pluginId: string, instanceId: string, sessions?: string[] | null): Promise<PluginInstance | null> {
+    return this.serializeMutation(pluginId, async () => {
+      await this.awaitPendingSanitization(pluginId);
+      const id = `${pluginId}:${instanceId}`;
+      return this.exclusive(async rows => {
+        const inst = await rows.findOneBy({ id });
+        if (!inst || !sessionScopeVisible(sessions, inst.sessionScope)) return null;
+        const { affected } = await rows.update({ id }, { secret: randomBytes(32).toString('hex') });
+        return affected ? rows.findOneBy({ id }) : null;
+      });
     });
   }
 

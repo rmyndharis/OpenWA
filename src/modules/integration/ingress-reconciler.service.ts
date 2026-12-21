@@ -904,6 +904,7 @@ export class IngressReconcilerService implements OnModuleInit, OnModuleDestroy {
         deliveryId: data.deliveryId,
         sessionId: this.sessionScopeWhere(data.sessionId),
         redriven: false,
+        claimedAt: this.unclaimedDeadLetter(),
       },
     });
     if (open > 0) return undefined;

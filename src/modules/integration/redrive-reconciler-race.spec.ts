@@ -660,4 +660,35 @@ describe('RedriveService and a take it loses', () => {
     expect(settled.payload).toBeNull();
     expect(settled.lastDispatchAt).toBeInstanceOf(Date);
   });
+
+  it('writes a replacement unclaimed DLQ row in ensureDeadLetterRow when the only existing open row is actively claimed by redrive', async () => {
+    // Mark the existing DLQ row actively claimed by RedriveService while the queue job has already failed.
+    await failures.update({ deliveryId: 'd-1', redriven: false }, { claimedAt: new Date() });
+    await events.update({ id: 'ev-1' }, { dispatchState: 'pending' });
+
+    const rec = new IngressReconcilerService(
+      events,
+      failures,
+      {
+        enqueue: jest.fn(),
+        existingJobState: jest.fn().mockResolvedValue('failed'),
+        isQueueActive: () => true,
+      } as unknown as IngressEnqueueService,
+      {
+        getPlugin: () => undefined,
+        isRestorePending: () => false,
+        restorePendingIds: () => [],
+      } as unknown as PluginLoaderService,
+      { resolve: jest.fn().mockResolvedValue({ enabled: true }) } as unknown as PluginInstanceService,
+    );
+    reconcilers.push(rec);
+
+    await rec.sweep(OPTS);
+
+    const openRows = await failures.find({ where: { deliveryId: 'd-1', redriven: false } });
+    expect(openRows).toHaveLength(2);
+    expect(openRows.some(r => r.claimedAt === null)).toBe(true);
+    expect(openRows.some(r => r.claimedAt !== null)).toBe(true);
+    expect((await events.findOneByOrFail({ id: 'ev-1' })).dispatchState).toBe('failed');
+  });
 });

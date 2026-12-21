@@ -346,7 +346,10 @@ export class SessionOwnershipService {
     // The claims this one supersedes answer for it. A claim that began on a free row has no promise yet: claim()
     // registers it.
     if (own.claim) this.latestClaim.set(sessionId, own.claim);
+    const abortSuperseded = new Error('abort-superseded-claim');
     let followUp = false;
+    let wroteClaim = false;
+    let rolledBackSuperseded = false;
     let writtenExpiry: number | undefined = usePgClock ? undefined : leaseExpiresAt.getTime();
     const claimed = await this.withAdoption(async (sessions, manager) => {
       // Keep the previous owner, transition and SQL cleanup in one row-locked transaction.
@@ -400,8 +403,15 @@ export class SessionOwnershipService {
             })
             .execute();
       const claimed = (result.affected ?? 0) > 0;
+      if (claimed) wroteClaim = true;
       if (claimed && usePgClock) {
         writtenExpiry = returnedLeaseRows(result.raw)[0]?.leaseExpiresAt;
+      }
+      const canRollbackSuperseded =
+        claimed && Boolean(manager) && !SHARED_CONNECTION_DIALECTS.has(manager!.connection.options.type);
+      if (this.claimGen.get(sessionId) !== generation && canRollbackSuperseded) {
+        rolledBackSuperseded = true;
+        throw abortSuperseded;
       }
       const foreignPrevious =
         claimed && previous?.nodeId != null && previous.nodeId !== this.nodeId && previous.leaseExpiresAt != null;
@@ -420,9 +430,16 @@ export class SessionOwnershipService {
         if (manager) await this.followAdoption(sessionId, manager);
         else followUp = true;
       }
-      if (this.claimGen.get(sessionId) !== generation) return 'superseded' as const;
+      if (this.claimGen.get(sessionId) !== generation) {
+        if (canRollbackSuperseded) {
+          rolledBackSuperseded = true;
+          throw abortSuperseded;
+        }
+        return 'superseded' as const;
+      }
       return claimed;
     }).catch(async (error: unknown) => {
+      if (error === abortSuperseded) return 'superseded' as const;
       if (this.claimGen.get(sessionId) === generation) {
         if (this.owned.has(sessionId)) await this.renew();
         else this.claimGen.delete(sessionId);
@@ -430,7 +447,24 @@ export class SessionOwnershipService {
       throw error;
     });
     if (claimed === 'superseded' || this.claimGen.get(sessionId) !== generation) {
-      if (followUp) void this.followAdoption(sessionId);
+      if (followUp && !rolledBackSuperseded) void this.followAdoption(sessionId);
+      if (
+        wroteClaim &&
+        !rolledBackSuperseded &&
+        !this.owned.has(sessionId) &&
+        !this.claimGen.has(sessionId) &&
+        !this.releasing.has(sessionId)
+      ) {
+        const clearOrphan = this.sessions
+          .createQueryBuilder()
+          .update(Session)
+          .set({ nodeId: null, claimedAt: null, leaseExpiresAt: null, nodeUrl: null })
+          .where('id = :id', { id: sessionId })
+          .andWhere('"nodeId" = :me', { me: this.nodeId })
+          .execute()
+          .catch(() => undefined);
+        await this.whileReleasing([sessionId], clearOrphan);
+      }
       return 'superseded';
     }
     if (claimed) {
@@ -556,8 +590,9 @@ export class SessionOwnershipService {
     if (!(await awaitNoOpenTransaction(dataSource))) throw new Error('Another database transaction stayed open');
     const abortRelease = new Error('abort-captured-release');
     let restoring = false;
-    let aborted = false;
-    let shouldClearMemory = false;
+    let clearedMemory = false;
+    let clearedGen: number | undefined;
+    let clearedOwned = false;
     try {
       await dataSource.transaction(async manager => {
         // A restore puts the row back with the claim it read, so a release beside one could miss that row. Asked before
@@ -575,7 +610,6 @@ export class SessionOwnershipService {
           .execute();
         // Check after the lock: a same-node start may have completed while this statement waited.
         if (!ownsClaim() || inUse()) {
-          aborted = true;
           return;
         }
         if (affected === 1) {
@@ -587,18 +621,25 @@ export class SessionOwnershipService {
           // If another same-node operation claimed inUse() or superseded the claim while the UPDATE awaited
           // the database, roll back the transaction so nodeId = NULL is never committed while in-memory state stays owned.
           if (!ownsClaim() || inUse()) {
-            aborted = true;
             throw abortRelease;
           }
         }
-        shouldClearMemory = true;
+        // Clear in-memory ownership synchronously before COMMIT begins so operations arriving during COMMIT
+        // neither inherit phantom ownership on abort nor re-enter renew() under the retired generation.
+        clearedMemory = true;
+        clearedGen = this.claimGen.get(sessionId);
+        clearedOwned = this.owned.has(sessionId);
+        this.owned.delete(sessionId);
+        this.claimGen.delete(sessionId);
       });
     } catch (error) {
-      if (error !== abortRelease) throw error;
-    }
-    if (!restoring && !aborted && shouldClearMemory && ownsClaim() && !inUse()) {
-      this.owned.delete(sessionId);
-      this.claimGen.delete(sessionId);
+      if (error !== abortRelease) {
+        if (clearedMemory && !this.claimGen.has(sessionId) && !this.owned.has(sessionId)) {
+          if (clearedOwned) this.owned.add(sessionId);
+          if (clearedGen !== undefined) this.claimGen.set(sessionId, clearedGen);
+        }
+        throw error;
+      }
     }
     return restoring ? 'later' : 'done';
   }

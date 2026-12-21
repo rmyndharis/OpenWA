@@ -220,11 +220,19 @@ export class WebhookReconcilerService implements OnModuleInit, OnModuleDestroy {
             stats.skipped++;
             continue;
           }
-          if (row.deliveryId && (await this.delivery.hasQueueJobCompleted(row.deliveryId))) {
+          const completedOutcome = row.deliveryId
+            ? typeof this.delivery.completedQueueJobOutcome === 'function'
+              ? await this.delivery.completedQueueJobOutcome(row.deliveryId)
+              : (await this.delivery.hasQueueJobCompleted(row.deliveryId))
+                ? 'dispatched'
+                : null
+            : null;
+          if (completedOutcome) {
             // A worker settled this job and its outbox row was left behind (a worker that never closes the
-            // outbox, or a close that failed). It is not stranded: a replay would POST an event the receiver
-            // already has, up to the budget, and then record a failure for a delivery that succeeded.
-            await this.outbox.close(row.webhookId, row.idempotencyKey, 'dispatched', row.event);
+            // outbox, or a close that failed). Preserve 'failed' for jobs that completed after filing a
+            // durable failure row (lost copy or rebuilt preflight refusal) so clearExhaustionIfSettled
+            // never deletes their failure record.
+            await this.outbox.close(row.webhookId, row.idempotencyKey, completedOutcome, row.event);
             stats.skipped++;
             continue;
           }

@@ -44,6 +44,7 @@ export interface WebhookJobResult {
   success: boolean;
   error?: string;
   responseTime: number;
+  outboxState?: 'dispatched' | 'failed';
 }
 
 /**
@@ -244,7 +245,13 @@ export class WebhookProcessor extends WorkerHost {
         });
         this.failingWebhooks.delete(webhookId);
         await this.outbox.close(webhookId, payload.idempotencyKey, 'dispatched', payload.event);
-        return { statusCode: 0, success: false, error: 'webhook removed, disabled or unsubscribed', responseTime: 0 };
+        return {
+          statusCode: 0,
+          success: false,
+          error: 'webhook removed, disabled or unsubscribed',
+          responseTime: 0,
+          outboxState: 'dispatched',
+        };
       }
       if (heldElsewhere) return await this.delayWithoutAttempt(job, token);
       if (held === null) {
@@ -260,7 +267,13 @@ export class WebhookProcessor extends WorkerHost {
         );
         // The job ends here: a copy kept for it in memory has nothing left to answer.
         this.outbox.forgetUnwritten(webhookId, payload.idempotencyKey, payload.event);
-        return { statusCode: 0, success: false, error: 'outbox row closed', responseTime: 0 };
+        return {
+          statusCode: 0,
+          success: false,
+          error: 'outbox row closed',
+          responseTime: 0,
+          outboxState: 'dispatched',
+        };
       }
       // A change of the message kept on this node may still withdraw or rewrite this copy: the job waits for it. The
       // message is the one the server named, never what a hook made of the body.
@@ -287,13 +300,9 @@ export class WebhookProcessor extends WorkerHost {
           // Cancelled by a plugin writes no failure row ('dispatched'); preflight refusal already
           // recorded an undelivered failure row and must settle as 'failed' so reconciler races do
           // not mistake it for a delivered event and clear the failure row.
-          await this.outbox.close(
-            webhookId,
-            payload.idempotencyKey,
-            rebuilt === 'cancelled' ? 'dispatched' : 'failed',
-            payload.event,
-          );
-          return { statusCode: 0, success: false, error: 'not dispatched', responseTime: 0 };
+          const outboxState = rebuilt === 'cancelled' ? 'dispatched' : 'failed';
+          await this.outbox.close(webhookId, payload.idempotencyKey, outboxState, payload.event);
+          return { statusCode: 0, success: false, error: 'not dispatched', responseTime: 0, outboxState };
         }
         ctx.payload = rebuilt.finalPayload;
         body = rebuilt.body;
@@ -315,6 +324,7 @@ export class WebhookProcessor extends WorkerHost {
         statusCode: status,
         success: true,
         responseTime,
+        outboxState: 'dispatched',
       };
     } catch (error) {
       if (error instanceof DelayedError) throw error;
@@ -531,7 +541,7 @@ export class WebhookProcessor extends WorkerHost {
       { sessionId, source: 'WebhookProcessor' },
     );
     await this.outbox.close(webhookId, payload.idempotencyKey, 'failed', payload.event);
-    return { statusCode: 0, success: false, error: LOST_COPY_ERROR, responseTime: 0 };
+    return { statusCode: 0, success: false, error: LOST_COPY_ERROR, responseTime: 0, outboxState: 'failed' };
   }
 
   /** A change of the message came after the bound dropped the job's copy: its failure row keeps none of its data. */
