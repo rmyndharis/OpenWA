@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Send pacing: opt-in quiet hours. `SEND_QUIET_HOURS` (e.g. `22-7`) with `SEND_QUIET_HOURS_TZ`, or a session's own `config.quietHours` (`false` opts out), refuses every send inside the window with `429 SEND_PACING_LIMITED` and `retryAfterSeconds` until it ends, independently of `SEND_PACING_ENABLED`. Thanks @7odaifa-ab.
+
 ## [0.41.2] - 2026-12-20
 
 ### Fixed
@@ -60,7 +64,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Send pacing: opt-in quiet hours. `SEND_QUIET_HOURS` (e.g. `22-7`) and `SEND_QUIET_HOURS_TZ`, or a session's own `config.quietHours` (`{ start, end, timeZone? }`, or `false` to opt out), refuse every send inside the window with `429 SEND_PACING_LIMITED` and `retryAfterSeconds` until it ends, independently of `SEND_PACING_ENABLED`; a bulk batch started inside the window is refused whole, and boot refuses a malformed value. The five SDKs and the dashboard types carry `quietHours` on the session config.
 - Baileys: download keyless WhatsApp channel (`@newsletter`) media over HTTPS through the session proxy dispatcher with Baileys URL/redirect checks, inbound size/timeout caps, and 32-byte `fileSha256` verification.
 - Storage: log a boot warning when `MESSAGE_RETENTION_DAYS=0` is combined with inline database media (unless `MEDIA_DOWNLOAD_ENABLED=false`) or with `MESSAGE_INLINE_MEDIA=archive` and `CHAT_MEDIA_ARCHIVE_TTL_DAYS=0`.
 - Helm: add opt-in `NetworkPolicy` template (with automatic same-release TCP 2785 peer egress when custom egress rules are set), `updateStrategy`, `topologySpreadConstraints`, `podDisruptionBudget.maxUnavailable` support, `TRUSTED_PROXIES` guidance, and `replicaCount > 1` `STORAGE_TYPE=s3` enforcement (chart `0.1.48`).
