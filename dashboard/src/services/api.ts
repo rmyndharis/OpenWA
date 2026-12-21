@@ -681,7 +681,7 @@ export interface BatchMessageResult {
   chatId: string;
   status: 'pending' | 'sent' | 'failed' | 'cancelled';
   messageId?: string;
-  error?: { code: string; message: string };
+  error?: { code: string; message: string; reason?: string; retryAfterSeconds?: number };
   sentAt?: string;
 }
 

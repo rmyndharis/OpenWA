@@ -23,6 +23,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import {
   MessageBatch,
   BatchStatus,
+  BatchMessageError,
   BatchMessageStatus,
   BatchProgress,
   BatchMessageResult,
@@ -113,16 +114,33 @@ export function resolveFinalBatchStatus(
  * Build the error stored on a batch result. An SSRF block names the internal host/IP it refused, so
  * it must never be persisted/returned verbatim — it would be readable via GET batch status. Map it to
  * a generic, code-tagged message; a pacing refusal keeps its own code so batch results distinguish
- * policy 429s from engine refusals; ordinary errors keep their (non-sensitive) message.
+ * policy 429s from engine refusals, with the rule and the wait its 429 names, since a batch has no other
+ * answer to read them from; ordinary errors keep their (non-sensitive) message.
  */
-export function sanitizeBatchError(error: unknown): { code: string; message: string } {
+export function sanitizeBatchError(error: unknown): BatchMessageError {
   if (error instanceof SsrfBlockedError) {
     return { code: 'SEND_BLOCKED', message: SSRF_BLOCKED_CLIENT_MESSAGE };
   }
   if (isPacingLimitedError(error)) {
-    return { code: SEND_PACING_LIMITED, message: error instanceof Error ? error.message : String(error) };
+    return {
+      code: SEND_PACING_LIMITED,
+      message: error instanceof Error ? error.message : String(error),
+      ...pacingRefusalDetail(error instanceof HttpException ? error.getResponse() : undefined),
+    };
   }
   return { code: 'SEND_FAILED', message: error instanceof Error ? error.message : String(error) };
+}
+
+/**
+ * The `reason` and `retryAfterSeconds` of a pacing refusal, read from its 429 body or from a stored batch
+ * result. Each is left out when absent: a result stored before they existed has neither.
+ */
+function pacingRefusalDetail(body: unknown): Pick<BatchMessageError, 'reason' | 'retryAfterSeconds'> {
+  const { reason, retryAfterSeconds } = (body ?? {}) as Record<string, unknown>;
+  return {
+    ...(typeof reason === 'string' ? { reason } : {}),
+    ...(typeof retryAfterSeconds === 'number' ? { retryAfterSeconds } : {}),
+  };
 }
 
 /**
@@ -439,6 +457,7 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
           item.error = {
             code: (parsed as { code: string }).code,
             message: (parsed as { message: string }).message,
+            ...pacingRefusalDetail(parsed),
           };
         } else {
           item.error = { code: 'SEND_FAILED', message: row.error };
