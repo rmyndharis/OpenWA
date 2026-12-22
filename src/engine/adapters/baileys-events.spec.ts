@@ -3449,6 +3449,8 @@ describe('BaileysEvents poll votes', () => {
       { pollCreationMessageV3: pollContent },
       { pollCreationMessageV4: { message: { pollCreationMessageV3: pollContent } } },
       { pollCreationMessageV5: pollContent },
+      { pollCreationMessageV6: pollContent },
+      { groupMentionedMessage: { message: { pollCreationMessageV3: pollContent } } },
       { ephemeralMessage: { message: { pollCreationMessageV3: pollContent } } },
     ];
 

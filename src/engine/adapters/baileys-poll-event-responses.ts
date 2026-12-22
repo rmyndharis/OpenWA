@@ -2,7 +2,12 @@ import { createHash } from 'node:crypto';
 import type * as BaileysLib from '@whiskeysockets/baileys';
 import type { WAMessage, WAMessageKey } from '@whiskeysockets/baileys';
 import type { EventResponseEvent, PollVoteEvent } from '../interfaces/whatsapp-engine.interface';
-import { extractBaileysRawPoll, keyParticipant, mapBaileysEventResponseType } from './baileys-message-mapper';
+import {
+  extractBaileysRawPoll,
+  keyParticipant,
+  mapBaileysEventResponseType,
+  normalizeBaileysContent,
+} from './baileys-message-mapper';
 import { boundPollOptions, boundPollText } from './message-mapper';
 import { toUnixSeconds, type BaileysTimestamp } from './baileys-history';
 import { parseBaileysNumber } from './baileys-number';
@@ -171,7 +176,7 @@ export class BaileysPollEventResponses {
       if (generation !== this.guard.getStoredWriteGeneration()) return;
       const secret = messageSecretOf(original?.message);
       const normalizedPoll = original?.message
-        ? (b.normalizeMessageContent(original.message) ?? original.message)
+        ? (normalizeBaileysContent(original.message, b.normalizeMessageContent) ?? original.message)
         : undefined;
       const rawPoll = extractBaileysRawPoll(normalizedPoll);
       if (
@@ -433,7 +438,7 @@ export class BaileysPollEventResponses {
     if (stored?.message) {
       const b = await this.host.loadLib();
       if (generation !== this.guard.getStoredWriteGeneration()) return;
-      const name = b.normalizeMessageContent(stored.message)?.eventMessage?.name;
+      const name = normalizeBaileysContent(stored.message, b.normalizeMessageContent)?.eventMessage?.name;
       if (name) event.eventName = name;
     }
     if (redelivered?.redelivery) {
