@@ -43,6 +43,7 @@ function fixture() {
   };
   const manager = {
     delete: jest.fn().mockResolvedValue({ affected: 0 }),
+    update: jest.fn(),
     remove: jest.fn(() => {
       rowPresent = false;
       return Promise.resolve(stored);

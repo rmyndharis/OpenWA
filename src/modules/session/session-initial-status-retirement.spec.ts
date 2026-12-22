@@ -76,6 +76,7 @@ describe('initial status replies after engine retirement', () => {
     const manager = {
       query: jest.fn().mockResolvedValue([{ shared: true }]),
       delete: jest.fn().mockResolvedValue({ affected: 0 }),
+      update: jest.fn(),
       remove: jest.fn(() => {
         row = null;
         return Promise.resolve();

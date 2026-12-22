@@ -266,6 +266,7 @@ describe('SessionService', () => {
             return Promise.resolve(entity);
           }),
           delete: jest.fn().mockResolvedValue({ affected: 0 }),
+          update: jest.fn().mockResolvedValue({ affected: 0 }),
         };
         return cb(manager);
       }),
@@ -1537,7 +1538,7 @@ describe('SessionService', () => {
       const managerDelete = jest.fn().mockResolvedValue({ affected: 0 });
       const managerRemove = jest.fn().mockResolvedValue(undefined);
       (dataSource.transaction as jest.Mock).mockImplementationOnce(async (cb: (m: unknown) => Promise<unknown>) =>
-        cb({ save: jest.fn(), remove: managerRemove, delete: managerDelete }),
+        cb({ save: jest.fn(), remove: managerRemove, delete: managerDelete, update: jest.fn() }),
       );
 
       await service.delete('sess-uuid-1');
@@ -6924,6 +6925,7 @@ describe('SessionService', () => {
           save: jest.fn(),
           remove: jest.fn().mockRejectedValue(new Error('db write failed')),
           delete: jest.fn().mockResolvedValue({ affected: 0 }),
+          update: jest.fn().mockResolvedValue({ affected: 0 }),
         });
       });
       (repository.findOne as jest.Mock).mockResolvedValue(createMockSession());
@@ -6942,6 +6944,7 @@ describe('SessionService', () => {
           save: jest.fn(),
           remove: jest.fn().mockResolvedValue(undefined),
           delete: jest.fn().mockResolvedValue({ affected: 0 }),
+          update: jest.fn().mockResolvedValue({ affected: 0 }),
         });
       });
       (repository.findOne as jest.Mock).mockResolvedValue(createMockSession());
@@ -13251,6 +13254,7 @@ describe('SessionService', () => {
             save: jest.fn().mockImplementation((entity: unknown) => Promise.resolve(entity)),
             remove: jest.fn().mockResolvedValue(undefined),
             delete: jest.fn().mockResolvedValue({ affected: 0 }),
+            update: jest.fn().mockResolvedValue({ affected: 0 }),
           };
           const res = await cb(manager);
           settleOrder.push(mark);

@@ -12,6 +12,7 @@ import { ChatUpdateEvent, IWhatsAppEngine } from '../../engine/interfaces/whatsa
 import { Session, SessionStatus } from './entities/session.entity';
 import { AutomationRule } from '../automation/entities/automation-rule.entity';
 import { AutomationRulesService } from '../automation/automation-rules.service';
+import { ConversationMapping } from '../integration/entities/conversation-mapping.entity';
 import { PacingChatSpelling } from '../message/entities/pacing-chat-spelling.entity';
 import { Message } from '../message/entities/message.entity';
 import { MessageBatch } from '../message/entities/message-batch.entity';
@@ -273,6 +274,7 @@ describe('what a session whose row is gone leaves in memory', () => {
       entities: [
         Session,
         AutomationRule,
+        ConversationMapping,
         PacingChatSpelling,
         Message,
         MessageBatch,

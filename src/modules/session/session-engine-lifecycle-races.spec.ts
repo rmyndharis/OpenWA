@@ -275,7 +275,7 @@ describe('SessionEngineLifecycle races', () => {
         query[name] = jest.fn().mockReturnValue(query);
       }
       const rows = { find: read, createQueryBuilder: jest.fn(() => query), delete: jest.fn() };
-      const manager = { delete: jest.fn().mockResolvedValue({ affected: 0 }), remove: jest.fn() };
+      const manager = { delete: jest.fn().mockResolvedValue({ affected: 0 }), update: jest.fn(), remove: jest.fn() };
       transaction = jest.fn((work: (m: unknown) => Promise<void>) => work(manager));
       Object.assign(dataSource, {
         options: { type: 'better-sqlite3' },

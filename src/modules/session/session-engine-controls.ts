@@ -17,6 +17,7 @@ import { Webhook } from '../webhook/entities/webhook.entity';
 import { WebhookOutboxEvent } from '../webhook/entities/webhook-outbox-event.entity';
 import { WebhookDeliveryFailure } from '../webhook/entities/webhook-delivery-failure.entity';
 import { IntegrationDeliveryFailure } from '../integration/entities/integration-delivery-failure.entity';
+import { ConversationMapping } from '../integration/entities/conversation-mapping.entity';
 import { Template } from '../template/entities/template.entity';
 import { AutomationRule } from '../automation/entities/automation-rule.entity';
 import { BaileysStoredMessage } from '../../engine';
@@ -1416,6 +1417,8 @@ export class SessionEngineControls {
         await manager.delete(SendIdempotencyKey, { sessionId: id });
         await manager.remove(session);
       });
+        // The kept mappings are pruned by age once their session is gone, so their age starts here.
+        await manager.update(ConversationMapping, { sessionId: id }, { updatedAt: () => 'CURRENT_TIMESTAMP' });
       parentDeleted = true;
       // The row is gone, so the claim on it guards nothing: a heartbeat tick during the credential purge would read
       // the missing row as a claim a peer took, and tear down a session this delete already removed.
