@@ -3498,6 +3498,44 @@ describe('SessionService', () => {
       expect(mockEngine.forceDestroy).toHaveBeenCalledTimes(1);
     });
 
+    it.each(['an engine error', 'the last reconnect attempt spent'])(
+      'stores a message the engine handed over before evicting it after %s, and a start waits for that',
+      async cause => {
+        const i = lifecycle as unknown as I & {
+          messages: { turns: { trackCommit: (id: string, commit: Promise<unknown>) => void } };
+          reconnectStates: Map<string, unknown>;
+          scheduleReconnect: (id: string, session: Session) => void;
+        };
+        (repository.update as jest.Mock).mockResolvedValue({ affected: 1 });
+        (repository.findOne as jest.Mock).mockResolvedValue(createMockSession());
+        await i.initializeEngine('sess-uuid-1', createMockSession());
+        const callbacks = (mockEngine.initialize.mock.calls[0] as [EngineEventCallbacks])[0];
+        let stored!: () => void;
+        i.messages.turns.trackCommit('sess-uuid-1', new Promise<void>(resolve => (stored = resolve)));
+
+        if (cause === 'an engine error') {
+          callbacks.onError?.('Connection replaced by another client');
+        } else {
+          i.reconnectStates.set('sess-uuid-1', { attempts: 2, timer: null, maxAttempts: 2, baseDelay: 5000 });
+          i.scheduleReconnect('sess-uuid-1', createMockSession());
+        }
+        // What the failed engine reports from here on changes nothing: a disconnect must not reconnect it.
+        callbacks.onDisconnected?.('late');
+        const start = service.start('sess-uuid-1');
+        await flush();
+
+        expect(i.engines.get('sess-uuid-1')).toBe(mockEngine);
+        expect(mockEngine.forceDestroy).not.toHaveBeenCalled();
+        expect(i.reconnectStates.has('sess-uuid-1')).toBe(false);
+        expect(mockEngine.initialize).toHaveBeenCalledTimes(1);
+
+        stored();
+        await start;
+        expect(mockEngine.forceDestroy).toHaveBeenCalledTimes(1);
+        expect(mockEngine.initialize).toHaveBeenCalledTimes(2);
+      },
+    );
+
     it('executeReconnect evicts and force-destroys the half-initialized engine when re-init fails (no orphan on reconnect-exhaustion)', async () => {
       (repository.update as jest.Mock).mockResolvedValue({ affected: 1 });
       (repository.findOne as jest.Mock).mockResolvedValue(createMockSession());

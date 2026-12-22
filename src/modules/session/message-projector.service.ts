@@ -452,6 +452,11 @@ export class MessageProjector implements OnModuleDestroy {
     }
   }
 
+  /** Whether an accepted inbound commit of `sessionId` is still running. */
+  hasInboundCommits(sessionId: string): boolean {
+    return this.turns.hasSessionCommits(sessionId);
+  }
+
   /** Wait up to `timeoutMs` for accepted inbound commits of `sessionId` to finish before engine retirement. */
   drainInboundCommits(sessionId: string, timeoutMs: number): Promise<boolean> {
     return this.turns.drainSessionCommits(sessionId, timeoutMs);

@@ -330,6 +330,8 @@ export interface SessionEngineControlsHost {
   ownsPairing?: (row: Pick<Session, 'pairedNodeId'>) => boolean;
   /** Same contract as SessionEngineWiringHost.bindingEpoch. */
   bindingEpoch(id: string): number;
+  /** Settles once an engine of the session that failed for good is evicted; undefined when none is waiting for that. */
+  failedEviction?(id: string): Promise<void> | undefined;
   forgetBindingEpoch?(id: string): void;
   /**
    * Note an engine a stop, a force-kill or a shutdown retires, the account staying linked, before it leaves the registry
@@ -544,6 +546,8 @@ export class SessionEngineControls {
         throw new SessionStoppedException(`Session ${id} was stopped`);
       }
 
+      const evicting = this.host.failedEviction?.(id);
+      if (evicting) await evicting;
       if (this.engines.has(id)) {
         throw new BadRequestException('Session is already started');
       }
