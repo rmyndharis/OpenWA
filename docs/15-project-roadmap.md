@@ -892,7 +892,7 @@ build from source and tag the result with the published image name.
 | Feature parity with WAHA Plus | 90%+    | Not tracked as a percentage; see [29 - Engine Capability Matrix](./29-engine-capability-matrix.md) | Internal |
 | API response time (p95)       | < 200ms | Not measured (no latency benchmark artifact in repository)                                         | Internal |
 | Test coverage                 | > 80%   | ⚠️ above the per-directory ratchet floors; see docs/09 §9.5                                        | Internal |
-| Documentation coverage        | 100%    | ✅ 95%+                                                                                            | Internal |
+| Documentation coverage        | 100%    | Not measured (`npm run test:docs` checks chosen facts, not coverage)                               | Internal |
 | Production users              | 50+     | Not measured (no usage telemetry)                                                                  | External |
 | GitHub stars                  | 500+    | External metric (not tracked in repository)                                                        | External |
 | Community contributors        | 5+      | External metric (see repository contributor history)                                               | External |

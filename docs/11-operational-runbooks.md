@@ -1012,17 +1012,17 @@ OPENWA_DATA_DIR=/srv/openwa/data \
 > The script stages a full copy of the data in `${TMPDIR:-$BACKUP_DIR}` before archiving it, so when
 > `TMPDIR` is unset it stages under `BACKUP_DIR` instead of `/tmp` (where the compose tmpfs can get
 > the gateway OOM-killed and the Helm chart's `/tmp` `emptyDir` is capped at `tmpVolumeSizeLimit`,
-> `512Mi` by default). Setting `TMPDIR` explicitly still overrides the staging root; in either case
+> `512Mi` by default). It stages in `/tmp` with a warning when `BACKUP_DIR` cannot hold symbolic links
+> (a vfat or exFAT disk) or lies inside a directory it archives. Setting `TMPDIR` explicitly still
+> overrides the staging root; in either case
 > the staging filesystem needs free space for about the size of the data plus the archive. A run
 > killed outright, such as by a container restart mid-backup, leaves its `openwa-stage.*` staging
 > directory behind in `${TMPDIR:-$BACKUP_DIR}`; delete it.
 >
 > The scripts resolve every other path the way the application does (via `scripts/lib-env.sh`): an explicit environment value
-> first, then `./.env`, then `<data dir>/.env.generated`. `scripts/lib-env.sh` preserves `PLUGINS_DIR`,
-> `PLUGIN_STATE_DIR`, `BOOTSTRAP_KEY_FILE`, and `RECOVERY_JOURNAL_PATH` as-written (including surrounding
-> spaces, matching the application's path reads; `backup.sh` archives `PLUGINS_DIR`, `PLUGIN_STATE_DIR`,
-> and `BOOTSTRAP_KEY_FILE`, while `RECOVERY_JOURNAL_PATH` is handled by `restore.sh`), and trims other
-> runtime path/scalar keys identically to the app. Settings made through Dashboard >
+> first, then `./.env`, then `<data dir>/.env.generated`, with surrounding spaces trimmed where the app
+> trims them, paths included (`backup.sh` archives `PLUGINS_DIR`, `PLUGIN_STATE_DIR`, and
+> `BOOTSTRAP_KEY_FILE`, while `RECOVERY_JOURNAL_PATH` is handled by `restore.sh`). Settings made through Dashboard >
 > Infrastructure therefore apply without being restated on the command line. A restore reads that
 > third layer from the archive's `.env.generated` when the archive carries one, because that copy
 > replaces the target's and is the one the restored app reads. A path that copy names has to stay in
@@ -1369,7 +1369,7 @@ MAIN_DATABASE_TYPE=postgres npm run migrate:main-to-postgres
 
 # Container image / production build (no ts-node or npm required)
 docker compose run --rm --no-deps -e MAIN_DATABASE_TYPE=postgres openwa-api \
-  node --run migrate:main-to-postgres:prod
+  node dist/database/migrate-main-sqlite-to-postgres.js
 
 # Direct compiled invocation with explicit paths
 node dist/database/migrate-main-sqlite-to-postgres.js \
@@ -1418,7 +1418,7 @@ spec:
         claimName: data-openwa-0
 EOF
 kubectl wait --for=condition=Ready pod/openwa-migrate-main --timeout=300s
-kubectl exec openwa-migrate-main -- node --run migrate:main-to-postgres:prod
+kubectl exec openwa-migrate-main -- node dist/database/migrate-main-sqlite-to-postgres.js
 kubectl delete pod openwa-migrate-main
 helm upgrade openwa ./charts/openwa -f values-postgres-main.yaml --set replicaCount=2
 ```
@@ -1431,9 +1431,9 @@ Flags, re-runs, and exit codes:
 - `--data-dir <path>` overrides the root holding `plugins/registry.json` and `plugins/<id>/` (defaults to `PLUGIN_STATE_DIR`, then `./data`). Both current encoded `key-*.json` files and pre-v0.7.9 `<key>.json` files outside package directories are copied (encoded values take precedence); uncopied root JSON files inside a package directory are named in a warning.
 - `--replace-plugin <id>` (repeatable) replaces the listed `plugin_registry` row with the source entry when operator settings differ. With `--replace-plugin`, stop every OpenWA instance first. The helper copies everything else, then replaces the listed rows in one transaction that locks `plugin_registry` and refuses (`exit 1`, nothing replaced) while any other session of the checked database role (`--app-role` if provided, otherwise the helper's own connection role) is connected to the main database. If you run the helper under a different admin role than OpenWA's runtime role, pass `--app-role <role>` so the check catches live app sessions (otherwise the helper warns that connections under other roles are not blocked). Run it against PostgreSQL itself: set `MAIN_DATABASE_HOST` and `MAIN_DATABASE_PORT` for the helper's run to the database server, not to PgBouncer or another pooler. Through a pooler the helper sees the pooler's connections, not your instances, so it can neither confirm that every instance is stopped nor tell you which one is still running.
 - `--app-role <role>` (used with `--replace-plugin`, defaults to the helper's connection role) names the PostgreSQL role used by OpenWA instances so the active-session guard rejects replacement while any session of that role is still connected to the main database.
-- A re-run skips rows that already hold the same state (`exit 0`). It exits `2` whenever drift or malformed expiry data is detected so cutover does not proceed silently:
+- A re-run skips rows that already hold the same state (`exit 0`). It exits `2` whenever drift or malformed expiry data is detected so cutover does not proceed silently (run the compiled file as shown, or `npm run`: `node --run` turns every non-zero exit into `1`):
   - **`plugin_registry` differences** (including config keys removed from source, detected in `operatorStateDiff`): differing rows are kept and logged. If the PostgreSQL row holds defaults written by a node that booted early, stop all instances (on Helm, scale to `replicaCount=0`) and re-run with `--replace-plugin <id>` directly against PostgreSQL. If the PostgreSQL copy was intentionally modified after cutover, keep it.
-  - **Unexpected target-only `api_keys`** (any active target-only `admin` key, including a `Default Admin Key` seeded by an early boot, or non-admin target-only keys): confirm you still hold a working source `ADMIN` key (`POST /api/auth/validate`), then revoke or delete unexpected target-only keys via the API or SQL before re-running.
+  - **Unexpected target-only `api_keys`** (any active, unexpired target-only key, including a `Default Admin Key` seeded by an early boot): confirm you still hold a working source `ADMIN` key (`POST /api/auth/validate`), then revoke or delete unexpected target-only keys via the API or SQL before re-running.
   - **`api_keys` `id`/`keyHash` conflicts or malformed `expiresAt`**: if an existing target row collides on `id` or `keyHash` with different auth fields (`name`, `keyPrefix`, `role`, `allowedIps`, `allowedSessions`, `allowedChats`, `deniedPermissions`, `isActive`, `expiresAt`), or if a SQLite `expiresAt` string is unparseable (skipped rather than inserting `NULL` and turning an expiring key into a permanent one), inspect both databases, fix or revoke the offending key in SQLite or target PostgreSQL, and re-run until `exit 0`.
   - **`plugin_kv` mismatches or target-only rows**: differing `valueJson` payloads or target-only `(pluginId, storageKey)` rows are kept and logged; inspect whether SQLite or PostgreSQL holds the desired plugin state and delete/update the stale target rows (with instances stopped) before re-running.
 - Keep the exact same `API_KEY_PEPPER` value when switching to PostgreSQL so migrated key hashes continue authenticating.
@@ -1559,7 +1559,8 @@ df -h
 
 ```
 Per Session Requirements (ENGINE_TYPE=whatsapp-web.js):
-- Memory: 300-500MB (average 400MB)
+- Memory: 300-500MB for an idle or light session; a busy linked account can exceed 3 GiB
+  (docs/13 section 13.6), so size by your own readings
 - CPU: 0.1-0.2 cores idle, 0.5 cores peak
 - Disk: 100MB base + ~1 KB per text-only message; with MESSAGE_INLINE_MEDIA=inline (default),
   add ~4/3 x attachment size per media message (up to ~67 MiB per 50 MiB file at default
@@ -1567,7 +1568,7 @@ Per Session Requirements (ENGINE_TYPE=whatsapp-web.js):
   for media volume or enable MESSAGE_RETENTION_DAYS / MESSAGE_INLINE_MEDIA=archive /
   MEDIA_DOWNLOAD_ENABLED=false (the Helm chart's default 10Gi PVC is sized for auth and light traffic).
 
-Server Sizing:
+Server Sizing (light sessions):
 ┌──────────────┬─────────┬──────┬───────────┐
 │ Sessions     │ RAM     │ CPU  │ Disk      │
 ├──────────────┼─────────┼──────┼───────────┤
