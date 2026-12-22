@@ -1,7 +1,7 @@
 import { ConfigService } from '@nestjs/config';
 import { type FindManyOptions, Repository, In, IsNull, Not, Raw } from 'typeorm';
 import { warmFind } from '../../database/off-thread-reads';
-import { writeBesideRestore } from '../../database/postgres-restore-lock';
+import { writeUnlessRestoring } from '../../database/postgres-restore-lock';
 import { QueryDeepPartialEntity } from 'typeorm';
 import { Message, MessageDirection, MessageStatus } from '../message/entities/message.entity';
 import { buildMessageMetadata, REVOKED_ROW_PATCH } from './message-row.mapper';
@@ -10,6 +10,7 @@ import { resolveFeatureFlags } from '../../config/feature-flags';
 import { IncomingMessage } from '../../engine/interfaces/whatsapp-engine.interface';
 import { LoggerService } from '../../common/services/logger.service';
 import { resolveMessageRetentionCutoff } from '../message/message-retention.service';
+import { HeldWriteError } from '../../common/utils/recovery-queue';
 import { captureSessionWrites } from '../../common/utils/session-write-scope';
 
 /**
@@ -120,9 +121,9 @@ export async function persistHistoryMessages(
       // throwing and aborting the whole batch (history is best-effort, persist-never-dispatch).
       // In the session's write scope, so a delete drains this insert instead of racing the row it adds.
       const writes = captureSessionWrites(messageRepository.manager?.connection ?? messageRepository, id);
-      await writes
+      const written = await writes
         .write(() =>
-          writeBesideRestore(messageRepository, target =>
+          writeUnlessRestoring(messageRepository, target =>
             target
               .createQueryBuilder()
               .insert()
@@ -132,6 +133,8 @@ export async function persistHistoryMessages(
           ),
         )
         .finally(() => writes.close());
+      // A row the archive holds too would fail the restore, stored between its clear of the table and its own insert.
+      if (!written) throw new HeldWriteError('A restore of the database is running');
       inserted += rows.length;
     }
     // Insert the tombstone before clearing an existing row: concurrent content inserts then either

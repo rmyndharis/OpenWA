@@ -1731,6 +1731,13 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
               this.logger.debug('Skipped clearing a table that does not exist during import', { table });
             }
           };
+          // Taken on PostgreSQL before a row of the table is cleared, and held to the commit, so a write of it waits here
+          // holding nothing. Any later, it would wait for a row or a session this restore deletes while the restore came
+          // to wait for it; and one of a row the archive holds, committed meanwhile, would fail the restore's own insert.
+          const lockTable = async (table: string, mode = 'SHARE ROW EXCLUSIVE'): Promise<void> => {
+            if (!isPostgres || !(await queryRunner.hasTable(table))) return;
+            await queryRunner.query(`LOCK TABLE ${tableRef(table)} IN ${mode} MODE`);
+          };
           // The INSERTs below are written once, in Postgres' `$N` placeholder form. better-sqlite3 differs
           // from the legacy sqlite3 driver on raw queries in two ways: SQLite parses `$N` as a NAMED
           // parameter, which cannot be bound from the positional array TypeORM passes through (RangeError),
@@ -1753,16 +1760,20 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
           await clearTable('messages');
           await clearTable('message_batch_results');
           await clearTable('message_batches');
+          await lockTable('templates');
           await clearTable('templates');
+          await lockTable('baileys_stored_messages');
           await clearTable('baileys_stored_messages');
           await clearTable('automation_rules');
           await clearTable('pacing_chat_spellings');
           // lid_mappings is not a FK to sessions, so the sessions DELETE below won't clear it; clear it
           // explicitly so a restore replaces the cache rather than colliding on existing lid PKs.
+          await lockTable('lid_mappings');
           await clearTable('lid_mappings');
           // chat_states is the same case: PK (sessionId, chatId), no FK to sessions, so the sessions DELETE
           // does not reach it. Without this, a restore onto an instance that already holds chat_states rows
           // collides on those PKs and the all-or-nothing gate rolls the whole import back.
+          await lockTable('chat_states');
           await clearTable('chat_states');
           // The runtime plugin bindings (activeSessions, per-session config) were projected from the rows
           // about to be deleted. Remember which scopes they bound so the post-commit resync can retire
@@ -1795,10 +1806,8 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
           // Integration Fabric + both DLQs: none carry an FK constraint to sessions (sessionId is provenance),
           // so clearing them here before the sessions DELETE keeps the replace-semantics complete.
           await clearTable('plugin_instances');
-          // As pacing_chat_spellings above: a write of several mappings waits here holding none of them.
-          if (isPostgres && (await queryRunner.hasTable('conversation_mappings'))) {
-            await queryRunner.query(`LOCK TABLE ${tableRef('conversation_mappings')} IN EXCLUSIVE MODE`);
-          }
+          // Exclusive: a write of several mappings locks their rows before it changes one (see update-mappings).
+          await lockTable('conversation_mappings', 'EXCLUSIVE');
           await clearTable('conversation_mappings');
           await clearTable('ingress_events');
           await clearTable('webhook_delivery_failures');
@@ -1825,6 +1834,7 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
           // Read through the SAME queryRunner (a repository would take a second connection and self-
           // deadlock on Postgres) and tolerate the columns being absent, so a database whose ownership
           // migration has been rolled back still imports.
+          await lockTable('sessions');
           const preservedOwnership = await readSessionOwnership(queryRunner);
           // Stamped AFTER the read, so the remaining lease time carried forward later is measured from
           // the latest moment these values are known to have been true — never longer than they were.

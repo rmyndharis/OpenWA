@@ -14,7 +14,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { PRUNE_PAUSE_MS_SQLITE, payloadRuns } from '../../common/utils/batched-prune';
 import { warmFind } from '../../database/off-thread-reads';
-import { writeBesideRestore } from '../../database/postgres-restore-lock';
+import { writeAfterRestore } from '../../database/postgres-restore-lock';
 import { RecoveryQueue, isDatabaseUnavailable } from '../../common/utils/recovery-queue';
 import { RecoveryJournal } from '../../common/utils/recovery-journal';
 import { PluginLoaderService } from '../../core/plugins/plugin-loader.service';
@@ -2391,7 +2391,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
       let from = 0;
       for (const run of await payloadRuns(this.messageRepository, 'metadata', ids)) {
         await warmFind(this.messageRepository, { where: { id: In(run) } });
-        await writeBesideRestore(this.messageRepository, target => target.delete({ id: In(run) }));
+        await writeAfterRestore(this.messageRepository, target => target.delete({ id: In(run) }));
         const removed = rows.slice(from, (from += run.length)).map(row => ({
           id: row.id,
           waMessageId: row.waMessageId,

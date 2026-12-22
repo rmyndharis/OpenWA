@@ -4,7 +4,7 @@ import 'reflect-metadata';
 import { AsyncResource } from 'async_hooks';
 import { randomBytes, randomUUID } from 'crypto';
 import { NotFoundException } from '@nestjs/common';
-import { DataSource, LessThan } from 'typeorm';
+import { DataSource, LessThan, type EntityTarget, type ObjectLiteral } from 'typeorm';
 import { InfraDataController } from './infra-data.controller';
 import { InfraDataService, type InfraExportDataResult } from './infra-data.service';
 import { readExport } from '../../../test/helpers/read-export';
@@ -13,6 +13,7 @@ import { Webhook } from '../webhook/entities/webhook.entity';
 import { Message, MessageDirection, MessageStatus } from '../message/entities/message.entity';
 import { persistHistoryMessages } from '../session/message-history-projector';
 import { pruneInBatches } from '../../common/utils/batched-prune';
+import { HeldWriteError } from '../../common/utils/recovery-queue';
 import { MessageBatch } from '../message/entities/message-batch.entity';
 import { MessageBatchResult } from '../message/entities/message-batch-result.entity';
 import { Template } from '../template/entities/template.entity';
@@ -52,6 +53,18 @@ jest.setTimeout(30_000);
 describePostgres('InfraDataController.importData (postgres)', () => {
   const schema = `infra_import_${process.pid}_${randomBytes(4).toString('hex')}`;
   let admin: DataSource;
+  /** How many statements wait for a lock now. */
+  const lockWaits = async (): Promise<number> =>
+    (await admin.query<unknown[]>(`SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock'`)).length;
+  const messageRow = (waMessageId: string) => ({
+    sessionId: 's',
+    waMessageId,
+    chatId: 'c',
+    from: 'c',
+    to: 'me',
+    body: '',
+    direction: MessageDirection.INCOMING,
+  });
   let ds: DataSource;
   let controller: InfraDataController;
 
@@ -629,105 +642,193 @@ describePostgres('InfraDataController.importData (postgres)', () => {
     expect(await mappings.countBy({ sessionId: 's' })).toBe(2);
   }, 30000);
 
-  // PostgreSQL can read a few rows named by id in the order of their ids; a restore reads the table from its first page.
-  it('restores while a prune deletes two messages far apart', async () => {
-    const cfg = { get: (key: string, def?: unknown) => (key === 'dataDatabase.type' ? 'postgres' : def) };
-    const service = new InfraDataService(cfg as never, ds, undefined, undefined, undefined);
-    const [low, middle, high] = ['0', '7', 'f'].map(digit => `${digit.repeat(8)}-0000-4000-8000-000000000000`);
-    const add = (id: string, createdAt: string) =>
-      ds.getRepository(Message).insert({
-        id,
-        sessionId: 's',
-        chatId: 'c',
-        from: 'c',
-        to: 'c',
-        body: '',
-        direction: MessageDirection.INCOMING,
-        createdAt: new Date(createdAt),
-      });
-    await add(high, '2020-01-01');
-    await add(middle, '2030-01-01');
-    await add(low, '2020-01-01');
-    const dump = await new InfraDataController(service).exportData().then(readExport);
+  // A write of a row the archive holds and the live table does not: committed once the table is cleared, the restore's
+  // own insert of it would fail, and waiting at the session the restore deleted, it would hold the key the restore needs.
+  describe.each([
+    [
+      'a stored message',
+      BaileysStoredMessage,
+      ['sessionId', 'waMessageId'],
+      (sessionId: string) => ({ sessionId, waMessageId: 'M', serializedMessage: '{}' }),
+    ],
+    [
+      'a template',
+      Template,
+      ['sessionId', 'name'],
+      (sessionId: string) => ({ sessionId, name: 'greeting', body: 'hello' }),
+    ],
+    [
+      'a lid mapping',
+      LidMapping,
+      ['lid'],
+      (sessionId: string) => ({ lid: '111', phone: '628111', sessionId, isReported: true }),
+    ],
+    ['a chat state', ChatState, ['sessionId', 'chatId'], (sessionId: string) => ({ sessionId, chatId: 'c@c.us' })],
+  ] as Array<[string, EntityTarget<ObjectLiteral>, string[], (id: string) => ObjectLiteral]>)(
+    'while a session writes %s',
+    (_name, entity, keys, rowOf) => {
+      it.each(['its table', 'sessions'])('restores once %s is cleared', async cleared => {
+        const cfg = { get: (key: string, def?: unknown) => (key === 'dataDatabase.type' ? 'postgres' : def) };
+        const service = new InfraDataService(cfg as never, ds, undefined, undefined, undefined);
+        const id = randomUUID();
+        await ds
+          .getRepository(Session)
+          .save({ id, name: `write-${id.slice(0, 8)}`, status: SessionStatus.DISCONNECTED, config: {} });
+        const rows = ds.getRepository(entity);
+        await rows.deleteAll();
+        await rows.insert(rowOf(id));
+        const dump = await new InfraDataController(service).exportData().then(readExport);
+        await rows.deleteAll();
 
-    // The plan a large table gets, or a server with a low random_page_cost.
-    const options = '-c enable_seqscan=off -c enable_bitmapscan=off';
-    const pruner = await new DataSource({
-      ...ds.options,
-      synchronize: false,
-      extra: { options },
-    }).initialize();
-    const waiting = async (count: number) => {
-      const sql = `SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock'`;
-      while ((await admin.query<unknown[]>(sql)).length < count) await new Promise(resolve => setTimeout(resolve, 10));
-    };
-    let restore: Promise<{ imported: boolean }> | undefined;
-    let prune: Promise<number> | undefined;
-    try {
+        const table = rows.metadata.tableName;
+        const after = new RegExp(`^DELETE FROM (?:"[^"]+"\\.)?"?${cleared === 'sessions' ? cleared : table}"?$`);
+        const sender = await new DataSource({ ...ds.options, synchronize: false }).initialize();
+        const createQueryRunner = ds.createQueryRunner.bind(ds);
+        let write: Promise<unknown> | undefined;
+        const spy = jest.spyOn(ds, 'createQueryRunner').mockImplementation(mode => {
+          const runner = createQueryRunner(mode);
+          const query = runner.query.bind(runner) as (sql: string, ...rest: unknown[]) => Promise<unknown>;
+          runner.query = (async (sql: string, ...rest: unknown[]) => {
+            const result = await query(sql, ...rest);
+            if (!write && after.test(sql)) {
+              let ended = false;
+              const end = (): void => void (ended = true);
+              write = sender.getRepository(entity).upsert(rowOf(id), keys);
+              write.then(end, end);
+              while (!ended && (await lockWaits()) === 0) await new Promise(resolve => setTimeout(resolve, 10));
+            }
+            return result;
+          }) as typeof runner.query;
+          return runner;
+        });
+        try {
+          await expect(new InfraDataController(service).importData(dump)).resolves.toMatchObject({ imported: true });
+          await write;
+          expect(await rows.count()).toBe(1);
+        } finally {
+          spy.mockRestore();
+          await write?.catch(() => undefined);
+          await sender.destroy();
+        }
+      });
+    },
+  );
+
+  // PostgreSQL can read a few rows named by id in the order of their ids, as in a large table or on a server with a low
+  // random_page_cost; a restore reads the table from its first page, and is held here between the two rows.
+  describe('beside a write of two rows far apart', () => {
+    const [low, middle, high] = ['0', '7', 'f'].map(digit => `${digit.repeat(8)}-0000-4000-8000-000000000000`);
+    const cfg = { get: (key: string, def?: unknown) => (key === 'dataDatabase.type' ? 'postgres' : def) };
+    let service: InfraDataService;
+    let byId: DataSource;
+
+    beforeEach(async () => {
+      service = new InfraDataService(cfg as never, ds, undefined, undefined, undefined);
+      const extra = { options: '-c enable_seqscan=off -c enable_bitmapscan=off' };
+      byId = await new DataSource({ ...ds.options, synchronize: false, extra }).initialize();
+    });
+
+    afterEach(() => byId.destroy());
+
+    /** Restore `dump`, held at the middle row until `write` ended or waits. */
+    const restoreHeld = async <R>(
+      entity: EntityTarget<ObjectLiteral>,
+      dump: InfraExportDataResult,
+      write: () => Promise<R>,
+    ): Promise<R> => {
+      let restore: Promise<unknown> | undefined;
+      let written: Promise<R> | undefined;
       await ds.transaction(async manager => {
-        // Holds the restore half-way through the table, past the last id and short of the first.
-        await manager.findOneOrFail(Message, { where: { id: middle }, lock: { mode: 'pessimistic_write' } });
+        await manager.findOneOrFail(entity, { where: { id: middle }, lock: { mode: 'pessimistic_write' } });
         restore = new InfraDataController(service).importData(dump);
         restore.catch(() => undefined);
-        await waiting(1);
-        const where = { createdAt: LessThan(new Date('2021-01-01')) };
-        prune = pruneInBatches({ repository: pruner.getRepository(Message), where });
-        prune.catch(() => undefined);
-        await waiting(2);
+        while ((await lockWaits()) < 1) await new Promise(resolve => setTimeout(resolve, 10));
+        let ended = false;
+        const end = (): void => void (ended = true);
+        written = write();
+        written.then(end, end);
+        while (!ended && (await lockWaits()) < 2) await new Promise(resolve => setTimeout(resolve, 10));
       });
       await expect(restore).resolves.toMatchObject({ imported: true });
-      await expect(prune).resolves.toBe(2);
-    } finally {
-      await pruner.destroy();
-    }
-  }, 30000);
+      return written!;
+    };
 
-  // Both insert many rows, each in an order of its own, and wait at a row the other wrote first.
-  it('restores while a history sync stores messages the backup holds', async () => {
+    it('restores while a prune deletes two messages, which it leaves to its next run', async () => {
+      await ds.getRepository(Message).deleteAll();
+      for (const [id, createdAt] of [
+        [high, '2020-01-01'],
+        [middle, '2030-01-01'],
+        [low, '2020-01-01'],
+      ]) {
+        await ds.getRepository(Message).insert({ ...messageRow(id), id, createdAt: new Date(createdAt) });
+      }
+      const dump = await new InfraDataController(service).exportData().then(readExport);
+      const prune = () =>
+        pruneInBatches({
+          repository: byId.getRepository(Message),
+          where: { createdAt: LessThan(new Date('2021-01-01')) },
+        });
+
+      expect(await restoreHeld(Message, dump, prune)).toBe(0);
+      expect(await prune()).toBe(2);
+    });
+
+    it('restores while the claims of two sessions are renewed', async () => {
+      const sessions = ds.getRepository(Session);
+      for (const id of [high, middle, low]) {
+        await sessions.insert({ id, name: `claim-${id.slice(0, 8)}`, status: SessionStatus.DISCONNECTED, config: {} });
+      }
+      const dump = await new InfraDataController(service).exportData().then(readExport);
+      const renew = () =>
+        byId
+          .createQueryBuilder()
+          .update(Session)
+          .set({ leaseExpiresAt: new Date() })
+          .where('id IN (:...ids)', { ids: [low, high] })
+          .execute();
+
+      expect(await restoreHeld(Session, dump, renew)).toMatchObject({ affected: 2 });
+    });
+  });
+
+  // The sync inserts many rows in an order of its own: beside the restore, each could wait at a row the other wrote.
+  it('restores while a history sync brings messages the archive holds, which it keeps for later', async () => {
     const cfg = { get: (key: string, def?: unknown) => (key === 'dataDatabase.type' ? 'postgres' : def) };
     const service = new InfraDataService(cfg as never, ds, undefined, undefined, undefined);
     const messages = ds.getRepository(Message);
-    const row = (waMessageId: string) => ({
-      sessionId: 's',
-      waMessageId,
-      chatId: 'c',
-      from: 'c',
-      to: 'me',
-      body: '',
-      direction: MessageDirection.INCOMING,
-    });
     await messages.deleteAll();
-    for (const id of ['A', 'B', 'C']) await messages.insert(row(id));
+    for (const id of ['A', 'B', 'C']) await messages.insert(messageRow(id));
     const dump = await new InfraDataController(service).exportData().then(readExport);
     await messages.deleteAll();
+    const history = ['C', 'A'].map(id => ({ id, chatId: 'c', from: 'c', to: 'me', body: '', type: 'text' }));
+    const logger = { log: () => undefined, warn: () => undefined, debug: () => undefined };
+    const sync = () =>
+      persistHistoryMessages(messages, undefined, 's', history as never, logger as never, () => true).catch(
+        (error: unknown) => error,
+      );
 
-    const waiting = async (count: number) => {
-      const sql = `SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock'`;
-      while ((await admin.query<unknown[]>(sql)).length < count) await new Promise(resolve => setTimeout(resolve, 10));
-    };
-    let restore: Promise<{ imported: boolean }> | undefined;
-    let sync: Promise<unknown> | undefined;
+    let restore: Promise<unknown> | undefined;
+    let synced: Promise<unknown> | undefined;
     const runner = ds.createQueryRunner();
     await runner.startTransaction();
     try {
       // Holds the restore after the first of its messages.
-      await runner.manager.insert(Message, row('B'));
+      await runner.manager.insert(Message, messageRow('B'));
       restore = new InfraDataController(service).importData(dump);
       restore.catch(() => undefined);
-      await waiting(1);
-      const history = ['C', 'A'].map(id => ({ id, chatId: 'c', from: 'c', to: 'me', body: '', type: 'text' }));
-      const logger = { log: () => undefined, warn: () => undefined, debug: () => undefined };
-      sync = persistHistoryMessages(messages, undefined, 's', history as never, logger as never, () => true);
-      sync.catch(() => undefined);
-      await waiting(2);
+      while ((await lockWaits()) < 1) await new Promise(resolve => setTimeout(resolve, 10));
+      let ended = false;
+      synced = sync().then(result => ((ended = true), result));
+      while (!ended && (await lockWaits()) < 2) await new Promise(resolve => setTimeout(resolve, 10));
     } finally {
       await runner.rollbackTransaction();
       await runner.release();
     }
     await expect(restore).resolves.toMatchObject({ imported: true });
-    await sync;
+    expect(await synced).toBeInstanceOf(HeldWriteError);
+    await sync();
     expect((await messages.find()).map(message => message.waMessageId).sort()).toEqual(['A', 'B', 'C']);
-  }, 30000);
+  });
 
   // The import holds the instance changes this gateway serves until it has ended. Another gateway on the same database
   // has holds of its own, so each change it serves has to wait for the restore at the instance table, and read the rows

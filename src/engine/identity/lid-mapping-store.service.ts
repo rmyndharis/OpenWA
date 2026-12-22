@@ -3,7 +3,6 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { In, IsNull, Not, Raw, Repository } from 'typeorm';
 import { LidMapping } from './lid-mapping.entity';
 import { qualifyPgTable } from '../../database/pg-schema-ddl';
-import { writeBesideRestore } from '../../database/postgres-restore-lock';
 import { userPart } from './wa-id';
 import { createLogger } from '../../common/services/logger.service';
 import { outsideRequest } from '../../common/services/request-context';
@@ -1083,9 +1082,7 @@ export class LidMappingStoreService implements LidMappingStore, OnModuleInit, On
     this.seenBy.clear();
     try {
       // updatedAt is kept: no mapping changed, and the preload ranks rows by it.
-      await writeBesideRestore(this.repo, target =>
-        target.update({ sessionId }, { sessionId: null, updatedAt: () => '"updatedAt"' }),
-      );
+      await this.repo.update({ sessionId }, { sessionId: null, updatedAt: () => '"updatedAt"' });
     } catch (err) {
       this.logger.warn(`Could not release lid mappings: ${err instanceof Error ? err.message : String(err)}`);
     }

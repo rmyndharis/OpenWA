@@ -316,9 +316,9 @@ describe('pruneInBatches on PostgreSQL', () => {
     const repository: Record<string, unknown> & Record<'delete' | 'update', jest.Mock> = {
       manager: {
         connection: { options: { type: 'postgres' } },
-        // Each statement waits for a share of the restore lock, in a transaction of its own (writeBesideRestore).
+        // Each statement takes a share of the restore lock, in a transaction of its own (writeUnlessRestoring).
         transaction: (write: (manager: unknown) => Promise<unknown>) =>
-          write({ query: () => Promise.resolve([]), getRepository: () => repository }),
+          write({ query: () => Promise.resolve([{ shared: true }]), getRepository: () => repository }),
       },
       find: jest.fn(({ take }: { take: number }) => {
         reads.push(take);

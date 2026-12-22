@@ -1,4 +1,3 @@
-import { writeBesideRestore } from '../../database/postgres-restore-lock';
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, LessThanOrEqual, Repository } from 'typeorm';
@@ -237,9 +236,7 @@ export class BaileysMessageStoreService implements BaileysMessageStore {
         .map(([, write]) => write.catch(() => undefined)),
     );
     this.writesSinceTrim.delete(sessionId);
-    await writeBesideRestore(this.repo, target =>
-      target.delete(before ? { sessionId, createdAt: LessThanOrEqual(before) } : { sessionId }),
-    );
+    await this.repo.delete(before ? { sessionId, createdAt: LessThanOrEqual(before) } : { sessionId });
     // Compared by time: the clear kept for later hands over a Date of its own.
     if (!before || this.clearedUpTo.get(sessionId)?.getTime() === before.getTime()) this.clearedUpTo.delete(sessionId);
   }
@@ -312,15 +309,13 @@ export class BaileysMessageStoreService implements BaileysMessageStore {
       return; // under the cap — nothing to evict
     }
     const { id, createdAt } = cutoff[0];
-    await writeBesideRestore(this.repo, target =>
-      target
-        .createQueryBuilder()
-        .delete()
-        .where('"sessionId" = :sessionId', { sessionId })
-        // Row-value form, not `createdAt < c OR (createdAt = c AND id <= i)`: same rows, but the OR keeps
-        // the planner from bounding the range, so it walked every row of the session on each write.
-        .andWhere('("createdAt", "id") <= (:createdAt, :id)', { createdAt, id })
-        .execute(),
-    );
+    await this.repo
+      .createQueryBuilder()
+      .delete()
+      .where('"sessionId" = :sessionId', { sessionId })
+      // Row-value form, not `createdAt < c OR (createdAt = c AND id <= i)`: same rows, but the OR keeps
+      // the planner from bounding the range, so it walked every row of the session on each write.
+      .andWhere('("createdAt", "id") <= (:createdAt, :id)', { createdAt, id })
+      .execute();
   }
 }
