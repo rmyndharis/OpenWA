@@ -12,6 +12,7 @@ const {
   isApplied,
   SITES,
   CHAT_SITES,
+  ANSWER_SITES,
   GROUPS_FIND,
   HISTORY_FIND,
   HISTORY_EMIT_FIND,
@@ -19,6 +20,7 @@ const {
   CHAT_UPDATE_FIND,
   MARKER,
   CHAT_MARKER,
+  ANSWER_MARKER,
 } = require('./patch-baileys-event-buffer');
 
 /**
@@ -31,7 +33,7 @@ const {
 const BUFFER = path.join('lib', 'Utils', 'event-buffer.js');
 const INSTALLED = path.join(__dirname, '..', 'node_modules', '@whiskeysockets', 'baileys', BUFFER);
 
-const ALL_SITES = [...SITES, ...CHAT_SITES];
+const ALL_SITES = [...SITES, ...CHAT_SITES, ...ANSWER_SITES];
 // The real chats.update case reads each update's condition, as the fake does in one line.
 const CONDITION_READ =
   '                const conditionMatches = update.conditional ? update.conditional(data) : true;\n';
@@ -54,6 +56,7 @@ test('patched: every site rewritten once and marked once', t => {
   const patched = fs.readFileSync(file, 'utf8');
   assert.equal(count(patched, MARKER), 1);
   assert.equal(count(patched, CHAT_MARKER), 1);
+  assert.equal(count(patched, ANSWER_MARKER), 1);
   for (const [label, , replace] of ALL_SITES) {
     assert.equal(count(patched, replace), 1, label);
   }
@@ -86,7 +89,7 @@ test('refuses a site that appears twice, writing nothing', t => {
   assert.equal(fs.readFileSync(file, 'utf8'), source);
 });
 
-/** A buffer that keeps all three itself, written differently from this patch. */
+/** A buffer that keeps every one of them itself, written differently from this patch. */
 const UPSTREAM = `        case 'groups.update':
             for (const update of eventData) {
                 data.groupUpdates.push(update);
@@ -94,6 +97,7 @@ const UPSTREAM = `        case 'groups.update':
             break;
     map['messaging-history.set'] = { lidPnMappings: data.historySets.lidPnMappings };
     msgUpdate.update.eventResponses = mergeEventResponses(msgUpdate.update, update);
+    if (existing && !('eventResponses' in update)) Object.assign(existing, update);
 `;
 
 test('stands down on a library that keeps every event itself, writing nothing and saying so', t => {
@@ -102,7 +106,8 @@ test('stands down on a library that keeps every event itself, writing nothing an
     skipped: true,
     reason:
       'the library already keeps every buffered group update, history pair and RSVP; ' +
-      'the library has no first-sync chat updates waiting on their chats',
+      'the library has no first-sync chat updates waiting on their chats; ' +
+      'the library already keeps an RSVP apart from its event',
   });
   assert.equal(fs.readFileSync(file, 'utf8'), UPSTREAM);
   assert.equal(isApplied(dir), true);
@@ -137,13 +142,15 @@ test('a missing file is an error, and an unreadable tree reads as applied', t =>
   assert.equal(isApplied(dir), true);
 });
 
-test('a buffer patched before the chat part existed gets that part alone', t => {
+test('a buffer patched before the later parts existed gets those alone', t => {
   let source = shape();
   for (const [, find, replace] of SITES) source = source.replace(find, () => replace);
   const { dir, file } = fakeBaileys(t, source);
   assert.equal(isApplied(dir), false);
   assert.deepEqual(applyEventBufferPatch(dir), {
-    note: 'the event buffer releases the first-sync chat updates no chunk settles',
+    note:
+      'the event buffer releases the first-sync chat updates no chunk settles; ' +
+      'the event buffer keeps an RSVP apart from its event',
   });
   const patched = fs.readFileSync(file, 'utf8');
   assert.equal(count(patched, MARKER), 1);
@@ -152,11 +159,13 @@ test('a buffer patched before the chat part existed gets that part alone', t => 
   assert.equal(isApplied(dir), true);
 });
 
-test('a library with no conditional chat updates gets the first part alone', t => {
-  const source = `'use strict';\n${SITES.map(([, find]) => find).join('\n')}\n`;
+test('a library with no conditional chat updates gets the other parts alone', t => {
+  const source = `'use strict';\n${[...SITES, ...ANSWER_SITES].map(([, find]) => find).join('\n')}\n`;
   const { dir, file } = fakeBaileys(t, source);
   assert.deepEqual(applyEventBufferPatch(dir), {
-    note: 'the event buffer keeps every group update, the history sync lid to phone pairs and every RSVP',
+    note:
+      'the event buffer keeps every group update, the history sync lid to phone pairs and every RSVP; ' +
+      'the event buffer keeps an RSVP apart from its event',
   });
   assert.equal(count(fs.readFileSync(file, 'utf8'), CHAT_MARKER), 0);
   assert.equal(isApplied(dir), true);
@@ -175,6 +184,7 @@ function pristineInstalled() {
   for (const [marker, sites] of [
     [MARKER, SITES],
     [CHAT_MARKER, CHAT_SITES],
+    [ANSWER_MARKER, ANSWER_SITES],
   ]) {
     if (source.includes(marker)) {
       for (const [, find, replace] of sites) source = source.replace(replace, () => find);
@@ -277,6 +287,20 @@ const SCENARIOS = [
         .map(({ update }) => [update.status, update.eventResponses.map(r => r.eventResponseMessageKey.id)]),
     pristine: [[3, ['RSVP3']]],
     patched: [[3, ['RSVP1', 'RSVP2', 'RSVP3']]],
+  },
+  {
+    label: 'the answers around their event',
+    emits: [
+      ['messages.update', rsvp('RSVP1')],
+      ['messages.upsert', { messages: [{ key: eventKey, message: { eventMessage: { name: 'Party' } } }], type: 'append' }],
+      ['messages.update', rsvp('RSVP2')],
+    ],
+    read: seen =>
+      (seen['messages.update'] ?? [])
+        .flat()
+        .flatMap(({ update }) => update.eventResponses.map(r => r.eventResponseMessageKey.id)),
+    pristine: [],
+    patched: ['RSVP1', 'RSVP2'],
   },
 ];
 

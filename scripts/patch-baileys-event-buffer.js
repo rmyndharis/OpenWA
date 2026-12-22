@@ -4,7 +4,7 @@
  *
  * While the buffer is on (from a linked account's connect until the offline marker or 30 seconds,
  * and around every node the socket processes), append() folds what is emitted into one batch per
- * flush. Three of its merges lose data the adapter reports:
+ * flush. Some of its merges lose data the adapter reports:
  *
  *  1. `groups.update` is stored only when the group has no update yet in the window. WhatsApp sends
  *     one notification per changed setting, so a rename and a new description saved together, or
@@ -21,11 +21,15 @@
  *     conditional `chats.update`: it waits until a history chunk or an upsert carries the chat. A sync
  *     without the full history never sends a chunk for an older chat, so that state never lands, and a
  *     reconnect does not repeat the sync: after a restart it is gone.
+ *  5. A `messages.update` of a message that is in the same window is folded into it, or into its upsert
+ *     when that comes second. An RSVP is one, so an event and its answers arriving together, as after a
+ *     disconnect, reach the listener as the event alone.
  *
  * The patch keeps the updates of a group as an ordered list (flattened when the batch is emitted, so
  * the order within a group holds while groups keep the order they first appeared in), concatenates the
  * pairs into the consolidated history set, and concatenates the RSVPs of a message. Every other field
- * keeps the library's merge. The adapter already takes one change, one pair and one RSVP per entry.
+ * keeps the library's merge. The adapter already takes one change, one pair and one RSVP per entry. An
+ * update that carries RSVPs stays an update, which leaves after the messages of its window.
  *
  * A waiting first-sync update (the library's `pendingChatUpdates`, a list per chat) is still settled by a
  * chunk or upsert of its chat. It is released once no chunk is due: when the recent history sync
@@ -36,15 +40,16 @@
  * default). One whose condition is bound to a message range cannot be checked without its chat, so it
  * goes on waiting for it, as the library has it.
  *
- * Exact and self-disabling, like the other patchers, in two parts with a marker each: the five sites of
- * the first three fixes and the six of the fourth. A part's sites are all or nothing, an unknown shape
- * fails rather than shipping unpatched, and a part the library carries itself is left alone (the first
- * three: a groups.update case without the first-wins guard, and a buffer that handles lidPnMappings and
- * eventResponses; the fourth: a buffer with no conditional chat updates at all). A library that carries
+ * Exact and self-disabling, like the other patchers, in three parts with a marker each: the five sites of
+ * the first three fixes, the six of the fourth and the two of the fifth. A part's sites are all or
+ * nothing, an unknown shape fails rather than shipping unpatched, and a part the library carries itself
+ * is left alone (the first three: a groups.update case without the first-wins guard, and a buffer that
+ * handles lidPnMappings and eventResponses; the fourth: a buffer with no conditional chat updates at all;
+ * the fifth: a buffer that folds in no update without looking for eventResponses). A library that carries
  * only some of the first three fails, as an unknown shape.
  *
  * **RETIRE THIS** once @whiskeysockets/baileys keeps these events itself. 7.2.4 keeps every waiting
- * update of a chat and lets it win over the chunk, but still loses all four.
+ * update of a chat and lets it win over the chunk, but still loses all five.
  */
 'use strict';
 
@@ -218,6 +223,24 @@ const CHAT_SITES = [
   ['handover release', HANDOVER_FIND, HANDOVER_REPLACE],
 ];
 
+const ANSWER_MARKER = 'OpenWA: an RSVP is not folded into its event';
+
+const ANSWER_UPSERT_FIND = '                if (data.messageUpdates[key]) {\n';
+const ANSWER_UPSERT_REPLACE = `                // ${ANSWER_MARKER}.
+                if (data.messageUpdates[key] && !data.messageUpdates[key].update.eventResponses) {
+`;
+const ANSWER_UPDATE_FIND = `                const existing = data.historySets.messages[keyStr] || data.messageUpserts[keyStr]?.message;
+                if (existing) {
+`;
+const ANSWER_UPDATE_REPLACE = `                const existing = data.historySets.messages[keyStr] || data.messageUpserts[keyStr]?.message;
+                if (existing && !update.eventResponses) {
+`;
+
+const ANSWER_SITES = [
+  ['messages.upsert absorb', ANSWER_UPSERT_FIND, ANSWER_UPSERT_REPLACE],
+  ['messages.update absorb', ANSWER_UPDATE_FIND, ANSWER_UPDATE_REPLACE],
+];
+
 const GROUPS_CASE = /case 'groups\.update':((?:(?!break;)[\s\S])*)break;/;
 
 /** A site that replaces its line, so a library that fixes it no longer has the line; an insertion keeps its line either way. */
@@ -254,6 +277,14 @@ const PARTS = [
     carriesFix: carriesChatFix,
     upstream: 'the library has no first-sync chat updates waiting on their chats',
     note: 'the event buffer releases the first-sync chat updates no chunk settles',
+  },
+  {
+    marker: ANSWER_MARKER,
+    sites: ANSWER_SITES,
+    carriesFix: source =>
+      ANSWER_SITES.every(([, find]) => !source.includes(find)) && /if\s*\([^)]*eventResponses/.test(source),
+    upstream: 'the library already keeps an RSVP apart from its event',
+    note: 'the event buffer keeps an RSVP apart from its event',
   },
 ];
 
@@ -328,6 +359,7 @@ module.exports = {
   isApplied,
   SITES,
   CHAT_SITES,
+  ANSWER_SITES,
   GROUPS_FIND,
   GROUP_LIST_FIND,
   HISTORY_FIND,
@@ -336,4 +368,5 @@ module.exports = {
   CHAT_UPDATE_FIND,
   MARKER,
   CHAT_MARKER,
+  ANSWER_MARKER,
 };
