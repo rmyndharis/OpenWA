@@ -43,6 +43,9 @@ import { ScrubNonPhoneLidMappings1786950000000 } from '../../database/migrations
 import { BackfillLegacyMessageTypes1791300000000 } from '../../database/migrations/1791300000000-BackfillLegacyMessageTypes';
 import { holdRestoreLock, sessionsBeingDeleted } from '../../database/postgres-restore-lock';
 import { Session as SessionEntity, SessionStatus } from '../session/entities/session.entity';
+import { Message } from '../message/entities/message.entity';
+import { MessageBatch } from '../message/entities/message-batch.entity';
+import { StatusUpdate } from '../status-store/entities/status-update.entity';
 import { In } from 'typeorm';
 import type { BetterSqlite3DataSourceOptions } from 'typeorm/driver/better-sqlite3/BetterSqlite3DataSourceOptions';
 import { checkpointOffThread } from '../../database/sqlite-checkpoint';
@@ -1604,6 +1607,7 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
 
       // Read inside the transaction, used once it has committed.
       const removedSessionIds = new Set(retired.map(({ id }) => id));
+      const retiredLate: typeof retired = [];
       let previousPluginBindings: Parameters<ScopeBindingService['resyncAfterImport']>[0] = [];
       let counts = {} as TableCounts;
       // Undefined once committed, otherwise the answer of a restore that rolled back.
@@ -1825,8 +1829,11 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
           const preDeleteSessions = (await queryRunner.query(`SELECT "id" FROM ${tableRef('sessions')}`)) as
             Array<{ id: string }> | undefined;
           for (const { id } of preDeleteSessions ?? []) {
-            if (!importedSessionIds.has(id) && !leftRunning.has(id)) removedSessionIds.add(id);
+            if (importedSessionIds.has(id) || leftRunning.has(id) || removedSessionIds.has(id)) continue;
+            removedSessionIds.add(id);
+            retiredLate.push({ id, writes: closeSessionWrites(this.dataDataSource, id) });
           }
+          retired.push(...retiredLate);
 
           await deleteRows('sessions');
 
@@ -2107,6 +2114,26 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
         // Release hold, restoring promise, and sanitization strictly BEFORE resyncAfterImport() so
         // resyncAfterImport -> awaitAllPendingSanitizations cannot deadlock with sanitizeForBaseRedirect -> awaitNoOpenTransaction.
         await endRestore();
+      }
+
+      // What such a session was still storing when its writes closed can land after the clears above, with no session
+      // row to belong to. Waited for only now: on SQLite those writes wait for the connection the restore held.
+      if (retiredLate.length > 0) {
+        await Promise.all(retiredLate.map(({ writes }) => writes.drain()));
+        const sessionIds = retiredLate.map(({ id }) => id);
+        try {
+          for (const entity of [Message, MessageBatch, StatusUpdate]) {
+            await this.dataDataSource
+              .getRepository<{ sessionId: string }>(entity)
+              .delete({ sessionId: In(sessionIds) });
+          }
+        } catch (error) {
+          this.logger.warn('Rows a removed session stored while the restore ran could not be deleted', {
+            action: 'infra_import_late_rows_failed',
+            sessionIds,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
       }
 
       // Plugin runtime bindings are projected from plugin_instances rows and saved to the plugin
