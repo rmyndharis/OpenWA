@@ -13,8 +13,8 @@ import { PG_NOW_UTC } from './postgres-utc';
  * down: either that refuses it, or the restore finds its record. Each of its transactions after that waits for a share
  * (awaitRestoreShare), which a restore refusing itself gives up at once. A takeover that cleans up after a lapsed holder
  * in its transaction, and the release of a captured claim, ask for a share without waiting (see SessionOwnershipService):
- * a takeover is refused, and a release tried again, while a restore runs. A write of several rows by their ids waits for
- * a share before it holds any (writeBesideRestore).
+ * a takeover is refused, and a release tried again, while a restore runs. A write of several rows waits for a share
+ * before it holds any (writeBesideRestore).
  *
  * The lock is keyed to the schema, so deployments sharing one database do not wait on each other. Each function takes a
  * transaction's or the data source's query.
@@ -52,8 +52,8 @@ export const awaitRestoreShare = (query: Query, options: DataSourceOptions): Pro
   query(`SELECT pg_advisory_xact_lock_shared(${RESTORE_LOCK})`, keys(options));
 
 /**
- * Run a write of several rows of a table a restore clears. PostgreSQL can lock them in the order of an index, and a
- * restore locks them in the order of the table, so each could come to wait for the other.
+ * Run a write of several rows of a table a restore replaces. PostgreSQL can lock them in the order of an index, and a
+ * restore locks them in the order of the table, or of its archive, so each could come to wait for the other.
  */
 export const writeBesideRestore = <T extends ObjectLiteral, R>(
   repository: Repository<T>,

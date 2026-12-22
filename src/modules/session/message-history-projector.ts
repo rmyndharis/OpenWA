@@ -1,6 +1,7 @@
 import { ConfigService } from '@nestjs/config';
 import { type FindManyOptions, Repository, In, IsNull, Not, Raw } from 'typeorm';
 import { warmFind } from '../../database/off-thread-reads';
+import { writeBesideRestore } from '../../database/postgres-restore-lock';
 import { QueryDeepPartialEntity } from 'typeorm';
 import { Message, MessageDirection, MessageStatus } from '../message/entities/message.entity';
 import { buildMessageMetadata, REVOKED_ROW_PATCH } from './message-row.mapper';
@@ -121,12 +122,14 @@ export async function persistHistoryMessages(
       const writes = captureSessionWrites(messageRepository.manager?.connection ?? messageRepository, id);
       await writes
         .write(() =>
-          messageRepository
-            .createQueryBuilder()
-            .insert()
-            .values(rows as unknown as QueryDeepPartialEntity<Message>[])
-            .orIgnore()
-            .execute(),
+          writeBesideRestore(messageRepository, target =>
+            target
+              .createQueryBuilder()
+              .insert()
+              .values(rows as unknown as QueryDeepPartialEntity<Message>[])
+              .orIgnore()
+              .execute(),
+          ),
         )
         .finally(() => writes.close());
       inserted += rows.length;

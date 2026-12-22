@@ -11,6 +11,7 @@ import { readExport } from '../../../test/helpers/read-export';
 import { Session, SessionStatus } from '../session/entities/session.entity';
 import { Webhook } from '../webhook/entities/webhook.entity';
 import { Message, MessageDirection, MessageStatus } from '../message/entities/message.entity';
+import { persistHistoryMessages } from '../session/message-history-projector';
 import { pruneInBatches } from '../../common/utils/batched-prune';
 import { MessageBatch } from '../message/entities/message-batch.entity';
 import { MessageBatchResult } from '../message/entities/message-batch-result.entity';
@@ -679,6 +680,53 @@ describePostgres('InfraDataController.importData (postgres)', () => {
     } finally {
       await pruner.destroy();
     }
+  }, 30000);
+
+  // Both insert many rows, each in an order of its own, and wait at a row the other wrote first.
+  it('restores while a history sync stores messages the backup holds', async () => {
+    const cfg = { get: (key: string, def?: unknown) => (key === 'dataDatabase.type' ? 'postgres' : def) };
+    const service = new InfraDataService(cfg as never, ds, undefined, undefined, undefined);
+    const messages = ds.getRepository(Message);
+    const row = (waMessageId: string) => ({
+      sessionId: 's',
+      waMessageId,
+      chatId: 'c',
+      from: 'c',
+      to: 'me',
+      body: '',
+      direction: MessageDirection.INCOMING,
+    });
+    await messages.deleteAll();
+    for (const id of ['A', 'B', 'C']) await messages.insert(row(id));
+    const dump = await new InfraDataController(service).exportData().then(readExport);
+    await messages.deleteAll();
+
+    const waiting = async (count: number) => {
+      const sql = `SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock'`;
+      while ((await admin.query<unknown[]>(sql)).length < count) await new Promise(resolve => setTimeout(resolve, 10));
+    };
+    let restore: Promise<{ imported: boolean }> | undefined;
+    let sync: Promise<unknown> | undefined;
+    const runner = ds.createQueryRunner();
+    await runner.startTransaction();
+    try {
+      // Holds the restore after the first of its messages.
+      await runner.manager.insert(Message, row('B'));
+      restore = new InfraDataController(service).importData(dump);
+      restore.catch(() => undefined);
+      await waiting(1);
+      const history = ['C', 'A'].map(id => ({ id, chatId: 'c', from: 'c', to: 'me', body: '', type: 'text' }));
+      const logger = { log: () => undefined, warn: () => undefined, debug: () => undefined };
+      sync = persistHistoryMessages(messages, undefined, 's', history as never, logger as never, () => true);
+      sync.catch(() => undefined);
+      await waiting(2);
+    } finally {
+      await runner.rollbackTransaction();
+      await runner.release();
+    }
+    await expect(restore).resolves.toMatchObject({ imported: true });
+    await sync;
+    expect((await messages.find()).map(message => message.waMessageId).sort()).toEqual(['A', 'B', 'C']);
   }, 30000);
 
   // The import holds the instance changes this gateway serves until it has ended. Another gateway on the same database
