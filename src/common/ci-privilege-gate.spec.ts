@@ -3128,6 +3128,31 @@ describe('the dashboard unit tests are bounded', () => {
 });
 
 /**
+ * jest with one worker and node:test wait for every connection a failed test left open. A failed PostgreSQL
+ * spec once held its job to the job's own limit that way, and GitHub reports such a job as cancelled. A bound
+ * on the step reports it as failed. Forcing the exit instead would hide a leak in a run that passes.
+ */
+describe('the test steps a failed test can keep running are bounded', () => {
+  type TimedWorkflow = { jobs?: Record<string, { steps?: (Step & { 'timeout-minutes'?: unknown })[] }> };
+  const commands = [
+    'npm run test:scripts',
+    'npm run test:e2e',
+    'node scripts/run-pg-specs.mjs',
+    'npm run test:engine-real',
+  ];
+
+  it.each(['ci.yml', 'release.yml'].flatMap(file => commands.map(command => [file, command])))(
+    '%s bounds the step that runs %s',
+    (file, command) => {
+      const workflow: TimedWorkflow = workflowOf(file);
+      const steps = Object.values(workflow.jobs ?? {}).flatMap(job => job.steps ?? []);
+      const bounds = steps.filter(step => step.run?.trim() === command).map(step => typeof step['timeout-minutes']);
+      expect(bounds).toEqual(['number']);
+    },
+  );
+});
+
+/**
  * The PHP release and the mirror workflow push to the mirror with a personal access token. The SDK's
  * tests, and the dev dependencies they run, execute in a job of their own that holds no secret, and the
  * job that pushes takes a fresh checkout, installs nothing and runs only git, with hooks switched off.
