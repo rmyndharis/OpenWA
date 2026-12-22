@@ -120,6 +120,10 @@ test('isUncertainSendOutcome flags unsettled HTTP, idempotency, timeout, truncat
       '409 IDEMPOTENCY_KEY_IN_PROGRESS',
       Object.assign(new Error('In progress'), { status: 409, code: 'IDEMPOTENCY_KEY_IN_PROGRESS' }),
     ],
+    [
+      '409 without code that names an unknown outcome',
+      Object.assign(new Error('The connection was replaced, and it may or may not have been sent.'), { status: 409 }),
+    ],
   ];
   for (const [labelName, err] of uncertainCases) {
     assert.equal(isUncertainSendOutcome(err), true, `expected ${labelName} to be uncertain`);
