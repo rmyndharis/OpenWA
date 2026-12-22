@@ -1133,6 +1133,12 @@ async function waitForCondition(predicate: () => boolean, timeoutMs = 5000): Pro
       storageBoot.onModuleDestroy();
       await dsBoot.destroy();
       await admin.destroy();
+      // destroy() returns before PostgreSQL has ended the connections, and one it still lists makes the helper refuse.
+      const openConnections = `SELECT pid FROM pg_stat_activity
+        WHERE datname = current_database() AND backend_type = 'client backend' AND pid <> pg_backend_pid()`;
+      for (let i = 0; i < 400 && ((await runnerMig.query(openConnections)) as unknown[]).length > 0; i++) {
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
 
       // Pause right after the pg_stat_activity check inside the ACCESS EXCLUSIVE transaction to prove
       // a concurrent reader blocks until COMMIT and then observes the replaced row.
@@ -1167,7 +1173,8 @@ async function waitForCondition(predicate: () => boolean, timeoutMs = 5000): Pro
         warn: () => undefined,
       });
 
-      await statChecked;
+      // A refusal ends the test here, instead of leaving it waiting for a check that never comes.
+      await Promise.race([statChecked, replacePromise]);
 
       // Start a second reader AFTER the pg_stat_activity check; ACCESS EXCLUSIVE lock must block it until COMMIT.
       const dsReader = new DataSource({
