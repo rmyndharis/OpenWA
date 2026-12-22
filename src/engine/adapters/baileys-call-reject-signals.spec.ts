@@ -190,6 +190,15 @@ describe('a call signal that arrives while its rejection is pending', () => {
   });
 });
 
+it('publishes the end of a call under the caller its ring named', () => {
+  const { events, outcomes, rings } = setup();
+
+  events.handleCallEvents([{ ...call('timeout', '777@lid'), callerPn: '628222@s.whatsapp.net' }]);
+
+  expect(rings).toEqual([expect.objectContaining({ from: CALLER })]);
+  expect(outcomes).toEqual([expect.objectContaining({ outcome: 'missed', from: CALLER })]);
+});
+
 describe('another tag of the call being rejected, spelled with the other identity form', () => {
   const LID = '1234@lid';
   const PHONE_ID = '628111@s.whatsapp.net';

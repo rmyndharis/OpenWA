@@ -4,6 +4,7 @@ import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error'
 import { CallNotFoundError } from '../../common/errors/call-not-found.error';
 import { BAILEYS_QUERY_BUDGET_MS, withQueryDeadline } from './baileys-query-deadline';
 import type { BaileysEventsHost } from './baileys-event-types';
+import { parseWaId } from '../identity/wa-id';
 
 /**
  * The call statuses that mean something to a consumer. Everything else Baileys emits (`ringing`,
@@ -114,7 +115,7 @@ export class BaileysCallEvents {
       // only for an id not already live, otherwise one call surfaces as several `call.received`
       // events.
       const published = {
-        from: this.host.toNeutralJid(call.callerPn ?? call.from),
+        from: this.callerOf(call),
         isVideo: call.isVideo === true,
         isGroup: call.isGroup === true,
       };
@@ -133,12 +134,7 @@ export class BaileysCallEvents {
       }
       const payload: IncomingCallEvent = {
         callId: call.id,
-        // callerPn is the phone-dialect twin of a lid caller: prefer it so the neutral caller id
-        // does not depend on whether the lid->pn mapping happens to be learned yet (same rule as
-        // the group actor ids).
-        from: this.host.toNeutralJid(call.callerPn ?? call.from),
-        isVideo: call.isVideo === true,
-        isGroup: call.isGroup === true,
+        ...published,
         // The event carries a real Date; fall back to receipt time when absent/unparseable.
         timestamp:
           call.date instanceof Date && !Number.isNaN(call.date.getTime())
@@ -251,7 +247,7 @@ export class BaileysCallEvents {
 
     this.host.getOnCallOutcome()?.({
       callId: call.id,
-      from: this.host.toNeutralJid(call.callerPn ?? call.from),
+      from: live.from,
       outcome,
       isVideo: call.isVideo === true,
       isGroup: call.isGroup === true,
@@ -260,6 +256,15 @@ export class BaileysCallEvents {
           ? Math.floor(call.date.getTime() / 1000)
           : Math.floor(Date.now() / 1000),
     });
+  }
+
+  /**
+   * The caller as WhatsApp names them on the call stanza (`chatId`), resolved through the mappings this session knows.
+   * `from`, which comes from inside the stanza, stands in only when the stanza names no user.
+   */
+  private callerOf(call: WACallEvent): string {
+    const kind = parseWaId(call.chatId ?? '').kind;
+    return this.host.toNeutralJid(kind === 'user' || kind === 'lid' ? call.chatId : call.from);
   }
 
   /**

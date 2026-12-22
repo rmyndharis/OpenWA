@@ -8189,12 +8189,20 @@ describe('BaileysAdapter call events (call offer) + rejectCall', () => {
     });
   });
 
-  it('prefers callerPn over a lid caller for the neutral from', async () => {
+  it('names the caller WhatsApp put on the stanza, not the one written inside it', async () => {
     const { onCall } = await readyWithCallEvents();
 
-    fakeSock.fire('call', [offer({ from: '555@lid', callerPn: '628222@s.whatsapp.net' })]);
+    fakeSock.fire('call', [offer({ chatId: '555:3@lid', from: '777@lid', callerPn: '628222@s.whatsapp.net' })]);
 
-    expect(firstCallEvent(onCall).from).toBe('628222@c.us');
+    expect(firstCallEvent(onCall).from).toBe('555@lid');
+  });
+
+  it('names the creator of a call whose stanza names a group', async () => {
+    const { onCall } = await readyWithCallEvents();
+
+    fakeSock.fire('call', [offer({ chatId: '120363000000000000@g.us', from: '555@lid', isGroup: true })]);
+
+    expect(firstCallEvent(onCall).from).toBe('555@lid');
   });
 
   // Baileys folds both the `offer` and `offer_notice` wire tags onto status 'offer' with the same
@@ -12501,7 +12509,14 @@ describe('BaileysAdapter call outcomes', () => {
     const attempt = adapter.rejectCall(CALL_ID);
     // A new ring under the same id meanwhile owns the handle; the failed attempt must not replace it.
     fakeSock.fire('call', [
-      { id: CALL_ID, from: '628222@s.whatsapp.net', chatId: CALLER, status: 'offer', offline: false, date: new Date() },
+      {
+        id: CALL_ID,
+        from: '628222@s.whatsapp.net',
+        chatId: '628222@s.whatsapp.net',
+        status: 'offer',
+        offline: false,
+        date: new Date(),
+      },
     ]);
     fail(new Error('Connection Closed'));
     await expect(attempt).rejects.toThrow('Connection Closed');
