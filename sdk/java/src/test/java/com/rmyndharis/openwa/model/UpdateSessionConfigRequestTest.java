@@ -128,6 +128,15 @@ class UpdateSessionConfigRequestTest {
     }
 
     @Test
+    void quietHoursAreNullWhenTheSessionFollowsTheServer() {
+        assertEquals(null, gson.fromJson("{\"quietHours\":null}", SessionConfig.class).quietHours());
+        assertEquals(true, gson.fromJson("{\"quietHours\":false}", SessionConfig.class).quietHoursDisabled());
+        assertEquals(
+                new QuietHoursSetting(22, 7),
+                gson.fromJson("{\"quietHours\":{\"start\":22,\"end\":7}}", SessionConfig.class).quietHoursSetting());
+    }
+
+    @Test
     void backCompatibleConstructorsLeaveLinkPreviewUnset() {
         SessionConfig config = new SessionConfig(true, 5, 1000);
         assertEquals(Boolean.TRUE, config.autoRejectCalls());
