@@ -15,6 +15,7 @@ import { AddOpenIntegrationDeliveryFailureUniqueIndex1793000000000 } from '../17
 import { AddStatusUpdatesSessionExpiresAtIndex1793100000000 } from '../1793100000000-AddStatusUpdatesSessionExpiresAtIndex';
 import { ScopeSendIdempotencyKeyByApiKey1793200000000 } from '../1793200000000-ScopeSendIdempotencyKeyByApiKey';
 import { DropMessagesCreatedAtIndex1793300000000 } from '../1793300000000-DropMessagesCreatedAtIndex';
+import { DropUnreportedLidMappings1793400000000 } from '../1793400000000-DropUnreportedLidMappings';
 
 function makePgRunner(currentSchema: string | null, configuredSchema?: string) {
   const queries: string[] = [];
@@ -172,6 +173,7 @@ describe('pg-schema-ddl', () => {
       ['ScopeSendIdempotencyKeyByApiKey.up', r => new ScopeSendIdempotencyKeyByApiKey1793200000000().up(r), false],
       ['ScopeSendIdempotencyKeyByApiKey.down', r => new ScopeSendIdempotencyKeyByApiKey1793200000000().down(r), true],
       ['DropMessagesCreatedAtIndex.down', r => new DropMessagesCreatedAtIndex1793300000000().down(r), true],
+      ['DropUnreportedLidMappings.up', r => new DropUnreportedLidMappings1793400000000().up(r), true],
     ];
 
     for (const [label, run, hasCol] of migrations) {

@@ -689,7 +689,14 @@ export class BaileysLifecycle {
       if (this.intentionalClose) {
         return;
       }
-      const auth = await useAtomicMultiFileAuthState(this.host.authPath, b, this.host.logger);
+      const pairs = this.host.config.lidMappingStore;
+      const auth = await useAtomicMultiFileAuthState(
+        this.host.authPath,
+        b,
+        this.host.logger,
+        undefined,
+        pairs?.phonesForLidsPersisted?.bind(pairs),
+      );
       const { state, saveCreds } = auth;
       closeAuth = typeof auth.close === 'function' ? auth.close : undefined;
       if (closeAuth) {

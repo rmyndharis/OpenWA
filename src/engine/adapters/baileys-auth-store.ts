@@ -25,6 +25,12 @@ const MESSAGE_SECRETS_FILE = 'message-secrets.json';
 const LEGACY_SECRET_PREFIX = 'message-secret-';
 const LEGACY_MIGRATION_CONCURRENCY = 64;
 const KEY_IO_CONCURRENCY = 32;
+/** Written once the pairs stored in a folder were checked; see {@link dropUnreportedPairs}. */
+const PAIRS_CHECKED_FILE = 'pairs-checked';
+const STORED_PAIR = /^lid-mapping-(\d+)(_reverse)?\.json$/;
+
+/** The phone WhatsApp reported for each of these bare lids, or null. */
+type PhonesForLids = (lids: string[]) => Promise<Record<string, string | null>>;
 
 interface StoredMessageSecret {
   value: unknown;
@@ -171,6 +177,32 @@ async function runBatched<T>(items: readonly T[], concurrency: number, fn: (item
 }
 
 /**
+ * Baileys 7.1.1 to 7.2.0 also stored phone and lid pairs WhatsApp had not reported, and Baileys answers from its store
+ * before it asks WhatsApp. Once per folder, this deletes every stored pair that was not reported; Baileys asks for one
+ * of those again when it next needs it.
+ */
+async function dropUnreportedPairs(folder: string, phonesForLids: PhonesForLids): Promise<void> {
+  const names = await fsp.readdir(folder);
+  if (names.includes(PAIRS_CHECKED_FILE)) return;
+  const pairs: Array<{ file: string; lid: string; phone: string }> = [];
+  await runBatched(names, KEY_IO_CONCURRENCY, async name => {
+    const [, user, reverse] = STORED_PAIR.exec(name) ?? [];
+    if (!user) return;
+    const file = path.join(folder, name);
+    // A file that cannot be read names no pair, and goes as an unreported one does.
+    const other = await fsp.readFile(file, 'utf-8').then(
+      raw => raw.replace(/\D/g, ''),
+      () => '',
+    );
+    pairs.push(reverse ? { file, lid: user, phone: other } : { file, lid: other, phone: user });
+  });
+  const phones = await phonesForLids([...new Set(pairs.map(pair => pair.lid))]);
+  const unreported = pairs.filter(({ lid, phone }) => phones[lid] !== phone);
+  await runBatched(unreported, KEY_IO_CONCURRENCY, ({ file }) => fsp.rm(file, { force: true }));
+  await writeFileAtomic(path.join(folder, PAIRS_CHECKED_FILE), '');
+}
+
+/**
  * Baileys' multi-file auth state (same folder layout and file names as its useMultiFileAuthState,
  * so existing auth dirs load unchanged) with three differences: every write is atomic; a
  * creds.json that exists but does not parse is moved aside with its key files to `corrupt-<ms>-<suffix>/`
@@ -178,12 +210,14 @@ async function runBatched<T>(items: readonly T[], concurrency: number, fn: (item
  * and `message-secret` keys are stored in a single bounded LRU+TTL file (`message-secrets.json`) with
  * coalesced atomic writes rather than one file per message. A creds.json that cannot be read for
  * another reason (EACCES, EIO) fails the connect rather than relinking.
+ * Given `phonesForLids`, a linked folder's stored pairs are checked once; see {@link dropUnreportedPairs}.
  */
 export async function useAtomicMultiFileAuthState(
   folder: string,
   lib: BaileysAuthLib,
   logger: Pick<ReturnType<typeof createLogger>, 'warn' | 'error'>,
   options?: MessageSecretStoreOptions,
+  phonesForLids?: PhonesForLids,
 ): Promise<{ state: AuthenticationState; saveCreds: () => Promise<void>; close: () => Promise<void> }> {
   const { BufferJSON, proto, initAuthCreds } = lib;
   const maxSecretEntries = Math.max(1, options?.maxEntries ?? DEFAULT_MESSAGE_SECRET_MAX_ENTRIES);
@@ -445,6 +479,15 @@ export async function useAtomicMultiFileAuthState(
       }
       if (!flushed) break;
     }
+  }
+
+  if (creds.me && phonesForLids) {
+    await dropUnreportedPairs(folder, phonesForLids).catch(err =>
+      logger.warn('Could not check the stored phone and lid pairs; the next connect tries again', {
+        folder,
+        error: err instanceof Error ? err.message : String(err),
+      }),
+    );
   }
 
   // Load bounded message-secrets.json and migrate/remove any pre-existing per-key message-secret-*.json files.

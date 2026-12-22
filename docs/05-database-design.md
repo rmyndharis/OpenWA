@@ -1174,7 +1174,8 @@ src/database/migrations/           # data connection (pluggable)
 ├── 1793000000000-AddOpenIntegrationDeliveryFailureUniqueIndex.ts   # deduplicates open rows and adds UQ_integration_delivery_failures_open_delivery
 ├── 1793100000000-AddStatusUpdatesSessionExpiresAtIndex.ts   # composite (sessionId, expiresAt) index on status_updates
 ├── 1793200000000-ScopeSendIdempotencyKeyByApiKey.ts   # adds send_idempotency_keys.apiKeyId and scopes unique index to (sessionId, apiKeyId, idempotencyKey)
-└── 1793300000000-DropMessagesCreatedAtIndex.ts   # drops redundant standalone IDX_messages_createdAt covered by IDX_messages_createdAt_direction_sessionId
+├── 1793300000000-DropMessagesCreatedAtIndex.ts   # drops redundant standalone IDX_messages_createdAt covered by IDX_messages_createdAt_direction_sessionId
+└── 1793400000000-DropUnreportedLidMappings.ts   # deletes the lid_mappings rows only looked up, not reported by WhatsApp, since 2026-12-08
 ```
 
 > [!NOTE]
