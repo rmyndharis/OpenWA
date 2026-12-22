@@ -257,7 +257,7 @@ export class SessionController {
     await this.auditService.logInfo(AuditAction.SESSION_CONFIG_UPDATED, {
       sessionId: id,
       // The resulting state, not the request: a merge patch is meaningless in an audit trail without
-      // knowing what it merged into. Only the four recognised keys, never the raw column.
+      // knowing what it merged into. Only the five recognised keys, never the raw column.
       metadata: { ...config },
     });
     return config;

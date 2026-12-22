@@ -14,7 +14,8 @@ export class DropMessagesCreatedAtIndex1793300000000 implements MigrationInterfa
     if (postgres) {
       await queryRunner.query('SET LOCAL statement_timeout = 0');
       // While the drop waits behind one long read, such as a dump, every later query on `messages` waits behind it on
-      // the nodes still serving. Past this the boot fails with nothing changed and the next start tries again.
+      // the nodes still serving. Past this the attempt fails with nothing changed. A start makes ten, seconds apart
+      // (retryAttempts in app.module.ts), so those queries get through in between.
       await queryRunner.query(`SET LOCAL lock_timeout = '10s'`);
     }
     if (await queryRunner.hasTable('messages')) {

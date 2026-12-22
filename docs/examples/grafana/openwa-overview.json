@@ -1052,7 +1052,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Sends refused by the pacing governor, by reason. The series only exists once a refusal has happened and needs `SEND_PACING_ENABLED=true`, so an empty panel is normal.",
+      "description": "Sends refused by the pacing governor, by reason. The series only exists once a refusal has happened and needs `SEND_PACING_ENABLED=true` or quiet hours, so an empty panel is normal.",
       "fieldConfig": {
         "defaults": {
           "color": {

@@ -168,8 +168,8 @@ Four tables live on the data connection, each created by a hand-authored dual-di
 - **`conversation_mappings`** — the WhatsApp-chat ↔ external-conversation identity map, indexed in both
   directions, plus a `handoverState` column (`bot | human | closed`) the core reads before dispatching so
   a human-handled conversation deterministically stops the bot. `sessionId` is non-foreign-key provenance
-  because a mapping outlives a session: a row whose session or instance was deleted is pruned
-  `INGRESS_RETENTION_DAYS` (default 90) later. Uninstalling the plugin deletes its rows.
+  because a mapping outlives a session: a row whose session or instance was deleted, or whose plugin was
+  taken off the session, is pruned `INGRESS_RETENTION_DAYS` (default 90) later. Uninstalling the plugin deletes its rows.
 - **`ingress_events`** — the persist-before-acknowledge row and the inbound deduplication oracle
   (`UNIQUE(pluginId, instanceId, providerDeliveryId)`, insert-or-skip). It also carries the dispatch-lifecycle
   markers the reconciler sweeps on: `dispatchState` (`pending | dispatched | failed`, `NULL` on rows
@@ -424,7 +424,7 @@ Table growth is bounded by construction rather than by operator hygiene: the per
 throttle caps the row-creation rate, dispatched rows slim to a marker + hash, and the two retention
 windows prune what remains — `INGRESS_DEDUP_RETENTION_DAYS` (default 7) for the dedup oracle and
 `INGRESS_RETENTION_DAYS` (default 90, `<= 0` disables) for the DLQ and for conversation mappings whose
-session or instance was deleted. A `pending` row that still
+session or instance was deleted, or whose plugin was taken off the session. A `pending` row that still
 carries its payload is settled before the age prune deletes it: the prune first writes its
 dead-letter row (unless an open one exists) and marks it `failed`. A delivery stranded across
 downtime longer than the dedup window, or held by an instance disabled for that long, is therefore

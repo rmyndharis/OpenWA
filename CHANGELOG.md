@@ -18,12 +18,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - On Baileys, a reaction to a channel post waits for WhatsApp's acknowledgement, and answers `403` when it is
   refused and `503` when it is not confirmed.
-- On Baileys, product listings and catalog changes use the requests WhatsApp Web sends now.
 
 ### Fixed
 
-- On Baileys, a scheduled message is reported with its content at its scheduled time, instead of as an `unknown`
-  message when it was scheduled.
+- On Baileys, the catalog routes and `send-product` read the account's own catalog over the API WhatsApp Web uses
+  (`graph.facebook.com`): WhatsApp no longer answers the query they sent.
+- On Baileys, a scheduled message is reported with its content at its scheduled time, also after a restart, instead
+  of as an `unknown` message when it was scheduled.
+- On Baileys, spoiler, group mention, question, question reply, bot and animated sticker messages, and polls of the
+  newest kind, are reported as what they hold instead of as `unknown`.
+- On Baileys, RSVPs that arrive together with their event, as after a disconnect, are reported.
+- On Baileys, a disappearing timer that was switched off no longer comes back from a message its sender wrote before
+  learning of the change.
 - On Baileys, the `from` of a call event is the caller as WhatsApp names them on the call: their phone number when
   WhatsApp has reported it to the session, else an `@lid`. The number given with a call is learned once WhatsApp
   confirms it, so the caller's next call carries it, and a call's outcome carries the `from` of its `call.received`.
@@ -32,13 +38,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A send retried with an `Idempotency-Key` first used on 0.40.0 or older replays the stored answer instead of
   sending the message again.
 - PostgreSQL: the upgrade step that drops `IDX_messages_createdAt` gives up after 10 seconds of waiting for a lock,
-  instead of holding up every query on `messages` on the nodes still serving. The next start tries again.
+  instead of holding up every query on `messages` on the nodes still serving. A start tries ten times.
 - The conversation mappings of a deleted session or plugin instance are kept for `INGRESS_RETENTION_DAYS` from the
   deletion, instead of being pruned at once when they had not changed for that long.
 - A force-kill, a reconnect or an engine failure no longer drops a message the engine had already handed over; each
   waits up to 3 seconds for it to be stored, and a start that follows an engine failure waits with it.
 - A restore no longer leaves messages, queued webhook deliveries, batches or statuses of a session created while it
-  ran and removed by it.
+  ran and removed by it, nor a chat state a removed session was still writing.
+- PostgreSQL: deleting a session and a plugin instance that serves it at the same time no longer fails either with a
+  deadlock.
+- An automation reply that send pacing refuses no longer starts the rule's cooldown.
 - `migrate:main-to-postgres` no longer reports a revoked or expired key that only the target holds as drift.
 - The container instructions run `migrate-main-sqlite-to-postgres.js` directly, because `node --run` turned its exit
   code `2` for drift into `1`.
@@ -46,6 +55,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `backup.sh` and `restore.sh` stage in `/tmp`, with a warning, when the default place cannot hold symbolic links;
   `backup.sh` also does when `BACKUP_DIR` lies inside a directory it archives.
 - Helm: `service.port` can be given as a string again, for example with `--set-string` (chart `0.1.51`).
+- Dashboard: a bulk send retried after an unknown outcome keeps its batch ID when the retry is refused.
 - Dashboard: a send answered with a `409` that says the message may or may not have been sent is shown as uncertain,
   not as failed.
 - On Baileys, a message that cannot be read and cannot be kept for another attempt is logged as a warning.

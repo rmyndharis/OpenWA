@@ -264,7 +264,7 @@ export function createSwaggerConfig(): Omit<OpenAPIObject, 'paths'> {
           '`Retry-After`, shutdown teardown has begun: every route except `/api/health` and ' +
           '`/api/health/*` then answers it with `Connection: close`.\n\n' +
           'Every operation that takes an API key can also answer `429 Too Many Requests` (the per-IP ' +
-          'rate-limit windows; with send pacing on, a send can also be refused with `code: ' +
+          'rate-limit windows; with send pacing or quiet hours set, a send can also be refused with `code: ' +
           'SEND_PACING_LIMITED`, the refusing rule in `reason`, and `retryAfterSeconds`) and `500 Internal Server Error` (an ' +
           'unexpected failure, or `code: ENGINE_PAGE_ERROR` when WhatsApp Web threw inside the page ' +
           'during a whatsapp-web.js send or status post). Error bodies follow the `ErrorResponse` schema.',
