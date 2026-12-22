@@ -4,7 +4,8 @@ import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error'
 import { CallNotFoundError } from '../../common/errors/call-not-found.error';
 import { BAILEYS_QUERY_BUDGET_MS, withQueryDeadline } from './baileys-query-deadline';
 import type { BaileysEventsHost } from './baileys-event-types';
-import { parseWaId } from '../identity/wa-id';
+import { queryLidPhone } from './baileys-identity-query';
+import { canBePhoneNumber, parseWaId, userPart } from '../identity/wa-id';
 
 /**
  * The call statuses that mean something to a consumer. Everything else Baileys emits (`ringing`,
@@ -101,21 +102,20 @@ export class BaileysCallEvents {
         continue;
       }
       // WACallEvent has no fromMe flag, but WhatsApp can relay the account's own outgoing-call
-      // signaling; skip a call whose from/chatId is ourselves (the wwjs adapter's call.fromMe
+      // signaling; skip a call whose caller is ourselves (the wwjs adapter's call.fromMe
       // guard). Null-safe: with no socket user there is no own id to compare, so nothing is skipped.
+      const caller = this.callerOf(call);
+      const from = this.host.toNeutralJid(caller);
       const selfJid = this.host.normalizedSelfJid();
-      if (selfJid) {
-        const self = this.host.toNeutralJid(selfJid);
-        if (this.host.toNeutralJid(call.from) === self || this.host.toNeutralJid(call.chatId) === self) {
-          continue;
-        }
-      }
+      if (selfJid && from === this.host.toNeutralJid(selfJid)) continue;
+      // A rejection goes to the caller's device where `from` names one of the same caller, to the caller otherwise.
+      const callFrom = this.host.toNeutralJid(call.from) === from ? call.from : caller;
       // Baileys maps both the `offer` and `offer_notice` wire tags onto status 'offer' carrying the
       // same call-id, so a single call can reach this loop more than once. Cache first and emit
       // only for an id not already live, otherwise one call surfaces as several `call.received`
       // events.
       const published = {
-        from: this.callerOf(call),
+        from,
         isVideo: call.isVideo === true,
         isGroup: call.isGroup === true,
       };
@@ -125,13 +125,14 @@ export class BaileysCallEvents {
       const rejection = this.rejections.get(call.id);
       if (
         this.isPending(call.id, rejection) &&
-        (rejection?.entry.callFrom === call.from || rejection?.entry.from === published.from)
+        (rejection?.entry.callFrom === callFrom || rejection?.entry.from === from)
       ) {
         continue;
       }
-      if (!this.cacheLiveCall(call.id, call.from, published)) {
+      if (!this.cacheLiveCall(call.id, callFrom, published)) {
         continue;
       }
+      if (call.callerPn && parseWaId(from).kind === 'lid') void this.learnPhone(from, call.callerPn);
       const payload: IncomingCallEvent = {
         callId: call.id,
         ...published,
@@ -259,12 +260,32 @@ export class BaileysCallEvents {
   }
 
   /**
-   * The caller as WhatsApp names them on the call stanza (`chatId`), resolved through the mappings this session knows.
-   * `from`, which comes from inside the stanza, stands in only when the stanza names no user.
+   * The caller as WhatsApp names them on the call stanza (`chatId`). `from`, which comes from inside the stanza, stands
+   * in only when the stanza names no user.
    */
   private callerOf(call: WACallEvent): string {
     const kind = parseWaId(call.chatId ?? '').kind;
-    return this.host.toNeutralJid(kind === 'user' || kind === 'lid' ? call.chatId : call.from);
+    return kind === 'user' || kind === 'lid' ? call.chatId : call.from;
+  }
+
+  /** Learn the phone number an offer gives for a caller known by a lid, once WhatsApp confirms the pair. */
+  private async learnPhone(lid: string, callerPn: string): Promise<void> {
+    const socket = this.host.getSocketOrNull();
+    const phone = userPart(callerPn);
+    if (!socket || parseWaId(callerPn).kind !== 'user' || !canBePhoneNumber(phone)) return;
+    if (this.host.resolvePhone?.(lid) === phone) return;
+    try {
+      const library = await this.host.loadLib();
+      const confirmed = await queryLidPhone(socket, library, phone, userPart(lid), BAILEYS_QUERY_BUDGET_MS);
+      if (confirmed && this.host.getSocketOrNull() === socket) {
+        this.host.recordKeyLidMappings({ remoteJid: lid, remoteJidAlt: `${phone}@s.whatsapp.net` });
+      }
+    } catch (error) {
+      this.host.logger.debug('The phone number of a caller could not be confirmed', {
+        action: 'baileys_caller_phone_unconfirmed',
+        error: String(error),
+      });
+    }
   }
 
   /**

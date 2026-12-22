@@ -26,7 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   message when it was scheduled.
 - On Baileys, the `from` of a call event is the caller as WhatsApp names them on the call. It is an `@lid` for a
   caller whose phone number the session does not know yet, and a call's outcome carries the `from` of its
-  `call.received`.
+  `call.received`. The number is learned once WhatsApp confirms the one given with the call.
 - A send retried with an `Idempotency-Key` first used on 0.40.0 or older replays the stored answer instead of
   sending the message again.
 - PostgreSQL: the upgrade step that drops `IDX_messages_createdAt` gives up after 10 seconds of waiting for a lock,

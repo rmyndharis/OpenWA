@@ -8197,6 +8197,55 @@ describe('BaileysAdapter call events (call offer) + rejectCall', () => {
     expect(firstCallEvent(onCall).from).toBe('555@lid');
   });
 
+  const pair = (phone: string, lid: string) => ({ list: [{ id: `${phone}@s.whatsapp.net`, lid }] });
+  const settled = () => new Promise(resolve => setImmediate(resolve));
+
+  it('learns the number an offer gives for a new caller once WhatsApp confirms it', async () => {
+    const { adapter, onCall } = await readyWithCallEvents();
+    fakeSock.executeUSyncQuery.mockResolvedValueOnce(pair('628222', '555@lid'));
+
+    fakeSock.fire('call', [offer({ chatId: '555@lid', from: '555@lid', callerPn: '628222@s.whatsapp.net' })]);
+    expect(firstCallEvent(onCall).from).toBe('555@lid');
+    await settled();
+
+    await expect(adapter.resolveContactPhone('555@lid')).resolves.toBe('628222');
+  });
+
+  it('does not ask WhatsApp again for a caller whose number the session already knows', async () => {
+    const { adapter } = await readyWithCallEvents();
+    fakeSock.fire('lid-mapping.update', { lid: '555@lid', pn: '628222@s.whatsapp.net' });
+
+    fakeSock.fire('call', [offer({ chatId: '555@lid', from: '555@lid', callerPn: '628222@s.whatsapp.net' })]);
+    await settled();
+
+    expect(fakeSock.executeUSyncQuery).not.toHaveBeenCalled();
+    await expect(adapter.resolveContactPhone('555@lid')).resolves.toBe('628222');
+  });
+
+  it.each([
+    ['WhatsApp names another caller for it', () => Promise.resolve(pair('628222', '777@lid'))],
+    ['WhatsApp does not answer', () => Promise.reject(new Error('Connection Closed'))],
+  ])('does not learn the number of an offer when %s', async (_name, answer) => {
+    const { adapter } = await readyWithCallEvents();
+    fakeSock.executeUSyncQuery.mockImplementationOnce(answer);
+
+    fakeSock.fire('call', [offer({ chatId: '555@lid', from: '555@lid', callerPn: '628222@s.whatsapp.net' })]);
+    await settled();
+
+    expect(fakeSock.executeUSyncQuery).toHaveBeenCalledTimes(1);
+    await expect(adapter.resolveContactPhone('555@lid')).rejects.toThrow(LidNotMappedError);
+  });
+
+  it('announces and rejects a call by its caller when the creator inside it is this account', async () => {
+    const { adapter, onCall } = await readyWithCallEvents();
+
+    fakeSock.fire('call', [offer({ chatId: '555@lid', from: '628999@s.whatsapp.net' })]);
+
+    expect(firstCallEvent(onCall).from).toBe('555@lid');
+    await adapter.rejectCall('CALL1');
+    expect(fakeSock.rejectCall).toHaveBeenCalledWith('CALL1', '555@lid');
+  });
+
   it('names the creator of a call whose stanza names a group', async () => {
     const { onCall } = await readyWithCallEvents();
 
@@ -8285,12 +8334,12 @@ describe('BaileysAdapter call events (call offer) + rejectCall', () => {
 
   it('rejectCall passes the cached raw callFrom JID to the socket and evicts the entry', async () => {
     const { adapter } = await readyWithCallEvents();
-    fakeSock.fire('call', [offer({ from: '555@lid', callerPn: '628222@s.whatsapp.net' })]);
+    fakeSock.fire('call', [offer({ chatId: '555@lid', from: '555:3@lid' })]);
 
     await adapter.rejectCall('CALL1');
 
-    // The raw `from` (the lid JID), NOT the neutralized/phone twin — Baileys expects the wire id.
-    expect(fakeSock.rejectCall).toHaveBeenCalledWith('CALL1', '555@lid');
+    // The raw `from` (the lid JID with its device), not the neutral form: Baileys expects the wire id.
+    expect(fakeSock.rejectCall).toHaveBeenCalledWith('CALL1', '555:3@lid');
     await expect(adapter.rejectCall('CALL1')).rejects.toBeInstanceOf(CallNotFoundError);
   });
 
