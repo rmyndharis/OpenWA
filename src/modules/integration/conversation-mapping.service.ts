@@ -1,7 +1,8 @@
 import { Injectable, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, LessThan, Not, QueryDeepPartialEntity, Repository } from 'typeorm';
+import { In, LessThan, Not, QueryDeepPartialEntity, Repository, SelectQueryBuilder } from 'typeorm';
 import { ConversationMapping, HandoverState } from './entities/conversation-mapping.entity';
+import { deleteMappings, updateMappings } from './update-mappings';
 import { isUniqueViolation } from '../../common/utils/db-errors';
 import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.service';
 import { parseWaId } from '../../engine/identity/wa-id';
@@ -105,7 +106,7 @@ export class ConversationMappingService implements PluginConversationMappingPort
    * id with no way left to remove it, and a takeover it held would keep every other plugin silent on that chat.
    */
   async deleteForPlugin(pluginId: string): Promise<void> {
-    await this.repo.delete({ pluginId });
+    await deleteMappings(this.repo.manager, { pluginId });
   }
 
   /**
@@ -184,17 +185,14 @@ export class ConversationMappingService implements PluginConversationMappingPort
       } else if (runner && (await runner.hasTable('sessions'))) {
         const sessionsTable = qualifyTable('sessions');
         const qb = this.repo
-          .createQueryBuilder()
-          .delete()
-          .from(ConversationMapping)
+          .createQueryBuilder('conversation_mappings')
           .where(
             `NOT EXISTS (SELECT 1 FROM ${sessionsTable} s WHERE CAST(s."id" AS TEXT) = "conversation_mappings"."sessionId")`,
           );
         if (options.olderThan) {
           qb.andWhere('"updatedAt" < :olderThan', { olderThan: options.olderThan });
         }
-        const result = await qb.execute();
-        deleted += result.affected ?? 0;
+        deleted += await this.prune(qb);
       }
 
       if (options.activeInstances !== undefined) {
@@ -222,9 +220,7 @@ export class ConversationMappingService implements PluginConversationMappingPort
         // have rows in plugin_instances or declare manifest.ingress (covering the case where the last
         // plugin_instances row was deleted). Non-ingress plugins are never touched here.
         const directQb = this.repo
-          .createQueryBuilder()
-          .delete()
-          .from(ConversationMapping)
+          .createQueryBuilder('conversation_mappings')
           .where('"conversation_mappings"."instanceId" != "conversation_mappings"."sessionId"');
         if (ingressPluginIds.length > 0) {
           directQb.andWhere(
@@ -250,8 +246,7 @@ export class ConversationMappingService implements PluginConversationMappingPort
         if (options.olderThan) {
           directQb.andWhere('"updatedAt" < :olderThan', { olderThan: options.olderThan });
         }
-        const directResult = await directQb.execute();
-        deleted += directResult.affected ?? 0;
+        deleted += await this.prune(directQb);
 
         // Pass 2: for session-keyed adapter rows (instanceId = sessionId, e.g. chatwoot-adapter),
         // only prune when PluginLoaderService is present so we can verify neither a plugin_instances row
@@ -281,8 +276,8 @@ export class ConversationMappingService implements PluginConversationMappingPort
             })
             .map(row => row.id);
           for (let i = 0; i < staleIds.length; i += CHUNK_SIZE) {
-            const res = await this.repo.delete({ id: In(staleIds.slice(i, i + CHUNK_SIZE)) });
-            deleted += res.affected ?? 0;
+            const chunk = { ...ageFilter, id: In(staleIds.slice(i, i + CHUNK_SIZE)) };
+            deleted += await this.prune(this.repo.createQueryBuilder('conversation_mappings').where(chunk));
           }
         }
       }
@@ -291,6 +286,25 @@ export class ConversationMappingService implements PluginConversationMappingPort
     }
 
     return deleted;
+  }
+
+  /**
+   * Delete the rows `rows` selects. On PostgreSQL one that another write holds is left for the next run: waiting for it
+   * while holding others could deadlock with that write.
+   */
+  private async prune(rows: SelectQueryBuilder<ConversationMapping>): Promise<number> {
+    rows.select('conversation_mappings.id');
+    if (this.repo.manager?.connection?.options?.type === 'postgres') {
+      rows.setLock('pessimistic_write').setOnLocked('skip_locked');
+    }
+    const result = await this.repo
+      .createQueryBuilder()
+      .delete()
+      .from(ConversationMapping)
+      .where(`"id" IN (${rows.getQuery()})`)
+      .setParameters(rows.getParameters())
+      .execute();
+    return result.affected ?? 0;
   }
 
   get(key: MappingKey): Promise<ConversationMapping | null> {
@@ -403,7 +417,7 @@ export class ConversationMappingService implements PluginConversationMappingPort
     if (!row) return;
     const { sessionId, pluginId, instanceId } = row;
     const chatId = In(await this.chatIdAliases(row.chatId));
-    await this.repo.update({ sessionId, pluginId, instanceId, chatId }, { handoverState: state });
+    await updateMappings(this.repo.manager, { sessionId, pluginId, instanceId, chatId }, { handoverState: state });
   }
 
   /** Remove a mapping row by id — the supersede half of the stale-session repair path. */

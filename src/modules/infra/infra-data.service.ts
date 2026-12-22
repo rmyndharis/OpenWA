@@ -1795,6 +1795,10 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
           // Integration Fabric + both DLQs: none carry an FK constraint to sessions (sessionId is provenance),
           // so clearing them here before the sessions DELETE keeps the replace-semantics complete.
           await clearTable('plugin_instances');
+          // As pacing_chat_spellings above: a write of several mappings waits here holding none of them.
+          if (isPostgres && (await queryRunner.hasTable('conversation_mappings'))) {
+            await queryRunner.query(`LOCK TABLE ${tableRef('conversation_mappings')} IN EXCLUSIVE MODE`);
+          }
           await clearTable('conversation_mappings');
           await clearTable('ingress_events');
           await clearTable('webhook_delivery_failures');

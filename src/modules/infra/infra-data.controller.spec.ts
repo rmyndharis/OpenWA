@@ -802,11 +802,12 @@ describe('InfraDataController.importData round-trips export-data (no silent mess
     // transaction (a lock wait keeps its bound).
     expect(sessionSettings).toEqual(['SET LOCAL statement_timeout = 0', 'SET LOCAL lock_timeout = 30000']);
     // An instance written between the import's read of the rows and its delete would be dropped unread, and a session
-    // delete or a chat spelling a send stores meanwhile could deadlock the restore.
+    // delete, a chat spelling a send stores or a write of several mappings meanwhile could deadlock the restore.
     expect(locks).toEqual([
       'SELECT pg_advisory_xact_lock($1, hashtext($2))',
       'LOCK TABLE pacing_chat_spellings IN SHARE ROW EXCLUSIVE MODE',
       'LOCK TABLE plugin_instances IN SHARE ROW EXCLUSIVE MODE',
+      'LOCK TABLE conversation_mappings IN EXCLUSIVE MODE',
     ]);
   });
 
