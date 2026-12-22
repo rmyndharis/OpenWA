@@ -8,6 +8,7 @@ import {
   Delete,
   Get,
   HttpCode,
+  Logger,
   Post,
   ServiceUnavailableException,
   type CallHandler,
@@ -27,7 +28,6 @@ import {
   FORWARDED_HEADER,
   forwardTarget,
 } from './session-proxy.interceptor';
-import { LoggerService } from '../../common/services/logger.service';
 import { runWithRequestId } from '../../common/services/request-context';
 import {
   FORWARDED_HOP_SIG_HEADER,
@@ -2604,7 +2604,8 @@ describe('SessionProxyInterceptor NestJS + Express 5 HTTP status relay', () => {
       uncaught.push(err);
     };
     process.on('uncaughtException', onUncaught);
-    const errorLogSpy = jest.spyOn(LoggerService.prototype, 'error').mockImplementation(() => undefined);
+    // Nest's own logger: its exception handler is what reports an answer sent twice.
+    const errorLogSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
 
     const moduleRef = await Test.createTestingModule({
       controllers: [TestSessionsController],
