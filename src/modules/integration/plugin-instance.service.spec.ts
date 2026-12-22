@@ -313,6 +313,39 @@ describe('PluginInstanceService provisioning', () => {
     expect(await state('3@c.us')).toBe('human');
   });
 
+  it('starts the retention window of the mappings an instance or an activation change leaves behind', async () => {
+    const mappings = ds.getRepository(ConversationMapping);
+    const old = new Date('2025-01-01T00:00:00Z');
+    const linked = async (chatId: string, sessionId: string, instanceId: string) => {
+      await mappings.insert({
+        sessionId,
+        chatId,
+        pluginId: 'chatwoot',
+        instanceId,
+        providerConversationId: chatId,
+        handoverState: 'bot',
+      });
+      await mappings.update({ chatId }, { updatedAt: old });
+    };
+    const aged = async (chatId: string) =>
+      (await mappings.findOneByOrFail({ chatId })).updatedAt < new Date('2026-01-01');
+    await linked('1@c.us', 'sess-1', 'acct1');
+    await linked('2@c.us', 'sess-1', 'acct2');
+    await linked('3@c.us', 'sess-2', 'sess-2');
+    await linked('4@c.us', 'sess-3', 'sess-3');
+    await service.create('chatwoot', 'acct1', { sessionScope: 'sess-1' });
+
+    await service.remove('chatwoot', 'acct1');
+    expect([await aged('1@c.us'), await aged('2@c.us')]).toEqual([false, true]);
+
+    // The boot pass repeats at every start, so it names no earlier activation and restarts no window.
+    await service.releaseLeftTakeovers('chatwoot', undefined, ['sess-1']);
+    expect([await aged('3@c.us'), await aged('4@c.us')]).toEqual([true, true]);
+
+    await service.releaseLeftTakeovers('chatwoot', ['sess-1', 'sess-2'], ['sess-1']);
+    expect([await aged('3@c.us'), await aged('4@c.us')]).toEqual([false, true]);
+  });
+
   it('takes an activation change across many sessions', async () => {
     const count = 2000;
     let reads = 0;

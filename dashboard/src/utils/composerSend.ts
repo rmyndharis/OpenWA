@@ -106,9 +106,10 @@ const STREAM_ERROR_PATTERN =
 
 /**
  * True when a send error leaves delivery uncertain (any 5xx other than 501, except a 502 with a
- * definite gateway code; 408; IDEMPOTENCY_OUTCOME_UNKNOWN; IDEMPOTENCY_KEY_IN_PROGRESS; a client
- * timeout; a truncated JSON response body; or a fetch/stream network error), so the user should
- * check the chat before resending rather than assuming the message was never sent.
+ * definite gateway code; 408; IDEMPOTENCY_OUTCOME_UNKNOWN; IDEMPOTENCY_KEY_IN_PROGRESS; a 409 that
+ * says the message may or may not have been sent; a client timeout; a truncated JSON response body;
+ * or a fetch/stream network error), so the user should check the chat before resending rather than
+ * assuming the message was never sent.
  */
 export function isUncertainSendOutcome(err: unknown): boolean {
   if (!(err instanceof Error)) return false;
@@ -122,6 +123,8 @@ export function isUncertainSendOutcome(err: unknown): boolean {
   }
   // The first request with this key is still running or left outcome unknown.
   if (code === 'IDEMPOTENCY_OUTCOME_UNKNOWN' || code === 'IDEMPOTENCY_KEY_IN_PROGRESS') return true;
+  // A send the session or WhatsApp Web's page was lost under: only the message tells it from a definite 409.
+  if (status === 409 && code === undefined && /may or may not/i.test(err.message)) return true;
   // A 2xx response whose body was cut mid-JSON (response.json() throws SyntaxError) or mid-stream.
   if (err instanceof SyntaxError) return true;
   // fetch/stream rejection: the connection dropped, possibly after the request left.

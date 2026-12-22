@@ -1,7 +1,7 @@
 import { ConflictException, Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { createHash } from 'crypto';
-import { In, LessThanOrEqual, Repository } from 'typeorm';
+import { In, LessThanOrEqual, MoreThan, Repository } from 'typeorm';
 import { SendIdempotencyKey } from '../entities/send-idempotency-key.entity';
 import { pruneInBatches } from '../../../common/utils/batched-prune';
 import { isUniqueViolation } from '../../../common/utils/db-errors';
@@ -42,7 +42,7 @@ export function isValidIdempotencyKey(key: string): boolean {
 function canonicalJson(value: unknown): string {
   if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
-  const entries = Object.keys(value as Record<string, unknown>)
+  const entries = Object.keys(value)
     .sort()
     .filter(k => (value as Record<string, unknown>)[k] !== undefined)
     .map(k => `${JSON.stringify(k)}:${canonicalJson((value as Record<string, unknown>)[k])}`);
@@ -140,6 +140,8 @@ export class SendIdempotencyService implements OnModuleInit, OnModuleDestroy {
     requestHash: string;
   }): Promise<SendIdempotencyClaim> {
     const apiKeyId = input.apiKeyId ?? '';
+    const unscoped = apiKeyId ? await this.unscopedVerdict(input) : undefined;
+    if (unscoped) return unscoped;
     // Two rounds at most: the second only runs after this call removed an expired row or a stale claim that never
     // reached the engine, and a request that wins the freed key in between is then simply the holder.
     for (let round = 0; round < 2; round++) {
@@ -176,6 +178,32 @@ export class SendIdempotencyService implements OnModuleInit, OnModuleDestroy {
       await this.keys.delete({ id: existing.id, state: 'claimed' });
     }
     return { kind: 'in_progress' };
+  }
+
+  /**
+   * What the same request meets in a row that names no API key. 0.40.0 and older wrote their rows so, and every send
+   * route requires a key, so without this a retry that straddles the upgrade would send the message a second time.
+   */
+  private async unscopedVerdict(input: {
+    sessionId: string;
+    key: string;
+    requestHash: string;
+  }): Promise<SendIdempotencyClaim | undefined> {
+    const now = await this.currentTime();
+    const row = await this.keys.findOne({
+      where: {
+        sessionId: input.sessionId,
+        apiKeyId: '',
+        idempotencyKey: input.key,
+        requestHash: input.requestHash,
+        expiresAt: MoreThan(now),
+      },
+    });
+    if (!row) return undefined;
+    const verdict = this.classify(row, input.requestHash, now);
+    if (verdict !== 'abandoned') return verdict;
+    await this.keys.delete({ id: row.id, state: 'claimed' });
+    return undefined;
   }
 
   /** What a retry meets, or 'abandoned' for a stale claim that never reached the engine, which the retry takes over. */

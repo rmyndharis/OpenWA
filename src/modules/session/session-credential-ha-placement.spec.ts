@@ -16,6 +16,7 @@ import { Session, SessionStatus } from './entities/session.entity';
 import { Message } from '../message/entities/message.entity';
 import { MessageBatch } from '../message/entities/message-batch.entity';
 import { SendIdempotencyKey } from '../message/entities/send-idempotency-key.entity';
+import { ConversationMapping } from '../integration/entities/conversation-mapping.entity';
 import { PacingChatSpelling } from '../message/entities/pacing-chat-spelling.entity';
 import { Webhook } from '../webhook/entities/webhook.entity';
 import { WebhookOutboxEvent } from '../webhook/entities/webhook-outbox-event.entity';
@@ -54,6 +55,7 @@ describe('Credential-aware HA session placement', () => {
         Message,
         MessageBatch,
         SendIdempotencyKey,
+        ConversationMapping,
         PacingChatSpelling,
         Webhook,
         WebhookOutboxEvent,
@@ -147,7 +149,12 @@ describe('Credential-aware HA session placement', () => {
       factory as never,
       registry,
       watchdog as never,
-      { holdsInbound: false, forgetSession: jest.fn(), settleParkedChanges: jest.fn() } as never,
+      {
+        holdsInbound: false,
+        forgetSession: jest.fn(),
+        settleParkedChanges: jest.fn(),
+        drainInboundCommits: jest.fn().mockResolvedValue(true),
+      } as never,
       new SessionErrorStore(),
       new SessionRestrictionStore(),
       presence as never,

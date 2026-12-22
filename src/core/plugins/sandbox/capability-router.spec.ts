@@ -124,35 +124,26 @@ describe('dispatchCapabilityVerb', () => {
   it('rejects malformed worker args before they reach the ORM (undefined/empty criteria)', async () => {
     const ctx = makeContext();
     // Missing positional string args — the 0.3-era silent-drop would have matched arbitrary rows.
-    await expect(
-      dispatchCapabilityVerb(ctx as unknown as CapabilityContext, 'mappings.getByProvider', []),
-    ).rejects.toThrow(/non-empty string/i);
-    await expect(
-      dispatchCapabilityVerb(ctx as unknown as CapabilityContext, 'messages.sendText', ['s', undefined, 'hi']),
-    ).rejects.toThrow(/non-empty string/i);
+    await expect(dispatchCapabilityVerb(ctx, 'mappings.getByProvider', [])).rejects.toThrow(/non-empty string/i);
+    await expect(dispatchCapabilityVerb(ctx, 'messages.sendText', ['s', undefined, 'hi'])).rejects.toThrow(
+      /non-empty string/i,
+    );
     // Mapping keys must be complete { sessionId, chatId, instanceId } string triples.
+    await expect(dispatchCapabilityVerb(ctx, 'mappings.get', [{ sessionId: 's' }])).rejects.toThrow(
+      /sessionId, chatId, instanceId/,
+    );
+    await expect(dispatchCapabilityVerb(ctx, 'handover.set', [undefined, 'agent'])).rejects.toThrow(
+      /sessionId, chatId, instanceId/,
+    );
     await expect(
-      dispatchCapabilityVerb(ctx as unknown as CapabilityContext, 'mappings.get', [{ sessionId: 's' }]),
-    ).rejects.toThrow(/sessionId, chatId, instanceId/);
-    await expect(
-      dispatchCapabilityVerb(ctx as unknown as CapabilityContext, 'handover.set', [undefined, 'agent']),
-    ).rejects.toThrow(/sessionId, chatId, instanceId/);
-    await expect(
-      dispatchCapabilityVerb(ctx as unknown as CapabilityContext, 'mappings.upsert', [
-        { sessionId: 's', chatId: 'c', instanceId: 'i' },
-        undefined,
-      ]),
+      dispatchCapabilityVerb(ctx, 'mappings.upsert', [{ sessionId: 's', chatId: 'c', instanceId: 'i' }, undefined]),
     ).rejects.toThrow(/non-empty string/i);
   });
 
   it('rejects an unknown verb — only allowlisted capabilities are reachable', async () => {
     const ctx = makeContext();
-    await expect(dispatchCapabilityVerb(ctx as unknown as CapabilityContext, 'process.exit', [0])).rejects.toThrow(
-      /unknown capability verb/i,
-    );
-    await expect(
-      dispatchCapabilityVerb(ctx as unknown as CapabilityContext, 'storage.constructor', []),
-    ).rejects.toThrow(/unknown capability verb/i);
+    await expect(dispatchCapabilityVerb(ctx, 'process.exit', [0])).rejects.toThrow(/unknown capability verb/i);
+    await expect(dispatchCapabilityVerb(ctx, 'storage.constructor', [])).rejects.toThrow(/unknown capability verb/i);
   });
 
   it('rejects non-string arguments for storage.list, malformed net.fetch init, and non-string conversation.send fields', async () => {
@@ -161,45 +152,28 @@ describe('dispatchCapabilityVerb', () => {
     for (let i = 0; i < 29; i++) arrDag = [arrDag, arrDag];
 
     const start = performance.now();
-    await expect(dispatchCapabilityVerb(ctx as unknown as CapabilityContext, 'storage.list', [arrDag])).rejects.toThrow(
-      /string/i,
-    );
-    await expect(dispatchCapabilityVerb(ctx as unknown as CapabilityContext, 'net.fetch', [arrDag])).rejects.toThrow(
-      /non-empty string/i,
+    await expect(dispatchCapabilityVerb(ctx, 'storage.list', [arrDag])).rejects.toThrow(/string/i);
+    await expect(dispatchCapabilityVerb(ctx, 'net.fetch', [arrDag])).rejects.toThrow(/non-empty string/i);
+    await expect(dispatchCapabilityVerb(ctx, 'net.fetch', ['https://api.example.com', arrDag])).rejects.toThrow(
+      /plain object/i,
     );
     await expect(
-      dispatchCapabilityVerb(ctx as unknown as CapabilityContext, 'net.fetch', ['https://api.example.com', arrDag]),
-    ).rejects.toThrow(/plain object/i);
-    await expect(
-      dispatchCapabilityVerb(ctx as unknown as CapabilityContext, 'net.fetch', [
-        'https://api.example.com',
-        { method: arrDag },
-      ]),
+      dispatchCapabilityVerb(ctx, 'net.fetch', ['https://api.example.com', { method: arrDag }]),
     ).rejects.toThrow(/method/i);
     await expect(
-      dispatchCapabilityVerb(ctx as unknown as CapabilityContext, 'net.fetch', [
-        'https://api.example.com',
-        { headers: { 'x-bad': arrDag } },
-      ]),
+      dispatchCapabilityVerb(ctx, 'net.fetch', ['https://api.example.com', { headers: { 'x-bad': arrDag } }]),
     ).rejects.toThrow(/header/i);
     await expect(
-      dispatchCapabilityVerb(ctx as unknown as CapabilityContext, 'net.fetch', [
-        'https://api.example.com',
-        { body: arrDag },
-      ]),
+      dispatchCapabilityVerb(ctx, 'net.fetch', ['https://api.example.com', { body: arrDag }]),
     ).rejects.toThrow(/body/i);
     await expect(
-      dispatchCapabilityVerb(ctx as unknown as CapabilityContext, 'conversation.send', [
-        { sessionId: arrDag, type: 'text', text: 'hi' },
-      ]),
+      dispatchCapabilityVerb(ctx, 'conversation.send', [{ sessionId: arrDag, type: 'text', text: 'hi' }]),
     ).rejects.toThrow(/sessionId/i);
     await expect(
-      dispatchCapabilityVerb(ctx as unknown as CapabilityContext, 'conversation.send', [
-        { sessionId: 's1', type: 'text', chatId: arrDag },
-      ]),
+      dispatchCapabilityVerb(ctx, 'conversation.send', [{ sessionId: 's1', type: 'text', chatId: arrDag }]),
     ).rejects.toThrow(/chatId/i);
     await expect(
-      dispatchCapabilityVerb(ctx as unknown as CapabilityContext, 'conversation.send', [
+      dispatchCapabilityVerb(ctx, 'conversation.send', [
         { sessionId: 's1', type: 'text', source: { provider: 'p', externalConversationId: arrDag } },
       ]),
     ).rejects.toThrow(/externalConversationId/i);
@@ -211,12 +185,10 @@ describe('dispatchCapabilityVerb', () => {
     expect(ctx.conversations.send).not.toHaveBeenCalled();
 
     // Valid optional forms still route cleanly.
-    await expect(dispatchCapabilityVerb(ctx as unknown as CapabilityContext, 'storage.list', [])).resolves.toEqual([]);
+    await expect(dispatchCapabilityVerb(ctx, 'storage.list', [])).resolves.toEqual([]);
+    await expect(dispatchCapabilityVerb(ctx, 'storage.list', ['prefix:'])).resolves.toEqual([]);
     await expect(
-      dispatchCapabilityVerb(ctx as unknown as CapabilityContext, 'storage.list', ['prefix:']),
-    ).resolves.toEqual([]);
-    await expect(
-      dispatchCapabilityVerb(ctx as unknown as CapabilityContext, 'net.fetch', [
+      dispatchCapabilityVerb(ctx, 'net.fetch', [
         'https://api.example.com',
         { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: new Uint8Array([1, 2, 3]) },
       ]),

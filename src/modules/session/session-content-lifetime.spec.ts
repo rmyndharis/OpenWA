@@ -15,6 +15,7 @@ import { BaileysStoredMessage } from '../../engine/adapters/baileys-stored-messa
 import { ChatState } from '../../engine/adapters/baileys-chat-state.entity';
 import { StatusUpdate } from '../status-store/entities/status-update.entity';
 import { AutomationRule } from '../automation/entities/automation-rule.entity';
+import { ConversationMapping } from '../integration/entities/conversation-mapping.entity';
 import { PacingChatSpelling } from '../message/entities/pacing-chat-spelling.entity';
 import { EngineRegistry } from '../../engine/engine-registry.service';
 import { IWhatsAppEngine, MessageResult } from '../../engine/interfaces/whatsapp-engine.interface';
@@ -63,6 +64,7 @@ const entities = [
   ChatState,
   StatusUpdate,
   AutomationRule,
+  ConversationMapping,
   PacingChatSpelling,
 ];
 

@@ -1,13 +1,12 @@
 import http from 'http';
 import { AddressInfo } from 'net';
 import { Test, TestingModule } from '@nestjs/testing';
-import { INestApplication } from '@nestjs/common';
+import { INestApplication, Logger } from '@nestjs/common';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { AppModule } from './../src/app.module';
-import { LoggerService } from './../src/common/services/logger.service';
 import { applyGlobalValidation } from './../src/config/app-validation';
 import { AuthService } from './../src/modules/auth/auth.service';
 import { ApiKeyRole } from './../src/modules/auth/entities/api-key.entity';
@@ -237,7 +236,8 @@ describe('Session request forwarding (e2e)', () => {
 
   it('forwards 201, 204 (DELETE), 304 (conditional GET If-None-Match and upstream 304), 404, and 500 without ERR_HTTP_HEADERS_SENT', async () => {
     const session = await seedOwnedElsewhere();
-    const errorLogSpy = jest.spyOn(LoggerService.prototype, 'error');
+    // Nest's own logger: its exception handler is what reports an answer sent twice.
+    const errorLogSpy = jest.spyOn(Logger.prototype, 'error');
 
     try {
       const r200 = await request(app.getHttpServer())

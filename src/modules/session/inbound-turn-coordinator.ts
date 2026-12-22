@@ -403,6 +403,11 @@ export class InboundTurnCoordinator {
     });
   }
 
+  /** Whether an inbound commit of `sessionId` is in flight. */
+  hasSessionCommits(sessionId: string): boolean {
+    return this.inFlightCommits.has(sessionId);
+  }
+
   /** Wait up to `timeoutMs` for all in-flight inbound commits of `sessionId` to settle. */
   drainSessionCommits(sessionId: string, timeoutMs: number): Promise<boolean> {
     return this.drainCommits(() => [...(this.inFlightCommits.get(sessionId) ?? [])], timeoutMs, sessionId);

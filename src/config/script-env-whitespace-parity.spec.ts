@@ -67,14 +67,6 @@ const RAW_SCRIPT_KEYS = new Set([
   'DATABASE_SSL',
   'DATABASE_SSL_REJECT_UNAUTHORIZED',
 ]);
-/** Path keys kept as written in openwa_resolve so scripts match pre-0.39.2 copies. */
-const AS_WRITTEN_PATH_KEYS = new Set([
-  'PLUGINS_DIR',
-  'PLUGIN_STATE_DIR',
-  'RECOVERY_JOURNAL_PATH',
-  'BOOTSTRAP_KEY_FILE',
-]);
-const keepsAsWrittenInScripts = (key: string): boolean => RAW_SCRIPT_KEYS.has(key) || AS_WRITTEN_PATH_KEYS.has(key);
 
 /** Every code point JavaScript's trim() takes, which is what clearBlankEnv drops. */
 const JS_BLANKS: string[] = [];
@@ -96,7 +88,7 @@ const BESIDE = [
   .map(codePoint => String.fromCodePoint(codePoint))
   .filter(char => char.trim() !== '');
 
-/** The value the app (or scripts for as-written keys) ends up with for `key` when the environment holds `value`. */
+/** The value the app ends up with for `key` when the environment holds `value`. */
 function appValue(cwd: string, key: string, value: string): string | undefined {
   const saved = { ...process.env };
   try {
@@ -106,7 +98,7 @@ function appValue(cwd: string, key: string, value: string): string | undefined {
     loadCliEnv(cwd);
     const resolved = process.env[key];
     if (resolved === undefined) return undefined;
-    return keepsAsWrittenInScripts(key) ? resolved : resolved.trim();
+    return RAW_SCRIPT_KEYS.has(key) ? resolved : resolved.trim();
   } finally {
     for (const name of Object.keys(process.env)) delete process.env[name];
     Object.assign(process.env, saved);
@@ -173,10 +165,10 @@ describe('scripts/lib-env.sh against the app for a blank value in the environmen
     expect(ARCHIVE_KEYS).toEqual(Object.keys(MEMBERS).sort());
   });
 
-  it('reads as written exactly the settings the app does not clear', () => {
+  it('reads as written exactly the settings the app neither clears nor trims', () => {
     const asWritten = KEYS.filter(key => scriptValues(dir, key, [' '])[0] === ' ');
 
-    expect(asWritten).toEqual(KEYS.filter(key => !BLANK_SHADOWED_ENV_KEYS.includes(key)));
+    expect(asWritten).toEqual(KEYS.filter(key => !BLANK_SHADOWED_ENV_KEYS.includes(key) && RAW_SCRIPT_KEYS.has(key)));
     expect(asWritten.length).toBeGreaterThan(0);
     expect(asWritten.length).toBeLessThan(KEYS.length);
   });
@@ -184,7 +176,7 @@ describe('scripts/lib-env.sh against the app for a blank value in the environmen
   it.each(KEYS)('%s reads as the app reads it in the environment, blank or not', key => {
     const cleared = BLANK_SHADOWED_ENV_KEYS.includes(key);
     // What the app does with the blank is the premise of every comparison: the file value when it clears the key.
-    expect(appValue(dir, key, ' ')).toBe(cleared ? OVERLAY : ' ');
+    expect(appValue(dir, key, ' ')).toBe(cleared ? OVERLAY : RAW_SCRIPT_KEYS.has(key) ? ' ' : '');
     // An empty value is in the list for every key: the app clears it for a compose-forwarded key, so the files supply
     // it, and keeps it for PLUGINS_DIR and DATABASE_URL, which then take their defaults, as the scripts must.
     const values = [...BLANKS, ...WRITTEN, ''];
@@ -499,45 +491,12 @@ describe('scripts/lib-env.sh against the app for a blank value in the environmen
       }
     });
 
-    it('keeps PLUGINS_DIR, PLUGIN_STATE_DIR, RECOVERY_JOURNAL_PATH and BOOTSTRAP_KEY_FILE as written, as 0.39.1 backup read them', async () => {
-      const paddedPath = './data/zz ';
-      for (const key of ['PLUGINS_DIR', 'PLUGIN_STATE_DIR', 'RECOVERY_JOURNAL_PATH', 'BOOTSTRAP_KEY_FILE']) {
-        const cwd = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'openwa-as-written-')));
-        try {
-          fs.mkdirSync(path.join(cwd, 'data'));
-          const resolveIn = (env: Record<string, string>): string => {
-            const run = spawnSync(
-              'bash',
-              ['-c', `. "${libEnv}"; DATA_DIR=./data; openwa_resolve ${key} DEFAULT path`],
-              {
-                cwd,
-                env: { PATH: PATH_ENV, ...env },
-                encoding: 'utf8',
-                timeout: 60_000,
-              },
-            );
-            expect(run.status).toBe(0);
-            return run.stdout;
-          };
-
-          expect(resolveIn({ [key]: paddedPath })).toBe(paddedPath);
-
-          fs.writeFileSync(path.join(cwd, '.env'), `${key}="${paddedPath}"\n`);
-          expect(resolveIn({})).toBe(paddedPath);
-          fs.rmSync(path.join(cwd, '.env'));
-
-          fs.writeFileSync(path.join(cwd, 'data', '.env.generated'), `${key}="${paddedPath}"\n`);
-          expect(resolveIn({})).toBe(paddedPath);
-        } finally {
-          fs.rmSync(cwd, { recursive: true, force: true });
-        }
-      }
-
-      const install = path.join(dir, 'plugin-state-as-written');
+    it('backs up the plugin state of the directory the app reads when PLUGIN_STATE_DIR is padded', async () => {
+      const install = path.join(dir, 'plugin-state-padded');
       fs.mkdirSync(path.join(install, 'data'), { recursive: true });
-      const paddedStateRoot = path.join(install, 'state ');
-      fs.mkdirSync(path.join(paddedStateRoot, 'plugins'), { recursive: true });
-      fs.writeFileSync(path.join(paddedStateRoot, 'plugins', 'registry.json'), '{"x":1}');
+      const stateRoot = path.join(install, 'state');
+      fs.mkdirSync(path.join(stateRoot, 'plugins'), { recursive: true });
+      fs.writeFileSync(path.join(stateRoot, 'plugins', 'registry.json'), '{"x":1}');
       for (const name of ['main', 'openwa']) {
         const db = new DataSource({ type: 'better-sqlite3', database: path.join(install, 'data', `${name}.sqlite`) });
         await db.initialize();
@@ -547,7 +506,7 @@ describe('scripts/lib-env.sh against the app for a blank value in the environmen
       const out = path.join(dir, 'out-plugin-state');
       const run = spawnSync('bash', [backup], {
         cwd: install,
-        env: { PATH: PATH_ENV, BACKUP_DIR: out, PLUGIN_STATE_DIR: paddedStateRoot },
+        env: { PATH: PATH_ENV, BACKUP_DIR: out, PLUGIN_STATE_DIR: `${stateRoot} ` },
         encoding: 'utf8',
         timeout: 60_000,
       });
@@ -560,17 +519,17 @@ describe('scripts/lib-env.sh against the app for a blank value in the environmen
       expect(content.stdout).toBe('{"x":1}');
     });
 
-    it('preserves leading and trailing whitespace as-written for PLUGINS_DIR, PLUGIN_STATE_DIR, RECOVERY_JOURNAL_PATH, and BOOTSTRAP_KEY_FILE while the app trims them', () => {
-      const AS_WRITTEN_READERS: Record<string, () => string> = {
+    it('reads a padded PLUGINS_DIR, PLUGIN_STATE_DIR, RECOVERY_JOURNAL_PATH and BOOTSTRAP_KEY_FILE as the app does', () => {
+      const PATH_READERS: Record<string, () => string> = {
         PLUGINS_DIR: () => configuration().plugins.dir,
         PLUGIN_STATE_DIR: () => configuration().dataDir,
         RECOVERY_JOURNAL_PATH: () => resolveRecoveryJournalPath(),
         BOOTSTRAP_KEY_FILE: () => bootstrapKeyFilePath(),
       };
       const paddedVariants = [' ./data/zz', './data/zz ', '  ./data/zz  '];
-      for (const [key, readReader] of Object.entries(AS_WRITTEN_READERS)) {
+      for (const [key, readReader] of Object.entries(PATH_READERS)) {
         for (const padded of paddedVariants) {
-          const cwd = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'openwa-as-written-trim-')));
+          const cwd = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'openwa-padded-path-')));
           try {
             fs.mkdirSync(path.join(cwd, 'data'));
             const resolveBoth = (env: Record<string, string>) => {
@@ -598,14 +557,14 @@ describe('scripts/lib-env.sh against the app for a blank value in the environmen
               return { appResolved, scriptResolved: script.stdout };
             };
 
-            expect(resolveBoth({ [key]: padded })).toEqual({ appResolved: './data/zz', scriptResolved: padded });
+            expect(resolveBoth({ [key]: padded })).toEqual({ appResolved: './data/zz', scriptResolved: './data/zz' });
 
             fs.writeFileSync(path.join(cwd, '.env'), `${key}="${padded}"\n`);
-            expect(resolveBoth({})).toEqual({ appResolved: './data/zz', scriptResolved: padded });
+            expect(resolveBoth({})).toEqual({ appResolved: './data/zz', scriptResolved: './data/zz' });
             fs.rmSync(path.join(cwd, '.env'));
 
             fs.writeFileSync(path.join(cwd, 'data', '.env.generated'), `${key}="${padded}"\n`);
-            expect(resolveBoth({})).toEqual({ appResolved: './data/zz', scriptResolved: padded });
+            expect(resolveBoth({})).toEqual({ appResolved: './data/zz', scriptResolved: './data/zz' });
           } finally {
             fs.rmSync(cwd, { recursive: true, force: true });
           }

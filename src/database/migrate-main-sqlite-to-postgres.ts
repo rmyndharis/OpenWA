@@ -970,8 +970,9 @@ export async function migrateMainSqliteToPostgres(
     const role = typeof row.role === 'string' ? row.role : '';
     const isActive = parseSqliteBoolean(row.isActive);
     const expiresMs = normalizedEpochMs(row.expiresAt);
-    const isNonExpired = expiresMs === null || (expiresMs !== 'invalid' && expiresMs > nowMs);
-    if (role === 'admin' && isActive && isNonExpired) {
+    // A key that signs nobody in is not drift: revoking an unexpected key is how the operator resolves it.
+    if (!isActive || (typeof expiresMs === 'number' && expiresMs <= nowMs)) continue;
+    if (role === 'admin' && expiresMs !== 'invalid') {
       counts.targetOnlyApiKeyIds.push(id);
       const createdAt =
         row.createdAt instanceof Date
@@ -1427,13 +1428,16 @@ export async function runCli(deps: RunCliDependencies = {}): Promise<number> {
   }
 }
 
+/** Hand runCli's result to the shell: a caller tells drift (2) from a failure (1) by it. */
+export function exitWith(code: number): void {
+  if (code === 1) {
+    process.exit(1);
+  }
+  if (code !== 0) {
+    process.exitCode = code;
+  }
+}
+
 if (require.main === module) {
-  void runCli().then(code => {
-    if (code === 1) {
-      process.exit(1);
-    }
-    if (code !== 0) {
-      process.exitCode = code;
-    }
-  });
+  void runCli().then(exitWith);
 }

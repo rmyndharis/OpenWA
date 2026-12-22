@@ -60,7 +60,7 @@ function fixture() {
     factory as never,
     registry,
     { clear: jest.fn() } as never,
-    {} as never,
+    { drainInboundCommits: jest.fn().mockResolvedValue(true) } as never,
     errors,
     restrictions as never,
     { clear: jest.fn(), getOwnIntent: jest.fn() } as never,

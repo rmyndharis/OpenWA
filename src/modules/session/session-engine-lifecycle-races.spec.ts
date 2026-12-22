@@ -1,7 +1,7 @@
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken, getDataSourceToken } from '@nestjs/typeorm';
 import { BadRequestException } from '@nestjs/common';
-import { SessionStoppedException } from './session-engine-controls';
+import { INBOUND_COMMIT_DRAIN_STOP_MS, SessionStoppedException } from './session-engine-controls';
 import { ConfigService } from '@nestjs/config';
 import { SessionService } from './session.service';
 import { SessionEngineLifecycle, type ReconnectState } from './session-engine-lifecycle.service';
@@ -96,6 +96,7 @@ describe('SessionEngineLifecycle races', () => {
   let repository: { findOne: jest.Mock; update: jest.Mock; exists: jest.Mock };
   let engineFactory: { create: jest.Mock; purgeSessionData: jest.Mock; hasAuthCredentials: jest.Mock };
   let webhookService: { dispatch: jest.Mock };
+  let projector: MessageProjector;
   let config: Record<string, unknown>;
   let dataSource: Record<string, unknown>;
   let hookManager: { execute: jest.Mock };
@@ -151,6 +152,7 @@ describe('SessionEngineLifecycle races', () => {
     lifecycle = module.get(SessionEngineLifecycle);
     internals = lifecycle as unknown as Internals;
     webhookService = module.get(WebhookService);
+    projector = module.get(MessageProjector);
   });
 
   afterEach(() => {
@@ -275,7 +277,7 @@ describe('SessionEngineLifecycle races', () => {
         query[name] = jest.fn().mockReturnValue(query);
       }
       const rows = { find: read, createQueryBuilder: jest.fn(() => query), delete: jest.fn() };
-      const manager = { delete: jest.fn().mockResolvedValue({ affected: 0 }), remove: jest.fn() };
+      const manager = { delete: jest.fn().mockResolvedValue({ affected: 0 }), update: jest.fn(), remove: jest.fn() };
       transaction = jest.fn((work: (m: unknown) => Promise<void>) => work(manager));
       Object.assign(dataSource, {
         options: { type: 'better-sqlite3' },
@@ -956,6 +958,28 @@ describe('SessionEngineLifecycle races', () => {
 
       expect(internals.engines.has(ID)).toBe(false);
       expect(state.timer).not.toBeNull();
+    });
+
+    it('stores a message the replaced engine handed over before the next engine takes its place', async () => {
+      const replaced = makeEngine();
+      internals.engines.set(ID, replaced as unknown as IWhatsAppEngine);
+      const stored = deferred<boolean>();
+      const drain = jest.spyOn(projector, 'drainInboundCommits').mockReturnValue(stored.promise);
+      const state: ReconnectState = { attempts: 1, timer: null, maxAttempts: 5, baseDelay: 5000 };
+      internals.reconnectStates.set(ID, state);
+
+      const attempt = internals.executeReconnect(ID, session(), state);
+      await flush();
+      expect(replaced.destroy).toHaveBeenCalled();
+      expect(drain).toHaveBeenCalledWith(ID, INBOUND_COMMIT_DRAIN_STOP_MS);
+      // Still the live engine, so the message being stored is not dropped as a retired one's.
+      expect(internals.engines.get(ID)).toBe(replaced);
+      expect(engineFactory.create).not.toHaveBeenCalled();
+
+      stored.resolve(true);
+      await attempt;
+      expect(engineFactory.create).toHaveBeenCalledTimes(1);
+      expect(internals.engines.get(ID)).not.toBe(replaced);
     });
 
     it('removes the orphan engine from EngineRegistry BEFORE awaiting destroyWithEscalation', async () => {

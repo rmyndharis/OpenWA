@@ -35,7 +35,7 @@
 > `X-Requested-With` CSRF header). Existing single-node PostgreSQL installs keep
 > `MAIN_DATABASE_TYPE=sqlite` by default; when migrating an existing SQLite `main.sqlite` install onto
 > `MAIN_DATABASE_TYPE=postgres`, run `npm run migrate:main-to-postgres` (or
-> `node --run migrate:main-to-postgres:prod` in the container image) before any node boots on the PostgreSQL main so existing API keys,
+> `node dist/database/migrate-main-sqlite-to-postgres.js` in the container image) before any node boots on the PostgreSQL main so existing API keys,
 > audit logs, plugin registry entries, and plugin KV are copied without overwriting rows already present (differences are reported; see [docs/11](./11-operational-runbooks.md#runbook-migrate-main-database-sqlite-to-postgresql)) with `API_KEY_PEPPER`
 > preserved.
 >
@@ -114,7 +114,7 @@
 > credentials; a connect-stage failure still falls back as below. **Mixed-version asymmetry during
 > rolling upgrades:** while some replicas are still on `0.39.2`, an upgraded node answers `503` to
 > paired-node forwards targeting a `0.39.2` node (no proof endpoint) when `SESSION_PROXY_SECRET` is
-> set, a `0.39.2` node answers `409` where an upgraded node answers `421`, and a `0.39.2` node relays
+> set, and from `0.41.0` to every request for a session a `0.39.x` node runs, a `0.39.2` node answers `409` where an upgraded node answers `421`, and a `0.39.2` node relays
 > an upgraded peer's `421` to the client; finish rolling all replicas before relying on paired-node
 > forwarding. A forwarded paired request runs on the
 > receiving node only when its hop signature verifies (with `SESSION_PROXY_SECRET` set), the stored
@@ -147,9 +147,10 @@
 > [the operational runbooks](./11-operational-runbooks.md)). Failover without a new pairing needs a
 > volume every pod shares. All of this needs `NODE_URL` on every node: without it a node cannot tell
 > a peer's pairing from its own under an earlier hostname, and a plain start pairs the session fresh
-> on whichever node receives it. Without `SESSION_PROXY_SECRET`, paired-node forwards stay unverified as
-> before and a node with `NODE_URL` logs a warning at boot (`session_proxy_secret_missing`) because
-> paired-node forwards carry the caller's credentials without checking which server answers there.
+> on whichever node receives it. Without `SESSION_PROXY_SECRET`, paired-node forwards and live-owner
+> relays stay unverified as before and a node with `NODE_URL` logs a warning at boot
+> (`session_proxy_secret_missing`) because both carry the caller's credentials without checking which
+> server answers there.
 > Use `https` `NODE_URL` values or a private inter-node network so forwarded credentials and proofs
 > stay encrypted in transit.
 >
@@ -340,7 +341,8 @@
 > Compose/bare-metal deployments (boot logs `session_proxy_secret_missing` when `NODE_URL` is set
 > without it). Upgrade every node to `>= 0.40.0` (which serves `x-openwa-node-proof` on
 > `/api/health/live`) before enabling `SESSION_PROXY_SECRET`, because older nodes lack the proof
-> header and fail verification with `503`. Because a verified proof stays cached for up to 20
+> header and fail verification with `503`. If the secret is already set on `0.39.x`, upgrade every node to
+> `0.40.x` first, or (outside Helm, which requires it) unset it until every node is upgraded. Because a verified proof stays cached for up to 20
 > seconds, rapid pod or IP reuse within that window still requires unique per-node DNS (`NODE_URL`,
 > such as StatefulSet pod DNS) plus mTLS or an isolated private network for full network-level
 > protection.
@@ -444,7 +446,7 @@
 >   its local directory). Bake custom plugins into your image or mount an identical read-only plugin
 >   bundle across all replicas rather than uploading a `.zip` to only one pod, and remove the
 >   pod-local bundle on peers or roll out an image without it when retiring a plugin so `scanAtBoot()`
->   does not rediscover it on restart. A node's first boot on the PostgreSQL main imports only its own `plugins/registry.json` and only into an empty table; `ctx.storage` values move only through the helper. When moving an existing single-node SQLite install to HA, run `node --run migrate:main-to-postgres:prod`
+>   does not rediscover it on restart. A node's first boot on the PostgreSQL main imports only its own `plugins/registry.json` and only into an empty table; `ctx.storage` values move only through the helper. When moving an existing single-node SQLite install to HA, run `node dist/database/migrate-main-sqlite-to-postgres.js`
 >   (or `npm run migrate:main-to-postgres`) before first HA boot so existing API keys, audit logs,
 >   plugin registry entries, and plugin KV are migrated without overwriting rows already present (differences are reported; see [docs/11](./11-operational-runbooks.md#runbook-migrate-main-database-sqlite-to-postgresql)).
 > - **Per-process runtime state.** WebSocket per-key rate-limit buckets, engine liveness watchdogs
@@ -1022,7 +1024,7 @@ server {
 ### Resource Requirements per Node
 
 Measured process baselines show `~143-188 MiB` RSS with no active sessions and `~239 MiB` steady
-RSS for an unlinked Baileys session (browser-free). By contrast, `whatsapp-web.js` spawns a Chromium
+RSS for one light Baileys session (browser-free). By contrast, `whatsapp-web.js` spawns a Chromium
 process per session (`~300-500 MB` when light/idle, higher during QR/init), and **busy linked
 `whatsapp-web.js` accounts can exceed `3 GiB` RSS on a single session**, outgrowing the default `2g`
 Compose (`OPENWA_MEM_LIMIT`) and `2Gi` Helm (`resources.limits.memory`) limits. Treat the table below

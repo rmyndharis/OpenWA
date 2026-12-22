@@ -495,6 +495,10 @@ if [ -z "$RESTORE_STAGE_ROOT" ]; then
   fi
 fi
 RESTORE_STAGE_ROOT="$(normalize_stage_root "$RESTORE_STAGE_ROOT")"
+if [ -z "${TMPDIR:-}" ] && [ "$RESTORE_STAGE_ROOT" != /tmp ] && ! openwa_holds_links "$RESTORE_STAGE_ROOT"; then
+  log "WARN: staging in /tmp because $RESTORE_STAGE_ROOT cannot hold symbolic links; set TMPDIR to stage elsewhere"
+  RESTORE_STAGE_ROOT=/tmp
+fi
 STAGE="$(mktemp -d "${RESTORE_STAGE_ROOT%/}/openwa-restore-stage.XXXXXX")"
 trap 'cleanup_on_exit' EXIT
 trap 'exit 129' HUP

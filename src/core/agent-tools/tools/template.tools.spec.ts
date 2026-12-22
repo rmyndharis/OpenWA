@@ -66,7 +66,7 @@ describe('template tools', () => {
       };
       const input = { sessionId: 's1', templateId: 't1', name: 'welcome', body: 'hi' };
 
-      await expect(run(svc as never, name, input, makeAuth({ hasPermission: false }))).rejects.toThrow(
+      await expect(run(svc, name, input, makeAuth({ hasPermission: false }))).rejects.toThrow(
         'API key lacks the required role',
       );
       Object.values(svc).forEach(fn => expect(fn).not.toHaveBeenCalled());
@@ -84,7 +84,7 @@ describe('template tools', () => {
     const input = { sessionId: 's1', templateId: 't1', name: 'welcome', body: 'hi' };
     const restricted = makeAuth({ key: { ...OPERATOR_KEY, allowedChats: ['628111@c.us'] } });
 
-    await expect(run(svc as never, name, input, restricted)).rejects.toThrow('API key is restricted to selected chats');
+    await expect(run(svc, name, input, restricted)).rejects.toThrow('API key is restricted to selected chats');
     Object.values(svc).forEach(fn => expect(fn).not.toHaveBeenCalled());
   });
 

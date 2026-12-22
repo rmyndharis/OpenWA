@@ -278,6 +278,16 @@ describe('SendPacingService', () => {
       expect(count).not.toHaveBeenCalled();
     });
 
+    it('holds a group create or participant add too, with the caps on or off', async () => {
+      at('2026-03-10T23:00:00Z');
+      for (const enabled of [true, false]) {
+        const { service, count } = build({ enabled, quietHours: night });
+        const body = await expectPacingRefusal(service.assertReachoutAllowed('s1', ['a@c.us']));
+        expect(body.reason).toBe('quiet_hours');
+        expect(count).not.toHaveBeenCalled();
+      }
+    });
+
     it("follows the session's own window over the environment's", async () => {
       at('2026-03-10T12:00:00Z');
       const { service, findOne } = build({ enabled: false, quietHours: night });

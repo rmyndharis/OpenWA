@@ -1255,7 +1255,7 @@ curl -H "Authorization: Bearer $METRICS_TOKEN" \
 
 # Measured baselines vary sharply by engine and activity:
 # - Base process (no active sessions): ~143-188 MiB RSS
-# - Unlinked Baileys session: ~239 MiB RSS steady (browser-free, scales lightly)
+# - One light Baileys session: ~239 MiB RSS steady (browser-free, scales lightly)
 # - whatsapp-web.js (Chromium): ~300-500 MB when idle/light, higher during QR/init,
 #   and busy linked accounts can exceed 3 GiB RSS (beyond the default 2g Compose limit)
 ```
@@ -1492,7 +1492,7 @@ docker exec openwa-api curl http://host.docker.internal:8080
 
 **Q: How many sessions can I run?**
 
-> A: Depends on your server resources, engine, and account activity. Measured baselines show a no-session process takes `~143-188 MiB` RSS and an unlinked Baileys session sits around `~239 MiB` steady. With the default `whatsapp-web.js` engine (Chromium-based), idle or light sessions use ~300-500 MB RAM, whereas busy linked accounts can exceed `3 GiB` RSS on a single session (surpassing the default `2g` Compose `OPENWA_MEM_LIMIT` and `2Gi` Helm memory limit). As rough starting points for light `whatsapp-web.js` sessions:
+> A: Depends on your server resources, engine, and account activity. Measured baselines show a no-session process takes `~143-188 MiB` RSS and one light Baileys session sits around `~239 MiB` steady. With the default `whatsapp-web.js` engine (Chromium-based), idle or light sessions use ~300-500 MB RAM, whereas busy linked accounts can exceed `3 GiB` RSS on a single session (surpassing the default `2g` Compose `OPENWA_MEM_LIMIT` and `2Gi` Helm memory limit). As rough starting points for light `whatsapp-web.js` sessions:
 >
 > - 2GB RAM: 1-3 light sessions (raise `OPENWA_MEM_LIMIT` / `resources.limits.memory` above `2g`/`2Gi` for busy linked accounts)
 > - 4GB RAM: 4-8 light sessions

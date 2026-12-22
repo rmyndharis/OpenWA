@@ -1211,8 +1211,8 @@ describe('InfraConfigController.saveConfig per-key merge (partial payloads)', ()
       (fs.readFileSync as jest.Mock).mockReturnValue('DATABASE_TYPE=mysql\nSTORAGE_TYPE=ftp\n');
       (fs.writeFileSync as jest.Mock).mockClear();
 
-      expect(() => newController().saveConfig(config as never)).toThrow(BadRequestException);
-      expect(() => newController().saveConfig(config as never)).toThrow(message);
+      expect(() => newController().saveConfig(config)).toThrow(BadRequestException);
+      expect(() => newController().saveConfig(config)).toThrow(message);
       expect(fs.writeFileSync as jest.Mock).not.toHaveBeenCalled();
     });
 

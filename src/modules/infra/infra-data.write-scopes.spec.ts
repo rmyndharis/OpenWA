@@ -652,6 +652,45 @@ describe('import-data and the writes of the sessions it removes', () => {
       expect(h.calls).toEqual(['stop:s3', 'forget:s1:engineRegistered=false', 'forget:s3:engineRegistered=false']);
     });
 
+    it('removes a message a session created during the restore was still storing, its webhook row included', async () => {
+      engines.delete('s1');
+      const h = setupHarness();
+      const store = deferred();
+      let storing: Promise<unknown> | undefined;
+      onRunner(runner => {
+        const query = runner.query.bind(runner);
+        runner.query = (async (...args: Parameters<typeof query>) => {
+          const rows: unknown = await query(...args);
+          if (!storing && /^SELECT id FROM sessions/.test(args[0])) {
+            await ds.getRepository(Session).insert({ id: 's3', name: 'session-s3', status: SessionStatus.READY });
+            storing = captureSessionWrites(ds, 's3').write(async () => {
+              await store.promise;
+              await ds
+                .getRepository(Message)
+                .insert({ sessionId: 's3', chatId: '1@c.us', from: 'me', to: '1@c.us', body: 'late' });
+              await ds.getRepository(WebhookOutboxEvent).insert({
+                sessionId: 's3',
+                webhookId: 'w3',
+                event: 'message.received',
+                idempotencyKey: 'late',
+                deliveryId: 'late',
+              });
+            });
+          }
+          if (/DELETE FROM sessions/.test(args[0])) setTimeout(store.resolve, 50);
+          return rows;
+        }) as typeof runner.query;
+      });
+
+      const res = await h.runImport({});
+      await storing;
+
+      expect(res.imported).toBe(true);
+      expect(await ds.getRepository(Session).findOneBy({ id: 's3' })).toBeNull();
+      expect(await ds.getRepository(Message).countBy({ sessionId: 's3' })).toBe(0);
+      expect(await ds.getRepository(WebhookOutboxEvent).countBy({ sessionId: 's3' })).toBe(0);
+    });
+
     it('leaves a session created and started after commit alone so its claim stays owned', async () => {
       engines.delete('s1');
       const h = setupHarness();

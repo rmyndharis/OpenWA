@@ -324,7 +324,12 @@ export function assertNoDefaultSecretsInProduction(env: SecretCheckEnv): void {
   if (problems.length > 0) {
     throw new Error(
       `Refusing to start in production: insecure or default value for ${problems.join(', ')}. ` +
-        'Set strong, unique secrets (see .env.example).',
+        'Set strong, unique secrets (see .env.example).' +
+        // Every stored key hash is keyed with the pepper, so the way out of this refusal has a cost to know first.
+        (problems.includes('API_KEY_PEPPER')
+          ? ' Changing or removing API_KEY_PEPPER invalidates every stored API key, the admin key included: ' +
+            'create the keys again after the change.'
+          : ''),
     );
   }
 }

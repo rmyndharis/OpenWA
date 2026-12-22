@@ -637,6 +637,8 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
    * ban-associated action this product can perform. So it draws on the same cold budget a first
    * message does — a batch of twenty strangers costs twenty, not one.
    *
+   * Quiet hours hold it too, whether or not the caps are on: an invitation reaches a phone at night as a message does.
+   *
    * It does NOT consume the overall daily message allowance: no message is sent, and spending a
    * send budget on something that sends nothing would misreport both.
    *
@@ -651,6 +653,7 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
    */
   async assertReachoutAllowed(sessionId: string, contactIds: string[]): Promise<GroupReachoutReservation> {
     const config = resolveSendPacingConfig(this.configService);
+    this.assertOutsideQuietHours(sessionId, config);
     if (!config.enabled) return NO_RESERVATION;
 
     this.assertBreakerClosed(sessionId, config);
