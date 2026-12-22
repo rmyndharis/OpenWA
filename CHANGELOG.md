@@ -25,9 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`graph.facebook.com`): WhatsApp no longer answers the query they sent.
 - On Baileys, a scheduled message is reported with its content at its scheduled time, also after a restart, instead
   of as an `unknown` message when it was scheduled.
-- On Baileys, spoiler, group mention, question, question reply and bot messages, animated stickers, stickers with a
-  sound, channel posts that were scheduled or show their admin, and polls of the newest kind, are reported as what they
-  hold instead of as `unknown`.
+- On Baileys, spoiler, group mention, question, question reply and bot messages, animated stickers, channel posts that
+  were scheduled or show their admin, and polls of the newest kind, are reported as what they hold instead of as
+  `unknown`.
 - On Baileys, a group call is reported by `call.received` alone, no longer by an empty `unknown` message as well.
 - On Baileys, key traffic, a chat's sharing setting, an option added to a poll and the notice that a status was shared
   on are no longer reported as empty `unknown` messages, nor counted as unread.
