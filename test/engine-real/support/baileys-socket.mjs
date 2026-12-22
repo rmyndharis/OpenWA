@@ -98,9 +98,11 @@ export async function startSocketSession(t, from) {
 
   const received = [];
   const answers = [];
+  const calls = [];
   await adapter.initialize({
     onMessage: message => received.push(message),
     onEventResponse: response => answers.push(response.responseMessageId),
+    onCall: call => calls.push(call),
   });
   await until(() => sock?.ws?.isOpen, 'the socket to open');
   sock.ev.flush();
@@ -125,5 +127,5 @@ export async function startSocketSession(t, from) {
       return condition();
     }, what);
 
-  return { adapter, sock, received, answers, inject, settled, stop, stops, authDir, messageStore, chatStateStore };
+  return { adapter, sock, received, answers, calls, inject, settled, stop, stops, authDir, messageStore, chatStateStore };
 }

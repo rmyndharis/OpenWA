@@ -1694,6 +1694,14 @@ describe('what is no message of its own', () => {
       ['an encrypted comment', { encCommentMessage: {} }],
       ['a fast-ratchet distribution alone', { [FAST_RATCHET]: {} }],
       ['a pin that merged after a fast-ratchet distribution', { [FAST_RATCHET]: {}, pinInChatMessage: {} }],
+      ['a note about a status someone shared on', { statusNotificationMessage: {} }],
+      ['an option added to a poll', { pollAddOptionMessage: {} }],
+      ['the ring of a group call', { call: {} }],
+      ["a share of a group's root key", { groupRootKeyShare: {} }],
+      ["a chat's root secret", { rootSecretDistributeMessage: {}, messageContextInfo: {} }],
+      ["a notice of a chat's sharing setting", { limitSharingMessage: {} }],
+      ["a notice of a chat's advanced privacy", { acp2SettingMessage: {} }],
+      ["a request for a bot's greeting", { protocolMessage: { type: 18 } }],
     ])('holds for %s', (_what, content) => {
       expect(isNonContent(content, libraryContentType)).toBe(true);
     });
@@ -1701,8 +1709,9 @@ describe('what is no message of its own', () => {
     it.each<[string, Record<string, unknown>]>([
       ['a text', { conversation: 'hi' }],
       ['a text that merged after a fast-ratchet distribution', { [FAST_RATCHET]: {}, conversation: 'hi' }],
-      ['a message with no type that is not noise', { [FAST_RATCHET]: {}, call: {} }],
+      ['a message with no type that is not noise', { [FAST_RATCHET]: {}, chat: {} }],
       ['a message context info alone, which reaches consumers as unknown', { messageContextInfo: {} }],
+      ['a delete, which the live path applies', { protocolMessage: { type: 0 } }],
     ])('does not hold for %s', (_what, content) => {
       expect(isNonContent(content, libraryContentType)).toBe(false);
     });

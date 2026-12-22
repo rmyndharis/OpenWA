@@ -3722,6 +3722,8 @@ describe('BaileysAdapter inbound fan-out', () => {
       ['EVENT_RSVP', { encEventResponseMessage: { eventCreationMessageKey: { id: 'EV1' } } }],
       ['EVENT_EDIT', { secretEncryptedMessage: { targetMessageKey: { id: 'EV1' }, secretEncType: 1 } }],
       ['ENC_COMMENT', { encCommentMessage: { targetMessageKey: { id: 'M1' } } }],
+      ['STATUS_NOTE', { statusNotificationMessage: { originalMessageKey: { id: 'ST1' }, type: 2 } }],
+      ['POLL_OPTION', { pollAddOptionMessage: { pollCreationMessageKey: { id: 'POLL1' } } }],
     ];
     const batch = (fromMe: boolean) => [
       ...nonContent.map(([id, message]) => ({
@@ -5472,6 +5474,12 @@ describe('BaileysAdapter inbound fan-out', () => {
       // The only noise key getContentType resolves to itself (it contains `Message` and is not excluded).
       ['a fast-ratchet sender-key distribution', { fastRatchetKeySenderKeyDistributionMessage: { groupId: 'g' } }],
       ['a message-history bundle', { messageHistoryBundle: { mimetype: 'application/octet-stream' } }],
+      ['the ring of a group call', { call: { callKey: 'Q0FMTDE=' } }],
+      ["a share of a group's root key", { groupRootKeyShare: { keys: [{ keyId: 'k1' }] } }],
+      [
+        "a chat's root secret",
+        { rootSecretDistributeMessage: { chatJid: '120363@g.us' }, messageContextInfo: { messageSecret: 'cw==' } },
+      ],
     ])('drops %s without emitting or storing it, and logs the drop', async (_label, message) => {
       const { onMessage, debug } = await fireLive('NOISE1', message);
       expect(onMessage).not.toHaveBeenCalled();
