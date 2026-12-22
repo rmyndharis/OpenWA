@@ -203,3 +203,23 @@ test('a search the gateway does not have is said to be unavailable', async () =>
   fireEvent.change(screen.getByLabelText('Search'), { target: { value: 'message' } });
   await waitFor(() => assert.ok(screen.getByText('Search is not configured.')), DEADLINE);
 });
+
+test('an empty next page stops offering Show more even if total exceeds offset', async () => {
+  const { screen, fireEvent, waitFor } = rtl;
+  let asked = 0;
+  globalThis.fetch = ((input: RequestInfo | URL) => {
+    if (param(input, 'offset') === '0') return Promise.resolve(json({ hits: page(1, 20), total: 45 }));
+    asked += 1;
+    return Promise.resolve(json({ hits: [], total: 45 }));
+  }) as typeof fetch;
+  await listFirstPage();
+  fireEvent.click(screen.getByRole('button', { name: /Show more/ }));
+  // The button is also gone while the page loads: judged only once the answer is in and the loading line is off.
+  await waitFor(() => assert.equal(asked, 1), DEADLINE);
+  await waitFor(() => assert.ok(screen.queryByText('Searching…') === null), DEADLINE);
+  assert.ok(
+    screen.queryByRole('button', { name: /Show more/ }) === null,
+    'a page that brings nothing is offered again',
+  );
+  assert.equal(screen.queryAllByRole('option').length, 20);
+});
