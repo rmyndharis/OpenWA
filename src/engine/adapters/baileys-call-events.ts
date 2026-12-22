@@ -105,17 +105,21 @@ export class BaileysCallEvents {
       // signaling; skip a call whose caller is ourselves (the wwjs adapter's call.fromMe
       // guard). Null-safe: with no socket user there is no own id to compare, so nothing is skipped.
       const caller = this.callerOf(call);
-      const from = this.host.toNeutralJid(caller);
+      const from = this.publishedId(caller);
       const selfJid = this.host.normalizedSelfJid();
       if (selfJid && from === this.host.toNeutralJid(selfJid)) continue;
       // A rejection goes to the caller's device where `from` names one of the same caller, to the caller otherwise.
-      const callFrom = this.host.toNeutralJid(call.from) === from ? call.from : caller;
+      const callFrom = this.publishedId(call.from) === from ? call.from : caller;
+      const isSameCaller = (entry: LiveCallHandle) =>
+        entry.callFrom === callFrom || this.publishedId(entry.from) === from;
+      const live = this.liveCalls.get(call.id);
       // Baileys maps both the `offer` and `offer_notice` wire tags onto status 'offer' carrying the
       // same call-id, so a single call can reach this loop more than once. Cache first and emit
       // only for an id not already live, otherwise one call surfaces as several `call.received`
       // events.
       const published = {
-        from,
+        // The number may have been learned since the first tag of this call: it keeps the id it was announced with.
+        from: live && isSameCaller(live) ? live.from : from,
         isVideo: call.isVideo === true,
         isGroup: call.isGroup === true,
       };
@@ -123,16 +127,14 @@ export class BaileysCallEvents {
       // ring nor another call: it must not put the handle back or announce the call a second time. Its caller
       // may be spelled as a lid on one tag and as a phone number on the next, so the published identity counts too.
       const rejection = this.rejections.get(call.id);
-      if (
-        this.isPending(call.id, rejection) &&
-        (rejection?.entry.callFrom === callFrom || rejection?.entry.from === from)
-      ) {
+      if (rejection && this.isPending(call.id, rejection) && isSameCaller(rejection.entry)) {
         continue;
       }
       if (!this.cacheLiveCall(call.id, callFrom, published)) {
         continue;
       }
-      if (call.callerPn && parseWaId(from).kind === 'lid') void this.learnPhone(from, call.callerPn);
+      if (call.callerPn && parseWaId(caller).kind === 'lid')
+        void this.learnPhone(this.host.toNeutralJid(caller), call.callerPn);
       const payload: IncomingCallEvent = {
         callId: call.id,
         ...published,
@@ -268,12 +270,19 @@ export class BaileysCallEvents {
     return kind === 'user' || kind === 'lid' ? call.chatId : call.from;
   }
 
+  /** The id a caller is published under: the phone number WhatsApp has reported for a lid, else the lid. */
+  private publishedId(jid: string): string {
+    const id = this.host.toNeutralJid(jid);
+    const phone = parseWaId(id).kind === 'lid' ? this.host.resolveConfirmedPhone?.(id) : null;
+    return phone ? `${phone}@c.us` : id;
+  }
+
   /** Learn the phone number an offer gives for a caller known by a lid, once WhatsApp confirms the pair. */
   private async learnPhone(lid: string, callerPn: string): Promise<void> {
     const socket = this.host.getSocketOrNull();
     const phone = userPart(callerPn);
     if (!socket || parseWaId(callerPn).kind !== 'user' || !canBePhoneNumber(phone)) return;
-    if (this.host.resolvePhone?.(lid) === phone) return;
+    if (this.host.resolveConfirmedPhone?.(lid) === phone) return;
     try {
       const library = await this.host.loadLib();
       const confirmed = await queryLidPhone(socket, library, phone, userPart(lid), BAILEYS_QUERY_BUDGET_MS);

@@ -239,6 +239,8 @@ export interface BaileysEventsHost {
   peekGroupMembers?(groupId: string): GroupMember[] | null;
   /** The phone user part the session knows for a lid, or null; no network read. */
   resolvePhone?(jid: string): string | null;
+  /** The same from pairs WhatsApp reported alone, without the numbers that were only looked up. */
+  resolveConfirmedPhone?(jid: string): string | null;
   /** The lid jid the session knows for a phone jid or lid, or null; no network read. */
   lidOf?(jid: string): string | null;
   /** The currently-registered onGroupEvent callback, if any (assigned at initialize()). */
