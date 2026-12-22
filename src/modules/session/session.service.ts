@@ -385,7 +385,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
       const hasSecret = typeof rawSecret === 'string' && rawSecret.trim().length > 0;
       if (!hasSecret) {
         this.logger.warn(
-          'SESSION_PROXY_SECRET is not set: paired-node routes forward caller credentials to the stored NODE_URL without verifying the target server; set SESSION_PROXY_SECRET (16+ chars, shared across all nodes) to verify peer membership and sign forwarded hops',
+          'SESSION_PROXY_SECRET is not set: requests forwarded to the node that runs or paired a session carry caller credentials to its stored NODE_URL without verifying the target server; set SESSION_PROXY_SECRET (16+ chars, shared across all nodes) to verify peer membership and sign forwarded hops',
           {
             nodeId,
             action: 'session_proxy_secret_missing',

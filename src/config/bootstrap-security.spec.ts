@@ -517,6 +517,13 @@ describe('assertNoDefaultSecretsInProduction', () => {
       );
     }
 
+    // Only the pepper's refusal has a cost to name: every stored key hash is keyed with it.
+    const cost = /invalidates every stored API key/;
+    expect(() => assertNoDefaultSecretsInProduction({ nodeEnv: 'production', apiKeyPepper: 'secret' })).toThrow(cost);
+    expect(() =>
+      assertNoDefaultSecretsInProduction({ nodeEnv: 'production', sessionProxySecret: 'secret' }),
+    ).not.toThrow(cost);
+
     for (const optional of [undefined, '', '   ', 'a-strong-unique-random-secret-012345']) {
       expect(() =>
         assertNoDefaultSecretsInProduction({

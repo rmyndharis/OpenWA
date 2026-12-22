@@ -11699,7 +11699,7 @@ describe('SessionService', () => {
       await routedService.onModuleInit();
 
       expect(warn).toHaveBeenCalledWith(
-        expect.stringMatching(/SESSION_PROXY_SECRET.*paired-node.*caller credentials/i),
+        expect.stringMatching(/SESSION_PROXY_SECRET.*node that runs or paired a session.*caller credentials/i),
         expect.objectContaining({ action: 'session_proxy_secret_missing', nodeId: 'node-a' }),
       );
     });
