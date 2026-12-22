@@ -67,7 +67,7 @@ function fixture({ holdInitOf }: { holdInitOf?: number } = {}) {
     factory as never,
     registry,
     { clear: jest.fn() } as never,
-    {} as never,
+    { drainInboundCommits: jest.fn().mockResolvedValue(true) } as never,
     state as never,
     restrictions as never,
     presence as never,

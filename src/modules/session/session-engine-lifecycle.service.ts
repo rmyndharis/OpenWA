@@ -40,6 +40,7 @@ import {
   ServerShuttingDownException,
   StopMarks,
   type StopHooks,
+  INBOUND_COMMIT_DRAIN_STOP_MS,
 } from './session-engine-controls';
 import { SessionOwnershipService, nodeOwnsSession, normalizeNodeUrl } from './session-ownership.service';
 import { credentialState, type CredentialState, type CredentialStateRow } from './session-credential-state';
@@ -2090,6 +2091,8 @@ export class SessionEngineLifecycle {
           // same tick. destroyWithEscalation escalates to a SIGKILL so the replacement browser can't
           // collide with the orphan (#1081); each step is bounded, so it can't wedge a second time.
           await this.fences.destroyWithEscalation(id, oldEngine);
+          // As in stop(): a message it had already handed over is stored before the replacement takes its place.
+          await this.messages.drainInboundCommits(id, INBOUND_COMMIT_DRAIN_STOP_MS);
           this.retireKeeping(id, oldEngine);
           this.engines.deleteIfLive(id, oldEngine);
           // A failed read of the old engine's report during that teardown armed a retry for it. The attempt that

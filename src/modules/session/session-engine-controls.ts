@@ -175,7 +175,7 @@ export class ServerShuttingDownException extends ServiceUnavailableException {
 }
 
 /** Bounded wait for in-flight inbound commits to settle during explicit session stop(). */
-const INBOUND_COMMIT_DRAIN_STOP_MS = 3_000;
+export const INBOUND_COMMIT_DRAIN_STOP_MS = 3_000;
 
 /** Bounded wait for in-flight inbound commits during process shutdown, inside the shutdown budget. */
 export const INBOUND_COMMIT_DRAIN_SHUTDOWN_MS = 2_000;
@@ -1268,6 +1268,8 @@ export class SessionEngineControls {
       // write so a delayed pre-initialize status update can never settle after the retirement.
       await this.fences.awaitInitialStatus(id, engine);
       const tornDown = await this.fences.teardownEngineSafely(id, engine, e => e.forceDestroy(), 'force-destroy');
+      // As in stop(): the engine is stuck, not the message it already handed over.
+      await this.host.projector?.drainInboundCommits?.(id, INBOUND_COMMIT_DRAIN_STOP_MS);
       this.host.retireKeeping?.(id, engine);
       this.engines.deleteIfLive(id, engine);
       if (!tornDown) {
@@ -1415,10 +1417,10 @@ export class SessionEngineControls {
         await manager.delete(WebhookDeliveryFailure, { sessionId: id });
         await manager.delete(IntegrationDeliveryFailure, { sessionId: id });
         await manager.delete(SendIdempotencyKey, { sessionId: id });
-        await manager.remove(session);
-      });
         // The kept mappings are pruned by age once their session is gone, so their age starts here.
         await manager.update(ConversationMapping, { sessionId: id }, { updatedAt: () => 'CURRENT_TIMESTAMP' });
+        await manager.remove(session);
+      });
       parentDeleted = true;
       // The row is gone, so the claim on it guards nothing: a heartbeat tick during the credential purge would read
       // the missing row as a claim a peer took, and tear down a session this delete already removed.

@@ -149,7 +149,12 @@ describe('Credential-aware HA session placement', () => {
       factory as never,
       registry,
       watchdog as never,
-      { holdsInbound: false, forgetSession: jest.fn(), settleParkedChanges: jest.fn() } as never,
+      {
+        holdsInbound: false,
+        forgetSession: jest.fn(),
+        settleParkedChanges: jest.fn(),
+        drainInboundCommits: jest.fn().mockResolvedValue(true),
+      } as never,
       new SessionErrorStore(),
       new SessionRestrictionStore(),
       presence as never,
