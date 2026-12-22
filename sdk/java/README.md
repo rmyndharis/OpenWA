@@ -1,6 +1,6 @@
 # OpenWA Java SDK
 
-This document describes SDK 0.20.0. The `Idempotency-Key` header on status posts (`status.sendText`, `status.sendImage`, `status.sendVideo`, `status.sendVoice`) and group creation (`groups.create`) requires OpenWA 0.40.0 or later. The optional `relink` overload on `sessions.start` requires OpenWA 0.39.0 or later. The `chat.update` webhook event name requires OpenWA 0.37.0 or later. `messages.sendAlbum` requires OpenWA 0.34.0 or later. The `deniedPermissions` component of the `auth()` response requires OpenWA 0.33.0 or later. The idempotency key overload on `messages.clickButton` requires OpenWA 0.32.0 or later, and `SessionStatsOverview.memoryUsage()` is nullable starting in OpenWA 0.32.0. The `phone` component of `ChatSummary` requires OpenWA 0.31.0 or later. The `linkPreview` key of a session's config requires OpenWA 0.30.3 or later. `messages.receipts` requires OpenWA 0.28.0 or later. `contacts.lid` requires OpenWA 0.27.1 or later. `groups.setMemberLabel`, the `match` field of `SearchQuery`, and the `thumbnailUrl` and `thumbnailBase64` components of `CustomLinkPreview` require OpenWA 0.27.0 or later. Send idempotency, webhook failure redrive, message-window filters, poll choices, last-message types, and the `event.response` webhook event name require OpenWA 0.25.0 or later. The `message.receipt` and `poll.vote` webhook event names require OpenWA 0.26.0 or later.
+This document describes SDK 0.21.0. The `quietHours` key of a session's config and `reason()` on API errors require OpenWA 0.41.3 or later. The `Idempotency-Key` header on status posts (`status.sendText`, `status.sendImage`, `status.sendVideo`, `status.sendVoice`) and group creation (`groups.create`) requires OpenWA 0.40.0 or later. The optional `relink` overload on `sessions.start` requires OpenWA 0.39.0 or later. The `chat.update` webhook event name requires OpenWA 0.37.0 or later. `messages.sendAlbum` requires OpenWA 0.34.0 or later. The `deniedPermissions` component of the `auth()` response requires OpenWA 0.33.0 or later. The idempotency key overload on `messages.clickButton` requires OpenWA 0.32.0 or later, and `SessionStatsOverview.memoryUsage()` is nullable starting in OpenWA 0.32.0. The `phone` component of `ChatSummary` requires OpenWA 0.31.0 or later. The `linkPreview` key of a session's config requires OpenWA 0.30.3 or later. `messages.receipts` requires OpenWA 0.28.0 or later. `contacts.lid` requires OpenWA 0.27.1 or later. `groups.setMemberLabel`, the `match` field of `SearchQuery`, and the `thumbnailUrl` and `thumbnailBase64` components of `CustomLinkPreview` require OpenWA 0.27.0 or later. Send idempotency, webhook failure redrive, message-window filters, poll choices, last-message types, and the `event.response` webhook event name require OpenWA 0.25.0 or later. The `message.receipt` and `poll.vote` webhook event names require OpenWA 0.26.0 or later.
 
 Official Java client for [OpenWA](https://github.com/rmyndharis/OpenWA), the
 open-source WhatsApp API Gateway. OpenWA is an independent project, not
@@ -19,14 +19,14 @@ Java 17+, one runtime dependency ([Gson](https://github.com/google/gson)).
 <dependency>
   <groupId>com.rmyndharis</groupId>
   <artifactId>openwa</artifactId>
-  <version>0.20.0</version>
+  <version>0.21.0</version>
 </dependency>
 ```
 
 **Gradle**
 
 ```groovy
-implementation 'com.rmyndharis:openwa:0.20.0'
+implementation 'com.rmyndharis:openwa:0.21.0'
 ```
 
 ## Quickstart
@@ -238,7 +238,7 @@ Cutting a release:
 1. Bump `<version>` in `pom.xml` and land it on `main`.
 2. If this release targets a new gateway version, push the server tag `vX.Y.Z`
    alone first and wait for `release.yml` (`verify-published`) to pass. Then tag
-   the commit `java-sdk-v<version>` (e.g. `java-sdk-v0.20.0`) and push that tag
+   the commit `java-sdk-v<version>` (e.g. `java-sdk-v0.21.0`) and push that tag
    in its own `git push origin java-sdk-v<version>` command. The SDK has its own
    version line; the monorepo's `v*` tags are the app version and never trigger
    an SDK publish.

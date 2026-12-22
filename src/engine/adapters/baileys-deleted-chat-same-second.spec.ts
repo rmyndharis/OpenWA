@@ -18,6 +18,10 @@ const DEFAULT_CHAT_STATE = { muteEndTime: null, archived: false, pinned: false, 
 class FakeChatStateStore implements ChatStateStore {
   readonly rows = new Map<string, ChatStateValue>();
   private chain: Promise<void> = Promise.resolve();
+  /** Resolves once every write under way has landed, however long a loaded machine takes over the delays. */
+  async landed(): Promise<void> {
+    for (let last: Promise<void> | undefined; last !== this.chain; await last) last = this.chain;
+  }
   private clock = 1_000_000;
   constructor(private readonly foldDelayMs = 0) {}
   private key(s: string, c: string): string {
@@ -1435,6 +1439,7 @@ describe('Baileys chat deletions and changes the app state dates', () => {
         expect(fake.get(SID, PHONE)).toBeUndefined();
 
         store.upsertChats([datedBy({ id: PHONE, archived: true }, OLD_AT + 1000)]);
+        await fake.landed();
         await settle();
 
         // The state lands after the mark's own write, which is still on its way, and keeps what the mark wrote.

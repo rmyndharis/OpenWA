@@ -44,6 +44,65 @@ describe('useAtomicMultiFileAuthState', () => {
     expect(fs.statSync(dir).isDirectory()).toBe(true);
   });
 
+  describe('the phone and lid pairs an earlier version stored', () => {
+    const reported: Record<string, string> = { '111': '628111', '222': '628222' };
+    const phonesForLids = jest.fn((lids: string[]) =>
+      Promise.resolve(Object.fromEntries(lids.map(lid => [lid, reported[lid] ?? null]))),
+    );
+    const open = () => useAtomicMultiFileAuthState(dir, lib, logger, undefined, phonesForLids);
+    const pairFiles = () => fs.readdirSync(dir).filter(name => name.startsWith('lid-mapping-'));
+    const pair = (phone: string, lid: string) => {
+      write(`lid-mapping-${phone}.json`, lid);
+      write(`lid-mapping-${lid}_reverse.json`, phone);
+    };
+
+    beforeEach(() => {
+      phonesForLids.mockClear();
+      fs.mkdirSync(dir, { recursive: true });
+      write('creds.json', { me: { id: '628999@s.whatsapp.net' } });
+    });
+
+    it('keeps only those WhatsApp reported, once, and leaves every other key alone', async () => {
+      pair('628111', '111');
+      // 222 belongs to 628222: this phone was filed under it by mistake.
+      pair('628333', '222');
+      pair('628444', '444');
+      write('session-444_1.0.json', { a: 1 });
+
+      const { state } = await open();
+
+      expect(pairFiles().sort()).toEqual(['lid-mapping-111_reverse.json', 'lid-mapping-628111.json']);
+      expect(fs.existsSync(path.join(dir, 'session-444_1.0.json'))).toBe(true);
+
+      await state.keys.set({ 'lid-mapping': { '628444': '444' } });
+      await open();
+      expect(pairFiles()).toContain('lid-mapping-628444.json');
+      expect(phonesForLids).toHaveBeenCalledTimes(1);
+    });
+
+    it('checks them on the next connect when the table could not be read', async () => {
+      pair('628444', '444');
+      phonesForLids.mockRejectedValueOnce(new Error('database is locked'));
+
+      await open();
+      expect(pairFiles()).toHaveLength(2);
+
+      await open();
+      expect(pairFiles()).toEqual([]);
+    });
+
+    it('waits for a linked account, so a first pairing is not marked as checked', async () => {
+      write('creds.json', { me: undefined });
+      await open();
+      write('creds.json', { me: { id: '628999@s.whatsapp.net' } });
+      pair('628444', '444');
+
+      await open();
+
+      expect(pairFiles()).toEqual([]);
+    });
+  });
+
   it('refuses a folder path that is a file', async () => {
     fs.mkdirSync(path.dirname(dir), { recursive: true });
     fs.writeFileSync(dir, 'x');

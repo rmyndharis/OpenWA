@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.41.3] - 2026-12-22
+
 ### Added
 
 - Send pacing: opt-in quiet hours. `SEND_QUIET_HOURS` (e.g. `22-7`) with `SEND_QUIET_HOURS_TZ`, or a session's own `config.quietHours` (`false` opts out), refuses every send inside the window, and creating a group or adding participants to one, with `429 SEND_PACING_LIMITED` and `retryAfterSeconds` until it ends, independently of `SEND_PACING_ENABLED`. Thanks @7odaifa-ab.
@@ -22,6 +24,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - On Baileys, a scheduled message is reported with its content at its scheduled time, instead of as an `unknown`
   message when it was scheduled.
+- On Baileys, the `from` of a call event is the caller as WhatsApp names them on the call. It is an `@lid` for a
+  caller whose phone number the session does not know yet, and a call's outcome carries the `from` of its
+  `call.received`. The number is learned once WhatsApp confirms the one given with the call.
+- On Baileys, phone and LID pairs that an earlier version stored without a report from WhatsApp are deleted once, and
+  asked for again when a send or a lookup needs them.
 - A send retried with an `Idempotency-Key` first used on 0.40.0 or older replays the stored answer instead of
   sending the message again.
 - PostgreSQL: the upgrade step that drops `IDX_messages_createdAt` gives up after 10 seconds of waiting for a lock,
@@ -57,7 +64,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Declare `music-metadata`, which reads the duration of an audio file and is no longer installed by Baileys.
 - Update `@aws-sdk/client-s3` to 3.1193.0, `@modelcontextprotocol/sdk` to 1.32.3, the NestJS packages to
   11.2.14, `bullmq` to 6.7.16 and `ioredis` to 6.2.0 in the gateway.
-- Update `@tanstack/react-query` to 5.108.8, `i18next` to 27.2.14, `i18next-browser-languagedetector` to
+- Update `@tanstack/react-query` to 5.108.9, `i18next` to 27.2.15, `i18next-browser-languagedetector` to
   8.3.2, `lucide-react` to 1.94.0, `react-router-dom` to 7.18.8 and `yet-another-react-lightbox` to 3.33.2
   in the dashboard bundle.
 - Update `vite` to 8.4.4 and `jsdom` to 31.3.0 in the dashboard, `eslint` to 10.17.0, `prettier` to 3.10.3
@@ -65,6 +72,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   build, lint and test tools.
 - Update the pinned digest of the `postgres` 16-alpine image in the bundled Compose file and the built-in
   database container.
+- Image (amd64): update Chrome for Testing from 159.0.8154.107 to 159.0.8154.112. Both architectures use the
+  current `node:22-slim` base image.
 
 ## [0.41.2] - 2026-12-20
 

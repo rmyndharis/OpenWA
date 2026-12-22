@@ -41,6 +41,7 @@ import { ReKeyChatStatesBySessionId1786500000000 } from '../../database/migratio
 import { ScrubRevokedMessageContent1786900000000 } from '../../database/migrations/1786900000000-ScrubRevokedMessageContent';
 import { ScrubNonPhoneLidMappings1786950000000 } from '../../database/migrations/1786950000000-ScrubNonPhoneLidMappings';
 import { BackfillLegacyMessageTypes1791300000000 } from '../../database/migrations/1791300000000-BackfillLegacyMessageTypes';
+import { DropUnreportedLidMappings1793400000000 } from '../../database/migrations/1793400000000-DropUnreportedLidMappings';
 import { holdRestoreLock, sessionsBeingDeleted } from '../../database/postgres-restore-lock';
 import { Session as SessionEntity, SessionStatus } from '../session/entities/session.entity';
 import { Message } from '../message/entities/message.entity';
@@ -1939,7 +1940,8 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
           }
 
           // The same holds for the 0.24.0 scrubs: an archive taken before them restores revoked messages
-          // with their media, quote and reactions, and lid mappings with a broadcast id as the phone.
+          // with their media, quote and reactions, and lid mappings with a broadcast id as the phone. And for the
+          // pairs 0.41.3 dropped because they were only looked up.
           if (warnings.length === 0) {
             try {
               await eachMessageRange(async range => {
@@ -1949,6 +1951,7 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
                 await BackfillLegacyMessageTypes1791300000000.backfill(queryRunner, range);
               });
               await ScrubNonPhoneLidMappings1786950000000.scrub(queryRunner);
+              await DropUnreportedLidMappings1793400000000.scrub(queryRunner);
             } catch (error) {
               warnings.push(`Failed to clean restored rows: ${error instanceof Error ? error.message : String(error)}`);
             }
