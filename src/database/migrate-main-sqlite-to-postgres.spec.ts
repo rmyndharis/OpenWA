@@ -7,6 +7,7 @@ import {
   migrateMainSqliteToPostgres,
   parseCliArgs,
   parseSqliteUtcTimestamp,
+  exitWith,
   resolveCliExitCode,
   runCli,
   type PostgresQueryTarget,
@@ -1929,6 +1930,21 @@ describe('migrateMainSqliteToPostgres', () => {
     expect(warns.some(w => w.includes('custom-admin-1') && w.includes('Rogue Admin'))).toBe(true);
     expect(warns.some(w => w.includes('extra-op-1') && w.includes('role=operator'))).toBe(true);
     expect(resolveCliExitCode(counts)).toBe(2);
+
+    // Resolved as the runbook says: one key revoked, the other expired. A re-run reports neither.
+    pg.apiKeys.get('custom-admin-1')!.isActive = false;
+    pg.apiKeys.get('extra-op-1')!.expiresAt = new Date(Date.now() - 60_000);
+    const rerun = await migrateMainSqliteToPostgres({
+      sqlitePath,
+      dataDir,
+      target: pg.target,
+      log: () => undefined,
+      warn: () => undefined,
+    });
+
+    expect(rerun.targetOnlyApiKeyIds).toEqual([]);
+    expect(rerun.targetOnlyOtherApiKeyIds).toEqual([]);
+    expect(resolveCliExitCode(rerun)).toBe(0);
   });
 
   it('compares plugin_kv conflicts across all passes without intra-run false drift and detects target-only rows', async () => {
@@ -2016,6 +2032,25 @@ describe('migrateMainSqliteToPostgres', () => {
   });
 
   describe('runCli exit codes', () => {
+    it.each([
+      [0, undefined, []],
+      [1, undefined, [[1]]],
+      [2, 2, []],
+    ])('leaves the process with the result %i', (code, exitCode, exits) => {
+      const before = process.exitCode;
+      const exit = jest.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+      try {
+        process.exitCode = undefined;
+        exitWith(code);
+        const after = process.exitCode;
+        expect(exit.mock.calls).toEqual(exits);
+        if (code !== 1) expect(after).toBe(exitCode);
+      } finally {
+        process.exitCode = before;
+        exit.mockRestore();
+      }
+    });
+
     const emptyCounts = () => ({
       apiKeys: { read: 0, inserted: 0, skipped: 0 },
       auditLogs: { read: 0, inserted: 0, skipped: 0 },
@@ -2270,7 +2305,7 @@ describe('AuthService PostgreSQL boot warning when local main.sqlite has existin
 
     expect(order).toEqual(['warn', 'save']);
     expect(warnSpy).toHaveBeenCalledWith(
-      expect.stringContaining('node --run migrate:main-to-postgres:prod'),
+      expect.stringContaining('node dist/database/migrate-main-sqlite-to-postgres.js'),
       expect.objectContaining({
         action: 'main_sqlite_not_migrated_to_postgres',
         path: sqlitePath,
