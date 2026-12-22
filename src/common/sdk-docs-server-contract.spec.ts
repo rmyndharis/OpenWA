@@ -41,8 +41,11 @@ describe('SDK compatibility note', () => {
     'sdk/java/README.md',
     'sdk/php/README.md',
     'docs/18-sdk-design.md',
-  ])('%s names the session linkPreview key and the gateway release it needs', path => {
+  ])('%s names the session linkPreview and quietHours keys and the gateway release each needs', path => {
     expect(requirementsParagraph(path)).toMatch(/`linkPreview` key of a session's config[^`]*OpenWA 0\.30\.3/);
+    expect(requirementsParagraph(path)).toMatch(
+      /`quietHours` key of a session's config and .{0,70} require OpenWA 0\.41\.3/,
+    );
   });
 
   // The PHP note names its methods as `resource->method`, and calling a name the client lacks is an Error.
