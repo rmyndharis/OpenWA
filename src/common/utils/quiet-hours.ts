@@ -24,11 +24,11 @@ export interface QuietHoursWindow {
  */
 export type SessionQuietHours = QuietHoursWindow | false | undefined;
 
-const HOUR_MS = 3_600_000;
+const QUARTER_HOUR_MS = 900_000;
 const RANGE = /^(\d{1,2})\s*-\s*(\d{1,2})$/;
 
-// One formatter per zone. Building one is costly and the quiet-hours check runs on every send, stepping
-// up to 26 local hours, so each send would otherwise build dozens. Only zones that construct are cached,
+// One formatter per zone. Building one is costly and the quiet-hours check runs on every send, and a refused
+// send reads the clock once per quarter hour left, so it would otherwise build up to two hundred. Only zones that construct are cached,
 // and those are the finite IANA set, so the map cannot grow without bound.
 const formatters = new Map<string, Intl.DateTimeFormat>();
 
@@ -143,17 +143,17 @@ function insideWindow(hour: number, window: QuietHoursWindow): boolean {
 /**
  * Seconds until sends are allowed again, or 0 when `now` is outside the window.
  *
- * Counted forward an hour at a time from the current local wall clock, not by arithmetic on hours, so a
- * daylight-saving shift inside the window lengthens or shortens the wait by what the clock actually does.
+ * Counted forward on the local wall clock, not by arithmetic on hours, so a daylight-saving shift inside the
+ * window lengthens or shortens the wait by what the clock actually does. A quarter of an hour at a time: every
+ * zone's offset is a multiple of one, and so is every shift (half an hour on Lord Howe Island).
  */
 export function secondsUntilQuietHoursEnd(now: Date, window: QuietHoursWindow): number {
   const { hour, minute, second } = localTime(now, window.timeZone);
   if (!insideWindow(hour, window)) return 0;
-  // The top of the current local hour, then step whole hours until the clock leaves the window. 26
-  // steps bound the longest window (23 hours) plus a daylight-saving hour with room to spare.
-  let probe = now.getTime() - (minute * 60 + second) * 1000 - now.getMilliseconds();
-  for (let i = 0; i < 26; i++) {
-    probe += HOUR_MS;
+  // Bounded by two days: a shift can skip the one hour a 23-hour window leaves open.
+  let probe = now.getTime() - ((minute % 15) * 60 + second) * 1000 - now.getMilliseconds();
+  for (let i = 0; i < 2 * 24 * 4; i++) {
+    probe += QUARTER_HOUR_MS;
     if (!insideWindow(localTime(new Date(probe), window.timeZone).hour, window)) break;
   }
   return Math.max(1, Math.ceil((probe - now.getTime()) / 1000));

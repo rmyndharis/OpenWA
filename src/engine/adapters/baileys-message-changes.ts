@@ -12,6 +12,7 @@ import {
   buildIncomingMessageFromBaileys,
   extractBaileysBody,
   keyParticipant,
+  normalizeBaileysContent,
 } from './baileys-message-mapper';
 import { buildEditedMessage } from './message-mapper';
 import { toUnixSeconds } from './baileys-history';
@@ -364,7 +365,7 @@ export class BaileysMessageChanges {
         // MESSAGE_EDIT wraps the message's latest content. Normalize that INNER content separately
         // so captions, type, PTT, media presence and mentions describe the edited value rather than
         // the outer protocol envelope.
-        const normalizedEdited = b.normalizeMessageContent(pm.editedMessage ?? undefined) ?? pm.editedMessage ?? {};
+        const normalizedEdited = normalizeBaileysContent(pm.editedMessage, b.normalizeMessageContent) ?? {};
         const editedContentType = b.getContentType(normalizedEdited);
         const editedSubMessage =
           normalizedEdited.extendedTextMessage ??

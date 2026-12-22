@@ -1795,6 +1795,10 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
           // Integration Fabric + both DLQs: none carry an FK constraint to sessions (sessionId is provenance),
           // so clearing them here before the sessions DELETE keeps the replace-semantics complete.
           await clearTable('plugin_instances');
+          // As pacing_chat_spellings above: a write of several mappings waits here holding none of them.
+          if (isPostgres && (await queryRunner.hasTable('conversation_mappings'))) {
+            await queryRunner.query(`LOCK TABLE ${tableRef('conversation_mappings')} IN EXCLUSIVE MODE`);
+          }
           await clearTable('conversation_mappings');
           await clearTable('ingress_events');
           await clearTable('webhook_delivery_failures');
@@ -2122,22 +2126,20 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
 
       // What such a session was still storing when its writes closed can land after the clears above, with no session
       // row to belong to. Waited for only now: on SQLite those writes wait for the connection the restore held.
-      if (retiredLate.length > 0) {
-        await Promise.all(retiredLate.map(({ writes }) => writes.drain()));
-        const sessionIds = retiredLate.map(({ id }) => id);
-        try {
-          for (const entity of [Message, WebhookOutboxEvent, MessageBatch, StatusUpdate]) {
-            await this.dataDataSource
-              .getRepository<{ sessionId: string }>(entity)
-              .delete({ sessionId: In(sessionIds) });
-          }
-        } catch (error) {
-          this.logger.warn('Rows a removed session stored while the restore ran could not be deleted', {
-            action: 'infra_import_late_rows_failed',
-            sessionIds,
-            error: error instanceof Error ? error.message : String(error),
-          });
+      await Promise.all(retiredLate.map(({ writes }) => writes.drain()));
+      try {
+        const sessionId = In(retiredLate.map(({ id }) => id));
+        for (const entity of retiredLate.length > 0 ? [Message, WebhookOutboxEvent, MessageBatch, StatusUpdate] : []) {
+          await this.dataDataSource.getRepository<{ sessionId: string }>(entity).delete({ sessionId });
         }
+        // A chat state is written under no scope, so one can land late for any session the restore removed.
+        for (const id of removedSessionIds) await this.chatStateStore?.clearSession(id);
+      } catch (error) {
+        this.logger.warn('Rows a removed session stored while the restore ran could not be deleted', {
+          action: 'infra_import_late_rows_failed',
+          sessionIds: [...removedSessionIds],
+          error: error instanceof Error ? error.message : String(error),
+        });
       }
 
       // Plugin runtime bindings are projected from plugin_instances rows and saved to the plugin

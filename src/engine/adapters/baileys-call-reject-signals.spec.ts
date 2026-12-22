@@ -208,24 +208,25 @@ describe('another tag of the call being rejected, spelled with the other identit
   // Baileys reads `from` and `callerPn` off each tag. It fills a missing callerPn from its offer cache only on
   // the tags that are not offers, so a repeat offer keeps just the callerPn it carries, and the same caller
   // can be spelled as a lid on one tag and as a phone number on the next.
-  const spellings: Array<[string, WACallEvent, WACallEvent]> = [
-    ['lid then phone', tag(LID, PHONE_ID), tag(PHONE_ID, PHONE_ID)],
-    ['phone then lid', tag(PHONE_ID, PHONE_ID), tag(LID, PHONE_ID)],
+  // The gateway may hold no reported number for the lid, and then the call keeps the id it rang under.
+  const spellings: Array<[string, WACallEvent, WACallEvent, (jid: string) => string, string]> = [
+    ['lid then phone', tag(LID, PHONE_ID), tag(PHONE_ID, PHONE_ID), resolved, '628111@c.us'],
+    ['phone then lid', tag(PHONE_ID, PHONE_ID), tag(LID, PHONE_ID), resolved, '628111@c.us'],
+    ['unknown lid then phone', tag(LID, PHONE_ID), tag(PHONE_ID), toNeutralJid, LID],
+    ['phone then unknown lid', tag(PHONE_ID), tag(LID, PHONE_ID), toNeutralJid, '628111@c.us'],
   ];
 
   it.each(spellings)(
     'is the same call after %s, so its success reports one rejection',
-    async (_name, first, repeat) => {
-      const { events, outcomes, rings, settle } = setup(first, resolved);
+    async (_name, first, repeat, neutral, from) => {
+      const { events, outcomes, rings, settle } = setup(first, neutral);
       const attempt = events.rejectCall(CALL_ID);
 
       events.handleCallEvents([repeat]);
       settle().resolve();
       await attempt;
 
-      expect(outcomes).toEqual([
-        expect.objectContaining({ callId: CALL_ID, outcome: 'rejected', from: '628111@c.us' }),
-      ]);
+      expect(outcomes).toEqual([expect.objectContaining({ callId: CALL_ID, outcome: 'rejected', from })]);
       expect(rings).toHaveLength(1);
       await expect(events.rejectCall(CALL_ID)).rejects.toBeInstanceOf(CallNotFoundError);
     },
@@ -233,8 +234,8 @@ describe('another tag of the call being rejected, spelled with the other identit
 
   it.each(spellings)(
     'is the same call after %s, so its failure leaves one rejectable call',
-    async (_name, first, repeat) => {
-      const { events, outcomes, rings, settle } = setup(first, resolved);
+    async (_name, first, repeat, neutral) => {
+      const { events, outcomes, rings, settle } = setup(first, neutral);
       const attempt = events.rejectCall(CALL_ID);
 
       events.handleCallEvents([repeat]);
@@ -246,6 +247,18 @@ describe('another tag of the call being rejected, spelled with the other identit
 
       expect(rings).toHaveLength(1);
       expect(outcomes).toEqual([expect.objectContaining({ callId: CALL_ID, outcome: 'rejected' })]);
+    },
+  );
+
+  it.each(spellings)(
+    'rings once after %s, and its outcome names the caller it rang with',
+    (_name, first, repeat, neutral, from) => {
+      const { events, outcomes, rings } = setup(first, neutral);
+
+      events.handleCallEvents([repeat, first, call('timeout', '777@lid')]);
+
+      expect(rings).toEqual([expect.objectContaining({ from })]);
+      expect(outcomes).toEqual([expect.objectContaining({ outcome: 'missed', from })]);
     },
   );
 

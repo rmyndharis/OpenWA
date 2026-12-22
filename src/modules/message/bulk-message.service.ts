@@ -613,10 +613,6 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     const initiatedDuringMessageSent = this.hookManager?.isEventInFlight?.('message:sent') === true;
     // Validate the session is started (guard only — the batch is sent later, by drainBatch).
     this.engines.require(sessionId, () => new BadRequestException(`Session '${sessionId}' is not active`));
-    // A batch started inside quiet hours is refused whole, with the wait until they end: accepting it
-    // would only fail every item. One that runs into them fails its items one by one (see executeBatch),
-    // honouring stopOnError, like every other pacing refusal.
-    this.pacing.assertOutsideQuietHours(sessionId);
 
     // Collapse exact duplicate entries — same chatId, type, content, and variables; first
     // occurrence wins, order preserved. A true repeat would only re-run the engine (and the
@@ -664,6 +660,12 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
       if (existing) {
         throw new BadRequestException(`Batch ID '${batchId}' already exists`);
       }
+
+      // A batch started inside quiet hours is refused whole, with the wait until they end: accepting it
+      // would only fail every item. One that runs into them fails its items one by one (see executeBatch),
+      // honouring stopOnError, like every other pacing refusal. After the lookup, so a caller retrying a
+      // batch that was accepted learns that it exists.
+      this.pacing.assertOutsideQuietHours(sessionId);
 
       // Refused from the start of the drain: a batch accepted then would be failed part-sent when the
       // teardown runs. Checked in the same turn as the registration below: a create that passes here is

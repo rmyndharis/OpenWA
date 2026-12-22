@@ -79,6 +79,7 @@ describe('mapBaileysMessageType (baileys content-type -> neutral MessageType)', 
     ['pollCreationMessageV3', false, 'poll'],
     ['pollCreationMessageV4', false, 'poll'],
     ['pollCreationMessageV5', false, 'poll'],
+    ['pollCreationMessageV6', false, 'poll'],
     // A vote changes a poll and carries nothing of its own; it is never a poll itself.
     ['pollUpdateMessage', false, 'unknown'],
     // Regression trap: calls arrive via the `call` socket event, never as a message content type,
@@ -1415,6 +1416,7 @@ describe('native poll choice metadata', () => {
     ['pollCreationMessageV2', poll => ({ pollCreationMessageV2: poll })],
     ['pollCreationMessageV3', poll => ({ pollCreationMessageV3: poll })],
     ['pollCreationMessageV5', poll => ({ pollCreationMessageV5: poll })],
+    ['pollCreationMessageV6', poll => ({ pollCreationMessageV6: poll })],
     ...(
       ['pollCreationMessage', 'pollCreationMessageV2', 'pollCreationMessageV3', 'pollCreationMessageV5'] as const
     ).map((inner): [string, (poll: PollNode) => Record<string, unknown>] => [
@@ -2171,18 +2173,18 @@ describe('normalizeBaileysContent', () => {
     return cur;
   };
 
-  it('unwraps audioStickerMessage directly and when nested with ephemeralMessage', () => {
+  it('unwraps lottieStickerMessage directly and when nested with ephemeralMessage', () => {
     const inner = { stickerMessage: { mimetype: 'image/webp' } } as proto.IMessage;
-    expect(normalizeBaileysContent({ audioStickerMessage: { message: inner } }, fakeBaileysNormalize)).toEqual(inner);
+    expect(normalizeBaileysContent({ lottieStickerMessage: { message: inner } }, fakeBaileysNormalize)).toEqual(inner);
     expect(
       normalizeBaileysContent(
-        { ephemeralMessage: { message: { audioStickerMessage: { message: inner } } } },
+        { ephemeralMessage: { message: { lottieStickerMessage: { message: inner } } } },
         fakeBaileysNormalize,
       ),
     ).toEqual(inner);
     expect(
       normalizeBaileysContent(
-        { audioStickerMessage: { message: { ephemeralMessage: { message: inner } } } },
+        { lottieStickerMessage: { message: { ephemeralMessage: { message: inner } } } },
         fakeBaileysNormalize,
       ),
     ).toEqual(inner);
@@ -2191,11 +2193,11 @@ describe('normalizeBaileysContent', () => {
   it('returns undefined for nullish input and leaves empty wrappers or self-cycles bounded', () => {
     expect(normalizeBaileysContent(undefined, fakeBaileysNormalize)).toBeUndefined();
     expect(normalizeBaileysContent(null, fakeBaileysNormalize)).toBeUndefined();
-    const empty = { audioStickerMessage: {} } as proto.IMessage;
+    const empty = { lottieStickerMessage: {} } as proto.IMessage;
     expect(normalizeBaileysContent(empty, fakeBaileysNormalize)).toEqual(empty);
 
     const looped: proto.IMessage = {};
-    looped.audioStickerMessage = { message: looped };
+    looped.lottieStickerMessage = { message: looped };
     expect(normalizeBaileysContent(looped, fakeBaileysNormalize)).toBe(looped);
   });
 });

@@ -536,3 +536,90 @@ test(
     assert.equal(errors.length, 0);
   },
 );
+test(
+  "the account's own catalog is read with the business token, from either of its addresses",
+  { timeout: 10000 },
+  async t => {
+    const { sock, creds, server } = await boot(t);
+    creds.me = { id: '6280000000000:3@s.whatsapp.net', lid: '99999999999999:3@lid', name: 'fixture' };
+    // WhatsApp's side of the token: a nonce asked for and pushed, then exchanged. A w:mex query is what it refuses.
+    const asked = [];
+    server.on('fixture-frame', async frame => {
+      const offset = frame.subarray(0, 2).toString() === 'WA' ? 7 : 3;
+      const node = await decodeBinaryNode(frame.subarray(offset)).catch(() => undefined);
+      if (node?.tag !== 'iq') return;
+      asked.push(node.attrs.smax_id ?? node.attrs.xmlns);
+      const answer = content =>
+        sock.ws.emit(`TAG:${node.attrs.id}`, { tag: 'iq', attrs: { id: node.attrs.id, type: 'result' }, content });
+      if (node.attrs.smax_id === '118') {
+        answer([{ tag: 'result', attrs: { status: 'Success' } }]);
+        deliver(sock.ws, {
+          tag: 'notification',
+          attrs: { id: 'fixture-nonce', from: 's.whatsapp.net', type: 'business' },
+          content: [{ tag: 'wa_ad_account_nonce', attrs: {}, content: Buffer.from('fixture-nonce') }],
+        });
+      } else if (node.attrs.smax_id === '104') {
+        answer([
+          { tag: 'access_token', attrs: {}, content: Buffer.from('fixture-token') },
+          { tag: 'business_person', attrs: { id: 'fixture-actor' } },
+        ]);
+      }
+    });
+    const sent = [];
+    const realFetch = globalThis.fetch;
+    t.after(() => {
+      globalThis.fetch = realFetch;
+    });
+    const product = { id: 'p1', name: 'Coffee' };
+    globalThis.fetch = async (url, { body }) => {
+      const { access_token, doc_id, variables } = JSON.parse(body);
+      sent.push([String(url), access_token, doc_id, variables]);
+      return Response.json({
+        data: variables.request.product_catalog
+          ? { xfb_whatsapp_catalog: { product_catalog: { products: [product], paging: { after: 'next' } } } }
+          : { xfb_whatsapp_catalog_collections: { collections: [{ id: 'c1', name: 'All', products: [product] }] } },
+      });
+    };
+
+    const page = await sock.getCatalog({ jid: '6280000000000@s.whatsapp.net', limit: 50, cursor: 'here' });
+    assert.equal(page.nextPageCursor, 'next');
+    // How the library writes a product with no price and no image, which the adapter leaves out (mapProduct).
+    const [{ id, price, currency, imageUrls }] = page.products;
+    assert.deepEqual(
+      { id, price, currency, imageUrls },
+      { id: 'p1', price: 0, currency: '', imageUrls: { requested: '', original: '' } },
+    );
+    const { collections } = await sock.getCollections('99999999999999@lid');
+    assert.deepEqual(
+      collections.map(c => [c.id, c.products.length]),
+      [['c1', 1]],
+    );
+
+    const size = { width: '100', height: '100' };
+    const own = '99999999999999@lid';
+    assert.deepEqual(sent, [
+      [
+        'https://graph.facebook.com/graphql',
+        'fixture-token',
+        '9957894520961099',
+        {
+          request: {
+            product_catalog: { jid: own, allow_shop_source: false, ...size, limit: '50', after: 'here' },
+            platform: 'WEB',
+          },
+        },
+      ],
+      [
+        'https://graph.facebook.com/graphql',
+        'fixture-token',
+        '9687699931342731',
+        { request: { collections: { biz_jid: own, collection_limit: '51', item_limit: '51', ...size } } },
+      ],
+    ]);
+    // One token for both reads. Another business is still asked about over the library's own request.
+    assert.deepEqual(asked, ['118', '104']);
+    sock.getCatalog({ jid: '6281111111111@s.whatsapp.net' }).catch(() => undefined);
+    await until(() => asked.length > 2, 'the query about another business');
+    assert.deepEqual(asked, ['118', '104', 'w:mex']);
+  },
+);

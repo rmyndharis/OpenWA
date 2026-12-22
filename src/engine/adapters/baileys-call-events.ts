@@ -22,6 +22,8 @@ export interface LiveCallHandle {
   callFrom: string;
   expiresAt: number;
   from: string;
+  /** The number the offer gave for the caller. Not confirmed, so only used to know another tag of the same call. */
+  offeredPhone?: string;
   isVideo: boolean;
   isGroup: boolean;
 }
@@ -110,8 +112,10 @@ export class BaileysCallEvents {
       if (selfJid && from === this.host.toNeutralJid(selfJid)) continue;
       // A rejection goes to the caller's device where `from` names one of the same caller, to the caller otherwise.
       const callFrom = this.publishedId(call.from) === from ? call.from : caller;
+      const offeredPhone = call.callerPn ? this.host.toNeutralJid(call.callerPn) : undefined;
       const isSameCaller = (entry: LiveCallHandle) =>
-        entry.callFrom === callFrom || this.publishedId(entry.from) === from;
+        entry.callFrom === callFrom ||
+        [this.publishedId(entry.from), entry.offeredPhone].some(id => id && (id === from || id === offeredPhone));
       const live = this.liveCalls.get(call.id);
       // Baileys maps both the `offer` and `offer_notice` wire tags onto status 'offer' carrying the
       // same call-id, so a single call can reach this loop more than once. Cache first and emit
@@ -130,7 +134,8 @@ export class BaileysCallEvents {
       if (rejection && this.isPending(call.id, rejection) && isSameCaller(rejection.entry)) {
         continue;
       }
-      if (!this.cacheLiveCall(call.id, callFrom, published)) {
+      const known = live && isSameCaller(live) ? live.offeredPhone : undefined;
+      if (!this.cacheLiveCall(call.id, callFrom, { ...published, offeredPhone: offeredPhone ?? known })) {
         continue;
       }
       if (call.callerPn && parseWaId(caller).kind === 'lid')
@@ -310,7 +315,7 @@ export class BaileysCallEvents {
   private cacheLiveCall(
     callId: string,
     callFrom: string,
-    published: { from: string; isVideo: boolean; isGroup: boolean },
+    published: Pick<LiveCallHandle, 'from' | 'offeredPhone' | 'isVideo' | 'isGroup'>,
   ): boolean {
     const now = Date.now();
     for (const [id, entry] of this.liveCalls) {

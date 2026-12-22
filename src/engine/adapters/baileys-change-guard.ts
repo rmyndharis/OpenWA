@@ -4,7 +4,7 @@ import { MAX_TIMER_MS } from '../../common/services/shutdown-budget';
 import type * as BaileysLib from '@whiskeysockets/baileys';
 import type { WAMessage, WAMessageKey } from '@whiskeysockets/baileys';
 import type { InboundReceipt, InboundTicket } from '../interfaces/whatsapp-engine.interface';
-import { keyParticipant, setBaileysText } from './baileys-message-mapper';
+import { keyParticipant, normalizeBaileysContent, setBaileysText } from './baileys-message-mapper';
 import { inboundMediaTimeoutMs } from './inbound-media-cap';
 import { parseWaId, userPart } from '../identity/wa-id';
 import {
@@ -804,7 +804,7 @@ export class BaileysChangeGuard {
     return stored => {
       if (!this.mayChange(stored.key, change.envelope, change.anyAuthor, resolve)) return null;
       if (change.kind === 'blank') return { ...stored, message: null };
-      const content = b?.normalizeMessageContent(stored.message ?? undefined);
+      const content = b && normalizeBaileysContent(stored.message, b.normalizeMessageContent);
       return content && setBaileysText(content, change.body ?? '') ? stored : null;
     };
   }

@@ -601,6 +601,32 @@ describePostgres('InfraDataController.importData (postgres)', () => {
     30000,
   );
 
+  it('restores while a handover writes two mappings of a chat', async () => {
+    const cfg = { get: (key: string, def?: unknown) => (key === 'dataDatabase.type' ? 'postgres' : def) };
+    const service = new InfraDataService(cfg as never, ds, undefined, undefined, undefined);
+    const mappings = ds.getRepository(ConversationMapping);
+    const [first, second] = ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002'];
+    // The later id first on the page, which is the order the restore clears them in.
+    for (const id of [second, first]) {
+      const names = { sessionId: 's', chatId: id, pluginId: 'desk', instanceId: 'inbox', providerConversationId: id };
+      await mappings.insert({ id, ...names });
+    }
+    const dump = await new InfraDataController(service).exportData().then(readExport);
+    let restore: Promise<{ imported: boolean }> | undefined;
+    await ds.transaction(async manager => {
+      const lock = (id: string) =>
+        manager.findOneOrFail(ConversationMapping, { where: { id }, lock: { mode: 'pessimistic_write' } });
+      await lock(first);
+      restore = new InfraDataController(service).importData(dump);
+      restore.catch(() => undefined);
+      const waiting = `SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%conversation_mappings%'`;
+      while (!(await admin.query<unknown[]>(waiting)).length) await new Promise(resolve => setTimeout(resolve, 10));
+      await lock(second);
+    });
+    await expect(restore).resolves.toMatchObject({ imported: true });
+    expect(await mappings.countBy({ sessionId: 's' })).toBe(2);
+  }, 30000);
+
   // The import holds the instance changes this gateway serves until it has ended. Another gateway on the same database
   // has holds of its own, so each change it serves has to wait for the restore at the instance table, and read the rows
   // it writes once it has the table.

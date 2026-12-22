@@ -1184,7 +1184,9 @@ export class MessageController {
   @ApiResponse({ status: 413, description: BULK_MEDIA_TOO_LARGE_413 })
   @ApiResponse({
     status: 429,
-    description: 'Too many bulk batches in progress on this node (BULK_MAX_CONCURRENT_BATCHES); retry shortly',
+    description:
+      'Too many bulk batches in progress on this node (BULK_MAX_CONCURRENT_BATCHES), retry shortly; or the session is ' +
+      'in its quiet hours (`code: SEND_PACING_LIMITED`), retry after `retryAfterSeconds`',
   })
   @ApiResponse({ status: 503, description: 'The server is shutting down; retry the batch shortly' })
   async sendBulk(

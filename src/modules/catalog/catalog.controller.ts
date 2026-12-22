@@ -8,14 +8,10 @@ import { ApiKeyRole } from '../auth/entities/api-key.entity';
 import { CatalogDto, PaginatedProductsDto, ProductDto, ProductMessageResponseDto } from './dto/catalog-response.dto';
 import { ENGINE_NOT_READY_409, SEND_503, SESSION_NOT_STARTED_404 } from '../../common/openapi/engine-status-responses';
 
-/**
- * Every catalog read walks WhatsApp's business-catalog IQ, which the server simply leaves
- * unanswered for an account without a catalog. The adapter bounds that walk with its own budget
- * rather than reporting an unanswered query as an empty catalog.
- */
+/** The adapter bounds a catalog read with its own budget rather than reporting an unanswered one as an empty catalog. */
 const CATALOG_TIMEOUT_503 =
-  'WhatsApp did not answer the catalog query within the request budget, or rate-limited it. For some ' +
-  'business accounts WhatsApp never answers it, so a retry may not help.';
+  'The catalog read got no answer within the request budget, was rate-limited, or could not reach ' +
+  'graph.facebook.com. For some accounts WhatsApp never answers, so a retry may not help.';
 
 /** WhatsApp answered the catalog query with an error (other than item-not-found on the first page). */
 const CATALOG_REFUSED_403 = 'WhatsApp refused the catalog query.';

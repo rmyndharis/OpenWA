@@ -24,6 +24,7 @@ import {
 import { startGuardedInterval } from '../../common/utils/guarded-interval';
 import { incrementSendPacingRefusals, type SendPacingRefusalReason } from '../../common/metrics/send-pacing-metrics';
 import { createLogger } from '../../common/services/logger.service';
+import { SEND_PACING_LIMITED, isPacingLimitedError } from '../../common/errors/send-pacing-limited';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
 import { EngineNotSupportedError } from '../../common/errors/engine-not-supported.error';
 import { EngineThrottledError } from '../../common/errors/engine-throttled.error';
@@ -43,19 +44,7 @@ import {
   type RecoveryRecord,
 } from '../../common/utils/recovery-queue';
 
-/** Body code on a pacing refusal. The throttler's own 429 carries no `code`, which is what tells the two apart. */
-export const SEND_PACING_LIMITED = 'SEND_PACING_LIMITED';
-
-/**
- * True for the 429 `assertSendAllowed` throws — a policy refusal, distinguished from any other 429
- * by the `code` on its body. Callers use it to treat a paced-out send as a refusal-to-send rather
- * than a delivery failure (no `message:failed`, no breaker increment — the engine was never asked).
- */
-export function isPacingLimitedError(error: unknown): boolean {
-  if (!(error instanceof HttpException)) return false;
-  const body = error.getResponse();
-  return typeof body === 'object' && body !== null && (body as { code?: string }).code === SEND_PACING_LIMITED;
-}
+export { SEND_PACING_LIMITED, isPacingLimitedError };
 
 /**
  * Whether a failed send says anything about the ACCOUNT's standing with WhatsApp — the only thing

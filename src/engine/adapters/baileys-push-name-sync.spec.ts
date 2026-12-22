@@ -42,6 +42,7 @@ jest.mock('@whiskeysockets/baileys', () => ({
   ALL_WA_PATCH_NAMES: [],
 }));
 jest.mock('./baileys-auth-store', () => ({
+  ...jest.requireActual<typeof import('./baileys-auth-store')>('./baileys-auth-store'),
   useAtomicMultiFileAuthState: jest.fn(() =>
     Promise.resolve({ state: mockSock.authState, saveCreds: jest.fn().mockResolvedValue(undefined) }),
   ),

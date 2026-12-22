@@ -1,4 +1,4 @@
-import type { Chat, Contact as BaileysContact, WAMessage, WAMessageKey } from '@whiskeysockets/baileys';
+import type { Chat, Contact as BaileysContact, proto, WAMessage, WAMessageKey } from '@whiskeysockets/baileys';
 import { ChatSummary, ChatUpdateEvent, Contact, MessageType } from '../interfaces/whatsapp-engine.interface';
 import { chatKind, parseWaId, toNeutralJid as canonicalizeWaId, userPart } from '../identity/wa-id';
 import type { LidMappingStore } from '../identity/lid-mapping-store.service';
@@ -820,7 +820,7 @@ export class BaileysSessionStore {
         if (acted) this.upsertChats([acted], history);
         // Except its disappearing timer, which WhatsApp keeps across a deletion, as this store does: a timer
         // turned off while the chat is deleted comes with no message. A held update's timer is applied now.
-        this.applyChatTimer(arrived.id, arrived, lidIndex);
+        this.applyChatTimer(arrived.id, arrived, history, lidIndex);
         // The update of a message from the deletion's own second waits for that message's record, which may be newer.
         const mark = messageId ? this.deletionMark(this.markKeys(arrived.id)) : undefined;
         if (messageId && mark?.ordered && !mark.covered.has(messageId) && timestamp === Math.floor(mark.at / 1000)) {
@@ -882,7 +882,7 @@ export class BaileysSessionStore {
       } else {
         this.persistChatState(r.id, applied, lidIndex, source, setBeforeLink);
       }
-      this.applyChatTimer(r.id, applied, lidIndex);
+      this.applyChatTimer(r.id, applied, history, lidIndex);
     }
   }
 
@@ -938,18 +938,21 @@ export class BaileysSessionStore {
    * and a twin chat record would otherwise serve the old timer from the getEphemeralExpiration fallback.
    * Only the cache and twin records that exist are written: no record is created and nothing persisted.
    */
-  private applyChatTimer(chatId: string, r: Partial<Chat>, lidIndex?: Map<string, string[]>): void {
+  private applyChatTimer(chatId: string, r: Partial<Chat>, history: boolean, lidIndex?: Map<string, string[]>): void {
     if (!Object.hasOwn(r, 'ephemeralExpiration')) return;
     const exp = r.ephemeralExpiration;
-    const setAt = this.toUnixSeconds(r.ephemeralSettingTimestamp);
+    // A live update's time can come from a contact's clock: one after the message that carried it must not outrank the
+    // changes made since, which in a backlog are older than now.
+    const now = Math.floor(Date.now() / 1000);
+    const heardAt = Math.min(now, (!history && this.toUnixSeconds(r.conversationTimestamp)) || now);
+    const setAt = Math.min(this.toUnixSeconds(r.ephemeralSettingTimestamp), heardAt);
     for (const key of this.timerKeys(chatId, lidIndex)) {
       if (typeof exp === 'number' && exp > 0) {
         this.ephemeralByChat.set(key, exp);
       } else {
         this.ephemeralByChat.delete(key);
       }
-      // The time can come from a contact's message: one in the future must not outrank every later change.
-      if (setAt) this.timerSetAt.set(key, Math.min(setAt, Math.floor(Date.now() / 1000)));
+      if (setAt) this.timerSetAt.set(key, setAt);
       const twin = key === chatId ? undefined : this.chats.get(key);
       if (twin) this.chats.set(key, { ...twin, ephemeralExpiration: exp });
     }
@@ -2536,7 +2539,8 @@ export class BaileysSessionStore {
    * sends to. A non-positive/absent value means "no live timer on this message" and is left untouched (a
    * single non-ephemeral message must not clear a known timer; WhatsApp keeps stamping it while on).
    * A message no newer than the chat's last timer change (`ephemeralSettingTimestamp`, on any twin) is
-   * skipped: it carries the old timer, and a reconnect flush or history sync records it after the change.
+   * skipped: it carries the old timer, and a reconnect flush or history sync records it after the change. So is a
+   * newer one that names an older setting: its sender had not received the change yet.
    * A deleted chat has no record to carry that time, so the change time {@link applyChatTimer} kept counts too.
    */
   private recordEphemeralFromMessage(chatId: string, msg: WAMessage): void {
@@ -2552,6 +2556,10 @@ export class BaileysSessionStore {
       ]),
     );
     if (setAt > 0 && this.toUnixSeconds(msg.messageTimestamp) <= setAt) {
+      return;
+    }
+    const toldAt = this.toUnixSeconds(this.timerContext(msg.message)?.ephemeralSettingTimestamp);
+    if (toldAt > 0 && toldAt < setAt) {
       return;
     }
     this.ephemeralByChat.set(chatId, duration);
@@ -2571,26 +2579,25 @@ export class BaileysSessionStore {
     if (typeof fromInfo === 'number' && fromInfo > 0) {
       return fromInfo;
     }
-    const fromContext = this.contextExpiration(msg.message);
-    return typeof fromContext === 'number' && fromContext > 0 ? fromContext : undefined;
+    return this.timerContext(msg.message)?.expiration ?? undefined;
   }
 
-  /** Walk a message's content (unwrapping known envelopes) and return the first positive `contextInfo.expiration`. */
-  private contextExpiration(content: WAMessage['message'], depth = 0): number | undefined {
+  /** Walk a message's content (unwrapping known envelopes) and return the first `contextInfo` with a positive `expiration`. */
+  private timerContext(content: WAMessage['message'], depth = 0): proto.IContextInfo | undefined {
     if (!content || typeof content !== 'object' || depth > 4) {
       return undefined;
     }
     const nodes = content as Record<
       string,
-      { contextInfo?: { expiration?: number | null }; message?: WAMessage['message'] } | undefined
+      { contextInfo?: proto.IContextInfo; message?: WAMessage['message'] } | undefined
     >;
     for (const node of Object.values(nodes)) {
-      const exp = node?.contextInfo?.expiration;
-      if (typeof exp === 'number' && exp > 0) {
-        return exp;
+      const context = node?.contextInfo;
+      if (typeof context?.expiration === 'number' && context.expiration > 0) {
+        return context;
       }
       if (node?.message) {
-        const nested = this.contextExpiration(node.message, depth + 1);
+        const nested = this.timerContext(node.message, depth + 1);
         if (nested !== undefined) {
           return nested;
         }

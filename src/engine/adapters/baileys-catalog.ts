@@ -1,9 +1,11 @@
 import type { Product as BaileysProduct, WASocket } from '@whiskeysockets/baileys';
 import { Catalog, PaginatedProducts, Product, ProductQueryOptions } from '../interfaces/whatsapp-engine.interface';
+import { HttpException } from '@nestjs/common';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
 import { withQueryDeadline } from './baileys-query-deadline';
-import { mapServerRefusal, refusedStatusCode } from './baileys-groups';
+import { wmexRefusalCode } from './baileys-channels';
+import { mapServerRefusal } from './baileys-groups';
 import { type createLogger } from '../../common/services/logger.service';
 
 /**
@@ -32,6 +34,24 @@ const CATALOG_PAGE_SIZE = 50;
  */
 export const CATALOG_QUERY_BUDGET_MS = 30_000;
 
+/** GraphQL's "Item not found": the account has no catalog. */
+const NO_CATALOG = 2498052;
+
+/**
+ * The code a catalog read was refused with, or undefined for a failure to ask. The library asks WhatsApp for the
+ * business's access token first and then reads over Facebook's GraphQL API (Socket/business-graphql.js), so a refusal is
+ * an error node (a numeric `data`), a GraphQL answer (`data: { httpStatus, errors }`), or a token the business has to
+ * recover on the phone (`data: { email }`).
+ */
+function catalogRefusalCode(error: unknown): number | undefined {
+  const { data, output } = error as {
+    data?: { httpStatus?: number; errors?: Array<{ code?: number }>; email?: string } | null;
+    output?: { statusCode?: number };
+  };
+  if (data?.errors?.length && data.errors.every(({ code }) => code === NO_CATALOG)) return 404;
+  return data?.httpStatus !== undefined || data?.email !== undefined ? output?.statusCode : wmexRefusalCode(error);
+}
+
 export class BaileysCatalog {
   constructor(
     private readonly host: BaileysCatalogHost,
@@ -39,32 +59,38 @@ export class BaileysCatalog {
   ) {}
 
   /**
-   * Spend part of one request-wide budget on a single query, and say so when it runs out. A WhatsApp
-   * error answer (a Boom with a numeric code) becomes an HTTP refusal rather than a raw 500. A 404
-   * (item-not-found) on the first query means the account has no catalog, which the routes answer as
+   * Spend part of one request-wide budget on a single query, and say so when it runs out. A refusal
+   * ({@link catalogRefusalCode}) becomes an HTTP one rather than a raw 500, and any other failure a 503.
+   * A 404 (item-not-found) on the first query means the account has no catalog, which the routes answer as
    * an empty body, so it resolves `empty` instead. Without `empty` (a later page of the walk) the 404
    * stays a refusal, so a walk that breaks halfway fails rather than returning a short list.
    */
   private async bounded<T>(work: () => Promise<T>, deadline: number, empty?: T): Promise<T> {
     try {
       return await withQueryDeadline(
-        mapServerRefusal('Reading the catalog', () =>
-          work().catch((error: unknown) => {
-            if (empty !== undefined && refusedStatusCode(error) === 404) return empty;
-            throw error;
-          }),
+        mapServerRefusal(
+          'Reading the catalog',
+          () =>
+            work().catch((error: unknown) => {
+              if (empty !== undefined && catalogRefusalCode(error) === 404) return empty;
+              throw error;
+            }),
+          catalogRefusalCode,
         ),
         deadline - Date.now(),
         'WhatsApp did not answer the catalog query in time',
       );
     } catch (error) {
-      if (error instanceof EngineTransportError) {
-        // Baileys' own "timed out waiting for message" warn is silent at the default
-        // BAILEYS_LOG_LEVEL, so without this line the 503 has no explanation anywhere. The message
-        // tells a spent budget apart from a rate limit WhatsApp answered.
-        this.host.logger.warn('Catalog query got no usable answer', { budgetMs: this.budgetMs, error: error.message });
-      }
-      throw error;
+      if (error instanceof HttpException && !(error instanceof EngineTransportError)) throw error;
+      // Baileys' own "timed out waiting for message" warn is silent at the default
+      // BAILEYS_LOG_LEVEL, so without this line the 503 has no explanation anywhere. The message
+      // tells a spent budget apart from a rate limit WhatsApp answered or an API that is out of reach.
+      this.host.logger.warn('Catalog query got no usable answer', {
+        budgetMs: this.budgetMs,
+        error: error instanceof Error ? error.message : String(error),
+        ...(error instanceof Error && error.cause instanceof Error ? { cause: error.cause.message } : {}),
+      });
+      throw error instanceof EngineTransportError ? error : new EngineTransportError('The catalog could not be read');
     }
   }
 
@@ -166,11 +192,10 @@ function mapProduct(p: BaileysProduct): Product {
     id: p.id,
     name: p.name,
     description: p.description || undefined,
-    // A catalog item without a price parses as NaN, which would reach clients as "price":null.
-    ...(Number.isFinite(p.price) && { price: p.price, priceFormatted: formatPrice(p.price, p.currency) }),
-    // Read from the <currency> child the same way, so an item without one has none to report.
+    // The library reads a product without a price as 0 with no currency.
+    ...((p.price || p.currency) && { price: p.price, priceFormatted: formatPrice(p.price, p.currency) }),
     ...(p.currency && { currency: p.currency }),
-    imageUrl: Object.values(p.imageUrls ?? {})[0],
+    imageUrl: Object.values(p.imageUrls ?? {})[0] || undefined,
     url: p.url ?? '',
     isAvailable: p.availability === 'in stock',
     retailerId: p.retailerId,

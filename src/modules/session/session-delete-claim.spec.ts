@@ -49,6 +49,7 @@ import { LidMapping } from '../../engine/identity/lid-mapping.entity';
 import { PluginInstance } from '../integration/entities/plugin-instance.entity';
 import { ConversationMapping } from '../integration/entities/conversation-mapping.entity';
 import { ConversationMappingService } from '../integration/conversation-mapping.service';
+import { PluginInstanceService } from '../integration/plugin-instance.service';
 import { IngressEvent } from '../integration/entities/ingress-event.entity';
 import { PacingChatSpelling } from '../message/entities/pacing-chat-spelling.entity';
 import { holdRestoreLock } from '../../database/postgres-restore-lock';
@@ -1067,6 +1068,80 @@ describe('A session deleted on one node while a peer shares the database', () =>
     const prune = (olderThan: Date) => new ConversationMappingService(mappings).cleanupDeletedTargets({ olderThan });
     expect(await prune(dayAgo)).toBe(0);
     expect(await prune(new Date(Date.now() + 24 * 60 * 60 * 1000))).toBe(1);
+  });
+
+  // Each update writes the same rows in the order of the index it reads them through: a session's by chat, an instance's
+  // by provider conversation. PostgreSQL only: SQLite runs one write at a time.
+  (process.env.DATABASE_TYPE === 'postgres' ? it : it.skip)(
+    'deletes a session while an instance that serves it is deleted',
+    async () => {
+      const mappings = a.db.getRepository(ConversationMapping);
+      for (let round = 0; round < 8; round++) {
+        const id = await seed({ status: SessionStatus.DISCONNECTED });
+        const instance = { pluginId: 'desk', instanceId: `inbox-${round}` };
+        await b.db.getRepository(PluginInstance).insert({ id: `desk:inbox-${round}`, ...instance, secret: 's' });
+        await mappings.insert(
+          Array.from({ length: 2000 }, (_, n) => ({
+            ...instance,
+            sessionId: id,
+            chatId: `${10_000 + n}@c.us`,
+            providerConversationId: `conv-${20_000 - n}`,
+          })),
+        );
+
+        await Promise.all([
+          a.service.delete(id),
+          new PluginInstanceService(b.db.getRepository(PluginInstance)).remove('desk', instance.instanceId),
+        ]);
+      }
+    },
+    60_000,
+  );
+
+  // What a session delete does to the mappings it keeps, one row at a time: it locks them by id, and the other write
+  // reads the later id first. PostgreSQL only, as above.
+  (process.env.DATABASE_TYPE === 'postgres'
+    ? it.each(['the daily prune', 'the uninstall of its plugin'])
+    : it.skip.each(['']))('locks the mappings of a deleted session while %s deletes them', async other => {
+    const mappings = a.db.getRepository(ConversationMapping);
+    const [first, second] = ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002'];
+    await b.db
+      .getRepository(PluginInstance)
+      .insert({ id: 'desk:live', pluginId: 'desk', instanceId: 'live', secret: 's' });
+    // In reverse on the page and in both indexes, so no plan reads them by id.
+    for (const [id, name] of [
+      [second, 'a'],
+      [first, 'b'],
+    ]) {
+      await mappings.insert({
+        id,
+        pluginId: 'desk',
+        instanceId: 'gone',
+        sessionId: 'being-deleted',
+        chatId: `${name}@c.us`,
+        providerConversationId: name,
+        updatedAt: new Date(Date.now() - 86_400_000),
+      });
+    }
+    const service = new ConversationMappingService(b.db.getRepository(ConversationMapping));
+    let settled = false;
+    let deleting: Promise<unknown> | undefined;
+    await a.db.transaction(async manager => {
+      const lock = (id: string) =>
+        manager.findOneOrFail(ConversationMapping, { where: { id }, lock: { mode: 'pessimistic_write' } });
+      await lock(first);
+      deleting = (
+        other === 'the daily prune'
+          ? service.cleanupDeletedTargets({ olderThan: new Date(Date.now() - 3_600_000) })
+          : service.deleteForPlugin('desk')
+      ).finally(() => (settled = true));
+      deleting.catch(() => undefined);
+      const waits = () => a.db.query<unknown[]>('SELECT 1 FROM pg_locks WHERE NOT granted');
+      while (!settled && !(await waits()).length) await new Promise(resolve => setTimeout(resolve, 10));
+      // Gone already when the other write did not wait for the first.
+      await manager.find(ConversationMapping, { where: { id: second }, lock: { mode: 'pessimistic_write' } });
+    });
+    await deleting;
   });
 
   it('leaves a lapsed session to the deleting node when a peer looks for sessions to adopt', async () => {

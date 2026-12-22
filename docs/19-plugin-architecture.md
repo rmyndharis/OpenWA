@@ -542,12 +542,16 @@ A product send (`POST /api/sessions/:sessionId/messages/send-product`) runs `mes
 with a bulk item, a rewritten `chatId` is ignored: the product goes to the chat the request named.
 
 > **`message:sending` does not see every attempted send.** With send pacing enabled
-> (`SEND_PACING_ENABLED`), the pacing governor runs _before_ this hook, so a send it refuses never
+> (`SEND_PACING_ENABLED`) or quiet hours set, the pacing governor runs _before_ this hook, so a send it refuses never
 > fires `message:sending` — plugins are not asked to moderate, and cannot rewrite, traffic that
 > policy already forbids. Treat the hook as a complete record of sends **actually attempted against
 > WhatsApp**, not of send _requests_. A paced-out request surfaces to the caller as `429` with
-> `code: SEND_PACING_LIMITED`; a plugin veto stays `400`. Pacing is off by default, so a deployment
+> `code: SEND_PACING_LIMITED`; a plugin veto stays `400`. Both are off by default, so a deployment
 > that has not opted in sees the hook fire exactly as before.
+>
+> A plugin's own send refused this way rejects with the refusal's text only, without its `code` or wait. An
+> ingress handler that lets the error through fails its delivery, which is retried and then dead-lettered like
+> any other (docs/25 §25.7): redrive it once the session accepts sends again.
 
 > Until 0.10.5, `continue: false` on the two notification events also skipped persistence, the webhook
 > and the websocket emit. An auto-reply plugin returning it for its ordinary purpose therefore erased

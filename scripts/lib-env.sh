@@ -476,7 +476,8 @@ openwa_trim() {
 # ones an open browser profile keeps, so a copy staged there fails.
 openwa_holds_links() {
   local probe rc=0
-  probe="$(mktemp -d "${1%/}/openwa-probe.XXXXXX" 2>/dev/null)" || return 1
+  # A directory that takes nothing at all is not refused here: the caller's own mktemp says why.
+  probe="$(mktemp -d "${1%/}/openwa-probe.XXXXXX" 2>/dev/null)" || return 0
   ln -s target "$probe/link" 2>/dev/null || rc=1
   rm -rf "$probe"
   return "$rc"

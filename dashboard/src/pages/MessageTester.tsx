@@ -702,7 +702,9 @@ export function MessageTester() {
           if (reusedBatch !== null && status === 400 && message.includes(batchId)) {
             acceptedBatchId = batchId;
           } else {
-            if (isCurrent() && isUncertainSendOutcome(err) && !(status === 503 && message.includes(batchId))) {
+            // A refused retry says nothing about the first attempt, so its ID stays until an answer names the batch.
+            const unsettled = reusedBatch !== null || isUncertainSendOutcome(err);
+            if (isCurrent() && unsettled && !(status === 503 && message.includes(batchId))) {
               retryBatchRef.current = { fingerprint: bulkFingerprint, file: mediaFile, batchId };
             }
             throw err;

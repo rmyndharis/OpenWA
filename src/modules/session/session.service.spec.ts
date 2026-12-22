@@ -3539,6 +3539,57 @@ describe('SessionService', () => {
       },
     );
 
+    describe('while a message the failed engine handed over is still being stored', () => {
+      let stored: () => void;
+      const handOver = () =>
+        (
+          lifecycle as unknown as {
+            messages: { turns: { trackCommit: (id: string, commit: Promise<unknown>) => void } };
+          }
+        ).messages.turns.trackCommit('sess-uuid-1', new Promise<void>(resolve => (stored = resolve)));
+      const statuses = () =>
+        (repository.update as jest.Mock).mock.calls.flatMap(([, change]: [unknown, { status?: SessionStatus }]) =>
+          change.status ? [change.status] : [],
+        );
+
+      it('a disconnect already being handled does not overwrite FAILED', async () => {
+        (repository.update as jest.Mock).mockResolvedValue({ affected: 1 });
+        (repository.findOne as jest.Mock).mockResolvedValue(createMockSession());
+        await intern().initializeEngine('sess-uuid-1', createMockSession());
+        const callbacks = (mockEngine.initialize.mock.calls[0] as [EngineEventCallbacks])[0];
+        handOver();
+
+        callbacks.onDisconnected?.('NAVIGATION');
+        callbacks.onError?.('auth timeout');
+        await flush();
+        await flush();
+        stored();
+        await flush();
+
+        expect(statuses().at(-1)).toBe(SessionStatus.FAILED);
+        expect(intern().engines.has('sess-uuid-1')).toBe(false);
+      });
+
+      it('a start that rejects after it keeps the reason the engine gave', async () => {
+        (repository.update as jest.Mock).mockResolvedValue({ affected: 1 });
+        (repository.findOne as jest.Mock).mockResolvedValue(createMockSession());
+        handOver();
+        mockEngine.initialize.mockImplementationOnce((callbacks: EngineEventCallbacks) => {
+          callbacks.onError?.('Chromium could not start. Raise the memory limit.');
+          return Promise.reject(new Error('Chromium could not start.'));
+        });
+
+        await expect(service.start('sess-uuid-1')).rejects.toThrow('Chromium could not start.');
+
+        const errors = (service as unknown as { sessionErrors: Map<string, string> }).sessionErrors;
+        expect(errors.get('sess-uuid-1')).toBe('Chromium could not start. Raise the memory limit.');
+        stored();
+        await flush();
+        expect(intern().engines.has('sess-uuid-1')).toBe(false);
+        expect(mockEngine.forceDestroy).toHaveBeenCalledTimes(1);
+      });
+    });
+
     it('executeReconnect evicts and force-destroys the half-initialized engine when re-init fails (no orphan on reconnect-exhaustion)', async () => {
       (repository.update as jest.Mock).mockResolvedValue({ affected: 1 });
       (repository.findOne as jest.Mock).mockResolvedValue(createMockSession());

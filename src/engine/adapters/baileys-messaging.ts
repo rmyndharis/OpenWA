@@ -39,6 +39,7 @@ import {
   isBaileysCatalogShare,
   mapBaileysMessageType,
   normalizeBaileysContent,
+  UNOPENED_WRAPPERS,
   resolveBaileysButtonClick,
   setBaileysText,
   storedKeyInChatPersisted,
@@ -565,6 +566,7 @@ const FORWARD_MESSAGE_WRAPPERS = [
   'groupStatusMessage',
   'groupStatusMessageV2',
   'audioStickerMessage',
+  ...UNOPENED_WRAPPERS,
 ] as const;
 
 /**

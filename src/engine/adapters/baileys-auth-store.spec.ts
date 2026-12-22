@@ -6,6 +6,7 @@ import {
   type BaileysAuthLib,
   DEFAULT_MESSAGE_SECRET_FLUSH_DEBOUNCE_MS,
   type MessageSecretStoreOptions,
+  createScheduledMessageCache,
   drainAuthFolder,
   useAtomicMultiFileAuthState,
 } from './baileys-auth-store';
@@ -1400,5 +1401,121 @@ describe('BaileysAuthStore bounded key I/O concurrency', () => {
       openSpy.mockRestore();
       readSpy.mockRestore();
     }
+  });
+});
+
+describe('createScheduledMessageCache', () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  let authFolder: string;
+  let logger: { warn: jest.Mock };
+  let clock: number;
+  const open = (bounds: { maxEntries?: number; maxBytes?: number } = {}) =>
+    createScheduledMessageCache(authFolder, logger, { ...bounds, now: () => clock });
+  const files = () => fs.readdirSync(path.join(authFolder, 'scheduled-messages'));
+  const pending = (id: string, fromMe = false) => ({ key: { id, fromMe }, encPayload: 'AA==' });
+
+  beforeEach(() => {
+    authFolder = fs.mkdtempSync(path.join(os.tmpdir(), 'baileys-scheduled-'));
+    logger = { warn: jest.fn() };
+    clock = Date.now();
+  });
+
+  afterEach(() => fs.rmSync(authFolder, { recursive: true, force: true }));
+
+  it('gives a message back to a later start, until it is deleted', async () => {
+    await open().set('pending:a', pending('A'));
+
+    const later = open();
+    await expect(later.get('pending:a')).resolves.toEqual(pending('A'));
+    await later.del('pending:a');
+
+    await expect(open().get('pending:a')).resolves.toBeUndefined();
+    expect(files()).toEqual([]);
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('keeps ids apart whatever their text, and inside its folder', async () => {
+    const cache = open();
+    const ids = ['a/b', 'a__b', '../../creds', 'x'.repeat(5000), 'nul\0'];
+    for (const id of ids) await cache.set(`pending:${id}`, id);
+
+    for (const id of ids) await expect(cache.get(`pending:${id}`)).resolves.toBe(id);
+    expect(fs.readdirSync(authFolder)).toEqual(['scheduled-messages']);
+    expect(files()).toHaveLength(ids.length);
+  });
+
+  it('gives nothing back after 30 days, and deletes it with the next write', async () => {
+    const cache = open();
+    await cache.set('pending:a', pending('A'));
+
+    clock += 31 * DAY;
+    await expect(cache.get('pending:a')).resolves.toBeUndefined();
+    await cache.set('pending:b', pending('B'));
+
+    expect(files()).toHaveLength(1);
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['entries', { maxEntries: 2 }],
+    ['bytes', { maxBytes: 250 }],
+  ])('drops the oldest past its %s, counting what an earlier start kept, and says so', async (_name, bounds) => {
+    await open(bounds).set('pending:a', 'a'.repeat(80));
+    clock += 1;
+    const later = open(bounds);
+    await later.set('pending:b', 'b'.repeat(80));
+    clock += 1;
+    await later.set('pending:c', 'c'.repeat(80));
+
+    await expect(later.get('pending:a')).resolves.toBeUndefined();
+    await expect(later.get('pending:b')).resolves.toBe('b'.repeat(80));
+    await expect(later.get('pending:c')).resolves.toBe('c'.repeat(80));
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('says so when a message cannot be kept, and never makes the folder of a deleted session again', async () => {
+    fs.rmSync(authFolder, { recursive: true });
+
+    await open().set('pending:a', pending('A'));
+
+    expect(fs.existsSync(authFolder)).toBe(false);
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads an unreadable file as no message, with a warning', async () => {
+    const cache = open();
+    await cache.set('pending:a', pending('A'));
+    fs.writeFileSync(path.join(authFolder, 'scheduled-messages', files()[0]), '{');
+
+    await expect(cache.get('pending:a')).resolves.toBeUndefined();
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('knows a received message whose key came for five minutes', async () => {
+    const cache = open();
+    await cache.set('pending:a', pending('A'));
+    await cache.set('pending:own', pending('OWN', true));
+    expect(cache.revealing('A')).toBe(false);
+
+    await cache.get('pending:a');
+    await cache.get('pending:own');
+    expect(cache.revealing('A')).toBe(true);
+    expect(cache.revealing('OWN')).toBe(false);
+
+    clock += 6 * 60 * 1000;
+    expect(cache.revealing('A')).toBe(false);
+  });
+
+  it('is waited for before the auth folder is deleted', async () => {
+    const cache = open();
+    await cache.set('pending:a', pending('A'));
+    const write = cache.set('pending:b', pending('B'));
+    await new Promise(resolve => setImmediate(resolve));
+
+    await drainAuthFolder(authFolder);
+    fs.rmSync(authFolder, { recursive: true });
+    await write;
+
+    expect(fs.existsSync(authFolder)).toBe(false);
   });
 });

@@ -9,6 +9,7 @@ jest.mock('@whiskeysockets/baileys', () => ({
 jest.mock('./baileys-auth-store', () => {
   const actual = jest.requireActual<typeof import('./baileys-auth-store')>('./baileys-auth-store');
   return {
+    ...actual,
     useAtomicMultiFileAuthState: jest.fn().mockRejectedValue(new Error('stop after auth load')),
     drainAuthFolder: jest.fn((folder: string) => actual.drainAuthFolder(folder)),
   };
@@ -30,10 +31,14 @@ describe('BaileysLifecycle.connect', () => {
   it('loads the auth state through the atomic store with the session auth dir, library and logger', async () => {
     const logger = { log: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() };
     const noCallback = (): undefined => undefined;
+    const lidMappingStore = {
+      readPhonesForLids: jest.fn(() => Promise.reject(new Error('no such table'))),
+      phonesForLidsPersisted: jest.fn().mockResolvedValue({}),
+    };
     const host = {
       authPath: '/data/baileys/session-sess-1',
       logger,
-      config: { sessionId: 'sess-1' },
+      config: { sessionId: 'sess-1', lidMappingStore },
       getOnStateChanged: noCallback,
       getOnError: noCallback,
     } as unknown as BaileysLifecycleHost;
@@ -41,10 +46,12 @@ describe('BaileysLifecycle.connect', () => {
     await expect(new BaileysLifecycle(host).initialize()).rejects.toThrow('stop after auth load');
 
     expect(useAtomicMultiFileAuthState).toHaveBeenCalledTimes(1);
-    const [folder, lib, authLogger] = jest.mocked(useAtomicMultiFileAuthState).mock.calls[0];
+    const [folder, lib, authLogger, , phonesForLids] = jest.mocked(useAtomicMultiFileAuthState).mock.calls[0];
     expect(folder).toBe(host.authPath);
     expect(lib.initAuthCreds).toBe(BaileysLib.initAuthCreds);
     expect(authLogger).toBe(logger);
+    // Stored pairs the read does not name are deleted, so a table that cannot be read must reject.
+    await expect(phonesForLids?.(['111'])).rejects.toThrow('no such table');
   });
 });
 

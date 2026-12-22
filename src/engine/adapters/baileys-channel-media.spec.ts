@@ -213,7 +213,7 @@ describe('BaileysEvents keyless newsletter/channel plaintext media download', ()
     expect(incoming.media).toMatchObject({ data: encryptedOut.toString('base64') });
   });
 
-  it('downloads plaintext when @newsletter audioStickerMessage carries a stale mediaKey without fileEncSha256', async () => {
+  it('downloads plaintext when @newsletter lottieStickerMessage carries a stale mediaKey without fileEncSha256', async () => {
     const payload = Buffer.from('RIFF....WEBP-audio-sticker');
     const { events } = build();
     getHttpStream.mockResolvedValue(makeStream([payload]));
@@ -222,7 +222,7 @@ describe('BaileysEvents keyless newsletter/channel plaintext media download', ()
       key: { id: 'CH-AS-KEY', remoteJid: '120363000000000001@newsletter', fromMe: false },
       messageTimestamp: 1_700_000_000,
       message: {
-        audioStickerMessage: {
+        lottieStickerMessage: {
           message: {
             stickerMessage: {
               mimetype: 'image/webp',
@@ -265,7 +265,7 @@ describe('BaileysEvents keyless newsletter/channel plaintext media download', ()
       key: { id: 'CH-AS-404', remoteJid: '120363000000000001@newsletter', fromMe: false },
       messageTimestamp: 1_700_000_000,
       message: {
-        audioStickerMessage: {
+        lottieStickerMessage: {
           message: {
             stickerMessage: {
               mimetype: 'image/webp',
@@ -318,7 +318,7 @@ describe('BaileysEvents keyless newsletter/channel plaintext media download', ()
     expect(incoming.media).toMatchObject({ omitted: true, sizeBytes: payload.length });
   });
 
-  it('unwraps audioStickerMessage before calling downloadMediaMessage for E2EE chats and validates its host', async () => {
+  it('unwraps lottieStickerMessage before calling downloadMediaMessage for E2EE chats and validates its host', async () => {
     const decrypted = Buffer.from('RIFF....WEBP-e2ee');
     const { events } = build();
     downloadMediaMessage.mockResolvedValue(makeStream([decrypted]));
@@ -335,7 +335,7 @@ describe('BaileysEvents keyless newsletter/channel plaintext media download', ()
     const msg = {
       key: { id: 'DM-AS-1', remoteJid: '6281111111111@s.whatsapp.net', fromMe: false },
       messageTimestamp: 1_700_000_000,
-      message: { audioStickerMessage: { message: { stickerMessage: stickerNode } } },
+      message: { lottieStickerMessage: { message: { stickerMessage: stickerNode } } },
     } as unknown as WAMessage;
 
     const incoming = await events.mapMessage(msg, 'stickerMessage');
@@ -356,7 +356,7 @@ describe('BaileysEvents keyless newsletter/channel plaintext media download', ()
     } as unknown as Parameters<typeof isWhatsAppMediaSource>[0];
     expect(
       isWhatsAppMediaSource(evilLib, {
-        audioStickerMessage: {
+        lottieStickerMessage: {
           message: { stickerMessage: { url: 'https://evil.example/sticker.webp' } },
         },
       }),
