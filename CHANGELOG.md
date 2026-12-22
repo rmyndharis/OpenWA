@@ -65,6 +65,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   build, lint and test tools.
 - Update the pinned digest of the `postgres` 16-alpine image in the bundled Compose file and the built-in
   database container.
+- Image (amd64): update Chrome for Testing from 159.0.8154.107 to 159.0.8154.112. Both architectures use the
+  current `node:22-slim` base image.
 
 ## [0.41.2] - 2026-12-20
 

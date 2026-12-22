@@ -15,7 +15,7 @@
 # security-scan.yml fails once the pin differs from what the tag serves and either the tag has
 # served that image for 7 or more days, or for 3 or more days with the pin last changed 28 or more
 # days ago. Update both stages together.
-FROM --platform=$BUILDPLATFORM docker.io/node:22-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS builder
+FROM --platform=$BUILDPLATFORM docker.io/node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS builder
 
 WORKDIR /app
 
@@ -63,7 +63,7 @@ RUN npm run build && npm run dashboard:ci -- --include=dev --fetch-retries=3 --f
 
 # ===== Stage 2: Production =====
 # Same digest-pinned node:22-slim base as the builder stage.
-FROM docker.io/node:22-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS production
+FROM docker.io/node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS production
 
 # Run the app with production defaults from the first boot: an unset NODE_ENV selects the
 # development branch of the CORS/Swagger/DTO-error-detail/default-secret hardening (main.ts
@@ -274,10 +274,10 @@ RUN if [ "$TARGETARCH" = arm64 ]; then \
     else \
         node -p "require('tls').rootCertificates.join('\n')" > /tmp/node-roots.pem && \
         curl -fsSL --retry 3 --retry-all-errors --cacert /tmp/node-roots.pem -o /tmp/chrome-linux64.zip \
-            https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.107/linux64/chrome-linux64.zip && \
-        echo "76051ef38b0273029d6593f9a6667e626dc7b7ae1651d036c62986782777bc6c  /tmp/chrome-linux64.zip" | sha256sum --check --strict - && \
-        mkdir -p /opt/puppeteer/chrome/linux-159.0.8154.107 && \
-        unzip -q /tmp/chrome-linux64.zip -d /opt/puppeteer/chrome/linux-159.0.8154.107 && \
+            https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/linux64/chrome-linux64.zip && \
+        echo "6b10f4a9d82f26bff4c2ad4884f3ff955245de7cd8c9ec0745eee485fdd2f4eb  /tmp/chrome-linux64.zip" | sha256sum --check --strict - && \
+        mkdir -p /opt/puppeteer/chrome/linux-159.0.8154.112 && \
+        unzip -q /tmp/chrome-linux64.zip -d /opt/puppeteer/chrome/linux-159.0.8154.112 && \
         rm /tmp/chrome-linux64.zip /tmp/node-roots.pem && \
         chown -R openwa:openwa /opt/puppeteer && \
         chrome_path=$(find /opt/puppeteer/chrome/linux*/chrome-linux64/chrome | head -n 1) && \
