@@ -6,6 +6,7 @@ import {
   BAILEYS_NON_CONTENT_TYPES,
   baileysChatJid,
   contentTypeOf,
+  isDroppedStatus,
   isNoiseOnly,
   isNonContent,
   mapBaileysStatus,
@@ -677,11 +678,10 @@ export class BaileysEvents {
         return;
       }
       if (opts.generation !== this.guard.getStoredWriteGeneration()) return;
-      // The account's own status post reaches the projector and is dropped there: skipping media download
-      // avoids fetching a full-size story nobody consumes while still recording the message for dedup.
-      const ownStatusPost = msg.key.fromMe === true && remoteJid === 'status@broadcast';
+      // Such a status post reaches the projector and is dropped there: skipping media download avoids
+      // fetching a full-size story nobody consumes while still recording the message for dedup.
       const incoming = await this.mapMessage(msg, contentType, {
-        skipMediaDownload: opts.skipMedia || ownStatusPost,
+        skipMediaDownload: opts.skipMedia || isDroppedStatus(msg),
         ticket: opts.ticket,
         yieldSlot: opts.yieldSlot,
         isFenced: () => opts.generation !== this.guard.getStoredWriteGeneration(),

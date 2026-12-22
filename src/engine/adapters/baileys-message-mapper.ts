@@ -1485,7 +1485,7 @@ export interface BaileysIncomingFields {
   font?: number;
   /** The album a photo or video belongs to; see {@link extractBaileysAlbum}. */
   album?: IncomingMessage['album'];
-  /** The message an HD copy copies; see {@link extractBaileysHdCopy}. */
+  /** The message a copy copies; see {@link extractBaileysHdCopy}. */
   hdCopyOf?: string;
 }
 
@@ -1545,7 +1545,11 @@ export function keyParticipant(key: { participant?: string | null }): string | u
 
 /** `proto.MessageAssociation.AssociationType` values: what ties one message to another. */
 const MEDIA_ALBUM_ASSOCIATION = 1;
-const HD_COPY_ASSOCIATIONS = [5, 10]; // HD_VIDEO_DUAL_UPLOAD, HD_IMAGE_DUAL_UPLOAD
+/**
+ * Every `*_DUAL_UPLOAD`: the copy a phone sends beside a photo or video, in HD, in another encoding or in the original
+ * quality, which WhatsApp never shows as a message. 26 is AVIF_IMAGE_DUAL_UPLOAD, which the bundled proto does not name.
+ */
+const HD_COPY_ASSOCIATIONS = [5, 10, 19, 21, 22, 23, 24, 25, 26];
 
 /** The message, then each message its envelopes wrap, outermost first. */
 function* envelopes(message: proto.IMessage | null | undefined): Generator<proto.IMessage> {
@@ -1586,9 +1590,14 @@ export function extractBaileysAlbum(message: proto.IMessage | null | undefined):
   return id ? { id } : undefined;
 }
 
-/** The id of the message an HD copy copies, from its HD association (see `hdCopyOf`). */
+/** The id of the message a copy copies, from its association (see `hdCopyOf`). */
 export function extractBaileysHdCopy(message: proto.IMessage | null | undefined): string | undefined {
   return associationParent(message, HD_COPY_ASSOCIATIONS);
+}
+
+/** Whether the session drops a status post: the account's own, and the copy sent beside a contact's photo or video. */
+export function isDroppedStatus({ key, message }: Pick<WAMessage, 'key' | 'message'>): boolean {
+  return key.remoteJid === 'status@broadcast' && (key.fromMe === true || extractBaileysHdCopy(message) !== undefined);
 }
 
 /**

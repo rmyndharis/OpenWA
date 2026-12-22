@@ -115,6 +115,24 @@ test('the content inside a container WhatsApp wraps it in is announced as itself
   }
 });
 
+test('the copy a phone sends beside a video names the video it copies', async t => {
+  const session = await startSocketSession(t);
+  const video = { videoMessage: { mimetype: 'video/mp4', caption: 'party' } };
+  const copyOf = associationType => ({
+    associatedChildMessage: inside(video),
+    messageContextInfo: { messageAssociation: { associationType, parentMessageKey: { id: 'VIDEO' } } },
+  });
+  session.inject(messageNode({ from: PEER, id: 'VIDEO' }, video));
+  session.inject(messageNode({ from: PEER, id: 'HD' }, copyOf('HD_VIDEO_DUAL_UPLOAD')));
+  session.inject(messageNode({ from: PEER, id: 'HEVC' }, copyOf('HEVC_VIDEO_DUAL_UPLOAD')));
+  await session.settled(() => session.received.length === 3, 'the video and its copies');
+  assert.deepEqual(Object.fromEntries(session.received.map(({ id, hdCopyOf }) => [id, hdCopyOf])), {
+    VIDEO: undefined,
+    HD: 'VIDEO',
+    HEVC: 'VIDEO',
+  });
+});
+
 const DAY = 86_400;
 const timed = (id, setAt, sentAgo) =>
   messageNode(

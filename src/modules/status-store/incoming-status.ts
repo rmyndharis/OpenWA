@@ -27,13 +27,14 @@ function statusType(t: string): 'text' | 'image' | 'video' | 'voice' {
 /**
  * Build a neutral IncomingStatus from an inbound status-broadcast message, or null if `msg` is not a
  * usable status: not a status broadcast, missing an id, a story that arrived already deleted (type
- * `revoked`, which would otherwise collapse to an empty text story), or the resolved poster is empty/the
+ * `revoked`, which would otherwise collapse to an empty text story), a copy of a photo or video that is a
+ * status already (`hdCopyOf`), or the resolved poster is empty/the
  * `status@broadcast` pseudo-JID itself. For a status broadcast the adapter puts the actual poster in
  * `author` (`from` is the shared `status@broadcast` channel), falling back to `from` for engines that
  * don't set `author`.
  */
 export function buildIncomingStatus(msg: IncomingMessage): IncomingStatus | null {
-  if (!msg.isStatusBroadcast || !msg.id || msg.type === 'revoked') return null;
+  if (!msg.isStatusBroadcast || !msg.id || msg.type === 'revoked' || msg.hdCopyOf) return null;
   const contactJid = msg.author ?? msg.from;
   if (!contactJid || contactJid === 'status@broadcast') return null;
   return {

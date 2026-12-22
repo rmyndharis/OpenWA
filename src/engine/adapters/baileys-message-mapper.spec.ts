@@ -2093,7 +2093,19 @@ describe('what is no message of its own', () => {
 describe('the associations a Baileys message names', () => {
   // proto.MessageAssociation.AssociationType, by value: the library is mocked under jest (see the first test).
   // Since Baileys 7.1, the generated protobuf bindings live in `protococktail` (WAProto/index.d.ts re-exports it).
-  const AssociationType = { UNKNOWN: 0, MEDIA_ALBUM: 1, HD_VIDEO_DUAL_UPLOAD: 5, HD_IMAGE_DUAL_UPLOAD: 10 };
+  const AssociationType = {
+    UNKNOWN: 0,
+    MEDIA_ALBUM: 1,
+    HD_VIDEO_DUAL_UPLOAD: 5,
+    HD_IMAGE_DUAL_UPLOAD: 10,
+    MOTION_PHOTO: 12,
+    HEVC_VIDEO_DUAL_UPLOAD: 19,
+    AV1_VIDEO_DUAL_UPLOAD: 21,
+    STREAMED_HD_VIDEO_DUAL_UPLOAD: 22,
+    ORIGINAL_VIDEO_DUAL_UPLOAD: 23,
+    ORIGINAL_IMAGE_DUAL_UPLOAD: 24,
+    STREAMED_HEVC_VIDEO_DUAL_UPLOAD: 25,
+  };
   const association = (associationType: number, id = 'PARENT') => ({
     messageContextInfo: { messageAssociation: { associationType, parentMessageKey: { id } } },
   });
@@ -2123,7 +2135,7 @@ describe('the associations a Baileys message names', () => {
     )?.[0];
 
     for (const [name, value] of Object.entries(AssociationType)) {
-      expect(types).toMatch(new RegExp(String.raw`\b${name} = ${value},`));
+      expect(types).toMatch(new RegExp(String.raw`\b${name} = ${value}\b`));
     }
   });
 
@@ -2133,9 +2145,16 @@ describe('the associations a Baileys message names', () => {
   });
 
   it.each([
-    ['a photo', AssociationType.HD_IMAGE_DUAL_UPLOAD],
-    ['a video', AssociationType.HD_VIDEO_DUAL_UPLOAD],
-  ])('names the message the HD copy of %s copies, in or out of an envelope', (_label, type) => {
+    ['an HD photo', AssociationType.HD_IMAGE_DUAL_UPLOAD],
+    ['an HD video', AssociationType.HD_VIDEO_DUAL_UPLOAD],
+    ['an HEVC video', AssociationType.HEVC_VIDEO_DUAL_UPLOAD],
+    ['an AV1 video', AssociationType.AV1_VIDEO_DUAL_UPLOAD],
+    ['a streamed HD video', AssociationType.STREAMED_HD_VIDEO_DUAL_UPLOAD],
+    ['a video in its original quality', AssociationType.ORIGINAL_VIDEO_DUAL_UPLOAD],
+    ['a photo in its original quality', AssociationType.ORIGINAL_IMAGE_DUAL_UPLOAD],
+    ['a streamed HEVC video', AssociationType.STREAMED_HEVC_VIDEO_DUAL_UPLOAD],
+    ['an AVIF photo', 26],
+  ])('names the message that %s copies, in or out of an envelope', (_label, type) => {
     expect(extractBaileysHdCopy(read(hdCopy(type)))).toBe('STANDARD');
     expect(extractBaileysHdCopy(read(disappearing(hdCopy(type))))).toBe('STANDARD');
   });
@@ -2149,6 +2168,7 @@ describe('the associations a Baileys message names', () => {
   it('ignores every other association, one that names no parent, and a message with none', () => {
     for (const message of [
       { imageMessage: {}, ...association(AssociationType.UNKNOWN) },
+      { videoMessage: {}, ...association(AssociationType.MOTION_PHOTO) },
       { imageMessage: {}, ...association(AssociationType.MEDIA_ALBUM, '') },
       hdCopy(AssociationType.HD_IMAGE_DUAL_UPLOAD, ''),
       { conversation: 'hi' },

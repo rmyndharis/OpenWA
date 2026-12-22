@@ -161,8 +161,10 @@ describe('Baileys inbound messages held for storage', () => {
   const unwrap = (content: Row | null | undefined): Row | undefined => {
     let current = content ?? undefined;
     for (let i = 0; i < 5 && current; i++) {
-      const inner = (current.ephemeralMessage ?? current.viewOnceMessage ?? current.documentWithCaptionMessage) as
-        { message?: Row } | undefined;
+      const inner = (current.ephemeralMessage ??
+        current.viewOnceMessage ??
+        current.documentWithCaptionMessage ??
+        current.associatedChildMessage) as { message?: Row } | undefined;
       if (!inner) break;
       current = inner.message;
     }
@@ -263,6 +265,10 @@ describe('Baileys inbound messages held for storage', () => {
     messageTimestamp: 1_700_000_000,
     message: { conversation: `text ${id}` },
   });
+  const hevcCopy = {
+    associatedChildMessage: { message: { videoMessage: { fileLength: 3 } } },
+    messageContextInfo: { messageAssociation: { associationType: 19, parentMessageKey: { id: 'STANDARD' } } },
+  };
   const upsert = (events: BaileysEvents, ...messages: WAMessage[]) =>
     events.handleMessagesUpsert({ messages, type: 'notify' });
 
@@ -1048,6 +1054,8 @@ describe('Baileys inbound messages held for storage', () => {
       { ...media('A', 'status@broadcast'), key: { id: 'A', remoteJid: 'status@broadcast', fromMe: true } },
       false,
     ],
+    ['the copy of a video in another encoding', { ...media('A', 'c@s.whatsapp.net'), message: hevcCopy }, true],
+    ['the copy of a status video in another encoding', { ...media('A', 'status@broadcast'), message: hevcCopy }, false],
     ['a protocol message', { ...text('A', 'c@s.whatsapp.net'), message: { protocolMessage: { type: 5 } } }, false],
     [
       'a reaction',
