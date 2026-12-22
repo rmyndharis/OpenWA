@@ -133,7 +133,7 @@ describe('ImportDataDto', () => {
     // controller.importData({ tables }) directly and never reach the pipe.
     const { instance, errors } = await run(exportEnvelope());
     expect(errors).toEqual([]);
-    expect(Object.keys(instance.tables as object)).toHaveLength(TABLE_IMPORTERS.length);
+    expect(Object.keys(instance.tables)).toHaveLength(TABLE_IMPORTERS.length);
   });
 
   it('accepts every top-level field the export publishes', async () => {
@@ -164,7 +164,7 @@ describe('ImportDataDto', () => {
     const { instance, errors } = await run({ tables, force: false, stopOrphans: false });
     expect(errors).toEqual([]);
     expect(instance.tables).toEqual(tables);
-    expect(Object.keys(instance.tables as object)).toHaveLength(TABLE_IMPORTERS.length);
+    expect(Object.keys(instance.tables)).toHaveLength(TABLE_IMPORTERS.length);
   });
 
   it.each(['force', 'stopOrphans'] as const)("maps a form-encoded 'false' on %s to a real false", async flag => {

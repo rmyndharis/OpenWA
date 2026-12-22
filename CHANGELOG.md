@@ -28,6 +28,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Update `@whiskeysockets/baileys` to 7.2.4, which no longer learns the phone number behind a LID from a call
   offer ([GHSA-gr39-hf76-ppfv](https://github.com/WhiskeySockets/Baileys/security/advisories/GHSA-gr39-hf76-ppfv)).
 - Declare `music-metadata`, which reads the duration of an audio file and is no longer installed by Baileys.
+- Update `@aws-sdk/client-s3` to 3.1193.0, `@modelcontextprotocol/sdk` to 1.32.3, the NestJS packages to
+  11.2.14, `bullmq` to 6.7.16 and `ioredis` to 6.2.0 in the gateway.
+- Update `@tanstack/react-query` to 5.108.8, `i18next` to 27.2.14, `i18next-browser-languagedetector` to
+  8.3.2, `lucide-react` to 1.94.0, `react-router-dom` to 7.18.8 and `yet-another-react-lightbox` to 3.33.2
+  in the dashboard bundle.
+- Update `vite` to 8.4.4 and `jsdom` to 31.3.0 in the dashboard, `eslint` to 10.17.0, `prettier` to 3.10.3
+  and `typescript-eslint` to 8.76.0 in both, and `typescript` to 7.1.2 in the JavaScript SDK; these are
+  build, lint and test tools.
+- Update the pinned digest of the `postgres` 16-alpine image in the bundled Compose file and the built-in
+  database container.
 
 ## [0.41.2] - 2026-12-20
 

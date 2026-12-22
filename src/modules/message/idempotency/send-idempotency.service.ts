@@ -42,7 +42,7 @@ export function isValidIdempotencyKey(key: string): boolean {
 function canonicalJson(value: unknown): string {
   if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
-  const entries = Object.keys(value as Record<string, unknown>)
+  const entries = Object.keys(value)
     .sort()
     .filter(k => (value as Record<string, unknown>)[k] !== undefined)
     .map(k => `${JSON.stringify(k)}:${canonicalJson((value as Record<string, unknown>)[k])}`);

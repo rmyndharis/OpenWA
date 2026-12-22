@@ -105,6 +105,6 @@ describe('isSafeSessionName', () => {
     null,
     123,
   ])('rejects the unsafe name %j', n => {
-    expect(isSafeSessionName(n as unknown)).toBe(false);
+    expect(isSafeSessionName(n)).toBe(false);
   });
 });
