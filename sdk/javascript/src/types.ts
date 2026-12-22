@@ -732,6 +732,8 @@ export interface ChatHistoryMessage {
   isForwarded?: boolean;
   /** How many times the message has been forwarded. Set with `isForwarded`. */
   forwardingScore?: number;
+  /** On a copy sent beside a photo or video (in HD, for instance): the id of the message it copies. */
+  hdCopyOf?: string;
   /** For group messages, the participant who sent it (`from` is the group JID). */
   author?: Jid;
   mentionedIds?: Jid[];

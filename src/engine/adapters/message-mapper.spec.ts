@@ -108,6 +108,22 @@ describe('buildIncomingMessageBase', () => {
     expect(r.ephemeralDuration).toBeUndefined();
   });
 
+  it.each([
+    ['HD_IMAGE_DUAL_UPLOAD', { _serialized: 'false_123@c.us_ORIGINAL' }],
+    ['HEVC_VIDEO_DUAL_UPLOAD', { $1: 'false_123@c.us_ORIGINAL' }],
+  ])('names the message a copy of the kind %s copies', (associationType, parentMsgKey) => {
+    const r = buildIncomingMessageBase({ ...base, type: 'image', _data: { associationType, parentMsgKey } });
+    expect(r.hdCopyOf).toBe('false_123@c.us_ORIGINAL');
+  });
+
+  it.each([
+    ['a photo of an album', { associationType: 'MEDIA_ALBUM', parentMsgKey: { $1: 'false_123@c.us_ALBUM' } }],
+    ['a copy that does not name its original', { associationType: 'HD_IMAGE_DUAL_UPLOAD' }],
+    ['a message tied to none', {}],
+  ])('names no original for %s', (_what, _data) => {
+    expect('hdCopyOf' in buildIncomingMessageBase({ ...base, type: 'image', _data })).toBe(false);
+  });
+
   it('uses `to` as the chat for an outgoing (fromMe) message, not the account JID in `from`', () => {
     const r = buildIncomingMessageBase({ ...base, fromMe: true, from: 'me@c.us', to: 'peer@c.us' });
     expect(r.chatId).toBe('peer@c.us');

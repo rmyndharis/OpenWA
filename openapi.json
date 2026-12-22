@@ -23007,6 +23007,11 @@
           "media": {
             "$ref": "#/components/schemas/ChatHistoryMediaDto"
           },
+          "hdCopyOf": {
+            "type": "string",
+            "description": "Set on a copy of a photo or video, in HD, in another encoding or in the original quality: the id of the message it copies.",
+            "example": "false_628123456789@c.us_3EB0123456789"
+          },
           "quotedMessage": {
             "$ref": "#/components/schemas/ChatHistoryQuotedMessageDto"
           },

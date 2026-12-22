@@ -44,7 +44,24 @@ public record ChatHistoryMessage(
      * How many times the message has been forwarded; {@code null} otherwise. A sender writes it as
      * an unsigned 32-bit value, so it is a {@code Long}.
      */
-    Long forwardingScore) {
+    Long forwardingScore,
+    /** On a copy sent beside a photo or video (in HD, for instance): the id of the message it copies. */
+    String hdCopyOf) {
+
+    /** Construct a history message that is no copy of another. */
+    public ChatHistoryMessage(
+        String id, String from, String to, String chatId, String body, MessageType type,
+        long timestamp, boolean fromMe, boolean isGroup, Boolean isStatusBroadcast,
+        ChatKind kind, Integer ephemeralDuration, String author, List<String> mentionedIds,
+        Call call, Boolean isLidSender, String senderPhone, Contact contact,
+        String backgroundColor, Integer font, Media media, QuotedMessage quotedMessage,
+        Location location, Order order, Product product, Poll poll, Boolean isForwarded,
+        Long forwardingScore) {
+        this(id, from, to, chatId, body, type, timestamp, fromMe, isGroup, isStatusBroadcast,
+            kind, ephemeralDuration, author, mentionedIds, call, isLidSender, senderPhone,
+            contact, backgroundColor, font, media, quotedMessage, location, order, product, poll,
+            isForwarded, forwardingScore, null);
+    }
 
     /** Construct a history message without the forwarded marker. */
     public ChatHistoryMessage(

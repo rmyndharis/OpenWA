@@ -24,7 +24,7 @@ class ChatHistoryMessageDecodeTest {
         String json = "{\"id\":\"true_628@c.us_ABC\",\"from\":\"628@c.us\",\"to\":\"629@c.us\","
             + "\"chatId\":\"628@c.us\",\"body\":\"\",\"type\":\"call\",\"timestamp\":1719312000,"
             + "\"fromMe\":false,\"isGroup\":false,\"kind\":\"individual\",\"ephemeralDuration\":604800,"
-            + "\"isForwarded\":true,\"forwardingScore\":2,"
+            + "\"isForwarded\":true,\"forwardingScore\":2,\"hdCopyOf\":\"false_628@c.us_ORIGINAL\","
             + "\"call\":{\"video\":true,\"missed\":false},"
             + "\"contact\":{\"pushName\":\"Budi\",\"number\":\"628\",\"isMyContact\":true,"
             + "\"verifiedLevel\":0,\"labels\":[\"vip\"]}}";
@@ -34,6 +34,7 @@ class ChatHistoryMessageDecodeTest {
         assertEquals(604800, m.ephemeralDuration());
         assertTrue(m.isForwarded());
         assertEquals(2L, m.forwardingScore());
+        assertEquals("false_628@c.us_ORIGINAL", m.hdCopyOf());
         assertNotNull(m.call());
         assertTrue(m.call().video());
         assertFalse(m.call().missed());
@@ -57,6 +58,7 @@ class ChatHistoryMessageDecodeTest {
             null, null, null, null, null, null);
         assertNull(legacy.poll());
         assertNull(legacy.isForwarded());
+        assertNull(legacy.hdCopyOf());
     }
 
     @Test

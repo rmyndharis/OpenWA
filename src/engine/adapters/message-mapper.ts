@@ -99,7 +99,13 @@ export interface RawMessageFields {
   isForwarded?: boolean;
   forwardingScore?: number;
   /** Raw wwebjs payload; `notifyName` carries the sender's push name without an extra lookup. */
-  _data?: { notifyName?: string; ephemeralDuration?: number };
+  _data?: {
+    notifyName?: string;
+    ephemeralDuration?: number;
+    /** What ties the message to another one, and that one's id: `HD_IMAGE_DUAL_UPLOAD`, `MEDIA_ALBUM`, ... */
+    associationType?: string;
+    parentMsgKey?: SerializedWid;
+  };
   /** Set on `order` messages: the placed order's id, and the single-order token that unlocks its items. */
   orderId?: string;
   token?: string;
@@ -190,6 +196,12 @@ export function buildIncomingMessageBase(msg: RawMessageFields): IncomingMessage
   // Ephemeral/disappearing-messages timer, when the chat has one set.
   if (msg._data?.ephemeralDuration && msg._data.ephemeralDuration > 0) {
     incoming.ephemeralDuration = msg._data.ephemeralDuration;
+  }
+
+  // The copy a phone sends beside a photo or video: WhatsApp Web keeps it hidden, and the library delivers it.
+  const original = readWid(msg._data?.parentMsgKey);
+  if (original && String(msg._data?.associationType).endsWith('_DUAL_UPLOAD')) {
+    incoming.hdCopyOf = original;
   }
 
   // Commerce ids, keyed off the mapped type so a stray `title` on some other message shape cannot

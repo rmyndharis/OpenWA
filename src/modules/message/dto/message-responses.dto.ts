@@ -352,6 +352,13 @@ export class ChatHistoryMessageDto {
   @ApiPropertyOptional({ type: ChatHistoryMediaDto })
   media?: ChatHistoryMediaDto;
 
+  @ApiPropertyOptional({
+    description:
+      'Set on a copy of a photo or video, in HD, in another encoding or in the original quality: the id of the message it copies.',
+    example: 'false_628123456789@c.us_3EB0123456789',
+  })
+  hdCopyOf?: string;
+
   @ApiPropertyOptional({ type: ChatHistoryQuotedMessageDto })
   quotedMessage?: ChatHistoryQuotedMessageDto;
 

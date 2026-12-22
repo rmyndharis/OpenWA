@@ -1376,7 +1376,7 @@ test('isRenderableMessage: drops empty unknown rows and keeps rows ChatThread dr
     assert.equal(isRenderableMessage(msg({ type, body: '', metadata: undefined })), true, `type=${type}`);
   }
 
-  // HD duplicate copies (Baileys) are suppressed from rendering.
+  // HD duplicate copies are suppressed from rendering.
   assert.equal(
     isRenderableMessage(
       msg({
@@ -1404,10 +1404,7 @@ test('mergeChatMessages suppresses hdCopyOf duplicate photos', () => {
     body: 'sunset',
     metadata: { hdCopyOf: 'wamid.std', media: { mimetype: 'image/jpeg', data: 'HD' } },
   });
-  const hdExtra = {
-    ...mapEngineHistoryMessage(hist({ id: 'wamid.hd-extra', type: 'image' })),
-    metadata: { hdCopyOf: 'wamid.std' },
-  };
+  const hdExtra = mapEngineHistoryMessage(hist({ id: 'wamid.hd-extra', type: 'image', hdCopyOf: 'wamid.std' }));
 
   const merged = mergeChatMessages([standard, hdDb], [hdExtra]);
   assert.deepEqual(

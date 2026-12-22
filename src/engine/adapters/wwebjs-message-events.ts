@@ -328,6 +328,8 @@ export function registerWwebjsMessageEvents(client: Client, host: WwebjsEngineHo
       return;
     }
     deliveredDecrypted(base);
+    // The copy of a status is no status of its own, and nothing is looked up or downloaded for it.
+    if (base.isStatusBroadcast && base.hdCopyOf) return;
     const ticket = admit(msg, base, true);
     const processing = keepChanges(base, ticket);
     const done = handleIncoming(host, msg, base, ticket, processing);

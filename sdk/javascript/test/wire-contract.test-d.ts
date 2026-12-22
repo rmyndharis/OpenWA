@@ -117,6 +117,7 @@ interface WireChatHistoryMessage {
   ephemeralDuration?: number;
   isForwarded?: boolean;
   forwardingScore?: number;
+  hdCopyOf?: string;
   author?: string;
   mentionedIds?: string[];
   call?: { video: boolean; missed: boolean };

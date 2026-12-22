@@ -272,6 +272,7 @@ type OpenAPIChatHistoryMessageDto struct {
 	BackgroundColor   *string                             `json:"backgroundColor,omitempty"`
 	Font              *float64                            `json:"font,omitempty"`
 	Media             *OpenAPIChatHistoryMediaDto         `json:"media,omitempty"`
+	HdCopyOf          *string                             `json:"hdCopyOf,omitempty"`
 	QuotedMessage     *OpenAPIChatHistoryQuotedMessageDto `json:"quotedMessage,omitempty"`
 	Poll              *OpenAPIChatHistoryPollDto          `json:"poll,omitempty"`
 	Location          *OpenAPIChatHistoryLocationDto      `json:"location,omitempty"`

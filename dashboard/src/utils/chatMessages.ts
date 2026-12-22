@@ -32,6 +32,7 @@ export function mapEngineHistoryMessage(h: EngineHistoryMessage): ChatMessageVie
       } else if (HISTORY_MEDIA_TYPES.has(h.type)) {
         metadata.media = { mimetype: '', omitted: true };
       }
+      if (h.hdCopyOf) metadata.hdCopyOf = h.hdCopyOf;
       if (h.quotedMessage) metadata.quotedMessage = h.quotedMessage;
       if (h.call) metadata.call = h.call;
       if (h.poll) metadata.poll = h.poll;
@@ -114,7 +115,7 @@ function underStoredKeys(history: ChatMessageView[], db: ChatMessageView[]): Cha
 export function mergeChatMessages(db: ChatMessageView[], history: ChatMessageView[]): ChatMessageView[] {
   const byId = new Map<string, ChatMessageView>();
   for (const m of [...withoutStoredTwins(underStoredKeys(history, db), db), ...db]) {
-    // Suppress Baileys HD duplicate copies so a single HD photo is not drawn twice in the thread.
+    // Suppress HD duplicate copies so a single HD photo is not drawn twice in the thread.
     if (m.metadata?.hdCopyOf) continue;
     const key = msgKey(m);
     const hist = byId.get(key);

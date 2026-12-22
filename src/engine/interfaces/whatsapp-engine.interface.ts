@@ -244,7 +244,7 @@ export interface IncomingMessage {
   /**
    * Set on a copy of a photo or video, in HD, in another encoding or in the original quality: the id of the message it
    * copies, which arrives as a message of its own. A consumer that wants each picture once skips a message that carries
-   * it. Baileys only.
+   * it.
    */
   hdCopyOf?: string;
   /**
