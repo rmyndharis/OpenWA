@@ -1030,6 +1030,7 @@ for (const [label, args] of [
     ['service: null', 'service: null\n'],
     ['persistence: null', 'persistence: null\n'],
     ['service.port out of range', 'service:\n  port: 70000\n'],
+    ['service.port out of range as a string', 'service:\n  port: "70000"\n'],
     ['service.port that is no number', 'service:\n  port: http\n'],
     ['enabled ingress with empty host', 'ingress:\n  enabled: true\n  host: ""\n'],
     ['enabled ingress with empty paths', 'ingress:\n  enabled: true\n  paths: []\n'],

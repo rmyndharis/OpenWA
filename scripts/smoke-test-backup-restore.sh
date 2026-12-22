@@ -4345,6 +4345,20 @@ fi
 if [ -n "$(find "$BJ/fat" -name 'openwa-*' ! -name 'openwa-backup-*.tar.gz')" ]; then
   fail "(bj) the check for symbolic links left something behind: $(ls "$BJ/fat")"
 fi
+# A BACKUP_DIR that takes no new directory (a disk out of space or inodes) cannot take the archive either: the backup
+# stops at once, instead of copying the whole data set into /tmp first. A failing `mktemp` stands in for the disk.
+mkdir -p "$BJ/fullbin"
+cat >"$BJ/fullbin/mktemp" <<EOF
+#!/usr/bin/env bash
+case "\$*" in *"$BJ/full/"*) echo "mktemp: No space left on device" >&2; exit 1 ;; esac
+exec "$BJ/bin/mktemp" "\$@"
+EOF
+chmod +x "$BJ/fullbin/mktemp"
+: >"$BJ/mktemp.log"
+if OUT_BJ_FULL="$(cd "$BJ" && env -u TMPDIR PATH="$BJ/fullbin:$PATH" BACKUP_DIR="$BJ/full" "$BACKUP" 2>&1)" ||
+  grep -Fq "/tmp/openwa-stage." "$BJ/mktemp.log" || ! grep -Fq "No space left on device" <<<"$OUT_BJ_FULL"; then
+  fail "(bj) backup.sh did not stop at a BACKUP_DIR that takes no new directory: $OUT_BJ_FULL"
+fi
 # A BACKUP_DIR inside a directory that is archived would be copied into itself.
 mkdir -p "$BJ/data/media"
 : >"$BJ/mktemp.log"
