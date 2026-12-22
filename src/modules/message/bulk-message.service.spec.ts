@@ -909,6 +909,17 @@ describe('BulkMessageService.processBatch', () => {
     expect(repo.save).not.toHaveBeenCalled();
   });
 
+  // A retry whose first answer was lost has to learn that its batch exists: a 429 reads as "not accepted".
+  it('answers a taken batchId with its 400 inside quiet hours too', async () => {
+    repo.findOne.mockResolvedValue({ id: 'row-1' });
+    pacing.assertOutsideQuietHours.mockImplementation(() => {
+      throw new HttpException({ code: SEND_PACING_LIMITED, retryAfterSeconds: 3600 }, HttpStatus.TOO_MANY_REQUESTS);
+    });
+    const dto = { batchId: 'campaign-42', messages: [{ chatId: 'c@c.us', type: 'text', content: { text: 'hi' } }] };
+
+    await expect(service.createBatch('s1', dto as never)).rejects.toThrow("Batch ID 'campaign-42' already exists");
+  });
+
   it('rejects a new batch (before persisting) when the concurrent in-flight cap is reached', async () => {
     const prev = process.env.BULK_MAX_CONCURRENT_BATCHES;
     process.env.BULK_MAX_CONCURRENT_BATCHES = '2';

@@ -2206,4 +2206,17 @@ test('bulk batch ID handling covers 503 named drop, generic 503 reuse, 429 refus
   await rtl.screen.findByText('Success');
   assert.ok(sentBodies[4].batchId);
   assert.notEqual(sentBodies[4].batchId, sentBodies[3].batchId);
+
+  // 6. A 429 on the retry of an unconfirmed batch says nothing about that batch, so its ID is kept.
+  mode = '503-generic';
+  rtl.fireEvent.click(sendButton());
+  await rtl.screen.findByText('Outcome Uncertain');
+  mode = '429';
+  rtl.fireEvent.click(sendButton());
+  await rtl.screen.findByText('Failed');
+  mode = '202';
+  rtl.fireEvent.click(sendButton());
+  await rtl.screen.findByText('Success');
+  assert.equal(sentBodies[6].batchId, sentBodies[5].batchId);
+  assert.equal(sentBodies[7].batchId, sentBodies[5].batchId);
 });

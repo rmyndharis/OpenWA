@@ -145,13 +145,25 @@ describe('secondsUntilQuietHoursEnd', () => {
     // 05:00 UTC is the first 01:00 (EDT).
     expect(secondsUntilQuietHoursEnd(at('2026-11-01T05:00:00Z'), ny)).toBe(2 * 3600);
   });
+
+  it.each([
+    // Lord Howe goes back half an hour, from 02:00 to 01:30, and forward from 02:00 to 02:30.
+    ['a half-hour fall back', 'Australia/Lord_Howe', [22, 2], '2026-04-04T11:00:00Z', 4.5],
+    ['a half-hour spring forward', 'Australia/Lord_Howe', [22, 3], '2026-10-03T11:30:00Z', 4.5],
+    // Chatham springs forward from 02:45 to 03:45, past the end of the window.
+    ['a shift inside an hour', 'Pacific/Chatham', [22, 3], '2026-09-26T09:15:00Z', 4.75],
+    // Nuuk skips 23:00 to 24:00, the only hour this window leaves open.
+    ['a shift over the open hour', 'America/Nuuk', [0, 23], '2026-03-28T02:00:00Z', 46],
+  ])('counts to the minute across %s', (_name, timeZone, [startHour, endHour], from, hours) => {
+    expect(secondsUntilQuietHoursEnd(at(from), { startHour, endHour, timeZone })).toBe(hours * 3600);
+  });
 });
 
 describe('time zone formatters', () => {
   it('builds one formatter per zone, not one per check', () => {
     const spy = jest.spyOn(Intl, 'DateTimeFormat');
     // A zone no other test uses, so the module-level cache starts empty for it.
-    const window = { startHour: 0, endHour: 23, timeZone: 'Pacific/Chatham' };
+    const window = { startHour: 0, endHour: 23, timeZone: 'Pacific/Apia' };
 
     secondsUntilQuietHoursEnd(new Date('2026-03-10T12:00:00Z'), window);
     secondsUntilQuietHoursEnd(new Date('2026-03-10T13:00:00Z'), window);
