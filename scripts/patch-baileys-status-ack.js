@@ -15,7 +15,7 @@
  * The rollout is server-side and gradual, so an account either receives statuses this way or does not.
  *
  * Since 7.0.1 the library registers a `CB:status` handler of its own, which hands the node to
- * `handleMessage` as if it were a `<message>` (in 7.2.0 via a `handleStatus` wrapper that sends a
+ * `handleMessage` as if it were a `<message>` (in 7.2.4 via a `handleStatus` wrapper that sends a
  * ParsingError nack for non-status/group/newsletter JIDs and still forwards the rest to
  * `handleMessage`). This patch replaces that wrapper and registration with the handler
  * OpenWA has shipped since 0.30.2. The node still goes through `processNode` and the offline queue's
