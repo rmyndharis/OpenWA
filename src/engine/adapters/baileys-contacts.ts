@@ -17,6 +17,7 @@ import { RecipientUnreachableError } from '../../common/errors/recipient-unreach
 import { LidNotMappedError } from '../../common/errors/lid-not-mapped.error';
 import { canBePhoneNumber, chatKind, parseWaId, phoneDigits, toNeutralJid, userPart } from '../identity/wa-id';
 import { storedKeyInChat, storedKeyInChatPersisted } from './baileys-message-mapper';
+import { wmexRefusalCode } from './baileys-channels';
 import { mapServerRefusal, refusedStatusCode } from './baileys-groups';
 import type { OwnChatWriteField } from './baileys-session-store';
 
@@ -249,8 +250,13 @@ export class BaileysContacts {
 
   async setProfileStatus(status: string): Promise<void> {
     this.host.ensureReady();
-    await mapServerRefusal('Updating the profile status', () =>
-      this.confirmed(this.sock().updateProfileStatus(status), 'the profile status change'),
+    // A GraphQL query since Baileys 7.2.4, which also turns any answer but SUCCESS into an error carrying that answer.
+    await mapServerRefusal(
+      'Updating the profile status',
+      () => this.confirmed(this.sock().updateProfileStatus(status), 'the profile status change'),
+      error =>
+        wmexRefusalCode(error) ??
+        (typeof (error as { data?: { result?: unknown } | null })?.data?.result === 'string' ? 400 : undefined),
     );
   }
 

@@ -213,6 +213,7 @@ describe('Baileys send on a connection that closed before the message was writte
     for (const change of [
       () => delegate.editMessage('120363@newsletter', 'M1', 'updated'),
       () => delegate.deleteMessage('120363@newsletter', 'M1', true),
+      () => delegate.reactToMessage('120363@newsletter', 'M1', '👍'),
     ]) {
       const error: unknown = await change().then(
         () => undefined,
@@ -223,11 +224,19 @@ describe('Baileys send on a connection that closed before the message was writte
     }
   });
 
-  it('turns a channel delete away unsent when the library lacks the id of the post', async () => {
-    const failure = new Boom(
+  it.each([
+    [
+      'delete',
       'Channel deletes require the original server ID (server_id). Wait for the ACK or use the key from messages.update.',
-      { statusCode: 400 },
-    );
+      (d: BaileysMessaging) => d.deleteMessage('120363@newsletter', 'M1', true),
+    ],
+    [
+      'reaction',
+      'Channel reactions require the original server ID (server_id). Wait for the ACK or use the key from messages.update.',
+      (d: BaileysMessaging) => d.reactToMessage('120363@newsletter', 'M1', '👍'),
+    ],
+  ])('turns a channel %s away unsent when the library lacks the id of the post', async (_label, text, change) => {
+    const failure = new Boom(text, { statusCode: 400 });
     const { delegate } = messaging(failure, {
       loadLib: () => Promise.resolve({ normalizeMessageContent: (m: unknown) => m }) as never,
     });
@@ -240,7 +249,7 @@ describe('Baileys send on a connection that closed before the message was writte
       .spyOn(delegate as unknown as { assertStoredInChat: () => Promise<void> }, 'assertStoredInChat')
       .mockResolvedValue(undefined);
 
-    const error: unknown = await delegate.deleteMessage('120363@newsletter', 'M1', true).then(
+    const error: unknown = await change(delegate).then(
       () => undefined,
       (rejection: unknown) => rejection,
     );

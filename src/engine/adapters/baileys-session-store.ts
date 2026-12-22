@@ -948,7 +948,8 @@ export class BaileysSessionStore {
       } else {
         this.ephemeralByChat.delete(key);
       }
-      if (setAt) this.timerSetAt.set(key, setAt);
+      // The time can come from a contact's message: one in the future must not outrank every later change.
+      if (setAt) this.timerSetAt.set(key, Math.min(setAt, Math.floor(Date.now() / 1000)));
       const twin = key === chatId ? undefined : this.chats.get(key);
       if (twin) this.chats.set(key, { ...twin, ephemeralExpiration: exp });
     }
@@ -986,12 +987,19 @@ export class BaileysSessionStore {
   /**
    * The update without its timer when it reports a setting older than the one applied for the chat: a history
    * record snapshotted before the timer changed can arrive after the change, also once the chat is deleted. An
-   * update that names no setting time is taken as before. A copy, so the library's event payload is untouched.
+   * update that names no setting time is taken as before, unless its timer is the one Baileys copied off the message
+   * it carries: {@link recordEphemeralFromMessage} takes that one from the message, whose own time says whether it is
+   * old. A copy, so the library's event payload is untouched.
    */
   private withoutStaleTimer(r: Partial<Chat>, lidIndex?: Map<string, string[]>): Partial<Chat> {
     const setAt = this.toUnixSeconds(r.ephemeralSettingTimestamp);
-    if (!r.id || !setAt || !Object.hasOwn(r, 'ephemeralExpiration')) return r;
-    if (![...this.timerKeys(r.id, lidIndex)].some(k => (this.timerSetAt.get(k) ?? 0) > setAt)) return r;
+    if (!r.id || !Object.hasOwn(r, 'ephemeralExpiration')) return r;
+    const stale = setAt
+      ? [...this.timerKeys(r.id, lidIndex)].some(k => (this.timerSetAt.get(k) ?? 0) > setAt)
+      : r.messages?.some(
+          ({ message }) => message && this.extractEphemeralDuration(message as WAMessage) === r.ephemeralExpiration,
+        );
+    if (!stale) return r;
     const kept = { ...r };
     delete kept.ephemeralExpiration;
     delete kept.ephemeralSettingTimestamp;

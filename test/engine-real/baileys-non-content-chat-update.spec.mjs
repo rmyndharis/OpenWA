@@ -344,7 +344,7 @@ test('a chat the session does not know is listed when a text message arrives, wi
 
 // A history chunk (or an upsert) of the chat that the event buffer holds while the message is processed: the library merges
 // the message's chat update into the chunk, so the chat reaches the adapter through messaging-history.set, with the
-// message as its last, and the message's time unless the chunk reached the buffer after it and has a time of its own.
+// message as its last, and the message's time unless the chunk names a newer one.
 // Fixed for the run: an assertion that reads the clock again would be a second late.
 const SEEN_AT = now() - 7200;
 const CHUNK_AT = now() - 3500;
@@ -383,21 +383,23 @@ for (const [label, message] of NO_MESSAGE_OF_ITS_OWN) {
     });
   }
 
-  test(`a chat the session knows keeps its time and its last message when ${label} from a contact is merged into a history chunk of it`, async t => {
-    const { adapter, sock } = await startSession(t, { chatStateStore: new FakeChatStateStore() });
-    // Known by a chat update alone, so the listing takes its time from the chat record, not from a stored message.
-    sock.ev.emit('chats.update', [{ id: PEER, conversationTimestamp: SEEN_AT, unreadCount: 0 }]);
-    assert.equal((await listed(adapter)).timestamp, SEEN_AT);
-    await mergedIntoChunk(sock, wireMessage({ id: 'NEW1', at: now() + 5, message }), MERGES[0][1]);
-    const chat = await listed(adapter);
-    assert.equal(chat.timestamp, SEEN_AT, 'the time of the message is not the chat time');
-    assert.equal(chat.lastMessage, undefined);
-  });
+  for (const [when, merge] of MERGES) {
+    test(`a chat the session knows keeps its time and its last message when ${label} from a contact is merged into a history chunk of it, arriving ${when}`, async t => {
+      const { adapter, sock } = await startSession(t, { chatStateStore: new FakeChatStateStore() });
+      // Known by a chat update alone, so the listing takes its time from the chat record, not from a stored message.
+      sock.ev.emit('chats.update', [{ id: PEER, conversationTimestamp: SEEN_AT, unreadCount: 0 }]);
+      assert.equal((await listed(adapter)).timestamp, SEEN_AT);
+      await mergedIntoChunk(sock, wireMessage({ id: 'NEW1', at: now() + 5, message }), merge);
+      const chat = await listed(adapter);
+      assert.equal(chat.timestamp, SEEN_AT, 'the time of the message is not the chat time');
+      assert.equal(chat.lastMessage, undefined);
+    });
+  }
 
-  test(`a chat the session knows takes the time of a history chunk that reached the buffer after ${label} from a contact`, async t => {
+  test(`a chat the session knows takes the time of a history chunk newer than ${label} from a contact that reached the buffer before it`, async t => {
     const { adapter, sock } = await startSession(t, { chatStateStore: new FakeChatStateStore() });
     sock.ev.emit('chats.update', [{ id: PEER, conversationTimestamp: SEEN_AT, unreadCount: 0 }]);
-    await mergedIntoChunk(sock, wireMessage({ id: 'NEW1', at: now() + 5, message }), MERGES[1][1]);
+    await mergedIntoChunk(sock, wireMessage({ id: 'NEW1', at: CHUNK_AT - 60, message }), MERGES[1][1]);
     assert.equal((await listed(adapter)).timestamp, CHUNK_AT, 'the chunk keeps its own time');
   });
 }

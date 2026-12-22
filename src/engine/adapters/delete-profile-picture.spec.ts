@@ -144,4 +144,35 @@ describe('BaileysContacts.deleteProfilePicture', () => {
     const timedOut = jest.fn().mockRejectedValue(new Boom('request-timeout', { data: 408 }));
     await expect(call(makeContacts({ [method]: timedOut }))).rejects.toBeInstanceOf(EngineTransportError);
   });
+
+  // Baileys changes the status text through a GraphQL query, whose refusals carry no numeric code in `data`.
+  it.each([
+    [
+      'a GraphQL error',
+      new Boom('GraphQL server error: Forbidden', { statusCode: 403, data: { message: 'Forbidden' } }),
+      EngineRefusedError,
+    ],
+    [
+      'a GraphQL rate limit',
+      new Boom('GraphQL server error: rate limited', { statusCode: 429, data: { message: 'rate limited' } }),
+      EngineThrottledError,
+    ],
+    [
+      'a result other than SUCCESS',
+      new Boom('Failed to update profile status', { statusCode: 400, data: { result: 'FAILURE' } }),
+      EngineRefusedError,
+    ],
+  ])('setProfileStatus maps %s', async (_label, failure, expected) => {
+    const updateProfileStatus = jest.fn().mockRejectedValue(failure);
+    await expect(makeContacts({ updateProfileStatus }).setProfileStatus('Busy')).rejects.toBeInstanceOf(expected);
+  });
+
+  it('setProfileStatus leaves an answer it cannot read as it is', async () => {
+    const failure = new Boom('Failed to update text status, unexpected response structure.', {
+      statusCode: 400,
+      data: { tag: 'iq', attrs: {} },
+    });
+    const updateProfileStatus = jest.fn().mockRejectedValue(failure);
+    await expect(makeContacts({ updateProfileStatus }).setProfileStatus('Busy')).rejects.toBe(failure);
+  });
 });

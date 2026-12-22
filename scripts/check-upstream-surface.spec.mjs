@@ -90,6 +90,18 @@ test('extracts BaileysEventMap event names, quoted and bare', () => {
   assert.deepEqual(extractBaileysEvents(dts), ['call', 'group.join-request', 'messaging-history.set']);
 });
 
+test('extracts the events of a map BaileysEventMap extends', () => {
+  const dts = [
+    'export type BusinessEventMap = {',
+    "    'agent.update': BusinessAgentUpdate;",
+    '};',
+    'export type BaileysEventMap = BusinessEventMap & {',
+    '    call: WACallEvent[];',
+    '};',
+  ].join('\n');
+  assert.deepEqual(extractBaileysEvents(dts), ['agent.update', 'call']);
+});
+
 test('diffLists reports additions and removals, and nothing on identity', () => {
   assert.deepEqual(diffLists(['a', 'b'], ['a', 'b']), { added: [], removed: [] });
   assert.deepEqual(diffLists(['a', 'b', 'c'], ['a', 'b']), { added: ['c'], removed: [] });

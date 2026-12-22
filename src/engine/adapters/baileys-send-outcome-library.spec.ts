@@ -1,7 +1,11 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as ts from 'typescript';
-import { CHANNEL_CHANGE_REJECTED, CHANNEL_DELETE_NEEDS_SERVER_ID } from './baileys-messaging';
+import {
+  CHANNEL_CHANGE_REJECTED,
+  CHANNEL_DELETE_NEEDS_SERVER_ID,
+  CHANNEL_REACTION_NEEDS_SERVER_ID,
+} from './baileys-messaging';
 
 /**
  * Whether a failed Baileys send sent nothing (503, a keyed send's Idempotency-Key freed) or may have sent the message
@@ -126,11 +130,14 @@ describe('the Baileys errors the send outcome mapping reads', () => {
     );
   });
 
-  it('reads a channel delete without the server id of the post as a 400 with that text', () => {
+  it.each([
+    ['delete', CHANNEL_DELETE_NEEDS_SERVER_ID],
+    ['reaction', CHANNEL_REACTION_NEEDS_SERVER_ID],
+  ])('reads a channel %s without the server id of the post as a 400 with that text', (_change, text) => {
     expectBoom(
       'Socket/messages-send.js',
-      site => site.text.startsWith(CHANNEL_DELETE_NEEDS_SERVER_ID) && site.options.get('statusCode') === '400',
-      'mapChannelChangeFailure (CHANNEL_DELETE_NEEDS_SERVER_ID)',
+      site => site.text.startsWith(text) && site.options.get('statusCode') === '400',
+      `mapChannelChangeFailure (${text})`,
     );
   });
 });

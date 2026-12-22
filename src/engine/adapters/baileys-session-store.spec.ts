@@ -669,6 +669,38 @@ describe('BaileysSessionStore', () => {
       expect(store.getEphemeralExpiration('628111@c.us')).toBe(604800);
     });
 
+    it('keeps a timer turned off when the chat update of an older message carries the old one', () => {
+      // Baileys copies the timer of a 1:1 message onto the update of its chat, without a setting time when the
+      // message names none. A message that had to be sent again to be read can arrive after the change.
+      const older = {
+        key: { remoteJid: '628111@s.whatsapp.net', fromMe: false, id: 'M1' },
+        message: { extendedTextMessage: { text: 'hi', contextInfo: { expiration: 86400 } } },
+        messageTimestamp: 100,
+      };
+      store.upsertChats([{ id: '628111@s.whatsapp.net', ephemeralSettingTimestamp: 200, ephemeralExpiration: null }]);
+      store.upsertChats([
+        {
+          id: '628111@s.whatsapp.net',
+          conversationTimestamp: 100,
+          messages: [{ message: older }],
+          ephemeralExpiration: 86400,
+        },
+      ]);
+      store.recordMessage(older);
+      expect(store.getEphemeralExpiration('628111@c.us')).toBeUndefined();
+    });
+
+    it('takes a timer turned off after one a contact dated in the future', () => {
+      const now = Math.floor(Date.now() / 1000);
+      store.upsertChats([
+        { id: '628111@s.whatsapp.net', ephemeralSettingTimestamp: now + 315360000, ephemeralExpiration: 86400 },
+      ]);
+      store.upsertChats([
+        { id: '628111@s.whatsapp.net', ephemeralSettingTimestamp: now + 60, ephemeralExpiration: null },
+      ]);
+      expect(store.getEphemeralExpiration('628111@c.us')).toBeUndefined();
+    });
+
     it('takes a changed timer from chats.update over the one learned from messages', () => {
       store.recordMessage({
         key: { remoteJid: '628111@s.whatsapp.net', fromMe: false, id: 'M1' },

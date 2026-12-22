@@ -33,7 +33,7 @@ import { createSilentLogger } from './baileys-logger';
 import type { BaileysEventsHost } from './baileys-event-types';
 
 /**
- * Re-upload requests one socket may leave unanswered. Baileys 7.2.0 `updateMediaMessage` calls
+ * Re-upload requests one socket may leave unanswered. Baileys 7.2.4 `updateMediaMessage` calls
  * `bindWaitForEvent` without a timeout and keeps two listeners on the socket's emitter until the phone
  * answers or the connection closes; Node warns at eleven.
  */
@@ -204,7 +204,7 @@ export function isWhatsAppMediaSource(
 
 /**
  * Whether a media fetch failed because its address expired: the host answers 404 or 410 and the
- * sender's phone has to upload the file again. Baileys 7.2.0 `downloadMediaMessage` reads both
+ * sender's phone has to upload the file again. Baileys 7.2.4 `downloadMediaMessage` reads both
  * `output.statusCode` (Boom) and numeric `status` before calling `reuploadRequest`; this helper
  * remains as a single-retry fallback if a download rejects with 404/410 without retrying.
  */

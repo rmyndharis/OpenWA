@@ -27,6 +27,9 @@ export const BAILEYS_NON_CONTENT_TYPES: ReadonlySet<string> = new Set([
   'encEventResponseMessage',
   'secretEncryptedMessage',
   'encCommentMessage',
+  // A scheduled message still sealed. Baileys hands it over again under the same id, with its content, once WhatsApp
+  // sends the key; a stored placeholder would make that delivery a duplicate.
+  'conditionalRevealMessage',
 ]);
 
 const FAST_RATCHET_DISTRIBUTION = 'fastRatchetKeySenderKeyDistributionMessage';
@@ -241,8 +244,8 @@ const droppedMessageTimes = new WeakMap<object, number>();
  * A chat of a history chunk or an upsert, without the time and message of a last message that is none of its own. While
  * the library's event buffer holds such a chat, it merges a chat update into it: the update's message, its time and its
  * count added to the chunk's. The chat then reached the store with a time that is the message's, which brings back a
- * chat WhatsApp deleted, and with the message as its last. The time is taken out only when it is the message's: after a
- * message that came before the chunk it is the chunk's own, and stays.
+ * chat WhatsApp deleted, and with the message as its last. The time is taken out only when it is the message's: a chunk
+ * newer than a message that came before it keeps its own, which stays.
  *
  * As for a live update ({@link withoutNonContentMessage}), only a chat that counts exactly `count` messages is
  * recognised, one by default: a received message leaves a count of one, one of the account's own leaves none. A larger
