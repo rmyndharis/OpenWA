@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.41.3] - 2026-12-22
+
 ### Added
 
 - Send pacing: opt-in quiet hours. `SEND_QUIET_HOURS` (e.g. `22-7`) with `SEND_QUIET_HOURS_TZ`, or a session's own `config.quietHours` (`false` opts out), refuses every send inside the window, and creating a group or adding participants to one, with `429 SEND_PACING_LIMITED` and `retryAfterSeconds` until it ends, independently of `SEND_PACING_ENABLED`. Thanks @7odaifa-ab.
