@@ -68,8 +68,24 @@ export function isNoiseOnly(content: object | null | undefined, ciphertextStub =
 }
 
 /**
- * Unwrap a Baileys message's protobuf envelopes, including `FutureProofMessage` wrappers
- * (`audioStickerMessage`) that Baileys' `normalizeMessageContent` does not yet open.
+ * The `FutureProofMessage` envelopes around ordinary content that Baileys' `normalizeMessageContent` does not open, though
+ * the library names them as containers itself when it types a message it sends (Socket/messages-send.js).
+ */
+export const UNOPENED_WRAPPERS = [
+  'lottieStickerMessage',
+  'groupMentionedMessage',
+  'spoilerMessage',
+  'botInvokeMessage',
+  'questionMessage',
+  'questionReplyMessage',
+] as const;
+
+/** The content inside the first of `UNOPENED_WRAPPERS` a normalized message carries. */
+export const unopenedInner = (content: proto.IMessage | null | undefined): proto.IMessage | undefined =>
+  UNOPENED_WRAPPERS.map(name => content?.[name]?.message).find(Boolean) ?? undefined;
+
+/**
+ * Unwrap a Baileys message's protobuf envelopes, including those Baileys leaves closed ({@link UNOPENED_WRAPPERS}).
  * Bounded to five passes like Baileys' own `normalizeMessageContent`.
  */
 export function normalizeBaileysContent(
@@ -79,7 +95,7 @@ export function normalizeBaileysContent(
   let current: proto.IMessage | undefined = message ?? undefined;
   for (let depth = 0; depth < 5 && current; depth++) {
     const normalized: proto.IMessage = normalizeMessageContent?.(current) ?? current;
-    const inner = normalized.audioStickerMessage?.message ?? undefined;
+    const inner = unopenedInner(normalized);
     if (!inner) return normalized;
     current = inner;
   }
@@ -358,8 +374,9 @@ export function mapBaileysMessageType(
     case 'pollCreationMessageV3':
     case 'pollCreationMessageV4':
     case 'pollCreationMessageV5':
+    case 'pollCreationMessageV6':
       // Native polls; WhatsApp bumps the content key across versions, all map to the same neutral type.
-      // V4 and V5 are read from the pinned library's proto schema (see pollCreationOf).
+      // V4 to V6 are read from the pinned library's proto schema (see pollCreationOf).
       return 'poll';
     case 'interactiveMessage':
     case 'buttonsMessage':
@@ -420,6 +437,7 @@ export interface BaileysBodyContent {
   pollCreationMessageV2?: { name?: string | null } | null;
   pollCreationMessageV3?: { name?: string | null } | null;
   pollCreationMessageV5?: { name?: string | null } | null;
+  pollCreationMessageV6?: { name?: string | null } | null;
   /** A wrapper whose inner message carries the poll under one of the keys above. */
   pollCreationMessageV4?: { message?: PollCreationKeys<{ name?: string | null }> | null } | null;
   /** A shared WhatsApp event; only its display name is surfaced as text. */
@@ -453,20 +471,22 @@ interface PollCreationKeys<P> {
   pollCreationMessageV2?: P | null;
   pollCreationMessageV3?: P | null;
   pollCreationMessageV5?: P | null;
+  pollCreationMessageV6?: P | null;
 }
 
 /**
  * The poll a message carries under one of {@link PollCreationKeys}. `pollCreationMessageV4` is a
  * FutureProofMessage that the library's normalizeMessageContent does not open, so callers read its
- * inner message with this once, one level down. V4 and V5 (a PollCreationMessage with quiz fields)
- * are handled from the proto schema of the pinned library; no inbound message under either key has
- * been captured from a live account.
+ * inner message with this once, one level down. V4 to V6 (V5 and V6 are a PollCreationMessage with
+ * more fields) are handled from the proto schema of the pinned library; no inbound message under any
+ * of these keys has been captured from a live account.
  */
 const pollCreationOf = <P>(content: PollCreationKeys<P> | null | undefined): P | undefined =>
   content?.pollCreationMessage ??
   content?.pollCreationMessageV2 ??
   content?.pollCreationMessageV3 ??
   content?.pollCreationMessageV5 ??
+  content?.pollCreationMessageV6 ??
   undefined;
 
 /**
@@ -499,6 +519,7 @@ export function extractBaileysBody(content: BaileysBodyContent): string {
     pollQuestion(content.pollCreationMessageV2?.name) ??
     pollQuestion(content.pollCreationMessageV3?.name) ??
     pollQuestion(content.pollCreationMessageV5?.name) ??
+    pollQuestion(content.pollCreationMessageV6?.name) ??
     pollQuestion(pollCreationOf(content.pollCreationMessageV4?.message)?.name) ??
     content.eventMessage?.name ??
     content.buttonsResponseMessage?.selectedDisplayText ??
@@ -517,8 +538,9 @@ export function extractBaileysBody(content: BaileysBodyContent): string {
 
 /**
  * The envelopes Baileys' `normalizeMessageContent` opens (Utils/messages.js), in its order: a disappearing
- * chat's, a view-once item's, a captioned document's, an edit's and a few more. Read here for code that has
- * no handle on the library, the chat preview recorded synchronously by the session store.
+ * chat's, a view-once item's, a captioned document's, an edit's and a few more, then those it leaves closed.
+ * Read here for code that has no handle on the library, the chat preview recorded synchronously by the
+ * session store.
  */
 const CONTENT_WRAPPERS = [
   'ephemeralMessage',
@@ -531,6 +553,7 @@ const CONTENT_WRAPPERS = [
   'groupStatusMessage',
   'groupStatusMessageV2',
   'audioStickerMessage',
+  ...UNOPENED_WRAPPERS,
 ] as const;
 
 /**
@@ -1226,6 +1249,7 @@ export interface BaileysContextContent {
   pollCreationMessageV2?: BaileysContextCarrier | null;
   pollCreationMessageV3?: BaileysContextCarrier | null;
   pollCreationMessageV5?: BaileysContextCarrier | null;
+  pollCreationMessageV6?: BaileysContextCarrier | null;
   /** A poll wrapper; the poll inside it carries the `contextInfo`. */
   pollCreationMessageV4?: { message?: object | null } | null;
 }

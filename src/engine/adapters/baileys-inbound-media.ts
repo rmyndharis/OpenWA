@@ -17,6 +17,7 @@ import {
   isBaileysCatalogShare,
   keyParticipant,
   normalizeBaileysContent,
+  unopenedInner,
 } from './baileys-message-mapper';
 import { toUnixSeconds } from './baileys-history';
 import {
@@ -83,7 +84,7 @@ function unwrapForMediaDownload(b: Pick<typeof BaileysLib, 'normalizeMessageCont
   const raw = msg.message;
   if (!raw) return msg;
   const baileysNormalized = b.normalizeMessageContent(raw) ?? raw;
-  if (!baileysNormalized.audioStickerMessage?.message) return msg;
+  if (!unopenedInner(baileysNormalized)) return msg;
   const unwrapped = normalizeBaileysContent(raw, b.normalizeMessageContent);
   return unwrapped && unwrapped !== raw ? { ...msg, message: unwrapped } : msg;
 }
@@ -564,7 +565,7 @@ export class BaileysInboundMedia {
     }
 
     // normalizeBaileysContent unwraps documentWithCaptionMessage / viewOnceMessage / ephemeralMessage /
-    // audioStickerMessage so we reach the inner media sub-message (needed BEFORE download for the
+    // lottieStickerMessage so we reach the inner media sub-message (needed BEFORE download for the
     // declared-size pre-gate).
     const normalizedContent = normalizeBaileysContent(content, b.normalizeMessageContent) ?? content;
     const subMessage = mediaSubMessage(normalizedContent);
