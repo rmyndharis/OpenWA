@@ -5496,8 +5496,12 @@ describe('BaileysAdapter inbound fan-out', () => {
     it.each<[string, Record<string, unknown>]>([
       ['a call log', { callLogMesssage: { isVideo: false, callOutcome: 1, durationSecs: 12 } }],
       ['a bare messageContextInfo', { messageContextInfo: { messageSecret: 'cw==' } }],
-    ])('emits and stores %s as unknown', async (_label, message) => {
-      const { onMessage } = await fireLive('UNK1', message);
+    ])('emits and stores %s as unknown, and logs what it holds', async (_label, message) => {
+      const { onMessage, debug } = await fireLive('UNK1', message);
+      expect(debug).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ action: 'baileys_keep_unmapped', msgId: 'UNK1', keys: Object.keys(message) }),
+      );
       expect(onMessage).toHaveBeenCalledTimes(1);
       // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
       expect((onMessage.mock.calls[0][0] as { type: string }).type).toBe('unknown');
