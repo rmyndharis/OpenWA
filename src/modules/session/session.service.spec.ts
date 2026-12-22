@@ -3505,6 +3505,7 @@ describe('SessionService', () => {
           messages: { turns: { trackCommit: (id: string, commit: Promise<unknown>) => void } };
           reconnectStates: Map<string, unknown>;
           scheduleReconnect: (id: string, session: Session) => void;
+          wiringHost: { keepsRetired: (id: string, engine: unknown) => boolean };
         };
         (repository.update as jest.Mock).mockResolvedValue({ affected: 1 });
         (repository.findOne as jest.Mock).mockResolvedValue(createMockSession());
@@ -3528,6 +3529,8 @@ describe('SessionService', () => {
         expect(mockEngine.forceDestroy).not.toHaveBeenCalled();
         expect(i.reconnectStates.has('sess-uuid-1')).toBe(false);
         expect(mockEngine.initialize).toHaveBeenCalledTimes(1);
+        // A store write the database refuses meanwhile is still kept for the session.
+        expect(i.wiringHost.keepsRetired('sess-uuid-1', mockEngine)).toBe(true);
 
         stored();
         await start;

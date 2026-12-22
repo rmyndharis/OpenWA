@@ -687,15 +687,12 @@ export class SessionEngineLifecycle {
    * stays registered for that long, its later events are ignored, and a start waits (see failedEvictions).
    */
   private evictFailedEngine(id: string, engine: IWhatsAppEngine): void {
-    const evict = (): void => {
-      this.retireKeeping(id, engine);
-      this.evictAndForceDestroy(id, engine);
-    };
-    if (!this.messages.hasInboundCommits?.(id)) return evict();
+    this.retireKeeping(id, engine);
+    if (!this.messages.hasInboundCommits?.(id)) return this.evictAndForceDestroy(id, engine);
     const done = this.messages.drainInboundCommits(id, INBOUND_COMMIT_DRAIN_STOP_MS).then(() => {
       if (this.failedEvictions.get(id)?.engine === engine) this.failedEvictions.delete(id);
       // A stop, force-kill or delete that came meanwhile has torn it down already.
-      if (this.isLiveEngine(id, engine)) evict();
+      if (this.isLiveEngine(id, engine)) this.evictAndForceDestroy(id, engine);
     });
     this.failedEvictions.set(id, { engine, done });
   }
