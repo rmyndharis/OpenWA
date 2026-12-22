@@ -2990,6 +2990,22 @@ describe('every workflow job declares a bounded timeout', () => {
 });
 
 /**
+ * An image pulled by digest is not found by its tag alone. The guard named only the tag, so it asked Docker
+ * Hub again for the image the steps before it had pulled, and a 502 there failed the job.
+ */
+describe('the chart guard renders with the helm image the workflow steps pull', () => {
+  const helmImages = (file: string): string[] => [
+    ...new Set(fs.readFileSync(file, 'utf8').match(/alpine\/helm:[\w.@:-]+/g)),
+  ];
+
+  it.each(['ci.yml', 'release.yml'])('%s', file => {
+    const pulled = helmImages(path.join(workflowDir, file));
+    expect(pulled).toEqual([expect.stringMatching(/@sha256:[0-9a-f]{64}$/)]);
+    expect(helmImages(path.join(__dirname, '..', '..', 'scripts', 'check-chart-behaviour.mjs'))).toEqual(pulled);
+  });
+});
+
+/**
  * A job that names no `permissions` of its own inherits the workflow's block, and no job-level check sees
  * that: `contents: write` or `write-all` there would hand the token to every lint, test and build job of the
  * file, and a missing block falls back to the repository default, which may be read-write. Every workflow

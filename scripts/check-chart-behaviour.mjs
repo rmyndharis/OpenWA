@@ -25,8 +25,9 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 // Pinned in step with the `helm lint` / `helm template` steps of .github/workflows/ci.yml. A version
-// skew here renders with an older helm, which fails loudly rather than passing something wrong.
-const HELM_IMAGE = 'alpine/helm:4.2.3';
+// skew here renders with an older helm, which fails loudly rather than passing something wrong. The
+// digest is theirs too: the image they pulled is then used as it is, without asking the registry again.
+const HELM_IMAGE = 'alpine/helm:4.2.3@sha256:b97ba4f9b27fe7af16ee3d37e6815783c9d4a51289b6240a9024ec471611ae9b';
 const CHARTS = fileURLToPath(new URL('../charts', import.meta.url));
 
 const render = (...setArgs) =>
