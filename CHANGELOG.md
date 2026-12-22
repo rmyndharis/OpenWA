@@ -28,9 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of holding up every query on `messages` on the nodes still serving. The next start tries again.
 - The conversation mappings of a deleted session or plugin instance are kept for `INGRESS_RETENTION_DAYS` from the
   deletion, instead of being pruned at once when they had not changed for that long.
-- A force-kill or a reconnect no longer drops a message the engine had already handed over; each waits up to 3
-  seconds for it to be stored.
-- A restore no longer leaves messages, batches or statuses of a session created while it ran and removed by it.
+- A force-kill, a reconnect or an engine failure no longer drops a message the engine had already handed over; each
+  waits up to 3 seconds for it to be stored, and a start that follows an engine failure waits with it.
+- A restore no longer leaves messages, queued webhook deliveries, batches or statuses of a session created while it
+  ran and removed by it.
 - `migrate:main-to-postgres` no longer reports a revoked or expired key that only the target holds as drift.
 - The container instructions run `migrate-main-sqlite-to-postgres.js` directly, because `node --run` turned its exit
   code `2` for drift into `1`.
