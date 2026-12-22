@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - On Baileys, a scheduled message is reported with its content at its scheduled time, instead of as an `unknown`
   message when it was scheduled.
+- On Baileys, the `from` of a call event is the caller as WhatsApp names them on the call. It is an `@lid` for a
+  caller whose phone number the session does not know yet, and a call's outcome carries the `from` of its
+  `call.received`.
 - A send retried with an `Idempotency-Key` first used on 0.40.0 or older replays the stored answer instead of
   sending the message again.
 - PostgreSQL: the upgrade step that drops `IDX_messages_createdAt` gives up after 10 seconds of waiting for a lock,
@@ -57,7 +60,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Declare `music-metadata`, which reads the duration of an audio file and is no longer installed by Baileys.
 - Update `@aws-sdk/client-s3` to 3.1193.0, `@modelcontextprotocol/sdk` to 1.32.3, the NestJS packages to
   11.2.14, `bullmq` to 6.7.16 and `ioredis` to 6.2.0 in the gateway.
-- Update `@tanstack/react-query` to 5.108.8, `i18next` to 27.2.14, `i18next-browser-languagedetector` to
+- Update `@tanstack/react-query` to 5.108.9, `i18next` to 27.2.15, `i18next-browser-languagedetector` to
   8.3.2, `lucide-react` to 1.94.0, `react-router-dom` to 7.18.8 and `yet-another-react-lightbox` to 3.33.2
   in the dashboard bundle.
 - Update `vite` to 8.4.4 and `jsdom` to 31.3.0 in the dashboard, `eslint` to 10.17.0, `prettier` to 3.10.3
