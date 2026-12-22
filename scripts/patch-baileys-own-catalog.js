@@ -1,0 +1,146 @@
+/**
+ * Read the account's own catalog the way WhatsApp Web does.
+ *
+ * Since 7.2.1 `getCatalog` and `getCollections` ask over the `w:mex` channel, which WhatsApp refuses for a
+ * business's own catalog: every read ends in `GraphQL server error: Bad Request` (WhiskeySockets/Baileys#3173).
+ * The `w:biz:catalog` query of earlier releases is no longer answered at all. WhatsApp Web sends its own-catalog
+ * queries to Facebook's GraphQL API with the business's access token, which the library already does for the
+ * catalog mutations, so the two reads take that route here. A read of another business keeps the library's request.
+ *
+ * Two files. The edit of `business-graphql.js` changes nothing on its own, so a run cut between them is finished by
+ * the next one. Exact and self-disabling like the other patchers: an unknown shape fails before anything is written.
+ *
+ * **RETIRE THIS** once a release carries WhiskeySockets/Baileys#3257, merged after 7.3.0.
+ */
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const { writeFileAtomic } = require('./atomic-write');
+
+const DEFAULT_BAILEYS = path.join(__dirname, '..', 'node_modules', '@whiskeysockets', 'baileys');
+
+const SEND_FIND = `    const executeCatalogMutation = async (docId, input) => {
+        for (let attempt = 0;; attempt++) {
+            const token = await getAccessToken();
+            try {
+                return await sendGraphQL(docId, token.token, { input: { ...input, actor_id: token.actorId } });`;
+
+const SEND_REPLACE = `    const executeCatalogMutation = async (docId, input, request) => {
+        for (let attempt = 0;; attempt++) {
+            const token = await getAccessToken();
+            try {
+                // OpenWA: a query of the own catalog names its variables \`request\` and carries no actor
+                return await sendGraphQL(docId, token.token, request ? { request } : { input: { ...input, actor_id: token.actorId } });`;
+
+const CATALOG_FIND = `    const getCatalog = async ({ jid, limit, cursor }) => {
+        const response = await executeWMexQuery({`;
+
+const CATALOG_REPLACE = `    // OpenWA: WhatsApp refuses the w:mex queries for the own catalog, which WhatsApp Web reads from Facebook's GraphQL
+    // API (WAWebBizCatalogManagementFetchCatalogQuery, WAWebBizCatalogManagementFetchCollectionsQuery).
+    const isOwnCatalog = (jid) => !jid ||
+        [authState.creds.me?.id, authState.creds.me?.lid].some(own => own && jidNormalizedUser(own) === jidNormalizedUser(jid));
+    const getCatalog = async ({ jid, limit, cursor }) => {
+        if (isOwnCatalog(jid)) {
+            const own = await businessGraphQL.executeCatalogMutation('9957894520961099', undefined, {
+                product_catalog: {
+                    jid: catalogJid(),
+                    allow_shop_source: false,
+                    width: '100',
+                    height: '100',
+                    limit: String(limit || 10),
+                    ...(cursor ? { after: cursor } : {})
+                },
+                platform: 'WEB'
+            });
+            return parseCatalogGraphQL(own.xfb_whatsapp_catalog);
+        }
+        const response = await executeWMexQuery({`;
+
+const COLLECTIONS_FIND = `    const getCollections = async (jid, limit = 51) => {
+        const response = await executeWMexQuery({`;
+
+const COLLECTIONS_REPLACE = `    const getCollections = async (jid, limit = 51) => {
+        if (isOwnCatalog(jid)) {
+            const own = await businessGraphQL.executeCatalogMutation('9687699931342731', undefined, {
+                collections: {
+                    biz_jid: catalogJid(),
+                    collection_limit: String(limit),
+                    item_limit: String(limit),
+                    width: '100',
+                    height: '100'
+                }
+            });
+            return parseCollectionsGraphQL(own.xfb_whatsapp_catalog_collections);
+        }
+        const response = await executeWMexQuery({`;
+
+/** Each file with its edits, in the order they are written. */
+const FILES = [
+  [path.join('lib', 'Socket', 'business-graphql.js'), [['request', SEND_FIND, SEND_REPLACE]]],
+  [
+    path.join('lib', 'Socket', 'business.js'),
+    [
+      ['catalog', CATALOG_FIND, CATALOG_REPLACE],
+      ['collections', COLLECTIONS_FIND, COLLECTIONS_REPLACE],
+    ],
+  ],
+];
+
+const occurrences = (source, text) => source.split(text).length - 1;
+const isCurrent = (source, edits) => edits.every(([, , replace]) => occurrences(source, replace) === 1);
+
+/** Apply the transform. Returns {skipped, reason} or {note}. */
+function applyOwnCatalogPatch(baileysDir = DEFAULT_BAILEYS) {
+  const writes = [];
+  for (const [relative, edits] of FILES) {
+    const file = path.join(baileysDir, relative);
+    if (!fs.existsSync(file)) throw new Error(`@whiskeysockets/baileys ${relative} not found at ${file}`);
+    let source = fs.readFileSync(file, 'utf8');
+    if (isCurrent(source, edits)) continue;
+    for (const [label, find, replace] of edits) {
+      const found = occurrences(source, find);
+      if (found !== 1) {
+        throw new Error(
+          `expected exactly 1 ${label} site in ${relative}, found ${found}; no files written. The upstream shape ` +
+            'changed, so check whether the library reads the own catalog itself now and this patcher can go',
+        );
+      }
+      source = source.replace(find, () => replace);
+    }
+    writes.push([file, source]);
+  }
+  if (writes.length === 0) return { skipped: true, reason: 'already patched' };
+  for (const [file, source] of writes) writeFileAtomic(file, source);
+  return { note: "the account's own catalog is read from the API WhatsApp Web uses" };
+}
+
+function run() {
+  const bestEffort = process.argv.includes('--best-effort');
+  try {
+    const result = applyOwnCatalogPatch();
+    console.log(`patch-baileys-own-catalog: ${result.skipped ? `skipped, ${result.reason}` : result.note}`);
+  } catch (error) {
+    if (bestEffort) {
+      console.warn(`patch-baileys-own-catalog: skipped, ${error.message}`);
+      return;
+    }
+    console.error(`patch-baileys-own-catalog: ${error.message}`);
+    process.exitCode = 1;
+  }
+}
+
+if (require.main === module) run();
+
+/** The stand-down branch above as a predicate, for the startup guard (engine-patch-status.ts). Unreadable reads as applied. */
+function isApplied(baileysDir = DEFAULT_BAILEYS) {
+  try {
+    return FILES.every(([relative, edits]) =>
+      isCurrent(fs.readFileSync(path.join(baileysDir, relative), 'utf8'), edits),
+    );
+  } catch {
+    return true;
+  }
+}
+
+module.exports = { applyOwnCatalogPatch, isApplied, FILES };

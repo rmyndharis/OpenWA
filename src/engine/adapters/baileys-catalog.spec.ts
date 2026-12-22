@@ -3,6 +3,7 @@ import { BaileysCatalog, BaileysCatalogHost } from './baileys-catalog';
 import { Boom } from '@hapi/boom';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
+import { EngineThrottledError } from '../../common/errors/engine-throttled.error';
 
 /**
  * Baileys' query() resolves `undefined` when WhatsApp never answers (it catches its own 60s
@@ -157,5 +158,60 @@ describe('BaileysCatalog server refusals', () => {
     const closed = new Boom('Connection Closed', { statusCode: 428 });
     const { catalog } = build({ getCatalog: jest.fn().mockRejectedValue(closed) }, 500);
     await expect(catalog.getProducts()).rejects.toBeInstanceOf(EngineTransportError);
+  });
+
+  // Socket/business-graphql.js: the HTTP status and GraphQL's own error list, seen live for an account with no catalog.
+  const graphQl = (httpStatus: number, ...codes: number[]) =>
+    new Boom('GraphQL server error', {
+      statusCode: httpStatus >= 400 ? httpStatus : 400,
+      data: { httpStatus, errors: codes.map(code => ({ code, message: 'A server error field_exception occured.' })) },
+    });
+
+  it("reads GraphQL's item-not-found as an account with no catalog", async () => {
+    const fail = jest.fn().mockRejectedValue(graphQl(200, 2498052));
+    const { catalog } = build({ getCollections: fail, getCatalog: fail }, 500);
+    await expect(catalog.getCatalog()).resolves.toBeNull();
+    await expect(catalog.getProducts()).resolves.toMatchObject({ products: [], pagination: { total: 0 } });
+  });
+
+  it.each([
+    ['a GraphQL error', graphQl(200, 100)],
+    ['item-not-found beside another error', graphQl(200, 2498052, 100)],
+    ['an HTTP refusal without a body', graphQl(400)],
+    [
+      'a token the phone has to recover first',
+      new Boom('recovery is required', { statusCode: 403, data: { email: 'owner@example.test' } }),
+    ],
+    [
+      'a refusal over w:mex, where the library is not patched',
+      new Boom('GraphQL server error: Bad Request', {
+        statusCode: 400,
+        data: { message: 'Bad Request', extensions: { error_code: 400 } },
+      }),
+    ],
+  ])('maps %s to EngineRefusedError', async (_name, error) => {
+    const { catalog } = build({ getCatalog: jest.fn().mockRejectedValue(error) }, 500);
+    const refused = await catalog.getProducts().catch((e: unknown) => e);
+    expect(refused).toBeInstanceOf(EngineRefusedError);
+    expect((refused as Error).message).not.toContain('owner@example.test');
+  });
+
+  it.each([
+    ['a server error', graphQl(502)],
+    ['an unreachable API', Object.assign(new TypeError('fetch failed'), { cause: new Error('ECONNREFUSED') })],
+    ['a token nonce that never came', new Boom('Timed out waiting for the nonce', { statusCode: 408 })],
+    ['a token answer it cannot read', new Boom('Unexpected business nonce response', { statusCode: 500, data: {} })],
+  ])('answers %s with a 503 and logs why', async (_name, error) => {
+    const { catalog, logger } = build({ getCatalog: jest.fn().mockRejectedValue(error) }, 500);
+    await expect(catalog.getProducts()).rejects.toBeInstanceOf(EngineTransportError);
+    expect(logger.warn).toHaveBeenCalledWith(
+      'Catalog query got no usable answer',
+      expect.objectContaining({ error: (error as Error).message }),
+    );
+  });
+
+  it('answers a rate limit with the throttled 503', async () => {
+    const { catalog } = build({ getCatalog: jest.fn().mockRejectedValue(graphQl(429)) }, 500);
+    await expect(catalog.getProducts()).rejects.toBeInstanceOf(EngineThrottledError);
   });
 });

@@ -12,7 +12,8 @@ const { spawnSync } = require('node:child_process');
  * file by writing a temporary file beside it and renaming that over the target, so whatever fails on the
  * way (a full disk, an I/O error, a refused or busy open, a refused rename) leaves the target as it was,
  * and the patcher skips under --best-effort and fails without it. Only a patch over several files can be
- * left half done, when a rename fails after an earlier one went through; that one fails the install.
+ * left half done, when a rename fails after an earlier one went through; that one fails the install, unless
+ * the half that went through changes nothing on its own.
  */
 
 // realpath: os.tmpdir() is a symlink on macOS and the patcher resolves its own location through it,
@@ -266,6 +267,47 @@ test('patch-baileys-sync-actions.js patches both files when the file system refu
   // Only chat-utils.js has its chmod refused: chats.js gets its mode back.
   const result = patch(tree, { fault: { op: 'chmod', code: 'EPERM', file: tree.targets[CHAT_UTILS] } });
   patchedWithoutChmod(tree, result, before, [CHAT_UTILS]);
+});
+
+// The own-catalog patch spans two files too, but the edit of the first is inert without the second.
+const ownCatalog = require('./patch-baileys-own-catalog.js');
+const ownCatalogTree = () =>
+  fixture(
+    'patch-baileys-own-catalog.js',
+    Object.fromEntries(
+      ownCatalog.FILES.map(([relative, edits]) => [
+        `@whiskeysockets/baileys/${relative}`,
+        `// fixture\n${edits.map(([, find]) => find).join('\n')}\n`,
+      ]),
+    ),
+  );
+const ownCatalogApplied = tree => ownCatalog.isApplied(path.join(tree.root, 'node_modules/@whiskeysockets/baileys'));
+
+for (const [label, op, code] of FAULTS) {
+  for (const index of [0, 1]) {
+    test(`patch-baileys-own-catalog.js skips on ${label} for file ${index + 1} and the next run finishes`, () => {
+      const tree = ownCatalogTree();
+      const file = Object.values(tree.targets)[index];
+      const before = fs.readFileSync(file, 'utf8');
+      const result = patch(tree, { fault: { op, code, file } });
+      assert.match(result.stderr, new RegExp(MARKER), 'the injected fault did not fire');
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(fs.readFileSync(file, 'utf8'), before);
+      assert.deepEqual(leftovers(tree), []);
+      assert.equal(ownCatalogApplied(tree), false);
+      assert.equal(patch(tree, { bestEffort: false }).status, 0);
+      assert.equal(ownCatalogApplied(tree), true);
+    });
+  }
+}
+
+test('patch-baileys-own-catalog.js patches both files when the file system refuses chmod', () => {
+  const tree = ownCatalogTree();
+  const before = Object.fromEntries(
+    Object.entries(tree.targets).map(([key, file]) => [key, fs.readFileSync(file, 'utf8')]),
+  );
+  const result = patch(tree, { fault: refusedChmod(tree) });
+  patchedWithoutChmod(tree, result, before, [Object.keys(before)[0]]);
 });
 
 // The Puppeteer patch has no --best-effort mode: any failure is fatal, and leaves the file untouched.
