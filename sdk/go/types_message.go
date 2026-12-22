@@ -335,8 +335,10 @@ type ChatHistoryMessage struct {
 	EphemeralDuration int         `json:"ephemeralDuration,omitempty"`
 	// IsForwarded and ForwardingScore: the score is a sender-written unsigned 32-bit value, held as
 	// 64-bit so it cannot overflow.
-	IsForwarded     bool            `json:"isForwarded,omitempty"`
-	ForwardingScore int64           `json:"forwardingScore,omitempty"`
+	IsForwarded     bool  `json:"isForwarded,omitempty"`
+	ForwardingScore int64 `json:"forwardingScore,omitempty"`
+	// HDCopyOf is the id of the message a copy sent beside a photo or video (in HD, for instance) copies.
+	HDCopyOf        string          `json:"hdCopyOf,omitempty"`
 	Author          string          `json:"author,omitempty"`
 	MentionedIDs    []string        `json:"mentionedIds,omitempty"`
 	Call            *MessageCall    `json:"call,omitempty"`

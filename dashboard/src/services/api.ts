@@ -408,7 +408,7 @@ export interface ChatMessage {
     buttons?: Array<{ id: string; text: string }>;
     /** The album a photo or video belongs to (Baileys); `index` only on an album this gateway sent. */
     album?: { id: string; index?: number };
-    /** On an HD copy (Baileys): the id of the standard-quality message it copies. */
+    /** On a copy sent beside a photo or video: the id of the message it copies. */
     hdCopyOf?: string;
     /** The Click-to-WhatsApp ad a message was sent from (Baileys), as its sender's client reported it. */
     adReferral?: {
@@ -491,6 +491,8 @@ export interface EngineHistoryMessage {
     omitted?: boolean;
     sizeBytes?: number;
   };
+  /** On a copy sent beside a photo or video: the id of the message it copies. */
+  hdCopyOf?: string;
   poll?: { name: string; options: string[]; allowMultipleAnswers: boolean };
   quotedMessage?: { id: string; body: string };
   location?: { latitude: number; longitude: number; description?: string; address?: string; url?: string };

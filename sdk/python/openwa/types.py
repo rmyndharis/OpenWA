@@ -783,6 +783,8 @@ ChatHistoryMessage = TypedDict(
         "ephemeralDuration": NotRequired[int],
         "isForwarded": NotRequired[bool],
         "forwardingScore": NotRequired[int],
+        # On a copy sent beside a photo or video (in HD, for instance): the id of the message it copies.
+        "hdCopyOf": NotRequired[str],
         "author": NotRequired[Jid],
         "mentionedIds": NotRequired[list[str]],
         "call": NotRequired[MessageCall],

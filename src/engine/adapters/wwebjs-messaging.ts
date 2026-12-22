@@ -1689,6 +1689,8 @@ export class WwebjsMessaging {
       out.isGroup = chatId.endsWith('@g.us');
       out.isStatusBroadcast = chatId === 'status@broadcast';
       out.kind = chatKind(chatId);
+      // As on the live path: the copy of a status is no status of its own.
+      if (out.isStatusBroadcast && out.hdCopyOf) continue;
       // buildIncomingMessageBase only fills `contact` from the raw payload's synchronous
       // notifyName, which is frequently absent on a history-fetched message object (unlike a
       // freshly delivered one). Without this, a group participant not in the account's own

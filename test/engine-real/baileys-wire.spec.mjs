@@ -1,6 +1,7 @@
 /**
  * What the compiled adapter makes of stanzas the library's REAL socket worked on: a scheduled message, sealed until its
- * key comes, the containers WhatsApp wraps ordinary content in, and a disappearing timer that was switched off.
+ * key comes, the containers WhatsApp wraps ordinary content in, what it shows nowhere, the copies it sends beside a
+ * photo or video, and a disappearing timer that was switched off.
  *
  * Runs over dist/: `npm run build && node --test test/engine-real/baileys-wire.spec.mjs`.
  * No WhatsApp account, no traffic beyond the loopback.
@@ -101,6 +102,12 @@ const CONTAINERS = {
   questionMessage: [inside({ conversation: 'which one?' }), 'text', 'which one?'],
   questionReplyMessage: [inside({ conversation: 'that one' }), 'text', 'that one'],
   botInvokeMessage: [inside({ conversation: '@bot hi' }), 'text', '@bot hi'],
+  newsletterAdminProfileMessage: [inside({ conversation: 'from the editor' }), 'text', 'from the editor'],
+  newsletterAdminProfileStatusMessage: [inside({ conversation: 'editor status' }), 'text', 'editor status'],
+  newsletterScheduledMessage: [inside({ conversation: 'on schedule' }), 'text', 'on schedule'],
+  botForwardedMessage: [inside({ conversation: 'a bot said' }), 'text', 'a bot said'],
+  botGroupParticipantMessage: [inside({ conversation: 'bot in a group' }), 'text', 'bot in a group'],
+  audioStickerPackMessage: [inside({ conversation: 'a pack with sound' }), 'text', 'a pack with sound'],
   lottieStickerMessage: [inside({ stickerMessage: { mimetype: 'image/webp' } }), 'sticker', ''],
   audioStickerMessage: [inside({ stickerMessage: { mimetype: 'image/webp' } }), 'sticker', ''],
   pollCreationMessageV6: [poll, 'poll', 'Lunch?'],
@@ -113,6 +120,68 @@ test('the content inside a container WhatsApp wraps it in is announced as itself
     await session.settled(() => session.received.some(message => message.id === name), name);
     assert.deepEqual(seen(session).at(-1), [name, type, body]);
   }
+});
+
+const setting = protocolMessage => inside({ protocolMessage });
+const SHOWN_NOWHERE = {
+  statusNotificationMessage: { originalMessageKey: { id: 'ST1' }, type: 'STATUS_RESHARE' },
+  associatedChildMessage: inside({ statusNotificationMessage: { originalMessageKey: { id: 'ST1' } } }),
+  pollAddOptionMessage: { pollCreationMessageKey: { id: 'POLL1' }, addOption: { optionName: 'Maybe' } },
+  groupRootKeyShare: { keys: [{ keyId: 'k1' }] },
+  rootSecretDistributeMessage: { chatJid: PEER },
+  limitSharingMessage: setting({ type: 'LIMIT_SHARING', limitSharing: { sharingLimited: true } }),
+  acp2SettingMessage: setting({ type: 'LIMIT_SHARING' }),
+  botInvokeMessage: setting({ type: 'REQUEST_WELCOME_MESSAGE' }),
+};
+
+test('what WhatsApp shows nowhere is not announced and leaves the chat read', async t => {
+  const session = await startSocketSession(t);
+  const arrived = new Set();
+  session.sock.ev.on('messages.upsert', ({ messages }) => messages.forEach(({ key }) => arrived.add(key.id)));
+  for (const [name, value] of Object.entries(SHOWN_NOWHERE)) {
+    session.inject(messageNode({ from: PEER, id: name }, { [name]: value }));
+    await session.settled(() => arrived.has(name), name);
+  }
+  session.inject(messageNode({ from: '6282222222222@s.whatsapp.net', id: 'PLAIN' }, { conversation: 'hello' }));
+  await session.settled(() => session.received.some(message => message.id === 'PLAIN'), 'the plain message');
+  assert.deepEqual(seen(session), [['PLAIN', 'text', 'hello']]);
+  assert.ok(!(await unread(session)), 'the chat is not listed unread');
+});
+
+test('the copy a phone sends beside a video names the video it copies', async t => {
+  const session = await startSocketSession(t);
+  const video = { videoMessage: { mimetype: 'video/mp4', caption: 'party' } };
+  const copyOf = associationType => ({
+    associatedChildMessage: inside(video),
+    messageContextInfo: { messageAssociation: { associationType, parentMessageKey: { id: 'VIDEO' } } },
+  });
+  session.inject(messageNode({ from: PEER, id: 'VIDEO' }, video));
+  session.inject(messageNode({ from: PEER, id: 'HD' }, copyOf('HD_VIDEO_DUAL_UPLOAD')));
+  session.inject(messageNode({ from: PEER, id: 'HEVC' }, copyOf('HEVC_VIDEO_DUAL_UPLOAD')));
+  await session.settled(() => session.received.length === 3, 'the video and its copies');
+  assert.deepEqual(Object.fromEntries(session.received.map(({ id, hdCopyOf }) => [id, hdCopyOf])), {
+    VIDEO: undefined,
+    HD: 'VIDEO',
+    HEVC: 'VIDEO',
+  });
+});
+
+test('a group call is reported as a call and not as a message too', async t => {
+  const session = await startSocketSession(t);
+  const offer = { 'call-id': 'CALL1', 'call-creator': PEER, type: 'group' };
+  session.inject({
+    tag: 'call',
+    attrs: { from: PEER, id: 'STANZA1', t: String(now()) },
+    content: [{ tag: 'offer', attrs: offer, content: [{ tag: 'audio', attrs: { enc: 'opus', rate: '16000' } }] }],
+  });
+  await session.settled(() => session.calls.length > 0, 'the call');
+  session.inject(messageNode({ from: '6282222222222@s.whatsapp.net', id: 'PLAIN' }, { conversation: 'hello' }));
+  await session.settled(() => session.received.some(message => message.id === 'PLAIN'), 'the plain message');
+  assert.deepEqual(
+    session.calls.map(({ callId, isGroup }) => [callId, isGroup]),
+    [['CALL1', true]],
+  );
+  assert.deepEqual(seen(session), [['PLAIN', 'text', 'hello']]);
 });
 
 const DAY = 86_400;

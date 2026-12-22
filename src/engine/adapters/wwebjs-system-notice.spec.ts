@@ -60,14 +60,53 @@ function wired() {
     onMessageAck: jest.fn(),
   };
   const logger = { debug: jest.fn(), warn: jest.fn(), error: jest.fn() };
+  const download = jest.fn();
   const host = {
     logger,
     getCallbacks: () => callbacks,
-    capInboundMediaFor: jest.fn(),
+    capInboundMediaFor: download,
   } as unknown as WwebjsEngineHost;
   registerWwebjsMessageEvents(client as unknown as Client, host);
-  return { client, ticket, logger, ...callbacks };
+  return { client, ticket, logger, download, ...callbacks };
 }
+
+// A phone sends a video in another encoding, or a photo in HD, beside the first: WhatsApp Web adds the copy like any
+// message and keeps it hidden.
+describe('the copy a phone sends beside a photo or video', () => {
+  const copy = (chat: string) => ({
+    ...model('video', {
+      hasMedia: true,
+      data: { associationType: 'HEVC_VIDEO_DUAL_UPLOAD', parentMsgKey: { $1: `false_${chat}_VIDEO1` } },
+    }),
+    from: chat,
+  });
+
+  it('of a status is not handed over, and nothing is looked up or downloaded for it', async () => {
+    const { client, admitInbound, onMessage, download } = wired();
+    const status = copy('status@broadcast');
+
+    client.emit('message', status);
+    await settle();
+
+    expect(onMessage).not.toHaveBeenCalled();
+    expect(admitInbound).not.toHaveBeenCalled();
+    expect(status.getContact).not.toHaveBeenCalled();
+    expect(download).not.toHaveBeenCalled();
+  });
+
+  it('of a message in a chat names the message it copies', async () => {
+    const { client, onMessage, download } = wired();
+
+    client.emit('message', copy(CHAT));
+    await settle();
+
+    expect(onMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'video', hdCopyOf: `false_${CHAT}_VIDEO1` }),
+      expect.anything(),
+    );
+    expect(download).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('a whatsapp-web.js system notice', () => {
   it.each(NOTICES)('of type %s is not handed to the session as a received message', async type => {
@@ -208,6 +247,24 @@ describe('a whatsapp-web.js system notice', () => {
         expect.any(String),
         expect.objectContaining({ action: 'wwebjs_drop_contentless', type: 'member_added_notice' }),
       );
+    });
+
+    // WhatsApp Web types a message tied to another in a way it does not know `unknown`, and shows nothing for it.
+    it('drops an `unknown` entry WhatsApp Web hides, and keeps a deleted one', async () => {
+      const { client, logger, admitInbound, onMessage } = wired();
+
+      client.emit('message', model('unknown', { data: { viewMode: 'HIDDEN' } }));
+      await settle();
+      expect(onMessage).not.toHaveBeenCalled();
+      expect(admitInbound).not.toHaveBeenCalled();
+      expect(logger.debug).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ action: 'wwebjs_drop_contentless', type: 'unknown' }),
+      );
+
+      client.emit('message', model('revoked', { data: { viewMode: 'HIDDEN' } }));
+      await settle();
+      expect(onMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'revoked' }), expect.anything());
     });
 
     it('delivers a contentless entry of a listed kind the gateway does not map, and logs its raw type', async () => {

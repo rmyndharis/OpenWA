@@ -349,6 +349,7 @@ export interface ChatHistoryMessageDto {
   backgroundColor?: string;
   font?: number;
   media?: ChatHistoryMediaDto;
+  hdCopyOf?: string;
   quotedMessage?: ChatHistoryQuotedMessageDto;
   poll?: ChatHistoryPollDto;
   location?: ChatHistoryLocationDto;

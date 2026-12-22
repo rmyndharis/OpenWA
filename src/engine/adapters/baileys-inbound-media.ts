@@ -12,6 +12,7 @@ import {
   extractBaileysCommerce,
   extractBaileysContext,
   extractBaileysHdCopy,
+  isDroppedStatus,
   extractBaileysLocation,
   extractBaileysPoll,
   isBaileysCatalogShare,
@@ -257,11 +258,10 @@ export class BaileysInboundMedia {
    */
   plannedMediaDownload(b: typeof BaileysLib | undefined, msg: WAMessage): boolean {
     if (!b) return true;
-    const ownStatusPost = msg.key.fromMe === true && msg.key.remoteJid === 'status@broadcast';
     const normalized = normalizeBaileysContent(msg.message, b.normalizeMessageContent);
     return (
       isBaileysMediaType(contentTypeOf(normalized, b.getContentType)) &&
-      !ownStatusPost &&
+      !isDroppedStatus(msg) &&
       !dropsAsEphemeral(msg, extractBaileysContext(normalized ?? {}).ephemeralDuration) &&
       isMediaDownloadEnabled() &&
       coerceDeclaredSize(mediaSubMessage(normalized ?? {})?.fileLength) <= inboundMediaMaxBytes()

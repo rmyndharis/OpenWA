@@ -1097,6 +1097,40 @@ describe('WhatsAppWebJsAdapter.getChatHistory enrichment (parity with the live p
     expect(out[0].kind).toBe('status');
   });
 
+  it('leaves the copy of a status video out, and names the original of a copy in a chat', async () => {
+    const video = (id: string, over: Record<string, unknown> = {}) => ({
+      id: { _serialized: id },
+      from: '6281200000001@c.us',
+      to: '6281200000002@c.us',
+      body: '',
+      type: 'video',
+      timestamp: 300,
+      fromMe: false,
+      hasMedia: true,
+      hasQuotedMsg: false,
+      getContact: jest.fn().mockResolvedValue(null),
+      _data: { size: 3, mimetype: 'video/mp4', ...over },
+      ...onPage(jest.fn().mockResolvedValue({ mimetype: 'video/mp4', data: 'AAAA' })),
+    });
+    const copy = () =>
+      video('COPY', { associationType: 'HEVC_VIDEO_DUAL_UPLOAD', parentMsgKey: { _serialized: 'VIDEO' } });
+    const read = (chatId: string, ...messages: unknown[]) => {
+      const chat = { fetchMessages: jest.fn().mockResolvedValue(messages) };
+      return readyAdapter({ getChatById: jest.fn().mockResolvedValue(chat) }).getChatHistory(chatId, 50, true);
+    };
+
+    const story = copy();
+    expect((await read('status@broadcast', video('VIDEO'), story)).map(m => m.id)).toEqual(['VIDEO']);
+    expect(story.downloadMedia).not.toHaveBeenCalled();
+    expect(story.getContact).not.toHaveBeenCalled();
+
+    const inChat = await read('6281200000001@c.us', video('VIDEO'), copy());
+    expect(inChat.map(m => [m.id, m.hdCopyOf])).toEqual([
+      ['VIDEO', undefined],
+      ['COPY', 'VIDEO'],
+    ]);
+  });
+
   it('derives chatId-derived fields for a group chat from the requested chatId', async () => {
     const groupMsg = {
       id: { _serialized: 'M4' },

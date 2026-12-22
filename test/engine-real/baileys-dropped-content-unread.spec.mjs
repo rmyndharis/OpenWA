@@ -186,7 +186,8 @@ test('every message the adapter drops while the library counts it is not listed 
     }
   }
   assert.deepEqual(wrong, { droppedAndListedUnread: [], announcedAndNotListedUnread: [] });
-  // The scan reached the shapes it is about: the seven kinds, the distribution, and the ordinary messages.
+  // The scan reached the shapes it is about: the kinds with no content of their own, the key traffic, and the ordinary
+  // messages.
   for (const field of [
     'secretEncryptedMessage',
     'encReactionMessage',
@@ -195,6 +196,11 @@ test('every message the adapter drops while the library counts it is not listed 
     'albumMessage',
     'encEventResponseMessage',
     'encCommentMessage',
+    'statusNotificationMessage',
+    'pollAddOptionMessage',
+    'limitSharingMessage',
+    'acp2SettingMessage',
+    'rootSecretDistributeMessage',
     FAST_RATCHET,
   ]) {
     assert.ok(dropped.includes(field), `${field} is dropped by the adapter and counted by the library`);

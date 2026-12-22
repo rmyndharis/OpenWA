@@ -84,7 +84,7 @@ interface IncomingWsMessage {
   poll?: { name: string; options: string[]; allowMultipleAnswers: boolean };
   /** Edited before the gateway stored it; its `message.edited` came first, while no thread held it. */
   edited?: boolean;
-  /** On a Baileys HD duplicate copy: the id of the standard-quality message it mirrors. */
+  /** On a copy sent beside a photo or video: the id of the message it copies. */
   hdCopyOf?: string;
   metadata?: ChatMessageView['metadata'];
   kind?: ChatKind;
@@ -301,7 +301,7 @@ export function useChatsRealtimeSync({
   const handleIncomingMessage = useCallback(
     (event: { sessionId: string; message: Record<string, unknown>; timestamp?: string }) => {
       const newMsg = event.message as unknown as IncomingWsMessage;
-      // Baileys emits a separate HD copy referencing the standard photo via hdCopyOf; suppress the duplicate.
+      // An HD copy arrives as a message of its own, referencing the standard photo via hdCopyOf; suppress the duplicate.
       if (newMsg.hdCopyOf || newMsg.metadata?.hdCopyOf) return;
       if (
         hasCachedSessionMessage(

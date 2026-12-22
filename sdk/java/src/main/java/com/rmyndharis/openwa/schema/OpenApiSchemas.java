@@ -217,6 +217,7 @@ public final class OpenApiSchemas {
         String backgroundColor,
         Double font,
         ChatHistoryMediaDto media,
+        String hdCopyOf,
         ChatHistoryQuotedMessageDto quotedMessage,
         ChatHistoryPollDto poll,
         ChatHistoryLocationDto location,

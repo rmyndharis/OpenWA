@@ -75,6 +75,10 @@ it('returns null for a story that arrived already deleted, rather than an empty 
   expect(buildIncomingStatus({ ...base, type: 'revoked', body: '' })).toBeNull();
 });
 
+it('returns null for the copy a phone sends beside a photo or video, which WhatsApp shows as one status', () => {
+  expect(buildIncomingStatus({ ...base, type: 'video', hdCopyOf: 'STANDARD' })).toBeNull();
+});
+
 /**
  * Both engines map a PTT message to `voice`, and everything that was not an image or a video used to
  * collapse into `text`. That silently turned an incoming voice status into a text one — a status with

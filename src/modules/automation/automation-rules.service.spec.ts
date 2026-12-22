@@ -1068,6 +1068,18 @@ describe('AutomationRulesService', () => {
       expect(sends).toHaveLength(1);
     });
 
+    it('answers a captioned photo once, not its copy in HD as well', async () => {
+      await service.create('sessA', { name: 'catch-all', replyText: 'ack', cooldownSeconds: 0 });
+
+      await service.evaluateInbound('sessA', inbound({ id: 'wamid.photo', type: 'image', body: 'menu' }));
+      await service.evaluateInbound(
+        'sessA',
+        inbound({ id: 'wamid.hd', type: 'image', body: 'menu', hdCopyOf: 'wamid.photo' }),
+      );
+
+      expect(sends).toHaveLength(1);
+    });
+
     it('shares cooldown state across @c.us, @s.whatsapp.net, and mapped @lid forms of the same chat', async () => {
       const lidStore = {
         resolveLid: jest.fn((jid: string) => (jid.startsWith('999888') ? '628111' : null)),
