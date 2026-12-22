@@ -2912,7 +2912,7 @@ export class BaileysSessionStore {
    * Resolve a JID's phone digits using only reported/confirmed pairs (symmetric with `lidStore.lidsForPhone`),
    * so unreported display-only cache entries never misdirect chat twins, chat state, or deletion marks.
    */
-  private resolveConfirmedPhone(id: string): string | null {
+  resolveConfirmedPhone(id: string): string | null {
     const parsed = parseWaId(id);
     if (parsed.kind === 'user') {
       return parsed.userPart;

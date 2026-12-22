@@ -24,9 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - On Baileys, a scheduled message is reported with its content at its scheduled time, instead of as an `unknown`
   message when it was scheduled.
-- On Baileys, the `from` of a call event is the caller as WhatsApp names them on the call. It is an `@lid` for a
-  caller whose phone number the session does not know yet, and a call's outcome carries the `from` of its
-  `call.received`. The number is learned once WhatsApp confirms the one given with the call.
+- On Baileys, the `from` of a call event is the caller as WhatsApp names them on the call: their phone number when
+  WhatsApp has reported it to the session, else an `@lid`. The number given with a call is learned once WhatsApp
+  confirms it, so the caller's next call carries it, and a call's outcome carries the `from` of its `call.received`.
 - On Baileys, phone and LID pairs that an earlier version stored without a report from WhatsApp are deleted once, and
   asked for again when a send or a lookup needs them.
 - A send retried with an `Idempotency-Key` first used on 0.40.0 or older replays the stored answer instead of

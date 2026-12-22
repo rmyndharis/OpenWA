@@ -8148,12 +8148,13 @@ describe('BaileysAdapter call events (call offer) + rejectCall', () => {
     jest.clearAllMocks();
   });
 
-  const readyWithCallEvents = async (): Promise<{ adapter: BaileysAdapter; onCall: jest.Mock }> => {
+  const readyWithCallEvents = async () => {
     const onCall = jest.fn();
+    const onCallOutcome = jest.fn();
     const adapter = newAdapter();
-    await adapter.initialize(noopCallbacks({ onCall }));
+    await adapter.initialize(noopCallbacks({ onCall, onCallOutcome }));
     fakeSock.fire('connection.update', { connection: 'open' });
-    return { adapter, onCall };
+    return { adapter, onCall, onCallOutcome };
   };
 
   const offer = (over: Record<string, unknown> = {}) => ({
@@ -8201,7 +8202,7 @@ describe('BaileysAdapter call events (call offer) + rejectCall', () => {
   const settled = () => new Promise(resolve => setImmediate(resolve));
 
   it('learns the number an offer gives for a new caller once WhatsApp confirms it', async () => {
-    const { adapter, onCall } = await readyWithCallEvents();
+    const { adapter, onCall, onCallOutcome } = await readyWithCallEvents();
     fakeSock.executeUSyncQuery.mockResolvedValueOnce(pair('628222', '555@lid'));
 
     fakeSock.fire('call', [offer({ chatId: '555@lid', from: '555@lid', callerPn: '628222@s.whatsapp.net' })]);
@@ -8209,17 +8210,51 @@ describe('BaileysAdapter call events (call offer) + rejectCall', () => {
     await settled();
 
     await expect(adapter.resolveContactPhone('555@lid')).resolves.toBe('628222');
+
+    // Another tag of the same call keeps the id it was announced with; the next call carries the number.
+    const caller = { chatId: '555@lid', from: '555@lid', callerPn: '628222@s.whatsapp.net' };
+    fakeSock.fire('call', [offer(caller)]);
+    fakeSock.fire('call', [offer({ ...caller, status: 'timeout' })]);
+    expect(onCallOutcome).toHaveBeenCalledWith(expect.objectContaining({ from: '555@lid', outcome: 'missed' }));
+    fakeSock.fire('call', [offer({ ...caller, id: 'CALL2' })]);
+    expect(onCall).toHaveBeenLastCalledWith(expect.objectContaining({ callId: 'CALL2', from: '628222@c.us' }));
+    expect(onCall).toHaveBeenCalledTimes(2);
   });
 
-  it('does not ask WhatsApp again for a caller whose number the session already knows', async () => {
-    const { adapter } = await readyWithCallEvents();
+  it('names a caller by the number WhatsApp reported for the lid on the stanza, and does not ask again', async () => {
+    const { adapter, onCall } = await readyWithCallEvents();
     fakeSock.fire('lid-mapping.update', { lid: '555@lid', pn: '628222@s.whatsapp.net' });
 
-    fakeSock.fire('call', [offer({ chatId: '555@lid', from: '555@lid', callerPn: '628222@s.whatsapp.net' })]);
+    fakeSock.fire('call', [offer({ chatId: '555:3@lid', from: '555:3@lid', callerPn: '628222@s.whatsapp.net' })]);
     await settled();
 
+    expect(firstCallEvent(onCall).from).toBe('628222@c.us');
     expect(fakeSock.executeUSyncQuery).not.toHaveBeenCalled();
-    await expect(adapter.resolveContactPhone('555@lid')).resolves.toBe('628222');
+    await adapter.rejectCall('CALL1');
+    expect(fakeSock.rejectCall).toHaveBeenCalledWith('CALL1', '555:3@lid');
+  });
+
+  it('does not name a caller by a number that was only looked up', async () => {
+    const { adapter, onCall } = await readyWithCallEvents();
+    const store = (
+      adapter as unknown as { sessionStore: { addLidMappings: (m: unknown[], reported: boolean) => void } }
+    ).sessionStore;
+    store.addLidMappings([{ lid: '555@lid', pn: '628222@s.whatsapp.net' }], false);
+
+    fakeSock.fire('call', [offer({ chatId: '555@lid', from: '555@lid' })]);
+
+    expect(firstCallEvent(onCall).from).toBe('555@lid');
+  });
+
+  it('keeps the reported number when the offer gives another one', async () => {
+    const { onCall } = await readyWithCallEvents();
+    fakeSock.fire('lid-mapping.update', { lid: '555@lid', pn: '628222@s.whatsapp.net' });
+    fakeSock.executeUSyncQuery.mockResolvedValueOnce(pair('628333', '777@lid'));
+
+    fakeSock.fire('call', [offer({ chatId: '555@lid', from: '777@lid', callerPn: '628333@s.whatsapp.net' })]);
+    await settled();
+
+    expect(firstCallEvent(onCall).from).toBe('628222@c.us');
   });
 
   it.each([
