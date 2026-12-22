@@ -299,7 +299,7 @@ test('a logout of a socket that never linked refuses with the 409 and sends noth
 });
 
 test('a logout while a pairing code is pending refuses with the 409 and sends nothing', async t => {
-  // Baileys 7.2.0 rolls back creds.me when companion_hello fails (no live server on 127.0.0.1:1), so verify
+  // Baileys 7.2.4 rolls back creds.me when companion_hello fails (no live server on 127.0.0.1:1), so verify
   // that rollback on a refused request first, then exercise the accepted pending pairing-code state.
   const refused = loggedOutSocket(t);
   await refused.sock.requestPairingCode('6281234567890').catch(noop);

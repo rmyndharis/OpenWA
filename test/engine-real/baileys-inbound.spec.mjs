@@ -273,6 +273,24 @@ for (const [label, message] of [
   });
 }
 
+test('a scheduled message that is still sealed does not reach onMessage', async () => {
+  const hold = setTimeout(() => undefined, 3000);
+  const { kind } = await deliver(
+    inbound('SCHED-1', {
+      conditionalRevealMessage: {
+        revealKeyId: 'rk1',
+        encIv: Buffer.alloc(12, 2),
+        encPayload: Buffer.alloc(16, 1),
+        conditionalRevealMessageType:
+          lib.proto.Message.ConditionalRevealMessage.ConditionalRevealMessageType.SCHEDULED_MESSAGE,
+      },
+    }),
+    { wire: true },
+  );
+  clearTimeout(hold);
+  assert.equal(kind, 'none');
+});
+
 test('a poll vote does not reach onMessage', async () => {
   // deliver's settle timer is unref'd, so hold the event loop open until it fires.
   const hold = setTimeout(() => undefined, 3000);

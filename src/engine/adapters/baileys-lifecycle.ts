@@ -214,9 +214,9 @@ class AbortableHttpsProxyAgent extends HttpsProxyAgent<string> {
 }
 
 /**
- * Build the Node-layer agent for a session egress proxy (#859). The WhatsApp WebSocket (`agent`) and
- * media uploads (`fetchAgent`) ride it; downloads and the version lookup go through global fetch,
- * which needs {@link createProxyDispatcher} instead. Credentials stay in the URL and are
+ * Build the Node-layer agent for a session egress proxy (#859). The WhatsApp WebSocket (`agent`), media
+ * uploads and the library's own downloads (`fetchAgent`) ride it; the adapter's downloads and the version
+ * lookup go through global fetch, which needs {@link createProxyDispatcher} instead. Credentials stay in the URL and are
  * authenticated on the socket itself, so none of the Chromium CDP auth timing the wwjs engine is
  * exposed to applies here. The scheme set matches the create-session DTO validator; anything else
  * (a pre-validation DB row) throws, failing the session closed rather than silently going direct.
@@ -238,6 +238,9 @@ export function createProxyAgent(proxyUrl: string, connectTimeoutMs = PROXY_CONN
 
 /** How long a Signal key stays in memory in front of the key files: the default of Baileys' own cache. */
 const SIGNAL_KEY_CACHE_TTL_MS = 5 * 60_000;
+
+/** How long a scheduled message waits for its key: the default of Baileys' own cache, which is WhatsApp Web's. */
+const SCHEDULED_MESSAGE_TTL_MS = 30 * 24 * 60 * 60_000;
 
 /** The key cache as this module makes it: a Baileys CacheStore whose calls all answer at once. */
 export interface KeyCache extends CacheStore {
@@ -465,6 +468,9 @@ export class BaileysLifecycle {
    * Public so the groups delegate can forget a group right after it changes its membership.
    */
   readonly groupMetadata = new GroupMetadataCache(groupMetadataCacheTtlMs());
+
+  /** The scheduled messages still sealed, kept across this session's sockets: a reconnect must not lose one. */
+  private readonly scheduledMessages = createKeyCache(SCHEDULED_MESSAGE_TTL_MS);
 
   constructor(private readonly host: BaileysLifecycleHost) {
     this.versionResolver = new BaileysVersionResolver({
@@ -792,12 +798,13 @@ export class BaileysLifecycle {
         version,
         browser: BAILEYS_BROWSER,
         printQRInTerminal: false,
-        // Session egress proxy (#859): the WS and media uploads share one agent; undefined = direct.
-        // Media downloads use fetchDispatcher() instead, since Baileys fetches them with global fetch.
+        // Session egress proxy (#859): the WS, media uploads and the downloads Baileys runs itself (the
+        // history-sync payload, the app-state external blobs) share one agent; undefined = direct. The
+        // adapter's own media downloads use fetchDispatcher() instead.
         agent: proxyAgent,
         fetchAgent: proxyAgent,
-        // The same dispatcher for the fetches Baileys runs off this config itself: the history-sync
-        // payload, the app-state external blobs, and a URL handed to a send (a product card image).
+        // The same dispatcher for the fetches Baileys runs off this config itself: a URL handed to a
+        // send (a product card image) and the catalog changes.
         // Without it they leave direct from the host IP even on a proxied session. `{}` is Baileys' own
         // default for the key, and is what an unproxied session gets.
         options: (fetchDispatcher ? { dispatcher: fetchDispatcher } : {}) as RequestInit,
@@ -816,6 +823,7 @@ export class BaileysLifecycle {
         // behavior. Note this only gates the on-connect presence: the typing / chat-state API still
         // sends per-chat presence for that call regardless.
         markOnlineOnConnect: process.env.BAILEYS_MARK_ONLINE_ON_CONNECT !== 'false',
+        scheduledMessageCache: this.scheduledMessages,
         // Baileys defaults this to `async () => undefined` (Defaults/index.js). Without a real
         // implementation, WhatsApp's message-retry protocol — triggered whenever a recipient's client
         // fails to decrypt on the first attempt — has nothing to resend, so the recipient is stuck on
@@ -2089,6 +2097,7 @@ export class BaileysLifecycle {
    * is incomplete), not be swallowed.
    */
   private async clearAuthState(): Promise<void> {
+    this.scheduledMessages.flushAll();
     await this.drainAuthStates();
     try {
       await fs.promises.rm(this.host.authPath, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });

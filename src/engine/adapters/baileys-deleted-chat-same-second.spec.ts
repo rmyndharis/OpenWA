@@ -557,6 +557,8 @@ describe('Baileys disappearing timer changed around a chat deletion', () => {
     expect(store.getEphemeralExpiration(PEER)).toBe(DAY);
     return store;
   }
+  // The records are dated around this moment: a setting time later than now is taken as now.
+  beforeEach(() => void jest.spyOn(Date, 'now').mockReturnValue(1_800_000_001_000));
   afterEach(() => jest.restoreAllMocks());
 
   it('a timer turned off while the chat is deleted is not used by the next send', () => {

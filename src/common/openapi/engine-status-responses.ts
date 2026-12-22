@@ -124,17 +124,17 @@ const SEND_REFUSAL_503 =
  */
 export const SEND_503 = `${RECIPIENT_LOOKUP_503} ${SEND_REFUSAL_503}`;
 
-/** A channel message edit or deletion on Baileys, which waits for WhatsApp's acknowledgement (mapChannelChangeFailure). */
+/** A channel message edit, deletion or reaction on Baileys, which waits for WhatsApp's acknowledgement (mapChannelChangeFailure). */
 export const CHANNEL_CHANGE_503 =
   "On Baileys, a channel message change waits for WhatsApp's acknowledgement and also answers 503 when none " +
   'arrives within a minute (the change may have been applied) or while an earlier change of that message still ' +
   'awaits one, up to two minutes after it was sent (nothing was sent).';
 
-/** A channel message deletion on Baileys, which also needs the post's server id (mapChannelChangeFailure). */
-export const CHANNEL_DELETE_503 =
-  `${CHANNEL_CHANGE_503} A deletion also answers 503 when the gateway does not hold the post's server id, which ` +
-  'WhatsApp gives with its acknowledgement of the post and a delete needs (nothing was sent): retry shortly after the ' +
-  'post. A post made before the gateway kept the id cannot be deleted through the API.';
+/** A channel message deletion or reaction on Baileys, which also needs the post's server id (mapChannelChangeFailure). */
+export const CHANNEL_POST_ID_503 =
+  `${CHANNEL_CHANGE_503} A deletion or a reaction also answers 503 when the gateway does not hold the post's server ` +
+  'id, which WhatsApp gives with its acknowledgement of the post and both need (nothing was sent): retry shortly after ' +
+  'the post. A post made before the gateway kept the id cannot be deleted or reacted to through the API.';
 
 /**
  * The same refusals on a Baileys status post. It has no recipient to look up,

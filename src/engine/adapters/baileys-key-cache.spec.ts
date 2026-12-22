@@ -83,7 +83,7 @@ describe('the key cache of a Baileys socket', () => {
 });
 
 describe('BaileysLifecycle key store', () => {
-  it('hands every socket it builds a key cache of its own', async () => {
+  it('hands every socket a key cache of its own, and the scheduled messages the last one held', async () => {
     const noCallback = (): undefined => undefined;
     const host = {
       authPath: '/nonexistent/openwa-key-cache-spec/session-1',
@@ -128,5 +128,12 @@ describe('BaileysLifecycle key store', () => {
     first.set('session.a', 1);
     expect(first.get('session.a')).toBe(1);
     expect(second.get('session.a')).toBeUndefined();
+
+    // Baileys makes one per socket when it is given none, so a reconnect would forget a message still sealed.
+    const [before, after] = (
+      BaileysLib.default as unknown as jest.Mock<unknown, [{ scheduledMessageCache?: KeyCache }]>
+    ).mock.calls;
+    expect(before[0].scheduledMessageCache).toBeDefined();
+    expect(after[0].scheduledMessageCache).toBe(before[0].scheduledMessageCache);
   });
 });
