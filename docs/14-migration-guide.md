@@ -202,7 +202,10 @@ curl -X POST 'http://localhost:2785/api/infra/import-data' \
 > until the restore has committed or rolled back, and then sees the data from before it or after it,
 > never a half state; a message that arrives meanwhile is stored once the restore has ended. That
 > wait lasts as long as the restore: one to two minutes for 500,000 messages on the hosts measured.
-> A PostgreSQL target does not hold the gateway. On either target, an integration instance created,
+> A PostgreSQL target does not hold the gateway, and messages go on being stored. Only a write of what
+> the restore replaces can wait for it, such as a session, a template, a chat state or a LID mapping, at
+> most `DATABASE_STATEMENT_TIMEOUT_MS`: an API request then answers `503`, and what a WhatsApp session
+> was writing is written later. On either target, an integration instance created,
 > updated, deleted or given a new secret through the API while the import runs waits until the import
 > has ended and rebound its plugins, then acts on the instances the import left; one already under way
 > when the import starts finishes first. A plugin config change that moves a host key to another
