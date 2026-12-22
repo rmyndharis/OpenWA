@@ -80,7 +80,10 @@ function fixture() {
     factory as never,
     registry,
     { clear: jest.fn() } as never,
-    { settleParkedChanges: jest.fn().mockResolvedValue(undefined) } as never,
+    {
+      settleParkedChanges: jest.fn().mockResolvedValue(undefined),
+      drainInboundCommits: jest.fn().mockResolvedValue(true),
+    } as never,
     { attachTo: <T>(value: T): T => value, clear: jest.fn(), set: jest.fn(), get: jest.fn() } as never,
     { attachTo: <T>(value: T): T => value, clear: jest.fn(), clearIfDisprovedByReady: jest.fn() } as never,
     { clear: jest.fn(), getOwnIntent: jest.fn() } as never,

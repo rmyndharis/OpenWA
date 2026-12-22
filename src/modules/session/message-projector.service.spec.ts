@@ -3398,7 +3398,10 @@ describe('MessageProjector (bounded inbound drain and retirement warn logs)', ()
     await projector.settleParkedChanges(0);
   });
 
-  it('drains in-flight inbound commits before stop() retires and evicts the engine', async () => {
+  it.each([
+    ['stop', 'disconnect'],
+    ['forceKill', 'forceDestroy'],
+  ] as const)('drains in-flight inbound commits before %s() retires and evicts the engine', async (verb, teardown) => {
     let releaseInsert!: () => void;
     messageRepository.insert.mockImplementationOnce(
       () =>
@@ -3413,11 +3416,10 @@ describe('MessageProjector (bounded inbound drain and retirement warn logs)', ()
     expect(webhookService.dispatch).not.toHaveBeenCalled();
 
     const order: string[] = [];
-    const disconnect = jest.fn(() => {
-      order.push('disconnect');
+    (engine as unknown as Record<string, jest.Mock>)[teardown] = jest.fn(() => {
+      order.push(teardown);
       return Promise.resolve();
     });
-    (engine as unknown as { disconnect: jest.Mock }).disconnect = disconnect;
     const retireKeeping = jest.fn(() => {
       order.push('retireKeeping');
     });
@@ -3475,7 +3477,7 @@ describe('MessageProjector (bounded inbound drain and retirement warn logs)', ()
       status: SessionStatus.READY,
     });
 
-    const stopping = controls.stop(SESSION_ID);
+    const stopping = controls[verb](SESSION_ID);
     await flush();
     expect(retireKeeping).not.toHaveBeenCalled();
     expect(engines.isLive(SESSION_ID, engine)).toBe(true);
@@ -3484,7 +3486,7 @@ describe('MessageProjector (bounded inbound drain and retirement warn logs)', ()
     await stopping;
     await receipt?.settled;
 
-    expect(order).toEqual(['disconnect', 'drainStart', 'drainEnd', 'retireKeeping', 'deleteIfLive']);
+    expect(order).toEqual([teardown, 'drainStart', 'drainEnd', 'retireKeeping', 'deleteIfLive']);
     expect(webhookService.dispatch).toHaveBeenCalledWith(
       SESSION_ID,
       'message.received',

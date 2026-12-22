@@ -4327,7 +4327,32 @@ fi
 if [ -s "$BJ/mktemp.log" ]; then
   fail "(bj) restore.sh created a staging dir before refusing unsafe TMPDIR: $(cat "$BJ/mktemp.log")"
 fi
-pass "(bj) backup.sh and restore.sh stage safely outside /tmp and OPENWA_DATA_DIR and clean up"
+# A disk that cannot hold symbolic links (vfat, exFAT) cannot hold a copy of an open browser profile: both scripts
+# stage in /tmp instead and say so. A failing `ln` on PATH stands in for the disk.
+mkdir -p "$BJ/nolink" "$BJ/fat-restored/data"
+printf '#!/bin/sh\nexit 1\n' >"$BJ/nolink/ln"
+chmod +x "$BJ/nolink/ln"
+: >"$BJ/mktemp.log"
+OUT_BJ_FAT="$(cd "$BJ" && env -u TMPDIR PATH="$BJ/nolink:$BJ/bin:$PATH" BACKUP_DIR="$BJ/fat" "$BACKUP" 2>&1)"
+if ! grep -Fq "/tmp/openwa-stage." "$BJ/mktemp.log" || ! grep -Fq "cannot hold symbolic links" <<<"$OUT_BJ_FAT"; then
+  fail "(bj) backup.sh did not stage in /tmp for a BACKUP_DIR without symbolic links: $OUT_BJ_FAT"
+fi
+: >"$BJ/mktemp.log"
+OUT_BJ_FAT="$(cd "$BJ/fat-restored" && env -u TMPDIR -u OPENWA_RESTORE_SNAPSHOT_DIR PATH="$BJ/nolink:$BJ/bin:$PATH" OPENWA_DATA_DIR="$BJ/fat-restored/data" "$RESTORE" "$(ls "$BJ"/fat/openwa-backup-*.tar.gz)" --force 2>&1)"
+if ! grep -Fq "/tmp/openwa-restore-stage." "$BJ/mktemp.log" || ! grep -Fq "cannot hold symbolic links" <<<"$OUT_BJ_FAT"; then
+  fail "(bj) restore.sh did not stage in /tmp for an archive on a disk without symbolic links: $OUT_BJ_FAT"
+fi
+if [ -n "$(find "$BJ/fat" -name 'openwa-*' ! -name 'openwa-backup-*.tar.gz')" ]; then
+  fail "(bj) the check for symbolic links left something behind: $(ls "$BJ/fat")"
+fi
+# A BACKUP_DIR inside a directory that is archived would be copied into itself.
+mkdir -p "$BJ/data/media"
+: >"$BJ/mktemp.log"
+OUT_BJ_IN="$(cd "$BJ" && env -u TMPDIR PATH="$BJ/bin:$PATH" BACKUP_DIR="$BJ/data/media/backups" "$BACKUP" 2>&1)"
+if ! grep -Fq "/tmp/openwa-stage." "$BJ/mktemp.log" || ! grep -Fq "which is archived" <<<"$OUT_BJ_IN"; then
+  fail "(bj) backup.sh staged inside a directory it archives: $OUT_BJ_IN"
+fi
+pass "(bj) backup.sh and restore.sh stage safely outside OPENWA_DATA_DIR, in /tmp only where they have to, and clean up"
 
 echo ""
 echo "All smoke tests passed!"

@@ -169,6 +169,23 @@ done
 case "$STAGE_ROOT" in
   -*) STAGE_ROOT="./$STAGE_ROOT" ;;
 esac
+if [ -z "${TMPDIR:-}" ]; then
+  STAGE_REFUSED=""
+  if ! openwa_holds_links "$STAGE_ROOT"; then
+    STAGE_REFUSED="cannot hold symbolic links"
+  else
+    for dir in "$SESSIONS_DIR" "$BAILEYS_DIR" "$MEDIA_DIR" "$PLUGIN_PACKAGES_DIR" "$PLUGIN_STATE_TARGET"; do
+      [ -d "$dir" ] || continue
+      case "$(cd "$STAGE_ROOT" && pwd -P)/" in
+        "$(cd "$dir" && pwd -P)/"*) STAGE_REFUSED="is inside $dir, which is archived" ;;
+      esac
+    done
+  fi
+  if [ -n "$STAGE_REFUSED" ]; then
+    log "WARN: staging in /tmp because BACKUP_DIR=$BACKUP_DIR $STAGE_REFUSED; set TMPDIR to stage elsewhere"
+    STAGE_ROOT=/tmp
+  fi
+fi
 STAGE="$(mktemp -d "${STAGE_ROOT%/}/openwa-stage.XXXXXX")"
 # The archive is written under a name no restore, listing or retention glob matches and renamed once the
 # min-content check passes: a tar that fails part way (the volume fills) must not leave a truncated

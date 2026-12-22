@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Send pacing: opt-in quiet hours. `SEND_QUIET_HOURS` (e.g. `22-7`) with `SEND_QUIET_HOURS_TZ`, or a session's own `config.quietHours` (`false` opts out), refuses every send inside the window with `429 SEND_PACING_LIMITED` and `retryAfterSeconds` until it ends, independently of `SEND_PACING_ENABLED`. Thanks @7odaifa-ab.
+- Send pacing: opt-in quiet hours. `SEND_QUIET_HOURS` (e.g. `22-7`) with `SEND_QUIET_HOURS_TZ`, or a session's own `config.quietHours` (`false` opts out), refuses every send inside the window, and creating a group or adding participants to one, with `429 SEND_PACING_LIMITED` and `retryAfterSeconds` until it ends, independently of `SEND_PACING_ENABLED`. Thanks @7odaifa-ab.
 - Send pacing: a `429 SEND_PACING_LIMITED` names the rule that refused in `reason` (`daily_cap`, `cold_daily_cap`, `breaker_open` or `quiet_hours`), and a bulk message refused by pacing keeps `reason` and `retryAfterSeconds` in its result's `error`. The five SDKs expose `reason` on their API errors, and MCP tool errors carry it ([#2389](https://github.com/rmyndharis/OpenWA/issues/2389)). Thanks @7odaifa-ab.
 
 ### Changed
@@ -22,6 +22,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - On Baileys, a scheduled message is reported with its content at its scheduled time, instead of as an `unknown`
   message when it was scheduled.
+- A send retried with an `Idempotency-Key` first used on 0.40.0 or older replays the stored answer instead of
+  sending the message again.
+- PostgreSQL: the upgrade step that drops `IDX_messages_createdAt` gives up after 10 seconds of waiting for a lock,
+  instead of holding up every query on `messages` on the nodes still serving. The next start tries again.
+- The conversation mappings of a deleted session or plugin instance are kept for `INGRESS_RETENTION_DAYS` from the
+  deletion, instead of being pruned at once when they had not changed for that long.
+- A force-kill, a reconnect or an engine failure no longer drops a message the engine had already handed over; each
+  waits up to 3 seconds for it to be stored, and a start that follows an engine failure waits with it.
+- A restore no longer leaves messages, queued webhook deliveries, batches or statuses of a session created while it
+  ran and removed by it.
+- `migrate:main-to-postgres` no longer reports a revoked or expired key that only the target holds as drift.
+- The container instructions run `migrate-main-sqlite-to-postgres.js` directly, because `node --run` turned its exit
+  code `2` for drift into `1`.
+- `backup.sh` and `restore.sh` trim spaces around path settings, as the application does.
+- `backup.sh` and `restore.sh` stage in `/tmp`, with a warning, when the default place cannot hold symbolic links;
+  `backup.sh` also does when `BACKUP_DIR` lies inside a directory it archives.
+- Helm: `service.port` can be given as a string again, for example with `--set-string` (chart `0.1.51`).
+- Dashboard: a send answered with a `409` that says the message may or may not have been sent is shown as uncertain,
+  not as failed.
+- On Baileys, a message that cannot be read and cannot be kept for another attempt is logged as a warning.
+- The boot refusal of a placeholder `API_KEY_PEPPER` says that changing it invalidates every stored API key.
+
+### Documentation
+
+- Upgrading to 0.41.0 or later: `docs/14` covers the order of the rolling upgrade from 0.39.x with
+  `SESSION_PROXY_SECRET` set, the chart keys that are now refused, and the cost of replacing a placeholder pepper.
+- Correct the memory figures of an idle or light `whatsapp-web.js` session and the wording of the Baileys one.
 
 ### Dependencies
 
@@ -64,9 +91,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Config (HA): boot validation now rejects `NODE_URL` values containing a query string (`?`) or fragment (`#`).
 - Main database: `migrate:main-to-postgres` now exits 2 on any target drift across `api_keys`, `plugin_registry` (including removed config keys), and `plugin_kv` (including target-only rows), and skips unparseable non-empty `expiresAt` values instead of writing `NULL`.
 - Webhooks: `POST /api/webhooks/delivery-failures/redrive` now returns `403 Forbidden` when the requested `sessionId` is outside the calling key's `allowedSessions` instead of `200 OK` with zero counts, and returns `503 Service Unavailable` when the per-session redrive queue is saturated.
-- Sessions (HA): with `SESSION_PROXY_SECRET` set, live-owner cross-node session forwarding now verifies peer cluster membership via `GET /api/health/live` challenge/proof before relaying caller credentials (cached for 20 seconds per peer, invalidated on transport, 5xx, `401`, `409`, or `421` responses, and failing closed with `503` without local fallback). Upgrade every node to `>= 0.40.0` before enabling `SESSION_PROXY_SECRET`, and continue using unique per-node DNS (`NODE_URL`) plus mTLS or an isolated private network. During a rolling upgrade from `0.40.0` on a path-prefixed `NODE_URL` with a trailing slash and `SESSION_PROXY_SECRET` set, upgraded nodes answer `503` when forwarding to `0.40.0` peers until those peers upgrade; forwards from `0.40.0` to upgraded nodes succeed after boot refresh.
+- Sessions (HA): with `SESSION_PROXY_SECRET` set, live-owner cross-node session forwarding now verifies peer cluster membership via `GET /api/health/live` challenge/proof before relaying caller credentials (cached for 20 seconds per peer, invalidated on transport, 5xx, `401`, `409`, or `421` responses, and failing closed with `503` without local fallback). Upgrade every node to `>= 0.40.0` before enabling `SESSION_PROXY_SECRET`; if it is already set on `0.39.x`, upgrade every node to `0.40.x` first, or requests for a session a `0.39.x` node runs answer `503` until that node is upgraded. Continue using unique per-node DNS (`NODE_URL`) plus mTLS or an isolated private network. During a rolling upgrade from `0.40.0` on a path-prefixed `NODE_URL` with a trailing slash and `SESSION_PROXY_SECRET` set, upgraded nodes answer `503` when forwarding to `0.40.0` peers until those peers upgrade; forwards from `0.40.0` to upgraded nodes succeed after boot refresh.
 - API & database: `SendIdempotencyKey` is now scoped per `(sessionId, apiKeyId, idempotencyKey)` across REST and MCP sends via migration `ScopeSendIdempotencyKeyByApiKey1793200000000` (pre-existing rows get `apiKeyId = ''`), so distinct API keys on the same session no longer collide on `Idempotency-Key`. Reverting the migration drops cross-key duplicates to the newest row per `(sessionId, idempotencyKey)`.
-- Config: production boots (`NODE_ENV=production`) now reject placeholder `SESSION_PROXY_SECRET`, `API_KEY_PEPPER`, and `change-me-to-a-long-random-string` values across all production secrets, and timeout environment variables above `MAX_TIMER_MS` (`2147483647` ms, `2147482647` ms for `KEEPALIVE_TIMEOUT_MS`, or `715827882` ms for `MEDIA_DOWNLOAD_TIMEOUT_MS`) are rejected at boot.
+- Config: production boots (`NODE_ENV=production`) now reject placeholder `SESSION_PROXY_SECRET`, `API_KEY_PEPPER`, and `change-me-to-a-long-random-string` values across all production secrets (changing or removing the pepper invalidates every stored API key), and timeout environment variables above `MAX_TIMER_MS` (`2147483647` ms, `2147482647` ms for `KEEPALIVE_TIMEOUT_MS`, or `715827882` ms for `MEDIA_DOWNLOAD_TIMEOUT_MS`) are rejected at boot.
 - API: `POST /api/sessions/:sessionId/messages/send-template` now requires `templates:read` in addition to `messages:send` on capability-restricted API keys.
 - HTTP: uncompressed requests declaring `Content-Length > Number.MAX_SAFE_INTEGER` or a non-canonical/unparseable `Content-Length` (such as negative, fractional, or empty/whitespace without `Transfer-Encoding`) now receive `413` with `Connection: close`.
 - WebSocket: `subscribe` now immediately disconnects with `UNAUTHORIZED` whenever any API key authorization field (`role`, `allowedSessions`, `allowedIps`, `allowedChats`, `deniedPermissions`, or `expiresAt`) has diverged since connection.
@@ -75,6 +102,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Engine (whatsapp-web.js): `collectStatuses` now enforces a configurable aggregate media decode budget (`STATUS_COLLECT_MEDIA_BUDGET_BYTES`) across a status listing call.
 - Scripts: `scripts/backup.sh` now defaults staging to `$BACKUP_DIR` (`STAGE_ROOT="${TMPDIR:-$BACKUP_DIR}"`, `openwa-stage.*`) and `scripts/restore.sh` defaults staging outside `/tmp` (`OPENWA_RESTORE_SNAPSHOT_DIR` or the archive directory when writable, `openwa-restore-stage.*`).
 - Helm: setting `replicaCount > 1` now requires `env.STORAGE_TYPE=s3` unless `storage.allowLocalWithMultipleReplicas=true` is explicitly set.
+- Helm: keys the chart does not know under `image`, `service`, `persistence`, `storage`, `startupProbe`, `podDisruptionBudget` and `networkPolicy` are now refused instead of ignored.
 - Database: migrations `AddOpenIntegrationDeliveryFailureUniqueIndex1793000000000`, `AddStatusUpdatesSessionExpiresAtIndex1793100000000`, `ScopeSendIdempotencyKeyByApiKey1793200000000`, and `DropMessagesCreatedAtIndex1793300000000` run at boot; `AddOpenIntegrationDeliveryFailureUniqueIndex1793000000000` deduplicates open unclaimed `integration_delivery_failures` rows before creating `UQ_integration_delivery_failures_open_delivery`, and reverting does not restore removed duplicate rows (see `docs/14-migration-guide.md`).
 
 ### Security

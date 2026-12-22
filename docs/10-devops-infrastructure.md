@@ -1284,9 +1284,8 @@ It captures `main.sqlite` via `sqlite3 .backup` when `MAIN_DATABASE_TYPE=sqlite`
 host/database/schema or `DATABASE_TYPE=sqlite`), the configured data database, whatsapp-web.js
 session state (`SESSION_DATA_PATH`), Baileys auth state (`BAILEYS_AUTH_DIR`, default
 `./data/baileys`), local media, installed plugin packages, plugin registry/state, and generated
-secret/config files. The shared helper `scripts/lib-env.sh` reads `PLUGINS_DIR`,
-`PLUGIN_STATE_DIR`, `BOOTSTRAP_KEY_FILE`, and `RECOVERY_JOURNAL_PATH` as-written (preserving
-surrounding whitespace to match the application's path reads) while trimming other runtime keys.
+secret/config files. The shared helper `scripts/lib-env.sh` reads the settings as the application
+does and trims surrounding whitespace where it does, paths included.
 See the authoritative [backup runbook](./11-operational-runbooks.md#runbook-database-backup).
 
 ### Recovery Procedure

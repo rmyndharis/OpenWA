@@ -97,10 +97,10 @@ OpenWA is an unofficial, community-maintained gateway. It connects to WhatsApp t
 - **Pick the right number.** Never connect your primary personal or business number to an automated gateway. Use a **dedicated number** you can afford to lose. If you're running this for paying clients, pass that guidance on to them.
 - **The two engines trade off differently:**
 
-  | Engine            | Ban-risk profile                                                                                        | Resource cost                     |
-  | ----------------- | ------------------------------------------------------------------------------------------------------- | --------------------------------- |
-  | `whatsapp-web.js` | Lower — drives a real headless Chromium that looks like genuine WhatsApp Web traffic.                   | High RAM (~300–500 MB / session). |
-  | `baileys`         | Higher — speaks the multi-device WebSocket protocol directly and is easier for WhatsApp to fingerprint. | Low RAM (~30–80 MB / session).    |
+  | Engine            | Ban-risk profile                                                                                        | Resource cost                                                                 |
+  | ----------------- | ------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+  | `whatsapp-web.js` | Lower — drives a real headless Chromium that looks like genuine WhatsApp Web traffic.                   | High RAM (~300 to 500 MB for a light session, over 3 GiB for a busy account). |
+  | `baileys`         | Higher — speaks the multi-device WebSocket protocol directly and is easier for WhatsApp to fingerprint. | Low RAM (~30–80 MB / session).                                                |
 
   If account safety is your top priority and you can afford the memory, prefer `whatsapp-web.js`. If you need density and accept the trade-off, use `baileys`.
 
@@ -323,7 +323,7 @@ you enable built-in storage. To use a profile directly, set these in the `.env` 
 - Redis: `REDIS_ENABLED=true`, `REDIS_HOST=redis` (`QUEUE_ENABLED` is managed in `Dashboard > Infrastructure` and intentionally not wired in `docker-compose.yml` `environment:` so the dashboard setting in `data/.env.generated` applies)
 - MinIO: `STORAGE_TYPE=s3`, `S3_ENDPOINT=http://minio:9000`, `S3_ACCESS_KEY_ID=<user>`,
   `S3_SECRET_ACCESS_KEY=<strong password>`
-- Backup/restore helper scripts (`scripts/lib-env.sh`): `PLUGINS_DIR`, `PLUGIN_STATE_DIR`, `BOOTSTRAP_KEY_FILE`, and `RECOVERY_JOURNAL_PATH` are preserved as-written (including surrounding spaces) to match the application's path reads, while trimmed runtime keys match app trimming.
+- Backup/restore helper scripts (`scripts/lib-env.sh`) read the same settings as the application and trim surrounding spaces where it does, paths included.
 
 PostgreSQL refuses to initialize a new volume with an empty password, MinIO refuses to start
 without one, and a production boot rejects default credentials such as `openwa` or `minioadmin`.

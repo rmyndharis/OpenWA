@@ -47,11 +47,48 @@ describe('SendIdempotencyService (sqlite)', () => {
   });
 
   it('scopes keys per session and per apiKeyId', async () => {
-    expect((await service.claim(input)).kind).toBe('claimed');
-    expect((await service.claim({ ...input, sessionId: 's2' })).kind).toBe('claimed');
     expect((await service.claim({ ...input, apiKeyId: 'key-a' })).kind).toBe('claimed');
+    expect((await service.claim({ ...input, apiKeyId: 'key-a', sessionId: 's2' })).kind).toBe('claimed');
     expect((await service.claim({ ...input, apiKeyId: 'key-b' })).kind).toBe('claimed');
     expect(await service.claim({ ...input, apiKeyId: 'key-a' })).toEqual({ kind: 'in_progress' });
+  });
+
+  // A node on 0.40.0 or older stores no API key, and the migration that added the column gave its rows ''.
+  describe('a key stored before keys were scoped per API key', () => {
+    const scoped = { ...input, apiKeyId: 'key-a' };
+    const storedUnscoped = async (): Promise<string> => {
+      const claim = await service.claim(input);
+      if (claim.kind !== 'claimed') throw new Error('expected a claim');
+      return claim.id;
+    };
+
+    it('replays the answer of a completed send instead of sending again', async () => {
+      await service.complete(await storedUnscoped(), { messageId: 'm-old' });
+      expect(await service.claim(scoped)).toEqual({ kind: 'replay', body: { messageId: 'm-old' } });
+    });
+
+    it('reports an unknown outcome after a failed send, and a running one as in progress', async () => {
+      const id = await storedUnscoped();
+      expect(await service.claim(scoped)).toEqual({ kind: 'in_progress' });
+      await service.markFailed(id);
+      expect(await service.claim(scoped)).toEqual({ kind: 'outcome_unknown' });
+    });
+
+    it('does not stand in the way of another request, or once it has expired', async () => {
+      const id = await storedUnscoped();
+      await service.complete(id, { messageId: 'm-old' });
+      expect((await service.claim({ ...scoped, requestHash: 'other' })).kind).toBe('claimed');
+      await repo.update({ id }, { expiresAt: new Date(Date.now() - 1000) });
+      expect((await service.claim({ ...scoped, apiKeyId: 'key-b' })).kind).toBe('claimed');
+    });
+
+    it('is taken over when it went stale before it reached the engine', async () => {
+      const id = await storedUnscoped();
+      const staleSince = Date.now() - SEND_IDEMPOTENCY_STALE_PENDING_MS - 1000;
+      await repo.update({ id }, { expiresAt: new Date(staleSince + SEND_IDEMPOTENCY_TTL_MS) });
+      expect((await service.claim(scoped)).kind).toBe('claimed');
+      await expect(service.handOver(id)).rejects.toMatchObject({ status: 409 });
+    });
   });
 
   it('isolates completed replays and body mismatches across apiKeyId on the same session', async () => {

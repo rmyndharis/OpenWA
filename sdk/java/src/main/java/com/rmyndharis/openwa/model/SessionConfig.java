@@ -24,6 +24,13 @@ public record SessionConfig(
         Boolean linkPreview,
         JsonElement quietHours) {
 
+    public SessionConfig {
+        // Gson hands a JSON null to a JsonElement component as JsonNull.
+        if (quietHours != null && quietHours.isJsonNull()) {
+            quietHours = null;
+        }
+    }
+
     /** Back-compatible constructor without {@code quietHours}. */
     public SessionConfig(
             Boolean autoRejectCalls, Integer maxReconnectAttempts, Integer reconnectBaseDelay, Boolean linkPreview) {

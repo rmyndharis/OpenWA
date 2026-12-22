@@ -1866,6 +1866,31 @@ func TestUpdateSessionConfigEmitsThreeStates(t *testing.T) {
 	}
 }
 
+// QuietHours is a union kept raw behind a pointer: null is nil, and the struct stays comparable with ==.
+func TestSessionConfigQuietHours(t *testing.T) {
+	for body, want := range map[string]string{
+		`{"quietHours":null}`:                 "",
+		`{}`:                                  "",
+		`{"quietHours":false}`:                `false`,
+		`{"quietHours":{"start":22,"end":7}}`: `{"start":22,"end":7}`,
+	} {
+		var cfg SessionConfig
+		if err := json.Unmarshal([]byte(body), &cfg); err != nil {
+			t.Fatalf("%s: %v", body, err)
+		}
+		got := ""
+		if cfg.QuietHours != nil {
+			got = string(*cfg.QuietHours)
+		}
+		if got != want {
+			t.Fatalf("%s: got %q, want %q", body, got, want)
+		}
+	}
+	if (SessionConfig{}) != (SessionConfig{}) {
+		t.Fatal("two zero configs differ")
+	}
+}
+
 // The request enums are named types, so a Go value can no longer be an arbitrary string. What the
 // compiler cannot check is the value each constant CARRIES: these fields travel as their
 // underlying string or number, and a typo would be refused by the server, not by the build.

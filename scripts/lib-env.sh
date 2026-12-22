@@ -472,10 +472,20 @@ openwa_trim() {
   printf '%s' "$v"
 }
 
+# openwa_holds_links <dir> - whether a symbolic link can be created in <dir>. A vfat or exFAT disk cannot hold the
+# ones an open browser profile keeps, so a copy staged there fails.
+openwa_holds_links() {
+  local probe rc=0
+  probe="$(mktemp -d "${1%/}/openwa-probe.XXXXXX" 2>/dev/null)" || return 1
+  ln -s target "$probe/link" 2>/dev/null || rc=1
+  rm -rf "$probe"
+  return "$rc"
+}
+
 # openwa_env <key> - layer 1, the process environment's value of <key>, read as the app reads it. The app drops
 # a value that is empty once trimmed (clearBlankEnv in src/config/env-precedence.ts; a compose forward with
 # nothing set renders an empty one), so the layers below supply the key: here that value prints as nothing. A
-# value that is not blank prints as written. PLUGINS_DIR, which the app reads as `PLUGINS_DIR || default`, and
+# value that is not blank prints as written. PLUGINS_DIR, whose blank value is the default for the app, and
 # DATABASE_URL, which only these scripts read, are not cleared there and print as written, blank or not. Each
 # read of a setting from the environment goes through here, so that none takes as set what another takes as unset.
 openwa_env() {
@@ -489,14 +499,10 @@ openwa_env() {
 openwa_env_as_written() { [ "$1" = PLUGINS_DIR ] || [ "$1" = DATABASE_URL ]; }
 
 # openwa_resolve_as_written <key> - whether openwa_resolve keeps <key>'s non-blank value as written
-# without trimming: the four keys the app reads raw and the four non-session path keys kept on their
-# pre-0.39.2 backup/restore reading.
+# without trimming: the four keys the app reads raw.
 openwa_resolve_as_written() {
   case "$1" in
-    DATABASE_PASSWORD | DATABASE_URL | DATABASE_SSL | DATABASE_SSL_REJECT_UNAUTHORIZED | \
-      PLUGINS_DIR | PLUGIN_STATE_DIR | RECOVERY_JOURNAL_PATH | BOOTSTRAP_KEY_FILE)
-      return 0
-      ;;
+    DATABASE_PASSWORD | DATABASE_URL | DATABASE_SSL | DATABASE_SSL_REJECT_UNAUTHORIZED) return 0 ;;
   esac
   return 1
 }

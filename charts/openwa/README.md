@@ -50,6 +50,10 @@ Or bring your own Secret: `--set existingSecret=my-openwa-secret`.
 The container port is fixed at 2785; do not set PORT in env (probes and the
 Service targetPort are pinned to it) — service.port changes the Service port.
 
+Since OpenWA 0.41.0, `helm upgrade` refuses keys the chart does not know under `image`, `service`,
+`persistence`, `storage`, `startupProbe`, `podDisruptionBudget` and `networkPolicy`, which earlier
+charts ignored. Remove the keys the error names: they never had an effect.
+
 `AUTO_START_SESSIONS` defaults to `false`: linked sessions stay disconnected across pod restarts
 unless you explicitly opt in with `env.AUTO_START_SESSIONS="true"` (or call
 `POST /api/sessions/:id/start`). In multi-replica HA (`replicaCount > 1`), each StatefulSet pod

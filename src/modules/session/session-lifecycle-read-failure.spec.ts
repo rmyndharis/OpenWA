@@ -104,6 +104,7 @@ function stack(
   const manager = {
     query: jest.fn().mockResolvedValue([{ shared: true }]),
     delete: jest.fn().mockResolvedValue({ affected: 0 }),
+    update: jest.fn(),
     remove: jest.fn(() =>
       later(() => {
         effects.push('row removed');

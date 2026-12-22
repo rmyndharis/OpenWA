@@ -294,9 +294,10 @@ type SessionConfig struct {
 	ReconnectBaseDelay   int   `json:"reconnectBaseDelay"`
 	LinkPreview          *bool `json:"linkPreview"`
 	// QuietHours is this session's own quiet hours as the server sent them: a QuietHoursSetting object,
-	// `false` for none even when SEND_QUIET_HOURS sets one, or `null` when it follows SEND_QUIET_HOURS.
-	// Kept raw because the value is a union; decode an object into a QuietHoursSetting.
-	QuietHours json.RawMessage `json:"quietHours"`
+	// or `false` for none even when SEND_QUIET_HOURS sets one. Nil when it follows SEND_QUIET_HOURS.
+	// Kept raw because the value is a union; decode an object into a QuietHoursSetting. A pointer, so that
+	// a SessionConfig stays comparable with ==.
+	QuietHours *json.RawMessage `json:"quietHours"`
 }
 
 // QuietHoursSetting is a quiet-hours window in whole local hours: Start inclusive, End exclusive (0-23,

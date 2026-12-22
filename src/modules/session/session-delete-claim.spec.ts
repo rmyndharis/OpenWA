@@ -48,6 +48,7 @@ import { InfraDataService } from '../infra/infra-data.service';
 import { LidMapping } from '../../engine/identity/lid-mapping.entity';
 import { PluginInstance } from '../integration/entities/plugin-instance.entity';
 import { ConversationMapping } from '../integration/entities/conversation-mapping.entity';
+import { ConversationMappingService } from '../integration/conversation-mapping.service';
 import { IngressEvent } from '../integration/entities/ingress-event.entity';
 import { PacingChatSpelling } from '../message/entities/pacing-chat-spelling.entity';
 import { holdRestoreLock } from '../../database/postgres-restore-lock';
@@ -1051,6 +1052,21 @@ describe('A session deleted on one node while a peer shares the database', () =>
     expect(await rowsOf(id)).toEqual(gone);
     expect(a.ownership.ownedIds()).toEqual([]);
     expect(b.ownership.ownedIds()).toEqual([]);
+  });
+
+  it('keeps the conversation mappings of a deleted session for the retention window after the delete', async () => {
+    const id = await seed({ status: SessionStatus.READY });
+    const mappings = a.db.getRepository(ConversationMapping);
+    const linked = { sessionId: id, chatId: '1@c.us', pluginId: 'desk', instanceId: 'main' };
+    await mappings.insert({ ...linked, providerConversationId: 'conv-1' });
+    await mappings.update(linked, { updatedAt: new Date('2025-01-01T00:00:00Z') });
+
+    await a.service.delete(id);
+
+    const dayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const prune = (olderThan: Date) => new ConversationMappingService(mappings).cleanupDeletedTargets({ olderThan });
+    expect(await prune(dayAgo)).toBe(0);
+    expect(await prune(new Date(Date.now() + 24 * 60 * 60 * 1000))).toBe(1);
   });
 
   it('leaves a lapsed session to the deleting node when a peer looks for sessions to adopt', async () => {

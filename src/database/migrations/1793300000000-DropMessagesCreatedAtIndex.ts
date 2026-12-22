@@ -10,12 +10,17 @@ export class DropMessagesCreatedAtIndex1793300000000 implements MigrationInterfa
   name = 'DropMessagesCreatedAtIndex1793300000000';
 
   public async up(queryRunner: QueryRunner): Promise<void> {
-    if ((queryRunner.dataSource ?? queryRunner.connection).options.type === 'postgres') {
+    const postgres = (queryRunner.dataSource ?? queryRunner.connection).options.type === 'postgres';
+    if (postgres) {
       await queryRunner.query('SET LOCAL statement_timeout = 0');
+      // While the drop waits behind one long read, such as a dump, every later query on `messages` waits behind it on
+      // the nodes still serving. Past this the boot fails with nothing changed and the next start tries again.
+      await queryRunner.query(`SET LOCAL lock_timeout = '10s'`);
     }
     if (await queryRunner.hasTable('messages')) {
       await dropIndexIfExists(queryRunner, 'IDX_messages_createdAt');
     }
+    if (postgres) await queryRunner.query('SET LOCAL lock_timeout TO DEFAULT');
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {

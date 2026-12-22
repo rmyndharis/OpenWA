@@ -32,7 +32,7 @@
 
 | No  | Document                                                                 | Description                                                                        |
 | --- | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------- |
-| 01  | [Project Overview](./01-project-overview.md)                             | Vision, goals, scope, current status                                               |
+| 01  | [Project Overview](./01-project-overview.md)                             | Vision, goals, scope                                                               |
 | 02  | [Requirements Specification](./02-requirements-specification.md)         | Functional and non-functional requirements                                         |
 | 03  | [System Architecture](./03-system-architecture.md)                       | Architecture, modules, and runtime flows                                           |
 | 04  | [Security Design](./04-security-design.md)                               | Auth, rate limiting, and security controls                                         |
@@ -251,6 +251,6 @@ MIT License.
 
 **Start Reading: [01 - Project Overview](./01-project-overview.md)**
 
-_OpenWA Documentation · Last updated: 2026-07-28_
+_OpenWA Documentation_
 
 </div>

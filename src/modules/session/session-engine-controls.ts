@@ -17,6 +17,7 @@ import { Webhook } from '../webhook/entities/webhook.entity';
 import { WebhookOutboxEvent } from '../webhook/entities/webhook-outbox-event.entity';
 import { WebhookDeliveryFailure } from '../webhook/entities/webhook-delivery-failure.entity';
 import { IntegrationDeliveryFailure } from '../integration/entities/integration-delivery-failure.entity';
+import { ConversationMapping } from '../integration/entities/conversation-mapping.entity';
 import { Template } from '../template/entities/template.entity';
 import { AutomationRule } from '../automation/entities/automation-rule.entity';
 import { BaileysStoredMessage } from '../../engine';
@@ -174,7 +175,7 @@ export class ServerShuttingDownException extends ServiceUnavailableException {
 }
 
 /** Bounded wait for in-flight inbound commits to settle during explicit session stop(). */
-const INBOUND_COMMIT_DRAIN_STOP_MS = 3_000;
+export const INBOUND_COMMIT_DRAIN_STOP_MS = 3_000;
 
 /** Bounded wait for in-flight inbound commits during process shutdown, inside the shutdown budget. */
 export const INBOUND_COMMIT_DRAIN_SHUTDOWN_MS = 2_000;
@@ -329,6 +330,8 @@ export interface SessionEngineControlsHost {
   ownsPairing?: (row: Pick<Session, 'pairedNodeId'>) => boolean;
   /** Same contract as SessionEngineWiringHost.bindingEpoch. */
   bindingEpoch(id: string): number;
+  /** Settles once an engine of the session that failed for good is evicted; undefined when none is waiting for that. */
+  failedEviction?(id: string): Promise<void> | undefined;
   forgetBindingEpoch?(id: string): void;
   /**
    * Note an engine a stop, a force-kill or a shutdown retires, the account staying linked, before it leaves the registry
@@ -543,6 +546,8 @@ export class SessionEngineControls {
         throw new SessionStoppedException(`Session ${id} was stopped`);
       }
 
+      const evicting = this.host.failedEviction?.(id);
+      if (evicting) await evicting;
       if (this.engines.has(id)) {
         throw new BadRequestException('Session is already started');
       }
@@ -1267,6 +1272,8 @@ export class SessionEngineControls {
       // write so a delayed pre-initialize status update can never settle after the retirement.
       await this.fences.awaitInitialStatus(id, engine);
       const tornDown = await this.fences.teardownEngineSafely(id, engine, e => e.forceDestroy(), 'force-destroy');
+      // As in stop(): the engine is stuck, not the message it already handed over.
+      await this.host.projector?.drainInboundCommits?.(id, INBOUND_COMMIT_DRAIN_STOP_MS);
       this.host.retireKeeping?.(id, engine);
       this.engines.deleteIfLive(id, engine);
       if (!tornDown) {
@@ -1414,6 +1421,8 @@ export class SessionEngineControls {
         await manager.delete(WebhookDeliveryFailure, { sessionId: id });
         await manager.delete(IntegrationDeliveryFailure, { sessionId: id });
         await manager.delete(SendIdempotencyKey, { sessionId: id });
+        // The kept mappings are pruned by age once their session is gone, so their age starts here.
+        await manager.update(ConversationMapping, { sessionId: id }, { updatedAt: () => 'CURRENT_TIMESTAMP' });
         await manager.remove(session);
       });
       parentDeleted = true;
