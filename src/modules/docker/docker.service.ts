@@ -560,7 +560,7 @@ export class DockerService implements OnModuleInit {
         pidsLimit: 256,
       },
       postgres: {
-        image: 'postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6',
+        image: 'postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93',
         name: 'openwa-postgres',
         alias: 'postgres',
         // The built-in credentials: the dashboard saves them to data/.env.generated
