@@ -229,7 +229,7 @@ const deferred = () => {
     const reading = service.getMessages(SID, selection);
     await entered.promise;
     try {
-      expect(await infra.importData(archive as never)).toMatchObject({ imported: true, warnings: [] });
+      expect(await infra.importData(archive)).toMatchObject({ imported: true, warnings: [] });
       // Data restore does not replace the separate main DB's key or its A-only allowlist.
       const currentKey = await main.getRepository(ApiKey).findOneByOrFail({ id: key.id });
       expect(currentKey.allowedChats).toEqual([A]);

@@ -157,12 +157,12 @@ describePostgres('InfraDataController.importData (postgres)', () => {
       { lid: '222', phone: '628222', sessionId: null, isReported: false },
     ]);
     const dump = await controller.exportData().then(readExport);
-    await expect(controller.importData(dump as never)).resolves.toMatchObject({ imported: true, warnings: [] });
+    await expect(controller.importData(dump)).resolves.toMatchObject({ imported: true, warnings: [] });
     expect(await mappings.findOneBy({ lid: '111' })).toMatchObject({ isReported: true });
     expect(await mappings.findOneBy({ lid: '222' })).toMatchObject({ isReported: false });
     const rows = (dump.tables as unknown as { lidMappings: { isReported?: boolean | number }[] }).lidMappings;
     for (const row of rows) delete row.isReported;
-    await expect(controller.importData(dump as never)).resolves.toMatchObject({ imported: true, warnings: [] });
+    await expect(controller.importData(dump)).resolves.toMatchObject({ imported: true, warnings: [] });
     expect(await mappings.findOneBy({ lid: '111' })).toMatchObject({ phone: '628111', isReported: false });
   });
 
@@ -174,7 +174,7 @@ describePostgres('InfraDataController.importData (postgres)', () => {
       { sessionId: 's1', chatId: '628222@s.whatsapp.net', deletionFloor: 1790000000500 },
     ]);
     const dump = await controller.exportData().then(readExport);
-    await expect(controller.importData(dump as never)).resolves.toMatchObject({ imported: true, warnings: [] });
+    await expect(controller.importData(dump)).resolves.toMatchObject({ imported: true, warnings: [] });
     expect(await states.findOneBy({ chatId: '628111@s.whatsapp.net' })).toMatchObject({ deletedAt: 1790000000000 });
     expect(await states.findOneBy({ chatId: '628222@s.whatsapp.net' })).toMatchObject({
       deletedAt: null,
@@ -214,7 +214,7 @@ describePostgres('InfraDataController.importData (postgres)', () => {
       // Guard the guard: the lowered timeout does cancel the slow clear outside the import's transaction.
       await expect(strict.query('DELETE FROM messages')).rejects.toThrow(/statement timeout/);
 
-      await expect(strictController.importData(dump as never)).resolves.toMatchObject({ imported: true });
+      await expect(strictController.importData(dump)).resolves.toMatchObject({ imported: true });
     } finally {
       try {
         await admin.query(`DROP TRIGGER IF EXISTS slow_messages_delete ON "${schema}".messages`);

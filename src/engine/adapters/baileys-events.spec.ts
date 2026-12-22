@@ -5049,7 +5049,7 @@ describe('BaileysEvents channel post acknowledgement', () => {
     const updateStoredMessage = jest.fn().mockRejectedValue(new Error('database unavailable'));
     const events = new BaileysEvents(makeHost({ updateStoredMessage }));
 
-    expect(() => events.handleMessagesUpdate(acknowledged('7001') as never)).not.toThrow();
+    expect(() => events.handleMessagesUpdate(acknowledged('7001'))).not.toThrow();
     await flush();
 
     expect(updateStoredMessage).toHaveBeenCalledTimes(1);

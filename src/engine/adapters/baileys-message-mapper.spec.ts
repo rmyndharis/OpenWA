@@ -418,7 +418,7 @@ describe('Click-to-WhatsApp ad attribution (adReferral)', () => {
     ['a ctwaClid', { externalAdReply: { ctwaClid: 'ExampleClickId' } }, { ctwaClid: 'ExampleClickId' }],
     ['a conversionSource', { conversionSource: 'FB_Ads' }, { conversionSource: 'FB_Ads' }],
   ])('treats %s alone as an ad signal, and keeps only the members WhatsApp sent', (_, contextInfo, referral) => {
-    expect(extractBaileysAdReferral(contextInfo as proto.IContextInfo)).toEqual(referral);
+    expect(extractBaileysAdReferral(contextInfo)).toEqual(referral);
   });
 
   it('reads no attribution off a rich link preview, which uses externalAdReply too', () => {
@@ -1484,7 +1484,7 @@ describe('native poll choice metadata', () => {
         options,
         allowMultipleAnswers: false,
       });
-      expect(extractBaileysBody(content(question, options) as BaileysBodyContent)).toBe(question);
+      expect(extractBaileysBody(content(question, options))).toBe(question);
     });
 
     // The numbers are written out here, not read from the constants, so moving either by one shows up.
@@ -1496,7 +1496,7 @@ describe('native poll choice metadata', () => {
         options,
         allowMultipleAnswers: false,
       });
-      expect(extractBaileysBody(content(text(99), options) as BaileysBodyContent)).toBe(text(99));
+      expect(extractBaileysBody(content(text(99), options))).toBe(text(99));
     });
 
     it('cuts a poll at its 33rd option and at the 1025th character of a text', () => {
@@ -1505,7 +1505,7 @@ describe('native poll choice metadata', () => {
       const poll = extractBaileysPoll(content(text(99), options))!;
       expect(poll.options).toEqual(options.slice(0, 32).map(option => option.slice(0, 1024)));
       expect(poll.name).toBe(text(99).slice(0, 1024));
-      expect(extractBaileysBody(content(text(99), options) as BaileysBodyContent)).toBe(text(99).slice(0, 1024));
+      expect(extractBaileysBody(content(text(99), options))).toBe(text(99).slice(0, 1024));
     });
 
     it('truncates an oversized poll, in the poll and in the body, and keeps it a poll', () => {
@@ -1516,7 +1516,7 @@ describe('native poll choice metadata', () => {
       expect(poll.options.every(option => option.length === POLL_TEXT_MAX_LENGTH)).toBe(true);
       expect(poll.options[1].startsWith('1xxx')).toBe(true);
       expect(poll.name).toHaveLength(POLL_TEXT_MAX_LENGTH);
-      expect(extractBaileysBody(content(long, optionNames) as BaileysBodyContent)).toHaveLength(POLL_TEXT_MAX_LENGTH);
+      expect(extractBaileysBody(content(long, optionNames))).toHaveLength(POLL_TEXT_MAX_LENGTH);
     });
   });
 });
@@ -1611,7 +1611,7 @@ describe('what is no message of its own', () => {
       ['a distribution with a message with no type, which nothing names', { [FAST_RATCHET]: {}, call: {} }, undefined],
       ['no content', undefined, undefined],
     ])('names %s', (_what, content, expected) => {
-      expect(contentTypeOf(content as proto.IMessage | undefined, libraryContentType)).toBe(expected);
+      expect(contentTypeOf(content, libraryContentType)).toBe(expected);
     });
 
     it('asks the library once unless it answered with a noise key', () => {
@@ -1693,7 +1693,7 @@ describe('what is no message of its own', () => {
       ['a fast-ratchet distribution alone', { [FAST_RATCHET]: {} }],
       ['a pin that merged after a fast-ratchet distribution', { [FAST_RATCHET]: {}, pinInChatMessage: {} }],
     ])('holds for %s', (_what, content) => {
-      expect(isNonContent(content as proto.IMessage, libraryContentType)).toBe(true);
+      expect(isNonContent(content, libraryContentType)).toBe(true);
     });
 
     it.each<[string, Record<string, unknown>]>([
@@ -1702,7 +1702,7 @@ describe('what is no message of its own', () => {
       ['a message with no type that is not noise', { [FAST_RATCHET]: {}, call: {} }],
       ['a message context info alone, which reaches consumers as unknown', { messageContextInfo: {} }],
     ])('does not hold for %s', (_what, content) => {
-      expect(isNonContent(content as proto.IMessage, libraryContentType)).toBe(false);
+      expect(isNonContent(content, libraryContentType)).toBe(false);
     });
   });
 

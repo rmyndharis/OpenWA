@@ -5663,7 +5663,7 @@ describe('WhatsAppWebJsAdapter call event + rejectCall', () => {
     malformed => {
       const { onCall, client } = wireCallHandler();
 
-      client.emit('call', malformed === null ? null : liveCall(malformed as Record<string, unknown>));
+      client.emit('call', malformed === null ? null : liveCall(malformed));
       expect(onCall).not.toHaveBeenCalled();
 
       // Nothing cached: a well-formed call with the same id is still announced.
