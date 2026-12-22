@@ -202,6 +202,7 @@ jobs:
       # jest's rootDir is src/, so the repo-level script specs run on the plain node runner and were
       # absent from the tag path entirely.
       - name: Run script unit tests
+        timeout-minutes: 10
         run: npm run test:scripts
 
       # The repo-file drift specs (docs, trees, gates) run on the branch path; a tag is the one
@@ -210,6 +211,7 @@ jobs:
         run: npm run test:docs
 
       - name: Run e2e smoke tests
+        timeout-minutes: 10
         run: npm run test:e2e
         env:
           REDIS_HOST: localhost
@@ -299,6 +301,7 @@ jobs:
       # Runs every PostgreSQL-only and dialect-switched spec from the shared list in
       # scripts/run-pg-specs.mjs. TZ is deliberately not UTC, for the reason ci.yml states.
       - name: Postgres specs (every PostgreSQL-only and dialect-switched spec)
+        timeout-minutes: 15
         run: node scripts/run-pg-specs.mjs
         env:
           TZ: Asia/Jakarta
@@ -482,6 +485,7 @@ jobs:
 
       # Same lane as ci.yml's build job: inbound messages through the real Baileys library.
       - name: Run inbound messages through the real Baileys library
+        timeout-minutes: 10
         run: npm run test:engine-real
 
   # ──── Create GitHub Release ───────────────────────────────────────

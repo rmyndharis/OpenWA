@@ -220,9 +220,11 @@ jobs:
       # node:test specs for the repo-level scripts (postinstall exit-code propagation) — jest's
       # rootDir is src/, so these live outside its reach and run on the plain node runner.
       - name: Run script unit tests
+        timeout-minutes: 10
         run: npm run test:scripts
 
       - name: Run e2e smoke tests
+        timeout-minutes: 10
         run: npm run test:e2e
         # Point the queue-on and throttler-redis suites at the service container (under GitHub Actions
         # they fail without one; a local run without Redis skips). Every other suite keeps
@@ -316,6 +318,7 @@ jobs:
       # scripts/run-pg-specs.mjs (verified by test-lane-partition.spec.ts). TZ is deliberately NOT
       # UTC so the UTC-pin spec validates real timezone override behavior.
       - name: Postgres specs (every PostgreSQL-only and dialect-switched spec)
+        timeout-minutes: 15
         run: node scripts/run-pg-specs.mjs
         env:
           TZ: Asia/Jakarta
@@ -516,6 +519,7 @@ jobs:
       # Every jest lane stubs @whiskeysockets/baileys, so this is the one place the real library
       # types and unwraps inbound messages, through the compiled adapter. Needs the build above.
       - name: Run inbound messages through the real Baileys library
+        timeout-minutes: 10
         run: npm run test:engine-real
 
       - name: Upload build artifacts
