@@ -46,6 +46,7 @@ import { Session as SessionEntity, SessionStatus } from '../session/entities/ses
 import { Message } from '../message/entities/message.entity';
 import { MessageBatch } from '../message/entities/message-batch.entity';
 import { StatusUpdate } from '../status-store/entities/status-update.entity';
+import { WebhookOutboxEvent } from '../webhook/entities/webhook-outbox-event.entity';
 import { In } from 'typeorm';
 import type { BetterSqlite3DataSourceOptions } from 'typeorm/driver/better-sqlite3/BetterSqlite3DataSourceOptions';
 import { checkpointOffThread } from '../../database/sqlite-checkpoint';
@@ -2122,7 +2123,7 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
         await Promise.all(retiredLate.map(({ writes }) => writes.drain()));
         const sessionIds = retiredLate.map(({ id }) => id);
         try {
-          for (const entity of [Message, MessageBatch, StatusUpdate]) {
+          for (const entity of [Message, WebhookOutboxEvent, MessageBatch, StatusUpdate]) {
             await this.dataDataSource
               .getRepository<{ sessionId: string }>(entity)
               .delete({ sessionId: In(sessionIds) });
