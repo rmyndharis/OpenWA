@@ -1020,11 +1020,17 @@ for (const [label, args] of [
   if (!/^\s*failureThreshold:\s*1000000\s*$/m.test(bigSts)) {
     problems.push('startupProbe.failureThreshold=1000000 rendered in scientific notation');
   }
+  // `--set-string` and a quoted value both give a string, which earlier charts accepted.
+  const stringPort = byKind(render('--set-string', 'service.port=8080'), 'Service').find(d => nameOf(d) === 'ci-openwa') ?? '';
+  if (!/^\s*port:\s*8080\s*$/m.test(stringPort)) {
+    problems.push('service.port given as a string does not render as the Service port');
+  }
   for (const [label, yamlText] of [
     ['image: null', 'image: null\n'],
     ['service: null', 'service: null\n'],
     ['persistence: null', 'persistence: null\n'],
     ['service.port out of range', 'service:\n  port: 70000\n'],
+    ['service.port that is no number', 'service:\n  port: http\n'],
     ['enabled ingress with empty host', 'ingress:\n  enabled: true\n  host: ""\n'],
     ['enabled ingress with empty paths', 'ingress:\n  enabled: true\n  paths: []\n'],
   ]) {
