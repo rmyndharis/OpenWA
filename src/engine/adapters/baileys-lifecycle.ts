@@ -21,7 +21,12 @@ import { createProxyDispatcher, hasUnauthenticatableSocks4Credentials } from '..
 import { type ConcurrencyLimiter } from '../../common/utils/concurrency-limiter';
 import { type createLogger } from '../../common/services/logger.service';
 import { BaileysAdapterConfig } from '../types/baileys.types';
-import { drainAuthFolder, useAtomicMultiFileAuthState } from './baileys-auth-store';
+import {
+  createScheduledMessageCache,
+  drainAuthFolder,
+  useAtomicMultiFileAuthState,
+  type ScheduledMessageCache,
+} from './baileys-auth-store';
 import { createBaileysLogger } from './baileys-logger';
 import { GroupMetadataCache, groupMetadataCacheTtlMs } from './baileys-group-metadata-cache';
 import { BaileysVersionResolver } from './baileys-version-resolver';
@@ -238,9 +243,6 @@ export function createProxyAgent(proxyUrl: string, connectTimeoutMs = PROXY_CONN
 
 /** How long a Signal key stays in memory in front of the key files: the default of Baileys' own cache. */
 const SIGNAL_KEY_CACHE_TTL_MS = 5 * 60_000;
-
-/** How long a scheduled message waits for its key: the default of Baileys' own cache, which is WhatsApp Web's. */
-const SCHEDULED_MESSAGE_TTL_MS = 30 * 24 * 60 * 60_000;
 
 /** The key cache as this module makes it: a Baileys CacheStore whose calls all answer at once. */
 export interface KeyCache extends CacheStore {
@@ -469,10 +471,11 @@ export class BaileysLifecycle {
    */
   readonly groupMetadata = new GroupMetadataCache(groupMetadataCacheTtlMs());
 
-  /** The scheduled messages still sealed, kept across this session's sockets: a reconnect must not lose one. */
-  private readonly scheduledMessages = createKeyCache(SCHEDULED_MESSAGE_TTL_MS);
+  /** The scheduled messages still sealed. */
+  private readonly scheduledMessages: ScheduledMessageCache;
 
   constructor(private readonly host: BaileysLifecycleHost) {
+    this.scheduledMessages = createScheduledMessageCache(this.host.authPath, this.host.logger);
     this.versionResolver = new BaileysVersionResolver({
       authDir: this.host.config.authDir || path.dirname(this.host.authPath),
       sessionId: this.host.config.sessionId,
@@ -695,7 +698,7 @@ export class BaileysLifecycle {
         b,
         this.host.logger,
         undefined,
-        pairs?.phonesForLidsPersisted?.bind(pairs),
+        pairs?.readPhonesForLids && (lids => pairs.readPhonesForLids!(lids)),
       );
       const { state, saveCreds } = auth;
       closeAuth = typeof auth.close === 'function' ? auth.close : undefined;
@@ -1005,7 +1008,7 @@ export class BaileysLifecycle {
           const now: Partial<Chat>[] = [];
           for (const update of updates ?? []) {
             if (mayHoldOnlyNonContent(update, this.loadedLib)) this.hold(update, false);
-            else now.push(update);
+            else now.push(this.withRevealedCount(update));
           }
           this.applyChatUpdates(now, update => withoutNonContentMessage(update, this.loadedLib));
         });
@@ -1185,6 +1188,17 @@ export class BaileysLifecycle {
         return noContent > 0 ? withoutNonContentOnlyFlush(update, lib, noContent) : update;
       },
     );
+  }
+
+  /**
+   * The update of a scheduled message whose content just came, counting it as the unread message it is. Baileys counted
+   * it when it came sealed, and that count was taken out with the placeholder. A count the update carries stands: it is
+   * the placeholder's own, or that of another message of the flush, and it is an increment, not a total.
+   */
+  private withRevealedCount(update: Partial<Chat>): Partial<Chat> {
+    const id = update.messages?.[0]?.message?.key?.id;
+    if (!id || Object.hasOwn(update, 'unreadCount') || !this.scheduledMessages.revealing(id)) return update;
+    return { ...update, unreadCount: 1 };
   }
 
   /** Hold a chat that may hold only messages of no content until the messages of its flush have been seen. */
@@ -2104,7 +2118,6 @@ export class BaileysLifecycle {
    * is incomplete), not be swallowed.
    */
   private async clearAuthState(): Promise<void> {
-    this.scheduledMessages.flushAll();
     await this.drainAuthStates();
     try {
       await fs.promises.rm(this.host.authPath, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });

@@ -5,7 +5,10 @@ jest.mock('@whiskeysockets/baileys', () => ({
   makeCacheableSignalKeyStore: jest.fn((keys: unknown) => keys),
   DisconnectReason: { loggedOut: 401, forbidden: 403, connectionReplaced: 440 },
 }));
-jest.mock('./baileys-auth-store', () => ({ useAtomicMultiFileAuthState: jest.fn() }));
+jest.mock('./baileys-auth-store', () => ({
+  ...jest.requireActual<typeof import('./baileys-auth-store')>('./baileys-auth-store'),
+  useAtomicMultiFileAuthState: jest.fn(),
+}));
 
 import * as BaileysLib from '@whiskeysockets/baileys';
 import { useAtomicMultiFileAuthState } from './baileys-auth-store';

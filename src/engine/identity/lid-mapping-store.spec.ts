@@ -894,6 +894,10 @@ describe('LidMappingStoreService — deterministic persisted lookups (authorizat
     expect(await store.phonesForLidsPersisted(['111'])).toEqual({ 111: '628999' });
     repo.find.mockRejectedValueOnce(new Error('no such table'));
     expect(await store.lidsForPhonesPersisted(['628999'])).toEqual({ 628999: ['111'] });
+    // The strict read says so instead: its caller deletes what the table does not hold.
+    repo.find.mockRejectedValueOnce(new Error('no such table'));
+    await expect(store.readPhonesForLids(['111'])).rejects.toThrow('no such table');
+    expect(await store.readPhonesForLids(['111', '444'])).toEqual({ 111: '628999', 444: null });
   });
 
   it('drops a cached lid that another node has re-mapped to a different phone', async () => {

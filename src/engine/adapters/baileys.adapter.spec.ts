@@ -142,6 +142,7 @@ jest.mock('qrcode', () => {
 // The auth store takes the loaded library as an argument; route it through the library mock's
 // useMultiFileAuthState so the tests below keep controlling the auth state in one place.
 jest.mock('./baileys-auth-store', () => ({
+  ...jest.requireActual<typeof import('./baileys-auth-store')>('./baileys-auth-store'),
   useAtomicMultiFileAuthState: jest.fn((folder: string): unknown =>
     jest
       .requireMock<{ useMultiFileAuthState: (f: string) => unknown }>('@whiskeysockets/baileys')
@@ -11873,26 +11874,37 @@ describe('BaileysAdapter catalog (#905)', () => {
     });
   });
 
-  // Baileys parses the <price> child with a unary +, so a catalog item without one arrives as NaN.
-  it('getProducts omits price and priceFormatted for a product without a price', async () => {
+  // Baileys reads a catalog item without a price as 0 with no currency, and one without an image as ''.
+  it('getProducts omits what the catalog does not carry for a product', async () => {
     const adapter = await ready();
-    fakeSock.getCatalog.mockResolvedValue({ products: [baileysProduct({ price: NaN })], nextPageCursor: undefined });
+    const bare = {
+      description: '',
+      price: 0,
+      currency: '',
+      imageUrls: { requested: '', original: '' },
+      retailerId: undefined,
+      url: undefined,
+    };
+    fakeSock.getCatalog.mockResolvedValue({ products: [baileysProduct(bare)], nextPageCursor: undefined });
 
     const { products } = await adapter.getProducts({ page: 1, limit: 10 });
 
-    expect(products[0]).not.toHaveProperty('price');
-    expect(products[0]).not.toHaveProperty('priceFormatted');
-    expect(JSON.parse(JSON.stringify(products[0]))).not.toHaveProperty('price');
+    expect(JSON.parse(JSON.stringify(products[0]))).toEqual({ id: 'p1', name: 'Coffee', url: '', isAvailable: true });
   });
 
-  // The <currency> child is read the same way, so an item without one arrives with currency undefined.
+  it('getProducts keeps a price of 0 that names its currency', async () => {
+    const adapter = await ready();
+    fakeSock.getCatalog.mockResolvedValue({ products: [baileysProduct({ price: 0 })], nextPageCursor: undefined });
+
+    const { products } = await adapter.getProducts({ page: 1, limit: 10 });
+
+    expect(products[0]).toMatchObject({ price: 0, currency: 'USD', priceFormatted: '$0.00' });
+  });
+
   it('getProducts omits currency and formats a bare price for a product without a currency', async () => {
     const adapter = await ready();
     fakeSock.getCatalog.mockResolvedValue({
-      products: [
-        baileysProduct({ price: 85000, currency: undefined }),
-        baileysProduct({ id: 'p2', price: NaN, currency: undefined }),
-      ],
+      products: [baileysProduct({ price: 85000, currency: '' })],
       nextPageCursor: undefined,
     });
 
@@ -11901,8 +11913,6 @@ describe('BaileysAdapter catalog (#905)', () => {
     expect(products[0]).not.toHaveProperty('currency');
     expect(products[0].price).toBe(85000);
     expect(products[0].priceFormatted).toBe('85,000');
-    expect(products[1]).not.toHaveProperty('currency');
-    expect(products[1]).not.toHaveProperty('priceFormatted');
   });
 
   it('getProduct returns the product with the matching id', async () => {
@@ -11956,9 +11966,12 @@ describe('BaileysAdapter catalog (#905)', () => {
     expect(res).toEqual({ id: 'M1', timestamp: 1700000005 });
   });
 
-  it('sendProduct sends a product without a price with no priceAmount1000, never NaN', async () => {
+  it('sendProduct sends a product without a price with no priceAmount1000', async () => {
     const adapter = await ready();
-    fakeSock.getCatalog.mockResolvedValue({ products: [baileysProduct({ price: NaN })], nextPageCursor: undefined });
+    fakeSock.getCatalog.mockResolvedValue({
+      products: [baileysProduct({ price: 0, currency: '' })],
+      nextPageCursor: undefined,
+    });
     fakeSock.sendMessage.mockResolvedValue({ key: { id: 'M1' }, messageTimestamp: 1700000005 });
     (loadRemoteMediaBuffer as jest.Mock).mockResolvedValueOnce({ data: PNG_BYTES, mimetype: 'image/png' });
 
