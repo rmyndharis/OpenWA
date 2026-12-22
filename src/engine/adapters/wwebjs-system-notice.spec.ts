@@ -249,6 +249,24 @@ describe('a whatsapp-web.js system notice', () => {
       );
     });
 
+    // WhatsApp Web types a message tied to another in a way it does not know `unknown`, and shows nothing for it.
+    it('drops an `unknown` entry WhatsApp Web hides, and keeps a deleted one', async () => {
+      const { client, logger, admitInbound, onMessage } = wired();
+
+      client.emit('message', model('unknown', { data: { viewMode: 'HIDDEN' } }));
+      await settle();
+      expect(onMessage).not.toHaveBeenCalled();
+      expect(admitInbound).not.toHaveBeenCalled();
+      expect(logger.debug).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ action: 'wwebjs_drop_contentless', type: 'unknown' }),
+      );
+
+      client.emit('message', model('revoked', { data: { viewMode: 'HIDDEN' } }));
+      await settle();
+      expect(onMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'revoked' }), expect.anything());
+    });
+
     it('delivers a contentless entry of a listed kind the gateway does not map, and logs its raw type', async () => {
       const { client, logger, onMessage, onMessageCreate } = wired();
 

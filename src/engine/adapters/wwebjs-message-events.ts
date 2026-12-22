@@ -94,6 +94,8 @@ export interface WwebjsEntryProbe {
   type: string;
   body?: string;
   hasMedia?: boolean;
+  /** WhatsApp Web's own model of a Message; `viewMode` is `HIDDEN` for one it shows nowhere. */
+  _data?: { viewMode?: string };
 }
 
 /**
@@ -115,13 +117,15 @@ export function isNotice(msg: WwebjsEntryProbe, logger?: WwebjsDropLogger): bool
  * something WhatsApp Web added to the chat that is not a message anyone can read, which mapped would be an `unknown`
  * message with an empty body. The raw type is logged so the kind can be named later. A listed type (`interactive`,
  * `hsm`, `unknown`, `revoked`, ...) stays whatever it carries, and so does an unlisted one with a body or media; the
- * raw type of a listed one that stays with nothing in it and maps to `unknown` is logged as well.
+ * raw type of a listed one that stays with nothing in it and maps to `unknown` is logged as well. An `unknown` one
+ * that WhatsApp Web hides goes too: a message tied to another in a way it does not know, for which it shows nothing.
  */
 export function isUnlistedContentless(msg: WwebjsEntryProbe, logger?: WwebjsDropLogger): boolean {
   if (Boolean(msg.body) || Boolean(msg.hasMedia)) {
     return false;
   }
-  if (LISTED_MESSAGE_TYPES.has(msg.type)) {
+  const hiddenUnknown = msg.type === (MessageTypes.UNKNOWN as string) && msg._data?.viewMode === 'HIDDEN';
+  if (LISTED_MESSAGE_TYPES.has(msg.type) && !hiddenUnknown) {
     // Kept: the library lists the kind, so a participant sent it. One the gateway maps to nothing reaches
     // the session as an empty `unknown` message, and the raw type is the only way to tell which kind it was.
     if (mapWwebjsMessageType(msg.type) === 'unknown') {
