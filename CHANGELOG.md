@@ -45,8 +45,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   waits up to 3 seconds for it to be stored, and a start that follows an engine failure waits with it.
 - A restore no longer leaves messages, queued webhook deliveries, batches or statuses of a session created while it
   ran and removed by it, nor a chat state a removed session was still writing.
-- PostgreSQL: deleting a session and a plugin instance that serves it at the same time no longer fails either with a
-  deadlock.
+- PostgreSQL: a restore, a handover, the daily prune and the deletion of a session, plugin instance or plugin no
+  longer fail each other with a deadlock when they write the same conversation mappings.
 - An automation reply that send pacing refuses no longer starts the rule's cooldown.
 - `migrate:main-to-postgres` no longer reports a revoked or expired key that only the target holds as drift.
 - The container instructions run `migrate-main-sqlite-to-postgres.js` directly, because `node --run` turned its exit
