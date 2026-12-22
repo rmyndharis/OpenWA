@@ -152,14 +152,18 @@ describePostgres('InfraDataController.importData (postgres)', () => {
 
   it('preserves reported mapping origin and restores legacy mappings as display data', async () => {
     const mappings = ds.getRepository(LidMapping);
+    const updatedAt = new Date('2026-10-01T00:00:00Z');
     await mappings.insert([
-      { lid: '111', phone: '628111', sessionId: null, isReported: true },
-      { lid: '222', phone: '628222', sessionId: null, isReported: false },
+      { lid: '111', phone: '628111', sessionId: null, isReported: true, updatedAt },
+      { lid: '222', phone: '628222', sessionId: null, isReported: false, updatedAt },
+      // Looked up while Baileys could answer with an unchecked pair: a restore does not bring it back.
+      { lid: '333', phone: '628333', sessionId: null, isReported: false, updatedAt: new Date('2026-12-20T00:00:00Z') },
     ]);
     const dump = await controller.exportData().then(readExport);
     await expect(controller.importData(dump)).resolves.toMatchObject({ imported: true, warnings: [] });
     expect(await mappings.findOneBy({ lid: '111' })).toMatchObject({ isReported: true });
     expect(await mappings.findOneBy({ lid: '222' })).toMatchObject({ isReported: false });
+    expect(await mappings.findOneBy({ lid: '333' })).toBeNull();
     const rows = (dump.tables as unknown as { lidMappings: { isReported?: boolean | number }[] }).lidMappings;
     for (const row of rows) delete row.isReported;
     await expect(controller.importData(dump)).resolves.toMatchObject({ imported: true, warnings: [] });
