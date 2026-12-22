@@ -12,7 +12,8 @@ import java.util.Map;
  * usually not transient: do not retry it before {@link #retryAfterSeconds()}, which then comes from
  * the body: a few seconds when only sends still in flight caused it, the rest of the failure
  * breaker's cooldown ({@code SEND_PACING_BREAKER_COOLDOWN_MS}, 15 minutes by default) after a run of
- * send failures, otherwise up to the next UTC day.
+ * send failures, the end of the window during quiet hours, otherwise up to the next UTC day.
+ * {@link #reason()} names the rule that refused.
  */
 public class OpenWARateLimitError extends OpenWAApiError {
     public OpenWARateLimitError(String message, int status, Object body, String errorKind) {

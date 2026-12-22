@@ -22,8 +22,8 @@ namespace OpenWA\Generated;
  * @psalm-type ArchiveChatDto = array{chatId: string, archive: bool}
  * @phpstan-type BatchCancelResponseDto array{batchId: string, status: 'pending'|'processing'|'completed'|'cancelled'|'failed', progress: BatchProgressDto}
  * @psalm-type BatchCancelResponseDto = array{batchId: string, status: 'pending'|'processing'|'completed'|'cancelled'|'failed', progress: BatchProgressDto}
- * @phpstan-type BatchMessageErrorDto array{code: string, message: string}
- * @psalm-type BatchMessageErrorDto = array{code: string, message: string}
+ * @phpstan-type BatchMessageErrorDto array{code: string, message: string, reason?: string, retryAfterSeconds?: int}
+ * @psalm-type BatchMessageErrorDto = array{code: string, message: string, reason?: string, retryAfterSeconds?: int}
  * @phpstan-type BatchMessageResultDto array{chatId: string, status: 'pending'|'sent'|'failed'|'cancelled', messageId?: string, error?: BatchMessageErrorDto, sentAt?: string}
  * @psalm-type BatchMessageResultDto = array{chatId: string, status: 'pending'|'sent'|'failed'|'cancelled', messageId?: string, error?: BatchMessageErrorDto, sentAt?: string}
  * @phpstan-type BatchProgressDto array{total: int|float, sent: int|float, failed: int|float, pending: int|float, cancelled: int|float}

@@ -8,5 +8,13 @@ public record BatchMessageResult(
     String sentAt,
     BatchError error) {
 
-    public record BatchError(String code, String message) {}
+    /**
+     * Why a message failed. With code {@code SEND_PACING_LIMITED}, {@code reason} is the rule that refused
+     * the send and {@code retryAfterSeconds} how long to wait, counted from when this message was refused.
+     */
+    public record BatchError(String code, String message, String reason, Integer retryAfterSeconds) {
+        public BatchError(String code, String message) {
+            this(code, message, null, null);
+        }
+    }
 }

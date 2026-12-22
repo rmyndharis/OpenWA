@@ -5537,6 +5537,32 @@ describe('BaileysAdapter inbound fan-out', () => {
         expect.objectContaining({ action: 'baileys_drop_non_content', contentType: 'pinInChatMessage' }),
       );
     });
+
+    // Baileys hands a scheduled message over sealed when it arrives, and again under the same id with its text once
+    // WhatsApp releases the key. A stored placeholder would make the second one a repeat delivery.
+    it('waits for the text of a scheduled message instead of storing it sealed', async () => {
+      const { onMessage } = await fireLive('SCHED1', {
+        conditionalRevealMessage: { revealKeyId: 'rk1', encIv: 'aXY=', encPayload: 'cGF5bG9hZA==' },
+      });
+      expect(onMessage).not.toHaveBeenCalled();
+      expect(fakeStore.put).not.toHaveBeenCalled();
+
+      fakeSock.fire('messages.upsert', {
+        type: 'notify',
+        messages: [
+          {
+            key: { remoteJid: '120363@g.us', fromMe: false, id: 'SCHED1', participant: '628222@s.whatsapp.net' },
+            message: { conversation: 'happy new year' },
+            messageTimestamp: 1700003600,
+          },
+        ],
+      });
+      await new Promise(r => setImmediate(r));
+      expect(onMessage).toHaveBeenCalledTimes(1);
+      // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
+      expect(onMessage.mock.calls[0][0]).toMatchObject({ id: 'SCHED1', type: 'text', body: 'happy new year' });
+      expect(fakeStore.put).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('learns the lid pair carried on a dropped sender-key distribution before dropping it (#1568)', async () => {
@@ -6766,8 +6792,7 @@ describe('BaileysAdapter store-backed ops', () => {
   });
 
   // newsletterMetadata hands back the raw GraphQL node (parseNewsletterMetadata returns it as-is), nested
-  // under thread_metadata with string counts; only newsletterCreate flattens. Recorded live in
-  // scripts/patch-baileys-newsletter-create.spec.js.
+  // under thread_metadata with string counts; only newsletterCreate flattens. Recorded live.
   it('getChannelById maps the raw newsletterMetadata(jid) node → Channel (optionals only when present)', async () => {
     fakeSock.newsletterMetadata.mockResolvedValue({
       id: '120363N@newsletter',
@@ -11273,7 +11298,7 @@ describe('BaileysAdapter chat writes keyed to a message (#1891)', () => {
       });
 
       // While the event buffer holds a history chunk or an upsert of the chat, the library merges the update into it: the
-      // chat then arrives with the message as its last, and with its time unless the chunk has a time of its own.
+      // chat then arrives with the message as its last, and with its time unless the chunk names a newer one.
       describe('when the library merged it into a history chunk or an upsert of the chat', () => {
         const merged = (content: Record<string, unknown>, over: Record<string, unknown> = {}) => ({
           id: PHONE,

@@ -1,4 +1,10 @@
-import { BadRequestException, ConflictException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  HttpException,
+  NotFoundException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { LoggerService } from '../../common/services/logger.service';
 import {
   capToolError,
@@ -274,6 +280,16 @@ describe('handleToolError code', () => {
       code: 'ENGINE_PAGE_RELOADING',
       retryAfterSeconds: 5,
     });
+  });
+
+  it('carries the rule of a send pacing refusal', () => {
+    const refusal = new HttpException(
+      { message: 'paused', code: 'SEND_PACING_LIMITED', reason: 'quiet_hours', retryAfterSeconds: 3600 },
+      429,
+    );
+
+    expect(answer(refusal)).toMatchObject({ code: 'SEND_PACING_LIMITED', reason: 'quiet_hours' });
+    expect(answer(new ConflictException({ message: 'x', reason: 7 }))).not.toHaveProperty('reason');
   });
 
   it('carries a retryAfterSeconds of zero', () => {

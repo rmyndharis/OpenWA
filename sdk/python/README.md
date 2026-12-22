@@ -95,7 +95,9 @@ expires (seconds for the per-second tier, up to an hour for the hourly tier by d
 `"SEND_PACING_LIMITED"` is usually not transient: do not retry it before `.retry_after_seconds`,
 which then comes from the body: a few seconds when only sends still in flight caused it, the rest of
 the failure breaker's cooldown (`SEND_PACING_BREAKER_COOLDOWN_MS`, 15 minutes by default) after a
-run of send failures, otherwise up to the next UTC day. Every API error also exposes the response
+run of send failures, the end of the window during quiet hours, otherwise up to the next UTC day.
+`.reason` names the rule that refused (`daily_cap`, `cold_daily_cap`, `breaker_open` or
+`quiet_hours`). Every API error also exposes the response
 `.headers`. A 503 does not always prove a write was never carried out: when WhatsApp timed out, the
 change may still have been applied, so re-read the state before repeating it. A throttle on a send
 or a single write was turned away before it ran, so nothing was sent or applied; a send also sent

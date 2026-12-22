@@ -32,6 +32,9 @@ class OpenWAApiError(OpenWAError):
         body: Parsed JSON body if available, otherwise the raw text.
         error_kind: Value of the ``error`` field in the NestJS envelope.
         code: The body's machine-readable ``code`` (e.g. ``SEND_PACING_LIMITED``), if any.
+        reason: The body's ``reason``: with ``SEND_PACING_LIMITED``, the rule that refused the send
+            (``daily_cap``, ``cold_daily_cap``, ``breaker_open`` or ``quiet_hours``; later gateways can
+            add rules). None on every other error and from a gateway that does not send it.
         retry_after_seconds: Seconds to wait before retrying: the body's ``retryAfterSeconds``
             when present, else the ``Retry-After`` header (seconds or an HTTP date), else None.
         headers: The response headers, when the error came from a response.
@@ -54,6 +57,8 @@ class OpenWAApiError(OpenWAError):
         fields = body if isinstance(body, dict) else {}
         code = fields.get("code")
         self.code: str | None = code if isinstance(code, str) else None
+        reason = fields.get("reason")
+        self.reason: str | None = reason if isinstance(reason, str) else None
         header = next((v for k, v in (headers or {}).items() if k.lower() == "retry-after"), None)
         self.retry_after_seconds = _retry_after_seconds(fields.get("retryAfterSeconds"), header)
 
@@ -133,7 +138,8 @@ class OpenWARateLimitError(OpenWAApiError):
     ``retry_after_seconds``, which then comes from the body: a few seconds
     when only sends still in flight caused it, the rest of the failure
     breaker's cooldown (SEND_PACING_BREAKER_COOLDOWN_MS, 15 minutes by
-    default) after a run of send failures, otherwise up to the next UTC day.
+    default) after a run of send failures, the end of the window during quiet
+    hours, otherwise up to the next UTC day. ``reason`` names the rule that refused.
     """
 
 

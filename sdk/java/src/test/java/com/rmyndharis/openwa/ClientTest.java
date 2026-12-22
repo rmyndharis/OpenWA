@@ -101,12 +101,13 @@ class ClientTest {
 
         // Send pacing puts its wait in the body; a header must not shorten it.
         byte[] pacing = ("{\"statusCode\":429,\"error\":\"Too Many Requests\",\"message\":\"Daily send cap reached\","
-            + "\"code\":\"SEND_PACING_LIMITED\",\"retryAfterSeconds\":34521}").getBytes(StandardCharsets.UTF_8);
+            + "\"code\":\"SEND_PACING_LIMITED\",\"reason\":\"daily_cap\",\"retryAfterSeconds\":34521}").getBytes(StandardCharsets.UTF_8);
         for (Map<String, List<String>> headers : List.of(Map.<String, List<String>>of(), Map.of("Retry-After", List.of("1")))) {
             tx.respondRaw(429, pacing, headers);
             OpenWAApiError e = assertThrows(OpenWAApiError.class,
                 () -> client.requestVoid(HttpMethod.GET, "/api/sessions", null, null));
             assertEquals("SEND_PACING_LIMITED", e.code());
+            assertEquals("daily_cap", e.reason());
             assertEquals(34521L, e.retryAfterSeconds());
         }
 
@@ -129,6 +130,7 @@ class ClientTest {
         OpenWAApiError plain = assertThrows(OpenWAApiError.class,
             () -> client.requestVoid(HttpMethod.GET, "/api/sessions", null, null));
         assertNull(plain.code());
+        assertNull(plain.reason());
         assertNull(plain.retryAfterSeconds());
 
         // The four-argument constructor still works and has no headers.

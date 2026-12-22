@@ -20,14 +20,20 @@ export enum BatchMessageStatus {
   CANCELLED = 'cancelled',
 }
 
+export interface BatchMessageError {
+  code: string;
+  message: string;
+  /** With `SEND_PACING_LIMITED`: the rule that refused the send. */
+  reason?: string;
+  /** With `SEND_PACING_LIMITED`: seconds until the session accepts sends again, from the refusal on. */
+  retryAfterSeconds?: number;
+}
+
 export interface BatchMessageResult {
   chatId: string;
   status: BatchMessageStatus;
   messageId?: string;
-  error?: {
-    code: string;
-    message: string;
-  };
+  error?: BatchMessageError;
   sentAt?: Date;
 }
 

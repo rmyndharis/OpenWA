@@ -51,6 +51,7 @@ export class ProfileController {
   @ApiBody({ type: SetProfileStatusDto })
   @ApiResponse({ status: 200, description: 'Profile status updated', type: ProfileAckResponseDto })
   @ApiResponse({ status: 400, description: 'Session is not started' })
+  @ApiResponse({ status: 403, description: 'On Baileys, WhatsApp refused the new text.' })
   @ApiResponse({
     status: 501,
     description:

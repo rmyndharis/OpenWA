@@ -233,6 +233,9 @@ export function handleToolError(error: unknown): CallToolResult {
     // The machine-readable code a REST answer carries (IDEMPOTENCY_KEY_IN_PROGRESS), which an agent branches on.
     // Bounded like the message: it is a short token in every exception that sets one.
     const code = typeof body?.['code'] === 'string' ? body['code'].slice(0, 64) : undefined;
+    // The send pacing rule that refused: an agent waits out quiet hours but may still answer a known contact
+    // under a spent cold cap. Bounded like the code.
+    const reason = typeof body?.['reason'] === 'string' ? body['reason'].slice(0, 64) : undefined;
     // The interval a REST answer names for a retry (the page reload 409, the send pacing 429): how long to wait.
     const wait = body?.['retryAfterSeconds'];
     const retryAfterSeconds = typeof wait === 'number' && Number.isFinite(wait) && wait >= 0 ? wait : undefined;
@@ -242,6 +245,7 @@ export function handleToolError(error: unknown): CallToolResult {
         name: error.name,
         message,
         ...(code ? { code } : {}),
+        ...(reason ? { reason } : {}),
         ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
       },
       true,

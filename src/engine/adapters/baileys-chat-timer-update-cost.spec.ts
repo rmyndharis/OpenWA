@@ -26,6 +26,10 @@ describe('Baileys chat timer update cost', () => {
     ephemeralSettingTimestamp: setAt,
   });
 
+  // The records are dated around this moment: a setting time later than now is taken as now.
+  beforeEach(() => void jest.spyOn(Date, 'now').mockReturnValue(1_800_000_001_000));
+  afterEach(() => jest.restoreAllMocks());
+
   it('walks the lid mappings once to apply the timer of a phone-keyed chat update', () => {
     const { store, walks } = storeWithMappings(20);
     store.upsertChats([timed(phone(3))]);

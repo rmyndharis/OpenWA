@@ -256,7 +256,7 @@ caller made it. That text is not logged.
 
 A tool error carries the `code` its REST answer has, and its `retryAfterSeconds` when the answer has one: the
 `409` `ENGINE_PAGE_RELOADING` of a whatsapp-web.js session whose page is reloading, and the `429`
-`SEND_PACING_LIMITED`.
+`SEND_PACING_LIMITED`, which also carries the `reason` naming the rule that refused.
 
 ### Retrying a send
 

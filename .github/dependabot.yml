@@ -60,12 +60,10 @@ updates:
       # engine smoke tests before adopting the next major.
       - dependency-name: "puppeteer"
         versions: [">=26.0.0"]
-      # audio-decode v3 collides with Baileys: every release so far (through 7.2.0) declares
-      # `peerOptional audio-decode@"^2.1.3"`, so the bump fails `npm ci` with ERESOLVE before any
-      # CI job runs. The pairing is load-bearing, not incidental — Baileys uses audio-decode to
-      # draw voice-note amplitude bars, and src/engine/adapters/baileys-voice-waveform.spec.ts
-      # fails CI when the installed version drifts outside the peer range. v3 is additionally
-      # ESM-only. Lift when Baileys widens its peer range past v2.
+      # audio-decode v3 and v4 are ESM-only majors, which Baileys accepts since 7.2.4 (its peer range
+      # was `^2.1.3` before that). Baileys uses audio-decode to draw voice-note amplitude bars, and
+      # src/engine/adapters/baileys-voice-waveform.spec.ts pins the major to the first of that range.
+      # Move both together.
       - dependency-name: "audio-decode"
         versions: [">=3.0.0"]
       # @types/node stays on the Node the production image actually runs. The `^22` pin was set

@@ -156,6 +156,7 @@ describe('SendPacingService', () => {
 
       const body = await expectPacingRefusal(service.assertSendAllowed('s1'));
 
+      expect(body.reason).toBe('daily_cap');
       expect(body.code).toBe(SEND_PACING_LIMITED);
       expect(body.message).toContain('10');
     });
@@ -250,6 +251,7 @@ describe('SendPacingService', () => {
 
       const body = await expectPacingRefusal(service.assertSendAllowed('s1', 'a@c.us'));
 
+      expect(body.reason).toBe('quiet_hours');
       expect(body.code).toBe(SEND_PACING_LIMITED);
       expect(body.retryAfterSeconds).toBe(8 * 3600);
       expect(body.message).toContain('quiet hours');
@@ -378,6 +380,7 @@ describe('SendPacingService', () => {
       service.recordSendFailure('s1');
 
       const body = await expectPacingRefusal(service.assertSendAllowed('s1'));
+      expect(body.reason).toBe('breaker_open');
       expect(body.code).toBe(SEND_PACING_LIMITED);
     });
 
@@ -768,6 +771,7 @@ describe('SendPacingService cold-reachout cap', () => {
 
     const body = await expectPacingRefusal(service.assertSendAllowed('s1', 'stranger@c.us'));
 
+    expect(body.reason).toBe('cold_daily_cap');
     expect(body.code).toBe(SEND_PACING_LIMITED);
     expect(body.message).toContain('new conversation');
   });
@@ -809,6 +813,7 @@ describe('SendPacingService cold-reachout cap', () => {
 
     const body = await expectPacingRefusal(service.assertSendAllowed('s1', 'stranger@c.us'));
 
+    expect(body.reason).toBe('daily_cap');
     expect(body.message).toContain('Daily send allowance');
     expect(exists).not.toHaveBeenCalled();
   });

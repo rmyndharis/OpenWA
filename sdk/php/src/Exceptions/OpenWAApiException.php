@@ -20,6 +20,7 @@ class OpenWAApiException extends OpenWAException
     /** @var array<string, string[]> */
     private array $headers;
     private ?string $errorCode;
+    private ?string $reason;
     private ?int $retryAfterSeconds;
 
     /**
@@ -40,6 +41,7 @@ class OpenWAApiException extends OpenWAException
         $this->headers = array_map(fn ($v) => (array) $v, $headers);
         $fields = is_array($body) ? $body : [];
         $this->errorCode = is_string($fields['code'] ?? null) ? $fields['code'] : null;
+        $this->reason = is_string($fields['reason'] ?? null) ? $fields['reason'] : null;
         $retryHeader = array_change_key_case($this->headers)['retry-after'][0] ?? null;
         $this->retryAfterSeconds = self::retryAfter($fields['retryAfterSeconds'] ?? null, $retryHeader);
     }
@@ -67,6 +69,17 @@ class OpenWAApiException extends OpenWAException
     public function getErrorCode(): ?string
     {
         return $this->errorCode;
+    }
+
+    /**
+     * The body's `reason`: with SEND_PACING_LIMITED, the rule that refused the
+     * send (daily_cap, cold_daily_cap, breaker_open or quiet_hours; later
+     * gateways can add rules). Null on every other error and from a gateway
+     * that does not send it.
+     */
+    public function getReason(): ?string
+    {
+        return $this->reason;
     }
 
     /**

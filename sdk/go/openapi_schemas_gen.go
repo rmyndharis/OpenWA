@@ -101,8 +101,10 @@ type OpenAPIBatchCancelResponseDto struct {
 }
 
 type OpenAPIBatchMessageErrorDto struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
+	Code              string  `json:"code"`
+	Message           string  `json:"message"`
+	Reason            *string `json:"reason,omitempty"`
+	RetryAfterSeconds *int64  `json:"retryAfterSeconds,omitempty"`
 }
 
 type OpenAPIBatchMessageResultDto struct {

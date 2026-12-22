@@ -132,7 +132,7 @@ describe('Baileys sendMessage writes the message stanza last', () => {
     expect(trackedWrites.length).toBeGreaterThanOrEqual(2);
     for (const write of directWrites) {
       expect((write.expression as ts.CallExpression).arguments.map(arg => arg.getText(source))).toEqual(['stanza']);
-      // Baileys 7.2.0 persists sender-key-memory locally after sendNode(stanza), wrapped in a try/catch
+      // Baileys 7.2.4 persists sender-key-memory locally after sendNode(stanza), wrapped in a try/catch
       // that logs and swallows any error, so it can never reject a send after the stanza went out.
       const unguarded = awaitedNodesAfter(write, relayInternal).filter(
         awaited =>
@@ -177,7 +177,7 @@ describe('Baileys sendMessage writes the message stanza last', () => {
     const sendMessage = named('sendMessage');
     const relays = collect(sendMessage, (node): node is ts.AwaitExpression => awaitsCall('relayMessageInternal')(node));
 
-    // Baileys 7.2.0 follows relayMessageInternal with `if (statusMentions.length) await sendStatusMentionNotices(...)`.
+    // Baileys 7.2.4 follows relayMessageInternal with `if (statusMentions.length) await sendStatusMentionNotices(...)`.
     // Verify sendStatusMentionNotices uses Promise.allSettled and never throws, and that nothing else is awaited after.
     const sendStatusMentionNotices = named('sendStatusMentionNotices');
     const mentionAwaits = ownAwaits(sendStatusMentionNotices).map(a => a.getText(source));
