@@ -594,11 +594,13 @@ class ClientTest extends TestCase
             'error' => 'Too Many Requests',
             'message' => 'Daily send cap reached',
             'code' => 'SEND_PACING_LIMITED',
+            'reason' => 'daily_cap',
             'retryAfterSeconds' => 34521,
         ];
         foreach ([[], ['Retry-After' => '1']] as $headers) {
             $e = $fail(429, $pacing, $headers);
             $this->assertSame('SEND_PACING_LIMITED', $e->getErrorCode());
+            $this->assertSame('daily_cap', $e->getReason());
             $this->assertSame(34521, $e->getRetryAfterSeconds());
         }
 
@@ -611,6 +613,7 @@ class ClientTest extends TestCase
         $this->assertSame('SESSION_LOGOUT_INCOMPLETE', $logout->getErrorCode());
         $plain = $fail(500, null, ['Content-Type' => 'text/plain'], 'oops');
         $this->assertNull($plain->getErrorCode());
+        $this->assertNull($plain->getReason());
         $this->assertNull($plain->getRetryAfterSeconds());
 
         // The four-argument constructor still works and has no headers.

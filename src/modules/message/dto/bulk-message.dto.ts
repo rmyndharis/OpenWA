@@ -282,6 +282,22 @@ export class BatchMessageErrorDto {
 
   @ApiProperty({ example: 'The number is not registered on WhatsApp' })
   message!: string;
+
+  @ApiPropertyOptional({
+    description:
+      'With `SEND_PACING_LIMITED`: the rule that refused the send, `daily_cap`, `cold_daily_cap`, `breaker_open` or ' +
+      '`quiet_hours`. Later releases can add rules.',
+    example: 'daily_cap',
+  })
+  reason?: string;
+
+  @ApiPropertyOptional({
+    type: 'integer',
+    description:
+      'With `SEND_PACING_LIMITED`: seconds until the session accepts sends again, counted from when this message was refused.',
+    example: 34521,
+  })
+  retryAfterSeconds?: number;
 }
 
 /** Per-recipient outcome of a batch send. */

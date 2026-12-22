@@ -41,6 +41,12 @@ export class OpenWAApiError extends OpenWAError {
   /** The body's machine-readable `code` (e.g. `SEND_PACING_LIMITED`), if the body carries one. */
   readonly code?: string;
   /**
+   * The body's `reason`: with `SEND_PACING_LIMITED`, the rule that refused the send (`daily_cap`,
+   * `cold_daily_cap`, `breaker_open` or `quiet_hours`; later gateways can add rules). Undefined on every
+   * other error, the global rate limiter's 429 included, and from a gateway that does not send it.
+   */
+  readonly reason?: string;
+  /**
    * Seconds to wait before retrying: the body's `retryAfterSeconds` when present, else the
    * `Retry-After` response header (seconds or an HTTP date). Undefined when neither is sent. A longer
    * wait is reported as 2147483 (about 24.8 days), the most `setTimeout` accepts once multiplied by 1000.
@@ -58,6 +64,7 @@ export class OpenWAApiError extends OpenWAError {
     this.headers = headers;
     const fields = typeof body === 'object' && body !== null ? (body as Record<string, unknown>) : {};
     if (typeof fields.code === 'string') this.code = fields.code;
+    if (typeof fields.reason === 'string') this.reason = fields.reason;
     this.retryAfterSeconds = retryAfterSeconds(fields.retryAfterSeconds, headers?.get('retry-after'));
   }
 
@@ -119,8 +126,8 @@ export class OpenWAConflictError extends OpenWAApiError {
  * `retryAfterSeconds` carries its `Retry-After` header. A 429 with `code: 'SEND_PACING_LIMITED'` is
  * usually not transient: do not retry it before `retryAfterSeconds`, which then comes from the body:
  * a few seconds when only sends still in flight caused it, the rest of the failure breaker's cooldown
- * (`SEND_PACING_BREAKER_COOLDOWN_MS`, 15 minutes by default) after a run of send failures, otherwise
- * up to the next UTC day.
+ * (`SEND_PACING_BREAKER_COOLDOWN_MS`, 15 minutes by default) after a run of send failures, the end of
+ * the window during quiet hours, otherwise up to the next UTC day. `reason` names the rule that refused.
  */
 export class OpenWARateLimitError extends OpenWAApiError {
   override name = 'OpenWARateLimitError';

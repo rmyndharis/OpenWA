@@ -1529,6 +1529,9 @@ export class SendPacingService implements OnApplicationBootstrap, OnModuleDestro
         error: 'Too Many Requests',
         message: detail.reason,
         code: SEND_PACING_LIMITED,
+        // Which rule refused, under the same name as the metric's label: a closed quiet-hours window and a
+        // spent daily cap ask different things of a caller, and `message` is prose that may change.
+        reason,
         retryAfterSeconds,
       },
       HttpStatus.TOO_MANY_REQUESTS,

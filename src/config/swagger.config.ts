@@ -145,6 +145,12 @@ const ERROR_RESPONSE: SchemaObject = {
         'ALBUM_PARTIALLY_SENT (409, send-album: the album failed after its header went out; do not resend it whole), ' +
         'POLL_OPTION_NOT_FOUND (400, whatsapp-web.js vote-poll).',
     },
+    reason: {
+      type: 'string',
+      description:
+        'With SEND_PACING_LIMITED: the send pacing rule that refused the send, daily_cap, cold_daily_cap, ' +
+        'breaker_open or quiet_hours. Later releases can add rules.',
+    },
     retryAfterSeconds: {
       type: 'integer',
       description:
@@ -259,7 +265,7 @@ export function createSwaggerConfig(): Omit<OpenAPIObject, 'paths'> {
           '`/api/health/*` then answers it with `Connection: close`.\n\n' +
           'Every operation that takes an API key can also answer `429 Too Many Requests` (the per-IP ' +
           'rate-limit windows; with send pacing on, a send can also be refused with `code: ' +
-          'SEND_PACING_LIMITED` and `retryAfterSeconds`) and `500 Internal Server Error` (an ' +
+          'SEND_PACING_LIMITED`, the refusing rule in `reason`, and `retryAfterSeconds`) and `500 Internal Server Error` (an ' +
           'unexpected failure, or `code: ENGINE_PAGE_ERROR` when WhatsApp Web threw inside the page ' +
           'during a whatsapp-web.js send or status post). Error bodies follow the `ErrorResponse` schema.',
       )

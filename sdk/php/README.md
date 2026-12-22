@@ -81,8 +81,11 @@ tier, up to an hour for the hourly tier by default), and `getRetryAfterSeconds()
 `Retry-After` header. A 429 whose `getErrorCode()` is `"SEND_PACING_LIMITED"` is usually not
 transient: do not retry it before `getRetryAfterSeconds()`, which then comes from the body: a few
 seconds when only sends still in flight caused it, the rest of the failure breaker's cooldown
-(`SEND_PACING_BREAKER_COOLDOWN_MS`, 15 minutes by default) after a run of send failures, otherwise
-up to the next UTC day. `getHeaders()` returns the response headers. A 503 does not always prove a
+(`SEND_PACING_BREAKER_COOLDOWN_MS`, 15 minutes by default) after a run of send failures, the end of
+the window during quiet hours, otherwise
+up to the next UTC day. `getReason()` names the rule that refused (`daily_cap`, `cold_daily_cap`,
+`breaker_open` or `quiet_hours`). `getHeaders()` returns the response headers. A 503 does not always
+prove a
 write was never carried out: when WhatsApp timed out, the change may still have been applied, so
 re-read the state before repeating it. A throttle on a send or a single write was turned away before
 it ran, so nothing was sent or applied; a send also sent nothing when its recipient lookup failed,

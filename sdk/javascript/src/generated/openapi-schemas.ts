@@ -180,6 +180,8 @@ export interface BatchCancelResponseDto {
 export interface BatchMessageErrorDto {
   code: string;
   message: string;
+  reason?: string;
+  retryAfterSeconds?: number;
 }
 
 export interface BatchMessageResultDto {

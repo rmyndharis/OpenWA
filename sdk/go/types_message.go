@@ -499,6 +499,11 @@ type BulkMessageResponse struct {
 type BatchError struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	// Reason is, with Code "SEND_PACING_LIMITED", the rule that refused the send.
+	Reason string `json:"reason,omitempty"`
+	// RetryAfterSeconds is, with Code "SEND_PACING_LIMITED", how long to wait,
+	// counted from when this message was refused.
+	RetryAfterSeconds *int `json:"retryAfterSeconds,omitempty"`
 }
 
 // BatchMessageStatus is one recipient's send outcome inside a batch.

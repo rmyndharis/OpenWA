@@ -254,7 +254,7 @@ class TestClientCore:
 
         err = OpenWAApiError.from_response(
             429,
-            '{"statusCode": 429, "message": "slow", "error": "Too Many Requests", "code": "SEND_PACING_LIMITED"}',
+            '{"statusCode": 429, "message": "slow", "error": "Too Many Requests", "code": "SEND_PACING_LIMITED", "reason": "daily_cap"}',
             "POST /x",
             headers={"Retry-After": "7"},
         )
@@ -262,6 +262,7 @@ class TestClientCore:
             assert type(clone) is OpenWARateLimitError
             assert str(clone) == str(err)
             assert (clone.status, clone.body, clone.error_kind, clone.code) == (429, err.body, "Too Many Requests", err.code)
+            assert clone.reason == "daily_cap"
             assert clone.retry_after_seconds == 7
             assert clone.headers == {"Retry-After": "7"}
         timeout = pickle.loads(pickle.dumps(OpenWATimeoutError(30.0)))
@@ -414,6 +415,7 @@ class TestClientCore:
         throttled = fail(429, {"statusCode": 429, "message": "ThrottlerException: Too Many Requests"}, {"Retry-After": "7"})
         assert isinstance(throttled, OpenWARateLimitError)
         assert throttled.retry_after_seconds == 7
+        assert throttled.reason is None
         assert throttled.code is None
         assert throttled.headers is not None and throttled.headers["retry-after"] == "7"
 
@@ -423,11 +425,13 @@ class TestClientCore:
             "error": "Too Many Requests",
             "message": "Daily send cap reached",
             "code": "SEND_PACING_LIMITED",
+            "reason": "daily_cap",
             "retryAfterSeconds": 34521,
         }
         for headers in (None, {"Retry-After": "1"}):
             err = fail(429, pacing, headers)
             assert err.code == "SEND_PACING_LIMITED"
+            assert err.reason == "daily_cap"
             assert err.retry_after_seconds == 34521
 
         dated = fail(503, headers={"Retry-After": formatdate(time.time() + 2, usegmt=True)})
