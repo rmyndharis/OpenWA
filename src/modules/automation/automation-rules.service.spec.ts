@@ -4,13 +4,14 @@
 // cooldown window, and no failure may escape into the receive path. These run against a real
 // in-memory DB so scoping and ordering are exercised end-to-end, not asserted on a mock's WHERE.
 import { DataSource } from 'typeorm';
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, HttpException, NotFoundException } from '@nestjs/common';
 import { AutomationRulesService } from './automation-rules.service';
 import { AutomationRule } from './entities/automation-rule.entity';
 import { EngineRegistry } from '../../engine/engine-registry.service';
 import type { IWhatsAppEngine } from '../../engine/interfaces/whatsapp-engine.interface';
 import { Session, SessionStatus } from '../session/entities/session.entity';
 import type { MessageService } from '../message/message.service';
+import { SEND_PACING_LIMITED } from '../../common/errors/send-pacing-limited';
 import type { WebhookFilters } from '../webhook/filters/filter-types';
 import type { ModuleRef } from '@nestjs/core';
 import type { ConfigService } from '@nestjs/config';
@@ -501,6 +502,19 @@ describe('AutomationRulesService', () => {
       await service.evaluateInbound('sessA', inbound({ id: 'wamid.2' }));
 
       expect(sends).toHaveLength(0);
+    });
+
+    it('a reply send pacing refused starts no cooldown, so the next message is answered', async () => {
+      await service.create('sessA', { name: 'all', replyText: 'ack', cooldownSeconds: 300 });
+      const answer = sendImpl;
+      sendImpl = () => Promise.reject(new HttpException({ code: SEND_PACING_LIMITED, reason: 'quiet_hours' }, 429));
+
+      await service.evaluateInbound('sessA', inbound());
+      sendImpl = answer;
+      await service.evaluateInbound('sessA', inbound({ id: 'wamid.2' }));
+      await service.evaluateInbound('sessA', inbound({ id: 'wamid.3' }));
+
+      expect(sends).toHaveLength(1);
     });
 
     it('refuses a rule for a session that does not exist with 404, not a driver error', async () => {
