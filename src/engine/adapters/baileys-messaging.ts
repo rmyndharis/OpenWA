@@ -570,10 +570,9 @@ const FORWARD_MESSAGE_WRAPPERS = [
 ] as const;
 
 /**
- * Strip non-content protocol keys (`PROTOCOL_NOISE_KEYS`: `messageContextInfo`, sender-key
- * distributions, and history-sync notices) from a copy of `message` at top level and inside
- * standard protobuf wrappers, without mutating the stored original. Returns `message` unchanged
- * when none are present.
+ * Strip non-content protocol keys (`PROTOCOL_NOISE_KEYS`) from a copy of `message` at top level
+ * and inside standard protobuf wrappers, without mutating the stored original. Returns `message`
+ * unchanged when none are present.
  */
 function stripForwardProtocolKeys(message: WAMessage['message'], depth = 0): WAMessage['message'] {
   if (!message || typeof message !== 'object' || depth > 5) return message;
@@ -1298,6 +1297,10 @@ export class BaileysMessaging {
     // fails when the id is not in it). Same check the star and react paths already apply.
     await this.assertStoredInChat(stored, fromChatId, messageId, socket);
     const cleanedMessage = stripForwardProtocolKeys(stored.message);
+    const { normalizeMessageContent } = await this.host.loadLib();
+    if (!Object.keys(normalizeBaileysContent(cleanedMessage, normalizeMessageContent) ?? {}).length) {
+      throw markNothingSent(new BadRequestException(`message ${messageId} holds no content to forward`));
+    }
     const forward = cleanedMessage === stored.message ? stored : { ...stored, message: cleanedMessage };
     return this.sendContent(toChatId, { forward }, undefined, socket);
   }
