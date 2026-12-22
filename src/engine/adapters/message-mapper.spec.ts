@@ -116,6 +116,16 @@ describe('buildIncomingMessageBase', () => {
     expect(r.hdCopyOf).toBe('false_123@c.us_ORIGINAL');
   });
 
+  // The key a phone wrote can name a person by phone number where the original's own id has the lid.
+  it.each([
+    ['true_999@lid_COPY', 'true_123@c.us_ORIGINAL', 'true_999@lid_ORIGINAL'],
+    ['false_1@g.us_COPY_999@lid', 'false_1@g.us_ORIGINAL_123@c.us', 'false_1@g.us_ORIGINAL_999@lid'],
+    ['true_me@c.us_COPY_out', 'true_me@c.us_ORIGINAL', 'true_me@c.us_ORIGINAL_out'],
+  ])('names the original of %s by the id it has, not as %s', (id, $1, original) => {
+    const _data = { associationType: 'HD_IMAGE_DUAL_UPLOAD', parentMsgKey: { $1 } };
+    expect(buildIncomingMessageBase({ ...base, id: { $1: id }, type: 'image', _data }).hdCopyOf).toBe(original);
+  });
+
   it.each([
     ['a photo of an album', { associationType: 'MEDIA_ALBUM', parentMsgKey: { $1: 'false_123@c.us_ALBUM' } }],
     ['a copy that does not name its original', { associationType: 'HD_IMAGE_DUAL_UPLOAD' }],

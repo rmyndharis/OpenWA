@@ -339,6 +339,18 @@ export function messageIdByAuthor(messageId: string, author: string): string {
   return `${parts[1]}_${parts[2]}_${parts[3].split('_')[0]}_${author}`;
 }
 
+/**
+ * The whatsapp-web.js id of the message that `key` names, one sent by the same sender in the same chat as `messageId`.
+ * A key a phone wrote can name a person by phone number where the message's own id has the lid, so only the id part is
+ * read from it. A key comes back unchanged when it or `messageId` is not a full serialized id.
+ */
+export function messageIdBeside(messageId: string, key: string): string {
+  const own = SERIALIZED_MESSAGE_ID.exec(messageId);
+  const named = SERIALIZED_MESSAGE_ID.exec(key);
+  if (!own || !named) return key;
+  return [own[1], own[2], named[3].split('_')[0], ...own[3].split('_').slice(1)].join('_');
+}
+
 const chatsOfPages = new WeakMap<object, string>();
 
 /**

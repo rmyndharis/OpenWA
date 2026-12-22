@@ -1,6 +1,6 @@
 import { EditedMessage, IncomingMessage, MessageContact, MessageType } from '../interfaces/whatsapp-engine.interface';
 import { readWid, type SerializedWid } from '../types/whatsapp-web-js.types';
-import { chatKind } from '../identity/wa-id';
+import { chatKind, messageIdBeside } from '../identity/wa-id';
 
 /**
  * Bounds on an inbound poll, applied by both engines. WhatsApp itself allows 12 options of 100
@@ -201,7 +201,7 @@ export function buildIncomingMessageBase(msg: RawMessageFields): IncomingMessage
   // The copy a phone sends beside a photo or video: WhatsApp Web keeps it hidden, and the library delivers it.
   const original = readWid(msg._data?.parentMsgKey);
   if (original && String(msg._data?.associationType).endsWith('_DUAL_UPLOAD')) {
-    incoming.hdCopyOf = original;
+    incoming.hdCopyOf = messageIdBeside(incoming.id, original);
   }
 
   // Commerce ids, keyed off the mapped type so a stray `title` on some other message shape cannot
