@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Send pacing: opt-in quiet hours. `SEND_QUIET_HOURS` (e.g. `22-7`) with `SEND_QUIET_HOURS_TZ`, or a session's own `config.quietHours` (`false` opts out), refuses every send inside the window with `429 SEND_PACING_LIMITED` and `retryAfterSeconds` until it ends, independently of `SEND_PACING_ENABLED`. Thanks @7odaifa-ab.
-- Send pacing: a `429 SEND_PACING_LIMITED` names the rule that refused in `reason` (`daily_cap`, `cold_daily_cap`, `breaker_open` or `quiet_hours`), and a bulk message refused by pacing keeps `reason` and `retryAfterSeconds` in its result's `error`. The five SDKs expose `reason` on their API errors, and MCP tool errors carry it.
+- Send pacing: a `429 SEND_PACING_LIMITED` names the rule that refused in `reason` (`daily_cap`, `cold_daily_cap`, `breaker_open` or `quiet_hours`), and a bulk message refused by pacing keeps `reason` and `retryAfterSeconds` in its result's `error`. The five SDKs expose `reason` on their API errors, and MCP tool errors carry it ([#2389](https://github.com/rmyndharis/OpenWA/issues/2389)). Thanks @7odaifa-ab.
 
 ## [0.41.2] - 2026-12-20
 
