@@ -49,6 +49,7 @@ import { LidMapping } from '../../engine/identity/lid-mapping.entity';
 import { PluginInstance } from '../integration/entities/plugin-instance.entity';
 import { ConversationMapping } from '../integration/entities/conversation-mapping.entity';
 import { ConversationMappingService } from '../integration/conversation-mapping.service';
+import { PluginInstanceService } from '../integration/plugin-instance.service';
 import { IngressEvent } from '../integration/entities/ingress-event.entity';
 import { PacingChatSpelling } from '../message/entities/pacing-chat-spelling.entity';
 import { holdRestoreLock } from '../../database/postgres-restore-lock';
@@ -1068,6 +1069,34 @@ describe('A session deleted on one node while a peer shares the database', () =>
     expect(await prune(dayAgo)).toBe(0);
     expect(await prune(new Date(Date.now() + 24 * 60 * 60 * 1000))).toBe(1);
   });
+
+  // Each update writes the same rows in the order of the index it reads them through: a session's by chat, an instance's
+  // by provider conversation. PostgreSQL only: SQLite runs one write at a time.
+  (process.env.DATABASE_TYPE === 'postgres' ? it : it.skip)(
+    'deletes a session while an instance that serves it is deleted',
+    async () => {
+      const mappings = a.db.getRepository(ConversationMapping);
+      for (let round = 0; round < 8; round++) {
+        const id = await seed({ status: SessionStatus.DISCONNECTED });
+        const instance = { pluginId: 'desk', instanceId: `inbox-${round}` };
+        await b.db.getRepository(PluginInstance).insert({ id: `desk:inbox-${round}`, ...instance, secret: 's' });
+        await mappings.insert(
+          Array.from({ length: 2000 }, (_, n) => ({
+            ...instance,
+            sessionId: id,
+            chatId: `${10_000 + n}@c.us`,
+            providerConversationId: `conv-${20_000 - n}`,
+          })),
+        );
+
+        await Promise.all([
+          a.service.delete(id),
+          new PluginInstanceService(b.db.getRepository(PluginInstance)).remove('desk', instance.instanceId),
+        ]);
+      }
+    },
+    60_000,
+  );
 
   it('leaves a lapsed session to the deleting node when a peer looks for sessions to adopt', async () => {
     const id = await seed({ status: SessionStatus.READY, nodeId: 'node-c', leaseExpiresAt: lapsed() });

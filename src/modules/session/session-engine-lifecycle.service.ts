@@ -452,7 +452,7 @@ export class SessionEngineLifecycle {
     // promise object untouched (the Task-1 delegate rule: an `async` wrapper would adopt the inner
     // promise and add settlement hops the retirement-race specs assert against).
     this.wiringHost = {
-      isLiveEngine: (id, engine) => this.isLiveEngine(id, engine) && this.failedEvictions.get(id)?.engine !== engine,
+      isLiveEngine: (id, engine) => this.isLiveEngine(id, engine),
       isOperatorTeardown: (id, engine) => this.operatorTeardowns.get(id) === engine,
       ownsSession: id => this.ownsSession(id),
       keepsRetired: (id, engine) =>
@@ -833,10 +833,11 @@ export class SessionEngineLifecycle {
    * mutate the session that now belongs to a different — or no — engine. The registry is the
    * single source of truth for the active engine, so identity comparison closes both the
    * post-stop and the stale-generation (stop→start / reconnect-replace) windows the one-shot
-   * post-init guard does not cover.
+   * post-init guard does not cover. An engine that failed for good and only waits for its messages to
+   * be stored is registered but no longer live (see evictFailedEngine).
    */
   private isLiveEngine(id: string, engine: IWhatsAppEngine): boolean {
-    return this.engines.isLive(id, engine);
+    return this.engines.isLive(id, engine) && this.failedEvictions.get(id)?.engine !== engine;
   }
 
   /**
@@ -1054,7 +1055,7 @@ export class SessionEngineLifecycle {
         // TRUE for the duration of the teardown await is the sole deterministic block on a concurrent
         // start() (start() clears stoppingSessions rather than rejecting on it), so delete-first would
         // open a start()-during-teardown orphan-engine window.
-        const wasLive = this.engines.deleteIfLive(id, engine);
+        const wasLive = this.isLiveEngine(id, engine) && this.engines.deleteIfLive(id, engine);
         const reconnectState = this.reconnectStates.get(id);
         const reconnectAttempt = reconnectState?.started;
         // The teardown below can outlast a stop, a start or a later reconnect attempt, whose engine and
