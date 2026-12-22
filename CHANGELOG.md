@@ -25,8 +25,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`graph.facebook.com`): WhatsApp no longer answers the query they sent.
 - On Baileys, a scheduled message is reported with its content at its scheduled time, also after a restart, instead
   of as an `unknown` message when it was scheduled.
-- On Baileys, spoiler, group mention, question, question reply, bot and animated sticker messages, and polls of the
-  newest kind, are reported as what they hold instead of as `unknown`.
+- On Baileys, spoiler, group mention, question, question reply and bot messages, animated stickers, stickers with a
+  sound, channel posts that were scheduled or show their admin, and polls of the newest kind, are reported as what they
+  hold instead of as `unknown`.
+- On Baileys, a group call is reported by `call.received` alone, no longer by an empty `unknown` message as well.
+- On Baileys, key traffic, a chat's sharing setting, an option added to a poll and the notice that a status was shared
+  on are no longer reported as empty `unknown` messages, nor counted as unread.
+- On Baileys, a request for a bot's greeting no longer leaves the chat unread.
+- On Baileys, the debug log names what a message reported as `unknown` holds, as it does on whatsapp-web.js.
+- On whatsapp-web.js, a message that WhatsApp Web cannot read and hides is no longer reported as an empty `unknown` one.
+- A status video that a phone sends in two encodings is stored and announced once instead of twice.
+- `hdCopyOf` also marks a copy of a photo or video in another encoding or in the original quality, and whatsapp-web.js
+  sets it too, so the dashboard shows an HD photo once on either engine. The five SDKs type it in the chat history.
+- On Baileys, forwarding a message the gateway holds no readable content of answers `400` instead of `500`.
 - On Baileys, RSVPs that arrive together with their event, as after a disconnect, are reported.
 - On Baileys, a disappearing timer that was switched off no longer comes back from a message its sender wrote before
   learning of the change.
@@ -48,6 +59,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - PostgreSQL: a restore no longer fails when a running session, a retention run or a handover writes the same rows
   meanwhile, nor do a handover, the daily prune and the deletion of a plugin or plugin instance fail each other.
 - An automation reply that send pacing refuses no longer starts the rule's cooldown.
+- An automation rule with no cooldown answers a photo or video that arrives with an HD copy once instead of twice.
 - `migrate:main-to-postgres` no longer reports a revoked or expired key that only the target holds as drift.
 - The container instructions run `migrate-main-sqlite-to-postgres.js` directly, because `node --run` turned its exit
   code `2` for drift into `1`.
