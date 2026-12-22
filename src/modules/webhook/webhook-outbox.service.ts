@@ -1,3 +1,4 @@
+import { writeBesideRestore } from '../../database/postgres-restore-lock';
 import { Injectable, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { randomUUID } from 'node:crypto';
@@ -761,9 +762,11 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
     }
     if (matching.length === 0) return;
     if (change.kind === 'close') {
-      await this.outbox.update(
-        { id: In(matching.map(row => row.id)), state: In(OPEN_STATES) },
-        { state: 'dispatched', payload: null, lastAttemptAt: new Date() },
+      await writeBesideRestore(this.outbox, target =>
+        target.update(
+          { id: In(matching.map(row => row.id)), state: In(OPEN_STATES) },
+          { state: 'dispatched', payload: null, lastAttemptAt: new Date() },
+        ),
       );
       return;
     }
@@ -806,9 +809,11 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
       matching.push(row.id);
     }
     if (matching.length === 0) return;
-    await this.outbox.update(
-      { id: In(matching), state: In(OPEN_STATES) },
-      { state: 'dispatched', payload: null, lastAttemptAt: new Date() },
+    await writeBesideRestore(this.outbox, target =>
+      target.update(
+        { id: In(matching), state: In(OPEN_STATES) },
+        { state: 'dispatched', payload: null, lastAttemptAt: new Date() },
+      ),
     );
   }
 

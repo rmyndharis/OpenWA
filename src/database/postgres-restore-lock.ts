@@ -52,8 +52,8 @@ export const awaitRestoreShare = (query: Query, options: DataSourceOptions): Pro
   query(`SELECT pg_advisory_xact_lock_shared(${RESTORE_LOCK})`, keys(options));
 
 /**
- * Run a write of rows named by id in a table a restore clears. PostgreSQL can lock a few such rows in the order of their
- * ids, and a restore locks them in the order of the table, so each could come to wait for the other.
+ * Run a write of several rows of a table a restore clears. PostgreSQL can lock them in the order of an index, and a
+ * restore locks them in the order of the table, so each could come to wait for the other.
  */
 export const writeBesideRestore = <T extends ObjectLiteral, R>(
   repository: Repository<T>,

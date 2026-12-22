@@ -1,3 +1,4 @@
+import { writeBesideRestore } from '../../database/postgres-restore-lock';
 import { Injectable, OnModuleInit } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { LessThan, LessThanOrEqual, Repository } from 'typeorm';
@@ -614,7 +615,9 @@ export class ChatStateStoreService implements ChatStateStore, OnModuleInit {
     // Whole once every row went: then the empty cache still holds all of them, and a miss needs no query.
     let whole = false;
     try {
-      await this.repo.delete(before ? { sessionId, updatedAt: LessThanOrEqual(before) } : { sessionId });
+      await writeBesideRestore(this.repo, target =>
+        target.delete(before ? { sessionId, updatedAt: LessThanOrEqual(before) } : { sessionId }),
+      );
       whole = !before;
       // Compared by time: the clear kept for later hands over a Date of its own.
       if (!before || this.clearedUpTo.get(sessionId)?.getTime() === before.getTime()) {
