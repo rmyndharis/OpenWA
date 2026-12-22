@@ -5,6 +5,7 @@ import { ConfigService } from '@nestjs/config';
 import { In, IsNull, Not, Raw, Repository } from 'typeorm';
 import { payloadRuns } from '../../common/utils/batched-prune';
 import { warmFind, warmQuery } from '../../database/off-thread-reads';
+import { writeBesideRestore } from '../../database/postgres-restore-lock';
 import { createHash, randomUUID } from 'crypto';
 import { Message } from '../message/entities/message.entity';
 import { StorageService } from '../../common/storage/storage.service';
@@ -541,10 +542,12 @@ export class ChatMediaArchiveService implements OnModuleInit, OnModuleDestroy {
           if (this.dbClosed) break;
           await warmFind(this.repository, { where: { id: In(run) } });
           if (this.dbClosed) break;
-          await this.repository.update(run, {
-            mediaPath: null as unknown as undefined,
-            mediaMimetype: null as unknown as undefined,
-          });
+          await writeBesideRestore(this.repository, target =>
+            target.update(run, {
+              mediaPath: null as unknown as undefined,
+              mediaMimetype: null as unknown as undefined,
+            }),
+          );
           cleared += run.length;
         }
       }

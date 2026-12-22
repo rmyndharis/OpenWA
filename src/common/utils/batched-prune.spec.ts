@@ -313,8 +313,13 @@ describe('pruneInBatches on PostgreSQL', () => {
     let ids = Array.from({ length: size }, (_, i) => `id-${i}`);
     const reads: number[] = [];
     const statements: number[] = [];
-    const repository = {
-      manager: { connection: { options: { type: 'postgres' } } },
+    const repository: Record<string, unknown> & Record<'delete' | 'update', jest.Mock> = {
+      manager: {
+        connection: { options: { type: 'postgres' } },
+        // Each statement waits for a share of the restore lock, in a transaction of its own (writeBesideRestore).
+        transaction: (write: (manager: unknown) => Promise<unknown>) =>
+          write({ query: () => Promise.resolve([]), getRepository: () => repository }),
+      },
       find: jest.fn(({ take }: { take: number }) => {
         reads.push(take);
         return Promise.resolve(ids.slice(0, take).map(id => ({ id })));
@@ -404,7 +409,7 @@ describe('pruneInBatches on PostgreSQL', () => {
 
   it('counts nothing for a statement that reports no count', async () => {
     const table = makeTable(3);
-    table.remove.mockResolvedValue({ raw: [] } as never);
+    table.remove.mockResolvedValue({ raw: [] });
 
     await expect(pruneInBatches({ repository: table.repository, where })).resolves.toBe(0);
   });

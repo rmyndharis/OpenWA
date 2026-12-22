@@ -4,13 +4,14 @@ import 'reflect-metadata';
 import { AsyncResource } from 'async_hooks';
 import { randomBytes, randomUUID } from 'crypto';
 import { NotFoundException } from '@nestjs/common';
-import { DataSource } from 'typeorm';
+import { DataSource, LessThan } from 'typeorm';
 import { InfraDataController } from './infra-data.controller';
 import { InfraDataService, type InfraExportDataResult } from './infra-data.service';
 import { readExport } from '../../../test/helpers/read-export';
 import { Session, SessionStatus } from '../session/entities/session.entity';
 import { Webhook } from '../webhook/entities/webhook.entity';
 import { Message, MessageDirection, MessageStatus } from '../message/entities/message.entity';
+import { pruneInBatches } from '../../common/utils/batched-prune';
 import { MessageBatch } from '../message/entities/message-batch.entity';
 import { MessageBatchResult } from '../message/entities/message-batch-result.entity';
 import { Template } from '../template/entities/template.entity';
@@ -625,6 +626,59 @@ describePostgres('InfraDataController.importData (postgres)', () => {
     });
     await expect(restore).resolves.toMatchObject({ imported: true });
     expect(await mappings.countBy({ sessionId: 's' })).toBe(2);
+  }, 30000);
+
+  // PostgreSQL can read a few rows named by id in the order of their ids; a restore reads the table from its first page.
+  it('restores while a prune deletes two messages far apart', async () => {
+    const cfg = { get: (key: string, def?: unknown) => (key === 'dataDatabase.type' ? 'postgres' : def) };
+    const service = new InfraDataService(cfg as never, ds, undefined, undefined, undefined);
+    const [low, middle, high] = ['0', '7', 'f'].map(digit => `${digit.repeat(8)}-0000-4000-8000-000000000000`);
+    const add = (id: string, createdAt: string) =>
+      ds.getRepository(Message).insert({
+        id,
+        sessionId: 's',
+        chatId: 'c',
+        from: 'c',
+        to: 'c',
+        body: '',
+        direction: MessageDirection.INCOMING,
+        createdAt: new Date(createdAt),
+      });
+    await add(high, '2020-01-01');
+    await add(middle, '2030-01-01');
+    await add(low, '2020-01-01');
+    const dump = await new InfraDataController(service).exportData().then(readExport);
+
+    // The plan a large table gets, or a server with a low random_page_cost.
+    const options = '-c enable_seqscan=off -c enable_bitmapscan=off';
+    const pruner = await new DataSource({
+      ...ds.options,
+      synchronize: false,
+      extra: { options },
+    }).initialize();
+    const waiting = async (count: number) => {
+      const sql = `SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock'`;
+      while ((await admin.query<unknown[]>(sql)).length < count) await new Promise(resolve => setTimeout(resolve, 10));
+    };
+    let restore: Promise<{ imported: boolean }> | undefined;
+    let prune: Promise<number> | undefined;
+    try {
+      await ds.transaction(async manager => {
+        // Holds the restore half-way through the table, past the last id and short of the first.
+        await manager.findOneOrFail(Message, { where: { id: middle }, lock: { mode: 'pessimistic_write' } });
+        restore = new InfraDataController(service).importData(dump);
+        restore.catch(() => undefined);
+        await waiting(1);
+        const where = { createdAt: LessThan(new Date('2021-01-01')) };
+        prune = pruneInBatches({ repository: pruner.getRepository(Message), where });
+        prune.catch(() => undefined);
+        await waiting(2);
+      });
+      await expect(restore).resolves.toMatchObject({ imported: true });
+      await expect(prune).resolves.toBe(2);
+    } finally {
+      await pruner.destroy();
+    }
   }, 30000);
 
   // The import holds the instance changes this gateway serves until it has ended. Another gateway on the same database
