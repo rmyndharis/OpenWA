@@ -274,6 +274,8 @@ export class AutomationRulesService {
   async evaluateInbound(sessionId: string, message: Record<string, unknown>): Promise<void> {
     if (message.fromMe === true) return;
     if (message.type === 'revoked') return;
+    // The copy of a photo or video repeats its caption, and the photo was answered already.
+    if (message.hdCopyOf) return;
     const chatId = typeof message.chatId === 'string' ? message.chatId : null;
     if (!chatId) return;
     // Freshness gate (see MAX_MESSAGE_AGE_SECONDS). A missing timestamp counts as fresh — losing

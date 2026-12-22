@@ -7375,6 +7375,8 @@ it. On Baileys a message the account received through a contact's broadcast list
 sender's own chat (`kind` `individual`), as WhatsApp lists it, so a rule without a `kind` condition
 matches it.
 
+A photo or video that arrives with a copy (see `hdCopyOf`) is answered once: a rule never answers the copy.
+
 Loop safety: a rule never answers the account's own (`fromMe`) messages, messages older than
 5 minutes get no automated answer (so a reconnect never burst-replies the offline-queued backlog),
 and `cooldownSeconds` (default 60, `0` disables, max 86400) keeps the rule quiet per chat after it
