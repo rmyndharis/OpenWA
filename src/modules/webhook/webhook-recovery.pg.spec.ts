@@ -510,7 +510,7 @@ describePostgres('webhook and media recovery on PostgreSQL', () => {
       await seedOutbox(3, 'pending', 'held');
       await seedOutbox(2, 'queued', 'queued');
       const find = jest.spyOn(outbox, 'find');
-      const remove = jest.spyOn(outbox, 'delete');
+      const remove = jest.spyOn(Repository.prototype, 'delete');
 
       await expect(new WebhookOutboxService(outbox).pruneSettled(7)).resolves.toBe(backlog);
 
@@ -549,8 +549,8 @@ describePostgres('webhook and media recovery on PostgreSQL', () => {
       await seedFailures(backlog, 'old', '200 days');
       await seedFailures(4, 'recent', '1 minute');
       const service = new WebhookService(null as never, failures, null as never, null as never, null as never);
-      const update = jest.spyOn(failures, 'update');
-      const remove = jest.spyOn(failures, 'delete');
+      const update = jest.spyOn(Repository.prototype, 'update');
+      const remove = jest.spyOn(Repository.prototype, 'delete');
 
       await expect(service.pruneDeliveryFailurePayloads(72)).resolves.toBe(backlog);
 

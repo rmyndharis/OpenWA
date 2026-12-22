@@ -1,4 +1,4 @@
-import type { DataSource, DataSourceOptions } from 'typeorm';
+import type { DataSource, DataSourceOptions, ObjectLiteral, Repository } from 'typeorm';
 import { qualifyPgTable } from './pg-schema-ddl';
 import { PG_NOW_UTC } from './postgres-utc';
 
@@ -13,7 +13,8 @@ import { PG_NOW_UTC } from './postgres-utc';
  * down: either that refuses it, or the restore finds its record. Each of its transactions after that waits for a share
  * (awaitRestoreShare), which a restore refusing itself gives up at once. A takeover that cleans up after a lapsed holder
  * in its transaction, and the release of a captured claim, ask for a share without waiting (see SessionOwnershipService):
- * a takeover is refused, and a release tried again, while a restore runs.
+ * a takeover is refused, and a release tried again, while a restore runs. A write of several rows takes a share
+ * before it holds any, or gives way (writeAfterRestore, writeUnlessRestoring).
  *
  * The lock is keyed to the schema, so deployments sharing one database do not wait on each other. Each function takes a
  * transaction's or the data source's query.
@@ -49,6 +50,34 @@ export const isRestoreRunning = async (dataSource: DataSource): Promise<boolean>
 /** Share the lock until the transaction of `query` ends, waiting while a restore holds it. */
 export const awaitRestoreShare = (query: Query, options: DataSourceOptions): Promise<unknown> =>
   query(`SELECT pg_advisory_xact_lock_shared(${RESTORE_LOCK})`, keys(options));
+
+const writeSharing = async <T extends ObjectLiteral, R>(
+  repository: Repository<T>,
+  write: (rows: Repository<T>) => Promise<R>,
+  share: (query: Query, options: DataSourceOptions) => Promise<unknown>,
+): Promise<R | undefined> => {
+  const options = repository.manager?.connection?.options;
+  if (options?.type !== 'postgres') return write(repository);
+  return repository.manager.transaction(async manager => {
+    if ((await share((sql, parameters) => manager.query(sql, parameters), options)) === false) return undefined;
+    return write(manager.getRepository<T>(repository.target));
+  });
+};
+
+/**
+ * Run a write of several rows of a table a restore replaces, once no restore runs. PostgreSQL can lock them in the order
+ * of an index, and a restore locks them in the order of the table, so each could come to wait for the other.
+ */
+export const writeAfterRestore = <T extends ObjectLiteral, R>(
+  repository: Repository<T>,
+  write: (rows: Repository<T>) => Promise<R>,
+): Promise<R> => writeSharing(repository, write, awaitRestoreShare) as Promise<R>;
+
+/** As writeAfterRestore, for a write its caller tries again: undefined, holding no connection, while a restore runs. */
+export const writeUnlessRestoring = <T extends ObjectLiteral, R>(
+  repository: Repository<T>,
+  write: (rows: Repository<T>) => Promise<R>,
+): Promise<R | undefined> => writeSharing(repository, write, shareRestoreLock);
 
 /**
  * The sessions being deleted: recorded as a delete's (see SessionService.keepDownForDelete), under a claim still running

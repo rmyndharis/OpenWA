@@ -3,6 +3,7 @@ import { In } from 'typeorm';
 import type { FindManyOptions, FindOptionsOrder, FindOptionsSelect, FindOptionsWhere, Repository } from 'typeorm';
 import type { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity';
 import { warmFind } from '../../database/off-thread-reads';
+import { writeUnlessRestoring } from '../../database/postgres-restore-lock';
 
 /**
  * Rows one prune statement removes. Far below the bind-parameter limit of either dialect, and on SQLite, where a
@@ -112,7 +113,11 @@ export async function pruneInBatches<T extends { id: string }>(options: PruneInB
       for (const [index, run] of runs.entries()) {
         if (payload) await warmFind(repository, { where: { id: In(run) } as FindOptionsWhere<T> });
         if (stopped?.()) return handled;
-        const result = clear ? await repository.update(run, clear) : await repository.delete(run);
+        const result = await writeUnlessRestoring(repository, target =>
+          clear ? target.update(run, clear) : target.delete(run),
+        );
+        // The next run goes on from here.
+        if (!result) return handled;
         handled += result.affected ?? 0;
         // Nothing follows a short read once its rows are handled: no pause to wait out.
         if (index < runs.length - 1 || from + PRUNE_BATCH_SIZE < rows.length || rows.length === take) {

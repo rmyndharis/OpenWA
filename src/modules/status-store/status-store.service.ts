@@ -11,6 +11,7 @@ import { sweepOrphanedFiles } from '../../common/storage/orphan-sweep';
 import { startGuardedInterval } from '../../common/utils/guarded-interval';
 import { extFromMimetype } from '../../common/media/mime-ext';
 import { isUniqueViolation } from '../../common/utils/db-errors';
+import { writeUnlessRestoring } from '../../database/postgres-restore-lock';
 import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.service';
 import { resolveJidCandidates } from '../../engine/identity/jid-candidates';
 import { createLogger } from '../../common/services/logger.service';
@@ -541,7 +542,9 @@ export class StatusStoreService implements OnModuleInit, OnModuleDestroy {
         break;
       }
       if (this.dbClosed) break;
-      const result = await this.repository.delete(deletableIds);
+      const result = await writeUnlessRestoring(this.repository, target => target.delete(deletableIds));
+      // The next sweep finds their files gone, which it takes as deleted.
+      if (!result) break;
       removed += result.affected ?? deletableIds.length;
       if (stoppedMidBatch || this.closed) break;
       // A short batch means the backlog is drained and the next run starts over from the lowest id;
