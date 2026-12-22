@@ -1263,16 +1263,16 @@ flowchart TB
 
 ### Engine Comparison
 
-| Feature            | whatsapp-web.js       | Baileys             |
-| ------------------ | --------------------- | ------------------- |
-| **Protocol**       | Web (Puppeteer)       | Native WebSocket    |
-| **Resource Usage** | High (~500MB/session) | Low (~50MB/session) |
-| **Stability**      | Good                  | Good                |
-| **Community**      | Large                 | Large               |
-| **Multi-device**   | ✅                    | ✅                  |
-| **QR Code**        | ✅                    | ✅                  |
-| **Phone Link**     | ✅                    | ✅                  |
-| **Maintenance**    | Active                | Active              |
+| Feature            | whatsapp-web.js                                                      | Baileys             |
+| ------------------ | -------------------------------------------------------------------- | ------------------- |
+| **Protocol**       | Web (Puppeteer)                                                      | Native WebSocket    |
+| **Resource Usage** | High (~300-500MB for a light session, over 3 GiB for a busy account) | Low (~50MB/session) |
+| **Stability**      | Good                                                                 | Good                |
+| **Community**      | Large                                                                | Large               |
+| **Multi-device**   | ✅                                                                   | ✅                  |
+| **QR Code**        | ✅                                                                   | ✅                  |
+| **Phone Link**     | ✅                                                                   | ✅                  |
+| **Maintenance**    | Active                                                               | Active              |
 
 ### Benefits of Abstraction
 

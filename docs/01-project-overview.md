@@ -271,7 +271,7 @@ flowchart TB
 
 1. **Technical**
    - WhatsApp Web protocol can change at any time
-   - Puppeteer requires significant resources (~300-500MB RAM per session) when using the default whatsapp-web.js engine; the baileys engine is browser-free and has a much lower footprint
+   - Puppeteer requires significant resources (~300-500MB RAM for a light session, over 3 GiB for a busy account) when using the default whatsapp-web.js engine; the baileys engine is browser-free and has a much lower footprint
    - WhatsApp rate limiting
 
 2. **Legal**
