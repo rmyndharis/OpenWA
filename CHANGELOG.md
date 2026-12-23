@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Dependencies
+
+- Update `es-toolkit` to 1.53.1 in the dashboard, which fixes a code injection in its `template` function
+  ([GHSA-mc5p-3gj7-h877](https://github.com/advisories/GHSA-mc5p-3gj7-h877)), and `semver` to 6.3.2 in the build
+  tools. The dashboard does not use `template`, and the 0.41.3 image does not hold it.
+
 ## [0.41.3] - 2026-12-23
 
 ### Added
