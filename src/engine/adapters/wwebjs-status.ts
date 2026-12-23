@@ -331,13 +331,19 @@ export class WwebjsStatus {
     // so a contact's status id (which GET /status lists) was an opaque 500; it is a 403. An id that
     // resolves to no message returns silently, which keeps the documented idempotent 200. Caught
     // outside withPage so a dead page still answers 503 first.
+    let result: unknown;
     try {
-      await withPageWrite(this.host, 'deleteStatus', () => this.client().revokeStatusMessage(statusId));
+      result = await withPageWrite(this.host, 'deleteStatus', () => this.client().revokeStatusMessage(statusId));
     } catch (error) {
       if (typeof error === 'string' && error.startsWith('Invalid usage!')) {
         throw new EngineRefusedError("Only the account's own statuses can be deleted");
       }
       throw error;
+    }
+    // The page resolves a revoke that failed too, with an ERROR_ code in place of 'OK'. It may have gone out before it
+    // failed, and a repeat converges, so it is the retryable 503.
+    if (typeof result === 'string' && result.startsWith('ERROR')) {
+      throw new EngineTransportError(`WhatsApp Web did not complete the status deletion (${result})`);
     }
   }
 }

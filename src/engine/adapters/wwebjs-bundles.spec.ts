@@ -9,6 +9,7 @@ import { EngineNotSentError, provesNothingSent } from '../../common/errors/engin
 import { EngineNotSupportedError } from '../../common/errors/engine-not-supported.error';
 import { EnginePageReloadingError } from '../../common/errors/engine-page-reloading.error';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
+import { EngineTransportError } from '../../common/errors/engine-transport.error';
 
 // The library's own page code, which `LoadUtils` installs as `window.WWebJS`, and its own `Client` and `Message` calls.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -366,6 +367,18 @@ describe('whatsapp-web.js calls whose function sits in a lazy bundle', () => {
   });
 
   describe('what deleting a status answers', () => {
+    // `sendStatusRevokeMsgAction` never throws: it resolves `OK`, or a code when the revoke did not go through.
+    it('answers the retryable 503 when WhatsApp Web reports that the revoke failed', async () => {
+      page();
+      sendStatusRevokeMsgAction.mockResolvedValue('ERROR_UNKNOWN');
+
+      const failure = await failureOf(adapterOnThatPage().adapter.deleteStatus(STATUS_ID));
+
+      expect(failure).toBeInstanceOf(EngineTransportError);
+      expect((failure as Error).message).toMatch(/ERROR_UNKNOWN/);
+      expect(provesNothingSent(failure)).toBe(false);
+    });
+
     it('keeps the 200 for an id the page does not hold', async () => {
       page();
 
