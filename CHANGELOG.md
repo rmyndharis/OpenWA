@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Baileys: a document sent by URL without a `filename` arrives under the name in the URL, as on whatsapp-web.js. It
   arrived as `file`, without an extension, which is what every document sent by a plugin was called.
+- Plugins: `ctx.storage.get` and `ctx.storage.list` reject when the storage cannot be read, as `set` and `delete` do. They
+  answered "no value" and "no keys", so a plugin could write over data it had only failed to read.
 
 ### Dependencies
 
