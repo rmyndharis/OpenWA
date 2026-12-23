@@ -1914,6 +1914,17 @@ describe('PluginsService remote catalog', () => {
     expect(entry).not.toHaveProperty('keywords');
   });
 
+  // The Catalog tab draws the translated name and description, and an object there takes down the Plugins page.
+  it('drops a translated name or description that is not text, and keeps the entry', async () => {
+    const i18n = '{"es":{"name":{"text":"Uno"},"description":"Primero"},"de":{"name":"Eins"},"fr":null}';
+    serveOnce(
+      `[{"id":"a","name":"A","version":"1.0.0","i18n":${i18n}},{"id":"b","name":"B","version":"1.0.0","i18n":5}]`,
+    );
+    const [a, b] = await service().getCatalog();
+    expect(a.i18n).toEqual({ es: { description: 'Primero' }, de: { name: 'Eins' }, fr: null });
+    expect(b).toMatchObject({ id: 'b', name: 'B' });
+  });
+
   it('annotates a well-formed catalog', async () => {
     serveOnce('[{"id":"a","name":"A","version":"1.0.0"}]');
     await expect(service().getCatalog()).resolves.toEqual([

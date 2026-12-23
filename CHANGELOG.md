@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.41.4] - 2026-12-23
+
 ### Fixed
 
 - An ingress route with the `standard-webhooks` scheme accepts every signature of a list joined with a comma and a
@@ -17,6 +19,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   arrived as `file`, without an extension, which is what every document sent by a plugin was called.
 - Plugins: `ctx.storage.get` and `ctx.storage.list` reject when the storage cannot be read, as `set` and `delete` do. They
   answered "no value" and "no keys", so a plugin could write over data it had only failed to read.
+- whatsapp-web.js: a send whose session disconnected before its second attempt, for a contact WhatsApp moved to a
+  privacy id, answers that the message may or may not have been sent. It said only that the session is not connected, so
+  the dashboard did not advise to check the chat before sending it again.
+- Plugin config: two rows of a list with a secret column that are swapped and both edited in one save are saved without
+  their secrets, to be entered again, instead of with each other's. The form of the dashboard cannot reorder rows; an API
+  client or a plugin's own editor can.
+- Dashboard: a plugin whose settings title or description is not text no longer takes down the Plugins page when its
+  settings open, nor does a catalog entry whose translated name or description is not text. The text is left out.
 
 ### Documentation
 

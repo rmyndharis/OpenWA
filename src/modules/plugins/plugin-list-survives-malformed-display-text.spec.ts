@@ -1,6 +1,7 @@
 // A plugin manifest is third-party JSON. The dashboard renders its description, provides tags and localized
-// name and description as React children on every plugin card, and an object there takes down the whole
-// Plugins page, the page an operator would disable or uninstall the plugin from.
+// name and description as React children on every plugin card, and the titles and descriptions of its settings in
+// the settings window. An object there takes down the whole Plugins page, the page an operator would disable or
+// uninstall the plugin from.
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -71,6 +72,40 @@ describe('GET /plugins with a manifest whose display text is not text', () => {
       de: { name: 'Weiterleitung', config: 'not-a-map' },
     });
     expect(service.findOne('relay')).toEqual(relay);
+  });
+
+  it('serves only the settings titles and descriptions that are text, at any depth', () => {
+    const service = load({
+      configSchema: {
+        type: 'object',
+        properties: {
+          baseUrl: { type: 'string', title: { en: 'Base URL' }, description: 'Where to send' },
+          rows: {
+            type: 'array',
+            title: 'Rows',
+            items: {
+              type: 'object',
+              description: ['One', 'row'],
+              properties: { url: { type: 'string', title: 5, description: 'The address' } },
+            },
+          },
+          title: { type: 'string', title: 'A setting named title' },
+        },
+      },
+    });
+
+    expect(service.findAll()[0].configSchema).toEqual({
+      type: 'object',
+      properties: {
+        baseUrl: { type: 'string', description: 'Where to send' },
+        rows: {
+          type: 'array',
+          title: 'Rows',
+          items: { type: 'object', properties: { url: { type: 'string', description: 'The address' } } },
+        },
+        title: { type: 'string', title: 'A setting named title' },
+      },
+    });
   });
 
   it('serves no tags for a provides that is not a list, and leaves text fields as they are', () => {

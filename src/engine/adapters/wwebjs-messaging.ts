@@ -723,13 +723,20 @@ export const PAGE_RELOADED_DURING_SEND_MESSAGE =
   'WhatsApp Web reloaded its page while the message was being sent, and it may or may not have been sent. ' +
   'Check the chat before sending it again.';
 
+/** The same answer when the session left `ready` after that attempt: a disconnect, a stop or a logout. */
+export const SESSION_LOST_DURING_SEND_MESSAGE =
+  'The session was disconnected or stopped while the message was being sent, and it may or may not have been sent. ' +
+  'Check the chat before sending it again.';
+
 /**
- * A not-ready refusal as a send answers it once an attempt has run. The reload refusal carries a `code` and
- * `retryAfterSeconds` that tell a client to ask again, which is right only for a request that sent nothing, so here
- * it becomes a plain not-ready 409 that says the message may have been sent. Any other refusal is returned as it is.
+ * A not-ready refusal as a send answers it once an attempt has run. The refusal of a request that sent nothing says
+ * only that the session is not connected, and the reload one carries a `code` and `retryAfterSeconds` that tell a
+ * client to ask again, so here either becomes a plain not-ready 409 that says the message may have been sent. Any
+ * other error is returned as it is.
  */
 function afterAttempt<T>(error: T): T | EngineNotReadyError {
-  return error instanceof EnginePageReloadingError ? new EngineNotReadyError(PAGE_RELOADED_DURING_SEND_MESSAGE) : error;
+  if (error instanceof EnginePageReloadingError) return new EngineNotReadyError(PAGE_RELOADED_DURING_SEND_MESSAGE);
+  return error instanceof EngineNotReadyError ? new EngineNotReadyError(SESSION_LOST_DURING_SEND_MESSAGE) : error;
 }
 
 /**

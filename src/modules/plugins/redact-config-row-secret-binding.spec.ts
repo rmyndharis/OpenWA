@@ -97,6 +97,107 @@ describe('restoreSecretConfig: a stored row secret binds to one row of the saved
   });
 });
 
+/**
+ * Rows that were moved and edited in one save match no stored row, so none of them shows that rows moved. Rows with
+ * more than one other field still tell: together, two of them have more in common with each other's stored row than
+ * with the one at their own position.
+ */
+describe('restoreSecretConfig: rows edited in the same save as they change places', () => {
+  const wide: PluginConfigSchema = {
+    type: 'object',
+    properties: {
+      endpoints: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            name: { type: 'string' },
+            url: { type: 'string' },
+            region: { type: 'string' },
+            token: { type: 'string', secret: true },
+          },
+        },
+      },
+    },
+  };
+  type Fields = [name: string, url: string, region: string];
+  const row = ([name, url, region]: Fields, token: string): Record<string, unknown> => ({ name, url, region, token });
+  const held: Fields[] = [
+    ['a', 'u1', 'eu'],
+    ['b', 'u2', 'us'],
+    ['c', 'u3', 'ap'],
+  ];
+  const saveRows = (rows: Fields[]): Array<string | undefined> =>
+    (
+      restoreSecretConfig(
+        { endpoints: rows.map(fields => row(fields, SECRET_SENTINEL)) },
+        { endpoints: held.map(fields => row(fields, `secret-${fields[0]}`)) },
+        wide,
+      ).endpoints as Array<{ token?: string }>
+    ).map(saved => saved.token);
+
+  it('gives two rows that were swapped and both edited no secret of each other', () => {
+    expect(
+      saveRows([
+        ['b', 'u2-new', 'us'],
+        ['a', 'u1-new', 'eu'],
+        ['c', 'u3', 'ap'],
+      ]),
+    ).toEqual([undefined, undefined, 'secret-c']);
+  });
+
+  it('gives three rows that were rotated and all edited no secret of each other', () => {
+    expect(
+      saveRows([
+        ['b', 'u2-new', 'us'],
+        ['c', 'u3-new', 'ap'],
+        ['a', 'u1-new', 'eu'],
+      ]),
+    ).toEqual([undefined, undefined, undefined]);
+  });
+
+  it('gives a row that takes the place of a removed one no secret when the rows behind it were edited too', () => {
+    // a is removed, b and c are edited, one row is added at the end: every kept row sits one place earlier.
+    expect(
+      saveRows([
+        ['b', 'u2-new', 'us'],
+        ['c', 'u3-new', 'ap'],
+        ['d', 'u4', 'sa'],
+      ]),
+    ).toEqual([undefined, undefined, undefined]);
+  });
+
+  it('keeps the secret of every row edited where it stands', () => {
+    expect(
+      saveRows([
+        ['a', 'u1-new', 'eu'],
+        ['b2', 'u2', 'us'],
+        ['c', 'u3', 'me'],
+      ]),
+    ).toEqual(['secret-a', 'secret-b', 'secret-c']);
+  });
+
+  it('keeps the secret of a row edited in place to look like another row that did not change', () => {
+    expect(
+      saveRows([
+        ['a', 'u2', 'us'],
+        ['b', 'u2', 'us'],
+        ['c', 'u3', 'ap'],
+      ]),
+    ).toEqual(['secret-a', 'secret-b', 'secret-c']);
+  });
+
+  it('keeps the secret of a row whose every field was changed in place', () => {
+    expect(
+      saveRows([
+        ['x', 'u9', 'sa'],
+        ['b', 'u2-new', 'us'],
+        ['c', 'u3', 'ap'],
+      ]),
+    ).toEqual(['secret-a', 'secret-b', 'secret-c']);
+  });
+});
+
 type Secret = 'mask' | 'typed' | 'omit' | 'blank';
 interface SavedRow {
   /** The stored row this row stands for, or null for a row the save adds. */
