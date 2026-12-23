@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.41.4] - 2026-12-23
+
 ### Fixed
 
 - An ingress route with the `standard-webhooks` scheme accepts every signature of a list joined with a comma and a
