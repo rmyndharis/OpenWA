@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Plugins: `ctx.storage.get` and `ctx.storage.list` reject when the storage cannot be read, as `set` and `delete` do. They
   answered "no value" and "no keys", so a plugin could write over data it had only failed to read.
 
+### Documentation
+
+- State that a document which arrives without a caption has its file name as `body` on whatsapp-web.js and an empty one on
+  Baileys.
+
 ### Dependencies
 
 - Update `es-toolkit` to 1.53.1 in the dashboard, which fixes a code injection in its `template` function
