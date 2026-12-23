@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Swagger "Try it out" fills in a request body the gateway accepts. On many routes, such as the actions on a message,
+  `POST /sessions` and a status image, video or voice, the body was refused with `400`, or held the word `string` as a
+  value.
+
+### Documentation
+
+- `POST /calls/link`: the API schema and docs/06 say that a start in the past or more than a year ahead gets no link,
+  and answers `403`.
+
 ## [0.41.5] - 2026-12-23
 
 ### Fixed

@@ -12,7 +12,7 @@ import {
   BadRequestException,
   ForbiddenException,
 } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiResponse } from '@nestjs/swagger';
+import { ApiTags, ApiBody, ApiOperation, ApiResponse } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { AuthService } from './auth.service';
 import { ALLOWED_IPS_MAX, CreateApiKeyDto, UpdateApiKeyDto, ApiKeyResponseDto, ApiKeyCreatedResponseDto } from './dto';
@@ -287,6 +287,11 @@ export class AuthController {
   @Put(':id')
   @RequireRole(ApiKeyRole.ADMIN)
   @ApiOperation({ summary: 'Update API key (admin only)' })
+  // Stated whole: a body built from the schema would set the role and every restriction of the key at once.
+  @ApiBody({
+    type: UpdateApiKeyDto,
+    examples: { rename: { summary: 'One field; an omitted one keeps its value', value: { name: 'Renamed Bot' } } },
+  })
   @ApiResponse({ status: 200, description: 'The updated API key.', type: ApiKeyResponseDto })
   @ApiResponse({ status: 400, description: 'Validation failed, or the body carries a field the DTO does not declare.' })
   @ApiResponse({ status: 404, description: 'No API key with this id.' })

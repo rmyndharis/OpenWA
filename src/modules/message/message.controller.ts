@@ -1167,6 +1167,31 @@ export class MessageController {
   @RequireRole(ApiKeyRole.OPERATOR)
   @HttpCode(HttpStatus.ACCEPTED)
   @ApiOperation({ summary: 'Send messages to multiple recipients (async batch processing)' })
+  // Stated whole: a body built from the schema holds all five kinds of content in one message, and a fixed batchId.
+  @ApiBody({
+    type: SendBulkMessageDto,
+    examples: {
+      textAndImage: {
+        summary: 'A text with a variable and an image from a URL',
+        value: {
+          messages: [
+            {
+              chatId: '628123456789@c.us',
+              type: 'text',
+              content: { text: 'Hi {{name}}' },
+              variables: { name: 'Alice' },
+            },
+            {
+              chatId: '628987654321@c.us',
+              type: 'image',
+              content: { image: { url: 'https://example.com/promo.jpg' }, caption: 'Promo' },
+            },
+          ],
+          options: { delayBetweenMessages: 3000, randomizeDelay: true, stopOnError: false },
+        },
+      },
+    },
+  })
   @ApiParam({ name: 'sessionId', description: 'Session ID' })
   @ApiResponse({
     status: 202,

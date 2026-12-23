@@ -743,6 +743,10 @@ export class GroupController {
   @RequireRole(ApiKeyRole.OPERATOR)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: "Set the group's picture" })
+  @ApiBody({
+    type: SetGroupPictureDto,
+    examples: { fromUrl: { summary: 'Fetch the image from a URL', value: { url: 'https://example.com/group.jpg' } } },
+  })
   @ApiParam({ name: 'sessionId', description: 'Session ID' })
   @ApiParam({ name: 'groupId', description: 'Group ID' })
   @ApiResponse({ status: 200, description: 'Group picture updated', type: GroupAckResponseDto })

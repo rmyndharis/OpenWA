@@ -37,7 +37,7 @@ export class MuteChatDto {
       'than 9007199254740991 (Number.MAX_SAFE_INTEGER, the largest integer a JSON number carries exactly). ' +
       'Milliseconds, not seconds: a seconds-scale value is an instant in 1970, so the mute expires ' +
       'immediately while the request still answers 200.',
-    example: 1800000000000,
+    example: 4102444800000,
     type: 'integer',
     nullable: true,
     minimum: 1,

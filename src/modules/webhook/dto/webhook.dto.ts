@@ -454,7 +454,7 @@ export class WebhookDeliveryFailureDto {
 export class RedriveWebhookDeliveriesDto {
   @ApiPropertyOptional({
     description: "Only rows of this session. Narrows within the calling key's allowedSessions, never past it.",
-    example: 'my-session',
+    example: '0a941dac-a965-45e7-b318-74ae8be134f0',
   })
   @IsOptional()
   @ToStrictString()

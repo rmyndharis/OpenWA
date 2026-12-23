@@ -1,5 +1,5 @@
 import { Body, Controller, Get, HttpCode, HttpStatus, Param, Post } from '@nestjs/common';
-import { ApiOperation, ApiParam, ApiResponse, ApiTags } from '@nestjs/swagger';
+import { ApiBody, ApiOperation, ApiParam, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { ConversionStatusResponseDto, ConvertedMediaResponseDto } from './dto/media-response.dto';
 import { MediaConversionService } from './media-conversion.service';
 import { ConvertMediaDto } from './dto/convert-media.dto';
@@ -47,6 +47,10 @@ export class MediaController {
   @HttpCode(HttpStatus.OK)
   @RequireRole(ApiKeyRole.OPERATOR)
   @ApiOperation({ summary: 'Convert audio into a WhatsApp voice note (Ogg/Opus)' })
+  @ApiBody({
+    type: ConvertMediaDto,
+    examples: { fromUrl: { summary: 'Fetch the media from a URL', value: { url: 'https://example.com/note.m4a' } } },
+  })
   @ApiResponse({
     status: 200,
     description:
@@ -77,6 +81,10 @@ export class MediaController {
   @HttpCode(HttpStatus.OK)
   @RequireRole(ApiKeyRole.OPERATOR)
   @ApiOperation({ summary: 'Convert video into a WhatsApp-compatible MP4' })
+  @ApiBody({
+    type: ConvertMediaDto,
+    examples: { fromUrl: { summary: 'Fetch the media from a URL', value: { url: 'https://example.com/clip.mov' } } },
+  })
   @ApiResponse({
     status: 200,
     description:

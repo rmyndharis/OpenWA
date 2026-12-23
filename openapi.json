@@ -345,6 +345,14 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/UpdateApiKeyDto"
+              },
+              "examples": {
+                "rename": {
+                  "summary": "One field; an omitted one keeps its value",
+                  "value": {
+                    "name": "Renamed Bot"
+                  }
+                }
               }
             }
           }
@@ -726,6 +734,14 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/CreateSessionDto"
+              },
+              "examples": {
+                "minimal": {
+                  "summary": "A session with the default settings",
+                  "value": {
+                    "name": "my-bot"
+                  }
+                }
               }
             }
           }
@@ -3697,6 +3713,18 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/UpdateWebhookDto"
+              },
+              "examples": {
+                "events": {
+                  "summary": "Change the subscribed events; an omitted field keeps its value",
+                  "value": {
+                    "events": [
+                      "message.received",
+                      "session.status"
+                    ],
+                    "active": true
+                  }
+                }
               }
             }
           }
@@ -8021,6 +8049,40 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/SendBulkMessageDto"
+              },
+              "examples": {
+                "textAndImage": {
+                  "summary": "A text with a variable and an image from a URL",
+                  "value": {
+                    "messages": [
+                      {
+                        "chatId": "628123456789@c.us",
+                        "type": "text",
+                        "content": {
+                          "text": "Hi {{name}}"
+                        },
+                        "variables": {
+                          "name": "Alice"
+                        }
+                      },
+                      {
+                        "chatId": "628987654321@c.us",
+                        "type": "image",
+                        "content": {
+                          "image": {
+                            "url": "https://example.com/promo.jpg"
+                          },
+                          "caption": "Promo"
+                        }
+                      }
+                    ],
+                    "options": {
+                      "delayBetweenMessages": 3000,
+                      "randomizeDelay": true,
+                      "stopOnError": false
+                    }
+                  }
+                }
               }
             }
           }
@@ -8850,6 +8912,16 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/SaveConfigDto"
+              },
+              "examples": {
+                "oneSetting": {
+                  "summary": "One setting; an omitted one keeps its value",
+                  "value": {
+                    "engine": {
+                      "headless": true
+                    }
+                  }
+                }
               }
             }
           }
@@ -9087,6 +9159,33 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/ImportDataDto"
+              },
+              "examples": {
+                "export": {
+                  "summary": "The whole GET /api/infra/export-data payload; sent as it stands, with no rows, it is refused",
+                  "value": {
+                    "tables": {
+                      "sessions": [],
+                      "webhooks": [],
+                      "messages": [],
+                      "messageBatches": [],
+                      "messageBatchResults": [],
+                      "templates": [],
+                      "baileysStoredMessages": [],
+                      "lidMappings": [],
+                      "chatStates": [],
+                      "pluginInstances": [],
+                      "conversationMappings": [],
+                      "ingressEvents": [],
+                      "webhookDeliveryFailures": [],
+                      "webhookOutboxEvents": [],
+                      "integrationDeliveryFailures": [],
+                      "statusUpdates": [],
+                      "automationRules": [],
+                      "pacingChatSpellings": []
+                    }
+                  }
+                }
               }
             }
           }
@@ -12361,6 +12460,14 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/SetGroupPictureDto"
+              },
+              "examples": {
+                "fromUrl": {
+                  "summary": "Fetch the image from a URL",
+                  "value": {
+                    "url": "https://example.com/group.jpg"
+                  }
+                }
               }
             }
           }
@@ -13008,6 +13115,14 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/SetProfilePictureDto"
+              },
+              "examples": {
+                "fromUrl": {
+                  "summary": "Fetch the image from a URL",
+                  "value": {
+                    "url": "https://example.com/avatar.jpg"
+                  }
+                }
               }
             }
           }
@@ -15970,6 +16085,20 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/SendImageStatusDto"
+              },
+              "examples": {
+                "fromUrl": {
+                  "summary": "Fetch the media from a URL",
+                  "value": {
+                    "image": {
+                      "url": "https://example.com/banner.jpg"
+                    },
+                    "caption": "New drop!",
+                    "recipients": [
+                      "628123456789@c.us"
+                    ]
+                  }
+                }
               }
             }
           }
@@ -16100,6 +16229,20 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/SendVideoStatusDto"
+              },
+              "examples": {
+                "fromUrl": {
+                  "summary": "Fetch the media from a URL",
+                  "value": {
+                    "video": {
+                      "url": "https://example.com/clip.mp4"
+                    },
+                    "caption": "Demo",
+                    "recipients": [
+                      "628123456789@c.us"
+                    ]
+                  }
+                }
               }
             }
           }
@@ -16230,6 +16373,20 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/SendVoiceStatusDto"
+              },
+              "examples": {
+                "fromUrl": {
+                  "summary": "Fetch the media from a URL",
+                  "value": {
+                    "audio": {
+                      "url": "https://example.com/voice.ogg"
+                    },
+                    "backgroundColor": "#25D366",
+                    "recipients": [
+                      "628123456789@c.us"
+                    ]
+                  }
+                }
               }
             }
           }
@@ -16404,6 +16561,14 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/ConvertMediaDto"
+              },
+              "examples": {
+                "fromUrl": {
+                  "summary": "Fetch the media from a URL",
+                  "value": {
+                    "url": "https://example.com/note.m4a"
+                  }
+                }
               }
             }
           }
@@ -16496,6 +16661,14 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/ConvertMediaDto"
+              },
+              "examples": {
+                "fromUrl": {
+                  "summary": "Fetch the media from a URL",
+                  "value": {
+                    "url": "https://example.com/clip.mov"
+                  }
+                }
               }
             }
           }
@@ -20938,7 +21111,7 @@
           "muteUntil": {
             "type": "integer",
             "description": "Absolute epoch-MILLISECONDS timestamp at which the mute expires, or `null` to unmute now. Required — omitting it is rejected rather than guessed, because the two plausible readings (unmute vs mute forever) are opposites. To mute indefinitely, send a far-future timestamp, no later than 9007199254740991 (Number.MAX_SAFE_INTEGER, the largest integer a JSON number carries exactly). Milliseconds, not seconds: a seconds-scale value is an instant in 1970, so the mute expires immediately while the request still answers 200.",
-            "example": 1800000000000,
+            "example": 4102444800000,
             "nullable": true,
             "minimum": 1,
             "maximum": 9007199254740991
@@ -21554,7 +21727,7 @@
           "sessionId": {
             "type": "string",
             "description": "Only rows of this session. Narrows within the calling key's allowedSessions, never past it.",
-            "example": "my-session"
+            "example": "0a941dac-a965-45e7-b318-74ae8be134f0"
           },
           "webhookId": {
             "type": "string",
@@ -21642,7 +21815,16 @@
           },
           "conditions": {
             "type": "object",
-            "description": "Match conditions in the webhook filter format (message family: sender, recipient, chatId, body, type, isGroup, kind, fromMe, hasMedia, mentions). All conditions must match (AND). Omitted or empty means the rule matches every inbound message except channel, broadcast-list and status messages, which a rule answers only when it has a `kind` condition that matches them. On Baileys a message received through a contact's broadcast list is filed under the sender's chat (`kind` individual), so it matches."
+            "description": "Match conditions in the webhook filter format (message family: sender, recipient, chatId, body, type, isGroup, kind, fromMe, hasMedia, mentions). All conditions must match (AND). Omitted or empty means the rule matches every inbound message except channel, broadcast-list and status messages, which a rule answers only when it has a `kind` condition that matches them. On Baileys a message received through a contact's broadcast list is filed under the sender's chat (`kind` individual), so it matches.",
+            "example": {
+              "conditions": [
+                {
+                  "field": "body",
+                  "operator": "contains",
+                  "value": "price"
+                }
+              ]
+            }
           },
           "cooldownSeconds": {
             "type": "integer",
@@ -21714,20 +21896,32 @@
           "name": {
             "type": "string",
             "description": "Display name for the rule",
+            "example": "Greet new enquiries",
             "maxLength": 100
           },
           "replyText": {
             "type": "string",
             "description": "Text sent back into the chat when the rule matches",
+            "example": "Our price list: https://example.com/prices",
             "maxLength": 4096
           },
           "conditions": {
             "type": "object",
-            "description": "Match conditions in the webhook filter format (message family: sender, recipient, chatId, body, type, isGroup, kind, fromMe, hasMedia, mentions). All conditions must match (AND). Omitted or empty means the rule matches every inbound message except channel, broadcast-list and status messages, which a rule answers only when it has a `kind` condition that matches them. On Baileys a message received through a contact's broadcast list is filed under the sender's chat (`kind` individual), so it matches."
+            "description": "Match conditions in the webhook filter format (message family: sender, recipient, chatId, body, type, isGroup, kind, fromMe, hasMedia, mentions). All conditions must match (AND). Omitted or empty means the rule matches every inbound message except channel, broadcast-list and status messages, which a rule answers only when it has a `kind` condition that matches them. On Baileys a message received through a contact's broadcast list is filed under the sender's chat (`kind` individual), so it matches.",
+            "example": {
+              "conditions": [
+                {
+                  "field": "body",
+                  "operator": "contains",
+                  "value": "price"
+                }
+              ]
+            }
           },
           "cooldownSeconds": {
             "type": "integer",
             "description": "Quiet period per chat, in seconds: after the rule replies in a chat it stays silent there for this long (default 60, 0 disables). This is the guard against two auto-repliers answering each other forever, so disable it knowingly.",
+            "example": 60,
             "minimum": 0,
             "maximum": 86400
           },
@@ -22228,6 +22422,7 @@
           "chatId": {
             "type": "string",
             "description": "Chat ID (e.g. 628123456789@c.us)",
+            "example": "628123456789@c.us",
             "maxLength": 255
           },
           "latitude": {
@@ -22240,10 +22435,12 @@
           },
           "description": {
             "type": "string",
+            "example": "Jakarta",
             "maxLength": 1024
           },
           "address": {
             "type": "string",
+            "example": "Central Jakarta",
             "maxLength": 1024
           },
           "quotedMessageId": {
@@ -22263,14 +22460,17 @@
         "properties": {
           "chatId": {
             "type": "string",
+            "example": "628123456789@c.us",
             "maxLength": 255
           },
           "contactName": {
             "type": "string",
+            "example": "John Doe",
             "maxLength": 255
           },
           "contactNumber": {
             "type": "string",
+            "example": "628987654321",
             "maxLength": 30
           },
           "quotedMessageId": {
@@ -22291,6 +22491,7 @@
           "chatId": {
             "type": "string",
             "description": "Chat ID (e.g. 628123456789@c.us or 1203630000@g.us)",
+            "example": "120363000000000000@g.us",
             "maxLength": 255
           },
           "name": {
@@ -22335,13 +22536,16 @@
         "properties": {
           "chatId": {
             "type": "string",
+            "example": "628123456789@c.us",
             "maxLength": 255
           },
           "quotedMessageId": {
-            "type": "string"
+            "type": "string",
+            "example": "true_628123456789@c.us_3EB0ABCD"
           },
           "text": {
             "type": "string",
+            "example": "Replying to you",
             "maxLength": 4096
           },
           "mentions": {
@@ -22368,20 +22572,24 @@
         "properties": {
           "chatId": {
             "type": "string",
+            "example": "628123456789@c.us",
             "maxLength": 255
           },
           "messageId": {
             "type": "string",
-            "description": "WhatsApp id of the business prompt message that offered the buttons."
+            "description": "WhatsApp id of the business prompt message that offered the buttons.",
+            "example": "true_628123456789@c.us_3EB0ABCD"
           },
           "buttonId": {
             "type": "string",
             "description": "Stable id of the choice to tap (inbound `buttons[].id`). URL/call CTA buttons cannot be clicked this way.",
+            "example": "yes",
             "maxLength": 256
           },
           "text": {
             "type": "string",
             "description": "Visible label of the choice. When omitted, resolved from the stored prompt; falls back to buttonId.",
+            "example": "Yes",
             "maxLength": 4096
           }
         },
@@ -22396,14 +22604,17 @@
         "properties": {
           "fromChatId": {
             "type": "string",
+            "example": "628123456789@c.us",
             "maxLength": 255
           },
           "toChatId": {
             "type": "string",
+            "example": "628987654321@c.us",
             "maxLength": 255
           },
           "messageId": {
-            "type": "string"
+            "type": "string",
+            "example": "true_628123456789@c.us_3EB0ABCD"
           }
         },
         "required": [
@@ -22417,14 +22628,17 @@
         "properties": {
           "chatId": {
             "type": "string",
+            "example": "628123456789@c.us",
             "maxLength": 255
           },
           "messageId": {
-            "type": "string"
+            "type": "string",
+            "example": "true_628123456789@c.us_3EB0ABCD"
           },
           "emoji": {
             "type": "string",
             "description": "Emoji to react with. Send an empty string to remove the reaction.",
+            "example": "👍",
             "maxLength": 32
           }
         },
@@ -23170,10 +23384,12 @@
         "properties": {
           "chatId": {
             "type": "string",
+            "example": "628123456789@c.us",
             "maxLength": 255
           },
           "messageId": {
-            "type": "string"
+            "type": "string",
+            "example": "true_628123456789@c.us_3EB0ABCD"
           },
           "forEveryone": {
             "type": "boolean",
@@ -23190,14 +23406,19 @@
         "properties": {
           "chatId": {
             "type": "string",
+            "example": "628123456789@c.us",
             "maxLength": 255
           },
           "pollMessageId": {
             "type": "string",
-            "description": "The poll creation message to vote on."
+            "description": "The poll creation message to vote on.",
+            "example": "true_628123456789@c.us_3EB0ABCD"
           },
           "options": {
             "description": "The option TEXTS to select, exactly as they appear on the poll. Replaces the current selection; an empty array clears the vote.",
+            "example": [
+              "Park"
+            ],
             "maxItems": 12,
             "type": "array",
             "items": {
@@ -23216,10 +23437,12 @@
         "properties": {
           "chatId": {
             "type": "string",
+            "example": "628123456789@c.us",
             "maxLength": 255
           },
           "messageId": {
-            "type": "string"
+            "type": "string",
+            "example": "true_628123456789@c.us_3EB0ABCD"
           },
           "durationSeconds": {
             "type": "number",
@@ -23242,10 +23465,12 @@
         "properties": {
           "chatId": {
             "type": "string",
+            "example": "628123456789@c.us",
             "maxLength": 255
           },
           "messageId": {
-            "type": "string"
+            "type": "string",
+            "example": "true_628123456789@c.us_3EB0ABCD"
           }
         },
         "required": [
@@ -23258,10 +23483,12 @@
         "properties": {
           "chatId": {
             "type": "string",
+            "example": "628123456789@c.us",
             "maxLength": 255
           },
           "messageId": {
-            "type": "string"
+            "type": "string",
+            "example": "true_628123456789@c.us_3EB0ABCD"
           },
           "star": {
             "type": "boolean",
@@ -23279,14 +23506,17 @@
         "properties": {
           "chatId": {
             "type": "string",
+            "example": "628123456789@c.us",
             "maxLength": 255
           },
           "messageId": {
-            "type": "string"
+            "type": "string",
+            "example": "true_628123456789@c.us_3EB0ABCD"
           },
           "body": {
             "type": "string",
             "description": "New text body for the message",
+            "example": "Corrected text",
             "maxLength": 4096
           },
           "mentions": {
@@ -23588,21 +23818,25 @@
           "name": {
             "type": "string",
             "description": "Template name",
+            "example": "order-confirmation",
             "maxLength": 100
           },
           "body": {
             "type": "string",
             "description": "Template body with {{variable}} placeholders",
+            "example": "Hi {{customer}}, your order {{orderId}} is out for delivery.",
             "maxLength": 4096
           },
           "header": {
             "type": "string",
             "description": "Optional header text",
+            "example": "OpenWA Store",
             "maxLength": 1024
           },
           "footer": {
             "type": "string",
             "description": "Optional footer text",
+            "example": "Thanks for shopping with us.",
             "maxLength": 1024
           }
         }
@@ -24566,12 +24800,14 @@
         "type": "object",
         "properties": {
           "profiles": {
+            "example": [],
             "type": "array",
             "items": {
               "type": "string"
             }
           },
           "profilesToRemove": {
+            "example": [],
             "type": "array",
             "items": {
               "type": "string"
@@ -25164,7 +25400,8 @@
         "properties": {
           "filePath": {
             "type": "string",
-            "description": "Path to the tar.gz file to import (must be inside the data directory)"
+            "description": "Path to the tar.gz file to import (must be inside the data directory)",
+            "example": "./data/exports/storage-export-1750000000000-abc.tar.gz"
           }
         },
         "required": [
@@ -25355,12 +25592,14 @@
           "firstName": {
             "type": "string",
             "description": "The contact's first name.",
+            "example": "John",
             "minLength": 1,
             "maxLength": 100
           },
           "lastName": {
             "type": "string",
             "description": "The contact's last name. Omit for a single-name contact — WhatsApp allows those.",
+            "example": "Doe",
             "maxLength": 100
           }
         },
@@ -25550,6 +25789,7 @@
           "inviteCode": {
             "type": "string",
             "description": "Group invite code (the token from a https://chat.whatsapp.com/<code> link)",
+            "example": "XyZ987654321",
             "maxLength": 128
           }
         },
@@ -25656,10 +25896,14 @@
           "name": {
             "type": "string",
             "description": "Group subject/name",
+            "example": "Project Team",
             "maxLength": 100
           },
           "participants": {
             "description": "Participant WhatsApp IDs (e.g. 628123456789@c.us)",
+            "example": [
+              "628123456789@c.us"
+            ],
             "maxItems": 256,
             "type": "array",
             "items": {
@@ -25712,6 +25956,9 @@
         "properties": {
           "participants": {
             "description": "Participant WhatsApp IDs (e.g. 628123456789@c.us)",
+            "example": [
+              "628123456789@c.us"
+            ],
             "maxItems": 256,
             "type": "array",
             "items": {
@@ -25817,6 +26064,9 @@
         "properties": {
           "participants": {
             "description": "Requester WhatsApp IDs (e.g. 628123456789@c.us). Omit to act on every pending request.",
+            "example": [
+              "628123456789@c.us"
+            ],
             "maxItems": 256,
             "type": "array",
             "items": {
@@ -25831,6 +26081,7 @@
           "subject": {
             "type": "string",
             "description": "New group subject/name",
+            "example": "New Team Name",
             "maxLength": 100
           }
         },
@@ -25844,6 +26095,7 @@
           "description": {
             "type": "string",
             "description": "New group description (may be empty to clear it)",
+            "example": "Internal coordination group.",
             "maxLength": 1024
           }
         },
@@ -25948,6 +26200,7 @@
           "name": {
             "type": "string",
             "description": "New display name (WhatsApp limit: 25 characters)",
+            "example": "ACME Support",
             "maxLength": 25
           }
         },
@@ -25980,6 +26233,7 @@
           "status": {
             "type": "string",
             "description": "New about/status text (may be empty to clear it; WhatsApp limit: 139 characters)",
+            "example": "We reply within one business day",
             "maxLength": 139
           }
         },
@@ -26020,8 +26274,8 @@
           },
           "startTime": {
             "type": "integer",
-            "description": "Absolute epoch-MILLISECONDS timestamp the call is scheduled to start at. Required: whatsapp-web.js generates an event-linked call and has no notion of \"no start time\", so a link for right now is `Date.now()` rather than an omitted field.",
-            "example": 1800000000000,
+            "description": "Absolute epoch-MILLISECONDS timestamp the call is scheduled to start at. Required: whatsapp-web.js generates an event-linked call and has no notion of \"no start time\", so a link for right now is `Date.now()` rather than an omitted field. WhatsApp generates no link for a start in the past or more than a year ahead (`403`), so put a time of your own in place of the example.",
+            "example": 1829000000000,
             "minimum": 1,
             "maximum": 8640000000000000
           }
@@ -26119,7 +26373,8 @@
         "properties": {
           "labelId": {
             "type": "string",
-            "description": "Label ID to add to the chat"
+            "description": "Label ID to add to the chat",
+            "example": "5"
           }
         },
         "required": [
@@ -27303,7 +27558,8 @@
         "properties": {
           "url": {
             "type": "string",
-            "description": "URL of the plugin .zip to download and install (SSRF-guarded; private-network hosts remain subject to the guard). https:// is accepted without a pin, except that NODE_ENV=production (the Docker image default) requires the `#sha256=` pin described below on every URL unless PLUGIN_INSTALL_REQUIRE_PIN=false, and PLUGIN_INSTALL_REQUIRE_PIN=true requires it everywhere. Plain http:// is only accepted when the URL pins the package content — append `#sha256=<64 hex>` (fragment — never sent to the server; query params are ignored) — because the package is executable code and must be integrity-protected in transit. A pinned digest that does not match the downloaded archive fails the install."
+            "description": "URL of the plugin .zip to download and install (SSRF-guarded; private-network hosts remain subject to the guard). https:// is accepted without a pin, except that NODE_ENV=production (the Docker image default) requires the `#sha256=` pin described below on every URL unless PLUGIN_INSTALL_REQUIRE_PIN=false, and PLUGIN_INSTALL_REQUIRE_PIN=true requires it everywhere. Plain http:// is only accepted when the URL pins the package content — append `#sha256=<64 hex>` (fragment — never sent to the server; query params are ignored) — because the package is executable code and must be integrity-protected in transit. A pinned digest that does not match the downloaded archive fails the install.",
+            "example": "https://example.com/plugins/chat-flow-1.1.0.zip#sha256=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
           }
         },
         "required": [
@@ -27630,7 +27886,8 @@
             "description": "Session id to bind the instance to, or null for all sessions. Omit to leave the scope unchanged.",
             "nullable": true,
             "minLength": 1,
-            "maxLength": 256
+            "maxLength": 256,
+            "example": "8f3c2b1a-9d4e-4c7a-8b2f-1e6d5a4c3b2a"
           },
           "config": {
             "type": "object",

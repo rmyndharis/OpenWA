@@ -15,7 +15,7 @@ import {
 import type { Response } from 'express';
 import { ApiTags, ApiOperation, ApiResponse, ApiBody, ApiQuery } from '@nestjs/swagger';
 import { InfraExportDataResponseDto, InfraImportDataResponseDto } from './dto/infra-response.dto';
-import { ImportDataDto } from './dto/import-data.dto';
+import { IMPORT_DATA_BODY_EXAMPLES, ImportDataDto } from './dto/import-data.dto';
 import { Capability, RequireRole, RequireUnrestrictedKey } from '../auth/decorators/auth.decorators';
 import { ApiKeyCapability } from '../auth/api-key-permissions';
 import { ApiKeyRole } from '../auth/entities/api-key.entity';
@@ -175,7 +175,11 @@ export class InfraDataController {
   @ApiOperation({ summary: 'Import data to Data DB (replaces existing data)' })
   // `type` is explicit: an @ApiBody carrying only a description does NOT fall back to the handler's
   // parameter type — it publishes `{"type": "string"}` for the whole body.
-  @ApiBody({ description: 'Exported data from export-data endpoint', type: ImportDataDto })
+  @ApiBody({
+    description: 'Exported data from export-data endpoint',
+    type: ImportDataDto,
+    examples: IMPORT_DATA_BODY_EXAMPLES,
+  })
   @ApiResponse({ status: 200, description: 'Data imported successfully', type: InfraImportDataResponseDto })
   @ApiResponse({
     status: 400,

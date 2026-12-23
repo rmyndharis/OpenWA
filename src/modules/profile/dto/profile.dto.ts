@@ -5,7 +5,11 @@ import { stripBase64DataUri } from '../../message/media-cap.util';
 import { ToStrictString } from '../../../common/utils/strict-boolean';
 
 export class SetProfileNameDto {
-  @ApiProperty({ description: 'New display name (WhatsApp limit: 25 characters)', maxLength: 25 })
+  @ApiProperty({
+    description: 'New display name (WhatsApp limit: 25 characters)',
+    example: 'ACME Support',
+    maxLength: 25,
+  })
   @ToStrictString()
   @IsString()
   @IsNotEmpty()
@@ -16,6 +20,7 @@ export class SetProfileNameDto {
 export class SetProfileStatusDto {
   @ApiProperty({
     description: 'New about/status text (may be empty to clear it; WhatsApp limit: 139 characters)',
+    example: 'We reply within one business day',
     maxLength: 139,
   })
   @ToStrictString()

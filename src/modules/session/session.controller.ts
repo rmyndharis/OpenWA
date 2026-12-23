@@ -15,7 +15,16 @@ import {
   Res,
 } from '@nestjs/common';
 import type { Response } from 'express';
-import { ApiTags, ApiOperation, ApiResponse, ApiParam, ApiQuery, ApiExtraModels, getSchemaPath } from '@nestjs/swagger';
+import {
+  ApiTags,
+  ApiBody,
+  ApiOperation,
+  ApiResponse,
+  ApiParam,
+  ApiQuery,
+  ApiExtraModels,
+  getSchemaPath,
+} from '@nestjs/swagger';
 import { SessionService } from './session.service';
 import { MAX_SESSION_ID_LENGTH, SessionIdPipe } from './session-id.pipe';
 import { MAX_SESSION_CONFIG_BYTES } from './dto/recognised-session-config.validator';
@@ -100,6 +109,11 @@ export class SessionController {
   // specific sessions cannot create one. Different metadata key from @SessionScoped; they coexist.
   @RequireUnscopedKey()
   @ApiOperation({ summary: 'Create a new WhatsApp session' })
+  // Stated whole: a body built from the schema holds every property, and no proxyUrl works everywhere.
+  @ApiBody({
+    type: CreateSessionDto,
+    examples: { minimal: { summary: 'A session with the default settings', value: { name: 'my-bot' } } },
+  })
   @ApiResponse({
     status: 201,
     description: 'Session created',

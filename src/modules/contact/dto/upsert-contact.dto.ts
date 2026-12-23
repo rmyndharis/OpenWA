@@ -6,7 +6,12 @@ import { ToStrictString } from '../../../common/utils/strict-boolean';
 export const ADDRESSBOOK_NAME_MAX_LENGTH = 100;
 
 export class UpsertContactDto {
-  @ApiProperty({ description: "The contact's first name.", minLength: 1, maxLength: ADDRESSBOOK_NAME_MAX_LENGTH })
+  @ApiProperty({
+    description: "The contact's first name.",
+    example: 'John',
+    minLength: 1,
+    maxLength: ADDRESSBOOK_NAME_MAX_LENGTH,
+  })
   @ToStrictString()
   @IsString()
   @MinLength(1)
@@ -15,6 +20,7 @@ export class UpsertContactDto {
 
   @ApiPropertyOptional({
     description: "The contact's last name. Omit for a single-name contact — WhatsApp allows those.",
+    example: 'Doe',
     maxLength: ADDRESSBOOK_NAME_MAX_LENGTH,
   })
   @IsOptional()

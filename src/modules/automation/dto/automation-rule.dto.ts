@@ -25,6 +25,8 @@ const COOLDOWN_DESCRIPTION =
   'this long (default 60, 0 disables). This is the guard against two auto-repliers answering each ' +
   'other forever, so disable it knowingly.';
 
+const CONDITIONS_EXAMPLE = { conditions: [{ field: 'body', operator: 'contains', value: 'price' }] };
+
 export class CreateAutomationRuleDto {
   @ApiProperty({ description: 'Display name for the rule', example: 'Greet new enquiries', maxLength: 100 })
   @ToStrictString()
@@ -46,7 +48,7 @@ export class CreateAutomationRuleDto {
   @NoNulCharacter()
   replyText!: string;
 
-  @ApiPropertyOptional({ description: CONDITIONS_DESCRIPTION })
+  @ApiPropertyOptional({ description: CONDITIONS_DESCRIPTION, example: CONDITIONS_EXAMPLE })
   @IsOptional()
   @IsValidWebhookFilters()
   conditions?: WebhookFilters | null;
@@ -73,7 +75,7 @@ export class CreateAutomationRuleDto {
 }
 
 export class UpdateAutomationRuleDto {
-  @ApiPropertyOptional({ description: 'Display name for the rule', maxLength: 100 })
+  @ApiPropertyOptional({ description: 'Display name for the rule', example: 'Greet new enquiries', maxLength: 100 })
   // Not @IsOptional on the NOT NULL columns: that also skips null, which then reaches save() as a 500.
   @ValidateIf((o: UpdateAutomationRuleDto) => o.name !== undefined)
   @ToStrictString()
@@ -85,6 +87,7 @@ export class UpdateAutomationRuleDto {
 
   @ApiPropertyOptional({
     description: 'Text sent back into the chat when the rule matches',
+    example: 'Our price list: https://example.com/prices',
     maxLength: MESSAGE_TEXT_MAX_LENGTH,
   })
   @ValidateIf((o: UpdateAutomationRuleDto) => o.replyText !== undefined)
@@ -95,13 +98,14 @@ export class UpdateAutomationRuleDto {
   @NoNulCharacter()
   replyText?: string;
 
-  @ApiPropertyOptional({ description: CONDITIONS_DESCRIPTION })
+  @ApiPropertyOptional({ description: CONDITIONS_DESCRIPTION, example: CONDITIONS_EXAMPLE })
   @IsOptional()
   @IsValidWebhookFilters()
   conditions?: WebhookFilters | null;
 
   @ApiPropertyOptional({
     description: COOLDOWN_DESCRIPTION,
+    example: 60,
     type: 'integer',
     minimum: 0,
     maximum: AUTOMATION_COOLDOWN_MAX_SECONDS,

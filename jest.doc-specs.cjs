@@ -30,6 +30,7 @@ module.exports = [
   'src/common/openapi/docs-06-chat-id-wording.spec.ts',
   'src/common/openapi/docs-06-contract.spec.ts',
   'src/common/openapi/docs-06-error-statuses.spec.ts',
+  'src/common/openapi/offered-request-bodies.spec.ts',
   'src/common/release-gate-parity.spec.ts',
   'src/common/sdk-503-not-sent-docs.spec.ts',
   'src/common/sdk-docs-server-contract.spec.ts',
