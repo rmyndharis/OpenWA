@@ -3724,6 +3724,15 @@ describe('BaileysAdapter inbound fan-out', () => {
       ['ENC_COMMENT', { encCommentMessage: { targetMessageKey: { id: 'M1' } } }],
       ['STATUS_NOTE', { statusNotificationMessage: { originalMessageKey: { id: 'ST1' }, type: 2 } }],
       ['POLL_OPTION', { pollAddOptionMessage: { pollCreationMessageKey: { id: 'POLL1' } } }],
+      [
+        'CALL_ANSWER',
+        {
+          interactiveResponseMessage: {
+            body: { text: 'Allowed' },
+            nativeFlowResponseMessage: { name: 'call_permission_request', paramsJson: '{"response":"accept"}' },
+          },
+        },
+      ],
     ];
     const batch = (fromMe: boolean) => [
       ...nonContent.map(([id, message]) => ({

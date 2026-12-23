@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   feed.
 - whatsapp-web.js: the answer to a native-flow prompt and the greeting of a Click-to-WhatsApp ad arrive as type `text`
   instead of `unknown`. Rows earlier releases stored as `unknown` keep that type.
+- The answer to a business's request to call, which WhatsApp Web shows nowhere, is no longer delivered as a message. It
+  was a `text` on Baileys, and `unknown` on whatsapp-web.js when it carried a text.
 - whatsapp-web.js: `mentionedIds` in the chat history lists ids, as documented. It listed objects of the library.
 - whatsapp-web.js: the `businessOwnerJid` of a shared product ends in `@c.us`, as on Baileys and as documented. It ended
   in `@s.whatsapp.net`.

@@ -3,7 +3,6 @@ import type * as BaileysLib from '@whiskeysockets/baileys';
 import type { Chat, Contact as BaileysContact, WAMessage, WAMessageKey, WASocket } from '@whiskeysockets/baileys';
 import { EngineEventCallbacks, IncomingMessage, MessageType } from '../interfaces/whatsapp-engine.interface';
 import {
-  BAILEYS_NON_CONTENT_TYPES,
   buildIncomingMessageFromBaileys,
   contentTypeOf,
   extractBaileysBody,
@@ -14,6 +13,7 @@ import {
   extractBaileysHdCopy,
   extractBaileysContext,
   extractBaileysPoll,
+  hasNoContentOfItsOwn,
   isBaileysCatalogShare,
   keyParticipant,
   normalizeBaileysContent,
@@ -404,7 +404,7 @@ export class BaileysHistory {
    * Media-free WAMessage -> IncomingMessage map for bulk history (downloading media for thousands of
    * messages would be ruinous; the type is kept, the payload dropped). Returns null for protocol /
    * reaction / empty messages, for a message of protocol noise alone (sender-key distributions) and for
-   * BAILEYS_NON_CONTENT_TYPES, which carry nothing for the chat view.
+   * one that has no content of its own ({@link hasNoContentOfItsOwn}).
    */
   private mapHistoryMessage(b: typeof BaileysLib, msg: WAMessage): IncomingMessage | null {
     const raw = msg.message;
@@ -421,7 +421,7 @@ export class BaileysHistory {
       !contentType ||
       contentType === 'protocolMessage' ||
       contentType === 'reactionMessage' ||
-      BAILEYS_NON_CONTENT_TYPES.has(contentType)
+      hasNoContentOfItsOwn(content, contentType)
     ) {
       return null;
     }

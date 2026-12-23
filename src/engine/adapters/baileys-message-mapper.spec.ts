@@ -1702,6 +1702,10 @@ describe('what is no message of its own', () => {
       ["a notice of a chat's sharing setting", { limitSharingMessage: {} }],
       ["a notice of a chat's advanced privacy", { acp2SettingMessage: {} }],
       ["a request for a bot's greeting", { protocolMessage: { type: 18 } }],
+      [
+        "the answer to a business's request to call",
+        { interactiveResponseMessage: { nativeFlowResponseMessage: { name: 'call_permission_request' } } },
+      ],
     ])('holds for %s', (_what, content) => {
       expect(isNonContent(content, libraryContentType)).toBe(true);
     });
@@ -1712,6 +1716,10 @@ describe('what is no message of its own', () => {
       ['a message with no type that is not noise', { [FAST_RATCHET]: {}, chat: {} }],
       ['a message context info alone, which reaches consumers as unknown', { messageContextInfo: {} }],
       ['a delete, which the live path applies', { protocolMessage: { type: 0 } }],
+      [
+        'the answer to a form',
+        { interactiveResponseMessage: { nativeFlowResponseMessage: { name: 'galaxy_message' } } },
+      ],
     ])('does not hold for %s', (_what, content) => {
       expect(isNonContent(content, libraryContentType)).toBe(false);
     });

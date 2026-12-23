@@ -31,8 +31,9 @@ export function mapWwebjsMessageType(raw: string): MessageType {
   switch (raw) {
     // Besides plain `chat`, a tapped button, list row, template button or native-flow control: WA Web
     // carries the chosen option's text in the body, and Baileys reports the same replies as `text`
-    // (#562). `hsm` and `interactive` prompts are left out: their body can be empty, and an empty text
-    // is worse than `unknown`.
+    // (#562). A native-flow answer with no text is dropped before it is mapped (isUnlistedContentless).
+    // `hsm` and `interactive` prompts are left out: their body can be empty, and an empty text is worse
+    // than `unknown`.
     case 'chat':
     case 'buttons_response':
     case 'list_response':

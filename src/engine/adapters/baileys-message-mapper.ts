@@ -37,6 +37,17 @@ export const BAILEYS_NON_CONTENT_TYPES: ReadonlySet<string> = new Set([
   'conditionalRevealMessage',
 ]);
 
+/**
+ * Whether a message has no content of its own: one of the types above, or the answer to a business's request to call,
+ * which WhatsApp Web shows nowhere.
+ */
+export function hasNoContentOfItsOwn(content: proto.IMessage | null | undefined, type: string | undefined): boolean {
+  return (
+    (type !== undefined && BAILEYS_NON_CONTENT_TYPES.has(type)) ||
+    content?.interactiveResponseMessage?.nativeFlowResponseMessage?.name === 'call_permission_request'
+  );
+}
+
 const FAST_RATCHET_DISTRIBUTION = 'fastRatchetKeySenderKeyDistributionMessage';
 
 /** `ProtocolMessage.Type.REQUEST_WELCOME_MESSAGE`: a client asks a bot to greet it. */
@@ -155,20 +166,18 @@ export function withoutFastRatchetDistribution<T extends { message?: proto.IMess
 }
 
 /**
- * Whether a normalized message is none of its own: protocol noise alone, a type that only changes or annotates
- * another message (BAILEYS_NON_CONTENT_TYPES), or a request for a bot's greeting, which the library counts because it
- * does not open the `botInvokeMessage` around it. The live path and the history capture drop such a message, and every
- * list that has to agree with them asks this.
+ * Whether a normalized message is none of its own: protocol noise alone, one that {@link hasNoContentOfItsOwn}, or a
+ * request for a bot's greeting, which the library counts because it does not open the `botInvokeMessage` around it. The
+ * live path and the history capture drop such a message, and every list that has to agree with them asks this.
  */
 export function isNonContent(
   content: proto.IMessage | null | undefined,
   getContentType: ContentTypeLib['getContentType'],
 ): boolean {
-  const type = contentTypeOf(content, getContentType);
   return (
     isNoiseOnly(content) ||
     content?.protocolMessage?.type === REQUEST_WELCOME_MESSAGE ||
-    (type !== undefined && BAILEYS_NON_CONTENT_TYPES.has(type))
+    hasNoContentOfItsOwn(content, contentTypeOf(content, getContentType))
   );
 }
 
