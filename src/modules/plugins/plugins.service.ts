@@ -22,6 +22,7 @@ import type { PluginConfigSchema } from '../../core/plugins';
 import { PluginDto } from './dto/plugin.dto';
 import { redactSecretConfig, restoreSecretConfig } from './redact-config';
 import { restorableConfig } from '../../core/plugins/plugin-activation';
+import { dropMalformedDisplayFields } from '../../core/plugins/plugin-manifest';
 import { assertWritePathNoSymlinks, lstatIfPresent } from '../../core/plugins/plugin-paths';
 import {
   getBuiltInBaseConfig,
@@ -681,6 +682,7 @@ export class PluginsService {
         throw new Error('catalog entries must be JSON objects with a string id, name and version');
       }
       entries = parsed;
+      for (const entry of entries) dropMalformedDisplayFields(entry);
     } catch (error) {
       throw new BadRequestException(
         `Invalid plugin catalog JSON: ${error instanceof Error ? error.message : String(error)}`,

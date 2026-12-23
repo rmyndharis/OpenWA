@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Plugin config: two rows of a list with a secret column that are swapped and both edited in one save are saved without
   their secrets, to be entered again, instead of with each other's. The form of the dashboard cannot reorder rows; an API
   client or a plugin's own editor can.
+- Dashboard: a plugin whose settings title or description is not text no longer takes down the Plugins page when its
+  settings open, nor does a catalog entry whose translated name or description is not text. The text is left out.
 
 ### Documentation
 

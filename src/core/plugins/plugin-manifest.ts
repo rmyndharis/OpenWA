@@ -1,7 +1,7 @@
 import * as path from 'path';
 import { containsNul } from '../../common/validation/no-nul-character';
 import { PluginManifest, PluginType } from './plugin.interfaces';
-import { compareSemver } from '../../modules/plugins/catalog';
+import { compareSemver, type CatalogEntry } from '../../modules/plugins/catalog';
 
 // The version of the running code (same source as /api/health), the default floor check target.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -106,15 +106,21 @@ export function validatePluginManifest(
 const isPlainObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
+const dropNonText = (obj: Record<string, unknown>, ...keys: string[]): void => {
+  for (const key of keys) if (key in obj && typeof obj[key] !== 'string') delete obj[key];
+};
+
 /**
  * Remove, in place and at any depth, a configSchema `properties` or `items` that is not a plain object and a
  * `properties` entry that is not a field object. Every reader of the schema (secret masking and restore, the
  * dashboard form) takes such an entry as a field and fails on a null one, which took down the plugin list for
- * every plugin. The key is then read as an undescribed one, as seedConfigDefaults already does. Not a refusal:
- * such a package loads today.
+ * every plugin. The key is then read as an undescribed one, as seedConfigDefaults already does. A field's `title`
+ * and `description` go too when they are not text: the settings window draws both, and an object there took down
+ * the Plugins page. Not a refusal: such a package loads today.
  */
 export function dropMalformedConfigFields(schema: unknown): void {
   if (!isPlainObject(schema)) return;
+  dropNonText(schema, 'title', 'description');
   if ('properties' in schema) {
     const properties = schema.properties;
     if (!isPlainObject(properties)) {
@@ -132,18 +138,14 @@ export function dropMalformedConfigFields(schema: unknown): void {
   }
 }
 
-const dropNonText = (obj: Record<string, unknown>, ...keys: string[]): void => {
-  for (const key of keys) if (key in obj && typeof obj[key] !== 'string') delete obj[key];
-};
-
 /**
- * Remove, in place, the manifest text the dashboard renders when it is not text: `description` and `author`, the
- * entries of `provides` (all of it when it is not a list), and a locale's `name`, `description` and config field
- * `title`/`description` under `i18n`. Each is a React child on the plugin list, and an object there took down the
- * Plugins page for every operator, the page that would disable or remove the plugin. Not a refusal: such a package
- * loads today.
+ * Remove, in place, the text the dashboard renders of a manifest or a catalog entry when it is not text:
+ * `description` and `author`, the entries of `provides` (all of it when it is not a list), and a locale's `name`,
+ * `description` and config field `title`/`description` under `i18n`. Each is a React child on the plugin list or in
+ * the catalog, and an object there took down the Plugins page for every operator, the page that would disable or
+ * remove the plugin. Not a refusal: such a package loads today.
  */
-export function dropMalformedDisplayFields(manifest: PluginManifest): void {
+export function dropMalformedDisplayFields(manifest: PluginManifest | CatalogEntry): void {
   const m = manifest as unknown as Record<string, unknown>;
   dropNonText(m, 'description', 'author');
   if ('provides' in m) {
