@@ -285,6 +285,8 @@ describe('mapWwebjsMessageType (engine type-token -> neutral MessageType boundar
     ['interactive_response', 'text'],
     ['automated_greeting_message', 'text'],
     ['ptv', 'video'], // a round video note
+    ['instant_image', 'image'],
+    ['instant_video', 'video'],
     ['biz_content_placeholder', 'masked'],
     ['e2e_notification', 'unknown'], // any unmapped wwebjs type
   ])('maps wwebjs type %s -> %s', (raw, expected) => {

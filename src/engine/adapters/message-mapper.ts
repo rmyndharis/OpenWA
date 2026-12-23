@@ -42,8 +42,10 @@ export function mapWwebjsMessageType(raw: string): MessageType {
     case 'automated_greeting_message': // the greeting of the ad a contact tapped, shown as a text of the business
       return 'text';
     case 'image':
+    case 'instant_image': // disappears after a day at most, as an instant video does
       return 'image';
     case 'video':
+    case 'instant_video':
     case 'ptv': // a round video note, `ptvMessage` on Baileys
       return 'video';
     case 'audio':

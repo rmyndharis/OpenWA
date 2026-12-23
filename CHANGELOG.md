@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   type `masked` with an empty body, as on Baileys. It was dropped.
 - whatsapp-web.js: a round video note arrives as type `video`, as on Baileys. It was `unknown`, and `text` in the status
   feed.
+- whatsapp-web.js: an instant photo or video, which disappears within a day, arrives as type `image` or `video`. It was
+  `unknown`.
 - whatsapp-web.js: the answer to a native-flow prompt and the greeting of a Click-to-WhatsApp ad arrive as type `text`
   instead of `unknown`. Rows earlier releases stored as `unknown` keep that type.
 - The answer to a business's request to call, which WhatsApp Web shows nowhere, is no longer delivered as a message. It
