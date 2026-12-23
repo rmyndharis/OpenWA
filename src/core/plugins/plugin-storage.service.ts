@@ -2558,8 +2558,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
           if (rows.length === 0) return null;
           return JSON.parse(rows[0].valueJson) as T;
         } catch (error) {
-          logger.error(`Failed to read plugin data: ${pluginId}/${key}`, String(error));
-          return null;
+          return this.unreadablePluginData(pluginId, key, error);
         }
       },
 
@@ -2641,10 +2640,20 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
           return rows.map(row => row.storageKey);
         } catch (error) {
           logger.error(`Failed to list plugin data: ${pluginId}`, String(error));
-          return [];
+          throw new Error(error instanceof Error ? error.message : String(error), { cause: error });
         }
       },
     };
+  }
+
+  /**
+   * What a read that threw answers. A value that does not parse is lost, so it reads as none and the plugin can start
+   * over. A read that failed rejects: taken for "no value", it had the plugin write over what it could not read.
+   */
+  private unreadablePluginData(pluginId: string, key: string, error: unknown): null {
+    this.logger.error(`Failed to read plugin data: ${pluginId}/${key}`, String(error));
+    if (error instanceof SyntaxError) return null;
+    throw new Error(error instanceof Error ? error.message : String(error), { cause: error });
   }
 
   createPluginStorage(pluginId: string): PluginStorage {
@@ -2783,7 +2792,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
             }
           }
         } catch (error) {
-          logger.error(`Failed to read plugin data: ${pluginId}/${key}`, String(error));
+          return this.unreadablePluginData(pluginId, key, error);
         }
         return null;
       },
@@ -2901,7 +2910,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
         } catch (error) {
           if (isMissingFileError(error)) return [];
           logger.error(`Failed to list plugin data: ${pluginId}`, String(error));
-          return [];
+          throw new Error(error instanceof Error ? error.message : String(error), { cause: error });
         }
       },
     };

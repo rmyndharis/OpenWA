@@ -124,8 +124,8 @@ public final class MessagesResource {
 
     /**
      * Send a document (url or base64). {@code filename} is optional and is the name the recipient
-     * sees; without it the gateway uses {@code "file"}, or the URL basename for a URL send on
-     * whatsapp-web.js.
+     * sees; without it the gateway uses the last part of the URL path, or {@code "file"} for a
+     * base64 send.
      */
     public MessageResponse sendDocument(String sessionId, SendMediaRequest body) {
         return sendDocument(sessionId, body, null);

@@ -49,8 +49,8 @@ public record SendMediaRequest(
         }
 
         /**
-         * Shown only on document sends; defaults to {@code file} when omitted (whatsapp-web.js
-         * first tries the URL basename). Max 255 chars.
+         * Shown only on document sends. When omitted, a document sent by URL is named after the
+         * last part of the URL path, any other one {@code file}. Max 255 chars.
          */
         public Builder filename(String v) {
             this.filename = v;

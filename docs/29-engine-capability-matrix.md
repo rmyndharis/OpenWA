@@ -967,6 +967,9 @@ adapter boundary — none silently stubs.
   file name for a document); the row keeps whichever the database received first. On Baileys that is
   the gateway's text in practice; on whatsapp-web.js the engine's record may be stored instead.
   `message.sent` carries the engine's form on both, and the dashboard renders either.
+- **The `body` of a document sent from a phone without a caption differs by engine.** On whatsapp-web.js
+  it is the file name, because WhatsApp Web fills the missing caption with it; on Baileys it is empty.
+  `media.filename` names the file on both, so a `body` that equals it is not a text anybody typed.
 - **`clickButton` (Baileys), native-flow is unverified.** Classic `buttonsMessage` /
   `templateMessage` / `listMessage` prompts go through Baileys' `buttonReply` / `listReply`
   helpers. A native-flow `interactiveMessage` prompt is answered with the same template

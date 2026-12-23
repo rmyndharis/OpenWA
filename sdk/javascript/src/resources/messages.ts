@@ -95,7 +95,7 @@ export class MessagesResource {
 
   /**
    * Send a document (url or base64). `filename` is optional and is the name the recipient sees;
-   * without it the gateway uses `"file"`, or the URL basename for a URL send on whatsapp-web.js.
+   * without it the gateway uses the last part of the URL path, or `"file"` for a base64 send.
    */
   sendDocument(sessionId: string, body: SendMediaRequest, idempotencyKey?: string): Promise<MessageResponse> {
     return this.client.sendMedia(sessionId, 'send-document', body, idempotencyKey);

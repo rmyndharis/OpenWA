@@ -408,8 +408,8 @@ export interface SendMediaRequest {
   base64?: string;
   mimetype?: string;
   /**
-   * Shown only on document sends; defaults to `file` when omitted (whatsapp-web.js first tries the URL basename).
-   * Max 255 chars.
+   * Shown only on document sends. When omitted, a document sent by URL is named after the last part of the URL
+   * path, any other one `file`. Max 255 chars.
    */
   filename?: string;
   /** Max 1024 chars. */

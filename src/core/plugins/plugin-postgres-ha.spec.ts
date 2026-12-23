@@ -631,13 +631,13 @@ describe('PluginStorageService PostgreSQL HA mode', () => {
 
     // DB error handling across get/set/delete/list.
     pg.failNextKv(new Error('read err'));
-    expect(await kv.get('alpha:1')).toBeNull();
+    await expect(kv.get('alpha:1')).rejects.toThrow(/read err/);
     pg.failNextKv(new Error('write err'));
     await expect(kv.set('gamma', { ok: true })).rejects.toThrow(/write err/);
     pg.failNextKv(new Error('delete err'));
     await expect(kv.delete('alpha:1')).rejects.toThrow(/delete err/);
     pg.failNextKv(new Error('list err'));
-    expect(await kv.list()).toEqual([]);
+    await expect(kv.list()).rejects.toThrow(/list err/);
 
     // deletePluginData removes both plugin_kv rows and local directory.
     await storage.deletePluginData('kv-plugin');

@@ -46,6 +46,7 @@ import {
   withoutFastRatchetDistribution,
 } from './baileys-message-mapper';
 import { LINK_PREVIEW_THUMBNAIL_MAX_BYTES, loadRemoteMediaBuffer } from '../../common/media/load-remote-media';
+import { filenameFromUrl } from '../../common/media/media-url';
 import {
   BadRequestException,
   InternalServerErrorException,
@@ -335,7 +336,7 @@ async function toWebpSticker(data: Buffer, mimetype: string): Promise<Buffer> {
 const GENERIC_FETCHED_TYPES = new Set(['', 'application/octet-stream', 'binary/octet-stream']);
 
 /**
- * Resolve a MediaInput's data (Buffer | base64 string | http(s) URL) to bytes + mimetype.
+ * Resolve a MediaInput's data (Buffer | base64 string | http(s) URL) to bytes + mimetype, and to the name the URL gives.
  *
  * `sessionProxyUrl` is this session's egress proxy, which the URL fetch leaves through (#1626). It
  * is required, not optional, so a new call site cannot fetch direct on a proxied session by omission.
@@ -352,7 +353,7 @@ export async function resolveMediaBuffer(
   sessionProxyUrl: string | undefined,
   fallbackType?: string,
   opts: { maxBytes?: number } = {},
-): Promise<{ data: Buffer; mimetype: string }> {
+): Promise<{ data: Buffer; mimetype: string; filename?: string }> {
   const { maxBytes } = opts;
   const refuseOver = (bytes: number) => {
     if (maxBytes !== undefined && bytes > maxBytes) {
@@ -375,7 +376,11 @@ export async function resolveMediaBuffer(
     // outbound relay).
     const callerMimetype = media.mimetype && media.mimetype !== 'application/octet-stream' ? media.mimetype : null;
     const unknown = fallbackType !== undefined && GENERIC_FETCHED_TYPES.has(fetched.mimetype.toLowerCase());
-    return { data: fetched.data, mimetype: callerMimetype ?? (unknown ? fallbackType : fetched.mimetype) };
+    return {
+      data: fetched.data,
+      mimetype: callerMimetype ?? (unknown ? fallbackType : fetched.mimetype),
+      filename: filenameFromUrl(media.data),
+    };
   }
   refuseOver(Buffer.byteLength(media.data, 'base64'));
   return { data: Buffer.from(media.data, 'base64'), mimetype: media.mimetype };
@@ -1027,13 +1032,17 @@ export class BaileysMessaging {
 
   async sendDocumentMessage(chatId: string, media: MediaInput): Promise<MessageResult> {
     const socket = this.ensureReadyToSend();
-    const { data, mimetype } = await resolveMediaBuffer(media, this.host.sessionProxyUrl(), 'application/octet-stream');
+    const { data, mimetype, filename } = await resolveMediaBuffer(
+      media,
+      this.host.sessionProxyUrl(),
+      'application/octet-stream',
+    );
     return this.sendContent(
       chatId,
       {
         document: data,
         mimetype,
-        fileName: media.filename ?? 'file',
+        fileName: media.filename || filename || 'file',
         caption: media.caption,
         ...this.withMentions(media.mentions),
       },

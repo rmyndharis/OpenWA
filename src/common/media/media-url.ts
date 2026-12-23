@@ -20,6 +20,20 @@ export const isMediaUrl = (value: unknown): boolean => {
   }
 };
 
+/**
+ * The name a file fetched from `url` goes by: the last part of the path, or nothing when that is empty. The pathname
+ * keeps its percent-encoding, and the recipient would see `Laporan%20Bulanan.pdf`. A malformed escape keeps the raw
+ * name, and a decoded slash is replaced so the label stays one name.
+ */
+export const filenameFromUrl = (url: string): string | undefined => {
+  const name = new URL(url).pathname.split('/').pop() || undefined;
+  try {
+    return name && decodeURIComponent(name).replace(/[/\\]/g, '_');
+  } catch {
+    return name; // URIError
+  }
+};
+
 /** {@link isMediaUrl} as a class-validator decorator; `ignoreWhen` skips the check for that object. */
 export const IsMediaUrl = <T extends object>(
   options: { ignoreWhen?: (object: T) => boolean } = {},

@@ -791,6 +791,29 @@ describe('PluginStorageService async concurrency, serialization, and flush', () 
     }
   });
 
+  // Answered as "no value", a failed read had a plugin write a fresh value over the one it could not read.
+  it('rejects a get and a list the filesystem fails, and answers null for a value that does not parse', async () => {
+    const service = makeService();
+    const storage = service.createPluginStorage('failed-read');
+    await storage.set('live', { v: 1 });
+
+    const emfile = Object.assign(new Error('EMFILE: too many open files'), { code: 'EMFILE' });
+    const readSpy = jest.spyOn(fs.promises, 'readFile').mockRejectedValueOnce(emfile);
+    const listSpy = jest.spyOn(fs.promises, 'readdir').mockRejectedValueOnce(emfile);
+    try {
+      await expect(storage.get('live')).rejects.toThrow('EMFILE');
+      await expect(storage.list()).rejects.toThrow('EMFILE');
+    } finally {
+      readSpy.mockRestore();
+      listSpy.mockRestore();
+    }
+    expect(await storage.get('live')).toEqual({ v: 1 });
+
+    const file = fs.readdirSync(path.join(dataDir, 'plugins', 'failed-read')).find(f => f.startsWith('key-'));
+    fs.writeFileSync(path.join(dataDir, 'plugins', 'failed-read', String(file)), '{"v":');
+    expect(await storage.get('live')).toBeNull();
+  });
+
   it('handles ENOENT per entry in scanStorageBytes when a file vanishes between readdir and stat', async () => {
     const service = makeService(1024);
     const pluginId = 'vanish-scan';
