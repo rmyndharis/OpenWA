@@ -1,13 +1,15 @@
-import { Controller, Get, Put, Body } from '@nestjs/common';
+import { Controller, Get } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse } from '@nestjs/swagger';
+import { SettingsResponseDto } from './dto/settings-response.dto';
 import { ConfigService } from '@nestjs/config';
-import { RequireRole } from '../auth/decorators/auth.decorators';
+import { Capability, RequireRole, RequireUnscopedKey } from '../auth/decorators/auth.decorators';
+import { ApiKeyCapability } from '../auth/api-key-permissions';
 import { ApiKeyRole } from '../auth/entities/api-key.entity';
+import { isSwaggerEnabled } from '../../config/bootstrap-security';
 
 interface Settings {
   general: {
     apiBaseUrl: string;
-    sessionTimeout: number;
     autoReconnect: boolean;
     debugMode: boolean;
   };
@@ -34,51 +36,43 @@ export class SettingsController {
 
     this.settings = {
       general: {
-        apiBaseUrl: `http://localhost:${port}`,
-        sessionTimeout: Math.floor(this.configService.get<number>('webhook.timeout', 300000) / 60000),
-        autoReconnect: this.configService.get<boolean>('engine.autoReconnect', false),
+        // The real advertised base URL (BASE_URL — the same value the startup banner and ingress URLs
+        // use), not a hardcoded localhost guess that ignores the operator's configured host.
+        apiBaseUrl: process.env.BASE_URL?.trim() || `http://localhost:${port}`,
+        // The engine auto-reconnects on a transient disconnect by default (there is no global off
+        // switch; attempts are unlimited unless a session sets config.maxReconnectAttempts, which on
+        // Baileys bounds only the reconnect after a logged-out close, not a transient drop). Reporting a hardcoded
+        // `false` for a non-existent `engine.autoReconnect` key was actively misleading.
+        autoReconnect: true,
         debugMode: this.configService.get<boolean>('database.logging', false),
       },
       api: {
         rateLimit: this.configService.get<number>('api.rateLimit.mediumLimit', 100),
         rateLimitWindow: this.configService.get<number>('api.rateLimit.mediumTtl', 60000),
-        enableDocs: true, // Swagger docs always enabled
+        // Reflect the REAL ENABLE_SWAGGER gate (off by default in production), not a hardcoded `true`
+        // — otherwise the panel reports docs enabled in production where they are actually disabled.
+        enableDocs: isSwaggerEnabled(process.env.ENABLE_SWAGGER, process.env.NODE_ENV),
       },
+      // Fixed placeholders: no notification feature exists, so nothing here may report one as on.
       notifications: {
         emailEnabled: false,
         notificationEmail: '',
-        webhookAlerts: true,
+        webhookAlerts: false,
       },
     };
   }
 
+  @Capability(ApiKeyCapability.SETTINGS_READ)
   @Get()
-  @ApiOperation({ summary: 'Get application settings' })
-  @ApiResponse({ status: 200, description: 'Current settings' })
-  get(): Settings {
-    return this.settings;
-  }
-
-  @Put()
   @RequireRole(ApiKeyRole.ADMIN)
-  @ApiOperation({ summary: 'Update application settings' })
-  @ApiResponse({ status: 200, description: 'Settings updated' })
-  update(@Body() newSettings: Partial<Settings>): Settings {
-    if (newSettings.general) {
-      this.settings.general = {
-        ...this.settings.general,
-        ...newSettings.general,
-      };
-    }
-    if (newSettings.api) {
-      this.settings.api = { ...this.settings.api, ...newSettings.api };
-    }
-    if (newSettings.notifications) {
-      this.settings.notifications = {
-        ...this.settings.notifications,
-        ...newSettings.notifications,
-      };
-    }
+  @RequireUnscopedKey()
+  @ApiOperation({ summary: 'Get application settings' })
+  @ApiResponse({ status: 200, description: 'Current settings', type: SettingsResponseDto })
+  get(): Settings {
+    // Settings expose environment-derived configuration (debug flag, reconnect policy, rate-limit
+    // thresholds, base URL) that describes the deployment rather than any one session. Gate the read
+    // at ADMIN and require an unrestricted key: the role check alone does not exclude a key confined
+    // to specific sessions, which has no claim on deployment-wide configuration.
     return this.settings;
   }
 }

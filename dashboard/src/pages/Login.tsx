@@ -2,15 +2,26 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Eye, EyeOff, Languages } from 'lucide-react';
 import { GithubIcon } from '../components/GithubIcon';
+import { CustomSelect } from '../components/CustomSelect';
 import { languageOptions, resolveSupportedLanguage, type SupportedLanguage } from '../i18n';
-import { API_BASE_URL } from '../services/api';
+import { authApi } from '../services/api';
+import { normalizeDeniedPermissions } from '../utils/authLifecycle';
 import './Login.css';
 
-interface LoginProps {
-  onLogin: (apiKey: string) => void;
+export interface LoginSessionResult {
+  role?: string;
+  engineType?: string;
+  scoped?: boolean;
+  apiKeyId?: string;
+  deniedPermissions?: string[];
 }
 
-export function Login({ onLogin }: LoginProps) {
+interface LoginProps {
+  onLogin: (session: LoginSessionResult) => void;
+  notice?: string;
+}
+
+export function Login({ onLogin, notice }: LoginProps) {
   const { t, i18n } = useTranslation();
   const [apiKey, setApiKey] = useState('');
   const [showKey, setShowKey] = useState(false);
@@ -24,7 +35,9 @@ export function Login({ onLogin }: LoginProps) {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!apiKey.trim()) {
+    // The stored key is matched against key prefixes elsewhere, so a pasted space must not reach it.
+    const key = apiKey.trim();
+    if (!key) {
       setError(t('login.apiKeyRequired'));
       return;
     }
@@ -32,19 +45,45 @@ export function Login({ onLogin }: LoginProps) {
     setError('');
 
     try {
-      const response = await fetch(`${API_BASE_URL}/auth/validate`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-API-Key': apiKey,
-        },
-      });
+      const response = await authApi.createSession(key);
 
       if (response.ok) {
-        onLogin(apiKey);
+        // The session exchange sets the HttpOnly browser cookie and returns non-secret session
+        // metadata so the app can hydrate role/scope/engine without a second round-trip.
+        const data: {
+          valid?: unknown;
+          role?: string;
+          engineType?: string;
+          scoped?: unknown;
+          apiKeyId?: unknown;
+          deniedPermissions?: unknown;
+        } = await response.json().catch(() => ({}));
+        // A 200 is the gateway's answer only if it says the session is valid: a reverse proxy
+        // serving the app's HTML for a misrouted /api would otherwise sign any typed text in as a viewer.
+        if (data.valid !== true) {
+          setError(t('login.connectionError'));
+          return;
+        }
+        // The exchange answers 200 even when the browser drops its cookie (the API on another site, blocked
+        // cookies), and every request after it would answer 401 and land back here with no message.
+        if ((await authApi.getSession()).status === 401) {
+          setError(t('login.sessionNotKept'));
+          return;
+        }
+        setApiKey('');
+        onLogin({
+          role: data.role,
+          engineType: typeof data.engineType === 'string' ? data.engineType : undefined,
+          scoped: data.scoped === true,
+          apiKeyId: typeof data.apiKeyId === 'string' && data.apiKeyId.length > 0 ? data.apiKeyId : undefined,
+          deniedPermissions: normalizeDeniedPermissions(data.deniedPermissions),
+        });
       } else {
-        const errorData = await response.json().catch(() => ({}));
-        setError(errorData.message || t('login.invalidKey'));
+        // A 5xx, or a body that is not the gateway's JSON (a proxy error page while it restarts), says
+        // nothing about the key; a refusal keeps the gateway's reason (expired, revoked, rate limited).
+        const errorData: { message?: unknown } = await response.json().catch(() => ({}));
+        const reason = response.status < 500 && typeof errorData.message === 'string' ? errorData.message : '';
+        setError(reason || t(response.status === 401 ? 'login.invalidKey' : 'login.connectionError'));
       }
     } catch {
       setError(t('login.connectionError'));
@@ -61,25 +100,28 @@ export function Login({ onLogin }: LoginProps) {
           <span className="version-info">
             {t('login.version', {
               version: __APP_VERSION__,
-              date: new Date(__BUILD_TIME__).toLocaleDateString(),
+              // ISO date (YYYYMMDD) so the format is stable across locales/regions instead of the
+              // locale-dependent toLocaleDateString() which renders differently per browser region.
+              date: new Date(__BUILD_TIME__).toISOString().slice(0, 10).replace(/-/g, ''),
             })}
           </span>
         </div>
 
         <div className="login-language">
           <Languages size={18} />
-          <select
+          <CustomSelect
             value={currentLang}
-            onChange={event => changeLanguage(event.target.value as SupportedLanguage)}
-            aria-label={t('common.language')}
-          >
-            {languageOptions.map(option => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </select>
+            onChange={value => changeLanguage(value as SupportedLanguage)}
+            options={languageOptions.map(opt => ({ value: opt.value, label: opt.label }))}
+            ariaLabel={t('common.language')}
+          />
         </div>
+
+        {notice && (
+          <div className="login-notice" role="alert">
+            {notice}
+          </div>
+        )}
 
         <form onSubmit={handleSubmit} className="login-form">
           <div className="input-group">
@@ -92,6 +134,8 @@ export function Login({ onLogin }: LoginProps) {
                 onChange={e => setApiKey(e.target.value)}
                 placeholder={t('login.apiKeyPlaceholder')}
                 className={error ? 'error' : ''}
+                aria-invalid={error ? true : undefined}
+                aria-describedby={error ? 'apiKey-error' : undefined}
               />
               <button
                 type="button"
@@ -102,7 +146,11 @@ export function Login({ onLogin }: LoginProps) {
                 {showKey ? <EyeOff size={20} /> : <Eye size={20} />}
               </button>
             </div>
-            {error && <span className="error-message">{error}</span>}
+            {error && (
+              <span id="apiKey-error" className="error-message" role="alert">
+                {error}
+              </span>
+            )}
           </div>
 
           <button type="submit" className="connect-btn" disabled={isLoading}>
@@ -112,11 +160,7 @@ export function Login({ onLogin }: LoginProps) {
 
         <p className="login-help">
           {t('login.help')}{' '}
-          <a
-            href="https://github.com/rmyndharis/OpenWA/blob/main/docs/01-project-overview.md"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
+          <a href="https://docs.open-wa.org" target="_blank" rel="noopener noreferrer">
             {t('login.viewDocs')}
           </a>
         </p>

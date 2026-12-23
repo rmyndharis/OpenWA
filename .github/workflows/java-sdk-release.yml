@@ -1,0 +1,167 @@
+name: Java SDK Release
+
+# Publishes com.rmyndharis:openwa to Maven Central from sdk/java. Requires the one-time setup
+# (see sdk/java/README.md -> Releasing); the publish secrets are verified up front and their
+# absence FAILS the run instead of silently no-oping green:
+#   - MAVEN_CENTRAL_USERNAME / MAVEN_CENTRAL_PASSWORD  (Sonatype Central user token halves)
+#   - GPG_PRIVATE_KEY                                   (ASCII-armored signing key)
+#   - GPG_PASSPHRASE
+# The SDK version is the pom <version> on a dedicated tag (e.g. java-sdk-v0.1.0),
+# NOT the monorepo v* app tags.
+
+on:
+  push:
+    tags: ['java-sdk-v*']
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  # The project's own tests and every test dependency run here, in a job that holds no credential and
+  # no signing key. The deploy job below rebuilds the same commit with the tests skipped, so third-party
+  # test code never executes beside the Maven Central token and the GPG key.
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: sdk/java
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      # All guards are textual and secret-free, so a misconfigured release fails BEFORE any
+      # credential is touched or any artifact is built.
+      - name: Guard — ref must be a java-sdk-v* release tag
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          # workflow_dispatch can start this workflow on ANY ref; deploying an arbitrary branch
+          # or a monorepo app tag to Maven Central must not be possible. Restrict dispatch to the
+          # same tag shape a push triggers on.
+          case "$REF" in
+            refs/tags/java-sdk-v*) ;;
+            *)
+              echo "::error::This workflow deploys to Maven Central and must run from a java-sdk-v* tag (got '$REF'). For workflow_dispatch, select the release tag as the run ref."
+              exit 1
+              ;;
+          esac
+
+      # A tag can be pushed on any commit, and a published version can never be withdrawn or used
+      # again, so only a commit main already holds is released, as release.yml does for the app. The
+      # checkout is the tag alone, one commit deep, so main's history is fetched down to the tagged commit.
+      - name: Verify the tagged commit is on main
+        run: |
+          git fetch --no-tags --quiet origin +refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::Tag '$GITHUB_REF_NAME' points at $(git rev-parse HEAD), which main does not hold. Merge it to main and tag the merged commit."
+            exit 1
+          fi
+          echo "$(git rev-parse HEAD) is on main"
+
+      - name: Guard — tag version matches pom.xml version
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          TAG_VERSION="${REF_NAME#java-sdk-v}"
+          # pom.xml has no <parent> block, so its first <version> element is the project version.
+          POM_VERSION="$(grep -m1 -o '<version>[^<]*</version>' pom.xml | sed -e 's/<[^>]*>//g')"
+          if [ -z "$POM_VERSION" ]; then
+            echo "::error::could not read the project version from pom.xml"
+            exit 1
+          fi
+          if [ "$TAG_VERSION" != "$POM_VERSION" ]; then
+            echo "::error::Tag '$REF_NAME' (version '$TAG_VERSION') does not match pom.xml version '$POM_VERSION'. Bump the pom or fix the tag before releasing."
+            exit 1
+          fi
+          echo "Tag $REF_NAME matches pom.xml $POM_VERSION"
+
+      - name: Set up JDK
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      # The same gate sdk-ci.yml runs on every SDK change: the artifact published to Maven Central is
+      # built from a commit whose `mvn verify` passed.
+      - name: Verify
+        run: mvn -B verify
+
+      - name: Install Trivy
+        working-directory: .
+        run: ./scripts/install-trivy.sh
+
+      - name: Trivy filesystem scan (Java SDK)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          skip-setup-trivy: 'true'
+          scan-type: fs
+          scan-ref: sdk/java
+          format: table
+          vuln-type: library
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: '1'
+          trivyignores: .trivyignore
+
+  publish:
+    # Runs only after the guards and the full test run above passed.
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: sdk/java
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Guard — publish credentials are present
+        env:
+          MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          # Missing credentials used to downgrade the publish to a green no-op — indistinguishable
+          # from a real release in the run list. Both events that can reach this job (a java-sdk-v*
+          # tag push, or a dispatch on such a tag — enforced by the ref guard above) intend to
+          # publish, so absence of any credential is a hard failure.
+          missing=""
+          for name in MAVEN_CENTRAL_USERNAME MAVEN_CENTRAL_PASSWORD GPG_PRIVATE_KEY GPG_PASSPHRASE; do
+            if [ -z "${!name:-}" ]; then missing="$missing $name"; fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Missing publish secret(s):$missing — configure them (see sdk/java/README.md -> Releasing) before tagging a release."
+            exit 1
+          fi
+
+      # No `cache: maven` here. The cache is written by jobs that run third-party test code (the verify
+      # job above and sdk-ci.yml on main), and this job executes the gpg and publishing plugins from the
+      # local repository with the signing key and the Central token in its environment, so a restored
+      # plugin jar would run with both. The plugins are resolved from Maven Central instead.
+      - name: Set up JDK + signing key
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+          server-id: central
+          server-username: MAVEN_CENTRAL_USERNAME
+          server-password: MAVEN_CENTRAL_PASSWORD
+          gpg-private-key: ${{ secrets.GPG_PRIVATE_KEY }}
+          gpg-passphrase: GPG_PASSPHRASE
+
+      # -Dmaven.test.skip=true, not -DskipTests: the verify job already ran every test on this commit,
+      # without credentials. -DskipTests still compiles the test sources against every test dependency,
+      # and javac runs the annotation processors it finds there, in this step, beside the token and the
+      # signing key.
+      - name: Deploy to Maven Central
+        env:
+          MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: mvn -B -Prelease deploy -Dmaven.test.skip=true

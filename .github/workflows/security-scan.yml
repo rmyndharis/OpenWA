@@ -1,0 +1,333 @@
+name: Scheduled Security Scan
+
+# The PR and tag paths gate every change against the advisories known at merge time, but a newly
+# published advisory burns silently until the next push or dependabot PR — nothing re-runs
+# `npm audit` or the image scan in between. This workflow gives both a run of their own: weekly
+# (and on demand) it re-runs the exact gates CI already uses, against the current dependency trees
+# and the PUBLISHED image, so a fresh CVE in a shipped layer (chromium, the Debian base) turns
+# something red within days instead of at the next release.
+#
+# Scheduled runs execute on the default branch only. workflow_dispatch exists for on-demand runs —
+# note a workflow is dispatchable only once its file exists on the default branch, so the first
+# live run necessarily happens post-merge.
+
+on:
+  schedule:
+    # Wednesdays 03:00 UTC — offset from Monday's dependabot npm wave so the scan sees the
+    # dependency graph as it stands AFTER the weekly updates, not mid-churn.
+    - cron: '0 3 * * 3'
+  workflow_dispatch:
+
+env:
+  NODE_VERSION: '22'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-scan
+  cancel-in-progress: false
+
+jobs:
+  # Mirrors the ci.yml `audit` job step for step, with one difference: an audit npm cannot answer
+  # fails here (CHECK_AUDIT_REQUIRED=1) instead of skipping, because this job exists to detect
+  # advisories.
+  audit:
+    name: Security audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Security audit
+        # check:audit, not bare `npm audit`: the per-advisory allowlist in scripts/check-audit.mjs
+        # applies, so an advisory already excused by id (with its recorded reason and drop
+        # condition) does not fire a false weekly alarm. Required here: this job exists to detect
+        # advisories, and a skipped audit would report the whole week clean. `npm audit` reads the
+        # lockfile alone, so none of the three trees need `npm ci` here.
+        env:
+          CHECK_AUDIT_REQUIRED: '1'
+        run: npm run check:audit
+
+      # The dashboard is a second dependency tree and the one that reaches a browser; same
+      # rationale as the ci.yml audit job. Audited from its lockfile alone.
+      - name: Security audit (dashboard)
+        env:
+          CHECK_AUDIT_REQUIRED: '1'
+        run: cd dashboard && node ../scripts/check-audit.mjs
+
+      # Audited from its lockfile alone; same rationale as the ci.yml audit job.
+      - name: Security audit (JavaScript SDK)
+        env:
+          CHECK_AUDIT_REQUIRED: '1'
+        run: cd sdk/javascript && node ../../scripts/check-audit.mjs
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.12'
+
+      - name: Security audit (Python SDK)
+        run: |
+          python -m venv "$RUNNER_TEMP/pip-audit-venv"
+          "$RUNNER_TEMP/pip-audit-venv/bin/pip" install --no-cache-dir pip-audit==2.10.1
+          python -m venv "$RUNNER_TEMP/sdk-venv"
+          "$RUNNER_TEMP/sdk-venv/bin/pip" install --no-cache-dir ./sdk/python
+          "$RUNNER_TEMP/sdk-venv/bin/pip" freeze > "$RUNNER_TEMP/sdk-freeze.txt"
+          grep -v ' @ file://' "$RUNNER_TEMP/sdk-freeze.txt" > "$RUNNER_TEMP/sdk-reqs.txt" || [ "$?" -eq 1 ]
+          test -s "$RUNNER_TEMP/sdk-reqs.txt"
+          "$RUNNER_TEMP/pip-audit-venv/bin/pip-audit" -r "$RUNNER_TEMP/sdk-reqs.txt" --no-deps
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2
+        with:
+          php-version: '8.2'
+
+      - name: Security audit (PHP SDK)
+        run: cd sdk/php && composer audit --locked --no-interaction
+
+      - name: Install Trivy
+        run: ./scripts/install-trivy.sh
+
+      - name: Trivy filesystem scan
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          skip-setup-trivy: 'true'
+          scan-type: fs
+          scan-ref: .
+          format: table
+          vuln-type: library
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: '1'
+          trivyignores: .trivyignore
+
+  # Dependabot proposes refreshed node:22-slim digests, yet the pin has trailed the tag for weeks
+  # (a refresh that is late or left unmerged), and a stale base ages silently: Node patch releases
+  # and Debian fixes that the image scan below does not flag (medium/low, or not yet fixed upstream)
+  # stay out. This compares the pin with what the tag serves today. The tag can sit unchanged for
+  # weeks, so the pin's age alone cannot tell a late refresh from a tag that moved yesterday: the
+  # run fails only once the tag has served the newer image for 7 days (a Monday Dependabot run has
+  # seen it), or once the pin is 28 days old and the tag has served the newer image for 3 days (the
+  # Wednesday scan then follows a Monday run that saw it). The first move after a quiet month still
+  # gets its Monday run, and a tag that keeps moving holds a stale pin only while every move lands
+  # in the three days before a scan.
+  base-image-drift:
+    name: Base image drift
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # The pin's age comes from git history; a shallow clone would date every pin to today.
+          fetch-depth: 0
+
+      - name: Compare the Dockerfile pin with node:22-slim
+        run: |
+          pins=$(grep -oE 'node:22-slim@sha256:[0-9a-f]{64}' Dockerfile | sort -u || true)
+          if [ "$(printf '%s\n' "$pins" | grep -c .)" -ne 1 ]; then
+            echo "::error file=Dockerfile::expected one node:22-slim digest shared by both stages, found: ${pins:-none}"
+            exit 1
+          fi
+          pinned=${pins#node:22-slim@}
+          # A registry outage or rate limit is not drift.
+          if ! live=$(docker buildx imagetools inspect docker.io/node:22-slim --format '{{.Manifest.Digest}}'); then
+            echo "::warning::could not resolve docker.io/node:22-slim; drift not checked this run"
+            exit 0
+          fi
+          if [ "$pinned" = "$live" ]; then
+            echo "node:22-slim pin is current: $pinned"
+            exit 0
+          fi
+          # The live image's build time stands in for when the tag moved; the push follows it by minutes.
+          if ! created=$(docker buildx imagetools inspect docker.io/node:22-slim --format '{{json .Image}}' |
+            jq -er '.["linux/amd64"].created | sub("\\.[0-9]+"; "") | fromdateiso8601'); then
+            echo "::warning::could not read when node:22-slim $live was built; drift not checked this run"
+            exit 0
+          fi
+          live_days=$(( ($(date +%s) - created) / 86400 ))
+          age_days=$(( ($(date +%s) - $(git log -1 --format=%ct -G 'node:22-slim@sha256' -- Dockerfile)) / 86400 ))
+          if [ "$live_days" -lt 7 ] && { [ "$age_days" -lt 28 ] || [ "$live_days" -lt 3 ]; }; then
+            echo "::notice::node:22-slim moved to $live $live_days day(s) ago; the $age_days-day-old pin $pinned is inside the grace"
+            exit 0
+          fi
+          echo "::error file=Dockerfile::node:22-slim pin $pinned is $age_days days old and the tag now serves $live; refresh both FROM lines"
+          exit 1
+
+  # The amd64 image downloads a pinned Chrome for Testing archive into /opt/puppeteer. No dpkg
+  # package owns it and Dependabot does not read that URL, so a stale browser ages silently outside
+  # both Dependabot and Trivy. This compares the Dockerfile pin against the Chrome for Testing
+  # Stable channel and reads the release archive's Last-Modified header so a brand-new Stable build
+  # gets the same grace window as base-image-drift (7 days, or 3 days once the pin is 28+ days old),
+  # falling back to 7-day pin age only if Last-Modified cannot be read or parsed.
+  chrome-drift:
+    name: Chrome for Testing drift
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # The pin's age comes from git history; a shallow clone would date every pin to today.
+          fetch-depth: 0
+
+      - name: Compare the Dockerfile Chrome pin with Stable
+        run: |
+          pins=$(grep -oE 'chrome-for-testing-public/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' Dockerfile | sort -u || true)
+          if [ "$(printf '%s\n' "$pins" | grep -c .)" -ne 1 ]; then
+            echo "::error file=Dockerfile::expected one Chrome for Testing version pin, found: ${pins:-none}"
+            exit 1
+          fi
+          pinned=${pins#chrome-for-testing-public/}
+          # A feed outage or invalid payload is not drift.
+          if ! payload=$(curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 20 https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions.json); then
+            echo "::warning::could not reach Chrome for Testing version feed; drift not checked this run"
+            exit 0
+          fi
+          if ! stable=$(printf '%s' "$payload" | jq -er '.channels.Stable.version | select(type == "string" and test("^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+$"))'); then
+            echo "::warning::could not parse Stable version from Chrome for Testing feed; drift not checked this run"
+            exit 0
+          fi
+          if [ "$pinned" = "$stable" ]; then
+            echo "Chrome for Testing pin is current: $pinned"
+            exit 0
+          fi
+          newest=$(printf '%s\n%s\n' "$pinned" "$stable" | LC_ALL=C sort -V | tail -n 1)
+          if [ "$newest" = "$pinned" ]; then
+            echo "Chrome for Testing pin $pinned is ahead of Stable ($stable)"
+            exit 0
+          fi
+          pin_ts=$(git log -1 --format=%ct -G 'chrome-for-testing-public/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' -- Dockerfile)
+          if ! [[ "$pin_ts" =~ ^[0-9]+$ ]]; then
+            echo "::warning::could not read when the Chrome for Testing pin was last changed; drift not checked this run"
+            exit 0
+          fi
+          now=$(date +%s)
+          age_days=$(( (now - pin_ts) / 86400 ))
+          live_ts=""
+          if headers=$(curl -fsSI --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 30 "https://storage.googleapis.com/chrome-for-testing-public/${stable}/linux64/chrome-linux64.zip"); then
+            last_mod=$(printf '%s\n' "$headers" | tr -d '\r' | awk 'tolower($0) ~ /^last-modified:/ { sub(/^[^:]+:[[:space:]]*/, ""); print; exit }')
+            if [ -n "$last_mod" ]; then
+              live_ts=$(date -u -d "$last_mod" +%s 2>/dev/null || TZ=UTC date -jf "%a, %d %b %Y %T GMT" "$last_mod" +%s 2>/dev/null || true)
+            fi
+          fi
+          if [[ "$live_ts" =~ ^[0-9]+$ ]]; then
+            live_days=$(( (now - live_ts) / 86400 ))
+            if [ "$live_days" -lt 0 ]; then live_days=0; fi
+            if [ "$live_days" -lt 7 ] && { [ "$age_days" -lt 28 ] || [ "$live_days" -lt 3 ]; }; then
+              echo "::notice::Chrome for Testing Stable moved to $stable $live_days day(s) ago; the $age_days-day-old pin $pinned is inside the grace"
+              exit 0
+            fi
+            echo "::error file=Dockerfile::Chrome for Testing pin $pinned is $age_days days old and Stable $stable has been live for $live_days day(s); bump the Dockerfile pin and sha256"
+            exit 1
+          fi
+          if [ "$age_days" -lt 7 ]; then
+            echo "::notice::Chrome for Testing Stable moved to $stable (release age unavailable); the $age_days-day-old pin $pinned is inside the 7-day fallback grace"
+            exit 0
+          fi
+          echo "::error file=Dockerfile::Chrome for Testing pin $pinned is $age_days days old and Stable is now $stable (release age unavailable); bump the Dockerfile pin and sha256"
+          exit 1
+
+      # arm64 installs Debian bookworm-security's chromium package rather than Chrome for Testing.
+      # Compare Dockerfile's EXPECTED_ARM64_CHROMIUM_MAJOR pin against the live arm64 package index
+      # so an upstream major bump is surfaced before the next arm64 release build fails on it.
+      - name: Compare the Dockerfile arm64 Chromium major pin with Debian bookworm-security
+        run: |
+          pins=$(grep -oE '^ARG EXPECTED_ARM64_CHROMIUM_MAJOR=[0-9]+' Dockerfile | sort -u || true)
+          pin_count=$(printf '%s\n' "$pins" | grep -c . || true)
+          if [ "$pin_count" -ne 1 ]; then
+            echo "::error file=Dockerfile::expected one EXPECTED_ARM64_CHROMIUM_MAJOR pin, found: ${pins:-none}"
+            exit 1
+          fi
+          pinned_major=${pins#ARG EXPECTED_ARM64_CHROMIUM_MAJOR=}
+          tmp=$(mktemp)
+          trap 'rm -f "$tmp"' EXIT
+          if ! curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors --connect-timeout 10 --max-time 30 -o "$tmp" https://deb.debian.org/debian-security/dists/bookworm-security/main/binary-arm64/Packages.xz; then
+            echo "::warning::could not fetch Debian bookworm-security arm64 Packages.xz; arm64 Chromium drift not checked this run"
+            exit 0
+          fi
+          if ! live_version=$(xzcat "$tmp" | awk '/^Package: chromium$/{p=1; next} p && /^Version:/{print $2; p=0} p && /^$/{p=0}' | LC_ALL=C sort -V | tail -n 1); then
+            echo "::warning::could not decompress Debian bookworm-security arm64 Packages.xz; arm64 Chromium drift not checked this run"
+            exit 0
+          fi
+          if [ -z "$live_version" ]; then
+            echo "::warning::could not parse chromium version from Debian bookworm-security arm64 index; arm64 Chromium drift not checked this run"
+            exit 0
+          fi
+          live_major=$(printf '%s\n' "$live_version" | sed -E 's/^[0-9]+://; s/\..*//')
+          if ! [[ "$live_major" =~ ^[0-9]+$ ]]; then
+            echo "::warning::unexpected arm64 chromium version format '$live_version'; arm64 Chromium drift not checked this run"
+            exit 0
+          fi
+          if [ "$pinned_major" = "$live_major" ]; then
+            echo "arm64 Chromium major pin is current: $pinned_major ($live_version)"
+            exit 0
+          fi
+          echo "::error file=Dockerfile::arm64 Chromium major pin is $pinned_major, but Debian bookworm-security now serves $live_version (major $live_major); bump EXPECTED_ARM64_CHROMIUM_MAJOR with a CHANGELOG upgrade note"
+          exit 1
+
+  # Mirrors the release.yml `image-scan` job, minus the staging ref: this scans the image the
+  # release pipeline actually promoted, on both architectures.
+  image-scan:
+    name: Image scan (${{ matrix.platform }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [linux/amd64, linux/arm64]
+    steps:
+      # Needed for .trivyignore: the scan reads the image from the registry, but the ignore file
+      # is repo state and trivy-action resolves it from the workspace — without a checkout the
+      # file simply is not there and every entry is silently inert.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resolve published image ref
+        id: image
+        env:
+          REPO: ${{ github.repository }}
+        # `latest` moves only through the release workflow's promote step (never the CI build), so
+        # this always scans an image boot-smoke proved on both architectures. Bash ${VAR,,}
+        # lowercases — GHCR paths are lowercase and github.repository may not be.
+        run: echo "ref=ghcr.io/${REPO,,}:latest" >> "$GITHUB_OUTPUT"
+
+      # Installed from the GitHub release against a digest kept in the repository. The action's own
+      # installer downloads from get.trivy.dev, which returned NXDOMAIN on 2026-11-04
+      # (aquasecurity/setup-trivy#42).
+      - name: Install Trivy
+        run: ./scripts/install-trivy.sh
+
+      - name: Trivy image scan
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          # trivy reads TRIVY_PLATFORM for its --platform flag. Scanning is static (it reads the
+          # image layers, it does not run the image), so no QEMU is needed to inspect the arm64
+          # variant of the manifest — only a pull, which the GHCR login above authorizes.
+          TRIVY_PLATFORM: ${{ matrix.platform }}
+        with:
+          # Trivy is on PATH from the step above.
+          skip-setup-trivy: 'true'
+          scan-type: image
+          image-ref: ${{ steps.image.outputs.ref }}
+          format: table
+          vuln-type: os,library
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: '1'
+          # Explicit rather than implicit: each entry in .trivyignore carries a written
+          # justification and a condition for removing it.
+          trivyignores: .trivyignore

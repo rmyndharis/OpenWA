@@ -1,4 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
+import { dropIndexIfExists } from '../pg-schema-ddl';
 
 /**
  * Composite index on messages(sessionId, waMessageId) for the ack-driven status UPDATE.
@@ -17,6 +18,6 @@ export class AddMessageSessionWaIndex1779900100000 implements MigrationInterface
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(`DROP INDEX IF EXISTS "IDX_messages_sessionId_waMessageId"`);
+    await dropIndexIfExists(queryRunner, 'IDX_messages_sessionId_waMessageId');
   }
 }

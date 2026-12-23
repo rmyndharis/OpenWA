@@ -1,0 +1,29 @@
+# Vulnerabilities accepted for the release image scan, with an expiry review note each.
+# Everything else — anything in the application's own dependency tree, and every OS package —
+# still blocks promotion (see the image-scan job in .github/workflows/release.yml).
+
+# An ID goes here, above these notes, only with its reason and the condition for removing it. The file
+# stays even when empty because both scan workflows pass it to the scan.
+
+# Chromium: no entry, and the two architectures are not scanned alike.
+#
+# arm64 installs Debian's `chromium` and `chromium-sandbox` (Dockerfile, TARGETARCH branch) by choice;
+# Chrome for Testing publishes linux-arm64 builds only from 153 on, and the image has not moved arm64 to
+# one. Those are dpkg packages, so the scan sees them and a fixable HIGH/CRITICAL fails it.
+# `ignore-unfixed` still hides every chromium CVE Debian has not fixed yet, so a passing arm64 scan
+# does not mean the browser has no open advisories. Measured on 2026-10-14 against an arm64 build
+# of the release tree (the release flags minus `ignore-unfixed`): `chromium`, `chromium-common` and
+# `chromium-sandbox` each carry 1 HIGH advisory in state "affected", i.e. Debian has published no
+# fix (2026-09-15 measured 2 CRITICAL and 15 HIGH each, before bookworm-security shipped newer
+# builds). That exposure is accepted for the release: the alternative is moving arm64 off the
+# Debian package to Chrome for Testing, which publishes linux-arm64 builds from 153 on. Re-measure
+# with
+# `trivy image --severity CRITICAL,HIGH --platform linux/arm64 ghcr.io/rmyndharis/openwa:<tag>`
+# when deciding whether the number still fits. The eleven chromium CVEs this file used to accept
+# (between CVE-2026-76033 and CVE-2026-76047) were fixed in 151.0.7922.169, and bookworm-security has
+# shipped newer chromium builds since.
+#
+# amd64 downloads a Chrome for Testing binary into /opt/puppeteer. No dpkg package owns it and no
+# lockfile names it, so neither the OS nor the library scanner can see it: a clean amd64 Trivy scan
+# says nothing about the browser. Its version is the pin in the Dockerfile; the weekly `chrome-drift`
+# job in .github/workflows/security-scan.yml checks that pin against Chrome for Testing Stable.

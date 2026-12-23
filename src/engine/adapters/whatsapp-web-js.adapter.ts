@@ -1,26 +1,29 @@
-import { EventEmitter } from 'events';
-import { Client, LocalAuth, MessageMedia, MessageTypes } from 'whatsapp-web.js';
-import * as qrcode from 'qrcode';
-import * as path from 'path';
+import { type Client, type Message } from 'whatsapp-web.js';
 import {
+  CallLinkType,
   IWhatsAppEngine,
   EngineStatus,
   EngineEventCallbacks,
   MessageResult,
   MediaInput,
   IncomingMessage,
+  InboundTicket,
   Contact,
   Group,
   GroupInfo,
-  GroupParticipant,
+  GroupMemberAddMode,
+  GroupMembershipRequest,
+  ParticipantOperationResult,
   LocationInput,
+  PollInput,
   ContactCard,
   MessageReaction,
+  MessageReceipts,
   Label,
   Channel,
   ChannelMessage,
   Status,
-  TextStatusOptions,
+  StatusPostOptions,
   StatusResult,
   Catalog,
   Product,
@@ -28,65 +31,56 @@ import {
   PaginatedProducts,
   ChatSummary,
   ChatState,
-  DeliveryStatus,
-  RevokedMessage,
-  ReactionEvent,
+  LabelInput,
+  CustomLinkPreview,
+  GroupJoinInfo,
 } from '../interfaces/whatsapp-engine.interface';
+import { BadRequestException } from '@nestjs/common';
+import { EngineNotSupportedError } from '../../common/errors/engine-not-supported.error';
+import { isChannelJid, sendChatId, toParticipantWid, whatsappWebBuildsWid } from '../identity/wa-id';
+import { LidMappingStore } from '../identity/lid-mapping-store.service';
 import { createLogger } from '../../common/services/logger.service';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
-import { assertSafeFetchUrl } from '../../common/security/ssrf-guard';
+import { EnginePageReloadingError } from '../../common/errors/engine-page-reloading.error';
+import { ChannelMediaNotSupportedError } from '../../common/errors/channel-media-not-supported.error';
+import { markNothingSent } from '../../common/errors/engine-not-sent.error';
+import { WwebjsGroups } from './wwebjs-groups';
+import { type WwebjsEngineHost } from './wwebjs-host';
+import { registerWwebjsMessageEvents } from './wwebjs-message-events';
 import {
-  GroupChat,
-  GroupMetadataRaw,
-  MessageWithReactions,
-  BusinessClient,
-  WwjsChannelData,
-  GroupCreateResult,
-} from '../types/whatsapp-web-js.types';
-import { buildIncomingMessageBase } from './message-mapper';
-
-/** Default cap on a server-side media download: 50 MiB (overridable via MEDIA_DOWNLOAD_MAX_BYTES). */
-const DEFAULT_MEDIA_MAX_BYTES = 50 * 1024 * 1024;
-/** Default timeout for a server-side media download: 30s (overridable via MEDIA_DOWNLOAD_TIMEOUT_MS). */
-const DEFAULT_MEDIA_TIMEOUT_MS = 30_000;
-
-function positiveIntFromEnv(name: string, fallback: number): number {
-  const parsed = Number.parseInt(process.env[name] ?? '', 10);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
-}
-
-/**
- * Map a whatsapp-web.js MessageAck integer to the neutral DeliveryStatus.
- * wwebjs: -1 ERROR, 0 PENDING, 1 SERVER (sent), 2 DEVICE (delivered), 3 READ, 4 PLAYED.
- * PLAYED collapses to `read` (preserving prior behaviour, which treated ack>=3 as read).
- */
-export function wwebjsAckToDeliveryStatus(ack: number): DeliveryStatus {
-  if (ack < 0) return 'failed';
-  if (ack >= 3) return 'read';
-  if (ack === 2) return 'delivered';
-  if (ack === 1) return 'sent';
-  return 'pending';
-}
-
-/**
- * Fetch remote media for sending, with an SSRF host guard, a byte cap, and a timeout.
- * The guard runs BEFORE any network call, so an internal/reserved URL throws `SsrfBlockedError`
- * and no outbound socket is opened. The byte cap (node-fetch `size`) and `AbortSignal` timeout
- * bound memory use and hang time. `unsafeMime` is left at its default (false) to preserve the
- * existing MIME-detection behavior.
- */
-export async function loadRemoteMedia(url: string): Promise<MessageMedia> {
-  await assertSafeFetchUrl(url);
-  return MessageMedia.fromUrl(url, {
-    reqOptions: {
-      size: positiveIntFromEnv('MEDIA_DOWNLOAD_MAX_BYTES', DEFAULT_MEDIA_MAX_BYTES),
-      signal: AbortSignal.timeout(positiveIntFromEnv('MEDIA_DOWNLOAD_TIMEOUT_MS', DEFAULT_MEDIA_TIMEOUT_MS)),
-      // Never follow redirects: the SSRF guard only validated the original host, so a
-      // followed 3xx could reach an internal target. node-fetch rejects on redirect.
-      redirect: 'error',
-    },
-  });
-}
+  WwebjsMessaging,
+  declaredMediaSize,
+  declaredOnlyMedia,
+  downloadCappedMedia,
+  isPageMediaDownloadTimeout,
+  type PageMediaDownload,
+} from './wwebjs-messaging';
+import { WwebjsContacts } from './wwebjs-contacts';
+import { WwebjsProfile } from './wwebjs-profile';
+import { WwebjsLabels } from './wwebjs-labels';
+import { WwebjsChannels } from './wwebjs-channels';
+import { WwebjsStatus } from './wwebjs-status';
+import { WwebjsChats } from './wwebjs-chats';
+import { WwebjsCatalog } from './wwebjs-catalog';
+import { registerWwebjsGroupEvents } from './wwebjs-group-events';
+import { registerWwebjsChatEvents } from './wwebjs-chat-events';
+import { WwebjsOnboardingWatcher } from './wwebjs-onboarding';
+import { WwebjsLifecycle } from './wwebjs-lifecycle';
+import { WwebjsReadyReconcile } from './wwebjs-reconcile';
+import { WwebjsStuckAuth } from './wwebjs-stuck-auth';
+import { WwebjsCalls } from './wwebjs-calls';
+import {
+  capInboundMedia,
+  inboundMediaConcurrency,
+  inboundMediaMaxBytes,
+  inboundMediaTimeoutMs,
+  isMediaDownloadEnabled,
+  runUnderGlobalMediaGate,
+  withInboundDownloadTimeout,
+} from './inbound-media-cap';
+import { ConcurrencyLimiter } from '../../common/utils/concurrency-limiter';
+import { readWid } from '../types/whatsapp-web-js.types';
+import { incrementInboundMediaDownload, type InboundMediaDownloadOutcome } from './wwebjs-inbound-media-metrics';
 
 export interface WhatsAppWebJsConfig {
   sessionId: string;
@@ -95,1134 +89,1060 @@ export interface WhatsAppWebJsConfig {
     headless?: boolean;
     args?: string[];
     executablePath?: string;
+    /** Per-CDP-command budget handed to Puppeteer. Must be positive — see wwebjs-lifecycle. */
+    protocolTimeoutMs?: number;
   };
   // Phase 3: Proxy per session
   proxy?: {
     url: string;
     type: 'http' | 'https' | 'socks4' | 'socks5';
   };
+  // Shared lid<->phone table. Threaded in so the wwjs engine can persist the `phone -> lid` pairs it
+  // learns while resolving sends, letting the message read-path bridge `@c.us`/`@lid` rows (#583 R3).
+  lidMappingStore?: LidMappingStore;
 }
 
 /**
- * Optional pin for the WhatsApp Web client version. whatsapp-web.js 1.34.x can get stuck at
- * "authenticating" (the post-link sync never completes) when the auto-fetched WA-Web version is
- * incompatible (#251). Set WWEBJS_WEB_VERSION to a known-good version string (browse
- * https://github.com/wppconnect-team/wa-version) to pin it; WWEBJS_WEB_VERSION_REMOTE_PATH
- * overrides the URL template (use `{version}` as the placeholder) if you self-host the HTML.
- * Unset (or `latest`/`off`) keeps whatsapp-web.js's default auto-version behavior.
+ * `id` as WhatsApp Web is handed it: trimmed and in lower case, the way the gateway reads an id everywhere else. The
+ * page builds a wid from every id and throws on one its validator refuses, inside a minified bundle, so the throw
+ * reached the caller as a 500 naming only a minified error, and on a send it counted toward the send breaker. Such an
+ * id is refused here, before anything reaches WhatsApp.
  */
-export function resolveWebVersionPin():
-  | { webVersion: string; webVersionCache: { type: 'remote'; remotePath: string } }
-  | undefined {
-  const version = process.env.WWEBJS_WEB_VERSION?.trim();
-  if (!version || version.toLowerCase() === 'off' || version.toLowerCase() === 'latest') {
-    return undefined;
-  }
-  const template =
-    process.env.WWEBJS_WEB_VERSION_REMOTE_PATH?.trim() ||
-    'https://raw.githubusercontent.com/wppconnect-team/wa-version/main/html/{version}.html';
-  return {
-    webVersion: version,
-    webVersionCache: { type: 'remote', remotePath: template.replace('{version}', version) },
-  };
+function pageId(id: string): string {
+  const handed = id.trim().toLowerCase();
+  if (!whatsappWebBuildsWid(handed)) throw unbuildableId(id, handed);
+  return handed;
 }
 
 /**
- * Extracts the JID of the parent community a group is linked to, if any.
- * The field name has varied across whatsapp-web.js/WA Web versions, so
- * known candidates are checked in order.
+ * {@link pageId} for the chat a send, or an action on a chat or one of its messages, addresses, in the form a send files
+ * it ({@link sendChatId}): an id such as `<n>:abc@c.us`, `<n>.0.0@c.us` or a hosted one without its `:99` reaches the
+ * chat it names, as on Baileys, so an action on a message takes the id its send was addressed with. Group, channel and
+ * contact routes keep {@link pageId}.
  */
-export function extractLinkedParentJID(groupMetadata?: GroupMetadataRaw): string | null {
-  const candidate =
-    groupMetadata?.parentGroup ?? groupMetadata?.linkedParentGroup ?? groupMetadata?.linkedParent ?? null;
-
-  if (!candidate) {
-    return null;
-  }
-
-  if (typeof candidate === 'string') {
-    return candidate;
-  }
-
-  return candidate._serialized ?? null;
+function chatPageId(id: string): string {
+  const handed = sendChatId(id);
+  if (!whatsappWebBuildsWid(handed)) throw unbuildableId(id, handed);
+  return handed;
 }
 
-export class WhatsAppWebJsAdapter extends EventEmitter implements IWhatsAppEngine {
-  private client: Client | null = null;
-  private status: EngineStatus = EngineStatus.DISCONNECTED;
-  private qrCode: string | null = null;
-  private phoneNumber: string | null = null;
-  private pushName: string | null = null;
-  private callbacks: EngineEventCallbacks = {};
-
-  constructor(private readonly config: WhatsAppWebJsConfig) {
-    super();
+/**
+ * {@link pageId} for the people of a list (mentions, participants), in the form the delegates hand them on. A list or
+ * an entry that is no string is the delegates' to hand on untouched.
+ */
+function checkPageIds(ids: unknown): void {
+  if (!Array.isArray(ids)) return;
+  for (const id of ids as unknown[]) {
+    if (typeof id !== 'string') continue;
+    const handed = toParticipantWid(id);
+    if (!whatsappWebBuildsWid(handed)) throw unbuildableId(id, handed);
   }
+}
+
+/** The refusal of `id`, which names the phone id form only when `handed`, the id as the page gets it, is a phone id. */
+function unbuildableId(id: string, handed: string): BadRequestException {
+  const at = handed.lastIndexOf('@');
+  const phone = at >= 0 && ['c.us', 's.whatsapp.net'].includes(handed.slice(at + 1).toLowerCase());
+  const hint = phone ? ': a phone id is the number with its country code in digits, as in 628123456789@c.us' : '';
+  return markNothingSent(new BadRequestException(`${id} is not an id WhatsApp accepts${hint}`));
+}
+
+// WhatsApp Web version resolution (the #488 auto-resolve) lives in a dependency-free module so infra
+// status can import it without loading whatsapp-web.js (engine lazy-loading). The lifecycle delegate
+// imports resolveWebVersionPin for use in initialize().
+
+export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
+  readonly contactPhoneLookupPersistence = 'seed' as const;
 
   private readonly logger = createLogger('WhatsAppWebJsAdapter');
+  // Bound concurrent inbound media downloads: each one holds the whole decrypted file in the browser
+  // page and, when within the cap, its base64 in Node, so an unbounded burst could stack many multi-MB
+  // allocations.
+  // The queue is UNBOUNDED. A cap equal to the active slots made admission a constant
+  // (active + queued) whatever the batch size, so a burst lost the media of everything past the
+  // eighth — the same defect repaired on the Baileys side. Parking costs one held Message per
+  // waiting download, and only the download runs inside the limiter: each message awaits its own
+  // capInboundMediaFor, so a parked one delays itself and a text message never enters the gate.
+  private readonly inboundLimiter = new ConcurrencyLimiter(inboundMediaConcurrency());
+  private readonly warnedMediaFailureBuilds = new Set<string>();
 
-  async initialize(callbacks: EngineEventCallbacks): Promise<void> {
-    this.callbacks = callbacks;
-    this.setStatus(EngineStatus.INITIALIZING);
+  private callbacks: EngineEventCallbacks = {};
+  private readonly host: WwebjsEngineHost;
+  private readonly groups: WwebjsGroups;
+  private readonly messaging: WwebjsMessaging;
+  private readonly contacts: WwebjsContacts;
+  private readonly profile: WwebjsProfile;
+  private readonly labels: WwebjsLabels;
+  private readonly channels: WwebjsChannels;
+  private readonly statuses: WwebjsStatus;
+  private readonly chats: WwebjsChats;
+  private readonly catalog: WwebjsCatalog;
+  private readonly lifecycle: WwebjsLifecycle;
+  private readonly reconcile: WwebjsReadyReconcile;
+  private readonly stuckAuth: WwebjsStuckAuth;
+  private readonly calls: WwebjsCalls;
+  private readonly onboardingWatcher: WwebjsOnboardingWatcher;
 
-    try {
-      // Build puppeteer args, including proxy if configured
-      const puppeteerArgs = this.config.puppeteer?.args || [
-        '--no-sandbox',
-        '--disable-setuid-sandbox',
-        '--disable-dev-shm-usage',
-        '--disable-accelerated-2d-canvas',
-        '--no-first-run',
-        '--no-zygote',
-        '--disable-gpu',
-      ];
-
-      // Add proxy configuration if provided
-      if (this.config.proxy) {
-        puppeteerArgs.push(`--proxy-server=${this.config.proxy.url}`);
-        this.logger.log(
-          `Using proxy: ${this.config.proxy.type}://${this.config.proxy.url.replace(/:[^:@]*@/, ':***@')}`,
-        );
-      }
-
-      // Pin the WA-Web version when configured (fixes the 1.34.x "stuck at authenticating"
-      // hang on some setups, #251). Opt-in: unset leaves whatsapp-web.js to auto-select.
-      const versionPin = resolveWebVersionPin();
-      if (versionPin) {
-        this.logger.log(`Pinning WhatsApp Web version ${versionPin.webVersion}`);
-      }
-
-      this.client = new Client({
-        authStrategy: new LocalAuth({
-          clientId: this.config.sessionId,
-          dataPath: path.resolve(this.config.sessionDataPath),
-        }),
-        puppeteer: {
-          headless: this.config.puppeteer?.headless ?? true,
-          args: puppeteerArgs,
-          // Only override the executable when explicitly configured; otherwise let
-          // whatsapp-web.js fall back to Puppeteer's bundled Chromium.
-          ...(this.config.puppeteer?.executablePath ? { executablePath: this.config.puppeteer.executablePath } : {}),
-        },
-        ...(versionPin ?? {}),
-      });
-
-      this.setupEventHandlers();
-      await this.client.initialize();
-    } catch (error) {
-      this.setStatus(EngineStatus.FAILED);
-      const reason = error instanceof Error ? error.message : String(error);
-      this.callbacks.onError?.(reason);
-      throw error;
-    }
+  // Connection-lifecycle state is owned by the lifecycle delegate (./wwebjs-lifecycle); these
+  // accessors alias it by reference so the host closures below, and a spec poking `adapter.client`,
+  // `adapter.status` or `adapter.tearingDown` through a cast, all see the delegate's state.
+  private get client(): Client | null {
+    return this.lifecycle.client;
+  }
+  private set client(value: Client | null) {
+    this.lifecycle.client = value;
+  }
+  private get status(): EngineStatus {
+    return this.lifecycle.status;
+  }
+  private set status(value: EngineStatus) {
+    this.lifecycle.status = value;
+  }
+  private get qrCode(): string | null {
+    return this.lifecycle.qrCode;
+  }
+  private get tearingDown(): boolean {
+    return this.lifecycle.tearingDown;
+  }
+  private set tearingDown(value: boolean) {
+    this.lifecycle.tearingDown = value;
+  }
+  private get logoutInitiated(): boolean {
+    return this.lifecycle.logoutInitiated;
+  }
+  private set logoutInitiated(value: boolean) {
+    this.lifecycle.logoutInitiated = value;
+  }
+  private get disconnectReported(): boolean {
+    return this.lifecycle.disconnectReported;
+  }
+  private set disconnectReported(value: boolean) {
+    this.lifecycle.disconnectReported = value;
   }
 
-  private setupEventHandlers(): void {
-    if (!this.client) return;
-
-    // eslint-disable-next-line @typescript-eslint/no-misused-promises
-    this.client.on('qr', async (qr: string) => {
-      try {
-        this.qrCode = await qrcode.toDataURL(qr);
-        this.setStatus(EngineStatus.QR_READY);
-        this.callbacks.onQRCode?.(this.qrCode);
-      } catch (error) {
-        this.logger.error('Error generating QR code', String(error));
-      }
+  constructor(private readonly config: WhatsAppWebJsConfig) {
+    // API-surface clusters live in ./wwebjs-* delegates; the public methods below forward to them.
+    // The host is one object literal shared by every delegate, and closures (not a `this` reference)
+    // keep the delegates' surface exactly this narrow. Built in the constructor, not as a field
+    // initializer: `config` is a parameter property, which field initializers read before assignment.
+    this.host = {
+      ensureReady: () => this.ensureReady(),
+      // A delegate reads the client after ensureReady() and often after awaits of its own (a recipient
+      // lookup, a media fetch, a chat lookup). A teardown in that gap leaves the client set but closing,
+      // or nulls it, so readiness is checked again here: the retryable 409 instead of a closed-target or
+      // TypeError 500 that a send also counts toward the send breaker.
+      getClient: () => {
+        this.ensureReady();
+        return this.client!;
+      },
+      logger: this.logger,
+      isPageTransportError: error => this.isPageTransportError(error),
+      reportIfPageTransportError: (error, context) => this.reportIfPageTransportError(error, context),
+      reportOnceGone: (error, context) => this.lifecycle.reportOnceGone(error, context),
+      navigationCount: () => this.lifecycle.stampedNavigations(),
+      ensureNotChannelRecipient: chatId => this.ensureNotChannelRecipient(chatId),
+      // The raw answer, `@lid` included: the send resolver addresses a migrated contact by it, while the
+      // public getNumberId reports the neutral phone id.
+      getNumberId: number => this.contacts.lookupNumberId(number),
+      capInboundMediaFor: (msg, maxBytesOverride, ticket, endsRead) =>
+        this.capInboundMediaFor(msg, maxBytesOverride, ticket, endsRead),
+      config: this.config,
+      getCallbacks: () => this.callbacks,
+    };
+    this.groups = new WwebjsGroups(this.host);
+    this.messaging = new WwebjsMessaging(this.host);
+    this.contacts = new WwebjsContacts(this.host);
+    this.profile = new WwebjsProfile(this.host);
+    this.labels = new WwebjsLabels(this.host);
+    this.channels = new WwebjsChannels(this.host);
+    this.statuses = new WwebjsStatus(this.host);
+    this.chats = new WwebjsChats(this.host, this.messaging);
+    this.catalog = new WwebjsCatalog(this.host);
+    // Lifecycle collaborators, each with its own narrow host slice of closures. Constructed before
+    // the lifecycle delegate, whose host closes over them; every closure reads adapter state live,
+    // so construction order carries no initialization requirements.
+    this.reconcile = new WwebjsReadyReconcile({
+      logger: this.logger,
+      config: this.config,
+      getClient: () => this.client,
+      getStatus: () => this.status,
+      setStatus: status => this.lifecycle.setStatus(status),
+      getCallbacks: () => this.callbacks,
+      markReadyFromClientInfo: () => this.lifecycle.markReadyFromClientInfo(),
+      stampedNavigations: () => this.lifecycle.stampedNavigations(),
+      closeRecoveredEpisode: navigationsBefore => this.lifecycle.closeRecoveredEpisode(navigationsBefore),
+      wasFreshPairing: () => this.lifecycle.qrShown,
+      recoverFromStuckAuth: () => this.recoverFromStuckAuth(),
     });
-
-    this.client.on('authenticated', () => {
-      this.setStatus(EngineStatus.AUTHENTICATING);
-      this.qrCode = null;
+    this.stuckAuth = new WwebjsStuckAuth({
+      logger: this.logger,
+      config: this.config,
+      getClient: () => this.client,
+      setClient: client => (this.lifecycle.client = client),
+      setStatus: status => this.lifecycle.setStatus(status),
+      isTearingDown: () => this.tearingDown,
+      isDisconnectReported: () => this.disconnectReported,
+      markCredentialTeardownStarted: () => this.lifecycle.markCredentialTeardownStarted(),
+      clearTimersAndTransientState: () => this.lifecycle.clearTimersAndTransientState(),
+      getCallbacks: () => this.callbacks,
     });
-
-    this.client.on('ready', () => {
-      try {
-        const info = this.client?.info;
-        this.phoneNumber = info?.wid?.user || null;
-        this.pushName = info?.pushname || null;
-        this.setStatus(EngineStatus.READY);
-        this.callbacks.onReady?.(this.phoneNumber || '', this.pushName || '');
-      } catch (error) {
-        this.logger.error('Error getting client info', String(error));
-        this.setStatus(EngineStatus.READY);
-        this.callbacks.onReady?.('', '');
-      }
+    this.calls = new WwebjsCalls({
+      logger: this.logger,
+      isTearingDown: () => this.tearingDown,
+      getCallbacks: () => this.callbacks,
     });
-
-    // eslint-disable-next-line @typescript-eslint/no-misused-promises
-    this.client.on('message', async msg => {
-      try {
-        const incomingMessage: IncomingMessage = buildIncomingMessageBase(msg);
-
-        // Enrich the sender contact with the saved name (best-effort, from the WhatsApp Web cache).
-        // `author`/`from` resolve to the actual sender for group and 1:1 messages respectively.
-        try {
-          const contact = await msg.getContact();
-          if (contact?.name || contact?.pushname) {
-            incomingMessage.contact = {
-              name: contact.name || incomingMessage.contact?.name,
-              pushName: contact.pushname || incomingMessage.contact?.pushName,
-            };
-          }
-        } catch (error) {
-          this.logger.error('Error getting message contact', String(error));
-        }
-
-        // Handle location
-        if (msg.type === MessageTypes.LOCATION && msg.location) {
-          incomingMessage.location = {
-            latitude: Number(msg.location.latitude),
-            longitude: Number(msg.location.longitude),
-            description: msg.location.description || undefined,
-            address: msg.location.address || undefined,
-            url: msg.location.url || undefined,
-          };
-        }
-
-        // Handle media
-        if (msg.hasMedia) {
-          try {
-            const media = await msg.downloadMedia();
-            if (media) {
-              incomingMessage.media = {
-                mimetype: media.mimetype,
-                filename: media.filename || undefined,
-                data: media.data,
-              };
-            }
-          } catch (error) {
-            this.logger.error('Error downloading media', String(error));
-          }
-        }
-
-        // Handle quoted message
-        if (msg.hasQuotedMsg) {
-          try {
-            const quoted = await msg.getQuotedMessage();
-            incomingMessage.quotedMessage = {
-              id: quoted.id._serialized,
-              body: quoted.body,
-            };
-          } catch (error) {
-            this.logger.error('Error getting quoted message', String(error));
-          }
-        }
-
-        this.callbacks.onMessage?.(incomingMessage);
-      } catch (error) {
-        this.logger.error('Error processing incoming message', String(error));
-      }
+    this.onboardingWatcher = new WwebjsOnboardingWatcher({
+      logger: this.logger,
+      config: this.config,
+      getClient: () => this.client,
+      getStatus: () => this.status,
+      setStatus: status => this.lifecycle.setStatus(status),
+      isTearingDown: () => this.tearingDown,
+      isDisconnectReported: () => this.disconnectReported,
+      getCallbacks: () => this.callbacks,
     });
-
-    this.client.on('message_create', msg => {
-      // `message_create` fires for every message the account creates — including ones composed on a
-      // linked phone, which the `message` event above never delivers. Incoming messages are already
-      // handled there, so forward only the account's own outgoing (`fromMe`) messages; this is the
-      // single source for `message.sent` (covers API sends and phone-composed self-messages alike).
-      if (!msg.fromMe) {
-        return;
-      }
-
-      try {
-        this.callbacks.onMessageCreate?.(buildIncomingMessageBase(msg));
-      } catch (error) {
-        this.logger.error('Error processing outgoing message', String(error));
-      }
+    this.lifecycle = new WwebjsLifecycle({
+      logger: this.logger,
+      config: this.config,
+      getCallbacks: () => this.callbacks,
+      scheduleReadyReconcile: () => this.reconcile.scheduleReadyReconcile(),
+      clearReadyReconcile: () => this.reconcile.clearReadyReconcile(),
+      startOnboardingWatcher: () => this.onboardingWatcher.startOnboardingWatcher(),
+      clearOnboardingWatcher: () => this.onboardingWatcher.clearOnboardingWatcher(),
+      clearLiveCalls: () => this.calls.clearLiveCalls(),
+      clearLocalAuth: () => this.clearLocalAuth(),
+      attachDomainEvents: client => this.attachDomainEvents(client),
     });
-
-    this.client.on('message_ack', (msg, ack) => {
-      // Map the whatsapp-web.js MessageAck integer to the neutral DeliveryStatus here, at the
-      // adapter boundary, so no downstream consumer ever sees engine-specific ack codes.
-      this.callbacks.onMessageAck?.(msg.id._serialized, wwebjsAckToDeliveryStatus(ack));
-    });
-
-    this.client.on('message_revoke_everyone', after => {
-      try {
-        const selfWid = this.client?.info?.wid?._serialized;
-        // Emit structured data only; the engine layer never produces a localized
-        // display string. The dashboard renders the localized "message deleted" text.
-        const payload: RevokedMessage = {
-          id: after.id._serialized,
-          chatId: after.from === selfWid ? after.to : after.from,
-          from: after.from,
-          to: after.to,
-          type: 'revoked',
-          body: '',
-          timestamp: after.timestamp,
-        };
-        this.callbacks.onMessageRevoked?.(payload);
-      } catch (error) {
-        this.logger.error('Error processing message_revoke_everyone', String(error));
-      }
-    });
-
-    this.client.on('message_reaction', reaction => {
-      try {
-        const event: ReactionEvent = {
-          messageId: reaction.msgId._serialized,
-          chatId: reaction.id.remote,
-          reaction: reaction.reaction,
-          senderId: reaction.senderId,
-        };
-        this.callbacks.onMessageReaction?.(event);
-      } catch (error) {
-        this.logger.error('Error processing message_reaction', String(error));
-      }
-    });
-
-    this.client.on('disconnected', reason => {
-      this.setStatus(EngineStatus.DISCONNECTED);
-      this.callbacks.onDisconnected?.(reason);
-    });
-
-    this.client.on('auth_failure', (message?: string) => {
-      this.setStatus(EngineStatus.FAILED);
-      // Authentication failure is terminal: the stored credentials are invalid and
-      // reconnecting will not help — the operator must re-scan the QR code. Route it
-      // through onError (FAILED, no reconnect) rather than onDisconnected (reconnect).
-      this.callbacks.onError?.(message ? `Authentication failed: ${message}` : 'Authentication failed');
-    });
-  }
-
-  private setStatus(status: EngineStatus): void {
-    this.status = status;
-    this.callbacks.onStateChanged?.(status);
-    this.emit('stateChanged', status);
-  }
-
-  async disconnect(): Promise<void> {
-    if (this.client) {
-      try {
-        // Use destroy instead of logout to preserve session data
-        // This allows reconnecting without needing to scan QR again
-        await this.client.destroy();
-      } catch (error) {
-        this.logger.warn('Destroy client failed:', String(error));
-        // Already destroyed or not initialized - ignore
-      }
-      this.client = null;
-      this.setStatus(EngineStatus.DISCONNECTED);
-    }
-  }
-
-  async logout(): Promise<void> {
-    if (this.client) {
-      try {
-        // Logout clears session data - user will need to scan QR again
-        await this.client.logout();
-      } catch (error) {
-        this.logger.warn('Logout failed:', String(error));
-        // Fall back to destroy if logout fails
-        try {
-          await this.client.destroy();
-        } catch (destroyError) {
-          this.logger.warn('Client destroy also failed during logout fallback', String(destroyError));
-        }
-      }
-      this.client = null;
-      this.setStatus(EngineStatus.DISCONNECTED);
-    }
-  }
-
-  async destroy(): Promise<void> {
-    if (this.client) {
-      await this.client.destroy();
-      this.client = null;
-      this.setStatus(EngineStatus.DISCONNECTED);
-    }
-  }
-
-  getStatus(): EngineStatus {
-    return this.status;
-  }
-
-  getQRCode(): string | null {
-    return this.qrCode;
   }
 
   /**
-   * Request an 8-char pairing code so the user can link via "Link with phone number" instead of
-   * scanning the QR. Must be called after the engine has started (the client is initialized and
-   * waiting to link); whatsapp-web.js throws if called before it is ready or after authentication.
+   * Download inbound media safely: (1) pre-gate on the sender-declared size and skip the download
+   * entirely when it exceeds the cap, (2) let downloadMediaInPage fetch directly first under the
+   * size cap and deadline, falling back to WhatsApp Web's own resolve step only after a failed
+   * fetch for unresolved media (capped in active page steps) before fetching again, and (3) run
+   * the download through the concurrency limiter for backpressure.
+   * Resolves an envelope whenever it has one to build: the payload, or the declared-only marker when
+   * no blob is available. With a ticket (PostgreSQL), the download waits for a slot of the session's
+   * room first, and that slot is still held until the page download settles in case a WhatsApp Web
+   * build ignores `signal` or a fallback resolve step stalls. A read that walks a page (history,
+   * statuses) passes `endsRead`: a download failure it accepts, a page that died, is thrown for the
+   * read to answer, where live delivery emits the message with the marker.
    */
-  async requestPairingCode(phoneNumber: string): Promise<string> {
-    if (!this.client) {
-      throw new EngineNotReadyError();
+  private async capInboundMediaFor(
+    msg: Message,
+    maxBytesOverride?: number,
+    ticket?: InboundTicket,
+    endsRead?: (error: unknown) => boolean,
+  ): Promise<IncomingMessage['media'] | undefined> {
+    if (!isMediaDownloadEnabled()) {
+      return declaredOnlyMedia(msg);
     }
-    return this.client.requestPairingCode(phoneNumber);
+    // Read the id once, through readWid: a bare `_serialized` read yields undefined on the WA Web build
+    // that renamed it to `$1` (#747), which is the same build whose page-side rename makes these
+    // downloads fail. The warnings below are the diagnostic for it, so they must carry a real id.
+    const msgId = readWid(msg.id);
+    // An override (the status seed's STATUS_MEDIA_MAX_BYTES) only tightens the global cap: a larger one
+    // would let a download the cap below always drops run anyway, past the memory guard it exists for.
+    const maxBytes = Math.min(maxBytesOverride ?? Number.POSITIVE_INFINITY, inboundMediaMaxBytes());
+    const declared = declaredMediaSize(msg);
+    if (declared > maxBytes) {
+      incrementInboundMediaDownload('omitted_cap');
+      this.logger.warn('Inbound media declared size exceeds the cap; skipped download', {
+        msgId,
+        sizeBytes: declared,
+        maxBytes,
+      });
+      return declaredOnlyMedia(msg);
+    }
+    if (ticket) {
+      const granted = ticket.reserve();
+      if (!(granted === true || (granted !== false && (await granted)))) {
+        incrementInboundMediaDownload('omitted_timeout');
+        this.logger.warn('No room for inbound media within the wait; emitting the omitted marker', { msgId });
+        return declaredOnlyMedia(msg);
+      }
+    }
+    // The page download aborts on deadline via AbortController, yet freeing the slot before settlement
+    // would still admit a fresh download if a WhatsApp Web build ignores `signal` and keeps materialising
+    // the abandoned buffer in heap, letting in-flight downloads exceed inboundMediaConcurrency(). Keep
+    // the slot held until the page download settles; the caller still unblocks on the timeout race and
+    // emits the message without media. boundedReady adopts the timeout-bounded race (a Promise resolving
+    // a Promise flattens), so awaiting it unblocks the caller once the task is admitted AND the
+    // deadline-or-download settles, yielding the media or null on timeout.
+    type Download = PageMediaDownload | null;
+    let resolveBounded: (value: Download | PromiseLike<Download>) => void = () => undefined;
+    const boundedReady = new Promise<Download>(resolve => {
+      resolveBounded = resolve;
+    });
+    // Set when the caller's wait below expires. A task still queued at that point has nobody left to
+    // read its result, so once admitted it gives the slot straight back instead of pulling a full
+    // base64 blob over CDP and holding the slot for it: after a burst, that backlog is what made
+    // later messages miss their own deadline. A download that already started is unaffected.
+    const timeoutMs = inboundMediaTimeoutMs();
+    const deadlineAt = Date.now() + timeoutMs;
+    let abandoned = false;
+    let timedOut = false;
+    let outcomeRecorded = false;
+    const recordOutcome = (outcome: InboundMediaDownloadOutcome): void => {
+      if (outcomeRecorded) return;
+      outcomeRecorded = true;
+      incrementInboundMediaDownload(outcome);
+    };
+    const downloadInSlot = (): Promise<void> => {
+      if (abandoned) {
+        resolveBounded(null);
+        return Promise.resolve();
+      }
+      const remainingMs = deadlineAt - Date.now();
+      if (remainingMs <= 0) {
+        recordOutcome('omitted_timeout');
+        if (!timedOut) {
+          timedOut = true;
+          this.logger.warn(
+            'Inbound media did not arrive within MEDIA_DOWNLOAD_TIMEOUT_MS; emitting message without media',
+            {
+              msgId,
+            },
+          );
+        }
+        resolveBounded(null);
+        return Promise.resolve();
+      }
+      // The page download is async, so a page-side throw (a detached target, a WA Web field rename) arrives
+      // as a rejection, which boundedReady adopts and rethrows past the only exit that builds the marker,
+      // leaving every call site to emit with no media field at all. It is the same "no usable media"
+      // outcome as the timeout below, so it takes the same null sentinel.
+      const download = downloadCappedMedia(msg, maxBytes, remainingMs)
+        .then((result): Download => {
+          // The page answers an unavailable exit (or undefined if an unserialisable value came back) when
+          // it has no media to hand over, so the warning names the exit instead of leaving a generic marker.
+          if (!result || 'unavailable' in result) {
+            recordOutcome('omitted_error');
+            this.logger.warn('Inbound media download returned nothing; emitting the omitted marker', {
+              msgId,
+              fromMe: Boolean(msg.fromMe),
+              exit: result ? result.unavailable : 'no_answer',
+              ...(result?.stageAtEntry !== undefined ? { stageAtEntry: result.stageAtEntry } : {}),
+              ...(result?.stageAfterResolve !== undefined ? { stageAfterResolve: result.stageAfterResolve } : {}),
+              ...(result?.status !== undefined ? { status: result.status } : {}),
+              ...(result?.resolveSkipped !== undefined ? { resolveSkipped: result.resolveSkipped } : {}),
+              ...(result ? { elapsedMs: result.elapsedMs } : {}),
+            });
+            return null;
+          }
+          return result;
+        })
+        .catch((error: unknown) => {
+          if (endsRead?.(error)) throw error;
+          if (isPageMediaDownloadTimeout(error)) {
+            recordOutcome('omitted_timeout');
+            if (!timedOut) {
+              timedOut = true;
+              this.logger.warn(
+                'Inbound media download timed out (MEDIA_DOWNLOAD_TIMEOUT_MS); emitting message without media',
+                {
+                  msgId,
+                },
+              );
+            }
+            return null;
+          }
+          recordOutcome('omitted_error');
+          this.logger.warn('Inbound media download failed; emitting the omitted marker', {
+            msgId,
+            error: String(error),
+          });
+          this.warnOncePerBuildMediaFailure(error, msgId);
+          return null;
+        });
+      resolveBounded(
+        withInboundDownloadTimeout(download, remainingMs, () => {
+          recordOutcome('omitted_timeout');
+          if (!timedOut) {
+            timedOut = true;
+            this.logger.warn(
+              'Inbound media download timed out (MEDIA_DOWNLOAD_TIMEOUT_MS); emitting message without media',
+              {
+                msgId,
+              },
+            );
+          }
+        }),
+      );
+      // Keep the slot occupied until the underlying download truly settles, not the timeout race.
+      return download.then(
+        () => undefined,
+        () => undefined,
+      );
+    };
+    // Per-session slot first, then the process-wide one, so a session parks at most its own
+    // INBOUND_MEDIA_CONCURRENCY waiters on the shared gate. Both are held until the download settles.
+    const slotHeld = this.inboundLimiter.run(() => runUnderGlobalMediaGate(downloadInSlot));
+    // The payload can reach Node after the wait below gave up on it: keep the room until it settles.
+    ticket?.holdUntil(slotHeld);
+    // Defensive only, and deliberately kept. `run()` rejects on a full queue (gone, since the queue is
+    // unbounded) or on close(), which nothing calls on this limiter; the task itself swallows both
+    // download outcomes. So nothing is expected here, yet an unhandled rejection from a
+    // fire-and-forget promise is not an acceptable way to find that out.
+    void slotHeld.catch((error: unknown) => {
+      recordOutcome('omitted_error');
+      this.logger.warn('Inbound media slot holder rejected unexpectedly; emitting message without media', {
+        msgId,
+        error: String(error),
+      });
+      resolveBounded(null);
+    });
+    // The caller's wait spans the QUEUE as well as the download, and BOTH are unbounded: the queue by
+    // design now, and the wait for a slot because a slot is held until its download really settles,
+    // which a hung page never does. The inner race only starts once this message is admitted, so it
+    // cannot cover the waiting. Without a bound here, a burst behind stuck slots parks forever and
+    // those messages are never emitted AT ALL.
+    const media = await withInboundDownloadTimeout(boundedReady, timeoutMs, () => {
+      abandoned = true;
+      recordOutcome('omitted_timeout');
+      if (!timedOut) {
+        timedOut = true;
+        this.logger.warn(
+          'Inbound media did not arrive within MEDIA_DOWNLOAD_TIMEOUT_MS; emitting message without media',
+          {
+            msgId,
+          },
+        );
+      }
+    });
+    if (!media) {
+      recordOutcome('omitted_error');
+      return declaredOnlyMedia(msg);
+    }
+    // An over-cap payload arrives without data, carrying the size the page measured. Anything that did
+    // arrive is counted here as received, so a page that sends more than the cap is still caught.
+    const capped = capInboundMedia({
+      mimetype: media.mimetype,
+      filename: media.filename || undefined,
+      sizeBytes: media.data ? Buffer.byteLength(media.data, 'base64') : media.sizeBytes,
+      toBase64: () => media.data,
+      maxBytes,
+    });
+    if (capped.omitted) {
+      recordOutcome('omitted_cap');
+      this.logger.warn('Inbound media exceeds MEDIA_DOWNLOAD_MAX_BYTES; dropped payload, kept envelope', {
+        msgId,
+        sizeBytes: capped.sizeBytes,
+      });
+    } else {
+      recordOutcome('ok');
+      if (media.stageAtEntry) {
+        this.logger.debug('Inbound media fetched while WhatsApp Web had not resolved it', {
+          msgId,
+          fromMe: Boolean(msg.fromMe),
+          stageAtEntry: media.stageAtEntry,
+          via: media.via ?? 'first_fetch',
+        });
+      }
+    }
+    return capped;
+  }
+
+  private warnOncePerBuildMediaFailure(error: unknown, msgId: string | undefined): void {
+    const text = error instanceof Error ? error.message : String(error);
+    const match = /\(WhatsApp Web ([^)]+)\)(?:\r?\n|$)/.exec(text);
+    const rawBuild = match?.[1]?.trim();
+    const build = rawBuild && rawBuild !== 'undefined' ? rawBuild : 'unknown';
+    if (this.warnedMediaFailureBuilds.has(build)) return;
+    this.warnedMediaFailureBuilds.add(build);
+    this.logger.warn(
+      `Inbound media downloads are failing on WhatsApp Web build ${build}; check openwa_inbound_media_downloads_total{outcome="omitted_error"} for rate`,
+      {
+        sessionId: this.config.sessionId,
+        action: 'inbound_media_download_build_failure',
+        build,
+        msgId,
+        error: text,
+      },
+    );
+  }
+
+  // ----- Lifecycle (./wwebjs-lifecycle and its sibling collaborators) -----
+
+  async initialize(callbacks: EngineEventCallbacks): Promise<void> {
+    this.callbacks = callbacks;
+    return this.lifecycle.initialize();
+  }
+
+  private isPageTransportError(error: unknown): boolean {
+    return this.lifecycle.isPageTransportError(error);
+  }
+
+  private reportIfPageTransportError(error: unknown, context: string): void {
+    this.lifecycle.reportIfPageTransportError(error, context);
+  }
+
+  async disconnect(): Promise<void> {
+    return this.lifecycle.disconnect();
+  }
+
+  async logout(options?: { refusedLink?: boolean }): Promise<void> {
+    return this.lifecycle.logout(options);
+  }
+
+  async destroy(): Promise<void> {
+    return this.lifecycle.destroy();
+  }
+
+  async forceDestroy(): Promise<void> {
+    return this.lifecycle.forceDestroy();
+  }
+
+  getStatus(): EngineStatus {
+    return this.lifecycle.getStatus();
+  }
+
+  async probeLiveness(): Promise<boolean> {
+    return this.lifecycle.probeLiveness();
+  }
+
+  getQRCode(): string | null {
+    return this.lifecycle.getQRCode();
+  }
+
+  async requestPairingCode(phoneNumber: string): Promise<string> {
+    return this.lifecycle.requestPairingCode(phoneNumber);
   }
 
   getPhoneNumber(): string | null {
-    return this.phoneNumber;
+    return this.lifecycle.getPhoneNumber();
   }
 
   getPushName(): string | null {
-    return this.pushName;
+    return this.lifecycle.getPushName();
   }
 
-  async sendTextMessage(chatId: string, text: string): Promise<MessageResult> {
-    this.ensureReady();
-    const msg = await this.client!.sendMessage(chatId, text);
-    return {
-      id: msg.id._serialized,
-      timestamp: msg.timestamp,
-    };
+  private recoverFromStuckAuth(): Promise<void> {
+    return this.stuckAuth.recoverFromStuckAuth();
+  }
+
+  private clearLocalAuth(): Promise<void> {
+    return this.stuckAuth.clearLocalAuth();
+  }
+
+  /**
+   * Register the message/group/call domain events on a freshly built client — the one seam the
+   * lifecycle's setupEventHandlers() uses for everything that is pure payload mapping. The
+   * connection-state events (qr/authenticated/ready/disconnected/auth_failure) stay in the
+   * lifecycle module: they drive the latches these registrars never touch.
+   */
+  private attachDomainEvents(client: Client): void {
+    registerWwebjsMessageEvents(client, this.host);
+    registerWwebjsGroupEvents(client, this.host);
+    registerWwebjsChatEvents(client, this.host);
+    client.on('call', call => this.calls.handleIncomingCall(call));
+  }
+
+  createChannel(name: string, description?: string): Promise<Channel> {
+    return this.channels.createChannel(name, description);
+  }
+
+  async deleteChannel(channelId: string): Promise<void> {
+    return this.channels.deleteChannel(pageId(channelId));
+  }
+
+  async muteChannel(channelId: string, mute: boolean): Promise<void> {
+    return this.channels.muteChannel(pageId(channelId), mute);
+  }
+
+  async demoteChannelAdmin(channelId: string, userId: string): Promise<void> {
+    return this.channels.demoteChannelAdmin(pageId(channelId), pageId(userId));
+  }
+
+  async transferChannelOwnership(channelId: string, newOwnerId: string): Promise<void> {
+    return this.channels.transferChannelOwnership(pageId(channelId), pageId(newOwnerId));
+  }
+
+  getChatsByLabel(labelId: string): Promise<ChatSummary[]> {
+    return this.labels.getChatsByLabel(labelId);
+  }
+
+  /**
+   * whatsapp-web.js 1.34.8 can read labels and assign them, but cannot create, rename, recolour or
+   * delete one — `index.d.ts` exposes getLabels / getLabelById / getChatLabels / getChatsByLabelId /
+   * addOrRemoveLabels and nothing that edits the label itself.
+   */
+  // eslint-disable-next-line @typescript-eslint/require-await, @typescript-eslint/no-unused-vars
+  async upsertLabel(_label: LabelInput): Promise<void> {
+    throw new EngineNotSupportedError('upsertLabel');
+  }
+
+  // eslint-disable-next-line @typescript-eslint/require-await, @typescript-eslint/no-unused-vars
+  async deleteLabel(_labelId: string): Promise<void> {
+    throw new EngineNotSupportedError('deleteLabel');
+  }
+
+  /**
+   * whatsapp-web.js exposes no way to observe another party's presence: WAWebPresenceChatAction
+   * offers only sendPresenceAvailable/sendPresenceUnavailable, which publish the ACCOUNT's own
+   * presence, and the library surfaces no presence event at all.
+   */
+  // eslint-disable-next-line @typescript-eslint/require-await, @typescript-eslint/no-unused-vars
+  async subscribeToPresence(_chatId: string): Promise<void> {
+    throw new EngineNotSupportedError('subscribeToPresence');
+  }
+
+  createCallLink(type: CallLinkType, startTime: number): Promise<string> {
+    return this.profile.createCallLink(type, startTime);
+  }
+
+  /** Always EngineNotSupportedError (HTTP 501): a rejection did not stop a live call ringing. See
+   *  ./wwebjs-calls. */
+  async rejectCall(callId: string): Promise<void> {
+    return this.calls.rejectCall(callId);
+  }
+
+  async sendTextMessage(
+    chatId: string,
+    text: string,
+    mentions?: string[],
+    options?: { linkPreview?: boolean; customPreview?: CustomLinkPreview },
+  ): Promise<MessageResult> {
+    checkPageIds(mentions);
+    return this.messaging.sendTextMessage(chatPageId(chatId), text, mentions, options);
   }
 
   async sendImageMessage(chatId: string, media: MediaInput): Promise<MessageResult> {
-    return this.sendMediaMessage(chatId, media);
+    checkPageIds(media.mentions);
+    return this.messaging.sendImageMessage(chatPageId(chatId), media);
   }
 
   async sendVideoMessage(chatId: string, media: MediaInput): Promise<MessageResult> {
-    return this.sendMediaMessage(chatId, media);
+    checkPageIds(media.mentions);
+    return this.messaging.sendVideoMessage(chatPageId(chatId), media);
   }
 
   async sendAudioMessage(chatId: string, media: MediaInput): Promise<MessageResult> {
-    return this.sendMediaMessage(chatId, media);
+    checkPageIds(media.mentions);
+    return this.messaging.sendAudioMessage(chatPageId(chatId), media);
   }
 
   async sendDocumentMessage(chatId: string, media: MediaInput): Promise<MessageResult> {
-    return this.sendMediaMessage(chatId, media);
+    checkPageIds(media.mentions);
+    return this.messaging.sendDocumentMessage(chatPageId(chatId), media);
   }
 
-  private async sendMediaMessage(chatId: string, media: MediaInput): Promise<MessageResult> {
-    this.ensureReady();
-
-    let messageMedia: MessageMedia;
-
-    if (typeof media.data === 'string') {
-      if (media.data.startsWith('http://') || media.data.startsWith('https://')) {
-        // URL
-        messageMedia = await loadRemoteMedia(media.data);
-      } else {
-        // Base64
-        messageMedia = new MessageMedia(media.mimetype, media.data, media.filename);
-      }
-    } else {
-      // Buffer
-      messageMedia = new MessageMedia(media.mimetype, media.data.toString('base64'), media.filename);
-    }
-
-    const msg = await this.client!.sendMessage(chatId, messageMedia, {
-      caption: media.caption,
-    });
-
-    return {
-      id: msg.id._serialized,
-      timestamp: msg.timestamp,
-    };
-  }
-
-  async getContacts(): Promise<Contact[]> {
-    this.ensureReady();
-    const contacts = await this.client!.getContacts();
-
-    return contacts.map(c => ({
-      id: c.id._serialized,
-      name: c.name || undefined,
-      pushName: c.pushname || undefined,
-      number: c.number,
-      isMyContact: c.isMyContact,
-      isBlocked: c.isBlocked,
-    }));
+  getContacts(): Promise<Contact[]> {
+    return this.contacts.getContacts();
   }
 
   async getContactById(contactId: string): Promise<Contact | null> {
-    this.ensureReady();
-    try {
-      const contact = await this.client!.getContactById(contactId);
-      return {
-        id: contact.id._serialized,
-        name: contact.name || undefined,
-        pushName: contact.pushname || undefined,
-        number: contact.number,
-        isMyContact: contact.isMyContact,
-        isBlocked: contact.isBlocked,
-      };
-    } catch (error) {
-      this.logger.warn(`Failed to get contact: ${contactId}`, String(error));
-      return null;
-    }
+    return this.contacts.getContactById(pageId(contactId));
   }
 
-  async getNumberId(number: string): Promise<string | null> {
-    this.ensureReady();
-    const numberId = await this.client!.getNumberId(number);
-    return numberId?._serialized ?? null;
+  getNumberId(number: string): Promise<string | null> {
+    return this.contacts.getNumberId(number);
   }
 
-  async checkNumberExists(number: string): Promise<boolean> {
-    return (await this.getNumberId(number)) !== null;
+  checkNumberExists(number: string): Promise<boolean> {
+    return this.contacts.checkNumberExists(number);
   }
 
-  async resolveContactPhone(contactId: string): Promise<string | null> {
-    this.ensureReady();
-    try {
-      // Queried one id at a time: the batch form is prone to "Evaluation failed" and rate-limiting
-      // (whatsapp-web.js #3857/#3969). `pn` is the phone JID (`<digits>@c.us`) when the account knows
-      // the mapping; best-effort, so a missing mapping or any failure resolves to null.
-      const [result] = await this.client!.getContactLidAndPhone([contactId]);
-      const pn = result?.pn;
-      return pn ? pn.replace(/@c\.us$/i, '').replace(/\D/g, '') || null : null;
-    } catch (error) {
-      this.logger.debug(`resolveContactPhone failed for ${contactId}`, {
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return null;
-    }
+  resolveContactPhone(contactId: string): Promise<string | null> {
+    return this.contacts.resolveContactPhone(contactId);
   }
 
-  async getGroups(): Promise<Group[]> {
-    this.ensureReady();
-    const chats = await this.client!.getChats();
+  getContactLid(number: string): Promise<string | null> {
+    return this.contacts.getContactLid(number);
+  }
 
-    // Filter only group chats
-    const groups = chats.filter(chat => chat.isGroup);
-
-    // List path: read linkedParentJID synchronously from whatever metadata getChats()
-    // already loaded. We deliberately do NOT fall back to getChatById per group here —
-    // that would be an N+1 round-trip across every group on every list call. Groups
-    // whose metadata isn't loaded report null; the single-group endpoint (getGroupInfo,
-    // which loads full metadata via getChatById) is the authoritative source.
-    return groups.map(g => {
-      const groupChat = g as unknown as GroupChat;
-      return {
-        id: g.id._serialized,
-        name: g.name,
-        participantsCount: groupChat.participants?.length,
-        isAdmin: groupChat.participants?.some(
-          p => p.isAdmin && p.id._serialized === this.client?.info?.wid?._serialized,
-        ),
-        linkedParentJID: extractLinkedParentJID(groupChat.groupMetadata),
-      };
-    });
+  getGroups(): Promise<Group[]> {
+    return this.groups.getGroups();
   }
 
   // ============= Phase 3: Extended Messaging =============
 
   async sendLocationMessage(chatId: string, location: LocationInput): Promise<MessageResult> {
-    this.ensureReady();
-    // Import Location class dynamically from whatsapp-web.js
-    const module = await import('whatsapp-web.js');
-    const Location = module.Location || module.default?.Location;
-
-    const loc = new Location(location.latitude, location.longitude, {
-      name: location.description || '',
-      address: location.address || '',
-    });
-    const msg = await this.client!.sendMessage(chatId, loc);
-    return {
-      id: msg.id._serialized,
-      timestamp: msg.timestamp,
-    };
+    return this.messaging.sendLocationMessage(chatPageId(chatId), location);
   }
 
   async sendContactMessage(chatId: string, contact: ContactCard): Promise<MessageResult> {
-    this.ensureReady();
-    // Create vCard format
-    const vcard = [
-      'BEGIN:VCARD',
-      'VERSION:3.0',
-      `FN:${contact.name}`,
-      `TEL;type=CELL;type=VOICE;waid=${contact.number}:+${contact.number}`,
-      'END:VCARD',
-    ].join('\n');
-
-    const msg = await this.client!.sendMessage(chatId, vcard, {
-      parseVCards: true,
-    });
-    return {
-      id: msg.id._serialized,
-      timestamp: msg.timestamp,
-    };
+    return this.messaging.sendContactMessage(chatPageId(chatId), contact);
   }
 
   async sendStickerMessage(chatId: string, media: MediaInput): Promise<MessageResult> {
-    this.ensureReady();
-    let messageMedia: MessageMedia;
-
-    if (typeof media.data === 'string') {
-      if (media.data.startsWith('http://') || media.data.startsWith('https://')) {
-        messageMedia = await loadRemoteMedia(media.data);
-      } else {
-        messageMedia = new MessageMedia(media.mimetype, media.data, media.filename);
-      }
-    } else {
-      messageMedia = new MessageMedia(media.mimetype, media.data.toString('base64'), media.filename);
-    }
-
-    const msg = await this.client!.sendMessage(chatId, messageMedia, {
-      sendMediaAsSticker: true,
-    });
-    return {
-      id: msg.id._serialized,
-      timestamp: msg.timestamp,
-    };
+    checkPageIds(media.mentions);
+    return this.messaging.sendStickerMessage(chatPageId(chatId), media);
   }
 
-  async replyToMessage(chatId: string, quotedMsgId: string, text: string): Promise<MessageResult> {
-    this.ensureReady();
-    // Find the message to quote
-    const chat = await this.client!.getChatById(chatId);
-    const messages = await chat.fetchMessages({ limit: 100 });
-    const quotedMsg = messages.find(m => m.id._serialized === quotedMsgId);
+  async sendPollMessage(chatId: string, poll: PollInput): Promise<MessageResult> {
+    return this.messaging.sendPollMessage(chatPageId(chatId), poll);
+  }
 
-    if (!quotedMsg) {
-      throw new Error(`Message ${quotedMsgId} not found`);
-    }
-
-    const msg = await quotedMsg.reply(text);
-    return {
-      id: msg.id._serialized,
-      timestamp: msg.timestamp,
-    };
+  async replyToMessage(chatId: string, quotedMsgId: string, text: string, mentions?: string[]): Promise<MessageResult> {
+    checkPageIds(mentions);
+    return this.messaging.replyToMessage(chatPageId(chatId), quotedMsgId, text, mentions);
   }
 
   async forwardMessage(fromChatId: string, toChatId: string, messageId: string): Promise<MessageResult> {
-    this.ensureReady();
-    const chat = await this.client!.getChatById(fromChatId);
-    const messages = await chat.fetchMessages({ limit: 100 });
-    const msgToForward = messages.find(m => m.id._serialized === messageId);
-
-    if (!msgToForward) {
-      throw new Error(`Message ${messageId} not found`);
-    }
-
-    await msgToForward.forward(toChatId);
-    // forward() returns void, so we generate a result based on original message
-    return {
-      id: `fwd_${messageId}`,
-      timestamp: Date.now(),
-    };
+    return this.messaging.forwardMessage(chatPageId(fromChatId), chatPageId(toChatId), messageId);
   }
 
   // ============= Phase 3: Group Management =============
 
   async getGroupInfo(groupId: string): Promise<GroupInfo | null> {
-    this.ensureReady();
-    try {
-      const chat = await this.client!.getChatById(groupId);
-      if (!chat.isGroup) {
-        return null;
-      }
-      const groupChat = chat as unknown as GroupChat;
-      const participants: GroupParticipant[] = (groupChat.participants || []).map(p => ({
-        id: String(p.id._serialized),
-        number: String(p.id.user),
-        name: p.name ? String(p.name) : undefined,
-        isAdmin: Boolean(p.isAdmin),
-        isSuperAdmin: Boolean(p.isSuperAdmin),
-      }));
-
-      return {
-        id: chat.id._serialized,
-        name: chat.name,
-        description: groupChat.description ? String(groupChat.description) : undefined,
-        owner: groupChat.owner?._serialized ? String(groupChat.owner._serialized) : undefined,
-        createdAt: groupChat.createdAt,
-        participants,
-        isReadOnly: Boolean(groupChat.isReadOnly),
-        isAnnounce: Boolean(groupChat.isAnnounce),
-        linkedParentJID: extractLinkedParentJID(groupChat.groupMetadata),
-      };
-    } catch (error) {
-      this.logger.warn(`Failed to get group: ${groupId}`, String(error));
-      return null;
-    }
+    return this.groups.getGroupInfo(pageId(groupId));
   }
 
   async createGroup(name: string, participants: string[]): Promise<Group> {
-    this.ensureReady();
-    // Ensure participant IDs are in correct format
-    const participantIds = participants.map(p => (p.includes('@') ? p : `${p}@c.us`));
-    const result = await this.client!.createGroup(name, participantIds);
-
-    const groupId = String((result as unknown as GroupCreateResult).gid._serialized);
-    return {
-      id: groupId,
-      name: name,
-      participantsCount: participants.length,
-    };
+    checkPageIds(participants);
+    return this.groups.createGroup(name, participants);
   }
 
-  async addParticipants(groupId: string, participants: string[]): Promise<void> {
-    this.ensureReady();
-    const chat = await this.client!.getChatById(groupId);
-    if (!chat.isGroup) {
-      throw new Error('Chat is not a group');
-    }
-    const participantIds = participants.map(p => (p.includes('@') ? p : `${p}@c.us`));
-    await (chat as unknown as GroupChat).addParticipants(participantIds);
+  async addParticipants(groupId: string, participants: string[]): Promise<ParticipantOperationResult[]> {
+    checkPageIds(participants);
+    return this.groups.addParticipants(pageId(groupId), participants);
   }
 
-  async removeParticipants(groupId: string, participants: string[]): Promise<void> {
-    this.ensureReady();
-    const chat = await this.client!.getChatById(groupId);
-    if (!chat.isGroup) {
-      throw new Error('Chat is not a group');
-    }
-    const participantIds = participants.map(p => (p.includes('@') ? p : `${p}@c.us`));
-    await (chat as unknown as GroupChat).removeParticipants(participantIds);
+  async removeParticipants(groupId: string, participants: string[]): Promise<ParticipantOperationResult[]> {
+    checkPageIds(participants);
+    return this.groups.removeParticipants(pageId(groupId), participants);
   }
 
-  async promoteParticipants(groupId: string, participants: string[]): Promise<void> {
-    this.ensureReady();
-    const chat = await this.client!.getChatById(groupId);
-    if (!chat.isGroup) {
-      throw new Error('Chat is not a group');
-    }
-    const participantIds = participants.map(p => (p.includes('@') ? p : `${p}@c.us`));
-    await (chat as unknown as GroupChat).promoteParticipants(participantIds);
+  async promoteParticipants(groupId: string, participants: string[]): Promise<ParticipantOperationResult[]> {
+    checkPageIds(participants);
+    return this.groups.promoteParticipants(pageId(groupId), participants);
   }
 
-  async demoteParticipants(groupId: string, participants: string[]): Promise<void> {
-    this.ensureReady();
-    const chat = await this.client!.getChatById(groupId);
-    if (!chat.isGroup) {
-      throw new Error('Chat is not a group');
-    }
-    const participantIds = participants.map(p => (p.includes('@') ? p : `${p}@c.us`));
-    await (chat as unknown as GroupChat).demoteParticipants(participantIds);
+  async demoteParticipants(groupId: string, participants: string[]): Promise<ParticipantOperationResult[]> {
+    checkPageIds(participants);
+    return this.groups.demoteParticipants(pageId(groupId), participants);
   }
 
   async leaveGroup(groupId: string): Promise<void> {
-    this.ensureReady();
-    const chat = await this.client!.getChatById(groupId);
-    if (!chat.isGroup) {
-      throw new Error('Chat is not a group');
-    }
-    await (chat as unknown as GroupChat).leave();
+    return this.groups.leaveGroup(pageId(groupId));
   }
 
   async setGroupSubject(groupId: string, subject: string): Promise<void> {
-    this.ensureReady();
-    const chat = await this.client!.getChatById(groupId);
-    if (!chat.isGroup) {
-      throw new Error('Chat is not a group');
-    }
-    await (chat as unknown as GroupChat).setSubject(subject);
+    return this.groups.setGroupSubject(pageId(groupId), subject);
   }
 
   async setGroupDescription(groupId: string, description: string): Promise<void> {
-    this.ensureReady();
-    const chat = await this.client!.getChatById(groupId);
-    if (!chat.isGroup) {
-      throw new Error('Chat is not a group');
-    }
-    await (chat as unknown as GroupChat).setDescription(description);
+    return this.groups.setGroupDescription(pageId(groupId), description);
   }
 
   // Reactions (Phase 3)
   async reactToMessage(chatId: string, messageId: string, emoji: string): Promise<void> {
-    this.ensureReady();
-    const chat = await this.client!.getChatById(chatId);
-    const messages = await chat.fetchMessages({ limit: 100 });
-    const message = messages.find(m => m.id._serialized === messageId);
-    if (!message) {
-      throw new Error(`Message ${messageId} not found in chat ${chatId}`);
-    }
-    await (message as MessageWithReactions).react(emoji);
-    this.logger.log(`Reacted to message ${messageId} with ${emoji || '(removed)'}`);
+    return this.messaging.reactToMessage(chatPageId(chatId), messageId, emoji);
   }
 
   async getMessageReactions(chatId: string, messageId: string): Promise<MessageReaction[]> {
-    this.ensureReady();
-    const chat = await this.client!.getChatById(chatId);
-    const messages = await chat.fetchMessages({ limit: 100 });
-    const message = messages.find(m => m.id._serialized === messageId);
-    if (!message) {
-      throw new Error(`Message ${messageId} not found in chat ${chatId}`);
-    }
-    const msgWithReactions = message as MessageWithReactions;
-    if (!msgWithReactions.hasReaction) {
-      return [];
-    }
-    const reactions = await msgWithReactions.getReactions();
-    if (!reactions) {
-      return [];
-    }
-    // Map reactions to our interface format
-    const result: MessageReaction[] = [];
+    return this.messaging.getMessageReactions(chatPageId(chatId), messageId);
+  }
 
-    for (const r of reactions) {
-      result.push({
-        emoji: String(r.id),
-        senders: (r.senders || []).map(s => ({
-          senderId: String(s.senderId),
-          emoji: String(s.reaction),
-          timestamp: Number(s.timestamp),
-        })),
-      });
-    }
-    return result;
+  async getMessageReceipts(chatId: string, messageId: string): Promise<MessageReceipts> {
+    return this.messaging.getMessageReceipts(chatPageId(chatId), messageId);
   }
 
   // Labels (Phase 3) - WhatsApp Business only
-  async getLabels(): Promise<Label[]> {
-    this.ensureReady();
-    const labels = await (this.client as unknown as BusinessClient).getLabels();
-    if (!labels) {
-      return [];
-    }
-
-    return labels.map(label => ({
-      id: String(label.id),
-      name: String(label.name),
-      hexColor: String(label.hexColor),
-    }));
+  getLabels(): Promise<Label[]> {
+    return this.labels.getLabels();
   }
 
-  async getLabelById(labelId: string): Promise<Label | null> {
-    this.ensureReady();
-    const label = await (this.client as unknown as BusinessClient).getLabelById(labelId);
-    if (!label) {
-      return null;
-    }
-    return {
-      id: String(label.id),
-      name: String(label.name),
-      hexColor: String(label.hexColor),
-    };
+  getLabelById(labelId: string): Promise<Label | null> {
+    return this.labels.getLabelById(labelId);
   }
 
   async getChatLabels(chatId: string): Promise<Label[]> {
-    this.ensureReady();
-    const chat = await this.client!.getChatById(chatId);
-    const labels = await (chat as unknown as GroupChat).getLabels();
-    if (!labels) {
-      return [];
-    }
-
-    return labels.map(label => ({
-      id: String(label.id),
-      name: String(label.name),
-      hexColor: String(label.hexColor),
-    }));
+    return this.labels.getChatLabels(chatPageId(chatId));
   }
 
   async addLabelToChat(chatId: string, labelId: string): Promise<void> {
-    this.ensureReady();
-    const chat = await this.client!.getChatById(chatId);
-    await (chat as unknown as GroupChat).addLabel(labelId);
-    this.logger.log(`Added label ${labelId} to chat ${chatId}`);
+    return this.labels.addLabelToChat(chatPageId(chatId), labelId);
   }
 
   async removeLabelFromChat(chatId: string, labelId: string): Promise<void> {
-    this.ensureReady();
-    const chat = await this.client!.getChatById(chatId);
-    await (chat as unknown as GroupChat).removeLabel(labelId);
-    this.logger.log(`Removed label ${labelId} from chat ${chatId}`);
+    return this.labels.removeLabelFromChat(chatPageId(chatId), labelId);
   }
 
   // Channels/Newsletter (Phase 3)
-  async getSubscribedChannels(): Promise<Channel[]> {
-    this.ensureReady();
-    const channels = await (this.client as unknown as BusinessClient).getChannels();
-    if (!channels) {
-      return [];
-    }
-    return channels.map((ch: WwjsChannelData) => ({
-      id: String(typeof ch.id === 'object' ? ch.id._serialized : ch.id),
-      name: String(ch.name || ''),
-      description: ch.description ? String(ch.description) : undefined,
-      inviteCode: ch.inviteCode ? String(ch.inviteCode) : undefined,
-      subscriberCount: ch.subscriberCount ? Number(ch.subscriberCount) : undefined,
-      verified: ch.verified ? Boolean(ch.verified) : undefined,
-    }));
+  getSubscribedChannels(): Promise<Channel[]> {
+    return this.channels.getSubscribedChannels();
   }
 
   async getChannelById(channelId: string): Promise<Channel | null> {
-    this.ensureReady();
-    try {
-      const ch = await (this.client as unknown as BusinessClient).getChannelById(channelId);
-      if (!ch) {
-        return null;
-      }
-      return {
-        id: String(typeof ch.id === 'object' ? ch.id._serialized : ch.id),
-        name: String(ch.name || ''),
-        description: ch.description ? String(ch.description) : undefined,
-        inviteCode: ch.inviteCode ? String(ch.inviteCode) : undefined,
-        subscriberCount: ch.subscriberCount ? Number(ch.subscriberCount) : undefined,
-        verified: ch.verified ? Boolean(ch.verified) : undefined,
-      };
-    } catch (error) {
-      this.logger.warn(`Failed to get channel: ${channelId}`, String(error));
-      return null;
-    }
+    return this.channels.getChannelById(pageId(channelId));
   }
 
-  async subscribeToChannel(inviteCode: string): Promise<Channel> {
-    this.ensureReady();
-    const ch = await (this.client as unknown as BusinessClient).subscribeToChannel(inviteCode);
-    this.logger.log(`Subscribed to channel with invite code: ${inviteCode}`);
-    return {
-      id: String(typeof ch.id === 'object' ? ch.id._serialized : ch.id),
-      name: String(ch.name || ''),
-      description: ch.description ? String(ch.description) : undefined,
-    };
+  subscribeToChannel(_inviteCode: string): Promise<Channel> {
+    return this.channels.subscribeToChannel(_inviteCode);
   }
 
   async unsubscribeFromChannel(channelId: string): Promise<void> {
-    this.ensureReady();
-    await (this.client as unknown as BusinessClient).unsubscribeFromChannel(channelId);
-    this.logger.log(`Unsubscribed from channel: ${channelId}`);
+    return this.channels.unsubscribeFromChannel(pageId(channelId));
   }
 
   async getChannelMessages(channelId: string, limit: number = 50): Promise<ChannelMessage[]> {
-    this.ensureReady();
-    try {
-      const ch = await (this.client as unknown as BusinessClient).getChannelById(channelId);
-      if (!ch) {
-        throw new Error(`Channel ${channelId} not found`);
-      }
-      const messages = await ch.fetchMessages({ limit });
-      if (!messages) {
-        return [];
-      }
-      return messages.map(msg => ({
-        id: String(typeof msg.id === 'object' ? msg.id._serialized : msg.id),
-        body: String(msg.body || ''),
-        timestamp: Number(msg.timestamp),
-        hasMedia: Boolean(msg.hasMedia),
-        mediaUrl: msg.mediaUrl ? String(msg.mediaUrl) : undefined,
-      }));
-    } catch (error) {
-      this.logger.error(`Failed to get channel messages: ${String(error)}`);
-      return [];
-    }
+    return this.channels.getChannelMessages(pageId(channelId), limit);
   }
 
   // ========== Gap Quick Wins Implementation ==========
 
-  async getChatHistory(chatId: string, limit: number = 50, includeMedia: boolean = false): Promise<IncomingMessage[]> {
-    this.ensureReady();
-    const chat = await this.client!.getChatById(chatId);
-    const messages = await chat.fetchMessages({ limit });
-    const results: IncomingMessage[] = [];
-    for (const msg of messages) {
-      // Reuse the shared mapper so history messages carry the same author/contact
-      // enrichment as live incoming messages (#223). The mapper defaults chatId to
-      // msg.from, which is wrong here (history includes fromMe messages whose `from`
-      // is our own number), so override it to the requested chat and recompute the
-      // chatId-derived flags (isGroup, isStatusBroadcast) from the real chat.
-      const out = buildIncomingMessageBase(msg);
-      out.chatId = chatId;
-      out.isGroup = chatId.endsWith('@g.us');
-      out.isStatusBroadcast = chatId === 'status@broadcast';
-      if (includeMedia && msg.hasMedia) {
-        try {
-          const media = await msg.downloadMedia();
-          if (media) {
-            out.media = {
-              mimetype: media.mimetype,
-              filename: media.filename || undefined,
-              data: media.data,
-            };
-          }
-        } catch (error) {
-          this.logger.warn(`Failed to download media for ${msg.id._serialized}: ${String(error)}`);
-        }
-      }
-      results.push(out);
-    }
-    return results;
+  async getChatHistory(
+    chatId: string,
+    limit: number = 50,
+    includeMedia: boolean = false,
+    mediaMaxBytes?: number,
+    signal?: AbortSignal,
+  ): Promise<IncomingMessage[]> {
+    return this.messaging.getChatHistory(chatPageId(chatId), limit, includeMedia, mediaMaxBytes, signal);
   }
 
-  // Delete Message
-  async deleteMessage(chatId: string, messageId: string, forEveryone: boolean = true): Promise<void> {
-    this.ensureReady();
-    const chat = await this.client!.getChatById(chatId);
-    const messages = await chat.fetchMessages({ limit: 100 });
-    const message = messages.find(m => m.id._serialized === messageId || m.id.id === messageId);
-    if (!message) {
-      throw new Error(`Message ${messageId} not found in chat ${chatId}`);
-    }
-    await message.delete(forEveryone);
-    this.logger.log(`Deleted message ${messageId} from chat ${chatId} (forEveryone: ${forEveryone})`);
+  async starMessage(chatId: string, messageId: string, star: boolean): Promise<void> {
+    return this.messaging.starMessage(chatPageId(chatId), messageId, star);
+  }
+
+  async pinMessage(chatId: string, messageId: string, durationSeconds: number): Promise<void> {
+    return this.messaging.pinMessage(chatPageId(chatId), messageId, durationSeconds);
+  }
+
+  async votePoll(chatId: string, pollMessageId: string, options: string[]): Promise<void> {
+    return this.messaging.votePoll(chatPageId(chatId), pollMessageId, options);
+  }
+
+  // whatsapp-web.js 1.34.8 has no album send.
+  // eslint-disable-next-line @typescript-eslint/require-await
+  async sendAlbumMessage(): Promise<{ albumId: string }> {
+    throw markNothingSent(new EngineNotSupportedError('sendAlbumMessage'));
+  }
+
+  // whatsapp-web.js has no interactive button-reply send path; the parameters are not named so the
+  // method reads as the 501 it is, and TypeScript accepts the narrower signature for the interface.
+  // eslint-disable-next-line @typescript-eslint/require-await
+  async clickButton(): Promise<MessageResult> {
+    throw markNothingSent(new EngineNotSupportedError('clickButton'));
+  }
+
+  async unpinMessage(chatId: string, messageId: string): Promise<void> {
+    return this.messaging.unpinMessage(chatPageId(chatId), messageId);
+  }
+
+  async deleteMessage(
+    chatId: string,
+    messageId: string,
+    forEveryone: boolean = true,
+  ): Promise<{ id?: string; engineChatId: string }> {
+    return this.messaging.deleteMessage(chatPageId(chatId), messageId, forEveryone);
+  }
+
+  // Edit Message
+  async editMessage(chatId: string, messageId: string, body: string, mentions?: string[]): Promise<MessageResult> {
+    checkPageIds(mentions);
+    return this.messaging.editMessage(chatPageId(chatId), messageId, body, mentions);
   }
 
   // Get Profile Picture
   async getProfilePicture(contactId: string): Promise<string | null> {
-    this.ensureReady();
-    try {
-      const url = await this.client!.getProfilePicUrl(contactId);
-      return url || null;
-    } catch (error) {
-      this.logger.warn(`Failed to get profile picture for ${contactId}: ${String(error)}`);
-      return null;
-    }
+    return this.contacts.getProfilePicture(pageId(contactId));
   }
 
   // Block Contact
   async blockContact(contactId: string): Promise<void> {
-    this.ensureReady();
-    const contact = await this.client!.getContactById(contactId);
-    await contact.block();
-    this.logger.log(`Blocked contact ${contactId}`);
+    return this.contacts.blockContact(pageId(contactId));
+  }
+
+  async upsertContact(contactId: string, firstName: string, lastName?: string): Promise<void> {
+    return this.contacts.upsertContact(pageId(contactId), firstName, lastName);
+  }
+
+  async deleteContact(contactId: string): Promise<void> {
+    return this.contacts.deleteContact(pageId(contactId));
   }
 
   // Unblock Contact
   async unblockContact(contactId: string): Promise<void> {
-    this.ensureReady();
-    const contact = await this.client!.getContactById(contactId);
-    await contact.unblock();
-    this.logger.log(`Unblocked contact ${contactId}`);
+    return this.contacts.unblockContact(pageId(contactId));
+  }
+
+  getBlockedContacts(): Promise<string[]> {
+    return this.contacts.getBlockedContacts();
+  }
+
+  // ========== Profile (own account) ==========
+
+  setProfileName(name: string): Promise<void> {
+    return this.profile.setProfileName(name);
+  }
+
+  setProfileStatus(status: string): Promise<void> {
+    return this.profile.setProfileStatus(status);
+  }
+
+  deleteProfilePicture(): Promise<void> {
+    return this.profile.deleteProfilePicture();
+  }
+
+  setProfilePicture(media: MediaInput): Promise<void> {
+    return this.profile.setProfilePicture(media);
   }
 
   // Get Group Invite Code
   async getGroupInviteCode(groupId: string): Promise<string> {
-    this.ensureReady();
-    const chat = await this.client!.getChatById(groupId);
-    if (!chat.isGroup) {
-      throw new Error(`${groupId} is not a group`);
-    }
-    const inviteCode = await (chat as unknown as GroupChat).getInviteCode();
-    this.logger.log(`Got invite code for group ${groupId}`);
-    return String(inviteCode);
+    return this.groups.getGroupInviteCode(pageId(groupId));
   }
 
   // Revoke Group Invite Code
   async revokeGroupInviteCode(groupId: string): Promise<string> {
-    this.ensureReady();
-    const chat = await this.client!.getChatById(groupId);
-    if (!chat.isGroup) {
-      throw new Error(`${groupId} is not a group`);
-    }
-    const newCode = await (chat as unknown as GroupChat).revokeInvite();
-    this.logger.log(`Revoked invite code for group ${groupId}, new code generated`);
-    return String(newCode);
+    return this.groups.revokeGroupInviteCode(pageId(groupId));
+  }
+
+  // Join Group via Invite Code
+  getGroupJoinInfo(inviteCode: string): Promise<GroupJoinInfo> {
+    return this.groups.getGroupJoinInfo(inviteCode);
+  }
+
+  joinGroupViaInviteCode(inviteCode: string): Promise<string> {
+    return this.groups.joinGroupViaInviteCode(inviteCode);
+  }
+
+  // Set "only admins can send messages" (announce)
+  async setGroupMessagesAdminsOnly(groupId: string, adminsOnly: boolean): Promise<void> {
+    return this.groups.setGroupMessagesAdminsOnly(pageId(groupId), adminsOnly);
+  }
+
+  // Set "only admins can edit group info" (locked/restrict)
+  async setGroupInfoAdminsOnly(groupId: string, adminsOnly: boolean): Promise<void> {
+    return this.groups.setGroupInfoAdminsOnly(pageId(groupId), adminsOnly);
+  }
+
+  async setGroupMemberAddMode(groupId: string, mode: GroupMemberAddMode): Promise<void> {
+    return this.groups.setGroupMemberAddMode(pageId(groupId), mode);
+  }
+
+  async setGroupPicture(groupId: string, media: MediaInput): Promise<void> {
+    return this.groups.setGroupPicture(pageId(groupId), media);
+  }
+
+  async deleteGroupPicture(groupId: string): Promise<void> {
+    return this.groups.deleteGroupPicture(pageId(groupId));
+  }
+
+  setGroupEphemeral(groupId: string, durationSec: number): Promise<void> {
+    return this.groups.setGroupEphemeral(groupId, durationSec);
+  }
+
+  setGroupMemberLabel(groupId: string, label: string): Promise<void> {
+    return this.groups.setGroupMemberLabel(groupId, label);
+  }
+
+  async getGroupMembershipRequests(groupId: string): Promise<GroupMembershipRequest[]> {
+    return this.groups.getGroupMembershipRequests(pageId(groupId));
+  }
+
+  async approveGroupMembershipRequests(
+    groupId: string,
+    participants?: string[],
+  ): Promise<ParticipantOperationResult[]> {
+    checkPageIds(participants);
+    return this.groups.approveGroupMembershipRequests(pageId(groupId), participants);
+  }
+
+  async rejectGroupMembershipRequests(groupId: string, participants?: string[]): Promise<ParticipantOperationResult[]> {
+    checkPageIds(participants);
+    return this.groups.rejectGroupMembershipRequests(pageId(groupId), participants);
   }
 
   // ========== Status/Stories (Phase 3) ==========
-  // Note: These are stub implementations - whatsapp-web.js has limited Status API support
-  /* eslint-disable @typescript-eslint/require-await, @typescript-eslint/no-unused-vars */
 
-  async getContactStatuses(): Promise<Status[]> {
-    this.ensureReady();
-    // whatsapp-web.js has limited Status API support
-    // This is a stub that can be enhanced when the library adds support
-    this.logger.warn('getContactStatuses not fully implemented in whatsapp-web.js');
-    return [];
+  getContactStatuses(): Promise<Status[]> {
+    return this.statuses.getContactStatuses();
   }
 
-  async getContactStatus(_contactId: string): Promise<Status[]> {
-    this.ensureReady();
-    this.logger.warn('getContactStatus not fully implemented in whatsapp-web.js');
-    return [];
+  async getContactStatus(contactId: string): Promise<Status[]> {
+    return this.statuses.getContactStatus(pageId(contactId));
   }
 
-  async postTextStatus(_text: string, _options?: TextStatusOptions): Promise<StatusResult> {
-    this.ensureReady();
-    // whatsapp-web.js doesn't have native status posting
-    // This would require using the underlying WhatsApp Web API directly
-    throw new Error('postTextStatus not yet implemented in whatsapp-web.js adapter');
+  postTextStatus(text: string, options: StatusPostOptions): Promise<StatusResult> {
+    return this.statuses.postTextStatus(text, options);
   }
 
-  async postImageStatus(_media: MediaInput, _caption?: string): Promise<StatusResult> {
-    this.ensureReady();
-    throw new Error('postImageStatus not yet implemented in whatsapp-web.js adapter');
+  postImageStatus(media: MediaInput, options: StatusPostOptions): Promise<StatusResult> {
+    return this.statuses.postImageStatus(media, options);
   }
 
-  async postVideoStatus(_media: MediaInput, _caption?: string): Promise<StatusResult> {
-    this.ensureReady();
-    throw new Error('postVideoStatus not yet implemented in whatsapp-web.js adapter');
+  postVideoStatus(media: MediaInput, options: StatusPostOptions): Promise<StatusResult> {
+    return this.statuses.postVideoStatus(media, options);
   }
 
-  async deleteStatus(_statusId: string): Promise<void> {
-    this.ensureReady();
-    throw new Error('deleteStatus not yet implemented in whatsapp-web.js adapter');
+  postVoiceStatus(media: MediaInput, options: StatusPostOptions): Promise<StatusResult> {
+    return this.statuses.postVoiceStatus(media, options);
+  }
+
+  deleteStatus(statusId: string): Promise<void> {
+    return this.statuses.deleteStatus(statusId);
   }
 
   // ========== Catalog (Phase 3) ==========
+  // whatsapp-web.js has no Catalog API at all (no Client.getCatalog/getProducts/getProduct symbol in
+  // index.d.ts). These used to be phantom stubs — a warn log plus null/empty results — so the API
+  // reported "no catalog" / "no products" for a capability that never ran. Honest 501s instead,
+  // matching sendProduct/sendCatalog below.
 
-  async getCatalog(): Promise<Catalog | null> {
-    this.ensureReady();
-    // whatsapp-web.js doesn't have native Catalog API support
-    this.logger.warn('getCatalog not implemented in whatsapp-web.js adapter');
-    return null;
+  getCatalog(): Promise<Catalog | null> {
+    return this.catalog.getCatalog();
   }
 
-  async getProducts(_options?: ProductQueryOptions): Promise<PaginatedProducts> {
-    this.ensureReady();
-    this.logger.warn('getProducts not implemented in whatsapp-web.js adapter');
-    return {
-      products: [],
-      pagination: { page: 1, limit: 20, total: 0, totalPages: 0 },
-    };
+  getProducts(_options?: ProductQueryOptions): Promise<PaginatedProducts> {
+    return this.catalog.getProducts(_options);
   }
 
-  async getProduct(_productId: string): Promise<Product | null> {
-    this.ensureReady();
-    this.logger.warn('getProduct not implemented in whatsapp-web.js adapter');
-    return null;
+  getProduct(_productId: string): Promise<Product | null> {
+    return this.catalog.getProduct(_productId);
   }
 
-  async sendProduct(_chatId: string, _productId: string, _body?: string): Promise<MessageResult> {
-    this.ensureReady();
-    throw new Error('sendProduct not yet implemented in whatsapp-web.js adapter');
+  sendProduct(_chatId: string, _productId: string, _body?: string): Promise<MessageResult> {
+    return this.catalog.sendProduct(_chatId, _productId, _body);
   }
 
-  async sendCatalog(_chatId: string, _body?: string): Promise<MessageResult> {
-    this.ensureReady();
-    throw new Error('sendCatalog not yet implemented in whatsapp-web.js adapter');
+  sendCatalog(_chatId: string, _body?: string): Promise<MessageResult> {
+    return this.catalog.sendCatalog(_chatId, _body);
   }
 
-  /* eslint-enable @typescript-eslint/require-await, @typescript-eslint/no-unused-vars */
-
-  async getChats(): Promise<ChatSummary[]> {
-    this.ensureReady();
-    const chats = await this.client!.getChats();
-    // Map the raw whatsapp-web.js chat objects to the library-agnostic ChatSummary
-    // shape so that no library types leak past the engine boundary.
-    return chats.map(chat => ({
-      id: chat.id._serialized,
-      name: chat.name,
-      isGroup: chat.isGroup,
-      unreadCount: chat.unreadCount,
-      timestamp: chat.timestamp,
-      lastMessage: chat.lastMessage?.body || undefined,
-    }));
+  getChats(): Promise<ChatSummary[]> {
+    return this.chats.getChats();
   }
 
+  // messageIds is dropped on purpose: whatsapp-web.js exposes only a chat-level sendSeen, which
+  // already marks every message in the chat.
   async sendSeen(chatId: string): Promise<boolean> {
-    this.ensureReady();
-    try {
-      const chat = await this.client!.getChatById(chatId);
-      return await chat.sendSeen();
-    } catch (error) {
-      this.logger.error(`Error marking chat ${chatId} as read`, String(error));
-      return false;
-    }
+    return this.chats.sendSeen(chatPageId(chatId));
+  }
+
+  async muteChat(chatId: string, muteUntil: number | null): Promise<void> {
+    return this.chats.muteChat(chatPageId(chatId), muteUntil);
+  }
+
+  async pinChat(chatId: string, pin: boolean): Promise<boolean> {
+    return this.chats.pinChat(chatPageId(chatId), pin);
+  }
+
+  async archiveChat(chatId: string, archive: boolean): Promise<boolean> {
+    return this.chats.archiveChat(chatPageId(chatId), archive);
+  }
+
+  async clearChatMessages(chatId: string): Promise<boolean> {
+    return this.chats.clearChatMessages(chatPageId(chatId));
+  }
+
+  async markUnread(chatId: string): Promise<boolean> {
+    return this.chats.markUnread(chatPageId(chatId));
   }
 
   async deleteChat(chatId: string): Promise<boolean> {
-    this.ensureReady();
-    try {
-      const chat = await this.client!.getChatById(chatId);
-      return await chat.delete();
-    } catch (error) {
-      this.logger.error(`Error deleting chat ${chatId}`, String(error));
-      return false;
-    }
+    return this.chats.deleteChat(chatPageId(chatId));
   }
 
   async sendChatState(chatId: string, state: ChatState): Promise<void> {
-    this.ensureReady();
-    try {
-      const chat = await this.client!.getChatById(chatId);
-      if (state === 'typing') {
-        await chat.sendStateTyping();
-      } else if (state === 'recording') {
-        await chat.sendStateRecording();
-      } else {
-        await chat.clearState();
-      }
-    } catch (error) {
-      // Presence is best-effort — a failure here must never break the surrounding send.
-      this.logger.error(`Error setting chat state '${state}' for ${chatId}`, String(error));
-    }
+    return this.chats.sendChatState(chatPageId(chatId), state);
+  }
+
+  setOnlinePresence(available: boolean): Promise<void> {
+    return this.chats.setOnlinePresence(available);
   }
 
   private ensureReady(): void {
@@ -1231,6 +1151,23 @@ export class WhatsAppWebJsAdapter extends EventEmitter implements IWhatsAppEngin
       // instead of a 500 when an engine op is attempted while the session is
       // disconnected / reconnecting / still initializing (#100).
       throw new EngineNotReadyError();
+    }
+    // Post-READY navigation window: window.WWebJS is gone until the re-inject completes, so every
+    // delegate evaluate would die as a raw TypeError 500 (and five raw send failures latch the send
+    // breaker for its 15-minute cooldown). Answer the same retryable 409 the pre-READY states get,
+    // naming the reload so the operator can tell this state from a plain disconnect (#1081). Past the
+    // window the same holds for a reloaded page a liveness probe has read without its helpers.
+    if (this.lifecycle.isInNavigationReinjectWindow() || this.lifecycle.isPageWithoutHelpers()) {
+      throw new EnginePageReloadingError();
+    }
+  }
+
+  private ensureNotChannelRecipient(chatId: string): void {
+    // whatsapp-web.js crashes building a channel media message (`msg.avParams is not a function`,
+    // upstream wwebjs#201823 — WA Web removed Msg.avParams). Text→channel works; media does not.
+    // Fail fast with a typed 501 instead of surfacing the raw TypeError as a 500 (#673).
+    if (isChannelJid(chatId)) {
+      throw markNothingSent(new ChannelMediaNotSupportedError());
     }
   }
 }

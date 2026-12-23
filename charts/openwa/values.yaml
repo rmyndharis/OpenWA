@@ -1,0 +1,254 @@
+# Multi-replica HA (replicaCount > 1) requires shared PostgreSQL for BOTH data and main
+# stores (env.DATABASE_TYPE=postgres and env.MAIN_DATABASE_TYPE=postgres), Redis
+# (env.REDIS_ENABLED=true), shared media storage (env.STORAGE_TYPE=s3, unless explicitly
+# opted out via storage.allowLocalWithMultipleReplicas=true), and SESSION_PROXY_SECRET
+# (via secretEnv.SESSION_PROXY_SECRET or existingSecret). When replicaCount > 1 the chart
+# automatically injects Downward-API NODE_ID and headless-Service NODE_URL unless
+# explicitly overridden in env.
+# Per-pod credential affinity: session auth files stay on each StatefulSet pod's own PVC
+# (/app/data/sessions and /app/data/baileys), so sessions remain pinned to the pod that paired them. Cross-pod
+# start/delete requests forward while the pairing pod is alive; when the pairing pod is down,
+# another pod refuses blind QR takeover unless the caller explicitly requests relink=true.
+# Third-party .zip plugin code bundles remain pod-local and must be deployed or mounted
+# identically across replicas. See docs/13-horizontal-scaling.md.
+replicaCount: 1
+
+# Kubernetes cluster DNS domain used in the auto-injected multi-replica headless NODE_URL.
+clusterDomain: cluster.local
+
+image:
+  repository: ghcr.io/rmyndharis/openwa
+  # Defaults to the chart's appVersion when empty.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+# Non-secret application config, rendered into a ConfigMap and loaded via envFrom.
+# Any variable from .env.example is valid here — that file stays the canonical list.
+# NOTE: the container port is fixed at 2785 (containerPort, probes and the Service
+# targetPort are all pinned to it). Setting PORT here breaks the pod — use
+# service.port to change the Service port instead.
+# PII warning: never leave DATABASE_LOGGING=true here outside a debug session — TypeORM
+# then logs every query WITH its parameters (message bodies, phone numbers) into pod
+# logs, which a wider RBAC audience can usually read than the database itself.
+# NODE_ENV=production makes the app send the CSP upgrade-insecure-requests directive;
+# behind an ingress without TLS set CSP_UPGRADE_INSECURE_REQUESTS: "false" here, or the
+# dashboard renders blank over http.
+# AUTO_START_SESSIONS defaults to "false": linked sessions remain disconnected after a pod
+# restart until started via API or opted in with AUTO_START_SESSIONS: "true".
+# TRUSTED_PROXIES: when running behind an ingress or reverse proxy, set env.TRUSTED_PROXIES
+# (e.g. "loopback, linklocal, uniquelocal" or specific proxy CIDRs) so Express trusts
+# X-Forwarded-For / X-Forwarded-Proto for rate limiting and IP allowlists; leave unset when
+# exposed directly without a trusted proxy.
+env:
+  NODE_ENV: production
+  LOG_LEVEL: info
+
+# Secret config, rendered into a chart-managed Secret (stringData). Leave
+# API_MASTER_KEY empty to let the app bootstrap a key into /app/data/.api-key
+# (persists on the PVC) — NOTES.txt after install shows how to read it.
+# If a key exists in both env and secretEnv, the secret value wins (envFrom ordering).
+secretEnv:
+  API_MASTER_KEY: ""
+
+# Note: by default a sha256 of the rendered Secret is published as a pod annotation so that
+# changing secretEnv restarts the pod (without it the new value would never reach the running
+# container). Pod annotations are readable by anyone with `get pods`, which is a wider set
+# than `get secrets` under a common RBAC split, so someone who can list Pods can confirm a
+# guessed value offline. Uninteresting for a high-entropy API_MASTER_KEY; worth knowing
+# before adding something like DATABASE_PASSWORD here. Set secretChecksumAnnotation: false to
+# omit the checksum/secret annotation (roll pods manually with `kubectl rollout restart` after
+# changing secretEnv), or use existingSecret below to keep the value out of the chart entirely
+# (setting existingSecret also omits checksum/secret).
+secretChecksumAnnotation: true
+
+# Name of an existing, operator-managed Secret to load via envFrom instead of the
+# chart-managed one. When set, secretEnv is ignored and no Secret is created.
+existingSecret: ""
+
+service:
+  type: ClusterIP
+  port: 80
+
+persistence:
+  # /app/data holds session auth, the main SQLite DB, media and plugins — losing
+  # this volume loses the linked WhatsApp sessions and the API keys.
+  # Empty storageClass means the cluster's default StorageClass; the PVC pends if
+  # the cluster has none.
+  # 10Gi is sized for session auth, SQLite metadata, and light traffic. Because
+  # MESSAGE_RETENTION_DAYS defaults to 0 and MESSAGE_INLINE_MEDIA defaults to inline,
+  # downloaded media is stored inline in the database without automatic pruning and
+  # can exhaust 10Gi on media-heavy accounts. Raise persistence.size or configure
+  # MESSAGE_RETENTION_DAYS, MESSAGE_INLINE_MEDIA=archive (with CHAT_MEDIA_ARCHIVE_ENABLED=true
+  # and CHAT_MEDIA_ARCHIVE_TTL_DAYS), STORAGE_TYPE=s3, or MEDIA_DOWNLOAD_ENABLED=false.
+  size: 10Gi
+  storageClass: ""
+  accessModes:
+    - ReadWriteOnce
+
+storage:
+  # Multi-replica HA (replicaCount > 1) requires env.STORAGE_TYPE=s3 so media is shared across
+  # replicas instead of stranded on a single pod's PVC. Set allowLocalWithMultipleReplicas: true
+  # only if you explicitly accept pod-local media storage across replicas.
+  allowLocalWithMultipleReplicas: false
+
+# Size cap for the /tmp emptyDir volume used by Chromium caches, media conversion, and export/import
+# staging. Kubelet evicts the pod if /tmp exceeds this limit; raise it for large media or many
+# whatsapp-web.js sessions.
+tmpVolumeSizeLimit: 512Mi
+
+# Headless Chromium (whatsapp-web.js) is memory-heavy during QR/init; too-tight
+# limits show up as OOMKilled loops at session start.
+resources:
+  requests:
+    memory: 512Mi
+    cpu: 250m
+  limits:
+    memory: 2Gi
+    cpu: 1000m
+
+# Matches docker-compose stop_grace_period. Sized for the worst case (QUEUE_ENABLED, Redis, a plugin
+# enabled), where the bounded teardown stages add up to 80s: drain 3 + ingress reconciler 5 + engines
+# 10 (in parallel, whatever the session count) + inbound commit drain 2 + kept message changes 1 + auto-start wait 5 + takeover
+# sweep drain 1 + message module drains 5 + maintenance prune/index waits 4 + storage fallback sync drain 1 +
+# webhook drain 5 + worker close 10 + producer queue close 2 for each of two queues + usage flush 5 +
+# plugin phase 10 + four Redis quits 2 each + SQLite reader threads close 1. The process force-exits 82s after the drain
+# and 5s before this deadline. Raising SHUTDOWN_DELAY_MS or WEBHOOK_SHUTDOWN_DRAIN_MS moves that exit
+# later by the same amount, so raise this by the same amount too.
+terminationGracePeriodSeconds: 90
+
+# Boot budget of the kubelet startupProbe on /api/health/live: the container is restarted after
+# periodSeconds x (failureThreshold - 1) = 5s x 59 = 295s without an answer. The first boot after an
+# upgrade builds indexes on a large messages table (about 3.8s per million rows) and converts legacy
+# message types in the same transaction (about 60s per million legacy rows on PostgreSQL) before the
+# port opens, so raise failureThreshold, or run the migrations first (docs/14, section 14.5). A higher
+# value only delays the restart of a boot that is genuinely stuck.
+startupProbe:
+  periodSeconds: 5
+  failureThreshold: 60
+
+# Pod-level securityContext, empty by default. The default image start is as
+# root: the entrypoint re-owns /app/data and the XDG dirs, then drops to the
+# openwa user (uid/gid 997) via gosu, which needs the capabilities added below.
+#
+# To run as non-root from the first instruction instead (Pod Security Standard
+# "restricted"), set:
+#
+#   podSecurityContext:
+#     runAsNonRoot: true
+#     runAsUser: 997
+#     runAsGroup: 997
+#     fsGroup: 997
+#     fsGroupChangePolicy: OnRootMismatch
+#     seccompProfile:
+#       type: RuntimeDefault
+#   containerSecurityContext:
+#     readOnlyRootFilesystem: true
+#     allowPrivilegeEscalation: false
+#     capabilities:
+#       drop: [ALL]
+#       add: null
+#
+# The entrypoint then skips its chown and privilege drop and runs as that uid;
+# fsGroup is what makes a fresh volume writable by it. OnRootMismatch makes the
+# kubelet re-own the volume only when its root has the wrong group or mode,
+# instead of touching every file on every mount. `add: null` removes the
+# default list below; Helm merges maps, so leaving it out keeps all six.
+# The RuntimeDefault seccomp profile is opt-in (it can also be set alone,
+# under either context) until a whatsapp-web.js session start under it has
+# been confirmed on arm64, where the image uses Debian's Chromium.
+podSecurityContext: {}
+
+# Parity with docker-compose hardening. The added capabilities support
+# the root entrypoint and init signal forwarding after the gosu drop; see
+# podSecurityContext above for the non-root alternative.
+containerSecurityContext:
+  readOnlyRootFilesystem: true
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop:
+      - ALL
+    add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - KILL
+      - SETGID
+      - SETUID
+
+ingress:
+  enabled: false
+  className: ""
+  # ingress-nginx refuses a request body over 1m by default, below the 25mb the app accepts
+  # (BODY_SIZE_LIMIT), so a base64 media send fails with 413 before it reaches the pod. Raise it
+  # to at least BODY_SIZE_LIMIT, for example:
+  #   nginx.ingress.kubernetes.io/proxy-body-size: 25m
+  annotations: {}
+  host: openwa.example.com
+  paths:
+    - path: /
+      pathType: Prefix
+  tls: []
+  #  - secretName: openwa-tls
+  #    hosts:
+  #      - openwa.example.com
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+# With replicaCount 1, minAvailable: 1 blocks voluntary eviction (node drains hang
+# until the pod is rescheduled). Opt in only with a matching runbook.
+# You may set maxUnavailable instead of minAvailable (for example maxUnavailable: 1); when
+# maxUnavailable is set, minAvailable is omitted from the rendered PodDisruptionBudget.
+podDisruptionBudget:
+  enabled: false
+  minAvailable: 1
+  # maxUnavailable: 1
+
+# Opt-in Kubernetes NetworkPolicy restricting pod ingress to the gateway HTTP port (2785) and
+# optional egress rules. When ingressFrom is empty, port 2785 is open to all sources; when
+# ingressFrom is non-empty, port 2785 is allowed from same-release pods (for HA session-proxy
+# forwarding) plus the listed sources. Setting egress enables Kubernetes default-deny egress
+# (automatically allowing same-release pod egress on TCP 2785 for HA session-proxy forwarding),
+# so include rules for DNS (UDP/TCP 53), PostgreSQL, Redis, S3, and WhatsApp (TCP 443/5222).
+networkPolicy:
+  enabled: false
+  ingressFrom: []
+  extraIngress: []
+  egress: []
+
+# Requires METRICS_TOKEN set on the app (via secretEnv); without it /api/metrics
+# returns 404. A production boot refuses the placeholder from .env.example and
+# other known weak values, so use a long random token. The Secret the pod loads its
+# environment from holds it under the key METRICS_TOKEN: the chart's own Secret
+# (named <release>-openwa, or the release name when that contains "openwa") or
+# existingSecret. For a release named openwa, scrape with:
+#
+#   serviceMonitor:
+#     enabled: true
+#     bearerTokenSecret:
+#       name: openwa
+#       key: METRICS_TOKEN
+#
+serviceMonitor:
+  enabled: false
+  interval: 30s
+  # Extra labels for the ServiceMonitor — most Prometheus Operators select
+  # ServiceMonitors by a release label (e.g. release: kube-prometheus-stack).
+  additionalLabels: {}
+  # Secret and key holding the METRICS_TOKEN value for bearer auth. The default key
+  # `token` fits a Secret of your own; the chart's Secret holds it as METRICS_TOKEN.
+  bearerTokenSecret:
+    name: ""
+    key: token
+
+# StatefulSet updateStrategy (for example type: RollingUpdate or type: OnDelete).
+updateStrategy: {}
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+topologySpreadConstraints: []

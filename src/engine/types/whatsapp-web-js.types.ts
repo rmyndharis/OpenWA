@@ -6,9 +6,26 @@ import { Chat, Client, Message } from 'whatsapp-web.js';
 
 /**
  * A WhatsApp ID (Wid) as serialized by whatsapp-web.js, e.g. `{ _serialized: '120363xxx@g.us' }`.
+ *
+ * WA Web build 2.3000.x (~2026-07-14) renamed this property to the minifier-mangled `$1`, breaking
+ * every `_serialized` read at once (#747). Upstream whatsapp-web.js 1.34.8 ships id normalization
+ * (`#201832`), which restores `_serialized` on the structures it covers, while `Reaction` is not
+ * one of them, so `$1` stays declared here for the callsites that must read it directly. Both are optional: exactly one is present depending on the WA Web build.
  */
 export interface SerializedWid {
   _serialized?: string;
+  $1?: string;
+}
+
+/**
+ * Read a page-context Wid's serialized id under either property name, or undefined when neither is
+ * present. Every raw-Wid read goes through this: the rename lands on all of them at once, and a
+ * site that reads `_serialized` alone silently yields undefined — which `String()` then turns into
+ * the literal id `"undefined"`, an id that looks real and addresses nothing.
+ */
+export function readWid(wid: SerializedWid | string | null | undefined): string | undefined {
+  if (typeof wid === 'string') return wid || undefined;
+  return wid?._serialized ?? wid?.$1 ?? undefined;
 }
 
 /**
@@ -21,6 +38,21 @@ export interface GroupMetadataRaw {
   parentGroup?: SerializedWid | string | null;
   linkedParentGroup?: SerializedWid | string | null;
   linkedParent?: SerializedWid | string | null;
+  /** Only admins can post (WA Web group model; written by GroupChat.setMessagesAdminsOnly). */
+  announce?: boolean;
+  /** Only admins can edit group info (written by GroupChat.setInfoAdminsOnly). */
+  restrict?: boolean;
+  /** Disappearing-messages timer in seconds, when WA Web reports one on the group model. */
+  ephemeralDuration?: number;
+  /** Unix seconds the group was created (WA Web group model). */
+  creation?: number;
+  /**
+   * Who may add participants. Typed loosely on purpose: whatsapp-web.js declares this `boolean`
+   * (index.d.ts, documented as "true = only admins") but actually writes WhatsApp's raw strings
+   * `'admin_add'`/`'all_member_add'` (GroupChat.js), and the WA Web model it is read from uses
+   * the strings too. Accepting both keeps the adapter honest about what can arrive.
+   */
+  memberAddMode?: string | boolean;
 }
 
 /**
@@ -35,22 +67,35 @@ export interface GroupChat extends Omit<Chat, 'isReadOnly' | 'getLabels'> {
   }>;
   description?: string;
   owner?: { _serialized: string };
-  createdAt?: number;
   isReadOnly?: boolean;
-  isAnnounce?: boolean;
   groupMetadata?: GroupMetadataRaw;
-  addParticipants(ids: string[]): Promise<void>;
-  removeParticipants(ids: string[]): Promise<void>;
-  promoteParticipants(ids: string[]): Promise<void>;
-  demoteParticipants(ids: string[]): Promise<void>;
+  addParticipants(
+    ids: string[],
+    options?: Record<string, unknown>,
+  ): Promise<Record<string, { code: number; message: string; isInviteV4Sent: boolean }> | string>;
+  removeParticipants(ids: string[]): Promise<{ status: number }>;
+  promoteParticipants(ids: string[]): Promise<{ status: number }>;
+  demoteParticipants(ids: string[]): Promise<{ status: number }>;
   leave(): Promise<void>;
-  setSubject(subject: string): Promise<void>;
-  setDescription(desc: string): Promise<void>;
+  /** Resolves false when WA Web rejects the change (e.g. no admin rights) — does not throw. */
+  setSubject(subject: string): Promise<boolean>;
+  /** Resolves false when WA Web rejects the change (e.g. no admin rights) — does not throw. */
+  setDescription(desc: string): Promise<boolean>;
   getLabels(): Promise<Array<{ id: string; name: string; hexColor: string }>>;
   addLabel(id: string): Promise<void>;
   removeLabel(id: string): Promise<void>;
   getInviteCode(): Promise<string>;
   revokeInvite(): Promise<string>;
+  /** Resolves false when the account lacks admin rights (does not throw). */
+  setMessagesAdminsOnly(adminsOnly?: boolean): Promise<boolean>;
+  /** Resolves false when the account lacks admin rights (does not throw). */
+  setInfoAdminsOnly(adminsOnly?: boolean): Promise<boolean>;
+  /** Only admins may add participants when true (index.d.ts). */
+  setAddMembersAdminsOnly(adminsOnly?: boolean): Promise<boolean>;
+  /** Resolves false when the account lacks admin rights (does not throw). */
+  setPicture(media: unknown): Promise<boolean>;
+  /** Resolves false when the account lacks admin rights (does not throw). */
+  deletePicture(): Promise<boolean>;
 }
 
 /**
@@ -72,21 +117,39 @@ export interface MessageWithReactions extends Omit<Message, 'hasReaction' | 'get
  */
 export interface BusinessClient extends Omit<
   Client,
-  'subscribeToChannel' | 'unsubscribeFromChannel' | 'getLabels' | 'getLabelById' | 'getChannels' | 'getChannelById'
+  | 'subscribeToChannel'
+  | 'unsubscribeFromChannel'
+  | 'getLabels'
+  | 'getChannels'
+  | 'getChatsByLabelId'
+  | 'createChannel'
+  | 'deleteChannel'
 > {
   getLabels(): Promise<Array<{ id: string; name: string; hexColor: string }>>;
-  getLabelById(id: string): Promise<{ id: string; name: string; hexColor: string } | null>;
+  /** Chats carrying a label. whatsapp-web.js has the read but exposes no label create/update/delete. */
+  getChatsByLabelId(labelId: string): Promise<Array<Chat | undefined>>;
   getChannels(): Promise<WwjsChannelData[]>;
-  getChannelById(id: string): Promise<WwjsChannelData | null>;
-  subscribeToChannel(inviteCode: string): Promise<WwjsChannelData>;
-  unsubscribeFromChannel(id: string): Promise<void>;
+  /** Takes a channel ID (`…@newsletter`), NOT an invite code; resolves true only on success. */
+  subscribeToChannel(channelId: string): Promise<boolean>;
+  /**
+   * Resolves a RESULT OBJECT on success and an error STRING on failure — it does not throw
+   * (Client.createChannel), so callers must narrow before using it.
+   */
+  createChannel(
+    title: string,
+    options?: { description?: string },
+  ): Promise<{ title?: string; nid: { _serialized?: string; $1?: string }; inviteLink?: string } | string>;
+  /** False when the channel was not found or the server refused. */
+  deleteChannel(channelId: string): Promise<boolean>;
+  /** Resolves true only when the unsubscription completed. */
+  unsubscribeFromChannel(id: string, options?: Record<string, unknown>): Promise<boolean>;
 }
 
 /**
  * WhatsApp Channel/Newsletter data.
  */
 export interface WwjsChannelData {
-  id: { _serialized: string } | string;
+  id: { _serialized?: string; $1?: string } | string;
   name?: string;
   description?: string;
   inviteCode?: string;
@@ -99,17 +162,11 @@ export interface WwjsChannelData {
  * Channel message data.
  */
 export interface WwjsChannelMessage {
-  id: { _serialized: string } | string;
+  /** `SerializedWid`, not `{ _serialized: string }`: the latter makes the `$1` rename unreadable. */
+  id: SerializedWid | string;
   body?: string;
   type?: string;
   timestamp?: number;
   hasMedia?: boolean;
   mediaUrl?: string;
-}
-
-/**
- * Group creation result.
- */
-export interface GroupCreateResult {
-  gid: { _serialized: string };
 }

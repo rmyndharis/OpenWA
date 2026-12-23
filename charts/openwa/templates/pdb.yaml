@@ -1,0 +1,21 @@
+{{- $pdb := .Values.podDisruptionBudget | default dict }}
+{{- if $pdb.enabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "openwa.fullname" . }}
+  labels:
+    {{- include "openwa.labels" . | nindent 4 }}
+spec:
+  {{- $hasMax := and (hasKey $pdb "maxUnavailable") (not (kindIs "invalid" $pdb.maxUnavailable)) (ne (toString $pdb.maxUnavailable) "") }}
+  {{- $hasMin := and (hasKey $pdb "minAvailable") (not (kindIs "invalid" $pdb.minAvailable)) (ne (toString $pdb.minAvailable) "") }}
+  {{- if $hasMax }}
+  maxUnavailable: {{ if kindIs "float64" $pdb.maxUnavailable }}{{ printf "%.0f" $pdb.maxUnavailable }}{{ else }}{{ $pdb.maxUnavailable }}{{ end }}
+  {{- else }}
+  {{- $minVal := ternary $pdb.minAvailable 1 $hasMin }}
+  minAvailable: {{ if kindIs "float64" $minVal }}{{ printf "%.0f" $minVal }}{{ else }}{{ $minVal }}{{ end }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "openwa.selectorLabels" . | nindent 6 }}
+{{- end }}

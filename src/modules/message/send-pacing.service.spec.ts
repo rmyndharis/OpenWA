@@ -1,0 +1,1077 @@
+import { captureSessionWrites, SessionWriteScope } from '../../common/utils/session-write-scope';
+import {
+  BadRequestException,
+  HttpException,
+  InternalServerErrorException,
+  NotFoundException,
+  NotImplementedException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
+import { SendPacingService, SEND_PACING_LIMITED, countsTowardSendBreaker, sentNothing } from './send-pacing.service';
+import { markNothingSent, markOutcomeUnknown } from '../../common/errors/engine-not-sent.error';
+import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
+import { RecipientUnreachableError } from '../../common/errors/recipient-unreachable.error';
+import { EnginePageError, RecipientLookupUnansweredError } from '../../common/errors/engine-page.error';
+import { EngineRefusedError } from '../../common/errors/engine-refused.error';
+import { EngineNotSupportedError } from '../../common/errors/engine-not-supported.error';
+import { EngineThrottledError } from '../../common/errors/engine-throttled.error';
+import { SsrfBlockedError } from '../../common/security/ssrf-guard';
+import { computeSendPacingConfig, type SendPacingConfig } from './send-pacing.config';
+import { getSendPacingRefusals, resetSendPacingRefusals } from '../../common/metrics/send-pacing-metrics';
+import { notifySessionQuietHoursChanged } from '../../common/utils/quiet-hours';
+import { MessageDirection, type Message } from './entities/message.entity';
+import type { Session } from '../session/entities/session.entity';
+import type { Repository } from 'typeorm';
+import type { ConfigService } from '@nestjs/config';
+import { MessageSendService } from './message-send.service';
+import { BulkMessageService } from './bulk-message.service';
+import { StatusService } from '../status/status.service';
+import { CatalogService } from '../catalog/catalog.service';
+import { GroupService } from '../group/group.service';
+
+const DAY_MS = 86_400_000;
+
+/** A session that first existed `ageDays` whole UTC days ago. */
+const sessionAged = (ageDays: number): Session =>
+  ({ id: 's1', createdAt: new Date(Date.now() - ageDays * DAY_MS) }) as Session;
+
+interface Harness {
+  service: SendPacingService;
+  count: jest.Mock;
+  findOne: jest.Mock;
+  exists: jest.Mock;
+  audit: { logWarn: jest.Mock; logInfo: jest.Mock };
+  sessionFind: jest.Mock;
+}
+
+const build = (
+  config: Partial<SendPacingConfig> = {},
+  sentToday = 0,
+  session: Session | null = sessionAged(0),
+  chat: { hasHistory?: boolean; coldToday?: number } = {},
+  projector?: unknown,
+): Harness => {
+  const count = jest.fn().mockResolvedValue(sentToday);
+  const findOne = jest.fn().mockResolvedValue(session);
+  const sessionFind = jest.fn().mockResolvedValue([]);
+  // Default to a chat with history: most tests are about the overall cap, and a warm chat keeps the
+  // cold rule out of their way.
+  const exists = jest.fn().mockResolvedValue(chat.hasHistory ?? true);
+  const createQueryBuilder = jest.fn(() => {
+    const qb: Record<string, unknown> = {};
+    for (const method of ['select', 'addSelect', 'where', 'andWhere', 'groupBy', 'from', 'setParameters']) {
+      qb[method] = jest.fn(() => qb);
+    }
+    qb.getQuery = jest.fn(() => 'SELECT "chatId", MIN("createdAt") AS "firstOut" FROM "messages"');
+    qb.getParameters = jest.fn(() => ({}));
+    // The chats the account started today, one row each: the day's count is how many there are.
+    qb.getRawMany = jest
+      .fn()
+      .mockResolvedValue(Array.from({ length: chat.coldToday ?? 0 }, (_, i) => ({ chatId: `cold-${i}@c.us` })));
+    return qb;
+  });
+  const configService = {
+    get: (key: string) =>
+      key === 'sendPacing' ? { ...computeSendPacingConfig({}), enabled: true, ...config } : undefined,
+  } as unknown as ConfigService;
+  const audit = { logWarn: jest.fn().mockResolvedValue(null), logInfo: jest.fn().mockResolvedValue(null) };
+  // No stored pairing of chat spellings.
+  const manager = {
+    createQueryBuilder,
+    getRepository: () => ({
+      find: jest.fn().mockResolvedValue([]),
+      existsBy: jest.fn().mockResolvedValue(false),
+      upsert: jest.fn(),
+    }),
+  };
+  const service = new SendPacingService(
+    { count, exists, createQueryBuilder, manager } as unknown as Repository<Message>,
+    { findOne, find: sessionFind } as unknown as Repository<Session>,
+    configService,
+    audit as unknown as ConstructorParameters<typeof SendPacingService>[3],
+    undefined,
+    projector as ConstructorParameters<typeof SendPacingService>[5],
+  );
+  return { service, count, findOne, audit, exists, sessionFind };
+};
+
+/** The (action, context) pair of one audit call, typed so assertions do not fall back to `any`. */
+const auditCall = (mock: jest.Mock, index = 0): [string, { sessionId?: string; metadata?: Record<string, unknown> }] =>
+  mock.mock.calls[index] as [string, { sessionId?: string; metadata?: Record<string, unknown> }];
+
+/** Assert the throw is the pacing 429 and hand back its body for further checks. */
+const expectPacingRefusal = async (promise: Promise<unknown>): Promise<Record<string, unknown>> => {
+  await expect(promise).rejects.toBeInstanceOf(HttpException);
+  const error = await promise.then(
+    () => null,
+    (e: HttpException) => e,
+  );
+  expect(error?.getStatus()).toBe(429);
+  return error?.getResponse() as Record<string, unknown>;
+};
+
+describe('SendPacingService', () => {
+  beforeEach(() => resetSendPacingRefusals());
+
+  it('settles an admission only once', async () => {
+    const { service } = build({ warmupSchedule: [1] });
+    const settle = await service.assertSendAllowed('s1', 'first@c.us', { whilePreparing: true });
+    settle?.(true);
+    settle?.();
+
+    await expectPacingRefusal(service.assertSendAllowed('s1', 'second@c.us'));
+  });
+
+  describe('when disabled', () => {
+    // The disabled path must cost nothing and change nothing — a deployment that has not opted in
+    // has to behave exactly as it did before this feature existed, including doing no DB work.
+    it('allows the send without touching the database', async () => {
+      const { service, count, findOne } = build({ enabled: false }, 999_999);
+
+      await expect(service.assertSendAllowed('s1')).resolves.toBeUndefined();
+
+      expect(count).not.toHaveBeenCalled();
+      expect(findOne).not.toHaveBeenCalled();
+    });
+
+    it('ignores failures, so enabling it later does not start with a pre-tripped breaker', async () => {
+      const { service } = build({ enabled: false });
+      for (let i = 0; i < 50; i++) service.recordSendFailure('s1');
+
+      const enabled = build({ breakerThreshold: 1 });
+      await expect(enabled.service.assertSendAllowed('s1')).resolves.toBeUndefined();
+    });
+  });
+
+  describe('the warm-up daily cap', () => {
+    it('allows a send while the session is under its allowance', async () => {
+      const { service } = build({ warmupSchedule: [10] }, 9);
+
+      await expect(service.assertSendAllowed('s1')).resolves.toBeUndefined();
+    });
+
+    // The boundary is the whole point of a cap: at exactly the allowance the budget is spent.
+    it('refuses the send that would exceed the allowance', async () => {
+      const { service } = build({ warmupSchedule: [10] }, 10);
+
+      const body = await expectPacingRefusal(service.assertSendAllowed('s1'));
+
+      expect(body.reason).toBe('daily_cap');
+      expect(body.code).toBe(SEND_PACING_LIMITED);
+      expect(body.message).toContain('10');
+    });
+
+    // The ramp is the anti-ban mechanism: a day-old account must not get a mature account's budget.
+    it('grows the allowance with the session age', async () => {
+      const young = build({ warmupSchedule: [10, 100] }, 20, sessionAged(0));
+      await expectPacingRefusal(young.service.assertSendAllowed('s1'));
+
+      const older = build({ warmupSchedule: [10, 100] }, 20, sessionAged(1));
+      await expect(older.service.assertSendAllowed('s1')).resolves.toBeUndefined();
+    });
+
+    // Beyond the schedule the last rung applies forever, rather than falling off the end into
+    // undefined (which would compare as NaN and let everything through).
+    it('saturates at the final rung for a session older than the schedule', async () => {
+      const { service } = build({ warmupSchedule: [10, 100] }, 99, sessionAged(365));
+
+      await expect(service.assertSendAllowed('s1')).resolves.toBeUndefined();
+    });
+
+    it("counts only this session's outgoing messages since the start of the UTC day", async () => {
+      const { service, count } = build({ warmupSchedule: [10] }, 0);
+
+      await service.assertSendAllowed('s1');
+
+      const [[options]] = count.mock.calls as [[{ where: Record<string, unknown> }]];
+      const where = options.where;
+      expect(where.sessionId).toBe('s1');
+      expect(where.direction).toBe(MessageDirection.OUTGOING);
+      expect(where.createdAt).toBeDefined();
+    });
+
+    // A send for a session with no row is about to fail for a better reason than pacing; the
+    // governor must not be the thing that reports it.
+    it('stays out of the way when the session row is missing', async () => {
+      const { service, count } = build({ warmupSchedule: [1] }, 99, null);
+
+      await expect(service.assertSendAllowed('s1')).resolves.toBeUndefined();
+      expect(count).not.toHaveBeenCalled();
+    });
+
+    it('tells the caller how long the refusal lasts', async () => {
+      const { service } = build({ warmupSchedule: [1] }, 5);
+
+      const body = await expectPacingRefusal(service.assertSendAllowed('s1'));
+
+      // Until the next UTC midnight — never zero, or a client would retry immediately in a loop.
+      expect(body.retryAfterSeconds).toBeGreaterThan(0);
+      expect(body.retryAfterSeconds).toBeLessThanOrEqual(86_400);
+    });
+  });
+
+  describe('a session whose row is gone', () => {
+    it('drops its breaker, admission hold and group tally when the projector forgets it, and no other, session', async () => {
+      let forget!: (sessionId: string) => void;
+      const projector = {
+        recoveryQueue: () => undefined,
+        onForgetSession: (listener: (sessionId: string) => void) => {
+          forget = listener;
+        },
+      };
+      const { service } = build({ breakerThreshold: 1, warmupSchedule: [1000] }, 0, sessionAged(0), {}, projector);
+      const kept = service as unknown as {
+        holds: Map<string, unknown>;
+        groupReachoutTally: Map<string, unknown>;
+      };
+      for (const id of ['s1', 's2']) {
+        service.recordSendFailure(id);
+        kept.holds.set(id, { dayStartMs: 0, admissions: [] });
+        kept.groupReachoutTally.set(id, { dayStartMs: 0, count: 1 });
+      }
+      await expectPacingRefusal(service.assertSendAllowed('s1'));
+
+      forget('s1');
+
+      expect([...kept.holds.keys()]).toEqual(['s2']);
+      expect([...kept.groupReachoutTally.keys()]).toEqual(['s2']);
+      await expect(service.assertSendAllowed('s1')).resolves.toBeUndefined();
+      await expectPacingRefusal(service.assertSendAllowed('s2'));
+    });
+  });
+
+  describe('quiet hours', () => {
+    const night = { startHour: 22, endHour: 7, timeZone: 'UTC' };
+    const at = (iso: string) => jest.useFakeTimers({ now: new Date(iso), doNotFake: ['nextTick', 'setImmediate'] });
+    afterEach(() => jest.useRealTimers());
+
+    it('refuses every send inside the window, before any cap query, until it ends', async () => {
+      at('2026-03-10T23:00:00Z');
+      const { service, count, audit } = build({ quietHours: night });
+
+      const body = await expectPacingRefusal(service.assertSendAllowed('s1', 'a@c.us'));
+
+      expect(body.reason).toBe('quiet_hours');
+      expect(body.code).toBe(SEND_PACING_LIMITED);
+      expect(body.retryAfterSeconds).toBe(8 * 3600);
+      expect(body.message).toContain('quiet hours');
+      expect(getSendPacingRefusals().get('quiet_hours')).toBe(1);
+      expect(auditCall(audit.logWarn)[1].metadata?.rule).toBe('quiet_hours');
+      expect(count).not.toHaveBeenCalled();
+    });
+
+    it('lets the send through outside the window', async () => {
+      at('2026-03-10T12:00:00Z');
+      const { service } = build({ quietHours: night });
+
+      await expect(service.assertSendAllowed('s1')).resolves.toBeUndefined();
+    });
+
+    // Its own opt-in: an operator can keep nights quiet without turning on the daily caps.
+    it('applies with the caps off, and leaves them off', async () => {
+      at('2026-03-10T23:00:00Z');
+      const { service, count } = build({ enabled: false, quietHours: night });
+      await expectPacingRefusal(service.assertSendAllowed('s1'));
+
+      at('2026-03-10T12:00:00Z');
+      await expect(service.assertSendAllowed('s1')).resolves.toBeUndefined();
+      expect(count).not.toHaveBeenCalled();
+    });
+
+    it('holds a group create or participant add too, with the caps on or off', async () => {
+      at('2026-03-10T23:00:00Z');
+      for (const enabled of [true, false]) {
+        const { service, count } = build({ enabled, quietHours: night });
+        const body = await expectPacingRefusal(service.assertReachoutAllowed('s1', ['a@c.us']));
+        expect(body.reason).toBe('quiet_hours');
+        expect(count).not.toHaveBeenCalled();
+      }
+    });
+
+    it("follows the session's own window over the environment's", async () => {
+      at('2026-03-10T12:00:00Z');
+      const { service, findOne } = build({ enabled: false, quietHours: night });
+      notifySessionQuietHoursChanged('s1', { quietHours: { start: 11, end: 13 } });
+
+      const body = await expectPacingRefusal(service.assertSendAllowed('s1'));
+      expect(body.retryAfterSeconds).toBe(3600);
+      // From memory: a send reads no row to learn it.
+      expect(findOne).not.toHaveBeenCalled();
+    });
+
+    it("reads a session window with no zone in the environment's zone", async () => {
+      // 09:00 UTC is 12:00 in Riyadh.
+      at('2026-03-10T09:00:00Z');
+      const { service } = build({ enabled: false, quietHoursTimeZone: 'Asia/Riyadh' });
+      notifySessionQuietHoursChanged('s1', { quietHours: { start: 11, end: 13 } });
+
+      await expectPacingRefusal(service.assertSendAllowed('s1'));
+    });
+
+    it('lets a session opt out of the environment window with false, and back in with null', async () => {
+      at('2026-03-10T23:00:00Z');
+      const { service } = build({ enabled: false, quietHours: night });
+      notifySessionQuietHoursChanged('s1', { quietHours: false });
+      await expect(service.assertSendAllowed('s1')).resolves.toBeUndefined();
+
+      notifySessionQuietHoursChanged('s1', {});
+      await expectPacingRefusal(service.assertSendAllowed('s1'));
+    });
+
+    it('loads every stored setting on reload, keeping a change notified while it ran', async () => {
+      at('2026-03-10T12:00:00Z');
+      const { service, sessionFind } = build({ enabled: false });
+      let answer!: (rows: unknown[]) => void;
+      sessionFind.mockReturnValueOnce(new Promise(resolve => (answer = resolve)));
+
+      const reload = service.reloadQuietHoursIndex();
+      // PATCH /config lands while the reload's read is in flight; the stale row must not undo it.
+      notifySessionQuietHoursChanged('s2', { quietHours: false });
+      answer([
+        { id: 's1', config: { quietHours: { start: 11, end: 13 } } },
+        { id: 's2', config: { quietHours: { start: 11, end: 13 } } },
+        { id: 's3', config: {} },
+      ]);
+      await reload;
+
+      await expectPacingRefusal(service.assertSendAllowed('s1'));
+      await expect(service.assertSendAllowed('s2')).resolves.toBeUndefined();
+      await expect(service.assertSendAllowed('s3')).resolves.toBeUndefined();
+    });
+
+    it('applies stored settings before boot finishes, then reloads on the interval', async () => {
+      jest.useFakeTimers({ now: new Date('2026-03-10T12:00:00Z') });
+      const { service, sessionFind } = build({ enabled: false });
+      sessionFind.mockResolvedValue([{ id: 's1', config: { quietHours: { start: 11, end: 13 } } }]);
+
+      await service.onApplicationBootstrap();
+
+      await expectPacingRefusal(service.assertSendAllowed('s1'));
+      expect(sessionFind).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(60_000);
+      expect(sessionFind).toHaveBeenCalledTimes(2);
+      service.onModuleDestroy();
+      jest.useRealTimers();
+    });
+
+    it('still boots when the first load fails', async () => {
+      const { service, sessionFind } = build({ enabled: false });
+      sessionFind.mockRejectedValue(new Error('db down'));
+
+      await expect(service.onApplicationBootstrap()).resolves.toBeUndefined();
+      service.onModuleDestroy();
+    });
+
+    it('forgets the setting of a session whose row is gone', async () => {
+      at('2026-03-10T12:00:00Z');
+      let forget!: (sessionId: string) => void;
+      const projector = { onForgetSession: (fn: (sessionId: string) => void) => (forget = fn) };
+      const { service } = build({ enabled: false }, 0, sessionAged(0), {}, projector);
+      notifySessionQuietHoursChanged('s1', { quietHours: { start: 11, end: 13 } });
+
+      forget('s1');
+      await expect(service.assertSendAllowed('s1')).resolves.toBeUndefined();
+    });
+  });
+
+  describe('the failure-streak breaker', () => {
+    it('stays closed below the threshold', async () => {
+      const { service } = build({ breakerThreshold: 3, warmupSchedule: [1000] });
+      service.recordSendFailure('s1');
+      service.recordSendFailure('s1');
+
+      await expect(service.assertSendAllowed('s1')).resolves.toBeUndefined();
+    });
+
+    it('opens on the threshold failure and refuses further sends', async () => {
+      const { service } = build({ breakerThreshold: 3, warmupSchedule: [1000] });
+      service.recordSendFailure('s1');
+      service.recordSendFailure('s1');
+      service.recordSendFailure('s1');
+
+      const body = await expectPacingRefusal(service.assertSendAllowed('s1'));
+      expect(body.reason).toBe('breaker_open');
+      expect(body.code).toBe(SEND_PACING_LIMITED);
+    });
+
+    // A success proves WhatsApp is still serving this account, so a streak that never completed
+    // must not accumulate across unrelated failures hours apart.
+    it('a success resets the streak', async () => {
+      const { service } = build({ breakerThreshold: 3, warmupSchedule: [1000] });
+      service.recordSendFailure('s1');
+      service.recordSendFailure('s1');
+      service.recordSendSuccess('s1');
+      service.recordSendFailure('s1');
+
+      await expect(service.assertSendAllowed('s1')).resolves.toBeUndefined();
+    });
+
+    it('closes again once the cooldown has elapsed', async () => {
+      jest.useFakeTimers();
+      try {
+        const { service } = build({ breakerThreshold: 1, breakerCooldownMs: 60_000, warmupSchedule: [1000] });
+        service.recordSendFailure('s1');
+        await expectPacingRefusal(service.assertSendAllowed('s1'));
+
+        jest.advanceTimersByTime(60_001);
+
+        await expect(service.assertSendAllowed('s1')).resolves.toBeUndefined();
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    // One session's trouble must not stop another's traffic — they are different WhatsApp accounts.
+    it('is per session', async () => {
+      const { service } = build({ breakerThreshold: 1, warmupSchedule: [1000] });
+      service.recordSendFailure('s1');
+
+      await expectPacingRefusal(service.assertSendAllowed('s1'));
+      await expect(service.assertSendAllowed('s2')).resolves.toBeUndefined();
+    });
+
+    // The breaker is checked before the cap so an account WhatsApp is already refusing does not pay
+    // for a DB count on every attempt.
+    it('refuses without querying the daily count', async () => {
+      const { service, count } = build({ breakerThreshold: 1, warmupSchedule: [1000] });
+      service.recordSendFailure('s1');
+
+      await expectPacingRefusal(service.assertSendAllowed('s1'));
+
+      expect(count).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('metrics', () => {
+    it('counts refusals by the rule that caused them', async () => {
+      const capped = build({ warmupSchedule: [1] }, 5);
+      await expectPacingRefusal(capped.service.assertSendAllowed('s1'));
+
+      const tripped = build({ breakerThreshold: 1, warmupSchedule: [1000] });
+      tripped.service.recordSendFailure('s1');
+      await expectPacingRefusal(tripped.service.assertSendAllowed('s1'));
+
+      expect(getSendPacingRefusals().get('daily_cap')).toBe(1);
+      expect(getSendPacingRefusals().get('breaker_open')).toBe(1);
+    });
+
+    it('records nothing when sends are allowed', async () => {
+      const { service } = build({ warmupSchedule: [10] }, 0);
+      await service.assertSendAllowed('s1');
+
+      expect(getSendPacingRefusals().size).toBe(0);
+    });
+  });
+});
+
+describe('computeSendPacingConfig', () => {
+  it('is off unless explicitly enabled', () => {
+    expect(computeSendPacingConfig({}).enabled).toBe(false);
+    expect(computeSendPacingConfig({ SEND_PACING_ENABLED: 'TRUE' }).enabled).toBe(false);
+    expect(computeSendPacingConfig({ SEND_PACING_ENABLED: 'true' }).enabled).toBe(true);
+  });
+
+  it('parses a warm-up schedule', () => {
+    expect(computeSendPacingConfig({ SEND_PACING_WARMUP_SCHEDULE: '5, 10,20' }).warmupSchedule).toEqual([5, 10, 20]);
+  });
+
+  // A schedule with one bad entry falls back WHOLESALE rather than skipping the entry: a ramp with a
+  // hole in it would apply a different policy than the operator wrote, and quietly sending more than
+  // intended is the one outcome this feature exists to prevent.
+  it.each(['5,abc,20', '5,0,20', '', '   ', '5,-1', '5,10.9,20', '1e2,20', '0x10,20'])(
+    'falls back to the default schedule for %p',
+    raw => {
+      const parsed = computeSendPacingConfig({ SEND_PACING_WARMUP_SCHEDULE: raw }).warmupSchedule;
+      expect(parsed).toEqual(computeSendPacingConfig({}).warmupSchedule);
+    },
+  );
+
+  // A container env cannot carry the empty value: the blank-clearing at boot deletes it, and the
+  // default schedule applies instead. `0` and `off` survive that, so they are the portable off switch.
+  it.each(['', '0', 'off', ' OFF '])('disables the cold-reachout rule for %p', raw => {
+    expect(computeSendPacingConfig({ SEND_PACING_COLD_DAILY_CAP: raw }).coldSchedule).toEqual([]);
+  });
+
+  it.each(['0', 'off'])('keeps the warm-up schedule on its default for %p', raw => {
+    const parsed = computeSendPacingConfig({ SEND_PACING_WARMUP_SCHEDULE: raw }).warmupSchedule;
+    expect(parsed).toEqual(computeSendPacingConfig({}).warmupSchedule);
+  });
+
+  it.each([
+    ['SEND_PACING_BREAKER_THRESHOLD', 'breakerThreshold'],
+    ['SEND_PACING_BREAKER_COOLDOWN_MS', 'breakerCooldownMs'],
+  ])('falls back on a nonsensical, fractional, non-decimal, or unsafe %s', (envKey, field) => {
+    const defaults = computeSendPacingConfig({});
+    for (const bad of ['nonsense', '0', '-5', '1.9', '1e4', '0x100', '1e30', '9007199254740992', '   ']) {
+      const cfg = computeSendPacingConfig({ [envKey]: bad });
+      expect(cfg[field as 'breakerThreshold']).toBe(defaults[field as 'breakerThreshold']);
+    }
+  });
+
+  it('enforces minimum and date-safe maximum bounds on SEND_PACING_BREAKER_COOLDOWN_MS', () => {
+    const defaults = computeSendPacingConfig({});
+    expect(computeSendPacingConfig({ SEND_PACING_BREAKER_COOLDOWN_MS: '999' }).breakerCooldownMs).toBe(
+      defaults.breakerCooldownMs,
+    );
+    expect(computeSendPacingConfig({ SEND_PACING_BREAKER_COOLDOWN_MS: '1000' }).breakerCooldownMs).toBe(1000);
+    expect(
+      computeSendPacingConfig({ SEND_PACING_BREAKER_COOLDOWN_MS: String(36500 * 86_400_000 + 1) }).breakerCooldownMs,
+    ).toBe(defaults.breakerCooldownMs);
+  });
+});
+
+// The governor is only as good as the number of send paths that consult it. These pin the
+// wiring itself rather than the policy: each is a path that reaches WhatsApp, and a refactor that
+// stops calling the governor from any of them reopens a hole silently.
+describe('send paths consult the governor', () => {
+  const refusing = (): { assertSendAllowed: jest.Mock } => ({
+    assertSendAllowed: jest.fn().mockRejectedValue(new HttpException({ code: SEND_PACING_LIMITED }, 429)),
+  });
+
+  it('MessageSendService refuses before the plugin gate runs and before the engine is asked', async () => {
+    const hookManager = { execute: jest.fn() };
+    const engine = { sendTextMessage: jest.fn() };
+    const pacing = refusing();
+    const service = new MessageSendService(
+      { save: jest.fn() } as never,
+      { isActive: () => true } as never,
+      { get: () => engine, require: () => engine } as never,
+      hookManager as never,
+      {} as never,
+      pacing as never,
+    );
+
+    await expect(service.sendText('s1', { chatId: 'c@c.us', text: 'hi' })).rejects.toBeInstanceOf(HttpException);
+
+    // The recipient must reach the governor too: without it the cold-reachout rule has nothing to
+    // classify and silently degrades to the overall cap.
+    expect(pacing.assertSendAllowed).toHaveBeenCalledWith('s1', 'c@c.us', { whilePreparing: true });
+    // The ordering decision, pinned: a paced-out send is never offered to plugins, so no
+    // `message:sending` fires and nothing is persisted or sent.
+    expect(hookManager.execute).not.toHaveBeenCalled();
+    expect(engine.sendTextMessage).not.toHaveBeenCalled();
+  });
+
+  it('StatusService refuses before the plugin gate runs and before the engine is asked', async () => {
+    const hookManager = { execute: jest.fn() };
+    const engine = { postTextStatus: jest.fn() };
+    const pacing = refusing();
+    const service = new StatusService(
+      { require: () => engine } as never,
+      hookManager as never,
+      {} as never,
+      {} as never,
+      pacing as never,
+    );
+
+    await expect(service.postTextStatus('s1', 'hi', {})).rejects.toBeInstanceOf(HttpException);
+
+    expect(pacing.assertSendAllowed).toHaveBeenCalledWith('s1');
+    expect(hookManager.execute).not.toHaveBeenCalled();
+    expect(engine.postTextStatus).not.toHaveBeenCalled();
+  });
+
+  // This path does NOT go through MessageService, which is exactly why it needs its own call —
+  // sending a product is a real outbound chat message, not a catalog read.
+  it('CatalogService.sendProduct refuses before the engine is asked', async () => {
+    const hookManager = { execute: jest.fn() };
+    const engine = { sendProduct: jest.fn() };
+    const pacing = refusing();
+    const service = new CatalogService({ require: () => engine } as never, pacing as never, hookManager as never);
+
+    await expect(service.sendProduct('s1', 'c@c.us', 'p1')).rejects.toBeInstanceOf(HttpException);
+
+    expect(pacing.assertSendAllowed).toHaveBeenCalledWith('s1', 'c@c.us', { untilSettled: true });
+    expect(hookManager.execute).not.toHaveBeenCalled();
+    expect(engine.sendProduct).not.toHaveBeenCalled();
+  });
+
+  // Group participant adds reach WhatsApp with no moderation gate of any kind, so the governor is
+  // the only thing standing between a caller and a bulk invite blast.
+  it('GroupService refuses participant adds and group creation before the engine is asked', async () => {
+    const engine = { addParticipants: jest.fn(), createGroup: jest.fn() };
+    const pacing = {
+      assertReachoutAllowed: jest.fn().mockRejectedValue(new HttpException({ code: SEND_PACING_LIMITED }, 429)),
+    };
+    const service = new GroupService({ require: () => engine } as never, pacing as never);
+
+    // Addressable ids on purpose: the participant guard runs BEFORE pacing, so a placeholder like
+    // `a@c.us` would 400 first and the governor would never be consulted — this test would then
+    // pass for the wrong reason while asserting nothing about pacing.
+    await expect(service.addParticipants('s1', 'g@g.us', ['628111111@c.us', '628222222@c.us'])).rejects.toBeInstanceOf(
+      HttpException,
+    );
+    await expect(service.createGroup('s1', 'New', ['628111111@c.us'])).rejects.toBeInstanceOf(HttpException);
+
+    expect(pacing.assertReachoutAllowed).toHaveBeenNthCalledWith(1, 's1', ['628111111@c.us', '628222222@c.us']);
+    expect(pacing.assertReachoutAllowed).toHaveBeenNthCalledWith(2, 's1', ['628111111@c.us']);
+    expect(engine.addParticipants).not.toHaveBeenCalled();
+    expect(engine.createGroup).not.toHaveBeenCalled();
+  });
+
+  // Bulk keeps its own inlined copy of the moderation gate, so it is the classic place for the two
+  // to drift apart. A refusal fails just the item, leaving the batch to carry on.
+  it('BulkMessageService consults the governor per item, before its own gate copy', async () => {
+    const hookManager = { execute: jest.fn() };
+    const engine = { sendTextMessage: jest.fn() };
+    const pacing = refusing();
+    const batch = {
+      id: 'b1',
+      batchId: 'bx',
+      sessionId: 's1',
+      status: 'pending',
+      currentIndex: 0,
+      messages: [{ chatId: 'c@c.us', type: 'text', content: { text: 'hi' } }],
+      options: { delayBetweenMessages: 0, randomizeDelay: false, stopOnError: false },
+      progress: { total: 1, sent: 0, failed: 0, pending: 1, cancelled: 0 },
+      results: [],
+    };
+    const service = new BulkMessageService(
+      {
+        findOne: jest.fn().mockResolvedValue(batch),
+        save: jest.fn((b: unknown) => Promise.resolve(b)),
+        update: jest.fn().mockResolvedValue({ affected: 1 }),
+      } as never,
+      { get: () => engine } as never,
+      { saveOutgoingMessage: jest.fn() } as never,
+      hookManager as never,
+      pacing as never,
+    );
+
+    await (
+      service as unknown as {
+        processBatch: (id: string, reserved: boolean, lifetime: SessionWriteScope) => Promise<void>;
+      }
+    ).processBatch(
+      'b1',
+      false,
+      captureSessionWrites((service as unknown as { batchRepository: object }).batchRepository, 's1'),
+    );
+
+    expect(pacing.assertSendAllowed).toHaveBeenCalledWith('s1', 'c@c.us', { untilSettled: true });
+    expect(hookManager.execute).not.toHaveBeenCalledWith('message:sending', expect.anything(), expect.anything());
+    expect(engine.sendTextMessage).not.toHaveBeenCalled();
+  });
+});
+
+// The store that serves pacing state to the API is in memory, so the audit log is the durable
+// record of enforcement. It has to stay accurate without becoming a flood of its own: a session that
+// hits its daily cap goes on being refused for the rest of the day.
+describe('SendPacingService audit trail', () => {
+  beforeEach(() => resetSendPacingRefusals());
+
+  it('records a breaker trip without sampling — it is rare and alert-worthy', () => {
+    const { service, audit } = build({ breakerThreshold: 2 });
+
+    service.recordSendFailure('s1');
+    service.recordSendFailure('s1');
+
+    const [action, context] = auditCall(audit.logWarn);
+    expect(action).toBe('send_breaker_tripped');
+    expect(context.sessionId).toBe('s1');
+    expect(context.metadata).toMatchObject({ consecutiveFailures: 2 });
+  });
+
+  it('records a trip once per episode, not once per subsequent failure', () => {
+    const { service, audit } = build({ breakerThreshold: 1 });
+
+    service.recordSendFailure('s1');
+    service.recordSendFailure('s1');
+    service.recordSendFailure('s1');
+
+    expect(audit.logWarn).toHaveBeenCalledTimes(1);
+  });
+
+  it('records a refusal with the rule that caused it', async () => {
+    const { service, audit } = build({ warmupSchedule: [1] }, 5);
+
+    await expectPacingRefusal(service.assertSendAllowed('s1'));
+
+    const [action, context] = auditCall(audit.logWarn);
+    expect(action).toBe('send_pacing_blocked');
+    expect(context.sessionId).toBe('s1');
+    expect(context.metadata).toMatchObject({ rule: 'daily_cap', suppressed: 0 });
+  });
+
+  // The sampling is the load-bearing part: without it, one capped session generates an audit row per
+  // rejected request for the rest of the UTC day.
+  it('samples repeat refusals to one row per window, carrying the suppressed count', async () => {
+    const { service, audit } = build({ warmupSchedule: [1] }, 5);
+
+    for (let i = 0; i < 5; i++) await expectPacingRefusal(service.assertSendAllowed('s1'));
+
+    expect(audit.logWarn).toHaveBeenCalledTimes(1);
+
+    // Past the window the next refusal is written, and it reports the four it stood in for.
+    jest.useFakeTimers();
+    try {
+      jest.setSystemTime(Date.now() + 61_000);
+      await expectPacingRefusal(service.assertSendAllowed('s1'));
+    } finally {
+      jest.useRealTimers();
+    }
+
+    expect(audit.logWarn).toHaveBeenCalledTimes(2);
+    expect(auditCall(audit.logWarn, 1)[1].metadata).toMatchObject({ suppressed: 4 });
+  });
+
+  // Sampling is per session: one noisy account must not hide another's enforcement from the trail.
+  it('samples per session', async () => {
+    const a = build({ warmupSchedule: [1] }, 5);
+    await expectPacingRefusal(a.service.assertSendAllowed('s1'));
+    await expectPacingRefusal(a.service.assertSendAllowed('s2'));
+
+    expect(a.audit.logWarn).toHaveBeenCalledTimes(2);
+  });
+});
+
+// Starting conversations with strangers is the behaviour WhatsApp actually punishes — its own
+// reachout timelock exists for exactly this — so cold reachouts get their own, far tighter budget
+// than replies do.
+describe('SendPacingService cold-reachout cap', () => {
+  beforeEach(() => resetSendPacingRefusals());
+
+  const cold = (over: Partial<SendPacingConfig> = {}): Partial<SendPacingConfig> => ({
+    warmupSchedule: [1000],
+    coldSchedule: [3],
+    ...over,
+  });
+
+  // The distinction the whole rule rests on: replying to someone who wrote to you first is not a
+  // reachout, and throttling it would suppress exactly the traffic WhatsApp wants to see.
+  it('does not count a chat this account already has history with', async () => {
+    const { service, exists } = build(cold(), 0, sessionAged(0), { hasHistory: true, coldToday: 99 });
+
+    await expect(service.assertSendAllowed('s1', 'known@c.us')).resolves.toBeInstanceOf(Function);
+
+    // Probed under both user-id dialects: stored rows may carry either spelling.
+    expect(exists).toHaveBeenCalledWith({
+      where: [
+        { sessionId: 's1', chatId: 'known@c.us' },
+        { sessionId: 's1', chatId: 'known@s.whatsapp.net' },
+      ],
+    });
+  });
+
+  // An earlier version filed a send under the chat id as its caller wrote it, so a send naming that spelling finds
+  // its history there too.
+  it('looks for history under the chat id as its caller wrote it as well', async () => {
+    const { service, exists } = build(cold(), 0, sessionAged(0), { hasHistory: true, coldToday: 99 });
+
+    await expect(
+      service.assertSendAllowed('s1', '628111@s.whatsapp.net', { writtenAs: '628111:12@S.WHATSAPP.NET' }),
+    ).resolves.toBeInstanceOf(Function);
+
+    expect(exists).toHaveBeenCalledWith({
+      where: [
+        { sessionId: 's1', chatId: '628111:12@S.WHATSAPP.NET' },
+        { sessionId: 's1', chatId: '628111:12@c.us' },
+      ],
+    });
+  });
+
+  it("allows a cold reachout while the day's allowance remains", async () => {
+    const { service } = build(cold(), 0, sessionAged(0), { hasHistory: false, coldToday: 2 });
+
+    await expect(service.assertSendAllowed('s1', 'stranger@c.us')).resolves.toBeInstanceOf(Function);
+  });
+
+  it('refuses the cold reachout that would exceed the allowance', async () => {
+    const { service } = build(cold(), 0, sessionAged(0), { hasHistory: false, coldToday: 3 });
+
+    const body = await expectPacingRefusal(service.assertSendAllowed('s1', 'stranger@c.us'));
+
+    expect(body.reason).toBe('cold_daily_cap');
+    expect(body.code).toBe(SEND_PACING_LIMITED);
+    expect(body.message).toContain('new conversation');
+  });
+
+  // The cold budget ramps with account age on the same principle as the overall one.
+  it('grows the cold allowance with the session age', async () => {
+    const young = build(cold({ coldSchedule: [3, 30] }), 0, sessionAged(0), { hasHistory: false, coldToday: 5 });
+    await expectPacingRefusal(young.service.assertSendAllowed('s1', 'stranger@c.us'));
+
+    const older = build(cold({ coldSchedule: [3, 30] }), 0, sessionAged(1), { hasHistory: false, coldToday: 5 });
+    await expect(older.service.assertSendAllowed('s1', 'stranger@c.us')).resolves.toBeInstanceOf(Function);
+  });
+
+  // A status post addresses no one in particular, so it is not a reachout and must never consume the
+  // budget meant for first contacts.
+  it('does not apply to a send with no recipient, and does not probe for one', async () => {
+    const { service, exists } = build(cold(), 0, sessionAged(0), { hasHistory: false, coldToday: 999 });
+
+    await expect(service.assertSendAllowed('s1')).resolves.toBeUndefined();
+
+    expect(exists).not.toHaveBeenCalled();
+  });
+
+  it('is disabled by an empty cold schedule, without probing the chat', async () => {
+    const { service, exists } = build(cold({ coldSchedule: [] }), 0, sessionAged(0), {
+      hasHistory: false,
+      coldToday: 999,
+    });
+
+    await expect(service.assertSendAllowed('s1', 'stranger@c.us')).resolves.toBeInstanceOf(Function);
+
+    expect(exists).not.toHaveBeenCalled();
+  });
+
+  // The overall cap is the cheaper check and bounds everything, so it must settle first — a session
+  // over its total budget should not also pay for the cold probe.
+  it('lets the overall cap refuse first, without probing the chat', async () => {
+    const { service, exists } = build(cold({ warmupSchedule: [1] }), 5, sessionAged(0), { hasHistory: false });
+
+    const body = await expectPacingRefusal(service.assertSendAllowed('s1', 'stranger@c.us'));
+
+    expect(body.reason).toBe('daily_cap');
+    expect(body.message).toContain('Daily send allowance');
+    expect(exists).not.toHaveBeenCalled();
+  });
+
+  it('counts the refusal under its own rule', async () => {
+    const { service, audit } = build(cold(), 0, sessionAged(0), { hasHistory: false, coldToday: 3 });
+
+    await expectPacingRefusal(service.assertSendAllowed('s1', 'stranger@c.us'));
+
+    expect(getSendPacingRefusals().get('cold_daily_cap')).toBe(1);
+    expect(auditCall(audit.logWarn)[1].metadata).toMatchObject({ rule: 'cold_daily_cap' });
+  });
+});
+
+// The breaker exists to notice that WHATSAPP is refusing this account's sends. Adapters also raise
+// client-fault and engine-state errors from inside the same engine call, and counting those let a
+// client sending malformed requests open the breaker on a perfectly healthy session — 429ing every
+// send, including unrelated ones, for the whole cooldown.
+describe('countsTowardSendBreaker', () => {
+  it.each([
+    ['an SSRF-blocked media URL', new SsrfBlockedError('Host resolves to 169.254.169.254')],
+    ['a capability this engine lacks (501)', new EngineNotSupportedError('customLinkPreview')],
+    ['a disconnected engine (503)', new ServiceUnavailableException('engine not connected')],
+    ['a malformed request (400)', new BadRequestException('recipients is required')],
+    ['an unknown message id (404)', new NotFoundException('message not found')],
+    [
+      'a send whose recipient lookup did not answer (500 RecipientLookupUnansweredError)',
+      new RecipientLookupUnansweredError({ name: 'Error', message: 'No LID for user' }, new Error('No LID for user')),
+    ],
+    [
+      'a server-side fault the engine marked as raised before anything was sent',
+      markNothingSent(new InternalServerErrorException('sharp could not load')),
+    ],
+  ])('does not count %s', (_label, error) => {
+    expect(countsTowardSendBreaker(error)).toBe(false);
+  });
+
+  it.each([
+    ['a WhatsApp refusal (403 EngineRefusedError)', new EngineRefusedError('not allowed to send here')],
+    ['a WhatsApp rate limit (503 EngineThrottledError)', new EngineThrottledError('WhatsApp rate-limited the send')],
+    ['a raw engine error', new Error('ack error 500')],
+    ['a server-side fault', new InternalServerErrorException('boom')],
+    [
+      'a failure WhatsApp Web threw in the page (500 EnginePageError)',
+      new EnginePageError({ name: 'TypeError', message: 'x' }, new Error('page threw {}')),
+    ],
+  ])('counts %s', (_label, error) => {
+    expect(countsTowardSendBreaker(error)).toBe(true);
+  });
+});
+
+// A bulk item or product card whose engine proves nothing went out hands its admission back at once, as a keyed
+// send frees its Idempotency-Key on the same proof. Held instead, it refused the next send near the cap.
+describe('sentNothing', () => {
+  it('reads any refusal the engine marked as raised before the send as nothing sent, a 501 included', () => {
+    const refusal = (): NotImplementedException =>
+      new NotImplementedException('whatsapp-web.js cannot send a poll to a channel; nothing was sent.');
+
+    expect(sentNothing(markNothingSent(refusal()))).toBe(true);
+    expect(sentNothing(refusal())).toBe(false);
+  });
+
+  // An adapter answers a client status once the write may already have left; the status alone proves nothing then.
+  it.each([
+    ['a not-ready 409', () => new EngineNotReadyError()],
+    ['an unreachable-recipient 400', () => new RecipientUnreachableError('628111@c.us')],
+    ['a 404', () => new NotFoundException('message not found')],
+  ])('reads %s the engine marked as raised after the send was attempted as an unknown outcome', (_label, make) => {
+    expect(sentNothing(make())).toBe(true);
+    expect(sentNothing(markOutcomeUnknown(make()))).toBe(false);
+  });
+
+  it('keeps the hand-back for a refusal WhatsApp answered and for an unmarked client fault', () => {
+    expect(sentNothing(new EngineRefusedError('not allowed to send here'))).toBe(true);
+    expect(sentNothing(new BadRequestException('recipients is required'))).toBe(true);
+  });
+});
+
+describe('SendPacingService dominated-prefix pruning', () => {
+  beforeEach(() => {
+    jest
+      .useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] })
+      .setSystemTime(new Date('2026-08-03T12:00:00.000Z'));
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('bounds heldAdmissions in O(1) across continuous < 10s sends without premature daily-cap refusals', async () => {
+    let persisted = 0;
+    const messageRepository = {
+      count: jest.fn(() => Promise.resolve(persisted)),
+    };
+    const sessionRepository = {
+      findOne: jest.fn(() => Promise.resolve({ id: 's1', createdAt: new Date('2026-06-01T00:00:00.000Z') })),
+    };
+    const configService = {
+      get: (key: string) =>
+        key === 'sendPacing'
+          ? {
+              enabled: true,
+              warmupSchedule: [500],
+              coldSchedule: [],
+              breakerThreshold: 5,
+              breakerCooldownMs: 300_000,
+            }
+          : undefined,
+    };
+    const service = new SendPacingService(
+      messageRepository as never,
+      sessionRepository as never,
+      configService as never,
+    );
+    const holds = (service as unknown as { holds: Map<string, { admissions: unknown[] }> }).holds;
+
+    let maxAdmissions = 0;
+    for (let i = 0; i < 500; i++) {
+      const settle = await service.assertSendAllowed('s1', 'known@c.us', { whilePreparing: true });
+      settle?.(true);
+      persisted += 1;
+      maxAdmissions = Math.max(maxAdmissions, holds.get('s1')?.admissions.length ?? 0);
+      jest.advanceTimersByTime(3_000);
+    }
+
+    expect(persisted).toBe(500);
+    // 10s window / 3s cadence holds at most 4-5 overlapping entries at any point instead of 500.
+    expect(maxAdmissions).toBeLessThanOrEqual(5);
+    expect(holds.get('s1')?.admissions.length ?? 0).toBeLessThanOrEqual(5);
+
+    const refusal = await service.assertSendAllowed('s1', 'known@c.us').catch((err: unknown) => err);
+    expect(refusal).toBeInstanceOf(HttpException);
+    expect((refusal as HttpException).getStatus()).toBe(429);
+  });
+
+  it('does not allow a late settle(false) to release an expired dominator that was already promoted', async () => {
+    const messageRepository = {
+      count: jest.fn(() => Promise.resolve(0)),
+    };
+    const sessionRepository = {
+      findOne: jest.fn(() => Promise.resolve({ id: 's1', createdAt: new Date('2026-06-01T00:00:00.000Z') })),
+    };
+    const configService = {
+      get: (key: string) =>
+        key === 'sendPacing'
+          ? {
+              enabled: true,
+              warmupSchedule: [2],
+              coldSchedule: [],
+              breakerThreshold: 5,
+              breakerCooldownMs: 300_000,
+            }
+          : undefined,
+    };
+    const service = new SendPacingService(
+      messageRepository as never,
+      sessionRepository as never,
+      configService as never,
+    );
+
+    // Admission #1 holds a settle handle (untilSettled: false) that expires after 10s.
+    const settleFirst = await service.assertSendAllowed('s1', 'known@c.us');
+    jest.advanceTimersByTime(11_000);
+
+    // Admission #2 settles as sent; pruning promotes #1 (expired) as settled before dropping it.
+    const settleSecond = await service.assertSendAllowed('s1', 'known@c.us', { whilePreparing: true });
+    settleSecond?.(true);
+
+    // Calling settleFirst(false) late must be a no-op and must not splice an unrelated hold.
+    settleFirst?.(false);
+    const holds = (service as unknown as { holds: Map<string, { admissions: unknown[] }> }).holds;
+    expect(holds.get('s1')?.admissions.length ?? 0).toBe(1);
+  });
+
+  it('schema-qualifies messages table in raw PostgreSQL pacing queries under a custom schema', async () => {
+    const clauses: string[] = [];
+    interface MockQb {
+      select: jest.Mock;
+      addSelect: jest.Mock;
+      from: jest.Mock;
+      setParameters: jest.Mock;
+      where: jest.Mock;
+      andWhere: jest.Mock;
+      groupBy: jest.Mock;
+      getQuery: jest.Mock;
+      getParameters: jest.Mock;
+      getRawMany: jest.Mock;
+    }
+    const makeQb = (): MockQb => {
+      const qb: MockQb = {
+        select: jest.fn(),
+        addSelect: jest.fn(),
+        from: jest.fn(),
+        setParameters: jest.fn(),
+        where: jest.fn((sql: string) => {
+          clauses.push(sql);
+          return qb;
+        }),
+        andWhere: jest.fn((sql: string) => {
+          clauses.push(sql);
+          return qb;
+        }),
+        groupBy: jest.fn(),
+        getQuery: jest.fn(() => 'SELECT 1'),
+        getParameters: jest.fn(() => ({})),
+        getRawMany: jest.fn().mockResolvedValue([]),
+      };
+      qb.select.mockReturnValue(qb);
+      qb.addSelect.mockReturnValue(qb);
+      qb.from.mockReturnValue(qb);
+      qb.setParameters.mockReturnValue(qb);
+      qb.groupBy.mockReturnValue(qb);
+      return qb;
+    };
+    const messageRepository = {
+      count: jest.fn().mockResolvedValue(0),
+      exists: jest.fn().mockResolvedValue(false),
+      createQueryBuilder: jest.fn(makeQb),
+      manager: {
+        connection: { options: { type: 'postgres', schema: 'tenant_data' } },
+        createQueryBuilder: jest.fn(makeQb),
+        getRepository: jest.fn(() => ({ find: jest.fn().mockResolvedValue([]) })),
+      },
+    };
+    const sessionRepository = {
+      findOne: jest.fn().mockResolvedValue({ id: 's1', createdAt: new Date('2026-06-01T00:00:00.000Z') }),
+    };
+    const configService = {
+      get: (key: string) =>
+        key === 'sendPacing'
+          ? {
+              enabled: true,
+              warmupSchedule: [5],
+              coldSchedule: [2],
+              breakerThreshold: 5,
+              breakerCooldownMs: 300_000,
+            }
+          : undefined,
+    };
+    const service = new SendPacingService(
+      messageRepository as never,
+      sessionRepository as never,
+      configService as never,
+    );
+
+    const settle = await service.assertSendAllowed('s1', 'new-contact@c.us');
+    settle?.(false);
+
+    expect(clauses.filter(c => c.includes('"tenant_data"."messages"')).length).toBeGreaterThanOrEqual(2);
+  });
+});

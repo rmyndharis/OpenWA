@@ -1,0 +1,64 @@
+OpenWA has been installed as release "{{ .Release.Name }}".
+
+{{- $env := .Values.env | default dict }}
+{{- $replicas := int64 .Values.replicaCount }}
+{{- if gt $replicas 1 }}
+  Multi-replica HA mode is enabled ({{ $replicas }} replicas) with shared PostgreSQL
+  (data + main), Redis, Downward-API NODE_ID, and headless-Service NODE_URL.
+  Per-pod credential affinity: sessions stay pinned to the StatefulSet pod whose PVC paired them;
+  cross-pod start/delete requests forward while that pod is alive, and another pod refuses blind
+  QR takeover while it is down unless relink=true is explicitly passed.
+  AUTO_START_SESSIONS defaults to false (set env.AUTO_START_SESSIONS="true" to reconnect paired
+  sessions automatically on pod restart). Ensure any third-party .zip plugin code bundles are
+  deployed or mounted identically across pods. See docs/13-horizontal-scaling.md.
+{{- if ne (toString (get $env "STORAGE_TYPE" | default "")) "s3" }}
+
+  WARNING: replicaCount > 1 is running with storage.allowLocalWithMultipleReplicas=true and
+  env.STORAGE_TYPE is not "s3". Media and downloads stay on pod-local storage and will not be
+  shared across replicas. Set env.STORAGE_TYPE="s3" for shared HA media storage.
+{{- end }}
+{{- else if eq $replicas 0 }}
+  Scaled to zero replicas (replicaCount: 0). No pods are currently scheduled.
+{{- else }}
+  Single-replica mode is active (replicaCount: {{ $replicas }}).
+  AUTO_START_SESSIONS defaults to false (set env.AUTO_START_SESSIONS="true" to reconnect paired
+  sessions automatically on pod restart). Multi-replica HA (replicaCount > 1) requires
+  env.DATABASE_TYPE=postgres, env.MAIN_DATABASE_TYPE=postgres, env.REDIS_ENABLED=true,
+  env.STORAGE_TYPE=s3 (or explicit storage.allowLocalWithMultipleReplicas=true opt-out), and
+  SESSION_PROXY_SECRET. See docs/13-horizontal-scaling.md.
+{{- end }}
+
+1. Wait for the pod:
+     kubectl -n {{ .Release.Namespace }} rollout status statefulset/{{ include "openwa.fullname" . }}
+
+2. Get the API key. The app seeds a key only into an empty key table, on the first boot on this
+   volume or after the table was emptied: the value of secretEnv.API_MASTER_KEY if you had set one
+   then (the app never prints it), or a generated one. Either way it is stored on the PVC (the file
+   has no trailing newline, so copy only the key, not the prompt after it):
+     kubectl -n {{ .Release.Namespace }} exec {{ include "openwa.fullname" . }}-0 -- cat {{ (.Values.env | default dict).BOOTSTRAP_KEY_FILE | default "/app/data/.api-key" }}
+
+3. Reach the API + dashboard:
+     kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "openwa.fullname" . }} 2785:{{ int64 .Values.service.port }}
+     then open http://localhost:2785 (dashboard) or call http://localhost:2785/api.
+{{- $ingress := .Values.ingress | default dict }}
+{{- if $ingress.enabled }}
+   Or via the ingress host: http{{ if $ingress.tls }}s{{ end }}://{{ $ingress.host }}
+{{- if eq (toString (get $env "TRUSTED_PROXIES" | default "")) "" }}
+
+   NOTE: ingress is enabled and env.TRUSTED_PROXIES is unset. Set env.TRUSTED_PROXIES (for example
+   "loopback, linklocal, uniquelocal" or your ingress controller CIDR) so Express reads
+   X-Forwarded-For / X-Forwarded-Proto for IP allowlists and rate limiting.
+{{- end }}
+{{- $csp := toString (get $env "CSP_UPGRADE_INSECURE_REQUESTS") }}
+{{- /* An absent or null NODE_ENV leaves the image's NODE_ENV=production in effect; an empty string overrides it. */}}
+{{- $hasNodeEnv := and (hasKey $env "NODE_ENV") (not (kindIs "invalid" (get $env "NODE_ENV"))) }}
+{{- $nodeEnv := ternary (toString (get $env "NODE_ENV")) "production" $hasNodeEnv }}
+{{- $upgrade := or (eq $csp "true") (and (ne $csp "false") (eq $nodeEnv "production")) }}
+{{- if and (not $ingress.tls) $upgrade }}
+
+   WARNING: this ingress has no TLS, but the app tells browsers to upgrade insecure requests, so
+   over plain http the dashboard fetches its scripts over https and renders blank. Terminate TLS
+   (ingress.tls, or in front of the ingress) or set env.CSP_UPGRADE_INSECURE_REQUESTS="false".
+   See docs/12-troubleshooting-faq.md.
+{{- end }}
+{{- end }}

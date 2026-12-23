@@ -1,25 +1,26 @@
 {
+  "toast": {
+    "connectionLost": {
+      "title": "服务器连接已断开",
+      "message": "无法连接到后端服务器。请检查服务器是否正在运行。"
+    },
+    "requestTimeout": "网关未及时响应。更改可能仍已应用：重试前请先检查。"
+  },
   "common": {
     "appName": "OpenWA",
-    "appSubtitle": "WhatsApp API",
+    "updateAvailable": "v{{version}} 已发布",
     "loading": "正在加载...",
-    "save": "保存",
     "cancel": "取消",
     "delete": "删除",
-    "edit": "编辑",
     "create": "创建",
+    "save": "保存",
     "close": "关闭",
     "showApiKey": "显示 API 密钥",
     "hideApiKey": "隐藏 API 密钥",
-    "submit": "提交",
-    "confirm": "确认",
     "search": "搜索",
-    "filter": "筛选",
-    "actions": "操作",
     "status": "状态",
     "name": "名称",
     "role": "角色",
-    "type": "类型",
     "url": "URL",
     "port": "端口",
     "host": "主机",
@@ -27,18 +28,19 @@
     "password": "密码",
     "active": "活跃",
     "inactive": "非活跃",
-    "enabled": "已启用",
-    "disabled": "已禁用",
     "connected": "已连接",
     "disconnected": "已断开",
     "never": "从未",
     "justNow": "刚刚",
     "minAgo": "{{count}} 分钟前",
+    "minAgo_other": "{{count}} 分钟前",
     "hoursAgo": "{{count}} 小时前",
+    "hoursAgo_other": "{{count}} 小时前",
     "optional": "可选",
+    "fieldTooLong": "最多 {{max}} 个字符（当前 {{count}} 个）。",
     "language": "语言",
-    "english": "English",
-    "hebrew": "עברית",
+    "changeLanguage": "切换语言",
+    "joinedName": "{{first}}，{{second}}",
     "back": "返回",
     "next": "下一步",
     "previous": "上一步",
@@ -47,20 +49,24 @@
     "logout": "退出登录",
     "refresh": "刷新",
     "errorGeneric": "发生错误",
-    "unknownError": "未知错误"
+    "unknownError": "未知错误",
+    "retry": "重试",
+    "copyFailed": "无法复制到剪贴板",
+    "noDashboardAccess": "此 API 密钥已被禁止访问所有仪表板页面。"
   },
   "theme": {
     "light": "浅色",
     "dark": "深色",
     "system": "跟随系统",
-    "label": "主题：{{value}}"
+    "toggleTo": "切换到{{value}}"
   },
   "nav": {
     "dashboard": "仪表盘",
     "sessions": "会话",
     "chats": "聊天",
+    "numberChecker": "号码检查",
     "webhooks": "Webhooks",
-    "templates": "Templates",
+    "templates": "模板",
     "apiKeys": "API 密钥",
     "messageTester": "消息测试器",
     "infrastructure": "基础设施",
@@ -68,7 +74,17 @@
     "logs": "日志"
   },
   "chats": {
-    "subtitle": "实时发送和回复 WhatsApp 消息",
+    "edited": "已编辑",
+    "media": {
+      "location": "位置",
+      "contact": "联系人",
+      "call": "通话",
+      "callMissed": "未接来电",
+      "callVideo": "视频通话",
+      "callVideoMissed": "未接视频通话",
+      "omitted": "媒体",
+      "image": "图片"
+    },
     "noSessionsTitle": "没有已连接的会话",
     "noSessionsDesc": "请先从 <1>会话</1> 菜单连接一个 WhatsApp 会话，才能使用聊天功能。",
     "sessionLabel": "WhatsApp 会话",
@@ -77,7 +93,16 @@
     "loadingChats": "正在加载聊天...",
     "empty": "没有聊天",
     "noMessageYet": "暂无消息",
+    "draftLabel": "草稿：",
+    "unreadBadge": "{{count}} 条未读消息",
+    "unreadBadge_other": "{{count}} 条未读消息",
+    "markedUnread": "已标记为未读",
     "loadingMessages": "正在加载消息...",
+    "loadingOlderMessages": "正在加载更早的消息...",
+    "loadOlderMessagesError": "无法加载更早的消息。向上滚动重试。",
+    "loadOlderMessagesRetryHint": "向上滚动重试。",
+    "refreshMessagesError": "无法刷新消息。点按重试。",
+    "refreshMessagesRetryHint": "点按重试。",
     "noMessagesInChat": "暂无消息。发送第一条消息即可开始！",
     "downloadDocument": "下载文档",
     "actions": {
@@ -86,8 +111,26 @@
       "delete": "删除消息"
     },
     "replyingTo": "正在回复 {{name}}",
+    "messageType": {
+      "text": "文本",
+      "image": "图片",
+      "video": "视频",
+      "audio": "音频",
+      "voice": "语音消息",
+      "document": "文档",
+      "sticker": "贴纸",
+      "location": "位置",
+      "contact": "联系人",
+      "poll": "投票",
+      "call": "通话",
+      "revoked": "已删除的消息",
+      "order": "订单",
+      "product": "商品",
+      "masked": "已隐藏的消息",
+      "unknown": "消息",
+      "unknownType": "未知类型"
+    },
     "you": "你",
-    "youPrefix": "你：",
     "yesterday": "昨天",
     "attachTitle": "发送文件 / 图片",
     "emojiTitle": "选择表情",
@@ -97,16 +140,259 @@
     "send": "发送",
     "placeholderTitle": "开始聊天",
     "placeholderDesc": "从左侧边栏选择一个活跃聊天，即可开始阅读和发送 WhatsApp 消息。",
+    "scrollToBottom": "滚动到最新",
+    "groupSubtitle": "群组",
+    "privateContactSubtitle": "私人联系人",
     "deleteConfirm": "为所有人删除此消息？",
+    "promptButtons": "消息选项",
     "messageDeleted": "🚫 此消息已被删除",
+    "messageMasked": "🔒 WhatsApp 已对关联设备隐藏此消息 — 请在主手机上查看",
+    "kind": {
+      "group": "群组",
+      "channel": "频道",
+      "status": "状态",
+      "broadcast": "广播",
+      "individual": "个人",
+      "unknown": "未知"
+    },
+    "tab": {
+      "chats": "聊天",
+      "channels": "频道",
+      "status": "状态"
+    },
+    "status": {
+      "itemCount": "{{count}} 条更新",
+      "itemCount_other": "{{count}} 条更新",
+      "empty": "没有联系人有活跃的状态。",
+      "loadError": "无法加载状态。",
+      "readBlocked": "此密钥无法读取状态，但仍可发布状态。",
+      "mediaUnavailable": "媒体不可用",
+      "compose": "发布状态",
+      "composeText": "文字",
+      "composeImage": "图片",
+      "recipients": "谁可以看到",
+      "recipientsHint": "Baileys 需要收件人列表；whatsapp-web.js 使用您的状态隐私受众。",
+      "noContacts": "未找到联系人",
+      "caption": "说明文字",
+      "backgroundColor": "背景颜色",
+      "font": "字体",
+      "fontDefault": "默认",
+      "fonts": {
+        "system": "系统",
+        "systemText": "系统文本",
+        "script": "手写体",
+        "bold": "粗体",
+        "morningBreeze": "Morning Breeze",
+        "calistoga": "Calistoga",
+        "exo2": "Exo 2",
+        "courierPrime": "Courier Prime"
+      },
+      "orLabel": "或",
+      "post": "发布",
+      "posted": "状态已发布",
+      "postFailed": "无法发布状态",
+      "postUncertain": "状态可能已发布。再次发布前请先检查您的状态。",
+      "imageFile": "状态图片",
+      "manualRecipientPlaceholder": "手机号或 JID（例如 +628123456789）",
+      "manualRecipientsEmpty": "请至少添加一个手机号或 JID。",
+      "invalidRecipient": "请输入带国家代码的有效手机号或 WhatsApp ID（@c.us、@s.whatsapp.net 或 @lid）。",
+      "addRecipient": "添加",
+      "removeRecipient": "移除 {{recipient}}"
+    },
+    "channels": {
+      "notSupported": "Baileys 引擎不支持频道。",
+      "empty": "你尚未订阅任何频道。",
+      "notReady": "会话尚未就绪。",
+      "subscribers": "{{count}} 位订阅者",
+      "subscribers_other": "{{count}} 位订阅者"
+    },
     "errors": {
       "loadSessions": "加载会话失败",
       "loadChats": "加载聊天失败",
-      "loadMessages": "加载消息失败",
       "markRead": "将聊天标记为已读失败",
       "send": "发送消息失败",
       "react": "回应消息失败",
-      "delete": "删除消息失败"
+      "delete": "删除消息失败",
+      "clickButton": "点击按钮失败",
+      "fileTooLarge": "文件过大（最大 18 MB）",
+      "searchHitSessionNotReady": "此消息所属的会话未连接",
+      "searchHitChatNotListed": "在列表中找不到此消息所属的聊天",
+      "sendUncertainTitle": "消息发送结果不确定",
+      "sendUncertain": "发送结果不确定。重新发送前请先检查聊天记录。"
+    },
+    "loadMessagesError": "无法加载消息。请检查服务器日志。",
+    "messageStatus": {
+      "pending": "待发送",
+      "sent": "已发送",
+      "delivered": "已送达",
+      "read": "已读",
+      "failed": "发送失败"
+    },
+    "today": "今天",
+    "switchSession": "切换会话",
+    "searchMessages": "搜索消息",
+    "alerts": {
+      "toggle": "此会话的新消息提醒",
+      "blocked": "此网站的通知已被屏蔽，因此只会播放提示音。请在浏览器的网站设置中允许通知，以查看是谁发来的消息。",
+      "unsupported": "此浏览器无法显示通知，因此只会播放提示音。",
+      "insecure": "浏览器通知需要通过 HTTPS 或在 localhost 上打开仪表盘，因此只会播放提示音。"
+    },
+    "tooManySubscriptions": "部分实时更新和提醒缺失：此连接关注的会话过多。请关闭其他会话的提醒，或减少会话数量。",
+    "clearSearch": "清除搜索",
+    "filters": {
+      "label": "筛选聊天",
+      "all": "全部",
+      "unread": "未读",
+      "direct": "单聊",
+      "groups": "群组",
+      "unknown": "未知"
+    },
+    "noFilterResults": "没有符合此筛选条件的聊天",
+    "contactInfo": "联系人信息",
+    "moreActions": "更多操作",
+    "copyChatId": "复制聊天 ID",
+    "chatIdCopied": "已复制聊天 ID",
+    "closeChat": "关闭聊天",
+    "phone": "电话号码",
+    "chatId": "聊天 ID",
+    "newChat": {
+      "title": "新聊天",
+      "searchPlaceholder": "搜索姓名或带国家代码的号码",
+      "startWithNumber": "开始与 {{number}} 聊天",
+      "contacts": "联系人",
+      "noContacts": "未找到联系人",
+      "loadingContacts": "正在加载联系人...",
+      "contactsError": "无法加载联系人",
+      "checking": "正在检查号码...",
+      "notOnWhatsApp": "{{number}} 未注册 WhatsApp",
+      "checkFailed": "无法检查该号码",
+      "numberHint": "请输入带国家代码的号码，例如 +86 138 0013 8000"
+    },
+    "newGroup": {
+      "title": "新建群组",
+      "namePlaceholder": "群组名称",
+      "participantsPlaceholder": "搜索参与者或输入号码",
+      "addNumber": "添加 {{number}}",
+      "selected": "已选择 {{count}} 个",
+      "create": "创建群组",
+      "created": "已创建群组“{{name}}”",
+      "createFailed": "无法创建群组",
+      "createUncertain": "群组可能已创建。重试前请先检查您的聊天列表。",
+      "removeParticipant": "移除 {{name}}"
+    },
+    "sessionPicker": {
+      "searchPlaceholder": "搜索会话...",
+      "noMatch": "没有匹配的会话",
+      "addTitle": "关联其他号码",
+      "addHint": "创建会话并通过二维码关联"
+    },
+    "group": {
+      "info": "群组信息",
+      "leave": "退出群组",
+      "leaveConfirm": "要退出群组“{{name}}”吗？",
+      "left": "已退出“{{name}}”",
+      "leaveFailed": "无法退出群组",
+      "editTitle": "编辑群组",
+      "tabInfo": "信息",
+      "tabParticipants": "成员",
+      "managedBy": "通过 {{session}} 管理",
+      "notAdmin": "在 {{session}} 中不是管理员",
+      "name": "群组名称",
+      "picture": "群组头像",
+      "pictureHint": "点击此处选择新的群组头像。",
+      "pictureUnsupported": "仅支持 JPEG、PNG 和 WebP 图片。",
+      "readOnlyHint": "只有群管理员可以修改此群组。",
+      "description": "描述",
+      "descriptionPlaceholder": "群组描述（可选）",
+      "save": "保存更改",
+      "saved": "群组已更新",
+      "saveFailed": "无法保存群组",
+      "loadFailed": "无法加载群组信息",
+      "participantCount": "成员：{{count}}",
+      "admin": "管理员",
+      "owner": "创建者",
+      "makeAdmin": "设为管理员",
+      "removeAdmin": "取消管理员",
+      "remove": "移除",
+      "removeConfirm": "要将 {{name}} 移出群组吗？",
+      "add": "添加",
+      "addPlaceholder": "添加带国家代码的号码",
+      "memberActionFailed": "操作失败",
+      "leaveWarning": "退出后将不再收到该群消息，只有群管理员可以重新添加你。"
+    },
+    "rowActions": {
+      "actionsFor": "{{name}} 的操作",
+      "markUnread": "标为未读",
+      "markUnreadFailed": "无法将聊天标为未读",
+      "clear": "清空聊天",
+      "clearConfirm": "要删除与 {{name}} 的聊天中的所有消息吗？",
+      "clearWarning": "聊天仍保留在列表中。网关也会删除其保存的消息副本（含媒体）；如需保留，请先导出记录。",
+      "cleared": "已清空与 {{name}} 的聊天",
+      "clearFailed": "无法清空聊天",
+      "delete": "删除聊天",
+      "deleteConfirm": "要删除与 {{name}} 的聊天吗？",
+      "deleteWarning": "聊天将从列表中移除，网关会删除其保存的消息副本（含媒体）。",
+      "deleted": "已删除与 {{name}} 的聊天",
+      "deleteFailed": "无法删除聊天",
+      "saveContact": "保存联系人",
+      "renameContact": "重命名联系人",
+      "firstName": "名",
+      "lastName": "姓（可选）",
+      "contactSaved": "联系人已保存",
+      "contactSaveFailed": "无法保存联系人",
+      "pin": "置顶聊天",
+      "unpin": "取消置顶",
+      "pinFailed": "无法置顶聊天。WhatsApp 最多允许置顶三个聊天。",
+      "unpinFailed": "无法取消置顶",
+      "pinnedLabel": "已置顶",
+      "mute": "静音通知",
+      "unmute": "取消静音",
+      "mutedLabel": "已静音",
+      "muteTitle": "静音“{{name}}”",
+      "muteHint": "其他参与者不会知道你已将聊天静音。被提及时你仍会收到通知。",
+      "muteFailed": "无法更改通知设置",
+      "archive": "归档聊天",
+      "unarchive": "取消归档",
+      "archived": "聊天已归档",
+      "unarchived": "聊天已取消归档",
+      "archiveFailed": "无法更改归档",
+      "archivedEntry": "已归档",
+      "archivedTitle": "已归档的聊天",
+      "archiveEmpty": "没有已归档的聊天",
+      "declined": "WhatsApp 拒绝了此更改。",
+      "block": "屏蔽联系人",
+      "unblock": "取消屏蔽",
+      "blockConfirm": "要屏蔽 {{name}} 吗？",
+      "blockWarning": "被屏蔽的联系人将无法再给你打电话或发消息。",
+      "blocked": "已屏蔽 {{name}}",
+      "unblocked": "已取消屏蔽 {{name}}",
+      "blockFailed": "无法更改屏蔽状态",
+      "muteFor": {
+        "8h": "8 小时",
+        "1w": "1 周",
+        "always": "始终"
+      },
+      "saveContactUnavailable": "需要已知的电话号码：此聊天只有隐私 ID（@lid）。"
+    },
+    "slash": {
+      "title": "快捷回复",
+      "hint": "Enter 插入高亮的模板。准备好后再发送。",
+      "placeholder": "消息或 /模板…",
+      "empty": "没有匹配的模板",
+      "needsVars": "发送前请填写模板中的占位符。",
+      "loading": "正在加载模板… 加载完成前，Enter 暂不生效。",
+      "loadError": "无法加载模板",
+      "close": "关闭模板列表",
+      "more": "还有更多匹配的模板。继续输入以缩小范围。"
+    },
+    "roomSearch": {
+      "title": "搜索消息",
+      "placeholder": "搜索",
+      "date": "跳到日期",
+      "clearDate": "清除日期",
+      "noDateHits": "当天没有已加载的消息",
+      "notLoaded": "早于此聊天中已加载的消息。在聊天中向上滚动可加载更早的消息。",
+      "open": "在聊天中搜索"
     }
   },
   "errorBoundary": {
@@ -122,19 +408,22 @@
     "connecting": "正在连接...",
     "invalidKey": "API 密钥无效",
     "connectionError": "无法连接到服务器。请重试。",
+    "sessionNotKept": "密钥已通过验证，但此浏览器没有保存会话 Cookie。仪表盘与 API 必须属于同一站点，或者部署在同一源（origin）下。",
     "help": "需要帮助？",
     "viewDocs": "查看文档",
     "footer": "由 Yudhi Armyndharis 和 OpenWA 社区用 ❤️ 打造",
-    "version": "v{{version}} · {{date}}"
+    "version": "v{{version}} · {{date}}",
+    "logoutIncomplete": "退出登录请求未能到达网关。在重新登录或清除站点 Cookie 之前，浏览器会话 Cookie 可能仍处于有效状态。"
   },
   "dashboard": {
     "title": "仪表盘",
     "subtitle": "查看你的 WhatsApp 会话和活动概览",
     "stats": {
-      "activeSessions": "活跃会话",
+      "activeSessions": "已连接会话",
+      "sessionsDetail": "{{running}} 运行中 · 共 {{total}}",
       "messagesToday": "今日消息",
       "webhooksConfigured": "已配置 Webhook",
-      "apiCalls": "API 调用（24 小时）"
+      "totalMessages": "消息总数"
     },
     "sessionsOverview": "会话概览",
     "showingSessions": "显示 {{shown}} / {{total}} 个会话",
@@ -148,21 +437,41 @@
     "noSessions": "未找到会话。创建一个即可开始。",
     "view": "查看",
     "disconnect": "断开连接",
+    "disconnectFailed": "无法断开会话连接",
     "errorPrefix": "错误：{{message}}",
-    "loadError": "加载数据失败"
+    "loadError": "加载数据失败",
+    "charts": {
+      "title": "消息分析",
+      "period": {
+        "24h": "24小时",
+        "7d": "7天",
+        "30d": "30天"
+      },
+      "overTime": "消息趋势",
+      "overTimeUtcDays": "消息趋势（按 UTC 日期）",
+      "byType": "按类型分类的消息",
+      "topChats": "热门聊天",
+      "sent": "已发送",
+      "received": "已接收",
+      "messages": "消息",
+      "empty": "此期间没有消息活动。",
+      "error": "无法加载消息分析数据。请检查服务器日志。"
+    }
   },
   "sessionStatus": {
     "created": "新建",
-    "idle": "空闲",
     "initializing": "正在启动...",
-    "connecting": "正在连接...",
     "qr_ready": "扫描 QR",
     "ready": "已连接",
-    "disconnected": "已断开"
+    "disconnected": "已断开",
+    "action_required": "需要操作",
+    "failed": "失败",
+    "authenticating": "正在验证..."
   },
   "sessions": {
     "title": "会话",
     "subtitle": "管理你的 WhatsApp 会话和 QR 码连接",
+    "feedDisconnected": "实时更新已断开",
     "newSession": "新建会话",
     "searchPlaceholder": "搜索会话...",
     "filter": {
@@ -173,7 +482,8 @@
     },
     "empty": {
       "title": "未找到会话",
-      "description": "创建新会话即可开始"
+      "description": "创建新会话即可开始",
+      "filtered": "没有符合搜索或状态筛选条件的会话。"
     },
     "create": {
       "title": "创建新会话",
@@ -186,7 +496,8 @@
       "successTitle": "会话已创建",
       "successDesc": "会话 \"{{name}}\" 已成功创建",
       "errorTitle": "创建失败",
-      "errorDefault": "创建会话失败"
+      "errorDefault": "创建会话失败",
+      "tooShort": "名称至少需要 3 个字符。"
     },
     "delete": {
       "title": "确认删除",
@@ -205,11 +516,11 @@
       "step3": "<strong>3.</strong> 点击<strong>关联设备</strong>并扫描此 QR",
       "autoRefresh": "QR 每 5 秒自动更新一次",
       "generating": "正在生成 QR 码...",
-      "unavailable": "QR 码暂不可用。请稍后重试。",
       "preparing": "正在准备 QR 码...",
       "showQr": "显示 QR",
       "loading": "正在加载...",
-      "scanToConnect": "扫描 QR 码以连接"
+      "scanToConnect": "扫描 QR 码以连接",
+      "refused": "QR 码不可用"
     },
     "details": {
       "title": "会话详情",
@@ -219,28 +530,114 @@
       "phone": "电话号码",
       "phoneNone": "未连接",
       "created": "创建时间",
-      "lastActive": "上次活跃"
+      "lastActive": "上次活跃",
+      "autoRejectCalls": "自动拒接来电",
+      "autoRejectCallsHint": "来电响铃后立即拒接。call.received webhook 仍会先行触发。下一通来电起生效，无需重启。仅限 Baileys 引擎：whatsapp-web.js 无法拒接来电。"
+    },
+    "proxy": {
+      "title": "代理配置",
+      "status": "当前",
+      "enabled": "使用代理",
+      "url": "代理 URL",
+      "urlPlaceholder": "http://user:pass@proxy.example.com:8080",
+      "urlKeepPlaceholder": "输入新的 URL 以替换 {{host}}（不显示凭据）",
+      "configured": "{{host}} ({{type}})",
+      "noProxy": "未配置代理",
+      "hasCredentials": "凭据已保存，但不会显示。输入完整的 URL 即可更改。",
+      "hint": "更改将在下次启动会话时生效，不会作用于正在运行的连接。代理必须真实且可访问：无法访问的代理会导致 QR 码无法送达。在 whatsapp-web.js 上启动请求将返回 504，在 Baileys 上启动会成功，但会话会持续重试。",
+      "createHint": "仅当你的网络无法直接访问 WhatsApp 时才需要。必须是真实且可访问的代理。",
+      "invalidUrl": "请输入有效的 http、https、socks4 或 socks5 代理 URL。",
+      "saveSuccessTitle": "代理已保存",
+      "saveSuccess": "代理设置已保存，将在下次启动会话时生效。",
+      "saveError": "保存代理设置失败"
     },
     "actions": {
       "view": "查看",
+      "proxy": "代理",
       "start": "启动",
       "stop": "停止",
       "reconnect": "重新连接",
-      "delete": "删除"
+      "unlink": "取消关联",
+      "delete": "删除",
+      "killStuck": "终止卡死会话"
     },
     "toasts": {
       "readyTitle": "会话就绪",
       "readyDesc": "WhatsApp 会话现已连接",
       "disconnectedTitle": "会话已断开",
       "disconnectedDesc": "WhatsApp 会话已断开连接",
+      "actionRequiredTitle": "需要操作",
+      "actionRequiredDesc": "此会话需要您的关注。打开会话以查看需要做什么。",
       "failedTitle": "会话失败",
-      "failedDesc": "WhatsApp 会话启动失败。打开该会话以查看原因。"
+      "failedDesc": "WhatsApp 会话启动失败。打开该会话以查看原因。",
+      "stopFailedTitle": "停止失败"
     },
     "card": {
       "phone": "电话",
       "sessionId": "会话 ID",
       "lastActive": "上次活跃",
-      "error": "错误"
+      "error": "错误",
+      "restriction": "限制"
+    },
+    "forceKill": {
+      "title": "终止卡死的会话",
+      "message": "确定要强制终止会话“{{name}}”吗？",
+      "warning": "此操作将强制结束 WhatsApp 浏览器进程。重启后该会话可能需要重新扫码。",
+      "confirm": "终止会话",
+      "successTitle": "会话已终止",
+      "success": "会话已被强制终止。您现在可以重新启动它。",
+      "failedTitle": "强制终止失败",
+      "failed": "强制终止会话失败。"
+    },
+    "unlink": {
+      "title": "取消关联设备",
+      "message": "要将会话 <strong>\"{{name}}\"</strong> 从 WhatsApp 账号取消关联吗？",
+      "warning": "WhatsApp 会将此设备从账号的已关联设备列表中移除，会话将停止。重新连接需要重新扫描二维码或使用配对码。如需同时清除所有本地数据，请随后删除该会话。",
+      "confirm": "取消关联",
+      "successTitle": "设备已取消关联",
+      "success": "取消关联已完成：设备已登出，本地会话凭据已清除。重新连接需要新的二维码扫描或配对码。",
+      "failedTitle": "取消关联失败",
+      "failed": "无法取消关联该会话。",
+      "incompleteTitle": "取消关联未完成",
+      "incomplete": "会话已在本地停止，但登出操作未完成——设备可能仍处于关联状态。请启动会话后重新尝试取消关联。"
+    },
+    "pairing": {
+      "tabQr": "QR 码",
+      "tabPhone": "使用电话号码关联",
+      "phoneLabel": "电话号码",
+      "phonePlaceholder": "例如：919876543210",
+      "phoneHint": "仅填数字（不含 +、空格或连字符），使用国际格式（国家/地区代码 + 号码）。",
+      "relinkWarning": "在 whatsapp-web.js 引擎上，为已经有关联会话的号码请求配对码，可能会导致 WhatsApp 解除该设备的关联。如果该会话必须保持运行，请改用二维码标签页。",
+      "invalidPhone": "请输入有效的电话号码：6-15 位数字，国家/地区代码在前，不含任何符号。",
+      "generateButton": "生成配对码",
+      "generating": "正在生成配对码...",
+      "codeLabel": "您的配对码",
+      "changeNumber": "更换号码 / 重新获取配对码",
+      "instructions": "配对说明",
+      "step1": "<strong>1.</strong> 在手机上打开 WhatsApp",
+      "step2": "<strong>2.</strong> 点击<strong>菜单</strong>或<strong>设置</strong>，然后选择<strong>已关联设备</strong>",
+      "step3": "<strong>3.</strong> 点击<strong>关联设备</strong>，然后点击<strong>改用电话号码关联</strong>",
+      "step4": "<strong>4.</strong> 在手机上输入上方显示的 8 位字符配对码",
+      "waitingConnection": "正在等待您的手机完成关联…"
+    },
+    "start": {
+      "teardownPendingTitle": "会话启动中",
+      "teardownPending": "此会话的凭据拆除仍在处理中。请稍候再试。",
+      "errorTitle": "启动失败"
+    },
+    "relink": {
+      "title": "在此节点重新关联会话",
+      "message": "此节点没有会话 <strong>\"{{name}}\"</strong> 可用的已存储凭据。它们可能位于其他节点上。",
+      "warning": "重新关联将在此节点使用新的二维码或配对码开始新的配对。存储在其他节点上的凭据不会被删除，从该节点关联的设备也会保留在手机上，直到您在“已关联设备”中将其移除。",
+      "confirm": "重新关联会话"
+    },
+    "restriction": {
+      "reachout_timelock": "新会话被阻止",
+      "tos_block": "被 WhatsApp 封禁",
+      "proxy_block": "连接被阻止",
+      "passkey_required": "需要通行密钥",
+      "passkey_required_note": "WhatsApp 要求使用通行密钥来完成此设备的关联。OpenWA 无法响应该请求，因此使用新的代码重试也无法完成关联。",
+      "until": "至 {{date}}"
     }
   },
   "webhooks": {
@@ -254,18 +651,58 @@
     "selectSession": "选择会话...",
     "session": "会话",
     "events": "事件",
+    "noEvents": "请至少选择一个事件。",
+    "urlInvalid": "请输入以 http:// 或 https:// 开头的完整地址，例如 https://example.com/webhook。",
     "available": "可用事件",
     "saveChanges": "保存更改",
+    "filters": {
+      "title": "筛选条件（可选）",
+      "hint": "仅当所有条件都匹配时才触发。适用于消息事件。",
+      "incomplete": "请为每个筛选条件填写值，且条件最多 20 个、每个条件最多 100 个值、每个 ID 最多 128 个字符、文本最多 1000 个字符。",
+      "badge": "{{count}} 个筛选条件",
+      "badge_other": "{{count}} 个筛选条件",
+      "addCondition": "添加条件",
+      "removeCondition": "移除条件",
+      "removeValue": "移除 {{value}}",
+      "caseSensitive": "区分大小写",
+      "contactPlaceholder": "号码或 WhatsApp ID...",
+      "textPlaceholder": "要匹配的文本...",
+      "addValue": "添加 \"{{value}}\"",
+      "yes": "是",
+      "no": "否",
+      "fields": {
+        "sender": "发送者",
+        "recipient": "接收者",
+        "chatId": "聊天 ID",
+        "body": "消息正文",
+        "type": "消息类型",
+        "isGroup": "是群聊",
+        "kind": "聊天类型",
+        "fromMe": "由我发送",
+        "hasMedia": "包含媒体",
+        "mentions": "提及"
+      },
+      "operators": {
+        "is": "是",
+        "isNot": "不是",
+        "contains": "包含",
+        "equals": "等于"
+      },
+      "fieldLabel": "筛选字段",
+      "operatorLabel": "筛选运算符",
+      "valueLabel": "筛选值"
+    },
     "columns": {
-      "url": "URL",
       "events": "事件",
       "session": "会话",
-      "status": "状态",
-      "actions": "操作"
+      "status": "状态"
     },
     "empty": {
       "title": "尚未配置 Webhook",
-      "description": "添加 Webhook 以接收实时事件通知"
+      "description": "添加 Webhook 以接收实时事件通知",
+      "loadErrorTitle": "无法加载 Webhook",
+      "forbiddenTitle": "无权访问 Webhook",
+      "forbiddenDesc": "Webhook 需要具有操作员或管理员角色的 API 密钥。"
     },
     "toasts": {
       "created": "Webhook 创建成功",
@@ -276,6 +713,7 @@
       "updateFailed": "更新 Webhook 失败：{{message}}",
       "testOk": "Webhook 测试成功！状态：{{status}}",
       "testFailed": "Webhook 测试失败：{{message}}",
+      "testStatus": "接收端返回 HTTP {{status}}",
       "testError": "测试 Webhook 失败：{{message}}"
     },
     "actions": {
@@ -286,65 +724,131 @@
     "eventDescriptions": {
       "message.received": "收到消息时",
       "message.sent": "发送消息时",
-      "session.connected": "会话连接时",
-      "session.disconnected": "会话断开时",
+      "message.ack": "消息的送达或已读状态变化时",
+      "message.receipt": "你发送的群组或状态消息被每位接收者送达、阅读或播放时（仅 Baileys；不包含在 * 中）",
+      "message.failed": "发出的消息投递失败时",
+      "message.revoked": "消息被撤回时",
+      "message.reaction": "添加、更改或移除回应时",
+      "message.edited": "消息被编辑时",
+      "session.status": "会话状态变化时",
       "session.qr": "生成 QR 码时",
-      "all": "所有事件"
+      "session.authenticated": "会话完成配对并就绪时",
+      "session.disconnected": "会话断开时",
+      "session.reconnect_loop": "会话反复重连失败时",
+      "session.restriction": "WhatsApp 限制账号或解除限制时",
+      "presence.update": "已订阅的聊天上线、正在输入或下线时",
+      "event.response": "嘉宾回复 WhatsApp 活动邀请时（参加、不参加、可能参加）（仅 Baileys）",
+      "poll.vote": "有人在投票中选择或取消选项时",
+      "chat.update": "聊天被设为静音、取消静音、归档或取消归档时",
+      "group.join": "有成员加入或被添加到群组时",
+      "group.leave": "有成员退出或被移出群组时",
+      "group.update": "群组名称、描述或设置变化时",
+      "group.join_request": "有人申请加入此会话管理的群组时",
+      "call.received": "来电开始响铃时",
+      "call.accepted": "来电被接听时（仅 Baileys）",
+      "call.rejected": "来电被拒接时（仅 Baileys）",
+      "call.missed": "来电未接听时（仅 Baileys）",
+      "status.received": "联系人发布状态时",
+      "all": "除 message.receipt 外的所有事件（message.receipt 须明确指定）"
+    },
+    "auth": {
+      "title": "投递认证",
+      "hint": "可选。保存后，已存储的值不会再次显示。",
+      "editHint": "已存储的密钥和请求头永远不会显示。保持此部分不变即可保留它们。",
+      "secret": "签名密钥",
+      "secretHint": "16 到 255 个字符。每次投递都会在 X-OpenWA-Signature 请求头中携带 HMAC-SHA256 签名。",
+      "secretKeepPlaceholder": "留空以保留当前密钥",
+      "generateSecret": "生成",
+      "copySecret": "复制",
+      "secretCopied": "已复制签名密钥",
+      "removeSecret": "停止为投递签名（删除密钥）",
+      "headers": "自定义请求头",
+      "headerName": "请求头名称",
+      "headerValue": "请求头值",
+      "addHeader": "添加请求头",
+      "removeHeader": "移除请求头",
+      "replaceHeaders": "替换自定义请求头",
+      "replaceHint": "这些行将替换所有已存储的请求头。没有任何行时，将删除已存储的请求头。",
+      "errors": {
+        "headerName": "请求头名称只能包含字母、数字和连字符。",
+        "headerValue": "请求头值最多 1024 个字符，不能包含控制字符或 Latin-1 以外的字符。",
+        "headerReserved": "Content-Type、User-Agent、X-OpenWA-* 和连接类请求头由网关设置，不能使用。",
+        "headerDuplicate": "每个请求头名称只能使用一次。",
+        "tooMany": "最多允许 50 个自定义请求头。",
+        "secretLength": "签名密钥长度必须为 16 到 255 个字符。"
+      }
     }
   },
   "templates": {
-    "title": "Templates",
-    "subtitle": "Create reusable message templates for each WhatsApp session",
-    "createTitle": "Create Template",
-    "editTitle": "Edit Template",
-    "newTemplate": "New Template",
-    "createTemplate": "Create Template",
-    "saveChanges": "Save Changes",
-    "viewOnly": "View Only",
-    "noSessions": "No sessions",
-    "sessionHint": "Saved under {{name}}",
-    "namePlaceholder": "e.g., order-confirmation",
-    "header": "Header",
-    "headerPlaceholder": "Optional intro line",
-    "body": "Body",
-    "bodyPlaceholder": "Hi {{customer}}, your order {{orderId}} is ready.",
-    "footer": "Footer",
-    "footerPlaceholder": "Optional closing line",
-    "previewTitle": "Preview",
-    "previewValuePlaceholder": "Sample value",
-    "previewEmpty": "Start writing a template to preview it here.",
-    "noPlaceholders": "Use {{name}} placeholders to test substitutions.",
-    "savedTitle": "Saved Templates",
-    "count": "{{count}} total",
-    "deleteTitle": "Delete Template",
-    "deleteConfirm": "Delete template \"{{name}}\"? This action cannot be undone.",
+    "title": "模板",
+    "subtitle": "为每个 WhatsApp 会话创建可复用的消息模板",
+    "createTitle": "创建模板",
+    "editTitle": "编辑模板",
+    "newTemplate": "新建模板",
+    "createTemplate": "创建模板",
+    "saveChanges": "保存更改",
+    "viewOnly": "仅查看",
+    "noSessions": "暂无会话",
+    "sessionHint": "保存在 {{name}} 下",
+    "namePlaceholder": "例如：order-confirmation",
+    "header": "页眉",
+    "headerPlaceholder": "可选的开头语",
+    "body": "正文",
+    "bodyPlaceholder": "您好 {{customer}}，您的订单 {{orderId}} 已就绪。",
+    "footer": "页脚",
+    "footerPlaceholder": "可选的结尾语",
+    "previewTitle": "预览",
+    "previewValuePlaceholder": "示例值",
+    "previewEmpty": "开始编写模板后即可在此预览。",
+    "noPlaceholders": "使用 {{name}} 占位符可测试替换效果。",
+    "savedTitle": "已保存的模板",
+    "count": "共 {{count}} 个",
+    "deleteTitle": "删除模板",
+    "deleteConfirm": "确定删除模板“{{name}}”吗？此操作无法撤销。",
     "actions": {
-      "copyName": "Copy template name"
+      "copyName": "复制模板名称"
     },
     "empty": {
-      "title": "No templates saved",
-      "description": "Create a reusable template to speed up common replies and notifications.",
-      "noSessionsTitle": "No sessions available",
-      "noSessionsDesc": "Create a WhatsApp session before adding templates."
+      "title": "暂无已保存的模板",
+      "noMatch": "没有与搜索匹配的模板。",
+      "description": "创建可复用的模板，加快处理常见回复和通知。",
+      "noSessionsTitle": "暂无可用会话",
+      "noSessionsDesc": "添加模板前请先创建 WhatsApp 会话。",
+      "loadErrorTitle": "无法加载模板",
+      "forbiddenTitle": "无权访问模板",
+      "forbiddenDesc": "模板需要具有操作员或管理员角色的 API 密钥。"
     },
     "toasts": {
-      "created": "Template created successfully",
-      "createFailed": "Failed to create template: {{message}}",
-      "updated": "Template updated successfully",
-      "updateFailed": "Failed to update template: {{message}}",
-      "deleted": "Template deleted successfully",
-      "deleteFailed": "Failed to delete template: {{message}}",
-      "copied": "Template name copied"
-    }
+      "created": "模板创建成功",
+      "createFailed": "创建模板失败：{{message}}",
+      "updated": "模板更新成功",
+      "updateFailed": "更新模板失败：{{message}}",
+      "deleted": "模板删除成功",
+      "deleteFailed": "删除模板失败：{{message}}",
+      "copied": "已复制模板名称"
+    },
+    "sessionSelect": "会话"
   },
   "apiKeys": {
+    "capabilities": {
+      "accessLabel": "权限访问",
+      "label": "已封禁权限",
+      "hint": "留空 = 不封禁任何权限",
+      "blockAll": "全部封禁",
+      "clearAll": "全部清除",
+      "inherited": "无法移除从当前 API 密钥继承的限制。",
+      "selfLocked": "正在使用的 API 密钥无法更改自身限制。",
+      "unknownStored": "此密钥已被封禁所有权限：其保存的列表包含此版本无法识别的名称（{{names}}）。保存对此列表的更改会将其替换为此处显示的权限；其他修改会保留原列表。"
+    },
     "title": "API 密钥",
     "subtitle": "管理用于认证和访问控制的 API 密钥",
     "createBtn": "创建 API 密钥",
     "modalTitle": "创建 API 密钥",
     "createdTitle": "API 密钥已创建",
     "createdHint": "请立即复制此密钥。之后将无法再次查看。",
+    "copyKey": "复制密钥",
     "namePlaceholder": "例如：Production Key",
+    "nameTooShort": "请至少输入 3 个字符。",
     "rolesTitle": "角色参考",
     "roles": {
       "admin": "管理员",
@@ -362,28 +866,85 @@
       "role": "角色",
       "status": "状态",
       "lastUsed": "上次使用",
-      "actions": "操作"
+      "actions": "操作",
+      "sessions": "会话",
+      "restrictions": "限制"
     },
     "statuses": {
       "active": "活跃",
-      "revoked": "已撤销"
+      "revoked": "已撤销",
+      "expired": "已过期"
     },
     "empty": {
       "title": "尚未创建 API 密钥",
-      "description": "创建 API 密钥以认证你的请求"
+      "description": "创建 API 密钥以认证你的请求",
+      "loadErrorTitle": "无法加载 API 密钥",
+      "forbiddenTitle": "无权访问 API 密钥",
+      "forbiddenDesc": "管理 API 密钥需要一个不受特定会话限制的管理员密钥。"
     },
     "confirm": {
       "deleteTitle": "删除 API 密钥",
       "revokeTitle": "撤销 API 密钥",
-      "deleteMessage": "确定要永久删除 <strong>{{name}}</strong> 吗？此操作无法撤销。",
-      "revokeMessage": "确定要撤销 <strong>{{name}}</strong> 吗？它将不再可用。",
+      "deleteMessage": "确定要永久删除 <name/> 吗？此操作无法撤销。",
+      "revokeMessage": "确定要撤销 <name/> 吗？它将不再可用。",
+      "signedIn": "此仪表板正使用该密钥登录。撤销或删除该密钥会使你退出登录。",
       "delete": "删除",
       "revoke": "撤销"
     },
     "actions": {
-      "copy": "复制",
       "revoke": "撤销",
-      "delete": "删除"
+      "delete": "删除",
+      "edit": "编辑访问权限"
+    },
+    "sessions": {
+      "label": "会话访问",
+      "hint": "选择此密钥可以使用的会话。",
+      "all": "全部会话",
+      "empty": "暂无会话。创建会话后，此密钥将可以访问全部会话。",
+      "restricted": "已选 {{count}} 个",
+      "save": "保存",
+      "choose": "选择会话",
+      "leaveAll": "保留为全部会话",
+      "tooMany": "会话过多（{{count}}）：一个密钥最多可列出 {{max}} 个。",
+      "invalid": "不是密钥可以包含的会话 ID：{{value}}。请取消勾选。"
+    },
+    "edit": {
+      "title": "编辑密钥访问权限",
+      "signedIn": "此仪表板正使用该密钥登录。更改其角色、IP 地址、聊天或过期时间可能会使你退出登录。"
+    },
+    "restrictions": {
+      "capabilities": "{{count}} 项封禁",
+      "none": "无",
+      "ips": "IP：{{count}}",
+      "chats": "聊天：{{count}}",
+      "expires": "{{date}} 过期",
+      "expired": "已于 {{date}} 过期"
+    },
+    "ips": {
+      "label": "允许的 IP 地址（可选）",
+      "hint": "每行一个 IP 地址或 CIDR 范围。留空则接受任意地址。",
+      "invalid": "不是 IPv4 地址或 CIDR 范围：{{value}}",
+      "ownCreateHint": "每行一个 IP 地址或 CIDR 范围，须在当前 API 密钥的列表之内。留空则沿用该列表。",
+      "ownCreateNamedHint": "每行一个 IP 地址或 CIDR 范围，须在当前 API 密钥的列表之内。该列表超出新密钥可沿用的长度，因此此栏不能留空。",
+      "ownEditHint": "每行一个 IP 地址或 CIDR 范围，须在当前 API 密钥的列表之内。此密钥的列表不能留空。",
+      "outsideOwn": "不在当前 API 密钥的列表之内：{{value}}",
+      "tooMany": "IP 地址和范围过多（{{count}}）：一个密钥最多可列出 {{max}} 个。"
+    },
+    "chats": {
+      "label": "聊天访问（可选）",
+      "hint": "每行一个聊天：以 @g.us 结尾的群组 ID、以 @c.us 或 @lid 结尾的联系人 ID，或电话号码。留空则允许所有聊天。受聊天限制的密钥只能使用对此类密钥开放的路由；通过事件 WebSocket 和 MCP 的访问也仅限于这些聊天。",
+      "lidHint": "@lid 条目也会放行当前映射到它的电话号码。如果该号码转给了他人，此密钥就能触及对方：联系人更换号码时，请检查此密钥。",
+      "invalid": "不是聊天 ID 或电话号码：{{value}}",
+      "tooMany": "聊天过多（{{count}}）：一个密钥最多可列出 {{max}} 个。"
+    },
+    "expiry": {
+      "label": "过期时间（可选）",
+      "hint": "使用此浏览器的时区。留空则密钥永不过期。",
+      "clear": "移除过期时间",
+      "invalid": "请填写不晚于 9999 年的完整日期和时间，或清空此字段使密钥永不过期。",
+      "ownCreateHint": "使用此浏览器的时区，不得晚于当前 API 密钥的过期时间。留空则沿用该过期时间。",
+      "ownEditHint": "使用此浏览器的时区，不得晚于当前 API 密钥的过期时间。无法移除此密钥的过期时间。",
+      "ownInvalid": "请填写不晚于当前 API 密钥过期时间的完整日期和时间。"
     }
   },
   "logs": {
@@ -407,8 +968,16 @@
     },
     "empty": {
       "title": "未找到日志",
-      "description": "执行操作后，审计日志将显示在这里"
-    }
+      "description": "执行操作后，审计日志将显示在这里",
+      "filteredTitle": "本页无匹配项",
+      "filteredDescription": "搜索仅过滤当前页。请清除搜索、翻页，或使用严重级别筛选在服务端收窄。",
+      "filteredServerDescription": "没有符合这些筛选条件的日志。请调整严重级别筛选以扩大搜索范围。"
+    },
+    "exportFailed": "无法导出审计日志",
+    "exportTruncated": "导出仅涵盖最新的 {{rows}} 条记录。请缩小严重级别筛选范围以导出更早的条目。",
+    "exportThrottled": "网关正在限制审计日志的读取频率，导出仅涵盖最新的 {{rows}} 条记录。请等待一分钟后重新导出。",
+    "exportNoMatches": "没有与搜索匹配的审计日志记录，因此未导出任何内容。",
+    "exportNoMatchesTruncated": "已扫描的最新 {{rows}} 条记录中没有与搜索匹配的条目，因此未导出任何内容。更早的条目未被搜索。"
   },
   "messageTester": {
     "title": "消息测试器",
@@ -426,6 +995,12 @@
     "loadingGroups": "正在加载群组...",
     "noGroupsFound": "未找到群组",
     "selectGroupHint": "从你的 WhatsApp 中选择一个群组",
+    "selectAllGroups": "全选",
+    "selectMatchingGroups": "选择匹配项",
+    "clearGroupSelection": "清除",
+    "groupsSelectedCount": "已选择：{{count}}/{{max}}",
+    "noGroupsMatch": "没有与搜索匹配的群组",
+    "forwardUsesFirstGroup": "转发只使用第一个选中的群组，作为转发来源聊天。",
     "phoneHint": "使用无空格的国际格式",
     "messageType": "消息类型",
     "types": {
@@ -433,57 +1008,223 @@
       "image": "图片",
       "video": "视频",
       "audio": "音频",
-      "document": "文档"
+      "document": "文档",
+      "location": "位置",
+      "contact": "联系人",
+      "sticker": "贴纸",
+      "poll": "投票",
+      "forward": "转发",
+      "bulk": "批量"
     },
     "messageContent": "消息内容",
     "messagePlaceholder": "在此输入你的消息...",
     "mediaUrl": "媒体 URL",
+    "uploadFile": "上传文件",
+    "browse": "浏览",
+    "removeFile": "移除文件",
+    "fileReadError": "文件读取失败",
+    "fileTooLarge": "文件过大（最大 18 MB）",
+    "recipientsFileTooLarge": "收件人文件过大（最大 2 MB）",
     "caption": "说明文字",
     "filename": "文件名",
     "captionPlaceholder": "输入说明文字...",
     "filenamePlaceholder": "document.pdf",
+    "locationLatitude": "纬度",
+    "locationLongitude": "经度",
+    "locationDescription": "描述",
+    "locationAddress": "地址",
+    "contactName": "联系人姓名",
+    "contactNamePlaceholder": "张三",
+    "contactNumber": "联系人号码",
+    "pollQuestion": "投票问题",
+    "pollQuestionPlaceholder": "我们在哪里见面？",
+    "pollOptions": "投票选项",
+    "pollOptionPlaceholder": "选项 {{index}}",
+    "pollOptionsHint": "2 到 12 个选项",
+    "addOption": "添加选项",
+    "removeOption": "删除选项",
+    "allowMultipleAnswers": "允许多选",
+    "forwardFromChatId": "来源聊天 ID",
+    "forwardFromPlaceholder": "628123456789@c.us",
+    "forwardFromHint": "留空则从当前接收者转发",
+    "forwardToChatId": "目标聊天 ID",
+    "forwardToPlaceholder": "电话号码或聊天 ID",
+    "forwardMessageId": "消息 ID",
+    "forwardMessageIdHint": "要转发的消息 ID",
+    "bulkRecipients": "接收者",
+    "bulkRecipientsUpload": "上传 CSV/TXT",
+    "bulkRecipientsPlaceholder": "+62812345678",
+    "bulkRecipientsHint": "每行一个电话号码或聊天 ID（最多 100 个）",
+    "bulkRecipientsCount": "接收者：{{count}}",
+    "bulkDelay": "消息间隔延迟（毫秒）",
+    "bulkDelayHint": "1000–60000 毫秒（默认 3000）",
+    "bulkMediaKind": "发送为",
+    "bulkMediaHint": "添加附件后，消息将作为附件的说明文字。所选文件会随请求一起发送，因此向大量接收者发送大文件时，请改用公开的媒体 URL。",
+    "bulkMediaTooLarge": "此文件太大，无法直接发送给 {{count}} 位接收者：在这个人数下，每个文件最大只能为 {{size}}。请改用公开的媒体 URL，或减少接收者数量。",
+    "bulkMediaUrlInvalid": "请输入以 http:// 或 https:// 开头的完整地址，例如 https://example.com/file.pdf。",
+    "bulkCaptionTooLong": "添加附件后，消息将作为附件的说明文字发送，说明文字最多 {{max}} 个字符（当前 {{count}} 个）。",
+    "bulkAudioNoCaption": "音频发送时不带说明文字，因此这段文字不会被发送。请清空消息或选择其他类型。",
     "send": "发送消息",
     "sending": "正在发送...",
+    "sendingProgress": "正在发送 {{current}}/{{total}}...",
     "viewOnly": "仅查看",
     "responseEmpty": "发送消息后即可查看 API 响应",
-    "successLabel": "200 OK - 成功",
-    "failedLabel": "400 - 失败",
+    "successLabel": "成功",
+    "failedLabel": "失败",
+    "groupsSentSummary": "已发送 {{sent}}/{{total}}",
+    "groupSendCancelled": "{{count}} 个，已取消",
+    "groupSendStopped": "{{count}} 个，在 HTTP {{status}} 后停止",
+    "groupSendStoppedNoAnswer": "{{count}} 个，已停止：网关未响应",
     "response": {
       "timestamp": "时间戳",
       "messageId": "消息 ID",
-      "error": "错误"
+      "batchId": "批次 ID",
+      "error": "错误",
+      "groups": "群组",
+      "notSent": "未发送"
     },
     "sendFailed": "发送消息失败",
-    "notOnWhatsApp": "该号码未在 WhatsApp 注册"
+    "notOnWhatsApp": "该号码未在 WhatsApp 注册",
+    "tooLong": "超过 {{max}} 位数字不是一个电话号码。请只输入一个号码。",
+    "batch": {
+      "status": {
+        "pending": "等待中",
+        "processing": "处理中",
+        "completed": "已完成",
+        "cancelled": "已取消",
+        "failed": "失败"
+      },
+      "progress": "已发送 {{sent}}/{{total}} · {{failed}} 失败 · {{pending}} 待发送",
+      "cancel": "取消批次",
+      "cancelling": "取消中...",
+      "progressUnavailable": "实时进度轮询需要 messages:read 权限。"
+    },
+    "uncertainLabel": "结果不确定",
+    "sendUncertain": "发送结果不确定。重新发送前请先检查聊天记录。"
+  },
+  "numberChecker": {
+    "subtitle": "静默验证电话号码是否拥有有效的 WhatsApp 账号，无需发送任何消息",
+    "zeroMessages": "零消息发送",
+    "noSession": {
+      "title": "没有已连接的 WhatsApp 会话。",
+      "desc": "要检查电话号码，OpenWA 至少需要一个已通过验证的会话。",
+      "goToSessions": "前往会话"
+    },
+    "tabs": {
+      "single": "单个检查",
+      "bulk": "批量号码检查"
+    },
+    "session": {
+      "label": "WhatsApp 会话",
+      "none": "没有就绪的会话",
+      "hint": "查询将通过此已连接的 WhatsApp 账号发出。"
+    },
+    "single": {
+      "title": "检查单个账号",
+      "phoneLabel": "电话号码",
+      "phonePlaceholder": "例如：919876543210 或 6281234567890",
+      "check": "检查",
+      "checking": "正在检查...",
+      "tooLong": "超过 {{max}} 位数字不是一个电话号码。请一次检查一个号码。",
+      "autoPrefix": "为 10 位号码自动添加前缀 <strong>+91</strong>（12 位号码保持原样）",
+      "silent": "<strong>完全静默：</strong>此检查直接查询 WhatsApp 的号码注册信息，对方不会收到任何通知、提示音或消息。",
+      "resultTitle": "验证结果",
+      "querying": "正在查询 WhatsApp 服务器...",
+      "empty": "输入电话号码并点击“检查”，即可查看其 WhatsApp 状态。"
+    },
+    "preview": {
+      "prefixed": "将以 <strong>+{{number}}</strong> 检查（10 位数字 → 已自动添加前缀 91）",
+      "kept": "将以 <strong>+{{number}}</strong> 检查（12 位数字 → 保持原样）",
+      "digits": "将以 <strong>+{{number}}</strong> 检查（{{digits}} 位数字）"
+    },
+    "prefixHint": {
+      "single": "为 10 位号码，以及以 0 开头的 11 位号码添加 +91。以 + 或 00 开头的号码保持原样。",
+      "bulk": "为 10 位号码（例如 96...），以及以 0 开头的 11 位号码添加 +91。以 + 或 00 开头的号码保持原样。",
+      "off": "号码按输入内容原样检查，仅保留数字，因此请包含国家/地区代码。"
+    },
+    "result": {
+      "registered": "已在 WhatsApp 注册",
+      "notRegistered": "未注册",
+      "avatarAlt": "头像",
+      "status": "状态",
+      "active": "有效账号",
+      "none": "未找到账号",
+      "jid": "WhatsApp JID",
+      "copyJid": "复制 JID",
+      "copy": "复制",
+      "copied": "已复制",
+      "checkedAt": "检查时间",
+      "openTester": "前往消息测试器"
+    },
+    "recent": {
+      "title": "最近检查记录",
+      "clear": "清除历史记录"
+    },
+    "table": {
+      "phone": "电话号码",
+      "status": "WhatsApp 状态",
+      "id": "WhatsApp ID",
+      "time": "时间"
+    },
+    "status": {
+      "registered": "已注册",
+      "unregistered": "未注册",
+      "notRegistered": "未注册",
+      "failed": "失败"
+    },
+    "bulk": {
+      "title": "批量号码检查",
+      "delayLabel": "安全间隔延迟（毫秒）",
+      "delay1": "1000 毫秒 / 1 秒（推荐）",
+      "delay2": "2000 毫秒 / 2 秒（更安全）",
+      "delay3": "3000 毫秒 / 3 秒（大批量更安全）",
+      "delayHint": "每次查询之间会等待一段时间，以免超出网关的请求限制（默认每分钟 100 次）。如果网关拒绝后续查询，本次批量检查将停止。",
+      "countryRule": "国家/地区代码规则",
+      "autoPrefix": "为 10 位号码自动添加前缀 <strong>+91</strong>（印度）",
+      "numbersLabel": "待检查号码（每行一个，或用逗号分隔）",
+      "numbersHint": "粘贴带国家/地区代码的电话号码，每行一个，或用逗号分隔。每次最多 {{max}} 个号码。",
+      "parsed": "已识别 <strong>{{count}}</strong> 个不重复号码",
+      "parsed_other": "已识别 <strong>{{count}}</strong> 个不重复号码",
+      "tenDigitAdded": "（{{ten}} 个 10 位号码 → 已添加 +91）",
+      "tenDigitAddedPreserved": "（{{ten}} 个 10 位号码 → 已添加 +91，{{twelve}} 个 12 位号码原样保留）",
+      "tooMany": "号码过多：已识别 {{parsed}} 个，每次最多 {{max}} 个。请删减 {{excess}} 个后再开始。",
+      "tooLong": "已忽略，超过 {{max}} 位数字（不是一个号码）：{{count}}。请每行只写一个号码。",
+      "start": "开始批量检查",
+      "stop": "停止检查",
+      "export": "导出结果（CSV）",
+      "exportHint": "文件包含每一位数字。电子表格可能把长号码显示为 9.19612E+11，或去掉开头的 0；请导入该文件，并将 Phone Number 列设为文本，以保持原样。",
+      "stoppedTitle": "批量检查已停止",
+      "checked": "已检查",
+      "remaining": "剩余",
+      "all": "全部"
+    },
+    "stopped": {
+      "reason409": "会话未连接",
+      "reason429": "已达到网关的速率限制",
+      "reason503": "WhatsApp 未响应查询",
+      "reasonReloading": "WhatsApp Web 正在重新加载页面",
+      "reasonOther": "网关拒绝了一次查询",
+      "partial": "{{reason}}（HTTP {{status}}）。已在第 {{attempted}} 个号码处停止（共 {{total}} 个），其余 {{count}} 个号码未查询。请稍后重试。",
+      "partial_other": "{{reason}}（HTTP {{status}}）。已在第 {{attempted}} 个号码处停止（共 {{total}} 个），其余 {{count}} 个号码未查询。请稍后重试。",
+      "noAnswer": "网关未响应。已在第 {{attempted}} 个号码处停止（共 {{total}} 个）。请稍后重试。",
+      "last": "{{reason}}（HTTP {{status}}）。最后一次查询失败。请稍后重试。"
+    },
+    "toast": {
+      "enterNumber": "请输入要检查的电话号码。",
+      "noSession": "没有就绪的 WhatsApp 会话。",
+      "checkFailed": "检查失败",
+      "unknownError": "未知的查询错误",
+      "lookupFailed": "查询失败",
+      "enterNumbers": "请输入有效的电话号码（每行一个，或用逗号分隔）。",
+      "completed": "已完成 {{count}} 个号码的检查。",
+      "completed_other": "已完成 {{count}} 个号码的检查。"
+    }
   },
   "infrastructure": {
     "title": "基础设施",
     "subtitle": "配置服务器、数据库、缓存、存储和引擎设置",
     "saveConfig": "保存配置",
     "saving": "正在保存...",
-    "server": {
-      "title": "服务器配置",
-      "production": "生产",
-      "development": "开发",
-      "environment": "环境",
-      "domain": "域名",
-      "apiPort": "API 端口",
-      "dashboardPort": "仪表盘端口",
-      "corsOrigins": "CORS 来源",
-      "corsPlaceholder": "* 或用逗号分隔的来源",
-      "publicApiUrl": "公共 API URL（可选）",
-      "publicDashboardUrl": "公共仪表盘 URL（可选）"
-    },
-    "webhook": {
-      "title": "Webhook 和速率限制",
-      "settings": "Webhook 设置",
-      "timeout": "超时（毫秒）",
-      "maxRetries": "最大重试次数",
-      "retryDelay": "重试延迟（毫秒）",
-      "rateLimit": "速率限制",
-      "window": "时间窗口（秒）",
-      "maxReq": "每个窗口最大请求数"
-    },
     "database": {
       "title": "数据库配置",
       "sqlite": "SQLite",
@@ -493,34 +1234,53 @@
       "useBuiltIn": "使用内置 PostgreSQL 容器",
       "builtInDesc": "OpenWA 将为你管理 PostgreSQL 容器",
       "dbName": "数据库名称",
+      "schema": "模式",
+      "schemaDesc": "PostgreSQL 模式（SQLite 忽略）。默认为 'public'。该模式必须已存在。",
       "poolSize": "连接池大小",
       "ssl": "SSL 连接",
       "sslDesc": "启用 TLS/SSL 以保障数据库连接安全",
       "sslRejectUnauthorized": "验证 SSL 证书",
       "sslRejectUnauthorizedDesc": "拒绝自签名或无效的证书。对于使用自签名证书的托管 Postgres（Supabase、Heroku、Render、Railway），请关闭此项。",
       "migrationsTitle": "数据库迁移",
-      "migrationsStatus": "架构会通过 TypeORM 自动同步",
+      "migrationsStatus": "待处理的迁移会在启动时自动应用",
       "migrationsHint": "迁移会自动管理。手动迁移请使用 CLI。"
+    },
+    "engine": {
+      "title": "WhatsApp 引擎",
+      "builtIn": "内置",
+      "headless": "无头模式",
+      "headlessDesc": "在没有可见界面的情况下运行浏览器（推荐用于生产环境）。",
+      "sessionDataPath": "会话数据路径",
+      "browserArgs": "浏览器参数",
+      "noBrowser": "该引擎通过 WebSocket 连接——没有浏览器，因此没有无头模式或浏览器参数设置。活动引擎将在重启后生效。",
+      "restartNote": "切换引擎将在服务器重启后生效。",
+      "webVersion": "WhatsApp Web 构建版本",
+      "webVersionNative": "自动（whatsapp-web.js 默认）",
+      "webVersionSource": {
+        "pinned": "通过 WWEBJS_WEB_VERSION 锁定",
+        "auto": "自动解析，当前已知可用的构建版本",
+        "native": "whatsapp-web.js 原生自动选择"
+      }
     },
     "redis": {
       "title": "Redis",
       "enable": "启用 Redis",
-      "enableDesc": "缓存、会话存储和 BullMQ 队列需要 Redis",
+      "enableDesc": "用于缓存、BullMQ 队列、限流计数器和多节点 WebSocket 分发",
       "useBuiltIn": "使用内置 Redis 容器",
       "builtInDesc": "OpenWA 将为你管理 Redis 容器",
       "queueTitle": "启用 BullMQ 队列系统",
       "queueDesc": "使用消息队列可靠地投递消息和 Webhook",
       "statsTitle": "队列统计",
-      "messageQueue": "消息队列",
       "webhookQueue": "Webhook 队列",
       "pending": "待处理",
       "completed": "已完成",
       "failed": "失败",
-      "clearFailed": "清除失败任务",
       "viewBullMq": "查看 Bull MQ 仪表盘",
       "disabledTitle": "Redis 已禁用",
-      "disabledDesc": "启用 Redis 以使用缓存、会话存储和 BullMQ 消息队列。",
-      "passwordOptional": "（可选）"
+      "disabledDesc": "启用 Redis 以使用缓存、BullMQ 消息队列、限流计数器和多节点 WebSocket 分发。",
+      "passwordOptional": "（可选）",
+      "bullMqUrlCopied": "已复制 Bull MQ 仪表板网址",
+      "bullMqUrlHint": "请使用 ADMIN API 密钥打开 — 浏览器标签页无法进行身份验证。"
     },
     "storage": {
       "title": "存储配置",
@@ -536,7 +1296,8 @@
       "accessKey": "访问密钥",
       "secretKey": "秘密密钥",
       "endpoint": "自定义端点（可选）",
-      "endpointHint": "适用于 MinIO 或其他兼容 S3 的服务"
+      "endpointHint": "适用于 MinIO 或其他兼容 S3 的服务",
+      "s3Unreachable": "S3（无法连接）"
     },
     "statusLabels": {
       "connected": "已连接",
@@ -550,49 +1311,107 @@
       "successTitle": "✅ 服务器就绪",
       "errorTitle": "❌ 重启失败",
       "idleDesc": "配置已保存到 <code>.env.generated</code>。<br/>需要重启服务器才能应用更改。",
+      "stopsContainers": "重启还会停止以下内置容器，它们会连同数据一起保留，不会被删除：",
       "later": "稍后重启",
       "now": "立即重启",
       "restartingMsg": "服务器正在重启... {{count}} 秒",
       "checking": "正在检查服务器状态...",
       "dontClose": "请不要关闭此窗口",
       "successMsg": "服务器已恢复在线！页面将自动重新加载。",
-      "errorMsg": "服务器在 30 秒后仍无响应。请检查 Docker 日志并手动重启。",
+      "errorMsg": "服务器无响应。请检查 Docker 日志并手动重启。",
+      "outcomeUnknown": "服务器响应前代理返回了错误，因此无法确定重启是否正在进行。请在一分钟后重新加载页面查看。",
       "reload": "重新加载页面"
     },
     "toasts": {
       "saveFailed": "保存失败"
-    }
+    },
+    "envPinNote": "已由环境变量 {{name}} 锁定 —— 此为当前运行值；在取消该变量之前，仪表盘的更改不会生效。",
+    "envPinFlagNote": "已由环境变量 {{name}} 锁定：只要其值为 true 且此服务正在使用，即使此开关已关闭，内置容器仍会在每次服务器启动时启动。",
+    "pendingRestartNote": "已保存，但尚未生效 —— 请重启服务器以应用此更改。",
+    "pendingBuiltInNote": "已保存，但尚未生效：服务器当前使用外部服务，重启后将切换为内置容器。",
+    "pendingExternalNote": "已保存，但尚未生效：服务器当前使用内置容器，重启后将切换为外部服务。",
+    "migration": {
+      "title": "请注意 —— 此操作将更改数据后端",
+      "dbWarning": "新数据库将从空白状态开始。请立即（在仍使用旧数据库时）下载当前数据的备份，然后在重启后恢复。",
+      "storageWarning": "现有的媒体文件不会自动迁移到新的存储后端；它们将保留在原位置。",
+      "downloadBackup": "请先下载备份",
+      "backupTitle": "数据备份与恢复",
+      "backupHint": "在切换数据库之前，将所有数据导出为 JSON，然后在切换后导入。备份不包含 webhook 签名密钥、webhook 自定义请求头和代理凭据，恢复后请重新填写。集成实例密钥默认会被省略，仅在勾选下方选项时才会包含。",
+      "includePluginSecrets": "包含插件实例密钥",
+      "includePluginSecretsHint": "以明文形式包含集成入口密钥和插件机密配置字段。请妥善保管文件，并在恢复后将其删除。",
+      "export": "导出数据",
+      "import": "导入数据",
+      "exportFailed": "无法导出数据",
+      "exportPartialTitle": "备份缺少部分媒体",
+      "exportPartial": "{{count}} 个附件超出了导出的媒体容量上限，已保存为占位符。消息可以恢复，但其媒体无法恢复。",
+      "exportIncomplete": "下载在备份完成之前就结束了，因此未保存任何内容。请重试。",
+      "importFailed": "无法导入数据",
+      "importOk": "数据已导入",
+      "importConfirm": "导入操作将用备份数据替换（REPLACE）当前所有数据（{{rows}} 行）。此操作无法撤销。是否继续？",
+      "invalidFile": "该文件不是有效的 OpenWA 数据备份。",
+      "importTooLarge": "备份超出请求大小限制。请在服务器上调高 BODY_SIZE_LIMIT 后重试。",
+      "importStopped": "导入期间服务器已停止，导入已回滚，数据未发生变化。服务器恢复运行后，请重新导入同一文件。",
+      "importUnknown": "导入结果未知"
+    },
+    "statusLoadError": "无法加载当前基础设施状态。请刷新重试。",
+    "configLoadError": "无法加载已保存的配置，因此无法在此编辑。请刷新重试。"
   },
   "plugins": {
     "title": "插件",
-    "subtitle": "管理引擎、存储后端和扩展",
+    "subtitle": "安装、配置和管理扩展",
     "refresh": "刷新",
-    "engineCard": "当前 WhatsApp 引擎",
-    "running": "运行中",
-    "supportedFeatures": "支持的功能：",
     "builtIn": "内置",
     "noDescription": "没有可用描述",
-    "required": "必需",
-    "active": "活跃",
-    "activate": "激活",
+    "statuses": {
+      "installed": "已安装",
+      "enabled": "已启用",
+      "disabled": "已禁用",
+      "error": "错误"
+    },
+    "types": {
+      "engine": "引擎",
+      "storage": "存储",
+      "queue": "队列",
+      "auth": "认证",
+      "extension": "扩展"
+    },
     "enable": "启用",
     "disable": "禁用",
     "healthCheck": "健康检查",
     "configure": "配置",
+    "install": "安装插件",
+    "uninstall": "卸载",
+    "uninstallConfirm": "卸载“{{name}}”？这将删除其文件。",
     "empty": {
       "title": "未找到插件",
       "description": "安装插件以扩展 OpenWA 功能"
     },
     "config": {
       "title": "配置 {{name}}",
-      "restartNotice": "更改需要重启服务器后才会生效",
-      "engineType": "引擎类型",
-      "headless": "无头模式",
-      "headlessDesc": "运行不显示界面的浏览器（推荐用于生产环境）",
-      "sessionDataPath": "会话数据路径",
-      "browserArgs": "浏览器参数",
       "noOptions": "此插件没有可用配置项",
-      "save": "保存配置"
+      "uiHandshakeError": "插件配置界面未初始化。",
+      "save": "保存配置",
+      "addItem": "添加",
+      "tabConfig": "配置",
+      "tabSessions": "会话"
+    },
+    "rail": {
+      "enabled": "已启用",
+      "installed": "已安装",
+      "active": "活跃插件",
+      "none": "尚未启用任何插件"
+    },
+    "installModal": {
+      "title": "安装插件",
+      "hint": "上传打包为 .zip 的插件（包含 manifest.json）。启用后将在沙箱中运行。",
+      "trustWarning": "插件以网关进程的完整权限运行——沙箱只能隔离崩溃，无法防御恶意代码。请只安装你信任的插件。",
+      "choose": "选择 .zip 文件…",
+      "tooLarge": "文件超过 5 MB 限制。",
+      "catalogHint": "直接从 OpenWA 插件目录安装。.zip 文件由服务器通过 SSRF 防护获取，然后经过验证并在沙箱中运行。",
+      "catalogTeaser": "在找插件吗？",
+      "catalogTeaserSuffix": "浏览官方市场。",
+      "tabCatalog": "目录",
+      "tabUpload": "上传 .zip"
     },
     "toasts": {
       "errorTitle": "插件错误",
@@ -601,8 +1420,119 @@
       "healthFail": "健康检查失败",
       "healthError": "健康检查出错",
       "savedTitle": "配置已保存",
-      "savedDesc": "需要重启服务器以应用更改。",
-      "saveFailed": "保存失败"
+      "savedDesc": "更改无需重启服务器即可生效。",
+      "saveFailed": "保存失败",
+      "installed": "插件已安装",
+      "installFailed": "安装失败",
+      "uninstalled": "插件已卸载",
+      "uninstalledWithWarning": "插件已卸载，但有警告",
+      "uninstallFailed": "卸载失败",
+      "enableFailedTitle": "启用失败",
+      "disableFailedTitle": "停用失败",
+      "configRequiredTitle": "需要配置",
+      "configRequiredDesc": "启用前请填写必填项：{{fields}}",
+      "updateFailed": "更新失败"
+    },
+    "sessions": {
+      "activationTitle": "运行范围",
+      "activationDesc": "选择此插件运行的会话。",
+      "allSessions": "所有会话",
+      "specificSessions": "指定会话",
+      "noSessions": "暂无会话。",
+      "saveActivation": "保存启用设置",
+      "perSessionTitle": "单会话配置",
+      "perSessionDesc": "为某个会话覆盖全局配置；未修改的字段将沿用全局值。",
+      "selectSession": "选择一个会话…",
+      "saveOverride": "保存覆盖配置",
+      "clearOverride": "清除覆盖配置"
+    },
+    "instances": {
+      "title": "实例",
+      "description": "为此集成按账户配置实例。每个实例都有自己的签名密钥和接入 URL。",
+      "create": "创建实例",
+      "empty": "暂无实例。创建一个以获取接入 URL 和密钥。",
+      "loadError": "加载实例失败。",
+      "allSessions": "所有会话",
+      "enabled": "已启用",
+      "disabled": "已禁用",
+      "form": {
+        "instanceId": "实例 ID",
+        "instanceIdPlaceholder": "例如 acme-support",
+        "instanceIdHint": "字母、数字、连字符、下划线（最多 64 个字符）。",
+        "sessionScope": "会话范围（可选）",
+        "sessionScopePlaceholder": "留空表示所有会话",
+        "verifyToken": "验证令牌（可选）",
+        "verifyTokenPlaceholder": "服务商在验证时回传的令牌",
+        "secret": "Ingress 密钥（可选）",
+        "secretPlaceholder": "服务商的 webhook 密钥（如 Chatwoot）",
+        "secretHint": "留空则自动生成（仅显示一次）。如果服务商使用自己固定的 webhook 密钥，请粘贴到此处——自动生成的密钥将无法匹配。",
+        "config": "配置（可选 JSON）",
+        "configPlaceholder": "{ }"
+      },
+      "created": {
+        "title": "实例已创建",
+        "hint": "请立即复制密钥——它只会显示一次。",
+        "secret": "签名密钥",
+        "ingressUrls": "接入 URL",
+        "verifyToken": "验证令牌"
+      },
+      "regenerate": {
+        "title": "重新生成密钥",
+        "confirm": "要重新生成 {{id}} 的签名密钥吗？当前密钥将立即失效。",
+        "action": "重新生成"
+      },
+      "edit": {
+        "title": "编辑 {{id}}"
+      },
+      "delete": {
+        "title": "删除实例",
+        "confirm": "要删除实例 {{id}} 吗？其接入 URL 和密钥将立即失效。",
+        "action": "删除"
+      },
+      "actions": {
+        "regenerate": "重新生成密钥",
+        "edit": "编辑",
+        "delete": "删除",
+        "copy": "复制",
+        "save": "保存",
+        "enable": "启用",
+        "disable": "禁用"
+      },
+      "errors": {
+        "invalidId": "实例 ID 只能包含字母、数字、连字符或下划线（最多 64 个字符）。",
+        "invalidJson": "配置必须是有效的 JSON。",
+        "invalidSecret": "密钥至少 16 个字符，或留空以自动生成。",
+        "duplicateId": "已存在具有该 ID 的实例。"
+      },
+      "toasts": {
+        "created": "实例已创建",
+        "updated": "实例已更新",
+        "deleted": "实例已删除",
+        "secretRegenerated": "密钥已重新生成",
+        "actionFailed": "操作失败"
+      }
+    },
+    "catalog": {
+      "empty": "目录中暂无插件。",
+      "install": "安装",
+      "installed": "已安装",
+      "noDownload": "该目录条目没有下载地址。",
+      "noMatch": "没有符合搜索条件的插件。",
+      "searchPlaceholder": "搜索插件…",
+      "update": "更新",
+      "updateAvailable": "有可用更新",
+      "updated": "插件已更新"
     }
+  },
+  "search": {
+    "placeholder": "搜索消息…",
+    "loadMore": "显示更多（{{shown}}/{{total}}）",
+    "empty": "未找到消息。",
+    "error": "搜索失败。请重试。",
+    "unavailable": "搜索未配置。",
+    "scope": {
+      "current": "当前会话"
+    },
+    "loading": "搜索中…"
   }
 }

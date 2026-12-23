@@ -1,0 +1,44 @@
+{
+    "name": "rmyndharis/openwa",
+    "description": "Official PHP SDK for OpenWA, the open-source WhatsApp API Gateway (not affiliated with WhatsApp or Meta)",
+    "type": "library",
+    "license": "MIT",
+    "keywords": [
+        "whatsapp",
+        "api",
+        "sdk",
+        "openwa",
+        "gateway"
+    ],
+    "authors": [
+        {
+            "name": "OpenWA Contributors"
+        }
+    ],
+    "require": {
+        "php": ">=8.1",
+        "guzzlehttp/guzzle": "^7.9 || ^8.0"
+    },
+    "require-dev": {
+        "phpstan/phpstan": "^2.4",
+        "phpunit/phpunit": "^10.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "OpenWA\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "OpenWA\\Tests\\": "tests/"
+        }
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "extra": {
+        "branch-alias": {
+            "dev-main": "0.21.x-dev"
+        }
+    }
+}
