@@ -202,6 +202,9 @@ describe('a whatsapp-web.js system notice', () => {
       ['an oversized placeholder with no text as unknown', 'oversized', {}, { type: 'unknown', body: '' }],
       ['a listed unknown entry with no text as unknown', 'unknown', {}, { type: 'unknown', body: '' }],
       ['a message deleted before it arrived as revoked', 'revoked', {}, { type: 'revoked', body: '' }],
+      ['a message withheld from linked devices as masked', 'biz_content_placeholder', {}, { type: 'masked', body: '' }],
+      ['a round video note without its media as a video', 'ptv', {}, { type: 'video', body: '' }],
+      ['an answer to a prompt as text', 'interactive_response', { body: 'Yes' }, { type: 'text', body: 'Yes' }],
     ])('still delivers %s', async (_what, type, opts, delivered) => {
       const { client, onMessage } = wired();
 
@@ -265,6 +268,25 @@ describe('a whatsapp-web.js system notice', () => {
       client.emit('message', model('revoked', { data: { viewMode: 'HIDDEN' } }));
       await settle();
       expect(onMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'revoked' }), expect.anything());
+    });
+
+    // WhatsApp Web shows the answer to a business's request to call nowhere, and gives the answer to a form no text.
+    it.each([
+      ['the hidden answer to a request to call', { body: 'Allowed', data: { viewMode: 'HIDDEN' } }],
+      ['an answer to a prompt that has no text', {}],
+    ])('drops %s, and its ack', async (_what, opts) => {
+      const { client, admitInbound, onMessage, onMessageCreate, onMessageAck } = wired();
+      const own = model('interactive_response', { ...opts, fromMe: true });
+
+      client.emit('message', model('interactive_response', opts));
+      client.emit('message_create', own);
+      client.emit('message_ack', own, 2);
+      await settle();
+
+      expect(admitInbound).not.toHaveBeenCalled();
+      expect(onMessage).not.toHaveBeenCalled();
+      expect(onMessageCreate).not.toHaveBeenCalled();
+      expect(onMessageAck).not.toHaveBeenCalled();
     });
 
     it('delivers a contentless entry of a listed kind the gateway does not map, and logs its raw type', async () => {

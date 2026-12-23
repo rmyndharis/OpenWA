@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- whatsapp-web.js: a business message that WhatsApp withholds from linked devices, such as a one-time passcode, arrives as
+  type `masked` with an empty body, as on Baileys. It was dropped.
+- whatsapp-web.js: a round video note arrives as type `video`, as on Baileys. It was `unknown`, and `text` in the status
+  feed.
+- whatsapp-web.js: an instant photo or video, which disappears within a day, arrives as type `image` or `video`. It was
+  `unknown`.
+- whatsapp-web.js: the answer to a native-flow prompt and the greeting of a Click-to-WhatsApp ad arrive as type `text`
+  instead of `unknown`. Rows earlier releases stored as `unknown` keep that type.
+- The answer to a business's request to call, which WhatsApp Web shows nowhere, is no longer delivered as a message. It
+  was a `text` on Baileys, and `unknown` on whatsapp-web.js when it carried a text.
+- whatsapp-web.js: `mentionedIds` in the chat history lists ids, as documented. It listed objects of the library.
+- whatsapp-web.js: the `businessOwnerJid` of a shared product ends in `@c.us`, as on Baileys and as documented. It ended
+  in `@s.whatsapp.net`.
+- Stopping a gateway with ten or more plugins enabled no longer logs a Node.js warning about a possible memory leak.
+  Nothing leaked.
+
+### Documentation
+
+- The `503` of a reaction to a channel post no longer names an earlier change of the post as a cause: only an edit or a
+  deletion waits for one.
+
 ## [0.41.4] - 2026-12-23
 
 ### Fixed

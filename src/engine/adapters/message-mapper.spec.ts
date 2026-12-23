@@ -173,6 +173,12 @@ describe('buildIncomingMessageBase', () => {
     }
   });
 
+  it('maps the mentionedIds of a message read from the page, which are Wid objects', () => {
+    const wids = [{ server: 'lid', user: '222', _serialized: '222@lid' }, { $1: '333@c.us' }, {}];
+    expect(buildIncomingMessageBase({ ...base, mentionedIds: wids }).mentionedIds).toEqual(['222@lid', '333@c.us']);
+    expect(buildIncomingMessageBase({ ...base, mentionedIds: [{}] }).mentionedIds).toBeUndefined();
+  });
+
   it('omits mentionedIds when absent or empty', () => {
     expect(buildIncomingMessageBase(base).mentionedIds).toBeUndefined();
     expect(buildIncomingMessageBase({ ...base, mentionedIds: [] }).mentionedIds).toBeUndefined();
@@ -195,7 +201,7 @@ describe('buildIncomingMessageBase', () => {
       productId: '2000000000000002',
       title: 'Sample',
       description: 'A sample',
-      businessOwnerJid: '100000000000@c.us',
+      businessOwnerJid: '100000000000@s.whatsapp.net',
     });
     expect(r.product).toEqual({
       productId: '2000000000000002',
@@ -271,11 +277,17 @@ describe('mapWwebjsMessageType (engine type-token -> neutral MessageType boundar
     ['poll_creation', 'poll'],
     ['order', 'order'],
     ['product', 'product'],
-    // A tapped button, list row or template button: WA Web carries the chosen option's text in the
-    // body, and Baileys reports the same replies as text (#562).
+    // A tapped button, list row, template button or native-flow control: WA Web carries the chosen
+    // option's text in the body, and Baileys reports the same replies as text (#562).
     ['buttons_response', 'text'],
     ['list_response', 'text'],
     ['template_button_reply', 'text'],
+    ['interactive_response', 'text'],
+    ['automated_greeting_message', 'text'],
+    ['ptv', 'video'], // a round video note
+    ['instant_image', 'image'],
+    ['instant_video', 'video'],
+    ['biz_content_placeholder', 'masked'],
     ['e2e_notification', 'unknown'], // any unmapped wwebjs type
   ])('maps wwebjs type %s -> %s', (raw, expected) => {
     expect(mapWwebjsMessageType(raw)).toBe(expected);

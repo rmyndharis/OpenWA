@@ -3,9 +3,9 @@ import type * as BaileysLib from '@whiskeysockets/baileys';
 import type { WACallEvent, WAMessage, WAMessageKey } from '@whiskeysockets/baileys';
 import type { InboundTicket, IncomingMessage } from '../interfaces/whatsapp-engine.interface';
 import {
-  BAILEYS_NON_CONTENT_TYPES,
   baileysChatJid,
   contentTypeOf,
+  hasNoContentOfItsOwn,
   isDroppedStatus,
   isNoiseOnly,
   isNonContent,
@@ -624,7 +624,7 @@ export class BaileysEvents {
       }
 
       // --- a vote, a pin, an album header and the like: don't emit onMessage ---
-      if (contentType && BAILEYS_NON_CONTENT_TYPES.has(contentType)) {
+      if (hasNoContentOfItsOwn(normalizedRoot, contentType)) {
         if (contentType === 'pollUpdateMessage') {
           const pollId = normalizedRoot?.pollUpdateMessage?.pollCreationMessageKey?.id;
           await this.prepareMessageChange(pollId, stepOpts, async () => {

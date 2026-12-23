@@ -127,8 +127,8 @@ export const SEND_503 = `${RECIPIENT_LOOKUP_503} ${SEND_REFUSAL_503}`;
 /** A channel message edit, deletion or reaction on Baileys, which waits for WhatsApp's acknowledgement (mapChannelChangeFailure). */
 export const CHANNEL_CHANGE_503 =
   "On Baileys, a channel message change waits for WhatsApp's acknowledgement and also answers 503 when none " +
-  'arrives within a minute (the change may have been applied) or while an earlier change of that message still ' +
-  'awaits one, up to two minutes after it was sent (nothing was sent).';
+  'arrives within a minute (the change may have been applied) or, for an edit or a deletion, while an earlier change ' +
+  'of that message still awaits one, up to two minutes after it was sent (nothing was sent).';
 
 /** A channel message deletion or reaction on Baileys, which also needs the post's server id (mapChannelChangeFailure). */
 export const CHANNEL_POST_ID_503 =
