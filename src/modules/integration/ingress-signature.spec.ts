@@ -399,6 +399,21 @@ describe('verifyIngressSignature', () => {
     expect(r.ok).toBe(true);
   });
 
+  it('standard-webhooks: accepts either signature of a list joined with a comma and a space', () => {
+    // Supabase Auth joins the signatures of its secrets this way while one is being rotated.
+    const good = swSign('msg_1', 1000, rawBody);
+    for (const sigHeader of [`${good}, v1,deadbeef=`, `v1,deadbeef=, ${good}`]) {
+      const r = verifyIngressSignature(swSpec, {
+        rawBody,
+        headers: { 'webhook-id': 'msg_1', 'webhook-timestamp': '1000', 'webhook-signature': sigHeader },
+        secret: swSecret,
+        now: 1000 * 1000,
+        instanceId,
+      });
+      expect(r.ok).toBe(true);
+    }
+  });
+
   it('standard-webhooks: rejects when the secret is prefix-only (decodes to an empty key)', () => {
     const r = verifyIngressSignature(swSpec, {
       rawBody,

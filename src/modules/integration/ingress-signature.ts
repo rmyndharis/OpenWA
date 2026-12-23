@@ -79,7 +79,8 @@ function verifyStandardWebhooks(spec: IngressSignatureSpec, input: VerifyInput):
   const expected = createHmac('sha256', key).update(signed).digest('base64');
 
   // The signature header is a space-separated list of `version,signature` candidates; accept the first v1 match.
-  for (const candidate of sigHeader.split(' ')) {
+  // Supabase Auth puts a comma before the space, as an HTTP list does.
+  for (const candidate of sigHeader.split(/,? /)) {
     const comma = candidate.indexOf(',');
     if (comma < 0) continue;
     if (candidate.slice(0, comma) !== 'v1') continue;
