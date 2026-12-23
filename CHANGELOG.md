@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.41.5] - 2026-12-23
+
 ### Fixed
 
 - whatsapp-web.js: a business message that WhatsApp withholds from linked devices, such as a one-time passcode, arrives as
