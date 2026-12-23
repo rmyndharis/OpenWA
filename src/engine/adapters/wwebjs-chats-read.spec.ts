@@ -249,6 +249,8 @@ describe('the chat and group lists read the page walk', () => {
     ['ptt', 'voice'],
     ['audio', 'audio'],
     ['document', 'document'],
+    ['ptv', 'video'],
+    ['biz_content_placeholder', 'masked'],
     ['interactive', 'unknown'],
   ])('reports %s without needing preview text', async (rawType, type) => {
     const { host } = makeHost([

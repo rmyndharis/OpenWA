@@ -202,6 +202,9 @@ describe('a whatsapp-web.js system notice', () => {
       ['an oversized placeholder with no text as unknown', 'oversized', {}, { type: 'unknown', body: '' }],
       ['a listed unknown entry with no text as unknown', 'unknown', {}, { type: 'unknown', body: '' }],
       ['a message deleted before it arrived as revoked', 'revoked', {}, { type: 'revoked', body: '' }],
+      ['a message withheld from linked devices as masked', 'biz_content_placeholder', {}, { type: 'masked', body: '' }],
+      ['a round video note without its media as a video', 'ptv', {}, { type: 'video', body: '' }],
+      ['an answer to a prompt with no text as text', 'interactive_response', {}, { type: 'text', body: '' }],
     ])('still delivers %s', async (_what, type, opts, delivered) => {
       const { client, onMessage } = wired();
 

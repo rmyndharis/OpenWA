@@ -38,10 +38,12 @@ export function mapWwebjsMessageType(raw: string): MessageType {
     case 'list_response':
     case 'template_button_reply':
     case 'interactive_response':
+    case 'automated_greeting_message': // the greeting of the ad a contact tapped, shown as a text of the business
       return 'text';
     case 'image':
       return 'image';
     case 'video':
+    case 'ptv': // a round video note, `ptvMessage` on Baileys
       return 'video';
     case 'audio':
       return 'audio';
@@ -66,6 +68,8 @@ export function mapWwebjsMessageType(raw: string): MessageType {
       return 'order';
     case 'product':
       return 'product';
+    case 'biz_content_placeholder': // a message WhatsApp withholds from linked devices, `placeholderMessage` on Baileys
+      return 'masked';
     default:
       return 'unknown';
   }

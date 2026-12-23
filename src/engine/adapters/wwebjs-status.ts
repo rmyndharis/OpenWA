@@ -14,6 +14,7 @@ import { markNothingSent } from '../../common/errors/engine-not-sent.error';
 import { declaredOnlyMedia, throwIfCutByReload, toMessageMedia } from './wwebjs-messaging';
 import { resolvePositiveIntEnv } from '../../common/utils/env-int';
 import { isNotice, isUnlistedContentless } from './wwebjs-message-events';
+import { mapWwebjsMessageType } from './message-mapper';
 import {
   type WwebjsEngineHost,
   endsPageRead,
@@ -132,7 +133,7 @@ export class WwebjsStatus {
   /**
    * Map whatsapp-web.js story Broadcasts (+ their Messages) into the neutral Status shape. Each
    * Broadcast is one contact's story (its `msgs`); we flatten across broadcasts. type collapses to
-   * the Status union (image/video, else text — audio/other stories are rare and become 'text').
+   * the Status union (image, video or voice, else text: other stories are rare and become 'text').
    * expiresAt is timestamp + 24h (WhatsApp status TTL). Broadcasts without msgs are skipped (a story
    * that expired between getBroadcasts and here, or a phantom entry). `since` is {@link navigationsSeen}
    * from before the broadcasts were read: a reload while they are walked answers the 409.
@@ -204,21 +205,13 @@ export class WwebjsStatus {
             }
           }
         }
+        const kind = mapWwebjsMessageType(msg.type);
         statuses.push({
           // `deleteStatus` takes this id as its revoke handle, so losing it to the rename makes a
           // listed status unactionable (#747). The contact id above is a Wid and is unaffected.
           id: readWid(msg.id) || '',
           contact: contactSummary,
-          type:
-            msg.type === MessageTypes.IMAGE
-              ? 'image'
-              : msg.type === MessageTypes.VIDEO
-                ? 'video'
-                : // MessageTypes.VOICE is wwjs' name for 'ptt'. Without this a posted voice status
-                  // reads back as a text status, which is what everything non-image/video collapsed to.
-                  msg.type === MessageTypes.VOICE
-                  ? 'voice'
-                  : 'text',
+          type: kind === 'image' || kind === 'video' || kind === 'voice' ? kind : 'text',
           ...(msg.body ? { caption: msg.body } : {}),
           ...(media ? { media } : {}),
           timestamp: ts,

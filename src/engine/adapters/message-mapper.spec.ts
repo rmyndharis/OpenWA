@@ -277,6 +277,9 @@ describe('mapWwebjsMessageType (engine type-token -> neutral MessageType boundar
     ['list_response', 'text'],
     ['template_button_reply', 'text'],
     ['interactive_response', 'text'],
+    ['automated_greeting_message', 'text'],
+    ['ptv', 'video'], // a round video note
+    ['biz_content_placeholder', 'masked'],
     ['e2e_notification', 'unknown'], // any unmapped wwebjs type
   ])('maps wwebjs type %s -> %s', (raw, expected) => {
     expect(mapWwebjsMessageType(raw)).toBe(expected);

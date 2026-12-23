@@ -9,8 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- whatsapp-web.js: the answer to a native-flow prompt arrives as type `text`, as on Baileys and like the other button
-  replies, instead of `unknown`. Rows earlier releases stored as `unknown` keep that type.
+- whatsapp-web.js: a business message that WhatsApp withholds from linked devices, such as a one-time passcode, arrives as
+  type `masked` with an empty body, as on Baileys. It was dropped.
+- whatsapp-web.js: a round video note arrives as type `video`, as on Baileys. It was `unknown`, and `text` in the status
+  feed.
+- whatsapp-web.js: the answer to a native-flow prompt and the greeting of a Click-to-WhatsApp ad arrive as type `text`
+  instead of `unknown`. Rows earlier releases stored as `unknown` keep that type.
 
 ## [0.41.4] - 2026-12-23
 

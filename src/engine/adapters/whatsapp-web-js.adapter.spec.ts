@@ -4051,6 +4051,22 @@ describe('WhatsAppWebJsAdapter status methods', () => {
     expect(result[1].type).toBe('text');
   });
 
+  it.each([
+    ['image', 'image'],
+    ['video', 'video'],
+    ['ptv', 'video'], // a round video note
+    ['ptt', 'voice'],
+    ['audio', 'text'], // no kind of its own in a status
+  ])('getContactStatuses reports a %s story as %s', async (raw, type) => {
+    const story = {
+      ...storyBroadcast,
+      msgs: [{ id: { _serialized: 'ST9' }, type: raw, body: 'x', timestamp: 1700000022 }],
+    };
+    const getBroadcasts = jest.fn().mockResolvedValue([story]);
+    const result = await readyAdapter({ sendMessage: jest.fn(), getBroadcasts }).getContactStatuses();
+    expect(result.map(status => status.type)).toEqual([type]);
+  });
+
   it('getContactStatus reads one contact stories via getBroadcastById mapped to Status[]', async () => {
     const getBroadcastById = jest.fn().mockResolvedValue(storyBroadcast);
     const result = await readyAdapter({ sendMessage: jest.fn(), getBroadcastById }).getContactStatus('628111@c.us');
