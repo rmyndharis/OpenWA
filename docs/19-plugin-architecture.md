@@ -212,8 +212,11 @@ row at most. A row whose other fields were edited, with its mask untouched, keep
 its position only in a save of the same length in which no row has moved. A row counts as moved when none of the
 stored rows it can be, going by its other fields alone, sits at its position, whether its own secret is masked,
 typed over, cleared or left out. Removing a row ahead of a kept row and adding another moves the kept row, and so
-does reordering rows. In such a save, and in any save of another length, the payload cannot say which stored
-secret the edited row replaces, so it is saved without one and the secret is entered again.
+does reordering rows. Two edited rows count as moved too when together they have more fields in common with each
+other's stored row than with the one at their own position, as after a save that swaps two rows and edits both. In
+such a save, and in any save of another length, the payload cannot say which stored secret the edited row replaces,
+so it is saved without one and the secret is entered again. A client that puts a new row in the place of an old one
+leaves the secret out or sends `null`: an empty string keeps the secret stored at that position, as the mask does.
 Rows that differ only by their secret cannot be told apart. While every one of them is still in the save they keep
 their secrets in order. When one was removed or edited, a row takes the secret of the stored row at its position
 only if that row is one of them and no row has moved. A row that has the fields of a stored row never takes the

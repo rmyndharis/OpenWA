@@ -96,6 +96,14 @@ function contentSignature(value: unknown, field: PluginConfigField): string {
   return stableStringify(redactValue(value, field, true));
 }
 
+/** Each field of a row as text, its secrets set aside. */
+function fieldTexts(row: unknown, field: PluginConfigField): Set<string> {
+  const content = redactValue(row, field, true);
+  return new Set(isPlainObject(content) ? Object.entries(content).map(stableStringify) : []);
+}
+
+const common = (a: Set<string>, b: Set<string>): number => [...a].filter(text => b.has(text)).length;
+
 function groupBy(rows: unknown[], key: (row: unknown) => string): Map<string, unknown[]> {
   const groups = new Map<string, unknown[]>();
   for (const row of rows) {
@@ -153,6 +161,20 @@ function restoreValue(
         const group = bySig.get(sigs[i]) ?? byContent.get(contentSignature(item, itemField));
         return group !== undefined && !group.includes(existingArr[i]);
       });
+    // Rows moved and edited in the same save match no stored row, so `shifted` does not see them. Two of them changed
+    // places when, together, they have more fields in common with each other's stored row than with the one at their
+    // own position.
+    const edited = incoming.flatMap((item: unknown, i) => {
+      if (!sameLength || shifted || bySig.has(sigs[i])) return [];
+      const now = fieldTexts(item, itemField);
+      const was = fieldTexts(existingArr[i], itemField);
+      return [{ i, now, was, kept: common(now, was) }];
+    });
+    const swapped = new Set(
+      edited
+        .filter(a => edited.some(b => common(a.now, b.was) + common(b.now, a.was) > a.kept + b.kept))
+        .map(row => row.i),
+    );
     // Only an element that still carries a mask needs a stored counterpart; one whose secrets were all
     // typed in is stored as provided, so it must not count toward, or take the slot of, a stored row.
     const masked = incoming.map(
@@ -203,16 +225,17 @@ function restoreValue(
           // them shifts their positions; (4) on a length change, bind the positional twin ONLY when its masked
           // signature still equals this element's, so an append keeps each surviving sentinel's stored secret while
           // a genuinely-new or signature-changed row at that position is never grafted with a stored secret.
-          // The twin of (2) is withheld once a row has moved (see `shifted`): the stored secret at that position
-          // then belongs to a row removed or moved, and the payload cannot say which. A row renamed in place in the
-          // same save loses its secret with it; the operator enters it again. A row that has stored rows with its
-          // signature takes the twin only when it is one of them, so a secret never moves to a row with other content.
+          // The twin of (2) is withheld once a row has moved (see `shifted` and `swapped`): the stored secret at that
+          // position then belongs to a row removed or moved, and the payload cannot say which. A row renamed in place
+          // in the same save loses its secret with it; the operator enters it again. A row that has stored rows with
+          // its signature takes the twin only when it is one of them, so a secret never moves to a row with other
+          // content.
           const twin = existingArr[i];
           const ownTwin = group.includes(twin) ? twin : undefined;
           let match: unknown;
           if (storedCount === 1) match = masked[i] && owner.get(s) !== i ? undefined : group[0];
           else if (inCount.get(s) === storedCount) match = group[k];
-          else if (sameLength) match = shifted ? undefined : storedCount === 0 ? twin : ownTwin;
+          else if (sameLength) match = shifted || swapped.has(i) ? undefined : storedCount === 0 ? twin : ownTwin;
           else match = ownTwin;
           return restoreValue(item, match, itemField);
         })

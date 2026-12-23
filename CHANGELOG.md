@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - whatsapp-web.js: a send whose session disconnected before its second attempt, for a contact WhatsApp moved to a
   privacy id, answers that the message may or may not have been sent. It said only that the session is not connected, so
   the dashboard did not advise to check the chat before sending it again.
+- Plugin config: two rows of a list with a secret column that are swapped and both edited in one save are saved without
+  their secrets, to be entered again, instead of with each other's. The form of the dashboard cannot reorder rows; an API
+  client or a plugin's own editor can.
 
 ### Documentation
 
