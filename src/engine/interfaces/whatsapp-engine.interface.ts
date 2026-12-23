@@ -85,8 +85,8 @@ export interface MediaInput extends Quotable {
   mimetype: string;
   data: Buffer | string; // Buffer or base64 or URL
   /**
-   * Caller-supplied filename wins. A document falls back to 'file' when omitted (wwebjs first derives the URL
-   * basename), except a whatsapp-web.js document to a status or broadcast list, which goes out without one.
+   * Caller-supplied filename wins. A document without one takes the last part of its URL's path, else 'file',
+   * except a whatsapp-web.js document to a status or broadcast list, which has no 'file' to fall back to.
    * Image/video/audio sends carry no filename.
    */
   filename?: string;

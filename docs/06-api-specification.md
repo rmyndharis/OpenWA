@@ -182,7 +182,7 @@ A `url` that answers with a redirect (`301`, `302`, `303`, `307` or `308`) is fo
 
 A send by `url` holds the whole body in memory, at least twice its size at the peak and, on whatsapp-web.js, more while the page call that carries it is in flight, until the engine has taken it. Only the per-key rate limit bounds how many run at once, so size the container memory for the number of large sends you run in parallel.
 
-A document sent without a `filename` is delivered under the default name `file` — on the whatsapp-web.js engine, a URL-based send first derives the URL basename before that fallback applies.
+A document sent without a `filename` takes the last part of its URL's path as its name, percent-decoded. One sent as base64, or by a URL whose path ends in `/`, is delivered as `file`.
 
 ```json
 {

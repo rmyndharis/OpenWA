@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Baileys: a document sent by URL without a `filename` arrives under the name in the URL, as on whatsapp-web.js. It
+  arrived as `file`, without an extension, which is what every document sent by a plugin was called.
+
 ### Dependencies
 
 - Update `es-toolkit` to 1.53.1 in the dashboard, which fixes a code injection in its `template` function

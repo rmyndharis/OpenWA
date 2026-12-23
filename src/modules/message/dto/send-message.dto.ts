@@ -287,7 +287,7 @@ export class SendMediaMessageDto {
 
   @ApiPropertyOptional({
     description:
-      "Filename for the media. Only rendered on document sends — defaults to 'file' when omitted (a URL-based document send on whatsapp-web.js first derives the URL basename)",
+      "Filename for the media. Only rendered on document sends. When omitted, a document sent by URL is named after the last part of the URL path, any other one 'file'",
     example: 'image.jpg',
     maxLength: MEDIA_FILENAME_MAX_LENGTH,
   })

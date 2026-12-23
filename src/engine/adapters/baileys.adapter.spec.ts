@@ -5744,6 +5744,23 @@ describe('BaileysAdapter media sends', () => {
     );
   });
 
+  it.each([
+    [
+      'the last part of its URL',
+      { data: 'https://cdn.example/blobs/a1/Invoice%20December.pdf?x=1' },
+      'Invoice December.pdf',
+    ],
+    ['the name given', { data: 'https://cdn.example/a1.pdf', filename: 'Invoice.pdf' }, 'Invoice.pdf'],
+    ['file, for a URL without a name', { data: 'https://cdn.example/a1/' }, 'file'],
+    ['file, for bytes', { data: Buffer.from([1]) }, 'file'],
+  ])('names a document after %s', async (_what, media, fileName) => {
+    (loadRemoteMediaBuffer as jest.Mock).mockResolvedValue({ data: Buffer.from([9]), mimetype: 'application/pdf' });
+    const adapter = await ready();
+    await adapter.sendDocumentMessage('628111@s.whatsapp.net', { mimetype: 'application/pdf', ...media });
+    const [, content] = fakeSock.sendMessage.mock.calls[0] as [string, Record<string, unknown>];
+    expect(content.fileName).toBe(fileName);
+  });
+
   it('fetches a URL data string through the SSRF-guarded loader', async () => {
     (loadRemoteMediaBuffer as jest.Mock).mockResolvedValue({ data: Buffer.from([9]), mimetype: 'video/mp4' });
     const adapter = await ready();
