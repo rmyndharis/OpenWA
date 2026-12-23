@@ -610,7 +610,7 @@ describe('Pre-send rejections on status and group creation release Idempotency-K
       expect(mocks.markFailed).not.toHaveBeenCalled();
     });
 
-    it('releases the key when a navigation interrupts readBeforeWrite inside ensureGroupCreateJob', async () => {
+    it('releases the key when a navigation interrupts the check for the create job', async () => {
       const createGroup = jest.fn();
       const host = makeWwebjsHost({
         getClient: jest.fn().mockReturnValue({

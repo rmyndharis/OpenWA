@@ -17,7 +17,10 @@ import { EnginePageReloadingError } from '../../common/errors/engine-page-reload
 const REFUSAL = 'Invalid usage! Can only revoke the message its from own status broadcast';
 
 function makeStatus(outcome: unknown): { status: WwebjsStatus; reportIfPageTransportError: jest.Mock } {
-  const client = { revokeStatusMessage: jest.fn().mockRejectedValue(outcome) };
+  const client = {
+    pupPage: { evaluate: jest.fn().mockResolvedValue(true) },
+    revokeStatusMessage: jest.fn().mockRejectedValue(outcome),
+  };
   const reportIfPageTransportError = jest.fn();
   const host = {
     ensureReady: jest.fn(),

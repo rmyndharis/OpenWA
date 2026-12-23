@@ -32,10 +32,18 @@ export class ProfileController {
       'signal and answers 200 for a rename WhatsApp declined.',
   })
   @ApiResponse({
+    status: 501,
+    description:
+      'On whatsapp-web.js, answered when the WhatsApp Web build the session runs has no function to change the name ' +
+      'with. Nothing was asked of WhatsApp.',
+  })
+  @ApiResponse({
     status: 503,
     description:
       'WhatsApp did not answer within the request budget. The change may or may not have been applied — ' +
-      'the gateway stopped waiting for a confirmation that never came.',
+      'the gateway stopped waiting for a confirmation that never came. On whatsapp-web.js, also when the ' +
+      "page's profile bundle fails to load or stays pending for ten seconds: nothing was asked of WhatsApp, so " +
+      'retry after a pause.',
   })
   @ApiResponse({ status: 409, description: ENGINE_NOT_READY_409 })
   async setName(@Param('sessionId') sessionId: string, @Body() dto: SetProfileNameDto) {

@@ -95,6 +95,7 @@ describe('a keyed whatsapp-web.js send refused with the not-ready 409', () => {
             assertSendAllowed: jest.fn().mockResolvedValue(jest.fn()),
             recordSendFailure: jest.fn(),
             recordSendSuccess: jest.fn(),
+            noteResolvedNumber: jest.fn(),
           },
         },
         { provide: getRepositoryToken(Message, 'data'), useValue: repository },
@@ -242,6 +243,7 @@ describe('a keyed whatsapp-web.js send refused with the not-ready 409', () => {
 
   it('frees the key of a forward whose session goes away while its destination is read before the first attempt', async () => {
     const forwardCopy = jest.fn().mockResolvedValue(undefined);
+    client.pupPage.evaluate.mockResolvedValue(true);
     const source = {
       fetchMessages: jest.fn().mockResolvedValue([{ id: { _serialized: 'SRC1' }, forward: forwardCopy }]),
     };
@@ -258,6 +260,31 @@ describe('a keyed whatsapp-web.js send refused with the not-ready 409', () => {
     expect((error as HttpException).getStatus()).toBe(409);
     expect(forwardCopy).not.toHaveBeenCalled();
     expect(await keyState()).toBe('absent');
+  });
+
+  // The page defines what a forward runs only once a bundle has loaded, and the adapter loads it first. That asks
+  // nothing of WhatsApp, so the 503 of a load that fails and the 501 of a build without it free the key as the 409 does.
+  it.each([
+    ['the page does not load', 'failed', 503],
+    ['the page does not know', 'absent', 501],
+  ])('frees the key of a forward whose bundle %s; the retry forwards', async (_case, load, status) => {
+    const forwardCopy = jest.fn().mockResolvedValue(undefined);
+    const source = {
+      fetchMessages: jest.fn().mockResolvedValue([{ id: { _serialized: 'SRC1' }, forward: forwardCopy }]),
+    };
+    const destination = { fetchMessages: jest.fn().mockResolvedValue([]) };
+    client.getChatById.mockImplementation((id: string) => Promise.resolve(id === GROUP ? source : destination));
+    client.pupPage.evaluate.mockResolvedValueOnce(false).mockResolvedValueOnce(load);
+
+    const error = await failure(forward());
+
+    expect((error as HttpException).getStatus()).toBe(status);
+    expect(forwardCopy).not.toHaveBeenCalled();
+    expect(await keyState()).toBe('absent');
+
+    client.pupPage.evaluate.mockResolvedValue(true);
+    await withKey(forward());
+    expect(forwardCopy).toHaveBeenCalledTimes(1);
   });
 
   it('keeps the key when the page send itself fails', async () => {
@@ -288,6 +315,7 @@ describe('a keyed whatsapp-web.js send refused with the not-ready 409', () => {
 
   it('keeps the key when a forward retried after No LID for user is refused before its second attempt', async () => {
     const forwardCopy = jest.fn().mockRejectedValue(new Error('No LID for user'));
+    client.pupPage.evaluate.mockResolvedValue(true);
     const source = {
       fetchMessages: jest.fn().mockResolvedValue([{ id: { _serialized: 'SRC1' }, forward: forwardCopy }]),
     };

@@ -26,6 +26,7 @@ function makeMessaging(lookup: (number: string) => Promise<string | null>) {
   };
   const chat = { fetchMessages: jest.fn().mockResolvedValue([held]) };
   const client = {
+    pupPage: { evaluate: jest.fn().mockResolvedValue(true) },
     sendMessage: jest.fn().mockResolvedValue(sent),
     getChatById: jest.fn().mockResolvedValue(chat),
   };

@@ -1665,10 +1665,13 @@ describe('WhatsAppWebJsAdapter.sendPollMessage', () => {
 });
 
 describe('WhatsAppWebJsAdapter.forwardMessage (returns the real sent id, not a synthetic fwd_ id)', () => {
-  const readyAdapter = (client: unknown): WhatsAppWebJsAdapter => {
+  const readyAdapter = (client: object): WhatsAppWebJsAdapter => {
     const adapter = new WhatsAppWebJsAdapter({ sessionId: 's', sessionDataPath: './data/sessions', puppeteer: {} });
     (adapter as unknown as { status: EngineStatus }).status = EngineStatus.READY;
-    (adapter as unknown as { client: unknown }).client = client;
+    (adapter as unknown as { client: unknown }).client = {
+      pupPage: { evaluate: jest.fn().mockResolvedValue(true) },
+      ...client,
+    };
     return adapter;
   };
 
@@ -4025,7 +4028,8 @@ describe('WhatsAppWebJsAdapter status methods', () => {
 
   it('deleteStatus revokes via client.revokeStatusMessage(statusId)', async () => {
     const revokeStatusMessage = jest.fn().mockResolvedValue(undefined);
-    await readyAdapter({ sendMessage: jest.fn(), revokeStatusMessage }).deleteStatus('STATUS1');
+    const pupPage = { evaluate: jest.fn().mockResolvedValue(true) };
+    await readyAdapter({ sendMessage: jest.fn(), revokeStatusMessage, pupPage }).deleteStatus('STATUS1');
     expect(revokeStatusMessage).toHaveBeenCalledWith('STATUS1');
   });
 
@@ -6446,7 +6450,8 @@ describe('LID resolution for individual sends (#573 — WhatsApp @c.us → @lid 
     };
     const getChatById = jest.fn().mockResolvedValueOnce(srcChat).mockResolvedValue(destChat);
     const getNumberId = jest.fn().mockResolvedValue({ _serialized: '159442138038327@lid' });
-    const res = await ready({ getChatById, getNumberId }).forwardMessage(
+    const pupPage = { evaluate: jest.fn().mockResolvedValue(true) };
+    const res = await ready({ getChatById, getNumberId, pupPage }).forwardMessage(
       '6281200000013@c.us',
       '529934031058@c.us',
       'M1',
@@ -10313,15 +10318,17 @@ describe('WhatsAppWebJsAdapter group join + settings + own profile', () => {
   });
 
   describe('setProfileName / setProfileStatus', () => {
+    const pupPage = { evaluate: () => Promise.resolve(true) };
+
     it('setProfileName resolves when the engine accepts', async () => {
       const setDisplayName = jest.fn().mockResolvedValue(true);
-      await expect(readyAdapter({ setDisplayName }).setProfileName('New Name')).resolves.toBeUndefined();
+      await expect(readyAdapter({ setDisplayName, pupPage }).setProfileName('New Name')).resolves.toBeUndefined();
       expect(setDisplayName).toHaveBeenCalledWith('New Name');
     });
 
     it('setProfileName throws EngineRefusedError (403) when the engine resolves false', async () => {
       const setDisplayName = jest.fn().mockResolvedValue(false);
-      const err = await readyAdapter({ setDisplayName })
+      const err = await readyAdapter({ setDisplayName, pupPage })
         .setProfileName('New Name')
         .catch((e: unknown) => e);
       expect(err).toBeInstanceOf(EngineRefusedError);
@@ -10331,7 +10338,6 @@ describe('WhatsAppWebJsAdapter group join + settings + own profile', () => {
     it('setProfileStatus delegates to client.setStatus', async () => {
       const setStatus = jest.fn().mockResolvedValue(undefined);
       // The page says the build still has the setter the library calls.
-      const pupPage = { evaluate: jest.fn().mockResolvedValue(true) };
       await readyAdapter({ setStatus, pupPage }).setProfileStatus('busy');
       expect(setStatus).toHaveBeenCalledWith('busy');
     });
@@ -10837,7 +10843,10 @@ describe('WhatsAppWebJsAdapter honest outcomes (no phantom success)', () => {
     });
 
     it('deleteStatus keeps the 503: revoking an already-revoked status converges, so a replay is safe', async () => {
-      const adapter = readyAdapter({ revokeStatusMessage: jest.fn().mockRejectedValue(transportError()) });
+      const adapter = readyAdapter({
+        pupPage: { evaluate: jest.fn().mockResolvedValue(true) },
+        revokeStatusMessage: jest.fn().mockRejectedValue(transportError()),
+      });
       await expect(adapter.deleteStatus('status@broadcast')).rejects.toBeInstanceOf(EngineTransportError);
     });
 

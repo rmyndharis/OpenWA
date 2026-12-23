@@ -146,6 +146,14 @@ const CONDITIONAL_THROW_SITES: Readonly<Record<string, string>> = {
     'wwjs getGroupJoinInfo is supported; it answers 501 only on a WhatsApp Web build whose WAWebGroupQueryJob has no queryGroupInvite, which whatsapp-web.js getInviteInfo calls',
   'createGroup(no create job on this build)':
     'wwjs createGroup is supported; it answers 501 only on a WhatsApp Web build that has no WAWebGroupCreateJob.createGroup, neither at rest nor once WAWebNewGroupFlowLoadable has loaded, which whatsapp-web.js createGroup calls',
+  'forwardMessage(no forward action on this build)':
+    'wwjs forwardMessage is supported; it answers 501 only on a WhatsApp Web build that has no WAWebChatForwardMessage.forwardMessages, neither at rest nor once WAWebForwardMessageFlowLoadable has loaded, which whatsapp-web.js Message.forward calls',
+  'createCallLink(no call link action on this build)':
+    'wwjs createCallLink is supported; it answers 501 only on a WhatsApp Web build that has no WAWebGenerateEventCallLink.createEventCallLink, neither at rest nor once the screen of WAWebEventsCreateEventModalFlowLoadable has loaded, which whatsapp-web.js createCallLink calls',
+  'setProfileName(no name action on this build)':
+    'wwjs setProfileName is supported; it answers 501 only on a WhatsApp Web build that has no WAWebSetPushnameConnAction.setPushname, neither at rest nor once the screen of WAWebProfileDrawerLoadable has loaded, which whatsapp-web.js setDisplayName calls',
+  'deleteStatus(no revoke action on this build)':
+    'wwjs deleteStatus is supported; it answers 501 only on a WhatsApp Web build that has no WAWebRevokeStatusAction.sendStatusRevokeMsgAction, neither at rest nor once the screen of WAWebStatusDrawerFlowLoadable has loaded, which whatsapp-web.js revokeStatusMessage calls',
   'joinGroupViaInviteCode(no join job on this build)':
     'wwjs joinGroupViaInviteCode is supported; it answers 501 only on a WhatsApp Web build that has no WAWebGroupInviteJob.joinGroupViaInvite, which whatsapp-web.js acceptInvite calls',
   'pinMessage(no compatible pin sender on this build)':

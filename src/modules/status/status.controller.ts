@@ -210,14 +210,21 @@ export class StatusController {
   @ApiResponse({ status: 409, description: ENGINE_NOT_READY_409 })
   @ApiResponse({ status: 404, description: SESSION_NOT_STARTED_404 })
   @ApiResponse({
+    status: 501,
+    description:
+      'On whatsapp-web.js, answered when the WhatsApp Web build the session runs has no function to revoke a status ' +
+      'with. Nothing was asked of WhatsApp.',
+  })
+  @ApiResponse({
     status: 503,
     description:
       'The whatsapp-web.js page connection died mid-request, or WhatsApp Web did not answer within the request ' +
       'budget, so the revoke may not have completed. Safe ' +
       'to retry: revoking an already-revoked status converges. The status POST routes deliberately ' +
       'do NOT answer this for whatsapp-web.js, because a replayed post would publish the status a second ' +
-      'time. On Baileys, also when WhatsApp rate-limits the revoke (code 429) or times out a query it ' +
-      'awaits (code 408).',
+      "time. On whatsapp-web.js, also when the page's status bundle fails to load or stays pending for ten " +
+      'seconds: nothing was asked of WhatsApp. On Baileys, also when WhatsApp rate-limits the revoke (code 429) ' +
+      'or times out a query it awaits (code 408).',
   })
   async deleteStatus(@Param('sessionId') sessionId: string, @Param('id') statusId: string) {
     await this.statusService.deleteStatus(sessionId, statusId);

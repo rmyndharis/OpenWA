@@ -629,7 +629,19 @@ export class MessageController {
   @ApiResponse({ status: 409, description: ENGINE_NOT_READY_409 })
   @ApiResponse({ status: 400, description: RECIPIENT_UNREACHABLE_400 })
   @ApiResponse({ status: 404, description: MESSAGE_NOT_FOUND_404 })
-  @ApiResponse({ status: 503, description: SEND_503 })
+  @ApiResponse({
+    status: 501,
+    description:
+      'On whatsapp-web.js, answered when the WhatsApp Web build the session runs has no function to forward a message ' +
+      'with. Nothing was sent.',
+  })
+  @ApiResponse({
+    status: 503,
+    description:
+      SEND_503 +
+      " On whatsapp-web.js, also when the page's forward message bundle fails to load or stays pending for ten " +
+      'seconds: nothing was sent, and a keyed send frees its `Idempotency-Key`.',
+  })
   async forward(@Param('sessionId') sessionId: string, @Body() dto: ForwardMessageDto): Promise<MessageResponseDto> {
     return this.messageService.forward(sessionId, dto);
   }

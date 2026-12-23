@@ -1342,6 +1342,17 @@ adapter boundary — none silently stubs.
   the members WhatsApp added, the account included. A failure the library resolves as `CreateGroupError: ...` carries no
   status from WhatsApp and is a `500`; a dead page or a timeout during the create keeps its `500` too, since the group
   may exist. Measured live for #2186: the group was created with its participant added.
+- **`forwardMessage`, `createCallLink`, `setProfileName` and `deleteStatus` (wwjs) load the bundle of a screen.** On
+  WhatsApp Web `2.3000.1059955095` the page defines the function the library calls for each of them only once the bundle
+  of the screen that uses it has loaded: `forwardMessages` of `WAWebChatForwardMessage` with the forward screen
+  (`WAWebForwardMessageFlowLoadable`), `createEventCallLink` of `WAWebGenerateEventCallLink` with the screen that creates
+  an event (`WAWebEventsCreateEventModalFlowLoadable`), `setPushname` of `WAWebSetPushnameConnAction` with the profile
+  drawer (`WAWebProfileDrawerLoadable`) and `sendStatusRevokeMsgAction` of `WAWebRevokeStatusAction` with the status
+  drawer (`WAWebStatusDrawerFlowLoadable`). On a page where nobody opened that screen the library's call died with a
+  `TypeError` and the route answered a bare `500`. The adapter loads the bundle in the page first, bounded at ten
+  seconds and before anything is asked of WhatsApp. A load that fails or stays pending is the retryable `503`, marked as
+  nothing sent, so a keyed forward frees its `Idempotency-Key`; a build without that loadable, or a bundle that defines
+  no such function, answers `501`.
 - **`revokeGroupInviteCode` (wwjs) needs a WhatsApp Web build that has the reset job.** The adapter runs the
   job in the page: `resetGroupInviteCode` of `WAWebGroupInviteJob`, where the build keeps it, or of
   `WAWebGroupQueryJob` on a build that still does (the library's own `revokeInvite` reads only the second). Both

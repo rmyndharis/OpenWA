@@ -190,6 +190,7 @@ describe('WwebjsMessaging bare message ID parity and history page death', () => 
         .mockResolvedValueOnce([{ id: { _serialized: 'FWD-1' }, timestamp: 1_700_000_000 }]),
     };
     const { messaging } = makeMsgHost(srcChat, {
+      pupPage: { evaluate: jest.fn().mockResolvedValue(true) },
       getChatById: jest.fn((id: string) => Promise.resolve(id === '6281200000002@c.us' ? destChat : srcChat)),
     });
 

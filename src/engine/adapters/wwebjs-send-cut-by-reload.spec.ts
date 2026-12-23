@@ -230,6 +230,7 @@ describe('a whatsapp-web.js send or status post that a page reload cuts mid-atte
         (): jest.Mock => {
           const copy = jest.fn(cutByReload());
           const destination = { fetchMessages: jest.fn().mockResolvedValue([]) };
+          client.pupPage.evaluate.mockResolvedValue(true);
           client.getChatById.mockImplementation((id: string) =>
             Promise.resolve(id === GROUP ? holding('SRC1', { forward: copy }) : destination),
           );

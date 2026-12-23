@@ -10,6 +10,7 @@ import {
 import { SerializedWid, readWid } from '../types/whatsapp-web-js.types';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
+import { EngineNotSupportedError } from '../../common/errors/engine-not-supported.error';
 import { markNothingSent } from '../../common/errors/engine-not-sent.error';
 import { declaredOnlyMedia, throwIfCutByReload, toMessageMedia } from './wwebjs-messaging';
 import { resolvePositiveIntEnv } from '../../common/utils/env-int';
@@ -25,6 +26,7 @@ import {
   reportPageDeath,
 } from './wwebjs-host';
 import { noteVideoLoadTimeout } from './wwebjs-video-load-timeout';
+import { type BundledFunction, ensureBundledFunction } from './wwebjs-bundles';
 
 /**
  * The status-post counterpart of `toMessageResult`, but its absent-message case is *narrower* than a
@@ -77,6 +79,15 @@ export function statusCollectMediaBudgetBytes(): number {
 export const PAGE_RELOADED_DURING_STATUS_POST =
   'WhatsApp Web reloaded its page while the status was being posted, and it may or may not have been posted. ' +
   'Check your status before posting it again.';
+
+/** What `Client.revokeStatusMessage` calls in the page, which defines it once the status screen loads. */
+const STATUS_REVOKE_ACTION: BundledFunction = {
+  module: 'WAWebRevokeStatusAction',
+  fn: 'sendStatusRevokeMsgAction',
+  loadable: 'WAWebStatusDrawerFlowLoadable',
+  entry: 'WAWebStatusDrawerFlow.react',
+  bundle: 'status',
+};
 
 /**
  * Status/Stories operations extracted from WhatsAppWebJsAdapter. The adapter keeps the public
@@ -308,6 +319,12 @@ export class WwebjsStatus {
 
   async deleteStatus(statusId: string): Promise<void> {
     this.host.ensureReady();
+    await ensureBundledFunction(
+      this.host,
+      'deleteStatus',
+      STATUS_REVOKE_ACTION,
+      () => new EngineNotSupportedError('deleteStatus(no revoke action on this build)'),
+    );
     // Revokes the caller's own status post. revokeStatusMessage resolves the message by id and
     // throws if it isn't fromMe/isn't a status — the statusId returned by postText/Image/VideoStatus
     // (msg.id._serialized) is the id it expects. That refusal arrives as a bare page-side string,

@@ -131,7 +131,8 @@ describe('WwebjsProfile.createCallLink', () => {
       PAGE_DEATH.test(error instanceof Error ? error.message : String(error));
     const host = {
       ensureReady: jest.fn(),
-      getClient: () => client as unknown as Client,
+      // The page defines the link's function already (wwebjs-bundles.spec.ts covers one that does not).
+      getClient: () => ({ ...client, pupPage: { evaluate: jest.fn().mockResolvedValue(true) } }) as unknown as Client,
       logger,
       isPageTransportError,
       reportIfPageTransportError: (error: unknown, context: string) => {

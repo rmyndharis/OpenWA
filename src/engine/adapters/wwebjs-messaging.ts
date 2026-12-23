@@ -60,6 +60,7 @@ import {
 import { type EvaluatePage, type PinAnswer, pinInPage, settleWriteStatus } from './wwebjs-page-writes';
 import { isNavigationError, isProtocolTimeout, toCapturedPageError } from './wwebjs-lifecycle';
 import { recoverGroupChatById } from './wwebjs-chats';
+import { type BundledFunction, ensureBundledFunction } from './wwebjs-bundles';
 import { isNotice, isUnlistedContentless } from './wwebjs-message-events';
 import { noteVideoLoadTimeout } from './wwebjs-video-load-timeout';
 import {
@@ -754,6 +755,14 @@ export function throwIfCutByReload(host: WwebjsEngineHost, error: unknown, since
   }
 }
 
+/** What `Message.forward` runs in the page, which defines it once the screen that picks the chats to forward to loads. */
+const FORWARD_ACTION: BundledFunction = {
+  module: 'WAWebChatForwardMessage',
+  fn: 'forwardMessages',
+  loadable: 'WAWebForwardMessageFlowLoadable',
+  bundle: 'forward message',
+};
+
 /**
  * Messaging operations extracted from WhatsAppWebJsAdapter: the send paths (with the @c.us -> @lid
  * resolution cache), reactions, history, delete and edit. The adapter keeps the public methods as
@@ -1423,6 +1432,14 @@ export class WwebjsMessaging {
         if (error instanceof MessageNotFoundError) markNothingSent(error);
         throw error;
       });
+      await this.readBeforeSend('forwardMessage', () =>
+        ensureBundledFunction(
+          this.host,
+          'forwardMessage',
+          FORWARD_ACTION,
+          () => new EngineNotSupportedError('forwardMessage(no forward action on this build)'),
+        ),
+      );
 
       // The forward's send leg fails with `No LID for user` for a LID-migrated destination, so resolve
       // it (and self-heal a stale mapping) via sendResolved. Capture the id actually sent to so the

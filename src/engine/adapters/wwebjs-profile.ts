@@ -7,6 +7,7 @@ import { EngineNotSupportedError } from '../../common/errors/engine-not-supporte
 import { toMessageMedia } from './wwebjs-messaging';
 import { deleteGroupPictureInPage } from './wwebjs-groups';
 import { type EvaluatePage, runWriteInPage, settleWriteStatus } from './wwebjs-page-writes';
+import { type BundledFunction, ensureBundledFunction } from './wwebjs-bundles';
 import {
   type WwebjsEngineHost,
   navigationsSeen,
@@ -35,6 +36,24 @@ export function readStatusSetterInPage(): boolean {
   return typeof bridge?.setMyStatus === 'function';
 }
 
+/** What `Client.createCallLink` calls in the page, which defines it once the screen that creates an event loads. */
+const CALL_LINK_ACTION: BundledFunction = {
+  module: 'WAWebGenerateEventCallLink',
+  fn: 'createEventCallLink',
+  loadable: 'WAWebEventsCreateEventModalFlowLoadable',
+  entry: 'WAWebEventsCreateEventModalFlow.react',
+  bundle: 'call link',
+};
+
+/** What `Client.setDisplayName` calls in the page, which defines it once the profile screen loads. */
+const PROFILE_NAME_ACTION: BundledFunction = {
+  module: 'WAWebSetPushnameConnAction',
+  fn: 'setPushname',
+  loadable: 'WAWebProfileDrawerLoadable',
+  entry: 'WAWebProfileDrawer.react',
+  bundle: 'profile',
+};
+
 /**
  * Own-account profile operations extracted from WhatsAppWebJsAdapter. The adapter keeps the public
  * methods as thin forwarders and injects the shared host surface (./wwebjs-host) via closures, so
@@ -50,6 +69,12 @@ export class WwebjsProfile {
 
   async createCallLink(type: CallLinkType, startTime: number): Promise<string> {
     this.host.ensureReady();
+    await ensureBundledFunction(
+      this.host,
+      'createCallLink',
+      CALL_LINK_ACTION,
+      () => new EngineNotSupportedError('createCallLink(no call link action on this build)'),
+    );
     // whatsapp-web.js rejects any callType outside 'voice' | 'video', so the neutral 'audio' maps
     // here. It floors the Date to seconds itself, so the epoch-milliseconds the contract takes goes
     // straight into the Date.
@@ -106,6 +131,12 @@ export class WwebjsProfile {
 
   async setProfileName(name: string): Promise<void> {
     this.host.ensureReady();
+    await ensureBundledFunction(
+      this.host,
+      'setProfileName',
+      PROFILE_NAME_ACTION,
+      () => new EngineNotSupportedError('setProfileName(no name action on this build)'),
+    );
     // setDisplayName resolves false (rather than throwing) when WhatsApp refuses the rename.
     const ok = await withPageWrite(this.host, 'setProfileName', () => this.client().setDisplayName(name));
     if (!ok) {

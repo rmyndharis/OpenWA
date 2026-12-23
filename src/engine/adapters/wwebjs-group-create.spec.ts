@@ -1,5 +1,5 @@
 import { WhatsAppWebJsAdapter } from './whatsapp-web-js.adapter';
-import { hasGroupCreateJobInPage } from './wwebjs-groups';
+import { hasFunctionInPage } from './wwebjs-bundles';
 import { EngineStatus } from '../interfaces/whatsapp-engine.interface';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
 import { EngineNotSupportedError } from '../../common/errors/engine-not-supported.error';
@@ -199,7 +199,7 @@ describe('createGroup on whatsapp-web.js', () => {
     await expect(adapter.createGroup('team', ['628123456789@c.us'])).rejects.toBeInstanceOf(EngineNotReadyError);
   });
 
-  it('answers EngineNotSentError when ensureGroupCreateJob hits a protocol timeout or dead page before createGroup', async () => {
+  it('answers EngineNotSentError when the check for the job hits a protocol timeout or dead page before createGroup', async () => {
     const timeout = new Error(
       "Runtime.callFunctionOn timed out. Increase the 'protocolTimeout' setting in launch/connect calls",
     );
@@ -219,26 +219,28 @@ describe('createGroup on whatsapp-web.js', () => {
     }
   });
 
-  describe('hasGroupCreateJobInPage', () => {
+  describe('hasFunctionInPage', () => {
+    const hasCreateJob = () => hasFunctionInPage('WAWebGroupCreateJob', 'createGroup');
+
     it('answers whether the page defines the create job', () => {
       g.window = { require: () => ({ createGroup: () => undefined }) };
-      expect(hasGroupCreateJobInPage()).toBe(true);
+      expect(hasCreateJob()).toBe(true);
 
       g.window = { require: () => undefined };
-      expect(hasGroupCreateJobInPage()).toBe(false);
+      expect(hasCreateJob()).toBe(false);
 
       g.window = {
         require: () => {
           throw new Error('Requiring unknown module');
         },
       };
-      expect(hasGroupCreateJobInPage()).toBe(false);
+      expect(hasCreateJob()).toBe(false);
     });
 
     it('lets a document with no require through, since that page is reloading', () => {
       g.window = {};
 
-      expect(() => hasGroupCreateJobInPage()).toThrow();
+      expect(hasCreateJob).toThrow();
     });
   });
 });

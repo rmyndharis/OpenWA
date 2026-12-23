@@ -467,11 +467,19 @@ describe('a protocol timeout is a 503, never a not-found verdict', () => {
       ({ pupPage: { evaluate: resolved('missing') } }) as unknown as Record<string, jest.Mock>;
     const pageFailing = (error: Error): Record<string, jest.Mock> =>
       ({ pupPage: { evaluate: failing(error) } }) as unknown as Record<string, jest.Mock>;
+    // A page that defines the function the library is about to call.
+    const pageReady = (): Record<string, jest.Mock> =>
+      ({ pupPage: { evaluate: resolved(true) } }) as unknown as Record<string, jest.Mock>;
 
     /** The client double that fails with `error` at the step under test and answers everything before it. */
     type Write = [string, (host: WwebjsEngineHost) => Promise<unknown>, (error: Error) => Record<string, jest.Mock>];
     const WRITES: Write[] = [
-      ['profile name', h => new WwebjsProfile(h).setProfileName('Ada'), e => ({ setDisplayName: failing(e) })],
+      ['profile name, the check for the setter', h => new WwebjsProfile(h).setProfileName('Ada'), e => pageFailing(e)],
+      [
+        'profile name',
+        h => new WwebjsProfile(h).setProfileName('Ada'),
+        e => ({ ...pageReady(), setDisplayName: failing(e) }),
+      ],
       [
         'profile status, the check for the setter',
         h => new WwebjsProfile(h).setProfileStatus('Busy'),
@@ -512,7 +520,16 @@ describe('a protocol timeout is a 503, never a not-found verdict', () => {
         e => ({ getChatById: resolved({ mute: jest.fn(), unmute: jest.fn() }), ...pageFailing(e) }),
       ],
       ['channel unsubscribe', h => new WwebjsChannels(h).unsubscribeFromChannel(CHANNEL), e => pageFailing(e)],
-      ['status delete', h => new WwebjsStatus(h).deleteStatus('status-id'), e => ({ revokeStatusMessage: failing(e) })],
+      [
+        'status delete, the check for the revoke',
+        h => new WwebjsStatus(h).deleteStatus('status-id'),
+        e => pageFailing(e),
+      ],
+      [
+        'status delete',
+        h => new WwebjsStatus(h).deleteStatus('status-id'),
+        e => ({ ...pageReady(), revokeStatusMessage: failing(e) }),
+      ],
       [
         'group subject',
         h => groups(h).setGroupSubject(GROUP, 'Subject'),
