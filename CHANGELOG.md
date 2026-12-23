@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   arrived as `file`, without an extension, which is what every document sent by a plugin was called.
 - Plugins: `ctx.storage.get` and `ctx.storage.list` reject when the storage cannot be read, as `set` and `delete` do. They
   answered "no value" and "no keys", so a plugin could write over data it had only failed to read.
+- whatsapp-web.js: a send whose session disconnected before its second attempt, for a contact WhatsApp moved to a
+  privacy id, answers that the message may or may not have been sent. It said only that the session is not connected, so
+  the dashboard did not advise to check the chat before sending it again.
 
 ### Documentation
 

@@ -139,6 +139,8 @@ describe('a whatsapp-web.js send whose first attempt failed with "No LID for use
     expect(sendMessage).toHaveBeenCalledTimes(testCase.sends);
     expect(error).toBeInstanceOf(testCase.expected);
     expect((error as { getStatus: () => number }).getStatus()).toBe(testCase.status);
+    // A caller without a key has only the text to go by.
+    if (testCase.status === 409) expect((error as Error).message).toMatch(/may or may not have been sent/);
     expect(sendFailureProvesNothingSent(markEngineSendFailure(error))).toBe(false);
     expect(sentNothing(error)).toBe(false);
     // The answer is the caller's or the engine state's, not the account's: the send breaker still ignores it.
