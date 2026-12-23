@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - whatsapp-web.js: the answer to a native-flow prompt and the greeting of a Click-to-WhatsApp ad arrive as type `text`
   instead of `unknown`. Rows earlier releases stored as `unknown` keep that type.
 
+### Documentation
+
+- The `503` of a reaction to a channel post no longer names an earlier change of the post as a cause: only an edit or a
+  deletion waits for one.
+
 ## [0.41.4] - 2026-12-23
 
 ### Fixed

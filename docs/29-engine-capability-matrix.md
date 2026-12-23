@@ -1256,10 +1256,10 @@ adapter boundary — none silently stubs.
   refused because the account is not a group admin answers `403` on whatsapp-web.js and `200` on
   Baileys. The exception is a channel message: Baileys waits for WhatsApp to acknowledge its edit,
   deletion or reaction, answers `403` when WhatsApp refuses it, and `503` when no acknowledgement arrives within a
-  minute (the change may have been applied) or while an earlier change of that message still awaits one
-  (nothing was sent). A deletion or a reaction also answers `503` when the gateway does not hold the post's server
-  id, which WhatsApp gives with its acknowledgement of the post (nothing was sent): a post made before the gateway
-  kept the id cannot be deleted or reacted to through the API.
+  minute (the change may have been applied) or, for an edit or a deletion, while an earlier change of that message
+  still awaits one (nothing was sent). A deletion or a reaction also answers `503` when the gateway does not hold
+  the post's server id, which WhatsApp gives with its acknowledgement of the post (nothing was sent): a post made
+  before the gateway kept the id cannot be deleted or reacted to through the API.
 - **Scheduled messages (baileys).** WhatsApp delivers a message a contact scheduled ahead of time, sealed, and sends
   its key at the scheduled time. The gateway reports the message then, with its content, and counts the chat unread.
   The sealed copy is kept in the session's auth folder (`scheduled-messages/`) until then, for up to 30 days,
