@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - whatsapp-web.js: `mentionedIds` in the chat history lists ids, as documented. It listed objects of the library.
 - whatsapp-web.js: the `businessOwnerJid` of a shared product ends in `@c.us`, as on Baileys and as documented. It ended
   in `@s.whatsapp.net`.
+- Stopping a gateway with ten or more plugins enabled no longer logs a Node.js warning about a possible memory leak.
+  Nothing leaked.
 
 ### Documentation
 

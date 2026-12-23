@@ -216,15 +216,26 @@ describe('ignoreLostOutput', () => {
     expect(() => stream.emit('error', error)).toThrow(error);
   });
 
+  // Node pipes the output of each plugin worker into stdout and stderr, with an 'error' listener per worker, and
+  // warns of a memory leak when another one passes the limit.
+  it('lifts the listener limit, which ten plugin workers reach', () => {
+    const stream = new EventEmitter();
+    ignoreLostOutput([stream]);
+
+    expect(stream.getMaxListeners()).toBe(0); // no limit
+  });
+
   it('covers stdout and stderr by default', () => {
     const streams = [process.stdout, process.stderr];
     const before = streams.map(stream => stream.listeners('error'));
+    const limits = streams.map(stream => stream.getMaxListeners());
     try {
       ignoreLostOutput();
 
       streams.forEach((stream, index) => expect(stream.listenerCount('error')).toBe(before[index].length + 1));
     } finally {
       streams.forEach((stream, index) => {
+        stream.setMaxListeners(limits[index]);
         for (const listener of stream.listeners('error')) {
           if (!before[index].includes(listener)) stream.removeListener('error', listener as (err: Error) => void);
         }

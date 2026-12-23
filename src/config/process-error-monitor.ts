@@ -140,9 +140,12 @@ const LOST_OUTPUT_CODES = new Set(['EIO', 'EPIPE']);
  * more, so the error is dropped. Any other stream error is thrown again, as it is without a listener.
  */
 export function ignoreLostOutput(
-  streams: Array<Pick<NodeJS.EventEmitter, 'on'>> = [process.stdout, process.stderr],
+  streams: Array<Pick<NodeJS.EventEmitter, 'on' | 'setMaxListeners'>> = [process.stdout, process.stderr],
 ): void {
   for (const stream of streams) {
+    // Node pipes the output of each plugin worker into these streams, with an 'error' listener per worker. With ten
+    // plugins enabled one more passes the limit, and every stop logged a warning about a possible memory leak.
+    stream.setMaxListeners(0);
     stream.on('error', (err: NodeJS.ErrnoException) => {
       if (!err.code || !LOST_OUTPUT_CODES.has(err.code)) throw err;
     });
