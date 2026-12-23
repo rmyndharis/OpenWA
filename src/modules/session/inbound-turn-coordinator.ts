@@ -571,6 +571,14 @@ export class InboundTurnCoordinator {
     return entry.revoked ? { chatId: entry.quote.chatId, body: '' } : entry.quote;
   }
 
+  /** Whether a message of one of these chats is still in its hook chain, or waits to be written after it. */
+  hasMessageInFlight(sessionId: string, chatIds: readonly string[]): boolean {
+    for (const [key, { quote }] of this.inboundInFlight) {
+      if (quote && chatIds.includes(quote.chatId) && key.startsWith(`${sessionId}:`)) return true;
+    }
+    return false;
+  }
+
   /** Take back a message not written yet: its row is stored cleared, and media waiting for room needs none. */
   holdRevoked(sessionId: string, entry: InFlightEntry): void {
     entry.revoked = true;
