@@ -1054,6 +1054,7 @@ describe('WhatsAppWebJsAdapter.getChatHistory enrichment (parity with the live p
       hasMedia: false,
       hasQuotedMsg: true,
       getQuotedMessage: jest.fn().mockResolvedValue({ id: { _serialized: 'Q1' }, body: 'earlier' }),
+      mentionedIds: [{ server: 'lid', user: '222', _serialized: '222@lid' }],
     };
     const chat = { fetchMessages: jest.fn().mockResolvedValue([locMsg, replyMsg]) };
     const client = { getChatById: jest.fn().mockResolvedValue(chat) };
@@ -1068,6 +1069,7 @@ describe('WhatsAppWebJsAdapter.getChatHistory enrichment (parity with the live p
       url: undefined,
     });
     expect(out[1].quotedMessage).toEqual({ id: 'Q1', body: 'earlier' });
+    expect(out[1].mentionedIds).toEqual(['222@lid']);
   });
 
   it('derives chatId/isGroup/isStatusBroadcast/kind from the REQUESTED chatId, not from `fromMe ? to : from` (participant-authored status)', async () => {

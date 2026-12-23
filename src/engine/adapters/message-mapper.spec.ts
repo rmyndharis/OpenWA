@@ -173,6 +173,12 @@ describe('buildIncomingMessageBase', () => {
     }
   });
 
+  it('maps the mentionedIds of a message read from the page, which are Wid objects', () => {
+    const wids = [{ server: 'lid', user: '222', _serialized: '222@lid' }, { $1: '333@c.us' }, {}];
+    expect(buildIncomingMessageBase({ ...base, mentionedIds: wids }).mentionedIds).toEqual(['222@lid', '333@c.us']);
+    expect(buildIncomingMessageBase({ ...base, mentionedIds: [{}] }).mentionedIds).toBeUndefined();
+  });
+
   it('omits mentionedIds when absent or empty', () => {
     expect(buildIncomingMessageBase(base).mentionedIds).toBeUndefined();
     expect(buildIncomingMessageBase({ ...base, mentionedIds: [] }).mentionedIds).toBeUndefined();
@@ -195,7 +201,7 @@ describe('buildIncomingMessageBase', () => {
       productId: '2000000000000002',
       title: 'Sample',
       description: 'A sample',
-      businessOwnerJid: '100000000000@c.us',
+      businessOwnerJid: '100000000000@s.whatsapp.net',
     });
     expect(r.product).toEqual({
       productId: '2000000000000002',

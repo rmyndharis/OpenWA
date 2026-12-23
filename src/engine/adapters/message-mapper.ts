@@ -1,6 +1,6 @@
 import { EditedMessage, IncomingMessage, MessageContact, MessageType } from '../interfaces/whatsapp-engine.interface';
 import { readWid, type SerializedWid } from '../types/whatsapp-web-js.types';
-import { chatKind, messageIdBeside } from '../identity/wa-id';
+import { chatKind, messageIdBeside, toNeutralJid } from '../identity/wa-id';
 
 /**
  * Bounds on an inbound poll, applied by both engines. WhatsApp itself allows 12 options of 100
@@ -98,8 +98,11 @@ export interface RawMessageFields {
   vCards?: string[];
   /** Set on group messages: the participant WID that actually sent the message. */
   author?: string;
-  /** WIDs @mentioned in the message; whatsapp-web.js attaches this to every Message. */
-  mentionedIds?: string[];
+  /**
+   * WIDs @mentioned in the message; whatsapp-web.js attaches this to every Message. Its type says strings, which
+   * an event carries, but a message read from the page, as the chat history is, carries the Wid objects.
+   */
+  mentionedIds?: Array<SerializedWid | string>;
   /** Whether the message was forwarded, and how many times; whatsapp-web.js sets both on every Message. */
   isForwarded?: boolean;
   forwardingScore?: number;
@@ -122,7 +125,7 @@ export interface RawMessageFields {
   /** Product title / description. whatsapp-web.js exposes these only for a product card. */
   title?: string;
   description?: string;
-  /** The catalog owner's JID, on a shared product card. */
+  /** The catalog owner's JID as the sender's client wrote it (`@s.whatsapp.net`), on a shared product card. */
   businessOwnerJid?: string;
 }
 
@@ -170,9 +173,10 @@ export function buildIncomingMessageBase(msg: RawMessageFields): IncomingMessage
     incoming.author = msg.author;
   }
 
-  // @mentioned WIDs, when present — used for command targeting (e.g. `/tr grant @user`).
-  if (msg.mentionedIds && msg.mentionedIds.length > 0) {
-    incoming.mentionedIds = msg.mentionedIds;
+  // @mentioned WIDs, when present: used for command targeting (e.g. `/tr grant @user`).
+  const mentionedIds = (msg.mentionedIds ?? []).flatMap(id => readWid(id) ?? []);
+  if (mentionedIds.length > 0) {
+    incoming.mentionedIds = mentionedIds;
   }
 
   // Forwarded content is not the sender's own words; surface that so consumers do not attribute it to them.
@@ -218,7 +222,7 @@ export function buildIncomingMessageBase(msg: RawMessageFields): IncomingMessage
       productId: msg.productId,
       ...(msg.title ? { title: msg.title } : {}),
       ...(msg.description ? { description: msg.description } : {}),
-      ...(msg.businessOwnerJid ? { businessOwnerJid: msg.businessOwnerJid } : {}),
+      ...(msg.businessOwnerJid ? { businessOwnerJid: toNeutralJid(msg.businessOwnerJid) } : {}),
     };
   }
 
