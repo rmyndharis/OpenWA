@@ -475,6 +475,11 @@ export class MessageProjector implements OnModuleDestroy {
     return this.turns.inFlightInbound(sessionId, waMessageId);
   }
 
+  /** Whether a message of one of these chats is still in its hook chain, or waits to be written after it. */
+  hasMessageInFlight(sessionId: string, chatIds: readonly string[]): boolean {
+    return this.turns.hasMessageInFlight(sessionId, chatIds);
+  }
+
   private removeDeletedStory(id: string, statusId: string, actor?: { participant?: string }): void {
     this.statusProjector.removeDeletedStory(id, statusId, actor);
   }

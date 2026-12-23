@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- An ingress route with the `standard-webhooks` scheme accepts every signature of a list joined with a comma and a
+  space, as Supabase Auth sends it while its hook secret is rotated. The first one was refused with `401`.
+- Send pacing: a plugin's answer to someone who wrote first is no longer counted as a new conversation, nor refused by
+  `SEND_PACING_COLD_DAILY_CAP`, when it is sent before the message it answers is stored.
+
+### Documentation
+
+- The API schema of the mark-read route says which message gets a receipt without `messageIds` after a restart: the
+  newest received one the gateway stored.
+
 ### Dependencies
 
 - Update `es-toolkit` to 1.53.1 in the dashboard, which fixes a code injection in its `template` function

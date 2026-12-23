@@ -1287,11 +1287,16 @@ describe('MessageProjector holding inbound messages (PostgreSQL)', () => {
 
     projector.handleInboundMessage('s1', engine, message('A', 'chat1'), t);
     expect(projector.inFlightInbound('s1', 'A')).toBeUndefined();
+    expect(projector.hasMessageInFlight('s1', ['chat1'])).toBe(false);
     await flush();
     expect(projector.inFlightInbound('s1', 'A')).toEqual(expect.objectContaining({ body: 'body of A' }));
+    expect(projector.hasMessageInFlight('s1', ['other', 'chat1'])).toBe(true);
+    expect(projector.hasMessageInFlight('s1', ['other'])).toBe(false);
+    expect(projector.hasMessageInFlight('s', ['chat1'])).toBe(false);
     release();
     await flush();
     expect(projector.inFlightInbound('s1', 'A')).toBeUndefined();
+    expect(projector.hasMessageInFlight('s1', ['chat1'])).toBe(false);
   });
 
   it('keeps no payload of a repeat delivery in the shared entry once that delivery committed', async () => {
