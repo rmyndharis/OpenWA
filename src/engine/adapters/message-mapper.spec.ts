@@ -271,11 +271,12 @@ describe('mapWwebjsMessageType (engine type-token -> neutral MessageType boundar
     ['poll_creation', 'poll'],
     ['order', 'order'],
     ['product', 'product'],
-    // A tapped button, list row or template button: WA Web carries the chosen option's text in the
-    // body, and Baileys reports the same replies as text (#562).
+    // A tapped button, list row, template button or native-flow control: WA Web carries the chosen
+    // option's text in the body, and Baileys reports the same replies as text (#562).
     ['buttons_response', 'text'],
     ['list_response', 'text'],
     ['template_button_reply', 'text'],
+    ['interactive_response', 'text'],
     ['e2e_notification', 'unknown'], // any unmapped wwebjs type
   ])('maps wwebjs type %s -> %s', (raw, expected) => {
     expect(mapWwebjsMessageType(raw)).toBe(expected);

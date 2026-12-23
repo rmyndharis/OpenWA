@@ -29,14 +29,15 @@ export function boundPollOptions(options: string[]): string[] {
  */
 export function mapWwebjsMessageType(raw: string): MessageType {
   switch (raw) {
-    // Besides plain `chat`, a tapped button, list row or template button: WA Web carries the chosen
-    // option's text in the body, and Baileys reports the same replies as `text` (#562). `hsm` and
-    // `interactive` prompts are left out: their body can be empty, and an empty text is worse than
-    // `unknown`.
+    // Besides plain `chat`, a tapped button, list row, template button or native-flow control: WA Web
+    // carries the chosen option's text in the body, and Baileys reports the same replies as `text`
+    // (#562). `hsm` and `interactive` prompts are left out: their body can be empty, and an empty text
+    // is worse than `unknown`.
     case 'chat':
     case 'buttons_response':
     case 'list_response':
     case 'template_button_reply':
+    case 'interactive_response':
       return 'text';
     case 'image':
       return 'image';
