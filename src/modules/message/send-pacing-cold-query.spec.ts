@@ -10,6 +10,7 @@ import { GroupService } from '../group/group.service';
 import { EngineRegistry } from '../../engine/engine-registry.service';
 import type { IWhatsAppEngine } from '../../engine/interfaces/whatsapp-engine.interface';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
+import type { MessageProjector } from '../session/message-projector.service';
 
 /**
  * The cold-reachout count is the one piece of this feature that cannot be proven with a mocked
@@ -40,11 +41,16 @@ describe('cold-reachout counting against a real database', () => {
           : undefined,
     }) as unknown as ConfigService;
 
-  const addMessage = (chatId: string, at: string, direction = MessageDirection.OUTGOING): Promise<unknown> =>
+  const addMessage = (
+    chatId: string,
+    at: string,
+    direction = MessageDirection.OUTGOING,
+    timestamp: number | null = null,
+  ): Promise<unknown> =>
     ds.query(
-      `INSERT INTO "messages" ("id","sessionId","chatId","from","to","type","direction","createdAt")
-       VALUES (?,?,?,'a','b','text',?,?)`,
-      [`${chatId}-${at}-${direction}`, 's1', chatId, direction, at],
+      `INSERT INTO "messages" ("id","sessionId","chatId","from","to","type","direction","createdAt","timestamp")
+       VALUES (?,?,?,'a','b','text',?,?,?)`,
+      [`${chatId}-${at}-${direction}`, 's1', chatId, direction, at, timestamp],
     );
 
   beforeEach(async () => {
@@ -110,6 +116,39 @@ describe('cold-reachout counting against a real database', () => {
     await expect(service.assertSendAllowed('s1', 'stranger@c.us')).resolves.toBeInstanceOf(Function);
 
     await addMessage('cold-3@c.us', TODAY);
+    await expect(service.assertSendAllowed('s1', 'stranger-2@c.us')).rejects.toMatchObject({ status: 429 });
+  });
+
+  // A plugin that answers from its `message:received` hook sends before the message it answers has a row.
+  it('lets a reply through while the message it answers is still in its hooks', async () => {
+    const arriving = jest.fn((sessionId: string, chatIds: readonly string[]) =>
+      [sessionId, ...chatIds].join().startsWith('s1,wrote-now@c.us'),
+    );
+    service = new SendPacingService(
+      ds.getRepository(Message),
+      ds.getRepository(Session),
+      config({ coldSchedule: [1] }),
+      undefined,
+      undefined,
+      { hasMessageInFlight: arriving } as unknown as MessageProjector,
+    );
+    await addMessage('cold-1@c.us', TODAY);
+
+    await expect(service.assertSendAllowed('s1', 'wrote-now@c.us')).resolves.toBeInstanceOf(Function);
+    await expect(service.assertSendAllowed('s1', 'stranger@c.us')).rejects.toMatchObject({ status: 429 });
+  });
+
+  it('does not count a reply whose row was written before the row of the message it answers', async () => {
+    const nine = Date.parse(TODAY) / 1000;
+    await addMessage('answered@c.us', '2026-08-03T09:00:00.100Z', MessageDirection.OUTGOING, nine + 1);
+    await addMessage('answered@c.us', '2026-08-03T09:00:03.000Z', MessageDirection.INCOMING, nine);
+    // Ours first: the message that came back was written after it.
+    await addMessage('cold-1@c.us', TODAY, MessageDirection.OUTGOING, nine);
+    await addMessage('cold-1@c.us', '2026-08-03T09:00:03.000Z', MessageDirection.INCOMING, nine + 2);
+    await addMessage('cold-2@c.us', TODAY, MessageDirection.OUTGOING, nine);
+
+    await expect(service.assertSendAllowed('s1', 'stranger@c.us')).resolves.toBeInstanceOf(Function);
+    await addMessage('cold-3@c.us', TODAY, MessageDirection.OUTGOING, nine);
     await expect(service.assertSendAllowed('s1', 'stranger-2@c.us')).rejects.toMatchObject({ status: 429 });
   });
 

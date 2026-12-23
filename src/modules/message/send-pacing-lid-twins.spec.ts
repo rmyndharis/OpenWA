@@ -10,6 +10,7 @@ import { Session } from '../session/entities/session.entity';
 import { LidMapping } from '../../engine/identity/lid-mapping.entity';
 import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.service';
 import { SendPacingService } from './send-pacing.service';
+import { MessageProjector } from '../session/message-projector.service';
 import { computeSendPacingConfig, type SendPacingConfig } from './send-pacing.config';
 
 /**
@@ -74,8 +75,14 @@ describe('cold-reachout rule for a contact stored under both its phone and its l
     await admin.query(sql).finally(() => admin.destroy());
   };
 
-  const add = (chatId: string, at: string, direction = MessageDirection.OUTGOING): Promise<unknown> =>
+  const add = (
+    chatId: string,
+    at: string,
+    direction = MessageDirection.OUTGOING,
+    timestamp?: number,
+  ): Promise<unknown> =>
     messages.insert({
+      timestamp,
       id: randomUUID(),
       sessionId,
       chatId,
@@ -90,7 +97,7 @@ describe('cold-reachout rule for a contact stored under both its phone and its l
   const pair = (lid = LID, phone = PHONE, isReported = true): Promise<unknown> =>
     lids.insert({ lid, phone, sessionId: null, isReported });
 
-  const build = async (withStore = true): Promise<SendPacingService> => {
+  const build = async (withStore = true, projector?: Partial<MessageProjector>): Promise<SendPacingService> => {
     const moduleRef = await Test.createTestingModule({
       providers: [
         SendPacingService,
@@ -98,6 +105,7 @@ describe('cold-reachout rule for a contact stored under both its phone and its l
         { provide: getRepositoryToken(Session, 'data'), useValue: sessions },
         { provide: ConfigService, useValue: { get: (key: string) => (key === 'sendPacing' ? pacing : undefined) } },
         ...(withStore ? [{ provide: LidMappingStoreService, useValue: store }] : []),
+        ...(projector ? [{ provide: MessageProjector, useValue: projector }] : []),
       ],
     }).compile();
     return moduleRef.get(SendPacingService);
@@ -347,6 +355,19 @@ describe('cold-reachout rule for a contact stored under both its phone and its l
       const service = await build();
 
       await expect(service.assertSendAllowed(sessionId, OTHER_STRANGER)).resolves.toBeInstanceOf(Function);
+    });
+
+    it('neither refuses nor counts a reply by phone while the message under the lid is still in its hooks', async () => {
+      pacing.coldSchedule = [1];
+      const sent = Date.parse(NINE) / 1000;
+      const service = await build(true, { hasMessageInFlight: (_, ids) => ids.includes(`${LID}@lid`) });
+
+      const release = await service.assertSendAllowed(sessionId, `${PHONE}@c.us`);
+      // The reply is stored first, the message it answers once its hooks are done.
+      await add(`${PHONE}@c.us`, NINE, MessageDirection.OUTGOING, sent + 1);
+      await add(`${LID}@lid`, '2026-08-03T09:00:04.000Z', MessageDirection.INCOMING, sent);
+      release?.();
+      await expect(service.assertSendAllowed(sessionId, STRANGER)).resolves.toBeInstanceOf(Function);
     });
 
     it('counts a contact reached by lid, then answered and replied to by phone, once', async () => {
