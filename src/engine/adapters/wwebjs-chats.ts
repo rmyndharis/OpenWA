@@ -5,7 +5,7 @@ import { ChatSummary, ChatState } from '../interfaces/whatsapp-engine.interface'
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
 import { chatKind, isChannelJid } from '../identity/wa-id';
-import { WwebjsMessaging } from './wwebjs-messaging';
+import { WwebjsMessaging, isNoLidForUserError } from './wwebjs-messaging';
 import { type WwebjsEngineHost, navigationsSeen, rethrowIfNavigation } from './wwebjs-host';
 import { isProtocolTimeout } from './wwebjs-lifecycle';
 import { isNotice, isUnlistedContentless } from './wwebjs-message-events';
@@ -185,6 +185,21 @@ export async function recoverGroupChatById(
   if (!isPageInvariant(error)) throw error;
   host.ensureReady();
   return (await readChats(host, context, [chatId]))[0];
+}
+
+/**
+ * The chat this session holds for an id, or undefined when it holds none. WhatsApp Web tells that in two ways: it
+ * answers no chat, or it throws `No LID for user` for the number of a person it knows no LID of. It looks among its
+ * chats before it asks WhatsApp for that LID, so it holds no chat in the second case either.
+ */
+export function openChat(host: WwebjsEngineHost, context: string, chatId: string): Promise<Chat | undefined> {
+  return host
+    .getClient()
+    .getChatById(chatId)
+    .catch((error: unknown) => {
+      if (chatKind(chatId) === 'individual' && isNoLidForUserError(error)) return undefined;
+      return recoverGroupChatById(host, context, chatId, error);
+    });
 }
 
 /**

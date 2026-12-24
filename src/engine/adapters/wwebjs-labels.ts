@@ -9,7 +9,7 @@ import { EngineTransportError } from '../../common/errors/engine-transport.error
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
 import { type WwebjsEngineHost, navigationsSeen, rethrowIfNavigation, withPageWrite } from './wwebjs-host';
 import { isProtocolTimeout } from './wwebjs-lifecycle';
-import { isPageInvariant, readChats, recoverGroupChatById, summarizeChat } from './wwebjs-chats';
+import { isPageInvariant, openChat, readChats, recoverGroupChatById, summarizeChat } from './wwebjs-chats';
 
 /** The labels on a chat, read IN-PAGE as window.WWebJS.getChatLabels reads them without refreshing group metadata. */
 export async function readLocalChatLabels(chatId: string): Promise<Label[] | null> {
@@ -170,9 +170,7 @@ export class WwebjsLabels {
   private async readChatLabels(chatId: string): Promise<{ id: string; labels: Label[] } | null> {
     let id = chatId;
     const labels = await withPageWrite(this.host, 'getChatLabels', async () => {
-      const chat = await this.client()
-        .getChatById(chatId)
-        .catch(error => recoverGroupChatById(this.host, 'getChatLabels', chatId, error));
+      const chat = await openChat(this.host, 'getChatLabels', chatId);
       if (!chat) return null;
       id = readWid(chat.id) ?? chatId;
       return (chat as unknown as GroupChat)

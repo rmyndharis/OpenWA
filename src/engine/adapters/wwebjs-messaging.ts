@@ -71,7 +71,7 @@ import {
   settleWriteStatus,
 } from './wwebjs-page-writes';
 import { isNavigationError, isProtocolTimeout, toCapturedPageError } from './wwebjs-lifecycle';
-import { recoverGroupChatById } from './wwebjs-chats';
+import { openChat } from './wwebjs-chats';
 import { type BundledFunction, ensureBundledFunction } from './wwebjs-bundles';
 import { isNotice, isUnlistedContentless } from './wwebjs-message-events';
 import { noteVideoLoadTimeout } from './wwebjs-video-load-timeout';
@@ -1562,9 +1562,7 @@ export class WwebjsMessaging {
    * that many, which in a chat this account rarely writes to walks the whole history.
    */
   private async loadedOwnMessages(chatId: string): Promise<Message[]> {
-    const chat = await this.client()
-      .getChatById(chatId)
-      .catch(error => recoverGroupChatById(this.host, 'forwardMessage', chatId, error));
+    const chat = await openChat(this.host, 'forwardMessage', chatId);
     return (await chat?.fetchMessages({ fromMe: true })) ?? [];
   }
 
@@ -1691,9 +1689,7 @@ export class WwebjsMessaging {
     // A message that names no chat belongs to none; without this, a missing chat on both sides would compare equal.
     if (!own) return false;
     if (toNeutralJid(own) === toNeutralJid(chatId)) return true;
-    const chat = await this.client()
-      .getChatById(chatId)
-      .catch(error => recoverGroupChatById(this.host, 'getMessageReceipts', chatId, error));
+    const chat = await openChat(this.host, 'getMessageReceipts', chatId);
     return chat?.id._serialized === own;
   }
 
@@ -1712,9 +1708,7 @@ export class WwebjsMessaging {
     const safeLimit = Number.isFinite(limit) && limit >= 1 ? Math.trunc(limit) : 50;
     let chatWid: string | undefined;
     const messages = await this.withPage('getChatHistory', async () => {
-      const chat = await this.client()
-        .getChatById(chatId)
-        .catch(error => recoverGroupChatById(this.host, 'getChatHistory', chatId, error));
+      const chat = await openChat(this.host, 'getChatHistory', chatId);
       // Unknown chat: getChatById resolves undefined rather than throwing. A chat this account cannot
       // see has no history to return, so yield an empty page instead of dereferencing undefined (a
       // TypeError that would surface as a 500).
@@ -1971,9 +1965,7 @@ export class WwebjsMessaging {
     messageId: string,
     ensureReady: () => void = () => this.host.ensureReady(),
   ): Promise<Message> {
-    const chat = await this.client()
-      .getChatById(chatId)
-      .catch(error => recoverGroupChatById(this.host, 'findInFetchWindow', chatId, error));
+    const chat = await openChat(this.host, 'findInFetchWindow', chatId);
     // getChatById RESOLVES undefined for an unknown chat rather than throwing, which is the same
     // client-facing outcome as a message outside the window — a 404, not a TypeError-driven 500.
     if (!chat) throw new MessageNotFoundError(messageId, chatId);
