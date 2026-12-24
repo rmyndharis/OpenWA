@@ -7556,6 +7556,94 @@ describe('BaileysAdapter group management', () => {
     expect(fakeSock.groupParticipantsUpdate).toHaveBeenCalledWith('123-456@g.us', ['628111@s.whatsapp.net'], 'add');
   });
 
+  // The add goes by the number, so one that was only looked up would bring in whoever holds it.
+  it('addParticipants leaves out a LID whose phone number was only looked up', async () => {
+    const adapter = await ready();
+    const store = (
+      adapter as unknown as { sessionStore: { addLidMappings: (m: unknown[], reported: boolean) => void } }
+    ).sessionStore;
+    store.addLidMappings([{ lid: '222@lid', pn: '628222@s.whatsapp.net' }], false);
+    await expect(adapter.addParticipants('123-456@g.us', ['222@lid', '628111@c.us'])).resolves.toEqual([
+      { id: '222@lid', success: false, status: 400, message: expect.stringContaining('by phone number') as string },
+      { id: '628111@c.us', success: true, status: 200 },
+    ]);
+    expect(fakeSock.groupParticipantsUpdate).toHaveBeenCalledWith('123-456@g.us', ['628111@s.whatsapp.net'], 'add');
+  });
+
+  it('addParticipants leaves out a LID whose phone number WhatsApp reported for another LID too', async () => {
+    const adapter = await ready();
+    fakeSock.fire('lid-mapping.update', { lid: '222@lid', pn: '628222@s.whatsapp.net' });
+    fakeSock.fire('lid-mapping.update', { lid: '999@lid', pn: '628222@s.whatsapp.net' });
+    await expect(adapter.addParticipants('123-456@g.us', ['222@lid', '628111@c.us'])).resolves.toEqual([
+      { id: '222@lid', success: false, status: 400, message: expect.stringContaining('by phone number') as string },
+      { id: '628111@c.us', success: true, status: 200 },
+    ]);
+    expect(fakeSock.groupParticipantsUpdate).toHaveBeenCalledWith('123-456@g.us', ['628111@s.whatsapp.net'], 'add');
+  });
+
+  // The table holds the pairs of every session, and those this session's memory no longer has.
+  it.each([
+    ['adds a LID by the number the table alone reports for it', ['222'], ['628222@s.whatsapp.net']],
+    ['leaves out a LID whose number the table reports for another LID too', ['222', '999'], []],
+  ])('addParticipants %s', async (_case, lidsOfNumber, byNumber) => {
+    const lidMappingStore = {
+      getCached: jest.fn((): string | null | undefined => undefined),
+      resolveLid: jest.fn(() => null),
+      lidsForPhone: jest.fn((): string[] => []),
+      remember: jest.fn(() => Promise.resolve(true)),
+      rememberIfUnknown: jest.fn(() => Promise.resolve(true)),
+      findPhoneForLid: jest.fn(() => Promise.resolve('628222')),
+      findLidsForPhone: jest.fn(() => Promise.resolve(lidsOfNumber)),
+    };
+    const adapter = new BaileysAdapter({
+      sessionId: 'sess-1',
+      dbSessionId: 'db-uuid-1',
+      authDir: './data/baileys',
+      messageStore: fakeStore,
+      lidMappingStore,
+    });
+    await adapter.initialize({});
+    fakeSock.fire('connection.update', { connection: 'open' });
+
+    fakeSock.groupParticipantsUpdate.mockResolvedValueOnce(
+      [...byNumber, '628111@s.whatsapp.net'].map(jid => ({ status: '200', jid, content: {} })),
+    );
+
+    const [first] = await adapter.addParticipants('123-456@g.us', ['222@lid', '628111@c.us']);
+
+    expect(first).toMatchObject(
+      byNumber.length ? { id: '222@lid', success: true, status: 200 } : { id: '222@lid', success: false, status: 400 },
+    );
+    expect(lidMappingStore.findLidsForPhone).toHaveBeenCalledWith('628222');
+    expect(fakeSock.groupParticipantsUpdate).toHaveBeenCalledWith(
+      '123-456@g.us',
+      [...byNumber, '628111@s.whatsapp.net'],
+      'add',
+    );
+  });
+
+  it('addParticipants does not answer for a LID with what WhatsApp says of another', async () => {
+    fakeSock.groupParticipantsUpdate.mockResolvedValueOnce([
+      { status: '200', jid: '999@lid', phoneNumber: '628111@s.whatsapp.net', content: {} },
+    ]);
+    const adapter = await ready();
+    fakeSock.fire('lid-mapping.update', { lid: '111@lid', pn: '628111@s.whatsapp.net' });
+    await expect(adapter.addParticipants('123-456@g.us', ['111@lid'])).resolves.toEqual([
+      { id: '628111@c.us', success: true, status: 200 },
+    ]);
+  });
+
+  it('addParticipants answers without a status for a person WhatsApp said nothing of', async () => {
+    fakeSock.groupParticipantsUpdate.mockResolvedValueOnce([
+      { status: '200', jid: '111@lid', phoneNumber: '628111@s.whatsapp.net', content: {} },
+    ]);
+    const adapter = await ready();
+    await expect(adapter.addParticipants('123-456@g.us', ['628111', '628222'])).resolves.toEqual([
+      { id: '628111@c.us', success: true, status: 200 },
+      { id: '628222@c.us', success: false },
+    ]);
+  });
+
   it('addParticipants refuses, and asks nothing, when it knows the phone number of nobody named', async () => {
     const adapter = await ready();
     const err = await adapter.addParticipants('123-456@g.us', ['222@lid']).catch((e: unknown) => e);
@@ -7615,6 +7703,18 @@ describe('BaileysAdapter group management', () => {
     await adapter.createGroup('G', ['111@lid', '222@lid', '628111']);
     const [[request]] = fakeSock.query.mock.calls as [[{ content: [{ content: { attrs: { jid: string } }[] }] }]];
     expect(request.content[0].content.map(({ attrs }) => attrs.jid)).toEqual(['628111@s.whatsapp.net', '222@lid']);
+  });
+
+  it('createGroup names a LID as given when its phone number was only looked up', async () => {
+    fakeSock.query.mockResolvedValueOnce(createdGroup());
+    const adapter = await ready();
+    const store = (
+      adapter as unknown as { sessionStore: { addLidMappings: (m: unknown[], reported: boolean) => void } }
+    ).sessionStore;
+    store.addLidMappings([{ lid: '222@lid', pn: '628222@s.whatsapp.net' }], false);
+    await adapter.createGroup('G', ['222@lid', '628111']);
+    const [[request]] = fakeSock.query.mock.calls as [[{ content: [{ content: { attrs: { jid: string } }[] }] }]];
+    expect(request.content[0].content.map(({ attrs }) => attrs.jid)).toEqual(['222@lid', '628111@s.whatsapp.net']);
   });
 
   it('createGroup folds neutral @c.us participants to the engine dialect', async () => {

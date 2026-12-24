@@ -65,6 +65,12 @@ describe('people in a group on whatsapp-web.js', () => {
     pending?: string[];
     /** People of whom the page does not know that a number and a LID are both theirs. */
     unmet?: string[];
+    /** A LID the page takes for the holder of a number, by that number, which WhatsApp gives to another LID by now. */
+    stale?: Record<string, string>;
+    /** A LID the page still holds a number for, by that number, though it knows the number as another LID's by now. */
+    passed?: Record<string, string>;
+    /** Members the group lists by phone number, as a group that does not address by LID does. */
+    listedByNumber?: string[];
     /** What WhatsApp answers every question about who is behind an id: a failure, or a LID without its number. */
     lookUp?: Error | 'LID only';
     /** The invitation sender the library calls, which current builds no longer have. */
@@ -79,10 +85,11 @@ describe('people in a group on whatsapp-web.js', () => {
     const wid = (id: string) => new Wid(id);
     const whole = () => (page.whole instanceof Error ? Promise.reject(page.whole) : Promise.resolve(page.whole));
     const memberIds = [ANA, BUDI, CICI, OWN];
+    const listedAs = (id: string) => ((page.listedByNumber ?? []).includes(id) ? id : lidOf(id));
     const members = new Map(
       memberIds.map(id => [
-        lidOf(id),
-        { id: wid(lidOf(id)), isAdmin: (page.admins ?? []).includes(id), isSuperAdmin: false },
+        listedAs(id),
+        { id: wid(listedAs(id)), isAdmin: (page.admins ?? []).includes(id), isSuperAdmin: false },
       ]),
     );
     type Member = { id: Wid; isAdmin: boolean };
@@ -121,9 +128,12 @@ describe('people in a group on whatsapp-web.js', () => {
     const modules: Record<string, unknown> = {
       WAWebWidFactory: { createWid: wid },
       WAWebApiContact: {
-        getCurrentLid: (of: Wid) => (isMet(String(of)) ? wid(LIDS[String(of)]) : undefined),
+        getCurrentLid: (of: Wid) => {
+          const taken = Object.keys(page.stale ?? {}).find(lid => page.stale?.[lid] === String(of));
+          return taken ? wid(taken) : isMet(String(of)) ? wid(LIDS[String(of)]) : undefined;
+        },
         getPhoneNumber: (of: Wid) => {
-          const phone = phoneOf(String(of));
+          const phone = page.stale?.[String(of)] ?? page.passed?.[String(of)] ?? phoneOf(String(of));
           return phone && isMet(phone) ? wid(phone) : undefined;
         },
       },
@@ -311,6 +321,17 @@ describe('people in a group on whatsapp-web.js', () => {
       expect(sent[0].people).toEqual([ANA]);
     });
 
+    // The create goes by the number too, so it would put in whoever holds that number now.
+    it.each([['stale'], ['passed']] as const)(
+      'leaves out a LID whose number is another LID by now (%s to the page)',
+      async how => {
+        const { adapter, sent } = open({ [how]: { '1999@lid': ANA } });
+
+        await expect(adapter.createGroup('Team', ['1999@lid', BUDI])).resolves.toMatchObject({ participantsCount: 2 });
+        expect(sent[0].people).toEqual([BUDI]);
+      },
+    );
+
     it.each([
       [403, EngineRefusedError],
       [429, EngineThrottledError],
@@ -413,6 +434,31 @@ describe('people in a group on whatsapp-web.js', () => {
 
       await expect(adapter.addParticipants(GROUP, [ANA])).resolves.toMatchObject([{ id: ANA, success: true }]);
       expect(sent).toEqual([{ kind: 'add', people: [ANA] }]);
+    });
+
+    // The add goes by the number, so it would bring in whoever holds that number now.
+    it('leaves out a LID whose number WhatsApp names another LID for', async () => {
+      const { adapter, sent } = open({ stale: { '1999@lid': ANA } });
+
+      await expect(adapter.addParticipants(GROUP, ['1999@lid', BUDI])).resolves.toEqual([
+        expect.objectContaining({ id: '1999@lid', success: false, status: 400 }),
+        expect.objectContaining({ id: BUDI, success: true, status: 200 }),
+      ]);
+      expect(sent).toEqual([{ kind: 'add', people: [BUDI] }]);
+    });
+
+    it('leaves out a LID whose number the page knows as another LID by now, and does not ask by that number', async () => {
+      const { adapter, sent } = open({ passed: { '1999@lid': ANA } });
+      const { queryWidExists } = (g.window!.require as (name: string) => { queryWidExists: jest.Mock })(
+        'WAWebQueryExistsJob',
+      );
+
+      await expect(adapter.addParticipants(GROUP, ['1999@lid', BUDI])).resolves.toEqual([
+        expect.objectContaining({ id: '1999@lid', success: false, status: 400 }),
+        expect.objectContaining({ id: BUDI, success: true, status: 200 }),
+      ]);
+      expect(sent).toEqual([{ kind: 'add', people: [BUDI] }]);
+      expect(queryWidExists.mock.calls.map(([of]) => String(of))).toEqual(['1999@lid', BUDI]);
     });
 
     // WhatsApp refuses the whole request that names somebody by a LID alone, the others with it.
@@ -525,6 +571,19 @@ describe('people in a group on whatsapp-web.js', () => {
         [LIDS[CICI], true, 200],
       ]);
       expect(sent).toEqual([{ kind, people: [LIDS[ANA], LIDS[BUDI], LIDS[CICI]] }]);
+    });
+
+    // A group that does not address by LID lists its members by number, and that member is who holds it now.
+    it('does not take the member listed under a number for a LID the number has passed on from', async () => {
+      const { adapter, sent } = openFor({ listedByNumber: [ANA], passed: { '1999@lid': ANA } });
+
+      const results = await adapter[op](GROUP, ['1999@lid', BUDI]);
+
+      expect(results.map(({ id, success, status }) => [id, success, status])).toEqual([
+        ['1999@lid', false, 404],
+        [BUDI, true, 200],
+      ]);
+      expect(sent).toEqual([{ kind, people: [LIDS[BUDI]] }]);
     });
 
     it('refuses a change WhatsApp refused for everyone', async () => {
@@ -660,6 +719,17 @@ describe('people in a group on whatsapp-web.js', () => {
       expect(sent).toEqual([{ kind, people: [ANA] }]);
       await expect(adapter[op](GROUP, [BUDI])).rejects.toBeInstanceOf(EngineRefusedError);
       expect(sent).toHaveLength(1);
+    });
+
+    // The request listed under that number is the one of whoever holds it now.
+    it('does not take the request of a number for that of a LID the number has passed on from', async () => {
+      const { adapter, sent } = open({ pending: [ANA, BUDI], passed: { '1999@lid': ANA } });
+
+      await expect(adapter[op](GROUP, ['1999@lid', BUDI])).resolves.toEqual([
+        { id: '1999@lid', success: false, status: 404, message: 'ParticipantRequestNotFoundError' },
+        { id: BUDI, success: true, status: 200, message: done },
+      ]);
+      expect(sent).toEqual([{ kind, people: [BUDI] }]);
     });
 
     it('asks WhatsApp for the other id of a person only when the page does not know it', async () => {

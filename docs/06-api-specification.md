@@ -3350,7 +3350,7 @@ Create a new group with an initial set of participants.
 
 **Response** `201`
 
-Returns the created `Group` directly (raw). `participantsCount` counts the members WhatsApp put into the group, this account included: a participant it did not add, such as one whose privacy settings allow joining only by invitation, is left out and gets no invitation. On whatsapp-web.js a `<lid>@lid` whose phone number the session does not know is left out too. The group is open: every member may send messages and edit the group info (see `PUT /groups/:groupId/settings`).
+Returns the created `Group` directly (raw). `participantsCount` counts the members WhatsApp put into the group, this account included: a participant it did not add, such as one whose privacy settings allow joining only by invitation, is left out and gets no invitation. On whatsapp-web.js a `<lid>@lid` whose phone number the session does not know, or whose number WhatsApp Web or WhatsApp names another LID for, is left out too. The group is open: every member may send messages and edit the group info (see `PUT /groups/:groupId/settings`).
 
 ```json
 {
@@ -3402,7 +3402,7 @@ Status is forced to `200` via `@HttpCode(HttpStatus.OK)` (overriding the POST de
 }
 ```
 
-Each entry is a `ParticipantOperationResult`: `id` (the participant the outcome belongs to, by the id the request named them by), `success` (true only when the engine confirmed the change for that participant), and the optional engine-reported `status`/`message` (e.g. `200` ok, `403` invite-only/not-admin, `404` not registered, `409` already a member). An entry without a `status` is a participant WhatsApp said nothing of. On Baileys, a participant WhatsApp answers for under another number than the one given comes last, by that number. Name everybody in one call: WhatsApp can refuse an add that closely follows another (`503`). WhatsApp adds people by phone number, so a `<lid>@lid` whose phone number the session does not know is a `400` entry.
+Each entry is a `ParticipantOperationResult`: `id` (the participant the outcome belongs to, by the id the request named them by), `success` (true only when the engine confirmed the change for that participant), and the optional engine-reported `status`/`message` (e.g. `200` ok, `403` invite-only/not-admin, `404` not registered, `409` already a member). An entry without a `status` is a participant WhatsApp said nothing of. On Baileys, a participant WhatsApp answers for under another number than the one given comes last, by that number. Name everybody in one call: WhatsApp can refuse an add that closely follows another (`503`). WhatsApp adds people by phone number, so a `<lid>@lid` whose phone number the session does not know is a `400` entry. An add brings in whoever holds the number, so Baileys counts a number as known only once WhatsApp reported it for that LID and for no other, and whatsapp-web.js leaves out a LID whose number WhatsApp Web or WhatsApp names another LID for.
 
 An account that is not an admin can add people where the group lets every member add. If that group also approves who joins, such a person is a `421` entry with `success: false`: WhatsApp made a join request for them, and they join once an admin approves it. A batch of only such people answers `200`.
 

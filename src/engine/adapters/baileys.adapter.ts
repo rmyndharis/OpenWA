@@ -57,7 +57,6 @@ import { EngineRefusedError } from '../../common/errors/engine-refused.error';
 import { EngineNotSentError, markNothingSent } from '../../common/errors/engine-not-sent.error';
 import { EngineThrottledError } from '../../common/errors/engine-throttled.error';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
-import { LidNotMappedError } from '../../common/errors/lid-not-mapped.error';
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { createLogger } from '../../common/services/logger.service';
 import { BaileysAdapterConfig } from '../types/baileys.types';
@@ -316,11 +315,14 @@ export class BaileysAdapter implements IWhatsAppEngine {
       resolvePhone: contactId => this.sessionStore.resolvePhone(contactId),
       resolveConfirmedPhone: jid => this.sessionStore.resolveConfirmedPhone(jid),
       findPersistedLidPhone: lid => this.config.lidMappingStore?.findPhoneForLid?.(lid) ?? Promise.resolve(null),
-      phoneOfLid: lid =>
-        this.contacts.resolveContactPhone(lid).catch((error: unknown) => {
-          if (error instanceof LidNotMappedError) return null;
-          throw error;
-        }),
+      phoneOfLid: async lid => {
+        const table = this.config.lidMappingStore;
+        const phone = this.sessionStore.resolveConfirmedPhone(lid) ?? (await table?.findPhoneForLid?.(lid)) ?? null;
+        if (!phone) return null;
+        // A number reported for another LID too has changed hands, and the pairs do not tell who holds it now.
+        const others = ((await table?.findLidsForPhone?.(phone)) ?? []).filter(other => other !== userPart(lid));
+        return others.length || this.sessionStore.mapsManyLids(phone) ? null : phone;
+      },
       lidOfPhone: phone => this.contacts.getContactLid(phone),
       listChats: () => this.sessionStore.listChats(),
       lastMessage: chatId => this.sessionStore.lastMessage(chatId),

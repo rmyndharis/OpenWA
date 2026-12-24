@@ -63,11 +63,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - whatsapp-web.js: an account that is not an admin can add members to a group that lets every member add. It was refused
   with `403`.
 - whatsapp-web.js: a participant given as `<lid>@lid` goes into a new group by the phone number behind it. The LID was
-  sent as if it were the number. One whose number the session does not know is left out of a new group, and is a `400`
-  of their own in an add, which failed as a whole with `500`.
-- On Baileys, a participant given as `<lid>@lid` is added, and goes into a new group, by the phone number behind it.
-  WhatsApp refuses an add that names a LID alone, so nobody was added and the answer was `403`. One whose number the
-  session does not know is a `400` of their own in an add.
+  sent as if it were the number. One whose number the session does not know, or whose number WhatsApp Web or WhatsApp
+  names another LID for, is left out of a new group, and is a `400` of their own in an add, which failed as a whole
+  with `500`.
+- On Baileys, a participant given as `<lid>@lid` is added, and goes into a new group, by the phone number WhatsApp
+  reported for it. WhatsApp refuses an add that names a LID alone, so nobody was added and the answer was `403`. One
+  whose number WhatsApp has not reported, or has reported for another LID too, is a `400` of their own in an add.
 - On Baileys, the results of a member change and of answered join requests name each person by the id the request gave.
   They gave the LID WhatsApp uses for the person, and an empty `id` with a `403` for a number that is not on WhatsApp,
   which is a `404` now.
