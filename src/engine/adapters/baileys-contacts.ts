@@ -481,9 +481,8 @@ export class BaileysContacts {
     this.host.ensureReady();
     const socket = this.sock();
     const keys = await this.receiptKeys(socket, chatId, messageIds, authors, stored);
-    if (keys.length === 0) {
-      return false; // nothing known to mark read
-    }
+    // Nothing known to mark read: Baileys leaves the account's own messages out of a receipt.
+    if (keys.every(key => key.fromMe)) return false;
     // readMessages reaches fetchPrivacySettings, which destructures the query result and throws a
     // raw TypeError on an unanswered one — no Boom, so nothing downstream can classify it. Marking
     // a chat read is idempotent, so bounding it is safe: a repeat costs nothing.

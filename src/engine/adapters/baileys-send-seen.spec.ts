@@ -143,7 +143,7 @@ describe('sendSeen', () => {
         lastInboundMessage: lastInbound,
         getStoredMessages: () => Promise.resolve([stored({ id: 'O1', remoteJid: LAST.jid, fromMe: true })]),
       });
-      await expect(new BaileysContacts(host, 500).sendSeen('628123@c.us', ['O1'])).resolves.toBe(true);
+      await expect(new BaileysContacts(host, 500).sendSeen('628123@c.us', ['O1'])).resolves.toBe(false);
       expect(clearUnread).not.toHaveBeenCalled();
       expect(chatModify).not.toHaveBeenCalled();
     });
@@ -488,12 +488,12 @@ describe('sendSeen', () => {
       resolvePhone: (jid: string) => (jid === '9988@lid' ? '628123' : null),
       findPersistedLidPhone: (jid: string) => Promise.resolve(jid === '9988@lid' ? '628123' : null),
       getStoredMessages: () =>
-        Promise.resolve([stored({ id: 'L1', remoteJid: '9988@lid', fromMe: true, participant: '9988@lid' })]),
+        Promise.resolve([stored({ id: 'L1', remoteJid: '9988@lid', fromMe: false, participant: '9988@lid' })]),
     });
 
     await expect(new BaileysContacts(host, 500).sendSeen('628123@c.us', ['L1'])).resolves.toBe(true);
     expect(readMessages).toHaveBeenCalledWith([
-      { id: 'L1', remoteJid: '9988@lid', fromMe: true, participant: '9988@lid' },
+      { id: 'L1', remoteJid: '9988@lid', fromMe: false, participant: '9988@lid' },
     ]);
   });
 
@@ -516,11 +516,11 @@ describe('sendSeen', () => {
     const readMessages = jest.fn().mockResolvedValue(undefined);
     const host = makeHost({
       getSocket: () => ({ readMessages }) as unknown as WASocket,
-      getStoredMessages: () => Promise.resolve([stored({ id: 'D1', remoteJid: '628123@c.us', fromMe: true })]),
+      getStoredMessages: () => Promise.resolve([stored({ id: 'D1', remoteJid: '628123@c.us', fromMe: false })]),
     });
 
     await expect(new BaileysContacts(host, 500).sendSeen('628123@s.whatsapp.net', ['D1'])).resolves.toBe(true);
-    expect(readMessages).toHaveBeenCalledWith([{ id: 'D1', remoteJid: '628123@c.us', fromMe: true }]);
+    expect(readMessages).toHaveBeenCalledWith([{ id: 'D1', remoteJid: '628123@c.us', fromMe: false }]);
   });
 
   it('keeps the stored key of a received broadcast-list message addressed by its sender chat', async () => {
@@ -573,8 +573,9 @@ describe('sendSeen', () => {
       getStoredMessages: () =>
         Promise.resolve([stored({ id: 'O1', remoteJid: '628123@s.whatsapp.net', fromMe: true })]),
     });
-    await expect(new BaileysContacts(host, 500).sendSeen('628123@c.us', ['O1'])).resolves.toBe(true);
-    expect(readMessages).toHaveBeenCalledWith([{ id: 'O1', remoteJid: '628123@s.whatsapp.net', fromMe: true }]);
+    // The library sends no receipt for an own message, so there is nothing to answer success for.
+    await expect(new BaileysContacts(host, 500).sendSeen('628123@c.us', ['O1'])).resolves.toBe(false);
+    expect(readMessages).not.toHaveBeenCalled();
   });
 
   it('synthesises a key only for ids the store has never seen', async () => {
