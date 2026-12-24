@@ -457,6 +457,8 @@ describe('Pre-send rejections on status and group creation release Idempotency-K
         toNeutralJid: (jid: string) => jid.replace('@s.whatsapp.net', '@c.us'),
         toEngineJid: (jid: string) => jid.replace('@c.us', '@s.whatsapp.net'),
         normalizedSelfJid: () => '628999999999@s.whatsapp.net',
+        phoneOfLid: jest.fn().mockResolvedValue(null),
+        lidOfPhone: jest.fn().mockResolvedValue(null),
         addLidMappings: jest.fn(),
         loadLib: jest.fn(),
         newChangeId: jest.fn(),
@@ -464,7 +466,7 @@ describe('Pre-send rejections on status and group creation release Idempotency-K
       };
     }
 
-    it('releases the key and refunds pacing when ensureReady or getSocket refuses createGroup', async () => {
+    it('releases the key and refunds pacing when a step ahead of the create fails', async () => {
       for (const [label, override] of [
         [
           'ensureReady',
@@ -482,6 +484,7 @@ describe('Pre-send rejections on status and group creation release Idempotency-K
             }),
           },
         ],
+        ['phoneOfLid', { phoneOfLid: jest.fn().mockRejectedValue(new EngineNotReadyError()) }],
       ] as const) {
         const host = makeBaileysGroupsHost(override);
         const delegate = new BaileysGroups(host);
@@ -493,7 +496,7 @@ describe('Pre-send rejections on status and group creation release Idempotency-K
         const err = await runIdempotentSend(
           store,
           { sessionId: 's1', key: `k-bg-${label}`, route: 'create', body: {} },
-          () => service.createGroup('s1', 'Team', [MEMBER]),
+          () => service.createGroup('s1', 'Team', [MEMBER, '111111111111111@lid']),
         ).catch((e: unknown) => e);
 
         expect(err).toBeInstanceOf(EngineNotReadyError);

@@ -120,12 +120,20 @@ type BaileysSockStub = {
   groupRequestParticipantsUpdate: jest.Mock;
 };
 
-function makeBaileysGroups(): { groups: BaileysGroups; sock: BaileysSockStub } {
+/** The lookups of a person's other id. */
+type LookupStub = { phoneOfLid: jest.Mock; lidOfPhone: jest.Mock };
+
+function makeBaileysGroups(): { groups: BaileysGroups; sock: BaileysSockStub; lookups: LookupStub } {
   const sock: BaileysSockStub = {
     groupRequestParticipantsList: jest.fn(),
     groupRequestParticipantsUpdate: jest.fn(),
   };
+  const lookups: LookupStub = {
+    phoneOfLid: jest.fn().mockResolvedValue(null),
+    lidOfPhone: jest.fn().mockResolvedValue(null),
+  };
   const host: BaileysGroupsHost = {
+    ...lookups,
     ensureReady: jest.fn(),
     sessionProxyUrl: () => undefined,
     getSocket: () => sock as unknown as WASocket,
@@ -137,7 +145,7 @@ function makeBaileysGroups(): { groups: BaileysGroups; sock: BaileysSockStub } {
     loadLib: jest.fn(),
     newChangeId: jest.fn(),
   };
-  return { groups: new BaileysGroups(host), sock };
+  return { groups: new BaileysGroups(host), sock, lookups };
 }
 
 describe('BaileysGroups membership requests', () => {
@@ -177,6 +185,10 @@ describe('BaileysGroups membership requests', () => {
     '%ss named requesters in the engine dialect and maps the per-jid statuses',
     async action => {
       const { groups, sock } = makeBaileysGroups();
+      sock.groupRequestParticipantsList.mockResolvedValue([
+        { jid: '628222@s.whatsapp.net' },
+        { jid: '628111@s.whatsapp.net' },
+      ]);
       sock.groupRequestParticipantsUpdate.mockResolvedValue([
         { status: '200', jid: '628111@s.whatsapp.net' },
         { status: '403', jid: '628222@s.whatsapp.net' },
@@ -197,8 +209,86 @@ describe('BaileysGroups membership requests', () => {
     },
   );
 
+  // One such person can fail the whole approval: WhatsApp answered it with a server error.
+  it.each([['approveGroupMembershipRequests' as const], ['rejectGroupMembershipRequests' as const]])(
+    '%s leaves a person who has no request pending out of the request',
+    async method => {
+      const { groups, sock, lookups } = makeBaileysGroups();
+      sock.groupRequestParticipantsList.mockResolvedValue([
+        { jid: '111@lid', phone_number: '628111@s.whatsapp.net' },
+        { jid: '333@lid', phone_number: '628333@s.whatsapp.net' },
+      ]);
+      sock.groupRequestParticipantsUpdate.mockImplementation((_group: string, jids: string[]) =>
+        Promise.resolve(jids.map(jid => ({ status: '200', jid }))),
+      );
+
+      await expect(groups[method]('120363@g.us', ['628222', '628111', '333@lid', '444@lid'])).resolves.toEqual([
+        { id: '628222@c.us', success: false, status: 404 },
+        { id: '628111@c.us', success: true, status: 200 },
+        { id: '333@lid', success: true, status: 200 },
+        { id: '444@lid', success: false, status: 404 },
+      ]);
+      expect(sock.groupRequestParticipantsUpdate.mock.calls).toEqual([
+        ['120363@g.us', ['111@lid', '333@lid'], method.startsWith('approve') ? 'approve' : 'reject'],
+      ]);
+      // The list tells both ids of everybody, so nobody else has to be asked.
+      expect(lookups.lidOfPhone).not.toHaveBeenCalled();
+      expect(lookups.phoneOfLid).not.toHaveBeenCalled();
+    },
+  );
+
+  it('refuses, and acts on nobody, when no NAMED requester has a request pending', async () => {
+    const { groups, sock } = makeBaileysGroups();
+    sock.groupRequestParticipantsList.mockResolvedValue([]);
+
+    const err = await groups.approveGroupMembershipRequests('120363@g.us', ['628111@c.us']).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(EngineRefusedError);
+    expect((err as Error).message).toContain('628111@c.us (404)');
+    expect(sock.groupRequestParticipantsUpdate).not.toHaveBeenCalled();
+  });
+
+  it('finds a request listed by a LID alone for a person named by phone number', async () => {
+    const { groups, sock, lookups } = makeBaileysGroups();
+    sock.groupRequestParticipantsList.mockResolvedValue([{ jid: '111@lid', username: 'site.a' }]);
+    sock.groupRequestParticipantsUpdate.mockResolvedValue([{ status: '200', jid: '111@lid' }]);
+    // The second number is not on WhatsApp.
+    lookups.lidOfPhone.mockImplementation((id: string) => Promise.resolve(id === '628111@c.us' ? '111@lid' : null));
+
+    await expect(groups.approveGroupMembershipRequests('120363@g.us', ['628111', '628222'])).resolves.toEqual([
+      { id: '628111@c.us', success: true, status: 200 },
+      { id: '628222@c.us', success: false, status: 404 },
+    ]);
+    expect(sock.groupRequestParticipantsUpdate).toHaveBeenCalledWith('120363@g.us', ['111@lid'], 'approve');
+  });
+
+  it('finds a request listed by phone number for a LID, and asks about one whose number is not known', async () => {
+    const { groups, sock, lookups } = makeBaileysGroups();
+    sock.groupRequestParticipantsList.mockResolvedValue([{ jid: '628111@s.whatsapp.net' }]);
+    sock.groupRequestParticipantsUpdate.mockResolvedValue([
+      { status: '200', jid: '628111@s.whatsapp.net' },
+      { status: '404', jid: '333@lid' },
+    ]);
+    const phones: Record<string, string> = { '111@lid': '628111', '222@lid': '628222' };
+    lookups.phoneOfLid.mockImplementation((lid: string) => Promise.resolve(phones[lid] ?? null));
+
+    await expect(
+      groups.approveGroupMembershipRequests('120363@g.us', ['111@lid', '222@lid', '333@lid']),
+    ).resolves.toEqual([
+      { id: '111@lid', success: true, status: 200 },
+      { id: '222@lid', success: false, status: 404 },
+      { id: '333@lid', success: false, status: 404 },
+    ]);
+    expect(sock.groupRequestParticipantsUpdate).toHaveBeenCalledWith(
+      '120363@g.us',
+      ['628111@s.whatsapp.net', '333@lid'],
+      'approve',
+    );
+  });
+
   it('throws EngineRefusedError when every NAMED requester failed', async () => {
     const { groups, sock } = makeBaileysGroups();
+    sock.groupRequestParticipantsList.mockResolvedValue([{ jid: '628111@s.whatsapp.net' }]);
     sock.groupRequestParticipantsUpdate.mockResolvedValue([{ status: '403', jid: '628111@s.whatsapp.net' }]);
 
     await expect(groups.approveGroupMembershipRequests('120363@g.us', ['628111@c.us'])).rejects.toBeInstanceOf(
@@ -208,6 +298,7 @@ describe('BaileysGroups membership requests', () => {
 
   it('throws EngineRefusedError when NAMED requesters produced no outcome at all', async () => {
     const { groups, sock } = makeBaileysGroups();
+    sock.groupRequestParticipantsList.mockResolvedValue([{ jid: '628111@s.whatsapp.net' }]);
     sock.groupRequestParticipantsUpdate.mockResolvedValue([]);
 
     await expect(groups.rejectGroupMembershipRequests('120363@g.us', ['628111@c.us'])).rejects.toBeInstanceOf(

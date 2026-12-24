@@ -68,6 +68,8 @@ class FakeSock extends EventEmitter {
   public groupParticipantsUpdate = jest
     .fn()
     .mockResolvedValue([{ status: '200', jid: '628111@s.whatsapp.net', content: {} }]);
+  public groupRequestParticipantsList = jest.fn();
+  public groupRequestParticipantsUpdate = jest.fn();
   public groupUpdateSubject = jest.fn().mockResolvedValue(undefined);
   public groupUpdateDescription = jest.fn().mockResolvedValue(undefined);
   public groupInviteCode = jest.fn();
@@ -7518,22 +7520,112 @@ describe('BaileysAdapter group management', () => {
     expect(fakeSock.groupParticipantsUpdate).toHaveBeenCalledWith('123-456@g.us', ['628111@s.whatsapp.net'], action);
   });
 
-  it('participant ops pass @lid ids through unchanged (lid addressing mode)', async () => {
+  it.each([
+    ['removeParticipants', 'remove'],
+    ['promoteParticipants', 'promote'],
+    ['demoteParticipants', 'demote'],
+  ])('%s passes an @lid id through unchanged (lid addressing mode)', async (method, action) => {
     const adapter = await ready();
-    await adapter.addParticipants('123-456@g.us', ['111@lid']);
-    expect(fakeSock.groupParticipantsUpdate).toHaveBeenCalledWith('123-456@g.us', ['111@lid'], 'add');
+    fakeSock.fire('lid-mapping.update', { lid: '111@lid', pn: '628111@s.whatsapp.net' });
+    await (adapter as unknown as Record<string, (g: string, p: string[]) => Promise<void>>)[method]('123-456@g.us', [
+      '111@lid',
+    ]);
+    expect(fakeSock.groupParticipantsUpdate).toHaveBeenCalledWith('123-456@g.us', ['111@lid'], action);
   });
 
-  it('createGroup folds neutral @c.us participants to the engine dialect, keeping @lid raw', async () => {
+  it('addParticipants names a person given as a LID by phone number, and nobody twice', async () => {
+    fakeSock.groupParticipantsUpdate.mockResolvedValueOnce([
+      { status: '200', jid: '111@lid', phoneNumber: '628111@s.whatsapp.net', content: {} },
+    ]);
+    const adapter = await ready();
+    fakeSock.fire('lid-mapping.update', { lid: '111@lid', pn: '628111@s.whatsapp.net' });
+    await expect(adapter.addParticipants('123-456@g.us', ['111@lid', '628111'])).resolves.toEqual([
+      { id: '111@lid', success: true, status: 200 },
+      { id: '628111@c.us', success: true, status: 200 },
+    ]);
+    expect(fakeSock.groupParticipantsUpdate).toHaveBeenCalledWith('123-456@g.us', ['628111@s.whatsapp.net'], 'add');
+  });
+
+  // WhatsApp refuses the whole request that names somebody by a LID alone.
+  it('addParticipants leaves a LID whose phone number is not known out of the request', async () => {
+    const adapter = await ready();
+    await expect(adapter.addParticipants('123-456@g.us', ['222@lid', '628111@c.us'])).resolves.toEqual([
+      { id: '222@lid', success: false, status: 400, message: expect.stringContaining('by phone number') as string },
+      { id: '628111@c.us', success: true, status: 200 },
+    ]);
+    expect(fakeSock.groupParticipantsUpdate).toHaveBeenCalledWith('123-456@g.us', ['628111@s.whatsapp.net'], 'add');
+  });
+
+  it('addParticipants refuses, and asks nothing, when it knows the phone number of nobody named', async () => {
+    const adapter = await ready();
+    const err = await adapter.addParticipants('123-456@g.us', ['222@lid']).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(EngineRefusedError);
+    expect((err as Error).message).toContain('222@lid (400)');
+    expect(fakeSock.groupParticipantsUpdate).not.toHaveBeenCalled();
+  });
+
+  it('addParticipants answers each person by the id they were named by, in that order', async () => {
+    // As WhatsApp answers in a LID group: by LID, but for a number that is not on WhatsApp. The second number is one it
+    // writes differently than the caller did.
+    fakeSock.groupParticipantsUpdate.mockResolvedValueOnce([
+      { status: '403', jid: undefined, phoneNumber: '628333@s.whatsapp.net', content: {} },
+      { status: '200', jid: '444@lid', phoneNumber: '551187654321@s.whatsapp.net', content: {} },
+      { status: '409', jid: '222@lid', phoneNumber: '628222@s.whatsapp.net', content: {} },
+      { status: '200', jid: '111@lid', phoneNumber: '628111@s.whatsapp.net', content: {} },
+    ]);
+    const adapter = await ready();
+    const named = ['628111', '628222@c.us', '5511987654321', '628333'];
+    await expect(adapter.addParticipants('123-456@g.us', named)).resolves.toEqual([
+      { id: '628111@c.us', success: true, status: 200 },
+      { id: '628222@c.us', success: false, status: 409 },
+      { id: '628333@c.us', success: false, status: 404 },
+      { id: '551187654321@c.us', success: true, status: 200 },
+    ]);
+  });
+
+  it('addParticipants does not call a person refused whom an admin still has to let in', async () => {
+    fakeSock.groupParticipantsUpdate.mockResolvedValueOnce([
+      { status: '421', jid: '628111@s.whatsapp.net', content: {} },
+    ]);
+    const adapter = await ready();
+    await expect(adapter.addParticipants('123-456@g.us', ['628111@c.us'])).resolves.toEqual([
+      { id: '628111@c.us', success: false, status: 421 },
+    ]);
+  });
+
+  it('approveGroupMembershipRequests asks WhatsApp for the LID of a person whose request is listed by it alone', async () => {
+    fakeSock.groupRequestParticipantsList.mockResolvedValueOnce([{ jid: '111@lid' }]);
+    fakeSock.groupRequestParticipantsUpdate.mockResolvedValueOnce([{ status: '200', jid: '111@lid' }]);
+    const adapter = await ready();
+    const { contacts } = adapter as unknown as {
+      contacts: { getContactLid: (phone: string) => Promise<string | null> };
+    };
+    const lookUp = jest.spyOn(contacts, 'getContactLid').mockResolvedValue('111@lid');
+    await expect(adapter.approveGroupMembershipRequests('123-456@g.us', ['628111'])).resolves.toEqual([
+      { id: '628111@c.us', success: true, status: 200 },
+    ]);
+    expect(lookUp).toHaveBeenCalledWith('628111@c.us');
+    expect(fakeSock.groupRequestParticipantsUpdate).toHaveBeenCalledWith('123-456@g.us', ['111@lid'], 'approve');
+  });
+
+  it('createGroup names a LID by the phone number behind it, and as given when the session knows none', async () => {
+    fakeSock.query.mockResolvedValueOnce(createdGroup());
+    const adapter = await ready();
+    fakeSock.fire('lid-mapping.update', { lid: '111@lid', pn: '628111@s.whatsapp.net' });
+    await adapter.createGroup('G', ['111@lid', '222@lid', '628111']);
+    const [[request]] = fakeSock.query.mock.calls as [[{ content: [{ content: { attrs: { jid: string } }[] }] }]];
+    expect(request.content[0].content.map(({ attrs }) => attrs.jid)).toEqual(['628111@s.whatsapp.net', '222@lid']);
+  });
+
+  it('createGroup folds neutral @c.us participants to the engine dialect', async () => {
     fakeSock.query.mockResolvedValueOnce(createdGroup());
     const adapter = await ready();
     // The bare number belongs here too: it is the documented convenience form, and unqualified it
     // reaches the socket as a non-JID string.
-    await adapter.createGroup('G', ['628111@c.us', '222@lid', '628333']);
+    await adapter.createGroup('G', ['628111@c.us', '628333']);
     const [[request]] = fakeSock.query.mock.calls as [[{ content: [{ content: { attrs: { jid: string } }[] }] }]];
     expect(request.content[0].content.map(({ attrs }) => attrs.jid)).toEqual([
       '628111@s.whatsapp.net',
-      '222@lid',
       '628333@s.whatsapp.net',
     ]);
   });
@@ -9038,6 +9130,17 @@ describe('BaileysAdapter contact + chat reads', () => {
     };
     afterEach(() => {
       fakeSock.signalRepository = undefined;
+    });
+
+    it('an add that fails to read the phone number behind a LID proves that nothing was sent', async () => {
+      const lidStore = makeLidStore();
+      const unavailable = new Error('database is locked');
+      lidStore.findPhoneForLid.mockRejectedValueOnce(unavailable);
+      const adapter = await readyWith(lidStore);
+      const err = await adapter.addParticipants('123-456@g.us', ['111@lid', '628222']).catch((e: unknown) => e);
+      expect(err).toBe(unavailable);
+      expect(provesNothingSent(err)).toBe(true);
+      expect(fakeSock.groupParticipantsUpdate).not.toHaveBeenCalled();
     });
 
     it.each(['persisted-add', 'persisted-remove', 'fresh-add', 'fresh-remove'])(
