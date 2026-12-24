@@ -54,6 +54,8 @@ import {
   type WwebjsEngineHost,
   endsPageRead,
   navigationsSeen,
+  MAX_UNSENT_EDITS_KEPT,
+  ownEdits,
   requireClient,
   rethrowIfNavigation,
   throwIfNavigatedSince,
@@ -1915,39 +1917,83 @@ export class WwebjsMessaging {
 
   async editMessage(chatId: string, messageId: string, body: string, mentions?: string[]): Promise<MessageResult> {
     this.host.ensureReady();
+    // One edit of a message at a time, by its key id: the page does not tell whose edit an event is.
+    const key = SERIALIZED_MESSAGE_ID.exec(messageId)?.[3].split('_')[0] ?? messageId;
+    return new Promise<MessageResult>((resolve, reject) => {
+      ownEdits(this.host).turns.enqueue(key, () =>
+        this.editInTurn(chatId, messageId, body, mentions).then(resolve, reject),
+      );
+    });
+  }
+
+  private async editInTurn(
+    chatId: string,
+    messageId: string,
+    body: string,
+    mentions?: string[],
+  ): Promise<MessageResult> {
     // Same lookup window as react/delete: fetchMessages sees only the 100 most recent messages.
     // NOTE: do NOT resolve chatId to @lid here - edit operates on the found message's own key, not
     // this chatId, so LID-resolving the lookup would miss a message stored under the pre-migration
     // @c.us chat (#583).
-    const edited = await withPageWrite(this.host, 'editMessage', async () => {
-      const message = await this.findInFetchWindow(chatId, messageId);
-      // An edit REPLACES the content, so tags are re-applied rather than preserved: omitting mentions
-      // drops whatever the original carried. Options omitted entirely when none were asked for.
-      const result = await (mentions?.length
-        ? message.edit(body, { mentions: neutralMentions(mentions) })
-        : message.edit(body));
-      return { result, engineChatId: message.fromMe ? message.to : message.from };
-    });
-    if (!edited.result) {
-      // wwebjs RESOLVES null (instead of throwing) for a message WhatsApp Web offers no edit of; surface the
-      // refusal, not a phantom success.
-      throw new EngineRefusedError(
-        `the edit of message ${messageId} was rejected: only the account's own texts and captions that were not ` +
-          'forwarded can be edited, for 20 minutes after they were sent (30 days for a channel post)',
-      );
-    }
-    // An edit WhatsApp did not take resolves as well, with the message marked as failed: too old for WhatsApp to take
-    // an edit of it, or not sent, which a repeat may do.
-    const { isSendFailure, errorCode } =
-      (edited.result as unknown as { _data?: { isSendFailure?: unknown; errorCode?: unknown } })._data ?? {};
-    if (isSendFailure === true) {
-      if (errorCode === 'EditWindowExpired') {
-        throw new EngineRefusedError(`the edit of message ${messageId} was rejected: the message is too old to edit`);
+    // WhatsApp Web shows the new text before it sends it, so the edit event comes ahead of the outcome. It is kept
+    // until the page has answered, and held back only for an edit the page says it did not get out: with no answer
+    // the edit may have gone out, and the page shows the new text.
+    const own = ownEdits(this.host);
+    const announcements: (() => void)[] = [];
+    let keptAs: string | undefined;
+    // Whether the page said it sent the edit. Unset while it gave no answer, or made no edit at all.
+    let sent: boolean | undefined;
+    try {
+      const edited = await withPageWrite(this.host, 'editMessage', async () => {
+        const message = await this.findInFetchWindow(chatId, messageId);
+        keptAs = readWid(message.id);
+        if (keptAs) own.sending.set(keptAs, announcements);
+        // An edit REPLACES the content, so tags are re-applied rather than preserved: omitting mentions
+        // drops whatever the original carried. Options omitted entirely when none were asked for.
+        const result = await (mentions?.length
+          ? message.edit(body, { mentions: neutralMentions(mentions) })
+          : message.edit(body));
+        return { result, engineChatId: message.fromMe ? message.to : message.from };
+      });
+      if (!edited.result) {
+        // wwebjs RESOLVES null (instead of throwing) for a message WhatsApp Web offers no edit of; surface the
+        // refusal, not a phantom success.
+        throw new EngineRefusedError(
+          `the edit of message ${messageId} was rejected: only the account's own texts and captions that were not ` +
+            'forwarded can be edited, for 20 minutes after they were sent (30 days for a channel post)',
+        );
       }
-      throw new EngineTransportError(`WhatsApp Web could not send the edit of message ${messageId}`);
+      // An edit WhatsApp did not take resolves as well, with the message marked as failed: too old for WhatsApp to
+      // take an edit of it, or not sent, which a repeat may do.
+      const { isSendFailure, errorCode } =
+        (edited.result as unknown as { _data?: { isSendFailure?: unknown; errorCode?: unknown } })._data ?? {};
+      sent = isSendFailure !== true;
+      if (!sent) {
+        if (errorCode === 'EditWindowExpired') {
+          throw new EngineRefusedError(`the edit of message ${messageId} was rejected: the message is too old to edit`);
+        }
+        throw new EngineTransportError(`WhatsApp Web could not send the edit of message ${messageId}`);
+      }
+      this.host.logger.debug('Edited message', { chatId, messageId });
+      return { ...toMessageResult(edited.result), engineChatId: edited.engineChatId };
+    } finally {
+      if (keptAs) {
+        if (own.sending.get(keptAs) === announcements) own.sending.delete(keptAs);
+        const shown = announcements.at(-1);
+        const unsent = own.unsent.get(keptAs);
+        if (shown || sent) own.unsent.delete(keptAs);
+        if (sent === false) {
+          // The page keeps the new text, so a repeat of this edit may raise no event: the one that is sent announces it.
+          if (shown) {
+            if (own.unsent.size >= MAX_UNSENT_EDITS_KEPT) own.unsent.delete(own.unsent.keys().next().value as string);
+            own.unsent.set(keptAs, shown);
+          }
+        } else {
+          for (const announce of sent && !shown && unsent ? [unsent] : announcements) announce();
+        }
+      }
     }
-    this.host.logger.debug('Edited message', { chatId, messageId });
-    return { ...toMessageResult(edited.result), engineChatId: edited.engineChatId };
   }
 
   /**

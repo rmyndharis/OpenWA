@@ -100,13 +100,13 @@ export const CURATED_CAPABILITY_EXCEPTIONS: Record<string, MethodCapability> = {
     wwjs: { status: 'supported' },
     baileys: { status: 'supported' },
     evidence:
-      "wwjs WASmaxGroupsAddParticipantsRPC.sendAddParticipantsRPC, one request per person, sent in-page by the adapter (the calls GroupChat.addParticipants makes) and answered by the code WhatsApp gave that person or, for a refused request, by its own; allowed to whom participants.canAdd() lets add, and where the page's WAWebChatSendMessages has no sendGroupInviteMessage (the library's invitation sender, gone on current WhatsApp Web builds) an invite-only participant is a 403 and no invite is sent; baileys groupParticipantsUpdate(jid,pids,'add') → per-jid [{status:'200'|error}] (Socket/groups.js); per-participant results surface on the HTTP `results` field, a total refusal throws",
+      "wwjs WAWebGroupModifyParticipantsJob.addGroupParticipants, one request for everybody named, sent in-page by the adapter (GroupChat.addParticipants of the library sends one per person) and answered by the code WhatsApp gave each person or, for a refused request, by its own; allowed to whom participants.canAdd() lets add, and where the page's WAWebChatSendMessages has no sendGroupInviteMessage (the library's invitation sender, gone on current WhatsApp Web builds) an invite-only participant is a 403 and no invite is sent; baileys groupParticipantsUpdate(jid,pids,'add') → per-jid [{status:'200'|error}] (Socket/groups.js); per-participant results surface on the HTTP `results` field, a total refusal throws",
   },
   approveGroupMembershipRequests: {
     wwjs: { status: 'supported' },
     baileys: { status: 'supported' },
     evidence:
-      "wwjs WASmaxGroupsMembershipRequestsActionRPC.sendMembershipRequestsActionRPC, one request per person, sent in-page by the adapter (the calls Client.approveGroupMembershipRequests makes, which drops the code of a refused request), no ids = every pending request; baileys groupRequestParticipantsUpdate(jid, pids, 'approve') → per-jid [{status:'200'|error, jid}] (Socket/groups.d.ts; groups.js), which has no act-on-all form, so an omitted list enumerates groupRequestParticipantsList first",
+      "wwjs WAWebGroupMembershipRequestsActionJob.membershipApprovalRequestAction, one request for everybody named, sent in-page by the adapter (Client.approveGroupMembershipRequests of the library sends one per person and drops the code of a refused request), no ids = every pending request; baileys groupRequestParticipantsUpdate(jid, pids, 'approve') → per-jid [{status:'200'|error, jid}] (Socket/groups.d.ts; groups.js), which has no act-on-all form, so an omitted list enumerates groupRequestParticipantsList first",
   },
   archiveChat: {
     wwjs: { status: 'supported' },
@@ -297,7 +297,7 @@ export const CURATED_CAPABILITY_EXCEPTIONS: Record<string, MethodCapability> = {
     wwjs: { status: 'supported' },
     baileys: { status: 'supported' },
     evidence:
-      "same shapes as approveGroupMembershipRequests with the rejectArgs of the request (wwjs) / the 'reject' update action (baileys groups.js)",
+      "same shapes as approveGroupMembershipRequests with the 'Reject' action of the request (wwjs) / the 'reject' update action (baileys groups.js)",
   },
   createCallLink: {
     wwjs: { status: 'supported' },

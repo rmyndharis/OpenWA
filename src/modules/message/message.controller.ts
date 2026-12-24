@@ -1188,9 +1188,10 @@ export class MessageController {
     status: 403,
     description:
       'The engine refused the edit, or WhatsApp did. Both engines refuse a message the account did not send, a ' +
-      'forwarded one, one sent more than 20 minutes ago (30 days for a channel post), and one with no text or caption ' +
-      'to edit (a location, sticker, poll, contact card or audio): WhatsApp acknowledges such an edit, but recipients ' +
-      'drop it.',
+      'forwarded one, one sent more than 20 minutes ago, and one with no text or caption to edit (a location, sticker, ' +
+      'poll, contact card or audio): WhatsApp acknowledges such an edit, but recipients drop it. A channel post can ' +
+      'be edited for 30 days: whatsapp-web.js refuses a later edit, and the edit of a forwarded post, itself, and ' +
+      'Baileys leaves both to WhatsApp.',
   })
   @ApiResponse({ status: 404, description: 'Message not found' })
   @ApiResponse({ status: 409, description: MESSAGE_CHANGE_409 })

@@ -1256,8 +1256,17 @@ adapter boundary — none silently stubs.
   addressable inside the given chat, and an edit is refused for a message the account did not send, one with no text
   or caption to edit (a location, sticker, poll, contact card or audio), a forwarded one, and one sent more than 20
   minutes ago. WhatsApp acknowledges the last two like any other edit, and recipients drop them. Only whatsapp-web.js
-  holds the edit of a channel post to its own limit, 30 days. Past those guards WhatsApp decides on both, and a change
-  is applied to the stored copy and announced only once it was accepted. whatsapp-web.js reads what its page answers.
+  holds the edit of a channel post to its own rules, 30 days and none of a forwarded post, where Baileys leaves both
+  to WhatsApp. Past those guards WhatsApp decides on both, and a change is applied to the stored copy and announced
+  only once it was accepted. whatsapp-web.js reads what its page answers. WhatsApp Web changes its own copy of a
+  message before it sends the edit, and whatsapp-web.js raises its edit event from that copy, so the adapter keeps the
+  event of an edit it is sending until the page has answered: an edit the page says it did not send (`503`), or sent
+  too late (`403`), is neither stored nor announced. The page keeps the new text all the same, so a history read
+  from it shows that text, and a repeat of the edit may raise no event: the event kept back is announced once a
+  repeat is sent. With no answer from the page the event of that call is announced, since the edit may have gone
+  out, and one kept back earlier stays so until a repeat is reported sent. The page does not tell whose edit an
+  event is, so the adapter sends one edit of a message at a time, and an edit of the same message made on another
+  device meanwhile is taken for the one being sent: it is not announced when that one fails.
   Baileys resolves a send as soon as it is written, so the adapter sends the change under an id chosen ahead and waits
   for WhatsApp's acknowledgement of that id: its `error` is a `403`, or a `503` for `408`, `429` and a `5xx`, and no
   acknowledgement within 30 seconds is a `503` that says the change may have been applied. Repeating such a change is
@@ -1344,21 +1353,28 @@ adapter boundary — none silently stubs.
   whole is a `503` for a rate limit or a timeout, on whatsapp-web.js also for a server error, else a `403`. Two kinds
   of people are left out of the request, because WhatsApp can refuse all of it for one of them: somebody an add names
   by a LID whose phone number the session does not know, a `400` of their own, and somebody who has no join request
-  pending, a `404` of their own, for which Baileys lists the pending requests first. On whatsapp-web.js the adapter
-  sends the requests in the page, with the jobs WhatsApp Web itself uses, and names everybody in one request, as
-  Baileys does. The library sent an add and an answer to a join request person by person, and WhatsApp refuses (`429`)
-  adds that closely follow each other, so only the first people were added. It also reported every member it had found
-  as removed, promoted or demoted, turned the refusal of an add into a `400`, answered an approval that failed half
-  way with an empty list, and let no account add people that is no admin, not even where the group lets every member
-  add. A person already promoted or demoted counts as done, also when WhatsApp refuses the change of the others, and
-  one without a `status` is one WhatsApp said nothing of. A participant whose privacy settings allow joining only by
-  invitation (code `403`) is answered differently: whatsapp-web.js sends that person a private group invite message
-  when WhatsApp allows one and the adapter reports `success: true` with a message saying the invite was sent once it
-  went out (otherwise `success: false, status: 403`), while Baileys sends nothing and reports
-  `success: false, status: 403`. The invite is sent through `sendGroupInviteMessage` of `WAWebChatSendMessages`, which
-  the WhatsApp Web build the gateway selects today no longer exports (the function moved and takes one options object,
-  where the library passes positional arguments), so there the participant is reported as
-  `success: false, status: 403` as well.
+  pending, a `404` of their own, for which Baileys lists the pending requests first. The request goes by the number,
+  so it brings in whoever holds that number: Baileys takes the number of a LID only as WhatsApp reported it, not one
+  that was only looked up nor one it reported for another LID too, and whatsapp-web.js leaves out a LID whose number
+  the page or WhatsApp names another LID for. A pair that went stale with nothing reported since still counts. On
+  Baileys an answer that names another LID than the one given is not counted as that person's, and a person WhatsApp
+  said nothing of is an entry without a `status`, unless the list holds an answer under an id nobody was named by.
+  The same holds for join requests: a request listed under another LID is not taken for that of the LID named, and
+  a LID whose number Baileys does not take is asked about as given, as one with no number known always was. On
+  whatsapp-web.js the adapter sends the requests in the page, with the jobs WhatsApp Web itself uses, and names
+  everybody in one request, as Baileys does. The library sent an add and an answer to a join request person by person,
+  and WhatsApp refuses (`429`) adds that closely follow each other, so only the first people were added. It also
+  reported every member it had found as removed, promoted or demoted, turned the refusal of an add into a `400`,
+  answered an approval that failed half way with an empty list, and let no account add people that is no admin, not
+  even where the group lets every member add. A person already promoted or demoted counts as done, also when WhatsApp
+  refuses the change of the others, and one without a `status` is one WhatsApp said nothing of. A participant whose
+  privacy settings allow joining only by invitation (code `403`) is answered differently: whatsapp-web.js sends that
+  person a private group invite message when WhatsApp allows one and the adapter reports `success: true` with a
+  message saying the invite was sent once it went out (otherwise `success: false, status: 403`), while Baileys sends
+  nothing and reports `success: false, status: 403`. The invite is sent through `sendGroupInviteMessage` of
+  `WAWebChatSendMessages`, which the WhatsApp Web build the gateway selects today no longer exports (the function
+  moved and takes one options object, where the library passes positional arguments), so there the participant is
+  reported as `success: false, status: 403` as well.
 - **`createGroup` (wwjs) loads the New group bundle and runs the create job itself.** On WhatsApp Web
   `2.3000.1056699981` `WAWebGroupCreateJob` is defined only once the bundle of the New group screen
   (`WAWebNewGroupFlowLoadable`) has loaded, so a page without it loads that bundle in the page, bounded at ten
@@ -1368,11 +1384,12 @@ adapter boundary — none silently stubs.
   job its `announce` and `restrict` options reversed, so a group it creates lets only admins write and edit the group
   info; one the adapter creates is open to its members, as one Baileys creates is. A person named by a LID goes out by
   the phone number behind it, where the library sent the LID as if it were the number, and one whose number the
-  session does not know is left out. Baileys names the person by the number too, or by the LID when the session does
-  not know it. A participant whose privacy refuses the add is left out and not invited, as on Baileys, and
-  `participantsCount` counts the members WhatsApp added, the account included. A refusal is a `403` and a rate limit
-  (`423`, `429`) a `503`, and neither created a group. A timeout or a server error (`408`, `5xx`) is a `500`, as a
-  dead page is, since the group may exist. Measured live for #2186: the group was created with its participant added.
+  session does not know, or the page or WhatsApp names another LID for, is left out. Baileys names the person by the
+  number WhatsApp reported for that LID and no other, or else by the LID. A participant whose privacy refuses the add
+  is left out and not invited, as on Baileys, and `participantsCount` counts the members WhatsApp added, the account
+  included. A refusal is a `403` and a rate limit (`423`, `429`) a `503`; neither created a group, so a keyed create
+  frees its `Idempotency-Key`. A timeout or a server error (`408`, `5xx`) is a `500`, as a dead page is, since the
+  group may exist. Measured live for #2186: the group was created with its participant added.
 - **`forwardMessage`, `createCallLink`, `setProfileName` and `deleteStatus` (wwjs) load the bundle of a screen.** On
   WhatsApp Web `2.3000.1059955095` the page defines the function the library calls for each of them only once the bundle
   of the screen that uses it has loaded: `forwardMessages` of `WAWebChatForwardMessage` with the forward screen

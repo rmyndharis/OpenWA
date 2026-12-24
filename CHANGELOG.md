@@ -24,8 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The gateway loads it first; a load that fails is a `503`, and a build without the function a `501`, with nothing sent.
 - whatsapp-web.js: the `statusId` that posting a status answers names that status, so deleting by it works. The ids that
   earlier versions answered name none: deleting by one of those still answers `200` and deletes nothing.
-- whatsapp-web.js: a status posted before the session was linked is deleted for everyone who received it. Only the
-  contacts who had viewed it lost it.
+- whatsapp-web.js: deleting a status posted before the session was linked reaches the account's whole status audience,
+  as it is set at the deletion. It reached only the contacts who had viewed the status.
 - whatsapp-web.js: deleting a status answers `503` when WhatsApp Web reports that the deletion failed. It answered
   `200`.
 - whatsapp-web.js: a status that WhatsApp Web could not post answers `500` with the name `StatusNotPosted`. It answered
@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   out the first and dropped the others, and every one answered `200`.
 - whatsapp-web.js: an edit that WhatsApp Web could not send answers `503`, or `403` when the message had become too old.
   It answered `200`.
+- whatsapp-web.js: such an edit is no longer stored, nor sent to webhooks and plugins, until a repeat of it is sent.
 - whatsapp-web.js: a forward that failed answers `500` with the name `ForwardFailed`, and the same `Idempotency-Key` can
   be used again. It answered `201` with an empty `messageId`.
 - whatsapp-web.js: a text, a template or a poll that WhatsApp refuses in a channel answers `403`, and `503` after a rate
@@ -50,8 +51,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stored answers `503`.
 - Leaving a group answers `403` when WhatsApp refuses it, and on whatsapp-web.js `503` after a rate limit or a server
   error. It answered `200`.
-- whatsapp-web.js: creating a group answers `403` when WhatsApp refuses it and `503` when it rate-limits it. Both
-  answered `500`.
+- whatsapp-web.js: creating a group answers `403` when WhatsApp refuses it and `503` when it rate-limits it, and the
+  same `Idempotency-Key` can be used again. Both answered `500` and kept the key.
 - On Baileys, `participantsCount` of a new group leaves out the participants that WhatsApp did not add.
 - whatsapp-web.js: removing, promoting and demoting members report what WhatsApp answered for each of them. One that it
   refused was reported as done.
@@ -63,11 +64,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - whatsapp-web.js: an account that is not an admin can add members to a group that lets every member add. It was refused
   with `403`.
 - whatsapp-web.js: a participant given as `<lid>@lid` goes into a new group by the phone number behind it. The LID was
-  sent as if it were the number. One whose number the session does not know is left out of a new group, and is a `400`
-  of their own in an add, which failed as a whole with `500`.
-- On Baileys, a participant given as `<lid>@lid` is added, and goes into a new group, by the phone number behind it.
-  WhatsApp refuses an add that names a LID alone, so nobody was added and the answer was `403`. One whose number the
-  session does not know is a `400` of their own in an add.
+  sent as if it were the number. One whose number the session does not know, or whose number WhatsApp Web or WhatsApp
+  names another LID for, is left out of a new group, and is a `400` of their own in an add, which failed as a whole
+  with `500`.
+- On Baileys, a participant given as `<lid>@lid` is added, and goes into a new group, by the phone number WhatsApp
+  reported for it. WhatsApp refuses an add that names a LID alone, so nobody was added and the answer was `403`. One
+  whose number WhatsApp has not reported, or has reported for another LID too, is a `400` of their own in an add.
 - On Baileys, the results of a member change and of answered join requests name each person by the id the request gave.
   They gave the LID WhatsApp uses for the person, and an empty `id` with a `403` for a number that is not on WhatsApp,
   which is a `404` now.

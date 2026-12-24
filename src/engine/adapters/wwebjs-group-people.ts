@@ -109,7 +109,13 @@ export async function askAboutPeopleInPage(request: PeopleRequest): Promise<Peop
       return { refused, people: tell(() => ({ status: refused, refused: true })) };
     }
   };
-  const numberOf = (wid: Wid) => (wid.server === 'lid' ? phoneOf?.(wid) : wid);
+  /** The number the page holds for a LID, which it keeps after it learned that the number is another LID's by now. */
+  const numberOfLid = (lid: Wid) => {
+    const phone = phoneOf?.(lid);
+    const holder = phone && lidOf?.(phone);
+    return !holder || String(holder) === String(lid) ? phone : undefined;
+  };
+  const numberOf = (wid: Wid) => (wid.server === 'lid' ? numberOfLid(wid) : wid);
   /**
    * Ask WhatsApp who is behind an id. It adds people by phone number and refuses a whole request that names somebody by
    * a LID alone, so a person whose number the page does not know is not asked for.
@@ -118,6 +124,10 @@ export async function askAboutPeopleInPage(request: PeopleRequest): Promise<Peop
     const wid = createWid(id);
     const found = ((await query(numberOf(wid) ?? wid)) as { wid?: Wid } | null | undefined)?.wid;
     if (!found) return { id, status: 404, local: true };
+    // The number the page held for a LID has passed to another account, which is who the number would bring in.
+    if (wid.server === 'lid' && found.server === 'lid' && String(found) !== String(wid)) {
+      return { id, status: 400, local: true };
+    }
     // The answer has told the page the number as WhatsApp writes it, which is not always as the caller does.
     const phone = numberOf(found) ?? numberOf(wid);
     return phone ? { id, phone, ids: [String(phone), String(found)] } : { id, status: 400, local: true };
@@ -129,7 +139,8 @@ export async function askAboutPeopleInPage(request: PeopleRequest): Promise<Peop
     const phones = new Map(rows.flatMap(({ phone }) => (phone ? [[String(phone), phone] as const] : [])));
     return { rows, asked: [...phones.values()].map(phoneNumber => ({ phoneNumber })) };
   };
-  const bothIds = (wid: Wid) => [wid, wid.server === 'lid' ? phoneOf?.(wid) : lidOf?.(wid)].filter(Boolean).map(String);
+  const bothIds = (wid: Wid) =>
+    [wid, wid.server === 'lid' ? numberOfLid(wid) : lidOf?.(wid)].filter(Boolean).map(String);
   /** Find somebody by the ids the page knows them by, else by those WhatsApp answers. */
   const findBy = async <T>(id: string, by: (ids: string[]) => T | undefined): Promise<T | undefined> =>
     by(bothIds(createWid(id))) ?? by((await lookUp(id)).ids ?? []);

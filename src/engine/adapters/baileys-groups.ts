@@ -27,7 +27,7 @@ import {
   listenForAnswer,
   withQueryDeadline,
 } from './baileys-query-deadline';
-import { toParticipantWid } from '../identity/wa-id';
+import { toParticipantWid, userPart } from '../identity/wa-id';
 import { ADDED_BY_PHONE_NUMBER, isRefused } from './participant-outcomes';
 
 /**
@@ -45,7 +45,10 @@ export interface BaileysGroupsHost {
   toNeutralJid(jid: string): string;
   toEngineJid(jid: string): string;
   normalizedSelfJid(): string;
-  /** The digits of the phone number behind a LID, or null when this session does not know it. */
+  /**
+   * The digits of the phone number WhatsApp reported for a LID and for no other, or null. A number that was only
+   * looked up does not count, nor one reported for two LIDs: a write goes to whoever holds that number.
+   */
   phoneOfLid(lid: string): Promise<string | null>;
   /** The LID WhatsApp holds for a phone number, or null when it holds none. Asks WhatsApp. */
   lidOfPhone(phone: string): Promise<string | null>;
@@ -383,18 +386,24 @@ export class BaileysGroups {
       success: status === '200',
       status: !jid && phoneNumber ? 404 : Number.isFinite(Number(status)) ? Number(status) : undefined,
     });
+    // An answer that names another LID than the one the caller gave is about another account, whatever its number.
+    const ofAnother = (id: string, answered?: string) =>
+      id.endsWith('@lid') && !!answered?.endsWith('@lid') && userPart(answered) !== userPart(id);
     const unclaimed = new Set(answers);
-    const named = people.flatMap(({ id, jid }) => {
-      if (!jid) return [{ id, success: false, ...notAsked }];
-      const answer = answers.find(each => each.jid === jid || each.phoneNumber === jid);
-      if (!answer) return [];
-      unclaimed.delete(answer);
-      return [outcome(id, answer)];
+    const named = people.map(({ id, jid }) => {
+      if (!jid) return { id, success: false, ...notAsked };
+      const answer = answers.find(each => (each.jid === jid || each.phoneNumber === jid) && !ofAnother(id, each.jid));
+      if (answer) unclaimed.delete(answer);
+      return answer && outcome(id, answer);
     });
     const others = [...unclaimed].map(answer =>
       outcome(this.host.toNeutralJid(answer.phoneNumber ?? answer.jid ?? ''), answer),
     );
-    return [...named, ...others];
+    // Somebody with no answer of their own is told by one of the others, when there is one, and else said nothing of.
+    const told = named.flatMap((result, at) =>
+      result ? [result] : others.length ? [] : [{ id: people[at].id, success: false }],
+    );
+    return [...told, ...others];
   }
 
   /**
@@ -769,7 +778,10 @@ export class BaileysGroups {
       return lid ? find(lid) : undefined;
     }
     const phone = await this.host.phoneOfLid(id);
-    return phone ? find(this.host.toEngineJid(`${phone}@c.us`)) : jid;
+    if (!phone) return jid;
+    // By the number alone: a row that tells another LID for that number is somebody else's request.
+    const byPhone = this.host.toEngineJid(`${phone}@c.us`);
+    return pending.find(row => row.jid === byPhone)?.jid;
   }
 
   /**

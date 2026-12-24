@@ -735,11 +735,16 @@ export class WwebjsGroups {
     const answer = await this.askAboutPeople('createGroup', { kind: 'createGroup', title: name, ids }, unsupported);
     if (answer.refused !== undefined) {
       if (answer.refused === 408 || answer.refused >= 500) throw maybeCreated('the group', answer.refused);
-      settleWriteStatus(answer.refused, {
-        request: 'the creation of the group',
-        nothing: 'created nothing',
-        refused: status => `WhatsApp refused to create the group (${status})`,
-      });
+      try {
+        settleWriteStatus(answer.refused, {
+          request: 'the creation of the group',
+          nothing: 'created nothing',
+          refused: status => `WhatsApp refused to create the group (${status})`,
+        });
+      } catch (error) {
+        // No group was made, so a keyed request frees its key and the people asked for are not counted as reached.
+        throw markNothingSent(error);
+      }
     }
     // A group id is not ack-safe the way a message id is: any placeholder would be handed back as a real, addressable
     // group, so an unreadable one fails instead.

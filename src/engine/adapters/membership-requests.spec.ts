@@ -286,6 +286,26 @@ describe('BaileysGroups membership requests', () => {
     );
   });
 
+  it('does not take the request of another LID, listed with the number of the one named, for theirs', async () => {
+    const { groups, sock, lookups } = makeBaileysGroups();
+    sock.groupRequestParticipantsList.mockResolvedValue([
+      { jid: '999@lid', phone_number: '628111@s.whatsapp.net' },
+      { jid: '628333@s.whatsapp.net' },
+    ]);
+    sock.groupRequestParticipantsUpdate.mockResolvedValue([{ status: '200', jid: '628333@s.whatsapp.net' }]);
+    lookups.phoneOfLid.mockResolvedValue('628111');
+
+    await expect(groups.approveGroupMembershipRequests('120363@g.us', ['111@lid', '628333@c.us'])).resolves.toEqual([
+      { id: '111@lid', success: false, status: 404 },
+      { id: '628333@c.us', success: true, status: 200 },
+    ]);
+    expect(sock.groupRequestParticipantsUpdate).toHaveBeenCalledWith(
+      '120363@g.us',
+      ['628333@s.whatsapp.net'],
+      'approve',
+    );
+  });
+
   it('throws EngineRefusedError when every NAMED requester failed', async () => {
     const { groups, sock } = makeBaileysGroups();
     sock.groupRequestParticipantsList.mockResolvedValue([{ jid: '628111@s.whatsapp.net' }]);

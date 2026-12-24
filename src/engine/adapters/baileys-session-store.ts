@@ -2283,7 +2283,7 @@ export class BaileysSessionStore {
    * Whether the phone (digits) is mapped to more than one lid, by this session's mappings or the persisted table, as
    * {@link phoneOfManyLids} finds it: a reassigned number, whose holders' chats are each their own.
    */
-  private mapsManyLids(phone: string): boolean {
+  mapsManyLids(phone: string): boolean {
     const lids = new Set([...(this.lidsOfPhone.get(phone) ?? [])].map(lid => userPart(lid)));
     for (const lid of this.lidStore?.lidsForPhone(phone) ?? []) lids.add(lid);
     return lids.size > 1;
