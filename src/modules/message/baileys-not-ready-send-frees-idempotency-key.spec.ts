@@ -32,12 +32,14 @@ describe('a keyed Baileys send refused with the not-ready 409', () => {
   type FakeSock = {
     onWhatsApp: jest.Mock;
     sendMessage: jest.Mock;
+    waitForMessage: jest.Mock;
     executeUSyncQuery: jest.Mock;
     signalRepository: { lidMapping: { getLIDForPN: jest.Mock } };
   };
   const fakeSock = (): FakeSock => ({
     onWhatsApp: jest.fn((jid: string) => Promise.resolve([{ jid, exists: true }])),
     sendMessage: jest.fn().mockResolvedValue({ key: { id: 'M1' }, messageTimestamp: 1 }),
+    waitForMessage: jest.fn(() => new Promise(() => undefined)),
     executeUSyncQuery: jest.fn().mockResolvedValue(undefined),
     signalRepository: { lidMapping: { getLIDForPN: jest.fn().mockResolvedValue(null) } },
   });
@@ -78,7 +80,7 @@ describe('a keyed Baileys send refused with the not-ready 409', () => {
       toEngineJid: (j: string) => j.replace('@c.us', '@s.whatsapp.net'),
       normalizedSelfJid: () => '628177@s.whatsapp.net',
       getEphemeralExpiration: () => undefined,
-      toUnixSeconds: () => 1,
+      toUnixSeconds: () => Math.floor(Date.now() / 1000),
       loadLib,
       getStoredMessage,
       wasDeletedForEveryone: () => false,
@@ -86,6 +88,7 @@ describe('a keyed Baileys send refused with the not-ready 409', () => {
       putStoredMessage: () => undefined,
       recordMessage: () => undefined,
       rememberOwnSend: () => undefined,
+      newChangeId: () => Promise.resolve('3EB0CHANGE'),
       recordLidMapping: () => undefined,
       getOnMessageCreate: () => undefined,
     } as unknown as BaileysMessagingHost;

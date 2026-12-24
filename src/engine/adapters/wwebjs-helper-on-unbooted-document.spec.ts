@@ -4,11 +4,10 @@ import {
   joinInviteInPage,
   readInviteCodeInPage,
   readInviteInfoInPage,
-  readInviteSenderInPage,
   revokeInviteInPage,
 } from './wwebjs-groups';
 import { runChannelWriteInPage } from './wwebjs-channels';
-import { readCurrentLid, readLeanContacts } from './wwebjs-contacts';
+import { readCurrentLid, readLeanContacts, readPictureInPage } from './wwebjs-contacts';
 import { readChatModels } from './wwebjs-chats';
 import { readLabelChatIds } from './wwebjs-labels';
 import { downloadMediaInPage } from './wwebjs-messaging';
@@ -63,10 +62,10 @@ describe('a page helper that lands on a document WhatsApp Web has not booted yet
     ['readInviteInfoInPage', readInviteInfoInPage, 'CODE'],
     ['joinInviteInPage', joinInviteInPage, 'CODE'],
     ['pinInPage', pinInPage, 'M'],
-    ['readInviteSenderInPage', readInviteSenderInPage, undefined],
     ['readStatusSetterInPage', readStatusSetterInPage, undefined],
     ['readLeanContacts', readLeanContacts, undefined],
     ['readCurrentLid', readCurrentLid, '628111@c.us'],
+    ['readPictureInPage', readPictureInPage, '628111@c.us'],
     ['readChatModels', readChatModels, undefined],
     ['readLabelChatIds', readLabelChatIds, '7'],
     ['downloadMediaInPage', downloadMediaInPage, { msgId: 'm', maxBytes: 1 }],

@@ -8,17 +8,12 @@ import {
   WwebjsLifecycle,
   isNavigationError,
 } from './wwebjs-lifecycle';
-import {
-  deleteGroupPictureInPage,
-  joinInviteInPage,
-  readInviteInfoInPage,
-  readInviteSenderInPage,
-  revokeInviteInPage,
-} from './wwebjs-groups';
+import { deleteGroupPictureInPage, joinInviteInPage, readInviteInfoInPage, revokeInviteInPage } from './wwebjs-groups';
 import { readLeanContacts } from './wwebjs-contacts';
 import { readChatModels } from './wwebjs-chats';
 import { readLabelChatIds, readLocalChatLabels } from './wwebjs-labels';
 import { readStatusSetterInPage } from './wwebjs-profile';
+import { askAboutPeopleInPage } from './wwebjs-group-people';
 import { runWriteInPage } from './wwebjs-page-writes';
 import { EngineStatus } from '../interfaces/whatsapp-engine.interface';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
@@ -218,7 +213,7 @@ describe('a call that a page navigation lands on', () => {
     [
       'getProfilePicture (a failed lookup is not "no avatar")',
       w => {
-        w.client.getProfilePicUrl = w.fail('getChat');
+        w.pupPage.evaluate.mockImplementation(w.fail('getChat'));
         return w.adapter.getProfilePicture('628111@lid');
       },
       { error: EngineTransportError },
@@ -330,10 +325,10 @@ describe('a call that a page navigation lands on', () => {
       reloads,
     ],
     [
-      'readInviteSenderInPage, the read made before an add',
+      'askAboutPeopleInPage, which asks nothing of WhatsApp on a page without the helpers',
       w => {
         w.client.getChatById = jest.fn().mockResolvedValue(group());
-        w.runOnPage(readInviteSenderInPage);
+        w.runOnPage(askAboutPeopleInPage);
         return w.adapter.addParticipants(GROUP, ['628111@c.us']);
       },
       reloads,
@@ -350,6 +345,7 @@ describe('a call that a page navigation lands on', () => {
     ...(
       [
         ['a subject', w => w.adapter.setGroupSubject(GROUP, 'name')],
+        ['a leave', w => w.adapter.leaveGroup(GROUP)],
         ['a description', w => w.adapter.setGroupDescription(GROUP, 'about')],
         ['a picture', w => w.adapter.setGroupPicture(GROUP, { data: 'AAAA', mimetype: 'image/png' })],
         ['a property', w => w.adapter.setGroupMessagesAdminsOnly(GROUP, true)],
@@ -396,8 +392,8 @@ describe('a call that a page navigation lands on', () => {
       [
         'addParticipants (the add itself)',
         w => {
-          w.client.getChatById = jest.fn().mockResolvedValue(group({ addParticipants: w.fail('addParticipants') }));
-          w.pupPage.evaluate.mockResolvedValue(true);
+          w.client.getChatById = jest.fn().mockResolvedValue(group());
+          w.pupPage.evaluate.mockImplementation(w.fail('sendAddParticipantsRPC'));
           return w.adapter.addParticipants(GROUP, ['628111@c.us']);
         },
         /^Cannot read properties of undefined/,
@@ -408,14 +404,6 @@ describe('a call that a page navigation lands on', () => {
           w.client.getChatById = jest.fn().mockResolvedValue(group());
           w.pupPage.evaluate.mockImplementation(w.fail('resetGroupInviteCode'));
           return w.adapter.revokeGroupInviteCode(GROUP);
-        },
-        /^Cannot read properties of undefined/,
-      ],
-      [
-        'leaveGroup',
-        w => {
-          w.client.getChatById = jest.fn().mockResolvedValue(group({ leave: w.fail('getChat') }));
-          return w.adapter.leaveGroup(GROUP);
         },
         /^Cannot read properties of undefined/,
       ],

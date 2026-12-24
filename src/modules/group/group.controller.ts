@@ -110,7 +110,9 @@ const PARTICIPANTS_503 =
   'WhatsApp did not answer within the request budget, so no per-participant outcome was read at all. ' +
   'Deliberately not folded into the 200 above — a participant WhatsApp turned down is reported inside ' +
   '`results` and is an answer; an update that never came back is not.' +
-  THROTTLED_503;
+  THROTTLED_503 +
+  ' On whatsapp-web.js, also when WhatsApp answers the request with a rate limit, a timeout or a server error (408, 423, 429 or 5xx) ' +
+  'and nobody was dealt with: retry after a pause.';
 
 // Shared by group creation and the four participant writes: an entry that does not name an individual
 // is rejected here rather than handed to the engine, where it produced an unnamed page-side failure.
@@ -339,17 +341,30 @@ export class GroupController {
   @ApiOperation({ summary: 'Create a new group' })
   @ApiParam({ name: 'sessionId', description: 'Session ID' })
   @ApiBody({ type: CreateGroupDto })
-  @ApiResponse({ status: 201, description: 'Group created', type: GroupSummaryDto })
+  @ApiResponse({
+    status: 201,
+    description:
+      'Group created. `participantsCount` counts the members WhatsApp put into the group, this account included: a ' +
+      'participant it did not add is left out and gets no invitation. Every member may send messages and edit the ' +
+      'group info.',
+    type: GroupSummaryDto,
+  })
   @ApiResponse({ status: 409, description: ENGINE_NOT_READY_409 })
   @ApiResponse({ status: 403, description: ENGINE_REFUSED_403 })
   @ApiResponse({ status: 400, description: PACED_PARTICIPANT_400 })
   @ApiResponse({
     status: 503,
     description:
-      'WhatsApp rate-limited the create (code 429); nothing was created, so retrying after a pause is safe. ' +
-      'A timed-out create is not answered 503, because the group may have been created. On whatsapp-web.js, also ' +
-      "when the page's New group bundle fails to load or stays pending for ten seconds: nothing was asked of " +
-      'WhatsApp, so retry after a pause.',
+      'WhatsApp rate-limited the create (code 429, on whatsapp-web.js also 423); nothing was created, so retrying ' +
+      'after a pause is safe. On whatsapp-web.js, also when WhatsApp fails to look a participant up, or the ' +
+      "page's New group bundle fails to load or stays pending for ten seconds: no create was sent, so retry after a " +
+      'pause.',
+  })
+  @ApiResponse({
+    status: 500,
+    description:
+      'WhatsApp answered the create with a timeout or a server error (code 408 or 5xx), or on whatsapp-web.js the page ' +
+      'died or timed out during it. The group may exist, so check before retrying.',
   })
   @ApiResponse({
     status: 501,
@@ -380,6 +395,7 @@ export class GroupController {
   @ApiResponse({ status: 400, description: PACED_PARTICIPANT_400 + NOT_A_GROUP_400 })
   @HttpCode(HttpStatus.OK)
   @ApiResponse({ status: 404, description: GROUP_NOT_FOUND_404 })
+  @ApiResponse({ status: 501, description: WWJS_NO_WRITE_JOB_501 })
   async addParticipants(
     @Param('sessionId') sessionId: string,
     @Param('groupId') groupId: string,
@@ -407,6 +423,7 @@ export class GroupController {
   @ApiResponse({ status: 403, description: ENGINE_REFUSED_403 })
   @ApiResponse({ status: 400, description: PARTICIPANT_ID_400 + NOT_A_GROUP_400 })
   @ApiResponse({ status: 404, description: GROUP_NOT_FOUND_404 })
+  @ApiResponse({ status: 501, description: WWJS_NO_WRITE_JOB_501 })
   async removeParticipants(
     @Param('sessionId') sessionId: string,
     @Param('groupId') groupId: string,
@@ -435,6 +452,7 @@ export class GroupController {
   @HttpCode(HttpStatus.OK)
   @ApiResponse({ status: 400, description: PARTICIPANT_ID_400 + NOT_A_GROUP_400 })
   @ApiResponse({ status: 404, description: GROUP_NOT_FOUND_404 })
+  @ApiResponse({ status: 501, description: WWJS_NO_WRITE_JOB_501 })
   async promoteParticipants(
     @Param('sessionId') sessionId: string,
     @Param('groupId') groupId: string,
@@ -463,6 +481,7 @@ export class GroupController {
   @HttpCode(HttpStatus.OK)
   @ApiResponse({ status: 400, description: PARTICIPANT_ID_400 + NOT_A_GROUP_400 })
   @ApiResponse({ status: 404, description: GROUP_NOT_FOUND_404 })
+  @ApiResponse({ status: 501, description: WWJS_NO_WRITE_JOB_501 })
   async demoteParticipants(
     @Param('sessionId') sessionId: string,
     @Param('groupId') groupId: string,
@@ -504,9 +523,7 @@ export class GroupController {
     summary: 'Approve pending join requests',
     description:
       'Approves the named requesters, or EVERY pending request when the body names none. ' +
-      'Approving an empty queue is a no-op that returns an empty results list. On whatsapp-web.js ' +
-      'the engine pauses 250-500ms between requesters (upstream anti-abuse pacing), so acting on a ' +
-      'large queue is a proportionally long request.',
+      'Approving an empty queue is a no-op that returns an empty results list.',
   })
   @ApiParam({ name: 'sessionId', description: 'Session ID' })
   @ApiParam({ name: 'groupId', description: 'Group ID' })
@@ -522,6 +539,7 @@ export class GroupController {
   @ApiResponse({ status: 409, description: ENGINE_NOT_READY_409 })
   @ApiResponse({ status: 403, description: ENGINE_REFUSED_403 })
   @ApiResponse({ status: 404, description: GROUP_NOT_FOUND_404 })
+  @ApiResponse({ status: 501, description: WWJS_NO_WRITE_JOB_501 })
   async approveMembershipRequests(
     @Param('sessionId') sessionId: string,
     @Param('groupId') groupId: string,
@@ -541,9 +559,7 @@ export class GroupController {
     summary: 'Reject pending join requests',
     description:
       'Rejects the named requesters, or EVERY pending request when the body names none. ' +
-      'Rejecting an empty queue is a no-op that returns an empty results list. On whatsapp-web.js ' +
-      'the engine pauses 250-500ms between requesters (upstream anti-abuse pacing), so acting on a ' +
-      'large queue is a proportionally long request.',
+      'Rejecting an empty queue is a no-op that returns an empty results list.',
   })
   @ApiParam({ name: 'sessionId', description: 'Session ID' })
   @ApiParam({ name: 'groupId', description: 'Group ID' })
@@ -559,6 +575,7 @@ export class GroupController {
   @ApiResponse({ status: 409, description: ENGINE_NOT_READY_409 })
   @ApiResponse({ status: 403, description: ENGINE_REFUSED_403 })
   @ApiResponse({ status: 404, description: GROUP_NOT_FOUND_404 })
+  @ApiResponse({ status: 501, description: WWJS_NO_WRITE_JOB_501 })
   async rejectMembershipRequests(
     @Param('sessionId') sessionId: string,
     @Param('groupId') groupId: string,
@@ -648,8 +665,8 @@ export class GroupController {
   @ApiResponse({
     status: 200,
     description:
-      'The label message was handed to WhatsApp. Baileys sends it to the group as a protocol message with no ' +
-      'per-request confirmation, and group metadata does not carry the label, so it cannot be read back.',
+      'WhatsApp accepted the label message, which Baileys sends to the group as a protocol message. Group metadata ' +
+      'does not carry the label, so it cannot be read back.',
     type: GroupAckResponseDto,
   })
   @ApiResponse({
@@ -661,7 +678,7 @@ export class GroupController {
   @ApiResponse({
     status: 403,
     description:
-      'WhatsApp refused the group lookup the label message depends on, for example because the account is ' +
+      'WhatsApp refused the label message or the group lookup it depends on, for example because the account is ' +
       'no longer a member of the group',
   })
   @ApiResponse({ status: 404, description: GROUP_NOT_FOUND_404 })
@@ -675,8 +692,9 @@ export class GroupController {
     status: 503,
     description:
       'WhatsApp did not answer within the request budget. The label may or may not have been sent; the ' +
-      'gateway stopped waiting for the send to finish.' +
-      THROTTLED_503,
+      'gateway stopped waiting for the answer.' +
+      THROTTLED_503 +
+      ' A server error (5xx) that WhatsApp answers the label message with is a 503 as well.',
   })
   async setMemberLabel(
     @Param('sessionId') sessionId: string,
@@ -694,18 +712,25 @@ export class GroupController {
   @ApiOperation({ summary: 'Leave a group' })
   @ApiParam({ name: 'sessionId', description: 'Session ID' })
   @ApiParam({ name: 'groupId', description: 'Group ID' })
-  @ApiResponse({ status: 200, description: 'Left the group', type: GroupAckResponseDto })
+  @ApiResponse({
+    status: 200,
+    description: 'Left the group. On whatsapp-web.js a group the account has already left answers the same.',
+    type: GroupAckResponseDto,
+  })
   @HttpCode(HttpStatus.OK)
+  @ApiResponse({ status: 403, description: 'WhatsApp refused the request to leave the group' })
   @ApiResponse({
     status: 503,
     description:
       'WhatsApp did not answer within the request budget. The change may or may not have been applied — ' +
       'the gateway stopped waiting for a confirmation that never came.' +
-      THROTTLED_503,
+      THROTTLED_503 +
+      WWJS_STATUS_503,
   })
   @ApiResponse({ status: 400, description: SESSION_NOT_STARTED_400 + NOT_A_GROUP_400 })
   @ApiResponse({ status: 409, description: ENGINE_NOT_READY_409 })
   @ApiResponse({ status: 404, description: GROUP_NOT_FOUND_404 })
+  @ApiResponse({ status: 501, description: WWJS_NO_WRITE_JOB_501 })
   async leave(@Param('sessionId') sessionId: string, @Param('groupId') groupId: string) {
     await this.groupService.leaveGroup(sessionId, groupId);
     return { success: true, message: 'Left the group' };
@@ -728,9 +753,8 @@ export class GroupController {
   @ApiResponse({
     status: 503,
     description:
-      'WhatsApp did not answer within the request budget — nothing could be read.' +
-      THROTTLED_503 +
-      ' On Baileys, a WhatsApp server error (5xx) on the lookup also answers 503.',
+      'WhatsApp did not answer within the request budget — nothing could be read. Also answered when WhatsApp ' +
+      'rate-limits the lookup, times it out or fails on its side (code 429, 408 or 5xx); retry after a pause.',
   })
   @ApiResponse({ status: 409, description: ENGINE_NOT_READY_409 })
   async getPicture(@Param('sessionId') sessionId: string, @Param('groupId') groupId: string) {

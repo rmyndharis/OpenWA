@@ -3,7 +3,7 @@ import * as wwebjs from 'whatsapp-web.js';
 import { WhatsAppWebJsAdapter } from './whatsapp-web-js.adapter';
 import { readChatModels } from './wwebjs-chats';
 import { readInviteCodeInPage } from './wwebjs-groups';
-import { pinInPage } from './wwebjs-page-writes';
+import { changeMessageInPage, pinInPage } from './wwebjs-page-writes';
 import { EngineStatus } from '../interfaces/whatsapp-engine.interface';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
 import { provesNothingSent } from '../../common/errors/engine-not-sent.error';
@@ -74,7 +74,7 @@ describe('WhatsAppWebJsAdapter group operations when groupMetadata.update hits i
     const muteChat = jest.fn().mockResolvedValue({ isMuted: true, muteExpiration: 1700000060 });
     const pinChat = jest.fn().mockResolvedValue(true);
     const evaluate = jest.fn((fn: unknown) =>
-      fn === readChatModels ? Promise.resolve([localGroupModel]) : Promise.resolve(undefined),
+      fn === readChatModels ? Promise.resolve([localGroupModel]) : Promise.resolve(true),
     );
 
     const adapter = readyAdapter({ getChatById, muteChat, pinChat, pupPage: { evaluate } });
@@ -94,7 +94,7 @@ describe('WhatsAppWebJsAdapter group operations when groupMetadata.update hits i
     const typingSpy = jest.spyOn(Chat.prototype, 'sendStateTyping').mockResolvedValue(true);
     const getChatById = jest.fn().mockRejectedValue(INVARIANT);
     const evaluate = jest.fn((fn: unknown) =>
-      fn === readChatModels ? Promise.resolve([localGroupModel]) : Promise.resolve(undefined),
+      fn === readChatModels ? Promise.resolve([localGroupModel]) : Promise.resolve(true),
     );
 
     const adapter = readyAdapter({ getChatById, pupPage: { evaluate } });
@@ -113,31 +113,33 @@ describe('WhatsAppWebJsAdapter group operations when groupMetadata.update hits i
 
   it('reads and updates chat labels on a group whose metadata refresh fails with a page invariant', async () => {
     jest.spyOn(Chat.prototype, 'getLabels').mockRejectedValue(INVARIANT);
+    const chat = { labels: ['1'] };
+    const addOrRemoveLabelsWithResult = jest.fn().mockResolvedValue([]);
+    const modules: Record<string, unknown> = {
+      WAWebConnModel: { Conn: { platform: 'smba' } },
+      WAWebCollections: { Label: { get: (id: string) => ({ id }), addOrRemoveLabelsWithResult } },
+    };
     (globalThis as unknown as { window?: unknown }).window = {
       WWebJS: {
         getChat: jest.fn((id: string, opts: { getAsModel: boolean }) => {
           expect(opts).toEqual({ getAsModel: false });
-          return Promise.resolve(id === GROUP ? { labels: ['1'] } : null);
+          return Promise.resolve(id === GROUP ? chat : null);
         }),
         getLabel: (id: string) => ({ id, name: 'VIP', hexColor: '#ff0000' }),
       },
+      require: (name: string) => modules[name],
     };
     const getChatById = jest.fn().mockRejectedValue(INVARIANT);
-    const addOrRemoveLabels = jest.fn().mockResolvedValue(undefined);
-    const getLabels = jest.fn().mockResolvedValue([
-      { id: '1', name: 'VIP', hexColor: '#ff0000' },
-      { id: '2', name: 'Urgent', hexColor: '#00ff00' },
-    ]);
-    const evaluate = jest.fn((fn: (arg: unknown) => unknown, arg?: unknown) => {
+    const evaluate = jest.fn((fn: (...args: unknown[]) => unknown, ...args: unknown[]) => {
       if (fn === readChatModels) return Promise.resolve([localGroupModel]);
-      return Promise.resolve(fn(arg));
+      return Promise.resolve(fn(...args));
     });
 
-    const adapter = readyAdapter({ getChatById, addOrRemoveLabels, getLabels, pupPage: { evaluate } });
+    const adapter = readyAdapter({ getChatById, pupPage: { evaluate } });
 
     await expect(adapter.getChatLabels(GROUP)).resolves.toEqual([{ id: '1', name: 'VIP', hexColor: '#ff0000' }]);
     await expect(adapter.addLabelToChat(GROUP, '2')).resolves.toBeUndefined();
-    expect(addOrRemoveLabels).toHaveBeenCalledWith(['1', '2'], [GROUP]);
+    expect(addOrRemoveLabelsWithResult).toHaveBeenCalledWith([{ id: '2', type: 'add' }], [chat]);
   });
 
   it('fetches chat history and runs message lookups on a group whose metadata refresh fails with a page invariant', async () => {
@@ -166,11 +168,11 @@ describe('WhatsAppWebJsAdapter group operations when groupMetadata.update hits i
       },
     ]);
     const getChatById = jest.fn().mockRejectedValue(INVARIANT);
-    // The page answers a pin as a build whose sender still takes positional arguments does: the library's own call.
+    // The page answers a pin and a deletion as a build without the functions they call does: the library's own call.
     const evaluate = jest.fn((fn: unknown) =>
       fn === readChatModels
         ? Promise.resolve([localGroupModel])
-        : Promise.resolve(fn === pinInPage ? 'legacy' : undefined),
+        : Promise.resolve(fn === pinInPage || fn === changeMessageInPage ? 'legacy' : undefined),
     );
 
     const adapter = readyAdapter({ getChatById, pupPage: { evaluate } });

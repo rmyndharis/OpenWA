@@ -23,6 +23,20 @@ export class CallController {
   @ApiResponse({ status: 200, description: 'The generated link', type: CallLinkResponseDto })
   @ApiResponse({ status: 400, description: 'Session is not started, or an invalid type / startTime' })
   @ApiResponse({ status: 403, description: 'WhatsApp generated no link for this request' })
+  @ApiResponse({
+    status: 501,
+    description:
+      'On whatsapp-web.js, answered when the WhatsApp Web build the session runs has no function to generate a call ' +
+      'link with. Nothing was asked of WhatsApp.',
+  })
+  @ApiResponse({
+    status: 503,
+    description:
+      'No link was generated, so retry after a pause. On Baileys, WhatsApp rate-limited the request (code 429). On ' +
+      "whatsapp-web.js, the page's call link bundle failed to load or stayed pending for ten seconds, or the page " +
+      'died or stopped answering before the link was asked for. A failure after that is a 500, because a link may ' +
+      'have been generated.',
+  })
   @ApiResponse({ status: 409, description: ENGINE_NOT_READY_409 })
   async createLink(
     @Param('sessionId') sessionId: string,

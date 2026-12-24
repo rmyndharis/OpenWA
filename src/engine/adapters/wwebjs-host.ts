@@ -6,7 +6,9 @@ import {
 } from '../interfaces/whatsapp-engine.interface';
 import { type createLogger } from '../../common/services/logger.service';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
+import { EngineNotSentError } from '../../common/errors/engine-not-sent.error';
 import { EnginePageReloadingError } from '../../common/errors/engine-page-reloading.error';
+import { EngineThrottledError } from '../../common/errors/engine-throttled.error';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
 import { type WhatsAppWebJsConfig } from './whatsapp-web-js.adapter';
 import { isNavigationError, isProtocolTimeout, toCapturedPageError } from './wwebjs-lifecycle';
@@ -145,6 +147,33 @@ export async function withPageWrite<T>(host: WwebjsEngineHost, context: string, 
   } catch (error) {
     if (isProtocolTimeout(error)) {
       throw new EngineTransportError(`WhatsApp Web did not answer in time during ${context}`);
+    }
+    throw error;
+  }
+}
+
+/**
+ * {@link withPageWrite} for a read that runs before any write is sent: a dead page or a protocol
+ * timeout still answers 503, as {@link EngineNotSentError}, proving nothing reached WhatsApp so
+ * paced callers can refund their reachout budget.
+ */
+export async function readBeforeWrite<T>(host: WwebjsEngineHost, context: string, op: () => Promise<T>): Promise<T> {
+  try {
+    return await withPageWrite(host, context, op);
+  } catch (error) {
+    if (
+      error instanceof EngineTransportError &&
+      !(error instanceof EngineThrottledError) &&
+      !(error instanceof EngineNotSentError)
+    ) {
+      const wrapped = new EngineNotSentError(error.message);
+      Object.defineProperty(wrapped, 'cause', {
+        value: error,
+        writable: true,
+        configurable: true,
+        enumerable: false,
+      });
+      throw wrapped;
     }
     throw error;
   }

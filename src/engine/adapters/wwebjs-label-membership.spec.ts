@@ -1,245 +1,74 @@
-import { runInNewContext } from 'node:vm';
-import { Client } from 'whatsapp-web.js';
-import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
+import { NotFoundException } from '@nestjs/common';
+import type { Client } from 'whatsapp-web.js';
+import { ChatLabelsUnsupportedError } from '../../common/errors/chat-labels-unsupported.error';
+import { EngineTransportError } from '../../common/errors/engine-transport.error';
+import { LabelNotFoundError } from '../../common/errors/label-not-found.error';
 import { WwebjsLabels } from './wwebjs-labels';
 import { type WwebjsEngineHost } from './wwebjs-host';
 
-const CHAT = '628123456789@c.us';
-const OTHER_CHAT = '628987654321@c.us';
-
-function deferred() {
-  let resolve!: () => void;
-  const promise = new Promise<void>(done => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
-
-const nextTurn = () => new Promise<void>(resolve => setImmediate(resolve));
-
-type Action = { id: string; type: 'add' | 'remove' };
-type Command = { chats: string[]; actions: Action[] };
-
-/** Run the installed SDK's action generator with inert collections and explicit visibility. */
-function harness(initial: string[] = [], failure?: Error) {
-  const entered = deferred();
-  const release = deferred();
-  const committed = deferred();
-  const commands: Command[] = [];
-  const definitions = ['A', 'B', 'C'].map(id => ({ id, name: id, hexColor: '#000000' }));
-  const state = { ready: true, client: undefined as unknown as Client };
-
-  function makeClient() {
-    const chats = [CHAT, OTHER_CHAT].map(id => ({
-      id: { _serialized: id },
-      labels: id === CHAT ? [...initial] : [],
-    }));
-    let targetEvaluations = 0;
-    let heldFirstWrite = false;
-    const window = {
-      WWebJS: { getLabels: () => definitions },
-      require(module: string) {
-        if (module === 'WAWebConnModel') return { Conn: { platform: 'smba' } };
-        if (module !== 'WAWebCollections') throw new Error(`Unexpected page module: ${module}`);
-        return {
-          Chat: { filter: (predicate: (chat: (typeof chats)[number]) => boolean) => chats.filter(predicate) },
-          Label: {
-            async addOrRemoveLabels(actions: Action[], selected: typeof chats) {
-              commands.push({
-                chats: selected.map(chat => chat.id._serialized),
-                actions: actions.map(action => ({ id: action.id, type: action.type })),
-              });
-              const hold = !heldFirstWrite && selected.some(chat => chat.id._serialized === CHAT);
-              if (hold) {
-                heldFirstWrite = true;
-                entered.resolve();
-                await release.promise;
-              }
-              try {
-                if (hold && failure) throw failure;
-                for (const chat of selected) {
-                  const ids = new Set(chat.labels);
-                  for (const action of actions) {
-                    if (action.type === 'add') ids.add(action.id);
-                    else ids.delete(action.id);
-                  }
-                  chat.labels = [...ids];
-                }
-              } finally {
-                if (hold) committed.resolve();
-              }
-            },
-          },
-        };
-      },
-    };
-    const client = {
-      getChatById(id: string) {
-        const model = chats.find(chat => chat.id._serialized === id);
-        return Promise.resolve(
-          model
-            ? {
-                id: model.id,
-                getLabels: () =>
-                  Promise.resolve(model.labels.map(label => definitions.find(definition => definition.id === label)!)),
-              }
-            : undefined,
-        );
-      },
-      getLabels: () => Promise.resolve(definitions),
-      addOrRemoveLabels(ids: string[], chatIds: string[]) {
-        return Client.prototype.addOrRemoveLabels.call(client as unknown as Client, ids, chatIds);
-      },
-      pupPage: {
-        async evaluate(fn: (...args: unknown[]) => Promise<unknown>, ids: string[], chatIds: string[]) {
-          if (chatIds.includes(CHAT) && ++targetEvaluations > 1) {
-            await committed.promise;
-          }
-          const evaluate = runInNewContext(`(${fn.toString()})`, { window }) as typeof fn;
-          return evaluate(ids, chatIds);
-        },
-      },
-    };
-    return {
-      client: client as unknown as Client,
-      labels: (id = CHAT) => [...chats.find(chat => chat.id._serialized === id)!.labels].sort(),
-    };
-  }
-
-  const original = makeClient();
-  state.client = original.client;
-  const host = {
-    ensureReady() {
-      if (!state.ready) throw new EngineNotReadyError();
-    },
-    getClient() {
-      host.ensureReady();
-      return state.client;
-    },
-    isPageTransportError: () => false,
-    reportIfPageTransportError: jest.fn(),
-    logger: { debug: jest.fn() },
-    config: { sessionId: 'label-session' },
-  } as unknown as WwebjsEngineHost;
-
-  return { labels: new WwebjsLabels(host), state, original, commands, entered, release };
-}
-
-describe('chat label membership updates', () => {
-  it('keeps both additions when the first write becomes visible before the second SDK evaluation', async () => {
-    const fixture = harness();
-    const first = fixture.labels.addLabelToChat(CHAT, 'A');
-    await fixture.entered.promise;
-    const second = fixture.labels.addLabelToChat(CHAT, 'B');
-    await nextTurn();
-    fixture.release.resolve();
-    await Promise.all([first, second]);
-
-    expect(fixture.commands[1].actions).not.toContainEqual({ id: 'A', type: 'remove' });
-    expect(fixture.original.labels()).toEqual(['A', 'B']);
-  });
-
-  it('does not restore a removed label while adding a different label', async () => {
-    const fixture = harness(['A']);
-    const first = fixture.labels.removeLabelFromChat(CHAT, 'A');
-    await fixture.entered.promise;
-    const second = fixture.labels.addLabelToChat(CHAT, 'B');
-    await nextTurn();
-    fixture.release.resolve();
-    await Promise.all([first, second]);
-
-    expect(fixture.commands[1].actions).not.toContainEqual({ id: 'A', type: 'add' });
-    expect(fixture.original.labels()).toEqual(['B']);
-  });
-
-  it('releases a failed write so the next update can complete', async () => {
-    const failure = new Error('Dummy label write failed');
-    const fixture = harness([], failure);
-    const first = fixture.labels.addLabelToChat(CHAT, 'A').catch(error => error as unknown);
-    await fixture.entered.promise;
-    const second = fixture.labels.addLabelToChat(CHAT, 'B');
-    await nextTurn();
-    fixture.release.resolve();
-
-    expect(await first).toBe(failure);
-    await second;
-    expect(fixture.original.labels()).toEqual(['B']);
-  });
-
-  it('lets a different chat update finish while the first chat is waiting', async () => {
-    const fixture = harness();
-    const first = fixture.labels.addLabelToChat(CHAT, 'A');
-    await fixture.entered.promise;
-    let otherFinished = false;
-    const other = fixture.labels.addLabelToChat(OTHER_CHAT, 'B').then(() => {
-      otherFinished = true;
-    });
-    await nextTurn();
-    const observedBeforeRelease = { finished: otherFinished, labels: fixture.original.labels(OTHER_CHAT) };
-    fixture.release.resolve();
-    await Promise.all([first, other]);
-
-    expect(observedBeforeRelease).toEqual({ finished: true, labels: ['B'] });
-  });
-
-  it('rejects an update waiting behind a write when the session stops', async () => {
-    const fixture = harness();
-    const first = fixture.labels.addLabelToChat(CHAT, 'A').catch(error => error as unknown);
-    await fixture.entered.promise;
-    const second = fixture.labels.addLabelToChat(CHAT, 'B').catch(error => error as unknown);
-    await nextTurn();
-    fixture.state.ready = false;
-    fixture.release.resolve();
-    const results = await Promise.all([first, second]);
-
-    expect(results[1]).toBeInstanceOf(EngineNotReadyError);
-    expect(fixture.commands).toHaveLength(1);
-    expect(fixture.original.labels()).toEqual(['A']);
-  });
-});
-
-describe('chat label writes on a chat WhatsApp Web keys by its lid', () => {
-  // WhatsApp Web keys a migrated contact's chat by its lid, and finds that chat for the phone id too.
+/**
+ * One label is put on a chat or taken off it. whatsapp-web.js can only replace the whole set of a chat, through a
+ * function of the page that answers before the change is stored, so a change read the set before the last one was in it
+ * and undid it, and one WhatsApp Web did not store was reported as done.
+ *
+ * The page answers as build 2.3000.1060640977 does, read off its scripts: `addOrRemoveLabels` answers nothing,
+ * `addOrRemoveLabelsWithResult` answers when the change is stored, and `null` for one that was not. It finds the chat of
+ * a migrated contact, keyed by its lid, for the phone id as well.
+ */
+describe('label changes of one chat', () => {
+  const CHAT = '628123456789@c.us';
   const LID_CHAT = '159442138038327@lid';
+  const UNKNOWN_NUMBER = '628111000001@c.us';
+  const g = globalThis as unknown as { window?: unknown };
 
-  function lidKeyedChat() {
-    const definitions = [{ id: 'A', name: 'A', hexColor: '#000000' }];
-    const chat = { id: { _serialized: LID_CHAT }, labels: [] as string[] };
-    const window = {
-      WWebJS: { getLabels: () => definitions },
-      require(module: string) {
-        if (module === 'WAWebConnModel') return { Conn: { platform: 'smba' } };
-        return {
-          Chat: { filter: (predicate: (candidate: typeof chat) => boolean) => [chat].filter(predicate) },
-          Label: {
-            addOrRemoveLabels(actions: Action[], selected: (typeof chat)[]) {
-              for (const target of selected) {
-                const ids = new Set(target.labels);
-                for (const action of actions) {
-                  if (action.type === 'add') ids.add(action.id);
-                  else ids.delete(action.id);
-                }
-                target.labels = [...ids];
-              }
-              return Promise.resolve();
-            },
-          },
-        };
+  afterEach(() => {
+    delete g.window;
+  });
+
+  type Action = { id: string; type: 'add' | 'remove' };
+  type PageChat = { labels?: string[] };
+
+  const setup = ({
+    labels = [] as string[] | undefined,
+    platform = 'smbi',
+    stores = true,
+    older = false,
+    failure = 'No LID for user',
+  } = {}) => {
+    const chat: PageChat = { labels };
+    const asked: Action[][] = [];
+    const change = (actions: Action[], chats: PageChat[]): Promise<unknown> => {
+      asked.push(actions);
+      return new Promise(resolve => setTimeout(resolve, 5)).then(() => {
+        if (!stores) return null;
+        for (const target of chats) {
+          const ids = new Set(target.labels);
+          for (const { id, type } of actions) ids[type === 'add' ? 'add' : 'delete'](id);
+          target.labels = [...ids];
+        }
+        return actions;
+      });
+    };
+    const Label = {
+      get: (id: string) => ['1', '2'].find(known => known === id),
+      ...(older
+        ? { addOrRemoveLabels: change }
+        : { addOrRemoveLabels: (...a: Parameters<typeof change>) => void change(...a) }),
+      ...(older ? {} : { addOrRemoveLabelsWithResult: change }),
+    };
+    g.window = {
+      WWebJS: {
+        getChat: (id: string) =>
+          id === UNKNOWN_NUMBER
+            ? Promise.reject(new Error(failure))
+            : Promise.resolve([CHAT, LID_CHAT].includes(id) ? chat : undefined),
       },
+      require: (name: string) =>
+        ({ WAWebConnModel: { Conn: { platform } }, WAWebCollections: { Label } })[name as 'WAWebCollections'],
     };
     const client = {
-      getChatById: (id: string) =>
-        Promise.resolve(
-          id === CHAT || id === LID_CHAT
-            ? { id: chat.id, getLabels: () => Promise.resolve(definitions.filter(d => chat.labels.includes(d.id))) }
-            : undefined,
-        ),
-      getLabels: () => Promise.resolve(definitions),
-      addOrRemoveLabels: (ids: string[], chatIds: string[]) =>
-        Client.prototype.addOrRemoveLabels.call(client as unknown as Client, ids, chatIds),
       pupPage: {
-        evaluate: (fn: (...args: unknown[]) => Promise<unknown>, ...args: unknown[]) =>
-          (runInNewContext(`(${fn.toString()})`, { window }) as typeof fn)(...args),
+        evaluate: (fn: (...a: unknown[]) => unknown, ...a: unknown[]) => Promise.resolve().then(() => fn(...a)),
       },
     };
     const host = {
@@ -248,18 +77,84 @@ describe('chat label writes on a chat WhatsApp Web keys by its lid', () => {
       isPageTransportError: () => false,
       reportIfPageTransportError: jest.fn(),
       logger: { debug: jest.fn() },
-      config: { sessionId: 'label-session' },
     } as unknown as WwebjsEngineHost;
-    return { labels: new WwebjsLabels(host), chat };
-  }
+    return { adapter: new WwebjsLabels(host), chat, asked };
+  };
 
-  it('adds and removes the label on the chat a phone id resolves to', async () => {
-    const { labels, chat } = lidKeyedChat();
+  it('keeps both labels when two ids of one chat each add one at the same time', async () => {
+    const { adapter, chat } = setup();
 
-    await labels.addLabelToChat(CHAT, 'A');
-    expect(chat.labels).toEqual(['A']);
+    await Promise.all([adapter.addLabelToChat(CHAT, '1'), adapter.addLabelToChat(LID_CHAT, '2')]);
 
-    await labels.removeLabelFromChat(CHAT, 'A');
+    expect([...chat.labels!].sort()).toEqual(['1', '2']);
+  });
+
+  it('does not restore a removed label when another one is added at the same time', async () => {
+    const { adapter, chat } = setup({ labels: ['1'] });
+
+    await Promise.all([adapter.removeLabelFromChat(CHAT, '1'), adapter.addLabelToChat(LID_CHAT, '2')]);
+
+    expect(chat.labels).toEqual(['2']);
+  });
+
+  it.each([
+    ['the current builds', false],
+    ['a build whose only function answers for itself', true],
+  ])('answers once the label is on the chat, on %s', async (_build, older) => {
+    const { adapter, chat, asked } = setup({ older });
+
+    await adapter.addLabelToChat(CHAT, '1');
+    expect(chat.labels).toEqual(['1']);
+    await adapter.removeLabelFromChat(CHAT, '1');
     expect(chat.labels).toEqual([]);
+    expect(asked).toEqual([[{ id: '1', type: 'add' }], [{ id: '1', type: 'remove' }]]);
+  });
+
+  it('answers a 503 for a change WhatsApp Web did not store', async () => {
+    const { adapter } = setup({ stores: false });
+
+    await expect(adapter.addLabelToChat(CHAT, '1')).rejects.toBeInstanceOf(EngineTransportError);
+  });
+
+  it('answers a 404 for a label the account does not have, and asks nothing of the page', async () => {
+    const { adapter, asked } = setup();
+
+    await expect(adapter.addLabelToChat(CHAT, '999')).rejects.toBeInstanceOf(LabelNotFoundError);
+    expect(asked).toEqual([]);
+  });
+
+  it.each([
+    ['has other labels', ['2']],
+    ['has no label at all', undefined],
+  ])('takes off a label the chat does not carry without asking the page, when it %s', async (_state, labels) => {
+    const { adapter, asked } = setup({ labels });
+
+    await expect(adapter.removeLabelFromChat(CHAT, '1')).resolves.toBeUndefined();
+    expect(asked).toEqual([]);
+  });
+
+  it.each([
+    ['a chat the page does not know', 'smbi', '628999@c.us', NotFoundException],
+    ['a number the page knows no lid of', 'smbi', UNKNOWN_NUMBER, NotFoundException],
+    ['an account without WhatsApp Business', 'android', CHAT, ChatLabelsUnsupportedError],
+  ])('refuses %s, and asks nothing of the page', async (_case, platform, chatId, type) => {
+    const { adapter, asked } = setup({ platform });
+
+    await expect(adapter.addLabelToChat(chatId, '1')).rejects.toBeInstanceOf(type);
+    await expect(adapter.removeLabelFromChat(chatId, '1')).rejects.toBeInstanceOf(type);
+    expect(asked).toEqual([]);
+  });
+
+  it('leaves any other failure to look the chat up as it is', async () => {
+    const { adapter } = setup({ failure: 'something else' });
+
+    await expect(adapter.addLabelToChat(UNKNOWN_NUMBER, '1')).rejects.toThrow('something else');
+  });
+
+  it('takes the consumer app of WhatsApp Business on Android as one', async () => {
+    const { adapter, chat } = setup({ platform: 'smba' });
+
+    await adapter.addLabelToChat(CHAT, '1');
+    expect(chat.labels).toEqual(['1']);
   });
 });

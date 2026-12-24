@@ -1,6 +1,6 @@
 /**
  * The compiled adapter over the library's REAL socket, which dials a local server that never answers the handshake, with
- * stanzas handed to the socket's own handlers. Only the Signal decryption is replaced: an `enc` node carries its message
+ * stanzas handed to the socket's own handlers. Only the Signal encryption is replaced: an `enc` node carries its message
  * in the clear. For what the library does between a stanza and its events, which ./baileys-session.mjs leaves out.
  *
  * Runs over dist/, so it needs `npm run build` first. No WhatsApp account, no traffic beyond the loopback.
@@ -35,9 +35,9 @@ export function messageNode(attrs, message, extra = []) {
 
 /**
  * Starts a linked session. `from` is a session returned earlier: this one opens its auth folder and stores, as the same
- * session does after a restart.
+ * session does after a restart. `callbacks` are engine callbacks besides the ones collected here.
  */
-export async function startSocketSession(t, from) {
+export async function startSocketSession(t, from, callbacks = {}) {
   const authDir = from?.authDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'baileys-socket-'));
   const stops = from?.stops ?? [];
   if (!from) {
@@ -70,13 +70,27 @@ export async function startSocketSession(t, from) {
   }
 
   let sock;
+  const written = [];
   adapter.lifecycle.lib = {
     ...lib,
     default: config => {
       sock = lib.default({
         ...config,
         waWebSocketUrl: `ws://127.0.0.1:${server.address().port}`,
-        logger: quiet,
+        // The library writes the text of each stanza it sends to its trace log.
+        logger: {
+          ...quiet,
+          level: 'trace',
+          trace: entry => {
+            if (entry?.msg === 'xml send') written.push(entry.xml);
+          },
+        },
+        // Everyone has one device and a group one other member, so a send asks for neither.
+        userDevicesCache: {
+          mget: users => Object.fromEntries(users.map(user => [user, [{ user, server: 'lid', device: 0 }]])),
+          mset: () => undefined,
+        },
+        cachedGroupMetadata: async id => ({ id, participants: [{ id: '11111111111111@lid' }], addressingMode: 'lid' }),
         connectTimeoutMs: 10_000,
         // Nothing answers a query here, and one left waiting would hold the process until it times out.
         defaultQueryTimeoutMs: 500,
@@ -85,6 +99,9 @@ export async function startSocketSession(t, from) {
             makeLibSignalRepository(auth, logger, async () => []),
             {
               decryptMessage: async ({ ciphertext }) => ciphertext,
+              encryptMessage: async ({ data }) => ({ type: 'msg', ciphertext: data }),
+              encryptGroupMessage: async ({ data }) => ({ ciphertext: data, senderKeyDistributionMessage: data }),
+              validateSession: async () => ({ exists: true }),
               migrateSession: async () => ({ migrated: 0 }),
             },
           ),
@@ -103,6 +120,7 @@ export async function startSocketSession(t, from) {
     onMessage: message => received.push(message),
     onEventResponse: response => answers.push(response.responseMessageId),
     onCall: call => calls.push(call),
+    ...callbacks,
   });
   await until(() => sock?.ws?.isOpen, 'the socket to open');
   sock.ev.flush();
@@ -120,6 +138,12 @@ export async function startSocketSession(t, from) {
 
   /** Hands a stanza to the socket, as it does with one it received. */
   const inject = node => sock.ws.emit(`CB:${node.tag}`, node);
+  /** Hands the socket the server's answer to the message it sent under `id`, which it raises by that id first. */
+  const acknowledge = (id, attrs = {}) => {
+    const node = { tag: 'ack', attrs: { class: 'message', id, ...attrs } };
+    sock.ws.emit(`TAG:${id}`, node);
+    sock.ws.emit('CB:ack,class:message', node);
+  };
   /** Waits for `condition`, letting go of what the library's event buffer holds meanwhile. */
   const settled = (condition, what) =>
     until(() => {
@@ -127,5 +151,20 @@ export async function startSocketSession(t, from) {
       return condition();
     }, what);
 
-  return { adapter, sock, received, answers, calls, inject, settled, stop, stops, authDir, messageStore, chatStateStore };
+  return {
+    adapter,
+    sock,
+    received,
+    answers,
+    calls,
+    written,
+    inject,
+    acknowledge,
+    settled,
+    stop,
+    stops,
+    authDir,
+    messageStore,
+    chatStateStore,
+  };
 }

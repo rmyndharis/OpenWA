@@ -35,6 +35,10 @@ export class OwnSendRegistry {
     }
   }
 
+  has(id: string | null | undefined): boolean {
+    return !!id && this.ids.has(id);
+  }
+
   /** True exactly once for an id this session sent; false for anything else, including no id. */
   consume(id: string | null | undefined): boolean {
     if (!id) return false;

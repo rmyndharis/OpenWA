@@ -108,7 +108,7 @@ test('a patcher run in a way that cannot fail the image build is reported', () =
     [
       // The `;` also joins the patcher before it into one command, whose failure it masks the same way.
       'patch-wwebjs-media-id.js is not run fatally',
-      'patch-wwebjs-participant-arity.js is not run fatally',
+      'patch-wwebjs-ready-sync.js is not run fatally',
       'the install RUN chains with `;` or `||`',
     ],
   );

@@ -1,7 +1,7 @@
 /**
  * What the compiled adapter makes of stanzas the library's REAL socket worked on: a scheduled message, sealed until its
  * key comes, the containers WhatsApp wraps ordinary content in, what it shows nowhere, the copies it sends beside a
- * photo or video, and a disappearing timer that was switched off.
+ * photo or video, a disappearing timer that was switched off, and the answers to a group's adds and join requests.
  *
  * Runs over dist/: `npm run build && node --test test/engine-real/baileys-wire.spec.mjs`.
  * No WhatsApp account, no traffic beyond the loopback.
@@ -214,3 +214,72 @@ for (const [name, stanzas] of [
     assert.ok(!timer(), `the timer reads ${timer()}`);
   });
 }
+
+const GROUP = '120363000000000000@g.us';
+
+/** Answers the next request about the group that holds a `tag` node, and returns the ids of the people it named. */
+async function answerGroupRequest(session, tag, content) {
+  const find = () => session.written.find(xml => xml.startsWith('<iq ') && xml.includes(`<${tag}`));
+  await until(find, `the ${tag} request`);
+  const xml = find();
+  session.written.length = 0;
+  const [, id] = / id='([^']*)'/.exec(xml);
+  session.sock.ws.emit(`TAG:${id}`, { tag: 'iq', attrs: { id, type: 'result', from: GROUP }, content: [content] });
+  return [...xml.matchAll(/<participant jid='([^']*)'/g)].map(([, jid]) => jid);
+}
+
+test('an add answers each person by the number they were named by, one without an account among them', async t => {
+  const session = await startSocketSession(t);
+  const adding = session.adapter.addParticipants(GROUP, ['6281111111111', '6282222222222', '6283333333333']);
+  const phone = '@s.whatsapp.net';
+  const asked = await answerGroupRequest(session, 'add', {
+    tag: 'add',
+    attrs: {},
+    content: [
+      // As WhatsApp names somebody who is not on it: by number alone, with a request nobody can be sent.
+      {
+        tag: 'participant',
+        attrs: { phone_number: `6283333333333${phone}`, error: '403' },
+        content: [{ tag: 'add_request', attrs: {} }],
+      },
+      { tag: 'participant', attrs: { jid: '22222222222222@lid', phone_number: `6282222222222${phone}`, error: '409' } },
+      { tag: 'participant', attrs: { jid: '11111111111111@lid', phone_number: `6281111111111${phone}` } },
+    ],
+  });
+  assert.deepEqual(asked, [`6281111111111${phone}`, `6282222222222${phone}`, `6283333333333${phone}`]);
+  assert.deepEqual(await adding, [
+    { id: '6281111111111@c.us', success: true, status: 200 },
+    { id: '6282222222222@c.us', success: false, status: 409 },
+    { id: '6283333333333@c.us', success: false, status: 404 },
+  ]);
+});
+
+test('an approval names WhatsApp only the people whose request it lists', async t => {
+  const session = await startSocketSession(t);
+  const approving = session.adapter.approveGroupMembershipRequests(GROUP, ['6281111111111', '6282222222222']);
+  await answerGroupRequest(session, 'membership_approval_requests', {
+    tag: 'membership_approval_requests',
+    attrs: {},
+    content: [
+      {
+        tag: 'membership_approval_request',
+        attrs: {
+          jid: '11111111111111@lid',
+          phone_number: '6281111111111@s.whatsapp.net',
+          request_method: 'invite_link',
+          request_time: String(now()),
+        },
+      },
+    ],
+  });
+  const asked = await answerGroupRequest(session, 'membership_requests_action', {
+    tag: 'membership_requests_action',
+    attrs: {},
+    content: [{ tag: 'approve', attrs: {}, content: [{ tag: 'participant', attrs: { jid: '11111111111111@lid' } }] }],
+  });
+  assert.deepEqual(asked, ['11111111111111@lid']);
+  assert.deepEqual(await approving, [
+    { id: '6281111111111@c.us', success: true, status: 200 },
+    { id: '6282222222222@c.us', success: false, status: 404 },
+  ]);
+});

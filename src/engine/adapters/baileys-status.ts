@@ -13,8 +13,8 @@ import {
 import { describeAudio, describeVideo } from './baileys-audio-probe';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
-import { markNothingSent } from '../../common/errors/engine-not-sent.error';
-import { BAILEYS_QUERY_BUDGET_MS } from './baileys-query-deadline';
+import { markNothingSent, markOutcomeUnknown } from '../../common/errors/engine-not-sent.error';
+import { BAILEYS_QUERY_BUDGET_MS, acceptedByWhatsApp, listenForAnswer } from './baileys-query-deadline';
 
 /** How long WhatsApp keeps a status up. */
 const STATUS_TTL_MS = 24 * 3_600_000;
@@ -38,13 +38,18 @@ export interface BaileysStatusHost {
   toUnixSeconds(ts: number | string | { toNumber(): number } | null | undefined): number;
   /** Record the id of a message this session just sent, so its library echo is recognised as ours. */
   rememberOwnSend(id: string | null | undefined): void;
+  /** An id for a change that is about to go out, recorded so that its library echo and its receipts are skipped. */
+  newChangeId(): Promise<string>;
 }
 
 export class BaileysStatus {
   /** The recipients of each status posted here, until it expires, oldest first. */
   private readonly audiences = new Map<string, { jids: string[]; expiresAt: number }>();
 
-  constructor(private readonly host: BaileysStatusHost) {}
+  constructor(
+    private readonly host: BaileysStatusHost,
+    private readonly queryBudgetMs: number = BAILEYS_QUERY_BUDGET_MS,
+  ) {}
 
   /**
    * Post-ensureReady socket handle. Read before the write, so its 409 (the socket torn down, or
@@ -141,10 +146,9 @@ export class BaileysStatus {
   }
 
   /**
-   * Best-effort status revoke. Unlike deleteMessage, status messages are NOT persisted, so the revoke
-   * key must be constructed from statusId alone (no messageStore lookup). The participant is the
-   * engine-dialect self JID (`<me>@s.whatsapp.net`). The revoke shape is empirically UNVERIFIED — the
-   * live spike only tested posting; if WhatsApp rejects it, fall back to EngineNotSupportedError.
+   * Revoke a status, once WhatsApp accepted it. Unlike deleteMessage, status messages are NOT persisted, so the
+   * revoke key must be constructed from statusId alone (no messageStore lookup). The participant is the
+   * engine-dialect self JID (`<me>@s.whatsapp.net`). Only posting was tried on a live account, not this revoke.
    *
    * Baileys sends a status stanza, the revoke included, to exactly its `statusJidList`: without one
    * the revoke reaches nobody, yet the send resolves and the status stays up for every viewer. Only
@@ -159,7 +163,10 @@ export class BaileysStatus {
           'unknown and the revoke cannot be addressed to them',
       );
     }
-    const sent = await this.sendStatus(
+    const messageId = await this.host.newChangeId();
+    const sock = this.sock();
+    const answer = listenForAnswer(sock, messageId);
+    await this.sendStatus(
       {
         delete: {
           remoteJid: 'status@broadcast',
@@ -168,11 +175,15 @@ export class BaileysStatus {
           participant: this.host.toEngineJid(this.host.normalizedSelfJid()),
         },
       },
-      { statusJidList: audience.jids },
-      undefined,
+      { statusJidList: audience.jids, messageId },
+      sock,
       CONNECTION_LOST_DURING_STATUS_REVOKE,
     );
-    this.host.rememberOwnSend(sent?.key?.id);
+    await acceptedByWhatsApp(answer, this.queryBudgetMs, 'the status deletion', () =>
+      this.host.getSocketOrNull() === sock
+        ? undefined
+        : markOutcomeUnknown(new EngineNotReadyError(CONNECTION_LOST_DURING_STATUS_REVOKE)),
+    );
   }
 
   /**

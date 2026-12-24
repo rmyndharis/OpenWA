@@ -35,6 +35,7 @@ import {
   BAILEYS_NON_CONTENT_TYPES,
   PROTOCOL_NOISE_KEYS,
   baileysChatJid,
+  extractBaileysContext,
   isBaileysAlbumHeader,
   isBaileysCatalogShare,
   mapBaileysMessageType,
@@ -70,9 +71,11 @@ import {
 import { canBePhoneNumber, isIndividualWid, parseWaId, phoneDigits, userPart } from '../identity/wa-id';
 import {
   BAILEYS_QUERY_BUDGET_MS,
+  acceptedByWhatsApp,
   confirmedWrite,
   guardLookup,
   isUnansweredQuery,
+  listenForAnswer,
   withQueryDeadline,
 } from './baileys-query-deadline';
 import { ConcurrencyLimiter } from '../../common/utils/concurrency-limiter';
@@ -110,6 +113,10 @@ export interface BaileysMessagingHost {
   recordMessageEdit(chatId: string, messageId: string, text: string, type?: MessageType): void;
   /** Record the id of a message this session just sent, so its library echo is recognised as ours. */
   rememberOwnSend(id: string | null | undefined): void;
+  /** An id for a change that is about to go out, recorded so that its library echo and its receipts are skipped. */
+  newChangeId(): Promise<string>;
+  /** Announce a change WhatsApp accepted, as one the account makes on another device is announced. */
+  announceOwnChange(change: WAMessage): void;
   /** Look up a previously-seen message from the store (the reply/forward/react/delete handle). */
   getStoredMessage(messageId: string): Promise<WAMessage | null> | undefined;
   /** Rewrite a stored message in place (see BaileysMessageStore.update); undefined without a store. */
@@ -411,6 +418,12 @@ export const CONNECTION_LOST_DURING_STATUS_REVOKE =
 export const CONNECTION_LOST_DURING_MESSAGE_CHANGE =
   'The WhatsApp connection was replaced or stopped while the change was being written, and it may or may not have ' +
   'been applied. Check the chat before repeating it.';
+
+/** How long after it was sent WhatsApp applies an edit of a message. */
+const EDIT_WINDOW_SECONDS = 20 * 60;
+
+/** How long after it was sent WhatsApp deletes a message for everyone. */
+const REVOKE_WINDOW_SECONDS = 2.5 * 24 * 60 * 60;
 
 /**
  * Give a WhatsApp throttle or timeout answer (WA code 429 or 408) its retryable 503 instead of letting
@@ -1320,12 +1333,13 @@ export class BaileysMessaging {
     const target = await this.requireStored(messageId);
     await this.assertStoredInChat(target, chatId, messageId, socket);
     // Resolved like any other send: a lid-migrated contact rejects PN-addressed sends (ack 463).
-    await this.send(
+    const sent = await this.send(
       await this.toDeliverableJid(chatId, socket),
       { react: { text: emoji, key: target.key } },
       undefined,
       socket,
     );
+    if (sent) this.host.announceOwnChange(sent);
   }
 
   async deleteMessage(chatId: string, messageId: string, forEveryone = true): Promise<{ engineChatId: string }> {
@@ -1335,16 +1349,17 @@ export class BaileysMessaging {
     // A message already deleted for everyone can still be deleted for me: that clears its placeholder.
     const target = await this.requireStored(messageId, true);
     await this.assertStoredInChat(target, chatId, messageId, socket);
-    // Only the sender, or a group admin, can delete a message for everyone. WhatsApp ignores any other
-    // revoke, yet the send resolves, so it would report a deletion that never happened. WhatsApp Web
-    // deletes such a message for the account alone instead, and so does this. A group whose member
-    // list shows no row for the account proves nothing either way, so the revoke still goes out there.
+    // Only the sender, or a group admin, can delete a message for everyone, and only within 2.5 days (a channel
+    // post has a longer window). Recipients ignore any other revoke, so it would report a deletion that never
+    // happened. WhatsApp Web deletes such a message for the account alone instead, and so does this. A group whose
+    // member list shows no row for the account proves nothing either way, so the revoke still goes out there.
     // Whichever branch runs, the text leaves this account's view, so clear the preview immediately.
     const chatJid = target.key.remoteJid ?? chatId;
     // The preview of a received broadcast-list message is kept in its sender's chat, and its events report it there.
     const previewJid = baileysChatJid(chatJid, target.key.participant, target.key.fromMe === true);
     if (
       forEveryone &&
+      (chatJid.endsWith('@newsletter') || !this.sentLongerAgoThan(REVOKE_WINDOW_SECONDS, target)) &&
       (target.key.fromMe === true || (await this.selfIsGroupAdmin(target.key.remoteJid, socket)) !== false)
     ) {
       const sent = await this.send(
@@ -1354,7 +1369,7 @@ export class BaileysMessaging {
         socket,
       );
       this.host.recordMessageEdit(previewJid, messageId, '', 'revoked');
-      // Clear the stored copy before the buffered echo arrives. Record the deletion first so it
+      // Clear the stored copy before the delete is announced. Record the deletion first so it
       // survives a failed store write or a repeat delivery of the original.
       this.host.markDeletedForEveryone(messageId);
       await this.changeStored(
@@ -1368,6 +1383,7 @@ export class BaileysMessaging {
         },
         clears,
       );
+      if (sent) this.host.announceOwnChange(sent);
       return { engineChatId: this.host.toNeutralJid(previewJid) };
     }
     // Delete-for-me (revoke on this device only): Baileys exposes it as a chat modification, not a
@@ -1392,6 +1408,12 @@ export class BaileysMessaging {
     );
     this.host.recordMessageEdit(previewJid, messageId, '', 'revoked');
     return { engineChatId: this.host.toNeutralJid(previewJid) };
+  }
+
+  /** Whether a message is that old by now; one stored without its time is not taken to be. */
+  private sentLongerAgoThan(seconds: number, message: WAMessage): boolean {
+    const sentAt = this.host.toUnixSeconds(message.messageTimestamp);
+    return sentAt > 0 && Date.now() / 1000 - sentAt > seconds;
   }
 
   /**
@@ -1465,6 +1487,19 @@ export class BaileysMessaging {
         `the edit of message ${messageId} was rejected: only a text or a caption can be edited`,
       );
     }
+    // WhatsApp acknowledges these edits like any other, and recipients drop them.
+    if (!target.key.remoteJid?.endsWith('@newsletter')) {
+      if (extractBaileysContext(content).isForwarded) {
+        throw new EngineRefusedError(
+          `the edit of message ${messageId} was rejected: a forwarded message cannot be edited`,
+        );
+      }
+      if (this.sentLongerAgoThan(EDIT_WINDOW_SECONDS, target)) {
+        throw new EngineRefusedError(
+          `the edit of message ${messageId} was rejected: a message can be edited for 20 minutes after it was sent`,
+        );
+      }
+    }
     // An edit keeps the original message id, so it is neither re-persisted nor echoed as a new send.
     // The destination is resolved like any other send: a lid-migrated contact rejects PN-addressed
     // sends with ack error 463 (see toDeliverableJid).
@@ -1476,9 +1511,8 @@ export class BaileysMessaging {
     // content, so omitting mentions drops whatever tags the original carried.
     const editContent = { text: body, ...this.withMentions(mentions), edit: target.key };
     const sent = await this.send(jid, this.previewSafe(editContent), this.previewSafeOptions(editContent), socket);
-    // Update the preview and raw copy immediately, ahead of the buffered echo.
+    // Update the preview and raw copy before the edit is announced.
     this.host.recordMessageEdit(target.key.remoteJid ?? chatId, messageId, body);
-    // A later quote must carry the updated text even before the edit's echo arrives.
     await this.changeStored(
       messageId,
       sent?.key?.id,
@@ -1489,6 +1523,7 @@ export class BaileysMessaging {
       { kind: 'text', envelope: target.key, anyAuthor: false, body },
       clears,
     );
+    if (sent) this.host.announceOwnChange(sent);
     // Both fields describe the EDITED MESSAGE, not the protocol envelope that carried the edit.
     // That envelope has an id and a send time of its own; answering with either would name something
     // no route can address and no stored row is keyed by, and would disagree with the
@@ -1755,6 +1790,9 @@ export class BaileysMessaging {
    * reached (failureAfterSwap). The send is not moved to the new socket: a logout followed by a relink to another
    * account looks the same.
    *
+   * A reaction, edit, delete or pin returns once WhatsApp accepted it (acceptedByWhatsApp). The library hands over its echo
+   * of the change before that answer is in, so the echo is skipped and the caller announces the change.
+   *
    * `content` may be a function, for content that costs work to build (a link preview image): it is
    * called after the recipient check, and its own errors are not send refusals.
    *
@@ -1810,10 +1848,18 @@ export class BaileysMessaging {
       }
     }
     const message = typeof content === 'function' ? await content() : content;
-    this.sock(sock);
     const mediaUploadTimeoutMs = this.uploadTimeoutMs();
+    // Of these changes of a channel post the library reads the answer itself (mapChannelChangeFailure).
+    const channelChange =
+      jid.endsWith('@newsletter') && ('edit' in message || 'delete' in message || 'react' in message);
+    const change = 'react' in message || 'delete' in message || 'edit' in message || 'pin' in message;
+    const messageId = change ? await this.host.newChangeId() : undefined;
+    this.sock(sock);
+    const answer = messageId && !channelChange ? listenForAnswer(sock, messageId) : undefined;
+    const lost = change ? CONNECTION_LOST_DURING_MESSAGE_CHANGE : CONNECTION_LOST_DURING_SEND_MESSAGE;
     const sendOptions = {
       ...options,
+      ...(messageId ? { messageId } : {}),
       upload: uploadBeforeRelay(sock),
       ...(mediaUploadTimeoutMs ? { mediaUploadTimeoutMs } : {}),
     };
@@ -1831,21 +1877,16 @@ export class BaileysMessaging {
           this.numberIdInFlight.delete(resolvedCacheKey);
         }
       }
-      const mapped =
-        jid.endsWith('@newsletter') && ('edit' in message || 'delete' in message || 'react' in message)
-          ? mapChannelChangeFailure(error)
-          : mapSendRefusal(error);
+      const mapped = channelChange ? mapChannelChangeFailure(error) : mapSendRefusal(error);
       if (this.host.getSocketOrNull() === sock) throw mapped;
-      throw failureAfterSwap(
-        error,
-        mapped,
-        'react' in message || 'delete' in message || 'edit' in message || 'pin' in message
-          ? CONNECTION_LOST_DURING_MESSAGE_CHANGE
-          : CONNECTION_LOST_DURING_SEND_MESSAGE,
+      throw failureAfterSwap(error, mapped, lost);
+    }
+    if (!change) this.host.rememberOwnSend(sent?.key?.id);
+    if (answer) {
+      await acceptedByWhatsApp(answer, this.queryBudgetMs, 'the message change', () =>
+        this.host.getSocketOrNull() === sock ? undefined : markOutcomeUnknown(new EngineNotReadyError(lost)),
       );
     }
-    // Mutations are announced by their library echo; no local callback replaces it.
-    if (!('react' in message || 'delete' in message || 'edit' in message)) this.host.rememberOwnSend(sent?.key?.id);
     return sent;
   }
 

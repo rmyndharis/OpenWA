@@ -155,7 +155,7 @@ class MessagesResource:
         return self._http.request("POST", f"/api/sessions/{quote_segment(session_id)}/messages/vote-poll", body=body)
 
     def star(self, session_id: str, body: StarMessageRequest) -> SuccessResult:
-        """Star or unstar a message. Best-effort on whatsapp-web.js."""
+        """Star or unstar a message. whatsapp-web.js answers 403 for one it will not star."""
         return self._http.request("POST", f"/api/sessions/{quote_segment(session_id)}/messages/star", body=body)
 
     def unpin(self, session_id: str, body: UnpinMessageRequest) -> SuccessResult:

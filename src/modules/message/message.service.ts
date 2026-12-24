@@ -885,9 +885,9 @@ export class MessageService implements PluginMessagePort {
    * Star or unstar a message. Like a pin, this is WhatsApp-owned state and is not mirrored locally
    * — but unlike a pin it is private to the account and never expires.
    *
-   * Best-effort on whatsapp-web.js: its star/unstar resolve void and silently do nothing when
-   * WhatsApp declines the message, so a 200 here means the instruction was delivered, not that the
-   * star is definitely set.
+   * A message that WhatsApp Web does not let the account star is refused on whatsapp-web.js. A build whose
+   * functions the adapter cannot call falls back to the library's star/unstar, which resolve void: there a 200
+   * means the instruction was delivered.
    */
   async starMessage(sessionId: string, dto: { chatId: string; messageId: string; star: boolean }) {
     const engine = this.getEngine(sessionId);

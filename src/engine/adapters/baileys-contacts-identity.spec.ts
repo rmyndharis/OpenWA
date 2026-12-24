@@ -311,7 +311,7 @@ describe.each(['stored', 'persisted', 'library', 'recipient'] as const)(
         },
         toEngineJid: (jid: string) => jid,
         getEphemeralExpiration: () => undefined,
-        toUnixSeconds: () => 1,
+        toUnixSeconds: () => Math.floor(Date.now() / 1000),
         recordLidMapping,
         logger: createLogger('MessageEpoch'),
       } as unknown as BaileysMessagingHost;

@@ -46,6 +46,10 @@ export interface GroupMetadataRaw {
   ephemeralDuration?: number;
   /** Unix seconds the group was created (WA Web group model). */
   creation?: number;
+  /** WhatsApp answered that the group no longer exists. WA Web keeps its chat and the roster it last had. */
+  terminated?: boolean;
+  /** The group is a community's own group, whose roster names its admins and not its members. */
+  isParentGroup?: boolean;
   /**
    * Who may add participants. Typed loosely on purpose: whatsapp-web.js declares this `boolean`
    * (index.d.ts, documented as "true = only admins") but actually writes WhatsApp's raw strings
@@ -69,13 +73,6 @@ export interface GroupChat extends Omit<Chat, 'isReadOnly' | 'getLabels'> {
   owner?: { _serialized: string };
   isReadOnly?: boolean;
   groupMetadata?: GroupMetadataRaw;
-  addParticipants(
-    ids: string[],
-    options?: Record<string, unknown>,
-  ): Promise<Record<string, { code: number; message: string; isInviteV4Sent: boolean }> | string>;
-  removeParticipants(ids: string[]): Promise<{ status: number }>;
-  promoteParticipants(ids: string[]): Promise<{ status: number }>;
-  demoteParticipants(ids: string[]): Promise<{ status: number }>;
   leave(): Promise<void>;
   /** Resolves false when WA Web rejects the change (e.g. no admin rights) — does not throw. */
   setSubject(subject: string): Promise<boolean>;
@@ -117,13 +114,7 @@ export interface MessageWithReactions extends Omit<Message, 'hasReaction' | 'get
  */
 export interface BusinessClient extends Omit<
   Client,
-  | 'subscribeToChannel'
-  | 'unsubscribeFromChannel'
-  | 'getLabels'
-  | 'getChannels'
-  | 'getChatsByLabelId'
-  | 'createChannel'
-  | 'deleteChannel'
+  'subscribeToChannel' | 'unsubscribeFromChannel' | 'getLabels' | 'getChannels' | 'getChatsByLabelId' | 'deleteChannel'
 > {
   getLabels(): Promise<Array<{ id: string; name: string; hexColor: string }>>;
   /** Chats carrying a label. whatsapp-web.js has the read but exposes no label create/update/delete. */
@@ -131,14 +122,6 @@ export interface BusinessClient extends Omit<
   getChannels(): Promise<WwjsChannelData[]>;
   /** Takes a channel ID (`…@newsletter`), NOT an invite code; resolves true only on success. */
   subscribeToChannel(channelId: string): Promise<boolean>;
-  /**
-   * Resolves a RESULT OBJECT on success and an error STRING on failure — it does not throw
-   * (Client.createChannel), so callers must narrow before using it.
-   */
-  createChannel(
-    title: string,
-    options?: { description?: string },
-  ): Promise<{ title?: string; nid: { _serialized?: string; $1?: string }; inviteLink?: string } | string>;
   /** False when the channel was not found or the server refused. */
   deleteChannel(channelId: string): Promise<boolean>;
   /** Resolves true only when the unsubscription completed. */

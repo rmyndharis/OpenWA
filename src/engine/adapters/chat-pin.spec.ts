@@ -19,8 +19,8 @@ import { EngineTransportError } from '../../common/errors/engine-transport.error
  *
  * But `pinChat`'s `false` is NOT noise: WhatsApp allows at most three pinned chats
  * (`MAX_PIN_COUNT = 3`), and the page returns `false` without pinning when that is already met.
- * That is a real refusal a caller needs to see. So the two directions are asymmetric, and only the
- * pin direction can decline.
+ * That is a real refusal a caller needs to see. So only that answer is read, and in both directions
+ * the state of the chat once the change is over decides the rest.
  *
  * Baileys has no refusal signal at all — `chatModify({pin})` writes a `pinAction` app-state patch
  * and that is the end of it — and, like `mute` and unlike `archive`, the patch carries no
@@ -36,9 +36,11 @@ describe('WwebjsChats.pinChat', () => {
       unpinChat: jest.fn().mockResolvedValue(false),
       getChatById: jest.fn().mockResolvedValue({ id: { _serialized: '628123@c.us' } }),
     };
+    // The page finds the chat as asked.
+    const pupPage = { evaluate: jest.fn().mockResolvedValue(true) };
     const host = {
       ensureReady: jest.fn(),
-      getClient: () => client as unknown as Client,
+      getClient: () => ({ ...client, pupPage }) as unknown as Client,
       logger,
       // Declared on WwebjsEngineHost and called unguarded throughout this adapter; a stub without
       // them is a host shape production never has.

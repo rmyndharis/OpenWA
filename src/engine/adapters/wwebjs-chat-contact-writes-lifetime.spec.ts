@@ -5,6 +5,7 @@ import { WwebjsContacts } from './wwebjs-contacts';
 import { WwebjsChannels } from './wwebjs-channels';
 import type { WwebjsMessaging } from './wwebjs-messaging';
 import type { WwebjsEngineHost } from './wwebjs-host';
+import { chatSettledInPage } from './wwebjs-page-writes';
 
 /**
  * A chat, contact or channel write looks its target up first and then acts through the object that lookup
@@ -60,7 +61,8 @@ function fixture() {
     getContactLidAndPhone: jest.fn().mockResolvedValue([{ lid: '100000000000001@lid' }]),
     // The channel write is sent in the page, which answers the 200 of a write that went through.
     pupPage: {
-      evaluate: jest.fn(() => {
+      evaluate: jest.fn((fn: unknown) => {
+        if (fn === chatSettledInPage) return Promise.resolve(true);
         write();
         return Promise.resolve({ status: 200 });
       }),

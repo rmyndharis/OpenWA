@@ -92,27 +92,31 @@ describe('getGroupJoinInfo', () => {
 
 describe('createGroup', () => {
   it('maps a WA refusal to a refusal instead of a bare 500', async () => {
-    const groupCreate = jest.fn().mockRejectedValue(new Boom('not-authorized', { data: 403 }));
-    await expect(groups({ groupCreate }, 500).createGroup('G', [])).rejects.toBeInstanceOf(EngineRefusedError);
+    const query = jest.fn().mockRejectedValue(new Boom('not-authorized', { data: 403 }));
+    await expect(groups({ query }, 500).createGroup('G', [])).rejects.toBeInstanceOf(EngineRefusedError);
   });
 
   it('lets an unanswered query propagate untouched — deliberately NOT a 503', async () => {
     // 503 is a backpressure status the Go SDK retries for POST; a deadline here could create
     // duplicate WhatsApp groups. The opaque failure is preferred over a retried side effect.
     const err = noAnswer();
-    const groupCreate = jest.fn().mockRejectedValue(err);
-    await expect(groups({ groupCreate }, 500).createGroup('G', [])).rejects.toBe(err);
+    const query = jest.fn().mockRejectedValue(err);
+    await expect(groups({ query }, 500).createGroup('G', [])).rejects.toBe(err);
   });
 
   it('lets a WA timeout propagate untouched, since the group may have been created', async () => {
     const err = new Boom('timeout', { data: 408 });
-    const groupCreate = jest.fn().mockRejectedValue(err);
-    await expect(groups({ groupCreate }, 500).createGroup('G', [])).rejects.toBe(err);
+    const query = jest.fn().mockRejectedValue(err);
+    await expect(groups({ query }, 500).createGroup('G', [])).rejects.toBe(err);
   });
 
   it('still returns the created group', async () => {
-    const groupCreate = jest.fn().mockResolvedValue(META);
-    await expect(groups({ groupCreate }, 500).createGroup('G', [])).resolves.toMatchObject({
+    const query = jest.fn().mockResolvedValue({
+      tag: 'iq',
+      attrs: { type: 'result' },
+      content: [{ tag: 'group', attrs: { id: '120363000000000000', subject: 'Engineering' } }],
+    });
+    await expect(groups({ query }, 500).createGroup('G', [])).resolves.toMatchObject({
       id: '120363000000000000@g.us',
     });
   });

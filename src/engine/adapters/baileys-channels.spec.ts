@@ -11,7 +11,7 @@ import { EngineRefusedError } from '../../common/errors/engine-refused.error';
  * result undefined — so `data` is null, `refusedStatusCode` cannot place it, and the raw Boom
  * escapes as a bare 500.
  *
- * `newsletterCreate` is deliberately left unbounded, for the same reason as `groupCreate`: it is
+ * `newsletterCreate` is deliberately left unbounded, for the same reason as the create of a group: it is
  * non-idempotent, and 503 is a status the Go SDK retries for POST.
  */
 

@@ -790,7 +790,8 @@ export class SessionController {
       'Returns `{ success }`. `false` means the engine declined to act: the Baileys engine sends the ' +
       'read receipt against the newest message the chat received that it holds in memory, else the ' +
       'newest received one the gateway stored, so a chat with neither (one holding only the ' +
-      "account's own sends included) is reported as declined rather than marked read. The " +
+      "account's own sends included), or a `messageIds` list of nothing but own sends, is reported as declined " +
+      'rather than marked read. The ' +
       'whatsapp-web.js engine reads the chat from the page and needs no local history.',
     type: SessionActionResponseDto,
   })
@@ -941,7 +942,9 @@ export class SessionController {
       'Returns `{ success }`. `false` means the engine declined to act. The Baileys engine keys the mark ' +
       "to the chat's newest message in memory, else the newest stored one, else sends it without one for a " +
       'chat the session knows; an id it knows no chat for answers `false`, and so does an archived chat ' +
-      'with no known message, which the phone leaves unmarked without one.',
+      'with no known message, which the phone leaves unmarked without one. The whatsapp-web.js engine answers the ' +
+      'state of the chat once WhatsApp Web has stored the change: `false` for a chat it does not know, a channel, or ' +
+      'a mark that was not stored.',
     type: SessionActionResponseDto,
   })
   @ApiResponse({ status: 400, description: SESSION_NOT_STARTED_400 })
@@ -1012,7 +1015,9 @@ export class SessionController {
       'Returns `{ success }`. `false` means the engine declined to act. The Baileys engine keys the ' +
       "change to the chat's newest message in memory, else the newest stored one, else sends it " +
       'without one, which WhatsApp applies as well, for a chat the session knows; an id it knows no ' +
-      'chat for answers `false`.',
+      'chat for answers `false`. The whatsapp-web.js engine answers the state of the chat once WhatsApp Web has stored ' +
+      'the change: `false` for a chat it does not know, a change that was not stored, or an opposite one of the same ' +
+      'moment that came after it.',
     type: SessionActionResponseDto,
   })
   @ApiResponse({ status: 400, description: SESSION_NOT_STARTED_400 })
@@ -1080,17 +1085,19 @@ export class SessionController {
   @ApiResponse({
     status: 200,
     description:
-      'Returns `{ success }`. `false` means the engine declined, and only a pin can: WhatsApp allows ' +
-      'at most three pinned chats and the whatsapp-web.js engine reports the refusal. Unpinning always ' +
-      'succeeds, and the Baileys engine always reports success because it cannot observe the cap.',
+      'Returns `{ success }`. `false` means the chat is not pinned (or not unpinned) as asked. WhatsApp allows ' +
+      'at most three pinned chats, so the whatsapp-web.js engine answers it for a fourth; it answers the state of the ' +
+      'chat once WhatsApp Web has stored the change, so a change that was not stored, or an opposite one of the same ' +
+      'moment that came after it, reads the same. The Baileys engine always reports success because it cannot observe ' +
+      'the cap.',
     type: SessionActionResponseDto,
   })
   @ApiResponse({
     status: 400,
     description:
       `${SESSION_NOT_STARTED_400} Also a chatId the session cannot resolve. An unknown chat is reported here ` +
-      'rather than as `success: false`, which on this route means only that the three-pin cap ' +
-      'refused a real chat. The Baileys engine answers `success: true` for a chat it has never seen, and `400` ' +
+      'rather than as `success: false`, which on this route speaks of a real chat, such as one that the ' +
+      'three-pin cap refused. The Baileys engine answers `success: true` for a chat it has never seen, and `400` ' +
       'for a phone chatId held under a LID that neither the stored mapping nor a WhatsApp lookup pairs.',
   })
   @ApiResponse({ status: 404, description: 'Session not found' })

@@ -13,7 +13,7 @@ import { BAILEYS_QUERY_BUDGET_MS } from './baileys-query-deadline';
  * anyway, just after the whole inbound pipeline had run for it. The revoke is the one with a
  * visible consequence. Its echo is a `protocolMessage` REVOKE, which the event handler turns into
  * `onMessageRevoked` whether or not it came from this session, so deleting your own status would
- * raise a `message.revoked` webhook for your own delete.
+ * raise a `message.revoked` webhook for your own delete. It goes out under an id recorded ahead.
  */
 function makeStatus(
   sendMessage: jest.Mock,
@@ -23,7 +23,10 @@ function makeStatus(
   // ignores a nullish id (see baileys-own-sends.spec.ts), and a guard here would test the stub.
   const remembered: Array<string | null | undefined> = [];
   // One socket for the whole session, as the production host holds one: a post is written to the socket it started on.
-  const socket = { sendMessage } as unknown as WASocket;
+  const socket = {
+    sendMessage,
+    waitForMessage: jest.fn().mockResolvedValue({ tag: 'ack', attrs: { class: 'message' } }),
+  } as unknown as WASocket;
   const host = {
     sessionProxyUrl: () => proxyUrl,
     ensureReady: () => undefined,
@@ -33,6 +36,7 @@ function makeStatus(
     normalizedSelfJid: () => '628999@s.whatsapp.net',
     toUnixSeconds: () => 1700000000,
     rememberOwnSend: (id: string | null | undefined) => remembered.push(id),
+    newChangeId: () => Promise.resolve('3EB0CHANGE'),
   } as unknown as BaileysStatusHost;
   return { status: new BaileysStatus(host), remembered };
 }
@@ -47,32 +51,28 @@ describe('BaileysStatus records the ids of the statuses this session sends', () 
     expect(remembered).toEqual(['STATUS-1']);
   });
 
-  it('remembers the id of a status revoke', async () => {
-    const sendMessage = jest
-      .fn()
-      .mockResolvedValueOnce({ key: { id: 'STATUS-1' } })
-      .mockResolvedValueOnce({ key: { id: 'REVOKE-1' } });
-    const { status, remembered } = makeStatus(sendMessage);
+  it('sends a status revoke under the id recorded for it', async () => {
+    const sendMessage = jest.fn().mockResolvedValue({ key: { id: 'STATUS-1' } });
+    const { status } = makeStatus(sendMessage);
     await status.postTextStatus('hello', { recipients: ['628111@s.whatsapp.net'] });
 
     await status.deleteStatus('STATUS-1');
 
-    expect(remembered).toEqual(['STATUS-1', 'REVOKE-1']);
+    expect(sendMessage).toHaveBeenLastCalledWith(
+      'status@broadcast',
+      expect.objectContaining({ delete: expect.anything() as unknown }),
+      expect.objectContaining({ messageId: '3EB0CHANGE' }),
+    );
   });
 
   it('survives a send that echoes nothing back, and hands on the nothing it found', async () => {
     // The library can resolve a send with no message object at all. Reading the id off it must not
     // throw, and the registry is what decides that an absent id is not worth remembering.
-    const sendMessage = jest
-      .fn()
-      .mockResolvedValueOnce({ key: { id: 'STATUS-1' } })
-      .mockResolvedValue(undefined);
-    const { status, remembered } = makeStatus(sendMessage);
-    await status.postTextStatus('hello', { recipients: ['628111@s.whatsapp.net'] });
+    const { status, remembered } = makeStatus(jest.fn().mockResolvedValue(undefined));
 
-    await expect(status.deleteStatus('STATUS-1')).resolves.not.toThrow();
+    await expect(status.postTextStatus('hello', { recipients: ['628111@s.whatsapp.net'] })).resolves.not.toThrow();
 
-    expect(remembered).toEqual(['STATUS-1', undefined]);
+    expect(remembered).toEqual([undefined]);
   });
 });
 
@@ -89,7 +89,11 @@ describe('BaileysStatus addresses a status revoke to the status recipients', () 
     expect(sendMessage).toHaveBeenLastCalledWith(
       'status@broadcast',
       { delete: { remoteJid: 'status@broadcast', fromMe: true, id: 'STATUS-1', participant: '628999@s.whatsapp.net' } },
-      { statusJidList: ['628111@s.whatsapp.net', '628222@s.whatsapp.net'], upload: expect.any(Function) as unknown },
+      {
+        statusJidList: ['628111@s.whatsapp.net', '628222@s.whatsapp.net'],
+        messageId: '3EB0CHANGE',
+        upload: expect.any(Function) as unknown,
+      },
     );
   });
 

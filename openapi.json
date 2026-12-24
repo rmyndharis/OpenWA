@@ -2129,7 +2129,7 @@
         },
         "responses": {
           "201": {
-            "description": "Group created",
+            "description": "Group created. `participantsCount` counts the members WhatsApp put into the group, this account included: a participant it did not add is left out and gets no invitation. Every member may send messages and edit the group info.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2188,6 +2188,16 @@
               }
             }
           },
+          "500": {
+            "description": "WhatsApp answered the create with a timeout or a server error (code 408 or 5xx), or on whatsapp-web.js the page died or timed out during it. The group may exist, so check before retrying.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "501": {
             "description": "On whatsapp-web.js, answered when the WhatsApp Web build the session runs has no job to create a group with. Nothing was asked of WhatsApp.",
             "content": {
@@ -2199,7 +2209,7 @@
             }
           },
           "503": {
-            "description": "WhatsApp rate-limited the create (code 429); nothing was created, so retrying after a pause is safe. A timed-out create is not answered 503, because the group may have been created. On whatsapp-web.js, also when the page's New group bundle fails to load or stays pending for ten seconds: nothing was asked of WhatsApp, so retry after a pause.",
+            "description": "WhatsApp rate-limited the create (code 429, on whatsapp-web.js also 423); nothing was created, so retrying after a pause is safe. On whatsapp-web.js, also when WhatsApp fails to look a participant up, or the page's New group bundle fails to load or stays pending for ten seconds: no create was sent, so retry after a pause.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2354,7 +2364,7 @@
         },
         "responses": {
           "200": {
-            "description": "Returns `{ success }`. `false` means the engine declined to act: the Baileys engine sends the read receipt against the newest message the chat received that it holds in memory, else the newest received one the gateway stored, so a chat with neither (one holding only the account's own sends included) is reported as declined rather than marked read. The whatsapp-web.js engine reads the chat from the page and needs no local history.",
+            "description": "Returns `{ success }`. `false` means the engine declined to act: the Baileys engine sends the read receipt against the newest message the chat received that it holds in memory, else the newest received one the gateway stored, so a chat with neither (one holding only the account's own sends included), or a `messageIds` list of nothing but own sends, is reported as declined rather than marked read. The whatsapp-web.js engine reads the chat from the page and needs no local history.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2759,7 +2769,7 @@
         },
         "responses": {
           "200": {
-            "description": "Returns `{ success }`. `false` means the engine declined to act. The Baileys engine keys the mark to the chat's newest message in memory, else the newest stored one, else sends it without one for a chat the session knows; an id it knows no chat for answers `false`, and so does an archived chat with no known message, which the phone leaves unmarked without one.",
+            "description": "Returns `{ success }`. `false` means the engine declined to act. The Baileys engine keys the mark to the chat's newest message in memory, else the newest stored one, else sends it without one for a chat the session knows; an id it knows no chat for answers `false`, and so does an archived chat with no known message, which the phone leaves unmarked without one. The whatsapp-web.js engine answers the state of the chat once WhatsApp Web has stored the change: `false` for a chat it does not know, a channel, or a mark that was not stored.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2963,7 +2973,7 @@
         },
         "responses": {
           "200": {
-            "description": "Returns `{ success }`. `false` means the engine declined to act. The Baileys engine keys the change to the chat's newest message in memory, else the newest stored one, else sends it without one, which WhatsApp applies as well, for a chat the session knows; an id it knows no chat for answers `false`.",
+            "description": "Returns `{ success }`. `false` means the engine declined to act. The Baileys engine keys the change to the chat's newest message in memory, else the newest stored one, else sends it without one, which WhatsApp applies as well, for a chat the session knows; an id it knows no chat for answers `false`. The whatsapp-web.js engine answers the state of the chat once WhatsApp Web has stored the change: `false` for a chat it does not know, a change that was not stored, or an opposite one of the same moment that came after it.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3167,7 +3177,7 @@
         },
         "responses": {
           "200": {
-            "description": "Returns `{ success }`. `false` means the engine declined, and only a pin can: WhatsApp allows at most three pinned chats and the whatsapp-web.js engine reports the refusal. Unpinning always succeeds, and the Baileys engine always reports success because it cannot observe the cap.",
+            "description": "Returns `{ success }`. `false` means the chat is not pinned (or not unpinned) as asked. WhatsApp allows at most three pinned chats, so the whatsapp-web.js engine answers it for a fourth; it answers the state of the chat once WhatsApp Web has stored the change, so a change that was not stored, or an opposite one of the same moment that came after it, reads the same. The Baileys engine always reports success because it cannot observe the cap.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3177,7 +3187,7 @@
             }
           },
           "400": {
-            "description": "The session is not started: no engine is running for it (never started, stopped, or logged out). Start the session and retry. Also a chatId the session cannot resolve. An unknown chat is reported here rather than as `success: false`, which on this route means only that the three-pin cap refused a real chat. The Baileys engine answers `success: true` for a chat it has never seen, and `400` for a phone chatId held under a LID that neither the stored mapping nor a WhatsApp lookup pairs.",
+            "description": "The session is not started: no engine is running for it (never started, stopped, or logged out). Start the session and retry. Also a chatId the session cannot resolve. An unknown chat is reported here rather than as `success: false`, which on this route speaks of a real chat, such as one that the three-pin cap refused. The Baileys engine answers `success: true` for a chat it has never seen, and `400` for a phone chatId held under a LID that neither the stored mapping nor a WhatsApp lookup pairs.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4747,7 +4757,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
+            "description": "On whatsapp-web.js, WhatsApp refused a post to a channel: nothing was published, and a keyed send frees its `Idempotency-Key`. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4807,7 +4817,7 @@
             }
           },
           "503": {
-            "description": "The session routes its URL fetches through an egress proxy, and the `customLinkPreview.thumbnailUrl` fetch failed or timed out before any response arrived, so nothing was sent. The proxy or the target behind it may be at fault; the gateway cannot tell which. Without a session proxy the same failure answers `400`. Baileys could not complete the recipient lookup within the request budget. On send routes, no message was handed to WhatsApp for this lookup failure. On Baileys, also when WhatsApp rate-limits the request (code 429: nothing was sent, and a keyed send frees its `Idempotency-Key`), times out a query it awaits (code 408: the outcome is not proven, and a keyed send keeps its `Idempotency-Key` taken), or the connection closes before the message is written (nothing was sent, and a keyed send frees its `Idempotency-Key`).",
+            "description": "The session routes its URL fetches through an egress proxy, and the `customLinkPreview.thumbnailUrl` fetch failed or timed out before any response arrived, so nothing was sent. The proxy or the target behind it may be at fault; the gateway cannot tell which. Without a session proxy the same failure answers `400`. Baileys could not complete the recipient lookup within the request budget. On send routes, no message was handed to WhatsApp for this lookup failure. On Baileys, also when WhatsApp rate-limits the request (code 429: nothing was sent, and a keyed send frees its `Idempotency-Key`), times out a query it awaits (code 408: the outcome is not proven, and a keyed send keeps its `Idempotency-Key` taken), or the connection closes before the message is written (nothing was sent, and a keyed send frees its `Idempotency-Key`). On whatsapp-web.js, also when WhatsApp answers a post to a channel with a rate limit, a timeout or a server error: nothing was published, and a keyed send frees its `Idempotency-Key`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4888,7 +4898,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
+            "description": "On whatsapp-web.js, WhatsApp refused a post to a channel: nothing was published, and a keyed send frees its `Idempotency-Key`. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4928,7 +4938,7 @@
             }
           },
           "503": {
-            "description": "Baileys could not complete the recipient lookup within the request budget. On send routes, no message was handed to WhatsApp for this lookup failure. On Baileys, also when WhatsApp rate-limits the request (code 429: nothing was sent, and a keyed send frees its `Idempotency-Key`), times out a query it awaits (code 408: the outcome is not proven, and a keyed send keeps its `Idempotency-Key` taken), or the connection closes before the message is written (nothing was sent, and a keyed send frees its `Idempotency-Key`).",
+            "description": "Baileys could not complete the recipient lookup within the request budget. On send routes, no message was handed to WhatsApp for this lookup failure. On Baileys, also when WhatsApp rate-limits the request (code 429: nothing was sent, and a keyed send frees its `Idempotency-Key`), times out a query it awaits (code 408: the outcome is not proven, and a keyed send keeps its `Idempotency-Key` taken), or the connection closes before the message is written (nothing was sent, and a keyed send frees its `Idempotency-Key`). On whatsapp-web.js, also when WhatsApp answers a post to a channel with a rate limit, a timeout or a server error: nothing was published, and a keyed send frees its `Idempotency-Key`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6217,7 +6227,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
+            "description": "On whatsapp-web.js, WhatsApp refused a post to a channel: nothing was published, and a keyed send frees its `Idempotency-Key`. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6267,7 +6277,7 @@
             }
           },
           "503": {
-            "description": "Baileys could not complete the recipient lookup within the request budget. On send routes, no message was handed to WhatsApp for this lookup failure. On Baileys, also when WhatsApp rate-limits the request (code 429: nothing was sent, and a keyed send frees its `Idempotency-Key`), times out a query it awaits (code 408: the outcome is not proven, and a keyed send keeps its `Idempotency-Key` taken), or the connection closes before the message is written (nothing was sent, and a keyed send frees its `Idempotency-Key`).",
+            "description": "Baileys could not complete the recipient lookup within the request budget. On send routes, no message was handed to WhatsApp for this lookup failure. On Baileys, also when WhatsApp rate-limits the request (code 429: nothing was sent, and a keyed send frees its `Idempotency-Key`), times out a query it awaits (code 408: the outcome is not proven, and a keyed send keeps its `Idempotency-Key` taken), or the connection closes before the message is written (nothing was sent, and a keyed send frees its `Idempotency-Key`). On whatsapp-web.js, also when WhatsApp answers a post to a channel with a rate limit, a timeout or a server error: nothing was published, and a keyed send frees its `Idempotency-Key`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6398,7 +6408,7 @@
             }
           },
           "503": {
-            "description": "Baileys could not complete the recipient lookup within the request budget. On send routes, no message was handed to WhatsApp for this lookup failure. On Baileys, also when WhatsApp rate-limits the request (code 429: nothing was sent, and a keyed send frees its `Idempotency-Key`), times out a query it awaits (code 408: the outcome is not proven, and a keyed send keeps its `Idempotency-Key` taken), or the connection closes before the message is written (nothing was sent, and a keyed send frees its `Idempotency-Key`).",
+            "description": "Baileys could not complete the recipient lookup within the request budget. On send routes, no message was handed to WhatsApp for this lookup failure. On Baileys, also when WhatsApp rate-limits the request (code 429: nothing was sent, and a keyed send frees its `Idempotency-Key`), times out a query it awaits (code 408: the outcome is not proven, and a keyed send keeps its `Idempotency-Key` taken), or the connection closes before the message is written (nothing was sent, and a keyed send frees its `Idempotency-Key`). On whatsapp-web.js, also when WhatsApp Web does not answer the lookup of the quoted message in time: nothing was sent, and a keyed send frees its `Idempotency-Key`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6650,8 +6660,28 @@
               }
             }
           },
+          "500": {
+            "description": "On whatsapp-web.js, `ENGINE_PAGE_ERROR` with the name `ForwardFailed` when WhatsApp Web did not add the copy to the chat: nothing was sent, and a keyed send frees its `Idempotency-Key`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "On whatsapp-web.js, answered when the WhatsApp Web build the session runs has no function to forward a message with. Nothing was sent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "503": {
-            "description": "Baileys could not complete the recipient lookup within the request budget. On send routes, no message was handed to WhatsApp for this lookup failure. On Baileys, also when WhatsApp rate-limits the request (code 429: nothing was sent, and a keyed send frees its `Idempotency-Key`), times out a query it awaits (code 408: the outcome is not proven, and a keyed send keeps its `Idempotency-Key` taken), or the connection closes before the message is written (nothing was sent, and a keyed send frees its `Idempotency-Key`).",
+            "description": "Baileys could not complete the recipient lookup within the request budget. On send routes, no message was handed to WhatsApp for this lookup failure. On Baileys, also when WhatsApp rate-limits the request (code 429: nothing was sent, and a keyed send frees its `Idempotency-Key`), times out a query it awaits (code 408: the outcome is not proven, and a keyed send keeps its `Idempotency-Key` taken), or the connection closes before the message is written (nothing was sent, and a keyed send frees its `Idempotency-Key`). On whatsapp-web.js, also when WhatsApp Web does not answer the lookup of the message in time, or when the page's forward message bundle fails to load or stays pending for ten seconds: nothing was sent, and a keyed send frees its `Idempotency-Key`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6723,7 +6753,7 @@
             }
           },
           "403": {
-            "description": "On Baileys, WhatsApp refused the reaction to a channel post, which waits for WhatsApp's acknowledgement. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
+            "description": "WhatsApp refused the reaction. On whatsapp-web.js this is answered for a channel post only: in a chat a reaction that WhatsApp Web could not send is a `500`. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6743,7 +6773,7 @@
             }
           },
           "409": {
-            "description": "The session is not connected: an engine exists for it but is not `ready`, meaning disconnected, reconnecting, or still initializing, so the request never reached WhatsApp. Wait for `ready` and retry. A send whose first attempt had already run when the session left `ready` (or WhatsApp Web reloaded its page) is the exception: it answers a `409` with no `code` that says the message may or may not have been sent, so check the chat before sending it again (a retry with the same `Idempotency-Key` answers `IDEMPOTENCY_OUTCOME_UNKNOWN`). A session that was never started answers `400` instead, and the session lifecycle routes answer `409` for a conflicting state rather than this. One window answers this while the session still reads `ready`: WhatsApp Web periodically reloads its own page and the engine re-injects into it, and until it has the answer is a `409` naming the reload, with `code` `ENGINE_PAGE_RELOADING` and `retryAfterSeconds`. That takes seconds on most reloads and can take a few minutes, and no event marks its end: ask again at that interval.",
+            "description": "The session is not connected: an engine exists for it but is not `ready`, meaning disconnected, reconnecting, or still initializing, so the request never reached WhatsApp. Wait for `ready` and retry. A send whose first attempt had already run when the session left `ready` (or WhatsApp Web reloaded its page) is the exception: it answers a `409` with no `code` that says the message may or may not have been sent, so check the chat before sending it again (a retry with the same `Idempotency-Key` answers `IDEMPOTENCY_OUTCOME_UNKNOWN`). A session that was never started answers `400` instead, and the session lifecycle routes answer `409` for a conflicting state rather than this. One window answers this while the session still reads `ready`: WhatsApp Web periodically reloads its own page and the engine re-injects into it, and until it has the answer is a `409` naming the reload, with `code` `ENGINE_PAGE_RELOADING` and `retryAfterSeconds`. That takes seconds on most reloads and can take a few minutes, and no event marks its end: ask again at that interval. On Baileys, also when the connection was replaced or stopped before WhatsApp confirmed the change, which may have been applied.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6753,7 +6783,7 @@
             }
           },
           "503": {
-            "description": "Baileys could not complete the recipient lookup within the request budget. On send routes, no message was handed to WhatsApp for this lookup failure. On Baileys, also when WhatsApp rate-limits the request (code 429: nothing was sent, and a keyed send frees its `Idempotency-Key`), times out a query it awaits (code 408: the outcome is not proven, and a keyed send keeps its `Idempotency-Key` taken), or the connection closes before the message is written (nothing was sent, and a keyed send frees its `Idempotency-Key`). On Baileys, a channel message change waits for WhatsApp's acknowledgement and also answers 503 when none arrives within a minute (the change may have been applied) or, for an edit or a deletion, while an earlier change of that message still awaits one, up to two minutes after it was sent (nothing was sent). A deletion or a reaction also answers 503 when the gateway does not hold the post's server id, which WhatsApp gives with its acknowledgement of the post and both need (nothing was sent): retry shortly after the post. A post made before the gateway kept the id cannot be deleted or reacted to through the API. The whatsapp-web.js page connection died mid-request, or WhatsApp Web did not answer within the request budget. The change may or may not have been applied; repeating the request is safe, since it converges on the same state.",
+            "description": "Baileys could not complete the recipient lookup within the request budget. On send routes, no message was handed to WhatsApp for this lookup failure. On Baileys, also when WhatsApp rate-limits the request (code 429: nothing was sent, and a keyed send frees its `Idempotency-Key`), times out a query it awaits (code 408: the outcome is not proven, and a keyed send keeps its `Idempotency-Key` taken), or the connection closes before the message is written (nothing was sent, and a keyed send frees its `Idempotency-Key`). On Baileys, also when WhatsApp answers the change itself with a rate limit, a timeout or a server error (code 429, 408 or 5xx), or does not confirm it within 30 seconds (it may have been applied, and repeating it is safe). On Baileys, a channel message change waits for WhatsApp's acknowledgement and also answers 503 when none arrives within a minute (the change may have been applied) or, for an edit or a deletion, while an earlier change of that message still awaits one, up to two minutes after it was sent (nothing was sent). A deletion or a reaction also answers 503 when the gateway does not hold the post's server id, which WhatsApp gives with its acknowledgement of the post and both need (nothing was sent): retry shortly after the post. A post made before the gateway kept the id cannot be deleted or reacted to through the API. The whatsapp-web.js page connection died mid-request, or WhatsApp Web did not answer within the request budget. The change may or may not have been applied; repeating the request is safe, since it converges on the same state. On whatsapp-web.js, also when WhatsApp did not take a reaction to a channel post, or has not given the post its server id yet (nothing was sent).",
             "content": {
               "application/json": {
                 "schema": {
@@ -6974,7 +7004,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Chat history (most recent messages, oldest first)",
+            "description": "Chat history (most recent messages, oldest first), none for a number the session has no chat with",
             "content": {
               "application/json": {
                 "schema": {
@@ -7413,7 +7443,7 @@
         },
         "responses": {
           "200": {
-            "description": "Message deleted",
+            "description": "Message deleted. A message that cannot be deleted for everyone any more (one that is neither the account's own nor in a group it administers, or that was sent more than 2.5 days ago, longer for a channel post) is deleted for this account alone.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7443,7 +7473,7 @@
             }
           },
           "403": {
-            "description": "On Baileys, WhatsApp refused the deletion of a channel message, which waits for WhatsApp's acknowledgement. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
+            "description": "WhatsApp refused the deletion. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7463,7 +7493,7 @@
             }
           },
           "409": {
-            "description": "The session is not connected: an engine exists for it but is not `ready`, meaning disconnected, reconnecting, or still initializing, so the request never reached WhatsApp. Wait for `ready` and retry. A send whose first attempt had already run when the session left `ready` (or WhatsApp Web reloaded its page) is the exception: it answers a `409` with no `code` that says the message may or may not have been sent, so check the chat before sending it again (a retry with the same `Idempotency-Key` answers `IDEMPOTENCY_OUTCOME_UNKNOWN`). A session that was never started answers `400` instead, and the session lifecycle routes answer `409` for a conflicting state rather than this. One window answers this while the session still reads `ready`: WhatsApp Web periodically reloads its own page and the engine re-injects into it, and until it has the answer is a `409` naming the reload, with `code` `ENGINE_PAGE_RELOADING` and `retryAfterSeconds`. That takes seconds on most reloads and can take a few minutes, and no event marks its end: ask again at that interval.",
+            "description": "The session is not connected: an engine exists for it but is not `ready`, meaning disconnected, reconnecting, or still initializing, so the request never reached WhatsApp. Wait for `ready` and retry. A send whose first attempt had already run when the session left `ready` (or WhatsApp Web reloaded its page) is the exception: it answers a `409` with no `code` that says the message may or may not have been sent, so check the chat before sending it again (a retry with the same `Idempotency-Key` answers `IDEMPOTENCY_OUTCOME_UNKNOWN`). A session that was never started answers `400` instead, and the session lifecycle routes answer `409` for a conflicting state rather than this. One window answers this while the session still reads `ready`: WhatsApp Web periodically reloads its own page and the engine re-injects into it, and until it has the answer is a `409` naming the reload, with `code` `ENGINE_PAGE_RELOADING` and `retryAfterSeconds`. That takes seconds on most reloads and can take a few minutes, and no event marks its end: ask again at that interval. On Baileys, also when the connection was replaced or stopped before WhatsApp confirmed the change, which may have been applied.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7473,7 +7503,7 @@
             }
           },
           "503": {
-            "description": "Baileys could not complete the recipient lookup within the request budget. On send routes, no message was handed to WhatsApp for this lookup failure. On Baileys, also when WhatsApp rate-limits the request (code 429: nothing was sent, and a keyed send frees its `Idempotency-Key`), times out a query it awaits (code 408: the outcome is not proven, and a keyed send keeps its `Idempotency-Key` taken), or the connection closes before the message is written (nothing was sent, and a keyed send frees its `Idempotency-Key`). WhatsApp did not answer within the request budget. The change may or may not have been applied — the gateway stopped waiting for a confirmation that never came. On Baileys, a channel message change waits for WhatsApp's acknowledgement and also answers 503 when none arrives within a minute (the change may have been applied) or, for an edit or a deletion, while an earlier change of that message still awaits one, up to two minutes after it was sent (nothing was sent). A deletion or a reaction also answers 503 when the gateway does not hold the post's server id, which WhatsApp gives with its acknowledgement of the post and both need (nothing was sent): retry shortly after the post. A post made before the gateway kept the id cannot be deleted or reacted to through the API.",
+            "description": "Baileys could not complete the recipient lookup within the request budget. On send routes, no message was handed to WhatsApp for this lookup failure. On Baileys, also when WhatsApp rate-limits the request (code 429: nothing was sent, and a keyed send frees its `Idempotency-Key`), times out a query it awaits (code 408: the outcome is not proven, and a keyed send keeps its `Idempotency-Key` taken), or the connection closes before the message is written (nothing was sent, and a keyed send frees its `Idempotency-Key`). On Baileys, also when WhatsApp answers the change itself with a rate limit, a timeout or a server error (code 429, 408 or 5xx), or does not confirm it within 30 seconds (it may have been applied, and repeating it is safe). WhatsApp did not answer within the request budget. The change may or may not have been applied — the gateway stopped waiting for a confirmation that never came. On whatsapp-web.js, also when WhatsApp Web could not complete the deletion. On Baileys, a channel message change waits for WhatsApp's acknowledgement and also answers 503 when none arrives within a minute (the change may have been applied) or, for an edit or a deletion, while an earlier change of that message still awaits one, up to two minutes after it was sent (nothing was sent). A deletion or a reaction also answers 503 when the gateway does not hold the post's server id, which WhatsApp gives with its acknowledgement of the post and both need (nothing was sent): retry shortly after the post. A post made before the gateway kept the id cannot be deleted or reacted to through the API.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7545,7 +7575,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
+            "description": "WhatsApp Web does not allow the vote in a channel poll. Nothing was sent. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7585,7 +7615,7 @@
             }
           },
           "503": {
-            "description": "The whatsapp-web.js page connection died mid-request, or WhatsApp Web did not answer within the request budget. The change may or may not have been applied; repeating the request is safe, since it converges on the same state.",
+            "description": "The whatsapp-web.js page connection died mid-request, or WhatsApp Web did not answer within the request budget. The change may or may not have been applied; repeating the request is safe, since it converges on the same state. For a channel poll, also when WhatsApp did not take the vote, or has not given the poll its server id yet (nothing was sent: retry shortly after the post).",
             "content": {
               "application/json": {
                 "schema": {
@@ -7657,7 +7687,7 @@
             }
           },
           "403": {
-            "description": "The whatsapp-web.js engine refused the pin (in a group only admins may pin, or the chat is with a contact the account blocked). Also answered when WhatsApp Web reports the send as failed, which its sender says no more about, so a rate limit of the send reads the same. The Baileys engine has no acceptance signal and answers 200. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
+            "description": "WhatsApp refused the pin, such as one of an account that may not pin in the group. On whatsapp-web.js, also answered in a chat with a contact the account blocked, and when WhatsApp Web reports the send as failed, which its sender says no more about, so a rate limit of the send reads the same. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7677,7 +7707,7 @@
             }
           },
           "409": {
-            "description": "The session is not connected: an engine exists for it but is not `ready`, meaning disconnected, reconnecting, or still initializing, so the request never reached WhatsApp. Wait for `ready` and retry. A send whose first attempt had already run when the session left `ready` (or WhatsApp Web reloaded its page) is the exception: it answers a `409` with no `code` that says the message may or may not have been sent, so check the chat before sending it again (a retry with the same `Idempotency-Key` answers `IDEMPOTENCY_OUTCOME_UNKNOWN`). A session that was never started answers `400` instead, and the session lifecycle routes answer `409` for a conflicting state rather than this. One window answers this while the session still reads `ready`: WhatsApp Web periodically reloads its own page and the engine re-injects into it, and until it has the answer is a `409` naming the reload, with `code` `ENGINE_PAGE_RELOADING` and `retryAfterSeconds`. That takes seconds on most reloads and can take a few minutes, and no event marks its end: ask again at that interval.",
+            "description": "The session is not connected: an engine exists for it but is not `ready`, meaning disconnected, reconnecting, or still initializing, so the request never reached WhatsApp. Wait for `ready` and retry. A send whose first attempt had already run when the session left `ready` (or WhatsApp Web reloaded its page) is the exception: it answers a `409` with no `code` that says the message may or may not have been sent, so check the chat before sending it again (a retry with the same `Idempotency-Key` answers `IDEMPOTENCY_OUTCOME_UNKNOWN`). A session that was never started answers `400` instead, and the session lifecycle routes answer `409` for a conflicting state rather than this. One window answers this while the session still reads `ready`: WhatsApp Web periodically reloads its own page and the engine re-injects into it, and until it has the answer is a `409` naming the reload, with `code` `ENGINE_PAGE_RELOADING` and `retryAfterSeconds`. That takes seconds on most reloads and can take a few minutes, and no event marks its end: ask again at that interval. On Baileys, also when the connection was replaced or stopped before WhatsApp confirmed the change, which may have been applied.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7697,7 +7727,7 @@
             }
           },
           "503": {
-            "description": "Baileys could not complete the recipient lookup within the request budget. On send routes, no message was handed to WhatsApp for this lookup failure. On Baileys, also when WhatsApp rate-limits the request (code 429: nothing was sent, and a keyed send frees its `Idempotency-Key`), times out a query it awaits (code 408: the outcome is not proven, and a keyed send keeps its `Idempotency-Key` taken), or the connection closes before the message is written (nothing was sent, and a keyed send frees its `Idempotency-Key`). The whatsapp-web.js page connection died mid-request, or WhatsApp Web did not answer within the request budget. The pin may or may not have been applied; a retry is safe, but it restarts the pin duration from the moment it succeeds. Also answered on whatsapp-web.js when WhatsApp answers the read of the group in front of the send with a rate limit, a timeout or a server error (408, 423, 429 or 5xx): nothing was sent.",
+            "description": "Baileys could not complete the recipient lookup within the request budget. On send routes, no message was handed to WhatsApp for this lookup failure. On Baileys, also when WhatsApp rate-limits the request (code 429: nothing was sent, and a keyed send frees its `Idempotency-Key`), times out a query it awaits (code 408: the outcome is not proven, and a keyed send keeps its `Idempotency-Key` taken), or the connection closes before the message is written (nothing was sent, and a keyed send frees its `Idempotency-Key`). On Baileys, also when WhatsApp answers the change itself with a rate limit, a timeout or a server error (code 429, 408 or 5xx), or does not confirm it within 30 seconds (it may have been applied, and repeating it is safe). The whatsapp-web.js page connection died mid-request, or WhatsApp Web did not answer within the request budget. The pin may or may not have been applied; a retry is safe, but it restarts the pin duration from the moment it succeeds. Also answered on whatsapp-web.js when WhatsApp answers the read of the group in front of the send with a rate limit, a timeout or a server error (408, 423, 429 or 5xx): nothing was sent.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7769,7 +7799,7 @@
             }
           },
           "403": {
-            "description": "The whatsapp-web.js engine refused the unpin (in a group only admins may unpin, or the chat is with a contact the account blocked). Also answered when WhatsApp Web reports the send as failed, which its sender says no more about, so a rate limit of the send reads the same. The Baileys engine has no acceptance signal and answers 200. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
+            "description": "WhatsApp refused the unpin, such as one of an account that may not unpin in the group. On whatsapp-web.js, also answered in a chat with a contact the account blocked, and when WhatsApp Web reports the send as failed, which its sender says no more about, so a rate limit of the send reads the same. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7789,7 +7819,7 @@
             }
           },
           "409": {
-            "description": "The session is not connected: an engine exists for it but is not `ready`, meaning disconnected, reconnecting, or still initializing, so the request never reached WhatsApp. Wait for `ready` and retry. A send whose first attempt had already run when the session left `ready` (or WhatsApp Web reloaded its page) is the exception: it answers a `409` with no `code` that says the message may or may not have been sent, so check the chat before sending it again (a retry with the same `Idempotency-Key` answers `IDEMPOTENCY_OUTCOME_UNKNOWN`). A session that was never started answers `400` instead, and the session lifecycle routes answer `409` for a conflicting state rather than this. One window answers this while the session still reads `ready`: WhatsApp Web periodically reloads its own page and the engine re-injects into it, and until it has the answer is a `409` naming the reload, with `code` `ENGINE_PAGE_RELOADING` and `retryAfterSeconds`. That takes seconds on most reloads and can take a few minutes, and no event marks its end: ask again at that interval.",
+            "description": "The session is not connected: an engine exists for it but is not `ready`, meaning disconnected, reconnecting, or still initializing, so the request never reached WhatsApp. Wait for `ready` and retry. A send whose first attempt had already run when the session left `ready` (or WhatsApp Web reloaded its page) is the exception: it answers a `409` with no `code` that says the message may or may not have been sent, so check the chat before sending it again (a retry with the same `Idempotency-Key` answers `IDEMPOTENCY_OUTCOME_UNKNOWN`). A session that was never started answers `400` instead, and the session lifecycle routes answer `409` for a conflicting state rather than this. One window answers this while the session still reads `ready`: WhatsApp Web periodically reloads its own page and the engine re-injects into it, and until it has the answer is a `409` naming the reload, with `code` `ENGINE_PAGE_RELOADING` and `retryAfterSeconds`. That takes seconds on most reloads and can take a few minutes, and no event marks its end: ask again at that interval. On Baileys, also when the connection was replaced or stopped before WhatsApp confirmed the change, which may have been applied.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7809,7 +7839,7 @@
             }
           },
           "503": {
-            "description": "Baileys could not complete the recipient lookup within the request budget. On send routes, no message was handed to WhatsApp for this lookup failure. On Baileys, also when WhatsApp rate-limits the request (code 429: nothing was sent, and a keyed send frees its `Idempotency-Key`), times out a query it awaits (code 408: the outcome is not proven, and a keyed send keeps its `Idempotency-Key` taken), or the connection closes before the message is written (nothing was sent, and a keyed send frees its `Idempotency-Key`). The whatsapp-web.js page connection died mid-request, or WhatsApp Web did not answer within the request budget. The change may or may not have been applied; repeating the request is safe, since it converges on the same state. Also answered on whatsapp-web.js when WhatsApp answers the read of the group in front of the send with a rate limit, a timeout or a server error (408, 423, 429 or 5xx): nothing was sent.",
+            "description": "Baileys could not complete the recipient lookup within the request budget. On send routes, no message was handed to WhatsApp for this lookup failure. On Baileys, also when WhatsApp rate-limits the request (code 429: nothing was sent, and a keyed send frees its `Idempotency-Key`), times out a query it awaits (code 408: the outcome is not proven, and a keyed send keeps its `Idempotency-Key` taken), or the connection closes before the message is written (nothing was sent, and a keyed send frees its `Idempotency-Key`). On Baileys, also when WhatsApp answers the change itself with a rate limit, a timeout or a server error (code 429, 408 or 5xx), or does not confirm it within 30 seconds (it may have been applied, and repeating it is safe). The whatsapp-web.js page connection died mid-request, or WhatsApp Web did not answer within the request budget. The change may or may not have been applied; repeating the request is safe, since it converges on the same state. Also answered on whatsapp-web.js when WhatsApp answers the read of the group in front of the send with a rate limit, a timeout or a server error (408, 423, 429 or 5xx): nothing was sent.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7851,7 +7881,7 @@
         },
         "responses": {
           "200": {
-            "description": "Instruction delivered. On whatsapp-web.js the engine silently ignores a message it will not star, so this does not guarantee the star is set.",
+            "description": "Star set or removed. A WhatsApp Web build whose functions the gateway cannot call falls back to the whatsapp-web.js library's own call, which says nothing: there it means that the instruction was delivered.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7881,7 +7911,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
+            "description": "On whatsapp-web.js, WhatsApp Web does not let the message be starred. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7911,7 +7941,7 @@
             }
           },
           "503": {
-            "description": "WhatsApp did not answer within the request budget. The change may or may not have been applied — the gateway stopped waiting for a confirmation that never came.",
+            "description": "WhatsApp did not answer within the request budget. The change may or may not have been applied — the gateway stopped waiting for a confirmation that never came. On whatsapp-web.js, also when WhatsApp Web could not store the change.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7983,7 +8013,7 @@
             }
           },
           "403": {
-            "description": "The engine refused the edit. Both engines refuse a message the account did not send and one with no text or caption to edit (a location, sticker, poll, contact card or audio); whatsapp-web.js reads the refusal from the page. Past its own guards the Baileys engine has no acceptance signal for a chat message and answers 200, while it waits for WhatsApp's acknowledgement of a channel message edit and answers 403 when WhatsApp refuses it. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
+            "description": "The engine refused the edit, or WhatsApp did. Both engines refuse a message the account did not send, a forwarded one, one sent more than 20 minutes ago (30 days for a channel post), and one with no text or caption to edit (a location, sticker, poll, contact card or audio): WhatsApp acknowledges such an edit, but recipients drop it. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8003,7 +8033,7 @@
             }
           },
           "409": {
-            "description": "The session is not connected: an engine exists for it but is not `ready`, meaning disconnected, reconnecting, or still initializing, so the request never reached WhatsApp. Wait for `ready` and retry. A send whose first attempt had already run when the session left `ready` (or WhatsApp Web reloaded its page) is the exception: it answers a `409` with no `code` that says the message may or may not have been sent, so check the chat before sending it again (a retry with the same `Idempotency-Key` answers `IDEMPOTENCY_OUTCOME_UNKNOWN`). A session that was never started answers `400` instead, and the session lifecycle routes answer `409` for a conflicting state rather than this. One window answers this while the session still reads `ready`: WhatsApp Web periodically reloads its own page and the engine re-injects into it, and until it has the answer is a `409` naming the reload, with `code` `ENGINE_PAGE_RELOADING` and `retryAfterSeconds`. That takes seconds on most reloads and can take a few minutes, and no event marks its end: ask again at that interval.",
+            "description": "The session is not connected: an engine exists for it but is not `ready`, meaning disconnected, reconnecting, or still initializing, so the request never reached WhatsApp. Wait for `ready` and retry. A send whose first attempt had already run when the session left `ready` (or WhatsApp Web reloaded its page) is the exception: it answers a `409` with no `code` that says the message may or may not have been sent, so check the chat before sending it again (a retry with the same `Idempotency-Key` answers `IDEMPOTENCY_OUTCOME_UNKNOWN`). A session that was never started answers `400` instead, and the session lifecycle routes answer `409` for a conflicting state rather than this. One window answers this while the session still reads `ready`: WhatsApp Web periodically reloads its own page and the engine re-injects into it, and until it has the answer is a `409` naming the reload, with `code` `ENGINE_PAGE_RELOADING` and `retryAfterSeconds`. That takes seconds on most reloads and can take a few minutes, and no event marks its end: ask again at that interval. On Baileys, also when the connection was replaced or stopped before WhatsApp confirmed the change, which may have been applied.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8013,7 +8043,7 @@
             }
           },
           "503": {
-            "description": "Baileys could not complete the recipient lookup within the request budget. On send routes, no message was handed to WhatsApp for this lookup failure. On Baileys, also when WhatsApp rate-limits the request (code 429: nothing was sent, and a keyed send frees its `Idempotency-Key`), times out a query it awaits (code 408: the outcome is not proven, and a keyed send keeps its `Idempotency-Key` taken), or the connection closes before the message is written (nothing was sent, and a keyed send frees its `Idempotency-Key`). The whatsapp-web.js page connection died mid-request, or WhatsApp Web did not answer within the request budget. The change may or may not have been applied; repeating the request is safe, since it converges on the same state. On Baileys, a channel message change waits for WhatsApp's acknowledgement and also answers 503 when none arrives within a minute (the change may have been applied) or, for an edit or a deletion, while an earlier change of that message still awaits one, up to two minutes after it was sent (nothing was sent).",
+            "description": "Baileys could not complete the recipient lookup within the request budget. On send routes, no message was handed to WhatsApp for this lookup failure. On Baileys, also when WhatsApp rate-limits the request (code 429: nothing was sent, and a keyed send frees its `Idempotency-Key`), times out a query it awaits (code 408: the outcome is not proven, and a keyed send keeps its `Idempotency-Key` taken), or the connection closes before the message is written (nothing was sent, and a keyed send frees its `Idempotency-Key`). On Baileys, also when WhatsApp answers the change itself with a rate limit, a timeout or a server error (code 429, 408 or 5xx), or does not confirm it within 30 seconds (it may have been applied, and repeating it is safe). The whatsapp-web.js page connection died mid-request, or WhatsApp Web did not answer within the request budget, or it could not send the edit. The change may or may not have been applied; repeating the request is safe, since it converges on the same state. On Baileys, a channel message change waits for WhatsApp's acknowledgement and also answers 503 when none arrives within a minute (the change may have been applied) or, for an edit or a deletion, while an earlier change of that message still awaits one, up to two minutes after it was sent (nothing was sent).",
             "content": {
               "application/json": {
                 "schema": {
@@ -10294,7 +10324,7 @@
             }
           },
           "503": {
-            "description": "WhatsApp did not answer the lookup. Deliberately not reported as `url: null` — that is the same answer a contact with no picture gives, and a caller cannot tell them apart. On Baileys, also answered when WhatsApp rate-limits, times out or fails on its side (code 429, 408 or 5xx); retry after a pause.",
+            "description": "WhatsApp did not answer the lookup. Deliberately not reported as `url: null` — that is the same answer a contact with no picture gives, and a caller cannot tell them apart. Also answered when WhatsApp rate-limits the lookup, times it out or fails on its side (code 429, 408 or 5xx); retry after a pause.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11200,8 +11230,18 @@
               }
             }
           },
+          "501": {
+            "description": "On whatsapp-web.js, answered when the WhatsApp Web build the session runs has no job to send the change with. Nothing was asked of WhatsApp: the group is unchanged.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "503": {
-            "description": "WhatsApp did not answer within the request budget, so no per-participant outcome was read at all. Deliberately not folded into the 200 above — a participant WhatsApp turned down is reported inside `results` and is an answer; an update that never came back is not. On Baileys, also answered when WhatsApp rate-limits or times out the request (code 429 or 408); retry after a pause.",
+            "description": "WhatsApp did not answer within the request budget, so no per-participant outcome was read at all. Deliberately not folded into the 200 above — a participant WhatsApp turned down is reported inside `results` and is an answer; an update that never came back is not. On Baileys, also answered when WhatsApp rate-limits or times out the request (code 429 or 408); retry after a pause. On whatsapp-web.js, also when WhatsApp answers the request with a rate limit, a timeout or a server error (408, 423, 429 or 5xx) and nobody was dealt with: retry after a pause.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11309,8 +11349,18 @@
               }
             }
           },
+          "501": {
+            "description": "On whatsapp-web.js, answered when the WhatsApp Web build the session runs has no job to send the change with. Nothing was asked of WhatsApp: the group is unchanged.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "503": {
-            "description": "WhatsApp did not answer within the request budget, so no per-participant outcome was read at all. Deliberately not folded into the 200 above — a participant WhatsApp turned down is reported inside `results` and is an answer; an update that never came back is not. On Baileys, also answered when WhatsApp rate-limits or times out the request (code 429 or 408); retry after a pause.",
+            "description": "WhatsApp did not answer within the request budget, so no per-participant outcome was read at all. Deliberately not folded into the 200 above — a participant WhatsApp turned down is reported inside `results` and is an answer; an update that never came back is not. On Baileys, also answered when WhatsApp rate-limits or times out the request (code 429 or 408); retry after a pause. On whatsapp-web.js, also when WhatsApp answers the request with a rate limit, a timeout or a server error (408, 423, 429 or 5xx) and nobody was dealt with: retry after a pause.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11420,8 +11470,18 @@
               }
             }
           },
+          "501": {
+            "description": "On whatsapp-web.js, answered when the WhatsApp Web build the session runs has no job to send the change with. Nothing was asked of WhatsApp: the group is unchanged.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "503": {
-            "description": "WhatsApp did not answer within the request budget, so no per-participant outcome was read at all. Deliberately not folded into the 200 above — a participant WhatsApp turned down is reported inside `results` and is an answer; an update that never came back is not. On Baileys, also answered when WhatsApp rate-limits or times out the request (code 429 or 408); retry after a pause.",
+            "description": "WhatsApp did not answer within the request budget, so no per-participant outcome was read at all. Deliberately not folded into the 200 above — a participant WhatsApp turned down is reported inside `results` and is an answer; an update that never came back is not. On Baileys, also answered when WhatsApp rate-limits or times out the request (code 429 or 408); retry after a pause. On whatsapp-web.js, also when WhatsApp answers the request with a rate limit, a timeout or a server error (408, 423, 429 or 5xx) and nobody was dealt with: retry after a pause.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11531,8 +11591,18 @@
               }
             }
           },
+          "501": {
+            "description": "On whatsapp-web.js, answered when the WhatsApp Web build the session runs has no job to send the change with. Nothing was asked of WhatsApp: the group is unchanged.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "503": {
-            "description": "WhatsApp did not answer within the request budget, so no per-participant outcome was read at all. Deliberately not folded into the 200 above — a participant WhatsApp turned down is reported inside `results` and is an answer; an update that never came back is not. On Baileys, also answered when WhatsApp rate-limits or times out the request (code 429 or 408); retry after a pause.",
+            "description": "WhatsApp did not answer within the request budget, so no per-participant outcome was read at all. Deliberately not folded into the 200 above — a participant WhatsApp turned down is reported inside `results` and is an answer; an update that never came back is not. On Baileys, also answered when WhatsApp rate-limits or times out the request (code 429 or 408); retry after a pause. On whatsapp-web.js, also when WhatsApp answers the request with a rate limit, a timeout or a server error (408, 423, 429 or 5xx) and nobody was dealt with: retry after a pause.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11655,7 +11725,7 @@
     },
     "/api/sessions/{sessionId}/groups/{groupId}/membership-requests/approve": {
       "post": {
-        "description": "Approves the named requesters, or EVERY pending request when the body names none. Approving an empty queue is a no-op that returns an empty results list. On whatsapp-web.js the engine pauses 250-500ms between requesters (upstream anti-abuse pacing), so acting on a large queue is a proportionally long request.",
+        "description": "Approves the named requesters, or EVERY pending request when the body names none. Approving an empty queue is a no-op that returns an empty results list.",
         "operationId": "GroupController_approveMembershipRequests",
         "parameters": [
           {
@@ -11748,8 +11818,18 @@
               }
             }
           },
+          "501": {
+            "description": "On whatsapp-web.js, answered when the WhatsApp Web build the session runs has no job to send the change with. Nothing was asked of WhatsApp: the group is unchanged.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "503": {
-            "description": "WhatsApp did not answer within the request budget, so no per-participant outcome was read at all. Deliberately not folded into the 200 above — a participant WhatsApp turned down is reported inside `results` and is an answer; an update that never came back is not. On Baileys, also answered when WhatsApp rate-limits or times out the request (code 429 or 408); retry after a pause.",
+            "description": "WhatsApp did not answer within the request budget, so no per-participant outcome was read at all. Deliberately not folded into the 200 above — a participant WhatsApp turned down is reported inside `results` and is an answer; an update that never came back is not. On Baileys, also answered when WhatsApp rate-limits or times out the request (code 429 or 408); retry after a pause. On whatsapp-web.js, also when WhatsApp answers the request with a rate limit, a timeout or a server error (408, 423, 429 or 5xx) and nobody was dealt with: retry after a pause.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11767,7 +11847,7 @@
     },
     "/api/sessions/{sessionId}/groups/{groupId}/membership-requests/reject": {
       "post": {
-        "description": "Rejects the named requesters, or EVERY pending request when the body names none. Rejecting an empty queue is a no-op that returns an empty results list. On whatsapp-web.js the engine pauses 250-500ms between requesters (upstream anti-abuse pacing), so acting on a large queue is a proportionally long request.",
+        "description": "Rejects the named requesters, or EVERY pending request when the body names none. Rejecting an empty queue is a no-op that returns an empty results list.",
         "operationId": "GroupController_rejectMembershipRequests",
         "parameters": [
           {
@@ -11860,8 +11940,18 @@
               }
             }
           },
+          "501": {
+            "description": "On whatsapp-web.js, answered when the WhatsApp Web build the session runs has no job to send the change with. Nothing was asked of WhatsApp: the group is unchanged.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "503": {
-            "description": "WhatsApp did not answer within the request budget, so no per-participant outcome was read at all. Deliberately not folded into the 200 above — a participant WhatsApp turned down is reported inside `results` and is an answer; an update that never came back is not. On Baileys, also answered when WhatsApp rate-limits or times out the request (code 429 or 408); retry after a pause.",
+            "description": "WhatsApp did not answer within the request budget, so no per-participant outcome was read at all. Deliberately not folded into the 200 above — a participant WhatsApp turned down is reported inside `results` and is an answer; an update that never came back is not. On Baileys, also answered when WhatsApp rate-limits or times out the request (code 429 or 408); retry after a pause. On whatsapp-web.js, also when WhatsApp answers the request with a rate limit, a timeout or a server error (408, 423, 429 or 5xx) and nobody was dealt with: retry after a pause.",
             "content": {
               "application/json": {
                 "schema": {
@@ -12155,7 +12245,7 @@
         },
         "responses": {
           "200": {
-            "description": "The label message was handed to WhatsApp. Baileys sends it to the group as a protocol message with no per-request confirmation, and group metadata does not carry the label, so it cannot be read back.",
+            "description": "WhatsApp accepted the label message, which Baileys sends to the group as a protocol message. Group metadata does not carry the label, so it cannot be read back.",
             "content": {
               "application/json": {
                 "schema": {
@@ -12185,7 +12275,7 @@
             }
           },
           "403": {
-            "description": "WhatsApp refused the group lookup the label message depends on, for example because the account is no longer a member of the group. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
+            "description": "WhatsApp refused the label message or the group lookup it depends on, for example because the account is no longer a member of the group. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -12225,7 +12315,7 @@
             }
           },
           "503": {
-            "description": "WhatsApp did not answer within the request budget. The label may or may not have been sent; the gateway stopped waiting for the send to finish. On Baileys, also answered when WhatsApp rate-limits or times out the request (code 429 or 408); retry after a pause.",
+            "description": "WhatsApp did not answer within the request budget. The label may or may not have been sent; the gateway stopped waiting for the answer. On Baileys, also answered when WhatsApp rate-limits or times out the request (code 429 or 408); retry after a pause. A server error (5xx) that WhatsApp answers the label message with is a 503 as well.",
             "content": {
               "application/json": {
                 "schema": {
@@ -12266,7 +12356,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Left the group",
+            "description": "Left the group. On whatsapp-web.js a group the account has already left answers the same.",
             "content": {
               "application/json": {
                 "schema": {
@@ -12296,7 +12386,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
+            "description": "WhatsApp refused the request to leave the group. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -12325,8 +12415,18 @@
               }
             }
           },
+          "501": {
+            "description": "On whatsapp-web.js, answered when the WhatsApp Web build the session runs has no job to send the change with. Nothing was asked of WhatsApp: the group is unchanged.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "503": {
-            "description": "WhatsApp did not answer within the request budget. The change may or may not have been applied — the gateway stopped waiting for a confirmation that never came. On Baileys, also answered when WhatsApp rate-limits or times out the request (code 429 or 408); retry after a pause.",
+            "description": "WhatsApp did not answer within the request budget. The change may or may not have been applied — the gateway stopped waiting for a confirmation that never came. On Baileys, also answered when WhatsApp rate-limits or times out the request (code 429 or 408); retry after a pause. On whatsapp-web.js, also when WhatsApp answers the change with a rate limit, a timeout or a server error (408, 423, 429 or 5xx): nothing was changed, so retry after a pause.",
             "content": {
               "application/json": {
                 "schema": {
@@ -12417,7 +12517,7 @@
             }
           },
           "503": {
-            "description": "WhatsApp did not answer within the request budget — nothing could be read. On Baileys, also answered when WhatsApp rate-limits or times out the request (code 429 or 408); retry after a pause. On Baileys, a WhatsApp server error (5xx) on the lookup also answers 503.",
+            "description": "WhatsApp did not answer within the request budget — nothing could be read. Also answered when WhatsApp rate-limits the lookup, times it out or fails on its side (code 429, 408 or 5xx); retry after a pause.",
             "content": {
               "application/json": {
                 "schema": {
@@ -12976,8 +13076,18 @@
               }
             }
           },
+          "501": {
+            "description": "On whatsapp-web.js, answered when the WhatsApp Web build the session runs has no function to change the name with. Nothing was asked of WhatsApp.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "503": {
-            "description": "WhatsApp did not answer within the request budget. The change may or may not have been applied — the gateway stopped waiting for a confirmation that never came.",
+            "description": "WhatsApp did not answer within the request budget, or the whatsapp-web.js page died mid-request. The change may or may not have been applied — the gateway stopped waiting for a confirmation that never came. On whatsapp-web.js, also when the page's profile bundle fails to load or stays pending for ten seconds: nothing was asked of WhatsApp, so retry after a pause.",
             "content": {
               "application/json": {
                 "schema": {
@@ -13372,6 +13482,26 @@
           },
           "409": {
             "description": "The session is not connected: an engine exists for it but is not `ready`, meaning disconnected, reconnecting, or still initializing, so the request never reached WhatsApp. Wait for `ready` and retry. A send whose first attempt had already run when the session left `ready` (or WhatsApp Web reloaded its page) is the exception: it answers a `409` with no `code` that says the message may or may not have been sent, so check the chat before sending it again (a retry with the same `Idempotency-Key` answers `IDEMPOTENCY_OUTCOME_UNKNOWN`). A session that was never started answers `400` instead, and the session lifecycle routes answer `409` for a conflicting state rather than this. One window answers this while the session still reads `ready`: WhatsApp Web periodically reloads its own page and the engine re-injects into it, and until it has the answer is a `409` naming the reload, with `code` `ENGINE_PAGE_RELOADING` and `retryAfterSeconds`. That takes seconds on most reloads and can take a few minutes, and no event marks its end: ask again at that interval.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "On whatsapp-web.js, answered when the WhatsApp Web build the session runs has no function to generate a call link with. Nothing was asked of WhatsApp.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No link was generated, so retry after a pause. On Baileys, WhatsApp rate-limited the request (code 429). On whatsapp-web.js, the page's call link bundle failed to load or stayed pending for ten seconds, or the page died or stopped answering before the link was asked for. A failure after that is a 500, because a link may have been generated.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14054,7 +14184,7 @@
         ],
         "responses": {
           "200": {
-            "description": "List of labels for the chat",
+            "description": "Labels of the chat, none for a number the session has no chat with",
             "content": {
               "application/json": {
                 "schema": {
@@ -14236,7 +14366,7 @@
             }
           },
           "503": {
-            "description": "WhatsApp did not answer within the request budget. The change may or may not have been applied — the gateway stopped waiting for a confirmation that never came.",
+            "description": "WhatsApp did not answer within the request budget. The change may or may not have been applied — the gateway stopped waiting for a confirmation that never came. On whatsapp-web.js, also when WhatsApp Web did not store the change: the chat's labels are unchanged.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14356,7 +14486,7 @@
             }
           },
           "503": {
-            "description": "WhatsApp did not answer within the request budget. The change may or may not have been applied — the gateway stopped waiting for a confirmation that never came.",
+            "description": "WhatsApp did not answer within the request budget. The change may or may not have been applied — the gateway stopped waiting for a confirmation that never came. On whatsapp-web.js, also when WhatsApp Web did not store the change: the chat's labels are unchanged.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14541,8 +14671,18 @@
               }
             }
           },
+          "500": {
+            "description": "WhatsApp answered the create with a timeout or a server error (code 408 or 5xx), or on whatsapp-web.js with a rate limit (code 429 or 423), where WhatsApp Web repeats the request by itself and tells only the last answer. The channel may exist, so check before retrying.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "503": {
-            "description": "WhatsApp rate-limited the create (code 429, Baileys); nothing was created, so retrying after a pause is safe. A timed-out create is not answered 503, because the channel may have been created.",
+            "description": "WhatsApp rate-limited the create (code 429, Baileys); nothing was created, so retrying after a pause is safe.",
             "content": {
               "application/json": {
                 "schema": {
@@ -15811,7 +15951,7 @@
             }
           },
           "403": {
-            "description": "Key lacks OPERATOR role; on whatsapp-web.js, the id is not one of the account's own statuses; on Baileys, the status was not posted by this session in the last 24 hours (it was posted from the phone or from another node, or before the session's engine was last created by a restart, a stop and start, or a reconnect the gateway runs itself), so its recipients are unknown and the revoke cannot be addressed to them. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
+            "description": "Key lacks OPERATOR role; on whatsapp-web.js, the id is not one of the account's own statuses; on Baileys, the status was not posted by this session in the last 24 hours (it was posted from the phone or from another node, or before the session's engine was last created by a restart, a stop and start, or a reconnect the gateway runs itself), so its recipients are unknown and the revoke cannot be addressed to them, or WhatsApp refused the revoke. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -15831,7 +15971,17 @@
             }
           },
           "409": {
-            "description": "The session is not connected: an engine exists for it but is not `ready`, meaning disconnected, reconnecting, or still initializing, so the request never reached WhatsApp. Wait for `ready` and retry. A send whose first attempt had already run when the session left `ready` (or WhatsApp Web reloaded its page) is the exception: it answers a `409` with no `code` that says the message may or may not have been sent, so check the chat before sending it again (a retry with the same `Idempotency-Key` answers `IDEMPOTENCY_OUTCOME_UNKNOWN`). A session that was never started answers `400` instead, and the session lifecycle routes answer `409` for a conflicting state rather than this. One window answers this while the session still reads `ready`: WhatsApp Web periodically reloads its own page and the engine re-injects into it, and until it has the answer is a `409` naming the reload, with `code` `ENGINE_PAGE_RELOADING` and `retryAfterSeconds`. That takes seconds on most reloads and can take a few minutes, and no event marks its end: ask again at that interval.",
+            "description": "The session is not connected: an engine exists for it but is not `ready`, meaning disconnected, reconnecting, or still initializing, so the request never reached WhatsApp. Wait for `ready` and retry. A send whose first attempt had already run when the session left `ready` (or WhatsApp Web reloaded its page) is the exception: it answers a `409` with no `code` that says the message may or may not have been sent, so check the chat before sending it again (a retry with the same `Idempotency-Key` answers `IDEMPOTENCY_OUTCOME_UNKNOWN`). A session that was never started answers `400` instead, and the session lifecycle routes answer `409` for a conflicting state rather than this. One window answers this while the session still reads `ready`: WhatsApp Web periodically reloads its own page and the engine re-injects into it, and until it has the answer is a `409` naming the reload, with `code` `ENGINE_PAGE_RELOADING` and `retryAfterSeconds`. That takes seconds on most reloads and can take a few minutes, and no event marks its end: ask again at that interval. On Baileys, also when the connection was replaced or stopped before WhatsApp confirmed the change, which may have been applied.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "On whatsapp-web.js, answered when the WhatsApp Web build the session runs has no function to revoke a status with, or none to record the audience of a status posted before the session was linked. Nothing was asked of WhatsApp.",
             "content": {
               "application/json": {
                 "schema": {
@@ -15841,7 +15991,7 @@
             }
           },
           "503": {
-            "description": "The whatsapp-web.js page connection died mid-request, or WhatsApp Web did not answer within the request budget, so the revoke may not have completed. Safe to retry: revoking an already-revoked status converges. The status POST routes deliberately do NOT answer this for whatsapp-web.js, because a replayed post would publish the status a second time. On Baileys, also when WhatsApp rate-limits the revoke (code 429) or times out a query it awaits (code 408).",
+            "description": "The whatsapp-web.js page connection died mid-request, or WhatsApp Web did not answer within the request budget or reported that the revoke failed, so the revoke may not have completed. Safe to retry: revoking an already-revoked status converges. The status POST routes deliberately do NOT answer this for whatsapp-web.js, because a replayed post would publish the status a second time. On whatsapp-web.js, also when the page's status bundle fails to load or stays pending for ten seconds: nothing was asked of WhatsApp. On Baileys, also when WhatsApp answers the revoke with a rate limit, a timeout or a server error (code 429, 408 or 5xx), or does not confirm it within 30 seconds, so it may have been applied.",
             "content": {
               "application/json": {
                 "schema": {
@@ -16040,6 +16190,16 @@
               }
             }
           },
+          "500": {
+            "description": "On whatsapp-web.js, `ENGINE_PAGE_ERROR` with the name `StatusNotPosted` when WhatsApp Web reports that the post failed (`ERROR_NETWORK`, `ERROR_UPLOAD` or `ERROR_UNKNOWN`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "503": {
             "description": "On Baileys, WhatsApp can answer the post with a 503: it rate-limited the request (code 429: nothing was posted, and a keyed post frees its `Idempotency-Key`) or timed out a query the post awaits (code 408: the outcome is not proven, so the post may have been published, and a keyed post keeps its `Idempotency-Key` taken). The post also answers 503 when the connection closes before it is written (nothing was posted, and a keyed post frees its `Idempotency-Key`).",
             "content": {
@@ -16176,6 +16336,16 @@
           },
           "422": {
             "description": "`IDEMPOTENCY_KEY_REUSED`: the Idempotency-Key was already used with a different route or body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "On whatsapp-web.js, `ENGINE_PAGE_ERROR` with the name `StatusNotPosted` when WhatsApp Web reports that the post failed (`ERROR_NETWORK`, `ERROR_UPLOAD` or `ERROR_UNKNOWN`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -16328,6 +16498,16 @@
               }
             }
           },
+          "500": {
+            "description": "On whatsapp-web.js, `ENGINE_PAGE_ERROR` with the name `StatusNotPosted` when WhatsApp Web reports that the post failed (`ERROR_NETWORK`, `ERROR_UPLOAD` or `ERROR_UNKNOWN`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "503": {
             "description": "The session routes its `url` fetches through an egress proxy, and the fetch failed or timed out before any response arrived, so the request was not carried out. The proxy or the target behind it may be at fault; the gateway cannot tell which. Retryable, but a `503` that persists while the proxy works points at the `url`. Without a session proxy the same failure answers `400`. On Baileys, WhatsApp can answer the post with a 503: it rate-limited the request (code 429: nothing was posted, and a keyed post frees its `Idempotency-Key`) or timed out a query the post awaits (code 408: the outcome is not proven, so the post may have been published, and a keyed post keeps its `Idempotency-Key` taken). The post also answers 503 when the connection closes before it is written (nothing was posted, and a keyed post frees its `Idempotency-Key`).",
             "content": {
@@ -16464,6 +16644,16 @@
           },
           "422": {
             "description": "`IDEMPOTENCY_KEY_REUSED`: the Idempotency-Key was already used with a different route or body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "On whatsapp-web.js, `ENGINE_PAGE_ERROR` with the name `StatusNotPosted` when WhatsApp Web reports that the post failed (`ERROR_NETWORK`, `ERROR_UPLOAD` or `ERROR_UNKNOWN`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -25744,7 +25934,7 @@
           },
           "isReadOnly": {
             "type": "boolean",
-            "description": "Whether this account cannot post: the group is announce-only and this account is not an admin.",
+            "description": "Whether this account cannot post: the group is announce-only and this account is not an admin, or the group no longer exists on WhatsApp or the account has left it (whatsapp-web.js still reads such a group; Baileys answers `404`).",
             "example": false
           },
           "isAnnounce": {
@@ -27042,8 +27232,8 @@
         "properties": {
           "statusId": {
             "type": "string",
-            "description": "Id of the status that was posted.",
-            "example": "ABCD1234"
+            "description": "Id of the status that was posted, which deletes it.",
+            "example": "true_status@broadcast_3EB0C767D26A1B2C3D4E_123456789012345@lid"
           },
           "timestamp": {
             "type": "string",
