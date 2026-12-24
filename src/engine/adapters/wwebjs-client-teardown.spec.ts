@@ -1,4 +1,5 @@
 import { WhatsAppWebJsAdapter } from './whatsapp-web-js.adapter';
+import { readCurrentLid } from './wwebjs-contacts';
 import { EngineStatus } from '../interfaces/whatsapp-engine.interface';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
 import { RecipientUnreachableError } from '../../common/errors/recipient-unreachable.error';
@@ -200,11 +201,9 @@ const CASES: Case[] = [
     // A picture lookup by phone id that came back empty is retried by the LID the page holds.
     name: 'a profile picture read retried by its LID',
     build: parked => {
-      const evaluate = jest.fn();
-      return {
-        client: { getProfilePicUrl: () => parked.park().then(() => undefined), pupPage: { evaluate } },
-        unreached: evaluate,
-      };
+      const readLid = jest.fn();
+      const evaluate = (fn: unknown) => (fn === readCurrentLid ? readLid() : parked.park().then(() => ({}))) as unknown;
+      return { client: { pupPage: { evaluate } }, unreached: readLid };
     },
     run: adapter => adapter.getProfilePicture(CHAT),
   },

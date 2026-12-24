@@ -10630,28 +10630,9 @@ describe('WhatsAppWebJsAdapter honest outcomes (no phantom success)', () => {
       await expect(adapter.joinGroupViaInviteCode('BAD')).rejects.toBeInstanceOf(InvalidInviteCodeError);
     });
 
-    it('getProfilePicture answers EngineTransportError (503) on a dead page — not null (→ false "no picture")', async () => {
-      const adapter = readyAdapter({ getProfilePicUrl: jest.fn().mockRejectedValue(transportError()) });
-      await expect(adapter.getProfilePicture('12345@c.us')).rejects.toBeInstanceOf(EngineTransportError);
-    });
-
-    it('getProfilePicture maps undefined — the library\'s only "no picture" channel — to null', async () => {
-      // `Client.getProfilePicUrl` catches ServerStatusCodeError INSIDE the page and resolves
-      // `undefined` (in Client.getProfilePicUrl), then ends `return profilePic ? profilePic.eurl :
-      // undefined`. So the no-picture verdict reaches us as a VALUE and never as a rejection.
-      const adapter = readyAdapter({ getProfilePicUrl: jest.fn().mockResolvedValue(undefined) });
-      await expect(adapter.getProfilePicture('12345@c.us')).resolves.toBeNull();
-    });
-
-    it('getProfilePicture answers 503 for a page-side exception, which is what the route documents', async () => {
-      // This case used to resolve null. The test that pinned it mocked a rejected ServerError —
-      // a shape the library cannot deliver, since the page swallows exactly that one into
-      // `undefined` above — so it pinned the opposite of the route's own 503 description:
-      // "Deliberately not reported as `url: null` — that is the same answer a contact with no
-      // picture gives, and a caller cannot tell them apart."
-      const adapter = readyAdapter({
-        getProfilePicUrl: jest.fn().mockRejectedValue(new Error("Server returned error: couldn't get profile picture")),
-      });
+    // The picture is read in the page too. What each answer of WhatsApp means is covered in wwebjs-lookup-failure.spec.ts.
+    it('getProfilePicture answers EngineTransportError (503) on a dead page, not null ("no picture")', async () => {
+      const adapter = readyAdapter({ pupPage: { evaluate: jest.fn().mockRejectedValue(transportError()) } });
       await expect(adapter.getProfilePicture('12345@c.us')).rejects.toBeInstanceOf(EngineTransportError);
     });
   });
@@ -12314,53 +12295,54 @@ describe('WhatsAppWebJsAdapter profile picture of a migrated contact', () => {
     (adapter as unknown as { client: unknown }).client = client;
     return adapter;
   };
-  /** A client whose picture lookup answers per id (a value, or an Error to throw), on a page holding `lid`. */
+  /** A client whose picture lookup answers per id (an address, or an Error to throw), on a page holding `lid`. */
   const clientWith = (answers: Record<string, string | undefined | Error>, lid: string | null = LID) => {
-    const getProfilePicUrl = jest.fn((id: string) => {
+    const picture = jest.fn((id: string) => {
       const answer = answers[id];
-      return answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer);
+      return answer instanceof Error ? Promise.reject(answer) : Promise.resolve({ url: answer });
     });
-    const evaluate = jest.fn().mockResolvedValue(lid);
-    return { getProfilePicUrl, pupPage: { evaluate } };
+    const readLid = jest.fn().mockResolvedValue(lid);
+    const evaluate = (fn: unknown, id: string) => (fn === readCurrentLid ? readLid(id) : picture(id)) as unknown;
+    return { client: { pupPage: { evaluate } }, picture, readLid };
   };
 
   it('answers the phone form without reading the LID when it works', async () => {
-    const client = clientWith({ [PHONE]: URL });
+    const { client, picture, readLid } = clientWith({ [PHONE]: URL });
     await expect(readyAdapter(client).getProfilePicture(PHONE)).resolves.toBe(URL);
-    expect(client.pupPage.evaluate).not.toHaveBeenCalled();
-    expect(client.getProfilePicUrl).toHaveBeenCalledTimes(1);
+    expect(readLid).not.toHaveBeenCalled();
+    expect(picture).toHaveBeenCalledTimes(1);
   });
 
   it.each([
     ['answers nothing', undefined],
     ['fails in the page', new Error("Cannot read properties of undefined (reading 'id')")],
   ])('retries by the LID when the phone form %s', async (_label, phoneAnswer) => {
-    const client = clientWith({ [PHONE]: phoneAnswer, [LID]: URL });
+    const { client, picture, readLid } = clientWith({ [PHONE]: phoneAnswer, [LID]: URL });
     await expect(readyAdapter(client).getProfilePicture(PHONE)).resolves.toBe(URL);
-    expect(client.pupPage.evaluate).toHaveBeenCalledWith(expect.any(Function), PHONE);
-    expect(client.getProfilePicUrl.mock.calls).toEqual([[PHONE], [LID]]);
+    expect(readLid).toHaveBeenCalledWith(PHONE);
+    expect(picture.mock.calls).toEqual([[PHONE], [LID]]);
   });
 
   it.each([
     ['nothing, then nothing', undefined, undefined, null],
     ['nothing, then a failure', undefined, new Error('lid lookup failed'), null],
   ])('answers as before when both forms give %s', async (_label, phoneAnswer, lidAnswer, expected) => {
-    const client = clientWith({ [PHONE]: phoneAnswer, [LID]: lidAnswer });
+    const { client, picture } = clientWith({ [PHONE]: phoneAnswer, [LID]: lidAnswer });
     await expect(readyAdapter(client).getProfilePicture(PHONE)).resolves.toBe(expected);
-    expect(client.getProfilePicUrl).toHaveBeenCalledTimes(2);
+    expect(picture).toHaveBeenCalledTimes(2);
   });
 
   it.each([
     ['nothing', undefined],
     ['a failure', new Error('lid lookup failed')],
   ])('answers 503 as before when the phone form fails and the LID form gives %s', async (_label, lidAnswer) => {
-    const client = clientWith({ [PHONE]: new Error('phone lookup failed'), [LID]: lidAnswer });
+    const { client, picture } = clientWith({ [PHONE]: new Error('phone lookup failed'), [LID]: lidAnswer });
     await expect(readyAdapter(client).getProfilePicture(PHONE)).rejects.toBeInstanceOf(EngineTransportError);
-    expect(client.getProfilePicUrl).toHaveBeenCalledTimes(2);
+    expect(picture).toHaveBeenCalledTimes(2);
   });
 
   it('reports a page that dies during the retry and keeps the first answer', async () => {
-    const client = clientWith({
+    const { client } = clientWith({
       [PHONE]: undefined,
       [LID]: new Error('Protocol error (Runtime.callFunctionOn): Target closed.'),
     });
@@ -12372,9 +12354,9 @@ describe('WhatsAppWebJsAdapter profile picture of a migrated contact', () => {
   });
 
   it('does not retry when the page holds no LID for the phone', async () => {
-    const client = clientWith({ [PHONE]: undefined }, null);
+    const { client, picture } = clientWith({ [PHONE]: undefined }, null);
     await expect(readyAdapter(client).getProfilePicture(PHONE)).resolves.toBeNull();
-    expect(client.getProfilePicUrl).toHaveBeenCalledTimes(1);
+    expect(picture).toHaveBeenCalledTimes(1);
   });
 
   it('does not retry after a dead page or a protocol timeout', async () => {
@@ -12382,9 +12364,9 @@ describe('WhatsAppWebJsAdapter profile picture of a migrated contact', () => {
       new Error('Protocol error: Connection closed. Target closed'),
       new Error("Runtime.callFunctionOn timed out. Increase the 'protocolTimeout' setting in launch/connect calls"),
     ]) {
-      const client = clientWith({ [PHONE]: failure, [LID]: URL });
+      const { client, readLid } = clientWith({ [PHONE]: failure, [LID]: URL });
       await expect(readyAdapter(client).getProfilePicture(PHONE)).rejects.toBeInstanceOf(EngineTransportError);
-      expect(client.pupPage.evaluate).not.toHaveBeenCalled();
+      expect(readLid).not.toHaveBeenCalled();
     }
   });
 
@@ -12392,9 +12374,9 @@ describe('WhatsAppWebJsAdapter profile picture of a migrated contact', () => {
     ['a group', '120363000000000001@g.us'],
     ['a LID', LID],
   ])('does not retry for %s', async (_label, id) => {
-    const client = clientWith({ [id]: undefined });
+    const { client, readLid } = clientWith({ [id]: undefined });
     await expect(readyAdapter(client).getProfilePicture(id)).resolves.toBeNull();
-    expect(client.pupPage.evaluate).not.toHaveBeenCalled();
+    expect(readLid).not.toHaveBeenCalled();
   });
 
   describe('readCurrentLid, the in-page read', () => {

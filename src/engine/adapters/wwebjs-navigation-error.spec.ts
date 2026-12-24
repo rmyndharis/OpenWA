@@ -162,12 +162,10 @@ describe('a call the page navigation cut short', () => {
   });
 
   it('the contact list, the avatar and the number lookup answer the 409', async () => {
-    const getProfilePicUrl = jest.fn().mockRejectedValue(navigation);
     const getNumberId = jest.fn().mockRejectedValue(navigation);
     const client = {
       info: {},
       pupPage: { evaluate: jest.fn().mockRejectedValue(navigation) },
-      getProfilePicUrl,
       getNumberId,
     };
     const { host, reportIfPageTransportError } = makeHost(client);

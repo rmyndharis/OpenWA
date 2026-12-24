@@ -213,7 +213,7 @@ describe('a call that a page navigation lands on', () => {
     [
       'getProfilePicture (a failed lookup is not "no avatar")',
       w => {
-        w.client.getProfilePicUrl = w.fail('getChat');
+        w.pupPage.evaluate.mockImplementation(w.fail('getChat'));
         return w.adapter.getProfilePicture('628111@lid');
       },
       { error: EngineTransportError },
