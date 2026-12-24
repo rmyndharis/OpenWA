@@ -587,7 +587,7 @@ describe('Pre-send rejections on status and group creation release Idempotency-K
       expect(mocks.markFailed).not.toHaveBeenCalled();
     });
 
-    it('releases the key when page() throws EngineNotReadyError inside ensureGroupCreateJob', async () => {
+    it('releases the key when page() throws EngineNotReadyError inside the check for the create job', async () => {
       const host = makeWwebjsHost({
         getClient: jest.fn(() => {
           throw new EngineNotReadyError();
@@ -725,7 +725,7 @@ describe('Pre-send rejections on status and group creation release Idempotency-K
       expect(mocks.markFailed).not.toHaveBeenCalled();
     });
 
-    it('releases the key when the session stops between ensureGroupCreateJob and client.createGroup', async () => {
+    it('releases the key when the session stops between the check for the create job and client.createGroup', async () => {
       g.window = {
         require: (name: string) => {
           if (name === 'WAWebGroupCreateJob') return { createGroup: jest.fn() };
@@ -766,7 +766,7 @@ describe('Pre-send rejections on status and group creation release Idempotency-K
       expect(mocks.markFailed).not.toHaveBeenCalled();
     });
 
-    it('keeps the key failed when client.createGroup itself fails after ensureGroupCreateJob', async () => {
+    it('keeps the key failed when client.createGroup itself fails after the check for the create job', async () => {
       g.window = {
         require: (name: string) => {
           if (name === 'WAWebGroupCreateJob') return { createGroup: jest.fn() };
