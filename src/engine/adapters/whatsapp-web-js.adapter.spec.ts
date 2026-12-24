@@ -7304,8 +7304,8 @@ describe('WhatsAppWebJsAdapter inbound media measured in the page', () => {
             },
           };
         }
-        if (name === 'WAWebMmsMediaTypes') {
-          if (page.mmsMediaTypesMissing) throw new Error('Module WAWebMmsMediaTypes not found');
+        if (name === 'WAWebMmsMsgMediaType') {
+          if (page.mmsMediaTypesMissing) throw new Error('Module WAWebMmsMsgMediaType not found');
           return page.getMsgMediaType ? { getMsgMediaType: page.getMsgMediaType } : {};
         }
         return { downloadManager: { downloadAndMaybeDecrypt: decrypt } };
@@ -7831,7 +7831,7 @@ describe('WhatsAppWebJsAdapter inbound media measured in the page', () => {
   });
 
   // #2312: WhatsApp Business `interactive` messages with a media header carry `msg.type === 'interactive'`,
-  // which WAWebWamMediaMetricUtils rejects with `webMediaType is invalid: interactive`. Ask WAWebMmsMediaTypes
+  // which WAWebWamMediaMetricUtils rejects with `webMediaType is invalid: interactive`. Ask WAWebMmsMsgMediaType
   // for the MMS media type (matching WAWebMediaDownloadMsg) and fall back cleanly when unavailable.
   it.each<[string, Record<string, unknown>, string, string]>([
     [
@@ -7875,7 +7875,7 @@ describe('WhatsAppWebJsAdapter inbound media measured in the page', () => {
       'image/jpeg',
     ],
     ['gif video message', { type: 'video', mimetype: 'video/mp4', isGif: true }, 'gif', 'video/mp4'],
-  ])('passes WAWebMmsMediaTypes.getMsgMediaType for %s', async (_label, msgOverrides, expectedType, expectedMime) => {
+  ])('passes WAWebMmsMsgMediaType.getMsgMediaType for %s', async (_label, msgOverrides, expectedType, expectedMime) => {
     const decrypt = jest.fn((opts: Record<string, unknown>) => {
       if (opts.type === 'interactive') {
         return Promise.reject(new Error('webMediaType is invalid: interactive'));
@@ -7941,7 +7941,7 @@ describe('WhatsAppWebJsAdapter inbound media measured in the page', () => {
     ]
   >([
     [
-      'consolidated mediaData.type when WAWebMmsMediaTypes is missing',
+      'consolidated mediaData.type when WAWebMmsMsgMediaType is missing',
       {
         type: 'interactive',
         mimetype: 'image/jpeg',
@@ -7992,19 +7992,19 @@ describe('WhatsAppWebJsAdapter inbound media measured in the page', () => {
       {},
     ],
     [
-      'instant_image fallback to image when WAWebMmsMediaTypes is missing',
+      'instant_image fallback to image when WAWebMmsMsgMediaType is missing',
       { type: 'instant_image', mimetype: 'image/jpeg', mediaData: { type: 'instant_image' } },
       'image',
       { mmsMediaTypesMissing: true },
     ],
     [
-      'instant_video fallback to video when WAWebMmsMediaTypes is missing',
+      'instant_video fallback to video when WAWebMmsMsgMediaType is missing',
       { type: 'instant_video', mimetype: 'video/mp4', mediaData: { type: 'instant_video' } },
       'video',
       { mmsMediaTypesMissing: true },
     ],
     [
-      'hsm fallback via mimetype when WAWebMmsMediaTypes is missing',
+      'hsm fallback via mimetype when WAWebMmsMsgMediaType is missing',
       { type: 'hsm', mimetype: 'image/jpeg', mediaData: { type: 'hsm' } },
       'image',
       { mmsMediaTypesMissing: true },
@@ -8016,7 +8016,7 @@ describe('WhatsAppWebJsAdapter inbound media measured in the page', () => {
       { returnedType: 'buttons' },
     ],
     [
-      'template fallback via interactiveHeader over mimetype when WAWebMmsMediaTypes is missing',
+      'template fallback via interactiveHeader over mimetype when WAWebMmsMsgMediaType is missing',
       {
         type: 'template',
         mimetype: 'image/png',
@@ -8346,7 +8346,7 @@ describe('WhatsAppWebJsAdapter inbound media measured in the page', () => {
               },
             };
           }
-          if (name === 'WAWebMmsMediaTypes') return {};
+          if (name === 'WAWebMmsMsgMediaType') return {};
           return {
             downloadManager: {
               downloadAndMaybeDecrypt: (opts: Record<string, unknown>) => {
@@ -8913,7 +8913,7 @@ describe('WhatsAppWebJsAdapter inbound media measured in the page', () => {
       { unavailable: 'not_found', stageAtEntry: 'RESOLVED', status: 404, elapsedMs: expect.any(Number) as number },
     ],
     [
-      'interactive message resolved via WAWebMmsMediaTypes',
+      'interactive message resolved via WAWebMmsMsgMediaType',
       3,
       {
         msg: {
@@ -8931,7 +8931,7 @@ describe('WhatsAppWebJsAdapter inbound media measured in the page', () => {
       { mimetype: 'image/jpeg', filename: undefined, sizeBytes: 3, data: Buffer.alloc(3).toString('base64') },
     ],
     [
-      'interactive message falling back via mimetype when WAWebMmsMediaTypes is absent',
+      'interactive message falling back via mimetype when WAWebMmsMsgMediaType is absent',
       3,
       {
         msg: { type: 'interactive', mimetype: 'image/jpeg', filename: undefined },
@@ -8944,7 +8944,7 @@ describe('WhatsAppWebJsAdapter inbound media measured in the page', () => {
       { mimetype: 'image/jpeg', filename: undefined, sizeBytes: 3, data: Buffer.alloc(3).toString('base64') },
     ],
     [
-      'hsm message falling back via mimetype when WAWebMmsMediaTypes is absent',
+      'hsm message falling back via mimetype when WAWebMmsMsgMediaType is absent',
       3,
       {
         msg: { type: 'hsm', mimetype: 'video/mp4', filename: undefined },

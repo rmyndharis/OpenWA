@@ -99,6 +99,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - whatsapp-web.js: a group that no longer exists on WhatsApp is no longer listed.
 - whatsapp-web.js: `isReadOnly` of a group is `true` once the group no longer exists on WhatsApp or the account has
   left it. It was `false` unless the group was announce-only.
+- whatsapp-web.js: the media of a channel post is fetched as channel media. It was fetched as chat media, which
+  WhatsApp Web refuses for a post that has no media key.
 - Swagger "Try it out" fills in a request body that passes the route's validation. On many routes, such as the actions
   on a message, `POST /sessions` and a status image, video or voice, the body was refused with `400`, or held the word
   `string` as a value.
