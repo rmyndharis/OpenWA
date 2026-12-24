@@ -10,7 +10,7 @@ import { EngineTransportError } from '../../common/errors/engine-transport.error
  * `session.proxyTimeoutMs`, by which a proxied request has already given up. Two kinds of call are bounded here:
  *
  *  - lookups the routes promise a prompt answer for (`onWhatsApp`, an invite-code read);
- *  - every group and profile WRITE. `groupLeave`, `groupUpdateSubject`, `groupSettingUpdate` and their siblings all
+ *  - every group and profile WRITE. `groupUpdateSubject`, `groupSettingUpdate` and their siblings all
  *    `await groupQuery(...)` and return void, so before the library's own 60 s nothing tells a change WhatsApp
  *    confirmed from one it has not answered.
  *

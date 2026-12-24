@@ -1,4 +1,5 @@
-import type { GroupMetadata, WASocket } from '@whiskeysockets/baileys';
+import { randomBytes } from 'node:crypto';
+import type { BinaryNode, GroupMetadata, WASocket } from '@whiskeysockets/baileys';
 import {
   Group,
   GroupInfo,
@@ -125,6 +126,21 @@ export async function mapServerRefusal<T>(
 export function toEngineParticipants(participants: string[], toEngineJid: (jid: string) => string): string[] {
   return participants.map(p => toEngineJid(toParticipantWid(p)));
 }
+
+/** The children of `node` with this tag. */
+const childNodes = (node: BinaryNode | undefined, tag: string): BinaryNode[] =>
+  Array.isArray(node?.content) ? node.content.filter(child => child.tag === tag) : [];
+
+/**
+ * The request the library's `groupCreate` and `groupLeave` make, answered with WhatsApp's own node. Both of those drop
+ * the `error` WhatsApp puts on an entry it turned down, inside an answer that is otherwise a success.
+ */
+const askGroupServer = (sock: WASocket, request: BinaryNode): Promise<BinaryNode> =>
+  sock.query({
+    tag: 'iq',
+    attrs: { to: '@g.us', type: 'set', xmlns: 'w:g2' },
+    content: [request],
+  }) as Promise<BinaryNode>;
 
 /** The neutral method tokens — Baileys' wire tokens are already this vocabulary. */
 const MEMBERSHIP_REQUEST_METHODS: readonly GroupMembershipRequestMethod[] = [
@@ -269,9 +285,15 @@ export class BaileysGroups {
     } catch (error) {
       throw markNothingSent(error);
     }
-    const metadata = await mapServerRefusal(
+    const answer = await mapServerRefusal(
       'Creating the group',
-      () => sock.groupCreate(name, engineParticipants),
+      () =>
+        askGroupServer(sock, {
+          tag: 'create',
+          // The key is what WhatsApp tells a repeat of this create by, in the form the library gives it.
+          attrs: { subject: name, key: `3EB0${randomBytes(9).toString('hex').toUpperCase()}` },
+          content: engineParticipants.map(jid => ({ tag: 'participant', attrs: { jid } })),
+        }),
       error => {
         const code = refusedStatusCode(error);
         return code === 408 ? undefined : code;
@@ -280,6 +302,18 @@ export class BaileysGroups {
       // A server 4xx IQ refusal (excluding 408 timeout) created no group, matching GroupService.contactedNobody.
       throw error instanceof EngineRefusedError ? markNothingSent(error) : error;
     });
+    const [group] = childNodes(answer, 'group');
+    if (!group?.attrs.id) {
+      throw new Error("WhatsApp's answer to the create names no group");
+    }
+    const metadata = {
+      id: group.attrs.id.includes('@') ? group.attrs.id : `${group.attrs.id}@g.us`,
+      subject: group.attrs.subject,
+      // Everyone asked for is listed: WhatsApp marks who it did not add with an `error`.
+      participants: childNodes(group, 'participant')
+        .filter(({ attrs }) => !attrs.error)
+        .map(({ attrs }) => ({ id: attrs.jid, phoneNumber: attrs.phone_number, admin: attrs.type ?? null })),
+    } as GroupMetadata;
     return mapBaileysGroup(metadata, this.host.normalizedSelfJid(), jid => this.host.toNeutralJid(jid));
   }
 
@@ -352,9 +386,14 @@ export class BaileysGroups {
     // Wrapped like every other group write in this file. Without it WhatsApp's refusal for an
     // unknown or already-left group reached the client as an opaque 500; its not-found answers 404,
     // as whatsapp-web.js does after resolving the chat.
-    await this.groupWrite(groupId, 'Leaving the group', () =>
-      this.confirmed(this.sock().groupLeave(groupId), 'leaving the group'),
-    );
+    await this.groupWrite(groupId, 'Leaving the group', async () => {
+      const request = { tag: 'leave', attrs: {}, content: [{ tag: 'group', attrs: { id: groupId } }] };
+      const answer = await this.confirmed(askGroupServer(this.sock(), request), 'leaving the group');
+      const [group] = childNodes(childNodes(answer, 'leave')[0], 'group');
+      if (!group) throw new EngineTransportError('WhatsApp did not confirm leaving the group');
+      const code = Number(group.attrs.error ?? 200);
+      if (code !== 200) throw Object.assign(new Error(`WhatsApp answered ${code} to the leave`), { data: code });
+    });
   }
 
   async setGroupSubject(groupId: string, subject: string): Promise<void> {

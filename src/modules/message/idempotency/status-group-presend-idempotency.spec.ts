@@ -428,14 +428,21 @@ describe('Pre-send rejections on status and group creation release Idempotency-K
   });
 
   describe('BaileysGroups.createGroup via GroupService', () => {
+    // WhatsApp's answer to a create.
+    const created = {
+      tag: 'iq',
+      attrs: { type: 'result' },
+      content: [
+        {
+          tag: 'group',
+          attrs: { id: GID, subject: 'Team' },
+          content: [{ tag: 'participant', attrs: { jid: '628999999999@s.whatsapp.net', type: 'superadmin' } }],
+        },
+      ],
+    };
+
     function makeBaileysGroupsHost(overrides: Partial<BaileysGroupsHost> = {}): BaileysGroupsHost {
-      const socket = {
-        groupCreate: jest.fn().mockResolvedValue({
-          id: GID,
-          subject: 'Team',
-          participants: [{ id: '628999999999@s.whatsapp.net', admin: 'superadmin' }],
-        }),
-      } as unknown as WASocket;
+      const socket = { query: jest.fn().mockResolvedValue(created) } as unknown as WASocket;
       return {
         sessionProxyUrl: () => undefined,
         ensureReady: jest.fn(),
@@ -494,17 +501,13 @@ describe('Pre-send rejections on status and group creation release Idempotency-K
       }
     });
 
-    it('releases the key and refunds pacing when WhatsApp refuses groupCreate with 403, and a retry succeeds', async () => {
-      const groupCreate = jest
+    it('releases the key and refunds pacing when WhatsApp refuses the create with 403, and a retry succeeds', async () => {
+      const query = jest
         .fn()
         .mockRejectedValueOnce(Object.assign(new Error('not-authorized'), { isBoom: true, data: 403 }))
-        .mockResolvedValueOnce({
-          id: GID,
-          subject: 'Team',
-          participants: [{ id: '628999999999@s.whatsapp.net', admin: 'superadmin' }],
-        });
+        .mockResolvedValueOnce(created);
       const host = makeBaileysGroupsHost({
-        getSocket: jest.fn().mockReturnValue({ groupCreate }),
+        getSocket: jest.fn().mockReturnValue({ query }),
       });
       const delegate = new BaileysGroups(host);
       const { service, pacing, reservation } = makeGroupService({
@@ -538,10 +541,10 @@ describe('Pre-send rejections on status and group creation release Idempotency-K
         '428 connection closed',
         Object.assign(new Error('Connection Closed'), { isBoom: true, data: null, output: { statusCode: 428 } }),
       ],
-    ])('keeps the key failed and keeps pacing charged on %s during groupCreate', async (label, boom) => {
-      const groupCreate = jest.fn().mockRejectedValueOnce(boom);
+    ])('keeps the key failed and keeps pacing charged on %s during the create', async (label, boom) => {
+      const query = jest.fn().mockRejectedValueOnce(boom);
       const host = makeBaileysGroupsHost({
-        getSocket: jest.fn().mockReturnValue({ groupCreate }),
+        getSocket: jest.fn().mockReturnValue({ query }),
       });
       const delegate = new BaileysGroups(host);
       const { service, pacing } = makeGroupService({

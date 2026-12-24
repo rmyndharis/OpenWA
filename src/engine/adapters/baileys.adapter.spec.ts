@@ -65,11 +65,9 @@ class FakeSock extends EventEmitter {
   public sendPresenceUpdate = jest.fn().mockResolvedValue(undefined);
   public groupFetchAllParticipating = jest.fn();
   public groupMetadata = jest.fn();
-  public groupCreate = jest.fn();
   public groupParticipantsUpdate = jest
     .fn()
     .mockResolvedValue([{ status: '200', jid: '628111@s.whatsapp.net', content: {} }]);
-  public groupLeave = jest.fn().mockResolvedValue(undefined);
   public groupUpdateSubject = jest.fn().mockResolvedValue(undefined);
   public groupUpdateDescription = jest.fn().mockResolvedValue(undefined);
   public groupInviteCode = jest.fn();
@@ -131,6 +129,32 @@ class FakeSock extends EventEmitter {
 }
 
 const fakeSock = new FakeSock();
+
+/** WhatsApp's answer to a leave: an entry for the group, with an `error` when it turned the leave down. */
+const leftGroup = (id: string, attrs: Record<string, string> = {}) => ({
+  tag: 'iq',
+  attrs: { type: 'result' },
+  content: [{ tag: 'leave', attrs: {}, content: [{ tag: 'group', attrs: { id, ...attrs } }] }],
+});
+
+/** WhatsApp's answer to a create: the account under its LID, and everyone asked for, those not added with an `error`. */
+const createdGroup = (...members: Array<string | Record<string, string>>) => ({
+  tag: 'iq',
+  attrs: { type: 'result' },
+  content: [
+    {
+      tag: 'group',
+      attrs: { id: '123-456', subject: 'G' },
+      content: [
+        { tag: 'participant', attrs: { jid: '999@lid', phone_number: '628999@s.whatsapp.net', type: 'superadmin' } },
+        ...members.map(member => ({
+          tag: 'participant',
+          attrs: typeof member === 'string' ? { jid: member } : member,
+        })),
+      ],
+    },
+  ],
+});
 const saveCreds = jest.fn().mockResolvedValue(undefined);
 
 // Real rendering, wrapped so a test can await the exact promise the lifecycle is waiting on.
@@ -7303,11 +7327,55 @@ describe('BaileysAdapter group management', () => {
   });
 
   it('createGroup returns the mapped new group', async () => {
-    fakeSock.groupCreate.mockResolvedValue(META);
+    fakeSock.query.mockResolvedValueOnce(createdGroup('628111@s.whatsapp.net'));
     const adapter = await ready();
     const g = await adapter.createGroup('G', ['628111@s.whatsapp.net']);
-    expect(fakeSock.groupCreate).toHaveBeenCalledWith('G', ['628111@s.whatsapp.net']);
-    expect(g.id).toBe('123-456@g.us');
+    // The library's own request: a create the group server is asked for, with a key of its own.
+    expect(fakeSock.query).toHaveBeenCalledWith({
+      tag: 'iq',
+      attrs: { to: '@g.us', type: 'set', xmlns: 'w:g2' },
+      content: [
+        {
+          tag: 'create',
+          attrs: { subject: 'G', key: expect.stringMatching(/^3EB0[0-9A-F]{18}$/) as unknown },
+          content: [{ tag: 'participant', attrs: { jid: '628111@s.whatsapp.net' } }],
+        },
+      ],
+    });
+    expect(g).toEqual({
+      id: '123-456@g.us',
+      name: 'G',
+      participantsCount: 2,
+      isAdmin: true,
+      linkedParentJID: null,
+    });
+  });
+
+  // WhatsApp lists everyone asked for, and marks who it did not add. The library drops the mark.
+  it('createGroup counts the members WhatsApp added, not the ones it turned down', async () => {
+    fakeSock.query.mockResolvedValueOnce(
+      createdGroup(
+        { jid: '111@lid', phone_number: '628111@s.whatsapp.net' },
+        { jid: '628222@s.whatsapp.net', error: '403' },
+        { jid: '628333@s.whatsapp.net', error: '400' },
+      ),
+    );
+    const adapter = await ready();
+    await expect(adapter.createGroup('G', ['628111@c.us', '628222@c.us', '628333@c.us'])).resolves.toMatchObject({
+      participantsCount: 2,
+      isAdmin: true,
+    });
+  });
+
+  it.each([
+    ['no group', { tag: 'iq', attrs: { type: 'result' } }],
+    ['a group without an id', { tag: 'iq', attrs: {}, content: [{ tag: 'group', attrs: { subject: 'G' } }] }],
+  ])('createGroup fails when the answer names %s, and keeps the outcome open', async (_name, answer) => {
+    fakeSock.query.mockResolvedValueOnce(answer);
+    const adapter = await ready();
+    const error = await adapter.createGroup('G', []).catch((e: unknown) => e);
+    expect((error as Error).message).toBe("WhatsApp's answer to the create names no group");
+    expect(provesNothingSent(error)).toBe(false);
   });
 
   it.each([
@@ -7363,12 +7431,13 @@ describe('BaileysAdapter group management', () => {
   });
 
   it('createGroup folds neutral @c.us participants to the engine dialect, keeping @lid raw', async () => {
-    fakeSock.groupCreate.mockResolvedValue(META);
+    fakeSock.query.mockResolvedValueOnce(createdGroup());
     const adapter = await ready();
     // The bare number belongs here too: it is the documented convenience form, and unqualified it
     // reaches the socket as a non-JID string.
     await adapter.createGroup('G', ['628111@c.us', '222@lid', '628333']);
-    expect(fakeSock.groupCreate).toHaveBeenCalledWith('G', [
+    const [[request]] = fakeSock.query.mock.calls as [[{ content: [{ content: { attrs: { jid: string } }[] }] }]];
+    expect(request.content[0].content.map(({ attrs }) => attrs.jid)).toEqual([
       '628111@s.whatsapp.net',
       '222@lid',
       '628333@s.whatsapp.net',
@@ -7376,13 +7445,52 @@ describe('BaileysAdapter group management', () => {
   });
 
   it('leaveGroup / setGroupSubject / setGroupDescription delegate to the socket', async () => {
+    fakeSock.query.mockResolvedValueOnce(leftGroup('123-456@g.us'));
     const adapter = await ready();
     await adapter.leaveGroup('123-456@g.us');
-    expect(fakeSock.groupLeave).toHaveBeenCalledWith('123-456@g.us');
+    expect(fakeSock.query).toHaveBeenCalledWith({
+      tag: 'iq',
+      attrs: { to: '@g.us', type: 'set', xmlns: 'w:g2' },
+      content: [{ tag: 'leave', attrs: {}, content: [{ tag: 'group', attrs: { id: '123-456@g.us' } }] }],
+    });
     await adapter.setGroupSubject('123-456@g.us', 'New');
     expect(fakeSock.groupUpdateSubject).toHaveBeenCalledWith('123-456@g.us', 'New');
     await adapter.setGroupDescription('123-456@g.us', 'Desc');
     expect(fakeSock.groupUpdateDescription).toHaveBeenCalledWith('123-456@g.us', 'Desc');
+  });
+
+  // The refusal is on the entry of the group inside an answer that is a success, where the library does not look.
+  it.each([
+    ['403', EngineRefusedError],
+    ['404', GroupNotFoundError],
+    ['429', EngineThrottledError],
+    ['408', EngineTransportError],
+  ])('leaveGroup reports a leave WhatsApp turned down with %s', async (code, expected) => {
+    fakeSock.query.mockResolvedValueOnce(leftGroup('123-456@g.us', { error: code }));
+    const adapter = await ready();
+    await expect(adapter.leaveGroup('123-456@g.us')).rejects.toBeInstanceOf(expected);
+  });
+
+  it('leaveGroup reports a server error of WhatsApp as it came', async () => {
+    fakeSock.query.mockResolvedValueOnce(leftGroup('123-456@g.us', { error: '500' }));
+    const adapter = await ready();
+    await expect(adapter.leaveGroup('123-456@g.us')).rejects.toMatchObject({ data: 500 });
+  });
+
+  it('leaveGroup is not confirmed by an answer without an entry for the group', async () => {
+    fakeSock.query.mockResolvedValueOnce({
+      tag: 'iq',
+      attrs: { type: 'result' },
+      content: [{ tag: 'leave', attrs: {} }],
+    });
+    const adapter = await ready();
+    await expect(adapter.leaveGroup('123-456@g.us')).rejects.toBeInstanceOf(EngineTransportError);
+  });
+
+  it('leaveGroup takes an entry that says 200 as done', async () => {
+    fakeSock.query.mockResolvedValueOnce(leftGroup('123-456@g.us', { error: '200' }));
+    const adapter = await ready();
+    await expect(adapter.leaveGroup('123-456@g.us')).resolves.toBeUndefined();
   });
 
   it('getGroupInviteCode / revokeGroupInviteCode return the code', async () => {
@@ -7502,7 +7610,7 @@ describe('BaileysAdapter group management', () => {
     ['getGroupInviteCode', (a: BaileysAdapter) => a.getGroupInviteCode('123-456@g.us'), 'groupInviteCode'],
     ['revokeGroupInviteCode', (a: BaileysAdapter) => a.revokeGroupInviteCode('123-456@g.us'), 'groupRevokeInvite'],
     // Was the one group write with no refusal mapping: a refused leave answered an opaque 500.
-    ['leaveGroup', (a: BaileysAdapter) => a.leaveGroup('123-456@g.us'), 'groupLeave'],
+    ['leaveGroup', (a: BaileysAdapter) => a.leaveGroup('123-456@g.us'), 'query'],
     // A relayed message, not an IQ: the refusal is the group lookup the relay runs first.
     [
       'setGroupMemberLabel',
@@ -7549,7 +7657,7 @@ describe('BaileysAdapter group management', () => {
     ],
     ['getGroupInviteCode', (a: BaileysAdapter) => a.getGroupInviteCode('123-456@g.us'), 'groupInviteCode'],
     ['revokeGroupInviteCode', (a: BaileysAdapter) => a.revokeGroupInviteCode('123-456@g.us'), 'groupRevokeInvite'],
-    ['leaveGroup', (a: BaileysAdapter) => a.leaveGroup('123-456@g.us'), 'groupLeave'],
+    ['leaveGroup', (a: BaileysAdapter) => a.leaveGroup('123-456@g.us'), 'query'],
     [
       'addParticipants',
       (a: BaileysAdapter) => a.addParticipants('123-456@g.us', ['628111@c.us']),
@@ -15087,7 +15195,13 @@ describe('BaileysAdapter group metadata cache', () => {
   it.each([
     ['addParticipants', (a: BaileysAdapter) => a.addParticipants(GROUP, ['628222@c.us'])],
     ['removeParticipants', (a: BaileysAdapter) => a.removeParticipants(GROUP, ['628111@c.us'])],
-    ['leaveGroup', (a: BaileysAdapter) => a.leaveGroup(GROUP)],
+    [
+      'leaveGroup',
+      (a: BaileysAdapter) => {
+        fakeSock.query.mockResolvedValueOnce(leftGroup(GROUP));
+        return a.leaveGroup(GROUP);
+      },
+    ],
   ])('reads the group again after %s, whether or not WhatsApp has reported the change yet', async (_label, write) => {
     const adapter = await ready();
     const { cachedGroupMetadata } = socketConfig();
@@ -15103,7 +15217,7 @@ describe('BaileysAdapter group metadata cache', () => {
     const adapter = await ready();
     const { cachedGroupMetadata } = socketConfig();
     await cachedGroupMetadata(GROUP);
-    fakeSock.groupLeave.mockRejectedValueOnce(new Error('connection closed'));
+    fakeSock.query.mockRejectedValueOnce(new Error('connection closed'));
 
     await expect(adapter.leaveGroup(GROUP)).rejects.toThrow();
     await cachedGroupMetadata(GROUP);

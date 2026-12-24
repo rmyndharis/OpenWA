@@ -77,7 +77,7 @@ describe.each(closures)('A connection that closes with %s', (_shape, closed) => 
   // A create is the one write a retry could repeat: a closed connection does not say whether it was applied.
   it('leaves a group or channel create as opaque as its timeout', async () => {
     const error = closed();
-    await expect(groups({ groupCreate: jest.fn().mockRejectedValue(error) }).createGroup('G', [])).rejects.toBe(error);
+    await expect(groups({ query: jest.fn().mockRejectedValue(error) }).createGroup('G', [])).rejects.toBe(error);
     await expect(channels({ newsletterCreate: jest.fn().mockRejectedValue(error) }).createChannel('C')).rejects.toBe(
       error,
     );
