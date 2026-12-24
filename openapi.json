@@ -16155,13 +16155,34 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/SendTextStatusDto"
+              },
+              "examples": {
+                "toAudience": {
+                  "summary": "To the status-privacy audience of the account (whatsapp-web.js)",
+                  "value": {
+                    "text": "Out for delivery",
+                    "backgroundColor": "#25D366",
+                    "font": 0
+                  }
+                },
+                "toRecipients": {
+                  "summary": "Baileys: to the people named, which it requires",
+                  "value": {
+                    "text": "Out for delivery",
+                    "backgroundColor": "#25D366",
+                    "font": 0,
+                    "recipients": [
+                      "628123456789@c.us"
+                    ]
+                  }
+                }
               }
             }
           }
         },
         "responses": {
           "201": {
-            "description": "Text status posted. The recipients allow-list is honored on Baileys only; whatsapp-web.js broadcasts to the account's status-privacy audience.",
+            "description": "Text status posted. Baileys posts it to the `recipients` given; whatsapp-web.js posts it to the account's status-privacy audience.",
             "content": {
               "application/json": {
                 "schema": {
@@ -16240,6 +16261,16 @@
               }
             }
           },
+          "501": {
+            "description": "On whatsapp-web.js, the request carries `recipients`. That engine cannot limit a status to a list of people and would post it to the whole status-privacy audience of the account, so it posts nothing: leave `recipients` out there. A keyed post frees its `Idempotency-Key`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "503": {
             "description": "On Baileys, WhatsApp can answer the post with a 503: it rate-limited the request (code 429: nothing was posted, and a keyed post frees its `Idempotency-Key`) or timed out a query the post awaits (code 408: the outcome is not proven, so the post may have been published, and a keyed post keeps its `Idempotency-Key` taken). The post also answers 503 when the connection closes before it is written (nothing was posted, and a keyed post frees its `Idempotency-Key`).",
             "content": {
@@ -16293,6 +16324,15 @@
                     "image": {
                       "url": "https://example.com/banner.jpg"
                     },
+                    "caption": "New drop!"
+                  }
+                },
+                "toRecipients": {
+                  "summary": "Baileys: to the people named, which it requires",
+                  "value": {
+                    "image": {
+                      "url": "https://example.com/banner.jpg"
+                    },
                     "caption": "New drop!",
                     "recipients": [
                       "628123456789@c.us"
@@ -16305,7 +16345,7 @@
         },
         "responses": {
           "201": {
-            "description": "Image status posted. The recipients allow-list is honored on Baileys only; whatsapp-web.js broadcasts to the account's status-privacy audience.",
+            "description": "Image status posted. Baileys posts it to the `recipients` given; whatsapp-web.js posts it to the account's status-privacy audience.",
             "content": {
               "application/json": {
                 "schema": {
@@ -16386,6 +16426,16 @@
           },
           "500": {
             "description": "On whatsapp-web.js, `ENGINE_PAGE_ERROR` with the name `StatusNotPosted` when WhatsApp Web reports that the post failed (`ERROR_NETWORK`, `ERROR_UPLOAD` or `ERROR_UNKNOWN`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "On whatsapp-web.js, the request carries `recipients`. That engine cannot limit a status to a list of people and would post it to the whole status-privacy audience of the account, so it posts nothing: leave `recipients` out there. A keyed post frees its `Idempotency-Key`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -16447,6 +16497,15 @@
                     "video": {
                       "url": "https://example.com/clip.mp4"
                     },
+                    "caption": "Demo"
+                  }
+                },
+                "toRecipients": {
+                  "summary": "Baileys: to the people named, which it requires",
+                  "value": {
+                    "video": {
+                      "url": "https://example.com/clip.mp4"
+                    },
                     "caption": "Demo",
                     "recipients": [
                       "628123456789@c.us"
@@ -16459,7 +16518,7 @@
         },
         "responses": {
           "201": {
-            "description": "Video status posted. The recipients allow-list is honored on Baileys only; whatsapp-web.js broadcasts to the account's status-privacy audience.",
+            "description": "Video status posted. Baileys posts it to the `recipients` given; whatsapp-web.js posts it to the account's status-privacy audience.",
             "content": {
               "application/json": {
                 "schema": {
@@ -16540,6 +16599,16 @@
           },
           "500": {
             "description": "On whatsapp-web.js, `ENGINE_PAGE_ERROR` with the name `StatusNotPosted` when WhatsApp Web reports that the post failed (`ERROR_NETWORK`, `ERROR_UPLOAD` or `ERROR_UNKNOWN`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "On whatsapp-web.js, the request carries `recipients`. That engine cannot limit a status to a list of people and would post it to the whole status-privacy audience of the account, so it posts nothing: leave `recipients` out there. A keyed post frees its `Idempotency-Key`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -16601,6 +16670,15 @@
                     "audio": {
                       "url": "https://example.com/voice.ogg"
                     },
+                    "backgroundColor": "#25D366"
+                  }
+                },
+                "toRecipients": {
+                  "summary": "Baileys: to the people named, which it requires",
+                  "value": {
+                    "audio": {
+                      "url": "https://example.com/voice.ogg"
+                    },
                     "backgroundColor": "#25D366",
                     "recipients": [
                       "628123456789@c.us"
@@ -16613,7 +16691,7 @@
         },
         "responses": {
           "201": {
-            "description": "Voice status posted. WhatsApp plays a status voice note only as Ogg/Opus and neither engine transcodes, so convert first via POST /media/convert/voice. The recipients allow-list is honored on Baileys only; whatsapp-web.js broadcasts to the account's status-privacy audience.",
+            "description": "Voice status posted. WhatsApp plays a status voice note only as Ogg/Opus and neither engine transcodes, so convert first via POST /media/convert/voice. Baileys posts it to the `recipients` given; whatsapp-web.js posts it to the account's status-privacy audience.",
             "content": {
               "application/json": {
                 "schema": {
@@ -16694,6 +16772,16 @@
           },
           "500": {
             "description": "On whatsapp-web.js, `ENGINE_PAGE_ERROR` with the name `StatusNotPosted` when WhatsApp Web reports that the post failed (`ERROR_NETWORK`, `ERROR_UPLOAD` or `ERROR_UNKNOWN`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "On whatsapp-web.js, the request carries `recipients`. That engine cannot limit a status to a list of people and would post it to the whole status-privacy audience of the account, so it posts nothing: leave `recipients` out there. A keyed post frees its `Idempotency-Key`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -27260,7 +27348,7 @@
             ]
           },
           "recipients": {
-            "description": "Recipient JIDs (0–256). WhatsApp Status is not posted to a group — use @c.us or @lid individuals. Required on the Baileys engine (it posts to exactly this allow-list); ignored by whatsapp-web.js, which broadcasts to the account's status-privacy audience — omit it there.",
+            "description": "Recipient JIDs (0–256). WhatsApp Status is not posted to a group — use @c.us or @lid individuals. Required on the Baileys engine (it posts to exactly this allow-list). Leave it out on whatsapp-web.js, which can only post to the account's status-privacy audience and refuses a list with a 501.",
             "example": [
               "628123456789@c.us"
             ],
@@ -27338,7 +27426,7 @@
             "maxLength": 1024
           },
           "recipients": {
-            "description": "Recipient JIDs (0–256), @c.us or @lid. Required on the Baileys engine (it posts to exactly this allow-list); ignored by whatsapp-web.js, which broadcasts to the account's status-privacy audience — omit it there.",
+            "description": "Recipient JIDs (0–256), @c.us or @lid. Required on the Baileys engine (it posts to exactly this allow-list). Leave it out on whatsapp-web.js, which can only post to the account's status-privacy audience and refuses a list with a 501.",
             "example": [
               "628123456789@c.us"
             ],
@@ -27371,7 +27459,7 @@
             "maxLength": 1024
           },
           "recipients": {
-            "description": "Recipient JIDs (0–256), @c.us or @lid. Required on the Baileys engine (it posts to exactly this allow-list); ignored by whatsapp-web.js, which broadcasts to the account's status-privacy audience — omit it there.",
+            "description": "Recipient JIDs (0–256), @c.us or @lid. Required on the Baileys engine (it posts to exactly this allow-list). Leave it out on whatsapp-web.js, which can only post to the account's status-privacy audience and refuses a list with a 501.",
             "example": [
               "628123456789@c.us"
             ],
@@ -27403,7 +27491,7 @@
             "example": "#25D366"
           },
           "recipients": {
-            "description": "Recipient JIDs (0–256), @c.us or @lid. Required on the Baileys engine (it posts to exactly this allow-list); ignored by whatsapp-web.js, which broadcasts to the account's status-privacy audience — omit it there.",
+            "description": "Recipient JIDs (0–256), @c.us or @lid. Required on the Baileys engine (it posts to exactly this allow-list). Leave it out on whatsapp-web.js, which can only post to the account's status-privacy audience and refuses a list with a 501.",
             "example": [
               "628123456789@c.us"
             ],

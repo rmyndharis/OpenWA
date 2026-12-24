@@ -83,7 +83,7 @@ const (
 )
 
 // SendTextStatusRequest posts a text status. Recipients is required on the Baileys
-// engine only (absent/empty → 400 there); whatsapp-web.js ignores it — leave nil.
+// engine only (absent/empty → 400 there); whatsapp-web.js refuses it with a 501, so leave it nil there.
 type SendTextStatusRequest struct {
 	Text            string      `json:"text"`
 	Recipients      []string    `json:"recipients,omitempty"`

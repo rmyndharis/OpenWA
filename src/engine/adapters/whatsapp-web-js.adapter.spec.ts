@@ -3942,8 +3942,31 @@ describe('WhatsAppWebJsAdapter status methods', () => {
     return adapter;
   };
   const media = { mimetype: 'image/png', data: 'iVBOR' };
-  const options = { recipients: ['628111@c.us'] };
+  const options = {};
   const STATUS_TTL_MS = 24 * 3_600_000;
+
+  // whatsapp-web.js has no way to limit a status to a list: it would go to the account's whole status audience.
+  it.each([['postTextStatus'], ['postImageStatus'], ['postVideoStatus'], ['postVoiceStatus']] as const)(
+    '%s refuses a recipients list, and posts nothing',
+    async method => {
+      const sendMessage = jest.fn().mockResolvedValue({ id: { _serialized: 'STATUS9' }, timestamp: 1700000014 });
+      const adapter = readyAdapter({ sendMessage });
+      const to = { recipients: ['628111@c.us'] };
+      const call = method === 'postTextStatus' ? adapter.postTextStatus('hello', to) : adapter[method](media, to);
+
+      await expect(call).rejects.toBeInstanceOf(EngineNotSupportedError);
+      await expect(call).rejects.toThrow(/recipients/);
+      expect(provesNothingSent(await call.catch((error: unknown) => error))).toBe(true);
+      expect(sendMessage).not.toHaveBeenCalled();
+    },
+  );
+
+  it('posts a status whose recipients list is empty, as one without a list', async () => {
+    const sendMessage = jest.fn().mockResolvedValue({ id: { _serialized: 'STATUS0' }, timestamp: 1700000009 });
+    await expect(readyAdapter({ sendMessage }).postTextStatus('hello', { recipients: [] })).resolves.toMatchObject({
+      statusId: 'STATUS0',
+    });
+  });
 
   it('postTextStatus posts to status@broadcast with styling in `extra` and returns a StatusResult', async () => {
     const sendMessage = jest.fn().mockResolvedValue({ id: { _serialized: 'STATUS1' }, timestamp: 1700000010 });

@@ -250,11 +250,9 @@ export class WwebjsStatus {
     }
   }
 
-  private warnedStatusRecipients = false;
-
   async postTextStatus(text: string, options: StatusPostOptions): Promise<StatusResult> {
     this.ensureReadyToSend();
-    this.warnStatusRecipientsOnce(options);
+    this.refuseRecipients(options);
     const client = this.clientToSend();
     // whatsapp-web.js posts a text status by messaging status@broadcast with styling in `extra`
     // (Client.js maps options.extra → page extraOptions → sendStatusTextMsgAction in Utils.js).
@@ -295,7 +293,7 @@ export class WwebjsStatus {
     extra?: { sendAudioAsVoice: true },
   ): Promise<StatusResult> {
     this.ensureReadyToSend();
-    this.warnStatusRecipientsOnce(options);
+    this.refuseRecipients(options);
     const messageMedia = await toMessageMedia(media, this.host.config.proxy?.url, { fallbackType });
     const client = this.clientToSend();
     // Non-idempotent: a replayed post would publish the status twice. See reportPageDeath and postOnPage.
@@ -311,12 +309,16 @@ export class WwebjsStatus {
     return toStatusResult(msg);
   }
 
-  private warnStatusRecipientsOnce(options: StatusPostOptions): void {
-    if (this.warnedStatusRecipients || !options.recipients?.length) return;
-    this.warnedStatusRecipients = true;
-    this.host.logger.warn(
-      "postStatus on the whatsapp-web.js engine broadcasts to the account's status-privacy audience; " +
-        'the recipients allow-list is not honored by whatsapp-web.js (it is on the Baileys engine).',
+  /**
+   * whatsapp-web.js has no way to limit a status to a list, so one posted with `recipients` would reach the account's
+   * whole status audience: people the caller meant to leave out. Refused, with nothing posted.
+   */
+  private refuseRecipients(options: StatusPostOptions): void {
+    if (!options.recipients?.length) return;
+    throw markNothingSent(
+      new EngineNotSupportedError(
+        'postStatus(recipients: whatsapp-web.js cannot limit a status to a list of people, so leave them out)',
+      ),
     );
   }
 

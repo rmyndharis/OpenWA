@@ -16,6 +16,7 @@ import {
   SESSION_NOT_STARTED_404,
   STATUS_POST_409,
   STATUS_POST_500,
+  STATUS_RECIPIENTS_501,
   STATUS_POST_503,
 } from '../../common/openapi/engine-status-responses';
 import { IdempotentSend } from '../message/idempotency/idempotent-send.decorator';
@@ -86,17 +87,31 @@ export class StatusController {
   @RequireRole(ApiKeyRole.OPERATOR)
   @IdempotentSend()
   @ApiOperation({ summary: 'Post a text status' })
+  @ApiBody({
+    type: SendTextStatusDto,
+    examples: {
+      toAudience: {
+        summary: 'To the status-privacy audience of the account (whatsapp-web.js)',
+        value: { text: 'Out for delivery', backgroundColor: '#25D366', font: 0 },
+      },
+      toRecipients: {
+        summary: 'Baileys: to the people named, which it requires',
+        value: { text: 'Out for delivery', backgroundColor: '#25D366', font: 0, recipients: ['628123456789@c.us'] },
+      },
+    },
+  })
   @ApiResponse({
     status: 201,
     description:
-      'Text status posted. The recipients allow-list is honored on Baileys only; whatsapp-web.js broadcasts ' +
-      "to the account's status-privacy audience.",
+      'Text status posted. Baileys posts it to the `recipients` given; whatsapp-web.js posts it to the ' +
+      "account's status-privacy audience.",
     type: StatusResultDto,
   })
   @ApiResponse({ status: 400, description: 'Invalid request, or the post was blocked by a plugin.' })
   @ApiResponse({ status: 503, description: STATUS_POST_503 })
   @ApiResponse({ status: 409, description: STATUS_POST_409 })
   @ApiResponse({ status: 500, description: STATUS_POST_500 })
+  @ApiResponse({ status: 501, description: STATUS_RECIPIENTS_501 })
   @ApiResponse({ status: 404, description: SESSION_NOT_STARTED_404 })
   async sendTextStatus(@Param('sessionId') sessionId: string, @Body() dto: SendTextStatusDto) {
     return this.statusService.postTextStatus(sessionId, dto.text, {
@@ -116,6 +131,10 @@ export class StatusController {
     examples: {
       fromUrl: {
         summary: 'Fetch the media from a URL',
+        value: { image: { url: 'https://example.com/banner.jpg' }, caption: 'New drop!' },
+      },
+      toRecipients: {
+        summary: 'Baileys: to the people named, which it requires',
         value: {
           image: { url: 'https://example.com/banner.jpg' },
           caption: 'New drop!',
@@ -127,8 +146,8 @@ export class StatusController {
   @ApiResponse({
     status: 201,
     description:
-      'Image status posted. The recipients allow-list is honored on Baileys only; whatsapp-web.js broadcasts ' +
-      "to the account's status-privacy audience.",
+      'Image status posted. Baileys posts it to the `recipients` given; whatsapp-web.js posts it to the ' +
+      "account's status-privacy audience.",
     type: StatusResultDto,
   })
   @ApiResponse({
@@ -141,6 +160,7 @@ export class StatusController {
   @ApiResponse({ status: 503, description: `${MEDIA_URL_PROXY_503} ${STATUS_POST_503}` })
   @ApiResponse({ status: 409, description: STATUS_POST_409 })
   @ApiResponse({ status: 500, description: STATUS_POST_500 })
+  @ApiResponse({ status: 501, description: STATUS_RECIPIENTS_501 })
   @ApiResponse({ status: 404, description: SESSION_NOT_STARTED_404 })
   async sendImageStatus(@Param('sessionId') sessionId: string, @Body() dto: SendImageStatusDto) {
     return this.statusService.postImageStatus(sessionId, dto.image, {
@@ -159,6 +179,10 @@ export class StatusController {
     examples: {
       fromUrl: {
         summary: 'Fetch the media from a URL',
+        value: { video: { url: 'https://example.com/clip.mp4' }, caption: 'Demo' },
+      },
+      toRecipients: {
+        summary: 'Baileys: to the people named, which it requires',
         value: { video: { url: 'https://example.com/clip.mp4' }, caption: 'Demo', recipients: ['628123456789@c.us'] },
       },
     },
@@ -166,8 +190,8 @@ export class StatusController {
   @ApiResponse({
     status: 201,
     description:
-      'Video status posted. The recipients allow-list is honored on Baileys only; whatsapp-web.js broadcasts ' +
-      "to the account's status-privacy audience.",
+      'Video status posted. Baileys posts it to the `recipients` given; whatsapp-web.js posts it to the ' +
+      "account's status-privacy audience.",
     type: StatusResultDto,
   })
   @ApiResponse({
@@ -180,6 +204,7 @@ export class StatusController {
   @ApiResponse({ status: 503, description: `${MEDIA_URL_PROXY_503} ${STATUS_POST_503}` })
   @ApiResponse({ status: 409, description: STATUS_POST_409 })
   @ApiResponse({ status: 500, description: STATUS_POST_500 })
+  @ApiResponse({ status: 501, description: STATUS_RECIPIENTS_501 })
   @ApiResponse({ status: 404, description: SESSION_NOT_STARTED_404 })
   async sendVideoStatus(@Param('sessionId') sessionId: string, @Body() dto: SendVideoStatusDto) {
     return this.statusService.postVideoStatus(sessionId, dto.video, {
@@ -198,6 +223,10 @@ export class StatusController {
     examples: {
       fromUrl: {
         summary: 'Fetch the media from a URL',
+        value: { audio: { url: 'https://example.com/voice.ogg' }, backgroundColor: '#25D366' },
+      },
+      toRecipients: {
+        summary: 'Baileys: to the people named, which it requires',
         value: {
           audio: { url: 'https://example.com/voice.ogg' },
           backgroundColor: '#25D366',
@@ -210,8 +239,8 @@ export class StatusController {
     status: 201,
     description:
       'Voice status posted. WhatsApp plays a status voice note only as Ogg/Opus and neither engine ' +
-      'transcodes, so convert first via POST /media/convert/voice. The recipients allow-list is honored ' +
-      "on Baileys only; whatsapp-web.js broadcasts to the account's status-privacy audience.",
+      'transcodes, so convert first via POST /media/convert/voice. Baileys posts it to the `recipients` ' +
+      "given; whatsapp-web.js posts it to the account's status-privacy audience.",
     type: StatusResultDto,
   })
   @ApiResponse({
@@ -224,6 +253,7 @@ export class StatusController {
   @ApiResponse({ status: 503, description: `${MEDIA_URL_PROXY_503} ${STATUS_POST_503}` })
   @ApiResponse({ status: 409, description: STATUS_POST_409 })
   @ApiResponse({ status: 500, description: STATUS_POST_500 })
+  @ApiResponse({ status: 501, description: STATUS_RECIPIENTS_501 })
   @ApiResponse({ status: 404, description: SESSION_NOT_STARTED_404 })
   async sendVoiceStatus(@Param('sessionId') sessionId: string, @Body() dto: SendVoiceStatusDto) {
     return this.statusService.postVoiceStatus(sessionId, dto.audio, {

@@ -46,7 +46,7 @@ class StatusResource
     /**
      * @param array<string,mixed> $body Body may include a `recipients` key (list<string> of JIDs).
      *                                   Required on the Baileys engine (absent/empty -> 400 there);
-     *                                   ignored by whatsapp-web.js — omit it there.
+     *                                   refused with a 501 by whatsapp-web.js: omit it there.
      * @return array<string,mixed>
      */
     public function sendText(string $sessionId, array $body, ?string $idempotencyKey = null): array
@@ -57,7 +57,7 @@ class StatusResource
     /**
      * @param array<string,mixed> $body Body may include a `recipients` key (list<string> of JIDs).
      *                                   Required on the Baileys engine (absent/empty -> 400 there);
-     *                                   ignored by whatsapp-web.js — omit it there.
+     *                                   refused with a 501 by whatsapp-web.js: omit it there.
      * @return array<string,mixed>
      */
     public function sendImage(string $sessionId, array $body, ?string $idempotencyKey = null): array
@@ -68,7 +68,7 @@ class StatusResource
     /**
      * @param array<string,mixed> $body Body may include a `recipients` key (list<string> of JIDs).
      *                                   Required on the Baileys engine (absent/empty -> 400 there);
-     *                                   ignored by whatsapp-web.js — omit it there.
+     *                                   refused with a 501 by whatsapp-web.js: omit it there.
      * @return array<string,mixed>
      */
     public function sendVideo(string $sessionId, array $body, ?string $idempotencyKey = null): array
