@@ -4,7 +4,6 @@ import {
   joinInviteInPage,
   readInviteCodeInPage,
   readInviteInfoInPage,
-  readInviteSenderInPage,
   revokeInviteInPage,
 } from './wwebjs-groups';
 import { runChannelWriteInPage } from './wwebjs-channels';
@@ -63,7 +62,6 @@ describe('a page helper that lands on a document WhatsApp Web has not booted yet
     ['readInviteInfoInPage', readInviteInfoInPage, 'CODE'],
     ['joinInviteInPage', joinInviteInPage, 'CODE'],
     ['pinInPage', pinInPage, 'M'],
-    ['readInviteSenderInPage', readInviteSenderInPage, undefined],
     ['readStatusSetterInPage', readStatusSetterInPage, undefined],
     ['readLeanContacts', readLeanContacts, undefined],
     ['readCurrentLid', readCurrentLid, '628111@c.us'],

@@ -69,13 +69,6 @@ export interface GroupChat extends Omit<Chat, 'isReadOnly' | 'getLabels'> {
   owner?: { _serialized: string };
   isReadOnly?: boolean;
   groupMetadata?: GroupMetadataRaw;
-  addParticipants(
-    ids: string[],
-    options?: Record<string, unknown>,
-  ): Promise<Record<string, { code: number; message: string; isInviteV4Sent: boolean }> | string>;
-  removeParticipants(ids: string[]): Promise<{ status: number }>;
-  promoteParticipants(ids: string[]): Promise<{ status: number }>;
-  demoteParticipants(ids: string[]): Promise<{ status: number }>;
   leave(): Promise<void>;
   /** Resolves false when WA Web rejects the change (e.g. no admin rights) — does not throw. */
   setSubject(subject: string): Promise<boolean>;

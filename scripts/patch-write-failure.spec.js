@@ -85,11 +85,6 @@ const PATCHERS = [
   ],
   ['patch-wwebjs-media-id.js', 'whatsapp-web.js/src/util/Injected/Utils.js', m => m.ANCHOR],
   ['patch-wwebjs-newsletter-preview.js', 'whatsapp-web.js/src/util/Injected/Utils.js', m => m.LEGACY_CALL],
-  [
-    'patch-wwebjs-participant-arity.js',
-    'whatsapp-web.js/src/structures/GroupChat.js',
-    m => finds(m.GROUPS.flatMap(group => group.edits)),
-  ],
   ['patch-wwebjs-ready-sync.js', 'whatsapp-web.js/src/Client.js', m => finds(m.EDITS)],
   ['patch-wwebjs-send-error.js', 'whatsapp-web.js/src/Client.js', m => m.ANCHOR],
   [

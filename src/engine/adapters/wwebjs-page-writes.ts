@@ -1,5 +1,7 @@
 import { type MessageMedia } from 'whatsapp-web.js';
+import { EnginePageError } from '../../common/errors/engine-page.error';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
+import { EngineThrottledError } from '../../common/errors/engine-throttled.error';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
 
 /** The part of Puppeteer's page the adapter's own page functions need. */
@@ -536,9 +538,17 @@ export function isRetryableStatus(status: number): boolean {
 export function settleWriteStatus(status: number, outcome: WriteOutcome, local = false): void {
   if (status >= 200 && status < 300) return;
   if (isRetryableStatus(status)) {
-    throw new EngineTransportError(
-      `WhatsApp answered ${status} to ${outcome.request} and ${outcome.nothing}. Retry after a pause.`,
-    );
+    const detail = `WhatsApp answered ${status} to ${outcome.request} and ${outcome.nothing}. Retry after a pause.`;
+    throw status === 429 ? new EngineThrottledError(detail) : new EngineTransportError(detail);
   }
   throw new EngineRefusedError(outcome.refused(status, local));
+}
+
+/**
+ * The answer to a create that failed in a way which does not say whether it was made. A 500 and not a 503, because
+ * clients repeat a 503 and a repeat could make a second one.
+ */
+export function maybeCreated(what: string, status: number): EnginePageError {
+  const message = `WhatsApp answered ${status} to the creation of ${what}, which may exist`;
+  return new EnginePageError({ name: 'ServerStatusCodeError', message }, new Error(message));
 }

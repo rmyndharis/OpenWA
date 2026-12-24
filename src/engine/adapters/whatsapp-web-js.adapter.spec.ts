@@ -10461,244 +10461,6 @@ describe('WhatsAppWebJsAdapter honest outcomes (no phantom success)', () => {
     });
   });
 
-  describe('addParticipants (per-participant result is honored)', () => {
-    it('maps the per-participant {code, message} object — a partial refusal does not throw', async () => {
-      const addParticipants = jest.fn().mockResolvedValue({
-        '628111@c.us': { code: 200, message: 'The participant was added successfully', isInviteV4Sent: false },
-        '628222@c.us': {
-          code: 403,
-          message: 'The participant can be added by sending private invitation only',
-          isInviteV4Sent: true,
-        },
-        '628333@c.us': { code: 409, message: 'The participant is already a group member', isInviteV4Sent: false },
-      });
-      const adapter = readyAdapter({
-        getChatById: jest.fn().mockResolvedValue(groupChat({ addParticipants })),
-        // The page still has the library's invitation sender, so the add is the library's own.
-        pupPage: { evaluate: jest.fn().mockResolvedValue(true) },
-      });
-
-      const results = await adapter.addParticipants(GROUP, ['628111', '628222@c.us', '628333']);
-
-      expect(addParticipants).toHaveBeenCalledWith(['628111@c.us', '628222@c.us', '628333@c.us']);
-      expect(results).toEqual([
-        { id: '628111@c.us', success: true, status: 200, message: 'The participant was added successfully' },
-        {
-          id: '628222@c.us',
-          success: true,
-          status: 403,
-          message: 'the participant can only be added by private invitation — invite sent',
-        },
-        { id: '628333@c.us', success: false, status: 409, message: 'The participant is already a group member' },
-      ]);
-    });
-
-    it('honors isInviteV4Sent: an all-invite batch resolves instead of throwing "failed for all"', async () => {
-      // wwebjs delivers an inviteV4 and reports 403 + isInviteV4Sent: true for each participant —
-      // every participant was reached, so the batch is a success-with-invite, not a refusal.
-      const addParticipants = jest.fn().mockResolvedValue({
-        '628111@c.us': {
-          code: 403,
-          message: 'The participant can be added by sending private invitation only',
-          isInviteV4Sent: true,
-        },
-        '628222@c.us': {
-          code: 403,
-          message: 'The participant can be added by sending private invitation only',
-          isInviteV4Sent: true,
-        },
-      });
-      const adapter = readyAdapter({
-        getChatById: jest.fn().mockResolvedValue(groupChat({ addParticipants })),
-        // The page still has the library's invitation sender, so the add is the library's own.
-        pupPage: { evaluate: jest.fn().mockResolvedValue(true) },
-      });
-
-      const results = await adapter.addParticipants(GROUP, ['628111', '628222']);
-
-      expect(results).toEqual([
-        {
-          id: '628111@c.us',
-          success: true,
-          status: 403,
-          message: 'the participant can only be added by private invitation — invite sent',
-        },
-        {
-          id: '628222@c.us',
-          success: true,
-          status: 403,
-          message: 'the participant can only be added by private invitation — invite sent',
-        },
-      ]);
-    });
-
-    it('still throws when a 403 came with NO invite sent (the invite could not be delivered)', async () => {
-      const addParticipants = jest.fn().mockResolvedValue({
-        '628111@c.us': {
-          code: 403,
-          message: 'The participant can be added by sending private invitation only',
-          isInviteV4Sent: false,
-        },
-      });
-      const adapter = readyAdapter({
-        getChatById: jest.fn().mockResolvedValue(groupChat({ addParticipants })),
-        // The page still has the library's invitation sender, so the add is the library's own.
-        pupPage: { evaluate: jest.fn().mockResolvedValue(true) },
-      });
-      const err = await adapter.addParticipants(GROUP, ['628111']).catch((e: unknown) => e);
-      expect(err).toBeInstanceOf(EngineRefusedError);
-      expect((err as Error).message).toMatch(/failed for all 1 participant/);
-    });
-
-    it('throws EngineRefusedError (403) when the library resolves a batch-refusal STRING (e.g. not admin)', async () => {
-      const addParticipants = jest
-        .fn()
-        .mockResolvedValue('AddParticipantsError: You have no admin rights to add a participant to a group');
-      const adapter = readyAdapter({
-        getChatById: jest.fn().mockResolvedValue(groupChat({ addParticipants })),
-        // The page still has the library's invitation sender, so the add is the library's own.
-        pupPage: { evaluate: jest.fn().mockResolvedValue(true) },
-      });
-      const err = await adapter.addParticipants(GROUP, ['628111']).catch((e: unknown) => e);
-      expect(err).toBeInstanceOf(EngineRefusedError);
-      expect((err as Error).message).toMatch(/no admin rights/);
-    });
-
-    it('throws EngineRefusedError (403) when EVERY participant is refused', async () => {
-      const addParticipants = jest.fn().mockResolvedValue({
-        '628111@c.us': { code: 404, message: 'The phone number is not registered on WhatsApp', isInviteV4Sent: false },
-        '628222@c.us': { code: 404, message: 'The phone number is not registered on WhatsApp', isInviteV4Sent: false },
-      });
-      const adapter = readyAdapter({
-        getChatById: jest.fn().mockResolvedValue(groupChat({ addParticipants })),
-        // The page still has the library's invitation sender, so the add is the library's own.
-        pupPage: { evaluate: jest.fn().mockResolvedValue(true) },
-      });
-      const err = await adapter.addParticipants(GROUP, ['628111', '628222']).catch((e: unknown) => e);
-      expect(err).toBeInstanceOf(EngineRefusedError);
-      expect((err as Error).message).toMatch(/failed for all 2 participant/);
-    });
-  });
-
-  describe.each([['removeParticipants'], ['promoteParticipants'], ['demoteParticipants']])(
-    '%s (batch {status} is honored)',
-    op => {
-      it('falls back to batch-confirmed entries when the tree is unpatched (no matched marker)', async () => {
-        // Without scripts/patch-wwebjs-participant-arity.js the page reports only the batch status,
-        // so there is nothing per-participant to read. Keeping the old shape is the honest answer
-        // here; inventing an outcome would be the very defect this suite guards against.
-        const chat = groupChat({ [op]: jest.fn().mockResolvedValue({ status: 200 }) });
-        const adapter = readyAdapter({ getChatById: jest.fn().mockResolvedValue(chat) });
-        const results = await (adapter as unknown as Record<string, (g: string, p: string[]) => Promise<unknown>>)[op](
-          GROUP,
-          ['628111', '628222@c.us'],
-        );
-        expect(results).toEqual([
-          {
-            id: '628111@c.us',
-            success: true,
-            status: 200,
-            message: 'confirmed with the batch — wwebjs reports no per-participant outcome',
-          },
-          {
-            id: '628222@c.us',
-            success: true,
-            status: 200,
-            message: 'confirmed with the batch — wwebjs reports no per-participant outcome',
-          },
-        ]);
-      });
-
-      it('reports only the participants the page resolved to members', async () => {
-        const chat = groupChat({ [op]: jest.fn().mockResolvedValue({ status: 200, matched: [true, false] }) });
-        const adapter = readyAdapter({ getChatById: jest.fn().mockResolvedValue(chat) });
-        const results = await (adapter as unknown as Record<string, (g: string, p: string[]) => Promise<unknown>>)[op](
-          GROUP,
-          ['628111', '628222@c.us'],
-        );
-        // The second id was dropped page-side, so WhatsApp never acted on it. Reporting it as a
-        // success is what #1220 was: a removal that never happened, confirmed to the caller.
-        expect(results).toEqual([
-          expect.objectContaining({ id: '628111@c.us', success: true, status: 200 }),
-          expect.objectContaining({ id: '628222@c.us', success: false, status: 404 }),
-        ]);
-      });
-
-      it('throws EngineRefusedError when the page resolved none of the requested participants', async () => {
-        const chat = groupChat({ [op]: jest.fn().mockResolvedValue({ status: 200, matched: [false, false] }) });
-        const adapter = readyAdapter({ getChatById: jest.fn().mockResolvedValue(chat) });
-        await expect(
-          (adapter as unknown as Record<string, (g: string, p: string[]) => Promise<unknown>>)[op](GROUP, [
-            '628111',
-            '628222@c.us',
-          ]),
-        ).rejects.toBeInstanceOf(EngineRefusedError);
-      });
-
-      it('ignores a matched marker whose length does not match the request', async () => {
-        // A partially applied patch must degrade to the old behaviour rather than read undefined at
-        // an index and report a real participant as untouched.
-        const chat = groupChat({ [op]: jest.fn().mockResolvedValue({ status: 200, matched: [true] }) });
-        const adapter = readyAdapter({ getChatById: jest.fn().mockResolvedValue(chat) });
-        const results = await (adapter as unknown as Record<string, (g: string, p: string[]) => Promise<unknown>>)[op](
-          GROUP,
-          ['628111', '628222@c.us'],
-        );
-        expect(results).toEqual([
-          expect.objectContaining({ success: true }),
-          expect.objectContaining({ success: true }),
-        ]);
-      });
-
-      it('translates the empty-batch page rejection into a refusal rather than a 500', async () => {
-        const chat = groupChat({
-          [op]: jest
-            .fn()
-            .mockRejectedValue(new Error('Evaluation failed: Error: expected at least 1 children, but found 0')),
-        });
-        const adapter = readyAdapter({ getChatById: jest.fn().mockResolvedValue(chat) });
-        await expect(
-          (adapter as unknown as Record<string, (g: string, p: string[]) => Promise<unknown>>)[op](GROUP, ['628111']),
-        ).rejects.toBeInstanceOf(EngineRefusedError);
-      });
-
-      it('rethrows an unrecognised page failure instead of calling it a refusal', async () => {
-        // A dead transport must not be sold to the caller as a permissions problem — the Baileys
-        // adapter states the same rule for its own empty-results guard.
-        const boom = new Error('Protocol error (Runtime.callFunctionOn): Target closed');
-        const chat = groupChat({ [op]: jest.fn().mockRejectedValue(boom) });
-        const adapter = readyAdapter({ getChatById: jest.fn().mockResolvedValue(chat) });
-        const err = await (adapter as unknown as Record<string, (g: string, p: string[]) => Promise<unknown>>)
-          [op](GROUP, ['628111'])
-          .catch((e: unknown) => e);
-        expect(err).toBe(boom);
-      });
-
-      it('throws EngineRefusedError on a non-200 batch status instead of reporting success', async () => {
-        const chat = groupChat({ [op]: jest.fn().mockResolvedValue({ status: 403 }) });
-        const adapter = readyAdapter({ getChatById: jest.fn().mockResolvedValue(chat) });
-        await expect(
-          (adapter as unknown as Record<string, (g: string, p: string[]) => Promise<unknown>>)[op](GROUP, ['628111']),
-        ).rejects.toBeInstanceOf(EngineRefusedError);
-      });
-
-      it('qualifies only bare numbers, never double-qualifying an id that carries a domain', async () => {
-        // Characterisation: the old rule (`p.includes('@')`) agreed with toParticipantWid on every
-        // input that reaches here, so this pins the behaviour rather than driving the change. It is
-        // the guard against a future qualifier that appends to an already-domained id.
-        const libOp = jest.fn().mockResolvedValue({ status: 200 });
-        const chat = groupChat({ [op]: libOp });
-        const adapter = readyAdapter({ getChatById: jest.fn().mockResolvedValue(chat) });
-        await (adapter as unknown as Record<string, (g: string, p: string[]) => Promise<unknown>>)[op](GROUP, [
-          '628111',
-          '628222@c.us',
-          '123456789012345@lid',
-        ]);
-        expect(libOp).toHaveBeenCalledWith(['628111@c.us', '628222@c.us', '123456789012345@lid']);
-      });
-    },
-  );
-
   describe('setGroupSubject / setGroupDescription (the status of WhatsApp is honored)', () => {
     // Both are sent in the page. What the page answers beyond a refusal or a success is covered in
     // wwebjs-group-write-status.spec.ts.
@@ -13058,7 +12820,6 @@ describe('WhatsAppWebJsAdapter LID self-admin resolution in groups', () => {
           name: 'LID Group',
           isGroup: true,
           participants: [{ id: { _serialized: SELF_LID, user: '777888999' }, isAdmin: false, isSuperAdmin: false }],
-          removeParticipants: jest.fn().mockResolvedValue({ status: 200 }),
         }),
         pupPage: { evaluate: evaluate2 },
       },
@@ -13152,7 +12913,6 @@ describe('WhatsAppWebJsAdapter LID self-admin resolution in groups', () => {
         return Promise.resolve().then(() => fn());
       });
       const getGroupMembershipRequests = jest.fn().mockResolvedValue([]);
-      const approveGroupMembershipRequests = jest.fn().mockResolvedValue([]);
       const adapter = makeReady({
         info: { wid: { _serialized: SELF_WID, user: SELF_PHONE } },
         pupPage: { evaluate },
@@ -13163,7 +12923,6 @@ describe('WhatsAppWebJsAdapter LID self-admin resolution in groups', () => {
           participants: [{ id: { _serialized: SELF_LID, user: '777888999' }, isAdmin: false, isSuperAdmin: false }],
         }),
         getGroupMembershipRequests,
-        approveGroupMembershipRequests,
       });
 
       const groups = await adapter.getGroups();
@@ -13178,8 +12937,7 @@ describe('WhatsAppWebJsAdapter LID self-admin resolution in groups', () => {
       await expect(adapter.getGroupMembershipRequests(GROUP_2)).rejects.toBeInstanceOf(EngineRefusedError);
       await expect(adapter.approveGroupMembershipRequests(GROUP_2)).rejects.toBeInstanceOf(EngineRefusedError);
       expect(getGroupMembershipRequests).not.toHaveBeenCalled();
-      expect(approveGroupMembershipRequests).not.toHaveBeenCalled();
-      // Cached in WeakMap: still 2 evaluate calls total.
+      // Cached in WeakMap: still 2 evaluate calls total, so the approval did not reach the page either.
       expect(evaluate).toHaveBeenCalledTimes(2);
     } finally {
       delete g.window;
@@ -13321,7 +13079,7 @@ describe('WhatsAppWebJsAdapter LID self-admin resolution in groups', () => {
 
   it('re-checks ensureReady after awaiting resolveSelfIds in refuseNonAdmin before mutating participants', async () => {
     let releaseFindLids!: (lids: string[]) => void;
-    const removeParticipants = jest.fn().mockResolvedValue({ status: 200 });
+    const evaluate = jest.fn();
     const lidStore = {
       getCached: jest.fn(() => undefined),
       resolveLid: jest.fn(() => null),
@@ -13342,8 +13100,8 @@ describe('WhatsAppWebJsAdapter LID self-admin resolution in groups', () => {
           name: 'LID Group',
           isGroup: true,
           participants: [{ id: { _serialized: SELF_LID, user: '777888999' }, isAdmin: true, isSuperAdmin: false }],
-          removeParticipants,
         }),
+        pupPage: { evaluate },
       },
       lidStore,
     );
@@ -13356,7 +13114,7 @@ describe('WhatsAppWebJsAdapter LID self-admin resolution in groups', () => {
     releaseFindLids(['777888999']);
 
     await expect(op).rejects.toBeInstanceOf(EngineNotReadyError);
-    expect(removeParticipants).not.toHaveBeenCalled();
+    expect(evaluate).not.toHaveBeenCalled();
   });
 
   it('propagates navigation and transport-death errors from lazy self-LID evaluation without poisoning the cache', async () => {

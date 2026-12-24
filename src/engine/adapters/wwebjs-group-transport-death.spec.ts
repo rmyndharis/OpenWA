@@ -1,10 +1,9 @@
 import type { Client } from 'whatsapp-web.js';
-import { WwebjsGroups, readInviteCodeInPage, readInviteSenderInPage } from './wwebjs-groups';
+import { WwebjsGroups, readInviteCodeInPage } from './wwebjs-groups';
 import { createLogger } from '../../common/services/logger.service';
 import { type WwebjsEngineHost } from './wwebjs-host';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
 import { EngineNotSentError } from '../../common/errors/engine-not-sent.error';
-import { EngineRefusedError } from '../../common/errors/engine-refused.error';
 
 /**
  * Both group reads reported a dead page and then rethrew the raw Puppeteer error, so the caller got
@@ -84,12 +83,10 @@ describe('group writes classify a dead page', () => {
       info: {},
       getChatById:
         chat instanceof Promise ? jest.fn(() => chat) : jest.fn().mockResolvedValue({ isGroup: true, ...chat }),
-      // The page still has the library's invitation sender and no job for the invite code, so that read is the
-      // library's own call through the chat. A row about the page call overrides it.
+      // The page has no job for the invite code, so that read is the library's own call through the chat. A row about
+      // the page call overrides it.
       pupPage: {
-        evaluate: jest.fn((fn: unknown) =>
-          Promise.resolve(fn === readInviteSenderInPage ? true : fn === readInviteCodeInPage ? 'missing' : undefined),
-        ),
+        evaluate: jest.fn((fn: unknown) => Promise.resolve(fn === readInviteCodeInPage ? 'missing' : undefined)),
       },
       ...clientMethods,
     };
@@ -110,15 +107,18 @@ describe('group writes classify a dead page', () => {
   const CONVERGING: [string, string, (g: WwebjsGroups) => Promise<unknown>][] = [
     ['getGroupInviteCode', 'getInviteCode', g => g.getGroupInviteCode(GROUP)],
   ];
-  const NON_CONVERGING_CHAT: [string, string, (g: WwebjsGroups) => Promise<unknown>][] = [
-    ['addParticipants', 'addParticipants', g => g.addParticipants(GROUP, ['628111@c.us'])],
-    ['removeParticipants', 'removeParticipants', g => g.removeParticipants(GROUP, ['628111@c.us'])],
-    ['promoteParticipants', 'promoteParticipants', g => g.promoteParticipants(GROUP, ['628111@c.us'])],
-    ['demoteParticipants', 'demoteParticipants', g => g.demoteParticipants(GROUP, ['628111@c.us'])],
-  ];
-  const MEMBERSHIP: [string, (g: WwebjsGroups) => Promise<unknown>][] = [
-    ['approveGroupMembershipRequests', g => g.approveGroupMembershipRequests(GROUP, ['628111@c.us'])],
-    ['rejectGroupMembershipRequests', g => g.rejectGroupMembershipRequests(GROUP, ['628111@c.us'])],
+  // The requests about people are sent in-page too, and are answered person by person.
+  const NON_CONVERGING: [string, string, (g: WwebjsGroups) => Promise<unknown>][] = [
+    ['addParticipants', 'pupPage.evaluate', g => g.addParticipants(GROUP, ['628111@c.us'])],
+    ['removeParticipants', 'pupPage.evaluate', g => g.removeParticipants(GROUP, ['628111@c.us'])],
+    ['promoteParticipants', 'pupPage.evaluate', g => g.promoteParticipants(GROUP, ['628111@c.us'])],
+    ['demoteParticipants', 'pupPage.evaluate', g => g.demoteParticipants(GROUP, ['628111@c.us'])],
+    [
+      'approveGroupMembershipRequests',
+      'pupPage.evaluate',
+      g => g.approveGroupMembershipRequests(GROUP, ['628111@c.us']),
+    ],
+    ['rejectGroupMembershipRequests', 'pupPage.evaluate', g => g.rejectGroupMembershipRequests(GROUP, ['628111@c.us'])],
   ];
 
   // The group writes are sent in-page, where the page has the job, and converge when repeated.
@@ -155,7 +155,7 @@ describe('group writes classify a dead page', () => {
     ([op, run]): [string, string, (g: WwebjsGroups) => Promise<unknown>] => [op, 'pupPage.evaluate', run],
   );
 
-  it.each([...CONVERGING, ...GROUP_WRITES_IN_PAGE, ...NON_CONVERGING_CHAT, REVOKE, DELETE_PICTURE])(
+  it.each([...CONVERGING, ...GROUP_WRITES_IN_PAGE, ...NON_CONVERGING, REVOKE, DELETE_PICTURE])(
     '%s answers a dead page during the group lookup with 503 before calling %s',
     async (op, _method, run) => {
       const lookup = Promise.reject(transportError);
@@ -197,38 +197,25 @@ describe('group writes classify a dead page', () => {
     await expect(run(groups)).rejects.toBe(failure);
   });
 
-  it.each(NON_CONVERGING_CHAT)('%s reports a dead page in %s but keeps the raw error', async (op, method, run) => {
-    const { groups, reportIfPageTransportError } = makeGroups({
-      [method]: jest.fn().mockRejectedValue(transportError),
-    });
+  it.each(NON_CONVERGING)('%s reports a dead page in %s but keeps the raw error', async (op, _method, run) => {
+    const { groups, reportIfPageTransportError } = makeGroups(
+      {},
+      { pupPage: { evaluate: jest.fn().mockRejectedValue(transportError) } },
+    );
 
     await expect(run(groups)).rejects.toBe(transportError);
     expect(reportIfPageTransportError).toHaveBeenCalledTimes(1);
     expect(reportIfPageTransportError).toHaveBeenCalledWith(transportError, op);
   });
 
-  // The page is asked whether the library's invitation sender exists before the add. That is a read made before
-  // anything is sent, like the group lookup in front of it, so a dead page there answers 503 with the death signal and
-  // the add is never attempted. A dead page in the add itself keeps its raw error (above).
-  it('addParticipants answers 503 and reports a dead page in the question about the invitation sender', async () => {
-    const addParticipants = jest.fn();
-    const { groups, reportIfPageTransportError } = makeGroups(
-      { addParticipants },
-      { pupPage: { evaluate: jest.fn().mockRejectedValue(transportError) } },
+  // The lookup in front of the write is a read: a page that did not answer it in time was asked for nothing else.
+  it.each(NON_CONVERGING)('%s answers a lookup that timed out as not sent', async (_op, _method, run) => {
+    const lookup = Promise.reject(
+      new Error("Runtime.callFunctionOn timed out. Increase the 'protocolTimeout' setting"),
     );
+    lookup.catch(() => undefined);
 
-    await expect(groups.addParticipants(GROUP, ['628111@c.us'])).rejects.toBeInstanceOf(EngineTransportError);
-    expect(reportIfPageTransportError).toHaveBeenCalledWith(transportError, 'addParticipants');
-    expect(addParticipants).not.toHaveBeenCalled();
-  });
-
-  it('addParticipants leaves an ordinary failure of the question about the invitation sender untouched', async () => {
-    const failure = new Error('Evaluation failed: x');
-    const addParticipants = jest.fn();
-    const { groups } = makeGroups({ addParticipants }, { pupPage: { evaluate: jest.fn().mockRejectedValue(failure) } });
-
-    await expect(groups.addParticipants(GROUP, ['628111@c.us'])).rejects.toBe(failure);
-    expect(addParticipants).not.toHaveBeenCalled();
+    await expect(run(makeGroups(lookup).groups)).rejects.toBeInstanceOf(EngineNotSentError);
   });
 
   it('revokeGroupInviteCode reports a dead page in its write but keeps the raw error', async () => {
@@ -270,16 +257,6 @@ describe('group writes classify a dead page', () => {
     await expect(groups.revokeGroupInviteCode(GROUP)).rejects.toBe(failure);
   });
 
-  it.each(MEMBERSHIP)('%s reports a dead page but keeps the raw error', async (op, run) => {
-    const { groups, reportIfPageTransportError } = makeGroups(
-      {},
-      { [op]: jest.fn().mockRejectedValue(transportError) },
-    );
-
-    await expect(run(groups)).rejects.toBe(transportError);
-    expect(reportIfPageTransportError).toHaveBeenCalledWith(transportError, op);
-  });
-
   it.each(CONVERGING)('%s leaves an ordinary failure in %s untouched and unreported', async (_op, method, run) => {
     const failure = new Error('Evaluation failed: x');
     const { groups, reportIfPageTransportError } = makeGroups({ [method]: jest.fn().mockRejectedValue(failure) });
@@ -289,18 +266,11 @@ describe('group writes classify a dead page', () => {
   });
 
   // reportPageDeath hands every failure to the host, whose own classifier ignores an ordinary one.
-  it.each(NON_CONVERGING_CHAT)('%s leaves an ordinary failure in %s untouched', async (_op, method, run) => {
+  it.each(NON_CONVERGING)('%s leaves an ordinary failure in %s untouched', async (_op, _method, run) => {
     const failure = new Error('Evaluation failed: x');
-    const { groups } = makeGroups({ [method]: jest.fn().mockRejectedValue(failure) });
+    const { groups } = makeGroups({}, { pupPage: { evaluate: jest.fn().mockRejectedValue(failure) } });
 
     await expect(run(groups)).rejects.toBe(failure);
-  });
-
-  it('still maps an empty participant batch to a refusal, not a death', async () => {
-    const arity = new Error('Evaluation failed: expected at least 1 children');
-    const { groups } = makeGroups({ removeParticipants: jest.fn().mockRejectedValue(arity) });
-
-    await expect(groups.removeParticipants(GROUP, ['628111@c.us'])).rejects.toThrow(EngineRefusedError);
   });
 
   it('preserves the underlying EngineTransportError as cause when readBeforeWrite wraps it as EngineNotSentError', async () => {

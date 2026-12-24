@@ -14,8 +14,8 @@ import type { GroupEvent } from '../interfaces/whatsapp-engine.interface';
  * engines. The two upstreams disagree on every shape involved:
  *
  *  - whatsapp-web.js resolves raw page-context store objects — requester wids can arrive as
- *    `{_serialized}` OR `{$1}` (the #747 minifier rename), `requestMethod` is a PascalCase token,
- *    and approve/reject resolve `{requesterId, error?, message}` per requester.
+ *    `{_serialized}` OR `{$1}` (the #747 minifier rename), and `requestMethod` is a PascalCase token.
+ *    Approve and reject are the adapter's own page call (see wwebjs-group-people.spec.ts).
  *  - Baileys resolves bare wire attrs — engine-dialect `jid`, snake_case `request_method`, and a
  *    stringly `request_time`; approve/reject resolve `[{status, jid}]` like the participant writes.
  *
@@ -33,8 +33,6 @@ const logger = createLogger('membership-requests.spec');
 type WwebjsClientStub = {
   getChatById: jest.Mock;
   getGroupMembershipRequests: jest.Mock;
-  approveGroupMembershipRequests: jest.Mock;
-  rejectGroupMembershipRequests: jest.Mock;
 };
 
 function makeWwebjsGroups(): { groups: WwebjsGroups; client: WwebjsClientStub } {
@@ -43,8 +41,6 @@ function makeWwebjsGroups(): { groups: WwebjsGroups; client: WwebjsClientStub } 
     // stub has to answer that lookup or the guard reads it as "no such group".
     getChatById: jest.fn().mockResolvedValue({ isGroup: true }),
     getGroupMembershipRequests: jest.fn(),
-    approveGroupMembershipRequests: jest.fn(),
-    rejectGroupMembershipRequests: jest.fn(),
   };
   const host = {
     ensureReady: jest.fn(),
@@ -112,100 +108,6 @@ describe('WwebjsGroups membership requests', () => {
     const result = await groups.getGroupMembershipRequests('120363@g.us');
 
     expect(result).toEqual([{ participantId: '628111@c.us' }]);
-  });
-
-  it.each([
-    ['approve', 'approveGroupMembershipRequests' as const],
-    ['reject', 'rejectGroupMembershipRequests' as const],
-  ])('%ss named requesters and maps the per-requester outcome', async (_action, method) => {
-    const { groups, client } = makeWwebjsGroups();
-    client[method].mockResolvedValue([
-      { requesterId: '628111@c.us', message: 'done' },
-      { requesterId: { $1: '628222@c.us' }, error: 403, message: 'refused' },
-    ]);
-
-    const result = await groups[method]('120363@g.us', ['628111@c.us', '628222@c.us']);
-
-    // The upstream default sleep is restated explicitly so a wwebjs default change cannot
-    // silently alter this gateway's pacing.
-    expect(client[method]).toHaveBeenCalledWith('120363@g.us', {
-      requesterIds: ['628111@c.us', '628222@c.us'],
-      sleep: [250, 500],
-    });
-    expect(result).toEqual([
-      { id: '628111@c.us', success: true, message: 'done' },
-      { id: '628222@c.us', success: false, status: 403, message: 'refused' },
-    ]);
-  });
-
-  it.each([
-    ['approve', 'approveGroupMembershipRequests' as const],
-    ['reject', 'rejectGroupMembershipRequests' as const],
-  ])('%ss a bare phone number after qualifying it, like every other participant write', async (_action, method) => {
-    // GroupService.assertAddressableParticipants blesses a bare number, and the three other
-    // participant paths in this file qualify it before the engine sees it. Unqualified it reaches
-    // the page's `requesterIds.map(createWid)` (in `WWebJS.membershipRequestAction`), which upstream never
-    // does itself — Client.js appends '@c.us' before its own createWid calls — so the caller got an
-    // undiagnosable 500 on whatsapp-web.js for input that succeeds on Baileys.
-    const { groups, client } = makeWwebjsGroups();
-    client[method].mockResolvedValue([{ requesterId: '628123456789@c.us', message: 'done' }]);
-
-    await groups[method]('120363@g.us', ['628123456789', '628222@c.us']);
-
-    expect(client[method]).toHaveBeenCalledWith('120363@g.us', {
-      requesterIds: ['628123456789@c.us', '628222@c.us'],
-      sleep: [250, 500],
-    });
-  });
-
-  it('reports the code-less ServerStatusCodeError entry as a FAILURE, not a success', async () => {
-    // The page util's non-success RPC branch pushes {requesterId, message: 'ServerStatusCodeError'}
-    // with NO error code (in `WWebJS.membershipRequestAction`) — reading "no error field" as success would
-    // sell a server failure as an approval.
-    const { groups, client } = makeWwebjsGroups();
-    client.approveGroupMembershipRequests.mockResolvedValue([
-      { requesterId: '628111@c.us', message: 'ServerStatusCodeError' },
-      { requesterId: '628222@c.us', message: 'Approved successfully' },
-    ]);
-
-    const result = await groups.approveGroupMembershipRequests('120363@g.us', ['628111@c.us', '628222@c.us']);
-
-    expect(result).toEqual([
-      { id: '628111@c.us', success: false, message: 'ServerStatusCodeError' },
-      { id: '628222@c.us', success: true, message: 'Approved successfully' },
-    ]);
-  });
-
-  it('throws EngineRefusedError when every NAMED requester failed', async () => {
-    const { groups, client } = makeWwebjsGroups();
-    client.approveGroupMembershipRequests.mockResolvedValue([
-      { requesterId: '628111@c.us', error: 403, message: 'no' },
-    ]);
-
-    await expect(groups.approveGroupMembershipRequests('120363@g.us', ['628111@c.us'])).rejects.toBeInstanceOf(
-      EngineRefusedError,
-    );
-  });
-
-  it('throws EngineRefusedError when NAMED requesters produced no outcome at all', async () => {
-    const { groups, client } = makeWwebjsGroups();
-    client.approveGroupMembershipRequests.mockResolvedValue([]);
-
-    await expect(groups.approveGroupMembershipRequests('120363@g.us', ['628111@c.us'])).rejects.toBeInstanceOf(
-      EngineRefusedError,
-    );
-  });
-
-  it('resolves [] for approve-all on an empty queue — a no-op, not a refusal', async () => {
-    const { groups, client } = makeWwebjsGroups();
-    client.approveGroupMembershipRequests.mockResolvedValue([]);
-
-    await expect(groups.approveGroupMembershipRequests('120363@g.us')).resolves.toEqual([]);
-
-    expect(client.approveGroupMembershipRequests).toHaveBeenCalledWith('120363@g.us', {
-      requesterIds: null,
-      sleep: [250, 500],
-    });
   });
 });
 

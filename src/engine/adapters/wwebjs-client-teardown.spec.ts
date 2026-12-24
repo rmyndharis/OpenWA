@@ -153,9 +153,13 @@ const CASES: Case[] = [
     // non-idempotent one (an add) would otherwise reach the closing page and fail as a plain 500.
     name: 'a participant add parked in the group lookup',
     build: parked => {
-      const addParticipants = jest.fn();
-      const chat = { isGroup: true, addParticipants };
-      return { client: { getChatById: () => parked.park().then(() => chat) }, unreached: addParticipants };
+      // The add is sent in the page, right after the lookup.
+      const evaluate = jest.fn();
+      const chat = { isGroup: true };
+      return {
+        client: { getChatById: () => parked.park().then(() => chat), pupPage: { evaluate } },
+        unreached: evaluate,
+      };
     },
     run: adapter => adapter.addParticipants('120363@g.us', ['628111@c.us']),
   },

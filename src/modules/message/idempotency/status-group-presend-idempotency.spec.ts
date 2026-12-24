@@ -769,17 +769,22 @@ describe('Pre-send rejections on status and group creation release Idempotency-K
       expect(mocks.markFailed).not.toHaveBeenCalled();
     });
 
-    it('keeps the key failed when client.createGroup itself fails after the check for the create job', async () => {
+    it('keeps the key failed when the create itself fails without saying why', async () => {
+      const wid = { server: 'c.us' };
+      const modules: Record<string, unknown> = {
+        WAWebGroupCreateJob: { createGroup: () => Promise.reject(new Error('unknown failure')) },
+        WAWebWidFactory: { createWid: () => wid },
+        WAWebQueryExistsJob: { queryWidExists: () => Promise.resolve({ wid }) },
+      };
       g.window = {
+        WWebJS: { getChat: jest.fn(), enforceLidAndPnRetrieval: jest.fn() },
         require: (name: string) => {
-          if (name === 'WAWebGroupCreateJob') return { createGroup: jest.fn() };
+          if (modules[name]) return modules[name];
           throw new Error(`Requiring unknown module "${name}"`);
         },
       };
-      const createGroup = jest.fn().mockResolvedValue('CreateGroupError: unknown failure');
       const host = makeWwebjsHost({
         getClient: jest.fn().mockReturnValue({
-          createGroup,
           pupPage: {
             evaluate: (fn: (...a: unknown[]) => unknown, ...a: unknown[]) => Promise.resolve().then(() => fn(...a)),
           },
@@ -795,7 +800,7 @@ describe('Pre-send rejections on status and group creation release Idempotency-K
         runIdempotentSend(store, { sessionId: 's1', key: 'k-wg-post', route: 'create', body: {} }, () =>
           service.createGroup('s1', 'Team', [MEMBER]),
         ),
-      ).rejects.toThrow(/CreateGroupError/);
+      ).rejects.toThrow(/unknown failure/);
 
       expect(pacing.refundGroupReachouts).not.toHaveBeenCalled();
       expect(mocks.markFailed).toHaveBeenCalledWith('s1:k-wg-post');
