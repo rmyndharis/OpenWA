@@ -1256,8 +1256,17 @@ adapter boundary — none silently stubs.
   addressable inside the given chat, and an edit is refused for a message the account did not send, one with no text
   or caption to edit (a location, sticker, poll, contact card or audio), a forwarded one, and one sent more than 20
   minutes ago. WhatsApp acknowledges the last two like any other edit, and recipients drop them. Only whatsapp-web.js
-  holds the edit of a channel post to its own limit, 30 days. Past those guards WhatsApp decides on both, and a change
-  is applied to the stored copy and announced only once it was accepted. whatsapp-web.js reads what its page answers.
+  holds the edit of a channel post to its own rules, 30 days and none of a forwarded post, where Baileys leaves both
+  to WhatsApp. Past those guards WhatsApp decides on both, and a change is applied to the stored copy and announced
+  only once it was accepted. whatsapp-web.js reads what its page answers. WhatsApp Web changes its own copy of a
+  message before it sends the edit, and whatsapp-web.js raises its edit event from that copy, so the adapter keeps the
+  event of an edit it is sending until the page has answered: an edit the page says it did not send (`503`), or sent
+  too late (`403`), is neither stored nor announced. The page keeps the new text all the same, so a history read
+  from it shows that text, and a repeat of the edit may raise no event: the event kept back is announced once a
+  repeat is sent. With no answer from the page the event of that call is announced, since the edit may have gone
+  out, and one kept back earlier stays so until a repeat is reported sent. The page does not tell whose edit an
+  event is, so the adapter sends one edit of a message at a time, and an edit of the same message made on another
+  device meanwhile is taken for the one being sent: it is not announced when that one fails.
   Baileys resolves a send as soon as it is written, so the adapter sends the change under an id chosen ahead and waits
   for WhatsApp's acknowledgement of that id: its `error` is a `403`, or a `503` for `408`, `429` and a `5xx`, and no
   acknowledgement within 30 seconds is a `503` that says the change may have been applied. Repeating such a change is

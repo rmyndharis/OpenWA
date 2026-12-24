@@ -3,6 +3,8 @@ import { EventEmitter } from 'events';
 import { WhatsAppWebJsAdapter } from './whatsapp-web-js.adapter';
 import { runChannelWriteInPage } from './wwebjs-channels';
 import { extractLinkedParentJID, joinInviteInPage, readSelfLidInPage } from './wwebjs-groups';
+import { type WwebjsEngineHost, MAX_UNSENT_EDITS_KEPT, ownEdits } from './wwebjs-host';
+import { registerWwebjsMessageEvents } from './wwebjs-message-events';
 import { getInboundMediaDownloads, resetInboundMediaDownloads } from './wwebjs-inbound-media-metrics';
 import {
   downloadMediaInPage,
@@ -6439,6 +6441,9 @@ describe('LID resolution for individual sends (#573 — WhatsApp @c.us → @lid 
 });
 
 describe('editMessage', () => {
+  // Puppeteer's own words for a command the page did not answer within protocolTimeout.
+  const PROTOCOL_TIMEOUT =
+    "Runtime.callFunctionOn timed out. Increase the 'protocolTimeout' setting in launch/connect calls.";
   const ready = (client: unknown): WhatsAppWebJsAdapter => {
     const adapter = new WhatsAppWebJsAdapter({ sessionId: 's', sessionDataPath: './data/sessions', puppeteer: {} });
     (adapter as unknown as { status: EngineStatus }).status = EngineStatus.READY;
@@ -6530,6 +6535,158 @@ describe('editMessage', () => {
     const edit = jest.fn().mockResolvedValue({ id: { _serialized: 'M1' }, timestamp: 1700000002, _data });
     const adapter = ready(chatWith([{ id: { _serialized: 'M1' }, edit }]));
     await expect(adapter.editMessage('628123456789@c.us', 'M1', 'x')).resolves.toMatchObject({ id: 'M1' });
+  });
+
+  // WhatsApp Web changes its own copy before it sends the edit, and whatsapp-web.js raises message_edit from that.
+  it.each([
+    ['announces it once WhatsApp took it', { isSendFailure: false }, 1],
+    ['announces nothing of one that was not sent', { isSendFailure: true }, 0],
+    ['announces nothing of one WhatsApp takes no more', { isSendFailure: true, errorCode: 'EditWindowExpired' }, 0],
+    // The page shows the new text and has not said that the edit failed, so it may have gone out.
+    ['announces it when the page gives no answer', new Error(PROTOCOL_TIMEOUT), 1],
+  ])('keeps the edit event of an edit it is sending, and %s', async (_case, _data, announced) => {
+    const page = new EventEmitter();
+    const onMessageEdited = jest.fn();
+    const id = { _serialized: 'true_628123456789@c.us_M1', id: 'M1' };
+    const shown = { id, from: '628000@c.us', to: '628123456789@c.us', body: 'new', type: 'chat', fromMe: true };
+    let announcedWhileSending = -1;
+    const edit = jest.fn().mockImplementation(() => {
+      page.emit('message_edit', { ...shown, timestamp: 1700000001 }, 'new', 'old');
+      announcedWhileSending = onMessageEdited.mock.calls.length;
+      return _data instanceof Error ? Promise.reject(_data) : Promise.resolve({ id, timestamp: 1700000002, _data });
+    });
+    const adapter = ready(chatWith([{ id, fromMe: true, to: shown.to, edit }]));
+    (adapter as unknown as { callbacks: unknown }).callbacks = { onMessageEdited };
+    registerWwebjsMessageEvents(page as unknown as Client, (adapter as unknown as { host: WwebjsEngineHost }).host);
+
+    const sent = await adapter.editMessage(shown.to, 'M1', 'new').then(
+      () => true,
+      () => false,
+    );
+
+    expect(announcedWhileSending).toBe(0);
+    expect(sent).toBe(announced === 1 && !(_data instanceof Error));
+    expect(onMessageEdited).toHaveBeenCalledTimes(announced);
+    // Nothing is kept for the message afterwards: an edit made on another device is announced as it comes.
+    page.emit('message_edit', { ...shown, body: 'newer', timestamp: 1700000003 }, 'newer', 'new');
+    expect(onMessageEdited).toHaveBeenCalledTimes(announced + 1);
+  });
+
+  describe('an edit WhatsApp Web did not send', () => {
+    const id = { _serialized: 'true_628123456789@c.us_M1', id: 'M1' };
+    const shown = { id, from: '628000@c.us', to: '628123456789@c.us', type: 'chat', fromMe: true };
+    /** A page that answers each edit in turn: whether it raises the event, and whether it sent the edit (unset: no answer). */
+    const editing = (...answers: { raises: boolean; sent?: boolean }[]) => {
+      const page = new EventEmitter();
+      const onMessageEdited = jest.fn();
+      const edit = jest.fn().mockImplementation(async (body: string) => {
+        const answer = answers.shift() ?? { raises: true, sent: true };
+        await Promise.resolve();
+        if (answer.raises) page.emit('message_edit', { ...shown, body, timestamp: 1700000001 }, body, 'old');
+        await Promise.resolve();
+        if (answer.sent === undefined) throw new Error(PROTOCOL_TIMEOUT);
+        return { id, timestamp: 1700000002, _data: { isSendFailure: !answer.sent } };
+      });
+      const adapter = ready(chatWith([{ id, fromMe: true, to: shown.to, edit }]));
+      (adapter as unknown as { callbacks: unknown }).callbacks = { onMessageEdited };
+      const { host } = adapter as unknown as { host: WwebjsEngineHost };
+      registerWwebjsMessageEvents(page as unknown as Client, host);
+      return {
+        page,
+        unsent: ownEdits(host).unsent,
+        send: (body: string, as = 'M1') =>
+          adapter.editMessage(shown.to, as, body).then(
+            () => true,
+            () => false,
+          ),
+        announced: () => onMessageEdited.mock.calls.map(([edited]: [{ body: string }]) => edited.body),
+      };
+    };
+
+    // The page keeps the text of an edit it did not send, and raises nothing when the same text is set again.
+    it('is announced once a repeat of it is sent, though the page raises no event for the repeat', async () => {
+      const quiet = { raises: false, sent: true };
+      const { send, announced } = editing({ raises: true, sent: false }, quiet, quiet);
+
+      expect(await send('new')).toBe(false);
+      expect(announced()).toEqual([]);
+      expect(await send('new')).toBe(true);
+      expect(announced()).toEqual(['new']);
+      // Once: a further edit of the same text has nothing left to announce.
+      await send('new');
+      expect(announced()).toEqual(['new']);
+    });
+
+    it('gives way to the event the page raises for the repeat', async () => {
+      const { send, announced } = editing({ raises: true, sent: false }, { raises: true, sent: true });
+
+      await send('new');
+      await send('newer');
+
+      expect(announced()).toEqual(['newer']);
+    });
+
+    it('is forgotten once the page shows another text', async () => {
+      const { page, send, announced } = editing({ raises: true, sent: false }, { raises: false, sent: true });
+
+      await send('new');
+      page.emit('message_edit', { ...shown, body: 'theirs', timestamp: 1700000003 }, 'theirs', 'new');
+      await send('theirs');
+
+      expect(announced()).toEqual(['theirs']);
+    });
+
+    it('stays kept through a repeat the page gave no answer to', async () => {
+      const { send, announced } = editing(
+        { raises: true, sent: false },
+        { raises: false },
+        { raises: false, sent: true },
+      );
+
+      await send('new');
+      expect(await send('new')).toBe(false);
+      expect(announced()).toEqual([]);
+      await send('new');
+
+      expect(announced()).toEqual(['new']);
+    });
+
+    it('remembers no more unsent edits than its bound, the oldest first to go', async () => {
+      const { send, announced, unsent } = editing({ raises: true, sent: false }, { raises: false, sent: true });
+      for (let n = 0; n < MAX_UNSENT_EDITS_KEPT; n++) unsent.set(`other-${n}`, () => undefined);
+
+      await send('new');
+
+      expect(unsent.size).toBe(MAX_UNSENT_EDITS_KEPT);
+      expect(unsent.has('other-0')).toBe(false);
+      await send('new');
+      expect(announced()).toEqual(['new']);
+    });
+
+    it('is forgotten when an edit the page gave no answer to changed the text', async () => {
+      const { send, announced } = editing(
+        { raises: true, sent: false },
+        { raises: true },
+        { raises: false, sent: true },
+      );
+
+      await send('new');
+      await send('newer');
+      expect(announced()).toEqual(['newer']);
+      await send('newer');
+
+      expect(announced()).toEqual(['newer']);
+    });
+
+    // The page does not tell whose edit an event is, so two edits of one message must not be under way together.
+    it('does not take the event of another edit of the same message for its own', async () => {
+      const { send, announced } = editing({ raises: true, sent: true }, { raises: true, sent: false });
+
+      const sent = await Promise.all([send('one'), send('two', id._serialized)]);
+
+      expect(sent).toEqual([true, false]);
+      expect(announced()).toEqual(['one']);
+    });
   });
 });
 

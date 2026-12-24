@@ -20,7 +20,7 @@ import {
 } from './message-mapper';
 import { extractWwebjsCall, plannedInboundDownload, wwebjsAckToDeliveryStatus } from './wwebjs-messaging';
 import { admitInboundSafely, inboundMediaTimeoutMs, withInboundDownloadTimeout } from './inbound-media-cap';
-import { type WwebjsEngineHost } from './wwebjs-host';
+import { type WwebjsEngineHost, ownEdits } from './wwebjs-host';
 import { inboundLatenessReporter } from './wwebjs-inbound-lateness';
 
 /** How many messages being processed have their changes kept at once, and how many changes one message keeps. */
@@ -578,9 +578,25 @@ export function registerWwebjsMessageEvents(client: Client, host: WwebjsEngineHo
         host.logger.debug('Ignoring the message_edit of a message decrypted in place', { msgId: payload.messageId });
         return;
       }
-      afterMessage(payload.messageId, () => host.getCallbacks().onMessageEdited?.(payload), {
-        editedText: payload.body,
-      });
+      const announce = (): void => {
+        try {
+          afterMessage(payload.messageId, () => host.getCallbacks().onMessageEdited?.(payload), {
+            editedText: payload.body,
+          });
+        } catch (error) {
+          host.logger.error('Error processing message_edit', String(error));
+        }
+      };
+      // An edit this adapter is sending is not known to be sent yet: editMessage announces it, or keeps it back.
+      const own = ownEdits(host);
+      const kept = own.sending.get(payload.messageId);
+      if (kept) {
+        kept.push(announce);
+        return;
+      }
+      // The page shows this text now, not the one of an edit it did not send.
+      own.unsent.delete(payload.messageId);
+      announce();
     } catch (error) {
       host.logger.error('Error processing message_edit', String(error));
     }

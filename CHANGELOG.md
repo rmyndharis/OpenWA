@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   out the first and dropped the others, and every one answered `200`.
 - whatsapp-web.js: an edit that WhatsApp Web could not send answers `503`, or `403` when the message had become too old.
   It answered `200`.
+- whatsapp-web.js: such an edit is no longer stored, nor sent to webhooks and plugins, until a repeat of it is sent.
 - whatsapp-web.js: a forward that failed answers `500` with the name `ForwardFailed`, and the same `Idempotency-Key` can
   be used again. It answered `201` with an empty `messageId`.
 - whatsapp-web.js: a text, a template or a poll that WhatsApp refuses in a channel answers `403`, and `503` after a rate

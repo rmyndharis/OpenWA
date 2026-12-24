@@ -29,6 +29,7 @@ describe('message:persisted after a stored message changes its text', () => {
   let projector: MessageProjector;
   let engine: IWhatsAppEngine;
   let hookManager: { execute: jest.Mock };
+  let webhooks: { dispatch: jest.Mock };
   // The message:received chain of a message waits for this gate when one is set.
   let receivedGate: Promise<void> | undefined;
 
@@ -118,7 +119,7 @@ describe('message:persisted after a stored message changes its text', () => {
       { update: jest.fn().mockResolvedValue({ affected: 1 }) } as unknown as Repository<Session>,
       engines,
       new Proxy({}, { get: () => () => undefined }) as unknown as EventsGateway,
-      { dispatch: jest.fn().mockResolvedValue(undefined) } as unknown as WebhookService,
+      (webhooks = { dispatch: jest.fn().mockResolvedValue(undefined) }) as unknown as WebhookService,
       hookManager as unknown as HookManager,
       { ingest: jest.fn() } as unknown as StatusStoreService,
       { resolveSenderPhone: jest.fn().mockResolvedValue(null) } as unknown as SessionLidResolver,
@@ -170,6 +171,20 @@ describe('message:persisted after a stored message changes its text', () => {
     projector.applyMessageEditQueued('s1', editOf('WA_EDIT_ECHO', 'the corrected text', { fromMe: true }));
     await handedOver(1);
     expect(persistedRows()).toEqual([expect.objectContaining({ id: row.id, body: 'the corrected text' })]);
+  });
+
+  // whatsapp-web.js hands the echo of an edit over as the edit call returns, just ahead of the REST record.
+  it('hands a REST edit over once when its echo is queued just ahead of it', async () => {
+    const row = await seed('WA_EDIT_AHEAD', MessageDirection.OUTGOING);
+    projector.applyMessageEditQueued('s1', editOf('WA_EDIT_AHEAD', 'the corrected text', { fromMe: true }));
+    await projector.recordOutboundMessageEdit('s1', 'WA_EDIT_AHEAD', 'the corrected text', {
+      kind: 'edit',
+      chatId: CHAT,
+      fromMe: true,
+    });
+    await handedOver(1);
+    expect(persistedRows()).toEqual([expect.objectContaining({ id: row.id, body: 'the corrected text' })]);
+    expect(webhooks.dispatch.mock.calls.filter(([, event]) => event === 'message.edited')).toHaveLength(1);
   });
 
   it('hands nothing over for an edit that repeats the stored text', async () => {
