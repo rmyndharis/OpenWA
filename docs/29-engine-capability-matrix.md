@@ -1534,7 +1534,12 @@ adapter boundary — none silently stubs.
   account's ids while the account's id is known in every form the roster uses (phone and lid); any
   other group is listed, with `isAdmin` absent when the account is not found in its roster (matching
   Baileys `groupFetchAllParticipating` for every left group it can prove, and keeping groups whose
-  metadata has not loaded yet). Inbound media downloads fetch directly first under
+  metadata has not loaded yet). A community's own group is left out only on an empty roster, since
+  its roster names the community's admins and not its members, and a group WhatsApp Web marks as
+  ended (deleted on WhatsApp, its chat kept with the roster it last had) is left out whatever that
+  roster holds. `getGroupInfo` still reads a left or ended group, where Baileys answers `404`, and
+  reports `isReadOnly: true` for an ended one, community or not, and for any other group whose
+  roster passes the same test. Inbound media downloads fetch directly first under
   `MEDIA_DOWNLOAD_MAX_BYTES` and `MEDIA_DOWNLOAD_TIMEOUT_MS` (passing an `AbortController` signal
   and `onProgress` cap to `downloadAndMaybeDecrypt`, measuring decrypted bytes before base64
   encoding so over-cap payloads never reach Node, and releasing the caller at

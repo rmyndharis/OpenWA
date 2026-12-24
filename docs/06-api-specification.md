@@ -3194,6 +3194,8 @@ List all groups for a session, with pagination.
 
 Raw array (no envelope). The service calls `engine.getGroups()`, projects each entry down to `id`/`name`/`linkedParentJID`, then paginates to bound the window. Anything else the engine's group object may carry is dropped by that projection — use `GET /groups/:groupId` (participants, settings, owner) when you need more than the identity.
 
+The list holds the groups the account is in, a community's own group included: the `linkedParentJID` of the community's groups names it. Baileys answers what WhatsApp lists. whatsapp-web.js reads the chats WhatsApp Web keeps and leaves out a group that was deleted on WhatsApp and one whose roster shows the account is no longer in it.
+
 ```json
 [
   {
@@ -3248,6 +3250,8 @@ Raw object (no envelope). `engine.getGroupInfo()` returns `GroupInfo | null`; th
 A participant's `number` is MSISDN digits for a `<phone>@c.us` id. For a `<lid>@lid` participant it carries the lid's digits on both engines, which are not a phone number.
 
 On whatsapp-web.js `owner` is `<lid>@lid` on a LID-addressed group even when `participants` shows the same person as `<phone>@c.us`, and the actor and participant ids of that engine's group events can be lids too. Baileys answers the phone form wherever it knows the phone.
+
+`isReadOnly` says that this account cannot post in the group: the group is announce-only and the account is not an admin. WhatsApp Web keeps the chat of a group the account has left, and of one that was deleted on WhatsApp, so whatsapp-web.js still answers `200` for both where Baileys answers `404`: a left group with the roster WhatsApp Web holds for it, usually empty, and a deleted one with the roster it last had. `isReadOnly` is `true` there as well, once the group was deleted or its roster shows the account is no longer in it.
 
 **Errors:** `400` the id does not name a group, or session is not started · `401` missing/invalid `X-API-Key` · `403` a key restricted to selected chats names a group outside its allowlist · `404` `Group <groupId> not found` · `409` conflict or engine not ready (retryable) · `503` session not ready or dependency unavailable (retryable); on Baileys, also when WhatsApp rate-limits or times out the request (code 429 or 408): retry after a pause
 

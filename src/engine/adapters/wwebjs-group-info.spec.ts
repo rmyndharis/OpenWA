@@ -14,9 +14,9 @@ const logger = createLogger('wwebjs-group-info.spec');
 const SELF = '628111@c.us';
 const OTHER = '628222@c.us';
 
-function makeGroups(chat: Record<string, unknown>): WwebjsGroups {
+function makeGroups(chat: Record<string, unknown>, info: unknown = { wid: { _serialized: SELF } }): WwebjsGroups {
   const client = {
-    info: { wid: { _serialized: SELF } },
+    info,
     getChatById: jest
       .fn()
       .mockResolvedValue({ id: { _serialized: '120363@g.us' }, name: 'Team', isGroup: true, ...chat }),
@@ -85,5 +85,53 @@ describe('WwebjsGroups.getGroupInfo', () => {
     }).getGroupInfo('120363@g.us');
 
     expect(info).toMatchObject({ isAnnounce: false, isReadOnly: false });
+  });
+
+  // WhatsApp Web's own rule for a group nothing can be sent to (WAWebChatGroupUtils): it ended, or the account is
+  // no longer in it. The library overwrites that flag too, so an open group read as writable in both states.
+  describe('a group the account cannot post in whatever its announce setting', () => {
+    const lid = (user: string): Record<string, unknown> => ({
+      id: { _serialized: `${user}@lid`, user },
+      isAdmin: false,
+      isSuperAdmin: false,
+    });
+
+    it.each([
+      [
+        'it ended, whatever roster it last had',
+        { terminated: true },
+        [participant(SELF, true), participant(OTHER, false)],
+      ],
+      ['it ended and was a community', { terminated: true, isParentGroup: true }, [participant(OTHER, true)]],
+      ['the account left it and its roster is empty', {}, []],
+      ['the account left it and its roster names only others', {}, [participant(OTHER, true)]],
+    ])('reports a group as read-only once %s', async (_state, groupMetadata, participants) => {
+      const info = await makeGroups({ groupMetadata, participants }).getGroupInfo('120363@g.us');
+
+      expect(info).toMatchObject({ isAnnounce: false, isReadOnly: true });
+    });
+
+    it('reports an empty roster as read-only while the id of the account is not known yet', async () => {
+      const info = await makeGroups({ groupMetadata: {}, participants: [] }, {}).getGroupInfo('120363@g.us');
+
+      expect(info).toMatchObject({ isReadOnly: true });
+    });
+
+    it.each([
+      // A lid roster and no lid known for the account: a roster that does not name it proves nothing.
+      ['a roster of lids while the lid of the account is unknown', {}, [lid('777888999'), lid('111222333')]],
+      // WhatsApp Web exempts a community's own group, whose roster names the admins and not the members.
+      [
+        'the roster of a community, which does not name its members',
+        { isParentGroup: true },
+        [participant(OTHER, true)],
+      ],
+      ['a roster with an entry that cannot be read', {}, [participant(OTHER, true), { id: {}, isAdmin: false }]],
+      ['a group whose roster has not loaded', {}, undefined],
+    ])('keeps a group writable on %s', async (_state, groupMetadata, participants) => {
+      const info = await makeGroups({ groupMetadata, participants }).getGroupInfo('120363@g.us');
+
+      expect(info).toMatchObject({ isReadOnly: false });
+    });
   });
 });

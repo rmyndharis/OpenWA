@@ -46,6 +46,10 @@ export interface GroupMetadataRaw {
   ephemeralDuration?: number;
   /** Unix seconds the group was created (WA Web group model). */
   creation?: number;
+  /** WhatsApp no longer has the group: it was deleted. WA Web keeps its chat and the roster it last had. */
+  terminated?: boolean;
+  /** The group is a community's own group, whose roster names its admins and not its members. */
+  isParentGroup?: boolean;
   /**
    * Who may add participants. Typed loosely on purpose: whatsapp-web.js declares this `boolean`
    * (index.d.ts, documented as "true = only admins") but actually writes WhatsApp's raw strings

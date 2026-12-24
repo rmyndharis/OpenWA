@@ -376,6 +376,25 @@ function matchesSelfId(id: string | undefined, selfIds: ReadonlySet<string>): bo
   return false;
 }
 
+/**
+ * Whether a roster proves the account is not in the group: it is empty, or it is complete (every id readable) and
+ * names none of the account's ids while the account's id is known in every form the roster uses (phone and lid).
+ * Anything less is no proof: hiding an active group (as in 0.39.0) costs more than listing one the account left.
+ */
+function rosterProvesAbsence(
+  rosterSize: number,
+  participantIds: readonly string[],
+  selfIds: ReadonlySet<string>,
+): boolean {
+  if (rosterSize === 0) return true;
+  if (participantIds.length !== rosterSize || selfIds.size === 0) return false;
+  if (participantIds.some(id => matchesSelfId(id, selfIds))) return false;
+  const kinds = (ids: Iterable<string>): Set<string> => new Set(Array.from(ids, id => parseWaId(id).kind));
+  const roster = kinds(participantIds);
+  const self = kinds(selfIds);
+  return (!roster.has('lid') || self.has('lid')) && (!roster.has('user') || self.has('user'));
+}
+
 /** What a status says of a person who was to be added: whatsapp-web.js's words, or the page's where it has none. */
 const ADD_OUTCOMES: Readonly<Record<number, string>> = {
   200: 'The participant was added successfully',
@@ -562,6 +581,10 @@ export class WwebjsGroups {
     const results: Group[] = [];
     for (const g of groups) {
       const groupChat = g as unknown as GroupChat;
+      // WhatsApp Web keeps the chat of a group that was deleted, with the roster it last had.
+      if (groupChat.groupMetadata?.terminated === true) {
+        continue;
+      }
       const participants = groupChat.groupMetadata != null ? groupChat.participants : undefined;
       let isAdmin: boolean | undefined;
       if (Array.isArray(participants)) {
@@ -577,31 +600,14 @@ export class WwebjsGroups {
             findPersistedLids,
             pageLookupState,
           );
-          // Leave a group out only when its loaded roster is empty (above) or complete while selfIds
-          // covers every ID form present (phone and LID); otherwise keep it with isAdmin undefined.
-          // Absence must be proven because hiding active groups (as in 0.39.0) costs more than listing left ones.
+          // Leave a group out only when its roster proves the account is not in it; otherwise keep it with
+          // isAdmin undefined. The roster of a community's own group proves nothing: it names the admins only.
           const isMember = participantIds.some(id => matchesSelfId(id, selfIds));
           if (!isMember) {
-            let hasLidParticipant = false;
-            let hasUserParticipant = false;
-            for (const id of participantIds) {
-              const kind = parseWaId(id).kind;
-              if (kind === 'lid') hasLidParticipant = true;
-              else if (kind === 'user') hasUserParticipant = true;
-            }
-            let hasSelfLid = false;
-            let hasSelfPhone = false;
-            for (const id of selfIds) {
-              const kind = parseWaId(id).kind;
-              if (kind === 'lid') hasSelfLid = true;
-              else if (kind === 'user') hasSelfPhone = true;
-            }
-            const canProveAbsence =
-              participantIds.length === participants.length &&
-              selfIds.size > 0 &&
-              (!hasLidParticipant || hasSelfLid) &&
-              (!hasUserParticipant || hasSelfPhone);
-            if (canProveAbsence) {
+            if (
+              groupChat.groupMetadata?.isParentGroup !== true &&
+              rosterProvesAbsence(participants.length, participantIds, selfIds)
+            ) {
               continue;
             }
           } else {
@@ -659,6 +665,19 @@ export class WwebjsGroups {
         'getGroupInfo',
       );
       const selfIsAdmin = participants.some(p => (p.isAdmin || p.isSuperAdmin) && matchesSelfId(p.id, selfIds));
+      // WhatsApp Web's own rule for a group nothing can be sent to (WAWebChatGroupUtils), which the same overwrite
+      // loses: the group ended, or the account is no longer in it. The roster of a community's own group does not
+      // say the second, as in the list; that it ended closes it like any other group.
+      const roster: unknown = groupChat.participants;
+      const closed =
+        groupChat.groupMetadata?.terminated === true ||
+        (groupChat.groupMetadata?.isParentGroup !== true &&
+          Array.isArray(roster) &&
+          rosterProvesAbsence(
+            roster.length,
+            participants.map(p => p.id),
+            selfIds,
+          ));
 
       return {
         id: chat.id._serialized,
@@ -667,7 +686,7 @@ export class WwebjsGroups {
         owner: readWid(groupChat.owner),
         createdAt: typeof creation === 'number' ? creation : undefined,
         participants,
-        isReadOnly: announce && !selfIsAdmin,
+        isReadOnly: closed || (announce && !selfIsAdmin),
         isAnnounce: announce,
         announce: groupChat.groupMetadata?.announce,
         locked: groupChat.groupMetadata?.restrict,
