@@ -19,8 +19,8 @@ import { EngineTransportError } from '../../common/errors/engine-transport.error
  *
  * But `pinChat`'s `false` is NOT noise: WhatsApp allows at most three pinned chats
  * (`MAX_PIN_COUNT = 3`), and the page returns `false` without pinning when that is already met.
- * That is a real refusal a caller needs to see. So the two directions are asymmetric, and only the
- * pin direction can decline.
+ * That is a real refusal a caller needs to see. So only that answer is read, and in both directions
+ * the state of the chat once the change is over decides the rest.
  *
  * Baileys has no refusal signal at all — `chatModify({pin})` writes a `pinAction` app-state patch
  * and that is the end of it — and, like `mute` and unlike `archive`, the patch carries no

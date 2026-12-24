@@ -7,18 +7,98 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- On Baileys, an edit, a deletion for everyone, a reaction, a pin, the deletion of a status and a member label wait for
+  WhatsApp's answer, for up to 30 seconds. They answer `403` when WhatsApp refuses the change, and `503` when it
+  rate-limits it, fails or does not answer. They answered `200` as soon as the request was written. A client that gives
+  up after 30 seconds, as the SDKs do by default, never sees the `503` of an answer that did not come.
+- whatsapp-web.js: a new group lets every member send messages and edit its info, as on Baileys. The library asks
+  WhatsApp for the opposite, so in groups that earlier versions created only admins can do either, until
+  `PUT /groups/:groupId/settings` opens them.
+
 ### Fixed
 
 - whatsapp-web.js: forwarding a message, creating a call link, changing the profile name and deleting a status no longer
-  answer `500` on the current WhatsApp Web build, which defines what they call only once a certain screen has loaded. The
-  gateway loads it first; a load that fails is a `503`, and a build without the function a `501`, with nothing sent.
-- whatsapp-web.js: deleting a status answers `503` when WhatsApp Web reports that the deletion failed. It answered `200`.
+  answer `500` on the current WhatsApp Web build, which defines what they call only once a certain screen has loaded.
+  The gateway loads it first; a load that fails is a `503`, and a build without the function a `501`, with nothing sent.
+- whatsapp-web.js: the `statusId` that posting a status answers names that status, so deleting by it works. The ids that
+  earlier versions answered name none: deleting by one of those still answers `200` and deletes nothing.
+- whatsapp-web.js: a status posted before the session was linked is deleted for everyone who received it. Only the
+  contacts who had viewed it lost it.
+- whatsapp-web.js: deleting a status answers `503` when WhatsApp Web reports that the deletion failed. It answered
+  `200`.
+- whatsapp-web.js: a status that WhatsApp Web could not post answers `500` with the name `StatusNotPosted`. It answered
+  `201`.
+- whatsapp-web.js: deleting or starring a message answers `403` when WhatsApp Web does not allow it, and `503` when it
+  failed. Both answered `200`.
+- whatsapp-web.js: several deletions, or several stars, sent to one chat together all take place. WhatsApp Web carried
+  out the first and dropped the others, and every one answered `200`.
+- whatsapp-web.js: an edit that WhatsApp Web could not send answers `503`, or `403` when the message had become too old.
+  It answered `200`.
+- whatsapp-web.js: a forward that failed answers `500` with the name `ForwardFailed`, and the same `Idempotency-Key` can
+  be used again. It answered `201` with an empty `messageId`.
+- whatsapp-web.js: a text, a template or a poll that WhatsApp refuses in a channel answers `403`, and `503` after a rate
+  limit, a timeout or a server error. It answered `201`, with nothing published.
+- whatsapp-web.js: a reaction to a channel post and a vote in a channel poll answer `403` or `503` when they were not
+  sent. They answered `200`.
+- whatsapp-web.js: for a phone number the session has no chat with, such as one that is not on WhatsApp, the chat
+  history and the chat labels are empty and the message routes answer `404`. All of them answered `500`.
+- whatsapp-web.js: archiving, pinning and marking a chat unread answer once WhatsApp Web has stored the change. An
+  opposite change made right after it was dropped, and answered as done.
+- whatsapp-web.js: label changes made to one chat in quick succession no longer undo each other, and one that was not
+  stored answers `503`.
+- Leaving a group answers `403` when WhatsApp refuses it, and on whatsapp-web.js `503` after a rate limit or a server
+  error. It answered `200`.
+- whatsapp-web.js: creating a group answers `403` when WhatsApp refuses it and `503` when it rate-limits it. Both
+  answered `500`.
+- On Baileys, `participantsCount` of a new group leaves out the participants that WhatsApp did not add.
+- whatsapp-web.js: removing, promoting and demoting members report what WhatsApp answered for each of them. One that it
+  refused was reported as done.
+- whatsapp-web.js: adding several members asks WhatsApp once for all of them. It asked for one at a time, and WhatsApp
+  refuses requests that closely follow each other, so only the first members were added. Join requests are answered in
+  one request too.
+- whatsapp-web.js: adding members answers `503` when WhatsApp rate-limits the request, and names the code of one that
+  WhatsApp refuses. Both answered `403`, with a `400` for each person.
+- whatsapp-web.js: an account that is not an admin can add members to a group that lets every member add. It was refused
+  with `403`.
+- whatsapp-web.js: a participant given as `<lid>@lid` goes into a new group by the phone number behind it. The LID was
+  sent as if it were the number. One whose number the session does not know is left out of a new group, and is a `400`
+  of their own in an add, which failed as a whole with `500`.
+- On Baileys, a participant given as `<lid>@lid` is added, and goes into a new group, by the phone number behind it.
+  WhatsApp refuses an add that names a LID alone, so nobody was added and the answer was `403`. One whose number the
+  session does not know is a `400` of their own in an add.
+- On Baileys, the results of a member change and of answered join requests name each person by the id the request gave.
+  They gave the LID WhatsApp uses for the person, and an empty `id` with a `403` for a number that is not on WhatsApp,
+  which is a `404` now.
+- An account that is not an admin and adds people to a group that approves who joins gets `200`, with a `421` for each
+  person WhatsApp made a join request for. On Baileys it got `403`, although the requests were made.
+- whatsapp-web.js: approving and rejecting join requests report every person, each with a `status`. A failure half way
+  hid the ones that had gone through.
+- On Baileys, approving and rejecting join requests answer a `404` for each person who has no request pending, and deal
+  with the others. WhatsApp can refuse the whole request for one such person, which was a `500`.
+- whatsapp-web.js: creating a channel answers `500` after a rate limit, a timeout or a server error, because the channel
+  may exist, and `403` when WhatsApp refuses it. The first could be a `403` and the second a `500`.
+- whatsapp-web.js: a channel that WhatsApp created without answering its invite link is reported as created. It was a
+  `500`.
+- whatsapp-web.js: a profile picture lookup that WhatsApp rate-limits or fails answers `503`. It answered `url: null`,
+  as for a contact without a picture.
+- On Baileys, a message change that WhatsApp refuses is no longer stored, nor sent to webhooks and plugins.
+- On Baileys, an edit of a forwarded message, or of one sent more than 20 minutes ago, answers `403`, as on
+  whatsapp-web.js. Recipients drop such an edit, so only the stored text changed.
+- On Baileys, a deletion for everyone of a message sent more than 2.5 days ago deletes it for this account alone, as on
+  whatsapp-web.js. Recipients ignore one that late.
+- On Baileys, marking a chat read with `messageIds` that are all the account's own messages answers `success: false`.
+  WhatsApp is told nothing about those.
 
 ### Documentation
 
-- `POST /calls/link`: the API schema and docs/06 name the `503` that Baileys answers when WhatsApp rate-limits the request.
+- `POST /calls/link`: the API schema and docs/06 name the `503` that Baileys answers when WhatsApp rate-limits the
+  request.
 - whatsapp-web.js: the API schema and docs/06 say that a reply and a forward answer `503` when the lookup of the message
   is not answered in time, and `PUT /profile/name` when the page dies during the change.
+- Pinning a message: the API schema, docs/06, docs/18 and the SDK comments say that a group may let only its admins pin.
+  They said that every group does.
 
 ## [0.41.5] - 2026-12-23
 

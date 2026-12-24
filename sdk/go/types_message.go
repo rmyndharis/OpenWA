@@ -648,8 +648,8 @@ type UnpinMessageRequest struct {
 	MessageID string `json:"messageId"`
 }
 
-// StarMessageRequest stars or unstars a message. Best-effort on whatsapp-web.js,
-// which silently ignores a message it will not star.
+// StarMessageRequest stars or unstars a message. whatsapp-web.js answers 403 for a
+// message it will not star (older gateways ignored it silently).
 type StarMessageRequest struct {
 	ChatID    string `json:"chatId"`
 	MessageID string `json:"messageId"`

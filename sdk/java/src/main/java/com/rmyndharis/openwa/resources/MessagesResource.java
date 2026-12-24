@@ -264,7 +264,7 @@ public final class MessagesResource {
 
     /**
      * Pin a message in its chat. durationSeconds must be 86400 (24h), 604800 (7d) or 2592000 (30d);
-     * omit it for the server default of 24h. In a group only admins may pin.
+     * omit it for the server default of 24h. A group may let only its admins pin.
      */
     public SuccessResult pin(String sessionId, PinMessageRequest body) {
         return client.request(
@@ -286,8 +286,8 @@ public final class MessagesResource {
     }
 
     /**
-     * Star or unstar a message. Best-effort on whatsapp-web.js, which silently ignores a message it
-     * will not star.
+     * Star or unstar a message. whatsapp-web.js answers 403 for a message it will not star (older
+     * gateways ignored it silently).
      */
     public SuccessResult star(String sessionId, StarMessageRequest body) {
         return client.request(

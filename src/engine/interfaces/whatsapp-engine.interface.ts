@@ -1522,6 +1522,8 @@ export interface MessageOperationsCapability {
    * that keys the message by the id it was given (Baileys) reports no `id`. `engineChatId` is the chat the deleted
    * message is stored under, as {@link MessageResult.engineChatId} says for an edit. An engine plugin written before
    * these fields may still resolve the id alone, as a string.
+   *
+   * A message that WhatsApp lets nobody delete for everyone any more is deleted for this account alone.
    */
   deleteMessage(
     chatId: string,
@@ -1530,8 +1532,9 @@ export interface MessageOperationsCapability {
   ): Promise<{ id?: string; engineChatId?: string } | string | void>;
 
   /**
-   * Edit the body of a text message. Only the account's OWN messages can be edited; engines reject
-   * non-text or foreign messages at their own layer — the engine's error is surfaced as-is.
+   * Edit the body of a text message. Only the account's OWN messages can be edited, not a forwarded one, and only
+   * for 20 minutes (30 days for a channel post): WhatsApp acknowledges a later edit, but recipients drop it. Engines
+   * reject such a message at their own layer — the engine's error is surfaced as-is.
    *
    * `mentions` re-applies participant tags to the new body. An edit REPLACES the message content, so
    * omitting it drops whatever tags the original carried rather than preserving them.
@@ -1572,8 +1575,8 @@ export interface MessageOperationsCapability {
   /**
    * Pin a message in its chat for a bounded window. WhatsApp only recognises three durations —
    * 86400 (24h), 604800 (7d), 2592000 (30d) — so `durationSeconds` must be one of those; it is
-   * required rather than defaulted here so neither adapter has to invent a value. In a group only
-   * admins may pin; the engines surface their own refusal.
+   * required rather than defaulted here so neither adapter has to invent a value. A group may let only
+   * its admins pin; the engines surface their own refusal.
    */
   pinMessage(chatId: string, messageId: string, durationSeconds: number): Promise<void>;
 
@@ -1680,6 +1683,10 @@ export interface GroupCapability {
 
   getGroupInfo(groupId: string): Promise<GroupInfo | null>;
 
+  /**
+   * Create a group that every member may write to and edit the info of. `participantsCount` counts the members WhatsApp
+   * put into it, so a participant it did not add is left out.
+   */
   createGroup(name: string, participants: string[]): Promise<Group>;
 
   /**
@@ -1745,8 +1752,8 @@ export interface GroupCapability {
 
   /**
    * Set this account's own member label in the group (the per-group tag shown beside its name); an empty
-   * string clears it. Resolves once the label message is handed to WhatsApp: it travels as a group
-   * protocol message with no per-request confirmation, and group metadata does not carry the label back.
+   * string clears it. Resolves once WhatsApp accepted the label message, a protocol message to the group;
+   * group metadata does not carry the label back.
    */
   setGroupMemberLabel(groupId: string, label: string): Promise<void>;
 
@@ -1994,7 +2001,8 @@ export interface ChatCapability {
   ): Promise<boolean>;
 
   /**
-   * Resolves false when the engine cannot act. On Baileys an archived chat needs a known message to
+   * Resolves false when the engine cannot act, and on whatsapp-web.js when the chat is not marked once the
+   * change is over. On Baileys an archived chat needs a known message to
    * key the mark to; a chat that is not archived is marked without one if the session knows it.
    */
   markUnread(chatId: string, stored?: StoredChatMessageLookup): Promise<boolean>;
@@ -2009,6 +2017,7 @@ export interface ChatCapability {
    * Archive or unarchive a chat. Baileys keys the change to a known message of the chat and sends it
    * without one when none is known, which WhatsApp applies as well, but only for a chat the session
    * knows (a chat record, a persisted state row or a stored message); otherwise it resolves false.
+   * whatsapp-web.js answers whether the chat is as asked once the change is over.
    */
   archiveChat(chatId: string, archive: boolean, stored?: StoredChatMessageLookup): Promise<boolean>;
 
@@ -2016,9 +2025,9 @@ export interface ChatCapability {
    * Pin or unpin a chat at the top of the chat list. Chat-level — distinct from `pinMessage`, which
    * pins a message inside a chat.
    *
-   * Resolves false only when the engine DECLINED, and only one direction can: WhatsApp allows at
-   * most three pinned chats, and whatsapp-web.js reports the refusal rather than silently dropping
-   * it. Unpinning always resolves true, and Baileys always resolves true in both directions — it
+   * Resolves false when the chat is not as asked: WhatsApp allows at most three pinned chats, and
+   * whatsapp-web.js reports that refusal rather than silently dropping it, and answers whether the chat is
+   * as asked once the change is over. Baileys always resolves true in both directions — it
    * writes an app-state patch and WhatsApp reports nothing back, so it cannot see the cap. Unlike
    * archiveChat the patch carries no `lastMessages`, so a chat with no known history pins fine.
    */

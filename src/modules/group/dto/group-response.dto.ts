@@ -181,9 +181,7 @@ export class GroupAckResponseDto {
 }
 
 /**
- * Per-participant outcome of a membership write. Engines that report per-participant results map
- * them verbatim; engines that only confirm the batch report one success entry per requested id — so
- * a `success: true` here does not always mean the engine spoke about THAT participant individually.
+ * Per-participant outcome of a membership write, as WhatsApp gave it for that participant.
  */
 export class ParticipantOperationResultDto {
   @ApiProperty({ description: 'Neutral participant id the outcome belongs to.', example: '628123456789@c.us' })

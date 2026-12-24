@@ -96,11 +96,7 @@ export interface SuccessResult {
 export interface ParticipantResult {
   /** Neutral participant id the outcome belongs to. */
   id: string;
-  /**
-   * True only when the engine confirmed the change for this participant. Engines that confirm the
-   * batch rather than each member report one success entry per requested id, so `true` does not
-   * always mean the engine spoke about that participant individually.
-   */
+  /** True only when the engine confirmed the change for this participant. */
   success: boolean;
   /** The engine's own status code, when it gave one. */
   status?: number;

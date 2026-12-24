@@ -32,7 +32,8 @@ import { type EvaluatePage, recordStatusReceiversInPage } from './wwebjs-page-wr
 
 /**
  * The status-post counterpart of `toMessageResult`, but its absent-message case is *narrower* than a
- * send's. `Injected/Utils.js` builds the status model and returns it from the `isStatus` branch before
+ * send's. The `isStatus` branch of `Injected/Utils.js`, as `patch-wwebjs-status.js` leaves it, returns the
+ * message WhatsApp Web posted, or throws `StatusNotPosted` when the post failed, before
  * ever reaching the `Msg.get` miss that makes an ordinary send ambiguous — so the only way back with no
  * message is `Client.js`'s `if (!chat) return null`, i.e. nothing was posted at all. Not an ambiguity:
  * a plain failure, which was previously dressed up as a `201` carrying a `new Date()` invented for a

@@ -449,9 +449,9 @@ export class WwebjsChats {
 
   async pinChat(chatId: string, pin: boolean): Promise<boolean> {
     this.host.ensureReady();
-    // Not `return false` for an unknown chat: `false` is already taken here, and means the three-pin
-    // cap refused a real chat. Conflating the two would tell a caller with a stale chatId that its
-    // pin quota is full.
+    // Not `return false` for an unknown chat: `false` is already taken here, and says of a real chat that
+    // it is not as asked, as when the three-pin cap refused it. Conflating the two would tell a caller with
+    // a stale chatId that its pin quota is full.
     await this.requireResolvableChat(chatId);
     if (!pin) {
       // unpinChat resolves the chat's NEW pin state, which is `false` for every successful unpin —

@@ -112,7 +112,7 @@ export const CURATED_CAPABILITY_EXCEPTIONS: Record<string, MethodCapability> = {
     wwjs: { status: 'supported' },
     baileys: { status: 'supported' },
     evidence:
-      "wwjs Client.archiveChat(chatId)/unarchiveChat(chatId) → Promise<boolean> (index.d.ts) — the CLIENT methods, not Chat.archive(), which resolves void; baileys chatModify({archive,lastMessages}, jid) (Types/Chat.d.ts) keyed to the chat's last message in memory, else the newest stored one, else sent with an empty range for a chat the session knows, which WhatsApp applies as well; an unknown id resolves false",
+      "wwjs Client.archiveChat(chatId)/unarchiveChat(chatId) → Promise<boolean> (index.d.ts) — the CLIENT methods, not Chat.archive(), which resolves void. They only raise the change in the page, so the adapter waits for it there and answers the state of the chat; baileys chatModify({archive,lastMessages}, jid) (Types/Chat.d.ts) keyed to the chat's last message in memory, else the newest stored one, else sent with an empty range for a chat the session knows, which WhatsApp applies as well; an unknown id resolves false",
   },
   getBlockedContacts: {
     wwjs: { status: 'supported' },
@@ -154,7 +154,7 @@ export const CURATED_CAPABILITY_EXCEPTIONS: Record<string, MethodCapability> = {
     wwjs: { status: 'supported' },
     baileys: { status: 'supported' },
     evidence:
-      'wwjs Message.edit(content,options?) (index.d.ts; MessageEditOptions); baileys Editable.edit?: WAMessageKey on the text content variant (Types/Message.d.ts, AnyRegularMessageContent) via sendMessage(jid,{text,edit:key})',
+      'wwjs Message.edit(content,options?) (index.d.ts; MessageEditOptions), whose answer is null for a message that cannot be edited any more and carries isSendFailure when the edit was not sent; baileys Editable.edit?: WAMessageKey on the text content variant (Types/Message.d.ts, AnyRegularMessageContent) via sendMessage(jid,{text,edit:key})',
   },
   getCatalog: {
     wwjs: { status: 'not-available', rootCause: 'library-limitation' },
@@ -267,7 +267,7 @@ export const CURATED_CAPABILITY_EXCEPTIONS: Record<string, MethodCapability> = {
     wwjs: { status: 'supported' },
     baileys: { status: 'supported' },
     evidence:
-      'baileys chatModify({pin: boolean}) (ChatModification, Types/Chat.d.ts) -> pinAction indexed by [pin_v1, jid] (Utils/chat-utils.js); wwjs Client.pinChat/unpinChat (index.d.ts), which resolve the NEW pin state and enforce MAX_PIN_COUNT = 3 page-side (Client.js)',
+      'baileys chatModify({pin: boolean}) (ChatModification, Types/Chat.d.ts) -> pinAction indexed by [pin_v1, jid] (Utils/chat-utils.js); wwjs Client.pinChat/unpinChat (index.d.ts), which resolve the NEW pin state and enforce MAX_PIN_COUNT = 3 page-side (Client.js), before the change is stored: the adapter waits for it and answers the state of the chat',
   },
   pinMessage: {
     wwjs: { status: 'supported' },
@@ -354,7 +354,7 @@ export const CURATED_CAPABILITY_EXCEPTIONS: Record<string, MethodCapability> = {
     wwjs: { status: 'supported' },
     baileys: { status: 'supported' },
     evidence:
-      "wwjs Message.star()/unstar() → Promise<void> (index.d.ts) — void, so there is no refusal signal to map, unlike pin; baileys chatModify({star:{messages:[{id,fromMe}],star}}, jid) (Types/Chat.d.ts) — needs the stored key's fromMe, since the same id means different messages depending on direction",
+      "wwjs WAWebChatSendMessages.sendStarMsgs(chat, [msg], star), run in-page by the adapter after the page's own canStarMsg, a refusal when it says no: Message.star()/unstar() → Promise<void> (index.d.ts) say nothing, and are the call only on a build without those functions; baileys chatModify({star:{messages:[{id,fromMe}],star}}, jid) (Types/Chat.d.ts) — needs the stored key's fromMe, since the same id means different messages depending on direction",
   },
   setGroupDescription: {
     wwjs: { status: 'supported' },
@@ -372,7 +372,7 @@ export const CURATED_CAPABILITY_EXCEPTIONS: Record<string, MethodCapability> = {
     wwjs: { status: 'not-available', rootCause: 'library-limitation' },
     baileys: { status: 'supported' },
     evidence:
-      'wwjs 1.34.8 exposes NO member-label setter: 0 hits for memberLabel or member tag in index.d.ts and src/; adapter throws EngineNotSupportedError; baileys updateMemberLabel(jid, memberLabel) (Socket/messages-send.d.ts) relays a GROUP_MEMBER_LABEL_CHANGE protocol message to the group with the label cut by slice(0, 30) (messages-send.js)',
+      'wwjs 1.34.8 exposes NO member-label setter: 0 hits for memberLabel or member tag in index.d.ts and src/; adapter throws EngineNotSupportedError; baileys relayMessage(jid, message, {messageId}) (Socket/messages-send.d.ts) with the GROUP_MEMBER_LABEL_CHANGE protocol message that updateMemberLabel(jid, memberLabel) (messages-send.js) sends too, but without telling the id that WhatsApp acknowledges',
   },
   setGroupInfoAdminsOnly: {
     wwjs: { status: 'supported' },

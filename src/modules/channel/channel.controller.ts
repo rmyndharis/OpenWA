@@ -149,8 +149,14 @@ export class ChannelController {
   @ApiResponse({
     status: 503,
     description:
-      'WhatsApp rate-limited the create (code 429, Baileys); nothing was created, so retrying after a pause is ' +
-      'safe. A timed-out create is not answered 503, because the channel may have been created.',
+      'WhatsApp rate-limited the create (code 429, Baileys); nothing was created, so retrying after a pause is safe.',
+  })
+  @ApiResponse({
+    status: 500,
+    description:
+      'WhatsApp answered the create with a timeout or a server error (code 408 or 5xx), or on whatsapp-web.js with a ' +
+      'rate limit (code 429 or 423), where WhatsApp Web repeats the request by itself and tells only the last answer. ' +
+      'The channel may exist, so check before retrying.',
   })
   @ApiResponse({ status: 409, description: ENGINE_NOT_READY_409 })
   async create(@Param('sessionId') sessionId: string, @Body() dto: CreateChannelDto) {

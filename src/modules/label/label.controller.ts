@@ -169,7 +169,11 @@ export class LabelController {
   @ApiOperation({ summary: 'Get labels for a specific chat' })
   @ApiParam({ name: 'sessionId', description: 'Session ID' })
   @ApiParam({ name: 'chatId', description: 'Chat ID' })
-  @ApiResponse({ status: 200, description: 'List of labels for the chat', type: [LabelDto] })
+  @ApiResponse({
+    status: 200,
+    description: 'Labels of the chat, none for a number the session has no chat with',
+    type: [LabelDto],
+  })
   @ApiResponse({ status: 400, description: 'Session not started' })
   @ApiResponse({ status: 409, description: ENGINE_NOT_READY_409 })
   @ApiResponse({ status: 501, description: ENGINE_NOT_SUPPORTED_501 })
@@ -208,7 +212,8 @@ export class LabelController {
     status: 503,
     description:
       'WhatsApp did not answer within the request budget. The change may or may not have been applied — ' +
-      'the gateway stopped waiting for a confirmation that never came.',
+      'the gateway stopped waiting for a confirmation that never came. On whatsapp-web.js, also when WhatsApp Web ' +
+      "did not store the change: the chat's labels are unchanged.",
   })
   @ApiResponse({ status: 409, description: ENGINE_NOT_READY_409 })
   async addLabelToChat(
@@ -242,7 +247,8 @@ export class LabelController {
     status: 503,
     description:
       'WhatsApp did not answer within the request budget. The change may or may not have been applied — ' +
-      'the gateway stopped waiting for a confirmation that never came.',
+      'the gateway stopped waiting for a confirmation that never came. On whatsapp-web.js, also when WhatsApp Web ' +
+      "did not store the change: the chat's labels are unchanged.",
   })
   @ApiResponse({ status: 409, description: ENGINE_NOT_READY_409 })
   async removeLabelFromChat(

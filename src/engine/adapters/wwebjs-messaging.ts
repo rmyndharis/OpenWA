@@ -2071,7 +2071,7 @@ export class WwebjsMessaging {
     this.settlePinStatus('pin', messageId, pinned);
     if (pinned !== true) {
       throw new EngineRefusedError(
-        `the pin of message ${messageId} was rejected — in a group only admins may pin, and the duration must be 24h, 7d or 30d`,
+        `the pin of message ${messageId} was rejected: a group may let only its admins pin, and the duration must be 24h, 7d or 30d`,
       );
     }
     this.host.logger.debug('Pinned message', { chatId, messageId, durationSeconds });
@@ -2091,7 +2091,9 @@ export class WwebjsMessaging {
       throw new EngineNotSupportedError('unpinMessage(no compatible pin sender on this build)');
     this.settlePinStatus('unpin', messageId, unpinned);
     if (unpinned !== true) {
-      throw new EngineRefusedError(`the unpin of message ${messageId} was rejected — in a group only admins may unpin`);
+      throw new EngineRefusedError(
+        `the unpin of message ${messageId} was rejected: a group may let only its admins unpin`,
+      );
     }
     this.host.logger.debug('Unpinned message', { chatId, messageId });
   }
