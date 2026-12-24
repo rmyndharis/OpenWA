@@ -29,6 +29,7 @@ import type { SendIdempotencyService } from './send-idempotency.service';
 import { EngineNotReadyError } from '../../../common/errors/engine-not-ready.error';
 import { EnginePageReloadingError } from '../../../common/errors/engine-page-reloading.error';
 import { EngineRefusedError } from '../../../common/errors/engine-refused.error';
+import { EngineTransportError } from '../../../common/errors/engine-transport.error';
 import { provesNothingSent } from '../../../common/errors/engine-not-sent.error';
 import { loadRemoteMediaBuffer } from '../../../common/media/load-remote-media';
 
@@ -811,6 +812,46 @@ describe('Pre-send rejections on status and group creation release Idempotency-K
       expect(pacing.refundGroupReachouts).not.toHaveBeenCalled();
       expect(mocks.markFailed).toHaveBeenCalledWith('s1:k-wg-post');
       expect(mocks.release).not.toHaveBeenCalled();
+    });
+
+    it.each([403, 423])('releases the key and refunds pacing when WhatsApp answers %s', async status => {
+      const wid = { server: 'c.us' };
+      const refusal = Object.assign(new Error('refused'), { name: 'ServerStatusCodeError', status });
+      const modules: Record<string, unknown> = {
+        WAWebGroupCreateJob: { createGroup: () => Promise.reject(refusal) },
+        WAWebWidFactory: { createWid: () => wid },
+        WAWebQueryExistsJob: { queryWidExists: () => Promise.resolve({ wid }) },
+      };
+      g.window = {
+        WWebJS: { getChat: jest.fn(), enforceLidAndPnRetrieval: jest.fn() },
+        require: (name: string) => {
+          if (modules[name]) return modules[name];
+          throw new Error(`Requiring unknown module "${name}"`);
+        },
+      };
+      const host = makeWwebjsHost({
+        getClient: jest.fn().mockReturnValue({
+          pupPage: {
+            evaluate: (fn: (...a: unknown[]) => unknown, ...a: unknown[]) => Promise.resolve().then(() => fn(...a)),
+          },
+        }),
+      });
+      const delegate = new WwebjsGroups(host);
+      const { service, pacing, reservation } = makeGroupService({
+        createGroup: (name, participants) => delegate.createGroup(name, participants),
+      });
+      const { mocks, store } = makeStatefulIdempotencyStore();
+      const key = `k-wg-${status}`;
+
+      const err = await runIdempotentSend(store, { sessionId: 's1', key, route: 'create', body: {} }, () =>
+        service.createGroup('s1', 'Team', [MEMBER]),
+      ).catch((e: unknown) => e);
+
+      expect(err).toBeInstanceOf(status === 403 ? EngineRefusedError : EngineTransportError);
+      expect(provesNothingSent(err)).toBe(true);
+      expect(pacing.refundGroupReachouts).toHaveBeenCalledWith('s1', reservation);
+      expect(mocks.release).toHaveBeenCalledWith(`s1:${key}`);
+      expect(mocks.markFailed).not.toHaveBeenCalled();
     });
   });
 });

@@ -1375,11 +1375,12 @@ adapter boundary — none silently stubs.
   job its `announce` and `restrict` options reversed, so a group it creates lets only admins write and edit the group
   info; one the adapter creates is open to its members, as one Baileys creates is. A person named by a LID goes out by
   the phone number behind it, where the library sent the LID as if it were the number, and one whose number the
-  session does not know is left out. Baileys names the person by the number too, or by the LID when the session does
-  not know it. A participant whose privacy refuses the add is left out and not invited, as on Baileys, and
-  `participantsCount` counts the members WhatsApp added, the account included. A refusal is a `403` and a rate limit
-  (`423`, `429`) a `503`, and neither created a group. A timeout or a server error (`408`, `5xx`) is a `500`, as a
-  dead page is, since the group may exist. Measured live for #2186: the group was created with its participant added.
+  session does not know, or the page or WhatsApp names another LID for, is left out. Baileys names the person by the
+  number WhatsApp reported for that LID and no other, or else by the LID. A participant whose privacy refuses the add
+  is left out and not invited, as on Baileys, and `participantsCount` counts the members WhatsApp added, the account
+  included. A refusal is a `403` and a rate limit (`423`, `429`) a `503`; neither created a group, so a keyed create
+  frees its `Idempotency-Key`. A timeout or a server error (`408`, `5xx`) is a `500`, as a dead page is, since the
+  group may exist. Measured live for #2186: the group was created with its participant added.
 - **`forwardMessage`, `createCallLink`, `setProfileName` and `deleteStatus` (wwjs) load the bundle of a screen.** On
   WhatsApp Web `2.3000.1059955095` the page defines the function the library calls for each of them only once the bundle
   of the screen that uses it has loaded: `forwardMessages` of `WAWebChatForwardMessage` with the forward screen

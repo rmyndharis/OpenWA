@@ -50,8 +50,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stored answers `503`.
 - Leaving a group answers `403` when WhatsApp refuses it, and on whatsapp-web.js `503` after a rate limit or a server
   error. It answered `200`.
-- whatsapp-web.js: creating a group answers `403` when WhatsApp refuses it and `503` when it rate-limits it. Both
-  answered `500`.
+- whatsapp-web.js: creating a group answers `403` when WhatsApp refuses it and `503` when it rate-limits it, and the
+  same `Idempotency-Key` can be used again. Both answered `500` and kept the key.
 - On Baileys, `participantsCount` of a new group leaves out the participants that WhatsApp did not add.
 - whatsapp-web.js: removing, promoting and demoting members report what WhatsApp answered for each of them. One that it
   refused was reported as done.
