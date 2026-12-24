@@ -584,10 +584,11 @@ describe('a protocol timeout is a 503, never a not-found verdict', () => {
         e => ({ getChatById: resolved(groupChat({})), ...pageFailing(e) }),
       ],
       ['group lookup of a write', h => groups(h).setGroupSubject(GROUP, 'Subject'), e => ({ getChatById: failing(e) })],
+      ['group lookup of a leave', h => groups(h).leaveGroup(GROUP), e => ({ getChatById: failing(e) })],
       [
-        'group lookup of a write that does not converge',
+        'group leave',
         h => groups(h).leaveGroup(GROUP),
-        e => ({ getChatById: failing(e) }),
+        e => ({ getChatById: resolved(groupChat({})), ...pageFailing(e) }),
       ],
       ['label add', h => labels(h).addLabelToChat(CHAT, '7'), pageFailing],
       ['label removal', h => labels(h).removeLabelFromChat(CHAT, '7'), pageFailing],
@@ -684,18 +685,6 @@ describe('a protocol timeout is a 503, never a not-found verdict', () => {
 
       expect((await run(host).catch((e: unknown) => e)) === refusal).toBe(true);
       expect(reportIfPageTransportError).not.toHaveBeenCalled();
-    });
-
-    // A write that does not converge keeps the raw error: a replayable 503 there would let a retry apply it twice.
-    it('leaves the leave of a group, which does not converge, with its raw timeout', async () => {
-      const timeout = new Error(await puppeteerProtocolTimeoutMessage());
-      const { host } = makeHost({ getChatById: resolved(groupChat({ leave: failing(timeout) })) });
-
-      expect(
-        (await groups(host)
-          .leaveGroup(GROUP)
-          .catch((e: unknown) => e)) === timeout,
-      ).toBe(true);
     });
   });
 

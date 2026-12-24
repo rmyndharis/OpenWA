@@ -111,7 +111,6 @@ describe('group writes classify a dead page', () => {
     ['getGroupInviteCode', 'getInviteCode', g => g.getGroupInviteCode(GROUP)],
   ];
   const NON_CONVERGING_CHAT: [string, string, (g: WwebjsGroups) => Promise<unknown>][] = [
-    ['leaveGroup', 'leave', g => g.leaveGroup(GROUP)],
     ['addParticipants', 'addParticipants', g => g.addParticipants(GROUP, ['628111@c.us'])],
     ['removeParticipants', 'removeParticipants', g => g.removeParticipants(GROUP, ['628111@c.us'])],
     ['promoteParticipants', 'promoteParticipants', g => g.promoteParticipants(GROUP, ['628111@c.us'])],
@@ -130,6 +129,7 @@ describe('group writes classify a dead page', () => {
     ['setGroupInfoAdminsOnly', g => g.setGroupInfoAdminsOnly(GROUP, true)],
     ['setGroupMemberAddMode', g => g.setGroupMemberAddMode(GROUP, 'admins')],
     ['setGroupPicture', g => g.setGroupPicture(GROUP, IMAGE)],
+    ['leaveGroup', g => g.leaveGroup(GROUP)],
   ];
   // The invite code is read in-page too.
   const PAGE_WRITES: [string, (g: WwebjsGroups) => Promise<unknown>][] = [

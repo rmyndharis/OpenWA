@@ -350,6 +350,7 @@ describe('a call that a page navigation lands on', () => {
     ...(
       [
         ['a subject', w => w.adapter.setGroupSubject(GROUP, 'name')],
+        ['a leave', w => w.adapter.leaveGroup(GROUP)],
         ['a description', w => w.adapter.setGroupDescription(GROUP, 'about')],
         ['a picture', w => w.adapter.setGroupPicture(GROUP, { data: 'AAAA', mimetype: 'image/png' })],
         ['a property', w => w.adapter.setGroupMessagesAdminsOnly(GROUP, true)],
@@ -408,14 +409,6 @@ describe('a call that a page navigation lands on', () => {
           w.client.getChatById = jest.fn().mockResolvedValue(group());
           w.pupPage.evaluate.mockImplementation(w.fail('resetGroupInviteCode'));
           return w.adapter.revokeGroupInviteCode(GROUP);
-        },
-        /^Cannot read properties of undefined/,
-      ],
-      [
-        'leaveGroup',
-        w => {
-          w.client.getChatById = jest.fn().mockResolvedValue(group({ leave: w.fail('getChat') }));
-          return w.adapter.leaveGroup(GROUP);
         },
         /^Cannot read properties of undefined/,
       ],

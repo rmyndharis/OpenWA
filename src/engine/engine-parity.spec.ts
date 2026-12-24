@@ -132,6 +132,8 @@ const CONDITIONAL_THROW_SITES: Readonly<Record<string, string>> = {
     'wwjs setGroupSubject is supported; it answers 501 only on a WhatsApp Web build that lacks WAWebWidFactory.createWid or WAWebGroupModifyInfoJob.setGroupSubject, which whatsapp-web.js setSubject reads as well',
   'setGroupDescription(no write job on this build)':
     'wwjs setGroupDescription is supported; it answers 501 only on a WhatsApp Web build that lacks WAWebWidFactory.createWid, WARandomHex.randomHex or WAWebGroupModifyInfoJob.setGroupDescription, which whatsapp-web.js setDescription reads as well',
+  'leaveGroup(no write job on this build)':
+    'wwjs leaveGroup is supported; it answers 501 only on a WhatsApp Web build that lacks WAWebWidFactory.createWid or WAWebExitGroupAction, whose sendExitGroup whatsapp-web.js leave calls as well',
   'setGroupPicture(no write job on this build)':
     'wwjs setGroupPicture is supported; it answers 501 only on a WhatsApp Web build that lacks WAWebWidFactory.createWid, the ProfilePicThumb collection or WAWebContactProfilePicThumbBridge.sendSetPicture, which whatsapp-web.js setPicture reads as well',
   'setGroupMessagesAdminsOnly(no write job on this build)':

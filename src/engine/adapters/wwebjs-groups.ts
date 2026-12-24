@@ -870,9 +870,16 @@ export class WwebjsGroups {
     return results;
   }
 
+  /** GroupChat.leave() drops the answer. It converges: WhatsApp answers 200 to a group the account already left. */
   async leaveGroup(groupId: string): Promise<void> {
-    const chat = await this.requireGroupChat(groupId, 'leaveGroup');
-    await reportPageDeath(this.host, 'leaveGroup', () => chat.leave());
+    await this.requireGroupChat(groupId, 'leaveGroup');
+    await this.write(
+      'leaveGroup',
+      { kind: 'leave', chatId: groupId },
+      `the request to leave group ${groupId}`,
+      `Failed to leave group ${groupId}`,
+      () => new EngineNotSupportedError('leaveGroup(no write job on this build)'),
+    );
   }
 
   /** The page of the client, for the writes the adapter sends itself. */
@@ -932,7 +939,7 @@ export class WwebjsGroups {
         refused: (status, local) =>
           local
             ? `${refusal}: the page says this account may not change it, nothing was sent`
-            : `${refusal}: WhatsApp refused it (${status}), as when admin rights are required`,
+            : `${refusal}: WhatsApp refused it (${status})${request.kind === 'leave' ? '' : ', as when admin rights are required'}`,
       },
       answer.local,
     );

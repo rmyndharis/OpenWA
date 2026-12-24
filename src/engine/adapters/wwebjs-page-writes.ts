@@ -12,6 +12,7 @@ export type PageWrite =
   | { kind: 'subject'; chatId: string; subject: string }
   | { kind: 'description'; chatId: string; description: string }
   | { kind: 'picture'; chatId: string; picture: MessageMedia }
+  | { kind: 'leave'; chatId: string }
   | { kind: 'property'; chatId: string; property: 'announcement' | 'restrict' | 'member_add_mode'; value: 0 | 1 };
 
 /**
@@ -38,7 +39,7 @@ export type PageWriteAnswer = { status: number; local?: true } | 'missing' | 'no
  * module the page has not defined (its error guard swallows the `ModuleError`), and throws that error only inside a
  * guard or before the page's error setup has run. A document with no `require` at all is a page that is reloading, not
  * a build without the job, so that failure is let through. Nothing is sent when the page cannot run the write. A page without the helper whatsapp-web.js installs for it (`getChat` for
- * a description or a property, `cropAndResizeImage` for a picture, `window.WWebJS` itself for a subject) is answered
+ * a description, a property or a leave, `cropAndResizeImage` for a picture, `window.WWebJS` itself for a subject) is answered
  * `'no-helpers'`, and it is told first: a page that has not been re-injected cannot be judged on its jobs. Otherwise a
  * job the build lacks, or the wid factory or random id it needs, is answered `'missing'`. The library's own call reads
  * the same modules and helpers, so it could not do better and is not run. Self-contained, since Puppeteer ships it to
@@ -115,6 +116,18 @@ export async function runWriteInPage(write: PageWrite): Promise<PageWriteAnswer>
             const res = (await send(createWid(write.chatId), thumbnail, profilePic)) as
               { status?: unknown } | undefined;
             return { status: typeof res?.status === 'number' ? res.status : 403 };
+          };
+        }
+        break;
+      }
+      case 'leave': {
+        // `sendExitGroup`, which the library calls, answers `false` for every refusal; its twin rejects the status.
+        const exits = find('WAWebExitGroupAction');
+        const exit = call(exits, 'sendExitGroupWithoutToast') ?? call(exits, 'sendExitGroup');
+        if (exit && getChat) {
+          run = async () => {
+            const chat = await getChat(write.chatId, { getAsModel: false });
+            return { status: (await exit(chat)) === false ? 403 : 200 };
           };
         }
         break;
