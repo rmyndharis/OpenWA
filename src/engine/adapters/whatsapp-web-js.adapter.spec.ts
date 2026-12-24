@@ -10595,7 +10595,7 @@ describe('WhatsAppWebJsAdapter honest outcomes (no phantom success)', () => {
     ])('%s reports the death but keeps its own error, so a replay cannot duplicate', async (_name, call) => {
       const adapter = readyAdapter({
         sendMessage: jest.fn().mockRejectedValue(transportError()),
-        createChannel: jest.fn().mockRejectedValue(transportError()),
+        pupPage: { evaluate: jest.fn().mockRejectedValue(transportError()) },
       });
       const thrown = await call(adapter).catch((error: unknown) => error);
 
@@ -11709,9 +11709,6 @@ describe('WhatsAppWebJsAdapter labels', () => {
   });
 });
 
-// whatsapp-web.js signals channel-admin failures by RETURNING them, not throwing: createChannel
-// resolves an error STRING and deleteChannel resolves false. Both look like success to an unguarded
-// caller, which is the whole reason these tests exist.
 describe('WhatsAppWebJsAdapter channel administration', () => {
   const CHANNEL = '120363401234567890@newsletter';
 
@@ -11721,49 +11718,6 @@ describe('WhatsAppWebJsAdapter channel administration', () => {
     (adapter as unknown as { client: unknown }).client = client;
     return adapter;
   };
-
-  it('maps a created channel to the neutral shape, with the invite CODE rather than the link', async () => {
-    const createChannel = jest.fn().mockResolvedValue({
-      title: 'Product updates',
-      nid: { _serialized: CHANNEL },
-      inviteLink: 'https://whatsapp.com/channel/ABC123',
-    });
-
-    const channel = await readyAdapter({ createChannel }).createChannel('Product updates', 'Release notes');
-
-    expect(createChannel).toHaveBeenCalledWith('Product updates', { description: 'Release notes' });
-    // inviteCode, not inviteLink: it is what subscribeToChannel takes.
-    expect(channel).toEqual({
-      id: CHANNEL,
-      name: 'Product updates',
-      description: 'Release notes',
-      inviteCode: 'ABC123',
-    });
-  });
-
-  // The library returns 'CreateChannelError: …' as a plain string. Unguarded, that string is truthy
-  // and would be mapped into a Channel of undefineds and reported as a successful creation.
-  it('turns the returned error string into a refusal instead of a phantom channel', async () => {
-    const createChannel = jest.fn().mockResolvedValue('CreateChannelError: A channel creation is not enabled');
-
-    await expect(readyAdapter({ createChannel }).createChannel('Nope')).rejects.toBeInstanceOf(EngineRefusedError);
-    await expect(readyAdapter({ createChannel }).createChannel('Nope')).rejects.toThrow(/not enabled/);
-  });
-
-  it('refuses a result with no channel id rather than returning one', async () => {
-    const createChannel = jest.fn().mockResolvedValue({ title: 'x' });
-
-    await expect(readyAdapter({ createChannel }).createChannel('x')).rejects.toBeInstanceOf(EngineRefusedError);
-  });
-
-  it('omits the description when the caller gave none', async () => {
-    const createChannel = jest.fn().mockResolvedValue({ nid: { _serialized: CHANNEL }, title: 'x' });
-
-    const channel = await readyAdapter({ createChannel }).createChannel('x');
-
-    expect(createChannel).toHaveBeenCalledWith('x', {});
-    expect(channel).not.toHaveProperty('description');
-  });
 
   // The writes of a channel are sent in the page, which answers the status WhatsApp gave. What the page answers for each
   // status is covered in wwebjs-channel-write-status.spec.ts.
@@ -12170,20 +12124,6 @@ describe('WhatsAppWebJsAdapter raw-id extraction hardening', () => {
     const result = await readyAdapter({ getChannels }).getSubscribedChannels();
 
     expect(result[0].id).toBe('120363@newsletter');
-  });
-
-  it('createChannel reads nid.$1 on a renamed build instead of returning id "undefined"', async () => {
-    const createChannel = jest.fn().mockResolvedValue({ title: 'C', nid: { $1: '120363@newsletter' } });
-
-    const channel = await readyAdapter({ createChannel }).createChannel('C');
-
-    expect(channel.id).toBe('120363@newsletter');
-  });
-
-  it('createChannel refuses when no id is readable rather than minting "undefined"', async () => {
-    const createChannel = jest.fn().mockResolvedValue({ title: 'C', nid: {} });
-
-    await expect(readyAdapter({ createChannel }).createChannel('C')).rejects.toBeInstanceOf(EngineRefusedError);
   });
 
   it('getGroupJoinInfo reads id/owner via $1 on a renamed build instead of a false 404', async () => {

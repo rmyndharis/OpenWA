@@ -110,13 +110,7 @@ export interface MessageWithReactions extends Omit<Message, 'hasReaction' | 'get
  */
 export interface BusinessClient extends Omit<
   Client,
-  | 'subscribeToChannel'
-  | 'unsubscribeFromChannel'
-  | 'getLabels'
-  | 'getChannels'
-  | 'getChatsByLabelId'
-  | 'createChannel'
-  | 'deleteChannel'
+  'subscribeToChannel' | 'unsubscribeFromChannel' | 'getLabels' | 'getChannels' | 'getChatsByLabelId' | 'deleteChannel'
 > {
   getLabels(): Promise<Array<{ id: string; name: string; hexColor: string }>>;
   /** Chats carrying a label. whatsapp-web.js has the read but exposes no label create/update/delete. */
@@ -124,14 +118,6 @@ export interface BusinessClient extends Omit<
   getChannels(): Promise<WwjsChannelData[]>;
   /** Takes a channel ID (`…@newsletter`), NOT an invite code; resolves true only on success. */
   subscribeToChannel(channelId: string): Promise<boolean>;
-  /**
-   * Resolves a RESULT OBJECT on success and an error STRING on failure — it does not throw
-   * (Client.createChannel), so callers must narrow before using it.
-   */
-  createChannel(
-    title: string,
-    options?: { description?: string },
-  ): Promise<{ title?: string; nid: { _serialized?: string; $1?: string }; inviteLink?: string } | string>;
   /** False when the channel was not found or the server refused. */
   deleteChannel(channelId: string): Promise<boolean>;
   /** Resolves true only when the unsubscription completed. */
