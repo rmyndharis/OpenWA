@@ -88,6 +88,22 @@ describe('main mid-boot SIGTERM shutdown coordinator', () => {
     expect(app.close).toHaveBeenCalledTimes(1);
   });
 
+  it('hands BIND_HOST to app.listen and leaves the address out when it is unset or empty', async () => {
+    const shutdownService = {
+      markShuttingDown: jest.fn(),
+      isShuttingDown: () => false,
+      setShutdownCallback: jest.fn(),
+    };
+    const app = { listen: jest.fn().mockResolvedValue(undefined), close: jest.fn().mockResolvedValue(undefined) };
+    const controller = wireBootstrapShutdown(shutdownService, () => app);
+
+    await controller.listen(2785, '127.0.0.1');
+    await controller.listen(2785, undefined);
+    await controller.listen(2785, '');
+
+    expect(app.listen.mock.calls).toEqual([[2785, '127.0.0.1'], [2785], [2785]]);
+  });
+
   it('does not double-close if app.listen() rejects during a mid-boot SIGTERM', async () => {
     let shuttingDown = false;
     let savedCallback: (() => Promise<void>) | undefined;

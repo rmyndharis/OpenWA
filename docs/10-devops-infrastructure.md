@@ -80,6 +80,10 @@ probe never reads a mounted `.env` or `data/.env.generated`, so a `PORT` set onl
 files moves the app but not the probe, and the container stays `unhealthy`. Boot refuses a `PORT`
 with surrounding whitespace, which the probe URL would carry verbatim.
 
+Leave `BIND_HOST` unset inside a container: with `127.0.0.1` a published port no longer reaches the
+app, and with the container's own address the probe of `127.0.0.1` fails. Restrict the host side
+instead (`docker run -p 127.0.0.1:2785:2785 ...`).
+
 ### Docker Compose (Development)
 
 The repo's own `docker-compose.dev.yml` is a single-container local smoke test that runs the

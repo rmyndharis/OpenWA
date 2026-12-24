@@ -1,4 +1,5 @@
 import { quietHoursEnvError } from '../common/utils/quiet-hours';
+import { isIP } from 'net';
 import { resolve } from 'path';
 import { normalizeS3KeyPrefix } from '../common/storage/s3-key-prefix';
 import { MAX_RETENTION_DAYS, MAX_RETENTION_HOURS, MAX_RETENTION_MS } from '../common/utils/env-int';
@@ -353,6 +354,12 @@ export function validateEnv(config: EnvConfig): EnvConfig {
     const value = config[key];
     return typeof value === 'string' && value !== '' ? value : undefined;
   });
+  // Read untrimmed like PORT: main.ts passes it to listen(). A host name is refused because what it
+  // resolves to, 127.0.0.1 or ::1 for `localhost`, depends on the machine.
+  const bindHost = config.BIND_HOST;
+  if (typeof bindHost === 'string' && bindHost !== '' && !isIP(bindHost)) {
+    errors.push(`BIND_HOST must be an IP address of this machine, such as 127.0.0.1 or 0.0.0.0 (got "${bindHost}")`);
+  }
   checkPort('DATABASE_PORT');
   checkPort('MAIN_DATABASE_PORT');
   checkPort('REDIS_PORT');

@@ -105,6 +105,15 @@ describe('validateEnv', () => {
     expect(() => validateEnv({ PORT: '' })).not.toThrow();
   });
 
+  it('takes an IP address or an empty BIND_HOST and rejects anything else', () => {
+    for (const host of ['127.0.0.1', '0.0.0.0', '::1', '::', '']) {
+      expect(() => validateEnv({ BIND_HOST: host })).not.toThrow();
+    }
+    for (const host of ['localhost', '127.0.0.1 ', '127.0.0.1:2785', '[::1]', '   ']) {
+      expect(() => validateEnv({ BIND_HOST: host })).toThrow(/BIND_HOST/);
+    }
+  });
+
   it('rejects a non-numeric database timeout knob (a typo would become NaN and break the pg pool)', () => {
     expect(() => validateEnv({ DATABASE_STATEMENT_TIMEOUT_MS: 'abc' })).toThrow(/DATABASE_STATEMENT_TIMEOUT_MS/);
     expect(() => validateEnv({ DATABASE_IDLE_TIMEOUT_MS: '30s' })).toThrow(/DATABASE_IDLE_TIMEOUT_MS/);
