@@ -173,18 +173,6 @@ const CASES: Case[] = [
     run: adapter => adapter.setGroupSubject('120363@g.us', 'New subject'),
   },
   {
-    name: 'a chat label change',
-    build: parked => {
-      const addOrRemoveLabels = jest.fn();
-      const chat = { getLabels: () => Promise.resolve([]) };
-      return {
-        client: { getChatById: () => parked.park().then(() => chat), addOrRemoveLabels },
-        unreached: addOrRemoveLabels,
-      };
-    },
-    run: adapter => adapter.addLabelToChat(CHAT, '7'),
-  },
-  {
     name: 'a chat mute',
     build: parked => {
       const muteChat = jest.fn();

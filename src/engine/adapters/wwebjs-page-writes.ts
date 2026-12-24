@@ -347,6 +347,29 @@ export async function changeMessageInPage(messageId: string, change: MessageChan
   }
 }
 
+/**
+ * Wait IN-PAGE for the change that runs in a chat, then answer whether the chat is as asked. `Client.archiveChat`,
+ * `pinChat` and `markChatUnread` of whatsapp-web.js raise an event and return, tens of milliseconds before WhatsApp Web
+ * has stored the change. An opposite change asked in between was compared with the state before the first, found nothing
+ * to do and was dropped, and both were answered as done. The running change is in `chat.promises` from the event on; one
+ * that fails leaves the chat as it was, which is what this reads. Self-contained, since Puppeteer ships it as source.
+ */
+export async function chatSettledInPage(
+  chatId: string,
+  field: 'archive' | 'pin' | 'unreadCount',
+  wanted: boolean,
+): Promise<boolean> {
+  type Running = { setArchive?: { promise: unknown }; setPin?: { promise: unknown }; markUnread?: unknown };
+  type Chat = { promises?: Running; archive?: unknown; pin?: unknown; unreadCount?: unknown } | null | undefined;
+  const w = window as unknown as {
+    WWebJS: { getChat: (id: string, options: { getAsModel: boolean }) => Promise<Chat> };
+  };
+  const chat = await w.WWebJS.getChat(chatId, { getAsModel: false });
+  const running = chat?.promises;
+  await Promise.allSettled([running?.setArchive?.promise, running?.setPin?.promise, running?.markUnread]);
+  return Boolean(chat?.[field]) === wanted;
+}
+
 /** A reaction to a channel post, or the texts of the options chosen in its poll. */
 export type ChannelAnswer = { emoji: string } | { options: string[] };
 
@@ -394,6 +417,40 @@ export async function answerChannelPostInPage(messageId: string, answer: Channel
   }
   const chosen = post.pollOptions.filter(option => answer.options.includes(option.name));
   return (await send(post, new Set(chosen.map(option => option.localId)))) as string;
+}
+
+/** What the page answers to {@link changeLabelInPage}: `'done'`, or why the chat is as it was. */
+export type LabelChangeAnswer = 'done' | 'no-chat' | 'personal' | 'no-label' | 'failed';
+
+/**
+ * Put one label on a chat or take one off IN-PAGE, and wait until WhatsApp Web has stored it.
+ * `Client.addOrRemoveLabels` of whatsapp-web.js replaces the whole set of a chat, so a change of one label read the set
+ * first, and it ends in `Label.addOrRemoveLabels`, which answers nothing on the current builds: the next change could
+ * read the set before the last one was in it, and undo that one. `addOrRemoveLabelsWithResult` answers when the change
+ * is stored, and `null` for one that was not; on a build without it the function the library calls is the one to ask.
+ * `'personal'` is an account without WhatsApp Business, as the library tells it. Self-contained, since Puppeteer ships
+ * it to the page as source.
+ */
+export async function changeLabelInPage(chatId: string, labelId: string, add: boolean): Promise<LabelChangeAnswer> {
+  type Change = (labels: { id: string; type: 'add' | 'remove' }[], chats: unknown[]) => unknown;
+  type Labels = { get: (id: string) => unknown; addOrRemoveLabels: Change; addOrRemoveLabelsWithResult?: Change };
+  const w = window as unknown as {
+    require: (name: string) => unknown;
+    WWebJS: { getChat: (id: string, options: { getAsModel: boolean }) => Promise<{ labels?: string[] } | null> };
+  };
+  // A number WhatsApp Web knows no LID of throws, once it was found among no chat.
+  const chat = await w.WWebJS.getChat(chatId, { getAsModel: false }).catch((err: unknown) => {
+    if (String(err).includes('No LID for user')) return null;
+    throw err;
+  });
+  if (!chat) return 'no-chat';
+  const { Conn } = w.require('WAWebConnModel') as { Conn: { platform?: string } };
+  if (Conn.platform !== 'smba' && Conn.platform !== 'smbi') return 'personal';
+  const { Label } = w.require('WAWebCollections') as { Label: Labels };
+  if (!add && !chat.labels?.includes(labelId)) return 'done';
+  if (add && !Label.get(labelId)) return 'no-label';
+  const change = (Label.addOrRemoveLabelsWithResult ?? Label.addOrRemoveLabels).bind(Label);
+  return (await change([{ id: labelId, type: add ? 'add' : 'remove' }], [chat])) === null ? 'failed' : 'done';
 }
 
 /**

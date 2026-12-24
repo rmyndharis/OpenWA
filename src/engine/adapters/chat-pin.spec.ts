@@ -36,9 +36,11 @@ describe('WwebjsChats.pinChat', () => {
       unpinChat: jest.fn().mockResolvedValue(false),
       getChatById: jest.fn().mockResolvedValue({ id: { _serialized: '628123@c.us' } }),
     };
+    // The page finds the chat as asked.
+    const pupPage = { evaluate: jest.fn().mockResolvedValue(true) };
     const host = {
       ensureReady: jest.fn(),
-      getClient: () => client as unknown as Client,
+      getClient: () => ({ ...client, pupPage }) as unknown as Client,
       logger,
       // Declared on WwebjsEngineHost and called unguarded throughout this adapter; a stub without
       // them is a host shape production never has.

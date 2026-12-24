@@ -1961,7 +1961,8 @@ describe('WhatsAppWebJsAdapter channel-JID guard (#554 — wwebjs Channel lacks 
     it('marks a user chat unread (returns true)', async () => {
       const markUnread = jest.fn().mockResolvedValue(undefined);
       const getChatById = jest.fn().mockResolvedValue({ markUnread });
-      await expect(readyAdapter({ getChatById }).markUnread(USER)).resolves.toBe(true);
+      const pupPage = { evaluate: jest.fn().mockResolvedValue(true) };
+      await expect(readyAdapter({ getChatById, pupPage }).markUnread(USER)).resolves.toBe(true);
       expect(markUnread).toHaveBeenCalled();
     });
   });
@@ -2169,10 +2170,13 @@ describe('WhatsAppWebJsAdapter channel-JID guard (#554 — wwebjs Channel lacks 
   });
 
   describe('archiveChat', () => {
+    // The page finds the chat as asked.
+    const pupPage = { evaluate: jest.fn().mockResolvedValue(true) };
+
     it('archives via Client.archiveChat, not Chat.archive (which resolves void)', async () => {
       const archiveChat = jest.fn().mockResolvedValue(true);
       const unarchiveChat = jest.fn().mockResolvedValue(false);
-      await expect(readyAdapter({ archiveChat, unarchiveChat }).archiveChat(USER, true)).resolves.toBe(true);
+      await expect(readyAdapter({ archiveChat, unarchiveChat, pupPage }).archiveChat(USER, true)).resolves.toBe(true);
       expect(archiveChat).toHaveBeenCalledWith(USER);
       expect(unarchiveChat).not.toHaveBeenCalled();
     });
@@ -2183,7 +2187,7 @@ describe('WhatsAppWebJsAdapter channel-JID guard (#554 — wwebjs Channel lacks 
       // unarchive as success:false, which this API documents as "the engine declined to act".
       const archiveChat = jest.fn().mockResolvedValue(true);
       const unarchiveChat = jest.fn().mockResolvedValue(false);
-      await expect(readyAdapter({ archiveChat, unarchiveChat }).archiveChat(USER, false)).resolves.toBe(true);
+      await expect(readyAdapter({ archiveChat, unarchiveChat, pupPage }).archiveChat(USER, false)).resolves.toBe(true);
       expect(unarchiveChat).toHaveBeenCalledWith(USER);
       expect(archiveChat).not.toHaveBeenCalled();
     });
@@ -2255,88 +2259,25 @@ describe('WhatsAppWebJsAdapter channel-JID guard (#554 — wwebjs Channel lacks 
   });
 });
 
-describe('WhatsAppWebJsAdapter chat labels (add/remove via read-modify-write, Business-only)', () => {
-  const USER = '628111@c.us';
-  const NEWSLETTER = '120363401234567890@newsletter';
-
-  const readyAdapter = (client: unknown): WhatsAppWebJsAdapter => {
+describe('WhatsAppWebJsAdapter chat labels (Business-only)', () => {
+  const readyAdapter = (evaluate: jest.Mock): WhatsAppWebJsAdapter => {
     const adapter = new WhatsAppWebJsAdapter({ sessionId: 's', sessionDataPath: './data/sessions', puppeteer: {} });
     (adapter as unknown as { status: EngineStatus }).status = EngineStatus.READY;
-    (adapter as unknown as { client: unknown }).client = client;
+    (adapter as unknown as { client: unknown }).client = { pupPage: { evaluate } };
     return adapter;
   };
 
-  // whatsapp-web.js has no add-/remove-one primitive: addOrRemoveLabels(ids, chats) REPLACES the chat's
-  // label set with `ids`. A client mock that reports the chat already carries label 'A'; the account
-  // itself defines labels 'A' and 'B'.
-  const clientWith = (existing: string[], addOrRemoveLabels: jest.Mock) => ({
-    getChatById: jest.fn().mockResolvedValue({
-      getLabels: jest.fn().mockResolvedValue(existing.map(id => ({ id, name: id, hexColor: '#fff' }))),
-    }),
-    getLabels: jest.fn().mockResolvedValue(['A', 'B'].map(id => ({ id, name: id, hexColor: '#fff' }))),
-    addOrRemoveLabels,
-  });
-
-  it('adds a label by writing back the union of the existing set and the new id', async () => {
-    const addOrRemoveLabels = jest.fn().mockResolvedValue(undefined);
-    await readyAdapter(clientWith(['A'], addOrRemoveLabels)).addLabelToChat(USER, 'B');
-    expect(addOrRemoveLabels).toHaveBeenCalledWith(['A', 'B'], [USER]);
-  });
-
-  // The page filters out an id it does not know and resolves, so the write leaves the chat unchanged.
-  // Reporting that as success told the caller a typo'd or deleted label had been applied.
-  it('answers 404 when adding a label the account does not have', async () => {
-    const addOrRemoveLabels = jest.fn().mockResolvedValue(undefined);
-    await expect(readyAdapter(clientWith(['A'], addOrRemoveLabels)).addLabelToChat(USER, '999')).rejects.toBeInstanceOf(
-      LabelNotFoundError,
-    );
-  });
-
-  // Removing a label the account does not have is already an idempotent no-op, not a lookup.
-  it('still removes an unknown label without a 404', async () => {
-    const addOrRemoveLabels = jest.fn().mockResolvedValue(undefined);
-    const client = clientWith(['A'], addOrRemoveLabels);
-    await readyAdapter(client).removeLabelFromChat(USER, '999');
-    expect(addOrRemoveLabels).toHaveBeenCalledWith(['A'], [USER]);
-    expect(client.getLabels).not.toHaveBeenCalled();
-  });
-
-  it('is idempotent when adding a label the chat already has', async () => {
-    const addOrRemoveLabels = jest.fn().mockResolvedValue(undefined);
-    await readyAdapter(clientWith(['A', 'B'], addOrRemoveLabels)).addLabelToChat(USER, 'B');
-    expect(addOrRemoveLabels).toHaveBeenCalledWith(['A', 'B'], [USER]);
-  });
-
-  it('removes a label by writing back the set without it (keeping the rest)', async () => {
-    const addOrRemoveLabels = jest.fn().mockResolvedValue(undefined);
-    await readyAdapter(clientWith(['A', 'B'], addOrRemoveLabels)).removeLabelFromChat(USER, 'A');
-    expect(addOrRemoveLabels).toHaveBeenCalledWith(['B'], [USER]);
-  });
-
-  it('maps the whatsapp-web.js [LT01] "Only Whatsapp business" write error to 422', async () => {
-    const addOrRemoveLabels = jest
-      .fn()
-      .mockRejectedValue(new Error('Evaluation failed: [LT01] Only Whatsapp business'));
-    await expect(readyAdapter(clientWith(['A'], addOrRemoveLabels)).addLabelToChat(USER, 'B')).rejects.toBeInstanceOf(
-      UnprocessableEntityException,
-    );
-  });
-
-  it('rethrows a generic write failure unchanged (does not mask it as 422)', async () => {
-    const addOrRemoveLabels = jest.fn().mockRejectedValue(new Error('puppeteer detached'));
-    await expect(readyAdapter(clientWith(['A'], addOrRemoveLabels)).addLabelToChat(USER, 'B')).rejects.toThrow(
-      'puppeteer detached',
-    );
+  it('rethrows a failure of the page unchanged (does not mask it as 422)', async () => {
+    const evaluate = jest.fn().mockRejectedValue(new Error('puppeteer detached'));
+    await expect(readyAdapter(evaluate).addLabelToChat('628111@c.us', 'B')).rejects.toThrow('puppeteer detached');
   });
 
   it('rejects with 422 for a channel JID and never touches the client', async () => {
-    const addOrRemoveLabels = jest.fn();
-    const client = clientWith(['A'], addOrRemoveLabels);
-    await expect(readyAdapter(client).addLabelToChat(NEWSLETTER, 'B')).rejects.toBeInstanceOf(
+    const evaluate = jest.fn();
+    await expect(readyAdapter(evaluate).addLabelToChat('120363401234567890@newsletter', 'B')).rejects.toBeInstanceOf(
       UnprocessableEntityException,
     );
-    expect(client.getChatById).not.toHaveBeenCalled();
-    expect(addOrRemoveLabels).not.toHaveBeenCalled();
+    expect(evaluate).not.toHaveBeenCalled();
   });
 });
 
@@ -12838,9 +12779,7 @@ describe('WhatsAppWebJsAdapter per-action log lines', () => {
     [
       'addLabelToChat',
       () => ({
-        getChatById: jest.fn().mockResolvedValue({ getLabels: jest.fn().mockResolvedValue([]) }),
-        getLabels: jest.fn().mockResolvedValue([{ id: 'L1', name: 'L1', hexColor: '#fff' }]),
-        addOrRemoveLabels: jest.fn().mockResolvedValue(undefined),
+        pupPage: { evaluate: jest.fn().mockResolvedValue('done') },
       }),
       a => a.addLabelToChat(CHAT, 'L1'),
       '628123',

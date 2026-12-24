@@ -451,7 +451,6 @@ describe('a protocol timeout is a 503, never a not-found verdict', () => {
       participants: [],
       ...over,
     });
-    const labelChat = { id: { _serialized: CHAT }, getLabels: resolved([]) };
     const chatWith = (over: Record<string, jest.Mock>): unknown => ({
       isGroup: false,
       fetchMessages: resolved([{ id: { _serialized: MESSAGE, id: 'ABC' }, ...over }]),
@@ -590,27 +589,8 @@ describe('a protocol timeout is a 503, never a not-found verdict', () => {
         h => groups(h).leaveGroup(GROUP),
         e => ({ getChatById: failing(e) }),
       ],
-      ['label add, the chat lookup', h => labels(h).addLabelToChat(CHAT, '7'), e => ({ getChatById: failing(e) })],
-      [
-        'label add, the labels read',
-        h => labels(h).addLabelToChat(CHAT, '7'),
-        e => ({ getChatById: jest.fn().mockResolvedValueOnce(labelChat).mockRejectedValue(e) }),
-      ],
-      [
-        'label add',
-        h => labels(h).addLabelToChat(CHAT, '7'),
-        e => ({ getChatById: resolved(labelChat), addOrRemoveLabels: failing(e) }),
-      ],
-      [
-        'label add, the check after the write',
-        h => labels(h).addLabelToChat(CHAT, '7'),
-        e => ({ getChatById: resolved(labelChat), addOrRemoveLabels: resolved(undefined), getLabels: failing(e) }),
-      ],
-      [
-        'label removal',
-        h => labels(h).removeLabelFromChat(CHAT, '7'),
-        e => ({ getChatById: resolved(labelChat), addOrRemoveLabels: failing(e) }),
-      ],
+      ['label add', h => labels(h).addLabelToChat(CHAT, '7'), pageFailing],
+      ['label removal', h => labels(h).removeLabelFromChat(CHAT, '7'), pageFailing],
       [
         'message reaction',
         h => messaging(h).reactToMessage(CHAT, MESSAGE, 'x'),
