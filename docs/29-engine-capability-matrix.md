@@ -1352,9 +1352,10 @@ adapter boundary — none silently stubs.
   `TypeError` and the route answered a bare `500`. The adapter loads the bundle in the page first, bounded at ten
   seconds and before anything is asked of WhatsApp. A load that fails or stays pending is the retryable `503`, marked as
   nothing sent, so a keyed forward frees its `Idempotency-Key`; a build without that loadable, or a bundle that defines
-  no such function, answers `501`. WhatsApp Web also resolves a status deletion that did not go through, with a code such
-  as `ERROR_UNKNOWN`, which the library passes on and the route answered with a `200`: it is a `503`. A deletion that
-  finds no such status keeps its `200`.
+  no such function, answers `501`. What the library answers before it needs the function does not depend on the
+  bundle: a deletion that finds no such status keeps its `200`, a contact's status its `403`, and an account that may not
+  change its name its `403`. WhatsApp Web also resolves a status deletion that did not go through, with a code such as
+  `ERROR_UNKNOWN`, which the library passes on and the route answered with a `200`: it is a `503`.
 - **`revokeGroupInviteCode` (wwjs) needs a WhatsApp Web build that has the reset job.** The adapter runs the
   job in the page: `resetGroupInviteCode` of `WAWebGroupInviteJob`, where the build keeps it, or of
   `WAWebGroupQueryJob` on a build that still does (the library's own `revokeInvite` reads only the second). Both

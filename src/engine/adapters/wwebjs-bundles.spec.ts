@@ -137,9 +137,16 @@ describe('whatsapp-web.js calls whose function sits in a lazy bundle', () => {
   /**
    * A booted page at rest, whose bundles define their function when they load. `opened` is a page whose screens were
    * opened before, `empty` a build whose bundles define none of the four, `without` the modules a build does not have,
-   * and `load` replaces the load itself. `loads` lists what the page was asked to load.
+   * and `load` replaces the load itself, handed what defines the function. `loads` lists what the page was asked to load.
    */
-  const page = (opts: { opened?: boolean; empty?: boolean; without?: string[]; load?: () => Promise<void> } = {}) => {
+  const page = (
+    opts: {
+      opened?: boolean;
+      empty?: boolean;
+      without?: string[];
+      load?: (define: () => void) => Promise<void>;
+    } = {},
+  ) => {
     const loads: string[] = [];
     const defined: Record<string, unknown> = {
       WAWebConnModel: { Conn: { canSetMyPushname: () => true } },
@@ -155,11 +162,12 @@ describe('whatsapp-web.js calls whose function sits in a lazy bundle', () => {
     };
     const load = (name: string): Promise<void> => {
       loads.push(name);
-      if (opts.load) return opts.load();
       const route = all.find(([, r]) => r.load === name)?.[1];
       // An entry the page does not know never settles: only a script that ran resolves the load.
       if (!route) return new Promise(() => undefined);
-      if (!opts.empty) Object.assign(defined, bundleOf(route));
+      const define = () => void Object.assign(defined, bundleOf(route));
+      if (opts.load) return opts.load(define);
+      if (!opts.empty) define();
       return Promise.resolve();
     };
     Object.assign(defined, {
@@ -213,6 +221,11 @@ describe('whatsapp-web.js calls whose function sits in a lazy bundle', () => {
     (adapter as unknown as { status: EngineStatus }).status = EngineStatus.READY;
     (adapter as unknown as { lifecycle: WwebjsLifecycle }).lifecycle.attachPuppeteerLifecycleListeners();
     return { adapter, pupPage };
+  };
+
+  /** Let a call reach the load before a faked clock runs, or its timer would be set after the time has passed. */
+  const reachTheLoad = async () => {
+    for (let turn = 0; turn < 200 && jest.getTimerCount() === 0; turn++) await Promise.resolve();
   };
 
   const failureOf = (attempt: Promise<unknown>): Promise<unknown> =>
@@ -281,13 +294,32 @@ describe('whatsapp-web.js calls whose function sits in a lazy bundle', () => {
       await expect(route.run(adapter)).resolves.toEqual(route.answer);
     });
 
+    it('waits for a load that takes almost ten seconds', async () => {
+      jest.useFakeTimers();
+      page({
+        load: define =>
+          new Promise(resolve => {
+            setTimeout(() => {
+              define();
+              resolve();
+            }, 9_999);
+          }),
+      });
+      const settled = expect(route.run(adapterOnThatPage().adapter)).resolves.toEqual(route.answer);
+
+      await reachTheLoad();
+      await jest.advanceTimersByTimeAsync(9_999);
+
+      await settled;
+      expect(route.fn).toHaveBeenCalledTimes(1);
+    });
+
     it('answers the retryable 503 when the load is still pending after ten seconds', async () => {
       jest.useFakeTimers();
       page({ load: () => new Promise(() => undefined) });
       const settled = expect(route.run(adapterOnThatPage().adapter)).rejects.toBeInstanceOf(EngineNotSentError);
 
-      // Let the call reach the load before the clock runs, or its timer would be set after the time has passed.
-      for (let turn = 0; turn < 200 && jest.getTimerCount() === 0; turn++) await Promise.resolve();
+      await reachTheLoad();
       await jest.advanceTimersByTimeAsync(10_000);
 
       await settled;
@@ -368,40 +400,50 @@ describe('whatsapp-web.js calls whose function sits in a lazy bundle', () => {
 
   describe('what deleting a status answers', () => {
     // `sendStatusRevokeMsgAction` never throws: it resolves `OK`, or a code when the revoke did not go through.
-    it('answers the retryable 503 when WhatsApp Web reports that the revoke failed', async () => {
-      page();
-      sendStatusRevokeMsgAction.mockResolvedValue('ERROR_UNKNOWN');
+    it.each(['ERROR_UNKNOWN', 'ERROR_NETWORK'])(
+      'answers the retryable 503 when WhatsApp Web reports that the revoke failed with %s',
+      async code => {
+        page();
+        sendStatusRevokeMsgAction.mockResolvedValue(code);
 
-      const failure = await failureOf(adapterOnThatPage().adapter.deleteStatus(STATUS_ID));
+        const failure = await failureOf(adapterOnThatPage().adapter.deleteStatus(STATUS_ID));
 
-      expect(failure).toBeInstanceOf(EngineTransportError);
-      expect((failure as Error).message).toMatch(/ERROR_UNKNOWN/);
-      expect(provesNothingSent(failure)).toBe(false);
-    });
+        expect(failure).toBeInstanceOf(EngineTransportError);
+        expect((failure as Error).message).toContain(code);
+        expect(provesNothingSent(failure)).toBe(false);
+      },
+    );
+  });
 
-    it('keeps the 200 for an id the page does not hold', async () => {
-      page();
+  // The library answers these before it needs the function, so what became of the bundle does not matter to them.
+  describe.each([
+    ['whose bundle loads', {}],
+    ['whose bundle fails to load', { load: () => Promise.reject(new Error('chunk failed')) }],
+    ['of a build without the screens', { without: all.map(([, route]) => route.loadable) }],
+  ])('on a page %s', (_what, opts) => {
+    it('keeps the 200 of a status deletion for an id the page does not hold', async () => {
+      page(opts);
 
       await expect(adapterOnThatPage().adapter.deleteStatus('gone')).resolves.toBeUndefined();
       expect(sendStatusRevokeMsgAction).not.toHaveBeenCalled();
     });
 
-    it("keeps the 403 for a contact's status", async () => {
-      page();
+    it("keeps the 403 of a status deletion for a contact's status", async () => {
+      page(opts);
 
       await expect(adapterOnThatPage().adapter.deleteStatus('theirs')).rejects.toBeInstanceOf(EngineRefusedError);
       expect(sendStatusRevokeMsgAction).not.toHaveBeenCalled();
     });
-  });
 
-  it('keeps the 403 of an account that may not change its name', async () => {
-    page();
-    (g.window as { require: (m: string) => { Conn: { canSetMyPushname: () => boolean } } }).require(
-      'WAWebConnModel',
-    ).Conn.canSetMyPushname = () => false;
+    it('keeps the 403 of an account that may not change its name', async () => {
+      page(opts);
+      (g.window as { require: (m: string) => { Conn: { canSetMyPushname: () => boolean } } }).require(
+        'WAWebConnModel',
+      ).Conn.canSetMyPushname = () => false;
 
-    await expect(adapterOnThatPage().adapter.setProfileName('ACME')).rejects.toBeInstanceOf(EngineRefusedError);
-    expect(setPushname).not.toHaveBeenCalled();
+      await expect(adapterOnThatPage().adapter.setProfileName('ACME')).rejects.toBeInstanceOf(EngineRefusedError);
+      expect(setPushname).not.toHaveBeenCalled();
+    });
   });
 
   describe('loadBundleInPage with an entry', () => {
@@ -415,10 +457,12 @@ describe('whatsapp-web.js calls whose function sits in a lazy bundle', () => {
       expect(load).not.toHaveBeenCalled();
     });
 
-    it('answers failed when the page has no resource loader to ask', async () => {
+    // A loadable is built on that loader, so a page that defines one without the other is a build that loads its screens
+    // another way, not a page that is still booting.
+    it('answers absent when the build has no resource loader to ask', async () => {
       g.window = { require: (name: string) => (name === 'JSResource' ? undefined : {}) };
 
-      await expect(loadBundleInPage('Loadable', 5_000, 'Entry.react')).resolves.toBe('failed');
+      await expect(loadBundleInPage('Loadable', 5_000, 'Entry.react')).resolves.toBe('absent');
     });
   });
 });

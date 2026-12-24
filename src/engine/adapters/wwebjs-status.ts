@@ -26,7 +26,7 @@ import {
   reportPageDeath,
 } from './wwebjs-host';
 import { noteVideoLoadTimeout } from './wwebjs-video-load-timeout';
-import { type BundledFunction, ensureBundledFunction } from './wwebjs-bundles';
+import { type BundledFunction, missingBundledFunction } from './wwebjs-bundles';
 
 /**
  * The status-post counterpart of `toMessageResult`, but its absent-message case is *narrower* than a
@@ -319,7 +319,9 @@ export class WwebjsStatus {
 
   async deleteStatus(statusId: string): Promise<void> {
     this.host.ensureReady();
-    await ensureBundledFunction(
+    // The page needs the function only for a status it holds and the account posted. For any other id the library
+    // leaves before that, so its answers below stand on a page that cannot have the function.
+    const missing = await missingBundledFunction(
       this.host,
       'deleteStatus',
       STATUS_REVOKE_ACTION,
@@ -338,7 +340,7 @@ export class WwebjsStatus {
       if (typeof error === 'string' && error.startsWith('Invalid usage!')) {
         throw new EngineRefusedError("Only the account's own statuses can be deleted");
       }
-      throw error;
+      throw missing ?? error;
     }
     // The page resolves a revoke that failed too, with an ERROR_ code in place of 'OK'. It may have gone out before it
     // failed, and a repeat converges, so it is the retryable 503.

@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - whatsapp-web.js: forwarding a message, creating a call link, changing the profile name and deleting a status no longer
   answer `500` on the current WhatsApp Web build, which defines what they call only once a certain screen has loaded. The
-  gateway loads it first; a load that fails is a `503` with nothing sent.
+  gateway loads it first; a load that fails is a `503`, and a build without the function a `501`, with nothing sent.
 - whatsapp-web.js: deleting a status answers `503` when WhatsApp Web reports that the deletion failed. It answered `200`.
 
 ### Documentation

@@ -7,7 +7,7 @@ import { EngineNotSupportedError } from '../../common/errors/engine-not-supporte
 import { toMessageMedia } from './wwebjs-messaging';
 import { deleteGroupPictureInPage } from './wwebjs-groups';
 import { type EvaluatePage, runWriteInPage, settleWriteStatus } from './wwebjs-page-writes';
-import { type BundledFunction, ensureBundledFunction } from './wwebjs-bundles';
+import { type BundledFunction, ensureBundledFunction, missingBundledFunction } from './wwebjs-bundles';
 import {
   type WwebjsEngineHost,
   navigationsSeen,
@@ -131,14 +131,19 @@ export class WwebjsProfile {
 
   async setProfileName(name: string): Promise<void> {
     this.host.ensureReady();
-    await ensureBundledFunction(
+    const missing = await missingBundledFunction(
       this.host,
       'setProfileName',
       PROFILE_NAME_ACTION,
       () => new EngineNotSupportedError('setProfileName(no name action on this build)'),
     );
-    // setDisplayName resolves false (rather than throwing) when WhatsApp refuses the rename.
-    const ok = await withPageWrite(this.host, 'setProfileName', () => this.client().setDisplayName(name));
+    // setDisplayName resolves false (rather than throwing) when WhatsApp refuses the rename. It asks that before it
+    // needs the function, so the refusal stands on a page that cannot have it.
+    const ok = await withPageWrite(this.host, 'setProfileName', () => this.client().setDisplayName(name)).catch(
+      (error: unknown) => {
+        throw missing ?? error;
+      },
+    );
     if (!ok) {
       throw new EngineRefusedError('the engine rejected the profile name change');
     }

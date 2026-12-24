@@ -13,17 +13,17 @@ import { type EvaluatePage } from './wwebjs-page-writes';
 /** How long the page may take to load a lazy bundle (about a second on the live build) before the load is given up. */
 export const BUNDLE_LOAD_MS = 10_000;
 
-/** What became of a lazy bundle's load: it settled, the build has no such loadable, or the load did not come through. */
+/** What became of a lazy bundle's load: it settled, the build cannot load it, or the load did not come through. */
 export type BundleLoad = 'loaded' | 'absent' | 'failed';
 
 /**
  * Load a lazy WhatsApp Web bundle IN-PAGE, and answer what became of it. A page that nobody opened the invite link
  * drawer on has not defined the invite jobs, and from a page.evaluate Meta's `require` answers `undefined` for a module
  * the page has not defined, so such a page read as a build without the jobs and the invite routes answered 501. Only
- * `'absent'` says something of the build: it has no such loadable. A load that rejects or throws, one still pending
- * after `timeoutMs`, and a document with no `require` (a page that is reloading) answer `'failed'`, which says nothing
- * of the build and may come through on the next call. Never throws. Self-contained, since Puppeteer ships it to the
- * page as source.
+ * `'absent'` says something of the build: it has no such loadable, or no `JSResource` to load the entry with. A load
+ * that rejects or throws, one still pending after `timeoutMs`, and a document with no `require` (a page that is
+ * reloading) answer `'failed'`, which says nothing of the build and may come through on the next call. Never throws.
+ * Self-contained, since Puppeteer ships it to the page as source.
  *
  * Not every loadable exports a `requireBundle`. One that does not is loaded by the `entry` it names in its own source,
  * through the page's `JSResource`. The page asks WhatsApp's servers for an entry it does not know, so the loadable,
@@ -33,22 +33,23 @@ export async function loadBundleInPage(loadable: string, timeoutMs: number, entr
   const w = window as unknown as { require?: (m: string) => unknown };
   if (typeof w.require !== 'function') return 'failed';
   let loader: { requireBundle?: () => unknown } | undefined;
+  let resource: ((name: string) => { load: () => unknown }) | undefined;
   try {
     loader = w.require(loadable) as typeof loader;
+    if (loader && entry && typeof loader.requireBundle !== 'function') {
+      resource = w.require('JSResource') as typeof resource;
+    }
   } catch {
-    // Meta's `require` throws for a module the page has not defined only inside a guard: this page has no such loadable.
+    // Meta's `require` throws for a module the page has not defined only inside a guard: this page has no such module.
     return 'absent';
   }
-  if (!loader || (typeof loader.requireBundle !== 'function' && !entry)) return 'absent';
+  if (typeof loader?.requireBundle !== 'function' && !resource) return 'absent';
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<'failed'>(resolve => {
     timer = setTimeout(() => resolve('failed'), timeoutMs);
   });
   try {
-    const load =
-      typeof loader.requireBundle === 'function'
-        ? loader.requireBundle()
-        : (w.require('JSResource') as (name?: string) => { load: () => unknown })(entry).load();
+    const load = resource && entry ? resource(entry).load() : loader?.requireBundle?.();
     return await Promise.race([Promise.resolve(load).then(() => 'loaded' as const), late]);
   } catch {
     return 'failed';
@@ -88,17 +89,18 @@ export interface BundledFunction {
 
 /**
  * Make sure the page defines a function the library is about to call, loading the bundle that holds it when it does
- * not. Nothing is asked of WhatsApp here, so every failure proves that nothing was sent: a dead page or a timeout is the
- * 503 and a reload the 409 ({@link readBeforeWrite}). A load that fails or stays pending says nothing of the build: the
- * retryable 503 of {@link bundleNotLoaded}. A build without that loadable, or whose bundle defines no such function, is
- * the 501 that `unsupported` builds (one per caller, so that the parity gate reads each as a conditional refusal).
+ * not. Answers what keeps the page from having it, or undefined once it has it. A load that fails or stays pending says
+ * nothing of the build: the retryable 503 of {@link bundleNotLoaded}. A build without that loadable, or whose bundle
+ * defines no such function, is the 501 that `unsupported` builds (one per caller, so that the parity gate reads each as
+ * a conditional refusal). Nothing is asked of WhatsApp here, so every failure proves that nothing was sent: a dead page
+ * or a timeout throws the 503 and a reload the 409 ({@link readBeforeWrite}).
  */
-export async function ensureBundledFunction(
+export async function missingBundledFunction(
   host: WwebjsEngineHost,
   context: string,
   { module, fn, loadable, entry, bundle }: BundledFunction,
   unsupported: () => EngineNotSupportedError,
-): Promise<void> {
+): Promise<Error | undefined> {
   const since = navigationsSeen(host);
   try {
     const outcome = await readBeforeWrite(host, context, async () => {
@@ -108,13 +110,19 @@ export async function ensureBundledFunction(
       if (load === 'failed') return 'unloaded';
       return load === 'loaded' && (await page.evaluate(hasFunctionInPage, module, fn)) ? 'ready' : 'missing';
     });
-    if (outcome === 'ready') return;
-    if (outcome === 'unloaded') throw bundleNotLoaded(host, since, bundle);
+    if (outcome === 'ready') return undefined;
+    if (outcome === 'unloaded') return markNothingSent(bundleNotLoaded(host, since, bundle));
     throwIfNavigatedSince(host, since);
   } catch (error) {
     throw markNothingSent(error);
   }
-  throw unsupported();
+  return unsupported();
+}
+
+/** {@link missingBundledFunction} for a library call that has no answer without the function: its error is thrown. */
+export async function ensureBundledFunction(...args: Parameters<typeof missingBundledFunction>): Promise<void> {
+  const missing = await missingBundledFunction(...args);
+  if (missing) throw missing;
 }
 
 /**
