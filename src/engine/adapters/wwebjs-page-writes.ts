@@ -347,6 +347,55 @@ export async function changeMessageInPage(messageId: string, change: MessageChan
   }
 }
 
+/** A reaction to a channel post, or the texts of the options chosen in its poll. */
+export type ChannelAnswer = { emoji: string } | { options: string[] };
+
+/**
+ * React to a channel post or vote in its poll IN-PAGE, and answer the send result of WhatsApp Web. In a chat both throw
+ * what was not sent; for a channel they answer it, and whatsapp-web.js drops that answer. `'OK'` is the only success:
+ * `'ERROR_CANCELLED'` is one WhatsApp Web did not send (an emoji the channel does not allow), nothing at all is an
+ * account whose channel reactions are switched off, and anything else one WhatsApp did not take. A post without its
+ * server id, which arrives shortly after the account made it, is `'NO_SERVER_ID'` before anything is sent. `'unknown'`
+ * is a post the page does not hold, and `'legacy'` a build without the function (the caller then runs the library's own
+ * call). Every lookup tests the answer and guards the throw, as in {@link pinInPage}. Self-contained, since Puppeteer
+ * ships it to the page as source.
+ */
+export async function answerChannelPostInPage(messageId: string, answer: ChannelAnswer): Promise<string | undefined> {
+  type Module = Record<string, unknown> | undefined;
+  type Call = (...args: unknown[]) => unknown;
+  type Post = { serverId?: unknown; pollOptions: { name: string; localId: unknown }[] };
+  const w = window as unknown as { require: (m: string) => unknown };
+  const find = (name: string): Module => {
+    try {
+      return w.require(name) as Module;
+    } catch (err) {
+      if (typeof w.require !== 'function') throw err;
+      return undefined;
+    }
+  };
+  const call = (mod: Module, name: string): Call | undefined =>
+    typeof mod?.[name] === 'function' ? (mod[name] as Call).bind(mod) : undefined;
+
+  const posts = find('WAWebCollections')?.Msg as Module;
+  const getPost = call(posts, 'get');
+  const findPosts = call(posts, 'getMessagesById');
+  const send =
+    'emoji' in answer
+      ? call(find('WAWebSendReactionMsgAction'), 'sendReactionToMsg')
+      : call(find('WAWebNewsletterSendVoteMsgAction'), 'sendVote');
+  if (!getPost || !findPosts || !send) return 'legacy';
+
+  const post = (getPost(messageId) ??
+    ((await findPosts([messageId])) as { messages?: unknown[] } | undefined)?.messages?.[0]) as Post | undefined;
+  if (!post) return 'unknown';
+  if (post.serverId == null) return 'NO_SERVER_ID';
+  if ('emoji' in answer) {
+    return ((await send(post, answer.emoji)) as { messageSendResult?: string } | undefined)?.messageSendResult;
+  }
+  const chosen = post.pollOptions.filter(option => answer.options.includes(option.name));
+  return (await send(post, new Set(chosen.map(option => option.localId)))) as string;
+}
+
 /**
  * Put on record IN-PAGE who gets the revoke of a status posted before this session was linked. WhatsApp Web sends a
  * status revoke to the receivers it has on record for the post. It records them for a post it sends or sees sent, but of

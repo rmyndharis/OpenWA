@@ -25,6 +25,7 @@ import { filenameFromUrl } from '../../common/media/media-url';
 import {
   canBePhoneNumber,
   chatKind,
+  isChannelJid,
   parseWaId,
   phoneDigits,
   rememberChatOfPage,
@@ -60,9 +61,11 @@ import {
 } from './wwebjs-host';
 import {
   isRetryableStatus,
+  type ChannelAnswer,
   type EvaluatePage,
   type MessageChange,
   type PinAnswer,
+  answerChannelPostInPage,
   changeMessageInPage,
   pinInPage,
   settleWriteStatus,
@@ -1572,9 +1575,37 @@ export class WwebjsMessaging {
       // id, not this chatId, so LID-resolving the lookup gives no send benefit and would miss a message
       // stored under the pre-migration @c.us chat (#583).
       const message = await this.findInFetchWindow(chatId, messageId);
+      if (isChannelJid(chatId) && (await this.answerChannelPost(message, { emoji }))) return;
       await (message as MessageWithReactions).react(emoji);
     });
     this.host.logger.debug('Reacted to message', { messageId, emoji: emoji || '(removed)' });
+  }
+
+  /**
+   * Send a reaction or a vote to a channel, and turn what WhatsApp Web answers into a failure of its own kind (see
+   * {@link answerChannelPostInPage}). Answers `false` on a build without the function: the library's own call is next.
+   */
+  private async answerChannelPost(message: Message, answer: ChannelAnswer): Promise<boolean> {
+    const since = navigationsSeen(this.host);
+    const { pupPage } = this.client() as unknown as { pupPage: EvaluatePage };
+    const id = message.id._serialized;
+    const result = await pupPage.evaluate(answerChannelPostInPage, id, answer);
+    if (result === 'OK' || result === 'legacy') return result === 'OK';
+    const what = `the ${'emoji' in answer ? 'reaction to' : 'vote in'} channel post ${id}`;
+    if (result === 'unknown') {
+      // A document a reload has just opened holds no post yet either: that is the retryable 409, not a 404.
+      throwIfNavigatedSince(this.host, since);
+      throw new MessageNotFoundError(id);
+    }
+    if (result === 'NO_SERVER_ID') {
+      throw new EngineNotSentError(
+        `WhatsApp has not given the post its server id yet: ${what} was not sent. Retry soon.`,
+      );
+    }
+    if (result === undefined || result === 'ERROR_CANCELLED') {
+      throw new EngineRefusedError(`WhatsApp Web does not allow ${what}: nothing was sent`);
+    }
+    throw new EngineTransportError(`WhatsApp did not take ${what} (${result}). Retry after a pause.`);
   }
 
   async getMessageReactions(chatId: string, messageId: string): Promise<MessageReaction[]> {
@@ -1981,6 +2012,8 @@ export class WwebjsMessaging {
             });
           }
         }
+        const isChannelPoll = isChannelJid(chatId) && message.type === MessageTypes.POLL_CREATION;
+        if (isChannelPoll && (await this.answerChannelPost(message, { options }))) return;
         await (message as unknown as { vote(selected: string[]): Promise<void> }).vote(options);
       });
     } catch (error) {
