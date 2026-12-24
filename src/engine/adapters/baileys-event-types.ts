@@ -176,6 +176,8 @@ export interface BaileysEventsHost {
    * is arriving; false for anything the session did not send (see OwnSendRegistry).
    */
   consumeOwnSend(id: string | null | undefined): boolean;
+  /** Whether `id` is that of a change this session sent (see newChangeId in BaileysMessagingHost), not of a message. */
+  isOwnChange?(id: string | null | undefined): boolean;
   /** Delete a stored message while `shouldRemove` accepts the copy held then; undefined without a store. */
   removeStoredMessage(messageId: string, shouldRemove: (stored: WAMessage) => boolean): Promise<void> | undefined;
   /** A message this session already delivered or sent, from the persistent store; undefined without a store. */

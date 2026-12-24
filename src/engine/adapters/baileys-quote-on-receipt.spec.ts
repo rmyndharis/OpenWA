@@ -120,6 +120,8 @@ describe('quoting a Baileys message the moment it is announced', () => {
         store.update('s1', id, change),
       consumeOwnSend: () => false,
       rememberOwnSend: () => undefined,
+      newChangeId: () => Promise.resolve('3EB0CHANGE'),
+      announceOwnChange: () => undefined,
       recordLidMapping: () => undefined,
       getOnMessage: () => onMessage,
       getOnMessageCreate: () => undefined,

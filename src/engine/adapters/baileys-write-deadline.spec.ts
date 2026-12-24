@@ -22,11 +22,14 @@ function groups(sock: Record<string, jest.Mock>, budgetMs: number): BaileysGroup
   const host = {
     ensureReady: () => undefined,
     sessionProxyUrl: () => undefined,
-    getSocket: () => sock as unknown as WASocket,
+    getSocket: () => ({ waitForMessage: stub(), ...sock }) as unknown as WASocket,
     logger: { warn: jest.fn(), debug: jest.fn(), info: jest.fn(), error: jest.fn() },
     toNeutralJid: (j: string) => j,
     toEngineJid: (j: string) => j,
     normalizedSelfJid: () => '628177@s.whatsapp.net',
+    loadLib: () =>
+      Promise.resolve({ proto: { Message: { ProtocolMessage: { Type: { GROUP_MEMBER_LABEL_CHANGE: 30 } } } } }),
+    newChangeId: () => Promise.resolve('3EB0CHANGE'),
   } as unknown as BaileysGroupsHost;
   return new BaileysGroups(host, budgetMs);
 }
@@ -77,7 +80,7 @@ describe('group writes report an unconfirmed write rather than success', () => {
     ],
     ['setGroupEphemeral', 'groupToggleEphemeral', (g: BaileysGroups) => g.setGroupEphemeral('123@g.us', 604800)],
     // A relayed message rather than an IQ, but the group lookup and device fetch before the relay can stall.
-    ['setGroupMemberLabel', 'updateMemberLabel', (g: BaileysGroups) => g.setGroupMemberLabel('123@g.us', 'Site A')],
+    ['setGroupMemberLabel', 'relayMessage', (g: BaileysGroups) => g.setGroupMemberLabel('123@g.us', 'Site A')],
   ])('%s', async (_name, sockMethod, call) => {
     await expect(call(groups({ [sockMethod]: stub() }, 15))).rejects.toBeInstanceOf(EngineTransportError);
   });

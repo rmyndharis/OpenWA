@@ -134,6 +134,8 @@ function makeBaileysGroups(): { groups: BaileysGroups; sock: BaileysSockStub } {
     toEngineJid: jid => jid.replace('@c.us', '@s.whatsapp.net'),
     normalizedSelfJid: () => '628999@c.us',
     addLidMappings: jest.fn(),
+    loadLib: jest.fn(),
+    newChangeId: jest.fn(),
   };
   return { groups: new BaileysGroups(host), sock };
 }

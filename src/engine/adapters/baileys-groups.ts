@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import type * as BaileysLib from '@whiskeysockets/baileys';
 import type { BinaryNode, GroupMetadata, WASocket } from '@whiskeysockets/baileys';
 import {
   Group,
@@ -19,7 +20,13 @@ import { EngineThrottledError } from '../../common/errors/engine-throttled.error
 import { markNothingSent } from '../../common/errors/engine-not-sent.error';
 import { InvalidInviteCodeError } from '../../common/errors/invalid-invite-code.error';
 import { type createLogger } from '../../common/services/logger.service';
-import { BAILEYS_QUERY_BUDGET_MS, confirmedWrite, withQueryDeadline } from './baileys-query-deadline';
+import {
+  BAILEYS_QUERY_BUDGET_MS,
+  acceptedByWhatsApp,
+  confirmedWrite,
+  listenForAnswer,
+  withQueryDeadline,
+} from './baileys-query-deadline';
 import { toParticipantWid } from '../identity/wa-id';
 
 /**
@@ -41,6 +48,10 @@ export interface BaileysGroupsHost {
   addLidMappings(mappings: { lid?: string; pn?: string }[]): void;
   /** Drop the group's cached metadata, which a group send reuses: its members or settings are changing. */
   forgetGroupMetadata?(groupId: string): void;
+  /** Lazily loaded @whiskeysockets/baileys module (ESM-only; loaded on first connect, not at boot). */
+  loadLib(): Promise<typeof BaileysLib>;
+  /** An id for a change that is about to go out, recorded so that its receipts are skipped. */
+  newChangeId(): Promise<string>;
 }
 
 /**
@@ -615,14 +626,35 @@ export class BaileysGroups {
   }
 
   /**
-   * Not an IQ: `updateMemberLabel` relays a GROUP_MEMBER_LABEL_CHANGE protocol message to the group and
-   * resolves with its message id once sent, so a 4xx here is the group lookup the relay depends on.
+   * Not an IQ but a protocol message to the group, relayed here as the library's `updateMemberLabel` does, under an id
+   * chosen ahead so that WhatsApp's answer to it is read, and with the reason WhatsApp Web gives for a cleared label. A
+   * code of a request here is that of the group lookup the relay depends on.
    */
   async setGroupMemberLabel(groupId: string, label: string): Promise<void> {
     this.host.ensureReady();
-    await this.groupWrite(groupId, 'Setting the member label', () =>
-      this.confirmed(this.sock().updateMemberLabel(groupId, label), 'the member label change'),
-    );
+    await this.groupWrite(groupId, 'Setting the member label', async () => {
+      const { proto } = await this.host.loadLib();
+      const messageId = await this.host.newChangeId();
+      const sock = this.sock();
+      const answer = listenForAnswer(sock, messageId);
+      const relayed = sock.relayMessage(
+        groupId,
+        {
+          protocolMessage: {
+            type: proto.Message.ProtocolMessage.Type.GROUP_MEMBER_LABEL_CHANGE,
+            memberLabel: { label, labelTimestamp: Math.floor(Date.now() / 1000) },
+          },
+        },
+        {
+          messageId,
+          additionalNodes: [
+            { tag: 'meta', attrs: { tag_reason: label ? 'user_update' : 'user_delete', appdata: 'member_tag' } },
+          ],
+        },
+      );
+      await this.confirmed(relayed, 'the member label change');
+      await acceptedByWhatsApp(answer, this.queryBudgetMs, 'the member label change');
+    });
   }
 
   async getGroupMembershipRequests(groupId: string): Promise<GroupMembershipRequest[]> {

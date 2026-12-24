@@ -29,6 +29,7 @@ function pngWithDeclaredDimensions(width: number, height: number): Buffer {
 type FakeSock = {
   onWhatsApp: jest.Mock;
   sendMessage: jest.Mock;
+  waitForMessage: jest.Mock;
   waUploadToServer: jest.Mock;
   end: jest.Mock;
 };
@@ -40,6 +41,8 @@ function makeFakeSock(): FakeSock {
       Promise.resolve([{ jid: jid.includes('@') ? jid : `${jid}@s.whatsapp.net`, exists: true }]),
     ),
     sendMessage: jest.fn(() => Promise.resolve({ key: { id: `MSG-${seq++}` }, messageTimestamp: 1_700_000_000 })),
+    // WhatsApp accepts every change unless a test answers otherwise.
+    waitForMessage: jest.fn().mockResolvedValue({ tag: 'ack', attrs: { class: 'message' } }),
     waUploadToServer: jest.fn(),
     end: jest.fn(),
   };
@@ -62,6 +65,8 @@ function makeHost(getSock: () => FakeSock | null): BaileysMessagingHost {
     recordMessage: () => undefined,
     recordMessageEdit: () => undefined,
     rememberOwnSend: () => undefined,
+    newChangeId: () => Promise.resolve('3EB0CHANGE'),
+    announceOwnChange: () => undefined,
     getStoredMessage: () => undefined,
     updateStoredMessage: () => undefined,
     wasDeletedForEveryone: () => false,

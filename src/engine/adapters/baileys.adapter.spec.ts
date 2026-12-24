@@ -75,8 +75,10 @@ class FakeSock extends EventEmitter {
   public groupAcceptInvite = jest.fn();
   public groupSettingUpdate = jest.fn().mockResolvedValue(undefined);
   public groupToggleEphemeral = jest.fn().mockResolvedValue(undefined);
-  // Resolves with the relayed protocol message's id.
-  public updateMemberLabel = jest.fn().mockResolvedValue('3EB0LABEL');
+  // Resolves with the relayed message's id.
+  public relayMessage = jest.fn().mockResolvedValue('3EB0LABEL');
+  // WhatsApp accepts every change unless a test answers otherwise.
+  public waitForMessage = jest.fn().mockResolvedValue({ tag: 'ack', attrs: { class: 'message' } });
   public groupGetInviteInfo = jest.fn();
   public groupMemberAddMode = jest.fn().mockResolvedValue(undefined);
   public profilePictureUrl = jest.fn();
@@ -210,6 +212,7 @@ jest.mock('@whiskeysockets/baileys', () => ({
     }
   },
   getContentType: jest.fn(() => 'conversation'),
+  generateMessageIDV2: jest.fn(() => `3EB0CHANGE${Math.random()}`),
   // Plain JSON stands in for the library's Buffer-aware replacer and reviver.
   BufferJSON: { replacer: (_key: string, value: unknown) => value, reviver: (_key: string, value: unknown) => value },
   // What Baileys counts as unread: every message of these tests is real content, so this is identity-true.
@@ -242,7 +245,7 @@ jest.mock('@whiskeysockets/baileys', () => ({
   proto: {
     Message: {
       ProtocolMessage: {
-        Type: { REVOKE: 0, MESSAGE_EDIT: 14 },
+        Type: { REVOKE: 0, MESSAGE_EDIT: 14, GROUP_MEMBER_LABEL_CHANGE: 30 },
       },
       SecretEncryptedMessage: { SecretEncType: { UNKNOWN: 0, EVENT_EDIT: 1, MESSAGE_EDIT: 2 } },
       // A kept message's content is revived into the protocol's classes; plain objects stand in for them here.
@@ -377,6 +380,11 @@ const safeSendOptions = (): unknown =>
 
 /** The upload option every send hands the library, so a failed upload is known to have sent nothing. */
 const uploadOption = (): unknown => ({ upload: expect.any(Function) as unknown });
+/** The same for a reaction, edit, delete or pin, which goes out under an id chosen ahead. */
+const changeOption = (): unknown => ({
+  messageId: expect.stringMatching(/^3EB0CHANGE/) as string,
+  upload: expect.any(Function) as unknown,
+});
 
 function firstEditedMessage(callback: jest.Mock): EditedMessage {
   const calls = callback.mock.calls as Array<[EditedMessage]>;
@@ -4107,7 +4115,24 @@ describe('BaileysAdapter inbound fan-out', () => {
     expect(onMessageCreate).toHaveBeenCalledTimes(1); // the library echo added nothing
   });
 
-  it.each(['\u{1f44d}', ''])('delivers an API reaction echo with text %p', async reaction => {
+  /**
+   * Makes the socket write a change as the library does: its echo comes in at once, under the id the change was sent
+   * with, and WhatsApp's answer when the returned function is given it.
+   */
+  const writesAChange = (echo: { key: object; message: object }): ((stanza: unknown) => void) => {
+    fakeSock.sendMessage.mockImplementation((_jid: string, _content: unknown, options: { messageId: string }) => {
+      const sent = { ...echo, key: { ...echo.key, id: options.messageId } };
+      fakeSock.fire('messages.upsert', { type: 'append', messages: [sent] });
+      return Promise.resolve(sent);
+    });
+    let answer!: (stanza: unknown) => void;
+    fakeSock.waitForMessage.mockReturnValueOnce(new Promise(resolve => (answer = resolve)));
+    return answer;
+  };
+  const settled = (): Promise<void> => new Promise(resolve => setImmediate(resolve));
+  const ACCEPTED = { tag: 'ack', attrs: { class: 'message' } };
+
+  it.each(['\u{1f44d}', ''])('announces an API reaction with text %p once WhatsApp accepted it', async reaction => {
     jest
       .requireMock<Record<string, jest.Mock>>('@whiskeysockets/baileys')
       .getContentType.mockImplementation(realGetContentType);
@@ -4117,20 +4142,24 @@ describe('BaileysAdapter inbound fan-out', () => {
       message: { conversation: 'hello' },
     };
     const echo = {
-      key: { remoteJid: '628111@s.whatsapp.net', fromMe: true, id: 'REACTION_ECHO' },
+      key: { remoteJid: '628111@s.whatsapp.net', fromMe: true },
       message: { reactionMessage: { key: target.key, text: reaction } },
       messageTimestamp: Math.floor(Date.now() / 1000),
     };
     fakeStore.getMessage.mockResolvedValue(target);
-    fakeSock.sendMessage.mockResolvedValue(echo);
+    const answer = writesAChange(echo);
     const onMessageReaction = jest.fn();
     const onMessageCreate = jest.fn();
     const adapter = newAdapter();
     await adapter.initialize({ onMessageReaction, onMessageCreate });
     fakeSock.fire('connection.update', { connection: 'open' });
-    await adapter.reactToMessage('628111@c.us', 'TARGET', reaction);
-    fakeSock.fire('messages.upsert', { type: 'append', messages: [echo] });
-    await new Promise(resolve => setImmediate(resolve));
+    const reacting = adapter.reactToMessage('628111@c.us', 'TARGET', reaction);
+    await settled();
+    expect(fakeSock.sendMessage).toHaveBeenCalledTimes(1);
+    expect(onMessageReaction).not.toHaveBeenCalled();
+    answer(ACCEPTED);
+    await reacting;
+    await settled();
     expect(onMessageReaction).toHaveBeenCalledTimes(1);
     expect(onMessageReaction).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -4148,7 +4177,7 @@ describe('BaileysAdapter inbound fan-out', () => {
     ['edit', '628111@s.whatsapp.net', true],
     ['delete', '123456789@lid', true],
     ['delete', '120363000@g.us', false],
-  ] as const)('delivers an API %s echo in %s', async (operation, chatId, fromMe) => {
+  ] as const)('announces an API %s in %s once WhatsApp accepted it', async (operation, chatId, fromMe) => {
     jest
       .requireMock<Record<string, jest.Mock>>('@whiskeysockets/baileys')
       .getContentType.mockImplementation(realGetContentType);
@@ -4163,7 +4192,7 @@ describe('BaileysAdapter inbound fan-out', () => {
       messageTimestamp: 1700000000,
     };
     const echo = {
-      key: { remoteJid: chatId, fromMe: true, id: 'MUTATION_ECHO' },
+      key: { remoteJid: chatId, fromMe: true },
       message: {
         protocolMessage: {
           key: target.key,
@@ -4174,7 +4203,7 @@ describe('BaileysAdapter inbound fan-out', () => {
       messageTimestamp: 1700000001,
     };
     fakeStore.getMessage.mockResolvedValue(target);
-    fakeSock.sendMessage.mockResolvedValue(echo);
+    const answer = writesAChange(echo);
     const onMessageRevoked = jest.fn();
     const onMessageEdited = jest.fn();
     const onMessageCreate = jest.fn();
@@ -4182,12 +4211,17 @@ describe('BaileysAdapter inbound fan-out', () => {
     const adapter = newAdapter();
     await adapter.initialize({ onMessageRevoked, onMessageEdited, onMessageCreate, onMessage });
     fakeSock.fire('connection.update', { connection: 'open' });
-    if (operation === 'delete') await adapter.deleteMessage(chatId, 'TARGET', true);
-    else await adapter.editMessage(chatId, 'TARGET', 'updated');
+    const changing =
+      operation === 'delete'
+        ? adapter.deleteMessage(chatId, 'TARGET', true)
+        : adapter.editMessage(chatId, 'TARGET', 'updated');
+    await settled();
+    expect(fakeSock.sendMessage).toHaveBeenCalledTimes(1);
     expect(onMessageRevoked).not.toHaveBeenCalled();
     expect(onMessageEdited).not.toHaveBeenCalled();
-    fakeSock.fire('messages.upsert', { type: 'append', messages: [echo] });
-    await new Promise(resolve => setImmediate(resolve));
+    answer(ACCEPTED);
+    await changing;
+    await settled();
     const callback = operation === 'delete' ? onMessageRevoked : onMessageEdited;
     expect(callback).toHaveBeenCalledTimes(1);
     expect(callback).toHaveBeenCalledWith(
@@ -4197,12 +4231,69 @@ describe('BaileysAdapter inbound fan-out', () => {
           ? { id: 'TARGET', revokedId: 'TARGET', body: '' }
           : { messageId: 'TARGET', body: 'updated' }),
       }),
-      // A revoke also says who made it: here the account's own API delete, echoed.
+      // A revoke also says who made it: here the account's own API delete.
       ...(operation === 'delete' ? [{ fromMe: true }] : []),
     );
     expect(operation === 'delete' ? onMessageEdited : onMessageRevoked).not.toHaveBeenCalled();
     expect(onMessageCreate).not.toHaveBeenCalled();
     expect(onMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['refuses it', { tag: 'ack', attrs: { class: 'message', error: '401' } }, EngineRefusedError],
+    ['cannot process it', { tag: 'ack', attrs: { class: 'message', error: '500' } }, EngineTransportError],
+  ])('announces no API reaction when WhatsApp %s, though the library echoed it', async (_l, stanza, type) => {
+    jest
+      .requireMock<Record<string, jest.Mock>>('@whiskeysockets/baileys')
+      .getContentType.mockImplementation(realGetContentType);
+    const key = { remoteJid: '628111@s.whatsapp.net', fromMe: false, id: 'TARGET' };
+    fakeStore.getMessage.mockResolvedValue({ key, message: { conversation: 'hello' } });
+    const answer = writesAChange({
+      key: { remoteJid: '628111@s.whatsapp.net', fromMe: true },
+      message: { reactionMessage: { key, text: '+' } },
+    });
+    const onMessageReaction = jest.fn();
+    const adapter = newAdapter();
+    await adapter.initialize({ onMessageReaction });
+    fakeSock.fire('connection.update', { connection: 'open' });
+    const reacting = adapter.reactToMessage('628111@c.us', 'TARGET', '+');
+    await settled();
+    answer(stanza);
+    await expect(reacting).rejects.toBeInstanceOf(type);
+    await settled();
+    expect(onMessageReaction).not.toHaveBeenCalled();
+  });
+
+  // No route ever gave a client the id of a change, so an ack or a receipt that names it says nothing to anyone.
+  it('raises no ack and no receipt for the stanza that carried a change, only for messages', async () => {
+    fakeStore.getMessage.mockResolvedValue({
+      key: { remoteJid: '628111@s.whatsapp.net', fromMe: true, id: 'TARGET' },
+      message: { conversation: 'hello' },
+    });
+    const onMessageAck = jest.fn();
+    const onMessageReceipt = jest.fn();
+    const adapter = newAdapter();
+    await adapter.initialize({ onMessageAck, onMessageReceipt });
+    fakeSock.fire('connection.update', { connection: 'open' });
+    await adapter.reactToMessage('628111@c.us', 'TARGET', '+');
+    const [, , { messageId }] = fakeSock.sendMessage.mock.calls[0] as [string, unknown, { messageId: string }];
+    const report = (id: string): void => {
+      const key = { remoteJid: '628111@s.whatsapp.net', fromMe: true, id };
+      fakeSock.fire('messages.update', [{ key, update: { status: 0 } }]);
+      fakeSock.fire('messages.update', [{ key, update: { status: 3 } }]);
+      const receipt = { userJid: '628111@s.whatsapp.net', readTimestamp: 1700000002 };
+      fakeSock.fire('message-receipt.update', [{ key: { ...key, remoteJid: '120363000@g.us' }, receipt }]);
+    };
+
+    report(messageId);
+    await settled();
+    expect(onMessageAck).not.toHaveBeenCalled();
+    expect(onMessageReceipt).not.toHaveBeenCalled();
+
+    report('TARGET');
+    await settled();
+    expect(onMessageAck).toHaveBeenCalledTimes(2);
+    expect(onMessageReceipt).toHaveBeenCalledTimes(1);
   });
 
   // The account's own phone kept working while the gateway was down. WhatsApp replays what it sent
@@ -6261,7 +6352,7 @@ describe('BaileysAdapter store-backed ops', () => {
         {
           react: { text: '👍', key: listMsg.key },
         },
-        uploadOption(),
+        changeOption(),
       );
     });
 
@@ -6303,7 +6394,7 @@ describe('BaileysAdapter store-backed ops', () => {
       {
         react: { text: '👍', key: stored.key },
       },
-      uploadOption(),
+      changeOption(),
     );
   });
 
@@ -6349,7 +6440,7 @@ describe('BaileysAdapter store-backed ops', () => {
         type: 1,
         time: 604800,
       },
-      uploadOption(),
+      changeOption(),
     );
     expect(fakeSock.chatModify).not.toHaveBeenCalled();
   });
@@ -6364,7 +6455,7 @@ describe('BaileysAdapter store-backed ops', () => {
         pin: stored.key,
         type: 2,
       },
-      uploadOption(),
+      changeOption(),
     );
   });
 
@@ -6383,7 +6474,7 @@ describe('BaileysAdapter store-backed ops', () => {
     expect(fakeSock.sendMessage).toHaveBeenCalledWith(
       '628111@s.whatsapp.net',
       { delete: ownStored.key },
-      uploadOption(),
+      changeOption(),
     );
   });
 
@@ -6448,7 +6539,7 @@ describe('BaileysAdapter store-backed ops', () => {
       withSelfRole('admin');
       const adapter = await ready();
       await adapter.deleteMessage(GROUP, 'TARGET', true);
-      expect(fakeSock.sendMessage).toHaveBeenCalledWith(GROUP, { delete: memberMessage.key }, uploadOption());
+      expect(fakeSock.sendMessage).toHaveBeenCalledWith(GROUP, { delete: memberMessage.key }, changeOption());
       expect(fakeSock.chatModify).not.toHaveBeenCalled();
     });
 
@@ -6485,7 +6576,7 @@ describe('BaileysAdapter store-backed ops', () => {
       withLidAddressedSelfRole('admin');
       const adapter = await ready();
       await adapter.deleteMessage(GROUP, 'TARGET', true);
-      expect(fakeSock.sendMessage).toHaveBeenCalledWith(GROUP, { delete: lidMemberMessage.key }, uploadOption());
+      expect(fakeSock.sendMessage).toHaveBeenCalledWith(GROUP, { delete: lidMemberMessage.key }, changeOption());
       expect(fakeSock.chatModify).not.toHaveBeenCalled();
     });
 
@@ -6509,7 +6600,7 @@ describe('BaileysAdapter store-backed ops', () => {
       withLidAddressedSelfRole(null);
       const adapter = await ready();
       await adapter.deleteMessage(GROUP, 'TARGET', true);
-      expect(fakeSock.sendMessage).toHaveBeenCalledWith(GROUP, { delete: lidMemberMessage.key }, uploadOption());
+      expect(fakeSock.sendMessage).toHaveBeenCalledWith(GROUP, { delete: lidMemberMessage.key }, changeOption());
       expect(fakeSock.chatModify).not.toHaveBeenCalled();
     });
   });
@@ -6548,12 +6639,12 @@ describe('BaileysAdapter store-backed ops', () => {
       {
         react: { text: '👍', key: ownStored.key },
       },
-      uploadOption(),
+      changeOption(),
     );
     expect(fakeSock.sendMessage).toHaveBeenCalledWith(
       '628111@s.whatsapp.net',
       { delete: ownStored.key },
-      uploadOption(),
+      changeOption(),
     );
   });
 
@@ -6850,7 +6941,7 @@ describe('BaileysAdapter store-backed ops', () => {
     expect(fakeSock.sendMessage).toHaveBeenCalledWith(
       '484848@lid',
       expect.objectContaining({ pin: stored.key }),
-      uploadOption(),
+      changeOption(),
     );
   });
 
@@ -7612,11 +7703,7 @@ describe('BaileysAdapter group management', () => {
     // Was the one group write with no refusal mapping: a refused leave answered an opaque 500.
     ['leaveGroup', (a: BaileysAdapter) => a.leaveGroup('123-456@g.us'), 'query'],
     // A relayed message, not an IQ: the refusal is the group lookup the relay runs first.
-    [
-      'setGroupMemberLabel',
-      (a: BaileysAdapter) => a.setGroupMemberLabel('123-456@g.us', 'Site A'),
-      'updateMemberLabel',
-    ],
+    ['setGroupMemberLabel', (a: BaileysAdapter) => a.setGroupMemberLabel('123-456@g.us', 'Site A'), 'relayMessage'],
   ])('%s maps an admin-refused operation to EngineRefusedError (403)', async (_name, call, sockMethod) => {
     (fakeSock as unknown as Record<string, jest.Mock>)[sockMethod].mockRejectedValueOnce(
       Object.assign(new Error('not-authorized'), { data: 401 }),
@@ -7650,11 +7737,7 @@ describe('BaileysAdapter group management', () => {
       'groupMemberAddMode',
     ],
     ['setGroupEphemeral', (a: BaileysAdapter) => a.setGroupEphemeral('123-456@g.us', 86400), 'groupToggleEphemeral'],
-    [
-      'setGroupMemberLabel',
-      (a: BaileysAdapter) => a.setGroupMemberLabel('123-456@g.us', 'Site A'),
-      'updateMemberLabel',
-    ],
+    ['setGroupMemberLabel', (a: BaileysAdapter) => a.setGroupMemberLabel('123-456@g.us', 'Site A'), 'relayMessage'],
     ['getGroupInviteCode', (a: BaileysAdapter) => a.getGroupInviteCode('123-456@g.us'), 'groupInviteCode'],
     ['revokeGroupInviteCode', (a: BaileysAdapter) => a.revokeGroupInviteCode('123-456@g.us'), 'groupRevokeInvite'],
     ['leaveGroup', (a: BaileysAdapter) => a.leaveGroup('123-456@g.us'), 'query'],
@@ -7850,24 +7933,34 @@ describe('BaileysAdapter group management', () => {
 
   it('setGroupMemberLabel relays the label to the group jid (empty clears) and resolves void', async () => {
     const adapter = await ready();
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(1_800_000_000_999);
     await expect(adapter.setGroupMemberLabel('123-456@g.us', 'Site A Management')).resolves.toBeUndefined();
-    expect(fakeSock.updateMemberLabel).toHaveBeenCalledWith('123-456@g.us', 'Site A Management');
+    const relayed = (label: string, reason: string): unknown[] => [
+      '123-456@g.us',
+      { protocolMessage: { type: 30, memberLabel: { label, labelTimestamp: 1_800_000_000 } } },
+      {
+        messageId: expect.stringMatching(/^3EB0CHANGE/) as string,
+        additionalNodes: [{ tag: 'meta', attrs: { tag_reason: reason, appdata: 'member_tag' } }],
+      },
+    ];
+    expect(fakeSock.relayMessage.mock.calls).toEqual([relayed('Site A Management', 'user_update')]);
     await adapter.setGroupMemberLabel('123-456@g.us', '');
-    expect(fakeSock.updateMemberLabel).toHaveBeenLastCalledWith('123-456@g.us', '');
+    expect(fakeSock.relayMessage.mock.calls[1]).toEqual(relayed('', 'user_delete'));
+    clock.mockRestore();
   });
 
   it.each([
     [429, EngineThrottledError],
     [408, EngineTransportError],
   ])('setGroupMemberLabel maps WhatsApp code %i to a retryable 503', async (code, errorClass) => {
-    fakeSock.updateMemberLabel.mockRejectedValueOnce(Object.assign(new Error('throttled'), { data: code }));
+    fakeSock.relayMessage.mockRejectedValueOnce(Object.assign(new Error('throttled'), { data: code }));
     const adapter = await ready();
     await expect(adapter.setGroupMemberLabel('123-456@g.us', 'Site A')).rejects.toBeInstanceOf(errorClass);
   });
 
   it('setGroupMemberLabel answers a dead socket with a retryable 503 rather than a refusal', async () => {
     const connectionClosed = new Boom('Connection Closed', { statusCode: 428 });
-    fakeSock.updateMemberLabel.mockRejectedValueOnce(connectionClosed);
+    fakeSock.relayMessage.mockRejectedValueOnce(connectionClosed);
     const adapter = await ready();
     await expect(adapter.setGroupMemberLabel('123-456@g.us', 'Site A')).rejects.toBeInstanceOf(EngineTransportError);
   });
@@ -11748,7 +11841,11 @@ describe('BaileysAdapter status posting', () => {
           participant: '628999@s.whatsapp.net',
         },
       },
-      { statusJidList: ['628111@s.whatsapp.net'], upload: expect.any(Function) as unknown },
+      {
+        statusJidList: ['628111@s.whatsapp.net'],
+        messageId: expect.stringMatching(/^3EB0CHANGE/) as string,
+        upload: expect.any(Function) as unknown,
+      },
     );
     expect(fakeStore.getMessage).not.toHaveBeenCalled();
   });

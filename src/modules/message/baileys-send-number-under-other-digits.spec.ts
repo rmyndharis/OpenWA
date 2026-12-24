@@ -185,6 +185,7 @@ const build = async ({ lidKnown, named = lidKnown }: { lidKnown: boolean; named?
         messageTimestamp: 1_700_000_100 + sent,
       }),
     ),
+    waitForMessage: jest.fn().mockResolvedValue({ tag: 'ack', attrs: { class: 'message' } }),
     waUploadToServer: jest.fn(),
     sendPresenceUpdate: jest.fn(() => Promise.resolve()),
     chatModify: jest.fn(() => Promise.resolve()),
@@ -233,6 +234,8 @@ const build = async ({ lidKnown, named = lidKnown }: { lidKnown: boolean; named?
       sessionStore.addLidMappings([{ lid: id, pn }], isReported),
     rememberOwnSend: (id: string | null | undefined) => ownSends.remember(id),
     consumeOwnSend: (id: string | null | undefined) => ownSends.consume(id),
+    newChangeId: () => Promise.resolve(`3EB0CHANGE${++sent}`),
+    announceOwnChange: (change: WAMessage) => events.handleMessagesUpsert({ messages: [change], type: 'append' }),
     putStoredMessage: (msg: WAMessage) => {
       if (msg.key.id) stored.set(msg.key.id, msg);
       return Promise.resolve();

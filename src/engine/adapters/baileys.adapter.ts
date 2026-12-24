@@ -121,6 +121,8 @@ export class BaileysAdapter implements IWhatsAppEngine {
 
   /** Ids of the messages this session sent through the API, until each one's library echo returns. */
   private readonly ownSends = new OwnSendRegistry();
+  /** The ids of the reactions, edits, deletes, pins and member labels this session sent: they name no message. */
+  private readonly ownChanges = new OwnSendRegistry();
 
   constructor(private readonly config: BaileysAdapterConfig) {
     // Isolate each session's auth state under its own subdirectory of the shared auth dir.
@@ -227,6 +229,14 @@ export class BaileysAdapter implements IWhatsAppEngine {
       pendingEditOf: (messageId, target) => this.events.pendingEditOf(messageId, target),
       rememberOwnSend: id => this.ownSends.remember(id),
       consumeOwnSend: id => this.ownSends.consume(id),
+      newChangeId: async () => {
+        const id = (await this.loadLib()).generateMessageIDV2(this.sock?.user?.id);
+        this.ownSends.remember(id);
+        this.ownChanges.remember(id);
+        return id;
+      },
+      isOwnChange: id => this.ownChanges.has(id),
+      announceOwnChange: change => this.events.handleMessagesUpsert({ messages: [change], type: 'append' }),
       getAdmitInbound: () => this.callbacks.admitInbound,
       getLoadedLib: () => this.lifecycle.loadedLib,
       getOnMessage: () => this.callbacks.onMessage,

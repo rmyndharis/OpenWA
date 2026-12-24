@@ -59,6 +59,7 @@ describe('a Baileys send failing after its socket was replaced or stopped', () =
           throw failure;
         }),
       ),
+      waitForMessage: () => new Promise(() => undefined),
     } as unknown as WASocket;
     state.current = sock;
     return { sock, state };
@@ -82,6 +83,8 @@ describe('a Baileys send failing after its socket was replaced or stopped', () =
       recordMessage: jest.fn(),
       recordMessageEdit: jest.fn(),
       rememberOwnSend: jest.fn(),
+      newChangeId: () => Promise.resolve('3EB0CHANGE'),
+      announceOwnChange: () => undefined,
       getStoredMessage: () => undefined,
       updateStoredMessage: () => undefined,
       wasDeletedForEveryone: () => false,
@@ -119,6 +122,7 @@ describe('a Baileys send failing after its socket was replaced or stopped', () =
       normalizedSelfJid: () => '15550100001@s.whatsapp.net',
       toUnixSeconds: (ts: unknown) => Number(ts ?? 0),
       rememberOwnSend: jest.fn(),
+      newChangeId: () => Promise.resolve('3EB0CHANGE'),
     };
     return new BaileysStatus(host);
   }

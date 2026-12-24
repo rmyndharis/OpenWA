@@ -43,6 +43,8 @@ describe('Baileys send on a connection that closed before the message was writte
       recordMessage: jest.fn(),
       recordMessageEdit: jest.fn(),
       rememberOwnSend: jest.fn(),
+      newChangeId: () => Promise.resolve('3EB0CHANGE'),
+      announceOwnChange: () => undefined,
       getStoredMessage: () => undefined,
       updateStoredMessage: () => undefined,
       wasDeletedForEveryone: () => false,
@@ -130,6 +132,7 @@ describe('Baileys send on a connection that closed before the message was writte
       normalizedSelfJid: () => '628999@s.whatsapp.net',
       toUnixSeconds: (ts: unknown) => Number(ts ?? 0),
       rememberOwnSend: jest.fn(),
+      newChangeId: () => Promise.resolve('3EB0CHANGE'),
     });
 
     const error: unknown = await status.postTextStatus('hello', { recipients: ['628111@c.us'] }).then(

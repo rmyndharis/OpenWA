@@ -148,6 +148,7 @@ describe('Pre-send rejections on status and group creation release Idempotency-K
         normalizedSelfJid: () => '628999999999@s.whatsapp.net',
         toUnixSeconds: (ts: number) => ts,
         rememberOwnSend: jest.fn(),
+        newChangeId: jest.fn(),
         ...overrides,
       };
     }
@@ -457,6 +458,8 @@ describe('Pre-send rejections on status and group creation release Idempotency-K
         toEngineJid: (jid: string) => jid.replace('@c.us', '@s.whatsapp.net'),
         normalizedSelfJid: () => '628999999999@s.whatsapp.net',
         addLidMappings: jest.fn(),
+        loadLib: jest.fn(),
+        newChangeId: jest.fn(),
         ...overrides,
       };
     }
