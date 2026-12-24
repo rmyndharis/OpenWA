@@ -92,9 +92,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   WhatsApp is told nothing about those.
 - whatsapp-web.js: the group list holds a community's own group, as on Baileys. It was left out unless the account
   administers the community.
-- whatsapp-web.js: a group that was deleted on WhatsApp is no longer listed.
-- whatsapp-web.js: `isReadOnly` of a group is `true` once the group was deleted or the account has left it. It was
-  `false` unless the group was announce-only.
+- whatsapp-web.js: a group that no longer exists on WhatsApp is no longer listed.
+- whatsapp-web.js: `isReadOnly` of a group is `true` once the group no longer exists on WhatsApp or the account has
+  left it. It was `false` unless the group was announce-only.
 
 ### Documentation
 

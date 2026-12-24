@@ -581,7 +581,7 @@ export class WwebjsGroups {
     const results: Group[] = [];
     for (const g of groups) {
       const groupChat = g as unknown as GroupChat;
-      // WhatsApp Web keeps the chat of a group that was deleted, with the roster it last had.
+      // WhatsApp Web keeps the chat of a group WhatsApp says no longer exists, with the roster it last had.
       if (groupChat.groupMetadata?.terminated === true) {
         continue;
       }
@@ -666,18 +666,19 @@ export class WwebjsGroups {
       );
       const selfIsAdmin = participants.some(p => (p.isAdmin || p.isSuperAdmin) && matchesSelfId(p.id, selfIds));
       // WhatsApp Web's own rule for a group nothing can be sent to (WAWebChatGroupUtils), which the same overwrite
-      // loses: the group ended, or the account is no longer in it. The roster of a community's own group does not
-      // say the second, as in the list; that it ended closes it like any other group.
+      // loses: the group ended, or the account is no longer in it. As in the list, an empty roster says the second of
+      // any group, and a roster that names only others says it of every group but a community's own.
       const roster: unknown = groupChat.participants;
       const closed =
         groupChat.groupMetadata?.terminated === true ||
-        (groupChat.groupMetadata?.isParentGroup !== true &&
-          Array.isArray(roster) &&
-          rosterProvesAbsence(
-            roster.length,
-            participants.map(p => p.id),
-            selfIds,
-          ));
+        (Array.isArray(roster) &&
+          (roster.length === 0 ||
+            (groupChat.groupMetadata?.isParentGroup !== true &&
+              rosterProvesAbsence(
+                roster.length,
+                participants.map(p => p.id),
+                selfIds,
+              ))));
 
       return {
         id: chat.id._serialized,

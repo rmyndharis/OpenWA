@@ -46,7 +46,7 @@ export interface GroupMetadataRaw {
   ephemeralDuration?: number;
   /** Unix seconds the group was created (WA Web group model). */
   creation?: number;
-  /** WhatsApp no longer has the group: it was deleted. WA Web keeps its chat and the roster it last had. */
+  /** WhatsApp answered that the group no longer exists. WA Web keeps its chat and the roster it last had. */
   terminated?: boolean;
   /** The group is a community's own group, whose roster names its admins and not its members. */
   isParentGroup?: boolean;

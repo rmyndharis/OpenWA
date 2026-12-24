@@ -660,8 +660,8 @@ describe('the chat and group lists read the page walk', () => {
     ]);
   });
 
-  // Read on a linked account: WhatsApp Web keeps the chat of a group that was deleted, with the roster it last
-  // had (`terminated`), and the roster of a community's own group names its admins, not its members.
+  // Read on a linked account: WhatsApp Web keeps the chat of a group WhatsApp says no longer exists, with the roster
+  // it last had (`terminated`), and the roster of a community's own group names its admins, not its members.
   it('getGroups leaves out a group that ended and keeps a community whose roster does not name the account', async () => {
     const others = [
       { id: { _serialized: '628111@c.us' }, isAdmin: true },

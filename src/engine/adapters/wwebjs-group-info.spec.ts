@@ -104,6 +104,7 @@ describe('WwebjsGroups.getGroupInfo', () => {
       ],
       ['it ended and was a community', { terminated: true, isParentGroup: true }, [participant(OTHER, true)]],
       ['the account left it and its roster is empty', {}, []],
+      ['the account left it, a community, and its roster is empty', { isParentGroup: true }, []],
       ['the account left it and its roster names only others', {}, [participant(OTHER, true)]],
     ])('reports a group as read-only once %s', async (_state, groupMetadata, participants) => {
       const info = await makeGroups({ groupMetadata, participants }).getGroupInfo('120363@g.us');

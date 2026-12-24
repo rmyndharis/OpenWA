@@ -97,7 +97,7 @@ export class GroupInfoDto {
 
   @ApiPropertyOptional({
     description:
-      'Whether this account cannot post: the group is announce-only and this account is not an admin, or the group was deleted or the account has left it (whatsapp-web.js still reads such a group; Baileys answers `404`).',
+      'Whether this account cannot post: the group is announce-only and this account is not an admin, or the group no longer exists on WhatsApp or the account has left it (whatsapp-web.js still reads such a group; Baileys answers `404`).',
     example: false,
   })
   isReadOnly?: boolean;
