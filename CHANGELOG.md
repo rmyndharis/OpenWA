@@ -24,8 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The gateway loads it first; a load that fails is a `503`, and a build without the function a `501`, with nothing sent.
 - whatsapp-web.js: the `statusId` that posting a status answers names that status, so deleting by it works. The ids that
   earlier versions answered name none: deleting by one of those still answers `200` and deletes nothing.
-- whatsapp-web.js: a status posted before the session was linked is deleted for everyone who received it. Only the
-  contacts who had viewed it lost it.
+- whatsapp-web.js: deleting a status posted before the session was linked reaches the account's whole status audience,
+  as it is set at the deletion. It reached only the contacts who had viewed the status.
 - whatsapp-web.js: deleting a status answers `503` when WhatsApp Web reports that the deletion failed. It answered
   `200`.
 - whatsapp-web.js: a status that WhatsApp Web could not post answers `500` with the name `StatusNotPosted`. It answered

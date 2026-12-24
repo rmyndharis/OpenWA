@@ -149,7 +149,7 @@ const CONDITIONAL_THROW_SITES: Readonly<Record<string, string>> = {
   'createGroup(no create job on this build)':
     'wwjs createGroup is supported; it answers 501 only on a WhatsApp Web build that has no WAWebGroupCreateJob.createGroup, neither at rest nor once WAWebNewGroupFlowLoadable has loaded, or that lacks WAWebWidFactory.createWid or WAWebQueryExistsJob.queryWidExists, which whatsapp-web.js createGroup calls',
   'addParticipants(no add request on this build)':
-    'wwjs addParticipants is supported; it answers 501 only on a WhatsApp Web build that lacks WASmaxGroupsAddParticipantsRPC.sendAddParticipantsRPC, or the id, jid, number lookup or group refresh functions the request needs, all of which whatsapp-web.js addParticipants calls as well',
+    'wwjs addParticipants is supported; it answers 501 only on a WhatsApp Web build that lacks WAWebGroupModifyParticipantsJob.addGroupParticipants, or the id, number lookup or group refresh functions the request needs',
   'removeParticipants(no member action on this build)':
     'wwjs removeParticipants is supported; it answers 501 only on a WhatsApp Web build whose WAWebModifyParticipantsGroupAction has no removeParticipants, which whatsapp-web.js removeParticipants calls',
   'promoteParticipants(no member action on this build)':
@@ -157,9 +157,9 @@ const CONDITIONAL_THROW_SITES: Readonly<Record<string, string>> = {
   'demoteParticipants(no member action on this build)':
     'wwjs demoteParticipants is supported; it answers 501 only on a WhatsApp Web build whose WAWebModifyParticipantsGroupAction has no demoteParticipants, which whatsapp-web.js demoteParticipants calls',
   'approveGroupMembershipRequests(no request action on this build)':
-    'wwjs approveGroupMembershipRequests is supported; it answers 501 only on a WhatsApp Web build that lacks WASmaxGroupsMembershipRequestsActionRPC.sendMembershipRequestsActionRPC, or the id, jid or group refresh functions the request needs, all of which whatsapp-web.js calls as well',
+    'wwjs approveGroupMembershipRequests is supported; it answers 501 only on a WhatsApp Web build that lacks WAWebGroupMembershipRequestsActionJob.membershipApprovalRequestAction, the list of pending requests, or the id, number lookup or group refresh functions the request needs',
   'rejectGroupMembershipRequests(no request action on this build)':
-    'wwjs rejectGroupMembershipRequests is supported; it answers 501 only on a WhatsApp Web build that lacks WASmaxGroupsMembershipRequestsActionRPC.sendMembershipRequestsActionRPC, or the id, jid or group refresh functions the request needs, all of which whatsapp-web.js calls as well',
+    'wwjs rejectGroupMembershipRequests is supported; it answers 501 only on a WhatsApp Web build that lacks WAWebGroupMembershipRequestsActionJob.membershipApprovalRequestAction, the list of pending requests, or the id, number lookup or group refresh functions the request needs',
   'forwardMessage(no forward action on this build)':
     'wwjs forwardMessage is supported; it answers 501 only on a WhatsApp Web build that has no WAWebChatForwardMessage.forwardMessages, neither at rest nor once WAWebForwardMessageFlowLoadable has loaded, which whatsapp-web.js Message.forward calls',
   'createCallLink(no call link action on this build)':

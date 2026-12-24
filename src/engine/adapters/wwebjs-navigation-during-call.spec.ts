@@ -393,7 +393,7 @@ describe('a call that a page navigation lands on', () => {
         'addParticipants (the add itself)',
         w => {
           w.client.getChatById = jest.fn().mockResolvedValue(group());
-          w.pupPage.evaluate.mockImplementation(w.fail('sendAddParticipantsRPC'));
+          w.pupPage.evaluate.mockImplementation(w.fail('addGroupParticipants'));
           return w.adapter.addParticipants(GROUP, ['628111@c.us']);
         },
         /^Cannot read properties of undefined/,
