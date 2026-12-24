@@ -71,8 +71,8 @@ export class SendImageStatusDto {
   @ApiPropertyOptional({
     description:
       'Recipient JIDs (0–256), @c.us or @lid. Required on the Baileys engine (it posts to exactly this ' +
-      "allow-list); ignored by whatsapp-web.js, which broadcasts to the account's status-privacy " +
-      'audience — omit it there.',
+      "allow-list). Leave it out on whatsapp-web.js, which can only post to the account's status-privacy " +
+      'audience and refuses a list with a 501.',
     type: String,
     isArray: true,
     example: ['628123456789@c.us'],
@@ -105,8 +105,8 @@ export class SendVideoStatusDto {
   @ApiPropertyOptional({
     description:
       'Recipient JIDs (0–256), @c.us or @lid. Required on the Baileys engine (it posts to exactly this ' +
-      "allow-list); ignored by whatsapp-web.js, which broadcasts to the account's status-privacy " +
-      'audience — omit it there.',
+      "allow-list). Leave it out on whatsapp-web.js, which can only post to the account's status-privacy " +
+      'audience and refuses a list with a 501.',
     type: String,
     isArray: true,
     example: ['628123456789@c.us'],
@@ -153,8 +153,8 @@ export class SendVoiceStatusDto {
   @ApiPropertyOptional({
     description:
       'Recipient JIDs (0–256), @c.us or @lid. Required on the Baileys engine (it posts to exactly this ' +
-      "allow-list); ignored by whatsapp-web.js, which broadcasts to the account's status-privacy " +
-      'audience — omit it there.',
+      "allow-list). Leave it out on whatsapp-web.js, which can only post to the account's status-privacy " +
+      'audience and refuses a list with a 501.',
     type: String,
     isArray: true,
     example: ['628123456789@c.us'],

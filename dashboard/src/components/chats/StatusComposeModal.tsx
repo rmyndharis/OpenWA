@@ -219,9 +219,8 @@ function StatusComposeModal({ sessionId, onClose, onPosted }: Props) {
     if (!sessionId || !composeCanSubmit || composePostingRef.current) return;
     composePostingRef.current = true;
     setComposePosting(true);
-    // whatsapp-web.js ignores `recipients` entirely (it broadcasts to status@broadcast), so none
-    // are sent — the backend DTO treats the list as optional and only the Baileys engine requires
-    // (and honors) it. The picker is hidden on wwjs since it has no effect there.
+    // whatsapp-web.js cannot limit a status to a list and refuses a request that names one, so none
+    // is sent there. Only the Baileys engine takes the list, and requires it.
     const recipients = isBaileysEngine ? composeRecipients : undefined;
     const textBody = composeText.trim();
     const bgColor = composeBgColor || undefined;

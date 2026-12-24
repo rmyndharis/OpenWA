@@ -1128,7 +1128,8 @@ curl -X POST "$BASE/api/sessions/$SESSION_ID/status/send-video" \
 ```bash
 # Post a voice-note status (OPERATOR). WhatsApp only plays Ogg/Opus — neither engine
 # transcodes, so convert first via media/convert/voice and post the base64 it returns.
-# `recipients` (the viewer allow-list) is honored on Baileys only. There is no `caption`.
+# `recipients` (the viewer allow-list) is for Baileys, which requires it. Leave it out on
+# whatsapp-web.js, which refuses it with 501. There is no `caption`.
 curl -X POST "$BASE/api/sessions/$SESSION_ID/status/send-voice" \
   -H "X-API-Key: $API_KEY" \
   -H "Content-Type: application/json" \

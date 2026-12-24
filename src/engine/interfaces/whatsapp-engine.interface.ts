@@ -591,8 +591,8 @@ export interface Status {
 export interface StatusPostOptions {
   /**
    * Neutral JIDs (@c.us / @lid) permitted to see the status. Maps to Baileys statusJidList.
-   * REQUIRED on the Baileys engine (it rejects an absent/empty list with a 400); ignored by
-   * whatsapp-web.js, which broadcasts to the account's status-privacy audience.
+   * REQUIRED on the Baileys engine (it rejects an absent/empty list with a 400). whatsapp-web.js can only
+   * post to the account's status-privacy audience, and refuses a list that names anybody with a 501.
    */
   recipients?: string[];
   /** Hex background colour (#RRGGBB). Honoured on text statuses by both engines, and on voice statuses by Baileys. */

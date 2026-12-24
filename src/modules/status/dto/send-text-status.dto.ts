@@ -45,8 +45,8 @@ export class SendTextStatusDto {
   @ApiPropertyOptional({
     description:
       'Recipient JIDs (0–256). WhatsApp Status is not posted to a group — use @c.us or @lid individuals. ' +
-      'Required on the Baileys engine (it posts to exactly this allow-list); ignored by whatsapp-web.js, ' +
-      "which broadcasts to the account's status-privacy audience — omit it there.",
+      'Required on the Baileys engine (it posts to exactly this allow-list). Leave it out on whatsapp-web.js, ' +
+      "which can only post to the account's status-privacy audience and refuses a list with a 501.",
     type: String,
     isArray: true,
     example: ['628123456789@c.us'],

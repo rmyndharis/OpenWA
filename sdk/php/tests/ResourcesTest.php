@@ -593,7 +593,7 @@ class ResourcesTest extends TestCase
         $backend->on(200, ['statusId' => 's3', 'timestamp' => '2025-01-01T00:00:00.000Z', 'expiresAt' => '2025-01-02T00:00:00.000Z']);
         $backend->on(200, ['statusId' => 's4', 'timestamp' => '2025-01-01T00:00:00.000Z', 'expiresAt' => '2025-01-02T00:00:00.000Z']);
         $client = $backend->makeClient();
-        // `recipients` is forwarded verbatim (required on Baileys, ignored by whatsapp-web.js); media posts
+        // `recipients` is forwarded verbatim (required on Baileys, refused by whatsapp-web.js); media posts
         // use a nested {image|video|audio:{...}} body.
         $client->status->sendText('s', ['text' => 'hi', 'recipients' => ['628123456789@c.us']]);
         $this->assertSame(['text' => 'hi', 'recipients' => ['628123456789@c.us']], $backend->lastCall()['body']);

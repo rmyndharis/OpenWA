@@ -978,11 +978,12 @@ adapter boundary — none silently stubs.
   what the server accepts, do not treat that arm as fully supported. URL/call CTAs are omitted
   from inbound `buttons[]` and cannot be clicked.
 - **`postTextStatus` / `postImageStatus` / `postVideoStatus` / `postVoiceStatus` (wwjs).**
-  whatsapp-web.js has no status-recipient argument, so `StatusPostOptions.recipients` is **not
-  honored** — the post broadcasts to the account's status-privacy audience (a one-time warning is
-  logged). All four go through the same warning (`wwebjs-status.ts`: `postTextStatus` directly, the
-  other three via `postMediaStatus`). The Baileys engine requires `recipients` (`statusJidList`) and
-  answers `400` to a status post without any. The wwjs cells also depend on patch 🔧² (29.3.2).
+  whatsapp-web.js has no status-recipient argument: a post goes to the account's status-privacy audience. A request
+  that carries `StatusPostOptions.recipients` is therefore refused with `501` and nothing is posted, since the status
+  would reach people the caller meant to leave out. All four go through the same refusal (`wwebjs-status.ts`:
+  `postTextStatus` directly, the other three via `postMediaStatus`), which comes before any media is fetched. The
+  Baileys engine requires `recipients` (`statusJidList`) and answers `400` to a status post without any, so no one
+  request body posts a status on both engines. The wwjs cells also depend on patch 🔧² (29.3.2).
   WhatsApp Web answers a post that failed instead of throwing it (`ERROR_NETWORK`, `ERROR_UPLOAD`), which is a `500`
   `ENGINE_PAGE_ERROR`. It posts a message of its own rather than the one the library built, keyed by the account's LID:
   the `statusId` is the id of the posted message. The ids that 0.41.5 and earlier answered name no status.

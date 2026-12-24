@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - whatsapp-web.js: a new group lets every member send messages and edit its info, as on Baileys. The library asks
   WhatsApp for the opposite, so in groups that earlier versions created only admins can do either, until
   `PUT /groups/:groupId/settings` opens them.
+- whatsapp-web.js: a status post that carries `recipients` answers `501` and posts nothing. The list was ignored, and
+  the status went to the account's whole status-privacy audience. Leave `recipients` out on that engine.
 
 ### Fixed
 
