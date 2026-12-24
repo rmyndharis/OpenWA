@@ -57,6 +57,16 @@ describe('every request body Swagger UI fills in', () => {
     expect(placeholders.map(({ route, body }) => `${route}: ${JSON.stringify(body)}`)).toEqual([]);
   });
 
+  // Built from the schema, such a body holds every field: sending it as it stands rewrites the whole record.
+  it('is stated for an update that takes several fields and requires none', () => {
+    const built = requestBodies().filter(({ route, json }) => {
+      const schema = deref(json?.schema) ?? {};
+      const fields = Object.keys(schema.properties ?? {}).length;
+      return /^(PUT|PATCH) /.test(route) && !json?.examples && fields > 1 && !(schema.required as unknown[])?.length;
+    });
+    expect(built.map(({ route }) => route)).toEqual([]);
+  });
+
   it('names one media source, never a url beside a base64', () => {
     expect(offered.filter(({ body }) => namesBothSources(body)).map(({ route }) => route)).toEqual([]);
   });

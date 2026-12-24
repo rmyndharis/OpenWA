@@ -1151,6 +1151,14 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/UpdateSessionConfigDto"
+              },
+              "examples": {
+                "oneKey": {
+                  "summary": "One key; an omitted one keeps its value",
+                  "value": {
+                    "linkPreview": false
+                  }
+                }
               }
             }
           }
@@ -3731,8 +3739,7 @@
                     "events": [
                       "message.received",
                       "session.status"
-                    ],
-                    "active": true
+                    ]
                   }
                 }
               }
@@ -4372,6 +4379,14 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/UpdateAutomationRuleDto"
+              },
+              "examples": {
+                "rename": {
+                  "summary": "One field; an omitted one keeps its value",
+                  "value": {
+                    "name": "Greet new enquiries"
+                  }
+                }
               }
             }
           }
@@ -8438,6 +8453,14 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/UpdateTemplateDto"
+              },
+              "examples": {
+                "footer": {
+                  "summary": "One field; an omitted one keeps its value",
+                  "value": {
+                    "footer": "Thanks for shopping with us."
+                  }
+                }
               }
             }
           }
@@ -11044,6 +11067,14 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/GroupSettingsDto"
+              },
+              "examples": {
+                "open": {
+                  "summary": "One setting; an omitted one keeps its value",
+                  "value": {
+                    "announce": false
+                  }
+                }
               }
             }
           }
@@ -13862,6 +13893,15 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/UpsertLabelDto"
+              },
+              "examples": {
+                "whole": {
+                  "summary": "Every field: the write replaces the whole label",
+                  "value": {
+                    "name": "VIP customer",
+                    "color": 3
+                  }
+                }
               }
             }
           }
@@ -19238,6 +19278,14 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/UpdateInstanceDto"
+              },
+              "examples": {
+                "pause": {
+                  "summary": "One field; an omitted one keeps its value",
+                  "value": {
+                    "enabled": false
+                  }
+                }
               }
             }
           }

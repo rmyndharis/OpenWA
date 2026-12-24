@@ -255,6 +255,13 @@ export class SessionController {
       'per start and therefore apply on the next start.',
   })
   @ApiParam({ name: 'sessionId', description: 'Session ID' })
+  // Stated whole: a body built from the schema would set every key of the session, quiet hours among them.
+  @ApiBody({
+    type: UpdateSessionConfigDto,
+    examples: {
+      oneKey: { summary: 'One key; an omitted one keeps its value', value: { linkPreview: false } },
+    },
+  })
   @ApiResponse({
     status: 200,
     description: 'Updated session configuration',

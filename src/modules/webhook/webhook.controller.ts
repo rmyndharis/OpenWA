@@ -142,7 +142,7 @@ export class WebhookController {
     examples: {
       events: {
         summary: 'Change the subscribed events; an omitted field keeps its value',
-        value: { events: ['message.received', 'session.status'], active: true },
+        value: { events: ['message.received', 'session.status'] },
       },
     },
   })

@@ -113,7 +113,12 @@ export class LabelController {
   })
   @ApiParam({ name: 'sessionId', description: 'Session ID' })
   @ApiParam({ name: 'labelId', description: 'Label ID — caller-chosen' })
-  @ApiBody({ type: UpsertLabelDto })
+  @ApiBody({
+    type: UpsertLabelDto,
+    examples: {
+      whole: { summary: 'Every field: the write replaces the whole label', value: { name: 'VIP customer', color: 3 } },
+    },
+  })
   @ApiResponse({ status: 200, description: 'Label created or updated', type: LabelAckResponseDto })
   @ApiResponse({ status: 400, description: 'Session not started, or validation failed' })
   @ApiResponse({ status: 501, description: 'The active engine cannot edit labels (whatsapp-web.js)' })
