@@ -307,6 +307,9 @@ const fakeStore = {
   remove: jest.fn().mockResolvedValue(undefined),
 };
 
+/** When the messages edited and deleted here were sent: WhatsApp applies no edit 20 minutes after that. */
+const SENT_AT = Math.floor(Date.now() / 1000) - 600;
+
 // clearAllMocks keeps implementations: a store lookup one test taught to return a message must not
 // make a later fromMe delivery look like a re-delivered one (processInboundMessage drops those). The
 // same goes for the shared sock and library mocks: a lid mapping, a group listing or a content type one
@@ -4189,7 +4192,7 @@ describe('BaileysAdapter inbound fan-out', () => {
     const target = {
       key: { remoteJid: chatId, fromMe, id: 'TARGET', participant: '628111@s.whatsapp.net' },
       message: { conversation: 'hello' },
-      messageTimestamp: 1700000000,
+      messageTimestamp: SENT_AT,
     };
     const echo = {
       key: { remoteJid: chatId, fromMe: true },
@@ -6164,7 +6167,7 @@ describe('BaileysAdapter store-backed ops', () => {
     // a Long serializes to its decimal string, so the JSON round trip through `baileys_messages` never
     // returns the number the proto type advertises. Also distinct from the edit envelope's send time
     // below, so a spec cannot pass on either one.
-    messageTimestamp: '1700000000',
+    messageTimestamp: `${SENT_AT}`,
   };
 
   it('confirms a phone-addressed stored LID through a fresh LID query before mutating it', async () => {
@@ -6522,7 +6525,7 @@ describe('BaileysAdapter store-backed ops', () => {
     const memberMessage = {
       key: { id: 'TARGET', remoteJid: GROUP, fromMe: false, participant: '628111@s.whatsapp.net' },
       message: { conversation: 'hi' },
-      messageTimestamp: '1700000007',
+      messageTimestamp: `${SENT_AT}`,
     };
     const withSelfRole = (admin: 'admin' | null) =>
       fakeSock.groupMetadata.mockResolvedValue({
@@ -6550,7 +6553,7 @@ describe('BaileysAdapter store-backed ops', () => {
       await adapter.deleteMessage(GROUP, 'TARGET', true);
       expect(fakeSock.sendMessage).not.toHaveBeenCalled();
       expect(fakeSock.chatModify).toHaveBeenCalledWith(
-        { deleteForMe: { deleteMedia: true, key: memberMessage.key, timestamp: 1700000007 } },
+        { deleteForMe: { deleteMedia: true, key: memberMessage.key, timestamp: SENT_AT } },
         GROUP,
       );
     });
@@ -6588,7 +6591,7 @@ describe('BaileysAdapter store-backed ops', () => {
       await adapter.deleteMessage(GROUP, 'TARGET', true);
       expect(fakeSock.sendMessage).not.toHaveBeenCalled();
       expect(fakeSock.chatModify).toHaveBeenCalledWith(
-        { deleteForMe: { deleteMedia: true, key: lidMemberMessage.key, timestamp: 1700000007 } },
+        { deleteForMe: { deleteMedia: true, key: lidMemberMessage.key, timestamp: SENT_AT } },
         GROUP,
       );
     });
@@ -6655,7 +6658,7 @@ describe('BaileysAdapter store-backed ops', () => {
     const regionalStored = {
       key: { id: 'TARGET', remoteJid: preCanonical, fromMe: true },
       message: { conversation: 'hi' },
-      messageTimestamp: '1700000000',
+      messageTimestamp: `${SENT_AT}`,
     };
     fakeStore.getMessage.mockResolvedValue(regionalStored);
     fakeSock.onWhatsApp.mockImplementation((jid: string) =>
@@ -6761,7 +6764,7 @@ describe('BaileysAdapter store-backed ops', () => {
       },
       expect.objectContaining({ getUrlInfo: expect.any(Function) as unknown }) as unknown,
     );
-    expect(res).toEqual({ id: 'TARGET', timestamp: 1700000000, engineChatId: '628111@c.us' });
+    expect(res).toEqual({ id: 'TARGET', timestamp: SENT_AT, engineChatId: '628111@c.us' });
   });
 
   it('editMessage answers from the stored message even when the send echoes nothing back', async () => {
@@ -6769,7 +6772,7 @@ describe('BaileysAdapter store-backed ops', () => {
     fakeSock.sendMessage.mockResolvedValue(undefined);
     const adapter = await ready();
     const res = await adapter.editMessage('628111@s.whatsapp.net', 'TARGET', 'edited body');
-    expect(res).toEqual({ id: 'TARGET', timestamp: 1700000000, engineChatId: '628111@c.us' });
+    expect(res).toEqual({ id: 'TARGET', timestamp: SENT_AT, engineChatId: '628111@c.us' });
   });
 
   it('editMessage throws MessageNotFoundError when the message is not in the store', async () => {
@@ -6827,7 +6830,7 @@ describe('BaileysAdapter store-backed ops', () => {
     const adapter = await ready();
     await expect(adapter.editMessage('628111@s.whatsapp.net', 'TARGET', 'new')).resolves.toEqual({
       id: 'TARGET',
-      timestamp: 1700000000,
+      timestamp: SENT_AT,
       engineChatId: '628111@c.us',
     });
     expect(fakeSock.sendMessage).toHaveBeenCalledTimes(1);
@@ -7083,7 +7086,7 @@ describe('BaileysAdapter store-backed ops', () => {
     const sentLast = {
       key: { id: 'OUT_LATER', remoteJid: '628111@s.whatsapp.net', fromMe: true },
       message: { extendedTextMessage: { text: 'on its way' } },
-      messageTimestamp: 1700000100,
+      messageTimestamp: SENT_AT,
     };
 
     /** Make an API send the chat's last message, then hand it back as the stored original. */
@@ -7120,7 +7123,7 @@ describe('BaileysAdapter store-backed ops', () => {
         Promise.resolve({
           key: { id: 'OUT', remoteJid: jid, fromMe: true },
           message: { extendedTextMessage: { text: content.text } },
-          messageTimestamp: 1700000100,
+          messageTimestamp: SENT_AT,
         }),
       );
     afterEach(() => {
@@ -7142,14 +7145,14 @@ describe('BaileysAdapter store-backed ops', () => {
       const identity = lid ?? '628111@c.us';
       expect(await adapter.getChats()).toEqual(
         expect.arrayContaining([
-          expect.objectContaining({ id: identity, timestamp: 1700000100, lastMessage: 'on its way' }),
+          expect.objectContaining({ id: identity, timestamp: SENT_AT, lastMessage: 'on its way' }),
         ]),
       );
 
       fakeStore.getMessage.mockResolvedValue({
         key: { id: 'OUT', remoteJid: lid ?? sendTo, fromMe: true },
         message: { extendedTextMessage: { text: 'on its way' } },
-        messageTimestamp: 1700000100,
+        messageTimestamp: SENT_AT,
       });
       await adapter.editMessage('628111@c.us', 'OUT', 'arriving tomorrow');
       expect((await adapter.getChats()).find(chat => chat.id === identity)?.lastMessage).toBe('arriving tomorrow');
@@ -13727,7 +13730,7 @@ describe('BaileysAdapter keeps the message store in step with edits and deletes'
   const ownStored = {
     key: { id: 'TARGET', remoteJid: PEER, fromMe: true },
     message: { conversation: 'as sent' },
-    messageTimestamp: '1700000000',
+    messageTimestamp: `${SENT_AT}`,
   };
 
   it('empties the stored copy when the API deletes a message for everyone', async () => {
@@ -13804,7 +13807,7 @@ describe('BaileysAdapter keeps the message store in step with edits and deletes'
     const adapter = await started();
     await adapter.deleteMessage(PEER, 'TARGET', false);
     expect(fakeSock.chatModify).toHaveBeenCalledWith(
-      { deleteForMe: { deleteMedia: true, key: ownStored.key, timestamp: 1700000000 } },
+      { deleteForMe: { deleteMedia: true, key: ownStored.key, timestamp: SENT_AT } },
       PEER,
     );
   });

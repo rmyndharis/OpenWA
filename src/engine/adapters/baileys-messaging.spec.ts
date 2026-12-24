@@ -597,7 +597,7 @@ describe('BaileysMessaging.deleteMessage groupMetadata error mapping', () => {
   const memberMsg: WAMessage = {
     key: { id: 'TARGET', remoteJid: GROUP, fromMe: false, participant: '628111@s.whatsapp.net' },
     message: { conversation: 'hi' },
-    messageTimestamp: 1_700_000_007,
+    messageTimestamp: Math.floor(Date.now() / 1000),
   };
 
   function setup(groupMetadata: jest.Mock, opts: { ready?: () => boolean; activeSock?: () => unknown } = {}) {
@@ -657,7 +657,7 @@ describe('BaileysMessaging.deleteMessage groupMetadata error mapping', () => {
 
     expect(sock.sendMessage).not.toHaveBeenCalled();
     expect(sock.chatModify).toHaveBeenCalledWith(
-      { deleteForMe: { deleteMedia: true, key: memberMsg.key, timestamp: 1_700_000_007 } },
+      { deleteForMe: { deleteMedia: true, key: memberMsg.key, timestamp: memberMsg.messageTimestamp } },
       GROUP,
     );
   });
@@ -706,7 +706,7 @@ describe('BaileysMessaging.changeStored accountClears unlink fence', () => {
   const ownMsg: WAMessage = {
     key: { id: 'OWN1', remoteJid: '628111@s.whatsapp.net', fromMe: true },
     message: { conversation: 'hello' },
-    messageTimestamp: 1_700_000_000,
+    messageTimestamp: Math.floor(Date.now() / 1000),
   };
 
   it('keeps a failed stored-copy change while accountClears is unchanged, and drops it if an unlink lands mid-update', async () => {

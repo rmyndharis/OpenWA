@@ -80,7 +80,7 @@ describe('a keyed Baileys send refused with the not-ready 409', () => {
       toEngineJid: (j: string) => j.replace('@c.us', '@s.whatsapp.net'),
       normalizedSelfJid: () => '628177@s.whatsapp.net',
       getEphemeralExpiration: () => undefined,
-      toUnixSeconds: () => 1,
+      toUnixSeconds: () => Math.floor(Date.now() / 1000),
       loadLib,
       getStoredMessage,
       wasDeletedForEveryone: () => false,

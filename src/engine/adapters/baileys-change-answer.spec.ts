@@ -314,6 +314,75 @@ describe('a Baileys change WhatsApp has to accept', () => {
     });
   });
 
+  // The server acknowledges these like any other, so its answer does not tell that no recipient applies them.
+  describe('that recipients drop although WhatsApp accepts it', () => {
+    const DAY = 24 * 60 * 60;
+    const forwarded = { contextInfo: { isForwarded: true, forwardingScore: 1 } };
+
+    it.each<[string, Partial<World['target']>, string]>([
+      ['a text sent 20 minutes ago', { messageTimestamp: secondsAgo(20 * 60 + 1) }, 'for 20 minutes after it was sent'],
+      ['a forwarded text', { message: { extendedTextMessage: { text: 'x', ...forwarded } } }, 'a forwarded message'],
+      ['a forwarded photo', { message: { imageMessage: { caption: 'x', ...forwarded } } }, 'a forwarded message'],
+    ])('refuses the edit of %s, and sends nothing', async (_what, target, reason) => {
+      const w = open();
+      Object.assign(w.target, target);
+
+      const error = await failureOf(w.messaging.editMessage(CHAT, 'TARGET', 'as edited'));
+
+      expect(error).toBeInstanceOf(EngineRefusedError);
+      expect((error as Error).message).toContain(reason);
+      expect(w.wire).toEqual([]);
+    });
+
+    it.each<[string, string, Partial<World['target']>]>([
+      ['a text sent just under 20 minutes ago', 'TARGET', { messageTimestamp: secondsAgo(20 * 60 - 5) }],
+      ['a text stored without its time', 'TARGET', { messageTimestamp: undefined }],
+      ['a text stored with no time in it', 'TARGET', { messageTimestamp: 0 }],
+      ['a channel post of last week', 'POST', { messageTimestamp: secondsAgo(7 * DAY) }],
+      [
+        'a text the account forwarded from its own messages',
+        'TARGET',
+        { message: { extendedTextMessage: { text: 'x', contextInfo: {} } } },
+      ],
+    ])('sends the edit of %s', async (_what, id, target) => {
+      const w = open();
+      Object.assign(w.target, target);
+
+      await w.messaging.editMessage(CHAT_OF[id], id, 'as edited');
+
+      expect(w.wire).toContain('write 3EB0CHANGE');
+    });
+
+    it.each<[string, string, Partial<World['target']>]>([
+      ['an own message', 'TARGET', {}],
+      ["a member's message, as admin,", 'IN-GROUP', { fromMe: false }],
+    ])('deletes %s of three days ago for this account alone', async (_what, id, target) => {
+      const w = open();
+      Object.assign(w.target, target, { messageTimestamp: secondsAgo(2.5 * DAY + 1) });
+
+      await w.messaging.deleteMessage(CHAT_OF[id], id, true);
+
+      expect(w.wire).toEqual([]);
+      expect(w.sock.chatModify).toHaveBeenCalledTimes(1);
+      expect(w.applied.markDeletedForEveryone).not.toHaveBeenCalled();
+    });
+
+    it.each<[string, string, Partial<World['target']>]>([
+      ['an own message of just under 2.5 days ago', 'TARGET', { messageTimestamp: secondsAgo(2.5 * DAY - 5) }],
+      ['an own message stored without its time', 'TARGET', { messageTimestamp: undefined }],
+      ["a member's message of yesterday, as admin,", 'IN-GROUP', { fromMe: false, messageTimestamp: secondsAgo(DAY) }],
+      ['a channel post of last week', 'POST', { messageTimestamp: secondsAgo(7 * DAY) }],
+    ])('deletes %s for everyone', async (_what, id, target) => {
+      const w = open();
+      Object.assign(w.target, target);
+
+      await w.messaging.deleteMessage(CHAT_OF[id], id, true);
+
+      expect(w.wire).toContain('write 3EB0CHANGE');
+      expect(w.sock.chatModify).not.toHaveBeenCalled();
+    });
+  });
+
   it('waits for no answer to an ordinary message', async () => {
     const w = open(never);
 

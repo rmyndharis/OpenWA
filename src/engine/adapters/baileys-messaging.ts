@@ -35,6 +35,7 @@ import {
   BAILEYS_NON_CONTENT_TYPES,
   PROTOCOL_NOISE_KEYS,
   baileysChatJid,
+  extractBaileysContext,
   isBaileysAlbumHeader,
   isBaileysCatalogShare,
   mapBaileysMessageType,
@@ -417,6 +418,12 @@ export const CONNECTION_LOST_DURING_STATUS_REVOKE =
 export const CONNECTION_LOST_DURING_MESSAGE_CHANGE =
   'The WhatsApp connection was replaced or stopped while the change was being written, and it may or may not have ' +
   'been applied. Check the chat before repeating it.';
+
+/** How long after it was sent WhatsApp applies an edit of a message. */
+const EDIT_WINDOW_SECONDS = 20 * 60;
+
+/** How long after it was sent WhatsApp deletes a message for everyone. */
+const REVOKE_WINDOW_SECONDS = 2.5 * 24 * 60 * 60;
 
 /**
  * Give a WhatsApp throttle or timeout answer (WA code 429 or 408) its retryable 503 instead of letting
@@ -1342,16 +1349,17 @@ export class BaileysMessaging {
     // A message already deleted for everyone can still be deleted for me: that clears its placeholder.
     const target = await this.requireStored(messageId, true);
     await this.assertStoredInChat(target, chatId, messageId, socket);
-    // Only the sender, or a group admin, can delete a message for everyone. WhatsApp ignores any other
-    // revoke, yet the send resolves, so it would report a deletion that never happened. WhatsApp Web
-    // deletes such a message for the account alone instead, and so does this. A group whose member
-    // list shows no row for the account proves nothing either way, so the revoke still goes out there.
+    // Only the sender, or a group admin, can delete a message for everyone, and only within 2.5 days (a channel
+    // post has a longer window). Recipients ignore any other revoke, so it would report a deletion that never
+    // happened. WhatsApp Web deletes such a message for the account alone instead, and so does this. A group whose
+    // member list shows no row for the account proves nothing either way, so the revoke still goes out there.
     // Whichever branch runs, the text leaves this account's view, so clear the preview immediately.
     const chatJid = target.key.remoteJid ?? chatId;
     // The preview of a received broadcast-list message is kept in its sender's chat, and its events report it there.
     const previewJid = baileysChatJid(chatJid, target.key.participant, target.key.fromMe === true);
     if (
       forEveryone &&
+      (chatJid.endsWith('@newsletter') || !this.sentLongerAgoThan(REVOKE_WINDOW_SECONDS, target)) &&
       (target.key.fromMe === true || (await this.selfIsGroupAdmin(target.key.remoteJid, socket)) !== false)
     ) {
       const sent = await this.send(
@@ -1400,6 +1408,12 @@ export class BaileysMessaging {
     );
     this.host.recordMessageEdit(previewJid, messageId, '', 'revoked');
     return { engineChatId: this.host.toNeutralJid(previewJid) };
+  }
+
+  /** Whether a message is that old by now; one stored without its time is not taken to be. */
+  private sentLongerAgoThan(seconds: number, message: WAMessage): boolean {
+    const sentAt = this.host.toUnixSeconds(message.messageTimestamp);
+    return sentAt > 0 && Date.now() / 1000 - sentAt > seconds;
   }
 
   /**
@@ -1472,6 +1486,19 @@ export class BaileysMessaging {
       throw new EngineRefusedError(
         `the edit of message ${messageId} was rejected: only a text or a caption can be edited`,
       );
+    }
+    // WhatsApp acknowledges these edits like any other, and recipients drop them.
+    if (!target.key.remoteJid?.endsWith('@newsletter')) {
+      if (extractBaileysContext(content).isForwarded) {
+        throw new EngineRefusedError(
+          `the edit of message ${messageId} was rejected: a forwarded message cannot be edited`,
+        );
+      }
+      if (this.sentLongerAgoThan(EDIT_WINDOW_SECONDS, target)) {
+        throw new EngineRefusedError(
+          `the edit of message ${messageId} was rejected: a message can be edited for 20 minutes after it was sent`,
+        );
+      }
     }
     // An edit keeps the original message id, so it is neither re-persisted nor echoed as a new send.
     // The destination is resolved like any other send: a lid-migrated contact rejects PN-addressed

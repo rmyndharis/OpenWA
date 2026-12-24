@@ -182,7 +182,8 @@ const build = async ({ lidKnown, named = lidKnown }: { lidKnown: boolean; named?
           content.react || content.delete || content.edit
             ? { protocolMessage: {} }
             : { extendedTextMessage: { text: content.text } },
-        messageTimestamp: 1_700_000_100 + sent,
+        // Recent, as WhatsApp applies no edit 20 minutes after a message was sent.
+        messageTimestamp: Math.floor(Date.now() / 1000) - 60 + sent,
       }),
     ),
     waitForMessage: jest.fn().mockResolvedValue({ tag: 'ack', attrs: { class: 'message' } }),
