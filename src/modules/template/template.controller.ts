@@ -1,5 +1,5 @@
 import { Controller, Get, Post, Put, Delete, Param, Body, HttpCode, HttpStatus } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiResponse, ApiParam } from '@nestjs/swagger';
+import { ApiTags, ApiOperation, ApiResponse, ApiParam, ApiBody } from '@nestjs/swagger';
 import { TemplateService } from './template.service';
 import { CreateTemplateDto, UpdateTemplateDto, TemplateResponseDto } from './dto';
 import { Template } from './entities/template.entity';
@@ -51,6 +51,16 @@ export class TemplateController {
   @Put(':id')
   @RequireRole(ApiKeyRole.OPERATOR)
   @ApiOperation({ summary: 'Update a template' })
+  // Stated whole: a body built from the schema would rewrite the template, and its name is what a send looks it up by.
+  @ApiBody({
+    type: UpdateTemplateDto,
+    examples: {
+      footer: {
+        summary: 'One field; an omitted one keeps its value',
+        value: { footer: 'Thanks for shopping with us.' },
+      },
+    },
+  })
   @ApiParam({ name: 'sessionId', description: 'Session ID' })
   @ApiParam({ name: 'id', description: 'Template ID' })
   @ApiResponse({ status: 200, description: 'Template updated', type: TemplateResponseDto })

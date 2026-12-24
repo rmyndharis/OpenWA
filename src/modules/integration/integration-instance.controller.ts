@@ -26,7 +26,7 @@ import { PluginInstance } from './entities/plugin-instance.entity';
 import { buildIngressUrls } from './ingress-url';
 import { CreateInstanceDto, InstanceView, UpdateInstanceDto } from './dto/instance.dto';
 import { sessionScopeVisible } from '../../common/security/session-scope';
-import { ApiTags, ApiResponse } from '@nestjs/swagger';
+import { ApiBody, ApiTags, ApiResponse } from '@nestjs/swagger';
 
 // A session-restricted key narrows nothing outside its own sessions: binding or releasing its instance
 // must not retire the plugin's all-sessions activation, which an unrestricted operator set.
@@ -168,6 +168,11 @@ export class IntegrationInstanceController {
 
   @Capability(ApiKeyCapability.INTEGRATIONS_MANAGE)
   @Patch(':instanceId')
+  // Stated whole: a body built from the schema would bind the instance to another session and empty its config.
+  @ApiBody({
+    type: UpdateInstanceDto,
+    examples: { pause: { summary: 'One field; an omitted one keeps its value', value: { enabled: false } } },
+  })
   @ApiResponse({ status: 200, description: 'Instance updated (secret masked).', type: InstanceView })
   @ApiResponse({ status: 400, description: 'Validation failed, or the masked config could not be restored.' })
   @ApiResponse({ status: 403, description: "The new sessionScope is outside the key's allowedSessions." })

@@ -95,9 +95,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - whatsapp-web.js: a group that no longer exists on WhatsApp is no longer listed.
 - whatsapp-web.js: `isReadOnly` of a group is `true` once the group no longer exists on WhatsApp or the account has
   left it. It was `false` unless the group was announce-only.
-- Swagger "Try it out" fills in a request body the gateway accepts. On many routes, such as the actions on a message,
-  `POST /sessions` and a status image, video or voice, the body was refused with `400`, or held the word `string` as a
-  value.
+- Swagger "Try it out" fills in a request body that passes the route's validation. On many routes, such as the actions
+  on a message, `POST /sessions` and a status image, video or voice, the body was refused with `400`, or held the word
+  `string` as a value.
+- Swagger "Try it out" fills in one field on the routes that update a group's settings, a session's config, an
+  autoreply rule, a template or a plugin instance. The body held every field, so sending it as it stood rewrote the
+  whole record.
 
 ### Documentation
 

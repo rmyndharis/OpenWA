@@ -295,7 +295,13 @@ export class GroupController {
   @ApiOperation({ summary: 'Update group settings (announce / locked / ephemeral timer / member-add mode)' })
   @ApiParam({ name: 'sessionId', description: 'Session ID' })
   @ApiParam({ name: 'groupId', description: 'Group ID' })
-  @ApiBody({ type: GroupSettingsDto })
+  // Stated whole: a body built from the schema would close the group and set every other setting with it.
+  @ApiBody({
+    type: GroupSettingsDto,
+    examples: {
+      open: { summary: 'One setting; an omitted one keeps its value', value: { announce: false } },
+    },
+  })
   @ApiResponse({ status: 200, description: 'Group settings updated', type: GroupAckResponseDto })
   @ApiResponse({
     status: 400,

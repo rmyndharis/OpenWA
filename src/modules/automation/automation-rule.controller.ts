@@ -1,5 +1,5 @@
 import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, Post, Put } from '@nestjs/common';
-import { ApiOperation, ApiParam, ApiResponse, ApiTags } from '@nestjs/swagger';
+import { ApiBody, ApiOperation, ApiParam, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { Capability, RequireRole } from '../auth/decorators/auth.decorators';
 import { ApiKeyCapability } from '../auth/api-key-permissions';
 import { ApiKeyRole } from '../auth/entities/api-key.entity';
@@ -64,6 +64,13 @@ export class AutomationRuleController {
   @Put(':ruleId')
   @RequireRole(ApiKeyRole.OPERATOR)
   @ApiOperation({ summary: 'Update an autoreply rule' })
+  // Stated whole: a body built from the schema would rewrite the rule and switch it on.
+  @ApiBody({
+    type: UpdateAutomationRuleDto,
+    examples: {
+      rename: { summary: 'One field; an omitted one keeps its value', value: { name: 'Greet new enquiries' } },
+    },
+  })
   @ApiParam({ name: 'sessionId', description: 'Session ID' })
   @ApiParam({ name: 'ruleId', description: 'Rule ID' })
   @ApiResponse({ status: 200, description: 'Updated rule.', type: AutomationRuleResponseDto })
