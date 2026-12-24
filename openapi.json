@@ -6370,7 +6370,7 @@
             }
           },
           "503": {
-            "description": "Baileys could not complete the recipient lookup within the request budget. On send routes, no message was handed to WhatsApp for this lookup failure. On Baileys, also when WhatsApp rate-limits the request (code 429: nothing was sent, and a keyed send frees its `Idempotency-Key`), times out a query it awaits (code 408: the outcome is not proven, and a keyed send keeps its `Idempotency-Key` taken), or the connection closes before the message is written (nothing was sent, and a keyed send frees its `Idempotency-Key`).",
+            "description": "Baileys could not complete the recipient lookup within the request budget. On send routes, no message was handed to WhatsApp for this lookup failure. On Baileys, also when WhatsApp rate-limits the request (code 429: nothing was sent, and a keyed send frees its `Idempotency-Key`), times out a query it awaits (code 408: the outcome is not proven, and a keyed send keeps its `Idempotency-Key` taken), or the connection closes before the message is written (nothing was sent, and a keyed send frees its `Idempotency-Key`). On whatsapp-web.js, also when WhatsApp Web does not answer the lookup of the quoted message in time: nothing was sent, and a keyed send frees its `Idempotency-Key`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6633,7 +6633,7 @@
             }
           },
           "503": {
-            "description": "Baileys could not complete the recipient lookup within the request budget. On send routes, no message was handed to WhatsApp for this lookup failure. On Baileys, also when WhatsApp rate-limits the request (code 429: nothing was sent, and a keyed send frees its `Idempotency-Key`), times out a query it awaits (code 408: the outcome is not proven, and a keyed send keeps its `Idempotency-Key` taken), or the connection closes before the message is written (nothing was sent, and a keyed send frees its `Idempotency-Key`). On whatsapp-web.js, also when the page's forward message bundle fails to load or stays pending for ten seconds: nothing was sent, and a keyed send frees its `Idempotency-Key`.",
+            "description": "Baileys could not complete the recipient lookup within the request budget. On send routes, no message was handed to WhatsApp for this lookup failure. On Baileys, also when WhatsApp rate-limits the request (code 429: nothing was sent, and a keyed send frees its `Idempotency-Key`), times out a query it awaits (code 408: the outcome is not proven, and a keyed send keeps its `Idempotency-Key` taken), or the connection closes before the message is written (nothing was sent, and a keyed send frees its `Idempotency-Key`). On whatsapp-web.js, also when WhatsApp Web does not answer the lookup of the message in time, or when the page's forward message bundle fails to load or stays pending for ten seconds: nothing was sent, and a keyed send frees its `Idempotency-Key`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -12890,7 +12890,7 @@
             }
           },
           "503": {
-            "description": "WhatsApp did not answer within the request budget. The change may or may not have been applied — the gateway stopped waiting for a confirmation that never came. On whatsapp-web.js, also when the page's profile bundle fails to load or stays pending for ten seconds: nothing was asked of WhatsApp, so retry after a pause.",
+            "description": "WhatsApp did not answer within the request budget, or the whatsapp-web.js page died mid-request. The change may or may not have been applied — the gateway stopped waiting for a confirmation that never came. On whatsapp-web.js, also when the page's profile bundle fails to load or stays pending for ten seconds: nothing was asked of WhatsApp, so retry after a pause.",
             "content": {
               "application/json": {
                 "schema": {

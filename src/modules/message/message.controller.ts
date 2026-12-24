@@ -573,7 +573,13 @@ export class MessageController {
   @ApiResponse({ status: 400, description: RECIPIENT_UNREACHABLE_400 })
   @ApiResponse({ status: 404, description: MESSAGE_NOT_FOUND_404 })
   @ApiResponse({ status: 501, description: wwebjsRefuses501(`a reply to ${CHANNEL_OR_BROADCAST}`) })
-  @ApiResponse({ status: 503, description: SEND_503 })
+  @ApiResponse({
+    status: 503,
+    description:
+      SEND_503 +
+      ' On whatsapp-web.js, also when WhatsApp Web does not answer the lookup of the quoted message in time: nothing ' +
+      'was sent, and a keyed send frees its `Idempotency-Key`.',
+  })
   async reply(@Param('sessionId') sessionId: string, @Body() dto: ReplyMessageDto): Promise<MessageResponseDto> {
     return this.messageService.reply(sessionId, dto);
   }
@@ -639,8 +645,9 @@ export class MessageController {
     status: 503,
     description:
       SEND_503 +
-      " On whatsapp-web.js, also when the page's forward message bundle fails to load or stays pending for ten " +
-      'seconds: nothing was sent, and a keyed send frees its `Idempotency-Key`.',
+      ' On whatsapp-web.js, also when WhatsApp Web does not answer the lookup of the message in time, or when the ' +
+      "page's forward message bundle fails to load or stays pending for ten seconds: nothing was sent, and a keyed " +
+      'send frees its `Idempotency-Key`.',
   })
   async forward(@Param('sessionId') sessionId: string, @Body() dto: ForwardMessageDto): Promise<MessageResponseDto> {
     return this.messageService.forward(sessionId, dto);

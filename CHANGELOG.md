@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Documentation
 
 - `POST /calls/link`: the API schema and docs/06 name the `503` that Baileys answers when WhatsApp rate-limits the request.
+- whatsapp-web.js: the API schema and docs/06 say that a reply and a forward answer `503` when the lookup of the message
+  is not answered in time, and `PUT /profile/name` when the page dies during the change.
 
 ## [0.41.5] - 2026-12-23
 

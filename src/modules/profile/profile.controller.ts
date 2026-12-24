@@ -40,7 +40,8 @@ export class ProfileController {
   @ApiResponse({
     status: 503,
     description:
-      'WhatsApp did not answer within the request budget. The change may or may not have been applied — ' +
+      'WhatsApp did not answer within the request budget, or the whatsapp-web.js page died mid-request. The change ' +
+      'may or may not have been applied — ' +
       'the gateway stopped waiting for a confirmation that never came. On whatsapp-web.js, also when the ' +
       "page's profile bundle fails to load or stays pending for ten seconds: nothing was asked of WhatsApp, so " +
       'retry after a pause.',

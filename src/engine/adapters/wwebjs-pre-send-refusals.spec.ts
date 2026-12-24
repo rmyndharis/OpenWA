@@ -93,10 +93,13 @@ describe('whatsapp-web.js send refusals raised before anything is sent', () => {
     expect(provesNothingSent(error)).toBe(true);
   });
 
-  it('answers a reply whose chat read outran the protocol budget with a 503 that sent nothing', async () => {
+  it.each([
+    ['a reply', (a: WhatsAppWebJsAdapter) => a.replyToMessage(GROUP, 'Q1', 'hi')],
+    ['a forward', (a: WhatsAppWebJsAdapter) => a.forwardMessage(GROUP, PHONE, 'M1')],
+  ])('answers %s whose chat read outran the protocol budget with a 503 that sent nothing', async (_case, send) => {
     const getChatById = jest.fn().mockRejectedValue(PROTOCOL_TIMEOUT);
 
-    const error = await refusal(ready({ getChatById }).replyToMessage(GROUP, 'Q1', 'hi'));
+    const error = await refusal(send(ready({ getChatById })));
 
     expect(error).toBeInstanceOf(EngineNotSentError);
   });
