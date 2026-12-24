@@ -818,8 +818,9 @@ describe('people in a group on whatsapp-web.js', () => {
     }
   });
 
-  it.each(OPS)('%s answers the status a refused read of the group carries', async (op, _name, run) => {
-    if (op.endsWith('Participants') && op !== 'addParticipants') return;
+  // A removal, a promotion and a demotion read the group the page already holds, so no refusal of a read reaches them.
+  const READ_FIRST = OPS.filter(([op]) => !op.endsWith('Participants') || op === 'addParticipants');
+  it.each(READ_FIRST)('%s answers the status a refused read of the group carries', async (_op, _name, run) => {
     const { adapter } = open();
     (g.window!.require as (name: string) => { queryAndUpdateGroupMetadataById: jest.Mock })(
       'WAWebGroupQueryJob',
