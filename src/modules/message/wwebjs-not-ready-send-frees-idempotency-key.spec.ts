@@ -272,7 +272,12 @@ describe('a keyed whatsapp-web.js send refused with the not-ready 409', () => {
     const source = {
       fetchMessages: jest.fn().mockResolvedValue([{ id: { _serialized: 'SRC1' }, forward: forwardCopy }]),
     };
-    const destination = { fetchMessages: jest.fn().mockResolvedValue([]) };
+    // The chat holds the copy once the forward has run.
+    const destination = {
+      fetchMessages: jest.fn(() =>
+        Promise.resolve(forwardCopy.mock.calls.length ? [{ id: { _serialized: 'COPY1' }, timestamp: 1 }] : []),
+      ),
+    };
     client.getChatById.mockImplementation((id: string) => Promise.resolve(id === GROUP ? source : destination));
     client.pupPage.evaluate.mockResolvedValueOnce(false).mockResolvedValueOnce(load);
 

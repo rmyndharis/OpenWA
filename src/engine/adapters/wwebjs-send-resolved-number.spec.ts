@@ -43,6 +43,8 @@ function makeMessaging(lookup: (number: string) => Promise<string | null>) {
   } as unknown as WwebjsEngineHost;
   return { messaging: new WwebjsMessaging(host), client, getNumberId, held, chat, host };
 }
+/** What the chat holds after a forward made while another one to it ran: two copies, and nothing to tell them apart. */
+const TWO_COPIES = ['FWD1', 'FWD2'].map(id => ({ id: { _serialized: id }, timestamp: 5, isForwarded: true }));
 const IMAGE = {
   data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
   mimetype: 'image/png',
@@ -87,7 +89,7 @@ describe('WwebjsMessaging: a send to a number WhatsApp holds under other digits'
 
   it.each([
     ['whose copy it finds in the chat', [{ id: { _serialized: 'FWD' }, timestamp: 5, isForwarded: true }], 'FWD'],
-    ['whose copy it cannot tell', [], ''],
+    ['whose copy it cannot tell', TWO_COPIES, ''],
   ])('names it in the result of a forward %s', async (_case, after, id) => {
     const { messaging, held, chat } = makeMessaging(() => Promise.resolve(HELD));
     // The chat is read three times: for the message to forward, then before and after the forward.
@@ -155,7 +157,7 @@ describe('WwebjsMessaging: a send to a number WhatsApp holds under other digits'
 
   it.each([
     ['whose copy it finds in the chat', [{ id: { _serialized: 'FWD' }, timestamp: 5, isForwarded: true }], 'FWD'],
-    ['whose copy it cannot tell', [], ''],
+    ['whose copy it cannot tell', TWO_COPIES, ''],
   ])('files a forward %s under the lid the lookup answered', async (_case, after, id) => {
     const { messaging, held, chat } = makeMessaging(() => Promise.resolve(LID));
     chat.fetchMessages.mockResolvedValueOnce([held]).mockResolvedValueOnce([]).mockResolvedValueOnce(after);

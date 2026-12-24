@@ -244,6 +244,109 @@ export async function pinInPage(messageId: string, pin: boolean, durationSeconds
   }
 }
 
+/** What {@link changeMessageInPage} does with one message the page holds. */
+export type MessageChange = 'revoke' | 'delete' | 'star' | 'unstar';
+
+/**
+ * What the page answers: `'done'`, `'refused'` when WhatsApp Web does not let the account make the change (nothing was
+ * sent), `'unknown'` when it holds no such message, `{ failed }` with what it said of a change it did not complete, or
+ * `'legacy'` when the build has no function this can call (the caller then runs the library's own call).
+ */
+export type MessageChangeAnswer = 'done' | 'refused' | 'unknown' | 'legacy' | { failed: string };
+
+/**
+ * Delete, star or unstar a message IN-PAGE through the functions WhatsApp Web's own menus end in. whatsapp-web.js
+ * calls `Cmd.sendRevokeMsgs`, `sendDeleteMsgs`, `sendStarMsgs` and `sendUnstarMsgs`, which only raise an event for the
+ * page's toasts and return nothing, so a change that failed read as done. And while one runs in a chat, WhatsApp Web
+ * drops the next of the same kind there and answers it with the outcome of the first, so of several deletions sent
+ * together only one took place.
+ *
+ * Each call therefore waits for the one that runs in the chat (`chat.promises`), and reads its own answer. Between the
+ * last look at that and the call nothing may be awaited: two waiting calls wake together, and the second has to see
+ * the first. A message that went while its deletion waited was deleted by the one in front.
+ *
+ * What is asked is what the library asks: a revoke when the account may revoke the message, else a deletion for this
+ * account alone, with the media. A channel post has a revoke of its own, which nothing drops. The revoke answers a send
+ * result per message (`ERROR_CANCELLED` is a post the page would not send a revoke for), the deletion the number of
+ * messages it removed, 0 after a server error. A star that failed throws.
+ *
+ * Every lookup tests the answer and guards the throw, as in {@link pinInPage}. Self-contained, since Puppeteer ships it
+ * to the page as source.
+ */
+export async function changeMessageInPage(messageId: string, change: MessageChange): Promise<MessageChangeAnswer> {
+  type Module = Record<string, unknown> | undefined;
+  type Call = (...args: unknown[]) => unknown;
+  type Held = { id: { remote: unknown }; type?: unknown };
+  type Chat = { promises?: Record<string, unknown> };
+  const w = window as unknown as { require: (m: string) => unknown };
+  const find = (name: string): Module => {
+    try {
+      return w.require(name) as Module;
+    } catch (err) {
+      if (typeof w.require !== 'function') throw err;
+      return undefined;
+    }
+  };
+  const call = (mod: Module, name: string): Call | undefined =>
+    typeof mod?.[name] === 'function' ? (mod[name] as Call).bind(mod) : undefined;
+
+  const collections = find('WAWebCollections') as { Msg?: Module; Chat?: Module } | undefined;
+  const getMessage = call(collections?.Msg, 'get');
+  const findMessages = call(collections?.Msg, 'getMessagesById');
+  const getChat = call(collections?.Chat, 'get');
+  const findChat = call(collections?.Chat, 'find');
+  const sends = find('WAWebChatSendMessages');
+  const revoke = call(sends, 'sendRevokeMsgs');
+  const remove = call(sends, 'sendDeleteMsgs');
+  const star = call(sends, 'sendStarMsgs');
+  const revokePost = call(find('WAWebNewsletterRevokeMsgAction'), 'sendNewsletterRevokeMsgs');
+  const isChannel = call(find('WAWebChatGetters'), 'getIsNewsletter');
+  const may = find('WAWebMsgActionCapability');
+  const canRevokeOwn = call(may, 'canSenderRevokeMsg');
+  const canRevokeAsAdmin = call(may, 'canAdminRevokeMsg');
+  const canStar = call(may, 'canStarMsg');
+  if (!getMessage || !findMessages || !getChat || !findChat || !revoke || !remove || !star) return 'legacy';
+  if (!revokePost || !isChannel || !canRevokeOwn || !canRevokeAsAdmin || !canStar) return 'legacy';
+
+  const starring = change === 'star' || change === 'unstar';
+  let waitedFor: unknown;
+  for (;;) {
+    const message = (getMessage(messageId) ??
+      ((await findMessages([messageId])) as { messages?: unknown[] } | undefined)?.messages?.[0]) as Held | undefined;
+    // Gone, or turned into the notice of its own deletion, while this call waited: the one in front deleted it.
+    if (waitedFor && !starring && (!message || (change === 'revoke' && message.type === 'revoked'))) return 'done';
+    if (!message) return 'unknown';
+    const chat = (getChat(message.id.remote) ?? (await findChat(message.id.remote))) as Chat;
+    const revokes = change === 'revoke' && Boolean(canRevokeOwn(message) || canRevokeAsAdmin(message));
+    const running = chat.promises?.[starring ? 'sendStarMsgs' : revokes ? 'sendRevokeMsgs' : 'sendDeleteMsgs'];
+    // A build that left a settled promise there would have this loop spin for ever: one promise is waited for once.
+    if (running && running !== waitedFor) {
+      waitedFor = running;
+      await Promise.resolve(running).catch(() => undefined);
+      continue;
+    }
+    if (starring) {
+      if (!canStar(message)) return 'refused';
+      try {
+        await star(chat, [message], change === 'star');
+      } catch (err) {
+        return { failed: String(err) };
+      }
+      return 'done';
+    }
+    const record = { type: 'message', list: [message] };
+    if (!revokes) {
+      return (await remove({ chat_: chat, clearMedia: true, record })) === 1
+        ? 'done'
+        : { failed: 'nothing was deleted' };
+    }
+    const answers = (await (isChannel(chat) ? revokePost(chat, [message], true) : revoke(chat, record, true))) as
+      { messageSendResult?: unknown }[] | undefined;
+    const result = String(answers?.[0]?.messageSendResult);
+    return result === 'OK' ? 'done' : result === 'ERROR_CANCELLED' ? 'refused' : { failed: result };
+  }
+}
+
 /** What a failed write says, with the wording each write gives its own refusal. */
 export interface WriteOutcome {
   /** What was asked of WhatsApp, as "the subject change for group G". */

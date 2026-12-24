@@ -66,6 +66,7 @@ import {
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
 import { provesNothingSent } from '../../common/errors/engine-not-sent.error';
+import { EnginePageError } from '../../common/errors/engine-page.error';
 import { readCurrentLid } from './wwebjs-contacts';
 import { InvalidInviteCodeError } from '../../common/errors/invalid-invite-code.error';
 import { GroupNotFoundError } from '../../common/errors/group-not-found.error';
@@ -1706,7 +1707,8 @@ describe('WhatsAppWebJsAdapter.forwardMessage (returns the real sent id, not a s
     // id could cross-drive another row's delivery status).
     const forward = jest.fn().mockResolvedValue(undefined);
     const sourceChat = { fetchMessages: jest.fn().mockResolvedValue([{ id: { _serialized: 'SRC1' }, forward }]) };
-    const destChat = { fetchMessages: jest.fn().mockResolvedValue([]) };
+    const copies = ['A', 'B'].map(id => ({ id: { _serialized: id }, timestamp: 200, isForwarded: true }));
+    const destChat = { fetchMessages: jest.fn().mockResolvedValueOnce([]).mockResolvedValueOnce(copies) };
     const client = {
       getChatById: jest.fn((id: string) => Promise.resolve(id === '6281200000002@c.us' ? destChat : sourceChat)),
     };
@@ -1753,13 +1755,45 @@ describe('WhatsAppWebJsAdapter.forwardMessage (returns the real sent id, not a s
     expect(await forwardWith([row('TEXT')], [row('TEXT'), row('FWD')])).toBe('FWD');
   });
 
-  it('returns the unknown id when nothing new appears in the destination chat', async () => {
-    expect(await forwardWith([row('TEXT')], [row('TEXT')])).toBe('');
+  // WhatsApp Web logs a forward it failed and answers it like one it made. The copy is in the chat before it is sent, so
+  // a chat that holds what it held before was sent nothing.
+  it.each([
+    ['one with messages of this account', [row('TEXT')]],
+    ['one without any', []],
+  ])('fails, as nothing sent, when no copy appears in the destination chat: %s', async (_case, rows) => {
+    const error: unknown = await forwardWith(rows, rows).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(EnginePageError);
+    expect((error as Error).message).toContain('nothing was sent');
+    expect(provesNothingSent(error)).toBe(true);
+  });
+
+  it('returns the unknown id when the messages of the chat cannot be told apart by their ids', async () => {
+    const unread = { id: {}, timestamp: 1000 };
+    expect(await forwardWith([unread, unread], [unread, unread])).toBe('');
+  });
+
+  it('returns the unknown id when the page reloaded since the chat was read', async () => {
+    const forward = jest.fn().mockResolvedValue(undefined);
+    const sourceChat = { fetchMessages: jest.fn().mockResolvedValue([{ id: { _serialized: 'SRC1' }, forward }]) };
+    const adapter = readyAdapter({});
+    const { lifecycle } = adapter as unknown as { lifecycle: { stampedNavigations: () => number } };
+    // A chat of a fresh page holds only what that page has loaded.
+    const destChat = { fetchMessages: jest.fn().mockResolvedValue([row('TEXT')]) };
+    jest.spyOn(lifecycle, 'stampedNavigations').mockImplementation(() => destChat.fetchMessages.mock.calls.length);
+    (adapter as unknown as { client: { getChatById: unknown } }).client.getChatById = jest.fn((id: string) =>
+      Promise.resolve(id === '6281200000002@c.us' ? destChat : sourceChat),
+    );
+
+    await expect(adapter.forwardMessage('6281200000013@c.us', '6281200000002@c.us', 'SRC1')).resolves.toMatchObject({
+      id: '',
+    });
   });
 
   it('returns the unknown id when several new messages appear and none, or more than one, is marked forwarded', async () => {
     expect(await forwardWith([row('TEXT')], [row('TEXT'), row('A'), row('B')])).toBe('');
     expect(await forwardWith([], [row('A', true), row('B', true)])).toBe('');
+    // As many as before, when others were deleted meanwhile.
+    expect(await forwardWith([row('X'), row('Y')], [row('A'), row('B')])).toBe('');
   });
 
   it('picks the one marked forwarded when a concurrent send also appeared', async () => {
@@ -6533,6 +6567,29 @@ describe('editMessage', () => {
     expect(err).toBeInstanceOf(EngineRefusedError);
     expect((err as Error).message).toMatch(/was rejected/);
   });
+
+  // WhatsApp Web shows the new text at once, then sends it, and marks the message when that fails: the library resolves
+  // the message either way.
+  it.each([
+    [
+      'WhatsApp takes no edit of it any more',
+      { isSendFailure: true, errorCode: 'EditWindowExpired' },
+      EngineRefusedError,
+    ],
+    ['the edit was not sent', { isSendFailure: true, errorCode: 'NoError' }, EngineTransportError],
+    ['the edit was not sent, and the build names no reason', { isSendFailure: true }, EngineTransportError],
+  ])('answers an edit WhatsApp Web marked as failed as a failure: %s', async (_case, _data, expected) => {
+    const edit = jest.fn().mockResolvedValue({ id: { _serialized: 'M1' }, timestamp: 1700000002, _data });
+    const adapter = ready(chatWith([{ id: { _serialized: 'M1' }, edit }]));
+    await expect(adapter.editMessage('628123456789@c.us', 'M1', 'x')).rejects.toBeInstanceOf(expected);
+  });
+
+  it('answers an edit WhatsApp took, whatever an earlier one left on the message', async () => {
+    const _data = { isSendFailure: false, errorCode: 'EditWindowExpired' };
+    const edit = jest.fn().mockResolvedValue({ id: { _serialized: 'M1' }, timestamp: 1700000002, _data });
+    const adapter = ready(chatWith([{ id: { _serialized: 'M1' }, edit }]));
+    await expect(adapter.editMessage('628123456789@c.us', 'M1', 'x')).resolves.toMatchObject({ id: 'M1' });
+  });
 });
 
 describe('votePoll', () => {
@@ -6700,8 +6757,10 @@ describe('starMessage', () => {
     (adapter as unknown as { client: unknown }).client = client;
     return adapter;
   };
+  // A build without the functions the page call needs: the library's own star and unstar.
   const chatWith = (messages: unknown[]) => ({
     getChatById: jest.fn().mockResolvedValue({ fetchMessages: jest.fn().mockResolvedValue(messages) }),
+    pupPage: { evaluate: jest.fn().mockResolvedValue('legacy') },
   });
 
   it('stars via star() and never calls unstar()', async () => {

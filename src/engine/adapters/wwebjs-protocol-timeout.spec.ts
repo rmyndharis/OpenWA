@@ -610,7 +610,12 @@ describe('a protocol timeout is a 503, never a not-found verdict', () => {
       [
         'message delete',
         h => messaging(h).deleteMessage(CHAT, MESSAGE),
-        e => ({ getChatById: resolved(chatWith({ delete: failing(e) })) }),
+        e => ({ getChatById: resolved(chatWith({ delete: failing(e) })), pupPage: { evaluate: resolved('legacy') } }),
+      ],
+      [
+        'message delete, in the page',
+        h => messaging(h).deleteMessage(CHAT, MESSAGE),
+        e => ({ getChatById: resolved(chatWith({})), pupPage: { evaluate: failing(e) } }),
       ],
       [
         'message delete, the chat lookup',
@@ -652,7 +657,12 @@ describe('a protocol timeout is a 503, never a not-found verdict', () => {
       [
         'message star',
         h => messaging(h).starMessage(CHAT, MESSAGE, true),
-        e => ({ getChatById: resolved(chatWith({ star: failing(e) })) }),
+        e => ({ getChatById: resolved(chatWith({ star: failing(e) })), pupPage: { evaluate: resolved('legacy') } }),
+      ],
+      [
+        'message star, in the page',
+        h => messaging(h).starMessage(CHAT, MESSAGE, true),
+        e => ({ getChatById: resolved(chatWith({})), pupPage: { evaluate: failing(e) } }),
       ],
     ];
 

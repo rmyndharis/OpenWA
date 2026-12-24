@@ -210,9 +210,15 @@ describe('whatsapp-web.js calls whose function sits in a lazy bundle', () => {
     });
     client.getChatById = jest.fn((id: string) =>
       Promise.resolve({
-        // The destination holds the copy once the page has forwarded the message.
+        // The destination holds one more copy for each time the page has forwarded the message.
         fetchMessages: () =>
-          Promise.resolve(id === SOURCE ? [toForward] : forwardMessages.mock.calls.length > 0 ? [forwarded] : []),
+          Promise.resolve(
+            id === SOURCE
+              ? [toForward]
+              : forwardMessages.mock.calls.map((_call, n) =>
+                  n === 0 ? forwarded : { ...forwarded, id: { _serialized: `COPY${n}` } },
+                ),
+          ),
       }),
     );
     const adapter = new WhatsAppWebJsAdapter({ sessionId: 's', sessionDataPath: './data/sessions', puppeteer: {} });
