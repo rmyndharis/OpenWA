@@ -154,6 +154,8 @@ const CONDITIONAL_THROW_SITES: Readonly<Record<string, string>> = {
     'wwjs setProfileName is supported; it answers 501 only on a WhatsApp Web build that has no WAWebSetPushnameConnAction.setPushname, neither at rest nor once the screen of WAWebProfileDrawerLoadable has loaded, which whatsapp-web.js setDisplayName calls',
   'deleteStatus(no revoke action on this build)':
     'wwjs deleteStatus is supported; it answers 501 only on a WhatsApp Web build that has no WAWebRevokeStatusAction.sendStatusRevokeMsgAction, neither at rest nor once the screen of WAWebStatusDrawerFlowLoadable has loaded, which whatsapp-web.js revokeStatusMessage calls',
+  'deleteStatus(no record of receivers on this build)':
+    'wwjs deleteStatus is supported; it answers 501 only for a status posted before the session was linked, on a WhatsApp Web build that has no WAWebStatusDBMessageInfo.updatePeerStatusReceiptInfo to record whom the revoke goes to',
   'joinGroupViaInviteCode(no join job on this build)':
     'wwjs joinGroupViaInviteCode is supported; it answers 501 only on a WhatsApp Web build that has no WAWebGroupInviteJob.joinGroupViaInvite, which whatsapp-web.js acceptInvite calls',
   'pinMessage(no compatible pin sender on this build)':

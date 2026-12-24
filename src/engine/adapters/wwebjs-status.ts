@@ -20,6 +20,7 @@ import {
   type WwebjsEngineHost,
   endsPageRead,
   navigationsSeen,
+  readBeforeWrite,
   requireClient,
   rethrowIfNavigation,
   withPageWrite,
@@ -27,6 +28,7 @@ import {
 } from './wwebjs-host';
 import { noteVideoLoadTimeout } from './wwebjs-video-load-timeout';
 import { type BundledFunction, missingBundledFunction } from './wwebjs-bundles';
+import { type EvaluatePage, recordStatusReceiversInPage } from './wwebjs-page-writes';
 
 /**
  * The status-post counterpart of `toMessageResult`, but its absent-message case is *narrower* than a
@@ -327,6 +329,10 @@ export class WwebjsStatus {
       STATUS_REVOKE_ACTION,
       () => new EngineNotSupportedError('deleteStatus(no revoke action on this build)'),
     );
+    const recorded = await readBeforeWrite(this.host, 'deleteStatus', () =>
+      (this.client() as unknown as { pupPage: EvaluatePage }).pupPage.evaluate(recordStatusReceiversInPage, statusId),
+    );
+    if (!recorded) throw new EngineNotSupportedError('deleteStatus(no record of receivers on this build)');
     // Revokes the caller's own status post. revokeStatusMessage resolves the message by id and
     // throws if it isn't fromMe/isn't a status — the statusId returned by postText/Image/VideoStatus
     // (msg.id._serialized) is the id it expects. That refusal arrives as a bare page-side string,

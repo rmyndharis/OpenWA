@@ -347,6 +347,53 @@ export async function changeMessageInPage(messageId: string, change: MessageChan
   }
 }
 
+/**
+ * Put on record IN-PAGE who gets the revoke of a status posted before this session was linked. WhatsApp Web sends a
+ * status revoke to the receivers it has on record for the post. It records them for a post it sends or sees sent, but of
+ * one that came with the history it knows only those who read it, so the revoke left the status with everyone else and
+ * was still answered `OK`.
+ *
+ * The record is the one WhatsApp Web makes for a post of the account's other devices, taken from the status audience as
+ * it is set now (nothing says what it was at the time of the post), and it adds to the receivers already there. The
+ * minute allows for a post the linking itself overlapped. A post after that keeps its own record, which may be narrower
+ * than the audience of today. A build that does not say when it was linked records for every post.
+ *
+ * Answers `false` when the receivers are known to be missing and the build cannot record them: nothing was sent, and
+ * the revoke would not reach them. An id that is not a status of the account is left to the library's own answer.
+ * Every lookup tests the answer and guards the throw, as in {@link pinInPage}. Self-contained, since Puppeteer ships it
+ * to the page as source.
+ */
+export async function recordStatusReceiversInPage(statusId: string): Promise<boolean> {
+  type Module = Record<string, unknown> | undefined;
+  type Call = (...args: unknown[]) => unknown;
+  type Held = { id: { fromMe?: boolean; remote: { isStatus: () => boolean } }; t: number };
+  const w = window as unknown as { require: (m: string) => unknown };
+  const find = (name: string): Module => {
+    try {
+      return w.require(name) as Module;
+    } catch (err) {
+      if (typeof w.require !== 'function') throw err;
+      return undefined;
+    }
+  };
+  const call = (mod: Module, name: string): Call | undefined =>
+    typeof mod?.[name] === 'function' ? (mod[name] as Call).bind(mod) : undefined;
+
+  const messages = find('WAWebCollections')?.Msg as Module;
+  const status = (call(messages, 'get')?.(statusId) ??
+    ((await call(messages, 'getMessagesById')?.([statusId])) as { messages?: unknown[] } | undefined)
+      ?.messages?.[0]) as Held | undefined;
+  if (!status?.id.fromMe || !status.id.remote.isStatus()) return true;
+
+  const linkedAt = call(find('WAWebUserPrefsMultiDevice'), 'getPairingTimestamp')?.();
+  if (typeof linkedAt === 'number' && status.t > linkedAt + 60) return true;
+  const record = call(find('WAWebStatusDBMessageInfo'), 'updatePeerStatusReceiptInfo');
+  if (!record) return typeof linkedAt !== 'number';
+  // `false`: not an offline post, whose record would wait for a later batch.
+  await record(status.id, false);
+  return true;
+}
+
 /** What a failed write says, with the wording each write gives its own refusal. */
 export interface WriteOutcome {
   /** What was asked of WhatsApp, as "the subject change for group G". */

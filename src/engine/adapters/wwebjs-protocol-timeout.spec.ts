@@ -526,6 +526,15 @@ describe('a protocol timeout is a 503, never a not-found verdict', () => {
         e => pageFailing(e),
       ],
       [
+        'status delete, the record of its receivers',
+        h => new WwebjsStatus(h).deleteStatus('status-id'),
+        e =>
+          ({ pupPage: { evaluate: jest.fn().mockResolvedValueOnce(true).mockRejectedValue(e) } }) as unknown as Record<
+            string,
+            jest.Mock
+          >,
+      ],
+      [
         'status delete',
         h => new WwebjsStatus(h).deleteStatus('status-id'),
         e => ({ ...pageReady(), revokeStatusMessage: failing(e) }),
