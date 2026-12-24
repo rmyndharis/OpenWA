@@ -1,7 +1,7 @@
 /**
- * Repair status posting on whatsapp-web.js 1.34.7, which current WhatsApp Web builds have broken in
- * two independent places. Both faults were confirmed on a live account against stock 1.34.7 with
- * none of this project's code involved.
+ * Repair status posting on whatsapp-web.js, which current WhatsApp Web builds have broken in two
+ * independent places, and make a status or channel post answer what became of it. The two faults
+ * were confirmed on a live account against the stock library with none of this project's code involved.
  *
  * 1. Ranking-gating guard. Every status message is built with
  *    `window.require('WAWebStatusGatingUtils').canCheckStatusRankingPosterGating()` as
@@ -16,10 +16,19 @@
  *    so the old call dies inside WhatsApp Web's bundle with
  *    `Cannot read properties of undefined (reading 'id')`. The replacement is adopted from the
  *    open upstream fix (wwebjs/whatsapp-web.js#201816): pass
- *    `{ mediaMsgData, beforeSend, funnelContext }` and return a model built from `mediaMsgData`,
- *    since the model constructed for the old flow is no longer the message that gets sent. The
- *    upstream PR also hardcodes `cannotBeRanked: false`; the guard above is kept instead because
- *    it preserves the live call on builds that still provide the helper.
+ *    `{ mediaMsgData, beforeSend, funnelContext }`. The upstream PR also hardcodes
+ *    `cannotBeRanked: false`; the guard above is kept instead because it preserves the live call on
+ *    builds that still provide the helper.
+ *
+ *    Neither action throws when the post fails: both resolve `{ messageSendResult, msg }`, and the
+ *    library read nothing of it, so a status nobody received was reported as posted. Nor is the model
+ *    the library built the message that gets posted: a text is given an id of its own, and either is
+ *    keyed by the account's LID, so the id handed out deleted nothing. The message the action answers
+ *    is returned instead.
+ *
+ * 3. Channel post answer. `sendNewsletterMessageJob` resolves `success: false` with WhatsApp's code
+ *    for a post it refused. The library marked the message sent all the same and returned it. The
+ *    replacement marks it failed, as WhatsApp Web's own composer does, and throws the code.
  *
  * Each transform is deliberately exact and self-disabling: an unknown shape fails the build
  * instead of silently shipping without the fix, matching the sibling patchers. The two edits of
@@ -74,7 +83,7 @@ const MEDIA_SEND_FIND = `            await window
 
             return msg;`;
 
-const MEDIA_SEND_REPLACE = `            await window
+const mediaSend = (assign, answer) => `            ${assign}await window
                 .require('WAWebSendStatusMsgAction')
                 [
                     isMedia
@@ -92,11 +101,55 @@ const MEDIA_SEND_REPLACE = `            await window
                         : [statusOptions]),
                 );
 
-            return isMedia
+${answer}`;
+
+// An object is thrown rather than an Error, whose reason patch-wwebjs-send-error.js would not carry
+// to the caller. A build that answers nothing keeps the model the library built.
+const MEDIA_SEND_REPLACE = mediaSend(
+  'const sent = ',
+  `            if (sent?.messageSendResult && sent.messageSendResult !== 'OK') {
+                throw {
+                    name: 'StatusNotPosted',
+                    message: 'WhatsApp Web answered ' + sent.messageSendResult,
+                };
+            }
+            return (
+                sent?.msg ??
+                (isMedia
+                    ? new (window.require('WAWebCollections').Msg.modelClass)(
+                          mediaMsgData,
+                      )
+                    : msg)
+            );`,
+);
+
+/** The replacement of earlier releases, which read nothing of the answer. */
+const MEDIA_SEND_LEGACY = mediaSend(
+  '',
+  `            return isMedia
                 ? new (window.require('WAWebCollections').Msg.modelClass)(
                       mediaMsgData,
                   )
-                : msg;`;
+                : msg;`,
+);
+
+const CHANNEL_FIND = `            if (sendChannelMsgResponse.success) {
+                msg.t = sendChannelMsgResponse.ack.t;
+                msg.serverId = sendChannelMsgResponse.serverId;
+            }
+            msg.updateAck(1, true);`;
+
+// A plain Error, which patch-wwebjs-send-error.js hands over as it is: the adapter reads the code
+// from this text (refusedChannelPost in wwebjs-messaging.ts).
+const CHANNEL_REPLACE = `            if (!sendChannelMsgResponse.success) {
+                msg.updateAck(-1, true);
+                throw new Error(
+                    'channel post refused: ' + sendChannelMsgResponse.ack?.error,
+                );
+            }
+            msg.t = sendChannelMsgResponse.ack.t;
+            msg.serverId = sendChannelMsgResponse.serverId;
+            msg.updateAck(1, true);`;
 
 /**
  * The independently skippable units. A group is applied only when every edit's `find` is present
@@ -115,10 +168,20 @@ const GROUPS = [
       { find: MEDIA_SEND_FIND, replace: MEDIA_SEND_REPLACE },
     ],
   },
+  {
+    name: 'channel post answer',
+    edits: [{ find: CHANNEL_FIND, replace: CHANNEL_REPLACE }],
+  },
 ];
 
 function occurrences(source, needle) {
   return source.split(needle).length - 1;
+}
+
+/** Rewind the media repair of an earlier release to the upstream text; any other tree is returned as it is. */
+function normalizeLegacy(source) {
+  if (occurrences(source, MEDIA_SEND_LEGACY) !== 1) return source;
+  return source.replace(MEDIA_SEND_LEGACY, () => MEDIA_SEND_FIND).replace(MEDIA_DATA_REPLACE, () => MEDIA_DATA_FIND);
 }
 
 /**
@@ -144,7 +207,7 @@ function applyStatusPatches(wwjsDir = DEFAULT_WWJS) {
     throw new Error(`whatsapp-web.js Utils.js not found at ${utilsFile}`);
   }
 
-  let source = fs.readFileSync(utilsFile, 'utf8');
+  let source = normalizeLegacy(fs.readFileSync(utilsFile, 'utf8'));
   const applied = [];
   const skipped = [];
 
@@ -207,4 +270,7 @@ module.exports = {
   MEDIA_DATA_REPLACE,
   MEDIA_SEND_FIND,
   MEDIA_SEND_REPLACE,
+  MEDIA_SEND_LEGACY,
+  CHANNEL_FIND,
+  CHANNEL_REPLACE,
 };

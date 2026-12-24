@@ -15,10 +15,11 @@ import {
   Quotable,
 } from '../interfaces/whatsapp-engine.interface';
 import { MessageWithReactions, SerializedWid, readWid } from '../types/whatsapp-web-js.types';
-import { BadRequestException, NotImplementedException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, NotImplementedException } from '@nestjs/common';
 import { MessageNotFoundError } from '../../common/errors/message-not-found.error';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
+import { EngineThrottledError } from '../../common/errors/engine-throttled.error';
 import { loadRemoteMediaBuffer } from '../../common/media/load-remote-media';
 import { filenameFromUrl } from '../../common/media/media-url';
 import {
@@ -58,6 +59,7 @@ import {
   withPageWrite,
 } from './wwebjs-host';
 import {
+  isRetryableStatus,
   type EvaluatePage,
   type MessageChange,
   type PinAnswer,
@@ -724,6 +726,22 @@ function ensureSendable(chatId: string, shape: 'reply' | 'location' | 'contact c
 }
 
 /**
+ * The answer for a channel post WhatsApp refused, whose code the library throws in this text once it carries
+ * scripts/patch-wwebjs-status.js, or undefined for any other failure. The post was turned away, so nothing was sent.
+ * The 403 is not an EngineRefusedError, which the send breaker counts: a channel this account may not post to, or one
+ * that is gone, says nothing of the account's standing. A rate limit does, and keeps the class the breaker reads.
+ */
+function refusedChannelPost(err: unknown, channelId: string): Error | undefined {
+  const code = /channel post refused: (\S+)/.exec(String(err))?.[1];
+  if (!code) return undefined;
+  if (!isRetryableStatus(Number(code))) {
+    return markNothingSent(new ForbiddenException(`WhatsApp refused the post to channel ${channelId} (${code})`));
+  }
+  const detail = `WhatsApp answered ${code} to the post to channel ${channelId} and published nothing. Retry after a pause.`;
+  return code === '429' ? new EngineThrottledError(detail) : new EngineNotSentError(detail);
+}
+
+/**
  * What a send answers 409 when WhatsApp Web reloaded its page after a first attempt had run. The attempt may have
  * left the page, so unlike the reload refusal of a request that sent nothing, it does not say to send it again.
  */
@@ -1061,7 +1079,7 @@ export class WwebjsMessaging {
         throw markNothingSent(new MessageNotFoundError(quotedMessageId));
       }
       if (parseWaId(chatId).kind !== 'user' || !isNoLidForUserError(err)) {
-        throw toCapturedPageError(err);
+        throw refusedChannelPost(err, chatId) ?? toCapturedPageError(err);
       }
       this.resolvedSendIds.delete(toNeutralJid(chatId));
       this.unreportedLids.delete(toNeutralJid(chatId));
