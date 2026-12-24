@@ -92,10 +92,10 @@ describe('ChannelService', () => {
   });
 
   it('answers a created channel without a description when the body sent null', async () => {
-    const create = jest.fn().mockResolvedValue({ nid: { _serialized: '120363000@newsletter' }, title: 'News' });
+    const evaluate = jest.fn().mockResolvedValue({ id: '120363000@newsletter' });
     const host = {
       ensureReady: jest.fn(),
-      getClient: () => ({ createChannel: create }),
+      getClient: () => ({ pupPage: { evaluate } }),
       isPageTransportError: () => false,
       reportIfPageTransportError: jest.fn(),
       logger: { debug: jest.fn(), warn: jest.fn() },
@@ -105,7 +105,7 @@ describe('ChannelService', () => {
 
     const created = await svc.createChannel('s1', 'News', null as unknown as string);
 
-    expect(create).toHaveBeenCalledWith('News', {});
+    expect(evaluate).toHaveBeenCalledWith(expect.any(Function), 'News', null);
     expect(created).toEqual({ id: '120363000@newsletter', name: 'News' });
   });
 

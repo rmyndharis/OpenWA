@@ -229,7 +229,7 @@ export class MessagesResource {
 
   /**
    * Pin a message in its chat. `durationSeconds` must be 86400 (24h), 604800 (7d) or 2592000
-   * (30d); it defaults to 24h server-side. In a group only admins may pin.
+   * (30d); it defaults to 24h server-side. A group may let only its admins pin.
    */
   pin(sessionId: string, body: PinMessageRequest): Promise<SuccessResult> {
     return this.client.request<SuccessResult>({
@@ -252,8 +252,8 @@ export class MessagesResource {
   }
 
   /**
-   * Star or unstar a message. Best-effort on whatsapp-web.js: it silently ignores a message it
-   * will not star, so a resolved call is not proof the star is set.
+   * Star or unstar a message. whatsapp-web.js answers 403 for a message it will not star (older
+   * gateways ignored it silently).
    */
   star(sessionId: string, body: StarMessageRequest): Promise<SuccessResult> {
     return this.client.request<SuccessResult>({

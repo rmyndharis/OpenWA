@@ -1,7 +1,7 @@
 import { NotFoundException } from '@nestjs/common';
 import { type Chat, type Client } from 'whatsapp-web.js';
 import { Label, ChatSummary } from '../interfaces/whatsapp-engine.interface';
-import { GroupChat, BusinessClient, readWid } from '../types/whatsapp-web-js.types';
+import { GroupChat, BusinessClient } from '../types/whatsapp-web-js.types';
 import { isChannelJid } from '../identity/wa-id';
 import { ChatLabelsUnsupportedError } from '../../common/errors/chat-labels-unsupported.error';
 import { LabelNotFoundError } from '../../common/errors/label-not-found.error';
@@ -9,7 +9,8 @@ import { EngineTransportError } from '../../common/errors/engine-transport.error
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
 import { type WwebjsEngineHost, navigationsSeen, rethrowIfNavigation, withPageWrite } from './wwebjs-host';
 import { isProtocolTimeout } from './wwebjs-lifecycle';
-import { isPageInvariant, readChats, recoverGroupChatById, summarizeChat } from './wwebjs-chats';
+import { isPageInvariant, openChat, readChats, summarizeChat } from './wwebjs-chats';
+import { type EvaluatePage, changeLabelInPage } from './wwebjs-page-writes';
 
 /** The labels on a chat, read IN-PAGE as window.WWebJS.getChatLabels reads them without refreshing group metadata. */
 export async function readLocalChatLabels(chatId: string): Promise<Label[] | null> {
@@ -41,12 +42,6 @@ export function readLabelChatIds(labelId: string): string[] {
  * via closures, so the delegate never touches lifecycle state directly.
  */
 export class WwebjsLabels {
-  /**
-   * The settled tail of each chat's label writes, so the next write starts after it; gone once the chat is idle.
-   * Keyed by the id WhatsApp Web resolves the chat to, not by the id a caller typed.
-   */
-  private readonly chatWrites = new Map<string, Promise<void>>();
-
   constructor(private readonly host: WwebjsEngineHost) {}
 
   /** Post-ensureReady client handle. */
@@ -159,22 +154,9 @@ export class WwebjsLabels {
       return [];
     }
     // An unknown chat carries no labels, which is an honest answer for a read.
-    return (await this.readChatLabels(chatId))?.labels ?? [];
-  }
-
-  /**
-   * The chat's own id and labels, or null when the page cannot resolve the chat (getChatById resolves undefined).
-   * The id is the one a write must name: WhatsApp Web keys a migrated contact's chat by its lid and finds it for the
-   * phone id as well, while addOrRemoveLabels selects chats by their exact id.
-   */
-  private async readChatLabels(chatId: string): Promise<{ id: string; labels: Label[] } | null> {
-    let id = chatId;
     const labels = await withPageWrite(this.host, 'getChatLabels', async () => {
-      const chat = await this.client()
-        .getChatById(chatId)
-        .catch(error => recoverGroupChatById(this.host, 'getChatLabels', chatId, error));
+      const chat = await openChat(this.host, 'getChatLabels', chatId);
       if (!chat) return null;
-      id = readWid(chat.id) ?? chatId;
       return (chat as unknown as GroupChat)
         .getLabels()
         .then(res => res ?? [])
@@ -186,18 +168,11 @@ export class WwebjsLabels {
           return page.evaluate(readLocalChatLabels, chatId);
         });
     });
-    if (!labels) {
-      return null;
-    }
-
-    return {
-      id,
-      labels: labels.map(label => ({
-        id: String(label.id),
-        name: String(label.name),
-        hexColor: String(label.hexColor),
-      })),
-    };
+    return (labels ?? []).map(label => ({
+      id: String(label.id),
+      name: String(label.name),
+      hexColor: String(label.hexColor),
+    }));
   }
 
   async addLabelToChat(chatId: string, labelId: string): Promise<void> {
@@ -211,77 +186,22 @@ export class WwebjsLabels {
   }
 
   /**
-   * whatsapp-web.js has no add-/remove-one-label primitive: `client.addOrRemoveLabels(ids, chats)` REPLACES
-   * a chat's label set with `ids` (adding the listed labels, removing any existing label not listed). So
-   * toggle a single label by reading the current set, mutating it, and writing the whole set back.
-   * Labels are a WhatsApp Business feature — the write throws `[LT01]` on a personal account; channels
-   * carry no labels at all. Both are surfaced as a 422 rather than an opaque 500.
-   *
-   * The read and write are separate calls, and the page derives the removals from the chat's labels at the
-   * moment it runs, so two single-label writes to the SAME chat that overlap would undo each other (the
-   * later one removes the label the earlier one just added). They run one after the other per chat, whichever
-   * id names it; a write that waited re-reads the labels, and answers 409 if the session went away meanwhile.
+   * Labels are a WhatsApp Business feature and a channel carries none, both a 422 rather than an opaque 500. The page is
+   * asked for the one label (see {@link changeLabelInPage}), so two changes of one chat cannot undo each other.
    */
   private async changeChatLabel(chatId: string, labelId: string, add: boolean): Promise<void> {
     if (isChannelJid(chatId)) {
       throw new ChatLabelsUnsupportedError('Channels do not support chat labels.');
     }
-    const queue = await this.resolveChatId(chatId);
-    // `previous` never rejects (it is the settled tail below), so a failed write does not stop the next.
-    const previous = this.chatWrites.get(queue) ?? Promise.resolve();
-    const write = previous.then(() => this.writeChatLabel(chatId, labelId, add));
-    const tail = write.then(
-      () => undefined,
-      () => undefined,
+    const page = (this.client() as unknown as { pupPage: EvaluatePage }).pupPage;
+    const answer = await withPageWrite(this.host, 'changeChatLabel', () =>
+      page.evaluate(changeLabelInPage, chatId, labelId, add),
     );
-    this.chatWrites.set(queue, tail);
-    void tail.then(() => {
-      if (this.chatWrites.get(queue) === tail) this.chatWrites.delete(queue);
-    });
-    await write;
-  }
-
-  /**
-   * The id WhatsApp Web keys the chat by. A migrated contact's chat is keyed by its lid and found for the phone id as
-   * well, so the writes to one chat have to queue under this id, not the one the caller typed. The typed id stands
-   * in when the page resolves no chat; the write then answers 404 as it does without this lookup.
-   */
-  private async resolveChatId(chatId: string): Promise<string> {
-    const chat = await withPageWrite(this.host, 'changeChatLabel', () =>
-      this.client()
-        .getChatById(chatId)
-        .catch(error => recoverGroupChatById(this.host, 'changeChatLabel', chatId, error)),
-    );
-    return readWid(chat?.id) ?? chatId;
-  }
-
-  private async writeChatLabel(chatId: string, labelId: string, add: boolean): Promise<void> {
-    // Not the read's empty answer: addOrRemoveLabels matches no chat page-side for an unknown id and
-    // resolves without writing anything, which the route would report as success.
-    const current = await this.readChatLabels(chatId);
-    if (!current) {
-      throw new NotFoundException(`Chat ${chatId} does not exist on this session`);
-    }
-    const ids = new Set(current.labels.map(label => label.id));
-    if (add) {
-      ids.add(labelId);
-    } else {
-      ids.delete(labelId);
-    }
-    try {
-      await withPageWrite(this.host, 'changeChatLabel', () => this.client().addOrRemoveLabels([...ids], [current.id]));
-    } catch (error) {
-      // whatsapp-web.js throws `[LT01] Only Whatsapp business` from the page context on a personal account.
-      if (String(error instanceof Error ? error.message : error).includes('LT01')) {
-        throw new ChatLabelsUnsupportedError();
-      }
-      throw error;
-    }
-    // The page drops an id it does not know and resolves, so the write left the chat unchanged. Checked
-    // after the write, not before, so a personal account (no labels at all) still gets the LT01 422.
-    if (add) {
-      const labels = await withPageWrite(this.host, 'changeChatLabel', () => this.getLabels());
-      if (!labels.some(label => label.id === labelId)) throw new LabelNotFoundError(labelId);
+    if (answer === 'no-chat') throw new NotFoundException(`Chat ${chatId} does not exist on this session`);
+    if (answer === 'personal') throw new ChatLabelsUnsupportedError();
+    if (answer === 'no-label') throw new LabelNotFoundError(labelId);
+    if (answer === 'failed') {
+      throw new EngineTransportError(`WhatsApp Web did not store the label change of chat ${chatId}`);
     }
     this.host.logger.debug(add ? 'Added label to chat' : 'Removed label from chat', { labelId, chatId });
   }

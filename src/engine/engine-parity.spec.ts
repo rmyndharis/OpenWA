@@ -132,6 +132,8 @@ const CONDITIONAL_THROW_SITES: Readonly<Record<string, string>> = {
     'wwjs setGroupSubject is supported; it answers 501 only on a WhatsApp Web build that lacks WAWebWidFactory.createWid or WAWebGroupModifyInfoJob.setGroupSubject, which whatsapp-web.js setSubject reads as well',
   'setGroupDescription(no write job on this build)':
     'wwjs setGroupDescription is supported; it answers 501 only on a WhatsApp Web build that lacks WAWebWidFactory.createWid, WARandomHex.randomHex or WAWebGroupModifyInfoJob.setGroupDescription, which whatsapp-web.js setDescription reads as well',
+  'leaveGroup(no write job on this build)':
+    'wwjs leaveGroup is supported; it answers 501 only on a WhatsApp Web build that lacks WAWebWidFactory.createWid or WAWebExitGroupAction, whose sendExitGroup whatsapp-web.js leave calls as well',
   'setGroupPicture(no write job on this build)':
     'wwjs setGroupPicture is supported; it answers 501 only on a WhatsApp Web build that lacks WAWebWidFactory.createWid, the ProfilePicThumb collection or WAWebContactProfilePicThumbBridge.sendSetPicture, which whatsapp-web.js setPicture reads as well',
   'setGroupMessagesAdminsOnly(no write job on this build)':
@@ -145,7 +147,29 @@ const CONDITIONAL_THROW_SITES: Readonly<Record<string, string>> = {
   'getGroupJoinInfo(no invite preview job on this build)':
     'wwjs getGroupJoinInfo is supported; it answers 501 only on a WhatsApp Web build whose WAWebGroupQueryJob has no queryGroupInvite, which whatsapp-web.js getInviteInfo calls',
   'createGroup(no create job on this build)':
-    'wwjs createGroup is supported; it answers 501 only on a WhatsApp Web build that has no WAWebGroupCreateJob.createGroup, neither at rest nor once WAWebNewGroupFlowLoadable has loaded, which whatsapp-web.js createGroup calls',
+    'wwjs createGroup is supported; it answers 501 only on a WhatsApp Web build that has no WAWebGroupCreateJob.createGroup, neither at rest nor once WAWebNewGroupFlowLoadable has loaded, or that lacks WAWebWidFactory.createWid or WAWebQueryExistsJob.queryWidExists, which whatsapp-web.js createGroup calls',
+  'addParticipants(no add request on this build)':
+    'wwjs addParticipants is supported; it answers 501 only on a WhatsApp Web build that lacks WASmaxGroupsAddParticipantsRPC.sendAddParticipantsRPC, or the id, jid, number lookup or group refresh functions the request needs, all of which whatsapp-web.js addParticipants calls as well',
+  'removeParticipants(no member action on this build)':
+    'wwjs removeParticipants is supported; it answers 501 only on a WhatsApp Web build whose WAWebModifyParticipantsGroupAction has no removeParticipants, which whatsapp-web.js removeParticipants calls',
+  'promoteParticipants(no member action on this build)':
+    'wwjs promoteParticipants is supported; it answers 501 only on a WhatsApp Web build whose WAWebModifyParticipantsGroupAction has no promoteParticipants, which whatsapp-web.js promoteParticipants calls',
+  'demoteParticipants(no member action on this build)':
+    'wwjs demoteParticipants is supported; it answers 501 only on a WhatsApp Web build whose WAWebModifyParticipantsGroupAction has no demoteParticipants, which whatsapp-web.js demoteParticipants calls',
+  'approveGroupMembershipRequests(no request action on this build)':
+    'wwjs approveGroupMembershipRequests is supported; it answers 501 only on a WhatsApp Web build that lacks WASmaxGroupsMembershipRequestsActionRPC.sendMembershipRequestsActionRPC, or the id, jid or group refresh functions the request needs, all of which whatsapp-web.js calls as well',
+  'rejectGroupMembershipRequests(no request action on this build)':
+    'wwjs rejectGroupMembershipRequests is supported; it answers 501 only on a WhatsApp Web build that lacks WASmaxGroupsMembershipRequestsActionRPC.sendMembershipRequestsActionRPC, or the id, jid or group refresh functions the request needs, all of which whatsapp-web.js calls as well',
+  'forwardMessage(no forward action on this build)':
+    'wwjs forwardMessage is supported; it answers 501 only on a WhatsApp Web build that has no WAWebChatForwardMessage.forwardMessages, neither at rest nor once WAWebForwardMessageFlowLoadable has loaded, which whatsapp-web.js Message.forward calls',
+  'createCallLink(no call link action on this build)':
+    'wwjs createCallLink is supported; it answers 501 only on a WhatsApp Web build that has no WAWebGenerateEventCallLink.createEventCallLink, neither at rest nor once the screen of WAWebEventsCreateEventModalFlowLoadable has loaded, which whatsapp-web.js createCallLink calls',
+  'setProfileName(no name action on this build)':
+    'wwjs setProfileName is supported; it answers 501 only on a WhatsApp Web build that has no WAWebSetPushnameConnAction.setPushname, neither at rest nor once the screen of WAWebProfileDrawerLoadable has loaded, which whatsapp-web.js setDisplayName calls',
+  'deleteStatus(no revoke action on this build)':
+    'wwjs deleteStatus is supported; it answers 501 only on a WhatsApp Web build that has no WAWebRevokeStatusAction.sendStatusRevokeMsgAction, neither at rest nor once the screen of WAWebStatusDrawerFlowLoadable has loaded, which whatsapp-web.js revokeStatusMessage calls',
+  'deleteStatus(no record of receivers on this build)':
+    'wwjs deleteStatus is supported; it answers 501 only for a status posted before the session was linked, on a WhatsApp Web build that has no WAWebStatusDBMessageInfo.updatePeerStatusReceiptInfo to record whom the revoke goes to',
   'joinGroupViaInviteCode(no join job on this build)':
     'wwjs joinGroupViaInviteCode is supported; it answers 501 only on a WhatsApp Web build that has no WAWebGroupInviteJob.joinGroupViaInvite, which whatsapp-web.js acceptInvite calls',
   'pinMessage(no compatible pin sender on this build)':
@@ -200,6 +224,7 @@ const UNPREFIXED_FILE_ENGINES: Record<string, readonly AdapterKey[] | typeof SHA
   'engine-patch-status.ts': SHARED,
   'inbound-media-cap.ts': SHARED,
   'message-mapper.ts': SHARED,
+  'participant-outcomes.ts': SHARED,
   'safe-link-preview.ts': ['baileys'],
   'vcard.ts': SHARED,
 };
@@ -251,7 +276,7 @@ describe('engine capability matrix — drift invariants', () => {
     expect(body).not.toMatch(UNSUPPORTED_RE);
   });
 
-  // Guard the guard, in both directions. The right-hand side is the five files that carry no engine
+  // Guard the guard, in both directions. The right-hand side is the files that carry no engine
   // prefix today, so a scan that stopped seeing the directory would report an empty left side and
   // fail here rather than pass vacuously. A NEW unprefixed adapter file appears on the left and names
   // itself — attribute it in UNPREFIXED_FILE_ENGINES or give it an engine prefix — and an entry left

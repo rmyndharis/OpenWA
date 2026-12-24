@@ -112,7 +112,9 @@ export class BaileysGroupPresenceEvents {
         key.fromMe !== true ||
         !RECEIPT_CHAT_KINDS.has(chatKind(key.remoteJid)) ||
         !receipt?.userJid ||
-        isSelf(receipt.userJid)
+        isSelf(receipt.userJid) ||
+        // A receipt of a change this session made, which is no message a client knows.
+        this.host.isOwnChange?.(key.id)
       ) {
         continue;
       }

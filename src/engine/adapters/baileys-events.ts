@@ -349,7 +349,8 @@ export class BaileysEvents {
       const status = mapBaileysStatus(u.update?.status);
       // An ack is a receipt of a message the account sent. Baileys also raises a status update, keyed
       // fromMe: false, when another device of the account reads a message it received (read-self).
-      if (status && u.key?.id && u.key.fromMe !== false) {
+      // One for a change this session made names the change, an id no client was given: the route said what became of it.
+      if (status && u.key?.id && u.key.fromMe !== false && !this.host.isOwnChange?.(u.key.id)) {
         // Canonicalize the update's chat exactly as the inbound mapper does, so an ack's chatId
         // matches the chatId of the message events it accompanies.
         const chatId = u.key.remoteJid ? this.host.toNeutralJid(u.key.remoteJid) : undefined;

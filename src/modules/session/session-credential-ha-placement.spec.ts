@@ -1733,10 +1733,8 @@ describe('Credential-aware HA session placement', () => {
       await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
       const serverUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
       try {
-        const { interceptor, warn } = makeInterceptor(
-          { id: SID, pairedNodeId: 'pod-a', pairedNodeUrl: serverUrl },
-          { proxySecret: secret, proxyTimeoutMs: 50 },
-        );
+        const paired = { id: SID, pairedNodeId: 'pod-a', pairedNodeUrl: serverUrl };
+        const { interceptor, warn } = makeInterceptor(paired, { proxySecret: secret });
 
         await expect(
           run(interceptor, { method: 'POST', originalUrl: `/api/sessions/${SID}/start` }),
@@ -1757,19 +1755,19 @@ describe('Credential-aware HA session placement', () => {
         );
 
         mode = 'hang';
+        // Only this probe is to run into its limit. A slow machine can reach it before the server sees the probe.
+        const hurried = makeInterceptor(paired, { proxySecret: secret, proxyTimeoutMs: 50 });
         await expect(
-          run(interceptor, { method: 'POST', originalUrl: `/api/sessions/${SID}/start` }),
+          run(hurried.interceptor, { method: 'POST', originalUrl: `/api/sessions/${SID}/start` }),
         ).rejects.toMatchObject({ status: 503 });
-        expect(warn).toHaveBeenLastCalledWith(
+        expect(hurried.warn).toHaveBeenLastCalledWith(
           expect.any(String),
-          expect.objectContaining({ action: 'paired_node_proof_failed' }),
+          expect.objectContaining({ action: 'paired_node_proof_failed', error: 'TimeoutError: No answer within 50ms' }),
         );
 
-        expect(probeSeen).toEqual([
-          { url: '/api/health/live', hasKey: false },
-          { url: '/api/health/live', hasKey: false },
-          { url: '/api/health/live', hasKey: false },
-        ]);
+        const probe = { url: '/api/health/live', hasKey: false };
+        expect(probeSeen.slice(0, 2)).toEqual([probe, probe]);
+        expect(probeSeen.filter(each => each.hasKey)).toEqual([]);
       } finally {
         server.closeAllConnections();
         redirectTarget.closeAllConnections();

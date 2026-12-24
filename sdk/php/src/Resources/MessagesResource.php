@@ -233,8 +233,8 @@ class MessagesResource
     }
 
     /**
-     * Star or unstar a message. Best-effort on whatsapp-web.js, which silently ignores a message
-     * it will not star.
+     * Star or unstar a message. whatsapp-web.js answers 403 for a message it will not star (older
+     * gateways ignored it silently).
      *
      * @param array<string,mixed> $body chatId, messageId and star (bool).
      * @return array<string,mixed>

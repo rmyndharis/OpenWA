@@ -16,7 +16,9 @@ describe('whatsapp-web.js deleteMessage resolves the id the deleted message is k
   function messagingWith(id: Record<string, unknown>, sides = { fromMe: true, from: SELF, to: CHAT }) {
     const del = jest.fn().mockResolvedValue(undefined);
     const chat = { fetchMessages: jest.fn().mockResolvedValue([{ id, ...sides, delete: del }]) };
-    const client = { getChatById: jest.fn().mockResolvedValue(chat) };
+    // A build without the functions the page call needs: the library's own delete.
+    const pupPage = { evaluate: jest.fn().mockResolvedValue('legacy') };
+    const client = { getChatById: jest.fn().mockResolvedValue(chat), pupPage };
     const host = {
       ensureReady: jest.fn(),
       getClient: () => client as unknown as Client,

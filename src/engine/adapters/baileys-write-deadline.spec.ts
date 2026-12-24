@@ -22,11 +22,14 @@ function groups(sock: Record<string, jest.Mock>, budgetMs: number): BaileysGroup
   const host = {
     ensureReady: () => undefined,
     sessionProxyUrl: () => undefined,
-    getSocket: () => sock as unknown as WASocket,
+    getSocket: () => ({ waitForMessage: stub(), ...sock }) as unknown as WASocket,
     logger: { warn: jest.fn(), debug: jest.fn(), info: jest.fn(), error: jest.fn() },
     toNeutralJid: (j: string) => j,
     toEngineJid: (j: string) => j,
     normalizedSelfJid: () => '628177@s.whatsapp.net',
+    loadLib: () =>
+      Promise.resolve({ proto: { Message: { ProtocolMessage: { Type: { GROUP_MEMBER_LABEL_CHANGE: 30 } } } } }),
+    newChangeId: () => Promise.resolve('3EB0CHANGE'),
   } as unknown as BaileysGroupsHost;
   return new BaileysGroups(host, budgetMs);
 }
@@ -59,7 +62,7 @@ const PNG = {
 
 describe('group writes report an unconfirmed write rather than success', () => {
   it.each([
-    ['leaveGroup', 'groupLeave', (g: BaileysGroups) => g.leaveGroup('123@g.us')],
+    ['leaveGroup', 'query', (g: BaileysGroups) => g.leaveGroup('123@g.us')],
     ['setGroupSubject', 'groupUpdateSubject', (g: BaileysGroups) => g.setGroupSubject('123@g.us', 'X')],
     ['setGroupDescription', 'groupUpdateDescription', (g: BaileysGroups) => g.setGroupDescription('123@g.us', 'X')],
     [
@@ -77,19 +80,19 @@ describe('group writes report an unconfirmed write rather than success', () => {
     ],
     ['setGroupEphemeral', 'groupToggleEphemeral', (g: BaileysGroups) => g.setGroupEphemeral('123@g.us', 604800)],
     // A relayed message rather than an IQ, but the group lookup and device fetch before the relay can stall.
-    ['setGroupMemberLabel', 'updateMemberLabel', (g: BaileysGroups) => g.setGroupMemberLabel('123@g.us', 'Site A')],
+    ['setGroupMemberLabel', 'relayMessage', (g: BaileysGroups) => g.setGroupMemberLabel('123@g.us', 'Site A')],
   ])('%s', async (_name, sockMethod, call) => {
     await expect(call(groups({ [sockMethod]: stub() }, 15))).rejects.toBeInstanceOf(EngineTransportError);
   });
 
   it('still resolves when WhatsApp answers inside the budget', async () => {
-    const groupLeave = jest.fn().mockResolvedValue(undefined);
-    await expect(groups({ groupLeave }, 500).leaveGroup('123@g.us')).resolves.toBeUndefined();
-    expect(groupLeave).toHaveBeenCalledWith('123@g.us');
+    const groupUpdateSubject = jest.fn().mockResolvedValue(undefined);
+    await expect(groups({ groupUpdateSubject }, 500).setGroupSubject('123@g.us', 'X')).resolves.toBeUndefined();
+    expect(groupUpdateSubject).toHaveBeenCalledWith('123@g.us', 'X');
   });
 
   it('names the operation that was not confirmed', async () => {
-    await expect(groups({ groupLeave: stub() }, 15).leaveGroup('123@g.us')).rejects.toThrow(
+    await expect(groups({ query: stub() }, 15).leaveGroup('123@g.us')).rejects.toThrow(
       'WhatsApp did not confirm leaving the group in time',
     );
   });
@@ -193,7 +196,7 @@ describe('Baileys 7.1 query waitForMessage timeouts', () => {
 
   it('leaves non-idempotent createGroup query 408 unmapped rather than inviting a retry', async () => {
     const timedOut = queryTimedOut();
-    const result = groups({ groupCreate: jest.fn().mockRejectedValue(timedOut) }, 500).createGroup('G', ['628111']);
+    const result = groups({ query: jest.fn().mockRejectedValue(timedOut) }, 500).createGroup('G', ['628111']);
     await expect(result).rejects.toBe(timedOut);
     await expect(result).rejects.not.toBeInstanceOf(EngineTransportError);
   });

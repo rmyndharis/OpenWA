@@ -17,6 +17,7 @@ describe('BaileysStatus post cut off by a replaced connection', () => {
         live = false; // the connection is torn down while the write is in flight
         return Promise.reject(failure);
       }),
+      waitForMessage: () => new Promise(() => undefined),
     } as unknown as WASocket;
     const host = {
       sessionProxyUrl: () => undefined,
@@ -27,6 +28,7 @@ describe('BaileysStatus post cut off by a replaced connection', () => {
       normalizedSelfJid: () => '628999@s.whatsapp.net',
       toUnixSeconds: () => 1700000000,
       rememberOwnSend: () => undefined,
+      newChangeId: () => Promise.resolve('3EB0CHANGE'),
     } as unknown as BaileysStatusHost;
     return new BaileysStatus(host);
   };

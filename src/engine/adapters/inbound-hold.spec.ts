@@ -21,6 +21,7 @@ import type { HookManager } from '../../core/hooks';
 import type { StatusStoreService } from '../../modules/status-store/status-store.service';
 import type { SessionLidResolver } from '../../modules/session/session-lid-resolver.service';
 import type { EngineEventCallbacks, IncomingMessage, IWhatsAppEngine } from '../interfaces/whatsapp-engine.interface';
+import { waitUntil } from '../../../test/helpers/wait-until';
 
 /**
  * Both engines against the real projector, as PostgreSQL wires them: each inbound message is admitted
@@ -337,7 +338,7 @@ describe('Baileys inbound messages held for storage', () => {
       const { events } = build(k, { ...h.callbacks, onMessage: (m, t) => (seen.push(m), onMessage(m, t)) });
       await fillRoom(h, events);
       upsert(events, media('LATE', 'late@s.whatsapp.net', { fileLength: 7 }));
-      await sleep(80);
+      await waitUntil(() => seen.some(m => m.id === 'LATE'), 4_000);
       await flush();
 
       expect(downloadMediaMessage).toHaveBeenCalledTimes(k);
@@ -2156,12 +2157,13 @@ describe('Baileys inbound messages held for storage', () => {
       const { events } = build(4, h.callbacks, store);
       upsert(events, text('M', CHAT));
       await flush();
+      const began = Date.now();
       upsert(events, reaction('R', 'M', 'ok'));
-      await sleep(40);
-      expect(h.announcedAs('message.reaction')).toEqual([]);
+      await waitUntil(() => h.announcedAs('message.reaction').length > 0, 4_000);
 
-      await sleep(120);
       expect(h.announcedAs('message.reaction')).toHaveLength(1);
+      // Three deadlines of 30 ms, of which a timer may count a millisecond short.
+      expect(Date.now() - began).toBeGreaterThanOrEqual(89);
       expect(internals(events)).toEqual({ waiting: 0, queued: 0 });
     });
 
@@ -2312,7 +2314,7 @@ describe('Baileys inbound messages held for storage', () => {
       upsert(events, text('M', CHAT));
       await flush();
       upsert(events, edit('E', 'M', 'fixed'));
-      await sleep(120);
+      await waitUntil(() => h.announcedAs('message.edited').length > 0, 4_000);
       expect(h.announcedAs('message.edited')).toHaveLength(1);
       answer.resolve();
       await flush();

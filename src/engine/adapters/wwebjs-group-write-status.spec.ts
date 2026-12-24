@@ -61,6 +61,9 @@ describe('a group or profile write that WhatsApp answers with a status', () => {
     property?: Answer;
     sendSetPicture?: Answer;
     revoke?: Answer;
+    leave?: Answer;
+    /** A build whose exit action has no twin that rejects the status. */
+    olderExit?: boolean;
     admin?: boolean;
     canSetPicture?: boolean;
     /** Module names this build does not define. */
@@ -96,6 +99,11 @@ describe('a group or profile write that WhatsApp answers with a status', () => {
       WAWebContactProfilePicThumbBridge: {
         sendSetPicture: reply(page.sendSetPicture ?? { resolves: { status: 200 } }),
         requestDeletePicture: jest.fn(),
+      },
+      WAWebExitGroupAction: {
+        // The one whatsapp-web.js calls shows the refusal in the page and answers `false`.
+        sendExitGroup: jest.fn(() => reply(page.leave ?? { resolves: true })().catch(() => false)),
+        ...(page.olderExit ? {} : { sendExitGroupWithoutToast: reply(page.leave ?? { resolves: true }) }),
       },
       WAWebGroupInviteJob: {
         resetGroupInviteCode: reply(page.revoke ?? { resolves: { code: 'NEWCODE' } }),
@@ -171,6 +179,7 @@ describe('a group or profile write that WhatsApp answers with a status', () => {
     ['the group picture', answer => ({ sendSetPicture: answer }), a => a.setGroupPicture(GROUP, picture)],
     ['the own profile picture', answer => ({ sendSetPicture: answer }), a => a.setProfilePicture(picture)],
     ['the invite code revoke', answer => ({ revoke: answer }), a => a.revokeGroupInviteCode(GROUP)],
+    ['the leave', answer => ({ leave: answer }), a => a.leaveGroup(GROUP)],
     // The property writes answer the same way on an earlier layout, which rejected a status where this one resolves a union.
     [
       'the group announce setting, on an earlier layout',
@@ -220,6 +229,20 @@ describe('a group or profile write that WhatsApp answers with a status', () => {
       installPage(page({ rejects: failure }));
 
       await expect(outcomeOf(write)).resolves.toBe(failure);
+    });
+  });
+
+  describe('a leave on a build whose exit action answers false for a refusal', () => {
+    it('is done when WhatsApp accepts it', async () => {
+      installPage({ olderExit: true });
+
+      await expect(outcomeOf(a => a.leaveGroup(GROUP))).resolves.toBe('done');
+    });
+
+    it('is a refusal when WhatsApp refuses it, where it read as done', async () => {
+      installPage({ olderExit: true, leave: { rejects: statusError(406) } });
+
+      expect(await outcomeOf(a => a.leaveGroup(GROUP))).toBeInstanceOf(EngineRefusedError);
     });
   });
 
@@ -466,6 +489,7 @@ describe('a group or profile write that WhatsApp answers with a status', () => {
       jobs => jobs.WAWebGroupModifyInfoJob.setGroupDescription,
       jobs => jobs.WAWebSetPropertyGroupAction.setGroupProperty,
       jobs => jobs.WAWebContactProfilePicThumbBridge.sendSetPicture,
+      jobs => jobs.WAWebExitGroupAction.sendExitGroup,
     ];
     const expectNothingAsked = (jobs: ReturnType<typeof installPage>, adapter: WhatsAppWebJsAdapter) => {
       for (const job of NOT_RUN) expect(job(jobs)).not.toHaveBeenCalled();
@@ -540,6 +564,7 @@ describe('a group or profile write that WhatsApp answers with a status', () => {
         'setGroupMemberAddMode',
         a => a.setGroupMemberAddMode(GROUP, 'admins'),
       ],
+      ['the leave, without its action', ['WAWebExitGroupAction'], 'leaveGroup', a => a.leaveGroup(GROUP)],
       [
         'a property, without the wid factory the chat lookup needs',
         ['WAWebWidFactory'],
@@ -582,6 +607,7 @@ describe('a group or profile write that WhatsApp answers with a status', () => {
         { withoutHelpers: ['getChat'] },
         a => a.setGroupMemberAddMode(GROUP, 'all'),
       ],
+      ['the leave, without getChat', { withoutHelpers: ['getChat'] }, a => a.leaveGroup(GROUP)],
       [
         'the group picture, without the cropping helper',
         { withoutHelpers: ['cropAndResizeImage'] },

@@ -2254,8 +2254,8 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
   }
 
   /**
-   * Pin or unpin a chat. Resolves false only when the engine declined — whatsapp-web.js reports
-   * WhatsApp's three-pin cap; Baileys cannot see it and always resolves true.
+   * Pin or unpin a chat. Resolves false when the chat is not as asked, on whatsapp-web.js alone: WhatsApp's
+   * three-pin cap refused it, or the change was not stored. Baileys can see neither and always resolves true.
    */
   async pinChat(id: string, chatId: string, pin: boolean): Promise<boolean> {
     await this.findOne(id); // Verify session exists

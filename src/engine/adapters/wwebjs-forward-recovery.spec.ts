@@ -22,6 +22,7 @@ async function forwardWith(beforeRows: unknown[], afterRows: unknown[]): Promise
   const sourceChat = { fetchMessages: jest.fn().mockResolvedValue([{ id: { _serialized: 'SRC1' }, forward }]) };
   const destChat = { fetchMessages: jest.fn().mockResolvedValueOnce(beforeRows).mockResolvedValueOnce(afterRows) };
   const client = {
+    pupPage: { evaluate: jest.fn().mockResolvedValue(true) },
     getChatById: jest.fn((id: string) => Promise.resolve(id === '6281200000002@c.us' ? destChat : sourceChat)),
   };
   const host = {

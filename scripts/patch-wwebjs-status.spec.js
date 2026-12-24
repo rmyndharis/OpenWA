@@ -15,6 +15,9 @@ const {
   MEDIA_DATA_REPLACE,
   MEDIA_SEND_FIND,
   MEDIA_SEND_REPLACE,
+  MEDIA_SEND_LEGACY,
+  CHANNEL_FIND,
+  CHANNEL_REPLACE,
 } = require('./patch-wwebjs-status');
 
 /**
@@ -34,28 +37,29 @@ function fakeWwjs(utilsSource) {
 }
 
 /** Fake Utils.js source holding the given snippets in their real relative order. */
-const withSnippets = (mediaData, gating, mediaSend) =>
-  `exports.x = async () => {\n${mediaData}\n    const msg = new Model({\n${gating}\n    });\n${mediaSend}\n};\n`;
+const withSnippets = (mediaData, gating, mediaSend, channel = CHANNEL_FIND) =>
+  `exports.x = async () => {\n${channel}\n${mediaData}\n    const msg = new Model({\n${gating}\n    });\n${mediaSend}\n};\n`;
 
 const PRISTINE = withSnippets(MEDIA_DATA_FIND, GATING_FIND, MEDIA_SEND_FIND);
+const EVERY_GROUP = ['status ranking-gating guard', 'media status send repair', 'channel post answer'];
 
-test('applies both repairs to a pristine upstream tree', () => {
+test('applies every repair to a pristine upstream tree', () => {
   const { dir, utilsFile } = fakeWwjs(PRISTINE);
 
   const result = applyStatusPatches(dir);
 
-  assert.deepEqual(result.applied, ['status ranking-gating guard', 'media status send repair']);
+  assert.deepEqual(result.applied, EVERY_GROUP);
   assert.deepEqual(result.skipped, []);
   const patched = fs.readFileSync(utilsFile, 'utf8');
-  for (const replacement of [GATING_REPLACE, MEDIA_DATA_REPLACE, MEDIA_SEND_REPLACE]) {
+  for (const replacement of [GATING_REPLACE, MEDIA_DATA_REPLACE, MEDIA_SEND_REPLACE, CHANNEL_REPLACE]) {
     assert.ok(patched.includes(replacement));
   }
-  for (const needle of [GATING_FIND, MEDIA_DATA_FIND, MEDIA_SEND_FIND]) {
+  for (const needle of [GATING_FIND, MEDIA_DATA_FIND, MEDIA_SEND_FIND, CHANNEL_FIND]) {
     assert.ok(!patched.includes(needle));
   }
 });
 
-/** Both groups are independent, so the predicate only reads as applied once each one has landed. */
+/** The groups are independent, so the predicate only reads as applied once each one has landed. */
 test('isApplied tracks the transform: false on a pristine tree, true once patched', () => {
   const { dir } = fakeWwjs(PRISTINE);
 
@@ -72,8 +76,24 @@ test('is idempotent — a second run is a no-op, not a double patch', () => {
   const result = applyStatusPatches(dir);
 
   assert.deepEqual(result.applied, []);
-  assert.deepEqual(result.skipped, ['status ranking-gating guard', 'media status send repair']);
+  assert.deepEqual(result.skipped, EVERY_GROUP);
   assert.equal(fs.readFileSync(utilsFile, 'utf8'), once);
+});
+
+/**
+ * A source install keeps its patched node_modules across an update, so what a new version of this
+ * patcher meets there is the text an earlier one wrote, not the upstream one.
+ */
+test('brings a tree patched by an earlier release to the same text as a pristine one', () => {
+  const { dir: pristine, utilsFile: expected } = fakeWwjs(PRISTINE);
+  applyStatusPatches(pristine);
+  const { dir, utilsFile } = fakeWwjs(withSnippets(MEDIA_DATA_REPLACE, GATING_REPLACE, MEDIA_SEND_LEGACY));
+  assert.equal(isApplied(dir), false);
+
+  const result = applyStatusPatches(dir);
+
+  assert.deepEqual(result.applied, ['media status send repair', 'channel post answer']);
+  assert.equal(fs.readFileSync(utilsFile, 'utf8'), fs.readFileSync(expected, 'utf8'));
 });
 
 /**
@@ -81,12 +101,12 @@ test('is idempotent — a second run is a no-op, not a double patch', () => {
  * (or an earlier version of this patcher), the media repair did not exist yet. The groups must
  * resolve independently — skipping one is not a reason to refuse the other.
  */
-test('applies only the media repair when the gating guard is already present', () => {
+test('applies the other repairs when the gating guard is already present', () => {
   const { dir, utilsFile } = fakeWwjs(withSnippets(MEDIA_DATA_FIND, GATING_REPLACE, MEDIA_SEND_FIND));
 
   const result = applyStatusPatches(dir);
 
-  assert.deepEqual(result.applied, ['media status send repair']);
+  assert.deepEqual(result.applied, ['media status send repair', 'channel post answer']);
   assert.deepEqual(result.skipped, ['status ranking-gating guard']);
   const patched = fs.readFileSync(utilsFile, 'utf8');
   assert.ok(patched.includes(MEDIA_SEND_REPLACE));
@@ -197,10 +217,10 @@ test('gating guard calls the helper when present and falls back to false, rather
 
 /**
  * The media repair must stay shaped like the upstream fix it adopts (wwebjs/whatsapp-web.js#201816):
- * a single options object carrying the message data, and a returned model built from that same data
- * — the model constructed for the old positional flow is no longer the message that gets sent.
+ * a single options object carrying the message data. What it does with the answer runs in
+ * src/engine/adapters/wwebjs-post-answer.spec.ts.
  */
-test('media repair passes the upstream options object and returns a model built from it', () => {
+test('media repair passes the upstream options object', () => {
   assert.ok(MEDIA_DATA_REPLACE.includes('...message,'), 'mediaMsgData starts from the built message');
   assert.ok(MEDIA_DATA_REPLACE.includes('to: chat.id,'), 'destination is the status chat');
   assert.ok(MEDIA_DATA_REPLACE.includes('author: from,'), 'author is the sender');
@@ -209,11 +229,6 @@ test('media repair passes the upstream options object and returns a model built 
   assert.ok(MEDIA_SEND_REPLACE.includes('beforeSend: async () => {},'), 'beforeSend hook is provided');
   assert.ok(MEDIA_SEND_REPLACE.includes('funnelContext: undefined,'), 'funnelContext is explicit');
   assert.ok(!MEDIA_SEND_REPLACE.includes('[msg, mediaUpdate]'), 'the broken positional call is gone');
-  assert.ok(
-    MEDIA_SEND_REPLACE.includes('return isMedia'),
-    'media returns the model built from mediaMsgData, text keeps the original msg',
-  );
-  assert.ok(MEDIA_SEND_REPLACE.includes(': msg;'), 'text status return value is unchanged');
 });
 
 test('applies to a copy of the installed whatsapp-web.js, or finds it applied there already', () => {

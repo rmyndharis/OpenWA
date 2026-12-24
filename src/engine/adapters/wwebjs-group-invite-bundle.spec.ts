@@ -1,6 +1,7 @@
 import { EventEmitter } from 'events';
 import { WhatsAppWebJsAdapter } from './whatsapp-web-js.adapter';
-import { joinInviteInPage, loadBundleInPage } from './wwebjs-groups';
+import { joinInviteInPage } from './wwebjs-groups';
+import { loadBundleInPage } from './wwebjs-bundles';
 import { type WwebjsLifecycle } from './wwebjs-lifecycle';
 import { EngineStatus } from '../interfaces/whatsapp-engine.interface';
 import { EngineNotSupportedError } from '../../common/errors/engine-not-supported.error';

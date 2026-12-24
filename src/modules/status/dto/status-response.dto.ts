@@ -64,7 +64,10 @@ export class StatusListResponseDto {
 }
 
 export class StatusResultDto {
-  @ApiProperty({ description: 'Id of the status that was posted.', example: 'ABCD1234' })
+  @ApiProperty({
+    description: 'Id of the status that was posted, which deletes it.',
+    example: 'true_status@broadcast_3EB0C767D26A1B2C3D4E_123456789012345@lid',
+  })
   statusId!: string;
 
   @ApiProperty({ description: 'ISO-8601 timestamp the engine stamped on it.', example: '2026-08-07T12:00:00.000Z' })

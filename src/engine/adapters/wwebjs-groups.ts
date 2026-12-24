@@ -16,9 +16,8 @@ import { parseWaId, toParticipantWid, userPart } from '../identity/wa-id';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
 import { EnginePageReloadingError } from '../../common/errors/engine-page-reloading.error';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
-import { EngineThrottledError } from '../../common/errors/engine-throttled.error';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
-import { EngineNotSentError, markNothingSent } from '../../common/errors/engine-not-sent.error';
+import { markNothingSent } from '../../common/errors/engine-not-sent.error';
 import { EngineNotSupportedError } from '../../common/errors/engine-not-supported.error';
 import { GroupNotFoundError } from '../../common/errors/group-not-found.error';
 import { InvalidInviteCodeError } from '../../common/errors/invalid-invite-code.error';
@@ -26,6 +25,7 @@ import { toMessageMedia } from './wwebjs-messaging';
 import {
   type WwebjsEngineHost,
   navigationsSeen,
+  readBeforeWrite,
   rethrowIfNavigation,
   throwIfNavigatedSince,
   withPageWrite,
@@ -33,7 +33,22 @@ import {
 } from './wwebjs-host';
 import { isMissingRequireError, isNavigationError, isProtocolTimeout } from './wwebjs-lifecycle';
 import { listChats, recoverGroupChatById } from './wwebjs-chats';
-import { type EvaluatePage, type PageWrite, runWriteInPage, settleWriteStatus } from './wwebjs-page-writes';
+import { ADDED_BY_PHONE_NUMBER, isRefused } from './participant-outcomes';
+import { type MemberChange, type PeopleAnswer, type PeopleRequest, askAboutPeopleInPage } from './wwebjs-group-people';
+import {
+  type EvaluatePage,
+  type PageWrite,
+  maybeCreated,
+  runWriteInPage,
+  settleWriteStatus,
+} from './wwebjs-page-writes';
+import {
+  BUNDLE_LOAD_MS,
+  type BundledFunction,
+  bundleNotLoaded,
+  ensureBundledFunction,
+  loadBundleInPage,
+} from './wwebjs-bundles';
 
 /**
  * Extracts the JID of the parent community a group is linked to, if any.
@@ -59,66 +74,15 @@ export function extractLinkedParentJID(groupMetadata?: GroupMetadataRaw): string
 const INVITE_BUNDLE = 'WAWebGroupInviteLinkDrawerLoadable';
 
 /**
- * The loadable that holds WhatsApp Web's group creation job. `WAWebGroupCreateJob` is not in the main bundle either: the
- * page defines it when `requireBundle()` of this loadable settles, which it does when the New group screen opens.
+ * WhatsApp Web's group creation job. `WAWebGroupCreateJob` is not in the main bundle either: the page defines it when
+ * `requireBundle()` of this loadable settles, which it does when the New group screen opens.
  */
-const NEW_GROUP_BUNDLE = 'WAWebNewGroupFlowLoadable';
-
-/** How long the page may take to load a lazy bundle (about a second on the live build) before the load is given up. */
-const BUNDLE_LOAD_MS = 10_000;
-
-/**
- * Whether the page defines the job that creates a group. From a page.evaluate Meta's `require` answers `undefined` for a
- * module the page has not defined, and throws only inside a guard or before the page's error setup has run, so the
- * lookup tests the answer and guards the throw; a document with no `require` at all is a page that is reloading, and
- * that failure is let through. Self-contained, since Puppeteer ships it to the page as source.
- */
-export function hasGroupCreateJobInPage(): boolean {
-  const w = window as unknown as { require: (m: string) => unknown };
-  let job: { createGroup?: unknown } | undefined;
-  try {
-    job = w.require('WAWebGroupCreateJob') as typeof job;
-  } catch (err) {
-    if (typeof w.require !== 'function') throw err;
-  }
-  return typeof job?.createGroup === 'function';
-}
-
-/** What became of a lazy bundle's load: it settled, the build has no such loadable, or the load did not come through. */
-export type BundleLoad = 'loaded' | 'absent' | 'failed';
-
-/**
- * Load a lazy WhatsApp Web bundle IN-PAGE, and answer what became of it. A page that nobody opened the invite link
- * drawer on has not defined the invite jobs, and from a page.evaluate Meta's `require` answers `undefined` for a module
- * the page has not defined, so such a page read as a build without the jobs and the invite routes answered 501. Only
- * `'absent'` says something of the build: it has no such loadable. A load that rejects or throws, one still pending
- * after `timeoutMs`, and a document with no `require` (a page that is reloading) answer `'failed'`, which says nothing
- * of the build and may come through on the next call. Never throws. Self-contained, since Puppeteer ships it to the
- * page as source.
- */
-export async function loadBundleInPage(loadable: string, timeoutMs: number): Promise<BundleLoad> {
-  const w = window as unknown as { require?: (m: string) => unknown };
-  if (typeof w.require !== 'function') return 'failed';
-  let loader: { requireBundle?: () => unknown } | undefined;
-  try {
-    loader = w.require(loadable) as typeof loader;
-  } catch {
-    // Meta's `require` throws for a module the page has not defined only inside a guard: this page has no such loadable.
-    return 'absent';
-  }
-  if (typeof loader?.requireBundle !== 'function') return 'absent';
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<'failed'>(resolve => {
-    timer = setTimeout(() => resolve('failed'), timeoutMs);
-  });
-  try {
-    return await Promise.race([Promise.resolve(loader.requireBundle()).then(() => 'loaded' as const), late]);
-  } catch {
-    return 'failed';
-  } finally {
-    clearTimeout(timer);
-  }
-}
+const GROUP_CREATE_JOB: BundledFunction = {
+  module: 'WAWebGroupCreateJob',
+  fn: 'createGroup',
+  loadable: 'WAWebNewGroupFlowLoadable',
+  bundle: 'new group',
+};
 
 /**
  * GroupChat.revokeInvite, run IN-PAGE with the refusal handling its siblings already have. Upstream's
@@ -306,27 +270,6 @@ const NO_INVITE_JOB_ERRORS = [
 ];
 
 /**
- * Whether the page still exports the invitation sender that `GroupChat.addParticipants` calls for a participant whose
- * privacy settings allow only an invitation: `sendGroupInviteMessage` of `WAWebChatSendMessages`. The build the gateway
- * selects today exports it from `WAWebChatSendGroupInviteMessage` instead, taking one options object where the library
- * passes positional arguments, so the library's call is a TypeError in its loop. From a page.evaluate Meta's `require`
- * answers `undefined` for a module the page has not defined, and throws only inside a guard or before the page's error
- * setup has run, so the lookup tests the answer and guards the throw. A document with no `require` at all is a page that
- * is reloading, not a build without the sender, and that failure is let through (spelled as the library spells it, which
- * is how the reload is read).
- */
-export function readInviteSenderInPage(): boolean {
-  type Messages = { sendGroupInviteMessage?: unknown } | undefined;
-  let messages: Messages;
-  try {
-    messages = (window as unknown as { require: (m: string) => Messages }).require('WAWebChatSendMessages');
-  } catch (err) {
-    if (typeof (window as unknown as { require?: unknown }).require !== 'function') throw err;
-  }
-  return typeof messages?.sendGroupInviteMessage === 'function';
-}
-
-/**
  * Ask WhatsApp, IN-PAGE, to remove a group's picture, and answer the status it gave: 200, or the code it refused
  * with. `GroupChat.deletePicture` sends the same request but only when the page's own copy of the picture allows
  * it, and reads every refusal as `false`: a picture the page never loaded is then not deleted, a repeat of a
@@ -432,6 +375,62 @@ function matchesSelfId(id: string | undefined, selfIds: ReadonlySet<string>): bo
   if (parsed.kind === 'lid') return selfIds.has(`${parsed.userPart}@lid`);
   return false;
 }
+
+/**
+ * Whether a roster proves the account is not in the group: it is empty, or it is complete (every id readable) and
+ * names none of the account's ids while the account's id is known in every form the roster uses (phone and lid).
+ * Anything less is no proof: hiding an active group (as in 0.39.0) costs more than listing one the account left.
+ */
+function rosterProvesAbsence(
+  rosterSize: number,
+  participantIds: readonly string[],
+  selfIds: ReadonlySet<string>,
+): boolean {
+  if (rosterSize === 0) return true;
+  if (participantIds.length !== rosterSize || selfIds.size === 0) return false;
+  if (participantIds.some(id => matchesSelfId(id, selfIds))) return false;
+  const kinds = (ids: Iterable<string>): Set<string> => new Set(Array.from(ids, id => parseWaId(id).kind));
+  const roster = kinds(participantIds);
+  const self = kinds(selfIds);
+  return (!roster.has('lid') || self.has('lid')) && (!roster.has('user') || self.has('user'));
+}
+
+/** What a status says of a person who was to be added: whatsapp-web.js's words, or the page's where it has none. */
+const ADD_OUTCOMES: Readonly<Record<number, string>> = {
+  200: 'The participant was added successfully',
+  402: 'The participant was removed by an admin before and cannot be added',
+  403: 'The participant can be added by sending private invitation only',
+  404: 'The phone number is not registered on WhatsApp',
+  408: 'You cannot add this participant because they recently left the group',
+  409: 'The participant is already a group member',
+  417: "The participant can't be added to the community. You can invite them privately to join this group through its invite link",
+  419: "The participant can't be added because the group is full",
+  421: 'The participant joins once an admin approves the request that was made for them',
+  500: "The participant can't be added because the group is full",
+};
+
+const MEMBER_OUTCOMES: Readonly<Record<number, string>> = {
+  404: 'not a member of this group',
+  406: 'created this group, so they stay a member and an admin',
+};
+
+/** What a status says of a person WhatsApp was not asked about, before the words of the operation. */
+const LOCAL_OUTCOMES: Readonly<Record<number, string>> = {
+  400: ADDED_BY_PHONE_NUMBER,
+  403: 'WhatsApp Web does not let this account change this participant, so WhatsApp was not asked',
+};
+
+/** What a status says of a person who asked to join, in the words whatsapp-web.js has for it. */
+const REQUEST_OUTCOMES: Readonly<Record<number, string>> = {
+  400: 'ParticipantNotFoundError',
+  401: 'ParticipantNotAuthorizedError',
+  403: 'ParticipantForbiddenError',
+  404: 'ParticipantRequestNotFoundError',
+  408: 'ParticipantTemporarilyBlockedError',
+  409: 'ParticipantConflictError',
+  412: 'ParticipantParentLinkedGroupsResourceConstraintError',
+  500: 'ParticipantResourceConstraintError',
+};
 
 export class WwebjsGroups {
   private readonly selfLidCache = new WeakMap<Client, string>();
@@ -582,6 +581,10 @@ export class WwebjsGroups {
     const results: Group[] = [];
     for (const g of groups) {
       const groupChat = g as unknown as GroupChat;
+      // WhatsApp Web keeps the chat of a group WhatsApp says no longer exists, with the roster it last had.
+      if (groupChat.groupMetadata?.terminated === true) {
+        continue;
+      }
       const participants = groupChat.groupMetadata != null ? groupChat.participants : undefined;
       let isAdmin: boolean | undefined;
       if (Array.isArray(participants)) {
@@ -597,31 +600,14 @@ export class WwebjsGroups {
             findPersistedLids,
             pageLookupState,
           );
-          // Leave a group out only when its loaded roster is empty (above) or complete while selfIds
-          // covers every ID form present (phone and LID); otherwise keep it with isAdmin undefined.
-          // Absence must be proven because hiding active groups (as in 0.39.0) costs more than listing left ones.
+          // Leave a group out only when its roster proves the account is not in it; otherwise keep it with
+          // isAdmin undefined. The roster of a community's own group proves nothing: it names the admins only.
           const isMember = participantIds.some(id => matchesSelfId(id, selfIds));
           if (!isMember) {
-            let hasLidParticipant = false;
-            let hasUserParticipant = false;
-            for (const id of participantIds) {
-              const kind = parseWaId(id).kind;
-              if (kind === 'lid') hasLidParticipant = true;
-              else if (kind === 'user') hasUserParticipant = true;
-            }
-            let hasSelfLid = false;
-            let hasSelfPhone = false;
-            for (const id of selfIds) {
-              const kind = parseWaId(id).kind;
-              if (kind === 'lid') hasSelfLid = true;
-              else if (kind === 'user') hasSelfPhone = true;
-            }
-            const canProveAbsence =
-              participantIds.length === participants.length &&
-              selfIds.size > 0 &&
-              (!hasLidParticipant || hasSelfLid) &&
-              (!hasUserParticipant || hasSelfPhone);
-            if (canProveAbsence) {
+            if (
+              groupChat.groupMetadata?.isParentGroup !== true &&
+              rosterProvesAbsence(participants.length, participantIds, selfIds)
+            ) {
               continue;
             }
           } else {
@@ -679,6 +665,20 @@ export class WwebjsGroups {
         'getGroupInfo',
       );
       const selfIsAdmin = participants.some(p => (p.isAdmin || p.isSuperAdmin) && matchesSelfId(p.id, selfIds));
+      // WhatsApp Web's own rule for a group nothing can be sent to (WAWebChatGroupUtils), which the same overwrite
+      // loses: the group ended, or the account is no longer in it. As in the list, an empty roster says the second of
+      // any group, and a roster that names only others says it of every group but a community's own.
+      const roster: unknown = groupChat.participants;
+      const closed =
+        groupChat.groupMetadata?.terminated === true ||
+        (Array.isArray(roster) &&
+          (roster.length === 0 ||
+            (groupChat.groupMetadata?.isParentGroup !== true &&
+              rosterProvesAbsence(
+                roster.length,
+                participants.map(p => p.id),
+                selfIds,
+              ))));
 
       return {
         id: chat.id._serialized,
@@ -687,7 +687,7 @@ export class WwebjsGroups {
         owner: readWid(groupChat.owner),
         createdAt: typeof creation === 'number' ? creation : undefined,
         participants,
-        isReadOnly: announce && !selfIsAdmin,
+        isReadOnly: closed || (announce && !selfIsAdmin),
         isAnnounce: announce,
         announce: groupChat.groupMetadata?.announce,
         locked: groupChat.groupMetadata?.restrict,
@@ -719,65 +719,36 @@ export class WwebjsGroups {
   }
 
   /**
-   * `Client.createGroup` on a page that has the job, without its invitation branch. Two things stood in the way on a
-   * page as the gateway finds it (#2186). On WhatsApp Web `2.3000.1056699981` `WAWebGroupCreateJob` is defined only once
-   * the New group screen's bundle has loaded, and without it the library resolves the string `CreateGroupError: ...`, so
-   * {@link ensureGroupCreateJob} loads that bundle first. And for a participant whose privacy refuses the add (403) the
-   * library sends a private invitation through `Chat.find`, whose `findImpl` the current build lacks (the
-   * `TypeError: this.findImpl is not a function` #1261 measured), and through an invitation sender that has moved, both
-   * after the group already exists. `autoSendInviteV4: false` skips that branch: such a participant is left out and not
-   * invited, as Baileys leaves it. Measured live on that build: the group was created with the participant added.
+   * On WhatsApp Web `2.3000.1056699981` `WAWebGroupCreateJob` is defined only once the New group screen's bundle has
+   * loaded, so {@link ensureBundledFunction} loads that bundle first (#2186). A participant whose privacy refuses the add
+   * (403) is left out and not invited, as Baileys leaves it. So is one given as a LID whose phone number is not known.
    *
    * The create does not converge when repeated, so a dead page or a timeout keeps its raw error (see reportPageDeath): the
-   * group may exist. A failure the library resolves as a reason string carries no status from WhatsApp, so it is a plain
-   * failure too. The count is of the members WhatsApp added, the account included, as Baileys counts them.
+   * group may exist. A status is WhatsApp's refusal, which created nothing. The count is of the members WhatsApp added,
+   * the account included, as Baileys counts them.
    */
   async createGroup(name: string, participants: string[]): Promise<Group> {
     this.ensureReadyToSend();
-    const participantIds = participants.map(toParticipantWid);
-    await this.ensureGroupCreateJob();
-    const client = this.clientToSend();
-    const result = await reportPageDeath(this.host, 'createGroup', () =>
-      client.createGroup(name, participantIds, { autoSendInviteV4: false }),
-    );
-    if (typeof result === 'string') {
-      throw new Error(result);
+    const ids = participants.map(toParticipantWid);
+    const unsupported = () => new EngineNotSupportedError('createGroup(no create job on this build)');
+    await ensureBundledFunction(this.host, 'createGroup', GROUP_CREATE_JOB, unsupported);
+    const answer = await this.askAboutPeople('createGroup', { kind: 'createGroup', title: name, ids }, unsupported);
+    if (answer.refused !== undefined) {
+      if (answer.refused === 408 || answer.refused >= 500) throw maybeCreated('the group', answer.refused);
+      settleWriteStatus(answer.refused, {
+        request: 'the creation of the group',
+        nothing: 'created nothing',
+        refused: status => `WhatsApp refused to create the group (${status})`,
+      });
     }
     // A group id is not ack-safe the way a message id is: any placeholder would be handed back as a real, addressable
     // group, so an unreadable one fails instead.
-    const groupId = readWid(result?.gid);
-    if (!groupId) {
+    if (!answer.groupId?.endsWith('@g.us')) {
       throw new Error('the group was created but its id could not be read');
     }
-    const outcomes = result.participants ? Object.values(result.participants) : undefined;
-    const added = outcomes?.filter(outcome => outcome?.statusCode === 200).length;
-    this.host.logger.debug('Created group', { groupId, requested: participantIds.length, added });
-    return { id: groupId, name, participantsCount: added, isAdmin: true };
-  }
-
-  /**
-   * Make sure the page defines the group creation job, loading the New group screen's bundle when it does not. Nothing is
-   * asked of WhatsApp here, so a dead page or a timeout is the 503 and a reload the 409 (withPageWrite). A load that fails
-   * or stays pending says nothing of the build: the retryable 503 of {@link bundleNotLoaded}. A build without that
-   * loadable, or whose bundle defines no such job, is the 501.
-   */
-  private async ensureGroupCreateJob(): Promise<void> {
-    const since = navigationsSeen(this.host);
-    try {
-      const outcome = await this.readBeforeWrite('createGroup', async () => {
-        const page = this.page();
-        if (await page.evaluate(hasGroupCreateJobInPage)) return 'ready';
-        const load = await page.evaluate(loadBundleInPage, NEW_GROUP_BUNDLE, BUNDLE_LOAD_MS);
-        if (load === 'failed') return 'unloaded';
-        return load === 'loaded' && (await page.evaluate(hasGroupCreateJobInPage)) ? 'ready' : 'missing';
-      });
-      if (outcome === 'ready') return;
-      if (outcome === 'unloaded') throw this.bundleNotLoaded(since, 'new group');
-      throwIfNavigatedSince(this.host, since);
-    } catch (error) {
-      throw markNothingSent(error);
-    }
-    throw new EngineNotSupportedError('createGroup(no create job on this build)');
+    const added = answer.people.filter(person => person.status === 200).length;
+    this.host.logger.debug('Created group', { groupId: answer.groupId, requested: ids.length, added });
+    return { id: answer.groupId, name, participantsCount: added, isAdmin: true };
   }
 
   private ensureReadyToSend(): void {
@@ -796,119 +767,121 @@ export class WwebjsGroups {
     }
   }
 
-  async addParticipants(groupId: string, participants: string[]): Promise<ParticipantOperationResult[]> {
-    const chat = await this.requireGroupChat(groupId, 'addParticipants');
-    const participantIds = participants.map(toParticipantWid);
-    // Where the library's invitation sender is gone, its call would end the whole batch: add without the invitation,
-    // which leaves the participant that needs one a 403 of its own. The question is a read made before anything is
-    // sent, so it answers as the group lookup above does (a dead page or a timeout is a 503 marked not sent, a reload
-    // a 409); only the add keeps the raw error of a write that does not converge.
-    const invitesWork = await this.readBeforeWrite('addParticipants', () =>
-      this.page().evaluate(readInviteSenderInPage),
-    );
-    const raw = await reportPageDeath(this.host, 'addParticipants', () =>
-      invitesWork
-        ? chat.addParticipants(participantIds)
-        : chat.addParticipants(participantIds, { autoSendInviteV4: false }),
-    );
-    // whatsapp-web.js reports a batch-level refusal (no admin rights, empty group) by RESOLVING a
-    // plain reason string (GroupChat.js) instead of throwing — surface it as a
-    // refusal, not a success.
-    if (typeof raw === 'string') {
-      throw new EngineRefusedError(raw);
+  /** Ask the page about people in a group. A page that cannot ask sent nothing, nor did one refused a lookup first. */
+  private async askAboutPeople(
+    op: string,
+    request: PeopleRequest,
+    unsupported: () => EngineNotSupportedError,
+  ): Promise<Exclude<PeopleAnswer, string>> {
+    const { pupPage } = this.clientToSend() as unknown as { pupPage: EvaluatePage };
+    const answer = await reportPageDeath(this.host, op, () => pupPage.evaluate(askAboutPeopleInPage, request));
+    if (answer === 'no-helpers') throw markNothingSent(new EnginePageReloadingError());
+    if (answer === 'missing') throw unsupported();
+    if (answer.refused !== undefined && answer.unsent) {
+      try {
+        settleWriteStatus(answer.refused, {
+          request: `a lookup ahead of ${op}`,
+          nothing: 'changed nothing',
+          refused: status => `WhatsApp refused a lookup ahead of ${op} (${status}), so nothing was sent`,
+        });
+      } catch (error) {
+        throw markNothingSent(error);
+      }
     }
-    // Per-participant outcome: code 200 = added; 403 invite-only / 404 not registered / 408
-    // recently left / 409 already a member / 419 group full (GroupChat.js).
-    const results: ParticipantOperationResult[] = Object.entries(raw ?? {}).map(([id, r]) => {
-      // A 403 with isInviteV4Sent is not a failure: wwebjs already delivered the private group
-      // invite (GroupChat.js). Report it as success-with-invite — otherwise an all-invite
-      // batch throws "failed for all" (HTTP 403) even though every participant was reached.
-      const inviteSent = r.code === 403 && r.isInviteV4Sent === true;
-      return {
-        id,
-        success: r.code === 200 || inviteSent,
-        status: r.code,
-        message: inviteSent
-          ? 'the participant can only be added by private invitation — invite sent'
-          : r.message || undefined,
-      };
-    });
-    return this.assertParticipantResults('addParticipants', groupId, results);
-  }
-
-  async removeParticipants(groupId: string, participants: string[]): Promise<ParticipantOperationResult[]> {
-    return this.runStatusOnlyParticipantOp('removeParticipants', groupId, participants);
-  }
-
-  async promoteParticipants(groupId: string, participants: string[]): Promise<ParticipantOperationResult[]> {
-    return this.runStatusOnlyParticipantOp('promoteParticipants', groupId, participants);
-  }
-
-  async demoteParticipants(groupId: string, participants: string[]): Promise<ParticipantOperationResult[]> {
-    return this.runStatusOnlyParticipantOp('demoteParticipants', groupId, participants);
+    return answer;
   }
 
   /**
-   * whatsapp-web.js resolves each requested id against the group's OWN participant collection and
-   * silently drops what it cannot find (GroupChat.js), then resolves `{status: 200}` for the
-   * whole batch. Reporting that as one success per requested participant claimed removals WhatsApp
-   * never performed, and an all-dropped batch reached a request builder that asserts at least one
-   * child — surfacing as an unnamed `500` (#1220).
-   *
-   * `scripts/patch-wwebjs-participant-arity.js` makes the page report `matched`, one boolean per
-   * requested id, and skip the call when nothing resolved. An absent or wrong-length `matched` means
-   * the installed tree is unpatched: keep the previous batch-confirmed shape rather than invent an
-   * outcome, mirroring the `eventsAttached` marker convention from the ready-sync patcher. A batch
-   * where nothing matched is a refusal of the operation itself (HTTP 403) via
-   * {@link assertParticipantResults}.
+   * One result per person, in the words `texts` has for a status. A request WhatsApp refused as a whole and that left
+   * nobody done is answered by its own status: a 503 for a rate limit or a server error, else a 403. `named: false` is
+   * for the caller who named nobody, where a list that says it failed for everyone, or an empty one, is the answer.
    */
-  private async runStatusOnlyParticipantOp(
-    op: 'removeParticipants' | 'promoteParticipants' | 'demoteParticipants',
+  private settlePeople(
+    op: string,
+    groupId: string,
+    answer: Exclude<PeopleAnswer, string>,
+    texts: Readonly<Record<number, string>>,
+    named = true,
+  ): ParticipantOperationResult[] {
+    const results = answer.people.map(({ id, status, local, refused, invited }) => ({
+      id,
+      success: status === 200 || invited === true,
+      status,
+      message: invited
+        ? 'the participant can only be added by private invitation, which was sent'
+        : status === undefined
+          ? 'WhatsApp did not say what became of this participant'
+          : refused
+            ? `WhatsApp refused the request (${status})`
+            : ((local && LOCAL_OUTCOMES[status]) ??
+              texts[status] ??
+              (status === 200 ? undefined : `WhatsApp refused it for this participant (${status})`)),
+    }));
+    if (answer.refused !== undefined && !results.some(result => result.success)) {
+      settleWriteStatus(
+        answer.refused,
+        {
+          request: `${op} for group ${groupId}`,
+          nothing: 'changed nothing',
+          refused: (status, local) =>
+            local
+              ? `${op} refused for group ${groupId}: the page says this account may not do that, nothing was sent`
+              : `${op} refused for group ${groupId}: WhatsApp answered ${status}`,
+        },
+        answer.local,
+      );
+    }
+    return named ? this.assertParticipantResults(op, groupId, results) : results;
+  }
+
+  async addParticipants(groupId: string, participants: string[]): Promise<ParticipantOperationResult[]> {
+    await this.requireGroupChat(groupId, 'addParticipants');
+    const answer = await this.askAboutPeople(
+      'addParticipants',
+      { kind: 'addParticipants', groupId, ids: participants.map(toParticipantWid) },
+      () => new EngineNotSupportedError('addParticipants(no add request on this build)'),
+    );
+    return this.settlePeople('addParticipants', groupId, answer, ADD_OUTCOMES);
+  }
+
+  removeParticipants(groupId: string, participants: string[]): Promise<ParticipantOperationResult[]> {
+    return this.changeMembers(
+      'removeParticipants',
+      groupId,
+      participants,
+      () => new EngineNotSupportedError('removeParticipants(no member action on this build)'),
+    );
+  }
+
+  promoteParticipants(groupId: string, participants: string[]): Promise<ParticipantOperationResult[]> {
+    return this.changeMembers(
+      'promoteParticipants',
+      groupId,
+      participants,
+      () => new EngineNotSupportedError('promoteParticipants(no member action on this build)'),
+    );
+  }
+
+  demoteParticipants(groupId: string, participants: string[]): Promise<ParticipantOperationResult[]> {
+    return this.changeMembers(
+      'demoteParticipants',
+      groupId,
+      participants,
+      () => new EngineNotSupportedError('demoteParticipants(no member action on this build)'),
+    );
+  }
+
+  private async changeMembers(
+    op: MemberChange,
     groupId: string,
     participants: string[],
+    unsupported: () => EngineNotSupportedError,
   ): Promise<ParticipantOperationResult[]> {
     const chat = await this.requireGroupChat(groupId, op);
     await this.refuseNonAdmin(chat, op, groupId);
-    const participantIds = participants.map(toParticipantWid);
-    const res = await this.runParticipantBatch(op, groupId, chat, participantIds);
-    if (res?.status !== 200) {
-      throw new EngineRefusedError(`${op} refused for group ${groupId} (status ${res?.status ?? 'unknown'})`);
-    }
-    const matched = Array.isArray(res.matched) && res.matched.length === participantIds.length ? res.matched : null;
-    const results = participantIds.map((id, i) => {
-      const resolved = matched ? matched[i] === true : true;
-      return {
-        id,
-        success: resolved,
-        status: resolved ? 200 : 404,
-        message: resolved
-          ? 'confirmed with the batch — wwebjs reports no per-participant outcome'
-          : 'not a member of this group — WhatsApp was not asked to act on this participant',
-      };
-    });
-    return this.assertParticipantResults(op, groupId, results);
-  }
-
-  /**
-   * An unpatched tree hands the WA Web request builder an empty participant list when nothing
-   * resolved, and its repeated-field arity assertion rejects. Classify ONLY that: anything else — a
-   * closed target, a dead transport — must keep its own identity rather than be sold to the caller
-   * as a permissions problem, the same rule the Baileys adapter states for its empty-results guard.
-   */
-  private async runParticipantBatch(
-    op: 'removeParticipants' | 'promoteParticipants' | 'demoteParticipants',
-    groupId: string,
-    chat: GroupChat,
-    participantIds: string[],
-  ): Promise<{ status?: number; matched?: unknown }> {
-    try {
-      return await reportPageDeath(this.host, op, () => chat[op](participantIds));
-    } catch (error) {
-      if (/expected at least 1 children/.test((error as Error)?.message ?? '')) {
-        throw new EngineRefusedError(`${op}: none of the requested participants is a member of group ${groupId}`);
-      }
-      throw error;
-    }
+    const ids = participants.map(toParticipantWid);
+    const answer = await this.askAboutPeople(op, { kind: op, groupId, ids }, unsupported);
+    return this.settlePeople(op, groupId, answer, MEMBER_OUTCOMES);
   }
 
   /**
@@ -925,7 +898,7 @@ export class WwebjsGroups {
     if (results.length === 0) {
       throw new EngineRefusedError(`${op} returned no per-participant outcome for group ${groupId}`);
     }
-    if (results.every(r => !r.success)) {
+    if (results.every(isRefused)) {
       const detail = results.map(r => `${r.id} (${r.status ?? '?'})`).join(', ');
       throw new EngineRefusedError(
         `${op} failed for all ${results.length} participant(s) in group ${groupId}: ${detail}`,
@@ -934,9 +907,16 @@ export class WwebjsGroups {
     return results;
   }
 
+  /** GroupChat.leave() drops the answer. It converges: WhatsApp answers 200 to a group the account already left. */
   async leaveGroup(groupId: string): Promise<void> {
-    const chat = await this.requireGroupChat(groupId, 'leaveGroup');
-    await reportPageDeath(this.host, 'leaveGroup', () => chat.leave());
+    await this.requireGroupChat(groupId, 'leaveGroup');
+    await this.write(
+      'leaveGroup',
+      { kind: 'leave', chatId: groupId },
+      `the request to leave group ${groupId}`,
+      `Failed to leave group ${groupId}`,
+      () => new EngineNotSupportedError('leaveGroup(no write job on this build)'),
+    );
   }
 
   /** The page of the client, for the writes the adapter sends itself. */
@@ -968,18 +948,6 @@ export class WwebjsGroups {
   }
 
   /**
-   * The answer for a lazy bundle that did not load. Nothing was asked of WhatsApp and the load may come through next
-   * time, so it is the retryable 503, marked not sent (safe to repeat a revoke, a join or a create, and a paced create
-   * gives its budget back), or the retryable 409 when the page reloaded since `since` and the load met a document that is
-   * still booting.
-   */
-  private bundleNotLoaded(since: number, bundle: 'invite link' | 'new group' = 'invite link'): Error {
-    return navigationsSeen(this.host) !== since
-      ? new EnginePageReloadingError()
-      : new EngineNotSentError(`WhatsApp Web did not load the ${bundle} bundle`);
-  }
-
-  /**
    * One write of the group settings, sent IN-PAGE so that WhatsApp's own status decides the answer: whatsapp-web.js
    * reads every status as `false`, which this adapter read as missing admin rights, so a rate limit or a server error
    * (nothing was changed, the same request may pass later) was a 403. A page that cannot run the write answers before
@@ -1008,7 +976,7 @@ export class WwebjsGroups {
         refused: (status, local) =>
           local
             ? `${refusal}: the page says this account may not change it, nothing was sent`
-            : `${refusal}: WhatsApp refused it (${status}), as when admin rights are required`,
+            : `${refusal}: WhatsApp refused it (${status})${request.kind === 'leave' ? '' : ', as when admin rights are required'}`,
       },
       answer.local,
     );
@@ -1048,7 +1016,7 @@ export class WwebjsGroups {
     );
     // The bundle that holds the job did not load, so the library's call would only fail on the same module: nothing was
     // asked of WhatsApp, and the next call may load it.
-    if (answer === 'unloaded') throw this.bundleNotLoaded(since);
+    if (answer === 'unloaded') throw bundleNotLoaded(this.host, since, 'invite link');
     let inviteCode: string | undefined;
     if (answer === 'missing') {
       inviteCode = await withPageWrite(this.host, 'getGroupInviteCode', () => chat.getInviteCode()).catch(
@@ -1097,7 +1065,7 @@ export class WwebjsGroups {
     });
     // The bundle that holds the job did not load: nothing was asked of WhatsApp, the current code stays valid, and the
     // next call may load it.
-    if (answer === 'unloaded') throw this.bundleNotLoaded(since);
+    if (answer === 'unloaded') throw bundleNotLoaded(this.host, since, 'invite link');
     // A build with no job to reset a code: nothing was asked of WhatsApp, so this is no refusal and no failure. A
     // document a reload has just opened finds no job either, and that is the retryable 409.
     if (answer === 'missing') {
@@ -1238,7 +1206,7 @@ export class WwebjsGroups {
     }
     // The bundle that holds the job did not load: nothing was asked of WhatsApp, so the invite is not judged and the
     // next call may load it. Settled here and not thrown in the try, whose catch-all reads a failure as a refused invite.
-    if (answer === 'unloaded') throw this.bundleNotLoaded(since);
+    if (answer === 'unloaded') throw bundleNotLoaded(this.host, since, 'invite link');
     // A build with no job to join with: nothing was asked of WhatsApp, so this is no refused invite and no failure. A
     // document a reload has just opened finds no job either, and that is the retryable 409.
     if (answer === 'missing') {
@@ -1272,33 +1240,6 @@ export class WwebjsGroups {
   }
 
   /**
-   * {@link withPageWrite} for a read that runs before any write is sent: a dead page or a protocol
-   * timeout still answers 503, as {@link EngineNotSentError}, proving nothing reached WhatsApp so
-   * paced callers can refund their reachout budget.
-   */
-  private async readBeforeWrite<T>(context: string, op: () => Promise<T>): Promise<T> {
-    try {
-      return await withPageWrite(this.host, context, op);
-    } catch (error) {
-      if (
-        error instanceof EngineTransportError &&
-        !(error instanceof EngineThrottledError) &&
-        !(error instanceof EngineNotSentError)
-      ) {
-        const wrapped = new EngineNotSentError(error.message);
-        Object.defineProperty(wrapped, 'cause', {
-          value: error,
-          writable: true,
-          configurable: true,
-          enumerable: false,
-        });
-        throw wrapped;
-      }
-      throw error;
-    }
-  }
-
-  /**
    * Resolve a group chat or throw: the shared preamble of the group settings writes. The lookup is a
    * read that runs before any write, so a dead page answers 503 with the death signal, and a lookup that
    * outran the protocol budget answers 503 without one, even for the non-idempotent callers: nothing has
@@ -1307,7 +1248,7 @@ export class WwebjsGroups {
    */
   private async requireGroupChat(groupId: string, context: string): Promise<GroupChat> {
     this.host.ensureReady();
-    const chat = await this.readBeforeWrite(context, () =>
+    const chat = await readBeforeWrite(this.host, context, () =>
       this.client()
         .getChatById(groupId)
         .catch(error => recoverGroupChatById(this.host, context, groupId, error)),
@@ -1324,9 +1265,9 @@ export class WwebjsGroups {
   }
 
   /**
-   * Refuse up front (403) when the account is a member of the group that is neither admin nor superadmin. The remove,
-   * promote and demote page bodies answer a fixed status whatever WhatsApp decided, so the routes' documented 403 can
-   * only come from here. An account the participant list does not name (another id dialect) goes ahead as before.
+   * Refuse up front (403) when the account is a member of the group that is neither admin nor superadmin. The page's
+   * store of membership requests is empty for such an account, which would read as none pending, and WhatsApp refuses it
+   * every member change. An account the participant list does not name (another id dialect) goes ahead.
    */
   private async refuseNonAdmin(chat: GroupChat, op: string, groupId: string): Promise<void> {
     const participantIds = (chat.participants ?? [])
@@ -1475,57 +1416,42 @@ export class WwebjsGroups {
   }
 
   approveGroupMembershipRequests(groupId: string, participants?: string[]): Promise<ParticipantOperationResult[]> {
-    return this.runMembershipRequestAction('approveGroupMembershipRequests', groupId, participants);
+    return this.answerMembershipRequests(
+      'approveGroupMembershipRequests',
+      'Approve',
+      groupId,
+      participants,
+      () => new EngineNotSupportedError('approveGroupMembershipRequests(no request action on this build)'),
+    );
   }
 
   rejectGroupMembershipRequests(groupId: string, participants?: string[]): Promise<ParticipantOperationResult[]> {
-    return this.runMembershipRequestAction('rejectGroupMembershipRequests', groupId, participants);
+    return this.answerMembershipRequests(
+      'rejectGroupMembershipRequests',
+      'Reject',
+      groupId,
+      participants,
+      () => new EngineNotSupportedError('rejectGroupMembershipRequests(no request action on this build)'),
+    );
   }
 
-  /**
-   * Shared body of the approve/reject writes. The upstream default sleep (a human-ish 250-500ms
-   * pause between requesters) is restated explicitly so a wwebjs default change cannot silently
-   * alter this gateway's pacing. The membership-write guards (assertParticipantResults) apply only
-   * when the caller NAMED requesters: acting on "all pending" of an empty queue is a legitimate
-   * no-op that resolves [], not a refusal.
-   */
-  private async runMembershipRequestAction(
+  /** Naming nobody takes every pending request, and none pending is a legitimate no-op that resolves []. */
+  private async answerMembershipRequests(
     op: 'approveGroupMembershipRequests' | 'rejectGroupMembershipRequests',
+    kind: 'Approve' | 'Reject',
     groupId: string,
-    participants?: string[],
+    participants: string[] | undefined,
+    unsupported: () => EngineNotSupportedError,
   ): Promise<ParticipantOperationResult[]> {
     // Resolved first, like the list above: the page reads the group's metadata without checking it
     // exists, so an unknown or non-group id rejected there and answered 500 instead of 404.
     const chat = await this.requireGroupChat(groupId, op);
-    // Naming nobody takes every pending request from the page's own store, which answers a non-admin with an empty
-    // list, as the read above does. Named requesters get the server's per-requester answer.
-    if (!participants) await this.refuseNonAdmin(chat, op, groupId);
-    const options = {
-      // Qualified like every other participant write in this file: the service blesses a bare phone
-      // number, and the page maps requesterIds straight through `createWid` (Injected/Utils.js) —
-      // which upstream itself never hands a bare number, appending '@c.us' first. Unqualified it
-      // threw inside the minified bundle and the caller got an undiagnosable 500, while the same
-      // input succeeded on Baileys. `null` still means every pending request.
-      requesterIds: participants?.map(toParticipantWid) ?? null,
-      sleep: [250, 500],
-    };
-    const raw = await reportPageDeath(this.host, op, () => this.client()[op](groupId, options));
-    // {requesterId, error?, message} per requester; requesterId is a page-context value that can
-    // arrive as a string or a wid object (both #747 spellings), so it goes through readWid too.
-    // "No error field" is NOT sufficient for success: the page util's non-success RPC branch pushes
-    // {requesterId, message: 'ServerStatusCodeError'} with no code at all (`WWebJS.membershipRequestAction` in Injected/Utils.js).
-    const results: ParticipantOperationResult[] = (raw ?? []).map(entry => {
-      const e = entry as unknown as { requesterId?: SerializedWid | string | null; error?: number; message?: string };
-      return {
-        id: readWid(e.requesterId ?? undefined) ?? '',
-        success: e.error === undefined && e.message !== 'ServerStatusCodeError',
-        ...(e.error !== undefined ? { status: e.error } : {}),
-        ...(e.message ? { message: e.message } : {}),
-      };
-    });
-    if (!participants) {
-      return results;
-    }
-    return this.assertParticipantResults(op, groupId, results);
+    // The pending requests are read from the page's own store, which answers a non-admin with an empty list, as the
+    // read above does.
+    await this.refuseNonAdmin(chat, op, groupId);
+    const ids = participants?.map(toParticipantWid) ?? null;
+    const answer = await this.askAboutPeople(op, { kind, groupId, ids }, unsupported);
+    const done = kind === 'Approve' ? 'Approved successfully' : 'Rejected successfully';
+    return this.settlePeople(op, groupId, answer, { ...REQUEST_OUTCOMES, 200: done }, participants !== undefined);
   }
 }

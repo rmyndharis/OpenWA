@@ -29,6 +29,7 @@ function pngWithDeclaredDimensions(width: number, height: number): Buffer {
 type FakeSock = {
   onWhatsApp: jest.Mock;
   sendMessage: jest.Mock;
+  waitForMessage: jest.Mock;
   waUploadToServer: jest.Mock;
   end: jest.Mock;
 };
@@ -40,6 +41,8 @@ function makeFakeSock(): FakeSock {
       Promise.resolve([{ jid: jid.includes('@') ? jid : `${jid}@s.whatsapp.net`, exists: true }]),
     ),
     sendMessage: jest.fn(() => Promise.resolve({ key: { id: `MSG-${seq++}` }, messageTimestamp: 1_700_000_000 })),
+    // WhatsApp accepts every change unless a test answers otherwise.
+    waitForMessage: jest.fn().mockResolvedValue({ tag: 'ack', attrs: { class: 'message' } }),
     waUploadToServer: jest.fn(),
     end: jest.fn(),
   };
@@ -62,6 +65,8 @@ function makeHost(getSock: () => FakeSock | null): BaileysMessagingHost {
     recordMessage: () => undefined,
     recordMessageEdit: () => undefined,
     rememberOwnSend: () => undefined,
+    newChangeId: () => Promise.resolve('3EB0CHANGE'),
+    announceOwnChange: () => undefined,
     getStoredMessage: () => undefined,
     updateStoredMessage: () => undefined,
     wasDeletedForEveryone: () => false,
@@ -592,7 +597,7 @@ describe('BaileysMessaging.deleteMessage groupMetadata error mapping', () => {
   const memberMsg: WAMessage = {
     key: { id: 'TARGET', remoteJid: GROUP, fromMe: false, participant: '628111@s.whatsapp.net' },
     message: { conversation: 'hi' },
-    messageTimestamp: 1_700_000_007,
+    messageTimestamp: Math.floor(Date.now() / 1000),
   };
 
   function setup(groupMetadata: jest.Mock, opts: { ready?: () => boolean; activeSock?: () => unknown } = {}) {
@@ -652,7 +657,7 @@ describe('BaileysMessaging.deleteMessage groupMetadata error mapping', () => {
 
     expect(sock.sendMessage).not.toHaveBeenCalled();
     expect(sock.chatModify).toHaveBeenCalledWith(
-      { deleteForMe: { deleteMedia: true, key: memberMsg.key, timestamp: 1_700_000_007 } },
+      { deleteForMe: { deleteMedia: true, key: memberMsg.key, timestamp: memberMsg.messageTimestamp } },
       GROUP,
     );
   });
@@ -701,7 +706,7 @@ describe('BaileysMessaging.changeStored accountClears unlink fence', () => {
   const ownMsg: WAMessage = {
     key: { id: 'OWN1', remoteJid: '628111@s.whatsapp.net', fromMe: true },
     message: { conversation: 'hello' },
-    messageTimestamp: 1_700_000_000,
+    messageTimestamp: Math.floor(Date.now() / 1000),
   };
 
   it('keeps a failed stored-copy change while accountClears is unchanged, and drops it if an unlink lands mid-update', async () => {

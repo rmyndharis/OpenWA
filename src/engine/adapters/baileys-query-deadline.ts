@@ -1,4 +1,6 @@
 import { HttpException } from '@nestjs/common';
+import type { BinaryNode, WASocket } from '@whiskeysockets/baileys';
+import { EngineRefusedError } from '../../common/errors/engine-refused.error';
 import { EngineThrottledError } from '../../common/errors/engine-throttled.error';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
 
@@ -10,7 +12,7 @@ import { EngineTransportError } from '../../common/errors/engine-transport.error
  * `session.proxyTimeoutMs`, by which a proxied request has already given up. Two kinds of call are bounded here:
  *
  *  - lookups the routes promise a prompt answer for (`onWhatsApp`, an invite-code read);
- *  - every group and profile WRITE. `groupLeave`, `groupUpdateSubject`, `groupSettingUpdate` and their siblings all
+ *  - every group and profile WRITE. `groupUpdateSubject`, `groupSettingUpdate` and their siblings all
  *    `await groupQuery(...)` and return void, so before the library's own 60 s nothing tells a change WhatsApp
  *    confirmed from one it has not answered.
  *
@@ -93,6 +95,47 @@ export async function guardLookup<T>(work: Promise<T>, operation: string): Promi
 /** {@link withQueryDeadline} for a write whose confirmation the library discards; the error names the operation. */
 export function confirmedWrite<T>(work: Promise<T>, timeoutMs: number, operation: string): Promise<T> {
   return withQueryDeadline(work, timeoutMs, `WhatsApp did not confirm ${operation} in time`);
+}
+
+/** How long the answer to a message is listened for, counted from before the lookups a send to a large group makes. */
+const ANSWER_LISTEN_MS = 5 * 60_000;
+
+/**
+ * Listen, from before it goes out, for what WhatsApp says of the message sent under `id`. It answers every message with an
+ * acknowledgement of that id, and the library waits for the one of a channel message only: a send resolves once written.
+ */
+export function listenForAnswer(sock: WASocket, id: string): Promise<BinaryNode> {
+  const answer = sock.waitForMessage<BinaryNode>(id, ANSWER_LISTEN_MS);
+  answer.catch(() => undefined);
+  return answer;
+}
+
+/**
+ * Wait for the answer to a message that was written, and throw unless WhatsApp accepted it. It is the first stanza that came
+ * back under the message's id: an acknowledgement, whose `error` is a refusal, or the receipt of a device that got the
+ * message, which WhatsApp passes on only of one it accepted. No answer proves nothing either way, and is a 503 unless
+ * `unanswered` gives another error.
+ */
+export async function acceptedByWhatsApp(
+  answer: Promise<BinaryNode>,
+  timeoutMs: number,
+  what: string,
+  unanswered?: () => Error | undefined,
+): Promise<void> {
+  const silence = `WhatsApp did not confirm ${what}, which may have been applied`;
+  let stanza: BinaryNode;
+  try {
+    stanza = await withQueryDeadline(answer, timeoutMs, silence);
+  } catch {
+    throw unanswered?.() ?? new EngineTransportError(silence);
+  }
+  const code = stanza.tag === 'ack' ? stanza.attrs.error : undefined;
+  if (!code) return;
+  if (code === '429') throw new EngineThrottledError(`WhatsApp rate-limited ${what} (code ${code})`);
+  if (code === '408' || /^5\d\d$/.test(code)) {
+    throw new EngineTransportError(`WhatsApp could not process ${what} (code ${code})`);
+  }
+  throw new EngineRefusedError(`WhatsApp refused ${what} (code ${code})`);
 }
 
 /**

@@ -22,12 +22,15 @@ function groups(sock: Record<string, jest.Mock>): BaileysGroups {
   const host = {
     ensureReady: () => undefined,
     sessionProxyUrl: () => undefined,
-    getSocket: () => sock as unknown as WASocket,
+    getSocket: () => ({ waitForMessage: () => new Promise(() => undefined), ...sock }) as unknown as WASocket,
     logger,
     toNeutralJid: (j: string) => j,
     toEngineJid: (j: string) => j,
     normalizedSelfJid: () => '628177@s.whatsapp.net',
     addLidMappings: jest.fn(),
+    loadLib: () =>
+      Promise.resolve({ proto: { Message: { ProtocolMessage: { Type: { GROUP_MEMBER_LABEL_CHANGE: 30 } } } } }),
+    newChangeId: () => Promise.resolve('3EB0CHANGE'),
   } as unknown as BaileysGroupsHost;
   return new BaileysGroups(host, 500);
 }
@@ -55,7 +58,7 @@ const G = '120363000000000000@g.us';
 const C = '120363@newsletter';
 
 const calls: Array<[string, (fail: jest.Mock) => Promise<unknown>]> = [
-  ['the member label', fail => groups({ updateMemberLabel: fail }).setGroupMemberLabel(G, 'A')],
+  ['the member label', fail => groups({ relayMessage: fail }).setGroupMemberLabel(G, 'A')],
   ['the group subject', fail => groups({ groupUpdateSubject: fail }).setGroupSubject(G, 'S')],
   ['a participant removal', fail => groups({ groupParticipantsUpdate: fail }).removeParticipants(G, ['628111@c.us'])],
   ['the invite code read', fail => groups({ groupInviteCode: fail }).getGroupInviteCode(G)],
@@ -77,7 +80,7 @@ describe.each(closures)('A connection that closes with %s', (_shape, closed) => 
   // A create is the one write a retry could repeat: a closed connection does not say whether it was applied.
   it('leaves a group or channel create as opaque as its timeout', async () => {
     const error = closed();
-    await expect(groups({ groupCreate: jest.fn().mockRejectedValue(error) }).createGroup('G', [])).rejects.toBe(error);
+    await expect(groups({ query: jest.fn().mockRejectedValue(error) }).createGroup('G', [])).rejects.toBe(error);
     await expect(channels({ newsletterCreate: jest.fn().mockRejectedValue(error) }).createChannel('C')).rejects.toBe(
       error,
     );
