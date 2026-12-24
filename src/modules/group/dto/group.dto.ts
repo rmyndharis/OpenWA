@@ -35,7 +35,7 @@ export const GROUP_MEMBER_LABEL_MAX_LENGTH = 30;
 export const GROUP_PARTICIPANTS_MAX = 256;
 
 export class CreateGroupDto {
-  @ApiProperty({ description: 'Group subject/name', maxLength: GROUP_NAME_MAX_LENGTH })
+  @ApiProperty({ description: 'Group subject/name', example: 'Project Team', maxLength: GROUP_NAME_MAX_LENGTH })
   @ToStrictString()
   @IsString()
   @IsNotEmpty()
@@ -44,6 +44,7 @@ export class CreateGroupDto {
 
   @ApiProperty({
     description: 'Participant WhatsApp IDs (e.g. 628123456789@c.us)',
+    example: ['628123456789@c.us'],
     type: [String],
     maxItems: GROUP_PARTICIPANTS_MAX,
   })
@@ -58,6 +59,7 @@ export class CreateGroupDto {
 export class ParticipantsDto {
   @ApiProperty({
     description: 'Participant WhatsApp IDs (e.g. 628123456789@c.us)',
+    example: ['628123456789@c.us'],
     type: [String],
     maxItems: GROUP_PARTICIPANTS_MAX,
   })
@@ -78,6 +80,7 @@ export class ParticipantsDto {
 export class MembershipRequestActionDto {
   @ApiPropertyOptional({
     description: 'Requester WhatsApp IDs (e.g. 628123456789@c.us). Omit to act on every pending request.',
+    example: ['628123456789@c.us'],
     type: [String],
     maxItems: GROUP_PARTICIPANTS_MAX,
   })
@@ -91,7 +94,7 @@ export class MembershipRequestActionDto {
 }
 
 export class GroupSubjectDto {
-  @ApiProperty({ description: 'New group subject/name', maxLength: GROUP_NAME_MAX_LENGTH })
+  @ApiProperty({ description: 'New group subject/name', example: 'New Team Name', maxLength: GROUP_NAME_MAX_LENGTH })
   @ToStrictString()
   @IsString()
   @IsNotEmpty()
@@ -102,6 +105,7 @@ export class GroupSubjectDto {
 export class GroupDescriptionDto {
   @ApiProperty({
     description: 'New group description (may be empty to clear it)',
+    example: 'Internal coordination group.',
     maxLength: GROUP_DESCRIPTION_MAX_LENGTH,
   })
   @ToStrictString()
@@ -131,6 +135,7 @@ export class GroupMemberLabelDto {
 export class JoinGroupDto {
   @ApiProperty({
     description: 'Group invite code (the token from a https://chat.whatsapp.com/<code> link)',
+    example: 'XyZ987654321',
     maxLength: 128,
   })
   @ToStrictString()

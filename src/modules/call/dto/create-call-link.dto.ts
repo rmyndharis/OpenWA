@@ -20,8 +20,9 @@ export class CreateCallLinkDto {
     description:
       'Absolute epoch-MILLISECONDS timestamp the call is scheduled to start at. Required: ' +
       'whatsapp-web.js generates an event-linked call and has no notion of "no start time", so a ' +
-      'link for right now is `Date.now()` rather than an omitted field.',
-    example: 1800000000000,
+      'link for right now is `Date.now()` rather than an omitted field. WhatsApp generates no link for a start in ' +
+      'the past or more than a year ahead (`403`), so put a time of your own in place of the example.',
+    example: 1829000000000,
     type: 'integer',
     minimum: 1,
     maximum: MAX_DATE_MS,

@@ -95,11 +95,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - whatsapp-web.js: a group that no longer exists on WhatsApp is no longer listed.
 - whatsapp-web.js: `isReadOnly` of a group is `true` once the group no longer exists on WhatsApp or the account has
   left it. It was `false` unless the group was announce-only.
+- Swagger "Try it out" fills in a request body the gateway accepts. On many routes, such as the actions on a message,
+  `POST /sessions` and a status image, video or voice, the body was refused with `400`, or held the word `string` as a
+  value.
 
 ### Documentation
 
 - `POST /calls/link`: the API schema and docs/06 name the `503` that Baileys answers when WhatsApp rate-limits the
-  request.
+  request, and say that a start in the past or more than a year ahead gets no link and answers `403`.
 - whatsapp-web.js: the API schema and docs/06 say that a reply and a forward answer `503` when the lookup of the message
   is not answered in time, and `PUT /profile/name` when the page dies during the change.
 - Pinning a message: the API schema, docs/06, docs/18 and the SDK comments say that a group may let only its admins pin.

@@ -13,6 +13,17 @@ const TABLE_PROPERTIES: Record<string, { type: 'array' }> = Object.fromEntries(
 );
 
 /**
+ * A body built from the schema would carry `force` and `stopOrphans` as true, so pasting a backup's tables into it
+ * would skip the 409 those flags exist to answer. This one holds neither, and without a row it replaces nothing.
+ */
+export const IMPORT_DATA_BODY_EXAMPLES = {
+  export: {
+    summary: 'The whole GET /api/infra/export-data payload; sent as it stands, with no rows, it is refused',
+    value: { tables: Object.fromEntries(TABLE_IMPORTERS.map(importer => [importer.key, []])) },
+  },
+};
+
+/**
  * Body for POST /infra/import-data, the replace-all restore. A class (not an inline object literal)
  * so the global ValidationPipe's whitelist/forbidNonWhitelisted actually runs — the same reason
  * ImportStorageDto is one. An inline `@Body()` type erases at runtime, so on the most destructive

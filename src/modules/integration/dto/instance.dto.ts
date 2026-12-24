@@ -99,6 +99,7 @@ export class UpdateInstanceDto {
     type: String,
     minLength: 1,
     maxLength: 256,
+    example: '8f3c2b1a-9d4e-4c7a-8b2f-1e6d5a4c3b2a',
   })
   @IsOptional()
   @IsString()

@@ -95,6 +95,8 @@ export class InstallFromUrlDto {
       'pins the package content — append `#sha256=<64 hex>` (fragment — never sent to the server; query ' +
       'params are ignored) — because the package is executable code and must be integrity-protected in ' +
       'transit. A pinned digest that does not match the downloaded archive fails the install.',
+    example:
+      'https://example.com/plugins/chat-flow-1.1.0.zip#sha256=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
   })
   @ToStrictString()
   @IsString()

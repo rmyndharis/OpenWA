@@ -84,7 +84,10 @@ export class ProfileController {
   @RequireRole(ApiKeyRole.OPERATOR)
   @ApiOperation({ summary: 'Set the account profile picture (URL or base64 image)' })
   @ApiParam({ name: 'sessionId', description: 'Session ID' })
-  @ApiBody({ type: SetProfilePictureDto })
+  @ApiBody({
+    type: SetProfilePictureDto,
+    examples: { fromUrl: { summary: 'Fetch the image from a URL', value: { url: 'https://example.com/avatar.jpg' } } },
+  })
   @ApiResponse({ status: 200, description: 'Profile picture updated', type: ProfileAckResponseDto })
   @ApiResponse({
     status: 400,

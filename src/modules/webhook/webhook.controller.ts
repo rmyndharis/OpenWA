@@ -11,7 +11,7 @@ import {
   HttpStatus,
   ForbiddenException,
 } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiResponse, ApiParam } from '@nestjs/swagger';
+import { ApiTags, ApiBody, ApiOperation, ApiResponse, ApiParam } from '@nestjs/swagger';
 import { WebhookService } from './webhook.service';
 import { CreateWebhookDto, UpdateWebhookDto, WebhookResponseDto, WebhookTestResponseDto, WEBHOOK_EVENTS } from './dto';
 import { Capability, CurrentApiKey, RequireRole } from '../auth/decorators/auth.decorators';
@@ -136,6 +136,16 @@ export class WebhookController {
   @Put(':id')
   @RequireRole(ApiKeyRole.OPERATOR)
   @ApiOperation({ summary: 'Update a webhook' })
+  // Stated whole, without `secret`: the example one would replace the key that signs this webhook's deliveries.
+  @ApiBody({
+    type: UpdateWebhookDto,
+    examples: {
+      events: {
+        summary: 'Change the subscribed events; an omitted field keeps its value',
+        value: { events: ['message.received', 'session.status'], active: true },
+      },
+    },
+  })
   @ApiParam({ name: 'sessionId', description: 'Session ID' })
   @ApiParam({ name: 'id', description: 'Webhook ID' })
   @ApiResponse({

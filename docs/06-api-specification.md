@@ -1251,7 +1251,7 @@ Mute a chat's notifications until a given moment, or unmute it.
 | `muteUntil` | number \| null | Yes      | `@IsInt`; `@Min(1)`; `@Max(9007199254740991)` when not `null`                                                  | Epoch **milliseconds** the mute expires at, or `null` to unmute                               |
 
 ```json
-{ "chatId": "1234567890-123@g.us", "muteUntil": 1800000000000 }
+{ "chatId": "1234567890-123@g.us", "muteUntil": 4102444800000 }
 ```
 
 ```json
@@ -7247,7 +7247,7 @@ Generate a shareable WhatsApp call link.
 | `startTime` | number | Yes      | `@IsInt`; `@Min(1)`; `@Max(8640000000000000)` | Epoch **milliseconds** the call is scheduled to start |
 
 ```json
-{ "type": "video", "startTime": 1800000000000 }
+{ "type": "video", "startTime": 1829000000000 }
 ```
 
 **Response** `200`
@@ -7258,7 +7258,9 @@ Generate a shareable WhatsApp call link.
 
 > **`startTime` is required on purpose.** whatsapp-web.js generates an _event-linked_ call and has no
 > notion of "no start time", so a link for right now is `Date.now()` rather than an omitted field.
-> Sending it in seconds instead of milliseconds produces a link scheduled in 1970.
+> WhatsApp generates no link for a start in the past or more than a year ahead, which is the `403`
+> below: that is what a time in seconds instead of milliseconds gets, and what the example above gets
+> once its date has passed.
 
 > **`audio` is the neutral spelling; WhatsApp's own URL path is `/voice/`.** Baileys uses `audio`,
 > whatsapp-web.js uses `voice`, and the generated link reads

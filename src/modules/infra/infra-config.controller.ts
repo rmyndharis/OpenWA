@@ -232,7 +232,14 @@ export class InfraConfigController {
       'A restart request is in progress or the server is already restarting (`code: RESTART_ALREADY_RUNNING`); ' +
       'nothing was written.',
   })
-  @ApiBody({ description: 'Configuration to save', type: SaveConfigDto })
+  // Stated whole: a body built from the schema would save every setting of the deployment at once.
+  @ApiBody({
+    description: 'Configuration to save',
+    type: SaveConfigDto,
+    examples: {
+      oneSetting: { summary: 'One setting; an omitted one keeps its value', value: { engine: { headless: true } } },
+    },
+  })
   saveConfig(@Body() config: SaveConfigDto): { message: string; saved: boolean; envPath: string; profiles: string[] } {
     if (this.restartInFlight) throw this.restartAlreadyRunning('A restart request is still running.');
     if (this.shutdownService?.isShuttingDown?.()) {

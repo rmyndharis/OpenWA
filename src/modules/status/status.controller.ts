@@ -1,6 +1,6 @@
 import { Controller, Get, Post, Delete, Param, Body, Res, StreamableFile } from '@nestjs/common';
 import type { Response } from 'express';
-import { ApiTags, ApiOperation, ApiParam, ApiResponse } from '@nestjs/swagger';
+import { ApiTags, ApiBody, ApiOperation, ApiParam, ApiResponse } from '@nestjs/swagger';
 import { StatusDeletedResponseDto, StatusListResponseDto, StatusResultDto } from './dto/status-response.dto';
 import { StatusService } from './status.service';
 import { retryAfterWhenBusy, storedFileAttachment } from '../../common/storage/storage-transfer';
@@ -111,6 +111,19 @@ export class StatusController {
   @RequireRole(ApiKeyRole.OPERATOR)
   @IdempotentSend()
   @ApiOperation({ summary: 'Post an image status' })
+  @ApiBody({
+    type: SendImageStatusDto,
+    examples: {
+      fromUrl: {
+        summary: 'Fetch the media from a URL',
+        value: {
+          image: { url: 'https://example.com/banner.jpg' },
+          caption: 'New drop!',
+          recipients: ['628123456789@c.us'],
+        },
+      },
+    },
+  })
   @ApiResponse({
     status: 201,
     description:
@@ -141,6 +154,15 @@ export class StatusController {
   @RequireRole(ApiKeyRole.OPERATOR)
   @IdempotentSend()
   @ApiOperation({ summary: 'Post a video status' })
+  @ApiBody({
+    type: SendVideoStatusDto,
+    examples: {
+      fromUrl: {
+        summary: 'Fetch the media from a URL',
+        value: { video: { url: 'https://example.com/clip.mp4' }, caption: 'Demo', recipients: ['628123456789@c.us'] },
+      },
+    },
+  })
   @ApiResponse({
     status: 201,
     description:
@@ -171,6 +193,19 @@ export class StatusController {
   @RequireRole(ApiKeyRole.OPERATOR)
   @IdempotentSend()
   @ApiOperation({ summary: 'Post an audio status as a voice note' })
+  @ApiBody({
+    type: SendVoiceStatusDto,
+    examples: {
+      fromUrl: {
+        summary: 'Fetch the media from a URL',
+        value: {
+          audio: { url: 'https://example.com/voice.ogg' },
+          backgroundColor: '#25D366',
+          recipients: ['628123456789@c.us'],
+        },
+      },
+    },
+  })
   @ApiResponse({
     status: 201,
     description:

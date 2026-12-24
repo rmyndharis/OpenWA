@@ -8,7 +8,10 @@ import { ToStrictString } from '../../../common/utils/strict-boolean';
  * property before the handler's data-directory path check.
  */
 export class ImportStorageDto {
-  @ApiProperty({ description: 'Path to the tar.gz file to import (must be inside the data directory)' })
+  @ApiProperty({
+    description: 'Path to the tar.gz file to import (must be inside the data directory)',
+    example: './data/exports/storage-export-1750000000000-abc.tar.gz',
+  })
   @ToStrictString()
   @IsString()
   @IsNotEmpty()

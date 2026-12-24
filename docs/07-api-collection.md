@@ -284,7 +284,7 @@ Mute a chat until an epoch-**milliseconds** timestamp (at most `9007199254740991
 ```bash
 curl -X POST "$BASE/api/sessions/8f3c2b1a-9d4e-4c7a-8b2f-1e6d5a4c3b2a/chats/mute" \
   -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
-  -d '{"chatId":"1234567890-123@g.us","muteUntil":1800000000000}'
+  -d '{"chatId":"1234567890-123@g.us","muteUntil":4102444800000}'
 ```
 
 #### POST /api/sessions/:sessionId/chats/pin
