@@ -11232,7 +11232,7 @@
             }
           },
           "403": {
-            "description": "WhatsApp refused the operation. The request was well formed — the refusal happened WhatsApp-side, most often because the account lacks the admin rights the operation requires. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
+            "description": "The account lacks the admin rights the change requires, or the change failed for everybody the request names: WhatsApp refused each of them, or none could be asked about. The message lists each person with a status. When it went through for at least one, the answer is `200` with a result for each. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11351,7 +11351,7 @@
             }
           },
           "403": {
-            "description": "WhatsApp refused the operation. The request was well formed — the refusal happened WhatsApp-side, most often because the account lacks the admin rights the operation requires. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
+            "description": "The account lacks the admin rights the change requires, or the change failed for everybody the request names: WhatsApp refused each of them, or none could be asked about. The message lists each person with a status. When it went through for at least one, the answer is `200` with a result for each. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11472,7 +11472,7 @@
             }
           },
           "403": {
-            "description": "WhatsApp refused the operation. The request was well formed — the refusal happened WhatsApp-side, most often because the account lacks the admin rights the operation requires. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
+            "description": "The account lacks the admin rights the change requires, or the change failed for everybody the request names: WhatsApp refused each of them, or none could be asked about. The message lists each person with a status. When it went through for at least one, the answer is `200` with a result for each. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11593,7 +11593,7 @@
             }
           },
           "403": {
-            "description": "WhatsApp refused the operation. The request was well formed — the refusal happened WhatsApp-side, most often because the account lacks the admin rights the operation requires. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
+            "description": "The account lacks the admin rights the change requires, or the change failed for everybody the request names: WhatsApp refused each of them, or none could be asked about. The message lists each person with a status. When it went through for at least one, the answer is `200` with a result for each. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11820,7 +11820,7 @@
             }
           },
           "403": {
-            "description": "WhatsApp refused the operation. The request was well formed — the refusal happened WhatsApp-side, most often because the account lacks the admin rights the operation requires. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
+            "description": "The account lacks the admin rights the change requires, or the change failed for everybody the request names: WhatsApp refused each of them, or none could be asked about. The message lists each person with a status. When it went through for at least one, the answer is `200` with a result for each. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11942,7 +11942,7 @@
             }
           },
           "403": {
-            "description": "WhatsApp refused the operation. The request was well formed — the refusal happened WhatsApp-side, most often because the account lacks the admin rights the operation requires. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
+            "description": "The account lacks the admin rights the change requires, or the change failed for everybody the request names: WhatsApp refused each of them, or none could be asked about. The message lists each person with a status. When it went through for at least one, the answer is `200` with a result for each. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {

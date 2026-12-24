@@ -48,6 +48,7 @@ import {
   GROUP_NOT_FOUND_404,
   MEDIA_TOO_LARGE_413,
   MEDIA_URL_PROXY_503,
+  NOBODY_GOT_THROUGH_403,
   SESSION_NOT_STARTED_400,
 } from '../../common/openapi/engine-status-responses';
 import { IdempotentSend } from '../message/idempotency/idempotent-send.decorator';
@@ -397,7 +398,7 @@ export class GroupController {
   })
   @ApiResponse({ status: 503, description: PARTICIPANTS_503 })
   @ApiResponse({ status: 409, description: ENGINE_NOT_READY_409 })
-  @ApiResponse({ status: 403, description: ENGINE_REFUSED_403 })
+  @ApiResponse({ status: 403, description: NOBODY_GOT_THROUGH_403 })
   @ApiResponse({ status: 400, description: PACED_PARTICIPANT_400 + NOT_A_GROUP_400 })
   @HttpCode(HttpStatus.OK)
   @ApiResponse({ status: 404, description: GROUP_NOT_FOUND_404 })
@@ -426,7 +427,7 @@ export class GroupController {
   })
   @ApiResponse({ status: 503, description: PARTICIPANTS_503 })
   @ApiResponse({ status: 409, description: ENGINE_NOT_READY_409 })
-  @ApiResponse({ status: 403, description: ENGINE_REFUSED_403 })
+  @ApiResponse({ status: 403, description: NOBODY_GOT_THROUGH_403 })
   @ApiResponse({ status: 400, description: PARTICIPANT_ID_400 + NOT_A_GROUP_400 })
   @ApiResponse({ status: 404, description: GROUP_NOT_FOUND_404 })
   @ApiResponse({ status: 501, description: WWJS_NO_WRITE_JOB_501 })
@@ -454,7 +455,7 @@ export class GroupController {
   })
   @ApiResponse({ status: 503, description: PARTICIPANTS_503 })
   @ApiResponse({ status: 409, description: ENGINE_NOT_READY_409 })
-  @ApiResponse({ status: 403, description: ENGINE_REFUSED_403 })
+  @ApiResponse({ status: 403, description: NOBODY_GOT_THROUGH_403 })
   @HttpCode(HttpStatus.OK)
   @ApiResponse({ status: 400, description: PARTICIPANT_ID_400 + NOT_A_GROUP_400 })
   @ApiResponse({ status: 404, description: GROUP_NOT_FOUND_404 })
@@ -483,7 +484,7 @@ export class GroupController {
   })
   @ApiResponse({ status: 503, description: PARTICIPANTS_503 })
   @ApiResponse({ status: 409, description: ENGINE_NOT_READY_409 })
-  @ApiResponse({ status: 403, description: ENGINE_REFUSED_403 })
+  @ApiResponse({ status: 403, description: NOBODY_GOT_THROUGH_403 })
   @HttpCode(HttpStatus.OK)
   @ApiResponse({ status: 400, description: PARTICIPANT_ID_400 + NOT_A_GROUP_400 })
   @ApiResponse({ status: 404, description: GROUP_NOT_FOUND_404 })
@@ -543,7 +544,7 @@ export class GroupController {
   @ApiResponse({ status: 503, description: PARTICIPANTS_503 })
   @ApiResponse({ status: 400, description: BODY_OR_SESSION_400 + NOT_A_GROUP_400 })
   @ApiResponse({ status: 409, description: ENGINE_NOT_READY_409 })
-  @ApiResponse({ status: 403, description: ENGINE_REFUSED_403 })
+  @ApiResponse({ status: 403, description: NOBODY_GOT_THROUGH_403 })
   @ApiResponse({ status: 404, description: GROUP_NOT_FOUND_404 })
   @ApiResponse({ status: 501, description: WWJS_NO_WRITE_JOB_501 })
   async approveMembershipRequests(
@@ -579,7 +580,7 @@ export class GroupController {
   @ApiResponse({ status: 503, description: PARTICIPANTS_503 })
   @ApiResponse({ status: 400, description: BODY_OR_SESSION_400 + NOT_A_GROUP_400 })
   @ApiResponse({ status: 409, description: ENGINE_NOT_READY_409 })
-  @ApiResponse({ status: 403, description: ENGINE_REFUSED_403 })
+  @ApiResponse({ status: 403, description: NOBODY_GOT_THROUGH_403 })
   @ApiResponse({ status: 404, description: GROUP_NOT_FOUND_404 })
   @ApiResponse({ status: 501, description: WWJS_NO_WRITE_JOB_501 })
   async rejectMembershipRequests(

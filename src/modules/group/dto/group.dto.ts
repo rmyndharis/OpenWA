@@ -124,8 +124,8 @@ export class GroupMemberLabelDto {
   })
   @ToStrictString()
   @IsString()
-  // Not @MaxLength: it counts an astral emoji once, while Baileys cuts the label with slice(0, 30), so a label
-  // it passes could be shortened behind a 200, mid-emoji. No `u` flag, so each match is one code unit.
+  // Not @MaxLength: it counts an astral emoji once, and the limit is the 30 UTF-16 code units the Baileys library's
+  // own sender keeps of a label (slice(0, 30)). No `u` flag, so each match is one code unit.
   @Matches(new RegExp(`^[\\s\\S]{0,${GROUP_MEMBER_LABEL_MAX_LENGTH}}$`), {
     message: `label must be shorter than or equal to ${GROUP_MEMBER_LABEL_MAX_LENGTH} UTF-16 code units`,
   })

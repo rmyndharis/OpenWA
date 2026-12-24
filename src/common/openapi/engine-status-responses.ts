@@ -101,6 +101,12 @@ export const ENGINE_REFUSED_403 =
   'WhatsApp refused the operation. The request was well formed — the refusal happened WhatsApp-side, ' +
   'most often because the account lacks the admin rights the operation requires.';
 
+/** The 403 of a member change or of an answer to join requests: the account may not, or nobody named got through. */
+export const NOBODY_GOT_THROUGH_403 =
+  'The account lacks the admin rights the change requires, or the change failed for everybody the request names: ' +
+  'WhatsApp refused each of them, or none could be asked about. The message lists each person with a status. ' +
+  'When it went through for at least one, the answer is `200` with a result for each.';
+
 export const RECIPIENT_LOOKUP_503 =
   'Baileys could not complete the recipient lookup within the request budget. On send routes, ' +
   'no message was handed to WhatsApp for this lookup failure.';
