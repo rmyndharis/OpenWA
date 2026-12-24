@@ -12341,7 +12341,7 @@ describe('WhatsAppWebJsAdapter profile picture of a migrated contact', () => {
     expect(picture).toHaveBeenCalledTimes(2);
   });
 
-  it('reports a page that dies during the retry and keeps the first answer', async () => {
+  it('reports a page that dies during the retry, and answers 503 rather than "no picture"', async () => {
     const { client } = clientWith({
       [PHONE]: undefined,
       [LID]: new Error('Protocol error (Runtime.callFunctionOn): Target closed.'),
@@ -12349,7 +12349,7 @@ describe('WhatsAppWebJsAdapter profile picture of a migrated contact', () => {
     const adapter = readyAdapter(client);
     const onDisconnected = jest.fn();
     (adapter as unknown as { callbacks: unknown }).callbacks = { onDisconnected };
-    await expect(adapter.getProfilePicture(PHONE)).resolves.toBeNull();
+    await expect(adapter.getProfilePicture(PHONE)).rejects.toBeInstanceOf(EngineTransportError);
     expect(onDisconnected).toHaveBeenCalledTimes(1);
   });
 

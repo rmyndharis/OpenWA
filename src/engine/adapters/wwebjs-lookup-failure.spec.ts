@@ -1,5 +1,6 @@
 import type { Client } from 'whatsapp-web.js';
 import { WwebjsContacts } from './wwebjs-contacts';
+import { EnginePageReloadingError } from '../../common/errors/engine-page-reloading.error';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
 import { createLogger } from '../../common/services/logger.service';
 import { type WwebjsEngineHost } from './wwebjs-host';
@@ -26,7 +27,10 @@ import { WwebjsLifecycle } from './wwebjs-lifecycle';
 
 const logger = createLogger('wwebjs-lookup-failure.spec');
 
-function makeContacts(client: Record<string, unknown>): {
+function makeContacts(
+  client: Record<string, unknown>,
+  navigationCount?: () => number,
+): {
   contacts: WwebjsContacts;
   reported: string[];
 } {
@@ -42,6 +46,7 @@ function makeContacts(client: Record<string, unknown>): {
     reportIfPageTransportError: (error: unknown, context: string) => {
       if (isPageTransportError(error)) reported.push(context);
     },
+    navigationCount,
   } as unknown as WwebjsEngineHost;
   return { contacts: new WwebjsContacts(host), reported };
 }
@@ -121,6 +126,74 @@ describe('WwebjsContacts.getProfilePicture', () => {
 
   it('names the contact in the failure, so an operator can tell which lookup died', async () => {
     await expect(contactsWith(new Error('t: t')).contacts.getProfilePicture(ID)).rejects.toThrow(/159442138038327/);
+  });
+
+  // The lookup by a phone id can come back empty for a contact whose picture the LID has, which is why it is retried.
+  it.each([
+    ['WhatsApp rate-limits', { stale: true }, 'reject'],
+    ['finds no picture either', { tag: '', timestamp: 1, stale: false, eurlStale: false }, 'null'],
+  ])('answers the retry by LID that %s', async (_label, byLid, expected) => {
+    const none = { tag: '', timestamp: 1, stale: false, eurlStale: false };
+    g.window = {
+      require: () => ({
+        requestProfilePicFromServer: ({ id }: { id: string }) => Promise.resolve(id === ID ? byLid : none),
+        createWid: (id: string) => id,
+        getCurrentLid: () => ({ _serialized: ID }),
+      }),
+      WWebJS: { getChat: (id: string) => Promise.resolve({ id }) },
+    };
+    const evaluate = jest.fn((fn: (id: string) => unknown, id: string) => Promise.resolve().then(() => fn(id)));
+    const lookup = makeContacts({ pupPage: { evaluate } }).contacts.getProfilePicture('628111@c.us');
+
+    if (expected === 'null') await expect(lookup).resolves.toBeNull();
+    else await expect(lookup).rejects.toBeInstanceOf(EngineTransportError);
+  });
+
+  // No answer says nothing of the picture, whoever gave none: the first "no picture" was by an id that can miss it.
+  it.each([
+    ['a page that died', 'Protocol error (Runtime.callFunctionOn): Target closed.', ['getProfilePicture']],
+    ['a page that stalled', "Runtime.callFunctionOn timed out. Increase the 'protocolTimeout' setting", []],
+  ])('answers 503 for a retry by LID on %s', async (_label, failure, reports) => {
+    const none = { tag: '', timestamp: 1, stale: false, eurlStale: false };
+    g.window = {
+      require: () => ({
+        requestProfilePicFromServer: ({ id }: { id: string }) =>
+          id === ID ? Promise.reject(new Error(failure)) : Promise.resolve(none),
+        createWid: (id: string) => id,
+        getCurrentLid: () => ({ _serialized: ID }),
+      }),
+      WWebJS: { getChat: (id: string) => Promise.resolve({ id }) },
+    };
+    const evaluate = jest.fn((fn: (id: string) => unknown, id: string) => Promise.resolve().then(() => fn(id)));
+    const { contacts, reported } = makeContacts({ pupPage: { evaluate } });
+
+    await expect(contacts.getProfilePicture('628111@c.us')).rejects.toThrow(/628111@c\.us/);
+    expect(reported).toEqual(reports);
+  });
+
+  // A reload under the call is the retryable 409, whichever of the two lookups it lands on.
+  it.each([
+    ['the lookup', ID],
+    ['the retry by LID', '628111@c.us'],
+  ])('answers the reload for a lookup WhatsApp did not answer while the page navigated: %s', async (_label, asked) => {
+    const none = { tag: '', timestamp: 1, stale: false, eurlStale: false };
+    let navigations = 0;
+    g.window = {
+      require: () => ({
+        requestProfilePicFromServer: ({ id }: { id: string }) => {
+          if (id !== ID) return Promise.resolve(none);
+          navigations += 1;
+          return Promise.resolve({ stale: true });
+        },
+        createWid: (id: string) => id,
+        getCurrentLid: () => ({ _serialized: ID }),
+      }),
+      WWebJS: { getChat: (id: string) => Promise.resolve({ id }) },
+    };
+    const evaluate = jest.fn((fn: (id: string) => unknown, id: string) => Promise.resolve().then(() => fn(id)));
+    const { contacts } = makeContacts({ pupPage: { evaluate } }, () => navigations);
+
+    await expect(contacts.getProfilePicture(asked)).rejects.toBeInstanceOf(EnginePageReloadingError);
   });
 });
 

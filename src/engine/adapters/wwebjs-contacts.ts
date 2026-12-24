@@ -134,6 +134,9 @@ export async function readPictureInPage(id: string): Promise<{ url?: string } | 
   }
 }
 
+/** WhatsApp gave no answer to a picture lookup. Not an HTTP exception, so a page reload under the call stays a 409. */
+class PictureLookupUnanswered extends Error {}
+
 /**
  * Contact operations extracted from WhatsAppWebJsAdapter. The adapter keeps the public methods as
  * thin forwarders and injects the shared host surface (./wwebjs-host) via closures, so the delegate
@@ -473,7 +476,7 @@ export class WwebjsContacts {
     // WhatsApp Web keys a migrated contact's chat by its LID, so the lookup by a phone id can come back empty
     // or fail where the LID answers (the Number Checker asks by the phone id its check returned). It is
     // retried once by the LID the page holds; a dead or unanswering page is not retried, and a retry that
-    // gets nothing leaves the first outcome standing.
+    // fails in the page leaves the first outcome standing. One that got no answer says nothing of the picture.
     const byLid = parseWaId(contactId).kind === 'user';
     let url: string | undefined;
     const since = navigationsSeen(this.host);
@@ -482,7 +485,7 @@ export class WwebjsContacts {
     } catch (error) {
       rethrowIfNavigation(this.host, error, since);
       const pageDown = this.host.isPageTransportError(error) || isProtocolTimeout(error);
-      const viaLid = byLid && !pageDown ? await this.profilePictureByLid(contactId) : undefined;
+      const viaLid = byLid && !pageDown ? await this.profilePictureByLid(contactId, since) : undefined;
       if (viaLid) return viaLid;
       // Nothing reaching here is a statement about the avatar, so nothing reaching here may become
       // null. Returning null would answer 200 with {"url": null} — byte-identical to the verdict
@@ -500,30 +503,39 @@ export class WwebjsContacts {
       this.host.logger.warn(`Failed to get profile picture for ${contactId}: ${String(error)}`);
       throw new EngineTransportError(`Could not read the profile picture for ${contactId}: ${String(error)}`);
     }
-    return url || (byLid ? await this.profilePictureByLid(contactId) : undefined) || null;
+    return url || (byLid ? await this.profilePictureByLid(contactId, since) : undefined) || null;
   }
 
   /** The address of a picture, or undefined when WhatsApp says this account can see none. */
   private async pictureUrl(id: string): Promise<string | undefined> {
     const { pupPage } = this.client() as unknown as { pupPage: EvaluatePage };
     const picture = await pupPage.evaluate(readPictureInPage, id);
-    if (picture === 'unanswered') throw new Error('WhatsApp did not answer the lookup');
+    if (picture === 'unanswered') throw new PictureLookupUnanswered('WhatsApp did not answer the lookup');
     return picture.url;
   }
 
   /**
    * The picture of a phone id looked up by the LID WhatsApp Web holds for it (no query is sent to find one),
    * or undefined when there is no LID or that lookup also gets nothing. A session torn down meanwhile still
-   * answers 409: the client is taken through the readiness check before each page call.
+   * answers 409: the client is taken through the readiness check before each page call. A lookup that got no answer
+   * (WhatsApp gave none, a rate limit among them, or the page died or stalled) is the 503 it is by the phone id, and
+   * a page that navigated since `since` the 409.
    */
-  private async profilePictureByLid(phoneId: string): Promise<string | undefined> {
+  private async profilePictureByLid(phoneId: string, since: number): Promise<string | undefined> {
     try {
       const { pupPage } = this.client() as unknown as { pupPage: EvaluatePage };
       const lid = await pupPage.evaluate(readCurrentLid, phoneId);
       return lid ? await this.pictureUrl(lid) : undefined;
     } catch (error) {
       if (error instanceof EngineNotReadyError) throw error;
+      rethrowIfNavigation(this.host, error, since);
       this.host.reportIfPageTransportError(error, 'getProfilePicture');
+      const unanswered = error instanceof PictureLookupUnanswered || isProtocolTimeout(error);
+      if (unanswered || this.host.isPageTransportError(error)) {
+        throw new EngineTransportError(
+          `Could not read the profile picture for ${phoneId} by its LID: ${String(error)}`,
+        );
+      }
       this.host.logger.debug('Could not read a profile picture by its LID', { error: String(error) });
       return undefined;
     }
