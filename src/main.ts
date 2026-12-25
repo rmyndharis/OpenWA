@@ -55,7 +55,7 @@ let appInstance: INestApplication | undefined;
 let closeAppHandler: (() => Promise<void>) | undefined;
 
 export interface BootstrapShutdownTarget {
-  listen(port: number | string): Promise<unknown>;
+  listen(port: number | string, host?: string): Promise<unknown>;
   close(): Promise<void>;
 }
 
@@ -69,7 +69,7 @@ export function wireBootstrapShutdown(
   shutdownService: BootstrapShutdownService,
   getApp: () => BootstrapShutdownTarget | undefined,
 ): {
-  listen(port: number | string): Promise<boolean>;
+  listen(port: number | string, host?: string): Promise<boolean>;
   closeAppOnce(): Promise<void>;
 } {
   let initPromise: Promise<unknown> | undefined;
@@ -89,7 +89,7 @@ export function wireBootstrapShutdown(
   });
 
   return {
-    listen: async (port: number | string): Promise<boolean> => {
+    listen: async (port: number | string, host?: string): Promise<boolean> => {
       if (shutdownService.isShuttingDown()) {
         shutdownService.markShuttingDown();
         await closeAppOnce();
@@ -97,7 +97,7 @@ export function wireBootstrapShutdown(
       }
       const activeApp = getApp();
       if (!activeApp) return false;
-      initPromise = activeApp.listen(port).finally(() => {
+      initPromise = (host ? activeApp.listen(port, host) : activeApp.listen(port)).finally(() => {
         initSettled = true;
       });
       await initPromise;
@@ -341,7 +341,8 @@ export async function bootstrap() {
   );
 
   const port = process.env.PORT || 2785;
-  if (!(await shutdownCoordinator.listen(port))) {
+  // Unset or empty keeps the Node default, every interface.
+  if (!(await shutdownCoordinator.listen(port, process.env.BIND_HOST))) {
     return;
   }
 

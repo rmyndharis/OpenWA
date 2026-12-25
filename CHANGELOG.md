@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `BIND_HOST` sets the IP address the gateway listens on when it runs outside Docker, for example `127.0.0.1` behind a
+  reverse proxy on the same machine. Until now only the dev compose file read it. Unset, the gateway still listens on
+  every interface. A value that is not an IP address stops the boot. Thanks @fariskaya.
+
 ### Changed
 
 - On Baileys, an edit, a deletion for everyone, a reaction, a pin, the deletion of a status and a member label wait for
