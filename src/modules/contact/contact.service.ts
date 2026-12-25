@@ -8,6 +8,12 @@ import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error'
 import { canBePhoneNumber, isIndividualWid, parseWaId, phoneDigits, toNeutralJid } from '../../engine/identity/wa-id';
 
 /**
+ * WhatsApp's own announcement account. WhatsApp Web never asks the server for its picture, and a lookup that is sent
+ * gets no answer at all.
+ */
+const WHATSAPP_ACCOUNT = '0@c.us';
+
+/**
  * Owns engine access for contact operations so the "session not started" guard and
  * contact business rules (not-found mapping) live behind the service boundary.
  */
@@ -117,7 +123,12 @@ export class ContactService {
   }
 
   getProfilePicture(sessionId: string, contactId: string) {
-    return this.getEngine(sessionId).getProfilePicture(this.toAddressableId(contactId));
+    return this.pictureOf(this.getEngine(sessionId), contactId);
+  }
+
+  private pictureOf(engine: IWhatsAppEngine, contactId: string): Promise<string | null> {
+    const id = this.toAddressableId(contactId);
+    return id === WHATSAPP_ACCOUNT ? Promise.resolve(null) : engine.getProfilePicture(id);
   }
 
   /** Upper bound for one batch call — keeps a huge `ids` list from pinning the engine for minutes. */
@@ -156,7 +167,7 @@ export class ContactService {
               timedOut = true;
               resolve([id, null] as const);
             }, ContactService.PROFILE_PICTURE_LOOKUP_TIMEOUT_MS);
-            engine.getProfilePicture(this.toAddressableId(id)).then(
+            this.pictureOf(engine, id).then(
               url => {
                 clearTimeout(timer);
                 resolve([id, url] as const);

@@ -20,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dashboard: a deleted message that the chat history lists under the id of its delete notice is drawn once where its
   stored row names the sender by another id (a lid beside a phone number): an own message in any chat, and either
   party's in a one-to-one chat.
+- Contacts: the profile picture of WhatsApp's own account (`0@c.us`) is answered as none at once. WhatsApp answers no
+  lookup for it, so the request ended in `503` after 30 seconds on Baileys and 180 on whatsapp-web.js, and a batch
+  lookup that named it took 8 seconds and left out the ids of the later chunks.
 
 ## [0.42.0] - 2026-12-25
 

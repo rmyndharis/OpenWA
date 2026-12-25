@@ -130,6 +130,24 @@ describe('ContactService', () => {
     );
   });
 
+  // WhatsApp answers no picture lookup for its own account: the request ran out its time and ended in a 503.
+  it.each(['0@c.us', '0@s.whatsapp.net', ' 0@c.us '])(
+    "answers no picture for WhatsApp's own account (%s) without a lookup",
+    async written => {
+      const getProfilePicture = jest.fn();
+      await expect(makeService({ getProfilePicture }).getProfilePicture('s1', written)).resolves.toBeNull();
+      expect(getProfilePicture).not.toHaveBeenCalled();
+      expect(() => makeService(undefined).getProfilePicture('s1', written)).toThrow(BadRequestException);
+    },
+  );
+
+  it("leaves WhatsApp's own account out of a batch lookup and answers the other ids", async () => {
+    const getProfilePicture = jest.fn().mockResolvedValue('https://pps/1.jpg');
+    const out = await makeService({ getProfilePicture }).getProfilePictures('s1', ['0@c.us', 'a@c.us']);
+    expect(out).toEqual({ '0@c.us': null, 'a@c.us': 'https://pps/1.jpg' });
+    expect(getProfilePicture.mock.calls).toEqual([['a@c.us']]);
+  });
+
   it('batch-resolves profile pictures, nulling per-id failures without aborting', async () => {
     const getProfilePicture = jest
       .fn()
@@ -144,7 +162,7 @@ describe('ContactService', () => {
   // be cached by the dashboard as "nobody has a picture" for the whole stale window.
   it('fails the whole batch with 409 when the engine is not ready, without starting further chunks', async () => {
     const getProfilePicture = jest.fn().mockRejectedValue(new EngineNotReadyError());
-    const ids = Array.from({ length: 12 }, (_, i) => `${i}@c.us`);
+    const ids = Array.from({ length: 12 }, (_, i) => `${i + 1}@c.us`);
     const batch = makeService({ getProfilePicture }).getProfilePictures('s1', ids);
     await expect(batch).rejects.toBeInstanceOf(EngineNotReadyError);
     await expect(batch).rejects.toMatchObject({ status: 409 });
@@ -162,7 +180,7 @@ describe('ContactService', () => {
 
   it('ignores ids beyond the 50-id batch cap', async () => {
     const getProfilePicture = jest.fn().mockResolvedValue(null);
-    const ids = Array.from({ length: 60 }, (_, i) => `${i}@c.us`);
+    const ids = Array.from({ length: 60 }, (_, i) => `${i + 1}@c.us`);
     const out = await makeService({ getProfilePicture }).getProfilePictures('s1', ids);
     expect(Object.keys(out)).toHaveLength(50);
     expect(getProfilePicture).toHaveBeenCalledTimes(50);
@@ -178,7 +196,7 @@ describe('ContactService', () => {
       active -= 1;
       return null;
     });
-    const ids = Array.from({ length: 12 }, (_, i) => `${i}@c.us`);
+    const ids = Array.from({ length: 12 }, (_, i) => `${i + 1}@c.us`);
     await makeService({ getProfilePicture }).getProfilePictures('s1', ids);
     expect(maxActive).toBeLessThanOrEqual(5);
   });
