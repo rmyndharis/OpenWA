@@ -1289,6 +1289,37 @@ describe('WhatsAppWebJsAdapter.getChatHistory enrichment (parity with the live p
     expect(out[0]).toEqual(expect.objectContaining({ from: '159442138038327@lid', contact: { pushName: 'Shop' } }));
   });
 
+  it('answers not ready, not a list without the contact, when the session stops while a device author is looked up', async () => {
+    const message = (id: string, author: string | undefined, getContact: jest.Mock) => ({
+      id: { _serialized: id },
+      from: '628111@c.us',
+      author,
+      to: '999@lid',
+      body: 'hi',
+      type: 'chat',
+      timestamp: 800,
+      fromMe: true,
+      hasMedia: false,
+      hasQuotedMsg: false,
+      getContact,
+    });
+    const client = {
+      getChatById: jest.fn(),
+      getContactById: jest.fn().mockResolvedValue({ pushname: 'Shop' }),
+    };
+    const adapter = readyAdapter(client);
+    // The session leaves READY during the first lookup, before the device author of the second message is asked.
+    const stops = jest.fn().mockImplementation(() => {
+      (adapter as unknown as { status: EngineStatus }).status = EngineStatus.DISCONNECTED;
+      return Promise.resolve({ pushname: 'Shop' });
+    });
+    const page = [message('M12', undefined, stops), message('M13', '159442138038327:12@lid', jest.fn())];
+    client.getChatById.mockResolvedValue({ fetchMessages: jest.fn().mockResolvedValue(page) });
+
+    await expect(adapter.getChatHistory('999@lid', 50, false)).rejects.toBeInstanceOf(EngineNotReadyError);
+    expect(client.getContactById).not.toHaveBeenCalled();
+  });
+
   it('skips the media download when the declared size exceeds a caller-tightened mediaMaxBytes', async () => {
     // 12 MB passes the global 50 MiB default but not the seed's 10 MB store cap — proving the
     // override (not the default) did the gating, and the blob is never downloaded.
