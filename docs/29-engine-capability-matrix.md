@@ -1349,8 +1349,9 @@ adapter boundary — none silently stubs.
   `demoteParticipants` and the two answers to join requests report the code WhatsApp gave each person in the HTTP
   `results` field, on both engines, by the id the caller named them by. Baileys knows only the ids in the answer, so
   somebody WhatsApp answers for under another number than the one given comes last there, by that number. A batch in
-  which WhatsApp turned everybody down is a `403`. A `421` is not a refusal: an account that is no admin added the
-  person to a group that approves who joins, so WhatsApp made a join request for them. A request WhatsApp refused as a
+  which nobody got through is a `403`, whether WhatsApp turned everybody down or nobody could be asked about. A `421`
+  is not a refusal: an account that is no admin added the person to a group that approves who joins, so WhatsApp made
+  a join request for them. A request WhatsApp refused as a
   whole is a `503` for a rate limit or a timeout, on whatsapp-web.js also for a server error, else a `403`. Two kinds
   of people are left out of the request, because WhatsApp can refuse all of it for one of them: somebody an add names
   by a LID whose phone number the session does not know, a `400` of their own, and somebody who has no join request
@@ -1552,14 +1553,15 @@ adapter boundary — none silently stubs.
   account's ids while the account's id is known in every form the roster uses (phone and lid); any
   other group is listed, with `isAdmin` absent when the account is not found in its roster (matching
   Baileys `groupFetchAllParticipating` for every left group it can prove, and keeping groups whose
-  metadata has not loaded yet). A community's own group is left out only on an empty roster, since
-  its roster names the community's admins and not its members, and a group WhatsApp Web marks as
-  ended (WhatsApp answered that it no longer exists; its chat is kept with the roster it last had)
-  is left out whatever that roster holds. WhatsApp Web sets that mark on a `404` to its group
-  query and not on the `403` of a group the account merely left. `getGroupInfo` still reads a left
-  or ended group, where Baileys answers `404`, and reports `isReadOnly: true` for an ended one,
-  community or not, and for any other group whose roster passes the same test, a community's own
-  group on an empty roster included. Inbound media downloads fetch directly first under
+  metadata has not loaded yet). A community's own group that has not ended is left out only
+  on an empty roster, since its roster names the community's admins and not its members, and
+  a group WhatsApp Web marks as ended (WhatsApp answered that it no longer exists; its chat
+  is kept with the roster it last had) is left out whatever that roster holds. WhatsApp Web
+  sets that mark on a `404` to its group query and not on the `403` of a group the account
+  merely left. `getGroupInfo` still reads a left or ended group, where Baileys answers
+  `404`, and reports `isReadOnly: true` for an ended one, community or not, and for any
+  other group whose roster passes the same test, a community's own group on an empty roster
+  included. Inbound media downloads fetch directly first under
   `MEDIA_DOWNLOAD_MAX_BYTES` and `MEDIA_DOWNLOAD_TIMEOUT_MS` (passing an `AbortController` signal
   and `onProgress` cap to `downloadAndMaybeDecrypt`, measuring decrypted bytes before base64
   encoding so over-cap payloads never reach Node, and releasing the caller at

@@ -100,8 +100,8 @@ describe('group DTO validation', () => {
     expect((await errorsFor(GroupMemberLabelDto, { label: 'a'.repeat(31) })).map(e => e.property)).toEqual(['label']);
   });
 
-  // Baileys sends label.slice(0, 30), which counts UTF-16 code units. @MaxLength would take both of these,
-  // and Baileys would then drop the tail behind a 200, the second one through the middle of an emoji.
+  // The limit is the 30 UTF-16 code units the Baileys library's own sender keeps of a label (slice(0, 30)).
+  // @MaxLength counts an astral emoji once and would take both of these.
   it('counts the member label in UTF-16 code units, the unit Baileys cuts it at', async () => {
     expect(await errorsFor(GroupMemberLabelDto, { label: '😀'.repeat(15) })).toHaveLength(0);
     expect((await errorsFor(GroupMemberLabelDto, { label: '😀'.repeat(16) })).length).toBeGreaterThan(0);

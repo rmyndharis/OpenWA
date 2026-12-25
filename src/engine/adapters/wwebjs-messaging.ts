@@ -173,7 +173,7 @@ export interface PageMediaDownload {
 
 /**
  * Page-side `Message#downloadMedia()` (whatsapp-web.js 1.34.7): fetches first, resolves only after
- * a failed fetch. It resolves the MMS media type via `WAWebMmsMediaTypes.getMsgMediaType(msg)`
+ * a failed fetch. It resolves the MMS media type via `WAWebMmsMsgMediaType.getMsgMediaType(msg)`
  * (falling back to `mediaData.type`, `interactiveHeader.mediaType`, or `mimetype` for composite
  * messages like `interactive`, matching `WAWebMediaDownloadMsg`), passes `mimetype` to
  * `downloadAndMaybeDecrypt()` (upstream issue #201908), and checks the decrypted length against
@@ -219,7 +219,7 @@ export async function downloadMediaInPage(args: {
     require(m: 'WAWebDownloadManager'): {
       downloadManager: { downloadAndMaybeDecrypt: (opts: object) => Promise<ArrayBuffer> };
     };
-    require(m: 'WAWebMmsMediaTypes'): {
+    require(m: 'WAWebMmsMsgMediaType'): {
       getMsgMediaType?: (msg: PageMsg) => string;
     };
     WWebJS: { arrayBufferToBase64Async: (buffer: ArrayBuffer) => Promise<string> };
@@ -302,11 +302,12 @@ export async function downloadMediaInPage(args: {
     const isUsableMediaType = (value: unknown): value is string =>
       typeof value === 'string' && validMmsTypes.has(value);
     let mediaType: string | undefined;
+    // Only this names a channel post's media `newsletter-*`, the one kind WhatsApp Web downloads without a media key.
     try {
-      const resolved = w.require('WAWebMmsMediaTypes')?.getMsgMediaType?.(msg);
+      const resolved = w.require('WAWebMmsMsgMediaType')?.getMsgMediaType?.(msg);
       if (isUsableMediaType(resolved)) mediaType = resolved;
     } catch {
-      // Fall back below when WAWebMmsMediaTypes is unavailable or rejects the message shape.
+      // Fall back below when WAWebMmsMsgMediaType is unavailable or rejects the message shape.
     }
     if (!mediaType && isUsableMediaType(msg.mediaData.type)) {
       mediaType = msg.mediaData.type;
