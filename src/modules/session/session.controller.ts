@@ -988,7 +988,7 @@ export class SessionController {
       'media, search entries) and emits `message:deleted` for each. Changes made on the phone are not mirrored.',
   })
   @ApiParam({ name: 'sessionId', description: 'Session ID' })
-  @ApiParam({ name: 'chatId', description: "Chat JID, e.g. 1234567890-123@g.us (URL-encode the '@')" })
+  @ApiParam({ name: 'chatId', description: "Chat JID, e.g. 120363401234567890@g.us (URL-encode the '@')" })
   @ApiResponse({
     status: 200,
     description:

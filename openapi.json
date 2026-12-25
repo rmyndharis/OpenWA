@@ -2871,7 +2871,7 @@
             "name": "chatId",
             "required": true,
             "in": "path",
-            "description": "Chat JID, e.g. 1234567890-123@g.us (URL-encode the '@')",
+            "description": "Chat JID, e.g. 120363401234567890@g.us (URL-encode the '@')",
             "schema": {
               "type": "string"
             }
@@ -21412,8 +21412,8 @@
           "chatId": {
             "type": "string",
             "maxLength": 255,
-            "description": "Chat ID in the neutral form the gateway returns, on either engine (e.g. 1234567890-123@g.us)",
-            "example": "1234567890-123@g.us"
+            "description": "Chat ID in the neutral form the gateway returns, on either engine (e.g. 120363401234567890@g.us)",
+            "example": "120363401234567890@g.us"
           },
           "archive": {
             "type": "boolean",
@@ -21431,8 +21431,8 @@
           "chatId": {
             "type": "string",
             "maxLength": 255,
-            "description": "Chat ID in the neutral form the gateway returns, on either engine (e.g. 1234567890-123@g.us)",
-            "example": "1234567890-123@g.us"
+            "description": "Chat ID in the neutral form the gateway returns, on either engine (e.g. 120363401234567890@g.us)",
+            "example": "120363401234567890@g.us"
           },
           "muteUntil": {
             "type": "integer",
@@ -21454,8 +21454,8 @@
           "chatId": {
             "type": "string",
             "maxLength": 255,
-            "description": "Chat ID in the neutral form the gateway returns, on either engine (e.g. 1234567890-123@g.us)",
-            "example": "1234567890-123@g.us"
+            "description": "Chat ID in the neutral form the gateway returns, on either engine (e.g. 120363401234567890@g.us)",
+            "example": "120363401234567890@g.us"
           },
           "pin": {
             "type": "boolean",
@@ -21473,8 +21473,8 @@
           "chatId": {
             "type": "string",
             "maxLength": 255,
-            "description": "Chat ID in the neutral form the gateway returns, on either engine (e.g. 1234567890-123@g.us)",
-            "example": "1234567890-123@g.us"
+            "description": "Chat ID in the neutral form the gateway returns, on either engine (e.g. 120363401234567890@g.us)",
+            "example": "120363401234567890@g.us"
           }
         },
         "required": [
