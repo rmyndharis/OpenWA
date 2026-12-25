@@ -150,6 +150,10 @@ export function buildIncomingMessageBase(msg: RawMessageFields): IncomingMessage
   // For an outgoing (fromMe) message `from` is the account's own JID and `to` is the conversation;
   // for an incoming message it's the reverse. So the chat is `to` when fromMe, else `from`.
   const chatId = msg.fromMe ? msg.to : msg.from;
+  // A record can name one of the account's devices as the account's end (`<lid>:<n>@lid`): the neutral id is the
+  // account. The chat's end stays as the page gives it, which is how every other event of the chat names it.
+  const from = msg.fromMe ? toNeutralJid(msg.from) : msg.from;
+  const to = msg.fromMe ? msg.to : toNeutralJid(msg.to);
   const incoming: IncomingMessage = {
     // Read `$1` before giving up, as the send/ack/status paths do (#762/#765/#773). This runs on the
     // LIVE inbound path (`onMessage`/`onMessageCreate`), so on a renamed build without the build-time
@@ -157,8 +161,8 @@ export function buildIncomingMessageBase(msg: RawMessageFields): IncomingMessage
     // "received, id unreadable" and is normalized to NULL where it is persisted — never to `''`, which
     // the non-partial (sessionId, waMessageId) unique index would collide the second such message on.
     id: readWid(msg.id) ?? '',
-    from: msg.from,
-    to: msg.to,
+    from,
+    to,
     chatId,
     body: wwebjsBody(msg),
     type: mapWwebjsMessageType(msg.type),
@@ -195,7 +199,8 @@ export function buildIncomingMessageBase(msg: RawMessageFields): IncomingMessage
 
   // Flag senders identified by a WhatsApp privacy id (`@lid`) so engine-neutral code can opt to
   // resolve a phone number without matching the engine-specific JID scheme itself (#263).
-  const senderJid = msg.author ?? msg.from;
+  // Read from the ids as reported: the author of a hosted device (`<lid>:99@hosted.lid`) is reported as its lid.
+  const senderJid = incoming.author ?? incoming.from;
   if (senderJid.endsWith('@lid')) {
     incoming.isLidSender = true;
   }
