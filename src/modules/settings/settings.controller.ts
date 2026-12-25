@@ -6,6 +6,7 @@ import { Capability, RequireRole, RequireUnscopedKey } from '../auth/decorators/
 import { ApiKeyCapability } from '../auth/api-key-permissions';
 import { ApiKeyRole } from '../auth/entities/api-key.entity';
 import { isSwaggerEnabled } from '../../config/bootstrap-security';
+import { advertisedBaseUrl } from '../../config/advertised-base-url';
 
 interface Settings {
   general: {
@@ -38,7 +39,7 @@ export class SettingsController {
       general: {
         // The real advertised base URL (BASE_URL — the same value the startup banner and ingress URLs
         // use), not a hardcoded localhost guess that ignores the operator's configured host.
-        apiBaseUrl: process.env.BASE_URL?.trim() || `http://localhost:${port}`,
+        apiBaseUrl: advertisedBaseUrl(port),
         // The engine auto-reconnects on a transient disconnect by default (there is no global off
         // switch; attempts are unlimited unless a session sets config.maxReconnectAttempts, which on
         // Baileys bounds only the reconnect after a logged-out close, not a transient drop). Reporting a hardcoded

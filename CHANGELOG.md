@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `BIND_HOST` sets the IP address the gateway listens on when it runs outside Docker, for example `127.0.0.1` behind a
   reverse proxy on the same machine. Until now only the dev compose file read it. Unset, the gateway still listens on
   every interface. A value that is not an IP address stops the boot. Thanks @fariskaya.
+- With `BASE_URL` unset, the startup banner and `general.apiBaseUrl` of `GET /settings` name the `BIND_HOST` address
+  instead of `localhost`, which may not reach a gateway that listens on one address.
 
 ### Changed
 
