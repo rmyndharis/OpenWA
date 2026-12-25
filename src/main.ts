@@ -28,6 +28,7 @@ import { collectPaddedEnvWarnings } from './common/utils/env-path';
 import { resolveMediaRetentionBootWarning } from './config/retention-warning';
 import { isEnvPinned, isOsProvidedEnv } from './config/env-precedence';
 import { resolveStorageRoot } from './config/storage-root';
+import { advertisedBaseUrl } from './config/advertised-base-url';
 import { applyHttpTimeouts, HttpTimeoutConfig, HttpTimeoutSink } from './config/http-timeouts';
 import { applyGlobalValidation } from './config/app-validation';
 import { configureApp } from './configure-app';
@@ -349,7 +350,7 @@ export async function bootstrap() {
   // Advertise the configured public URL, matching the AuthService banner (auth.service.ts). A bare
   // `localhost` literal here contradicted that banner and read as "the UI is pinned to localhost",
   // sending #731 chasing BASE_URL/BIND_HOST/API_PORT instead of the real cause.
-  const publicUrl = process.env.BASE_URL?.trim() || `http://localhost:${port}`;
+  const publicUrl = advertisedBaseUrl(port);
 
   bootstrapLogger.log(`OpenWA is running on: ${publicUrl}`);
   if (swaggerEnabled) {

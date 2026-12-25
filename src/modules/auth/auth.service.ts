@@ -30,6 +30,7 @@ import { normalizeChatAllowList } from '../../common/security/chat-scope';
 import { EventsGateway, type ApiKeyEvictionReason } from '../events/events.gateway';
 import { BrowserSessionService } from './browser-session.service';
 import { isSwaggerEnabled } from '../../config/bootstrap-security';
+import { advertisedBaseUrl } from '../../config/advertised-base-url';
 import { isSharedMainDatabase } from '../../database/main-connection';
 import { qualifyPgTable } from '../../database/pg-schema-ddl';
 import {
@@ -239,7 +240,7 @@ export class AuthService implements OnModuleInit, OnApplicationBootstrap, OnModu
 
     // Always show the welcome banner on startup
     const port = resolvePositiveIntEnv(process.env.PORT, 2785, 65535);
-    const apiBaseUrl = process.env.BASE_URL?.trim() || `http://localhost:${port}`;
+    const apiBaseUrl = advertisedBaseUrl(port);
     // The dashboard is served by NestJS at the same origin as the API now, so default to it.
     const dashboardUrl = process.env.DASHBOARD_URL?.trim() || apiBaseUrl;
 
