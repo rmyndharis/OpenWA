@@ -17,9 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `message.edited` carried the device.
 - whatsapp-web.js: `from` and `to` of a message name the account where WhatsApp Web recorded one of its devices as the
   account's end. The chat history and the message events, `message.revoked` included, carried the device id.
-- Dashboard: a message deleted for everyone is no longer shown twice where the chat history and its stored, deleted
-  row name the sender by different ids (a lid beside a phone number): an own message in any chat, and either party's
-  in a one-to-one chat.
+- Dashboard: a deleted message that the chat history lists under the id of its delete notice is drawn once where its
+  stored row names the sender by another id (a lid beside a phone number): an own message in any chat, and either
+  party's in a one-to-one chat.
 
 ## [0.42.0] - 2026-12-25
 
