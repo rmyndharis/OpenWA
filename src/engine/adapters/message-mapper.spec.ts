@@ -88,6 +88,16 @@ describe('buildIncomingMessageBase', () => {
     expect(r.contact).toBeUndefined();
   });
 
+  it.each([
+    ['159442138038327:12@lid', '159442138038327@lid'],
+    ['628111:12@c.us', '628111@c.us'],
+  ])('reports the account when the author %s names one of its devices', (author, account) => {
+    const r = buildIncomingMessageBase({ ...base, from: '628111@c.us', to: '999@lid', fromMe: true, author });
+    expect(r.author).toBe(account);
+    // The privacy-id flag still follows the dialect the author came in.
+    expect(r.isLidSender === true).toBe(author.endsWith('@lid'));
+  });
+
   it('maps ephemeralDuration when present on _data', () => {
     const r = buildIncomingMessageBase({
       ...base,

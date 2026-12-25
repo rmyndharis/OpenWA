@@ -171,9 +171,10 @@ export function buildIncomingMessageBase(msg: RawMessageFields): IncomingMessage
     isStatusBroadcast: msg.to === 'status@broadcast' || chatId === 'status@broadcast',
   };
 
-  // In a group, `from` is the group JID, so `author` is the only way to know the real sender.
+  // In a group, `from` is the group JID, so `author` is the only way to know the real sender. An own
+  // message can name a device of the account there (`<lid>:<n>@lid`): the neutral id is the account.
   if (msg.author) {
-    incoming.author = msg.author;
+    incoming.author = toNeutralJid(msg.author);
   }
 
   // @mentioned WIDs, when present: used for command targeting (e.g. `/tr grant @user`).
