@@ -1785,7 +1785,11 @@ export class WwebjsMessaging {
       if (!senderContacts.has(senderId)) {
         let resolved: MessageContact | undefined;
         try {
-          const contact = await msg.getContact();
+          // An own message can carry a device of the account as its author (`<lid>:<n>@lid`), and
+          // whatsapp-web.js throws on the contact of a device id: look up the account itself.
+          const contact = await (parseWaId(senderId).device
+            ? this.client().getContactById(toNeutralJid(senderId))
+            : msg.getContact());
           if (contact) resolved = mapContactFields(contact, process.env.WEBHOOK_CONTACT_DETAILS === 'true');
         } catch (error) {
           rethrowIfNavigation(this.host, error, since);
