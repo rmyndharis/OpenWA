@@ -50,7 +50,11 @@ const msgTime = (m: ChatMessageView): number =>
 // deleted message twice. Such an entry IS the stored `revoked` row with the same direction, sender and
 // timestamp (measured on a live session: only the id differs). It is matched one to one and left out,
 // so the stored row, with its real status, is the one kept. A history-only deleted message has no
-// stored row to match and stays.
+// stored row to match and stays. The sender decides only where it can tell two messages apart, for a message received
+// in a group or as a status: an own message is the account's on both sides and a one-to-one chat has one other party,
+// and either can be named by its lid on one side and its phone number on the other (the stored row of an own message
+// keeps no author, while its entry can carry one).
+const PERSON_CHAT = /@(?:c\.us|lid)$/;
 function withoutStoredTwins(history: ChatMessageView[], db: ChatMessageView[]): ChatMessageView[] {
   const historyKeys = new Set(history.map(msgKey));
   const storedKeys = new Set(db.map(msgKey));
@@ -62,7 +66,10 @@ function withoutStoredTwins(history: ChatMessageView[], db: ChatMessageView[]): 
     if (h.type !== 'revoked' || storedKeys.has(key) || typeof h.timestamp !== 'number') return true;
     const sender = h.author ?? h.from;
     const twin = unpaired.findIndex(
-      s => s.direction === h.direction && (s.author ?? s.from) === sender && s.timestamp === h.timestamp,
+      s =>
+        s.direction === h.direction &&
+        s.timestamp === h.timestamp &&
+        (h.direction === 'outgoing' || PERSON_CHAT.test(h.chatId) || (s.author ?? s.from) === sender),
     );
     if (twin === -1) return true;
     unpaired.splice(twin, 1);
