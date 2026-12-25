@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- whatsapp-web.js: in the chat history, an own message whose author is a device of the account carries the account's
+  contact fields. The lookup asked for the device and failed, with a warning in the log on every history read that held
+  such a message. Thanks @fariskaya.
+
 ## [0.42.0] - 2026-12-25
 
 ### Upgrade notes (behavior changes)

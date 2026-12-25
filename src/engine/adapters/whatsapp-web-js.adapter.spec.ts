@@ -1236,6 +1236,34 @@ describe('WhatsAppWebJsAdapter.getChatHistory enrichment (parity with the live p
     expect(out.map(m => m.contact)).toEqual([{ pushName: 'Alice' }, { pushName: 'Alice' }, { pushName: 'Bob' }]);
   });
 
+  it.each([
+    ['159442138038327:12@lid', '159442138038327@lid'],
+    ['628111:12@c.us', '628111@c.us'],
+  ])('looks the account up when an own history message has its device %s as the author', async (author, account) => {
+    const own = {
+      id: { _serialized: 'M11' },
+      from: '628111@c.us',
+      author,
+      to: '999@lid',
+      body: 'hi',
+      type: 'chat',
+      timestamp: 800,
+      fromMe: true,
+      hasMedia: false,
+      hasQuotedMsg: false,
+      getContact: jest.fn().mockRejectedValue(new Error('getAlternateUserWid - Invalid get call using deviceWid')),
+    };
+    const client = {
+      getChatById: jest.fn().mockResolvedValue({ fetchMessages: jest.fn().mockResolvedValue([own]) }),
+      getContactById: jest.fn().mockResolvedValue({ name: 'Shop', pushname: 'Shop' }),
+    };
+
+    const out = await readyAdapter(client).getChatHistory('999@lid', 50, false);
+
+    expect(client.getContactById).toHaveBeenCalledWith(account);
+    expect(out[0].contact).toEqual({ name: 'Shop', pushName: 'Shop' });
+  });
+
   it('skips the media download when the declared size exceeds a caller-tightened mediaMaxBytes', async () => {
     // 12 MB passes the global 50 MiB default but not the seed's 10 MB store cap — proving the
     // override (not the default) did the gating, and the blob is never downloaded.
