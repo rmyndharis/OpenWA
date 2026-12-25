@@ -12644,6 +12644,16 @@ describe('WhatsAppWebJsAdapter profile picture of a migrated contact', () => {
     expect(onDisconnected).toHaveBeenCalledTimes(1);
   });
 
+  // A lookup the page gave up after its wait is asked once more by the LID, so a phone id can take that wait twice.
+  it('retries by the LID when the phone form got no answer, and fails when the LID form gets none either', async () => {
+    const answers: Record<string, unknown> = { [PHONE]: 'unanswered', [LID]: { url: URL } };
+    const evaluate = (fn: unknown, id: string) => Promise.resolve(fn === readCurrentLid ? LID : answers[id]);
+    const adapter = readyAdapter({ pupPage: { evaluate } });
+    await expect(adapter.getProfilePicture(PHONE)).resolves.toBe(URL);
+    answers[LID] = 'unanswered';
+    await expect(adapter.getProfilePicture(PHONE)).rejects.toBeInstanceOf(EngineTransportError);
+  });
+
   it('does not retry when the page holds no LID for the phone', async () => {
     const { client, picture } = clientWith({ [PHONE]: undefined }, null);
     await expect(readyAdapter(client).getProfilePicture(PHONE)).resolves.toBeNull();

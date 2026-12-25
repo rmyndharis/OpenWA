@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Contacts: the profile picture of WhatsApp's own account (`0@c.us`) is answered as none at once. WhatsApp answers no
   lookup for it, so the request ended in `503` after 30 seconds on Baileys and 180 on whatsapp-web.js, and a batch
   lookup that named it took 8 seconds and left out the ids of the later chunks.
+- whatsapp-web.js: a profile picture lookup WhatsApp does not answer, as for an id no account has, is given up after
+  30 seconds and answered `503`, or after 60 for a phone number that is asked once more by its privacy id. It was held
+  until the page call's own limit, 180 seconds by default.
 
 ## [0.42.0] - 2026-12-25
 
