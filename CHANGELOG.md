@@ -20,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dashboard: a message deleted for everyone is no longer shown twice where the chat history and its stored, deleted
   row name the sender by different ids (a lid beside a phone number): an own message in any chat, and either party's
   in a one-to-one chat.
+- Sessions: with `AUTO_START_SESSIONS=true`, a session whose engine launch fails at boot is tried again on its reconnect
+  backoff. The launch was tried once, so on a host that came up before its network the session stayed `failed` or
+  `disconnected` until someone started it.
 
 ## [0.42.0] - 2026-12-25
 

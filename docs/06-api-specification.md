@@ -854,6 +854,7 @@ and a `502` logout clear `phone`, and a WhatsApp-initiated unlink reported by a 
 it the same way, so none of those are auto-started on boot — an incomplete-logout (`502`)
 session must be started explicitly and the logout retried by hand. A session stopped through
 `POST /stop` or `POST /force-kill` is not auto-started either, until an explicit `POST /start`.
+A session whose auto-start launch fails is tried again on its reconnect backoff.
 
 **Auth:** API key (OPERATOR) · **Scope:** session-scoped
 

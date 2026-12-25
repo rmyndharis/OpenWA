@@ -358,6 +358,8 @@ export interface SessionEngineControlsHost {
   /** Whether `engine` has ever reached READY in this process (monotonic across transient disconnects). */
   hasEngineBeenReady?(engine: IWhatsAppEngine): boolean;
   initializeEngine(id: string, session: Session): Promise<void>;
+  /** One reconnect attempt: launches the engine and, if that fails, schedules the next attempt. Never rejects. */
+  executeReconnect(id: string, session: Session, state: ReconnectState): Promise<void>;
   isSessionRetired(id: string): Promise<boolean>;
   prepareStart(id: string, desiredState: Session['desiredState']): Promise<boolean>;
   purgeAuthDirsIfDeleted(id: string): Promise<void>;
@@ -507,14 +509,17 @@ export class SessionEngineControls {
    * once past every refusal below, so a refused start leaves the stop exactly as it found it.
    * `stoppedSince` answers whether a stop or delete of the session issued after the caller's start
    * began still stands; the start yields to one, also when its mark is already gone.
+   * `reconnectOnFailure` hands a launch that fails to the session's reconnect backoff instead of rejecting
+   * with the row left FAILED or DISCONNECTED: the caller finds no engine and the reason in `lastError`.
    */
   async start(
     id: string,
     {
       explicit = false,
       relink = false,
+      reconnectOnFailure = false,
       stoppedSince,
-    }: { explicit?: boolean; relink?: boolean; stoppedSince?: () => boolean } = {},
+    }: { explicit?: boolean; relink?: boolean; reconnectOnFailure?: boolean; stoppedSince?: () => boolean } = {},
   ): Promise<Session> {
     // Reserve the slot SYNCHRONOUSLY at entry — before even the requireSession await. Two
     // near-simultaneous start() calls must not both pass the check and orphan an engine (the has()
@@ -731,12 +736,16 @@ export class SessionEngineControls {
       // The binding the engine checks comes from the read past the teardown fence, and none at all once a WhatsApp
       // unlink was recorded since this start began: the number that scans next must not be refused as a rebind.
       const phone = this.host.bindingEpoch(id) === bindingEpoch ? current.phone : null;
-      const init = this.host.initializeEngine(id, { ...session, phone });
+      const init = reconnectOnFailure
+        ? this.host.executeReconnect(id, { ...session, phone }, reconnectState)
+        : this.host.initializeEngine(id, { ...session, phone });
       const registered = this.engines.get(id);
-      const mine = registered !== before ? registered : undefined;
+      let mine = registered !== before ? registered : undefined;
       let failedWritten = false;
       try {
         await init;
+        // A reconnect attempt registers its engine only after its own checks, past the read above.
+        if (reconnectOnFailure) mine = this.engines.get(id);
       } catch (err) {
         // engine.initialize() failed AFTER the engine was registered. Evict + tear it down so the
         // session doesn't wedge at "already started" with a leaked Chromium/socket permanently holding
