@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.42.0] - 2026-12-25
+
 ### Upgrade notes (behavior changes)
 
 - API: many calls that WhatsApp refused, rate-limited or failed answered `200` or `201`. They answer `403`, `500` or
