@@ -91,11 +91,32 @@ describe('buildIncomingMessageBase', () => {
   it.each([
     ['159442138038327:12@lid', '159442138038327@lid'],
     ['628111:12@c.us', '628111@c.us'],
+    // The account's Meta-hosted device, as WhatsApp Web spells it.
+    ['159442138038327:99@hosted.lid', '159442138038327@lid'],
+    ['628111:99@hosted', '628111@c.us'],
   ])('reports the account when the author %s names one of its devices', (author, account) => {
     const r = buildIncomingMessageBase({ ...base, from: '628111@c.us', to: '999@lid', fromMe: true, author });
     expect(r.author).toBe(account);
-    // The privacy-id flag still follows the dialect the author came in.
-    expect(r.isLidSender === true).toBe(author.endsWith('@lid'));
+    // The privacy-id flag follows the id that is reported.
+    expect(r.isLidSender === true).toBe(account.endsWith('@lid'));
+  });
+
+  it.each([
+    [false, { from: '777@lid', to: '159442138038327:12@lid' }, { from: '777@lid', to: '159442138038327@lid' }],
+    [true, { from: '159442138038327:12@lid', to: '777@lid' }, { from: '159442138038327@lid', to: '777@lid' }],
+    [true, { from: '628111:12@c.us', to: '777@c.us' }, { from: '628111@c.us', to: '777@c.us' }],
+  ])('reports the account where a message (fromMe %s) names one of its devices as an end', (fromMe, ends, neutral) => {
+    const r = buildIncomingMessageBase({ ...base, ...ends, fromMe });
+    expect(r).toMatchObject({ ...neutral, chatId: fromMe ? neutral.to : neutral.from });
+  });
+
+  it.each([
+    [false, { from: '777:5@lid', to: '628111@c.us' }],
+    [true, { from: '628111@c.us', to: '777:5@lid' }],
+  ])("leaves the chat's end of a message (fromMe %s) as the page gives it", (fromMe, ends) => {
+    // Acks, reactions and votes name the chat by the page's id: a message that named it otherwise would not match.
+    const r = buildIncomingMessageBase({ ...base, ...ends, fromMe });
+    expect(r).toMatchObject({ ...ends, chatId: '777:5@lid' });
   });
 
   it('maps ephemeralDuration when present on _data', () => {

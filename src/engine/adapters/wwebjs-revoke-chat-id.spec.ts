@@ -45,4 +45,32 @@ describe('wwebjs message_revoke_everyone chatId', () => {
     });
     expect(onMessageRevoked).toHaveBeenCalledWith(expect.objectContaining({ chatId: '120363000@g.us' }));
   });
+
+  it('names the account where the revoked message names one of its devices', () => {
+    const { client, onMessageRevoked } = wire();
+    client.emit('message_revoke_everyone', {
+      id: { _serialized: 'R3', fromMe: false },
+      fromMe: false,
+      from: '777000@lid',
+      to: '99999:12@lid',
+      timestamp: 3,
+    });
+    expect(onMessageRevoked).toHaveBeenCalledWith(
+      expect.objectContaining({ chatId: '777000@lid', from: '777000@lid', to: '99999@lid' }),
+    );
+  });
+
+  it('names the account where an own revoked message names one of its devices as the sender', () => {
+    const { client, onMessageRevoked } = wire();
+    client.emit('message_revoke_everyone', {
+      id: { _serialized: 'R4', fromMe: true },
+      fromMe: true,
+      from: '99999:12@lid',
+      to: '777000@lid',
+      timestamp: 4,
+    });
+    expect(onMessageRevoked).toHaveBeenCalledWith(
+      expect.objectContaining({ chatId: '777000@lid', from: '99999@lid', to: '777000@lid' }),
+    );
+  });
 });

@@ -1262,6 +1262,62 @@ describe('WhatsAppWebJsAdapter.getChatHistory enrichment (parity with the live p
 
     expect(client.getContactById).toHaveBeenCalledWith(account);
     expect(out[0].contact).toEqual({ name: 'Shop', pushName: 'Shop' });
+    expect(out[0].author).toBe(account);
+  });
+
+  it('looks the account up when an own history message names its device as the sender, with no author', async () => {
+    const own = {
+      id: { _serialized: 'M14' },
+      from: '159442138038327:12@lid',
+      to: '999@lid',
+      body: 'hi',
+      type: 'chat',
+      timestamp: 800,
+      fromMe: true,
+      hasMedia: false,
+      hasQuotedMsg: false,
+      getContact: jest.fn().mockRejectedValue(new Error('getAlternateUserWid - Invalid get call using deviceWid')),
+    };
+    const client = {
+      getChatById: jest.fn().mockResolvedValue({ fetchMessages: jest.fn().mockResolvedValue([own]) }),
+      getContactById: jest.fn().mockResolvedValue({ pushname: 'Shop' }),
+    };
+
+    const out = await readyAdapter(client).getChatHistory('999@lid', 50, false);
+
+    expect(client.getContactById).toHaveBeenCalledWith('159442138038327@lid');
+    expect(out[0]).toEqual(expect.objectContaining({ from: '159442138038327@lid', contact: { pushName: 'Shop' } }));
+  });
+
+  it('answers not ready, not a list without the contact, when the session stops while a device author is looked up', async () => {
+    const message = (id: string, author: string | undefined, getContact: jest.Mock) => ({
+      id: { _serialized: id },
+      from: '628111@c.us',
+      author,
+      to: '999@lid',
+      body: 'hi',
+      type: 'chat',
+      timestamp: 800,
+      fromMe: true,
+      hasMedia: false,
+      hasQuotedMsg: false,
+      getContact,
+    });
+    const client = {
+      getChatById: jest.fn(),
+      getContactById: jest.fn().mockResolvedValue({ pushname: 'Shop' }),
+    };
+    const adapter = readyAdapter(client);
+    // The session leaves READY during the first lookup, before the device author of the second message is asked.
+    const stops = jest.fn().mockImplementation(() => {
+      (adapter as unknown as { status: EngineStatus }).status = EngineStatus.DISCONNECTED;
+      return Promise.resolve({ pushname: 'Shop' });
+    });
+    const page = [message('M12', undefined, stops), message('M13', '159442138038327:12@lid', jest.fn())];
+    client.getChatById.mockResolvedValue({ fetchMessages: jest.fn().mockResolvedValue(page) });
+
+    await expect(adapter.getChatHistory('999@lid', 50, false)).rejects.toBeInstanceOf(EngineNotReadyError);
+    expect(client.getContactById).not.toHaveBeenCalled();
   });
 
   it('skips the media download when the declared size exceeds a caller-tightened mediaMaxBytes', async () => {
@@ -5269,6 +5325,33 @@ describe('WhatsAppWebJsAdapter message_edit', () => {
       mentionedIds: ['mentioned@c.us'],
       timestamp: 1700000089,
     });
+  });
+
+  it.each([
+    ['author', { author: '159442138038327:12@lid' }, '159442138038327@lid'],
+    ['sender, with no author,', {}, undefined],
+  ])('names the account as the sender of an own edit whose %s is another of its devices', (_, authored, author) => {
+    const { onMessageEdited, client } = wireEditHandler();
+    client.emit(
+      'message_edit',
+      new WwebjsMessage(client, {
+        id: { id: 'MSG_EDIT_2', remote: 'peer@lid', fromMe: true, _serialized: 'MSG_EDIT_2' },
+        from: '159442138038327:12@lid',
+        to: 'peer@lid',
+        ...authored,
+        body: 'Edited new text',
+        type: 'chat',
+        t: 1700000080,
+      }),
+      'Edited new text',
+      'Old text',
+    );
+
+    const [[edit]] = onMessageEdited.mock.calls as Array<[EditedMessage]>;
+    expect(edit).toEqual(
+      expect.objectContaining({ chatId: 'peer@lid', senderId: '159442138038327@lid', from: '159442138038327@lid' }),
+    );
+    expect(edit.author).toBe(author);
   });
 
   it('emits the new caption of a media message whose caption changed', () => {

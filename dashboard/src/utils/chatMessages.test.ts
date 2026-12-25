@@ -1053,6 +1053,73 @@ test('mergeChatMessages: deduplicates a history revoked twin in a group chat by 
   assert.equal(merged[0].status, 'delivered');
 });
 
+test('mergeChatMessages: a deleted own message is drawn once whichever id its history entry names the account by', () => {
+  // The stored row of an own message keeps no author, and its history entry can name the account by lid.
+  const stored = db({
+    id: 'row-own',
+    waMessageId: 'true_g@g.us_ORIG_15559990000@c.us',
+    from: '15559990000@c.us',
+    author: undefined,
+    body: '',
+    type: 'revoked',
+    status: 'sent',
+    timestamp: 1782054300,
+  });
+  const listed = mapEngineHistoryMessage(
+    hist({
+      id: 'true_g@g.us_PROTO_159442138038327@lid',
+      from: '15559990000@c.us',
+      to: 'g@g.us',
+      author: '159442138038327@lid',
+      body: '',
+      type: 'revoked',
+      fromMe: true,
+      timestamp: 1782054300,
+    }),
+  );
+  const merged = mergeChatMessages([stored], [listed]);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].waMessageId, 'true_g@g.us_ORIG_15559990000@c.us');
+  assert.equal(merged[0].status, 'sent');
+  // The time still tells two own messages apart.
+  assert.equal(mergeChatMessages([{ ...stored, timestamp: 1782054301 }], [listed]).length, 2);
+});
+
+test('mergeChatMessages: a deleted message of a one-to-one chat is drawn once whichever id names the other party', () => {
+  // The stored row names the person by lid, the history entry by phone number: a person's chat has no third party.
+  const stored = db({
+    id: 'row-peer',
+    waMessageId: 'false_777000@lid_ORIG',
+    chatId: '777000@lid',
+    from: '777000@lid',
+    to: '15559990000@c.us',
+    author: undefined,
+    body: '',
+    type: 'revoked',
+    direction: 'incoming',
+    status: 'delivered',
+    timestamp: 1782054400,
+  });
+  const listed = mapEngineHistoryMessage(
+    hist({
+      id: 'false_15550001111@c.us_PROTO',
+      chatId: '15550001111@c.us',
+      from: '15550001111@c.us',
+      to: '15559990000@c.us',
+      body: '',
+      type: 'revoked',
+      isGroup: false,
+      kind: 'individual',
+      timestamp: 1782054400,
+    }),
+  );
+  const merged = mergeChatMessages([stored], [listed]);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].waMessageId, 'false_777000@lid_ORIG');
+  assert.equal(merged[0].status, 'delivered');
+  assert.equal(mergeChatMessages([{ ...stored, timestamp: 1782054401 }], [listed]).length, 2);
+});
+
 test('mergeChatMessages: keeps unmatched history revoked rows and matches twins 1-to-1', () => {
   const histOnly = mapEngineHistoryMessage(
     hist({ id: 'false_g@g.us_HIST_ONLY', author: 'alice@c.us', type: 'revoked', timestamp: 1782054200 }),

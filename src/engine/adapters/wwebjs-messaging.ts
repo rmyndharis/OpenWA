@@ -1792,6 +1792,8 @@ export class WwebjsMessaging {
             : msg.getContact());
           if (contact) resolved = mapContactFields(contact, process.env.WEBHOOK_CONTACT_DETAILS === 'true');
         } catch (error) {
+          // The client of the account lookup is read through the readiness check: a session that stopped is the 409.
+          if (error instanceof EngineNotReadyError) throw error;
           rethrowIfNavigation(this.host, error, since);
           if (this.host.isPageTransportError(error)) {
             this.host.reportIfPageTransportError(error, 'getChatHistory');

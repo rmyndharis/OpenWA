@@ -9,6 +9,7 @@ import {
   type PollVoteEvent,
 } from '../interfaces/whatsapp-engine.interface';
 import { readWid, type SerializedWid } from '../types/whatsapp-web-js.types';
+import { toNeutralJid } from '../identity/wa-id';
 import {
   boundPollOptions,
   boundPollText,
@@ -463,8 +464,9 @@ export function registerWwebjsMessageEvents(client: Client, host: WwebjsEngineHo
         // Direction flag, as Message._getChatId: an own message in a LID chat carries the own LID as
         // `from`, which never equals the phone-dialect account wid.
         chatId: after.fromMe ? after.to : after.from,
-        from: after.from,
-        to: after.to,
+        // The account's end can name one of its devices, as in the mapper: the neutral id is the account.
+        from: after.fromMe ? toNeutralJid(after.from) : after.from,
+        to: after.fromMe ? after.to : toNeutralJid(after.to),
         type: 'revoked',
         body: '',
         timestamp: after.timestamp,
