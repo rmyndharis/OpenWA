@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - whatsapp-web.js: in the chat history, an own message whose author is a device of the account carries the account's
   contact fields. The lookup asked for the device and failed, with a warning in the log on every history read that held
   such a message. Thanks @fariskaya.
+- whatsapp-web.js: the `author` of an own message names the account, as on Baileys. Where WhatsApp Web recorded one of
+  the account's devices as the author (`<lid>:<n>@lid`), the chat history, `message.sent` and `message.edited` carried
+  that device id.
 
 ## [0.42.0] - 2026-12-25
 
