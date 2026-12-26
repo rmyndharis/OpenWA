@@ -44,7 +44,7 @@ const refusal = async (work: () => Promise<unknown>): Promise<unknown> =>
     (e: unknown) => e,
   );
 
-function contacts(sock: Record<string, jest.Mock>): BaileysContacts {
+function contacts(sock: Record<string, jest.Mock>, over: Partial<BaileysContactsHost> = {}): BaileysContacts {
   const host = {
     ensureReady: () => undefined,
     getSocket: () => sock as unknown as WASocket,
@@ -59,6 +59,7 @@ function contacts(sock: Record<string, jest.Mock>): BaileysContacts {
     toEngineJid,
     toNeutralJid: (jid: string) => jid.replace('@s.whatsapp.net', '@c.us'),
     chatJid: toEngineJid,
+    ...over,
   } as unknown as BaileysContactsHost;
   return new BaileysContacts(host, 500);
 }
@@ -102,6 +103,77 @@ describe('Baileys chat writes for a malformed chat id', () => {
     await expect(contacts({ readMessages }).sendSeen(PHONE, ['M1'])).resolves.toBe(true);
 
     expect(readMessages).toHaveBeenCalledWith([{ remoteJid: toEngineJid(PHONE), id: 'M1', fromMe: false }]);
+  });
+
+  // The guard reads an id as a send files it, so the write has to name that chat too: for a group or a privacy id,
+  // what follows a `:`, a server in upper case and space around the id pass the rule and were handed to WhatsApp as
+  // written.
+  it.each([
+    ['120363000000000000:3@g.us', GROUP],
+    [' 120363000000000000@G.US ', GROUP],
+    ['123456789012345:5@lid', LID],
+  ])('mutes, pins and labels %j as the chat it names', async (chatId, jid) => {
+    const chatModify = jest.fn().mockResolvedValue(undefined);
+    const chats = contacts({ chatModify });
+
+    await chats.muteChat(chatId, null);
+    await chats.pinChat(chatId, true);
+
+    expect(chatModify.mock.calls.map(([, to]: [unknown, string]) => to)).toEqual([jid, jid]);
+    await expect(chats.confirmedChatJid(chatId)).resolves.toBe(jid);
+  });
+
+  it('sends the receipt of a message named by id for a privacy id with a device to the chat it names', async () => {
+    const readMessages = jest.fn().mockResolvedValue(undefined);
+
+    await expect(contacts({ readMessages }).sendSeen('123456789012345:5@lid', ['M1'])).resolves.toBe(true);
+
+    expect(readMessages).toHaveBeenCalledWith([{ remoteJid: LID, id: 'M1', fromMe: false }]);
+  });
+
+  // The receipt reached the chat and its unread count stayed: the count was looked up under the id as written.
+  it.each(['120363000000000000:3@g.us', ' 120363000000000000@G.US '])(
+    'resets the unread count of the chat a receipt for %j reached',
+    async chatId => {
+      const readMessages = jest.fn().mockResolvedValue(undefined);
+      const clearUnread = jest.fn();
+      const isMarkedUnread = jest.fn().mockReturnValue(false);
+      const authors = new Map([['M1', '628111@c.us']]);
+
+      await expect(
+        contacts({ readMessages }, { clearUnread, isMarkedUnread }).sendSeen(chatId, ['M1'], authors),
+      ).resolves.toBe(true);
+
+      expect(readMessages).toHaveBeenCalledWith([
+        { remoteJid: GROUP, id: 'M1', fromMe: false, participant: '628111@s.whatsapp.net' },
+      ]);
+      expect(isMarkedUnread).toHaveBeenCalledWith(GROUP);
+      expect(clearUnread).toHaveBeenCalledWith(GROUP, false);
+    },
+  );
+
+  // The session files the chat, its newest message and a mark set by hand under the group's own id.
+  it('undoes the unread mark of the chat a receipt for a suffixed id reached', async () => {
+    const readMessages = jest.fn().mockResolvedValue(undefined);
+    const chatModify = jest.fn().mockResolvedValue(undefined);
+    const clearUnread = jest.fn();
+    const key = { remoteJid: GROUP, id: 'M1', fromMe: false, participant: '628111@s.whatsapp.net' };
+    const newest = (chatId: string) => (chatId === GROUP ? { key, timestamp: 1700000000, jid: GROUP } : null);
+
+    await expect(
+      contacts(
+        { readMessages, chatModify },
+        {
+          clearUnread,
+          isMarkedUnread: chatId => chatId === GROUP,
+          lastMessage: newest,
+          lastInboundMessage: newest,
+        },
+      ).sendSeen('120363000000000000:3@g.us', ['M1'], new Map([['M1', '628111@c.us']])),
+    ).resolves.toBe(true);
+
+    expect(chatModify).toHaveBeenCalledWith(expect.objectContaining({ markRead: true }), GROUP);
+    expect(clearUnread).toHaveBeenCalledWith(GROUP, true);
   });
 
   it('names the phone id form only for a phone id', async () => {

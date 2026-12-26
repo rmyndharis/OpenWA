@@ -107,4 +107,25 @@ describe('Baileys refuses a malformed recipient id before anything reaches the s
     expect(sock.sendPresenceUpdate).toHaveBeenCalledWith('composing', '123456789012345@lid');
     expect(sock.presenceSubscribe).toHaveBeenCalledWith('123456789012345@lid');
   });
+
+  // The id is checked as a send files it, and that is the id WhatsApp is handed.
+  it.each([
+    ['120363000000000000:5@newsletter', '120363000000000000@newsletter'],
+    ['1234567890:5@broadcast', '1234567890@broadcast'],
+    [' 1234567890@BROADCAST ', '1234567890@broadcast'],
+  ])('shows typing to, and subscribes to the presence of, %j as the chat it names', async (chatId, jid) => {
+    await messaging.sendChatState(chatId, 'typing');
+    await messaging.subscribeToPresence(chatId);
+
+    expect(sock.sendPresenceUpdate).toHaveBeenCalledWith('composing', jid);
+    expect(sock.presenceSubscribe).toHaveBeenCalledWith(jid);
+  });
+
+  it('still shows typing to, and subscribes to the presence of, a group named with a device suffix', async () => {
+    await messaging.sendChatState('120363000000000000:3@g.us', 'typing');
+    await messaging.subscribeToPresence('120363000000000000:3@g.us');
+
+    expect(sock.sendPresenceUpdate).toHaveBeenCalledWith('composing', '120363000000000000@g.us');
+    expect(sock.presenceSubscribe).toHaveBeenCalledWith('120363000000000000@g.us');
+  });
 });

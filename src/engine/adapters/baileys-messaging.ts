@@ -72,6 +72,7 @@ import {
   canBePhoneNumber,
   parseWaId,
   phoneDigits,
+  sendChatId,
   toNeutralJid,
   userPart,
   whatsappWebBuildsWid,
@@ -1581,14 +1582,15 @@ export class BaileysMessaging {
   private async toDeliverableJid(chatId: string, expected?: WASocket): Promise<string> {
     const sock = this.sock(expected);
     const { kind, userPart: user } = parseWaId(chatId);
-    // An id that is no phone number goes to WhatsApp as written. A send to a group starts with a query for its
-    // members, and one to a privacy id, a broadcast list or a server nobody knows with one for the devices behind it;
-    // WhatsApp left a group query unanswered for a malformed id (`0@g.us`, `abc@g.us`).
+    // An id that is no phone number goes to WhatsApp as it is handed on. A send to a group starts with a query for
+    // its members, and one to a privacy id, a broadcast list or a server nobody knows with one for the devices behind
+    // it; WhatsApp left a group query unanswered for a malformed id (`0@g.us`, `abc@g.us`).
     if (kind !== 'user') assertBuildableId(chatId);
     if (kind === 'lid') return `${user}@lid`;
     // Baileys reads a group by its exact server, and relays one written `@G.US` as a one-to-one chat.
     if (kind === 'group') return `${user}@g.us`;
-    if (kind !== 'user') return this.host.toEngineJid(chatId);
+    // A channel or a broadcast list as the id was checked, without whatever followed a `:`.
+    if (kind !== 'user') return sendChatId(chatId);
     const pn = this.host.toEngineJid(chatId);
     const digits = phoneDigits(chatId);
     // A phone id written with anything but its digits. WhatsApp left the LID query unanswered for a number with its

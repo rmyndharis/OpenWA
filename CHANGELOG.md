@@ -53,6 +53,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Baileys: an unblock, a channel lookup or change, and the participants of a group change, a new group or a membership
   request decision answer `400` for a malformed id, such as a privacy id of more than 15 digits, as on
   whatsapp-web.js. So do the recipients of a status.
+- Baileys: a chat mute, pin or label change and a read receipt for messages named by id drop whatever follows a `:` in
+  the chat id, as a send does. An id such as `<group>:3@g.us` went to WhatsApp as written.
+- Baileys: a read receipt for messages named by id resets the unread count of the chat it reached when the chat id
+  carries such a suffix. The count stayed.
+- Baileys: the typing indicator and a presence subscription drop whatever follows a `:` in the id of a channel or a
+  broadcast list, as a send does.
 - Baileys: an action on a message, and an archive, a clear, a delete or an unread mark of a chat, whose chat id is a
   phone id that is no number with its country code (`08123456789@c.us`) answers without first asking WhatsApp for the
   privacy id of that number, a lookup it leaves unanswered for a number in national form.
