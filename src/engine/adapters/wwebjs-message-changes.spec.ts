@@ -595,15 +595,16 @@ describe.each([
   });
 
   // The REST send stored its row before the echo came. Its ack waits for the echo on SQLite, and is not lost.
+  const sentByRest = (): Row => ({
+    sessionId: 's1',
+    waMessageId: 'S',
+    chatId: CHAT,
+    direction: 'outgoing',
+    type: 'image',
+    status: 'sent',
+  });
   it('advances the row a REST send stored when the ack came during the download of its echo', async () => {
-    rows.push({
-      sessionId: 's1',
-      waMessageId: 'S',
-      chatId: CHAT,
-      direction: 'outgoing',
-      type: 'image',
-      status: 'sent',
-    });
+    rows.push(sentByRest());
     const retries = holdAckRetries();
     try {
       const media = download();
@@ -621,6 +622,19 @@ describe.each([
     } finally {
       retries.restore();
     }
+  });
+
+  // A download that fails ends the processing too: the echo goes without its media, and the ack kept for it after.
+  it('advances the row a REST send stored when the download of its echo failed after the ack came', async () => {
+    rows.push(sentByRest());
+    const page = jest.fn().mockRejectedValue(new Error('Target closed'));
+    client.emit('message_create', incoming('S', '', { page, fromMe: true }));
+    ackEvent('S', 2);
+    await flush();
+
+    expect(page).toHaveBeenCalled();
+    expect(rows).toEqual([expect.objectContaining({ waMessageId: 'S', status: 'delivered' })]);
+    expect(events('message.ack')).toHaveLength(1);
   });
 
   // An edit that repeats the text the message carries changes nothing: it is announced, and leaves no mark.
