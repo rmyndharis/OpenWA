@@ -1254,6 +1254,8 @@ class ChatSummary(TypedDict):
     # Server returns a plain preview string, not a message object.
     lastMessage: NotRequired[str]
     lastMessageType: NotRequired[MessageType]
+    # Whether this account sent the last message, on any of its devices. Absent means unknown, not False.
+    lastMessageFromMe: NotRequired[bool]
     timestamp: int
     kind: ChatKind
     archived: bool

@@ -472,6 +472,20 @@ class ResourcesTest extends TestCase
         $this->assertArrayNotHasKey('lastMessageType', $chats[1]);
     }
 
+    public function testChatsKeepFalseApartFromAnOmittedLastMessageFromMe(): void
+    {
+        $backend = new MockBackend();
+        $backend->on(200, [
+            ['id' => 'own@c.us', 'lastMessageFromMe' => true],
+            ['id' => 'theirs@c.us', 'lastMessageFromMe' => false],
+            ['id' => 'empty@c.us'],
+        ]);
+        $chats = $backend->makeClient()->chats->list('s');
+        $this->assertTrue($chats[0]['lastMessageFromMe']);
+        $this->assertFalse($chats[1]['lastMessageFromMe']);
+        $this->assertArrayNotHasKey('lastMessageFromMe', $chats[2]);
+    }
+
     public function testChats(): void
     {
         $backend = new MockBackend();

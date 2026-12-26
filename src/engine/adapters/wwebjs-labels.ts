@@ -117,7 +117,8 @@ export class WwebjsLabels {
    * The library resolves a label's chats through getChatById, so one group whose refresh fails one of
    * WhatsApp Web's own invariants failed the whole list. Re-read them with readChatModels, which serves
    * that group from the metadata the page already holds, as the group list does: as last loaded and
-   * without a last message, so its summary has no lastMessageType. Any other rejection is rethrown.
+   * without a last message, so its summary has no lastMessageType and no lastMessageFromMe. Any other rejection is
+   * rethrown.
    */
   private async readLabelChatsLocally(labelId: string, error: unknown): Promise<Chat[]> {
     if (!isPageInvariant(error)) throw error;

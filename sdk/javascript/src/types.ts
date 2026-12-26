@@ -1331,6 +1331,8 @@ export interface ChatSummary {
   /** Preview text of the last message (the server returns a plain string, not an object). */
   lastMessage?: string;
   lastMessageType?: MessageType;
+  /** Whether this account sent the last message, on any of its devices. Absent means unknown, not `false`. */
+  lastMessageFromMe?: boolean;
   /** Unix seconds of the last activity. */
   timestamp: number;
   kind: ChatKind;
