@@ -68,8 +68,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Plugins: `engine.getGroupInfo` answers `null` for an id that is no well-formed group id, without asking WhatsApp.
   On Baileys the call went to WhatsApp, which left it unanswered for 30 seconds; on whatsapp-web.js it threw.
 - Sessions: with `AUTO_START_SESSIONS=true`, a session whose engine launch fails at boot is tried again on its reconnect
-  backoff. The launch was tried once, so on a host that came up before its network the session stayed `failed` or
-  `disconnected` until someone started it.
+  backoff, and reads `initializing` with the reason in `lastError` meanwhile. The launch was tried once, so on a host
+  that came up before its network the session stayed `failed` or `disconnected` until someone started it. Thanks
+  @fariskaya.
+- Dashboard: a session card shows why a launch keeps failing while the session is `initializing`, on a session never
+  linked too, and an open page picks the reason up within 30 seconds. It was shown only once the session was `failed`.
 
 ## [0.42.0] - 2026-12-25
 
