@@ -262,7 +262,7 @@ export class MessageAckRevokeProjector {
   }
 
   /**
-   * What the stored row says of a receipt naming `chatId`: absent, the row it may advance, or a row of another chat.
+   * What the stored row says of a receipt naming `chatId`: absent, the row it may advance, or one it is not a receipt of.
    * Without a row, a message still in flight (`inFlight`, or the entry held now) is judged by the chat it will be
    * written under, and is absent unless that proves the receipt foreign.
    * A row that cannot be read for a reason of its own reads as absent, so the receipt goes out and its retry judges
@@ -298,7 +298,7 @@ export class MessageAckRevokeProjector {
   }
 
   private logForeignReceipt(id: string, messageId: string, chatId: string): void {
-    this.logger.warn('Dropping a receipt that names a message of another chat', {
+    this.logger.warn('Dropping a receipt that names a message of another chat or one the account received', {
       sessionId: id,
       messageId,
       chatId,
@@ -389,9 +389,9 @@ export class MessageAckRevokeProjector {
   }
 
   /**
-   * The furthest of the acks kept for a message in flight whose receipt named its chat, or no chat: one naming another
-   * chat (through the lid directory, as {@link receiptVerdict} judges a written row) is left out. The queued receipt
-   * judgement already logged it.
+   * The furthest of the acks kept for a message in flight whose receipt named its chat, or no chat: one that is no
+   * receipt of the message (through the lid directory, as {@link receiptVerdict} judges a written row) is left out. The
+   * queued receipt judgement already logged it.
    */
   private async furthestParkedAck(
     ref: StoredMessageRef | undefined,
