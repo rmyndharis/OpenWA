@@ -12469,6 +12469,21 @@ describe('BaileysAdapter catalog (#905)', () => {
     expect(fakeSock.sendMessage).not.toHaveBeenCalled();
   });
 
+  it.each(['0@lid', '0@g.us', '+628111@c.us'])(
+    'sendProduct refuses the malformed recipient %s before it reads the catalog',
+    async chatId => {
+      const adapter = await ready();
+      fakeSock.getCatalog.mockResolvedValue({ products: [baileysProduct()], nextPageCursor: undefined });
+
+      const error: unknown = await adapter.sendProduct(chatId, 'nope').catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(BadRequestException);
+      expect(provesNothingSent(error)).toBe(true);
+      expect(fakeSock.getCatalog).not.toHaveBeenCalled();
+      expect(fakeSock.sendMessage).not.toHaveBeenCalled();
+    },
+  );
+
   it('sendProduct rejects BadRequest when the product has no image', async () => {
     const adapter = await ready();
     fakeSock.getCatalog.mockResolvedValue({ products: [baileysProduct({ imageUrls: {} })], nextPageCursor: undefined });

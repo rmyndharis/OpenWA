@@ -59,6 +59,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   carries such a suffix. The count stayed.
 - Baileys: the typing indicator and a presence subscription drop whatever follows a `:` in the id of a channel or a
   broadcast list, as a send does.
+- Baileys: a send refuses a malformed recipient before it fetches its media, reads the catalog for its product or
+  looks up the message named in `quotedMessageId`. It did those first, and answered for the link, the product or the
+  quoted message.
 - Baileys: an action on a message, and an archive, a clear, a delete or an unread mark of a chat, whose chat id is a
   phone id that is no number with its country code (`08123456789@c.us`) answers without first asking WhatsApp for the
   privacy id of that number, a lookup it leaves unanswered for a number in national form.

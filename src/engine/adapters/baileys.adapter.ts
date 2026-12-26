@@ -995,6 +995,8 @@ export class BaileysAdapter implements IWhatsAppEngine {
   }
   async sendProduct(chatId: string, productId: string, body?: string): Promise<MessageResult> {
     const sock = this.ensureReadySocket();
+    // Ahead of the catalog read, which walks every page of it over WhatsApp.
+    this.messaging.assertRecipientForm(chatId);
     const product = await this.catalog.getProduct(productId, sock).catch((error: unknown) => {
       this.ensureReadySocket(sock);
       if (error instanceof EngineNotReadyError) throw markNothingSent(error);

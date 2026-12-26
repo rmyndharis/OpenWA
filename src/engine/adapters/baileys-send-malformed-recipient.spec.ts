@@ -1,6 +1,8 @@
 import { BadRequestException } from '@nestjs/common';
 import type { WASocket } from '@whiskeysockets/baileys';
 import { BaileysMessaging, type BaileysMessagingHost } from './baileys-messaging';
+import * as loadRemoteMedia from '../../common/media/load-remote-media';
+import type { AlbumProgress, Product } from '../interfaces/whatsapp-engine.interface';
 import { markEngineSendFailure } from '../../common/errors/engine-send-failure';
 import { sendFailureProvesNothingSent } from '../../modules/message/idempotency/send-idempotency.interceptor';
 
@@ -127,5 +129,82 @@ describe('Baileys refuses a malformed recipient id before anything reaches the s
 
     expect(sock.sendPresenceUpdate).toHaveBeenCalledWith('composing', '120363000000000000@g.us');
     expect(sock.presenceSubscribe).toHaveBeenCalledWith('120363000000000000@g.us');
+  });
+
+  // The message a send names in `quotedMessageId` is looked up before the send is built. For a recipient the send then
+  // refused, the request answered for a quoted message that was not found.
+  it.each([
+    [
+      'sendLocationMessage',
+      (m: BaileysMessaging, chatId: string) =>
+        m.sendLocationMessage(chatId, { latitude: 1, longitude: 2, quotedMessageId: 'GONE' }),
+    ],
+    [
+      'sendContactMessage',
+      (m: BaileysMessaging, chatId: string) =>
+        m.sendContactMessage(chatId, { name: 'Ann', number: '628111', quotedMessageId: 'GONE' }),
+    ],
+    [
+      'sendPollMessage',
+      (m: BaileysMessaging, chatId: string) =>
+        m.sendPollMessage(chatId, { name: 'Tea?', options: ['yes', 'no'], quotedMessageId: 'GONE' }),
+    ],
+  ])('%s refuses a malformed recipient before it looks up its quotedMessageId', async (_name, send) => {
+    for (const chatId of ['0@lid', '0@g.us', '+628123456789@c.us', 'abc@c.us']) {
+      const error: unknown = await send(messaging, chatId).catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(BadRequestException);
+      expect(sendFailureProvesNothingSent(markEngineSendFailure(error))).toBe(true);
+    }
+    expect(sock.sendMessage).not.toHaveBeenCalled();
+  });
+
+  // A send that carries media fetched it first and refused the recipient after: a request that could not go out cost a
+  // download, and was answered for the link where that could not be read.
+  describe('a send that carries media', () => {
+    const media = { data: 'https://media.example/file', mimetype: 'application/octet-stream' };
+    const product: Product = {
+      id: 'P1',
+      name: 'Tea',
+      imageUrl: 'https://media.example/tea.jpg',
+      url: 'https://shop.example/tea',
+      isAvailable: true,
+    };
+    const progress: AlbumProgress = { beforeTile: () => Promise.resolve(), tileSent: () => Promise.resolve() };
+    const sends: [string, (m: BaileysMessaging, chatId: string) => Promise<unknown>][] = [
+      ['sendImageMessage', (m, chatId) => m.sendImageMessage(chatId, media)],
+      ['sendVideoMessage', (m, chatId) => m.sendVideoMessage(chatId, media)],
+      ['sendAudioMessage', (m, chatId) => m.sendAudioMessage(chatId, media)],
+      ['sendDocumentMessage', (m, chatId) => m.sendDocumentMessage(chatId, media)],
+      ['sendStickerMessage', (m, chatId) => m.sendStickerMessage(chatId, media)],
+      ['sendAlbumMessage', (m, chatId) => m.sendAlbumMessage(chatId, [media, media], progress)],
+      ['sendProductMessage', (m, chatId) => m.sendProductMessage(chatId, product)],
+    ];
+    let loader: jest.SpyInstance;
+
+    beforeEach(() => {
+      loader = jest.spyOn(loadRemoteMedia, 'loadRemoteMediaBuffer').mockRejectedValue(new Error('unreachable'));
+    });
+    afterEach(() => jest.restoreAllMocks());
+
+    it.each(sends)('%s refuses a malformed recipient before it fetches anything', async (_name, send) => {
+      for (const chatId of ['0@lid', '0@g.us', '123@foo.bar', '+628123456789@c.us', 'abc@c.us']) {
+        const error: unknown = await send(messaging, chatId).catch((e: unknown) => e);
+
+        expect(error).toBeInstanceOf(BadRequestException);
+        expect(sendFailureProvesNothingSent(markEngineSendFailure(error))).toBe(true);
+      }
+      expect(loader).not.toHaveBeenCalled();
+      expect(sock.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it('still fetches the media of a send to a well-formed recipient', async () => {
+      loader.mockResolvedValue({ data: Buffer.from('%PDF'), mimetype: 'application/pdf' });
+
+      await messaging.sendDocumentMessage('123456789012345@lid', media);
+
+      expect(loader).toHaveBeenCalledTimes(1);
+      expect(sock.sendMessage).toHaveBeenCalledTimes(1);
+    });
   });
 });

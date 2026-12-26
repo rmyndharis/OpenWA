@@ -980,6 +980,7 @@ export class BaileysMessaging {
     expected?: WASocket,
   ): Promise<MessageResult> {
     const socket = this.ensureReadyToSend(expected);
+    this.assertRecipientForm(chatId);
     if (!product.imageUrl) {
       throw markNothingSent(
         new BadRequestException(`Product ${product.id} has no image — a product card requires one`),
@@ -1011,6 +1012,7 @@ export class BaileysMessaging {
 
   async sendImageMessage(chatId: string, media: MediaInput): Promise<MessageResult> {
     const socket = this.ensureReadyToSend();
+    this.assertRecipientForm(chatId);
     const { data, mimetype } = await resolveMediaBuffer(media, this.host.sessionProxyUrl(), 'image/jpeg');
     await assertReadableImage(data);
     return this.sendContent(
@@ -1028,6 +1030,7 @@ export class BaileysMessaging {
 
   async sendVideoMessage(chatId: string, media: MediaInput): Promise<MessageResult> {
     const socket = this.ensureReadyToSend();
+    this.assertRecipientForm(chatId);
     const { data, mimetype } = await resolveMediaBuffer(media, this.host.sessionProxyUrl(), 'video/mp4');
     return this.sendContent(
       chatId,
@@ -1047,6 +1050,7 @@ export class BaileysMessaging {
 
   async sendAudioMessage(chatId: string, media: MediaInput): Promise<MessageResult> {
     const socket = this.ensureReadyToSend();
+    this.assertRecipientForm(chatId);
     const { data, mimetype } = await resolveMediaBuffer(media, this.host.sessionProxyUrl(), 'audio/mpeg');
     const ptt = media.ptt ?? false;
     return this.sendContent(
@@ -1071,6 +1075,7 @@ export class BaileysMessaging {
 
   async sendDocumentMessage(chatId: string, media: MediaInput): Promise<MessageResult> {
     const socket = this.ensureReadyToSend();
+    this.assertRecipientForm(chatId);
     const { data, mimetype, filename } = await resolveMediaBuffer(
       media,
       this.host.sessionProxyUrl(),
@@ -1104,6 +1109,7 @@ export class BaileysMessaging {
         new BadRequestException('send-album goes to a contact or a group, not a channel, status or broadcast list'),
       );
     }
+    this.assertRecipientForm(chatId);
     const photos = await this.resolveAlbumPhotos(media);
     const header: { sent?: WAMessage; route?: SendRoute } = {};
     const announcement = { album: { expectedImageCount: photos.length, expectedVideoCount: 0 } };
@@ -1211,6 +1217,7 @@ export class BaileysMessaging {
 
   async sendStickerMessage(chatId: string, media: MediaInput): Promise<MessageResult> {
     const socket = this.ensureReadyToSend();
+    this.assertRecipientForm(chatId);
     const { data, mimetype } = await resolveMediaBuffer(media, this.host.sessionProxyUrl());
     // A sticker has neither text nor caption, but stickerMessage carries a contextInfo like every
     // other content type, so a mention still tags the participant. The route accepts the field
@@ -1226,6 +1233,7 @@ export class BaileysMessaging {
 
   async sendLocationMessage(chatId: string, location: LocationInput): Promise<MessageResult> {
     const socket = this.ensureReadyToSend();
+    this.assertRecipientForm(chatId);
     return this.sendContent(
       chatId,
       {
@@ -1243,6 +1251,7 @@ export class BaileysMessaging {
 
   async sendContactMessage(chatId: string, contact: ContactCard): Promise<MessageResult> {
     const socket = this.ensureReadyToSend();
+    this.assertRecipientForm(chatId);
     return this.sendContent(
       chatId,
       {
@@ -1259,6 +1268,7 @@ export class BaileysMessaging {
 
   async sendPollMessage(chatId: string, poll: PollInput): Promise<MessageResult> {
     const socket = this.ensureReadyToSend();
+    this.assertRecipientForm(chatId);
     // selectableCount 1 = single choice; 0 = no limit, which is how WhatsApp expresses
     // "allow multiple answers". Baileys generates the poll's messageSecret itself.
     return this.sendContent(
@@ -1581,33 +1591,17 @@ export class BaileysMessaging {
    */
   private async toDeliverableJid(chatId: string, expected?: WASocket): Promise<string> {
     const sock = this.sock(expected);
+    this.assertRecipientForm(chatId);
     const { kind, userPart: user } = parseWaId(chatId);
-    // An id that is no phone number goes to WhatsApp as it is handed on. A send to a group starts with a query for
-    // its members, and one to a privacy id, a broadcast list or a server nobody knows with one for the devices behind
-    // it; WhatsApp left a group query unanswered for a malformed id (`0@g.us`, `abc@g.us`).
-    if (kind !== 'user') assertBuildableId(chatId);
     if (kind === 'lid') return `${user}@lid`;
     // Baileys reads a group by its exact server, and relays one written `@G.US` as a one-to-one chat.
     if (kind === 'group') return `${user}@g.us`;
-    // A channel or a broadcast list as the id was checked, without whatever followed a `:`.
+    // A channel, a broadcast list or an id on another host, as the id was checked.
     if (kind !== 'user') return sendChatId(chatId);
     const pn = this.host.toEngineJid(chatId);
-    const digits = phoneDigits(chatId);
-    // A phone id written with anything but its digits. WhatsApp left the LID query unanswered for a number with its
-    // country code written so (a `+`, a hyphen, parentheses, a stray letter): a send was held for a minute and then
-    // failed. And the recipient check asks about the digits alone, which a letter, a digit of another script or a sign
-    // that is no separator can make another number, in whatever form the number is written. A separator cannot: a
-    // dash, a slash, a space, or a mark nobody sees that a pasted number carries.
-    if (digits && digits !== user && (canBePhoneNumber(digits) || /[^\d\s+()/\p{Pd}\p{Cf}]/u.test(user))) {
-      throw markNothingSent(
-        new BadRequestException(
-          `${chatId} is not an id WhatsApp accepts: a phone id is the number with its country code in digits, as in 628123456789@c.us`,
-        ),
-      );
-    }
     // WhatsApp leaves the LID query unanswered for digits that can be no phone number, holding the caller for the
     // whole budget; the recipient check that follows answers for them at once.
-    if (!canBePhoneNumber(digits)) return pn;
+    if (!canBePhoneNumber(phoneDigits(chatId))) return pn;
     try {
       const lid = await withQueryDeadline(
         Promise.resolve(sock.signalRepository?.lidMapping?.getLIDForPN(pn)),
@@ -1629,6 +1623,38 @@ export class BaileysMessaging {
       if (error instanceof EngineTransportError) throw new EngineNotSentError(error.message);
       return pn; // LID resolution is best-effort; the phone destination must still be canonical.
     }
+  }
+
+  /**
+   * Refuses a recipient for the form of its id alone, with a 400 that proves nothing was sent. Nothing is asked of
+   * WhatsApp for it, so a send runs it before what it looks up for its content: the media it carries, the product it
+   * shows, the message its `quotedMessageId` names. A request that cannot go out costs no download and no catalog
+   * read, and is answered for its id rather than for a link that could not be read or a message that was not found.
+   * A reply, a forward, a button click and a reaction are keyed to a stored message and answer for that one first.
+   */
+  assertRecipientForm(chatId: string): void {
+    const { kind, userPart: user } = parseWaId(chatId);
+    // An id that is no phone number goes to WhatsApp as it is handed on. A send to a group starts with a query for
+    // its members, and one to a privacy id, a broadcast list or a server nobody knows with one for the devices behind
+    // it; WhatsApp left a group query unanswered for a malformed id (`0@g.us`, `abc@g.us`).
+    if (kind !== 'user') {
+      assertBuildableId(chatId);
+      return;
+    }
+    const digits = phoneDigits(chatId);
+    // A phone id written with anything but its digits. WhatsApp left the LID query unanswered for a number with its
+    // country code written so (a `+`, a hyphen, parentheses, a stray letter): a send was held for a minute and then
+    // failed. And the recipient check asks about the digits alone, which a letter, a digit of another script or a sign
+    // that is no separator can make another number, in whatever form the number is written. A separator cannot: a
+    // dash, a slash, a space, or a mark nobody sees that a pasted number carries.
+    if (digits && digits !== user && (canBePhoneNumber(digits) || /[^\d\s+()/\p{Pd}\p{Cf}]/u.test(user))) {
+      throw markNothingSent(
+        new BadRequestException(
+          `${chatId} is not an id WhatsApp accepts: a phone id is the number with its country code in digits, as in 628123456789@c.us`,
+        ),
+      );
+    }
+    this.assertNamedRecipient(chatId);
   }
 
   /**
