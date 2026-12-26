@@ -72,7 +72,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its `message.ack` now follows its `message.sent`. Thanks @fariskaya for the report.
 - whatsapp-web.js: `message.sent` carries the message an own message quotes, the coordinates of a location and the
   detail of a call, as `message.received` does, and the stored row keeps the quote and the call. A reply written on the
-  phone reached webhooks, plugins and the dashboard without its quote.
+  phone reached webhooks, plugins and the dashboard without its quote. Thanks @fariskaya.
 
 ## [0.42.0] - 2026-12-25
 

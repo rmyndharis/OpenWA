@@ -661,6 +661,51 @@ describe.each([
     }
   });
 
+  // The lookup of a quote is awaited like a download, so an ack that comes during it follows the reply as well.
+  it('stores an own reply as delivered when the ack came during the lookup of its quote', async () => {
+    const retries = holdAckRetries();
+    try {
+      const quoted = deferred<{ id: { _serialized: string }; type: string; body: string }>();
+      client.emit('message_create', {
+        ...incoming('S', 'Friday', { fromMe: true }),
+        hasQuotedMsg: true,
+        getQuotedMessage: () => quoted.promise,
+      });
+      await flush();
+      ackEvent('S', 2);
+      await flush();
+      await retries.run();
+      quoted.resolve({ id: { _serialized: 'Q' }, type: 'chat', body: 'Which day?' });
+      await flush();
+      await retries.run();
+
+      expect(rows).toEqual([
+        expect.objectContaining({
+          waMessageId: 'S',
+          status: 'delivered',
+          metadata: { quotedMessage: { id: 'Q', body: 'Which day?' } },
+        }),
+      ]);
+    } finally {
+      retries.restore();
+    }
+  });
+
+  // An own status post is not handed on as a message, so nothing is looked up for it.
+  it('looks up no quote for an own status post', async () => {
+    const getQuotedMessage = jest.fn();
+    client.emit('message_create', {
+      ...incoming('ST', 'story', { fromMe: true }),
+      to: 'status@broadcast',
+      hasQuotedMsg: true,
+      getQuotedMessage,
+    });
+    await flush();
+
+    expect(getQuotedMessage).not.toHaveBeenCalled();
+    expect(events('message.sent')).toEqual([]);
+  });
+
   // A download that fails ends the processing too: the echo goes without its media, and the ack kept for it after.
   it('advances the row a REST send stored when the download of its echo failed after the ack came', async () => {
     rows.push(sentByRest());

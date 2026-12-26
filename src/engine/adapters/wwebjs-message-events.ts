@@ -388,7 +388,10 @@ export function registerWwebjsMessageEvents(client: Client, host: WwebjsEngineHo
         }
       }
       addLocationAndCall(msg, incomingMessage);
-      if (msg.hasQuotedMsg) await addQuote(host, msg, incomingMessage, ticket);
+      // Nor is a quote looked up for an own status post.
+      if (msg.hasQuotedMsg && !incomingMessage.isStatusBroadcast) {
+        await addQuote(host, msg, incomingMessage, ticket);
+      }
       try {
         if (!processing.handOver(incomingMessage)) {
           host.logger.debug('Not handing over an own message deleted for everyone while it was processed', {
