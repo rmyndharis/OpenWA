@@ -2117,3 +2117,51 @@ export const statsApi = {
   getOverview: () => request<OverviewStats>('/stats/overview'),
   getMessages: (period: StatsPeriod) => request<MessageStats>(`/stats/messages?period=${enc(period)}`),
 };
+
+// =============================================================================
+// Automation Rules (Auto-Reply) API
+// =============================================================================
+
+export interface AutomationRuleCondition {
+  field: string;
+  operator: string;
+  value?: string | number | boolean | string[];
+}
+
+export interface AutomationRule {
+  id: string;
+  sessionId: string;
+  name: string;
+  enabled: boolean;
+  conditions: { conditions?: AutomationRuleCondition[] } | null;
+  replyText: string;
+  cooldownSeconds: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AutomationRulePayload {
+  name: string;
+  replyText: string;
+  conditions?: { conditions: AutomationRuleCondition[] } | null;
+  cooldownSeconds?: number;
+  enabled?: boolean;
+}
+
+export const automationApi = {
+  list: (sessionId: string) => request<AutomationRule[]>(`/sessions/${enc(sessionId)}/automation-rules`),
+  create: (sessionId: string, data: AutomationRulePayload) =>
+    request<AutomationRule>(`/sessions/${enc(sessionId)}/automation-rules`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  update: (sessionId: string, ruleId: string, data: Partial<AutomationRulePayload>) =>
+    request<AutomationRule>(`/sessions/${enc(sessionId)}/automation-rules/${enc(ruleId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    }),
+  remove: (sessionId: string, ruleId: string) =>
+    request<void>(`/sessions/${enc(sessionId)}/automation-rules/${enc(ruleId)}`, {
+      method: 'DELETE',
+    }),
+};

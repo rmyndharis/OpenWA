@@ -10,6 +10,7 @@ export const DASHBOARD_PAGE_CAPABILITIES = {
   '/': ['sessions:read'],
   '/sessions': ['sessions:read'],
   '/chats': ['chats:read', 'messages:read', 'sessions:read'],
+  '/autoreply': ['automation:read', 'sessions:read'],
   '/number-checker': ['contacts:read', 'sessions:read'],
   '/webhooks': ['webhooks:read'],
   '/templates': ['templates:read', 'sessions:read'],
