@@ -4356,7 +4356,7 @@ Get recent messages from a channel/newsletter.
 ]
 ```
 
-Bare array. `timestamp` is an epoch number (seconds). Neither engine populates `mediaUrl` on channel messages today; use `hasMedia` to tell a media post apart. An update with neither text nor media is not listed, which is how WhatsApp Web keeps an update that was deleted.
+Bare array. `timestamp` is an epoch number (seconds). Neither engine populates `mediaUrl` on channel messages today; use `hasMedia` to tell a media post apart. An update with neither text nor media is not listed, which is how WhatsApp Web keeps an update that was deleted, and does not count towards `limit`: the gateway looks further back for the updates still missing, over the channel's newest 500 entries at most, deleted ones included.
 
 **Errors:** `400` `Session is not started`, or on whatsapp-web.js a malformed channel id (§6.1) · `401` missing/invalid API key · `404` `Channel <channelId> not found` (the id is not a channel, as it does not end in `@newsletter` in any letter case; on whatsapp-web.js, also an id not among the channels the account follows) · `409` conflict or engine not ready (retryable) · `501` not supported on the active engine · `503` on whatsapp-web.js, the page died mid-read or WhatsApp Web did not answer within the protocol timeout (retryable)
 
