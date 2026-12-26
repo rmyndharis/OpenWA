@@ -116,6 +116,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Baileys: a message that reaches the gateway together with its own edit, as after a reconnect, is reported with the
   time it was sent, and `message.edited` follows. It was reported as if sent with the new text at the time of the edit,
   a later encrypted edit of it was not read, and a photo whose caption was edited arrived without its media.
+- Baileys: when receipts of an own message arrive together, as after a reconnect, the furthest one counts, and each
+  member's of a broadcast list. The last one won, so the `sent` with which the account's own phone confirms a message
+  hid a `failed`, or the `delivered` or `read` of its recipient: no `message.ack` told of it and the stored message
+  stayed `sent`.
 - Baileys: an edit or a reaction that comes while the history sync that brings its message is still being stored
   reaches the stored message and the chat preview, which kept the old text.
 - Baileys: an edit that a stop cut short together with its message is handed back after it, whichever was cut first.

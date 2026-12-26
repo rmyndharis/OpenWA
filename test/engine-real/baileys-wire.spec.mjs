@@ -679,3 +679,39 @@ test('a receipt of several messages names them in its list, whatever stands in f
     ['M2', 'read'],
   ]);
 });
+
+test('of the receipts that arrive together after a reconnect none takes back or hides another', async t => {
+  const told = [];
+  const session = await startSocketSession(t, undefined, {
+    onMessageAck: (id, status) => told.push([id, status]),
+    onMessageCreate: message => told.push([message.id, 'message.sent']),
+  });
+  const list = '1700000000@broadcast';
+  const me = '99999999999999@lid';
+  const receipt = (id, attrs) =>
+    session.inject({ tag: 'receipt', attrs: { id, t: String(now()), offline: '0', ...attrs } });
+  session.sock.ev.buffer();
+
+  // The account's own phone confirms each message too, here after the recipient did.
+  receipt('READ', { from: PEER, type: 'read' });
+  receipt('READ', { from: me, recipient: PEER, type: 'sender' });
+  const typed = { from: me, recipient: PEER, id: 'TYPED', offline: '0' };
+  session.inject(messageNode(typed, { conversation: 'typed on the phone' }));
+  receipt('TYPED', { from: PEER });
+  receipt('TYPED', { from: me, recipient: PEER, type: 'sender' });
+  // Two members of a broadcast list and the account's own tablet.
+  receipt('LIST', { from: list, participant: PEER, type: 'read' });
+  receipt('LIST', { from: list, participant: '22222222222222@lid' });
+  receipt('LIST', { from: list, participant: '99999999999999:58@lid', type: 'read' });
+  await until(() => session.written.filter(xml => xml.startsWith('<ack ')).length === 7, 'the receipts to be taken');
+  assert.deepEqual(told, []);
+
+  await session.settled(() => told.length >= 5, 'the window to be let go');
+  assert.deepEqual(told.sort(), [
+    ['LIST', 'delivered'],
+    ['LIST', 'read'],
+    ['READ', 'read'],
+    ['TYPED', 'delivered'],
+    ['TYPED', 'message.sent'],
+  ]);
+});

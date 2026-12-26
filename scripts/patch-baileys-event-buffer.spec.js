@@ -156,7 +156,7 @@ test('a buffer patched before the later parts existed gets those alone', t => {
     note:
       'the event buffer releases the first-sync chat updates no chunk settles; ' +
       'the event buffer keeps an RSVP apart from its event; ' +
-      'the event buffer keeps an edit apart from its message',
+      'the event buffer keeps an edit apart from its message and the furthest status of each',
   });
   const patched = fs.readFileSync(file, 'utf8');
   assert.equal(count(patched, MARKER), 1);
@@ -172,7 +172,7 @@ test('a library with no conditional chat updates gets the other parts alone', t 
     note:
       'the event buffer keeps every group update, the history sync lid to phone pairs and every RSVP; ' +
       'the event buffer keeps an RSVP apart from its event; ' +
-      'the event buffer keeps an edit apart from its message',
+      'the event buffer keeps an edit apart from its message and the furthest status of each',
   });
   assert.equal(count(fs.readFileSync(file, 'utf8'), CHAT_MARKER), 0);
   assert.equal(isApplied(dir), true);
@@ -274,6 +274,15 @@ const PARTY = { name: 'Party', description: 'as sent' };
 const SECRET = { messageContextInfo: { messageSecret: 'secret' } };
 const TIMER = { contextInfo: { expiration: 86400 } };
 const LUNCH_IN_A_TIMED_CHAT = { ephemeralMessage: { message: { eventMessage: { name: 'Lunch' } } } };
+
+// An own message as it comes from another device of the account, and a receipt of it as Socket/messages-recv.js emits it:
+// 2 is the account's own phone, 3 a delivery, 4 a read, 0 a refusal by the server.
+const own = (id, key) => ({
+  messages: [{ key: { remoteJid: 'peer@lid', id, fromMe: true, ...key }, message: 'typed', status: 2 }],
+  type: 'append',
+});
+const receipt = (id, status, key) => [{ key: { remoteJid: 'peer@lid', id, fromMe: true, ...key }, update: { status } }];
+const LIST = { remoteJid: '1700000000@broadcast' };
 
 const SCENARIOS = [
   {
@@ -420,6 +429,76 @@ const SCENARIOS = [
       ['NOT THEIRS', { eventMessage: PARTY, ...SECRET }, 100],
       ['NO EVENT', { conversation: 'as sent', ...SECRET }, 100],
       ['CLAIMED', { eventMessage: PARTY, ...SECRET }, 100],
+    ],
+  },
+  {
+    label: 'the furthest status of an own message, and the receipt of each member of a broadcast list',
+    emits: [
+      ['messages.update', receipt('READ', 4)],
+      ['messages.update', receipt('READ', 2)],
+      ['messages.update', receipt('REFUSED', 2)],
+      ['messages.update', receipt('REFUSED', 0)],
+      ['messages.update', receipt('REFUSED FIRST', 0)],
+      ['messages.update', receipt('REFUSED FIRST', 2)],
+      // A second device of the recipient had it sent again, which the server refused.
+      ['messages.update', receipt('REFUSED LATER', 3)],
+      ['messages.update', receipt('REFUSED LATER', 0)],
+      ['messages.update', receipt('ARRIVED AFTER ALL', 0)],
+      ['messages.update', receipt('ARRIVED AFTER ALL', 3)],
+      ['messages.update', receipt('TOLD FIRST', 3)],
+      ['messages.update', receipt('TOLD FIRST', 2)],
+      ['messages.upsert', own('TOLD FIRST')],
+      ['messages.upsert', own('TOLD LAST')],
+      ['messages.update', receipt('TOLD LAST', 3)],
+      ['messages.update', receipt('TOLD LAST', 2)],
+      ['messages.update', receipt('TO A LIST', 4, { ...LIST, participant: 'one@lid' })],
+      ['messages.update', receipt('TO A LIST', 3, { ...LIST, participant: 'two@lid' })],
+      ['messages.upsert', own('LIST TYPED', { ...LIST, participant: 'me@lid' })],
+      ['messages.update', receipt('LIST TYPED', 4, { ...LIST, participant: 'me@lid' })],
+      ['messages.update', receipt('LIST TYPED', 3, { ...LIST, participant: 'two@lid' })],
+      ['messaging-history.set', { ...history([]), messages: own('SYNCED').messages }],
+      ['messages.update', receipt('SYNCED', 4)],
+      ['messages.update', receipt('SYNCED', 2)],
+      // A received message read on the phone, whose status the buffer counts the unread messages by.
+      ['messages.update', receipt('RECEIVED', 4, { fromMe: false })],
+      ['messages.update', receipt('RECEIVED', 3, { fromMe: false })],
+    ],
+    read: seen => [
+      ...[...seen['messaging-history.set'], ...seen['messages.upsert']]
+        .flatMap(({ messages }) => messages)
+        .map(({ key, status }) => [key.id, status]),
+      ...seen['messages.update']
+        .flat()
+        .map(({ key, update }) => [key.id, update.status, key.participant].filter(v => v !== undefined)),
+    ],
+    pristine: [
+      ['SYNCED', 2],
+      ['TOLD FIRST', 2],
+      ['TOLD LAST', 2],
+      ['LIST TYPED', 3],
+      ['READ', 2],
+      ['REFUSED', 0],
+      ['REFUSED FIRST', 2],
+      ['REFUSED LATER', 0],
+      ['ARRIVED AFTER ALL', 3],
+      ['TO A LIST', 3, 'one@lid'],
+      ['RECEIVED', 3],
+    ],
+    patched: [
+      ['SYNCED', 4],
+      ['TOLD FIRST', 3],
+      ['TOLD LAST', 3],
+      ['LIST TYPED', 2],
+      ['READ', 4],
+      ['REFUSED', 0],
+      ['REFUSED FIRST', 0],
+      ['REFUSED LATER', 3],
+      ['ARRIVED AFTER ALL', 3],
+      ['TO A LIST', 4, 'one@lid'],
+      ['TO A LIST', 3, 'two@lid'],
+      ['LIST TYPED', 4, 'me@lid'],
+      ['LIST TYPED', 3, 'two@lid'],
+      ['RECEIVED', 3],
     ],
   },
 ];

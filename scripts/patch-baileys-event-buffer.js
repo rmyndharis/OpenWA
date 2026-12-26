@@ -29,6 +29,10 @@
  *     of the edit, and without what an edit does not carry: the message's secret, with which every later
  *     encrypted edit, vote and RSVP is read, and the address and key of a media whose caption was edited.
  *     Nor does the buffer ask who sent the change, which is the listener's to judge.
+ *  7. A receipt is folded into its message, or into the receipt before it, by Object.assign, so the last status
+ *     wins. The account's own phone confirms every message as `sent`, which takes back the `delivered` or
+ *     `read` of the recipient. Of a message to a broadcast list one member's receipt is left, under the name of
+ *     another.
  *
  * The patch keeps the updates of a group as an ordered list (flattened when the batch is emitted, so
  * the order within a group holds while groups keep the order they first appeared in), concatenates the
@@ -40,7 +44,9 @@
  * deletion that is not from the message's own sender; one that is still takes the message with it, so that
  * content withdrawn before anybody heard of it is not announced. The exception is the edit of an event or a
  * poll, which arrives sealed and which the adapter does not read: its author's is still folded in, but into
- * the event or the poll alone, so that the message keeps its time and its secret.
+ * the event or the poll alone, so that the message keeps its time and its secret. Of the statuses of a message
+ * the furthest is kept, and the receipts of a broadcast list's members stay updates of their own. A refusal by
+ * the server goes further than `sent` and less far than `delivered`, as in the stored message.
  *
  * A waiting first-sync update (the library's `pendingChatUpdates`, a list per chat) is still settled by a
  * chunk or upsert of its chat. It is released once no chunk is due: when the recent history sync
@@ -52,16 +58,16 @@
  * goes on waiting for it, as the library has it.
  *
  * Exact and self-disabling, like the other patchers, in four parts with a marker each: the five sites of
- * the first three fixes, the six of the fourth, the two of the fifth and the four of the sixth. A part's
+ * the first three fixes, the six of the fourth, the two of the fifth and the five of the last two. A part's
  * sites are all or nothing, an unknown shape fails rather than shipping unpatched, and a part the library
  * carries itself is left alone (the first three: a groups.update case without the first-wins guard, and a
  * buffer that handles lidPnMappings and eventResponses; the fourth: a buffer with no conditional chat
  * updates at all; the fifth: a buffer that folds in no update without looking for eventResponses; the
- * sixth: one that looks for editedMessage). A library that carries only some of the first three fails, as
+ * last: one that looks for editedMessage). A library that carries only some of the first three fails, as
  * an unknown shape.
  *
  * **RETIRE THIS** once @whiskeysockets/baileys keeps these events itself. 7.2.4 keeps every waiting
- * update of a chat and lets it win over the chunk, but still loses all six.
+ * update of a chat and lets it win over the chunk, but still loses all seven.
  */
 'use strict';
 
@@ -301,11 +307,27 @@ const EDIT_RESEND_FIND = '                        Object.assign(message, pending
 const EDIT_RESEND_REPLACE =
   '                        Object.assign(message, foldable(message, pendingUpdate.update));\n';
 
+const RECEIPT_FIND = `            for (const { key, update } of msgUpdates) {
+                const keyStr = stringifyMessageKey(key);
+`;
+const RECEIPT_REPLACE = `            for (const { key, update: arrived } of msgUpdates) {
+                // The receipt of a member of a broadcast list is kept apart from the message and from the others' receipts,
+                // as the listener judges it by who gave it.
+                const receipt = key.fromMe && arrived.status;
+                const keyStr = stringifyMessageKey(key) + (receipt && key.participant ? \`,\${key.participant}\` : '');
+                const held = data.historySets.messages[keyStr] || data.messageUpserts[keyStr]?.message || data.messageUpdates[keyStr]?.update;
+                // Of two statuses the further one counts. A refusal (0) stands between sent (2), which the account's own phone
+                // says of every message, and delivered (3), which proves that the message arrived.
+                const reach = status => status === 0 ? 2.5 : status;
+                const update = key.fromMe && reach(arrived.status) < reach(held?.status) ? { ...arrived, status: held.status } : arrived;
+`;
+
 const EDIT_SITES = [
   ['foldable update', FOLDABLE_FIND, FOLDABLE_REPLACE],
   ['edit in messages.upsert', EDIT_UPSERT_FIND, EDIT_UPSERT_REPLACE],
   ['edit in messages.update', EDIT_UPDATE_FIND, EDIT_UPDATE_REPLACE],
   ['edit of a resent message', EDIT_RESEND_FIND, EDIT_RESEND_REPLACE],
+  ['receipt in messages.update', RECEIPT_FIND, RECEIPT_REPLACE],
 ];
 
 const GROUPS_CASE = /case 'groups\.update':((?:(?!break;)[\s\S])*)break;/;
@@ -359,7 +381,7 @@ const PARTS = [
     carriesFix: source =>
       EDIT_SITES.filter(isRewrite).every(([, find]) => !source.includes(find)) && /\beditedMessage\b/.test(source),
     upstream: 'the library already keeps an edit apart from its message',
-    note: 'the event buffer keeps an edit apart from its message',
+    note: 'the event buffer keeps an edit apart from its message and the furthest status of each',
   },
 ];
 
