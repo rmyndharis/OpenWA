@@ -1414,7 +1414,7 @@ const verbPairsOf = (sdk, querySites = []) => {
   if (sdk.name === 'go') return goVerbPairs(join(root, sdk.dir));
   const pairs = new Set();
   for (const file of walk(join(root, sdk.dir), sdk.exts)) {
-    const src = readFileSync(file, 'utf8');
+    const src = readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
     const patterns =
       sdk.name === 'javascript'
         ? [/(GET|POST|PUT|PATCH|DELETE)'\s*,\s*[\s\S]{0,80}?path:\s*[`'"]([^`'"]+)[`'"](?:\s*,\s*(query\b(?:\s*:\s*(?:\{[^}]*\}|\w+))?))?/g]

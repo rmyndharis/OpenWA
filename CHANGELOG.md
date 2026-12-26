@@ -91,6 +91,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Plugins: a message that a `message:sent` hook sends runs no `message:sent` hook itself however late the engine
   hands it over. The mark that says so expired after five minutes, which a raised `MEDIA_DOWNLOAD_TIMEOUT_MS` on a
   page that does not answer could outlast.
+- Development: `npm run check:sdk-coverage`, `npm run check:chart` and the script specs give the same verdicts on a
+  Windows checkout with CRLF line endings, where the SDK coverage check reported query parameters that are sent as
+  missing. Thanks @Sandeepsharmawagle.
 
 ## [0.42.0] - 2026-12-25
 

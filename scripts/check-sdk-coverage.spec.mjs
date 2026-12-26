@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -66,8 +66,11 @@ test('a run through a symlinked path still reports', () => {
   }
 });
 
-/** A copy of the sources the gate reads, so a case can break one of them; `fn` gets an edit helper and a runner. */
-function withCopy(fn) {
+/**
+ * A copy of the sources the gate reads, so a case can break one of them; `fn` gets an edit helper and a runner.
+ * With `crlf` every copied file ends its lines the way a Windows checkout has them.
+ */
+function withCopy(fn, { crlf = false } = {}) {
   const repo = fileURLToPath(new URL('..', import.meta.url));
   const dir = mkdtempSync(join(tmpdir(), 'sdk-coverage-copy-'));
   try {
@@ -84,6 +87,13 @@ function withCopy(fn) {
       'sdk/go',
     ]) {
       cpSync(join(repo, path), join(dir, path), { recursive: true });
+    }
+    if (crlf) {
+      for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true })) {
+        if (!entry.isFile()) continue;
+        const file = join(entry.parentPath, entry.name);
+        writeFileSync(file, readFileSync(file, 'utf8').replace(/\r?\n/g, '\r\n'));
+      }
     }
     const run = () =>
       spawnSync(process.execPath, [join(dir, 'scripts', 'check-sdk-coverage.mjs')], { encoding: 'utf8' });
@@ -103,6 +113,24 @@ function withCopy(fn) {
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+test('the gate gives the same verdicts on a CRLF checkout', () => {
+  // The string case above reaches one parser. Here the whole gate runs on sources with CRLF endings: withCopy
+  // itself asserts the untouched copy passes, and the gate must still see a route one client stopped building.
+  withCopy(
+    ({ edit, run }) => {
+      edit(
+        'sdk/php/src/Client.php',
+        "return $this->http->requestNullableArray('POST', '/api/auth/validate') ?? [];",
+        'return [];',
+      );
+      const without = run();
+      assert.equal(without.status, 1, without.stdout + without.stderr);
+      assert.match(without.stderr, /\/api\/auth\/validate .*built by no method in: php/);
+    },
+    { crlf: true },
+  );
+});
 
 test('the key validation route is required of every SDK, the key management routes are not', () => {
   // sdk/README.md lists `auth/api-keys` as unexposed and says key validation itself is exposed. The scope used to

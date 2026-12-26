@@ -120,6 +120,8 @@ test('harvests async methods and arrow-function properties, not plain properties
     );
     const root = fileURLToPath(new URL('..', import.meta.url));
     assert.deepEqual(harvestShipped(relative(root, dir)).get('fake'), ['list', 'create', 'remove', 'update']);
+    // On Windows a temp directory on another drive has no relative path, so relative() answers with this.
+    assert.deepEqual(harvestShipped(dir).get('fake'), ['list', 'create', 'remove', 'update']);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
