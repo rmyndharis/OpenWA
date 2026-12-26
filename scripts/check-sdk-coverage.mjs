@@ -68,7 +68,11 @@ const walk = (dir, exts, out = []) => {
 }
 
 /** Comments describe routes in prose and in `:id` notation, which is not the contract's `{id}`. */
-const strip = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*(\/\/|#).*$/gm, '');
+const strip = (s) =>
+  s
+    .replace(/\r\n/g, '\n')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/^\s*(\/\/|#).*$/gm, '');
 
 // A chain term is a string literal, a call, or a bare identifier. Identifiers matter: Go builds
 // `…/membership-requests/" + verb`, and stopping the chain at the variable would truncate the path
@@ -1472,8 +1476,10 @@ const splitArgs = (s) => {
 };
 
 /** Comments and docstrings removed; PHP keeps its docblocks, which carry the array shapes. */
-const cleanSource = (sdk, text) =>
-  sdk === 'php' ? text : sdk === 'python' ? text.replace(/"""[\s\S]*?"""/g, '').replace(/^\s*#.*$/gm, '') : strip(text);
+const cleanSource = (sdk, text) => {
+  const lf = text.replace(/\r\n/g, '\n');
+  return sdk === 'php' ? lf : sdk === 'python' ? lf.replace(/"""[\s\S]*?"""/g, '').replace(/^\s*#.*$/gm, '') : strip(lf);
+};
 
 const keysOf = (re, text) => [...(text ?? '').matchAll(re)].map((k) => k[1]);
 
@@ -1538,7 +1544,7 @@ export function queryKeys(sdk, expr, scope, all) {
     const typedDictKeys = (type) => {
       const functional = new RegExp(`\\b${type}\\s*=\\s*TypedDict\\(\\s*"${type}"\\s*,\\s*\\{([^}]*)\\}`).exec(all);
       if (functional) return keysOf(/"(\w+)"\s*:/g, functional[1]);
-      const cls = new RegExp(`^class ${type}\\(([^)]*)\\)[^\\n]*\\n((?:[ \\t]+.*\\n|[ \\t]*\\n)*)`, 'm').exec(all);
+      const cls = new RegExp(`^class ${type}\\(([^)]*)\\)[^\\n]*\\r?\\n((?:[ \\t]+.*\\r?\\n|[ \\t]*\\r?\\n)*)`, 'm').exec(all);
       if (!cls) return [];
       const bases = cls[1].split(',').map((b) => b.trim()).filter((b) => /^\w+$/.test(b) && b !== 'TypedDict');
       return [...bases.flatMap(typedDictKeys), ...keysOf(/^[ \t]+(\w+)\s*:/gm, cls[2])];
@@ -1865,7 +1871,7 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
     }
   }
   const gapId = (g) => `${g.sdk} ${g.method} ${g.path} ${g.parameter}`;
-  const gapsFile = relative(root, QUERY_GAPS);
+  const gapsFile = relative(root, QUERY_GAPS).replace(/\\/g, '/');
   if (process.argv.includes('--update-query-gaps')) {
     gaps.sort((a, b) => gapId(a).localeCompare(gapId(b)));
     const body = gaps.map((g) => `  ${JSON.stringify(g)}`).join(',\n');

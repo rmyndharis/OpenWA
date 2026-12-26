@@ -9,6 +9,7 @@ import {
   idempotencyKeyProblems,
   idempotentContractOperations,
   joinPythonLiterals,
+  queryKeys,
   undeclaredVerbPairs,
 } from './check-sdk-coverage.mjs';
 
@@ -38,6 +39,16 @@ test('undeclaredVerbPairs ignores a pair that is not a contract path', () => {
 test('joinPythonLiterals joins a path split across adjacent literals', () => {
   const expr = 'f"/api/sessions/{a}/groups/{b}"\n            "/membership-requests/approve"';
   assert.equal(joinPythonLiterals(expr), '/api/sessions/{a}/groups/{b}/membership-requests/approve');
+});
+
+test('queryKeys reads Python TypedDict classes with CRLF line endings', () => {
+  const py = 'class SampleQuery(TypedDict):\n    limit: int\n\n    offset: int\n\n\n# trailing comment\n';
+  const expected = queryKeys('python', 'params', 'params: Optional[SampleQuery] = None', py);
+  assert.deepEqual(expected, ['limit', 'offset']);
+  assert.deepEqual(
+    queryKeys('python', 'params', 'params: Optional[SampleQuery] = None', py.replace(/\n/g, '\r\n')),
+    expected,
+  );
 });
 
 test('a run through a symlinked path still reports', () => {
@@ -79,10 +90,11 @@ function withCopy(fn) {
     /** Replace `from` in a copied file, returning a function that puts the original back. */
     const edit = (path, from, to) => {
       const file = join(dir, path);
-      const source = readFileSync(file, 'utf8');
+      const raw = readFileSync(file, 'utf8');
+      const source = raw.replace(/\r\n/g, '\n');
       assert.ok(source.includes(from), `${path} no longer contains ${JSON.stringify(from)}: move this anchor`);
       writeFileSync(file, source.replace(from, to));
-      return () => writeFileSync(file, source);
+      return () => writeFileSync(file, raw);
     };
     const whole = run();
     assert.equal(whole.status, 0, whole.stdout + whole.stderr);
