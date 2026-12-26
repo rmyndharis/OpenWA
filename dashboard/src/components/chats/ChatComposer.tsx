@@ -336,6 +336,13 @@ function ChatComposer({
   }, [messageInput]);
   // The session's templates as the field holds them, and every placeholder they write.
   const templateTexts = useMemo(() => templates.map(insertedText), [templates]);
+  const filteredQuickReplies = useMemo(() => {
+    const q = quickReplyFilter.trim().toLowerCase();
+    if (!q) return templates;
+    return templates.filter(
+      tpl => tpl.name.toLowerCase().includes(q) || renderTemplateText(tpl).toLowerCase().includes(q),
+    );
+  }, [templates, quickReplyFilter]);
   const templateTokens = useMemo(() => new Set(templateTexts.flatMap(placeholderTokens)), [templateTexts]);
   // A template's placeholder is still in the text that would go out, and the composer says so. Audio carries no
   // text. Read from the draft, not remembered from the insert, so the draft of a room closed and opened again, or
@@ -875,18 +882,10 @@ function ChatComposer({
               <div className="slash-template-empty">Loading templates...</div>
             ) : templatesFailed ? (
               <div className="slash-template-empty">Could not load templates.</div>
-            ) : (() => {
-              const q = quickReplyFilter.trim().toLowerCase();
-              const matched = templates.filter(tpl => {
-                if (!q) return true;
-                return (
-                  tpl.name.toLowerCase().includes(q) || renderTemplateText(tpl).toLowerCase().includes(q)
-                );
-              });
-              if (matched.length === 0) {
-                return <div className="slash-template-empty">No matching templates. Save one on the Templates page.</div>;
-              }
-              return matched.map(tpl => (
+            ) : filteredQuickReplies.length === 0 ? (
+              <div className="slash-template-empty">No matching templates. Save one on the Templates page.</div>
+            ) : (
+              filteredQuickReplies.map(tpl => (
                 <button
                   key={tpl.id}
                   type="button"
@@ -904,8 +903,8 @@ function ChatComposer({
                   <span className="slash-template-name">{tpl.name}</span>
                   <span className="slash-template-preview">{renderTemplateText(tpl)}</span>
                 </button>
-              ));
-            })()}
+              ))
+            )}
           </div>
         </div>
       )}
