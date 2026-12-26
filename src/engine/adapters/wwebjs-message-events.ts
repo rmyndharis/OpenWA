@@ -438,7 +438,11 @@ export function registerWwebjsMessageEvents(client: Client, host: WwebjsEngineHo
     // derived as Message._getChatId derives it (the same direction flag the revoked handler uses),
     // so the ack's chatId matches the chatId of the message it belongs to.
     const ackChatId = msg.fromMe ? msg.to : msg.from;
-    host.getCallbacks().onMessageAck?.(ackId, wwebjsAckToDeliveryStatus(ack), ackChatId || undefined);
+    // An ack is told once, and one for an own message still being processed, while its media is fetched, would find
+    // no row to advance: it follows the message, like the other changes that reach it meanwhile.
+    afterMessage(ackId, () =>
+      host.getCallbacks().onMessageAck?.(ackId, wwebjsAckToDeliveryStatus(ack), ackChatId || undefined),
+    );
   });
 
   client.on('message_revoke_everyone', (after, before) => {

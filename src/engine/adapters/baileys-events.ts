@@ -354,7 +354,8 @@ export class BaileysEvents {
         // Canonicalize the update's chat exactly as the inbound mapper does, so an ack's chatId
         // matches the chatId of the message events it accompanies.
         const chatId = u.key.remoteJid ? this.host.toNeutralJid(u.key.remoteJid) : undefined;
-        this.host.getOnMessageAck()?.(u.key.id, status, chatId);
+        const id = u.key.id;
+        this.guard.announceAck(id, () => this.host.getOnMessageAck()?.(id, status, chatId));
       }
       // The library keeps a channel post's server id for this socket only, and a delete needs it.
       const serverId = u.update?.key?.server_id;
