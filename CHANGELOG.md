@@ -123,6 +123,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Baileys: a contact's status the database refused is stored and announced once the database answers, also while the
   session is stopped. It waited behind the engine's own copy of it, which is written only while the session runs, and
   was given up after 60 minutes.
+- Baileys: an own message that a history sync brings is stored `delivered`, `read` or `failed` where the phone says so.
+  Every one was stored `sent`.
 - whatsapp-web.js: `message.sent` carries the message an own message quotes, the coordinates of a location and the
   detail of a call, as `message.received` does, and the stored row keeps the quote and the call. A reply written on the
   phone reached webhooks, plugins and the dashboard without its quote. Thanks @fariskaya.

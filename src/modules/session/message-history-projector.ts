@@ -10,6 +10,7 @@ import { resolveFeatureFlags } from '../../config/feature-flags';
 import { IncomingMessage } from '../../engine/interfaces/whatsapp-engine.interface';
 import { LoggerService } from '../../common/services/logger.service';
 import { resolveMessageRetentionCutoff } from '../message/message-retention.service';
+import { deliveryStatusToMessageStatus } from '../message/message-status.util';
 import { HeldWriteError } from '../../common/utils/recovery-queue';
 import { captureSessionWrites } from '../../common/utils/session-write-scope';
 
@@ -105,7 +106,7 @@ export async function persistHistoryMessages(
           type: m.type,
           direction: m.fromMe ? MessageDirection.OUTGOING : MessageDirection.INCOMING,
           timestamp: m.timestamp,
-          status: MessageStatus.SENT,
+          status: (m.deliveryStatus && deliveryStatusToMessageStatus(m.deliveryStatus)) ?? MessageStatus.SENT,
           metadata,
         });
         if (m.type === 'revoked') Object.assign(row, REVOKED_ROW_PATCH);

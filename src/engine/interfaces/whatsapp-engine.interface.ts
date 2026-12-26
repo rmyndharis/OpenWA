@@ -256,6 +256,11 @@ export interface IncomingMessage {
    * Usually only the first message of the conversation carries it. Baileys only.
    */
   adReferral?: AdReferral;
+  /**
+   * On an own message a history sync brought, how far its delivery had come by then. A live message carries none: its
+   * delivery is reported by `onMessageAck`.
+   */
+  deliveryStatus?: DeliveryStatus;
   media?: {
     mimetype: string;
     filename?: string;

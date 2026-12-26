@@ -3607,6 +3607,36 @@ describe('BaileysAdapter inbound fan-out', () => {
     expect(mapped[0]).toMatchObject({ id: 'H1', type: 'text', body: 'disappearing hello' });
   });
 
+  it('tells how far the delivery of an own history message had come, and nothing of a received one', async () => {
+    const onHistoryMessages = jest.fn();
+    await newAdapter().initialize({ onHistoryMessages });
+    baileys.getContentType.mockReturnValue('conversation');
+    const message = (id: string, fromMe: boolean, status?: number) => ({
+      key: { remoteJid: '628111@s.whatsapp.net', fromMe, id },
+      message: { conversation: id },
+      messageTimestamp: 1700000000,
+      status,
+    });
+    fakeSock.fire('messaging-history.set', {
+      contacts: [],
+      chats: [],
+      messages: [
+        message('DELIVERED', true, 3),
+        message('PLAYED', true, 5),
+        message('UNTOLD', true),
+        message('IN', false, 4),
+      ],
+    });
+    await waitUntil(() => onHistoryMessages.mock.calls.length > 0, 2000);
+    const [mapped] = onHistoryMessages.mock.calls[0] as [Array<{ id: string; deliveryStatus?: string }>];
+    expect(mapped.map(({ id, deliveryStatus }) => [id, deliveryStatus])).toEqual([
+      ['DELIVERED', 'delivered'],
+      ['PLAYED', 'read'],
+      ['UNTOLD', undefined],
+      ['IN', undefined],
+    ]);
+  });
+
   describe('a received album photo carries its album id on the live and history paths', () => {
     const albumPhoto = (id: string) => ({
       key: { remoteJid: '628111@s.whatsapp.net', fromMe: false, id },

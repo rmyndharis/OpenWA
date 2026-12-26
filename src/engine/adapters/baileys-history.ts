@@ -16,6 +16,7 @@ import {
   hasNoContentOfItsOwn,
   isBaileysCatalogShare,
   keyParticipant,
+  mapBaileysStatus,
   normalizeBaileysContent,
 } from './baileys-message-mapper';
 import { BAILEYS_QUERY_BUDGET_MS, withQueryDeadline } from './baileys-query-deadline';
@@ -430,7 +431,7 @@ export class BaileysHistory {
     const commerce = extractBaileysCommerce(content, contentType);
     const button = extractBaileysButtonReply(content, contentType);
     const buttons = extractBaileysButtons(content, contentType);
-    return buildIncomingMessageFromBaileys(
+    const message = buildIncomingMessageFromBaileys(
       {
         id: msg.key.id,
         remoteJid: msg.key.remoteJid,
@@ -462,5 +463,8 @@ export class BaileysHistory {
       },
       jid => this.host.toNeutralJid(jid),
     );
+    // On a received message it is the account's own reading, which a received row does not keep.
+    if (message.fromMe) message.deliveryStatus = mapBaileysStatus(msg.status) ?? undefined;
+    return message;
   }
 }
