@@ -95,7 +95,7 @@ export interface WwebjsEntryProbe {
   type: string;
   body?: string;
   hasMedia?: boolean;
-  /** WhatsApp Web's own model of a Message; `viewMode` is `HIDDEN` for one it shows nowhere. */
+  /** WhatsApp Web's own model: `viewMode` is `HIDDEN` on one shown nowhere, `SCHEDULED_MESSAGE` on one not sent yet. */
   _data?: { viewMode?: string };
 }
 
@@ -119,11 +119,12 @@ export function isNotice(msg: WwebjsEntryProbe, logger?: WwebjsDropLogger): bool
  * message or a text with an empty body. The raw type is logged so the kind can be named later. An unlisted kind whose
  * neutral type says what it is without any content stays (`masked`, a round video note), and so does one with a body
  * or media. A listed type (`interactive`, `hsm`, `unknown`, `revoked`, ...) stays whatever it carries; the raw type of
- * one that stays with nothing in it and maps to `unknown` is logged as well. Two kinds go because WhatsApp Web hides
- * them: an `unknown` one, a message tied to another in a way it does not know, and the answer to a business's request
- * to call, with or without a text.
+ * one that stays with nothing in it and maps to `unknown` is logged as well. Three kinds go because WhatsApp Web hides
+ * them: an `unknown` one, a message tied to another in a way it does not know, the answer to a business's request to
+ * call, with or without a text, and a message still scheduled, which it adds to the chat anew once it is sent.
  */
 export function isUnlistedContentless(msg: WwebjsEntryProbe, logger?: WwebjsDropLogger): boolean {
+  if (msg._data?.viewMode === 'SCHEDULED_MESSAGE') return true;
   const hidden = msg._data?.viewMode === 'HIDDEN';
   if ((Boolean(msg.body) || Boolean(msg.hasMedia)) && !(hidden && msg.type === 'interactive_response')) {
     return false;

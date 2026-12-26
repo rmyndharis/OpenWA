@@ -83,6 +83,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Baileys: a receipt from one of the account's own devices no longer counts as a recipient's. A message to a broadcast
   list, an own status or a message to oneself could read `delivered` or `read`, with a `message.ack`, once another
   device of the account had received or opened it.
+- whatsapp-web.js: the chat history, the chat list's preview and the events leave out a message scheduled on the phone
+  before the session was linked until it is sent. An own one was listed with its text, as if it were already in the chat.
 - whatsapp-web.js: `message.sent` carries the message an own message quotes, the coordinates of a location and the
   detail of a call, as `message.received` does, and the stored row keeps the quote and the call. A reply written on the
   phone reached webhooks, plugins and the dashboard without its quote. Thanks @fariskaya.
