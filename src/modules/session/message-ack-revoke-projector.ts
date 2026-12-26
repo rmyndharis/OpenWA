@@ -1,3 +1,4 @@
+import { AsyncResource } from 'node:async_hooks';
 import { type FindOneOptions, type FindOptionsWhere, In, Not, Repository } from 'typeorm';
 import { warmFind } from '../../database/off-thread-reads';
 import { Message, MessageStatus } from '../message/entities/message.entity';
@@ -228,7 +229,7 @@ export class MessageAckRevokeProjector {
 
     if (!receiptChat) {
       if (messageStatus) void advance(() => this.advanceAck(id, messageId, messageStatus));
-      announce();
+      this.announceBehindMessage(id, messageId, announce);
       return;
     }
     this.mutationProjector.enqueueMessageMutation(id, messageId, async () => {
@@ -239,11 +240,11 @@ export class MessageAckRevokeProjector {
       } catch (error) {
         // The row could not be read: the receipt goes out, and its status is kept to be judged once the database answers.
         if (!this.isOwnedLive(id, engine)) return;
-        announce();
+        this.announceBehindMessage(id, messageId, announce);
         return keepAck(error);
       }
       if (verdict === 'foreign' || !this.isOwnedLive(id, engine)) return;
-      announce();
+      this.announceBehindMessage(id, messageId, announce);
       if (!messageStatus) return;
       const target = messageStatus;
       // A row the verdict did not see is advanced by the retry, which judges it again once it is written, and for a
@@ -261,7 +262,7 @@ export class MessageAckRevokeProjector {
   }
 
   /**
-   * What the stored row says of a receipt naming `chatId`: absent, the row it may advance, or a row of another chat.
+   * What the stored row says of a receipt naming `chatId`: absent, the row it may advance, or one it is not a receipt of.
    * Without a row, a message still in flight (`inFlight`, or the entry held now) is judged by the chat it will be
    * written under, and is absent unless that proves the receipt foreign.
    * A row that cannot be read for a reason of its own reads as absent, so the receipt goes out and its retry judges
@@ -297,7 +298,7 @@ export class MessageAckRevokeProjector {
   }
 
   private logForeignReceipt(id: string, messageId: string, chatId: string): void {
-    this.logger.warn('Dropping a receipt that names a message of another chat', {
+    this.logger.warn('Dropping a receipt that names a message of another chat or one the account received', {
       sessionId: id,
       messageId,
       chatId,
@@ -323,6 +324,30 @@ export class MessageAckRevokeProjector {
     };
     this.eventsGateway.emitMessageReceipt(id, payload);
     void this.webhookService.dispatch(id, 'message.receipt', payload);
+  }
+
+  /**
+   * Tell an ack of a message once the message itself was announced. message.sent carries no status, so an ack told
+   * before it reaches whoever learns of the message from that event (a webhook, the dashboard's open chat) with
+   * nothing to attach to. One for a message still being fetched, hooked or written waits until that is done; any other
+   * goes out at once. A receipt, one per recipient, is not kept here and goes out as it comes: kept, the receipts of a
+   * large group would leave as one burst.
+   */
+  private announceBehindMessage(id: string, messageId: string, announce: () => void): void {
+    const entry = this.turns.inboundInFlight.get(`${id}:${messageId}`);
+    if (!entry) return announce();
+    // In the async context the ack came in: the commit of a message a hook sent runs inside that hook, where the hooks
+    // of the ack would count as re-entrant and be skipped.
+    const tell = AsyncResource.bind(() => {
+      // On ownership, as the clear of a delete is: an engine replaced meanwhile must not cost the message its ack.
+      if (nodeOwnsSession(this.ownership, id)) return announce();
+      this.logger.warn('Dropping an ack kept behind its message because this node no longer owns the session', {
+        sessionId: id,
+        messageId,
+        action: 'message_ack_announce_dropped',
+      });
+    });
+    (entry.announceAfter ??= []).push(tell);
   }
 
   /**
@@ -364,9 +389,9 @@ export class MessageAckRevokeProjector {
   }
 
   /**
-   * The furthest of the acks kept for a message in flight whose receipt named its chat, or no chat: one naming another
-   * chat (through the lid directory, as {@link receiptVerdict} judges a written row) is left out. The queued receipt
-   * judgement already logged it.
+   * The furthest of the acks kept for a message in flight whose receipt named its chat, or no chat: one that is no
+   * receipt of the message (through the lid directory, as {@link receiptVerdict} judges a written row) is left out. The
+   * queued receipt judgement already logged it.
    */
   private async furthestParkedAck(
     ref: StoredMessageRef | undefined,

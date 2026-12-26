@@ -219,6 +219,19 @@ describe('mutationTargetsForeignRow', () => {
     expect(await receiptTargetsForeignRowPersisted(sent, '222@lid', here)).toBe(false);
   });
 
+  it('refuses a receipt of the chat itself for a message the account received', () => {
+    const channel = '120363000000000002@newsletter';
+    for (const chatId of [direct, group, channel, '222@lid', 'status@broadcast']) {
+      expect(receiptTargetsForeignRow({ chatId, direction: IN }, chatId)).toBe(true);
+      expect(receiptTargetsForeignRow({ chatId, direction: OUT }, chatId)).toBe(false);
+    }
+    // The engine's word stands where a hook filed the row the other way.
+    const ownFiledAsReceived = { chatId: direct, direction: IN, engineRef: { chatId: direct, direction: OUT } };
+    const receivedFiledAsOwn = { chatId: direct, direction: OUT, engineRef: { chatId: direct, direction: IN } };
+    expect(receiptTargetsForeignRow(ownFiledAsReceived, direct)).toBe(false);
+    expect(receiptTargetsForeignRow(receivedFiledAsOwn, direct)).toBe(true);
+  });
+
   // The send routes store the chat id as the caller wrote it, in either dialect the docs give, while the
   // engines report the neutral one.
   it('reads the id a REST send stored in any dialect of the chat as the same chat', () => {

@@ -6,8 +6,8 @@ import { ConcurrencyLimiter } from '../../common/utils/concurrency-limiter';
  * `message.ack` reports a delivery or read receipt of a message the account sent (docs/06). Baileys
  * also raises `messages.update` with status READ when another device of the account reads a message
  * it RECEIVED (a `read-self` receipt: Socket/messages-recv.js handleReceipt keys it `fromMe: false` on
- * the contact's chat). That is the account reading its inbox, not a receipt from the recipient, and
- * must not reach the ack callback as one.
+ * the contact's chat, and `fromMe: true` on a channel, whose receipts name no recipient). That is the
+ * account reading its inbox, not a receipt from the recipient, and must not reach the ack callback as one.
  */
 function build(onAck: jest.Mock, onEventResponse: jest.Mock = jest.fn()): BaileysEvents {
   const noop = (): undefined => undefined;
@@ -63,6 +63,22 @@ describe('Baileys message acks by direction', () => {
       },
     ]);
     expect(onAck).not.toHaveBeenCalled();
+  });
+
+  it('does not report the account reading a channel post as an ack, and reports what the server says of a post', () => {
+    const onAck = jest.fn();
+    const channel = '120363000000000002@newsletter';
+    // Status 3 to 5 come from a receipt; 2 is the server taking a post this session sent, 0 its refusal.
+    build(onAck).handleMessagesUpdate(
+      [3, 4, 5, 2, 0].map(status => ({
+        key: { remoteJid: channel, id: `POST${status}`, fromMe: true },
+        update: { status },
+      })),
+    );
+    expect(onAck.mock.calls).toEqual([
+      ['POST2', 'sent', channel],
+      ['POST0', 'failed', channel],
+    ]);
   });
 
   it('reports a failed send and an update whose key carries no direction', () => {
