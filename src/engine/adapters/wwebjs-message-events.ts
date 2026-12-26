@@ -390,7 +390,7 @@ export function registerWwebjsMessageEvents(client: Client, host: WwebjsEngineHo
       addLocationAndCall(msg, incomingMessage);
       // Nor is a quote looked up for an own status post.
       if (msg.hasQuotedMsg && !incomingMessage.isStatusBroadcast) {
-        await addQuote(host, msg, incomingMessage, ticket);
+        await addQuote(host, msg, incomingMessage);
       }
       try {
         if (!processing.handOver(incomingMessage)) {
@@ -615,21 +615,14 @@ export function registerWwebjsMessageEvents(client: Client, host: WwebjsEngineHo
 }
 
 /**
- * A held message (a ticket) keeps every later message of its chat waiting until it is emitted, so its page
- * lookups get the download deadline instead of Puppeteer's protocol timeout, and go without.
+ * A page lookup gets the download deadline instead of Puppeteer's protocol timeout, and the message goes without:
+ * a held message (a ticket) keeps every later message of its chat waiting until it is emitted, and any other
+ * keeps the changes that reach it meanwhile.
  */
-function lookupWithin<T>(
-  host: WwebjsEngineHost,
-  msgId: string,
-  ticket: InboundTicket | undefined,
-  what: string,
-  call: Promise<T>,
-): Promise<T | null> {
-  return ticket
-    ? withInboundDownloadTimeout(call, inboundMediaTimeoutMs(), () =>
-        host.logger.warn(`Getting the ${what} passed MEDIA_DOWNLOAD_TIMEOUT_MS; emitting without it`, { msgId }),
-      )
-    : call;
+function lookupWithin<T>(host: WwebjsEngineHost, msgId: string, what: string, call: Promise<T>): Promise<T | null> {
+  return withInboundDownloadTimeout(call, inboundMediaTimeoutMs(), () =>
+    host.logger.warn(`Getting the ${what} passed MEDIA_DOWNLOAD_TIMEOUT_MS; emitting without it`, { msgId }),
+  );
 }
 
 /** The coordinates of a location and the detail of a call log, which the synchronous base leaves out. */
@@ -650,14 +643,9 @@ function addLocationAndCall(msg: Message, message: IncomingMessage): void {
 }
 
 /** The message a reply quotes. Never rejects: a reply whose quote cannot be read goes without it. */
-async function addQuote(
-  host: WwebjsEngineHost,
-  msg: Message,
-  message: IncomingMessage,
-  ticket: InboundTicket | undefined,
-): Promise<void> {
+async function addQuote(host: WwebjsEngineHost, msg: Message, message: IncomingMessage): Promise<void> {
   try {
-    const quoted = await lookupWithin(host, message.id, ticket, 'quoted message', msg.getQuotedMessage());
+    const quoted = await lookupWithin(host, message.id, 'quoted message', msg.getQuotedMessage());
     if (quoted) {
       message.quotedMessage = {
         id: quoted.id._serialized,
@@ -686,7 +674,7 @@ async function handleIncoming(
     // in 1:1); we read only its synchronous fields and never the async getters (profile pic, about),
     // which would hit WhatsApp on every message.
     try {
-      const contact = await lookupWithin(host, incomingMessage.id, ticket, 'message contact', msg.getContact());
+      const contact = await lookupWithin(host, incomingMessage.id, 'message contact', msg.getContact());
       if (contact) {
         // Off by default the payload keeps { name, pushName }; WEBHOOK_CONTACT_DETAILS opts into the
         // full set. Merge over the base so the notifyName pushName isn't lost, and skip an empty
@@ -713,7 +701,7 @@ async function handleIncoming(
       }
     }
 
-    if (msg.hasQuotedMsg) await addQuote(host, msg, incomingMessage, ticket);
+    if (msg.hasQuotedMsg) await addQuote(host, msg, incomingMessage);
 
     if (!processing.handOver(incomingMessage)) {
       host.logger.debug('Not handing over a message deleted for everyone while it was processed', {
