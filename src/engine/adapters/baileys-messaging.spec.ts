@@ -144,22 +144,28 @@ describe('BaileysMessaging and a phone id naming an agent other than .0', () => 
     },
   );
 
-  // WhatsApp leaves the LID query for digits that can be no phone number unanswered, holding the call for the budget.
-  it('asks no LID for it before showing typing', async () => {
-    const getLIDForPN = jest.fn(() => new Promise<never>(() => undefined));
-    const sendPresenceUpdate = jest.fn(() => Promise.resolve());
-    const sock = Object.assign(makeFakeSock(), {
-      sendPresenceUpdate,
-      signalRepository: { lidMapping: { getLIDForPN } },
-    });
+  // Typing is refused as the send is: the typing a send simulates first must not hold that send's refusal.
+  it.each(['6281234567890.1@c.us', '6281234567890_1@c.us', 'abc@c.us'])(
+    'refuses typing to %s, and asks no LID for it',
+    async id => {
+      const getLIDForPN = jest.fn(() => new Promise<never>(() => undefined));
+      const sendPresenceUpdate = jest.fn(() => Promise.resolve());
+      const sock = Object.assign(makeFakeSock(), {
+        sendPresenceUpdate,
+        signalRepository: { lidMapping: { getLIDForPN } },
+      });
 
-    await new BaileysMessaging(
-      makeHost(() => sock),
-      50,
-    ).sendChatState('6281234567890.1@c.us', 'typing');
+      await expect(
+        new BaileysMessaging(
+          makeHost(() => sock),
+          50,
+        ).sendChatState(id, 'typing'),
+      ).rejects.toBeInstanceOf(BadRequestException);
 
-    expect(getLIDForPN).not.toHaveBeenCalled();
-  });
+      expect(getLIDForPN).not.toHaveBeenCalled();
+      expect(sendPresenceUpdate).not.toHaveBeenCalled();
+    },
+  );
 });
 
 // A plugin's number check takes any string, and Baileys asks WhatsApp about everything before the `@` of an id it does
@@ -177,6 +183,256 @@ describe('BaileysMessaging and a group id written in upper case', () => {
     await messaging.sendChatState(chatId, 'typing');
 
     expect(sendPresenceUpdate.mock.calls).toEqual([['composing', addressed]]);
+  });
+});
+
+// A send to a group starts with a query for its members, and WhatsApp left a group query unanswered for an id that
+// names no group.
+describe('BaileysMessaging and a group id that names no group', () => {
+  it.each(['0@g.us', 'abc@g.us', '0123456789@g.us', '628123456789-150000000@g.us'])(
+    'refuses a send to %s with a 400 that proves nothing was sent',
+    async id => {
+      const sock = makeFakeSock();
+
+      const caught: unknown = await new BaileysMessaging(makeHost(() => sock))
+        .sendTextMessage(id, 'hi')
+        .catch((error: unknown) => error);
+
+      expect(caught).toBeInstanceOf(BadRequestException);
+      expect((caught as Error).message).toBe(`${id} is not an id WhatsApp accepts`);
+      expect(provesNothingSent(caught)).toBe(true);
+      expect(sock.onWhatsApp).not.toHaveBeenCalled();
+      expect(sock.sendMessage).not.toHaveBeenCalled();
+    },
+  );
+
+  it('refuses typing in it and a presence subscription to it', async () => {
+    const sendPresenceUpdate = jest.fn(() => Promise.resolve());
+    const presenceSubscribe = jest.fn(() => Promise.resolve());
+    const sock = { ...makeFakeSock(), sendPresenceUpdate, presenceSubscribe };
+    const messaging = new BaileysMessaging(makeHost(() => sock));
+
+    await expect(messaging.sendChatState('0@g.us', 'typing')).rejects.toBeInstanceOf(BadRequestException);
+    await expect(messaging.subscribeToPresence('0@g.us')).rejects.toBeInstanceOf(BadRequestException);
+
+    expect(sendPresenceUpdate).not.toHaveBeenCalled();
+    expect(presenceSubscribe).not.toHaveBeenCalled();
+  });
+
+  it.each(['120363401234567890@g.us', '628123456789-1600000000@g.us'])('still sends to %s', async id => {
+    const sock = makeFakeSock();
+
+    await new BaileysMessaging(makeHost(() => sock)).sendTextMessage(id, 'hi');
+
+    const [sentTo] = sock.sendMessage.mock.calls[0] as [string];
+    expect(sentTo).toBe(id);
+  });
+});
+
+// WhatsApp left the LID query unanswered for a number with its country code written with anything but its digits:
+// typing took the whole query budget, and a send ended in a 503 after a minute. The recipient check asks about the
+// digits alone, and a letter, a digit of another script or a sign that is no separator can make those another number,
+// which some stranger may hold, in whatever form the number is written.
+describe('BaileysMessaging and a number written with anything but its digits', () => {
+  const unanswered = () => jest.fn(() => new Promise<never>(() => undefined));
+
+  it.each([
+    '+628123456789@c.us',
+    '62-812-3456-789@c.us',
+    '(62)8123456789@c.us',
+    '62812x3456789@c.us',
+    '0812x3456789@c.us',
+    '0812*3456789@c.us',
+    '0812#3456789@c.us',
+    // An Arabic-Indic three, which the digits alone would leave out.
+    '0812\u0663456789@c.us',
+  ])('refuses a send to %s without asking about its digits', async id => {
+    const getLIDForPN = unanswered();
+    const sock = Object.assign(makeFakeSock(), { signalRepository: { lidMapping: { getLIDForPN } } });
+
+    const caught: unknown = await new BaileysMessaging(
+      makeHost(() => sock),
+      50,
+    )
+      .sendTextMessage(id, 'hi')
+      .catch((error: unknown) => error);
+
+    expect(caught).toBeInstanceOf(BadRequestException);
+    expect((caught as Error).message).toBe(
+      `${id} is not an id WhatsApp accepts: a phone id is the number with its country code in digits, as in 628123456789@c.us`,
+    );
+    expect(provesNothingSent(caught)).toBe(true);
+    expect(getLIDForPN).not.toHaveBeenCalled();
+    expect(sock.onWhatsApp).not.toHaveBeenCalled();
+    expect(sock.sendMessage).not.toHaveBeenCalled();
+  });
+
+  // Digits in national form are WhatsApp's to read, with or without separators, which cannot change them: that send
+  // reached the number check before, and still does. A pasted number brings separators of its own.
+  it.each([
+    ['digits alone', '08123456789@c.us'],
+    ['hyphens', '0812-3456-789@c.us'],
+    ['a plus and parentheses', '+(0812)3456-789@c.us'],
+    ['spaces', '0812 3456 789@c.us'],
+    ['a slash', '0812/3456789@c.us'],
+    ['non-breaking hyphens', '0812\u20113456\u2011789@c.us'],
+    ['the direction marks a contact card is copied with', '\u202a0812 3456 789\u202c@c.us'],
+  ])('still asks WhatsApp whether it holds digits in national form written with %s', async (_label, id) => {
+    const getLIDForPN = unanswered();
+    const sock = Object.assign(makeFakeSock(), { signalRepository: { lidMapping: { getLIDForPN } } });
+    sock.onWhatsApp.mockResolvedValueOnce([]);
+
+    await expect(
+      new BaileysMessaging(
+        makeHost(() => sock),
+        50,
+      ).sendTextMessage(id, 'hi'),
+    ).rejects.toBeInstanceOf(RecipientUnreachableError);
+
+    expect(sock.onWhatsApp.mock.calls).toEqual([['08123456789@s.whatsapp.net']]);
+    expect(getLIDForPN).not.toHaveBeenCalled();
+  });
+
+  // Typing is refused as the send is: the typing a send simulates first held the send for the whole query budget.
+  it.each(['+628123456789@c.us', '62-812-3456-789@c.us', '62812x3456789@c.us', '0812x3456789@c.us'])(
+    'refuses typing to %s, and asks no LID for it',
+    async id => {
+      const getLIDForPN = unanswered();
+      const sendPresenceUpdate = jest.fn(() => Promise.resolve());
+      const sock = Object.assign(makeFakeSock(), {
+        sendPresenceUpdate,
+        signalRepository: { lidMapping: { getLIDForPN } },
+      });
+
+      await expect(
+        new BaileysMessaging(
+          makeHost(() => sock),
+          50,
+        ).sendChatState(id, 'typing'),
+      ).rejects.toBeInstanceOf(BadRequestException);
+
+      expect(getLIDForPN).not.toHaveBeenCalled();
+      expect(sendPresenceUpdate).not.toHaveBeenCalled();
+    },
+  );
+
+  // A send asks WhatsApp which number such digits are; a chat state addressed to them as written reaches no account.
+  it.each(['08123456789@c.us', '0812-3456-789@c.us', '1@c.us'])(
+    'shows no typing to %s, without refusing it',
+    async id => {
+      const getLIDForPN = unanswered();
+      const sendPresenceUpdate = jest.fn(() => Promise.resolve());
+      const sock = Object.assign(makeFakeSock(), {
+        sendPresenceUpdate,
+        signalRepository: { lidMapping: { getLIDForPN } },
+      });
+
+      await expect(
+        new BaileysMessaging(
+          makeHost(() => sock),
+          50,
+        ).sendChatState(id, 'typing'),
+      ).resolves.toBeUndefined();
+
+      expect(getLIDForPN).not.toHaveBeenCalled();
+      expect(sendPresenceUpdate).not.toHaveBeenCalled();
+    },
+  );
+
+  // Presence stays best effort for everything else: a failure of the lookup or of the socket is logged, not thrown.
+  it('still swallows a lookup WhatsApp never answers, and shows no typing', async () => {
+    const getLIDForPN = unanswered();
+    const sendPresenceUpdate = jest.fn(() => Promise.resolve());
+    const sock = Object.assign(makeFakeSock(), {
+      sendPresenceUpdate,
+      signalRepository: { lidMapping: { getLIDForPN } },
+    });
+
+    await expect(
+      new BaileysMessaging(
+        makeHost(() => sock),
+        50,
+      ).sendChatState('628123456789@c.us', 'typing'),
+    ).resolves.toBeUndefined();
+
+    expect(getLIDForPN).toHaveBeenCalledTimes(1);
+    expect(sendPresenceUpdate).not.toHaveBeenCalled();
+  });
+
+  it('still swallows a failure of the chat state itself', async () => {
+    const sendPresenceUpdate = jest.fn(() => Promise.reject(new Error('No LID for user')));
+    const sock = { ...makeFakeSock(), sendPresenceUpdate };
+
+    await expect(
+      new BaileysMessaging(makeHost(() => sock)).sendChatState('628123456789@c.us', 'typing'),
+    ).resolves.toBeUndefined();
+    expect(sendPresenceUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['628123456789@c.us', '628123456789@s.whatsapp.net'],
+    // WhatsApp's own account.
+    ['0@c.us', '0@s.whatsapp.net'],
+  ])('still shows typing to %s', async (id, addressed) => {
+    const sendPresenceUpdate = jest.fn(() => Promise.resolve());
+    const sock = { ...makeFakeSock(), sendPresenceUpdate };
+
+    await new BaileysMessaging(makeHost(() => sock)).sendChatState(id, 'typing');
+
+    expect(sendPresenceUpdate.mock.calls).toEqual([['composing', addressed]]);
+  });
+});
+
+// The library asks WhatsApp for the LID of a phone id before it subscribes, and WhatsApp left that unanswered for each
+// of these: the request was held for a minute and then reported a subscription to nobody, or failed after 30 seconds
+// for the number written with a `+`.
+describe('BaileysMessaging presence subscription to an id that is no phone number', () => {
+  it.each(['08123456789@c.us', '+628123456789@c.us', '1012345678@c.us', '00@c.us', '1@c.us'])(
+    'refuses %s with 400 before anything is asked',
+    async id => {
+      const getLIDForPN = jest.fn(() => new Promise<never>(() => undefined));
+      const presenceSubscribe = jest.fn(() => Promise.resolve());
+      const sock = Object.assign(makeFakeSock(), {
+        presenceSubscribe,
+        signalRepository: { lidMapping: { getLIDForPN } },
+      });
+
+      const caught: unknown = await new BaileysMessaging(makeHost(() => sock))
+        .subscribeToPresence(id)
+        .catch((error: unknown) => error);
+
+      expect(caught).toBeInstanceOf(BadRequestException);
+      expect((caught as Error).message).toContain(`${id} is not an id WhatsApp accepts: a phone id is the number`);
+      expect(getLIDForPN).not.toHaveBeenCalled();
+      expect(presenceSubscribe).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ['628123456789@c.us', '628123456789@s.whatsapp.net'],
+    ['123456789012345@lid', '123456789012345@lid'],
+    // A privacy id is no phone number, whatever digits it starts with.
+    ['101234567890123@lid', '101234567890123@lid'],
+    // WhatsApp's own account, which WhatsApp answered at once.
+    ['0@c.us', '0@s.whatsapp.net'],
+    ['120363401234567890@g.us', '120363401234567890@g.us'],
+  ])('still subscribes to %s', async (id, subscribed) => {
+    const presenceSubscribe = jest.fn(() => Promise.resolve());
+    const sock = { ...makeFakeSock(), presenceSubscribe };
+
+    await new BaileysMessaging(makeHost(() => sock)).subscribeToPresence(id);
+
+    expect(presenceSubscribe.mock.calls).toEqual([[subscribed]]);
+  });
+
+  // The `.0` agent suffix is the account itself. What the subscription is addressed to is the session store's to say.
+  it('still subscribes to a phone id with the .0 agent suffix', async () => {
+    const presenceSubscribe = jest.fn(() => Promise.resolve());
+    const sock = { ...makeFakeSock(), presenceSubscribe };
+
+    await new BaileysMessaging(makeHost(() => sock)).subscribeToPresence('628123456789.0@c.us');
+
+    expect(presenceSubscribe).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -202,7 +202,7 @@ export class LabelController {
   @ApiParam({ name: 'chatId', description: 'Chat ID' })
   @ApiBody({ type: AddLabelDto })
   @ApiResponse({ status: 200, description: 'Label added to chat', type: LabelAckResponseDto })
-  @ApiResponse({ status: 400, description: 'Session not started, or validation failed' })
+  @ApiResponse({ status: 400, description: 'Session not started, validation failed, or a malformed chat id' })
   @ApiResponse({
     status: 404,
     description:
@@ -239,7 +239,7 @@ export class LabelController {
   @ApiParam({ name: 'chatId', description: 'Chat ID' })
   @ApiParam({ name: 'labelId', description: 'Label ID to remove' })
   @ApiResponse({ status: 200, description: 'Label removed from chat', type: LabelAckResponseDto })
-  @ApiResponse({ status: 400, description: 'Session not started' })
+  @ApiResponse({ status: 400, description: 'Session not started, or a malformed chat id' })
   @ApiResponse({
     status: 404,
     description: 'The chat does not exist on this session, so nothing was written (whatsapp-web.js)',

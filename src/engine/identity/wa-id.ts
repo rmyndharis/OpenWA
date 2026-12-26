@@ -184,6 +184,15 @@ export function whatsappWebBuildsWid(id: string): boolean {
 }
 
 /**
+ * Whether `id` has the form of a group id: the group server, and before it what WhatsApp Web builds a group from,
+ * `<digits>` or the older `<phone>-<timestamp>`, in any case and with space around it. WhatsApp left a group query for
+ * any other id unanswered where it was tried (`0@g.us`, `abc@g.us`), and Baileys sends one to whatever id it is handed.
+ */
+export function isGroupId(id: string): boolean {
+  return chatKind(id) === 'group' && whatsappWebBuildsWid(toNeutralJid(id));
+}
+
+/**
  * Whether a string names an individual in a qualified dialect: `<phone>@c.us` (and its raw-protocol
  * twin `@s.whatsapp.net`), `<lid>@lid`, or the Meta-hosted dialect of either. A `:<device>` suffix is fine — {@link parseWaId} strips it.
  *
