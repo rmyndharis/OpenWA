@@ -1030,6 +1030,20 @@ describe('Changes the database refused, kept until it answers (SQLite)', () => {
       expect(await statusOf('K-1')).toBe('read');
     });
 
+    it('is let go, advancing nothing, when it names a message the account received', async () => {
+      await storeRow('K-7');
+      outage = 'on';
+      projector.handleMessageAck(sessionId, engine, 'K-7', 'read', CHAT);
+      await settle();
+      expect(keptChangesOf('K-7')).toHaveLength(1);
+      outage = 'off';
+
+      await recover();
+
+      expect(await statusOf('K-7')).toBe('sent');
+      expect(keptChangesOf('K-7')).toEqual([]);
+    });
+
     it('lets go on the first pass once the database answers of an ack whose message has no row, holding nothing', async () => {
       outage = 'on';
       projector.handleMessageAck(sessionId, engine, 'K-3', 'read', CHAT);

@@ -215,6 +215,7 @@ export class InboundTurnCoordinator {
     const finish = (): void => {
       if (entry.holders) entry.holders--;
       if (key && !entry.holders && this.inboundInFlight.get(key) === entry) this.inboundInFlight.delete(key);
+      if (!entry.holders) this.announceHeld(entry);
       set.delete(t);
       if (!set.size && this.tickets.get(id) === set) this.tickets.delete(id);
       t.s?.done.resolve();
@@ -539,6 +540,18 @@ export class InboundTurnCoordinator {
   untrackInFlight(key: string, inFlight: InFlightEntry): void {
     if (inFlight.holders) inFlight.holders--;
     if (!inFlight.holders && this.inboundInFlight.get(key) === inFlight) this.inboundInFlight.delete(key);
+    if (!inFlight.holders) this.announceHeld(inFlight);
+  }
+
+  /** Every delivery of the message is done, announced or not: what waited to be told after it goes out now. */
+  private announceHeld(entry: InFlightEntry): void {
+    for (const announce of entry.announceAfter?.splice(0) ?? []) {
+      try {
+        announce();
+      } catch (err) {
+        this.logger.error('Failed to announce a change held behind its message', String(err));
+      }
+    }
   }
 
   clearQuote(entry: InFlightEntry, owner: object): void {
