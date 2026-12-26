@@ -15,7 +15,7 @@ import {
 } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { Loader2, Plus, Send, Smile, X } from 'lucide-react';
+import { Loader2, Plus, Send, Smile, X, Zap } from 'lucide-react';
 import { messageApi, type Chat, type MessageType } from '../../services/api';
 import { type ChatMessageView } from '../../utils/chatMessages';
 import { chatTitle } from '../../utils/formatPhone';
@@ -289,6 +289,8 @@ function ChatComposer({
   const textTooLong = !attachmentIsAudio && textLength > textMax;
 
   const [showEmojiPicker, setShowEmojiPicker] = useState<boolean>(false);
+  const [showQuickReplies, setShowQuickReplies] = useState<boolean>(false);
+  const [quickReplyFilter, setQuickReplyFilter] = useState<string>('');
   // Highlight in the `/name` template picker (ArrowUp/Down). Reset whenever the draft changes.
   const [slashHighlight, setSlashHighlight] = useState(0);
   // The draft the picker is closed for: the one Escape or its close button dismissed it on, or the text an insert
@@ -334,6 +336,13 @@ function ChatComposer({
   }, [messageInput]);
   // The session's templates as the field holds them, and every placeholder they write.
   const templateTexts = useMemo(() => templates.map(insertedText), [templates]);
+  const filteredQuickReplies = useMemo(() => {
+    const q = quickReplyFilter.trim().toLowerCase();
+    if (!q) return templates;
+    return templates.filter(
+      tpl => tpl.name.toLowerCase().includes(q) || renderTemplateText(tpl).toLowerCase().includes(q),
+    );
+  }, [templates, quickReplyFilter]);
   const templateTokens = useMemo(() => new Set(templateTexts.flatMap(placeholderTokens)), [templateTexts]);
   // A template's placeholder is still in the text that would go out, and the composer says so. Audio carries no
   // text. Read from the draft, not remembered from the insert, so the draft of a room closed and opened again, or
@@ -840,6 +849,66 @@ function ChatComposer({
         </div>
       )}
 
+      {showQuickReplies && canUseTemplates && (
+        <div className="composer-banner slash-template-picker">
+          <div className="slash-template-head" style={{ gap: '0.5rem' }}>
+            <input
+              type="text"
+              value={quickReplyFilter}
+              onChange={e => setQuickReplyFilter(e.target.value)}
+              placeholder="Search quick replies..."
+              aria-label="Search quick replies"
+              style={{
+                flex: 1,
+                padding: '0.35rem 0.6rem',
+                borderRadius: '6px',
+                border: '1px solid var(--control-border)',
+                background: 'var(--bg-white)',
+                color: 'var(--text-primary)',
+                fontSize: '0.82rem',
+              }}
+            />
+            <button
+              type="button"
+              className="btn-banner-close"
+              onClick={() => setShowQuickReplies(false)}
+              aria-label="Close quick replies"
+            >
+              <X size={18} />
+            </button>
+          </div>
+          <div className="slash-template-list">
+            {templatesLoading ? (
+              <div className="slash-template-empty">Loading templates...</div>
+            ) : templatesFailed ? (
+              <div className="slash-template-empty">Could not load templates.</div>
+            ) : filteredQuickReplies.length === 0 ? (
+              <div className="slash-template-empty">No matching templates. Save one on the Templates page.</div>
+            ) : (
+              filteredQuickReplies.map(tpl => (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  className="slash-template-item"
+                  style={{ width: '100%', textAlign: 'left', background: 'transparent', border: 'none' }}
+                  onClick={() => {
+                    const text = insertedText(tpl);
+                    setMessageInput(text);
+                    setSlashClosedFor(text);
+                    setShowQuickReplies(false);
+                    setQuickReplyFilter('');
+                    focusField();
+                  }}
+                >
+                  <span className="slash-template-name">{tpl.name}</span>
+                  <span className="slash-template-preview">{renderTemplateText(tpl)}</span>
+                </button>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
       {/* `/name` shortcuts: the highlighted template is inserted, then sent like any other message. A press in the
           panel leaves focus in the field, which the panel closes without. */}
       {slashOpen && (
@@ -933,9 +1002,28 @@ function ChatComposer({
               className="message-text-input"
               autoComplete="off"
             />
+            {canUseTemplates && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowEmojiPicker(false);
+                  setShowQuickReplies(prev => !prev);
+                }}
+                disabled={!canWrite || sending}
+                className={`btn-input-accessory inside ${showQuickReplies ? 'active' : ''}`}
+                title="Quick Replies"
+                aria-label="Quick Replies"
+                aria-expanded={showQuickReplies}
+              >
+                <Zap size={20} />
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => setShowEmojiPicker(!showEmojiPicker)}
+              onClick={() => {
+                setShowQuickReplies(false);
+                setShowEmojiPicker(!showEmojiPicker);
+              }}
               disabled={!canWrite || sending}
               className={`btn-input-accessory inside ${showEmojiPicker ? 'active' : ''}`}
               title={t('chats.emojiTitle')}
