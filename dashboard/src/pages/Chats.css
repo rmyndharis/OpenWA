@@ -48,34 +48,34 @@
 }
 
 [data-theme='dark'] .chats-page {
-  --chat-panel: #111b21;
-  --chat-panel-header: #202c33;
-  --chat-hover: #202c33;
-  --chat-active: #2a3942;
-  --chat-divider: #222d34;
-  --chat-wallpaper: #0b141a;
-  --chat-wallpaper-pattern: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240' fill='none' stroke='rgba%28255,255,255,0.045%29' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E %3Cpath d='M22 30h40a8 8 0 0 1 8 8v20a8 8 0 0 1-8 8H38l-12 10v-10h-4a8 8 0 0 1-8-8V38a8 8 0 0 1 8-8z'/%3E %3Cpath d='M150 40c0-7 9-11 14-5 5-6 14-2 14 5 0 9-14 17-14 17s-14-8-14-17z'/%3E %3Cpath d='M205 120l5 11 12 2-9 8 2 12-10-6-10 6 2-12-9-8 12-2z'/%3E %3Crect x='30' y='150' width='40' height='30' rx='6'/%3E%3Ccircle cx='50' cy='165' r='8'/%3E%3Cpath d='M40 150l4-6h12l4 6'/%3E %3Cpath d='M120 130l46-18-18 46-8-20z'/%3E%3Cpath d='M140 138l8-8'/%3E %3Ccircle cx='120' cy='210' r='12'/%3E%3Cpath d='M114 214c2 3 10 3 12 0'/%3E%3Cpath d='M115 206h.1M125 206h.1'/%3E %3Cpath d='M190 200h30M190 210h20M184 192h42v28h-42z'/%3E %3Cpath d='M90 70l6 6 12-12'/%3E%3Ccircle cx='99' cy='70' r='14'/%3E %3Cpath d='M200 70a10 10 0 1 1-1-8'/%3E%3Cpath d='M60 110h.1M70 110h.1M80 110h.1'/%3E %3C/svg%3E");
-  --chat-bubble-in: #202c33;
-  --chat-bubble-out: #005c4b;
-  --chat-bubble-text: #e9edef;
-  --chat-meta: #9aa8b0;
-  --chat-meta-out: #c2d6cf;
-  --chat-accent-text: #1fbf95;
-  --chat-pill: #202c33;
-  --chat-pill-active-bg: #0a332c;
-  --chat-pill-active-text: #1fbf95;
-  --chat-link: #53bdeb;
-  --chat-link-out: #9edaf5;
-  --chat-tick-read: #53bdeb;
-  --chat-icon: #aebac1;
-  --chat-shadow-bubble: 0 1px 0.5px rgba(11, 20, 26, 0.4);
+  --chat-panel: #111111;
+  --chat-panel-header: #141414;
+  --chat-hover: #1a1a1d;
+  --chat-active: #222226;
+  --chat-divider: #262626;
+  --chat-wallpaper: #09090b;
+  --chat-wallpaper-pattern: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240' fill='none' stroke='rgba%28255,255,255,0.032%29' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E %3Cpath d='M22 30h40a8 8 0 0 1 8 8v20a8 8 0 0 1-8 8H38l-12 10v-10h-4a8 8 0 0 1-8-8V38a8 8 0 0 1 8-8z'/%3E %3Cpath d='M150 40c0-7 9-11 14-5 5-6 14-2 14 5 0 9-14 17-14 17s-14-8-14-17z'/%3E %3Cpath d='M205 120l5 11 12 2-9 8 2 12-10-6-10 6 2-12-9-8 12-2z'/%3E %3Crect x='30' y='150' width='40' height='30' rx='6'/%3E%3Ccircle cx='50' cy='165' r='8'/%3E%3Cpath d='M40 150l4-6h12l4 6'/%3E %3Cpath d='M120 130l46-18-18 46-8-20z'/%3E%3Cpath d='M140 138l8-8'/%3E %3Ccircle cx='120' cy='210' r='12'/%3E%3Cpath d='M114 214c2 3 10 3 12 0'/%3E%3Cpath d='M115 206h.1M125 206h.1'/%3E %3Cpath d='M190 200h30M190 210h20M184 192h42v28h-42z'/%3E %3Cpath d='M90 70l6 6 12-12'/%3E%3Ccircle cx='99' cy='70' r='14'/%3E %3Cpath d='M200 70a10 10 0 1 1-1-8'/%3E%3Cpath d='M60 110h.1M70 110h.1M80 110h.1'/%3E %3C/svg%3E");
+  --chat-bubble-in: #18181b;
+  --chat-bubble-out: #064e3b;
+  --chat-bubble-text: #ededed;
+  --chat-meta: #9b9ba6;
+  --chat-meta-out: #a7f3d0;
+  --chat-accent-text: #34d399;
+  --chat-pill: #1a1a1d;
+  --chat-pill-active-bg: #052e16;
+  --chat-pill-active-text: #34d399;
+  --chat-link: #60a5fa;
+  --chat-link-out: #93c5fd;
+  --chat-tick-read: #7dd3fc;
+  --chat-icon: #a1a1aa;
+  --chat-shadow-bubble: 0 1px 0.5px rgba(0, 0, 0, 0.5);
   --chat-sender-1: #dc7093;
   --chat-sender-2: #987eff;
   --chat-sender-3: #0c9be2;
-  --chat-sender-4: #1ea76b;
+  --chat-sender-4: #34d399;
   --chat-sender-5: #dd7900;
   --chat-sender-6: #dd7469;
-  --chat-sender-7: #12a2b0;
+  --chat-sender-7: #22d3ee;
   --chat-sender-8: #b57dcc;
 }
 
@@ -83,34 +83,34 @@
    never matches on a dark OS. :not([data-theme='light']) keeps an explicit light choice in control. */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) .chats-page {
-    --chat-panel: #111b21;
-    --chat-panel-header: #202c33;
-    --chat-hover: #202c33;
-    --chat-active: #2a3942;
-    --chat-divider: #222d34;
-    --chat-wallpaper: #0b141a;
-    --chat-wallpaper-pattern: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240' fill='none' stroke='rgba%28255,255,255,0.045%29' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E %3Cpath d='M22 30h40a8 8 0 0 1 8 8v20a8 8 0 0 1-8 8H38l-12 10v-10h-4a8 8 0 0 1-8-8V38a8 8 0 0 1 8-8z'/%3E %3Cpath d='M150 40c0-7 9-11 14-5 5-6 14-2 14 5 0 9-14 17-14 17s-14-8-14-17z'/%3E %3Cpath d='M205 120l5 11 12 2-9 8 2 12-10-6-10 6 2-12-9-8 12-2z'/%3E %3Crect x='30' y='150' width='40' height='30' rx='6'/%3E%3Ccircle cx='50' cy='165' r='8'/%3E%3Cpath d='M40 150l4-6h12l4 6'/%3E %3Cpath d='M120 130l46-18-18 46-8-20z'/%3E%3Cpath d='M140 138l8-8'/%3E %3Ccircle cx='120' cy='210' r='12'/%3E%3Cpath d='M114 214c2 3 10 3 12 0'/%3E%3Cpath d='M115 206h.1M125 206h.1'/%3E %3Cpath d='M190 200h30M190 210h20M184 192h42v28h-42z'/%3E %3Cpath d='M90 70l6 6 12-12'/%3E%3Ccircle cx='99' cy='70' r='14'/%3E %3Cpath d='M200 70a10 10 0 1 1-1-8'/%3E%3Cpath d='M60 110h.1M70 110h.1M80 110h.1'/%3E %3C/svg%3E");
-    --chat-bubble-in: #202c33;
-    --chat-bubble-out: #005c4b;
-    --chat-bubble-text: #e9edef;
-    --chat-meta: #9aa8b0;
-    --chat-meta-out: #c2d6cf;
-    --chat-accent-text: #1fbf95;
-    --chat-pill: #202c33;
-    --chat-pill-active-bg: #0a332c;
-    --chat-pill-active-text: #1fbf95;
-    --chat-link: #53bdeb;
-    --chat-link-out: #9edaf5;
-    --chat-tick-read: #53bdeb;
-    --chat-icon: #aebac1;
-    --chat-shadow-bubble: 0 1px 0.5px rgba(11, 20, 26, 0.4);
+    --chat-panel: #111111;
+    --chat-panel-header: #141414;
+    --chat-hover: #1a1a1d;
+    --chat-active: #222226;
+    --chat-divider: #262626;
+    --chat-wallpaper: #09090b;
+    --chat-wallpaper-pattern: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240' fill='none' stroke='rgba%28255,255,255,0.032%29' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E %3Cpath d='M22 30h40a8 8 0 0 1 8 8v20a8 8 0 0 1-8 8H38l-12 10v-10h-4a8 8 0 0 1-8-8V38a8 8 0 0 1 8-8z'/%3E %3Cpath d='M150 40c0-7 9-11 14-5 5-6 14-2 14 5 0 9-14 17-14 17s-14-8-14-17z'/%3E %3Cpath d='M205 120l5 11 12 2-9 8 2 12-10-6-10 6 2-12-9-8 12-2z'/%3E %3Crect x='30' y='150' width='40' height='30' rx='6'/%3E%3Ccircle cx='50' cy='165' r='8'/%3E%3Cpath d='M40 150l4-6h12l4 6'/%3E %3Cpath d='M120 130l46-18-18 46-8-20z'/%3E%3Cpath d='M140 138l8-8'/%3E %3Ccircle cx='120' cy='210' r='12'/%3E%3Cpath d='M114 214c2 3 10 3 12 0'/%3E%3Cpath d='M115 206h.1M125 206h.1'/%3E %3Cpath d='M190 200h30M190 210h20M184 192h42v28h-42z'/%3E %3Cpath d='M90 70l6 6 12-12'/%3E%3Ccircle cx='99' cy='70' r='14'/%3E %3Cpath d='M200 70a10 10 0 1 1-1-8'/%3E%3Cpath d='M60 110h.1M70 110h.1M80 110h.1'/%3E %3C/svg%3E");
+    --chat-bubble-in: #18181b;
+    --chat-bubble-out: #064e3b;
+    --chat-bubble-text: #ededed;
+    --chat-meta: #9b9ba6;
+    --chat-meta-out: #a7f3d0;
+    --chat-accent-text: #34d399;
+    --chat-pill: #1a1a1d;
+    --chat-pill-active-bg: #052e16;
+    --chat-pill-active-text: #34d399;
+    --chat-link: #60a5fa;
+    --chat-link-out: #93c5fd;
+    --chat-tick-read: #7dd3fc;
+    --chat-icon: #a1a1aa;
+    --chat-shadow-bubble: 0 1px 0.5px rgba(0, 0, 0, 0.5);
     --chat-sender-1: #dc7093;
     --chat-sender-2: #987eff;
     --chat-sender-3: #0c9be2;
-    --chat-sender-4: #1ea76b;
+    --chat-sender-4: #34d399;
     --chat-sender-5: #dd7900;
     --chat-sender-6: #dd7469;
-    --chat-sender-7: #12a2b0;
+    --chat-sender-7: #22d3ee;
     --chat-sender-8: #b57dcc;
   }
 }

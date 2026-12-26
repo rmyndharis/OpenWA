@@ -220,7 +220,7 @@
 }
 
 .message-tester .response-json {
-  background: #1e293b;
+  background: #111111;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 1rem;
