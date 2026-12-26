@@ -79,10 +79,16 @@ export class BaileysChangeGuard {
    */
   readonly changesAwaitingEmit = new Map<string, AwaitingEmitEntry>();
 
+  /**
+   * The write of the history batch that brought each message, by message id, until it settles. The message has no row and
+   * no chat preview before that, so an edit or a reaction handed on earlier would be lost on both.
+   */
+  private readonly historyWrites = new Map<string, Promise<void>>();
+
   /** Changes moved out of changesAwaitingEmit when fenced, kept right after their target ends in handOverChanges. */
   private readonly cutChanges = new Map<string, Array<{ msg: WAMessage; clears?: number }>>();
 
-  /** How many changes wait for a delivery or its outcome (see parkUntil); the rest are judged at once. */
+  /** How many changes wait for a delivery, its outcome or a history batch (see parkUntil); the rest are judged at once. */
   changesParked = 0;
 
   /**
@@ -215,6 +221,17 @@ export class BaileysChangeGuard {
       (key.fromMe !== true &&
         differentWaIds([first.participant, first.participantAlt], [key.participant, key.participantAlt], neutral))
     );
+  }
+
+  /** Have the changes of these messages wait for `write`, which stores the history batch they came in. */
+  holdForHistory(messages: WAMessage[], write: Promise<void>): Promise<void> {
+    const ids = messages.flatMap(({ key }) => key?.id ?? []);
+    for (const id of ids) this.historyWrites.set(id, write);
+    const release = (): void => {
+      for (const id of ids) if (this.historyWrites.get(id) === write) this.historyWrites.delete(id);
+    };
+    void write.then(release, release);
+    return write;
   }
 
   /** Preparation runs without a media permit; full-queue waiters provide backpressure without blocking its head. */
@@ -580,6 +597,8 @@ export class BaileysChangeGuard {
    * jid too, but Baileys shows it in the 1:1 chat with its sender (getChatId in process-message.js), so
    * a reaction to it may also come from that sender's chat, whose other-dialect id Baileys puts in
    * remoteJidAlt. Edits and revokes stay strict.
+   *
+   * A change of a message that came with a history batch is judged once the batch is written (see historyWrites).
    */
   async targetsForeignMessage(
     targetId: string | null | undefined,
@@ -594,6 +613,8 @@ export class BaileysChangeGuard {
     },
   ): Promise<boolean> {
     if (!targetId) return false;
+    const historyWrite = this.historyWrites.get(targetId);
+    if (historyWrite) await this.parkUntil(historyWrite, 3 * inboundMediaTimeoutMs(), inbound);
     // The key a wait was for (the delivery in flight, or the copy the change read as foreign to), and the
     // removals of this id counted when it began.
     let waitedFor: { key: WAMessageKey; removals: number } | undefined;
@@ -654,9 +675,9 @@ export class BaileysChangeGuard {
 
   /**
    * Park a change until `until` settles or `limitMs` passes, whichever is first: a delivery's processing
-   * (at most three media download deadlines: a wait for room in the session, then the download) or the
-   * hold on an id's outcome. Never more than CHANGES_PARKED_LIMIT changes at once. Resolves true once it
-   * did wait, false when it was not parked.
+   * (at most three media download deadlines: a wait for room in the session, then the download), the
+   * hold on an id's outcome or the write of a history batch. Never more than CHANGES_PARKED_LIMIT changes
+   * at once. Resolves true once it did wait, false when it was not parked.
    * A parked change holds nothing the delivery needs. It gives up its inbound slot, which the delivery
    * may have to take back after waiting for room, and its place in its chat's order, which a change
    * never uses (it is not announced as a message), so it neither starves the delivery nor holds back the

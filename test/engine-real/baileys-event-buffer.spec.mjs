@@ -9,6 +9,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as net from 'node:net';
 import * as os from 'node:os';
@@ -16,17 +17,21 @@ import * as path from 'node:path';
 import { createRequire } from 'node:module';
 import {
   FakeChatStateStore,
+  PEER,
   deliverTogether,
   lib,
+  listed,
   memoryMessageStore,
   quiet,
   startSession,
   until,
   wireMessage,
 } from './support/baileys-session.mjs';
+import { messageNode, startSocketSession } from './support/baileys-socket.mjs';
 
 const require = createRequire(import.meta.url);
 const { BaileysAdapter } = require('../../dist/engine/adapters/baileys.adapter.js');
+const { messageSecretCrypto } = await import('@whiskeysockets/baileys/lib/Utils/message-secret-crypto.js');
 
 const GROUP = '120363000000000001@g.us';
 const OTHER_GROUP = '120363000000000002@g.us';
@@ -106,6 +111,220 @@ test('every answer to one event that arrives in one buffer window is reported', 
   sock.ev.flush();
   await until(() => reported.length >= 3, 'three event responses', 10_000);
   assert.deepEqual(reported.map(event => event.responseMessageId).sort(), ['RSVP1', 'RSVP2', 'RSVP3']);
+});
+
+/**
+ * An edit and a deletion also arrive as messages of their own, which the adapter judges and applies. What it has to find
+ * is the message as it was sent: with its own text and time, the secret its later encrypted changes are read with, and
+ * the address and key of its media.
+ */
+const SENT = 1_786_000_000;
+const SECRET = Buffer.alloc(32, 0x42);
+const PHOTO = { mimetype: 'image/jpeg', url: 'https://mmg.whatsapp.net/photo', mediaKey: Buffer.alloc(32, 3) };
+const BOB = '333333333333333@lid';
+const sent = (message, from) =>
+  wireMessage({
+    id: 'FIRST',
+    at: SENT,
+    ...from,
+    message: { ...message, messageContextInfo: { messageSecret: SECRET } },
+  });
+const change = (body, { id = 'CHANGE', chat = PEER, target = 'FIRST', participant } = {}) =>
+  wireMessage({
+    id,
+    chat,
+    participant,
+    at: SENT + 60,
+    message: { protocolMessage: { key: { remoteJid: chat, fromMe: false, id: target }, ...body } },
+  });
+const edit = (editedMessage, from) =>
+  change({ type: 'MESSAGE_EDIT', editedMessage, timestampMs: (SENT + 60) * 1000 }, from);
+
+/** A session that notes what it is told of a message, with the seconds since it was sent. */
+async function listening(t, { callbacks, ...options } = {}) {
+  const told = [];
+  const messageStore = memoryMessageStore();
+  const session = await startSession(t, {
+    messageStore,
+    callbacks: {
+      onMessage: message => void told.push(['received', message.body, message.timestamp - SENT]),
+      onMessageEdited: message => void told.push(['edited', message.body, message.timestamp - SENT]),
+      onMessageRevoked: message => void told.push(['revoked', message.id]),
+      ...callbacks?.(told),
+    },
+    ...options,
+  });
+  return { ...session, told, stored: () => messageStore.getMessage('real-session', 'FIRST') };
+}
+
+for (const [what, first, second] of [
+  ['a text', { conversation: 'first' }, { conversation: 'second' }],
+  ['the caption of a photo', { imageMessage: { ...PHOTO, caption: 'first' } }, { imageMessage: { caption: 'second' } }],
+])
+  for (const order of ['message', 'edit'])
+    test(`${what} edited in the buffer window it arrives in is told as sent and then as edited, the ${order} first`, async t => {
+      const { sock, told, stored } = await listening(t);
+      const window = [sent(first), edit(second)];
+      await deliverTogether(sock, order === 'edit' ? window.reverse() : window);
+      const textOf = message => message?.conversation ?? message?.imageMessage?.caption;
+      await until(async () => told.length >= 2 && textOf((await stored())?.message) === 'second', 'the edit');
+      assert.deepEqual(told, [
+        ['received', 'first', 0],
+        ['edited', 'second', 60],
+      ]);
+      const { message, messageTimestamp } = await stored();
+      assert.equal(Number(messageTimestamp), SENT);
+      assert.equal(message.messageContextInfo.messageSecret, SECRET.toString('base64'));
+      if (what === 'a text') return;
+      assert.equal(message.imageMessage.url, PHOTO.url);
+      assert.equal(message.imageMessage.mediaKey, PHOTO.mediaKey.toString('base64'));
+    });
+
+const FIRST = { id: 'FIRST', remoteJid: ADMIN, fromMe: false };
+/** What ADMIN's device seals with the secret of its message FIRST. */
+const sealed = (use, plaintext) => {
+  const encIv = Buffer.alloc(12, 5);
+  const ids = { originalSender: ADMIN, addonSender: ADMIN };
+  return { encIv, encPayload: messageSecretCrypto.encryptAddon(plaintext, SECRET, encIv, 'FIRST', ids, use) };
+};
+const sealedEdit = (use, id, editedMessage, attrs) => {
+  const type = lib.proto.Message.ProtocolMessage.Type.MESSAGE_EDIT;
+  const plaintext = lib.proto.Message.encode({ protocolMessage: { type, key: FIRST, editedMessage } }).finish();
+  const secretEncType = { 'Event Edit': 1, 'Message Edit': 2, 'Poll Edit': 4 }[use];
+  const secretEncryptedMessage = { targetMessageKey: FIRST, secretEncType, ...sealed(use, plaintext) };
+  return messageNode({ from: ADMIN, id, ...attrs }, { secretEncryptedMessage });
+};
+/** Hands the socket a message with its secret and an edit of it, as they come together after a reconnect. */
+async function injectTogether(s, message, edit) {
+  s.sock.ev.buffer();
+  const attrs = { from: ADMIN, id: 'FIRST', offline: '0', t: String(SENT) };
+  s.inject(messageNode(attrs, { ...message, messageContextInfo: { messageSecret: SECRET } }));
+  s.inject(edit);
+  // What waited for the account is taken in turn, so once this is answered the edit has been opened.
+  s.inject({ tag: 'receipt', attrs: { id: 'AFTER', from: PEER, type: 'read', t: attrs.t, offline: '0' } });
+  await until(() => s.written.some(xml => xml.includes('AFTER')), 'both to be taken in one window');
+}
+
+test('an encrypted edit in the buffer window of its message is told, and so is the next one', async t => {
+  const told = [];
+  const s = await startSocketSession(t, undefined, {
+    onMessage: message => void told.push(['received', message.body]),
+    onMessageEdited: message => void told.push(['edited', message.body]),
+  });
+  const edit = (id, conversation, attrs) => sealedEdit('Message Edit', id, { conversation }, attrs);
+  await injectTogether(s, { conversation: 'first' }, edit('EDIT1', 'second', { offline: '0', t: String(SENT + 60) }));
+  await s.settled(() => told.length >= 2, 'the message and its edit');
+  s.inject(edit('EDIT2', 'third', { t: String(SENT + 120) }));
+  await s.settled(() => told.length >= 3, 'the next edit');
+  assert.deepEqual(told, [
+    ['received', 'first'],
+    ['edited', 'second'],
+    ['edited', 'third'],
+  ]);
+});
+
+const { EventResponseMessage, PollVoteMessage } = lib.proto.Message;
+const eventOf = name => ({ eventMessage: { name } });
+const pollOf = (name, ...options) => ({
+  pollCreationMessageV3: { name, options: options.map(optionName => ({ optionName })), selectableOptionsCount: 1 },
+});
+const going = EventResponseMessage.encode({ response: 1, timestampMs: 1 }).finish();
+const maybe = PollVoteMessage.encode({ selectedOptions: [createHash('sha256').update('maybe').digest()] }).finish();
+for (const [what, use, first, second, answer, told] of [
+  [
+    'an event',
+    'Event Edit',
+    eventOf('first'),
+    eventOf('second'),
+    { encEventResponseMessage: { eventCreationMessageKey: FIRST, ...sealed('Event Response', going) } },
+    ['answered', 'second'],
+  ],
+  [
+    'a poll',
+    'Poll Edit',
+    pollOf('first', 'yes', 'no'),
+    pollOf('second', 'yes', 'maybe'),
+    { pollUpdateMessage: { pollCreationMessageKey: FIRST, vote: sealed('Poll Vote', maybe), senderTimestampMs: 1 } },
+    ['voted', 'second', 'maybe'],
+  ],
+])
+  test(`${what} that arrives together with its own edit is told as edited, and so are the answers to it`, async t => {
+    const seen = [];
+    const s = await startSocketSession(t, undefined, {
+      onMessage: message => void seen.push(['received', message.body, message.timestamp - SENT]),
+      onMessageEdited: message => void seen.push(['edited', message.body]),
+      onEventResponse: ({ eventName }) => void seen.push(['answered', eventName]),
+      onPollVote: ({ pollName, selectedOptions }) => void seen.push(['voted', pollName, ...selectedOptions]),
+    });
+    await injectTogether(s, first, sealedEdit(use, 'EDIT', second, { offline: '0', t: String(SENT + 60) }));
+    await s.settled(() => seen.length >= 1, 'the message');
+    s.inject(messageNode({ from: ADMIN, id: 'ANSWER' }, answer));
+    await s.settled(() => seen.length >= 2, 'the answer');
+    assert.deepEqual(seen, [['received', 'second', 0], told]);
+  });
+
+const FORGED = { conversation: 'forged' };
+const REVOKE = { type: 'REVOKE' };
+const RECEIVED = ['received', 'first', 0];
+const REVOKED = ['revoked', 'FIRST'];
+for (const [what, window, told] of [
+  ['an edit by another member changes nothing', from => edit(FORGED, from(LID)), [RECEIVED]],
+  ['a deletion by a member who is no admin changes nothing', from => change(REVOKE, from(LID)), [RECEIVED]],
+  ['a deletion by an admin follows the message', from => change(REVOKE, from(BOB)), [RECEIVED, REVOKED]],
+  ['a deletion by its sender takes the message with it', from => change(REVOKE, from(ADMIN)), [REVOKED]],
+])
+  for (const order of ['message', 'change'])
+    test(`in the buffer window of a group message ${what}, the ${order} first`, async t => {
+      const participants = [{ id: ADMIN }, { id: LID }, { id: BOB, admin: 'admin' }];
+      const session = await listening(t, {
+        socket: { groupMetadata: () => Promise.resolve({ id: GROUP, subject: 'Group', participants }) },
+      });
+      // The roster as the gateway holds it once it has sent to the group.
+      await session.adapter.lifecycle.groupMetadata.read(GROUP, () => session.sock.groupMetadata(GROUP));
+      const from = participant => ({ chat: GROUP, participant });
+      const both = [sent({ conversation: 'first' }, from(ADMIN)), window(from)];
+      await deliverTogether(session.sock, order === 'change' ? both.reverse() : both);
+      const kept = !told.includes(REVOKED);
+      // The changes of one message are judged in turn, so once this one is told the other has been.
+      if (kept) await deliverTogether(session.sock, [edit({ conversation: 'last' }, { id: 'LAST', ...from(ADMIN) })]);
+      const expected = kept ? [...told, ['edited', 'last', 60]] : told;
+      await until(() => session.told.length >= expected.length, 'what the session is told');
+      await settled();
+      assert.deepEqual(session.told, expected);
+    });
+
+test('a change in the buffer window of the history sync that brings its message waits until that is stored', async t => {
+  let stored;
+  const { adapter, sock, told } = await listening(t, {
+    callbacks: told => ({
+      onHistoryMessages: () => new Promise(resolve => (stored = resolve)),
+      onMessageReaction: event => void told.push(['reaction', event.reaction]),
+    }),
+  });
+  sock.ev.buffer();
+  sock.ev.emit('messaging-history.set', {
+    chats: [],
+    contacts: [],
+    messages: [sent({ conversation: 'first' })],
+    syncType: 3,
+    progress: 50,
+  });
+  const reaction = { reactionMessage: { key: { remoteJid: PEER, fromMe: false, id: 'FIRST' }, text: 'ok' } };
+  await deliverTogether(sock, [
+    edit({ conversation: 'second' }),
+    wireMessage({ id: 'REACTION', at: SENT + 60, message: reaction }),
+    edit({ conversation: 'of a message the sync does not bring' }, { id: 'OTHER', target: 'ELSEWHERE' }),
+  ]);
+  await until(() => told.length >= 1, 'the edit that waits for nothing');
+  await settled();
+  assert.deepEqual(told, [['edited', 'of a message the sync does not bring', 60]]);
+  stored();
+  await until(() => told.length >= 3, 'the edit and the reaction');
+  assert.deepEqual(told.slice(1), [
+    ['edited', 'second', 60],
+    ['reaction', 'ok'],
+  ]);
+  assert.equal((await listed(adapter)).lastMessage, 'second');
 });
 
 /**
@@ -394,7 +613,9 @@ test('buffered offline messages survive a transient close through real makeWASoc
   const creds = {
     ...lib.initAuthCreds(),
     me: { id: '6280000000000:3@s.whatsapp.net', lid: '99999999999999:3@lid', name: 'Gateway' },
-    account: { details: lib.proto.ADVDeviceIdentity.encode({ rawId: 1, timestamp: 1_700_000_000, keyIndex: 1 }).finish() },
+    account: {
+      details: lib.proto.ADVDeviceIdentity.encode({ rawId: 1, timestamp: 1_700_000_000, keyIndex: 1 }).finish(),
+    },
   };
   fs.mkdirSync(adapter.authPath, { recursive: true });
   fs.writeFileSync(path.join(adapter.authPath, 'creds.json'), JSON.stringify(creds, lib.BufferJSON.replacer));

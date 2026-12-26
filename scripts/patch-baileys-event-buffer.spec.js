@@ -13,6 +13,7 @@ const {
   SITES,
   CHAT_SITES,
   ANSWER_SITES,
+  EDIT_SITES,
   GROUPS_FIND,
   HISTORY_FIND,
   HISTORY_EMIT_FIND,
@@ -21,6 +22,7 @@ const {
   MARKER,
   CHAT_MARKER,
   ANSWER_MARKER,
+  EDIT_MARKER,
 } = require('./patch-baileys-event-buffer');
 
 /**
@@ -33,7 +35,7 @@ const {
 const BUFFER = path.join('lib', 'Utils', 'event-buffer.js');
 const INSTALLED = path.join(__dirname, '..', 'node_modules', '@whiskeysockets', 'baileys', BUFFER);
 
-const ALL_SITES = [...SITES, ...CHAT_SITES, ...ANSWER_SITES];
+const ALL_SITES = [...SITES, ...CHAT_SITES, ...ANSWER_SITES, ...EDIT_SITES];
 // The real chats.update case reads each update's condition, as the fake does in one line.
 const CONDITION_READ =
   '                const conditionMatches = update.conditional ? update.conditional(data) : true;\n';
@@ -57,6 +59,7 @@ test('patched: every site rewritten once and marked once', t => {
   assert.equal(count(patched, MARKER), 1);
   assert.equal(count(patched, CHAT_MARKER), 1);
   assert.equal(count(patched, ANSWER_MARKER), 1);
+  assert.equal(count(patched, EDIT_MARKER), 1);
   for (const [label, , replace] of ALL_SITES) {
     assert.equal(count(patched, replace), 1, label);
   }
@@ -98,6 +101,7 @@ const UPSTREAM = `        case 'groups.update':
     map['messaging-history.set'] = { lidPnMappings: data.historySets.lidPnMappings };
     msgUpdate.update.eventResponses = mergeEventResponses(msgUpdate.update, update);
     if (existing && !('eventResponses' in update)) Object.assign(existing, update);
+    if (update.message?.editedMessage) data.messageEdits.push(update);
 `;
 
 test('stands down on a library that keeps every event itself, writing nothing and saying so', t => {
@@ -107,7 +111,8 @@ test('stands down on a library that keeps every event itself, writing nothing an
     reason:
       'the library already keeps every buffered group update, history pair and RSVP; ' +
       'the library has no first-sync chat updates waiting on their chats; ' +
-      'the library already keeps an RSVP apart from its event',
+      'the library already keeps an RSVP apart from its event; ' +
+      'the library already keeps an edit apart from its message',
   });
   assert.equal(fs.readFileSync(file, 'utf8'), UPSTREAM);
   assert.equal(isApplied(dir), true);
@@ -150,7 +155,8 @@ test('a buffer patched before the later parts existed gets those alone', t => {
   assert.deepEqual(applyEventBufferPatch(dir), {
     note:
       'the event buffer releases the first-sync chat updates no chunk settles; ' +
-      'the event buffer keeps an RSVP apart from its event',
+      'the event buffer keeps an RSVP apart from its event; ' +
+      'the event buffer keeps an edit apart from its message',
   });
   const patched = fs.readFileSync(file, 'utf8');
   assert.equal(count(patched, MARKER), 1);
@@ -160,12 +166,13 @@ test('a buffer patched before the later parts existed gets those alone', t => {
 });
 
 test('a library with no conditional chat updates gets the other parts alone', t => {
-  const source = `'use strict';\n${[...SITES, ...ANSWER_SITES].map(([, find]) => find).join('\n')}\n`;
+  const source = `'use strict';\n${[...SITES, ...ANSWER_SITES, ...EDIT_SITES].map(([, find]) => find).join('\n')}\n`;
   const { dir, file } = fakeBaileys(t, source);
   assert.deepEqual(applyEventBufferPatch(dir), {
     note:
       'the event buffer keeps every group update, the history sync lid to phone pairs and every RSVP; ' +
-      'the event buffer keeps an RSVP apart from its event',
+      'the event buffer keeps an RSVP apart from its event; ' +
+      'the event buffer keeps an edit apart from its message',
   });
   assert.equal(count(fs.readFileSync(file, 'utf8'), CHAT_MARKER), 0);
   assert.equal(isApplied(dir), true);
@@ -185,6 +192,7 @@ function pristineInstalled() {
     [MARKER, SITES],
     [CHAT_MARKER, CHAT_SITES],
     [ANSWER_MARKER, ANSWER_SITES],
+    [EDIT_MARKER, EDIT_SITES],
   ]) {
     if (source.includes(marker)) {
       for (const [, find, replace] of sites) source = source.replace(replace, () => find);
@@ -216,15 +224,15 @@ async function loadBuffer(t, source) {
   return () => makeEventBuffer(quiet);
 }
 
-/** Runs one buffered window and returns what each listened event delivered. */
+/** Runs one buffered window and returns what each listened event delivered. The buffer writes into what it is given. */
 function window(makeBuffer, emits, { buffered = true } = {}) {
   const ev = makeBuffer();
   const seen = {};
-  for (const name of ['groups.update', 'messaging-history.set', 'messages.update']) {
+  for (const name of ['groups.update', 'messaging-history.set', 'messages.update', 'messages.upsert']) {
     ev.on(name, value => (seen[name] = [...(seen[name] || []), value]));
   }
   if (buffered) ev.buffer();
-  for (const [name, value] of emits) ev.emit(name, value);
+  for (const [name, value] of structuredClone(emits)) ev.emit(name, value);
   if (buffered) ev.flush();
   ev.destroy();
   return seen;
@@ -239,6 +247,33 @@ const eventKey = { remoteJid: GROUP, id: 'EVENT1', fromMe: true };
 const rsvp = id => [
   { key: eventKey, update: { eventResponses: [{ eventResponseMessageKey: { id }, response: { response: 1 } }] } },
 ];
+// A message of a group as its sender sent it, and the updates Utils/process-message.js makes of an edit and a deletion:
+// keyed by the message, whoever sent the change.
+const changeKey = (id, participant, fromMe = false) => ({ remoteJid: GROUP, id, fromMe, participant });
+const post = (id, options, key = changeKey(id, 'author@lid')) => ({
+  messages: [{ key, message: 'as sent', messageTimestamp: 100 }],
+  type: 'notify',
+  ...options,
+});
+const editOf = (id, message = 'as edited', participant = 'author@lid', fromMe) => [
+  {
+    key: changeKey(id, participant, fromMe),
+    update: { message: { editedMessage: { message } }, messageTimestamp: 160 },
+  },
+];
+const deletionOf = (id, participant, fromMe) => [
+  {
+    key: changeKey(id, participant, fromMe),
+    update: { message: null, messageStubType: 1, key: changeKey(`DELETION-OF-${id}`, participant, fromMe) },
+  },
+];
+
+// An event or a poll of a group, with the secret its answers, votes and edits are sealed with.
+const asked = (id, message, key) => ({ ...post(id), messages: [{ ...post(id, {}, key).messages[0], message }] });
+const PARTY = { name: 'Party', description: 'as sent' };
+const SECRET = { messageContextInfo: { messageSecret: 'secret' } };
+const TIMER = { contextInfo: { expiration: 86400 } };
+const LUNCH_IN_A_TIMED_CHAT = { ephemeralMessage: { message: { eventMessage: { name: 'Lunch' } } } };
 
 const SCENARIOS = [
   {
@@ -292,7 +327,10 @@ const SCENARIOS = [
     label: 'the answers around their event',
     emits: [
       ['messages.update', rsvp('RSVP1')],
-      ['messages.upsert', { messages: [{ key: eventKey, message: { eventMessage: { name: 'Party' } } }], type: 'append' }],
+      [
+        'messages.upsert',
+        { messages: [{ key: eventKey, message: { eventMessage: { name: 'Party' } } }], type: 'append' },
+      ],
       ['messages.update', rsvp('RSVP2')],
     ],
     read: seen =>
@@ -301,6 +339,88 @@ const SCENARIOS = [
         .flatMap(({ update }) => update.eventResponses.map(r => r.eventResponseMessageKey.id)),
     pristine: [],
     patched: ['RSVP1', 'RSVP2'],
+  },
+  {
+    label: 'the messages that are edited, or deleted by somebody else, in their window',
+    emits: [
+      ['messages.update', editOf('RESENT')],
+      ['messages.upsert', post('RESENT', { requestId: 'REQUEST' })],
+      ['messages.upsert', post('EDITED1')],
+      ['messages.update', editOf('EDITED1')],
+      ['messages.update', editOf('EDITED2')],
+      ['messages.upsert', post('EDITED2')],
+      ['messages.upsert', post('DELETED1')],
+      ['messages.update', deletionOf('DELETED1', 'member@lid')],
+      ['messages.update', deletionOf('DELETED2', 'member@lid')],
+      ['messages.upsert', post('DELETED2')],
+      ['messages.upsert', post('WITHDRAWN')],
+      ['messages.update', deletionOf('WITHDRAWN', 'author@lid')],
+      // Sent through the API, so its key names no participant, and deleted on the phone.
+      ['messages.upsert', post('OWN', {}, changeKey('OWN', undefined, true))],
+      ['messages.update', deletionOf('OWN', 'me@lid', true)],
+    ],
+    read: seen =>
+      seen['messages.upsert']
+        .flatMap(({ messages }) => messages)
+        .map(({ key, message, messageTimestamp }) => [key.id, message, messageTimestamp]),
+    pristine: [
+      ['RESENT', { editedMessage: { message: 'as edited' } }, 160],
+      ['EDITED1', { editedMessage: { message: 'as edited' } }, 160],
+      ['EDITED2', { editedMessage: { message: 'as edited' } }, 160],
+      ['DELETION-OF-DELETED1', null, 100],
+      ['DELETION-OF-DELETED2', null, 100],
+      ['DELETION-OF-WITHDRAWN', null, 100],
+      ['DELETION-OF-OWN', null, 100],
+    ],
+    patched: [
+      ['RESENT', 'as sent', 100],
+      ['EDITED1', 'as sent', 100],
+      ['EDITED2', 'as sent', 100],
+      ['DELETED1', 'as sent', 100],
+      ['DELETED2', 'as sent', 100],
+      ['DELETION-OF-WITHDRAWN', null, 100],
+      ['DELETION-OF-OWN', null, 100],
+    ],
+  },
+  {
+    label: 'an event and a poll, with what their author made of them in the window',
+    emits: [
+      ['messages.upsert', asked('EVENT', { eventMessage: { ...PARTY, ...TIMER }, ...SECRET })],
+      ['messages.update', editOf('EVENT', { eventMessage: { name: 'Dinner' } })],
+      ['messages.update', editOf('EVENT', { ephemeralMessage: { message: { eventMessage: { name: 'Lunch' } } } })],
+      ['messages.upsert', asked('POLL', { ephemeralMessage: { message: { pollCreationMessage: PARTY, ...SECRET } } })],
+      ['messages.update', editOf('POLL', { pollCreationMessageV3: { name: 'Dinner?' } })],
+      // Sent through the API, so its key names no participant, and edited on the phone.
+      ['messages.upsert', asked('OWN', { eventMessage: PARTY, ...SECRET }, changeKey('OWN', undefined, true))],
+      ['messages.update', editOf('OWN', { eventMessage: { name: 'Dinner' } }, 'me@lid', true)],
+      ['messages.upsert', asked('NOT THEIRS', { eventMessage: PARTY, ...SECRET })],
+      ['messages.update', editOf('NOT THEIRS', { eventMessage: { name: 'Forged' } }, 'member@lid')],
+      ['messages.upsert', asked('NO EVENT', { conversation: 'as sent', ...SECRET })],
+      ['messages.update', editOf('NO EVENT', { eventMessage: { name: 'Dinner' } })],
+      // An edit is sealed with the secret of its message, so the library reads none ahead of it: this one is a claim.
+      ['messages.update', editOf('CLAIMED', { eventMessage: { name: 'Forged' } }, 'member@lid')],
+      ['messages.upsert', asked('CLAIMED', { eventMessage: PARTY, ...SECRET })],
+    ],
+    read: seen =>
+      seen['messages.upsert']
+        .flatMap(({ messages }) => messages)
+        .map(({ key, message, messageTimestamp }) => [key.id, JSON.parse(JSON.stringify(message)), messageTimestamp]),
+    pristine: [
+      ['EVENT', { editedMessage: { message: LUNCH_IN_A_TIMED_CHAT } }, 160],
+      ['POLL', { editedMessage: { message: { pollCreationMessageV3: { name: 'Dinner?' } } } }, 160],
+      ['OWN', { editedMessage: { message: { eventMessage: { name: 'Dinner' } } } }, 160],
+      ['NOT THEIRS', { editedMessage: { message: { eventMessage: { name: 'Forged' } } } }, 160],
+      ['NO EVENT', { editedMessage: { message: { eventMessage: { name: 'Dinner' } } } }, 160],
+      ['CLAIMED', { editedMessage: { message: { eventMessage: { name: 'Forged' } } } }, 160],
+    ],
+    patched: [
+      ['EVENT', { eventMessage: { name: 'Lunch', ...TIMER }, ...SECRET }, 100],
+      ['POLL', { ephemeralMessage: { message: { pollCreationMessageV3: { name: 'Dinner?' }, ...SECRET } } }, 100],
+      ['OWN', { eventMessage: { name: 'Dinner' }, ...SECRET }, 100],
+      ['NOT THEIRS', { eventMessage: PARTY, ...SECRET }, 100],
+      ['NO EVENT', { conversation: 'as sent', ...SECRET }, 100],
+      ['CLAIMED', { eventMessage: PARTY, ...SECRET }, 100],
+    ],
   },
 ];
 

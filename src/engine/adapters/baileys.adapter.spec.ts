@@ -3542,6 +3542,44 @@ describe('BaileysAdapter inbound fan-out', () => {
     expect(onHistoryMessages).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['stored', 'refused'])(
+    'hands on an edit of a message the history sync brings once its batch is %s',
+    async outcome => {
+      let settle!: () => void;
+      const onHistoryMessages = jest.fn(
+        () =>
+          new Promise<void>((resolve, reject) => {
+            settle = outcome === 'stored' ? resolve : () => reject(new Error('history unavailable'));
+          }),
+      );
+      const onMessageEdited = jest.fn();
+      const adapter = newAdapter();
+      await adapter.initialize({ onHistoryMessages, onMessageEdited });
+      baileys.getContentType.mockImplementation((content: object) => Object.keys(content)[0]);
+      const key = (id: string) => ({ remoteJid: '628111@s.whatsapp.net', fromMe: false, id });
+      const editOf = (id: string) => ({
+        key: key(`EDIT-${id}`),
+        message: { protocolMessage: { type: 14, key: key(id), editedMessage: { conversation: 'edited' } } },
+        messageTimestamp: 1700000060,
+      });
+      const edited = () => onMessageEdited.mock.calls.map(([event]: [{ messageId: string }]) => event.messageId);
+
+      fakeSock.fire('messaging-history.set', {
+        contacts: [],
+        chats: [],
+        messages: [{ key: key('H1'), message: { conversation: 'history' }, messageTimestamp: 1700000000 }],
+      });
+      fakeSock.fire('messages.upsert', { type: 'notify', messages: [editOf('H1'), editOf('ELSEWHERE')] });
+      await waitUntil(() => edited().length > 0, 2000);
+      await new Promise(resolve => setImmediate(resolve));
+      expect(edited()).toEqual(['ELSEWHERE']);
+
+      settle();
+      await waitUntil(() => edited().length > 1, 2000);
+      expect(edited()).toEqual(['ELSEWHERE', 'H1']);
+    },
+  );
+
   it('maps an ephemeral-wrapped history message to its real type and body (not unknown/empty)', async () => {
     const onHistoryMessages = jest.fn();
     const adapter = newAdapter();

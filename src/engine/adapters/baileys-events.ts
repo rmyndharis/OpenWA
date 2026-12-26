@@ -163,6 +163,11 @@ export class BaileysEvents {
     this.guard.markDeletedForEveryone(messageId);
   }
 
+  /** Have the changes of these messages wait for `write`, which stores the history batch they came in. */
+  holdForHistory(messages: WAMessage[], write: Promise<void>): Promise<void> {
+    return this.guard.holdForHistory(messages, write);
+  }
+
   /** Apply a history delete to the raw cache without announcing a live message event. */
   applyHistoryRevoke(target: WAMessageKey, envelope: WAMessageKey): Promise<WAMessageKey | undefined> {
     return this.changes.applyHistoryRevoke(target, envelope);

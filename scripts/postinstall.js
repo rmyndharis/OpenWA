@@ -32,7 +32,8 @@
  *      acknowledging the top-level `<status>` stanza, so its status is delivered and the server stops
  *      ending the stream over it.
  *   9. `node scripts/patch-baileys-event-buffer.js --best-effort` when present, so the library's
- *      event buffer keeps every group update, history sync lid to phone pair and RSVP it holds.
+ *      event buffer keeps every group update, history sync lid to phone pair and RSVP it holds, and hands
+ *      a message over as it was sent when its edit arrives with it.
  *  10. `node scripts/patch-baileys-sync-actions.js --best-effort` when present, so every chat action of the
  *      app-state sync, a deletion included, reaches the adapter with its date.
  *  11. `node scripts/patch-baileys-own-catalog.js --best-effort` when present, so the account's own

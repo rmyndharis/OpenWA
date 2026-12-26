@@ -111,6 +111,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one device that asked for it, unless nobody can have it: everybody it went to asked for one, and each was refused.
 - whatsapp-web.js: the chat history, the chat list's preview and the events leave out a message scheduled on the phone
   before the session was linked until it is sent. An own one was listed with its text, as if it were already in the chat.
+- Baileys: an event or a poll that reaches the gateway together with its own edit carries the time it was sent, and the
+  votes on such a poll are read. It carried the time of the edit, and `poll.vote` never came.
+- Baileys: a message that reaches the gateway together with its own edit, as after a reconnect, is reported with the
+  time it was sent, and `message.edited` follows. It was reported as if sent with the new text at the time of the edit,
+  a later encrypted edit of it was not read, and a photo whose caption was edited arrived without its media.
+- Baileys: an edit or a reaction that comes while the history sync that brings its message is still being stored
+  reaches the stored message and the chat preview, which kept the old text.
 - whatsapp-web.js: `message.sent` carries the message an own message quotes, the coordinates of a location and the
   detail of a call, as `message.received` does, and the stored row keeps the quote and the call. A reply written on the
   phone reached webhooks, plugins and the dashboard without its quote. Thanks @fariskaya.
@@ -138,6 +145,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Baileys: a group message or a status is sent again only to somebody it went to, a member of the group, or another
   device of the account. Whoever knew its id could ask for it and have it sent to them (GHSA-x2pr-g2wh-m7pq). In a group
   whose members WhatsApp lists only in part, whoever knows the id is still answered.
+- Baileys: an edit or a deletion by another member of a group no longer changes a message that reaches the gateway
+  together with it, as after a reconnect. The message was reported and stored with that member's text under its
+  author's name, or not reported at all.
 
 ## [0.42.0] - 2026-12-25
 
