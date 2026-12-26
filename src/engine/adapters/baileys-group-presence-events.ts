@@ -41,7 +41,8 @@ export class BaileysGroupPresenceEvents {
   private readonly groupAcks = new GroupAckAggregator({
     readRoster: groupId => this.readMemberRoster(groupId),
     resolvePhone: jid => this.host.resolvePhone?.(jid) ?? null,
-    report: (messageId, status, chatId) => this.host.getOnMessageAck()?.(messageId, status, chatId),
+    report: (messageId, status, chatId) =>
+      this.guard.announceAck(messageId, () => this.host.getOnMessageAck()?.(messageId, status, chatId)),
     warn: (message, context) => this.host.logger.warn(message, context),
   });
 
