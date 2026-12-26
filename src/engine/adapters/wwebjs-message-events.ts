@@ -387,6 +387,11 @@ export function registerWwebjsMessageEvents(client: Client, host: WwebjsEngineHo
           });
         }
       }
+      addLocationAndCall(msg, incomingMessage);
+      // Nor is a quote looked up for an own status post.
+      if (msg.hasQuotedMsg && !incomingMessage.isStatusBroadcast) {
+        await addQuote(host, msg, incomingMessage, ticket);
+      }
       try {
         if (!processing.handOver(incomingMessage)) {
           host.logger.debug('Not handing over an own message deleted for everyone while it was processed', {
@@ -610,6 +615,61 @@ export function registerWwebjsMessageEvents(client: Client, host: WwebjsEngineHo
 }
 
 /**
+ * A held message (a ticket) keeps every later message of its chat waiting until it is emitted, so its page
+ * lookups get the download deadline instead of Puppeteer's protocol timeout, and go without.
+ */
+function lookupWithin<T>(
+  host: WwebjsEngineHost,
+  msgId: string,
+  ticket: InboundTicket | undefined,
+  what: string,
+  call: Promise<T>,
+): Promise<T | null> {
+  return ticket
+    ? withInboundDownloadTimeout(call, inboundMediaTimeoutMs(), () =>
+        host.logger.warn(`Getting the ${what} passed MEDIA_DOWNLOAD_TIMEOUT_MS; emitting without it`, { msgId }),
+      )
+    : call;
+}
+
+/** The coordinates of a location and the detail of a call log, which the synchronous base leaves out. */
+function addLocationAndCall(msg: Message, message: IncomingMessage): void {
+  if (msg.type === MessageTypes.LOCATION && msg.location) {
+    message.location = {
+      latitude: Number(msg.location.latitude),
+      longitude: Number(msg.location.longitude),
+      description: msg.location.description || undefined,
+      address: msg.location.address || undefined,
+      url: msg.location.url || undefined,
+    };
+  }
+  // Surface call-log detail on the live path too (getChatHistory already does this), so a missed/
+  // video incoming call renders a labeled bubble instead of a generic "Call".
+  const call = extractWwebjsCall(msg);
+  if (call) message.call = call;
+}
+
+/** The message a reply quotes. Never rejects: a reply whose quote cannot be read goes without it. */
+async function addQuote(
+  host: WwebjsEngineHost,
+  msg: Message,
+  message: IncomingMessage,
+  ticket: InboundTicket | undefined,
+): Promise<void> {
+  try {
+    const quoted = await lookupWithin(host, message.id, ticket, 'quoted message', msg.getQuotedMessage());
+    if (quoted) {
+      message.quotedMessage = {
+        id: quoted.id._serialized,
+        body: wwebjsBody(quoted),
+      };
+    }
+  } catch (error) {
+    host.logger.error('Error getting quoted message', String(error));
+  }
+}
+
+/**
  * The `message` event body: enrich the incoming message (contact, location, media, quote, call) and
  * emit it with its ticket, carrying the latest edit that reached it, or not at all once a delete for everyone did.
  * Never rejects.
@@ -621,22 +681,12 @@ async function handleIncoming(
   ticket: InboundTicket | undefined,
   processing: Processing,
 ): Promise<void> {
-  // A held message (a ticket) keeps every later message of its chat waiting until it is emitted, so its
-  // page lookups get the download deadline instead of Puppeteer's protocol timeout, and go without.
-  const lookup = <T>(what: string, call: Promise<T>): Promise<T | null> =>
-    ticket
-      ? withInboundDownloadTimeout(call, inboundMediaTimeoutMs(), () =>
-          host.logger.warn(`Getting the ${what} passed MEDIA_DOWNLOAD_TIMEOUT_MS; emitting without it`, {
-            msgId: incomingMessage.id,
-          }),
-        )
-      : call;
   try {
     // Attach the sender's contact info. getContact() gives the real sender (author in groups, from
     // in 1:1); we read only its synchronous fields and never the async getters (profile pic, about),
     // which would hit WhatsApp on every message.
     try {
-      const contact = await lookup('message contact', msg.getContact());
+      const contact = await lookupWithin(host, incomingMessage.id, ticket, 'message contact', msg.getContact());
       if (contact) {
         // Off by default the payload keeps { name, pushName }; WEBHOOK_CONTACT_DETAILS opts into the
         // full set. Merge over the base so the notifyName pushName isn't lost, and skip an empty
@@ -651,16 +701,7 @@ async function handleIncoming(
       host.logger.error('Error getting message contact', String(error));
     }
 
-    // Handle location
-    if (msg.type === MessageTypes.LOCATION && msg.location) {
-      incomingMessage.location = {
-        latitude: Number(msg.location.latitude),
-        longitude: Number(msg.location.longitude),
-        description: msg.location.description || undefined,
-        address: msg.location.address || undefined,
-        url: msg.location.url || undefined,
-      };
-    }
+    addLocationAndCall(msg, incomingMessage);
 
     // Handle media
     if (msg.hasMedia) {
@@ -672,25 +713,7 @@ async function handleIncoming(
       }
     }
 
-    // Handle quoted message
-    if (msg.hasQuotedMsg) {
-      try {
-        const quoted = await lookup('quoted message', msg.getQuotedMessage());
-        if (quoted) {
-          incomingMessage.quotedMessage = {
-            id: quoted.id._serialized,
-            body: wwebjsBody(quoted),
-          };
-        }
-      } catch (error) {
-        host.logger.error('Error getting quoted message', String(error));
-      }
-    }
-
-    // Surface call-log detail on the live path too (getChatHistory already does this), so a missed/
-    // video incoming call renders a labeled bubble instead of a generic "Call".
-    const call = extractWwebjsCall(msg);
-    if (call) incomingMessage.call = call;
+    if (msg.hasQuotedMsg) await addQuote(host, msg, incomingMessage, ticket);
 
     if (!processing.handOver(incomingMessage)) {
       host.logger.debug('Not handing over a message deleted for everyone while it was processed', {
