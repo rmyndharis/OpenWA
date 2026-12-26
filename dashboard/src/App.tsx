@@ -37,6 +37,7 @@ const MessageTester = lazy(() => import('./pages/MessageTester').then(m => ({ de
 const NumberChecker = lazy(() => import('./pages/NumberChecker').then(m => ({ default: m.NumberChecker })));
 const Infrastructure = lazy(() => import('./pages/Infrastructure').then(m => ({ default: m.Infrastructure })));
 const Plugins = lazy(() => import('./pages/Plugins'));
+const AutoReplyPage = lazy(() => import('./pages/AutoReply').then(m => ({ default: m.AutoReplyPage })));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -275,6 +276,7 @@ function AppContent() {
                 <Route index element={canAccessPage('/') ? <Dashboard /> : refusedPageFallback} />
                 {canAccessPage('/sessions') && <Route path="sessions" element={<Sessions />} />}
                 {canAccessPage('/chats') && <Route path="chats" element={<Chats />} />}
+                {canAccessPage('/autoreply') && <Route path="autoreply" element={<AutoReplyPage />} />}
                 {canAccessPage('/number-checker') && <Route path="number-checker" element={<NumberChecker />} />}
                 {canAccessPage('/webhooks') && <Route path="webhooks" element={<Webhooks />} />}
                 {canAccessPage('/templates') && <Route path="templates" element={<Templates />} />}
