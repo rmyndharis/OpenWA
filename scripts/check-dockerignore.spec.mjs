@@ -335,7 +335,7 @@ const BELOW_ROOT = {
 
 test('trees below the root and the legacy uploads directory stay out of the context', () => {
   const rules = Object.keys(BELOW_ROOT);
-  const rootOnly = REAL_DOCKERIGNORE.split('\n')
+  const rootOnly = REAL_DOCKERIGNORE.split(/\r?\n/)
     .filter(line => !rules.includes(line.trim()))
     .join('\n');
   const run = runGate({ Dockerfile: REAL_DOCKERFILE, '.dockerignore': rootOnly });
@@ -344,7 +344,7 @@ test('trees below the root and the legacy uploads directory stay out of the cont
     assert.ok(run.out.includes(`does not reject '${path}'`), `${path} is not checked: ${run.out}`);
   }
   // Non-vacuity: the real file carries each of these rules, so the run above dropped something.
-  for (const rule of rules) assert.ok(REAL_DOCKERIGNORE.split('\n').includes(rule), `${rule} is not in .dockerignore`);
+  for (const rule of rules) assert.ok(REAL_DOCKERIGNORE.split(/\r?\n/).includes(rule), `${rule} is not in .dockerignore`);
 });
 
 test('a rule that also takes a tracked source fails the gate', () => {

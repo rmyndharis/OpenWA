@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +9,7 @@ import {
   idempotencyKeyProblems,
   idempotentContractOperations,
   joinPythonLiterals,
+  queryKeys,
   undeclaredVerbPairs,
 } from './check-sdk-coverage.mjs';
 
@@ -40,6 +41,16 @@ test('joinPythonLiterals joins a path split across adjacent literals', () => {
   assert.equal(joinPythonLiterals(expr), '/api/sessions/{a}/groups/{b}/membership-requests/approve');
 });
 
+test('queryKeys reads Python TypedDict classes with CRLF line endings', () => {
+  const py = 'class SampleQuery(TypedDict):\n    limit: int\n\n    offset: int\n\n\n# trailing comment\n';
+  const expected = queryKeys('python', 'params', 'params: Optional[SampleQuery] = None', py);
+  assert.deepEqual(expected, ['limit', 'offset']);
+  assert.deepEqual(
+    queryKeys('python', 'params', 'params: Optional[SampleQuery] = None', py.replace(/\n/g, '\r\n')),
+    expected,
+  );
+});
+
 test('a run through a symlinked path still reports', () => {
   // Node realpaths the main module's URL but not argv[1], so a guard comparing the unresolved path
   // skipped every check and exited 0 whenever the invocation crossed a symlink (/tmp on macOS).
@@ -55,8 +66,11 @@ test('a run through a symlinked path still reports', () => {
   }
 });
 
-/** A copy of the sources the gate reads, so a case can break one of them; `fn` gets an edit helper and a runner. */
-function withCopy(fn) {
+/**
+ * A copy of the sources the gate reads, so a case can break one of them; `fn` gets an edit helper and a runner.
+ * With `crlf` every copied file ends its lines the way a Windows checkout has them.
+ */
+function withCopy(fn, { crlf = false } = {}) {
   const repo = fileURLToPath(new URL('..', import.meta.url));
   const dir = mkdtempSync(join(tmpdir(), 'sdk-coverage-copy-'));
   try {
@@ -74,15 +88,23 @@ function withCopy(fn) {
     ]) {
       cpSync(join(repo, path), join(dir, path), { recursive: true });
     }
+    if (crlf) {
+      for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true })) {
+        if (!entry.isFile()) continue;
+        const file = join(entry.parentPath, entry.name);
+        writeFileSync(file, readFileSync(file, 'utf8').replace(/\r?\n/g, '\r\n'));
+      }
+    }
     const run = () =>
       spawnSync(process.execPath, [join(dir, 'scripts', 'check-sdk-coverage.mjs')], { encoding: 'utf8' });
     /** Replace `from` in a copied file, returning a function that puts the original back. */
     const edit = (path, from, to) => {
       const file = join(dir, path);
-      const source = readFileSync(file, 'utf8');
+      const raw = readFileSync(file, 'utf8');
+      const source = raw.replace(/\r\n/g, '\n');
       assert.ok(source.includes(from), `${path} no longer contains ${JSON.stringify(from)}: move this anchor`);
       writeFileSync(file, source.replace(from, to));
-      return () => writeFileSync(file, source);
+      return () => writeFileSync(file, raw);
     };
     const whole = run();
     assert.equal(whole.status, 0, whole.stdout + whole.stderr);
@@ -91,6 +113,24 @@ function withCopy(fn) {
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+test('the gate gives the same verdicts on a CRLF checkout', () => {
+  // The string case above reaches one parser. Here the whole gate runs on sources with CRLF endings: withCopy
+  // itself asserts the untouched copy passes, and the gate must still see a route one client stopped building.
+  withCopy(
+    ({ edit, run }) => {
+      edit(
+        'sdk/php/src/Client.php',
+        "return $this->http->requestNullableArray('POST', '/api/auth/validate') ?? [];",
+        'return [];',
+      );
+      const without = run();
+      assert.equal(without.status, 1, without.stdout + without.stderr);
+      assert.match(without.stderr, /\/api\/auth\/validate .*built by no method in: php/);
+    },
+    { crlf: true },
+  );
+});
 
 test('the key validation route is required of every SDK, the key management routes are not', () => {
   // sdk/README.md lists `auth/api-keys` as unexposed and says key validation itself is exposed. The scope used to

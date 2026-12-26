@@ -189,7 +189,7 @@ const check = (id, ok, detail) => results.push({ id, ok, detail });
   };
   const addsCaps = out => /^ {14}add:/m.test(byKind(out, 'StatefulSet')[0] ?? '');
   const byDefault = render();
-  const values = readFileSync(`${CHARTS}/openwa/values.yaml`, 'utf8');
+  const values = readFileSync(`${CHARTS}/openwa/values.yaml`, 'utf8').replace(/\r\n/g, '\n');
   const profile = /^# {3}podSecurityContext:\n(?:# {3}.*\n)+/m.exec(values)?.[0] ?? '';
   const nonRoot = renderValues(profile.replace(/^# {3}/gm, ''));
   const pod = podContext(nonRoot);
@@ -239,7 +239,7 @@ const check = (id, ok, detail) => results.push({ id, ok, detail });
 // token and no metrics arrive. The chart's own Secret stores each secretEnv entry under its variable name, which
 // the default key `token` is not, so the setup values.yaml documents is rendered and its key looked up there.
 {
-  const values = readFileSync(`${CHARTS}/openwa/values.yaml`, 'utf8');
+  const values = readFileSync(`${CHARTS}/openwa/values.yaml`, 'utf8').replace(/\r\n/g, '\n');
   const setup = /^# {3}serviceMonitor:\n(?:# {3}.*\n)+/m.exec(values)?.[0] ?? '';
   const documented = setup.replace(/^# {3}/gm, '');
   const out = renderValues(`${documented}secretEnv:\n  METRICS_TOKEN: a-long-random-token\n`, 'openwa');
