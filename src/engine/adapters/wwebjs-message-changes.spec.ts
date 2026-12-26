@@ -466,6 +466,43 @@ describe.each([
     expect(events('message.sent')).toEqual([]);
   });
 
+  it('stores an own reply with its quote, and with the edit made during the lookup of it', async () => {
+    const quoted = deferred<{ id: { _serialized: string }; type: string; body: string }>();
+    client.emit('message_create', {
+      ...incoming('S', 'Friday', { fromMe: true }),
+      hasQuotedMsg: true,
+      getQuotedMessage: () => quoted.promise,
+    });
+    await flush();
+    editEvent(client, 'S', 'Monday', { fromMe: true });
+    await flush();
+    quoted.resolve({ id: { _serialized: 'Q' }, type: 'chat', body: 'Which day?' });
+    await flush();
+
+    const quotedMessage = { id: 'Q', body: 'Which day?' };
+    expect(rows).toEqual([
+      expect.objectContaining({ waMessageId: 'S', body: 'Monday', metadata: { quotedMessage, edited: true } }),
+    ]);
+    expect(events('message.sent')).toEqual([expect.objectContaining({ body: 'Monday', quotedMessage })]);
+  });
+
+  it('leaves no content of an own reply deleted for everyone during the lookup of its quote', async () => {
+    const quoted = deferred<{ id: { _serialized: string }; type: string; body: string }>();
+    client.emit('message_create', {
+      ...incoming('S', 'Friday', { fromMe: true }),
+      hasQuotedMsg: true,
+      getQuotedMessage: () => quoted.promise,
+    });
+    await flush();
+    revokeEvent(client, 'S', { fromMe: true });
+    await flush();
+    quoted.resolve({ id: { _serialized: 'Q' }, type: 'chat', body: 'Which day?' });
+    await flush();
+
+    expect(rows).toEqual(deletedRows('S'));
+    expect(events('message.sent')).toEqual([]);
+  });
+
   // The REST send stored its row before the echo came, so the delete has a row to clear on both wirings.
   it('clears the row a REST send stored when its echo is deleted during its media download', async () => {
     rows.push({
