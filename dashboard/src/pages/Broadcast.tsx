@@ -1,11 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, Megaphone, StopCircle, Upload, FileText } from 'lucide-react';
-import {
-  messageApi,
-  type BatchStatusResponse,
-  type BulkMessageItem,
-  type MessageTemplate,
-} from '../services/api';
+import { messageApi, type BatchStatusResponse, type BulkMessageItem, type MessageTemplate } from '../services/api';
 import { useSessionsQuery, useTemplatesQuery } from '../hooks/queries';
 import { useToast } from '../hooks/useToast';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
@@ -262,7 +257,9 @@ export function Broadcast() {
               onChange={e => setRecipientsText(e.target.value)}
               placeholder={'919876543210\n919988776655\n12036302...@g.us'}
             />
-            <span className="suite-hint">One phone number (with country code) or chat ID per line, comma, or semicolon.</span>
+            <span className="suite-hint">
+              One phone number (with country code) or chat ID per line, comma, or semicolon.
+            </span>
           </div>
 
           {templates.length > 0 && (
@@ -348,7 +345,12 @@ export function Broadcast() {
           </div>
 
           <div className="suite-actions">
-            <button type="button" className="suite-btn suite-btn-primary" disabled={submitting} onClick={() => void handleSend()}>
+            <button
+              type="button"
+              className="suite-btn suite-btn-primary"
+              disabled={submitting}
+              onClick={() => void handleSend()}
+            >
               {submitting ? <Loader2 size={16} className="animate-spin" /> : <Megaphone size={16} />}
               Start Broadcast
             </button>
@@ -413,7 +415,11 @@ export function Broadcast() {
               </div>
               {batchStatus && !TERMINAL_STATUSES.has(batchStatus.status) && (
                 <div style={{ marginBottom: '0.85rem' }}>
-                  <button type="button" className="suite-btn suite-btn-danger suite-btn-sm" onClick={() => void handleCancel()}>
+                  <button
+                    type="button"
+                    className="suite-btn suite-btn-danger suite-btn-sm"
+                    onClick={() => void handleCancel()}
+                  >
                     <StopCircle size={14} /> Cancel Broadcast
                   </button>
                 </div>
