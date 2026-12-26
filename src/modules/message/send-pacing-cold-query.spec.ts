@@ -462,8 +462,8 @@ describe('group reachouts against a real database', () => {
       const svc = groupService({ addParticipants });
 
       const results = await Promise.allSettled([
-        svc.addParticipants('s1', 'g1@g.us', tenStrangers('811')),
-        svc.addParticipants('s1', 'g2@g.us', tenStrangers('822')),
+        svc.addParticipants('s1', '120363000000000001@g.us', tenStrangers('811')),
+        svc.addParticipants('s1', '120363000000000002@g.us', tenStrangers('822')),
       ]);
 
       expect(results.map(r => r.status).sort()).toEqual(['fulfilled', 'rejected']);
@@ -482,8 +482,10 @@ describe('group reachouts against a real database', () => {
         .mockResolvedValueOnce([]);
       const svc = groupService({ addParticipants });
 
-      await expect(svc.addParticipants('s1', 'g1@g.us', tenStrangers('811'))).rejects.toThrow('not an admin');
-      await expect(svc.addParticipants('s1', 'g1@g.us', tenStrangers('822'))).resolves.toEqual([]);
+      await expect(svc.addParticipants('s1', '120363000000000001@g.us', tenStrangers('811'))).rejects.toThrow(
+        'not an admin',
+      );
+      await expect(svc.addParticipants('s1', '120363000000000001@g.us', tenStrangers('822'))).resolves.toEqual([]);
     });
 
     // A failure that does not prove nobody was reached (a dropped socket, a deadline while the query is
@@ -492,8 +494,10 @@ describe('group reachouts against a real database', () => {
       const addParticipants = jest.fn().mockRejectedValueOnce(new Error('socket closed')).mockResolvedValueOnce([]);
       const svc = groupService({ addParticipants });
 
-      await expect(svc.addParticipants('s1', 'g1@g.us', tenStrangers('811'))).rejects.toThrow('socket closed');
-      await expect(svc.addParticipants('s1', 'g1@g.us', tenStrangers('822'))).rejects.toMatchObject({
+      await expect(svc.addParticipants('s1', '120363000000000001@g.us', tenStrangers('811'))).rejects.toThrow(
+        'socket closed',
+      );
+      await expect(svc.addParticipants('s1', '120363000000000001@g.us', tenStrangers('822'))).rejects.toMatchObject({
         status: 429,
         response: { code: SEND_PACING_LIMITED },
       });

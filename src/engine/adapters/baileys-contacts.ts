@@ -1,6 +1,6 @@
 import type * as BaileysLib from '@whiskeysockets/baileys';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
-import { lidOfPhone, phoneLidQuery, queryLidPhone } from './baileys-identity-query';
+import { assertBuildableId, lidOfPhone, phoneLidQuery, queryLidPhone } from './baileys-identity-query';
 import type { WAMessage, WAMessageKey, WASocket } from '@whiskeysockets/baileys';
 import {
   ChatSummary,
@@ -15,7 +15,15 @@ import { BAILEYS_QUERY_BUDGET_MS, confirmedWrite, guardLookup, withQueryDeadline
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
 import { RecipientUnreachableError } from '../../common/errors/recipient-unreachable.error';
 import { LidNotMappedError } from '../../common/errors/lid-not-mapped.error';
-import { canBePhoneNumber, chatKind, parseWaId, phoneDigits, toNeutralJid, userPart } from '../identity/wa-id';
+import {
+  canBePhoneNumber,
+  chatKind,
+  parseWaId,
+  phoneDigits,
+  sendChatId,
+  toNeutralJid,
+  userPart,
+} from '../identity/wa-id';
 import { storedKeyInChat, storedKeyInChatPersisted } from './baileys-message-mapper';
 import { wmexRefusalCode } from './baileys-channels';
 import { mapServerRefusal, refusedStatusCode } from './baileys-groups';
@@ -206,6 +214,7 @@ export class BaileysContacts {
 
   async blockContact(contactId: string): Promise<void> {
     this.host.ensureReady();
+    assertBuildableId(contactId);
     await this.mapUnresolvableId(contactId, () =>
       mapServerRefusal('Blocking the contact', () =>
         this.confirmed(this.sock().updateBlockStatus(contactId, 'block'), 'the block'),
@@ -216,6 +225,8 @@ export class BaileysContacts {
 
   async unblockContact(contactId: string): Promise<void> {
     this.host.ensureReady();
+    // Unblocking a privacy id needs no mapping, so the blocklist request went out for whatever id was written.
+    assertBuildableId(contactId);
     await this.mapUnresolvableId(contactId, () =>
       mapServerRefusal('Unblocking the contact', () =>
         this.confirmed(this.sock().updateBlockStatus(contactId, 'unblock'), 'the unblock'),
@@ -473,12 +484,18 @@ export class BaileysContacts {
   }
 
   async sendSeen(
-    chatId: string,
+    id: string,
     messageIds?: string[],
     authors?: ReadonlyMap<string, string>,
     stored?: StoredChatMessageLookup,
   ): Promise<boolean> {
     this.host.ensureReady();
+    // A receipt for messages named by id goes to the chat the caller named, whether or not the session holds it.
+    assertBuildableId(id);
+    // That chat is the one a send to the same id is filed under, for the receipt and for the unread count it resets:
+    // a receipt names a chat, not what followed a `:` in its id. A read that names no message is keyed to a stored
+    // one, like the other chat writes, and keeps the id as written.
+    const chatId = messageIds?.length ? sendChatId(id) : id;
     const socket = this.sock();
     const keys = await this.receiptKeys(socket, chatId, messageIds, authors, stored);
     // Nothing known to mark read: Baileys leaves the account's own messages out of a receipt.
@@ -654,9 +671,16 @@ export class BaileysContacts {
     return confirmed;
   }
 
+  /**
+   * The jid a mute, a pin or a label is written under. Such a write needs no message of the chat, so it goes out for
+   * an id the session holds no chat under, indexed by that id: a malformed one is refused first, and the chat is named
+   * as a send files it, without what followed a `:` in its id.
+   */
   async confirmedChatJid(chatId: string): Promise<string> {
-    const jid = this.host.chatJid(chatId);
-    if (!(await this.matchesChat({ remoteJid: jid }, chatId))) throw new RecipientUnreachableError(chatId);
+    assertBuildableId(chatId);
+    const chat = sendChatId(chatId);
+    const jid = this.host.chatJid(chat);
+    if (!(await this.matchesChat({ remoteJid: jid }, chat))) throw new RecipientUnreachableError(chatId);
     return jid;
   }
 
