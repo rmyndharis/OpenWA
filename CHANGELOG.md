@@ -33,6 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Baileys: a route that names a group answers `400` at once for a malformed group id, such as `0@g.us`, as on
   whatsapp-web.js. The group's info, settings, membership requests, invite code and picture ended in `503` after 30
   seconds.
+- Plugins: `engine.getGroupInfo` answers `null` for an id that is no well-formed group id, without asking WhatsApp.
+  On Baileys the call went to WhatsApp, which left it unanswered for 30 seconds; on whatsapp-web.js it threw.
 
 ## [0.42.0] - 2026-12-25
 
