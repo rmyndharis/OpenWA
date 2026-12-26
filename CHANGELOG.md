@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Chat list: `lastMessageFromMe` tells whether the account sent the message a chat is previewed with, on any of its
   devices, so finding the chats that wait for an answer no longer takes a history request per chat. It is absent when
-  that is not known.
+  that is not known. Thanks @fariskaya.
 
 ### Fixed
 

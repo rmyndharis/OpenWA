@@ -281,6 +281,7 @@ describe('the chat and group lists read the page walk', () => {
     ['an own message', { fromMe: true }, true],
     ["the other party's message", { fromMe: false }, false],
     ['a message whose direction cannot be read', {}, undefined],
+    ['a message whose key holds something else than a direction', { fromMe: null }, undefined],
   ])('reports lastMessageFromMe of %s', async (_label, key, fromMe) => {
     const lastMessage = { ...personal.lastMessage, id: { _serialized: 'm1', ...key } };
     const { host } = makeHost([{ ...personal, lastMessage }]);

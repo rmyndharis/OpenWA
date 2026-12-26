@@ -312,7 +312,7 @@ can stop reaching the gateway until the session is restarted.
 
 `getChats` fills `ChatSummary.phone`, the number a privacy-id chat maps to, on Baileys only. whatsapp-web.js lists none, and neither does its `getChatsByLabel`. Both whatsapp-web.js reads list a chat the page gives no title under its own id as `name`, which for a chat held under a privacy id is `<digits>@lid`, where Baileys lists `""`; a `name` equal to the id is no name.
 
-`ChatSummary.lastMessageFromMe` is filled on both engines and left out when the direction of the previewed message is not known. On Baileys a reaction or a poll vote is not recorded as a message of the chat, so neither changes it.
+`ChatSummary.lastMessageFromMe` is filled on both engines. whatsapp-web.js leaves it out when it cannot read the direction of the previewed message. Baileys gives it the direction the message history gives the same message: a message whose key names no direction is a received one, and so is a channel post this session did not send, also one the account posted from another device. On Baileys a reaction or a poll vote is not recorded as a message of the chat, so neither changes it.
 
 ### 29.4.5 Contacts
 

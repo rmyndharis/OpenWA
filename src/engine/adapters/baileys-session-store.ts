@@ -3088,7 +3088,8 @@ export class BaileysSessionStore {
           (floor !== null ? this.stateDatedAt(records, st) : 0)),
       lastMessage: preview?.text,
       lastMessageType: preview?.type,
-      lastMessageFromMe: typeof preview?.key.fromMe === 'boolean' ? preview.key.fromMe : undefined,
+      // A key without a direction is a received message, as the history and the unread count read it.
+      lastMessageFromMe: preview ? preview.key.fromMe === true : undefined,
       archived: st ? st.archived : (c.archived ?? false),
       // Baileys reports a pin as an ORDER, not a flag: 0/absent means unpinned.
       pinned: st ? st.pinned : Boolean(c.pinned),

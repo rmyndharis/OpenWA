@@ -280,8 +280,10 @@ describe('Baileys chat list preview direction', () => {
   it.each([
     ['an own message', true, true],
     ["the other party's message", false, false],
-    ['a message whose key holds null', null, undefined],
-    ['a message whose key holds no direction', undefined, undefined],
+    // A key without a direction is a received message to the history and to the unread count, and the row a restart
+    // lists the chat with says so too.
+    ['a message whose key holds null', null, false],
+    ['a message whose key holds no direction', undefined, false],
   ])('reports lastMessageFromMe of %s', (_label, fromMe, expected) => {
     const { store } = build();
     store.recordMessage(text('M1', fromMe), 'text');
