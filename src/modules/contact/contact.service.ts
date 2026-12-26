@@ -5,7 +5,14 @@ import { Contact, IWhatsAppEngine } from '../../engine/interfaces/whatsapp-engin
 import { paginate, ListOptions } from '../../common/utils/paginate';
 import { ListingMemo } from '../../common/utils/listing-memo';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
-import { canBePhoneNumber, isIndividualWid, parseWaId, phoneDigits, toNeutralJid } from '../../engine/identity/wa-id';
+import {
+  canBePhoneNumber,
+  isIndividualWid,
+  parseWaId,
+  phoneDigits,
+  toNeutralJid,
+  whatsappWebBuildsWid,
+} from '../../engine/identity/wa-id';
 
 /**
  * WhatsApp's own announcement account. WhatsApp Web never asks the server for its picture, and a lookup that is sent
@@ -126,9 +133,25 @@ export class ContactService {
     return this.pictureOf(this.getEngine(sessionId), contactId);
   }
 
+  /**
+   * The picture of `contactId`, without a lookup for two kinds of id: WhatsApp's own account, which is none, and an id
+   * WhatsApp Web's id rule refuses, which is malformed and is the caller's 400 on either engine. WhatsApp left the
+   * lookup for such an id unanswered in all but one of the shapes tried on Baileys (a number with a leading 0 or a `+`,
+   * too few digits, `0@lid`, `0@g.us`, an unknown host), and the request waited out its 30 seconds; it answered none
+   * for a privacy id of 16 digits. The rule is one of form: WhatsApp left a lookup for an id it accepts unanswered as
+   * well (`12345@c.us`, `1@lid`), and that one still ends at the engine's deadline. The refusal is a rejection, never a
+   * throw, so a batch lookup answers that id alone as none.
+   */
   private pictureOf(engine: IWhatsAppEngine, contactId: string): Promise<string | null> {
     const id = this.toAddressableId(contactId);
-    return id === WHATSAPP_ACCOUNT ? Promise.resolve(null) : engine.getProfilePicture(id);
+    if (id === WHATSAPP_ACCOUNT) return Promise.resolve(null);
+    const written = id.toLowerCase();
+    if (whatsappWebBuildsWid(written)) return engine.getProfilePicture(id);
+    const hint =
+      written.endsWith('@c.us') || !written.includes('@')
+        ? ': a phone id is the number with its country code in digits, as in 628123456789@c.us'
+        : '';
+    return Promise.reject(new BadRequestException(`${id} is not an id WhatsApp accepts${hint}`));
   }
 
   /** Upper bound for one batch call — keeps a huge `ids` list from pinning the engine for minutes. */

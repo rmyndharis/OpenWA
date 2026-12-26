@@ -26,6 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - whatsapp-web.js: a profile picture lookup WhatsApp does not answer, as for an id no account has, is given up after
   30 seconds and answered `503`, or after 60 for a phone number that is asked once more by its privacy id. It was held
   until the page call's own limit, 180 seconds by default.
+- Baileys: a profile picture lookup for a malformed id, such as a number written with a leading 0 instead of its
+  country code (`08123456789@c.us`), one written with a `+`, or `0@lid`, answers `400` at once, as on
+  whatsapp-web.js. WhatsApp left most such lookups unanswered, so the request ended in `503` after 30 seconds; a
+  privacy id of more than 15 digits answered `null`. A batch lookup answers that id `null`.
 
 ## [0.42.0] - 2026-12-25
 

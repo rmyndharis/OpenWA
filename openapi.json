@@ -9633,7 +9633,7 @@
     },
     "/api/sessions/{sessionId}/contacts/profile-pictures": {
       "get": {
-        "description": "Resolve a chat sidebar in one request to avoid bursts of per-contact HTTP calls. Engine lookups run 5 at a time; per-id failures return null. After a lookup times out, later chunks are skipped and their ids are absent from the response.",
+        "description": "Resolve a chat sidebar in one request to avoid bursts of per-contact HTTP calls. Engine lookups run 5 at a time; per-id failures return null, as does an id the single route refuses, without a lookup. After a lookup times out, later chunks are skipped and their ids are absent from the response.",
         "operationId": "ContactController_getProfilePictures",
         "parameters": [
           {
@@ -10307,7 +10307,7 @@
             }
           },
           "400": {
-            "description": "Session is not started",
+            "description": "Session is not started, or the id is malformed, such as a number written with a leading 0 instead of its country code. WhatsApp leaves a lookup for most such ids unanswered.",
             "content": {
               "application/json": {
                 "schema": {

@@ -90,8 +90,8 @@ export class ContactController {
     summary: 'Batch-resolve profile picture URLs for up to 50 contacts',
     description:
       'Resolve a chat sidebar in one request to avoid bursts of per-contact HTTP calls. ' +
-      'Engine lookups run 5 at a time; per-id failures return null. After a lookup times out, ' +
-      'later chunks are skipped and their ids are absent from the response.',
+      'Engine lookups run 5 at a time; per-id failures return null, as does an id the single route refuses, ' +
+      'without a lookup. After a lookup times out, later chunks are skipped and their ids are absent from the response.',
   })
   @ApiParam({ name: 'sessionId', description: 'Session ID' })
   @ApiQuery({ name: 'ids', required: false, type: String, description: 'Comma-separated contact ids (max 50 used)' })
@@ -259,7 +259,12 @@ export class ContactController {
     description: 'Profile picture URL',
     type: ProfilePictureResponseDto,
   })
-  @ApiResponse({ status: 400, description: 'Session is not started' })
+  @ApiResponse({
+    status: 400,
+    description:
+      'Session is not started, or the id is malformed, such as a number written with a leading 0 instead of its ' +
+      'country code. WhatsApp leaves a lookup for most such ids unanswered.',
+  })
   @ApiResponse({
     status: 503,
     description:
