@@ -1,6 +1,6 @@
 import type * as BaileysLib from '@whiskeysockets/baileys';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
-import { lidOfPhone, phoneLidQuery, queryLidPhone } from './baileys-identity-query';
+import { assertBuildableId, lidOfPhone, phoneLidQuery, queryLidPhone } from './baileys-identity-query';
 import type { WAMessage, WAMessageKey, WASocket } from '@whiskeysockets/baileys';
 import {
   ChatSummary,
@@ -206,6 +206,7 @@ export class BaileysContacts {
 
   async blockContact(contactId: string): Promise<void> {
     this.host.ensureReady();
+    assertBuildableId(contactId);
     await this.mapUnresolvableId(contactId, () =>
       mapServerRefusal('Blocking the contact', () =>
         this.confirmed(this.sock().updateBlockStatus(contactId, 'block'), 'the block'),
@@ -216,6 +217,8 @@ export class BaileysContacts {
 
   async unblockContact(contactId: string): Promise<void> {
     this.host.ensureReady();
+    // Unblocking a privacy id needs no mapping, so the blocklist request went out for whatever id was written.
+    assertBuildableId(contactId);
     await this.mapUnresolvableId(contactId, () =>
       mapServerRefusal('Unblocking the contact', () =>
         this.confirmed(this.sock().updateBlockStatus(contactId, 'unblock'), 'the unblock'),
@@ -479,6 +482,8 @@ export class BaileysContacts {
     stored?: StoredChatMessageLookup,
   ): Promise<boolean> {
     this.host.ensureReady();
+    // A receipt for messages named by id goes to the chat as written, whether or not the session holds it.
+    assertBuildableId(chatId);
     const socket = this.sock();
     const keys = await this.receiptKeys(socket, chatId, messageIds, authors, stored);
     // Nothing known to mark read: Baileys leaves the account's own messages out of a receipt.
@@ -654,7 +659,12 @@ export class BaileysContacts {
     return confirmed;
   }
 
+  /**
+   * The jid a mute, a pin or a label is written under. Such a write needs no message of the chat, so it went out for
+   * an id the session holds no chat under, indexed by the id as written: a malformed one is refused first.
+   */
   async confirmedChatJid(chatId: string): Promise<string> {
+    assertBuildableId(chatId);
     const jid = this.host.chatJid(chatId);
     if (!(await this.matchesChat({ remoteJid: jid }, chatId))) throw new RecipientUnreachableError(chatId);
     return jid;

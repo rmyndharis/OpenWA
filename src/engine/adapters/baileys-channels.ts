@@ -3,6 +3,7 @@ import { Channel } from '../interfaces/whatsapp-engine.interface';
 import { ChannelNotFoundError } from '../../common/errors/channel-not-found.error';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
 import { mapServerRefusal } from './baileys-groups';
+import { assertBuildableId } from './baileys-identity-query';
 import { BAILEYS_QUERY_BUDGET_MS, withQueryDeadline } from './baileys-query-deadline';
 
 /**
@@ -89,6 +90,8 @@ export class BaileysChannels {
 
   async getChannelById(channelId: string): Promise<Channel | null> {
     this.host.ensureReady();
+    // A channel request names the channel to WhatsApp as written, and waits for its answer.
+    assertBuildableId(channelId);
     // newsletterMetadata resolves ANY channel by jid (richer than the wwjs subscribed-list lookup).
     const meta = await this.lookup('jid', channelId, 'the channel lookup');
     return meta ? this.toChannel(meta) : null;
@@ -161,6 +164,8 @@ export class BaileysChannels {
    */
   async demoteChannelAdmin(channelId: string, userId: string): Promise<void> {
     this.host.ensureReady();
+    assertBuildableId(channelId);
+    assertBuildableId(userId);
     const userJid = this.host.toEngineJid(userId);
     await mapServerRefusal(
       'Demoting the channel admin',
@@ -180,6 +185,8 @@ export class BaileysChannels {
    */
   async transferChannelOwnership(channelId: string, newOwnerId: string): Promise<void> {
     this.host.ensureReady();
+    assertBuildableId(channelId);
+    assertBuildableId(newOwnerId);
     const newOwnerJid = this.host.toEngineJid(newOwnerId);
     await mapServerRefusal(
       'Transferring the channel ownership',
@@ -190,6 +197,7 @@ export class BaileysChannels {
 
   async deleteChannel(channelId: string): Promise<void> {
     this.host.ensureReady();
+    assertBuildableId(channelId);
     await mapServerRefusal(
       'Deleting the channel',
       () => this.bounded(this.sock().newsletterDelete(channelId), 'the channel delete'),
@@ -199,6 +207,7 @@ export class BaileysChannels {
 
   async muteChannel(channelId: string, mute: boolean): Promise<void> {
     this.host.ensureReady();
+    assertBuildableId(channelId);
     await mapServerRefusal(
       mute ? 'Muting the channel' : 'Unmuting the channel',
       () =>
@@ -212,6 +221,7 @@ export class BaileysChannels {
 
   async unsubscribeFromChannel(channelId: string): Promise<void> {
     this.host.ensureReady();
+    assertBuildableId(channelId);
     // Unfollowing a channel the account no longer follows is refused like the other channel writes,
     // on either refusal channel, and answers the documented 403 as whatsapp-web.js does.
     await mapServerRefusal(

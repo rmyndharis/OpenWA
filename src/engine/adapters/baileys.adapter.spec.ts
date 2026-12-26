@@ -6954,7 +6954,7 @@ describe('BaileysAdapter store-backed ops', () => {
   // under thread_metadata with string counts; only newsletterCreate flattens. Recorded live.
   it('getChannelById maps the raw newsletterMetadata(jid) node → Channel (optionals only when present)', async () => {
     fakeSock.newsletterMetadata.mockResolvedValue({
-      id: '120363N@newsletter',
+      id: '120363000000000001@newsletter',
       thread_metadata: {
         name: { text: 'Announcements' },
         creation_time: '1700000000',
@@ -6967,11 +6967,11 @@ describe('BaileysAdapter store-backed ops', () => {
       viewer_metadata: { mute: 'OFF' },
     });
     const adapter = await ready();
-    const channel = await adapter.getChannelById('120363N@newsletter');
-    expect(fakeSock.newsletterMetadata).toHaveBeenCalledWith('jid', '120363N@newsletter');
+    const channel = await adapter.getChannelById('120363000000000001@newsletter');
+    expect(fakeSock.newsletterMetadata).toHaveBeenCalledWith('jid', '120363000000000001@newsletter');
     // No picture: neither shape carries a URL, only a direct path.
     expect(channel).toEqual({
-      id: '120363N@newsletter',
+      id: '120363000000000001@newsletter',
       name: 'Announcements',
       description: 'News',
       inviteCode: 'ABC123',
@@ -6984,7 +6984,7 @@ describe('BaileysAdapter store-backed ops', () => {
   it('getChannelById returns null when newsletterMetadata resolves null', async () => {
     fakeSock.newsletterMetadata.mockResolvedValue(null);
     const adapter = await ready();
-    expect(await adapter.getChannelById('unknown@newsletter')).toBeNull();
+    expect(await adapter.getChannelById('120363000000000009@newsletter')).toBeNull();
   });
 
   it('subscribeToChannel resolves invite→jid via newsletterMetadata then follows', async () => {
@@ -7023,8 +7023,8 @@ describe('BaileysAdapter store-backed ops', () => {
 
   it('unsubscribeFromChannel wires 1:1 to sock.newsletterUnfollow(channelId)', async () => {
     const adapter = await ready();
-    await adapter.unsubscribeFromChannel('120363U@newsletter');
-    expect(fakeSock.newsletterUnfollow).toHaveBeenCalledWith('120363U@newsletter');
+    await adapter.unsubscribeFromChannel('120363000000000002@newsletter');
+    expect(fakeSock.newsletterUnfollow).toHaveBeenCalledWith('120363000000000002@newsletter');
   });
 
   it('getChannelMessages remains unsupported (raw BinaryNode — no library parser)', async () => {
@@ -8013,6 +8013,22 @@ describe('BaileysAdapter group management', () => {
   ])('%s refuses a channel jid instead of reporting success', async (_name, call) => {
     const adapter = await ready();
     await expect(call(adapter)).rejects.toBeInstanceOf(ChatLabelsUnsupportedError);
+    expect(fakeSock.addChatLabel).not.toHaveBeenCalled();
+    expect(fakeSock.removeChatLabel).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['addLabelToChat', (a: BaileysAdapter, chatId: string) => a.addLabelToChat(chatId, 'L1')],
+    ['removeLabelFromChat', (a: BaileysAdapter, chatId: string) => a.removeLabelFromChat(chatId, 'L1')],
+  ])('%s answers 400 for a malformed chat id, a channel id among them', async (_name, call) => {
+    const adapter = await ready();
+    for (const chatId of ['0@newsletter', 'abc@newsletter', '0@lid', '1234567890123456@lid', '08123456789@c.us']) {
+      const error: unknown = await call(adapter, chatId).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(BadRequestException);
+      expect((error as Error).message).toContain('is not an id WhatsApp accepts');
+      expect(provesNothingSent(error)).toBe(true);
+    }
+    expect(fakeSock.chatModify).not.toHaveBeenCalled();
     expect(fakeSock.addChatLabel).not.toHaveBeenCalled();
     expect(fakeSock.removeChatLabel).not.toHaveBeenCalled();
   });
@@ -11478,9 +11494,11 @@ describe('BaileysAdapter chat writes keyed to a message (#1891)', () => {
       await expect(adapter.deleteChat(chatId, stored)).resolves.toBe(false);
       await expect(adapter.archiveChat(chatId, true, stored)).resolves.toBe(false);
       await expect(adapter.markUnread(chatId, stored)).resolves.toBe(false);
-      await expect(
-        adapter.sendSeen(chatId, undefined, undefined, lookup({ id: 'S2', fromMe: false, timestamp: 1690000001 })),
-      ).resolves.toBe(false);
+      // A read receipt refuses an id WhatsApp Web builds nothing from, here the one with no server.
+      const seen = adapter.sendSeen(chatId, undefined, undefined, lookup({ id: 'S2', fromMe: false, timestamp: 1 }));
+      await (chatId.includes('@')
+        ? expect(seen).resolves.toBe(false)
+        : expect(seen).rejects.toBeInstanceOf(BadRequestException));
       expect(stored).not.toHaveBeenCalled();
       expect(fakeSock.chatModify).not.toHaveBeenCalled();
       expect(fakeSock.readMessages).not.toHaveBeenCalled();

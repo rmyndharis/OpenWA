@@ -46,6 +46,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Baileys: a presence subscription to a malformed phone id (a leading 0, a `+`) answers `400` at once. It was held
   for a minute and then reported success for a subscription to nobody, or ended in `503` after 30 seconds for an id
   with a `+`. One to a malformed group id answers `400` too.
+- Baileys: a send and the typing indicator answer `400` for a malformed privacy, channel or broadcast id and for an id
+  on an unknown host, as on whatsapp-web.js, and so does a presence subscription. Each went to WhatsApp as written.
+- Baileys: a chat mute, a chat pin, a chat label change and a read receipt answer `400` for a malformed chat id, as on
+  whatsapp-web.js. All but a receipt that names no message went to WhatsApp under the id as written.
+- Baileys: an unblock, a channel lookup or change, and the participants of a group change, a new group or a membership
+  request decision answer `400` for a malformed id, such as a privacy id of more than 15 digits, as on
+  whatsapp-web.js. So do the recipients of a status.
 - Plugins: `engine.getGroupInfo` answers `null` for an id that is no well-formed group id, without asking WhatsApp.
   On Baileys the call went to WhatsApp, which left it unanswered for 30 seconds; on whatsapp-web.js it threw.
 

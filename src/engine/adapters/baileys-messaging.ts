@@ -1,4 +1,4 @@
-import { queryLidPhone } from './baileys-identity-query';
+import { assertBuildableId, queryLidPhone } from './baileys-identity-query';
 import { isDatabaseUnavailable } from '../../common/utils/recovery-queue';
 import type { StoredChange } from './baileys-events';
 import type { OwnChatWriteField } from './baileys-session-store';
@@ -70,7 +70,6 @@ import {
 } from '../../common/errors/engine-not-sent.error';
 import {
   canBePhoneNumber,
-  isGroupId,
   parseWaId,
   phoneDigits,
   toNeutralJid,
@@ -1582,16 +1581,13 @@ export class BaileysMessaging {
   private async toDeliverableJid(chatId: string, expected?: WASocket): Promise<string> {
     const sock = this.sock(expected);
     const { kind, userPart: user } = parseWaId(chatId);
+    // An id that is no phone number goes to WhatsApp as written. A send to a group starts with a query for its
+    // members, and one to a privacy id, a broadcast list or a server nobody knows with one for the devices behind it;
+    // WhatsApp left a group query unanswered for a malformed id (`0@g.us`, `abc@g.us`).
+    if (kind !== 'user') assertBuildableId(chatId);
     if (kind === 'lid') return `${user}@lid`;
     // Baileys reads a group by its exact server, and relays one written `@G.US` as a one-to-one chat.
-    if (kind === 'group') {
-      // A send to a group starts with a query for its members, and WhatsApp left a group query unanswered for an id
-      // that names no group (`0@g.us`, `abc@g.us`).
-      if (!isGroupId(`${user}@g.us`)) {
-        throw markNothingSent(new BadRequestException(`${chatId} is not an id WhatsApp accepts`));
-      }
-      return `${user}@g.us`;
-    }
+    if (kind === 'group') return `${user}@g.us`;
     if (kind !== 'user') return this.host.toEngineJid(chatId);
     const pn = this.host.toEngineJid(chatId);
     const digits = phoneDigits(chatId);
@@ -1634,15 +1630,12 @@ export class BaileysMessaging {
   }
 
   /**
-   * Refuses, with a 400 that proves nothing was sent, a `jid` that names no account. An id with a stray '@' or no user
-   * before it parses as unknown with no user part, which would skip the registered-recipient check of a send and hand
-   * the raw id to the socket. A phone id with no number in it, or naming an agent other than `.0`, names no account
-   * for that check to ask about.
+   * Refuses, with a 400 that proves nothing was sent, a phone `jid` that names no account: one with no number in it,
+   * or naming an agent other than `.0`, leaves the registered-recipient check of a send nothing to ask about. An id of
+   * any other kind was held to WhatsApp Web's id rule when it was resolved ({@link toDeliverableJid}).
    */
   private assertNamedRecipient(jid: string): void {
-    const recipient = parseWaId(jid);
-    const unnamed = recipient.kind === 'unknown' && !recipient.userPart && jid.includes('@');
-    if (unnamed || (recipient.kind === 'user' && !phoneDigits(jid))) {
+    if (parseWaId(jid).kind === 'user' && !phoneDigits(jid)) {
       throw markNothingSent(new BadRequestException(`Recipient ${jid} is not a valid WhatsApp id`));
     }
   }

@@ -367,9 +367,11 @@ export class ContactController {
   @ApiResponse({
     status: 400,
     description:
-      'Session is not started, or the id does not name an individual. On Baileys also an id the session ' +
-      'cannot map between phone and privacy-id form (a `@lid` with no known phone to block, a phone-based ' +
-      'id with no known `@lid`). On whatsapp-web.js also a number WhatsApp, asked for it, holds no privacy id for.',
+      'Session is not started, or the id does not name an individual (a group, channel or broadcast id, free ' +
+      'text, a phone id starting with 0 or 10 or holding more than 20 digits, a privacy id starting with 0 or ' +
+      'holding more than 15 digits). On Baileys also an id the session cannot map between phone and privacy-id ' +
+      'form (a `@lid` with no known phone to block, a phone-based id with no known `@lid`). On whatsapp-web.js ' +
+      'also a number WhatsApp, asked for it, holds no privacy id for.',
   })
   @ApiResponse({
     status: 503,
@@ -398,9 +400,10 @@ export class ContactController {
   @ApiResponse({
     status: 400,
     description:
-      'Session is not started, or the id does not name an individual. On Baileys also a phone-based id ' +
-      'the session cannot map to its privacy id (`@lid`). On whatsapp-web.js also a number WhatsApp, asked for ' +
-      'it, holds no privacy id for.',
+      'Session is not started, or the id does not name an individual (a group, channel or broadcast id, free ' +
+      'text, a phone id starting with 0 or 10 or holding more than 20 digits, a privacy id starting with 0 or ' +
+      'holding more than 15 digits). On Baileys also a phone-based id the session cannot map to its privacy ' +
+      'id (`@lid`). On whatsapp-web.js also a number WhatsApp, asked for it, holds no privacy id for.',
   })
   @ApiResponse({
     status: 503,

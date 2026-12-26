@@ -4,8 +4,13 @@ import { BaileysMessaging, type BaileysMessagingHost } from './baileys-messaging
 import { markEngineSendFailure } from '../../common/errors/engine-send-failure';
 import { sendFailureProvesNothingSent } from '../../modules/message/idempotency/send-idempotency.interceptor';
 
-describe('Baileys refuses a recipient id with no user part before anything reaches the socket', () => {
-  let sock: { onWhatsApp: jest.Mock; sendMessage: jest.Mock };
+describe('Baileys refuses a malformed recipient id before anything reaches the socket', () => {
+  let sock: {
+    onWhatsApp: jest.Mock;
+    sendMessage: jest.Mock;
+    sendPresenceUpdate: jest.Mock;
+    presenceSubscribe: jest.Mock;
+  };
   let messaging: BaileysMessaging;
 
   beforeEach(() => {
@@ -13,6 +18,8 @@ describe('Baileys refuses a recipient id with no user part before anything reach
     sock = {
       onWhatsApp: jest.fn().mockResolvedValue([]),
       sendMessage: jest.fn().mockResolvedValue({ key: { id: 'M1' }, messageTimestamp: 1 }),
+      sendPresenceUpdate: jest.fn().mockResolvedValue(undefined),
+      presenceSubscribe: jest.fn().mockResolvedValue(undefined),
     };
     const host = {
       ensureReady: () => undefined,
@@ -39,7 +46,27 @@ describe('Baileys refuses a recipient id with no user part before anything reach
     messaging = new BaileysMessaging(host);
   });
 
-  it.each([':5@c.us', ':0@s.whatsapp.net', '@c.us', '123@456@c.us', '@g.us'])(
+  // An id of any kind but a phone number went to WhatsApp as written. WhatsApp Web builds nothing from these: a privacy
+  // id with a leading 0 or more than 15 digits, a channel or a broadcast list that is no number, a server nobody knows,
+  // an id with no server at all.
+  const MALFORMED = [
+    '0@lid',
+    '0123456@lid',
+    '1234567890123456@lid',
+    '0@newsletter',
+    'abc@newsletter',
+    '0@broadcast',
+    '123@foo.bar',
+    '628123456789',
+  ];
+  const WELL_FORMED = [
+    '123456789012345@lid',
+    '120363000000000000@newsletter',
+    '1234567890@broadcast',
+    '13135550002@bot',
+  ];
+
+  it.each([':5@c.us', ':0@s.whatsapp.net', '@c.us', '123@456@c.us', '@g.us', ...MALFORMED])(
     'answers 400, proves nothing was sent, and writes nothing to %s',
     async chatId => {
       const error = await messaging.sendTextMessage(chatId, 'hi').then(
@@ -53,11 +80,31 @@ describe('Baileys refuses a recipient id with no user part before anything reach
     },
   );
 
-  it('still sends to an id under a domain it does not know, which has a user part', async () => {
-    await messaging.sendTextMessage('13135550002@bot', 'hi');
+  it.each(WELL_FORMED)('still sends to %s, as written', async chatId => {
+    await messaging.sendTextMessage(chatId, 'hi');
 
     expect(sock.sendMessage).toHaveBeenCalledTimes(1);
     const [jid] = sock.sendMessage.mock.calls[0] as [string];
-    expect(jid).toBe('13135550002@bot');
+    expect(jid).toBe(chatId);
+  });
+
+  it.each(MALFORMED)('answers 400 for a typing state to %s and shows none', async chatId => {
+    await expect(messaging.sendChatState(chatId, 'typing')).rejects.toBeInstanceOf(BadRequestException);
+
+    expect(sock.sendPresenceUpdate).not.toHaveBeenCalled();
+  });
+
+  it.each(MALFORMED)('answers 400 for a presence subscription to %s and subscribes to none', async chatId => {
+    await expect(messaging.subscribeToPresence(chatId)).rejects.toBeInstanceOf(BadRequestException);
+
+    expect(sock.presenceSubscribe).not.toHaveBeenCalled();
+  });
+
+  it('still shows typing to, and subscribes to the presence of, a well-formed privacy id', async () => {
+    await messaging.sendChatState('123456789012345@lid', 'typing');
+    await messaging.subscribeToPresence('123456789012345@lid');
+
+    expect(sock.sendPresenceUpdate).toHaveBeenCalledWith('composing', '123456789012345@lid');
+    expect(sock.presenceSubscribe).toHaveBeenCalledWith('123456789012345@lid');
   });
 });

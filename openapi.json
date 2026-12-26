@@ -2147,7 +2147,7 @@
             }
           },
           "400": {
-            "description": "A participant does not name an individual. Pass a phone number with its country code, `<phone>@c.us` or `<lid>@lid`; a group id, free text, or a number starting with 0 or 10 or holding more than 20 digits is rejected. With send pacing on, also answered (without `retryAfterSeconds`) when the request names more new contacts than the whole day's cold-reachout allowance; split it into smaller batches.",
+            "description": "A participant does not name an individual. Pass a phone number with its country code, `<phone>@c.us` or `<lid>@lid`; a group id, free text, a number starting with 0 or 10 or holding more than 20 digits, or a privacy id starting with 0 or holding more than 15 digits is rejected. With send pacing on, also answered (without `retryAfterSeconds`) when the request names more new contacts than the whole day's cold-reachout allowance; split it into smaller batches.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2382,7 +2382,7 @@
             }
           },
           "400": {
-            "description": "The session is not started: no engine is running for it (never started, stopped, or logged out). Start the session and retry.",
+            "description": "The session is not started: no engine is running for it (never started, stopped, or logged out). Start the session and retry. Also a malformed chat id.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2485,7 +2485,7 @@
             }
           },
           "400": {
-            "description": "Session not started, or the chat id is malformed: a phone id that is not the number with its country code in digits (a leading 0, a `+`), or a malformed group id. A subscription takes the id as written.",
+            "description": "Session not started, or the chat id is malformed: a phone id that is not the number with its country code in digits (a leading 0, a `+`), or a malformed id of any other kind (a group, a privacy id, a channel). A subscription takes the id as written.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3093,7 +3093,7 @@
             }
           },
           "400": {
-            "description": "The session is not started: no engine is running for it (never started, stopped, or logged out). Start the session and retry. Also an invalid chatId / muteUntil, a channel id on the whatsapp-web.js engine (a channel is muted through its own route), or a chatId that engine cannot resolve. The Baileys engine answers `success: true` for a chat it has never seen, and `400` for a phone chatId held under a LID that neither the stored mapping nor a WhatsApp lookup pairs.",
+            "description": "The session is not started: no engine is running for it (never started, stopped, or logged out). Start the session and retry. Also an invalid chatId / muteUntil, a malformed chat id, a channel id on the whatsapp-web.js engine (a channel is muted through its own route), or a chatId that engine cannot resolve. The Baileys engine answers `success: true` for a chat it has never seen, and `400` for a phone chatId held under a LID that neither the stored mapping nor a WhatsApp lookup pairs.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3195,7 +3195,7 @@
             }
           },
           "400": {
-            "description": "The session is not started: no engine is running for it (never started, stopped, or logged out). Start the session and retry. Also a chatId the session cannot resolve. An unknown chat is reported here rather than as `success: false`, which on this route speaks of a real chat, such as one that the three-pin cap refused. The Baileys engine answers `success: true` for a chat it has never seen, and `400` for a phone chatId held under a LID that neither the stored mapping nor a WhatsApp lookup pairs.",
+            "description": "The session is not started: no engine is running for it (never started, stopped, or logged out). Start the session and retry. Also a malformed chat id, or a chatId the session cannot resolve. An unknown chat is reported here rather than as `success: false`, which on this route speaks of a real chat, such as one that the three-pin cap refused. The Baileys engine answers `success: true` for a chat it has never seen, and `400` for a phone chatId held under a LID that neither the stored mapping nor a WhatsApp lookup pairs.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10479,7 +10479,7 @@
             }
           },
           "400": {
-            "description": "Session is not started, or the id does not name an individual. On Baileys also an id the session cannot map between phone and privacy-id form (a `@lid` with no known phone to block, a phone-based id with no known `@lid`). On whatsapp-web.js also a number WhatsApp, asked for it, holds no privacy id for.",
+            "description": "Session is not started, or the id does not name an individual (a group, channel or broadcast id, free text, a phone id starting with 0 or 10 or holding more than 20 digits, a privacy id starting with 0 or holding more than 15 digits). On Baileys also an id the session cannot map between phone and privacy-id form (a `@lid` with no known phone to block, a phone-based id with no known `@lid`). On whatsapp-web.js also a number WhatsApp, asked for it, holds no privacy id for.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10568,7 +10568,7 @@
             }
           },
           "400": {
-            "description": "Session is not started, or the id does not name an individual. On Baileys also a phone-based id the session cannot map to its privacy id (`@lid`). On whatsapp-web.js also a number WhatsApp, asked for it, holds no privacy id for.",
+            "description": "Session is not started, or the id does not name an individual (a group, channel or broadcast id, free text, a phone id starting with 0 or 10 or holding more than 20 digits, a privacy id starting with 0 or holding more than 15 digits). On Baileys also a phone-based id the session cannot map to its privacy id (`@lid`). On whatsapp-web.js also a number WhatsApp, asked for it, holds no privacy id for.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11212,7 +11212,7 @@
             }
           },
           "400": {
-            "description": "A participant does not name an individual. Pass a phone number with its country code, `<phone>@c.us` or `<lid>@lid`; a group id, free text, or a number starting with 0 or 10 or holding more than 20 digits is rejected. With send pacing on, also answered (without `retryAfterSeconds`) when the request names more new contacts than the whole day's cold-reachout allowance; split it into smaller batches. Also answered when the group id in the path does not name a group.",
+            "description": "A participant does not name an individual. Pass a phone number with its country code, `<phone>@c.us` or `<lid>@lid`; a group id, free text, a number starting with 0 or 10 or holding more than 20 digits, or a privacy id starting with 0 or holding more than 15 digits is rejected. With send pacing on, also answered (without `retryAfterSeconds`) when the request names more new contacts than the whole day's cold-reachout allowance; split it into smaller batches. Also answered when the group id in the path does not name a group.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11331,7 +11331,7 @@
             }
           },
           "400": {
-            "description": "A participant does not name an individual. Pass a phone number with its country code, `<phone>@c.us` or `<lid>@lid`; a group id, free text, or a number starting with 0 or 10 or holding more than 20 digits is rejected. Also answered when the group id in the path does not name a group.",
+            "description": "A participant does not name an individual. Pass a phone number with its country code, `<phone>@c.us` or `<lid>@lid`; a group id, free text, a number starting with 0 or 10 or holding more than 20 digits, or a privacy id starting with 0 or holding more than 15 digits is rejected. Also answered when the group id in the path does not name a group.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11452,7 +11452,7 @@
             }
           },
           "400": {
-            "description": "A participant does not name an individual. Pass a phone number with its country code, `<phone>@c.us` or `<lid>@lid`; a group id, free text, or a number starting with 0 or 10 or holding more than 20 digits is rejected. Also answered when the group id in the path does not name a group.",
+            "description": "A participant does not name an individual. Pass a phone number with its country code, `<phone>@c.us` or `<lid>@lid`; a group id, free text, a number starting with 0 or 10 or holding more than 20 digits, or a privacy id starting with 0 or holding more than 15 digits is rejected. Also answered when the group id in the path does not name a group.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11573,7 +11573,7 @@
             }
           },
           "400": {
-            "description": "A participant does not name an individual. Pass a phone number with its country code, `<phone>@c.us` or `<lid>@lid`; a group id, free text, or a number starting with 0 or 10 or holding more than 20 digits is rejected. Also answered when the group id in the path does not name a group.",
+            "description": "A participant does not name an individual. Pass a phone number with its country code, `<phone>@c.us` or `<lid>@lid`; a group id, free text, a number starting with 0 or 10 or holding more than 20 digits, or a privacy id starting with 0 or holding more than 15 digits is rejected. Also answered when the group id in the path does not name a group.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11800,7 +11800,7 @@
             }
           },
           "400": {
-            "description": "The body failed validation, or the session is not started (no engine is running for it). Also answered when the group id in the path does not name a group.",
+            "description": "The body failed validation, or the session is not started (no engine is running for it). Also answered when the group id in the path does not name a group. Also answered when a named requester does not name an individual, as a participant must.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11922,7 +11922,7 @@
             }
           },
           "400": {
-            "description": "The body failed validation, or the session is not started (no engine is running for it). Also answered when the group id in the path does not name a group.",
+            "description": "The body failed validation, or the session is not started (no engine is running for it). Also answered when the group id in the path does not name a group. Also answered when a named requester does not name an individual, as a participant must.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14346,7 +14346,7 @@
             }
           },
           "400": {
-            "description": "Session not started, or validation failed",
+            "description": "Session not started, validation failed, or a malformed chat id",
             "content": {
               "application/json": {
                 "schema": {
@@ -14466,7 +14466,7 @@
             }
           },
           "400": {
-            "description": "Session not started",
+            "description": "Session not started, or a malformed chat id",
             "content": {
               "application/json": {
                 "schema": {
@@ -14773,7 +14773,7 @@
             }
           },
           "400": {
-            "description": "Session not started",
+            "description": "Session not started, or a malformed channel id",
             "content": {
               "application/json": {
                 "schema": {
@@ -14872,7 +14872,7 @@
             }
           },
           "400": {
-            "description": "Session not started",
+            "description": "Session not started, or a malformed channel id",
             "content": {
               "application/json": {
                 "schema": {
@@ -14985,7 +14985,7 @@
             }
           },
           "400": {
-            "description": "Session not started",
+            "description": "Session not started, or on whatsapp-web.js a malformed channel id",
             "content": {
               "application/json": {
                 "schema": {
@@ -15097,7 +15097,7 @@
             }
           },
           "400": {
-            "description": "Session not started",
+            "description": "Session not started, or a malformed channel id",
             "content": {
               "application/json": {
                 "schema": {
@@ -15209,7 +15209,7 @@
             }
           },
           "400": {
-            "description": "Session not started, or validation failed",
+            "description": "Session not started, validation failed, or a malformed channel id",
             "content": {
               "application/json": {
                 "schema": {
@@ -15321,7 +15321,7 @@
             }
           },
           "400": {
-            "description": "Session not started, or validation failed",
+            "description": "Session not started, validation failed, or a malformed channel or user id",
             "content": {
               "application/json": {
                 "schema": {
@@ -15443,7 +15443,7 @@
             }
           },
           "400": {
-            "description": "Session not started, or validation failed",
+            "description": "Session not started, validation failed, or a malformed channel or user id",
             "content": {
               "application/json": {
                 "schema": {

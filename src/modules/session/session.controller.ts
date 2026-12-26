@@ -802,7 +802,7 @@ export class SessionController {
       'whatsapp-web.js engine reads the chat from the page and needs no local history.',
     type: SessionActionResponseDto,
   })
-  @ApiResponse({ status: 400, description: SESSION_NOT_STARTED_400 })
+  @ApiResponse({ status: 400, description: `${SESSION_NOT_STARTED_400} Also a malformed chat id.` })
   @ApiResponse({ status: 404, description: 'Session not found' })
   @ApiResponse({
     status: 503,
@@ -846,7 +846,8 @@ export class SessionController {
     status: 400,
     description:
       'Session not started, or the chat id is malformed: a phone id that is not the number with its country code ' +
-      'in digits (a leading 0, a `+`), or a malformed group id. A subscription takes the id as written.',
+      'in digits (a leading 0, a `+`), or a malformed id of any other kind (a group, a privacy id, a channel). A ' +
+      'subscription takes the id as written.',
   })
   @ApiResponse({ status: 404, description: 'Session not found' })
   @ApiResponse({ status: 501, description: 'The active engine cannot observe presence (whatsapp-web.js)' })
@@ -1067,9 +1068,10 @@ export class SessionController {
   @ApiResponse({
     status: 400,
     description:
-      `${SESSION_NOT_STARTED_400} Also an invalid chatId / muteUntil, a channel id on the whatsapp-web.js engine (a ` +
-      'channel is muted through its own route), or a chatId that engine cannot resolve. The Baileys engine answers `success: true` for a chat it has never seen, and `400` for a ' +
-      'phone chatId held under a LID that neither the stored mapping nor a WhatsApp lookup pairs.',
+      `${SESSION_NOT_STARTED_400} Also an invalid chatId / muteUntil, a malformed chat id, a channel id on the ` +
+      'whatsapp-web.js engine (a channel is muted through its own route), or a chatId that engine cannot resolve. ' +
+      'The Baileys engine answers `success: true` for a chat it has never seen, and `400` for a phone chatId held ' +
+      'under a LID that neither the stored mapping nor a WhatsApp lookup pairs.',
   })
   @ApiResponse({ status: 404, description: 'Session not found' })
   @ApiResponse({
@@ -1107,10 +1109,10 @@ export class SessionController {
   @ApiResponse({
     status: 400,
     description:
-      `${SESSION_NOT_STARTED_400} Also a chatId the session cannot resolve. An unknown chat is reported here ` +
-      'rather than as `success: false`, which on this route speaks of a real chat, such as one that the ' +
-      'three-pin cap refused. The Baileys engine answers `success: true` for a chat it has never seen, and `400` ' +
-      'for a phone chatId held under a LID that neither the stored mapping nor a WhatsApp lookup pairs.',
+      `${SESSION_NOT_STARTED_400} Also a malformed chat id, or a chatId the session cannot resolve. An unknown chat ` +
+      'is reported here rather than as `success: false`, which on this route speaks of a real chat, such as one that ' +
+      'the three-pin cap refused. The Baileys engine answers `success: true` for a chat it has never seen, and ' +
+      '`400` for a phone chatId held under a LID that neither the stored mapping nor a WhatsApp lookup pairs.',
   })
   @ApiResponse({ status: 404, description: 'Session not found' })
   @ApiResponse({

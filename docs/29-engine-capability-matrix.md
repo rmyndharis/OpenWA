@@ -1334,7 +1334,8 @@ adapter boundary — none silently stubs.
   chatId it cannot resolve. Baileys keys the app-state patch to the id the session holds the chat under
   (the LID of a LID-migrated contact) and answers `200` for a chat it has never seen. A phone-number
   chatId for a chat held under a LID is confirmed first, through the persisted mapping or the USync
-  query, and answers `400` when neither pairs the two. `pinChat` splits the same way.
+  query, and answers `400` when neither pairs the two. `pinChat` splits the same way. Either engine
+  answers `400` for a malformed chatId (API specification, section 6.1).
 - **`getChannelById` reach and payload.** Baileys resolves any channel by JID
   (`newsletterMetadata('jid', …)`), including one the account does not follow. whatsapp-web.js 1.34.x
   exposes no per-id lookup, so the adapter scans the subscribed-channel list and returns `null` (a
