@@ -608,7 +608,7 @@ describe.each([
     },
   );
 
-  it('stores the furthest of the acks that came during the download of an own image', async () => {
+  it('stores and reports the furthest of the acks that came during the download of an own image', async () => {
     const retries = holdAckRetries();
     try {
       const media = download();
@@ -623,8 +623,7 @@ describe.each([
       await retries.run();
 
       expect(rows).toEqual([expect.objectContaining({ waMessageId: 'S', status: 'read' })]);
-      expect(events('message.ack').map(a => a.status)).toEqual(['read', 'delivered']);
-      expect(sentAndAcks()).toEqual(['sent', 'ack read', 'ack delivered']);
+      expect(sentAndAcks()).toEqual(['sent', 'ack read']);
     } finally {
       retries.restore();
     }
