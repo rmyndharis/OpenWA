@@ -18,7 +18,7 @@ import { buildEditedMessage } from './message-mapper';
 import { toUnixSeconds } from './baileys-history';
 import { bytesOf, decryptSecretPayload, messageSecretOf } from './baileys-secret-payload';
 import { BAILEYS_QUERY_BUDGET_MS, withQueryDeadline } from './baileys-query-deadline';
-import { parseWaId, userPart } from '../identity/wa-id';
+import { isChannelJid, parseWaId, userPart } from '../identity/wa-id';
 import {
   StoreUnreadable,
   decryptionSenderFormsFor,
@@ -565,7 +565,8 @@ export class BaileysMessageChanges {
    * `key`. The preview is that chat's own, so only the author is judged: the account's message changes
    * only by the account, a group member's only by that member, and a group delete (`isDelete`) comes from
    * anyone, as an admin may delete, unless the roster shows its sender is no admin (see judgeGroupDelete),
-   * where the caller passes `isDelete` false. The change may name a message the store does not hold (a
+   * where the caller passes `isDelete` false. A channel post changes by any admin of the channel (see
+   * readsAsForeign). The change may name a message the store does not hold (a
    * history-synced or an evicted one), which targetsForeignMessage then lets through for the session to
    * judge; the preview is judged here instead. Ids that cannot be compared (a lid nothing resolves, against a
    * phone) are not called different, as in readsAsForeign.
@@ -577,6 +578,7 @@ export class BaileysMessageChanges {
   ): (key: WAMessageKey) => boolean {
     return key => {
       if (isDelete && parseWaId(key.remoteJid ?? '').kind === 'group') return true;
+      if (isChannelJid(key.remoteJid ?? '')) return true;
       if ((key.fromMe === true) !== (envelope.fromMe === true)) return false;
       if (key.fromMe === true || !key.participant) return true;
       const authors = [key.participant, key.participantAlt];

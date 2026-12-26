@@ -1181,6 +1181,28 @@ describe('Changes to a stored message and the copies its deliveries hold (SQLite
       },
     );
 
+    it.each([
+      ['a deletion', 2, { type: 'revoked', body: '' }],
+      ['an edit', 1, { body: 'edited text' }],
+    ] as const)('lands on a channel post whoever made it (%s)', async (change, reads, expected) => {
+      const channel = '120363000000000002@newsletter';
+      storedAfterTheJudgingRead('M-21', channel, reads);
+
+      if (change === 'a deletion') {
+        await projector.recordRevoke(sessionId, 'M-21', { kind: 'revoke', chatId: channel, fromMe: true }, true);
+      } else {
+        projector.applyMessageEditQueued(sessionId, {
+          messageId: 'M-21',
+          chatId: channel,
+          body: 'edited text',
+          fromMe: true,
+        } as never);
+        await settle();
+      }
+
+      expect(await rowOf('M-21')).toMatchObject({ direction: MessageDirection.INCOMING, ...expected });
+    });
+
     // An API send stores its row before the engine sends and gives it the message id after: a change of the send that
     // arrives in between finds no row, and the row it then names is the send's own.
     it.each([

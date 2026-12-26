@@ -247,6 +247,23 @@ describe('mutationTargetsForeignRow', () => {
     );
   });
 
+  // WhatsApp's server alone delivers a change of a channel post, and any admin of the channel may change any post.
+  it('lets a channel post be edited or deleted whoever made it, from its own channel only', () => {
+    const channel = '120363000000000002@newsletter';
+    for (const kind of ['edit', 'revoke'] as const) {
+      for (const direction of [IN, OUT]) {
+        for (const fromMe of [true, false]) {
+          const row = { chatId: channel, direction };
+          expect(mutationTargetsForeignRow(row, { kind, chatId: channel, fromMe })).toBeNull();
+          for (const chatId of [direct, group, '120363000000000003@newsletter']) {
+            expect(mutationTargetsForeignRow(row, { kind, chatId, fromMe })).toBe('chat');
+            expect(mutationTargetsForeignRow({ chatId, direction }, { kind, chatId: channel, fromMe })).toBe('chat');
+          }
+        }
+      }
+    }
+  });
+
   it('lets any participant react, and an admin delete a message the account sent', () => {
     expect(
       mutationTargetsForeignRow({ chatId: group, direction: OUT }, { kind: 'reaction', chatId: group, fromMe: false }),
