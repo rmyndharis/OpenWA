@@ -279,6 +279,7 @@ import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error'
 import { LoggerService } from '../../common/services/logger.service';
 import { EngineNotSupportedError } from '../../common/errors/engine-not-supported.error';
 import { MessageNotFoundError } from '../../common/errors/message-not-found.error';
+import { RecipientUnreachableError } from '../../common/errors/recipient-unreachable.error';
 import { CallNotFoundError } from '../../common/errors/call-not-found.error';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
 import { InvalidInviteCodeError } from '../../common/errors/invalid-invite-code.error';
@@ -10976,6 +10977,22 @@ describe('BaileysAdapter sendSeen + markUnread + deleteChat', () => {
       const adapter = await lidKeyedChat();
       await act(adapter);
       expect(fakeSock[method]).toHaveBeenCalledWith('484848@lid', 'L1');
+    });
+
+    it.each([
+      ['muteChat', (a: BaileysAdapter) => a.muteChat('628111@c.us', 1900000000)],
+      ['pinChat', (a: BaileysAdapter) => a.pinChat('628111@c.us', true)],
+      ['addLabelToChat', (a: BaileysAdapter) => a.addLabelToChat('628111@c.us', 'L1')],
+      ['removeLabelFromChat', (a: BaileysAdapter) => a.removeLabelFromChat('628111@c.us', 'L1')],
+    ])('%s refuses a phone id WhatsApp does not pair with the lid the chat is held under', async (_n, act) => {
+      const adapter = await lidKeyedChat();
+      fakeSock.executeUSyncQuery.mockReset().mockResolvedValue(undefined);
+
+      await expect(act(adapter)).rejects.toBeInstanceOf(RecipientUnreachableError);
+
+      expect(fakeSock.chatModify).not.toHaveBeenCalled();
+      expect(fakeSock.addChatLabel).not.toHaveBeenCalled();
+      expect(fakeSock.removeChatLabel).not.toHaveBeenCalled();
     });
 
     it.each([
