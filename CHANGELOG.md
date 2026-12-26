@@ -67,6 +67,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   privacy id of that number, a lookup it leaves unanswered for a number in national form.
 - Plugins: `engine.getGroupInfo` answers `null` for an id that is no well-formed group id, without asking WhatsApp.
   On Baileys the call went to WhatsApp, which left it unanswered for 30 seconds; on whatsapp-web.js it threw.
+- SQLite: a message sent from the phone is stored `delivered` or `read` when that ack comes while its media is still
+  being fetched, on both engines. The ack found no row and was dropped, so the row stayed `sent` until a later ack;
+  its `message.ack` now follows its `message.sent`. Thanks @fariskaya for the report.
 
 ## [0.42.0] - 2026-12-25
 
