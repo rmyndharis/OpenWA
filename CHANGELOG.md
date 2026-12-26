@@ -17,12 +17,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `message.edited` carried the device.
 - whatsapp-web.js: `from` and `to` of a message name the account where WhatsApp Web recorded one of its devices as the
   account's end. The chat history and the message events, `message.revoked` included, carried the device id.
+- Dashboard: a deleted message that the chat history lists under the id of its delete notice is drawn once where its
+  stored row names the sender by another id (a lid beside a phone number): an own message in any chat, and either
+  party's in a one-to-one chat.
+- Contacts: the profile picture of WhatsApp's own account (`0@c.us`) is answered as none at once. WhatsApp answers no
+  lookup for it, so the request ended in `503` after 30 seconds on Baileys and 180 on whatsapp-web.js, and a batch
+  lookup that named it took 8 seconds and left out the ids of the later chunks.
+- whatsapp-web.js: a profile picture lookup WhatsApp does not answer, as for an id no account has, is given up after
+  30 seconds and answered `503`, or after 60 for a phone number that is asked once more by its privacy id. It was held
+  until the page call's own limit, 180 seconds by default.
+- Baileys: a profile picture lookup for a malformed id, such as a number written with a leading 0 instead of its
+  country code (`08123456789@c.us`), one written with a `+`, or `0@lid`, answers `400` at once, as on
+  whatsapp-web.js. WhatsApp left most such lookups unanswered, so the request ended in `503` after 30 seconds; a
+  privacy id of more than 15 digits answered `null`. A batch lookup answers that id `null`.
+- Baileys: a route that names a group answers `400` at once for a malformed group id, such as `0@g.us`, as on
+  whatsapp-web.js. The group's info, settings, membership requests, invite code and picture ended in `503` after 30
+  seconds.
+- Baileys: a send to a malformed group id answers `400` and sends nothing, as on whatsapp-web.js. It first asked
+  WhatsApp for the group's members, a query WhatsApp leaves unanswered for such an id.
+- Baileys: a send to a number with its country code written with anything but digits (`+628123456789@c.us`,
+  `62-812-3456-789@c.us`) answers `400` and sends nothing, as on whatsapp-web.js. A lookup WhatsApp left unanswered
+  held a text send to such an id for 60 seconds and ended it in `503`.
+- Baileys: a send to a phone id that holds a letter or a sign that is no separator (`0812x3456789@c.us`) answers
+  `400` and sends nothing, as on whatsapp-web.js. WhatsApp was asked about its digits alone, which can be another
+  number.
+- Baileys: the typing indicator answers `400` for a malformed id a send refuses, as on whatsapp-web.js. For a number
+  written with a `+` it took 30 seconds and reported success. For a number in national form it is no longer sent.
+- Baileys: a presence subscription to a malformed phone id (a leading 0, a `+`) answers `400` at once. It was held
+  for a minute and then reported success for a subscription to nobody, or ended in `503` after 30 seconds for an id
+  with a `+`. One to a malformed group id answers `400` too.
+- Baileys: a send and the typing indicator answer `400` for a malformed privacy, channel or broadcast id and for an id
+  on an unknown host, as on whatsapp-web.js, and so does a presence subscription. Each went to WhatsApp as written.
+- Baileys: a chat mute, a chat pin, a chat label change and a read receipt answer `400` for a malformed chat id, as on
+  whatsapp-web.js. All but a receipt that names no message went to WhatsApp under the id as written.
+- Baileys: an unblock, a channel lookup or change, and the participants of a group change, a new group or a membership
+  request decision answer `400` for a malformed id, such as a privacy id of more than 15 digits, as on
+  whatsapp-web.js. So do the recipients of a status.
+- Baileys: a chat mute, pin or label change and a read receipt for messages named by id drop whatever follows a `:` in
+  the chat id, as a send does. An id such as `<group>:3@g.us` went to WhatsApp as written.
+- Baileys: a read receipt for messages named by id resets the unread count of the chat it reached when the chat id
+  carries such a suffix. The count stayed.
+- Baileys: the typing indicator and a presence subscription drop whatever follows a `:` in the id of a channel or a
+  broadcast list, as a send does.
+- Baileys: a send refuses a malformed recipient before it fetches its media, reads the catalog for its product or
+  looks up the message named in `quotedMessageId`. It did those first, and answered for the link, the product or the
+  quoted message.
+- Baileys: an action on a message, and an archive, a clear, a delete or an unread mark of a chat, whose chat id is a
+  phone id that is no number with its country code (`08123456789@c.us`) answers without first asking WhatsApp for the
+  privacy id of that number, a lookup it leaves unanswered for a number in national form.
+- Plugins: `engine.getGroupInfo` answers `null` for an id that is no well-formed group id, without asking WhatsApp.
+  On Baileys the call went to WhatsApp, which left it unanswered for 30 seconds; on whatsapp-web.js it threw.
 - whatsapp-web.js: `message.sent` carries the message an own message quotes, the coordinates of a location and the
   detail of a call, as `message.received` does, and the stored row keeps the quote and the call. A reply written on the
   phone reached webhooks, plugins and the dashboard without its quote.
-- Dashboard: a message deleted for everyone is no longer shown twice where the chat history and its stored, deleted
-  row name the sender by different ids (a lid beside a phone number): an own message in any chat, and either party's
-  in a one-to-one chat.
 
 ## [0.42.0] - 2026-12-25
 

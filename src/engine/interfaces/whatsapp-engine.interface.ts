@@ -2067,7 +2067,8 @@ export interface ChatCapability {
 export interface PresenceCapability {
   /**
    * Send a typing/recording presence indicator to a chat, or clear it (`paused`).
-   * Engine-agnostic and best-effort: engines without a presence concept should no-op.
+   * Engine-agnostic and best-effort: engines without a presence concept should no-op. An id the engine refuses a
+   * send to as malformed is refused here as well, which lets a send skip the typing it simulates first.
    */
   sendChatState(chatId: string, state: ChatState): Promise<void>;
 

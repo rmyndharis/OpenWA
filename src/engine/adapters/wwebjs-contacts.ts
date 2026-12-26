@@ -111,9 +111,10 @@ export function readCurrentLid(phoneId: string): string | null {
  * hidden from this account (401, 404), and with neither, only marked by `stale` or `eurlStale`, for a rate limit or any
  * other status, which says nothing about the picture. The library reads the address alone, so both were "no picture".
  * `require` is read before the helper of the library, so that a document that is still loading fails with the text a
- * reload is known by. Self-contained, since Puppeteer ships it to the page as source.
+ * reload is known by. WhatsApp answers some ids not at all (an id no account has, its own account `0@c.us`), which is
+ * `'unanswered'` after `timeoutMs`. Self-contained, since Puppeteer ships it to the page as source.
  */
-export async function readPictureInPage(id: string): Promise<{ url?: string } | 'unanswered'> {
+export async function readPictureInPage(id: string, timeoutMs: number): Promise<{ url?: string } | 'unanswered'> {
   type Picture = { eurl?: string | null; tag?: string; timestamp?: number; stale?: boolean; eurlStale?: boolean };
   const w = window as unknown as {
     require: (m: 'WAWebContactProfilePicThumbBridge') => {
@@ -122,8 +123,14 @@ export async function readPictureInPage(id: string): Promise<{ url?: string } | 
     WWebJS: { getChat: (id: string) => Promise<unknown> };
   };
   const bridge = w.require('WAWebContactProfilePicThumbBridge');
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<'unanswered'>(resolve => {
+    timer = setTimeout(() => resolve('unanswered'), timeoutMs);
+  });
   try {
-    const picture = await bridge.requestProfilePicFromServer(await w.WWebJS.getChat(id));
+    const lookup = (async () => bridge.requestProfilePicFromServer(await w.WWebJS.getChat(id)))();
+    const picture = await Promise.race([lookup, late]);
+    if (picture === 'unanswered') return picture;
     if (picture?.eurl) return { url: picture.eurl };
     const marked = picture?.stale !== undefined || picture?.eurlStale !== undefined;
     return marked && picture?.tag === undefined && picture?.timestamp === undefined ? 'unanswered' : {};
@@ -131,8 +138,16 @@ export async function readPictureInPage(id: string): Promise<{ url?: string } | 
     const failure = err as { name?: unknown; status?: unknown } | undefined;
     if (failure?.name !== 'ServerStatusCodeError') throw err;
     return failure.status === 401 || failure.status === 404 ? {} : 'unanswered';
+  } finally {
+    clearTimeout(timer);
   }
 }
+
+/**
+ * How long WhatsApp may take to answer one picture lookup, the wait of the Baileys lookup. A phone id that got no
+ * answer is asked once more by its LID, so its request can take this twice.
+ */
+export const PICTURE_LOOKUP_MS = 30_000;
 
 /** WhatsApp gave no answer to a picture lookup. Not an HTTP exception, so a page reload under the call stays a 409. */
 class PictureLookupUnanswered extends Error {}
@@ -509,7 +524,7 @@ export class WwebjsContacts {
   /** The address of a picture, or undefined when WhatsApp says this account can see none. */
   private async pictureUrl(id: string): Promise<string | undefined> {
     const { pupPage } = this.client() as unknown as { pupPage: EvaluatePage };
-    const picture = await pupPage.evaluate(readPictureInPage, id);
+    const picture = await pupPage.evaluate(readPictureInPage, id, PICTURE_LOOKUP_MS);
     if (picture === 'unanswered') throw new PictureLookupUnanswered('WhatsApp did not answer the lookup');
     return picture.url;
   }

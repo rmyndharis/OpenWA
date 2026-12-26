@@ -853,7 +853,7 @@ curl -H "X-API-Key: $API_KEY" \
 const validFormats = [
   '628123456789@c.us', // Indonesian
   '14155552671@c.us', // US
-  '628123456789-1234@g.us', // Group ID
+  '120363401234567890@g.us', // Group ID
 ];
 ```
 

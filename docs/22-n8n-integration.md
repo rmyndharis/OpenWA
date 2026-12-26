@@ -266,7 +266,7 @@ Use WhatsApp formatting in your messages:
 Always use the correct format for chat IDs:
 
 - Personal: `628123456789@c.us`
-- Group: `123456789-123456789@g.us`
+- Group: `120363401234567890@g.us`
 
 ## Troubleshooting
 

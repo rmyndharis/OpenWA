@@ -28,6 +28,7 @@ import {
   withQueryDeadline,
 } from './baileys-query-deadline';
 import { toParticipantWid, userPart } from '../identity/wa-id';
+import { assertBuildableId } from './baileys-identity-query';
 import { ADDED_BY_PHONE_NUMBER, isRefused } from './participant-outcomes';
 
 /**
@@ -303,6 +304,7 @@ export class BaileysGroups {
     let engineParticipants: string[];
     try {
       this.host.ensureReady();
+      this.assertParticipants(participants);
       const people = await this.namedByPhone(participants);
       engineParticipants = askedAbout(people.map(({ id, jid }) => ({ id, jid: jid ?? id })));
       sock = this.sock();
@@ -355,6 +357,14 @@ export class BaileysGroups {
 
   async demoteParticipants(groupId: string, participants: string[]): Promise<ParticipantOperationResult[]> {
     return this.runParticipantsUpdate(groupId, participants, 'demote');
+  }
+
+  /**
+   * Refuses a malformed participant, as whatsapp-web.js does. A privacy id this session knows no phone for goes, as
+   * written, into a removal, a promotion, a demotion or a new group, and WhatsApp is waited on for its answer about it.
+   */
+  private assertParticipants(participants: string[]): void {
+    participants.forEach(id => assertBuildableId(id, toParticipantWid(id)));
   }
 
   /**
@@ -426,6 +436,7 @@ export class BaileysGroups {
     action: 'add' | 'remove' | 'promote' | 'demote',
   ): Promise<ParticipantOperationResult[]> {
     this.host.ensureReady();
+    this.assertParticipants(participants);
     const people: AskedPerson[] =
       action === 'add'
         ? await this.namedByPhone(participants).catch((error: unknown) => {
@@ -798,6 +809,7 @@ export class BaileysGroups {
     action: 'approve' | 'reject',
   ): Promise<ParticipantOperationResult[]> {
     this.host.ensureReady();
+    if (participants) this.assertParticipants(participants);
     const pending =
       (await this.groupWrite(groupId, `Listing the membership requests to ${action}`, () =>
         withQueryDeadline(
