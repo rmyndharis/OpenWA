@@ -29,6 +29,8 @@ jest.setTimeout(60_000);
 const SESSION = 's1';
 const CHAT = '6281111111111@s.whatsapp.net';
 const SELF = '6280000000000@s.whatsapp.net';
+const GROUP = '120363000000000001@g.us';
+const MEMBER = '111111111111111@lid';
 
 type Pending = { promise: Promise<void>; release: () => void };
 const gate = (): Pending => {
@@ -162,6 +164,7 @@ describe('an ack merged into a message upsert reaches the stored row', () => {
       getOnCall: () => undefined,
       getOnPresenceUpdate: () => undefined,
       getOnCallOutcome: () => undefined,
+      readGroupRoster: () => Promise.resolve([[MEMBER]]),
       // As the session wiring installs it: PostgreSQL only.
       getAdmitInbound: () => (projector.holdsInbound ? a => projector.admitInbound(SESSION, engine, a) : undefined),
     };
@@ -287,6 +290,57 @@ describe('an ack merged into a message upsert reaches the stored row', () => {
     await settle();
 
     expect(await eventually(() => statusOf('PHONE2'), MessageStatus.DELIVERED)).toBe(MessageStatus.DELIVERED);
+  });
+
+  // The ack of a message the phone sent can come on its own while the message is still being processed (its media
+  // is fetched), for longer than the one retry the projector gives an ack that found no row.
+  it.each([
+    [3, MessageStatus.DELIVERED],
+    [4, MessageStatus.READ],
+  ])('advances a message the phone typed when status %i comes while it is processed', async (status, expected) => {
+    const slow = gate();
+    storedReadGate = slow.promise;
+
+    events.handleMessagesUpsert(mergedUpsert('PHONE4', true, 2));
+    await settle();
+    events.handleMessagesUpdate([{ key: { id: 'PHONE4', remoteJid: CHAT, fromMe: true }, update: { status } }]);
+    await pause(ACK_RECONCILE_DELAY_MS + 150);
+    expect(await statusOf('PHONE4')).toBeUndefined();
+    slow.release();
+    await settle();
+
+    expect(await eventually(() => statusOf('PHONE4'), expected)).toBe(expected);
+  });
+
+  // Baileys raises no ack for a group message: it is told from the members' receipts, which can come as early.
+  it('advances a group message the phone typed when its members received it while it is processed', async () => {
+    const slow = gate();
+    storedReadGate = slow.promise;
+    const key = { id: 'GROUP1', remoteJid: GROUP, fromMe: true };
+
+    events.handleMessagesUpsert({
+      type: 'append',
+      messages: [{ key, message: { conversation: 'hi' }, messageTimestamp: 1_700_000_100, status: 2 }],
+    });
+    await settle();
+    events.handleMessageReceiptUpdate([{ key, receipt: { userJid: MEMBER, receiptTimestamp: 1_700_000_101 } }]);
+    await pause(ACK_RECONCILE_DELAY_MS + 150);
+    expect(await statusOf('GROUP1')).toBeUndefined();
+    slow.release();
+    await settle();
+
+    expect(await eventually(() => statusOf('GROUP1'), MessageStatus.DELIVERED)).toBe(MessageStatus.DELIVERED);
+  });
+
+  // Control: an ack that comes once the message was handed on finds it.
+  it('advances a message the phone typed when its ack comes after it was processed', async () => {
+    events.handleMessagesUpsert(mergedUpsert('PHONE5', true, 2));
+    await settle();
+    expect(await eventually(() => statusOf('PHONE5'), MessageStatus.SENT)).toBe(MessageStatus.SENT);
+    events.handleMessagesUpdate([{ key: { id: 'PHONE5', remoteJid: CHAT, fromMe: true }, update: { status: 3 } }]);
+    await settle();
+
+    expect(await eventually(() => statusOf('PHONE5'), MessageStatus.DELIVERED)).toBe(MessageStatus.DELIVERED);
   });
 
   it('leaves a message the phone typed at sent when it carries no ack', async () => {

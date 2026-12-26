@@ -214,6 +214,24 @@ describe('MessageSendService', () => {
       }
     });
 
+    // An engine refuses the typing for an id it refuses the send to, and that refusal must not wait out the pause.
+    it('goes on to the send without the pause when the engine refuses the typing', async () => {
+      jest.useFakeTimers();
+      delete process.env.SIMULATE_TYPING;
+      process.env.SIMULATE_TYPING_MAX_MS = '5000';
+      mockEngine.sendChatState.mockRejectedValueOnce(new BadRequestException('not an id WhatsApp accepts'));
+      const sending = service.sendText('sess-1', { chatId: '628123456789@c.us', text: 'x'.repeat(100) });
+      try {
+        await jest.advanceTimersByTimeAsync(1);
+        expect(mockEngine.sendTextMessage).toHaveBeenCalledTimes(1);
+        await sending;
+      } finally {
+        await jest.runOnlyPendingTimersAsync();
+        await sending;
+        jest.useRealTimers();
+      }
+    });
+
     it('sends a typing presence before the message by default', async () => {
       delete process.env.SIMULATE_TYPING; // default = on
       process.env.SIMULATE_TYPING_MAX_MS = '1'; // keep the humanising delay ~instant in tests

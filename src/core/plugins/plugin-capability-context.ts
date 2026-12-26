@@ -3,7 +3,7 @@ import { AsyncLocalStorage } from 'async_hooks';
 import type { HookManager, HookEvent } from '../hooks';
 import type { LidMappingStore } from '../../engine/identity/lid-mapping-store.service';
 import type { IWhatsAppEngine } from '../../engine/interfaces/whatsapp-engine.interface';
-import { parseWaId, toNeutralJid } from '../../engine/identity/wa-id';
+import { isGroupId, parseWaId, toNeutralJid } from '../../engine/identity/wa-id';
 import { ConversationMappingConflict } from '../../modules/integration/conversation-mapping.service';
 import { createLogger, UNPRINTABLE } from '../../common/services/logger.service';
 import {
@@ -367,7 +367,11 @@ export class PluginCapabilityContext {
 
   private buildEngineReadCapability(plugin: PluginInstance): PluginEngineReadCapability {
     return {
-      getGroupInfo: async (sessionId, groupId) => this.resolveEngineRead(plugin, sessionId).getGroupInfo(groupId),
+      getGroupInfo: async (sessionId, groupId) => {
+        const engine = this.resolveEngineRead(plugin, sessionId);
+        // As the REST route, which refuses such an id: one that is no well-formed group id is not asked about.
+        return isGroupId(groupId) ? engine.getGroupInfo(toNeutralJid(groupId)) : null;
+      },
       getContacts: async sessionId => this.resolveEngineRead(plugin, sessionId).getContacts(),
       getContactById: async (sessionId, contactId) =>
         this.resolveEngineRead(plugin, sessionId).getContactById(contactId),

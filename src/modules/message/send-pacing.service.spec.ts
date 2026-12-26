@@ -598,9 +598,9 @@ describe('send paths consult the governor', () => {
     // Addressable ids on purpose: the participant guard runs BEFORE pacing, so a placeholder like
     // `a@c.us` would 400 first and the governor would never be consulted — this test would then
     // pass for the wrong reason while asserting nothing about pacing.
-    await expect(service.addParticipants('s1', 'g@g.us', ['628111111@c.us', '628222222@c.us'])).rejects.toBeInstanceOf(
-      HttpException,
-    );
+    await expect(
+      service.addParticipants('s1', '120363000000000001@g.us', ['628111111@c.us', '628222222@c.us']),
+    ).rejects.toBeInstanceOf(HttpException);
     await expect(service.createGroup('s1', 'New', ['628111111@c.us'])).rejects.toBeInstanceOf(HttpException);
 
     expect(pacing.assertReachoutAllowed).toHaveBeenNthCalledWith(1, 's1', ['628111111@c.us', '628222222@c.us']);

@@ -699,6 +699,11 @@ export interface ChatSummary {
   lastMessage?: string;
   /** Engine-neutral type of the last message, when available. */
   lastMessageType?: MessageType;
+  /**
+   * Whether this account sent the message `lastMessage` was built from, on any of its devices. Absent when the chat
+   * has no such message or the engine cannot read its direction: unknown, not `false`.
+   */
+  lastMessageFromMe?: boolean;
   /** Archived state, as set via `POST /sessions/{sessionId}/chats/archive`. */
   archived: boolean;
   /** Pinned state, as set via `POST /sessions/{sessionId}/chats/pin`. */
@@ -2067,7 +2072,8 @@ export interface ChatCapability {
 export interface PresenceCapability {
   /**
    * Send a typing/recording presence indicator to a chat, or clear it (`paused`).
-   * Engine-agnostic and best-effort: engines without a presence concept should no-op.
+   * Engine-agnostic and best-effort: engines without a presence concept should no-op. An id the engine refuses a
+   * send to as malformed is refused here as well, which lets a send skip the typing it simulates first.
    */
   sendChatState(chatId: string, state: ChatState): Promise<void>;
 

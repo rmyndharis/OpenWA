@@ -248,13 +248,39 @@ describe('PluginLoaderService capability facade — ctx.engine', () => {
   }
 
   it('engine.getGroupInfo delegates to SessionService.getEngine(id).getGroupInfo', async () => {
-    const engine = { getGroupInfo: jest.fn().mockResolvedValue({ id: 'g@g.us' }) };
+    const engine = { getGroupInfo: jest.fn().mockResolvedValue({ id: '120363401234567890@g.us' }) };
     const { sessionService } = build(engine);
     const ctx = contextFor(makePlugin(['*']));
-    await ctx.engine.getGroupInfo('sess-1', 'g@g.us');
+    await ctx.engine.getGroupInfo('sess-1', '120363401234567890@g.us');
     expect(moduleRef.get).toHaveBeenCalledWith(PLUGIN_SESSION_PORT, { strict: false });
     expect(sessionService.getEngine).toHaveBeenCalledWith('sess-1');
-    expect(engine.getGroupInfo).toHaveBeenCalledWith('g@g.us');
+    expect(engine.getGroupInfo).toHaveBeenCalledWith('120363401234567890@g.us');
+  });
+
+  // Baileys sends the group query to whatever id it is handed, and WhatsApp leaves one for an id that names no group
+  // unanswered: the plugin's call was held for the 30 seconds of the query. The REST route refuses such an id.
+  it.each(['0@g.us', 'abc@g.us', '628123456789@c.us', '628123456789@c.us@g.us', '120363401234567890@newsletter', 'g'])(
+    'engine.getGroupInfo answers no group for %s without asking the engine',
+    async id => {
+      const engine = { getGroupInfo: jest.fn() };
+      build(engine);
+      await expect(contextFor(makePlugin(['*'])).engine.getGroupInfo('sess-1', id)).resolves.toBeNull();
+      expect(engine.getGroupInfo).not.toHaveBeenCalled();
+    },
+  );
+
+  it('engine.getGroupInfo still refuses a plugin without engine:read, whatever the id', async () => {
+    const { sessionService } = build({ getGroupInfo: jest.fn() });
+    const ctx = contextFor(makePlugin(['*'], ['messages:send']));
+    await expect(ctx.engine.getGroupInfo('sess-1', '0@g.us')).rejects.toBeInstanceOf(PluginCapabilityError);
+    expect(sessionService.getEngine).not.toHaveBeenCalled();
+  });
+
+  it('engine.getGroupInfo hands the engine a group id in the form WhatsApp writes it', async () => {
+    const engine = { getGroupInfo: jest.fn().mockResolvedValue(null) };
+    build(engine);
+    await contextFor(makePlugin(['*'])).engine.getGroupInfo('sess-1', ' 120363401234567890@G.US ');
+    expect(engine.getGroupInfo).toHaveBeenCalledWith('120363401234567890@g.us');
   });
 
   it('throws PluginCapabilityError when the session has no active engine', async () => {
@@ -273,23 +299,27 @@ describe('PluginLoaderService capability facade — ctx.engine', () => {
   it('denies engine.getGroupInfo when the plugin does not declare the engine:read permission', async () => {
     const { sessionService } = build({ getGroupInfo: jest.fn() });
     const ctx = contextFor(makePlugin(['*'], ['messages:send'])); // has messages, lacks engine:read
-    await expect(ctx.engine.getGroupInfo('sess-1', 'g@g.us')).rejects.toBeInstanceOf(PluginCapabilityError);
+    await expect(ctx.engine.getGroupInfo('sess-1', '120363401234567890@g.us')).rejects.toBeInstanceOf(
+      PluginCapabilityError,
+    );
     expect(sessionService.getEngine).not.toHaveBeenCalled();
   });
 
   it('denies engine reads when the plugin is deactivated for the session (activeSessions excludes it)', async () => {
     const { sessionService } = build({ getGroupInfo: jest.fn() });
     const ctx = contextFor(makePlugin(['*'], ['engine:read'], ['sess-1']));
-    await expect(ctx.engine.getGroupInfo('sess-2', 'g@g.us')).rejects.toBeInstanceOf(PluginCapabilityError);
+    await expect(ctx.engine.getGroupInfo('sess-2', '120363401234567890@g.us')).rejects.toBeInstanceOf(
+      PluginCapabilityError,
+    );
     expect(sessionService.getEngine).not.toHaveBeenCalled();
   });
 
   it('allows engine.getGroupInfo when the plugin declares engine:read', async () => {
-    const engine = { getGroupInfo: jest.fn().mockResolvedValue({ id: 'g@g.us' }) };
+    const engine = { getGroupInfo: jest.fn().mockResolvedValue({ id: '120363401234567890@g.us' }) };
     build(engine);
     const ctx = contextFor(makePlugin(['*'], ['engine:read']));
-    await ctx.engine.getGroupInfo('sess-1', 'g@g.us');
-    expect(engine.getGroupInfo).toHaveBeenCalledWith('g@g.us');
+    await ctx.engine.getGroupInfo('sess-1', '120363401234567890@g.us');
+    expect(engine.getGroupInfo).toHaveBeenCalledWith('120363401234567890@g.us');
   });
 
   it('engine.getChatHistory delegates to the engine and clamps the limit to 100', async () => {

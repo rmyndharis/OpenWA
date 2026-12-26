@@ -6,6 +6,7 @@ import type { GroupMetadata, WASocket } from '@whiskeysockets/baileys';
 import { BaileysChannels } from './baileys-channels';
 import { BaileysCatalog } from './baileys-catalog';
 import { BaileysContacts } from './baileys-contacts';
+import { assertBuildableId } from './baileys-identity-query';
 import { BaileysEvents, keptInboundRaw, revivedInbound, type GroupMember, type StoredChange } from './baileys-events';
 import { isDatabaseUnavailable } from '../../common/utils/recovery-queue';
 import { BaileysGroups } from './baileys-groups';
@@ -846,6 +847,8 @@ export class BaileysAdapter implements IWhatsAppEngine {
 
   async addLabelToChat(chatId: string, labelId: string): Promise<void> {
     this.ensureReady();
+    // A malformed id is refused as on any other route, ahead of the answer a channel gets.
+    assertBuildableId(chatId);
     this.assertLabelable(chatId);
     const socket = this.sock!;
     const jid = await this.contacts.confirmedChatJid(chatId);
@@ -859,6 +862,8 @@ export class BaileysAdapter implements IWhatsAppEngine {
   }
   async removeLabelFromChat(chatId: string, labelId: string): Promise<void> {
     this.ensureReady();
+    // A malformed id is refused as on any other route, ahead of the answer a channel gets.
+    assertBuildableId(chatId);
     this.assertLabelable(chatId);
     const socket = this.sock!;
     const jid = await this.contacts.confirmedChatJid(chatId);
@@ -990,6 +995,8 @@ export class BaileysAdapter implements IWhatsAppEngine {
   }
   async sendProduct(chatId: string, productId: string, body?: string): Promise<MessageResult> {
     const sock = this.ensureReadySocket();
+    // Ahead of the catalog read, which walks every page of it over WhatsApp.
+    this.messaging.assertRecipientForm(chatId);
     const product = await this.catalog.getProduct(productId, sock).catch((error: unknown) => {
       this.ensureReadySocket(sock);
       if (error instanceof EngineNotReadyError) throw markNothingSent(error);

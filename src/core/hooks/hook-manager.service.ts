@@ -10,8 +10,6 @@ export const PRE_EGRESS_HOOK_EVENTS: ReadonlySet<HookEvent> = new Set<HookEvent>
 
 /** Hard cap on tracked async message:sent echo-origin entries to prevent unbounded memory growth. */
 const MAX_ECHO_ORIGIN_ENTRIES = 10_000;
-/** Time-to-live for an async message:sent echo-origin mark before lazy expiry. */
-const ECHO_ORIGIN_TTL_MS = 5 * 60_000;
 
 /**
  * Internal symbol attached non-enumerably to `HookContext` during `HookManager.runHandlers` so
@@ -219,9 +217,12 @@ export class HookManager {
   // Each scope is the event set of one execute()/runInFlight() call. It is emptied when that call settles,
   // because the store also reaches every timer and detached promise the call's handlers start.
   private readonly inFlightEvents = new AsyncLocalStorage<ReadonlyArray<Set<HookEvent>>>();
-  // Bounded TTL map of `${sessionId}\0${waMessageId}` -> expiresAt (ms) for outbound sends initiated
-  // while a `message:sent` hook was in flight, so their async own-send echo skips re-firing `message:sent`.
-  private readonly echoOrigins = new Map<string, number>();
+  // Bounded set of `${sessionId}\0${waMessageId}` for outbound sends initiated while a `message:sent` hook was in
+  // flight, so their async own-send echo skips re-firing `message:sent`. A mark stays until its echo consumes it
+  // and only the cap drops one: an engine hands an echo over as late as its waits allow (whatsapp-web.js waits for
+  // the media and for the quote of an own message, and a held chat for the messages ahead of it), and a mark gone
+  // by then ran the hook for the hook's own send.
+  private readonly echoOrigins = new Set<string>();
   // Per-session in-flight sends initiated during a `message:sent` hook whose engine call has not yet
   // resolved its message ID. Own-send echoes await this barrier before checking `echoOrigins`, closing
   // the race where an engine (e.g. whatsapp-web.js) emits `message_create` before `send*()` resolves.
@@ -520,40 +521,24 @@ export class HookManager {
    */
   markEchoOrigin(sessionId: string, waMessageId: string): void {
     if (!sessionId || !waMessageId) return;
-    const now = Date.now();
-    this.pruneExpiredEchoOrigins(now);
     const key = `${sessionId}\0${waMessageId}`;
-    if (this.echoOrigins.has(key)) {
-      this.echoOrigins.delete(key);
-    }
+    // Added again at the end, so the cap drops the mark made longest ago.
+    this.echoOrigins.delete(key);
     while (this.echoOrigins.size >= MAX_ECHO_ORIGIN_ENTRIES) {
       const oldest = this.echoOrigins.keys().next().value;
       if (oldest === undefined) break;
       this.echoOrigins.delete(oldest);
     }
-    this.echoOrigins.set(key, now + ECHO_ORIGIN_TTL_MS);
+    this.echoOrigins.add(key);
   }
 
   /**
    * One-shot check-and-consume for a marked echo origin. Returns true once if `(sessionId, waMessageId)`
-   * was marked within the TTL window, signaling the projector to skip re-firing `message:sent`.
+   * was marked, signaling the projector to skip re-firing `message:sent`.
    */
   consumeEchoOrigin(sessionId: string, waMessageId: string): boolean {
     if (!sessionId || !waMessageId) return false;
-    const now = Date.now();
-    this.pruneExpiredEchoOrigins(now);
-    const key = `${sessionId}\0${waMessageId}`;
-    const expiresAt = this.echoOrigins.get(key);
-    if (expiresAt === undefined) return false;
-    this.echoOrigins.delete(key);
-    return expiresAt > now;
-  }
-
-  private pruneExpiredEchoOrigins(now: number): void {
-    for (const [key, expiresAt] of this.echoOrigins) {
-      if (expiresAt > now) break;
-      this.echoOrigins.delete(key);
-    }
+    return this.echoOrigins.delete(`${sessionId}\0${waMessageId}`);
   }
 
   /** Every event in flight on the active async context, for a caller that must carry the chain across a
