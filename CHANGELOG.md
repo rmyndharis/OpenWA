@@ -79,6 +79,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   @fariskaya.
 - Dashboard: a session card shows why a launch keeps failing while the session is `initializing`, on a session never
   linked too, and an open page picks the reason up within 30 seconds. It was shown only once the session was `failed`.
+- whatsapp-web.js: on SQLite, a message is delivered without its sender's contact fields or the message it quotes
+  when WhatsApp Web does not answer for them within `MEDIA_DOWNLOAD_TIMEOUT_MS`, as on PostgreSQL. It was held until
+  the page call's own limit, 180 seconds by default.
 
 ## [0.42.0] - 2026-12-25
 

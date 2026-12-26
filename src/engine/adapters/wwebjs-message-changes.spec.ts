@@ -553,11 +553,11 @@ describe.each([
       { id: { _serialized: id }, from: SELF, to: CHAT, body: '', type: 'image', fromMe: true, hasMedia: true },
       ack,
     );
-  const holdAckRetries = () => {
+  const holdTimers = (...delays: number[]) => {
     const held: Array<() => void> = [];
     const realSetTimeout = global.setTimeout;
     const spy = jest.spyOn(global, 'setTimeout').mockImplementation((fn: () => void, ms?: number) => {
-      if (ms !== ACK_RECONCILE_DELAY_MS) return realSetTimeout(fn, ms);
+      if (!delays.includes(ms as number)) return realSetTimeout(fn, ms);
       held.push(fn);
       return realSetTimeout(() => undefined, 0);
     });
@@ -569,6 +569,9 @@ describe.each([
       restore: () => spy.mockRestore(),
     };
   };
+  const holdAckRetries = () => holdTimers(ACK_RECONCILE_DELAY_MS);
+  // The deadline of a page lookup, as MEDIA_DOWNLOAD_TIMEOUT_MS sets it: a delay no other timer of a case has.
+  const LOOKUP_DEADLINE_MS = 4321;
 
   // An id as whatsapp-web.js serializes it, which names its chat, and one that names none: the session reads the
   // two by different paths.
@@ -704,6 +707,53 @@ describe.each([
 
     expect(getQuotedMessage).not.toHaveBeenCalled();
     expect(events('message.sent')).toEqual([]);
+  });
+
+  // A lookup the page leaves unanswered holds a message for MEDIA_DOWNLOAD_TIMEOUT_MS, on either wiring: its timers
+  // are run here by hand.
+  it('hands a reply over without the contact and the quote the page never gives', async () => {
+    process.env.MEDIA_DOWNLOAD_TIMEOUT_MS = String(LOOKUP_DEADLINE_MS);
+    const deadlines = holdTimers(LOOKUP_DEADLINE_MS);
+    try {
+      client.emit('message', {
+        ...incoming('A', 'Friday', { contact: new Promise<null>(() => undefined) }),
+        hasQuotedMsg: true,
+        getQuotedMessage: () => new Promise(() => undefined),
+      });
+      await flush();
+      expect(rows).toEqual([]);
+      await deadlines.run(); // of the contact
+      await deadlines.run(); // of the quote
+
+      expect(rows).toEqual([expect.objectContaining({ waMessageId: 'A', body: 'Friday' })]);
+      expect(rows[0].metadata ?? {}).not.toHaveProperty('quotedMessage');
+      expect(events('message.received')).toHaveLength(1);
+    } finally {
+      deadlines.restore();
+    }
+  });
+
+  it('stores an own reply as delivered at the deadline of a quote lookup the page never answers', async () => {
+    process.env.MEDIA_DOWNLOAD_TIMEOUT_MS = String(LOOKUP_DEADLINE_MS);
+    const timers = holdTimers(LOOKUP_DEADLINE_MS, ACK_RECONCILE_DELAY_MS);
+    try {
+      client.emit('message_create', {
+        ...incoming('S', 'Friday', { fromMe: true }),
+        hasQuotedMsg: true,
+        getQuotedMessage: () => new Promise(() => undefined),
+      });
+      await flush();
+      ackEvent('S', 2);
+      await flush();
+      expect(rows).toEqual([]);
+      await timers.run();
+      await timers.run();
+
+      expect(rows).toEqual([expect.objectContaining({ waMessageId: 'S', body: 'Friday', status: 'delivered' })]);
+      expect(rows[0].metadata ?? {}).not.toHaveProperty('quotedMessage');
+    } finally {
+      timers.restore();
+    }
   });
 
   // A download that fails ends the processing too: the echo goes without its media, and the ack kept for it after.
