@@ -1,6 +1,15 @@
+import { randomBytes } from 'crypto';
 import { parseWaId } from '../identity/wa-id';
 import type * as BaileysLib from '@whiskeysockets/baileys';
-import type { Chat, Contact as BaileysContact, WAMessage, WAMessageKey, WASocket } from '@whiskeysockets/baileys';
+import type {
+  Chat,
+  Contact as BaileysContact,
+  PendingScheduledMessage,
+  WAMessage,
+  WAMessageKey,
+  WASocket,
+  proto,
+} from '@whiskeysockets/baileys';
 import { EngineEventCallbacks, IncomingMessage, MessageType } from '../interfaces/whatsapp-engine.interface';
 import {
   buildIncomingMessageFromBaileys,
@@ -22,6 +31,7 @@ import {
 import { BAILEYS_QUERY_BUDGET_MS, withQueryDeadline } from './baileys-query-deadline';
 import { isDroppedEphemeral } from './inbound-media-cap';
 import { parseBaileysNumber } from './baileys-number';
+import { type ScheduledMessageCache } from './baileys-auth-store';
 import { type createLogger } from '../../common/services/logger.service';
 
 /**
@@ -65,6 +75,10 @@ export interface BaileysHistoryHost {
   extractEphemeralDuration(msg: WAMessage): number | undefined;
   /** The currently-registered onHistoryMessages callback, if any (assigned at initialize()). */
   getOnHistoryMessages(): EngineEventCallbacks['onHistoryMessages'];
+  /** Where Baileys keeps the messages that wait for their scheduled time. */
+  getScheduledMessages?(): ScheduledMessageCache;
+  /** When WhatsApp linked this device, epoch ms, when that is known. */
+  getLinkedAt?(): number | undefined;
   getStoredWriteGeneration?(): number;
 }
 
@@ -127,6 +141,9 @@ function revokeFallbackKey(
   return { remoteJid: envelope.remoteJid, remoteJidAlt: envelope.remoteJidAlt, fromMe: false, id: target.id };
 }
 
+/** How far the gateway's clock may run behind WhatsApp's, for a message just sent not to be taken for one to come. */
+const SCHEDULE_CLOCK_MARGIN_MS = 60_000;
+
 /** Wire values of `proto.WebMessageInfo.StubType.REVOKE` and `ADMIN_REVOKE`: the mark of a deleted message. */
 const REVOKED_STUB_TYPES = [1, 132] as WAMessage['messageStubType'][];
 
@@ -157,9 +174,22 @@ function editedHistoryMessage(b: typeof BaileysLib, msg: WAMessage): WAMessage |
   return { ...msg, key: { ...msg.key, id: edit.key.id }, message: { ...edit.editedMessage, messageContextInfo } };
 }
 
+/** The content of a history record with the record's disappearing timer, which a live message carries inside. */
+function timedContent(b: typeof BaileysLib, msg: WAMessage): proto.IMessage {
+  const content = normalizeBaileysContent(msg.message, b.normalizeMessageContent) ?? {};
+  const type = contentTypeOf(content, b.getContentType) as keyof proto.IMessage | undefined;
+  if (!type || !msg.ephemeralDuration) return content;
+  const { conversation, ...rest } = content;
+  const node = (conversation ? { text: conversation } : content[type]) as { contextInfo?: proto.IContextInfo };
+  const contextInfo = { ...node.contextInfo, expiration: msg.ephemeralDuration };
+  return { ...rest, [conversation ? 'extendedTextMessage' : type]: { ...node, contextInfo } };
+}
+
 export class BaileysHistory {
   private static readonly TRACKED_LID_MESSAGES_LIMIT = 2_000;
   private readonly lidByMessageId = new Map<string, { chatId: string; fromMe: boolean }>();
+  /** The scheduled messages Baileys was given, by reveal key: a later chunk holds some again, however they ended. */
+  private readonly scheduledGiven = new Set<string>();
 
   constructor(private readonly host: BaileysHistoryHost) {}
 
@@ -209,13 +239,19 @@ export class BaileysHistory {
     const targets = new Map<string, WAMessage[]>();
     for (const record of messages) {
       const edited = editedHistoryMessage(b, record);
-      const msg = edited ?? record;
+      let msg = edited ?? record;
       if (msg.key?.id) targets.set(msg.key.id, [...(targets.get(msg.key.id) ?? []), msg]);
       if (msg.key?.fromMe !== true && msg.pushName) {
         const sender = keyParticipant(msg.key ?? {}) ?? msg.key?.remoteJid;
         if (sender) {
           nameUpdates.push({ id: sender, notify: msg.pushName });
         }
+      }
+      if (msg.scheduledMessageMetadata || msg.message?.conditionalRevealMessage) {
+        const due = await this.keepUntilDue(b, msg);
+        if (!current()) return;
+        if (!due) continue;
+        msg = due;
       }
       const incoming = this.mapHistoryMessage(b, msg);
       if (incoming) {
@@ -318,6 +354,72 @@ export class BaileysHistory {
         }
       }
     }
+  }
+
+  /**
+   * Hands a message that still waits for its scheduled time to Baileys, as if it had come live: the history holds a
+   * contact's sealed, and the account's own in the clear with the key it was sealed with. Baileys reports it when its
+   * key comes or WhatsApp says that it was sent, and drops it when it is cancelled. That can happen between the link and
+   * this chunk, when Baileys does not hold the message yet, so such a one is reported here. Answers the message itself
+   * when it is one of the history: sent before the link, or not to be kept.
+   */
+  private async keepUntilDue(b: typeof BaileysLib, msg: WAMessage): Promise<WAMessage | undefined> {
+    const base64 = (bytes: Uint8Array): string => Buffer.from(bytes).toString('base64');
+    const { revealKeyId, revealKey, scheduledTime } = msg.scheduledMessageMetadata ?? {};
+    const scheduledTimestamp = toUnixSeconds(scheduledTime, 0);
+    const store = this.host.getScheduledMessages?.();
+    let sealed = msg.message?.conditionalRevealMessage;
+    try {
+      if (msg.key.fromMe) {
+        if (!revealKeyId || !revealKey) return msg;
+        if (scheduledTimestamp * 1000 <= (this.host.getLinkedAt?.() ?? Date.now())) return msg;
+        const encIv = randomBytes(12);
+        const content = b.proto.Message.encode(timedContent(b, msg)).finish();
+        sealed = { revealKeyId, encIv, encPayload: b.aesEncryptGCM(content, revealKey, encIv, new Uint8Array(0)) };
+      }
+      if (!store || !sealed?.revealKeyId || !sealed.encIv || !sealed.encPayload) return msg;
+      const id = sealed.revealKeyId;
+      if (this.scheduledGiven.has(id) || (await store.read(b.cancelledScheduledMessageCacheKey(id)))) return undefined;
+      const secret = msg.message?.messageContextInfo?.messageSecret ?? msg.messageSecret;
+      if (msg.key.fromMe && revealKey && scheduledTimestamp * 1000 <= Date.now() + SCHEDULE_CLOCK_MARGIN_MS) {
+        await this.reportDue(msg, b.decryptConditionalRevealMessage(sealed, revealKey, secret), scheduledTimestamp);
+        this.scheduledGiven.add(id);
+        return undefined;
+      }
+      const waiting: PendingScheduledMessage = {
+        key: { ...msg.key },
+        pushName: msg.pushName,
+        verifiedBizName: msg.verifiedBizName,
+        encIv: base64(sealed.encIv),
+        encPayload: base64(sealed.encPayload),
+        ...(secret?.length ? { outerMessageSecret: base64(secret) } : {}),
+        ...(msg.key.fromMe && revealKey ? { revealKey: base64(revealKey) } : {}),
+        scheduledTimestamp,
+      };
+      if (!(await store.keep(b.pendingScheduledMessageCacheKey(id), waiting))) return msg;
+      this.scheduledGiven.add(id);
+      // Looked for only now: a key that comes from here on finds the message.
+      const early = await store.read(b.orphanRevealKeyCacheKey(id));
+      if (!early) return undefined;
+      const message = b.decryptConditionalRevealMessage(sealed, Buffer.from(early.value as string, 'base64'), secret);
+      await store.del(b.pendingScheduledMessageCacheKey(id));
+      await store.del(b.orphanRevealKeyCacheKey(id));
+      await this.reportDue(msg, message, Math.floor(early.at / 1000));
+      return undefined;
+    } catch (error) {
+      this.host.logger.warn('A scheduled message of the history could not be kept for its time', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return msg;
+    }
+  }
+
+  /** Has Baileys take a scheduled message for the live one it has become, sent at `at` (unix seconds). */
+  private async reportDue(msg: WAMessage, message: proto.IMessage, at: number): Promise<void> {
+    const { key, verifiedBizName } = msg;
+    // Baileys would take the name on an own message for a new name of the account.
+    const pushName = key.fromMe ? undefined : msg.pushName;
+    await this.sock().upsertMessage({ key, pushName, verifiedBizName, message, messageTimestamp: at }, 'notify');
   }
 
   private revokedMessage(key: WAMessageKey, timestamp: number): IncomingMessage {

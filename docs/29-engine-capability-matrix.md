@@ -1288,7 +1288,8 @@ adapter boundary — none silently stubs.
 - **Scheduled messages (baileys).** WhatsApp delivers a message a contact scheduled ahead of time, sealed, and sends
   its key at the scheduled time. The gateway reports the message then, with its content, and counts the chat unread.
   The sealed copy is kept in the session's auth folder (`scheduled-messages/`) until then, for up to 30 days,
-  so a restart in between does not lose it.
+  so a restart in between does not lose it. One scheduled before the session was linked comes with the history sync
+  and is kept the same way, and so is one the account scheduled on its phone, which is reported as sent at its time.
 - **`deleteMessage` and `starMessage` (wwjs) read what the page answers.** The library raises both as an event that
   returns nothing, so a deletion or a star that failed read as done. The adapter calls the functions behind that event: a
   message WhatsApp Web will not star (`canStarMsg()`) is a `403`, a change that did not go through a `503`. While one of

@@ -611,7 +611,7 @@ export class BaileysSessionStore {
   /** In-flight (lid -> { phone, isReported }) writes to lidStore, coalescing concurrent burst duplicates without stale TTL suppression. */
   private readonly inFlightLidWrites = new Map<string, { phone: string; isReported: boolean }>();
   /** When WhatsApp linked this device, epoch ms (see {@link setLinkedAt}). */
-  private linkedAt?: number;
+  linkedAt?: number;
 
   /**
    * @param lidStore       optional persisted, cross-session lid->phone table that backs resolution beyond

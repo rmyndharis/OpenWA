@@ -357,6 +357,8 @@ export class BaileysAdapter implements IWhatsAppEngine {
       seedStoredPreviews: rows => this.sessionStore.seedStoredPreviews(rows),
       extractEphemeralDuration: msg => this.sessionStore.extractEphemeralDuration(msg),
       getOnHistoryMessages: () => this.callbacks.onHistoryMessages,
+      getScheduledMessages: () => this.lifecycle.scheduledMessages,
+      getLinkedAt: () => this.sessionStore.linkedAt,
       getStoredWriteGeneration: () => this.events.getStoredWriteGeneration(),
       authPath: this.authPath,
       config: this.config,
