@@ -261,15 +261,16 @@ export async function mutationTargetsForeignRowPersisted(
 }
 
 /**
- * Whether a delivery or read receipt naming `chatId` provably belongs to another chat than the stored row of the
- * message it names. Baileys relays a peer's receipt under the peer's own chat with every id the stanza lists, and
- * checks none of them against that chat, so a receipt from one chat could otherwise move another chat's message.
+ * Whether a delivery or read receipt naming `chatId` provably belongs to another message than the stored row it
+ * names: the row is of another chat, or of a message the account received, which takes no receipt. Baileys relays a
+ * peer's receipt under the peer's own chat with every id the stanza lists, and checks none of them against that chat,
+ * so a receipt from one chat could otherwise move another chat's message.
  *
- * A receipt for a message the account sent to a broadcast list comes from each recipient's own chat, and one for a
- * list message an earlier version filed under the list from its sender's chat: neither is foreign. A lid and a
- * phone with no reported pairing prove nothing either. A receipt only ever moves delivery state forward, and
- * refusing it would leave the account's messages to a lid-addressed contact at sent. A row a message hook moved is
- * judged by its `engineRef`, and the row of an API send delivered to another chat by that and its own columns.
+ * A receipt for a message the account sent to a broadcast list comes from each recipient's own chat, so it is not
+ * foreign. A lid and a phone with no reported pairing prove nothing either. A receipt only ever moves delivery state
+ * forward, and refusing it would leave the account's messages to a lid-addressed contact at sent. A row a message
+ * hook moved is judged by its `engineRef`, and the row of an API send delivered to another chat by that and its own
+ * columns.
  */
 export function receiptTargetsForeignRow(
   row: StoredMessageRef,
@@ -278,9 +279,8 @@ export function receiptTargetsForeignRow(
 ): boolean {
   return judgedRefs(row).every(
     ref =>
-      !isOwnBroadcast(ref) &&
-      !receivedThroughList(ref, chatId, resolveLid) &&
-      differentWhenPaired(ref.chatId, chatId, resolveLid),
+      ref.direction === MessageDirection.INCOMING ||
+      (!isOwnBroadcast(ref) && differentWhenPaired(ref.chatId, chatId, resolveLid)),
   );
 }
 

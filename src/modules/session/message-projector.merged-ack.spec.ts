@@ -152,7 +152,7 @@ describe('an ack merged into a message upsert reaches the stored row', () => {
       putStoredMessage: () => undefined,
       updateStoredMessage: () => undefined,
       removeStoredMessage: () => undefined,
-      getOnMessage: () => undefined,
+      getOnMessage: () => (message, ticket) => projector.handleInboundMessage(SESSION, engine, message, ticket),
       getOnMessageCreate: () => (message, ticket) => projector.handleOwnSendEcho(SESSION, engine, message, ticket),
       getOnMessageRevoked: () => undefined,
       getOnMessageEdited: () => undefined,
@@ -196,6 +196,9 @@ describe('an ack merged into a message upsert reaches the stored row', () => {
 
   const statusOf = async (id: string): Promise<MessageStatus | undefined> =>
     (await repo.findOne({ where: { sessionId: SESSION, waMessageId: id } }))?.status;
+
+  /** The events dispatched to webhooks, in order. */
+  const dispatched = (): string[] => (dispatch.mock.calls as Array<[string, string]>).map(c => c[1]);
 
   /** A message's own event and its acks, in the order they were dispatched to webhooks. */
   const sentAndAcks = (): string[] =>
@@ -388,6 +391,50 @@ describe('an ack merged into a message upsert reaches the stored row', () => {
 
     expect(await eventually(() => statusOf('PHONE5'), MessageStatus.DELIVERED)).toBe(MessageStatus.DELIVERED);
     expect(await announced(2)).toEqual(['sent', 'ack delivered']);
+  });
+
+  // Baileys keys a receipt that names no recipient as one of an own message, whoever sent the message it names.
+  it.each([
+    ['a message received from a contact', CHAT, true],
+    ['a channel post', '120363000000000001@newsletter', true],
+    ['a channel post that has no stored row', '120363000000000001@newsletter', false],
+  ])('neither advances nor announces %s when a receipt names it', async (_what, chat, stored) => {
+    if (stored) {
+      await repo.save(
+        repo.create({
+          sessionId: SESSION,
+          waMessageId: 'IN1',
+          chatId: chat,
+          from: chat,
+          to: SELF,
+          body: 'hi',
+          type: 'text',
+          direction: MessageDirection.INCOMING,
+          timestamp: 1_700_000_000,
+          status: MessageStatus.SENT,
+        }),
+      );
+    }
+    events.handleMessagesUpdate([{ key: { id: 'IN1', remoteJid: chat, fromMe: true }, update: { status: 4 } }]);
+    await pause(ACK_RECONCILE_DELAY_MS + 150);
+
+    expect(await statusOf('IN1')).toBe(stored ? MessageStatus.SENT : undefined);
+    expect(dispatched()).toEqual([]);
+  });
+
+  it('neither advances nor announces a received message when a receipt names it while its hooks run', async () => {
+    const slow = gate();
+    hookGate = slow.promise;
+    events.handleMessagesUpsert({ ...mergedUpsert('IN2', false, 2), type: 'notify' });
+    await settle();
+    events.handleMessagesUpdate([{ key: { id: 'IN2', remoteJid: CHAT, fromMe: true }, update: { status: 4 } }]);
+    await settle();
+    slow.release();
+
+    expect(await eventually(() => statusOf('IN2').then(Boolean), true)).toBe(true);
+    await pause(ACK_RECONCILE_DELAY_MS + 150);
+    expect(await statusOf('IN2')).toBe(MessageStatus.SENT);
+    expect(dispatched()).toEqual(['message.received']);
   });
 
   it('leaves a message the phone typed at sent when it carries no ack', async () => {

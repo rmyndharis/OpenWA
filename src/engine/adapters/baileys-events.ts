@@ -347,10 +347,14 @@ export class BaileysEvents {
   handleMessagesUpdate(updates: BaileysMessageUpdate[]): void {
     for (const u of updates) {
       const status = mapBaileysStatus(u.update?.status);
-      // An ack is a receipt of a message the account sent. Baileys also raises a status update, keyed
-      // fromMe: false, when another device of the account reads a message it received (read-self).
+      // An ack is a receipt of a message the account sent. Baileys also raises a status update when another device of
+      // the account reads a message: keyed fromMe: false (read-self), but fromMe: true in a channel, whose receipts
+      // name no recipient. WhatsApp tells of a channel's other readers by a number of views, never by a receipt.
+      const ownReading =
+        u.key?.fromMe === false ||
+        ((status === 'delivered' || status === 'read') && chatKind(u.key?.remoteJid ?? '') === 'channel');
       // One for a change this session made names the change, an id no client was given: the route said what became of it.
-      if (status && u.key?.id && u.key.fromMe !== false && !this.host.isOwnChange?.(u.key.id)) {
+      if (status && u.key?.id && !ownReading && !this.host.isOwnChange?.(u.key.id)) {
         // Canonicalize the update's chat exactly as the inbound mapper does, so an ack's chatId
         // matches the chatId of the message events it accompanies.
         const chatId = u.key.remoteJid ? this.host.toNeutralJid(u.key.remoteJid) : undefined;

@@ -78,6 +78,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Thanks @fariskaya for the report.
 - Events: the `message.ack` of an own message that is still being fetched, hooked or stored is dispatched after its
   `message.sent`. It went out first, to a webhook that had not been told of the message.
+- Baileys: a channel post the account reads on another of its devices keeps its stored status and sends no
+  `message.ack`. It was set to `read` and announced as if the account had sent it.
 - whatsapp-web.js: `message.sent` carries the message an own message quotes, the coordinates of a location and the
   detail of a call, as `message.received` does, and the stored row keeps the quote and the call. A reply written on the
   phone reached webhooks, plugins and the dashboard without its quote. Thanks @fariskaya.
