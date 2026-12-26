@@ -1,10 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Bot, Loader2, Pause, Play, Plus, RefreshCw, Trash2 } from 'lucide-react';
-import {
-  automationApi,
-  type AutomationRule,
-  type AutomationRuleCondition,
-} from '../services/api';
+import { automationApi, type AutomationRule, type AutomationRuleCondition } from '../services/api';
 import { useSessionsQuery } from '../hooks/queries';
 import { useToast } from '../hooks/useToast';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
@@ -255,7 +251,12 @@ export function AutoReplyPage() {
             </div>
           </div>
 
-          <button type="button" className="suite-btn suite-btn-primary" disabled={saving} onClick={() => void handleCreate()}>
+          <button
+            type="button"
+            className="suite-btn suite-btn-primary"
+            disabled={saving}
+            onClick={() => void handleCreate()}
+          >
             {saving ? <Loader2 size={16} className="animate-spin" /> : <Bot size={16} />}
             Create Rule
           </button>
@@ -286,11 +287,19 @@ export function AutoReplyPage() {
                   </div>
                   <p className="suite-body-preview">{rule.replyText}</p>
                   <div className="suite-actions">
-                    <button type="button" className="suite-btn suite-btn-secondary suite-btn-sm" onClick={() => void toggleRule(rule)}>
+                    <button
+                      type="button"
+                      className="suite-btn suite-btn-secondary suite-btn-sm"
+                      onClick={() => void toggleRule(rule)}
+                    >
                       {rule.enabled ? <Pause size={13} /> : <Play size={13} />}
                       {rule.enabled ? 'Pause' : 'Enable'}
                     </button>
-                    <button type="button" className="suite-btn suite-btn-danger suite-btn-sm" onClick={() => void deleteRule(rule)}>
+                    <button
+                      type="button"
+                      className="suite-btn suite-btn-danger suite-btn-sm"
+                      onClick={() => void deleteRule(rule)}
+                    >
                       <Trash2 size={13} /> Delete
                     </button>
                   </div>

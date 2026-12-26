@@ -44,7 +44,18 @@ interface LayoutProps {
 const allNavItems: Array<{
   to: string;
   icon: typeof LayoutDashboard;
-  key?: 'dashboard' | 'sessions' | 'chats' | 'numberChecker' | 'webhooks' | 'templates' | 'apiKeys' | 'messageTester' | 'infrastructure' | 'plugins' | 'logs';
+  key?:
+    | 'dashboard'
+    | 'sessions'
+    | 'chats'
+    | 'numberChecker'
+    | 'webhooks'
+    | 'templates'
+    | 'apiKeys'
+    | 'messageTester'
+    | 'infrastructure'
+    | 'plugins'
+    | 'logs';
   label?: string;
   adminOnly: boolean;
   unscopedOnly?: boolean;
