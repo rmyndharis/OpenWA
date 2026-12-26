@@ -1,5 +1,5 @@
 import type { Client } from 'whatsapp-web.js';
-import { WwebjsContacts } from './wwebjs-contacts';
+import { PICTURE_LOOKUP_MS, WwebjsContacts } from './wwebjs-contacts';
 import { EnginePageReloadingError } from '../../common/errors/engine-page-reloading.error';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
 import { createLogger } from '../../common/services/logger.service';
@@ -54,6 +54,8 @@ function makeContacts(
 describe('WwebjsContacts.getProfilePicture', () => {
   const g = globalThis as unknown as { window?: unknown };
   afterEach(() => {
+    // Here and not in the test: a lookup that never gives up leaves its test no line to restore them on.
+    jest.useRealTimers();
     delete g.window;
   });
 
@@ -66,7 +68,9 @@ describe('WwebjsContacts.getProfilePicture', () => {
       require: () => ({ requestProfilePicFromServer }),
       WWebJS: { getChat: (id: string) => Promise.resolve({ id }) },
     };
-    const evaluate = jest.fn((fn: (id: string) => unknown, id: string) => Promise.resolve().then(() => fn(id)));
+    const evaluate = jest.fn((fn: (...args: unknown[]) => unknown, ...args: unknown[]) =>
+      Promise.resolve().then(() => fn(...args)),
+    );
     return makeContacts({ pupPage: { evaluate } });
   };
   // Not a phone id, so that nothing is looked up again by the LID.
@@ -108,6 +112,24 @@ describe('WwebjsContacts.getProfilePicture', () => {
     ['a thrown 500, on an older build', statusError(500)],
   ])('surfaces %s as a failure instead of reporting "no avatar"', async (_label, answer) => {
     await expect(contactsWith(answer).contacts.getProfilePicture(ID)).rejects.toBeInstanceOf(EngineTransportError);
+  });
+
+  // WhatsApp answers some ids not at all: an id no account has, and its own account. The page call then ran until
+  // Puppeteer failed it, 180 seconds by default, with the request held open for as long.
+  it.each([
+    ['the picture request', { getChat: () => Promise.resolve({}), request: () => new Promise(() => undefined) }],
+    ['the chat lookup before it', { getChat: () => new Promise(() => undefined), request: () => Promise.resolve() }],
+  ])('gives up a lookup when %s gets no answer, as a failure and not as "no avatar"', async (_label, page) => {
+    jest.useFakeTimers();
+    g.window = { require: () => ({ requestProfilePicFromServer: page.request }), WWebJS: { getChat: page.getChat } };
+    const evaluate = (fn: (...args: unknown[]) => unknown, ...args: unknown[]) => fn(...args);
+    const settled = jest.fn();
+    const lookup = makeContacts({ pupPage: { evaluate } }).contacts.getProfilePicture(ID);
+    lookup.then(settled, settled);
+    await jest.advanceTimersByTimeAsync(PICTURE_LOOKUP_MS - 1);
+    expect(settled).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(1);
+    await expect(lookup).rejects.toBeInstanceOf(EngineTransportError);
   });
 
   // The defect: a page-side exception carries no transport signature, so it used to fall through to

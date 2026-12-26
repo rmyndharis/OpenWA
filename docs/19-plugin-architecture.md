@@ -370,6 +370,7 @@ export interface PluginMessagingCapability {
 
 // ctx.engine — requires 'engine:read'. Read-only, scoped engine queries.
 export interface PluginEngineReadCapability {
+  // `null` when the account reads no such group, and for an id that is no well-formed group id, which is not asked about.
   getGroupInfo(sessionId: string, groupId: string): Promise<...>;
   getContacts(sessionId: string): Promise<...>;
   getContactById(sessionId: string, contactId: string): Promise<...>;

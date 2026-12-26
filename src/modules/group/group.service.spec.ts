@@ -78,6 +78,8 @@ describe('GroupService', () => {
       ['a channel', '120363000000000000@newsletter'],
       ['a 1:1 jid with a group domain appended', '628123456789@c.us@g.us'],
       ['a device jid with a group domain appended', '628123456789:5@c.us@g.us'],
+      ['a group id that names no group', '0@g.us'],
+      ['a group id that is no number', 'abc@g.us'],
     ])('refuses %s', (_label, id) => {
       const e = engine();
       const svc = makeService(e);
@@ -100,12 +102,45 @@ describe('GroupService', () => {
       const e = engine();
       const svc = makeService(e);
 
-      await svc.deleteGroupPicture('s1', '123456789-987654321@g.us');
-      await svc.getGroupPicture('s1', '123456789-987654321@g.us');
+      await svc.deleteGroupPicture('s1', '628123456789-1500000000@g.us');
+      await svc.getGroupPicture('s1', '628123456789-1500000000@g.us');
 
-      expect(e.deleteGroupPicture).toHaveBeenCalledWith('123456789-987654321@g.us');
-      expect(e.getProfilePicture).toHaveBeenCalledWith('123456789-987654321@g.us');
+      expect(e.deleteGroupPicture).toHaveBeenCalledWith('628123456789-1500000000@g.us');
+      expect(e.getProfilePicture).toHaveBeenCalledWith('628123456789-1500000000@g.us');
     });
+  });
+
+  // WhatsApp left a group query for an id that names no group unanswered: on Baileys the request waited out its 30
+  // seconds and ended in a 503, where whatsapp-web.js refused the id.
+  describe('a group id that names no group', () => {
+    it.each(['0@g.us', '0123456789@g.us', 'abc@g.us', '628123456789-150000000@g.us', '-@g.us'])(
+      'is refused with 400 before the engine is asked (%s)',
+      async id => {
+        const e = {
+          getGroupInfo: jest.fn(),
+          getGroupMembershipRequests: jest.fn(),
+          getGroupInviteCode: jest.fn(),
+          leaveGroup: jest.fn(),
+        };
+        const svc = makeService(e);
+
+        await expect(svc.getGroupInfo('s1', id)).rejects.toThrow(`${id} is not a group id`);
+        await expect(svc.getGroupSettings('s1', id)).rejects.toBeInstanceOf(BadRequestException);
+        expect(() => svc.getGroupMembershipRequests('s1', id)).toThrow(BadRequestException);
+        expect(() => svc.getGroupInviteCode('s1', id)).toThrow(BadRequestException);
+        expect(() => svc.leaveGroup('s1', id)).toThrow(BadRequestException);
+        for (const call of Object.values(e)) expect(call).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(['120363165619688042@g.us', '628123456789-1500000000@g.us', ' 120363165619688042@G.US '])(
+      'leaves a group id WhatsApp does read alone (%s)',
+      async id => {
+        const getGroupInviteCode = jest.fn().mockResolvedValue('code');
+        await expect(makeService({ getGroupInviteCode }).getGroupInviteCode('s1', id)).resolves.toBe('code');
+        expect(getGroupInviteCode).toHaveBeenCalledWith(id.trim().toLowerCase());
+      },
+    );
   });
 
   // Baileys relays the label as a message to whatever jid it is handed, so a 1:1 id would put a group
@@ -164,7 +199,7 @@ describe('GroupService', () => {
   // The service is the only enforcer of these body rules: SetGroupPictureDto.mimetype is optional, and a
   // plugin send or a hook rewrite reaches the service without the DTO's url check.
   describe('setGroupPicture checks its media body', () => {
-    const GROUP = '123456789-987654321@g.us';
+    const GROUP = '628123456789-1500000000@g.us';
     const origCap = process.env.MEDIA_DOWNLOAD_MAX_BYTES;
     afterEach(() => {
       if (origCap === undefined) delete process.env.MEDIA_DOWNLOAD_MAX_BYTES;
@@ -218,7 +253,7 @@ describe('GroupService', () => {
   // Each engine stand-in does only what its adapter does first, fetch the URL through the shared loader; an internal
   // address is refused before any socket is opened.
   describe('setGroupPicture with a media URL the SSRF guard refuses', () => {
-    const GROUP = '123456789-987654321@g.us';
+    const GROUP = '628123456789-1500000000@g.us';
     const failureOf = (call: () => Promise<unknown>): Promise<unknown> =>
       Promise.resolve()
         .then(call)

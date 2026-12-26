@@ -2,6 +2,7 @@ import {
   chatKind,
   isAddressableParticipant,
   isChannelJid,
+  isGroupId,
   authorOfMessageId,
   canBePhoneNumber,
   chatOfPage,
@@ -621,6 +622,30 @@ describe('wa-id', () => {
     it.each(['s.whatsapp.net', 'call'])('refuses the bare %j, which the page builds but which names no chat', id => {
       expect(whatsappWebBuildsWid(id)).toBe(false);
     });
+  });
+
+  describe('isGroupId', () => {
+    it.each(['120363401234567890@g.us', '628123456789-1600000000@g.us', ' 120363401234567890@G.US ', '1@g.us'])(
+      'reads a group from %s',
+      id => expect(isGroupId(id)).toBe(true),
+    );
+
+    // WhatsApp left a group query for the first four unanswered; the rest name something else, or two things.
+    it.each([
+      '0@g.us',
+      'abc@g.us',
+      '0123456789@g.us',
+      '628123456789-160000000@g.us',
+      '1234567890-123@g.us',
+      '-@g.us',
+      '@g.us',
+      '628123456789@c.us',
+      '123456789012345@lid',
+      '120363401234567890@newsletter',
+      '628123456789@c.us@g.us',
+      '120363401234567890',
+      '',
+    ])('reads no group from %s', id => expect(isGroupId(id)).toBe(false));
   });
 
   describe('chatOfPage', () => {

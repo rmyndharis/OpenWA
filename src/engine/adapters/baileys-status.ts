@@ -14,6 +14,7 @@ import { describeAudio, describeVideo } from './baileys-audio-probe';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
 import { markNothingSent, markOutcomeUnknown } from '../../common/errors/engine-not-sent.error';
+import { assertBuildableId } from './baileys-identity-query';
 import { BAILEYS_QUERY_BUDGET_MS, acceptedByWhatsApp, listenForAnswer } from './baileys-query-deadline';
 
 /** How long WhatsApp keeps a status up. */
@@ -137,11 +138,15 @@ export class BaileysStatus {
     return this.postStatus(content, options, socket);
   }
 
-  /** Baileys posts to exactly the statusJidList allow-list, so a status without recipients is a client error. */
+  /**
+   * Baileys posts to exactly the statusJidList allow-list, so a status without recipients is a client error. So is one
+   * that names a malformed recipient: each goes, as written, into the query for the devices the status is sent to.
+   */
   private requireRecipients(options: StatusPostOptions): string[] {
     if (!options.recipients?.length) {
       throw markNothingSent(new BadRequestException('recipients is required to post a status on the Baileys engine'));
     }
+    options.recipients.forEach(recipient => assertBuildableId(recipient));
     return options.recipients;
   }
 

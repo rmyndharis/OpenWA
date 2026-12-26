@@ -265,6 +265,7 @@ public final class OpenApiSchemas {
         Double timestamp,
         String lastMessage,
         String lastMessageType,
+        Boolean lastMessageFromMe,
         Boolean archived,
         Boolean pinned,
         Boolean muted,

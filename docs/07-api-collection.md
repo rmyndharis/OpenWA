@@ -263,7 +263,7 @@ curl -X POST "$BASE/api/sessions/8f3c2b1a-9d4e-4c7a-8b2f-1e6d5a4c3b2a/chats/unre
 Delete every message in a chat, keeping the chat.
 
 ```bash
-curl -X DELETE "$BASE/api/sessions/8f3c2b1a-9d4e-4c7a-8b2f-1e6d5a4c3b2a/chats/1234567890-123@g.us/messages" \
+curl -X DELETE "$BASE/api/sessions/8f3c2b1a-9d4e-4c7a-8b2f-1e6d5a4c3b2a/chats/120363401234567890@g.us/messages" \
   -H "X-API-Key: $API_KEY"
 ```
 
@@ -274,7 +274,7 @@ Archive or unarchive a chat.
 ```bash
 curl -X POST "$BASE/api/sessions/8f3c2b1a-9d4e-4c7a-8b2f-1e6d5a4c3b2a/chats/archive" \
   -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
-  -d '{"chatId":"1234567890-123@g.us","archive":true}'
+  -d '{"chatId":"120363401234567890@g.us","archive":true}'
 ```
 
 #### POST /api/sessions/:sessionId/chats/mute
@@ -284,7 +284,7 @@ Mute a chat until an epoch-**milliseconds** timestamp (at most `9007199254740991
 ```bash
 curl -X POST "$BASE/api/sessions/8f3c2b1a-9d4e-4c7a-8b2f-1e6d5a4c3b2a/chats/mute" \
   -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
-  -d '{"chatId":"1234567890-123@g.us","muteUntil":4102444800000}'
+  -d '{"chatId":"120363401234567890@g.us","muteUntil":4102444800000}'
 ```
 
 #### POST /api/sessions/:sessionId/chats/pin
@@ -294,7 +294,7 @@ Pin a chat to the top of the list, or unpin it (OPERATOR). WhatsApp allows at mo
 ```bash
 curl -X POST "$BASE/api/sessions/8f3c2b1a-9d4e-4c7a-8b2f-1e6d5a4c3b2a/chats/pin" \
   -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
-  -d '{"chatId":"1234567890-123@g.us","pin":true}'
+  -d '{"chatId":"120363401234567890@g.us","pin":true}'
 ```
 
 #### POST /api/sessions/:sessionId/chats/delete
@@ -305,7 +305,7 @@ Delete a chat from the chat list (OPERATOR).
 curl -X POST "$BASE/api/sessions/8f3c2b1a-9d4e-4c7a-8b2f-1e6d5a4c3b2a/chats/delete" \
   -H "X-API-Key: $API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{ "chatId": "1234567890-123@g.us" }'
+  -d '{ "chatId": "120363401234567890@g.us" }'
 ```
 
 #### POST /api/sessions/:sessionId/chats/typing

@@ -3,7 +3,7 @@ import { EngineRegistry } from '../../engine/engine-registry.service';
 import { GroupMemberAddMode, IWhatsAppEngine, MediaInput } from '../../engine/interfaces/whatsapp-engine.interface';
 import { resolveMediaBody } from '../message/media-cap.util';
 import { clientFacingSsrfError } from '../../common/media/client-facing-ssrf-error';
-import { chatKind, toNeutralJid } from '../../engine/identity/wa-id';
+import { isGroupId, toNeutralJid } from '../../engine/identity/wa-id';
 import { isAddressableParticipant } from '../../engine/identity/wa-id';
 import { SetGroupPictureDto } from './dto/group.dto';
 import { paginate, ListOptions } from '../../common/utils/paginate';
@@ -268,9 +268,14 @@ export class GroupService {
    *
    * One `@` only: the kind is read after the last one, while Baileys reads the domain after the first, so
    * `628123456789@c.us@g.us` passed here as a group and Baileys relayed it on its 1:1 path.
+   *
+   * The id has to be one WhatsApp Web's id rule builds a group from as well, `<digits>@g.us` or the older
+   * `<phone>-<timestamp>@g.us`. WhatsApp left a query for any other unanswered where it was tried (`0@g.us`,
+   * `abc@g.us`), so on Baileys the request waited out its 30 seconds and ended in 503, where whatsapp-web.js refused
+   * the id.
    */
   private assertGroupId(groupId: string): void {
-    if (chatKind(groupId) !== 'group' || groupId.indexOf('@') !== groupId.lastIndexOf('@')) {
+    if (!isGroupId(groupId)) {
       throw new BadRequestException(`${groupId} is not a group id`);
     }
   }

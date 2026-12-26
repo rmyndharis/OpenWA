@@ -557,12 +557,17 @@ describe('sendSeen', () => {
       getSocket: () => ({ readMessages }) as unknown as WASocket,
       getStoredMessages: () =>
         Promise.resolve([
-          stored({ id: 'G1', remoteJid: '628999-1@g.us', fromMe: false, participant: '628123@s.whatsapp.net' }),
+          stored({
+            id: 'G1',
+            remoteJid: '628999-1700000000@g.us',
+            fromMe: false,
+            participant: '628123@s.whatsapp.net',
+          }),
         ]),
     });
-    await expect(new BaileysContacts(host, 500).sendSeen('628999-1@g.us', ['G1'])).resolves.toBe(true);
+    await expect(new BaileysContacts(host, 500).sendSeen('628999-1700000000@g.us', ['G1'])).resolves.toBe(true);
     expect(readMessages).toHaveBeenCalledWith([
-      { id: 'G1', remoteJid: '628999-1@g.us', fromMe: false, participant: '628123@s.whatsapp.net' },
+      { id: 'G1', remoteJid: '628999-1700000000@g.us', fromMe: false, participant: '628123@s.whatsapp.net' },
     ]);
   });
 
@@ -598,7 +603,7 @@ describe('sendSeen', () => {
     // History backfill is emitted and persisted for the chat view only, so a group message of that kind has no
     // stored key. A group receipt names its sender through `participant`; without it WhatsApp cannot attribute
     // the receipt, so the id takes the gateway's stored author or is left out.
-    const GROUP = '628999-1@g.us';
+    const GROUP = '628999-1700000000@g.us';
     const authors = (entries: Array<[string, string]>): ReadonlyMap<string, string> => new Map(entries);
 
     it('builds the key with the stored author as its participant', async () => {
