@@ -10,6 +10,7 @@ import { registerWwebjsMessageEvents } from './wwebjs-message-events';
 import { EngineRegistry } from '../engine-registry.service';
 import { MessageProjector } from '../../modules/session/message-projector.service';
 import { deferred } from '../../modules/session/inbound-room';
+import { ACK_RECONCILE_DELAY_MS } from '../../modules/session/message-projector-types';
 import { createLogger } from '../../common/services/logger.service';
 import { Message, MessageDirection } from '../../modules/message/entities/message.entity';
 import type { Session } from '../../modules/session/entities/session.entity';
@@ -54,6 +55,7 @@ const matches = (row: Row, where: Record<string, unknown>): boolean =>
       return (op._value as unknown[]).some(alternative => matches(row, { [key]: alternative }));
     }
     if (op && typeof op === 'object' && op._type === 'isNull') return row[key] == null;
+    if (op && typeof op === 'object' && op._type === 'in') return (op._value as unknown[]).includes(row[key]);
     return row[key] === want;
   });
 
@@ -228,6 +230,7 @@ describe.each([
         : {}),
       onMessage: (m, t) => projector.handleInboundMessage('s1', engine, m, t),
       onMessageCreate: (m, t) => projector.handleOwnSendEcho('s1', engine, m, t),
+      onMessageAck: (messageId, status, chatId) => projector.handleMessageAck('s1', engine, messageId, status, chatId),
       onMessageRevoked: (m, actor) => projector.handleMessageRevoked('s1', engine, m, actor),
       onMessageEdited: m => projector.applyMessageEditQueued('s1', m),
       onMessageReaction: r => projector.applyReactionQueued('s1', r),
@@ -466,6 +469,43 @@ describe.each([
     expect(events('message.sent')).toEqual([]);
   });
 
+  it('stores an own reply with its quote, and with the edit made during the lookup of it', async () => {
+    const quoted = deferred<{ id: { _serialized: string }; type: string; body: string }>();
+    client.emit('message_create', {
+      ...incoming('S', 'Friday', { fromMe: true }),
+      hasQuotedMsg: true,
+      getQuotedMessage: () => quoted.promise,
+    });
+    await flush();
+    editEvent(client, 'S', 'Monday', { fromMe: true });
+    await flush();
+    quoted.resolve({ id: { _serialized: 'Q' }, type: 'chat', body: 'Which day?' });
+    await flush();
+
+    const quotedMessage = { id: 'Q', body: 'Which day?' };
+    expect(rows).toEqual([
+      expect.objectContaining({ waMessageId: 'S', body: 'Monday', metadata: { quotedMessage, edited: true } }),
+    ]);
+    expect(events('message.sent')).toEqual([expect.objectContaining({ body: 'Monday', quotedMessage })]);
+  });
+
+  it('leaves no content of an own reply deleted for everyone during the lookup of its quote', async () => {
+    const quoted = deferred<{ id: { _serialized: string }; type: string; body: string }>();
+    client.emit('message_create', {
+      ...incoming('S', 'Friday', { fromMe: true }),
+      hasQuotedMsg: true,
+      getQuotedMessage: () => quoted.promise,
+    });
+    await flush();
+    revokeEvent(client, 'S', { fromMe: true });
+    await flush();
+    quoted.resolve({ id: { _serialized: 'Q' }, type: 'chat', body: 'Which day?' });
+    await flush();
+
+    expect(rows).toEqual(deletedRows('S'));
+    expect(events('message.sent')).toEqual([]);
+  });
+
   // The REST send stored its row before the echo came, so the delete has a row to clear on both wirings.
   it('clears the row a REST send stored when its echo is deleted during its media download', async () => {
     rows.push({
@@ -503,6 +543,180 @@ describe.each([
     expect((rows[0].metadata as Row).edited).toBe(true);
     expect(hooked).toEqual(['sent again']);
     expect(events('message.sent')).toEqual([expect.objectContaining({ body: 'sent again', edited: true })]);
+  });
+
+  // An ack is told once. The session tries one that found no row once more, after ACK_RECONCILE_DELAY_MS, and a
+  // download outlasts that: the retry is run here by hand, while the download is still held.
+  const ackEvent = (id: string, ack: number) =>
+    client.emit(
+      'message_ack',
+      { id: { _serialized: id }, from: SELF, to: CHAT, body: '', type: 'image', fromMe: true, hasMedia: true },
+      ack,
+    );
+  const holdAckRetries = () => {
+    const held: Array<() => void> = [];
+    const realSetTimeout = global.setTimeout;
+    const spy = jest.spyOn(global, 'setTimeout').mockImplementation((fn: () => void, ms?: number) => {
+      if (ms !== ACK_RECONCILE_DELAY_MS) return realSetTimeout(fn, ms);
+      held.push(fn);
+      return realSetTimeout(() => undefined, 0);
+    });
+    return {
+      run: async () => {
+        for (const retry of held.splice(0)) retry();
+        await flush();
+      },
+      restore: () => spy.mockRestore(),
+    };
+  };
+
+  // An id as whatsapp-web.js serializes it, which names its chat, and one that names none: the session reads the
+  // two by different paths.
+  it.each(['true_628111@c.us_3EB0OWN', 'S'])(
+    'stores an own image as delivered when the ack of %s came during its download',
+    async id => {
+      const retries = holdAckRetries();
+      try {
+        const media = download();
+        // An image with no caption: the body is empty.
+        client.emit('message_create', incoming(id, '', { page: media.page, fromMe: true }));
+        await flush();
+        ackEvent(id, 2);
+        await flush();
+        await retries.run();
+        media.finish();
+        await flush();
+        await retries.run();
+
+        expect(rows).toEqual([expect.objectContaining({ waMessageId: id, status: 'delivered' })]);
+        expect(events('message.sent')).toHaveLength(1);
+        expect(events('message.ack')).toEqual([expect.objectContaining({ id, status: 'delivered' })]);
+      } finally {
+        retries.restore();
+      }
+    },
+  );
+
+  it('stores the furthest of the acks that came during the download of an own image', async () => {
+    const retries = holdAckRetries();
+    try {
+      const media = download();
+      client.emit('message_create', incoming('S', '', { page: media.page, fromMe: true }));
+      await flush();
+      ackEvent('S', 3);
+      ackEvent('S', 2);
+      await flush();
+      await retries.run();
+      media.finish();
+      await flush();
+      await retries.run();
+
+      expect(rows).toEqual([expect.objectContaining({ waMessageId: 'S', status: 'read' })]);
+      expect(events('message.ack').map(a => a.status)).toEqual(['read', 'delivered']);
+    } finally {
+      retries.restore();
+    }
+  });
+
+  // Control: an ack that comes once the message was handed over finds it on either wiring.
+  it('stores an own image as delivered when the ack came after its download', async () => {
+    const media = download();
+    client.emit('message_create', incoming('S', '', { page: media.page, fromMe: true }));
+    await flush();
+    media.finish();
+    await flush();
+    ackEvent('S', 2);
+    await flush();
+
+    expect(rows).toEqual([expect.objectContaining({ waMessageId: 'S', status: 'delivered' })]);
+  });
+
+  // The REST send stored its row before the echo came. Its ack waits for the echo on SQLite, and is not lost.
+  const sentByRest = (): Row => ({
+    sessionId: 's1',
+    waMessageId: 'S',
+    chatId: CHAT,
+    direction: 'outgoing',
+    type: 'image',
+    status: 'sent',
+  });
+  it('advances the row a REST send stored when the ack came during the download of its echo', async () => {
+    rows.push(sentByRest());
+    const retries = holdAckRetries();
+    try {
+      const media = download();
+      client.emit('message_create', incoming('S', '', { page: media.page, fromMe: true }));
+      await flush();
+      ackEvent('S', 2);
+      await flush();
+      await retries.run();
+      media.finish();
+      await flush();
+      await retries.run();
+
+      expect(rows).toEqual([expect.objectContaining({ waMessageId: 'S', status: 'delivered' })]);
+      expect(events('message.ack')).toHaveLength(1);
+    } finally {
+      retries.restore();
+    }
+  });
+
+  // The lookup of a quote is awaited like a download, so an ack that comes during it follows the reply as well.
+  it('stores an own reply as delivered when the ack came during the lookup of its quote', async () => {
+    const retries = holdAckRetries();
+    try {
+      const quoted = deferred<{ id: { _serialized: string }; type: string; body: string }>();
+      client.emit('message_create', {
+        ...incoming('S', 'Friday', { fromMe: true }),
+        hasQuotedMsg: true,
+        getQuotedMessage: () => quoted.promise,
+      });
+      await flush();
+      ackEvent('S', 2);
+      await flush();
+      await retries.run();
+      quoted.resolve({ id: { _serialized: 'Q' }, type: 'chat', body: 'Which day?' });
+      await flush();
+      await retries.run();
+
+      expect(rows).toEqual([
+        expect.objectContaining({
+          waMessageId: 'S',
+          status: 'delivered',
+          metadata: { quotedMessage: { id: 'Q', body: 'Which day?' } },
+        }),
+      ]);
+    } finally {
+      retries.restore();
+    }
+  });
+
+  // An own status post is not handed on as a message, so nothing is looked up for it.
+  it('looks up no quote for an own status post', async () => {
+    const getQuotedMessage = jest.fn();
+    client.emit('message_create', {
+      ...incoming('ST', 'story', { fromMe: true }),
+      to: 'status@broadcast',
+      hasQuotedMsg: true,
+      getQuotedMessage,
+    });
+    await flush();
+
+    expect(getQuotedMessage).not.toHaveBeenCalled();
+    expect(events('message.sent')).toEqual([]);
+  });
+
+  // A download that fails ends the processing too: the echo goes without its media, and the ack kept for it after.
+  it('advances the row a REST send stored when the download of its echo failed after the ack came', async () => {
+    rows.push(sentByRest());
+    const page = jest.fn().mockRejectedValue(new Error('Target closed'));
+    client.emit('message_create', incoming('S', '', { page, fromMe: true }));
+    ackEvent('S', 2);
+    await flush();
+
+    expect(page).toHaveBeenCalled();
+    expect(rows).toEqual([expect.objectContaining({ waMessageId: 'S', status: 'delivered' })]);
+    expect(events('message.ack')).toHaveLength(1);
   });
 
   // An edit that repeats the text the message carries changes nothing: it is announced, and leaves no mark.

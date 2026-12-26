@@ -64,6 +64,7 @@ import {
   GroupEvent,
   IncomingCallEvent,
   type IWhatsAppEngine,
+  type IncomingMessage,
 } from '../interfaces/whatsapp-engine.interface';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
@@ -4732,6 +4733,92 @@ describe('WhatsAppWebJsAdapter inbound media (MEDIA_DOWNLOAD_ENABLED=false)', ()
     expect(msg.media?.mimetype).toBe('image/png');
     expect(msg.media?.data).toBe('QUJD');
     expect(msg.media?.omitted).toBeUndefined();
+  });
+
+  it('carries the quote, the location and the call of an own message, as on a received one', async () => {
+    const adapter = new WhatsAppWebJsAdapter({
+      sessionId: 'sess-echo-content',
+      sessionDataPath: './data/sessions',
+      puppeteer: {},
+    });
+    const evaluate = jest.fn().mockResolvedValue(true);
+    const client = Object.assign(new EventEmitter(), {
+      info: { wid: { user: '628123' }, pushname: 'Tester' },
+      getState: jest.fn().mockResolvedValue(WAState.CONNECTED),
+      pupPage: { evaluate },
+    });
+    (adapter as unknown as { client: unknown }).client = client;
+    const onMessageCreate = jest.fn();
+    (adapter as unknown as { callbacks: unknown }).callbacks = { onMessageCreate };
+    (adapter as unknown as { lifecycle: WwebjsLifecycle }).lifecycle.setupEventHandlers();
+    // The library's own Message over a page model, as its message_create hands it over.
+    const { Message } = jest.requireActual<{ Message: new (client: unknown, model: unknown) => unknown }>(
+      'whatsapp-web.js',
+    );
+    const own = (id: string, model: Record<string, unknown>): unknown =>
+      new Message(client, {
+        id: { _serialized: id, fromMe: true },
+        from: { _serialized: '628123@c.us' },
+        to: { _serialized: '628111@c.us' },
+        t: 1700000072,
+        ...model,
+      });
+    evaluate.mockResolvedValue({ id: { _serialized: 'Q1', fromMe: false }, type: 'chat', body: 'Which day?' });
+
+    client.emit('message_create', own('OWN_REPLY', { type: 'chat', body: 'Friday', quotedMsg: { type: 'chat' } }));
+    client.emit(
+      'message_create',
+      own('OWN_PLACE', { type: 'location', body: '/9j/', lat: -6.2, lng: 106.8, loc: 'Office\nJkt' }),
+    );
+    client.emit('message_create', own('OWN_CALL', { type: 'call_log', body: '', isVideoCall: true }));
+    await new Promise(r => setImmediate(r));
+
+    const sent = new Map((onMessageCreate.mock.calls as Array<[IncomingMessage]>).map(([m]) => [m.id, m]));
+    expect(sent.get('OWN_REPLY')).toMatchObject({ body: 'Friday', quotedMessage: { id: 'Q1', body: 'Which day?' } });
+    expect(sent.get('OWN_PLACE')?.location).toEqual({
+      latitude: -6.2,
+      longitude: 106.8,
+      description: 'Office\nJkt',
+      address: 'Jkt',
+      url: undefined,
+    });
+    expect(sent.get('OWN_CALL')?.call).toEqual({ video: true, missed: false });
+  });
+
+  it('hands over an own reply without its quote when the page cannot give it', async () => {
+    const adapter = new WhatsAppWebJsAdapter({
+      sessionId: 'sess-echo-quote-lost',
+      sessionDataPath: './data/sessions',
+      puppeteer: {},
+    });
+    const client = Object.assign(new EventEmitter(), {
+      info: { wid: { user: '628123' }, pushname: 'Tester' },
+      getState: jest.fn().mockResolvedValue(WAState.CONNECTED),
+      pupPage: { evaluate: jest.fn().mockResolvedValue(true) },
+    });
+    (adapter as unknown as { client: unknown }).client = client;
+    const onMessageCreate = jest.fn();
+    (adapter as unknown as { callbacks: unknown }).callbacks = { onMessageCreate };
+    (adapter as unknown as { lifecycle: WwebjsLifecycle }).lifecycle.setupEventHandlers();
+
+    client.emit('message_create', {
+      id: { _serialized: 'OWN_REPLY_2' },
+      from: '628123@c.us',
+      to: '628111@c.us',
+      body: 'Friday',
+      type: 'chat',
+      timestamp: 1700000073,
+      fromMe: true,
+      hasMedia: false,
+      hasQuotedMsg: true,
+      getQuotedMessage: jest.fn().mockRejectedValue(new Error('Evaluation failed')),
+    });
+    await new Promise(r => setImmediate(r));
+
+    expect(onMessageCreate).toHaveBeenCalledTimes(1);
+    const [message] = onMessageCreate.mock.calls[0] as [IncomingMessage];
+    expect(message.body).toBe('Friday');
+    expect(message).not.toHaveProperty('quotedMessage');
   });
 
   it('logs an own-send echo whose base cannot be built instead of dropping it silently', async () => {
