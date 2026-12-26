@@ -2887,6 +2887,51 @@ describe('MessageProjector (ownership loss fences on async ack and revoke paths)
     expect(webhookService.dispatch).not.toHaveBeenCalled();
   });
 
+  // The engine is replaced while the hooks of the message run, so its commit is dropped: the next engine delivers the
+  // message again, or never does.
+  it.each([
+    ['is told after the message its next engine delivers again', true, true, ['message.sent', 'message.ack']],
+    ['is told alone when no engine delivers the message again', true, false, ['message.ack']],
+    ['is dropped once this node gave the session up', false, false, []],
+  ])('an ack kept for a message whose engine is replaced %s', async (_label, stillOwned, again, expected) => {
+    let releaseHook!: () => void;
+    hookManager.execute.mockImplementationOnce(
+      (_event: string, data: unknown) =>
+        new Promise(resolve => {
+          releaseHook = () => resolve({ continue: true, data });
+        }),
+    );
+    const own = {
+      id: 'M-ack-kept',
+      chatId: CHAT_ID,
+      from: 'me',
+      to: CHAT_ID,
+      body: 'hello',
+      type: 'text' as const,
+      timestamp: Math.floor(Date.now() / 1000),
+      fromMe: true,
+      isGroup: false,
+      kind: 'individual' as const,
+    };
+    const dispatched = (): unknown[] => webhookService.dispatch.mock.calls.map(call => (call as unknown[])[1]);
+
+    projector.handleOwnSendEcho(SESSION_ID, engine, own);
+    await flush();
+    projector.handleMessageAck(SESSION_ID, engine, own.id, 'delivered', CHAT_ID);
+    await flush();
+    expect(dispatched()).toEqual([]);
+
+    const next = {} as IWhatsAppEngine;
+    engines.set(SESSION_ID, next);
+    owned = stillOwned;
+    if (again) projector.handleOwnSendEcho(SESSION_ID, next, own);
+    releaseHook();
+    await flush();
+
+    expect(dispatched()).toEqual(expected);
+    expect(eventsGateway.emitMessageAck).toHaveBeenCalledTimes(stillOwned ? 1 : 0);
+  });
+
   it('bails Baileys handleMessageAck delayed retry if ownership drops during judged() receiptVerdict', async () => {
     jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
     try {

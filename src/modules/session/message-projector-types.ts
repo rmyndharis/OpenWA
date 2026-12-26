@@ -325,6 +325,8 @@ export interface InFlightEntry {
   holders?: number;
   // Shared by repeat deliveries while an identity comparison waits for the directory.
   changes?: { pending?: Promise<void> };
+  // Its acks, told once its deliveries are done, in the order they came (see announceBehindMessage).
+  announceAfter?: Array<() => void>;
 }
 
 /** Scalar arrival data and the changes this delivery's identity may inherit. */

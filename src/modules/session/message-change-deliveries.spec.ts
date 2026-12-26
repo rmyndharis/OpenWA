@@ -945,6 +945,95 @@ describe('Changes to a stored message and the copies its deliveries hold (SQLite
     });
   });
 
+  // message.sent leaves through the deliveries its row was committed with, and an ack through a dispatch of its own:
+  // what a receiver sees is the order of the two requests.
+  it('posts the ack of an own message that came while its hooks ran after its message.sent', async () => {
+    await ds.getRepository(Webhook).update(webhook.id, { events: ['message.sent', 'message.ack'] });
+    let endHooks: (() => void) | undefined;
+    hookManager.register('slow', 'message:sent', async (ctx: { data: unknown }) => {
+      await new Promise<void>(r => (endHooks = r));
+      return { continue: true, data: ctx.data };
+    });
+    const posted = (): Array<{ event: string; timestamp: string }> =>
+      mockFetch.mock.calls.map(
+        ([, init]) => JSON.parse((init as { body: string }).body) as { event: string; timestamp: string },
+      );
+    const settle = async (until: () => boolean): Promise<void> => {
+      for (let turn = 0; turn < 200 && !until(); turn++) await new Promise(r => setImmediate(r));
+    };
+
+    projector.handleOwnSendEcho(sessionId, engine, {
+      id: 'M-40',
+      chatId: CHAT,
+      from: '628222@c.us',
+      to: CHAT,
+      fromMe: true,
+      type: 'text',
+      body: 'first text',
+      timestamp: 1_700_000_000,
+    } as never);
+    await settle(() => endHooks !== undefined);
+    projector.handleMessageAck(sessionId, engine, 'M-40', 'delivered', CHAT);
+    await settle(() => false);
+    expect(posted()).toEqual([]);
+
+    endHooks!();
+    await settle(() => mockFetch.mock.calls.length >= 2);
+    await settle(() => false);
+    expect(posted().map(body => body.event)).toEqual(['message.sent', 'message.ack']);
+    expect(posted()[1].timestamp >= posted()[0].timestamp).toBe(true);
+    expect(await ds.getRepository(Message).findOneByOrFail({ waMessageId: 'M-40' })).toMatchObject({
+      status: 'delivered',
+    });
+    // The ack found no row when it came, and its one later try would outlive this database.
+    projector.onModuleDestroy();
+  });
+
+  // The commit of a message a hook sent runs inside that hook, where the ack's own hook would count as re-entrant.
+  it('runs the message:ack hook of a message a message:ack hook sent, for an ack that waited for it', async () => {
+    const acked: string[] = [];
+    let endAck: (() => void) | undefined;
+    let endSent: (() => void) | undefined;
+    hookManager.register('sender', 'message:ack', async (ctx: { data: unknown }) => {
+      const { messageId } = ctx.data as { messageId: string };
+      acked.push(messageId);
+      if (messageId === 'M-41') {
+        projector.handleOwnSendEcho(sessionId, engine, {
+          id: 'M-42',
+          chatId: CHAT,
+          from: '628222@c.us',
+          to: CHAT,
+          fromMe: true,
+          type: 'text',
+          body: 'sent by the hook',
+          timestamp: 1_700_000_000,
+        } as never);
+        await new Promise<void>(r => (endAck = r));
+      }
+      return { continue: true };
+    });
+    hookManager.register('slow', 'message:sent', async (ctx: { data: unknown }) => {
+      await new Promise<void>(r => (endSent = r));
+      return { continue: true, data: ctx.data };
+    });
+    const settle = async (until: () => boolean): Promise<void> => {
+      for (let turn = 0; turn < 200 && !until(); turn++) await new Promise(r => setImmediate(r));
+    };
+
+    projector.handleMessageAck(sessionId, engine, 'M-41', 'delivered');
+    await settle(() => endSent !== undefined);
+    projector.handleMessageAck(sessionId, engine, 'M-42', 'delivered');
+    await settle(() => false);
+    expect(acked).toEqual(['M-41']);
+
+    endSent!();
+    await settle(() => acked.length > 1);
+    expect(acked).toEqual(['M-41', 'M-42']);
+    endAck!();
+    // Neither ack found a row when it came, and the later try of each would outlive this database.
+    projector.onModuleDestroy();
+  });
+
   // Note-to-Self: a message the account sends itself is announced as message.received and message.sent, under one key.
   describe('the two deliveries of a Note-to-Self message whose outbox rows could not be written', () => {
     beforeEach(() => {
