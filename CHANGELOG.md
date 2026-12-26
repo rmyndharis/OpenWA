@@ -30,6 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   country code (`08123456789@c.us`), one written with a `+`, or `0@lid`, answers `400` at once, as on
   whatsapp-web.js. WhatsApp left most such lookups unanswered, so the request ended in `503` after 30 seconds; a
   privacy id of more than 15 digits answered `null`. A batch lookup answers that id `null`.
+- Baileys: a route that names a group answers `400` at once for a malformed group id, such as `0@g.us`, as on
+  whatsapp-web.js. The group's info, settings, membership requests, invite code and picture ended in `503` after 30
+  seconds.
 
 ## [0.42.0] - 2026-12-25
 
