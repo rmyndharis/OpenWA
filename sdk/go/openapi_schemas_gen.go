@@ -311,19 +311,20 @@ type OpenAPIChatPresenceResponseDto struct {
 }
 
 type OpenAPIChatSummaryDto struct {
-	ID              string   `json:"id"`
-	Name            string   `json:"name"`
-	Phone           *string  `json:"phone,omitempty"`
-	IsGroup         bool     `json:"isGroup"`
-	Kind            string   `json:"kind"`
-	UnreadCount     float64  `json:"unreadCount"`
-	Timestamp       float64  `json:"timestamp"`
-	LastMessage     *string  `json:"lastMessage,omitempty"`
-	LastMessageType *string  `json:"lastMessageType,omitempty"`
-	Archived        bool     `json:"archived"`
-	Pinned          bool     `json:"pinned"`
-	Muted           bool     `json:"muted"`
-	MuteExpiration  *float64 `json:"muteExpiration,omitempty"`
+	ID                string   `json:"id"`
+	Name              string   `json:"name"`
+	Phone             *string  `json:"phone,omitempty"`
+	IsGroup           bool     `json:"isGroup"`
+	Kind              string   `json:"kind"`
+	UnreadCount       float64  `json:"unreadCount"`
+	Timestamp         float64  `json:"timestamp"`
+	LastMessage       *string  `json:"lastMessage,omitempty"`
+	LastMessageType   *string  `json:"lastMessageType,omitempty"`
+	LastMessageFromMe *bool    `json:"lastMessageFromMe,omitempty"`
+	Archived          bool     `json:"archived"`
+	Pinned            bool     `json:"pinned"`
+	Muted             bool     `json:"muted"`
+	MuteExpiration    *float64 `json:"muteExpiration,omitempty"`
 }
 
 type OpenAPIClickButtonDto struct {

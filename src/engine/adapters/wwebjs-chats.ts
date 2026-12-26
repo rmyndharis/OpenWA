@@ -258,6 +258,8 @@ export function summarizeChat(chat: Chat, id: string): ChatSummary {
     lastMessage:
       lastMessage?.type === MessageTypes.LOCATION ? '📍' : (lastMessage && wwebjsBody(lastMessage)) || undefined,
     lastMessageType: lastMessage ? mapWwebjsMessageType(lastMessage.type) : undefined,
+    // The library copies it from the page's message key, which a WhatsApp Web build can rename: unreadable is unknown.
+    lastMessageFromMe: typeof lastMessage?.fromMe === 'boolean' ? lastMessage.fromMe : undefined,
     archived: Boolean(chat.archived),
     pinned: Boolean(chat.pinned),
     // Chat.isMuted is the current verdict; muteExpiration is wwjs epoch SECONDS with -1 = forever.

@@ -86,6 +86,23 @@ func TestChatSummaryDecodesOptionalLastMessageType(t *testing.T) {
 	}
 }
 
+func TestChatSummaryDecodesOptionalLastMessageFromMe(t *testing.T) {
+	var chats []ChatSummary
+	body := `[{"id":"own@c.us","lastMessageFromMe":true},{"id":"theirs@c.us","lastMessageFromMe":false},{"id":"empty@c.us"}]`
+	if err := json.Unmarshal([]byte(body), &chats); err != nil {
+		t.Fatal(err)
+	}
+	if own := chats[0].LastMessageFromMe; own == nil || !*own {
+		t.Fatal("own message must decode to true")
+	}
+	if theirs := chats[1].LastMessageFromMe; theirs == nil || *theirs {
+		t.Fatal("the other party's message must decode to false")
+	}
+	if chats[2].LastMessageFromMe != nil {
+		t.Fatal("absent direction must stay nil, not false")
+	}
+}
+
 func TestChatSummaryDecodesOptionalPhone(t *testing.T) {
 	var chats []ChatSummary
 	body := `[{"id":"262813461250072@lid","name":"","phone":"15550006666"},{"id":"15550001111@c.us","name":"Alice"}]`

@@ -3083,17 +3083,19 @@ describe('SessionService', () => {
           expect(await nodeIdOf(row.id)).toBeNull();
         });
 
-        it('for a boot auto-start refused during the delay', async () => {
+        // Its failure goes to the reconnect backoff, which writes no FAILED; the boot reset takes INITIALIZING.
+        it('for a boot auto-start waiting on its reconnect', async () => {
           const row = await arrange();
           process.env.AUTO_START_SESSIONS = 'true';
           (repository.find as jest.Mock).mockResolvedValue([createMockSession({ id: row.id })]);
 
           service.onApplicationBootstrap();
-          await untilFailed(row.id);
+          await (service as unknown as { autoStartRun: Promise<void> }).autoStartRun;
+          expect(lifecycle.isEngineActive(row.id)).toBe(true);
           await service.onModuleDestroy();
 
           expect(mockEngine.initialize).toHaveBeenCalledTimes(1);
-          expect(await statusOf(row.id)).toBe(SessionStatus.DISCONNECTED);
+          expect(await statusOf(row.id)).toBe(SessionStatus.INITIALIZING);
           expect(await nodeIdOf(row.id)).toBeNull();
         });
 
@@ -12805,8 +12807,8 @@ describe('SessionService', () => {
         await autoStartRun();
 
         expect(startSpy).toHaveBeenCalledTimes(2);
-        expect(startSpy).toHaveBeenCalledWith('a');
-        expect(startSpy).toHaveBeenCalledWith('b');
+        expect(startSpy).toHaveBeenCalledWith('a', { reconnectOnFailure: true });
+        expect(startSpy).toHaveBeenCalledWith('b', { reconnectOnFailure: true });
       } finally {
         jest.useRealTimers();
       }
@@ -12843,7 +12845,7 @@ describe('SessionService', () => {
       wake();
       await autoStartRun();
       expect(startSpy).toHaveBeenCalledTimes(2);
-      expect(startSpy).toHaveBeenLastCalledWith('b');
+      expect(startSpy).toHaveBeenLastCalledWith('b', { reconnectOnFailure: true });
     });
 
     it('keeps starting the remaining sessions when one fails', async () => {
@@ -12894,7 +12896,7 @@ describe('SessionService', () => {
         await autoStartRun();
 
         expect(startSpy).toHaveBeenCalledTimes(1);
-        expect(startSpy).toHaveBeenCalledWith('a');
+        expect(startSpy).toHaveBeenCalledWith('a', { reconnectOnFailure: true });
         expect(logError).not.toHaveBeenCalled();
       } finally {
         jest.useRealTimers();

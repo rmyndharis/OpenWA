@@ -45,6 +45,21 @@ class ChatsResourceTest {
     }
 
     @Test
+    void listDecodesOptionalLastMessageFromMe() {
+        tx.respond(200, "[{\"id\":\"own@c.us\",\"lastMessageFromMe\":true},"
+            + "{\"id\":\"theirs@c.us\",\"lastMessageFromMe\":false},{\"id\":\"empty@c.us\"}]");
+        var chats = client.chats.list("s");
+        assertEquals(true, chats.get(0).lastMessageFromMe());
+        assertEquals(false, chats.get(1).lastMessageFromMe());
+        assertNull(chats.get(2).lastMessageFromMe());
+        // The 13-component constructor of 0.21.0 still builds a summary, without a direction.
+        var withPhone = new ChatSummary(
+            "id", "name", false, 0, "hi", 1L, null, false, false, false, null, MessageType.IMAGE, "15550006666");
+        assertEquals("15550006666", withPhone.phone());
+        assertNull(withPhone.lastMessageFromMe());
+    }
+
+    @Test
     void listDecodesOptionalPhoneOfAPrivacyIdChat() {
         tx.respond(200, "[{\"id\":\"262813461250072@lid\",\"name\":\"\",\"phone\":\"15550006666\"},"
             + "{\"id\":\"15550001111@c.us\",\"name\":\"Alice\"}]");

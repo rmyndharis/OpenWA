@@ -26,6 +26,8 @@ public record ChatSummary(
     /** Epoch milliseconds the mute ends, null unless muted; 0 means indefinitely. */
     Long muteExpiration,
     MessageType lastMessageType,
+    /** Whether this account sent the last message, on any of its devices; null means unknown, not false. */
+    Boolean lastMessageFromMe,
     /**
      * Baileys only; null on whatsapp-web.js. Phone digits of a privacy-id chat, null when the chat is
      * phone-keyed or the mapping is unknown.
@@ -48,5 +50,14 @@ public record ChatSummary(
         Long muteExpiration, MessageType lastMessageType) {
         this(id, name, isGroup, unreadCount, lastMessage, timestamp, kind, archived, pinned,
             muted, muteExpiration, lastMessageType, null);
+    }
+
+    /** Construct a chat summary without the direction of the last message. */
+    public ChatSummary(
+        String id, String name, Boolean isGroup, Integer unreadCount, String lastMessage,
+        Long timestamp, ChatKind kind, Boolean archived, Boolean pinned, Boolean muted,
+        Long muteExpiration, MessageType lastMessageType, String phone) {
+        this(id, name, isGroup, unreadCount, lastMessage, timestamp, kind, archived, pinned,
+            muted, muteExpiration, lastMessageType, null, phone);
     }
 }
