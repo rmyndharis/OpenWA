@@ -6850,6 +6850,19 @@ describe('BaileysAdapter store-backed ops', () => {
     expect(fakeSock.sendMessage).not.toHaveBeenCalled();
   });
 
+  it('a message action asks WhatsApp no LID for a phone chat id that is no number with its country code', async () => {
+    fakeStore.getMessage.mockResolvedValue({ ...ownStored, key: { ...ownStored.key, remoteJid: '484848@lid' } });
+    const adapter = await ready();
+
+    await expect(adapter.editMessage('08123456789@c.us', 'TARGET', 'x')).rejects.toBeInstanceOf(MessageNotFoundError);
+    expect(fakeSock.executeUSyncQuery).not.toHaveBeenCalled();
+
+    // The same message under a number with its country code is still put to WhatsApp.
+    await expect(adapter.editMessage('628111@c.us', 'TARGET', 'x')).rejects.toBeInstanceOf(MessageNotFoundError);
+    expect(fakeSock.executeUSyncQuery).toHaveBeenCalledTimes(1);
+    expect(fakeSock.sendMessage).not.toHaveBeenCalled();
+  });
+
   it('editMessage answers not-found for an inbound message from another chat, like an own one', async () => {
     // Refusing the inbound one would tell a caller fenced to one chat who sent a message elsewhere.
     fakeStore.getMessage.mockResolvedValue({ ...stored, key: { ...stored.key, remoteJid: '628222@s.whatsapp.net' } });

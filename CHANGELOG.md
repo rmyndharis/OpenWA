@@ -53,6 +53,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Baileys: an unblock, a channel lookup or change, and the participants of a group change, a new group or a membership
   request decision answer `400` for a malformed id, such as a privacy id of more than 15 digits, as on
   whatsapp-web.js. So do the recipients of a status.
+- Baileys: an action on a message, and an archive, a clear, a delete or an unread mark of a chat, whose chat id is a
+  phone id that is no number with its country code (`08123456789@c.us`) answers without first asking WhatsApp for the
+  privacy id of that number, a lookup it leaves unanswered for a number in national form.
 - Plugins: `engine.getGroupInfo` answers `null` for an id that is no well-formed group id, without asking WhatsApp.
   On Baileys the call went to WhatsApp, which left it unanswered for 30 seconds; on whatsapp-web.js it threw.
 

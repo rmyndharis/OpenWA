@@ -1,9 +1,10 @@
 import { BadRequestException } from '@nestjs/common';
+import type * as BaileysLib from '@whiskeysockets/baileys';
 import type { WASocket } from '@whiskeysockets/baileys';
 import { BaileysChannels, type BaileysChannelsHost } from './baileys-channels';
 import { BaileysContacts, type BaileysContactsHost } from './baileys-contacts';
 import { BaileysGroups, type BaileysGroupsHost } from './baileys-groups';
-import { assertBuildableId } from './baileys-identity-query';
+import { assertBuildableId, queryLidPhone } from './baileys-identity-query';
 import { BaileysStatus, type BaileysStatusHost } from './baileys-status';
 import { provesNothingSent } from '../../common/errors/engine-not-sent.error';
 import { toParticipantWid } from '../identity/wa-id';
@@ -297,6 +298,41 @@ describe('Baileys group changes for a malformed participant', () => {
 
     expect(groupParticipantsUpdate).toHaveBeenCalledWith(GROUP, [asked], 'remove');
     expect(results).toEqual([expect.objectContaining({ success: true })]);
+  });
+});
+
+describe('the LID lookup behind a chat id that is no phone number', () => {
+  const library = {
+    USyncQuery: class {
+      withLIDProtocol = () => this;
+      withContext = () => this;
+      withUser = () => this;
+    },
+    USyncUser: class {
+      withId = () => this;
+    },
+  } as unknown as typeof BaileysLib;
+
+  it.each(['08123456789', '+628123456789', '1', '0', ''])('asks WhatsApp nothing about %s', async phone => {
+    const executeUSyncQuery = jest.fn();
+
+    await expect(
+      queryLidPhone({ executeUSyncQuery } as unknown as WASocket, library, phone, '123456789012345', 500),
+    ).resolves.toBe(false);
+
+    expect(executeUSyncQuery).not.toHaveBeenCalled();
+  });
+
+  it('still asks WhatsApp about a number with its country code', async () => {
+    const executeUSyncQuery = jest
+      .fn()
+      .mockResolvedValue({ list: [{ id: '628123456789@s.whatsapp.net', lid: '123456789012345@lid' }] });
+
+    await expect(
+      queryLidPhone({ executeUSyncQuery } as unknown as WASocket, library, '628123456789', '123456789012345', 500),
+    ).resolves.toBe(true);
+
+    expect(executeUSyncQuery).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -2,7 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import type * as BaileysLib from '@whiskeysockets/baileys';
 import type { USyncQueryResult, WASocket } from '@whiskeysockets/baileys';
 import { markNothingSent } from '../../common/errors/engine-not-sent.error';
-import { parseWaId, sendChatId, userPart, whatsappWebBuildsWid } from '../identity/wa-id';
+import { canBePhoneNumber, parseWaId, sendChatId, userPart, whatsappWebBuildsWid } from '../identity/wa-id';
 import { guardLookup, withQueryDeadline } from './baileys-query-deadline';
 
 /**
@@ -48,6 +48,9 @@ export async function queryLidPhone(
   lid: string,
   budgetMs: number,
 ): Promise<boolean> {
+  // A phone side that is no number with its country code (a caller's id in national form, or written with a `+`) is
+  // not asked about, as a send asks no LID for one: WhatsApp left such a lookup unanswered.
+  if (!canBePhoneNumber(phone)) return false;
   const result = await guardLookup(
     withQueryDeadline(
       socket.executeUSyncQuery(phoneLidQuery(library, phone)),
