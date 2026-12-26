@@ -74,8 +74,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Plugins: `engine.getGroupInfo` answers `null` for an id that is no well-formed group id, without asking WhatsApp.
   On Baileys the call went to WhatsApp, which left it unanswered for 30 seconds; on whatsapp-web.js it threw.
 - SQLite: a message sent from the phone is stored `delivered` or `read` when that ack comes while its media is still
-  being fetched, on both engines. The ack found no row and was dropped, so the row stayed `sent` until a later ack;
-  its `message.ack` now follows its `message.sent`. Thanks @fariskaya for the report.
+  being fetched, on both engines. The ack found no row and was dropped, so the row stayed `sent` until a later ack.
+  Thanks @fariskaya for the report.
+- Events: the `message.ack` of an own message that is still being fetched, hooked or stored is dispatched after its
+  `message.sent`. It went out first, to a webhook that had not been told of the message.
 - whatsapp-web.js: `message.sent` carries the message an own message quotes, the coordinates of a location and the
   detail of a call, as `message.received` does, and the stored row keeps the quote and the call. A reply written on the
   phone reached webhooks, plugins and the dashboard without its quote. Thanks @fariskaya.

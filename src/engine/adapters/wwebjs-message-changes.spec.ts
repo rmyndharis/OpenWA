@@ -261,6 +261,12 @@ describe.each([
   const events = (event: string): Row[] =>
     (dispatch.mock.calls as Array<[string, string, Row]>).filter(c => c[1] === event).map(c => c[2]);
 
+  /** A message's own event and its acks, in the order they were dispatched. */
+  const sentAndAcks = (): string[] =>
+    (dispatch.mock.calls as Array<[string, string, Row]>)
+      .filter(c => c[1] === 'message.sent' || c[1] === 'message.ack')
+      .map(c => (c[1] === 'message.ack' ? `ack ${String(c[2].status)}` : 'sent'));
+
   const download = () => {
     const page = deferred<{ mimetype: string; data: string }>();
     return { page: jest.fn(() => page.promise), finish: () => page.resolve({ mimetype: 'image/png', data: 'QUJD' }) };
@@ -594,6 +600,8 @@ describe.each([
         expect(rows).toEqual([expect.objectContaining({ waMessageId: id, status: 'delivered' })]);
         expect(events('message.sent')).toHaveLength(1);
         expect(events('message.ack')).toEqual([expect.objectContaining({ id, status: 'delivered' })]);
+        // message.sent carries no status: whoever learns of the message from it can place the ack only after it.
+        expect(sentAndAcks()).toEqual(['sent', 'ack delivered']);
       } finally {
         retries.restore();
       }
@@ -616,6 +624,7 @@ describe.each([
 
       expect(rows).toEqual([expect.objectContaining({ waMessageId: 'S', status: 'read' })]);
       expect(events('message.ack').map(a => a.status)).toEqual(['read', 'delivered']);
+      expect(sentAndAcks()).toEqual(['sent', 'ack read', 'ack delivered']);
     } finally {
       retries.restore();
     }
@@ -659,6 +668,7 @@ describe.each([
 
       expect(rows).toEqual([expect.objectContaining({ waMessageId: 'S', status: 'delivered' })]);
       expect(events('message.ack')).toHaveLength(1);
+      expect(sentAndAcks()).toEqual(['sent', 'ack delivered']);
     } finally {
       retries.restore();
     }
@@ -767,6 +777,61 @@ describe.each([
     expect(page).toHaveBeenCalled();
     expect(rows).toEqual([expect.objectContaining({ waMessageId: 'S', status: 'delivered' })]);
     expect(events('message.ack')).toHaveLength(1);
+    expect(sentAndAcks()).toEqual(['sent', 'ack delivered']);
+  });
+
+  // The message waits for a plugin's message:sent hook: handed over, not yet written or announced.
+  it('announces the ack of an own message behind it when the ack came during its hook chain', async () => {
+    const hook = deferred<void>();
+    rewrite = data => data;
+    const execute = (projector as unknown as { hookManager: { execute: jest.Mock } }).hookManager.execute;
+    const run = execute.getMockImplementation()!;
+    execute.mockImplementation(async (event: string, data: unknown) => {
+      if (event === 'message:sent') await hook.promise;
+      return run(event, data) as Promise<unknown>;
+    });
+    client.emit('message_create', own('S', 'hi'));
+    await flush();
+    ackEvent('S', 2);
+    await flush();
+    expect(sentAndAcks()).toEqual([]);
+
+    hook.resolve();
+    await flush();
+
+    expect(rows).toEqual([expect.objectContaining({ waMessageId: 'S', status: 'delivered' })]);
+    expect(sentAndAcks()).toEqual(['sent', 'ack delivered']);
+  });
+
+  // Nothing goes out for the message, so nothing can be waited for: the ack is still told, once.
+  it('still announces the ack of an own message deleted for everyone while it was processed', async () => {
+    const media = download();
+    client.emit('message_create', incoming('S', '', { page: media.page, fromMe: true }));
+    await flush();
+    ackEvent('S', 2);
+    await flush();
+    revokeEvent(client, 'S', { fromMe: true });
+    await flush();
+    media.finish();
+    await flush();
+
+    expect(events('message.sent')).toEqual([]);
+    expect(events('message.ack')).toEqual([expect.objectContaining({ id: 'S', status: 'delivered' })]);
+  });
+
+  // Control: an ack of a message already announced goes out at once.
+  it('announces an ack at once when its message went out before', async () => {
+    client.emit('message_create', own('S', 'hi'));
+    await flush();
+    expect(sentAndAcks()).toEqual(['sent']);
+    const write = deferred<void>();
+    holdWrite = () => write.promise;
+    ackEvent('S', 2);
+    await flush();
+
+    expect(sentAndAcks()).toEqual(['sent', 'ack delivered']);
+    write.resolve();
+    await flush();
   });
 
   // An edit that repeats the text the message carries changes nothing: it is announced, and leaves no mark.
