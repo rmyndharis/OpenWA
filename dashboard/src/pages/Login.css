@@ -19,10 +19,11 @@
 /* The card and the footer centre as one group with auto margins, not justify-content: when the window is
    shorter than the group the margins give way and the container scrolls from its top edge. */
 .login-container .login-card {
-  background: var(--bg-white);
-  border-radius: 12px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 14px;
   box-shadow: var(--shadow-lg);
-  padding: 3rem;
+  padding: 2.75rem 2.5rem;
   width: 100%;
   max-width: 420px;
   text-align: center;

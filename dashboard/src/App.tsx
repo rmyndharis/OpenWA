@@ -239,9 +239,17 @@ function AppContent() {
 
   if (!isAuthenticated) {
     return (
-      <Suspense fallback={loadingFallback}>
-        <Login onLogin={handleLogin} notice={logoutIncomplete ? t('login.logoutIncomplete') : undefined} />
-      </Suspense>
+      <BrowserRouter>
+        <Suspense fallback={loadingFallback}>
+          <Routes>
+            <Route
+              path="/login"
+              element={<Login onLogin={handleLogin} notice={logoutIncomplete ? t('login.logoutIncomplete') : undefined} />}
+            />
+            <Route path="*" element={<Navigate to="/login" replace />} />
+          </Routes>
+        </Suspense>
+      </BrowserRouter>
     );
   }
 
@@ -277,6 +285,7 @@ function AppContent() {
         <BrowserRouter>
           <Suspense fallback={loadingFallback}>
             <Routes>
+              <Route path="/login" element={<Navigate to={landingPath ?? '/'} replace />} />
               {canAccessPage('/embed/chat') && <Route path="/embed/chat" element={<EmbedChat />} />}
               <Route path="/" element={<Layout onLogout={handleLogout} userRole={role} />}>
                 <Route index element={canAccessPage('/') ? <Dashboard /> : refusedPageFallback} />

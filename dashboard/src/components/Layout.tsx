@@ -331,7 +331,7 @@ export function Layout({ onLogout, userRole }: LayoutProps) {
                 onClick={handleNavClick}
                 title={label}
               >
-                <Icon size={20} />
+                <Icon size={18} strokeWidth={1.75} className="nav-icon" />
                 {!collapsed && <span>{label}</span>}
               </NavLink>
             );
