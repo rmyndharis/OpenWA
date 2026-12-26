@@ -397,6 +397,7 @@ export interface ChatSummaryDto {
   timestamp: number;
   lastMessage?: string;
   lastMessageType?: 'text' | 'image' | 'video' | 'audio' | 'voice' | 'document' | 'sticker' | 'location' | 'contact' | 'poll' | 'call' | 'revoked' | 'order' | 'product' | 'masked' | 'unknown';
+  lastMessageFromMe?: boolean;
   archived: boolean;
   pinned: boolean;
   muted: boolean;

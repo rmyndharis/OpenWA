@@ -49,6 +49,14 @@ export class ChatSummaryDto {
   })
   lastMessageType?: MessageType;
 
+  @ApiPropertyOptional({
+    description:
+      'Whether this account sent the message lastMessage was built from, on any of its devices. Absent when ' +
+      'the chat has no such message or the engine cannot read its direction: unknown, not false.',
+    example: false,
+  })
+  lastMessageFromMe?: boolean;
+
   @ApiProperty({ description: 'Archived state, as set via POST /sessions/{sessionId}/chats/archive.', example: false })
   archived!: boolean;
 
