@@ -120,6 +120,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reaches the stored message and the chat preview, which kept the old text.
 - Baileys: an edit that a stop cut short together with its message is handed back after it, whichever was cut first.
   Handed back before it, the edit was announced and then lost from the stored message.
+- Baileys: a contact's status the database refused is stored and announced once the database answers, also while the
+  session is stopped. It waited behind the engine's own copy of it, which is written only while the session runs, and
+  was given up after 60 minutes.
 - whatsapp-web.js: `message.sent` carries the message an own message quotes, the coordinates of a location and the
   detail of a call, as `message.received` does, and the stored row keeps the quote and the call. A reply written on the
   phone reached webhooks, plugins and the dashboard without its quote. Thanks @fariskaya.

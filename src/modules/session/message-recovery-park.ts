@@ -61,6 +61,9 @@ import {
   type ForwardEcho,
 } from './message-projector-types';
 
+/** Whether a record holds a received status, or its poster's delete of it: the session's own, not the engine's. */
+const isStory = (kept: KeptInbound): boolean => kept.kind === 'story' || kept.kind === 'story-removal';
+
 /** Late-bound collaborator operations invoked by recovery passes and parked-change replay. */
 export interface RecoveryParkRuntime {
   applyRevoke(sessionId: string, waMessageId: string, slot: RevokeSlot, announce: boolean): Promise<void>;
@@ -159,9 +162,7 @@ export class MessageRecoveryPark {
         return true;
       }
       // A status is the session's own: stored or removed whatever engine runs, behind an older record of the same story.
-      if (kept.kind === 'story' || kept.kind === 'story-removal') {
-        return this.keptBefore(kept) ? false : this.statusProjector.applyKeptStory(kept);
-      }
+      if (isStory(kept)) return this.keptBefore(kept) ? false : this.statusProjector.applyKeptStory(kept);
       // A row's own: replaced on the message's chain, as a live echo replaces it, whatever engine runs.
       if (kept.kind === 'forward') {
         const { echo, source } = JSON.parse(kept.raw) as { echo: ForwardEcho; source: MutationSource };
@@ -488,12 +489,21 @@ export class MessageRecoveryPark {
     return false;
   }
 
-  /** Whether a change of the same message as `kept` was kept before it, and is still kept. */
+  /**
+   * Whether a change of the same message as `kept` was kept before it, and is still kept. A status and the engine's copy
+   * of it carry one id, but wait for nothing of each other: the copy waits for the engine, the status for the database.
+   */
   private keptBefore(kept: KeptInbound): boolean {
     if (!kept.targetId) return false;
+    const story = isStory(kept);
     for (const record of this.recovery.records('receive')) {
       if (record === kept) return false;
-      if (record instanceof KeptInbound && record.sessionId === kept.sessionId && record.targetId === kept.targetId) {
+      if (
+        record instanceof KeptInbound &&
+        record.sessionId === kept.sessionId &&
+        record.targetId === kept.targetId &&
+        isStory(record) === story
+      ) {
         return true;
       }
     }
