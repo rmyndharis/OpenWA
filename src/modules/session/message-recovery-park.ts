@@ -173,17 +173,17 @@ export class MessageRecoveryPark {
         return true;
       }
       const engine = this.engines.get(kept.sessionId);
-      // Kept until the session's engine runs here again (after a restart, or a reconnect), and behind an older change of
-      // the same message still kept (one that failed for a reason of its own), so they land in the order they came in.
-      if (!engine || !handsBackInbound(engine) || this.keptBefore(kept)) return false;
+      // Kept until the session's engine runs here again (after a restart, or a reconnect), and behind its message or an
+      // older change of it still kept (one that failed for a reason of its own), so they land in the order they came in.
+      if (!engine || !handsBackInbound(engine) || this.waitsForItsMessage(kept)) return false;
       if (kept.kind === 'message') {
         const now = userPart(engine.getPhoneNumber?.() ?? '');
         // Kept for the account that received it: held while the session runs another number, until its age bound.
         if (kept.account && now && now !== kept.account) return false;
         return engine.redeliverInbound(kept.raw);
       }
-      // A change of a copy comes after the copy and the older changes kept of it (keptBefore), so a delete wins over an
-      // edit in either order: an edit finds nothing to set in a blank copy.
+      // A change of a copy comes after the copy and the older changes kept of it (waitsForItsMessage), so a delete wins
+      // over an edit in either order: an edit finds nothing to set in a blank copy.
       if (kept.kind !== 'copy') return engine.restoreStoredChange(kept.raw);
       // A copy waits for its row and the changes kept of its message, and is written blank when the row says revoked:
       // a revoke that landed while it was kept found no copy to clear, and its mark did not outlive a restart.
@@ -498,6 +498,25 @@ export class MessageRecoveryPark {
       }
     }
     return false;
+  }
+
+  /**
+   * Whether what is kept for the engine waits for another record of its message: the engine's copy goes first, then the
+   * message itself, then its changes in the order they were kept. A change is no older for being kept before its message,
+   * as when an edit overtook it: read before it, the edit would find nothing to change.
+   */
+  private waitsForItsMessage(kept: KeptInbound): boolean {
+    if (!kept.targetId) return false;
+    const first =
+      this.recovery.get('receive', keptInboundKey(kept.sessionId, kept.targetId, 'copy')) ??
+      this.keptMessage(kept.sessionId, kept.targetId);
+    return first ? first !== kept : this.keptBefore(kept);
+  }
+
+  /** The record of message `messageId` itself, if it is kept: a change goes by an id its sender picks, that one too. */
+  private keptMessage(sessionId: string, messageId: string): KeptInbound | undefined {
+    const record = this.recovery.get('receive', keptInboundKey(sessionId, messageId, 'message'));
+    return record instanceof KeptInbound && (record.targetId ?? messageId) === messageId ? record : undefined;
   }
 
   /** Keep a message's row the database refused, to store it once it answers (see ReceivedRow). */

@@ -118,6 +118,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a later encrypted edit of it was not read, and a photo whose caption was edited arrived without its media.
 - Baileys: an edit or a reaction that comes while the history sync that brings its message is still being stored
   reaches the stored message and the chat preview, which kept the old text.
+- Baileys: an edit that a stop cut short together with its message is handed back after it, whichever was cut first.
+  Handed back before it, the edit was announced and then lost from the stored message.
 - whatsapp-web.js: `message.sent` carries the message an own message quotes, the coordinates of a location and the
   detail of a call, as `message.received` does, and the stored row keeps the quote and the call. A reply written on the
   phone reached webhooks, plugins and the dashboard without its quote. Thanks @fariskaya.

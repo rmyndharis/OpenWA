@@ -1529,6 +1529,29 @@ describe('Webhook events the database refused, kept until it answers (SQLite)', 
       expect(redeliverInbound.mock.calls).toEqual([['A'], ['A'], ['B']]);
     });
 
+    it('hands back a message a stop cut short ahead of the edits that were kept before it', async () => {
+      const redeliverInbound = jest.fn().mockResolvedValue(true);
+      Object.assign(engine, { redeliverInbound });
+      for (const messageId of ['ENV-A', 'ENV-B', 'E-1'])
+        projector.keepUnreadInbound(sessionId, { messageId, raw: messageId, targetId: 'E-1', teardown: true });
+
+      await recover();
+      await recover();
+
+      expect(redeliverInbound.mock.calls).toEqual([['E-1'], ['ENV-A'], ['ENV-B']]);
+    });
+
+    it('holds no change for another that goes by the id it names, each naming the other', async () => {
+      const redeliverInbound = jest.fn().mockResolvedValue(true);
+      Object.assign(engine, { redeliverInbound });
+      projector.keepUnreadInbound(sessionId, { messageId: 'ENV-A', raw: 'A', targetId: 'ENV-B' });
+      projector.keepUnreadInbound(sessionId, { messageId: 'ENV-B', raw: 'B', targetId: 'ENV-A' });
+
+      await recover();
+
+      expect(redeliverInbound.mock.calls).toEqual([['A'], ['B']]);
+    });
+
     describe('with the copy of the message it changes kept too, the store having refused it', () => {
       const copyOf = (id: string) => `{"key":{"id":"${id}"}}`;
       let calls: string[];
@@ -1563,6 +1586,17 @@ describe('Webhook events the database refused, kept until it answers (SQLite)', 
 
         expect(calls).toEqual([`copy ${copyOf('E-1')}`, 'message A']);
         expect(projector.isStoredCopyKept(sessionId, 'E-1')).toBe(false);
+      });
+
+      it('writes the copy and hands the message back ahead of a change kept before both', async () => {
+        for (const messageId of ['ENV-A', 'E-1']) {
+          if (messageId === 'E-1') projector.keepStoredCopy(sessionId, { messageId, raw: copyOf(messageId) });
+          projector.keepUnreadInbound(sessionId, { messageId, raw: messageId, targetId: 'E-1', teardown: true });
+        }
+
+        for (let i = 0; i < 3; i++) await recover();
+
+        expect(calls).toEqual([`copy ${copyOf('E-1')}`, 'message E-1', 'message ENV-A']);
       });
 
       it('applies the kept edits and deletes of the copy after it, in the order they came in', async () => {
