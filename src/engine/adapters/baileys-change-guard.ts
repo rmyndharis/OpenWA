@@ -341,6 +341,16 @@ export class BaileysChangeGuard {
     this.changesAwaitingEmit.set(messageId, { announce: [entry], timer, generation: this.storeGeneration });
   }
 
+  /**
+   * Hand the session an ack of message `id`. An ack is told once, and where nothing is admitted before the emit the
+   * session has no row to advance for a message still being processed (one the phone sent, while its media is
+   * fetched): there the ack follows the message, like a reaction or an edit.
+   */
+  announceAck(messageId: string, announce: () => void): void {
+    if (this.host.getAdmitInbound?.()) announce();
+    else this.announceWhenHandedOn(messageId, undefined, announce);
+  }
+
   /** Announce, in order, what waited for message `id` to be handed on (see announceWhenHandedOn). */
   handOverChanges(messageId: string | null | undefined): void {
     const cut = messageId ? this.cutChanges.get(messageId) : undefined;
