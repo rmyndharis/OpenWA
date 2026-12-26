@@ -37,6 +37,12 @@ const MessageTester = lazy(() => import('./pages/MessageTester').then(m => ({ de
 const NumberChecker = lazy(() => import('./pages/NumberChecker').then(m => ({ default: m.NumberChecker })));
 const Infrastructure = lazy(() => import('./pages/Infrastructure').then(m => ({ default: m.Infrastructure })));
 const Plugins = lazy(() => import('./pages/Plugins'));
+const Broadcast = lazy(() => import('./pages/Broadcast').then(m => ({ default: m.Broadcast })));
+const JpmSwgc = lazy(() => import('./pages/JpmSwgc').then(m => ({ default: m.JpmSwgc })));
+const AutoBroadcastPage = lazy(() => import('./pages/AutoBroadcast').then(m => ({ default: m.AutoBroadcastPage })));
+const SchedulerPage = lazy(() => import('./pages/Scheduler').then(m => ({ default: m.SchedulerPage })));
+const AutoReplyPage = lazy(() => import('./pages/AutoReply').then(m => ({ default: m.AutoReplyPage })));
+const EmbedChat = lazy(() => import('./pages/EmbedChat').then(m => ({ default: m.EmbedChat })));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -271,10 +277,16 @@ function AppContent() {
         <BrowserRouter>
           <Suspense fallback={loadingFallback}>
             <Routes>
+              {canAccessPage('/embed/chat') && <Route path="/embed/chat" element={<EmbedChat />} />}
               <Route path="/" element={<Layout onLogout={handleLogout} userRole={role} />}>
                 <Route index element={canAccessPage('/') ? <Dashboard /> : refusedPageFallback} />
                 {canAccessPage('/sessions') && <Route path="sessions" element={<Sessions />} />}
                 {canAccessPage('/chats') && <Route path="chats" element={<Chats />} />}
+                {canAccessPage('/broadcast') && <Route path="broadcast" element={<Broadcast />} />}
+                {canAccessPage('/jpm-swgc') && <Route path="jpm-swgc" element={<JpmSwgc />} />}
+                {canAccessPage('/auto-broadcast') && <Route path="auto-broadcast" element={<AutoBroadcastPage />} />}
+                {canAccessPage('/scheduler') && <Route path="scheduler" element={<SchedulerPage />} />}
+                {canAccessPage('/autoreply') && <Route path="autoreply" element={<AutoReplyPage />} />}
                 {canAccessPage('/number-checker') && <Route path="number-checker" element={<NumberChecker />} />}
                 {canAccessPage('/webhooks') && <Route path="webhooks" element={<Webhooks />} />}
                 {canAccessPage('/templates') && <Route path="templates" element={<Templates />} />}

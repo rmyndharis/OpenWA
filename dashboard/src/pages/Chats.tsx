@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef, useMemo, useLayoutEffect } from 'react';
+import { useState, useCallback, useRef, useMemo, useLayoutEffect, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { MessageSquare, Copy } from 'lucide-react';
 import { applyChatListFilter, filterChats, type ChatListFilter } from '../utils/chatFilters';
@@ -34,7 +34,7 @@ import './Chats.css';
 // Shared empty thread list so memoized ChatThread keeps a stable messages prop during loading/error states.
 const EMPTY_MESSAGES: ChatMessageView[] = [];
 
-export function Chats() {
+export function Chats({ initialSessionId }: { initialSessionId?: string } = {}) {
   const { t } = useTranslation();
   useDocumentTitle(t('nav.chats'));
   const { error: showErrorToast, success: showSuccessToast } = useToastActions();
@@ -80,6 +80,16 @@ export function Chats() {
   const sessionList = useChatsSessionList({ activeChat, setActiveChat, canReadContacts });
   const { selectedSessionId, setSelectedSessionId, sessions, chats, setChats, loadingChats, chatsFailure } =
     sessionList;
+
+  // Apply `?sessionId=...` once when sessions load (used by `/embed/chat`).
+  const appliedInitialSessionRef = useRef(false);
+  useEffect(() => {
+    if (!initialSessionId || appliedInitialSessionRef.current) return;
+    if (sessions.some(s => s.id === initialSessionId)) {
+      appliedInitialSessionRef.current = true;
+      setSelectedSessionId(initialSessionId);
+    }
+  }, [initialSessionId, sessions, setSelectedSessionId]);
 
   // Contact panel state belongs to the open room and clears on room or session switch during render.
   const [contactInfoFor, setContactInfoFor] = useState<string>('');

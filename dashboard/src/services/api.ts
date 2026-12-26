@@ -2116,3 +2116,157 @@ export const statsApi = {
   getOverview: () => request<OverviewStats>('/stats/overview'),
   getMessages: (period: StatsPeriod) => request<MessageStats>(`/stats/messages?period=${enc(period)}`),
 };
+
+// =============================================================================
+// Automation Rules (Auto-Reply) API
+// =============================================================================
+
+export interface AutomationRuleCondition {
+  field: string;
+  operator: string;
+  value?: string | number | boolean | string[];
+}
+
+export interface AutomationRule {
+  id: string;
+  sessionId: string;
+  name: string;
+  enabled: boolean;
+  conditions: { conditions?: AutomationRuleCondition[] } | null;
+  replyText: string;
+  cooldownSeconds: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AutomationRulePayload {
+  name: string;
+  replyText: string;
+  conditions?: { conditions: AutomationRuleCondition[] } | null;
+  cooldownSeconds?: number;
+  enabled?: boolean;
+}
+
+export const automationApi = {
+  list: (sessionId: string) => request<AutomationRule[]>(`/sessions/${enc(sessionId)}/automation-rules`),
+  create: (sessionId: string, data: AutomationRulePayload) =>
+    request<AutomationRule>(`/sessions/${enc(sessionId)}/automation-rules`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  update: (sessionId: string, ruleId: string, data: Partial<AutomationRulePayload>) =>
+    request<AutomationRule>(`/sessions/${enc(sessionId)}/automation-rules/${enc(ruleId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    }),
+  remove: (sessionId: string, ruleId: string) =>
+    request<void>(`/sessions/${enc(sessionId)}/automation-rules/${enc(ruleId)}`, {
+      method: 'DELETE',
+    }),
+};
+
+// =============================================================================
+// Scheduler & Auto-Broadcast API
+// =============================================================================
+
+export type ScheduledMessageType = 'text' | 'image' | 'video' | 'document';
+export type ScheduledMessageStatus = 'PENDING' | 'SENDING' | 'SENT' | 'FAILED' | 'CANCELLED';
+
+export interface ScheduledMessage {
+  id: string;
+  sessionId: string;
+  chatId: string;
+  messageType: ScheduledMessageType;
+  content: string;
+  mediaUrl: string | null;
+  filename: string | null;
+  status: ScheduledMessageStatus;
+  sendAt: string;
+  attempts: number;
+  lastError: string | null;
+  sentMessageId: string | null;
+  sentAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ScheduledMessagePayload {
+  chatId: string;
+  messageType?: ScheduledMessageType;
+  content?: string;
+  mediaUrl?: string;
+  filename?: string;
+  sendAt: string;
+}
+
+export type AutoBroadcastScope = 'ALL' | 'SPECIFIC';
+
+export interface AutoBroadcast {
+  id: string;
+  sessionId: string;
+  name: string;
+  isActive: boolean;
+  intervalMinutes: number;
+  scope: AutoBroadcastScope;
+  targetGroupIds: string[] | null;
+  mediaType: ScheduledMessageType;
+  content: string;
+  mediaUrl: string | null;
+  filename: string | null;
+  delayMinMs: number;
+  delayMaxMs: number;
+  lastSentAt: string | null;
+  lastStatus: string | null;
+  lastError: string | null;
+  runCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AutoBroadcastPayload {
+  name: string;
+  isActive?: boolean;
+  intervalMinutes?: number;
+  scope?: AutoBroadcastScope;
+  targetGroupIds?: string[];
+  mediaType?: ScheduledMessageType;
+  content?: string;
+  mediaUrl?: string;
+  filename?: string;
+  delayMinMs?: number;
+  delayMaxMs?: number;
+}
+
+export const schedulerApi = {
+  listScheduled: (sessionId: string) => request<ScheduledMessage[]>(`/sessions/${enc(sessionId)}/scheduled-messages`),
+  createScheduled: (sessionId: string, data: ScheduledMessagePayload) =>
+    request<ScheduledMessage>(`/sessions/${enc(sessionId)}/scheduled-messages`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  updateScheduled: (sessionId: string, id: string, data: Partial<ScheduledMessagePayload> & { status?: 'PENDING' | 'CANCELLED' }) =>
+    request<ScheduledMessage>(`/sessions/${enc(sessionId)}/scheduled-messages/${enc(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    }),
+  deleteScheduled: (sessionId: string, id: string) =>
+    request<void>(`/sessions/${enc(sessionId)}/scheduled-messages/${enc(id)}`, { method: 'DELETE' }),
+
+  listAutoBroadcasts: (sessionId: string) => request<AutoBroadcast[]>(`/sessions/${enc(sessionId)}/auto-broadcasts`),
+  createAutoBroadcast: (sessionId: string, data: AutoBroadcastPayload) =>
+    request<AutoBroadcast>(`/sessions/${enc(sessionId)}/auto-broadcasts`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  updateAutoBroadcast: (sessionId: string, id: string, data: Partial<AutoBroadcastPayload>) =>
+    request<AutoBroadcast>(`/sessions/${enc(sessionId)}/auto-broadcasts/${enc(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    }),
+  deleteAutoBroadcast: (sessionId: string, id: string) =>
+    request<void>(`/sessions/${enc(sessionId)}/auto-broadcasts/${enc(id)}`, { method: 'DELETE' }),
+  triggerAutoBroadcast: (sessionId: string, id: string) =>
+    request<{ started: boolean; status: string }>(`/sessions/${enc(sessionId)}/auto-broadcasts/${enc(id)}/run`, {
+      method: 'POST',
+    }),
+};
