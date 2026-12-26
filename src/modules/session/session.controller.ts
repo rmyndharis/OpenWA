@@ -842,7 +842,12 @@ export class SessionController {
     description: 'Subscribed; updates now arrive as presence.update events',
     type: SessionActionResponseDto,
   })
-  @ApiResponse({ status: 400, description: 'Session not started' })
+  @ApiResponse({
+    status: 400,
+    description:
+      'Session not started, or the chat id is malformed: a phone id that is not the number with its country code ' +
+      'in digits (a leading 0, a `+`), or a malformed group id. A subscription takes the id as written.',
+  })
   @ApiResponse({ status: 404, description: 'Session not found' })
   @ApiResponse({ status: 501, description: 'The active engine cannot observe presence (whatsapp-web.js)' })
   @ApiResponse({ status: 409, description: ENGINE_NOT_READY_409 })
@@ -1168,8 +1173,8 @@ export class SessionController {
   @ApiResponse({
     status: 400,
     description:
-      'Session is not started, or validation failed (an empty chatId, a state other than typing, ' +
-      'recording or paused, or a body field the DTO does not declare).',
+      'Session is not started, validation failed (an empty chatId, a state other than typing, ' +
+      'recording or paused, or a body field the DTO does not declare), or the chat id is malformed, as a send refuses it.',
   })
   @ApiResponse({ status: 404, description: 'Session not found' })
   @ApiResponse({ status: 409, description: ENGINE_NOT_READY_409 })

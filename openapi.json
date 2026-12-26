@@ -2485,7 +2485,7 @@
             }
           },
           "400": {
-            "description": "Session not started",
+            "description": "Session not started, or the chat id is malformed: a phone id that is not the number with its country code in digits (a leading 0, a `+`), or a malformed group id. A subscription takes the id as written.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3400,7 +3400,7 @@
             }
           },
           "400": {
-            "description": "Session is not started, or validation failed (an empty chatId, a state other than typing, recording or paused, or a body field the DTO does not declare).",
+            "description": "Session is not started, validation failed (an empty chatId, a state other than typing, recording or paused, or a body field the DTO does not declare), or the chat id is malformed, as a send refuses it.",
             "content": {
               "application/json": {
                 "schema": {

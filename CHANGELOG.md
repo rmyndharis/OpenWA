@@ -33,6 +33,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Baileys: a route that names a group answers `400` at once for a malformed group id, such as `0@g.us`, as on
   whatsapp-web.js. The group's info, settings, membership requests, invite code and picture ended in `503` after 30
   seconds.
+- Baileys: a send to a malformed group id answers `400` and sends nothing, as on whatsapp-web.js. It first asked
+  WhatsApp for the group's members, a query WhatsApp leaves unanswered for such an id.
+- Baileys: a send to a number with its country code written with anything but digits (`+628123456789@c.us`,
+  `62-812-3456-789@c.us`) answers `400` and sends nothing, as on whatsapp-web.js. A lookup WhatsApp left unanswered
+  held a text send to such an id for 60 seconds and ended it in `503`.
+- Baileys: a send to a phone id that holds a letter or a sign that is no separator (`0812x3456789@c.us`) answers
+  `400` and sends nothing, as on whatsapp-web.js. WhatsApp was asked about its digits alone, which can be another
+  number.
+- Baileys: the typing indicator answers `400` for a malformed id a send refuses, as on whatsapp-web.js. For a number
+  written with a `+` it took 30 seconds and reported success. For a number in national form it is no longer sent.
+- Baileys: a presence subscription to a malformed phone id (a leading 0, a `+`) answers `400` at once. It was held
+  for a minute and then reported success for a subscription to nobody, or ended in `503` after 30 seconds for an id
+  with a `+`. One to a malformed group id answers `400` too.
 - Plugins: `engine.getGroupInfo` answers `null` for an id that is no well-formed group id, without asking WhatsApp.
   On Baileys the call went to WhatsApp, which left it unanswered for 30 seconds; on whatsapp-web.js it threw.
 

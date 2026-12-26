@@ -68,7 +68,15 @@ import {
   markOutcomeUnknown,
   provesNothingSent,
 } from '../../common/errors/engine-not-sent.error';
-import { canBePhoneNumber, isIndividualWid, parseWaId, phoneDigits, userPart } from '../identity/wa-id';
+import {
+  canBePhoneNumber,
+  isGroupId,
+  parseWaId,
+  phoneDigits,
+  toNeutralJid,
+  userPart,
+  whatsappWebBuildsWid,
+} from '../identity/wa-id';
 import {
   BAILEYS_QUERY_BUDGET_MS,
   acceptedByWhatsApp,
@@ -900,8 +908,16 @@ export class BaileysMessaging {
     this.host.ensureReady();
     const presence = state === 'typing' ? 'composing' : state === 'recording' ? 'recording' : 'paused';
     try {
-      await this.sock().sendPresenceUpdate(presence, await this.toDeliverableJid(chatId));
+      const jid = await this.toDeliverableJid(chatId);
+      this.assertNamedRecipient(jid);
+      // A phone id WhatsApp Web builds no account from (a number in national form) names nobody typing can be shown
+      // to: a chat state addressed to it reaches no account. A send asks WhatsApp which number it is; this does not.
+      if (parseWaId(chatId).kind === 'user' && !whatsappWebBuildsWid(toNeutralJid(chatId))) return;
+      await this.sock().sendPresenceUpdate(presence, jid);
     } catch (error) {
+      // An id a send refuses as malformed is refused here as well, as on whatsapp-web.js: it is the caller's 400 and no
+      // failure of presence, and the typing a send simulates first must not hold that send's own refusal.
+      if (error instanceof BadRequestException) throw error;
       // Presence is best-effort — a failure here must never surface as a 500 on the direct typing
       // endpoint or MCP tool (mirrors the whatsapp-web.js adapter; #583 R4). A migrated contact can
       // yield `No LID for user` on the presence path even when the actual send succeeds.
@@ -938,6 +954,16 @@ export class BaileysMessaging {
    */
   async subscribeToPresence(chatId: string): Promise<void> {
     this.host.ensureReady();
+    // The library asks WhatsApp for the LID of a phone id before it subscribes, and WhatsApp left that unanswered
+    // for every id tried that WhatsApp Web builds no account from. For a leading 0, `00@c.us` or `1@c.us` the request
+    // was held for a minute and then reported a subscription to nobody; for a number written with a `+` it failed
+    // when the lookup before it had waited out its 30 seconds. A subscription takes the id as it is, with no number
+    // check that could read another number from it. `0@c.us` is WhatsApp's own account, and is answered.
+    if (parseWaId(chatId).kind === 'user' && !whatsappWebBuildsWid(toNeutralJid(chatId))) {
+      throw new BadRequestException(
+        `${chatId} is not an id WhatsApp accepts: a phone id is the number with its country code in digits, as in 628123456789@c.us`,
+      );
+    }
     await this.sock().presenceSubscribe(await this.toDeliverableJid(chatId));
   }
 
@@ -1558,12 +1584,32 @@ export class BaileysMessaging {
     const { kind, userPart: user } = parseWaId(chatId);
     if (kind === 'lid') return `${user}@lid`;
     // Baileys reads a group by its exact server, and relays one written `@G.US` as a one-to-one chat.
-    if (kind === 'group') return `${user}@g.us`;
+    if (kind === 'group') {
+      // A send to a group starts with a query for its members, and WhatsApp left a group query unanswered for an id
+      // that names no group (`0@g.us`, `abc@g.us`).
+      if (!isGroupId(`${user}@g.us`)) {
+        throw markNothingSent(new BadRequestException(`${chatId} is not an id WhatsApp accepts`));
+      }
+      return `${user}@g.us`;
+    }
     if (kind !== 'user') return this.host.toEngineJid(chatId);
     const pn = this.host.toEngineJid(chatId);
+    const digits = phoneDigits(chatId);
+    // A phone id written with anything but its digits. WhatsApp left the LID query unanswered for a number with its
+    // country code written so (a `+`, a hyphen, parentheses, a stray letter): a send was held for a minute and then
+    // failed. And the recipient check asks about the digits alone, which a letter, a digit of another script or a sign
+    // that is no separator can make another number, in whatever form the number is written. A separator cannot: a
+    // dash, a slash, a space, or a mark nobody sees that a pasted number carries.
+    if (digits && digits !== user && (canBePhoneNumber(digits) || /[^\d\s+()/\p{Pd}\p{Cf}]/u.test(user))) {
+      throw markNothingSent(
+        new BadRequestException(
+          `${chatId} is not an id WhatsApp accepts: a phone id is the number with its country code in digits, as in 628123456789@c.us`,
+        ),
+      );
+    }
     // WhatsApp leaves the LID query unanswered for digits that can be no phone number, holding the caller for the
     // whole budget; the recipient check that follows answers for them at once.
-    if (!canBePhoneNumber(phoneDigits(chatId))) return pn;
+    if (!canBePhoneNumber(digits)) return pn;
     try {
       const lid = await withQueryDeadline(
         Promise.resolve(sock.signalRepository?.lidMapping?.getLIDForPN(pn)),
@@ -1588,6 +1634,20 @@ export class BaileysMessaging {
   }
 
   /**
+   * Refuses, with a 400 that proves nothing was sent, a `jid` that names no account. An id with a stray '@' or no user
+   * before it parses as unknown with no user part, which would skip the registered-recipient check of a send and hand
+   * the raw id to the socket. A phone id with no number in it, or naming an agent other than `.0`, names no account
+   * for that check to ask about.
+   */
+  private assertNamedRecipient(jid: string): void {
+    const recipient = parseWaId(jid);
+    const unnamed = recipient.kind === 'unknown' && !recipient.userPart && jid.includes('@');
+    if (unnamed || (recipient.kind === 'user' && !phoneDigits(jid))) {
+      throw markNothingSent(new BadRequestException(`Recipient ${jid} is not a valid WhatsApp id`));
+    }
+  }
+
+  /**
    * After a send addressed to a phone id went out to the contact's LID, ask WhatsApp which LID it holds for that
    * phone, and record the pair as reported only when the answer names the LID the send used. The phone is the one
    * the number check answered when that is not the one the caller wrote. The resolution above
@@ -1599,8 +1659,7 @@ export class BaileysMessaging {
   private confirmLidAfterSend(chatId: string, jid: string, expected?: WASocket): void {
     const { kind, userPart: phone } = parseWaId(chatId);
     const { kind: sentTo, userPart: lid } = parseWaId(jid);
-    // A user part that is not a number (an agent suffix, a '+') is not what WhatsApp would answer under.
-    if (kind !== 'user' || sentTo !== 'lid' || !isIndividualWid(chatId)) return;
+    if (kind !== 'user' || sentTo !== 'lid') return;
     const now = Date.now();
     // Not entered below either: a contact skipped while WhatsApp is turning the query away is asked about later.
     if (now < this.lidConfirmationPausedUntil) return;
@@ -1810,14 +1869,8 @@ export class BaileysMessaging {
     recipientChecked = false,
   ): Promise<WAMessage | undefined> {
     const sock = this.sock(expected);
+    this.assertNamedRecipient(jid);
     const recipient = parseWaId(jid);
-    // An id with a stray '@' or no user before it parses as unknown with no user part, which would skip the
-    // registered-recipient check below and hand the raw id to the socket. A phone id with no number in it, or naming
-    // an agent other than `.0`, names no account for that check to ask about.
-    const unnamed = recipient.kind === 'unknown' && !recipient.userPart && jid.includes('@');
-    if (unnamed || (recipient.kind === 'user' && !phoneDigits(jid))) {
-      throw markNothingSent(new BadRequestException(`Recipient ${jid} is not a valid WhatsApp id`));
-    }
     let numberIdCacheKey: string | undefined;
     let resolvedCacheKey: string | undefined;
     if (recipient.kind === 'user' && !recipientChecked) {
