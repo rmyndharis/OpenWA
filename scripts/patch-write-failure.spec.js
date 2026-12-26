@@ -77,6 +77,11 @@ const PATCHERS = [
     '@whiskeysockets/baileys/lib/Utils/event-buffer.js',
     m => [...m.SITES, ...m.CHAT_SITES].map(([, find]) => find).join('\n'),
   ],
+  [
+    'patch-baileys-receipts.js',
+    '@whiskeysockets/baileys/lib/Socket/messages-recv.js',
+    m => m.FILES[0][1].map(([, find]) => find).join('\n'),
+  ],
   ['patch-wwebjs-chat-removed.js', 'whatsapp-web.js/src/Client.js', m => m.ANCHOR],
   [
     'patch-wwebjs-login-route.js',

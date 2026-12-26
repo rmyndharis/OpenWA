@@ -2,7 +2,7 @@
  * What the compiled adapter makes of stanzas the library's REAL socket worked on: a scheduled message, sealed until its
  * key comes, the containers WhatsApp wraps ordinary content in, what it shows nowhere, the copies it sends beside a
  * photo or video, a disappearing timer that was switched off, the answers to a group's adds and join requests, and the
- * receipts of the account's own devices.
+ * receipts of the account's own devices and of several recipients at once.
  *
  * Runs over dist/: `npm run build && node --test test/engine-real/baileys-wire.spec.mjs`.
  * No WhatsApp account, no traffic beyond the loopback.
@@ -313,5 +313,112 @@ test("a receipt of the account's own device is no ack, one of a recipient is", a
   assert.deepEqual(acks, [
     ['CHAT', 'read', CHAT],
     ['LIST', 'delivered', list],
+  ]);
+});
+
+/** One stanza with the receipts of several recipients: `named` says for which message, `users` who and what. */
+const groupedReceipt = (from, attrs, named, users) => ({
+  tag: 'receipt',
+  attrs: { from, id: 'STANZA', ...attrs },
+  content: [
+    {
+      tag: 'participants',
+      attrs: named,
+      content: users.map(user => ({ tag: 'user', attrs: { t: '1700000000', ...user } })),
+    },
+  ],
+});
+const [ANN, BOB, ME] = ['11111111111111@lid', '22222222222222@lid', '99999999999999@lid'];
+
+test('the receipts of several recipients in one stanza are each told, for the message they name', async t => {
+  const told = [];
+  const session = await startSocketSession(t, undefined, {
+    onMessageReceipt: ({ messageId, status, participant }) => told.push([messageId, status, participant]),
+    onMessageAck: (id, status) => told.push([id, status]),
+  });
+  session.sock.groupMetadata = async id => ({ id, participants: [ANN, BOB, ME].map(jid => ({ id: jid })) });
+
+  // One type for all of them, the account's own tablet included.
+  const users = [{ jid: '11111111111111:4@lid' }, { jid: BOB }, { jid: '99999999999999:58@lid' }];
+  session.inject(groupedReceipt(GROUP, {}, { key: 'G1' }, users));
+  await session.settled(() => told.length >= 3, 'a message received by the whole group');
+  assert.deepEqual(told.splice(0), [
+    ['G1', 'delivered', ANN],
+    ['G1', 'delivered', BOB],
+    ['G1', 'delivered'],
+  ]);
+
+  // A type for each of them. What names nobody, no time or no state of the message is left out.
+  const mixed = [
+    { jid: BOB, type: 'played' },
+    { jid: 'nobody', type: 'read' },
+    { jid: ANN, type: 'read', t: '' },
+    { jid: ANN, type: 'inactive' },
+    { jid: ANN, type: 'delivery' },
+    { jid: ANN, type: 'read' },
+  ];
+  session.inject(groupedReceipt(GROUP, {}, { message_id: 'G1', key: 'OTHER' }, mixed));
+  await session.settled(() => told.length >= 4, 'a message read by the whole group');
+  assert.deepEqual(told.splice(0), [
+    ['G1', 'delivered', ANN],
+    ['G1', 'read', ANN],
+    ['G1', 'read', BOB],
+    ['G1', 'read'],
+  ]);
+
+  session.inject(groupedReceipt('status@broadcast', { type: 'read' }, { key: 'S1' }, [{ jid: ANN }]));
+  await session.settled(() => told.length >= 1, 'a status');
+  assert.deepEqual(told.splice(0), [['S1', 'read', ANN]]);
+
+  // The members of a broadcast list are told of as acks of the message, which ends at the furthest.
+  const members = [{ jid: ANN, type: 'read' }, { jid: BOB }];
+  session.inject(groupedReceipt('1700000000@broadcast', {}, { message_id: 'L1' }, members));
+  await session.settled(() => told.length >= 2, 'a message to a broadcast list');
+  assert.deepEqual(told, [
+    ['L1', 'delivered'],
+    ['L1', 'read'],
+  ]);
+});
+
+test('the ack that a stanza of receipts makes up right behind its message follows the message', async t => {
+  const told = [];
+  const session = await startSocketSession(t, undefined, {
+    onMessageReceipt: ({ messageId, participant }) => told.push([messageId, participant]),
+    onMessageCreate: message => told.push([message.id, 'message.sent']),
+    onMessageAck: (id, status) => told.push([id, status]),
+  });
+  session.sock.groupMetadata = async id => ({ id, participants: [ANN, BOB, ME].map(jid => ({ id: jid })) });
+  session.sock.ev.buffer();
+  const own = { from: GROUP, participant: ME, id: 'OWN', offline: '1' };
+  session.inject(messageNode(own, { conversation: 'typed on the phone' }));
+  session.inject(groupedReceipt(GROUP, { offline: '1' }, { key: 'OWN' }, [{ jid: ANN }, { jid: BOB }]));
+  await until(() => session.written.some(xml => xml.startsWith('<ack ')), 'the receipts to be answered');
+  assert.deepEqual(told, []);
+
+  await session.settled(() => told.length >= 4, 'the window to be let go');
+  // A receipt is told as it comes, the ack once the message was.
+  assert.deepEqual(told, [
+    ['OWN', ANN],
+    ['OWN', BOB],
+    ['OWN', 'message.sent'],
+    ['OWN', 'delivered'],
+  ]);
+});
+
+test('a receipt of several messages names them in its list, whatever stands in front of it', async t => {
+  const acks = [];
+  const session = await startSocketSession(t, undefined, { onMessageAck: (id, status) => acks.push([id, status]) });
+  session.inject({
+    tag: 'receipt',
+    attrs: { from: PEER, id: 'M1', type: 'read', t: String(now()) },
+    content: [
+      { tag: 'biz', attrs: { actual_actors: '1', host_storage: '1', privacy_mode_ts: '1' } },
+      { tag: 'list', attrs: {}, content: [{ tag: 'item', attrs: { id: 'M2' } }] },
+    ],
+  });
+  await session.settled(() => acks.length >= 2, 'both messages');
+  assert.deepEqual(acks, [
+    ['M1', 'read'],
+    ['M2', 'read'],
   ]);
 });

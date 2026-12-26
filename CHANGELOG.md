@@ -88,6 +88,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   device, reported it as `failed`, so whoever keeps the last status saw it go back.
 - A message reported as `failed` that reaches its recipient after all moves on to `delivered` and `read`. Its stored
   status stayed `failed`, while `message.ack` said otherwise.
+- Baileys: the receipts of several recipients that WhatsApp puts into one stanza are read, for a message to a group, a
+  status or a broadcast list. They were dropped, so a group message or a status had no `message.receipt` for them, and a
+  group message could stay `sent` after all members had received or read it.
 - whatsapp-web.js: the chat history, the chat list's preview and the events leave out a message scheduled on the phone
   before the session was linked until it is sent. An own one was listed with its text, as if it were already in the chat.
 - whatsapp-web.js: `message.sent` carries the message an own message quotes, the coordinates of a location and the
