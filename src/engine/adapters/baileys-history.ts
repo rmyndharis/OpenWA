@@ -127,6 +127,36 @@ function revokeFallbackKey(
   return { remoteJid: envelope.remoteJid, remoteJidAlt: envelope.remoteJidAlt, fromMe: false, id: target.id };
 }
 
+/** Wire values of `proto.WebMessageInfo.StubType.REVOKE` and `ADMIN_REVOKE`: the mark of a deleted message. */
+const REVOKED_STUB_TYPES = [1, 132] as WAMessage['messageStubType'][];
+
+/**
+ * The key of the message a history record says was deleted: named by a delete itself, or by the mark the phone files in
+ * place of the message, under another id. A mark that names none is what the library's event buffer makes of a message
+ * whose delete came in the same flush; the delete follows as a message of its own.
+ */
+function historyRevokeTarget(b: typeof BaileysLib, msg: WAMessage): WAMessageKey | undefined {
+  const protocol = normalizeBaileysContent(msg.message, b.normalizeMessageContent)?.protocolMessage;
+  if (protocol?.key && protocol.type === b.proto.Message.ProtocolMessage.Type.REVOKE) return protocol.key;
+  if (!REVOKED_STUB_TYPES.includes(msg.messageStubType)) return undefined;
+  const [id] = (msg.messageStubParameters as string[] | null | undefined) ?? [];
+  return { ...msg.key, id };
+}
+
+/**
+ * The message an edit in the history stands for, undefined for any other record. The phone files a message edited before
+ * the link as its last edit: under that edit's id, dated as the message, holding the whole message as it reads now. Only
+ * the id is taken from the key inside, which a contact's client writes from its own side. What ties a photo to its album
+ * can be on the edit alone.
+ */
+function editedHistoryMessage(b: typeof BaileysLib, msg: WAMessage): WAMessage | undefined {
+  const content = normalizeBaileysContent(msg.message, b.normalizeMessageContent);
+  const edit = content?.protocolMessage;
+  if (!edit?.key?.id || !edit.editedMessage) return undefined;
+  const messageContextInfo = { ...content?.messageContextInfo, ...edit.editedMessage.messageContextInfo };
+  return { ...msg, key: { ...msg.key, id: edit.key.id }, message: { ...edit.editedMessage, messageContextInfo } };
+}
+
 export class BaileysHistory {
   private static readonly TRACKED_LID_MESSAGES_LIMIT = 2_000;
   private readonly lidByMessageId = new Map<string, { chatId: string; fromMe: boolean }>();
@@ -177,7 +207,9 @@ export class BaileysHistory {
     // matched with the message of its own chat.
     const sources = new Map<IncomingMessage, WAMessage>();
     const targets = new Map<string, WAMessage[]>();
-    for (const msg of messages) {
+    for (const record of messages) {
+      const edited = editedHistoryMessage(b, record);
+      const msg = edited ?? record;
       if (msg.key?.id) targets.set(msg.key.id, [...(targets.get(msg.key.id) ?? []), msg]);
       if (msg.key?.fromMe !== true && msg.pushName) {
         const sender = keyParticipant(msg.key ?? {}) ?? msg.key?.remoteJid;
@@ -187,14 +219,12 @@ export class BaileysHistory {
       }
       const incoming = this.mapHistoryMessage(b, msg);
       if (incoming) {
+        if (edited) incoming.edited = true;
         mapped.push(incoming);
         sources.set(incoming, msg);
       } else if (msg.key?.remoteJid) {
-        const content = normalizeBaileysContent(msg.message, b.normalizeMessageContent);
-        const protocol = content?.protocolMessage;
-        if (protocol && protocol.type === b.proto.Message.ProtocolMessage.Type.REVOKE && protocol.key?.id) {
-          revokes.push({ message: msg, target: protocol.key });
-        }
+        const target = historyRevokeTarget(b, msg);
+        if (target?.id) revokes.push({ message: msg, target });
       }
     }
     // Targets can precede or follow their revokes, including across separate history chunks.
@@ -215,7 +245,11 @@ export class BaileysHistory {
       if (!key?.remoteJid) continue;
       const timestamp = toUnixSeconds(original?.messageTimestamp ?? message.messageTimestamp);
       const cleared = this.revokedMessage(key, timestamp);
+      // For the sink, which leaves no row of a disappearing message while those are not stored.
+      cleared.ephemeralDuration = this.host.extractEphemeralDuration(original ?? message);
       mapped.push(cleared);
+      // A mark holds the place of the message in the chat, where a delete has one of its own.
+      if (message.messageStubType) sources.set(cleared, { ...message, key });
       const confirmedKey = JSON.stringify([cleared.id, cleared.chatId, cleared.fromMe]);
       for (const remoteJid of [key.remoteJid, message.key.remoteJid]) {
         if (!remoteJid) continue;
@@ -243,9 +277,9 @@ export class BaileysHistory {
         revoked.push(m);
       }
       for (const incoming of mapped) {
-        if (incoming.type === 'revoked') continue;
-        const original = sources.get(incoming)!;
+        const original = sources.get(incoming);
         const deleted = revokedKeys.has(JSON.stringify([incoming.id, incoming.chatId, incoming.fromMe]));
+        if (!original || (incoming.type === 'revoked' && !deleted)) continue;
         if (parseWaId(incoming.chatId).kind === 'lid') {
           this.rememberLidMessage(incoming.id, incoming.chatId, incoming.fromMe);
         }

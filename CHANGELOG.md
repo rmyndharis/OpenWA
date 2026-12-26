@@ -125,6 +125,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   was given up after 60 minutes.
 - Baileys: an own message that a history sync brings is stored `delivered`, `read` or `failed` where the phone says so.
   Every one was stored `sent`.
+- Baileys: a message edited before the account was linked is stored from the history sync, with its latest text and
+  `metadata.edited`. It was left out.
+- Baileys: a message deleted while the account was not linked is shown as deleted once a history sync reports it. Its
+  stored row and the chat preview kept the text.
 - whatsapp-web.js: `message.sent` carries the message an own message quotes, the coordinates of a location and the
   detail of a call, as `message.received` does, and the stored row keeps the quote and the call. A reply written on the
   phone reached webhooks, plugins and the dashboard without its quote. Thanks @fariskaya.

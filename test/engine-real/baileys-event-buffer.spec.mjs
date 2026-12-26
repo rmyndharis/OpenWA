@@ -293,39 +293,51 @@ for (const [what, window, told] of [
       assert.deepEqual(session.told, expected);
     });
 
-test('a change in the buffer window of the history sync that brings its message waits until that is stored', async t => {
-  let stored;
-  const { adapter, sock, told } = await listening(t, {
-    callbacks: told => ({
-      onHistoryMessages: () => new Promise(resolve => (stored = resolve)),
-      onMessageReaction: event => void told.push(['reaction', event.reaction]),
+const EDITED_BEFORE = { type: 'MESSAGE_EDIT', key: { id: 'FIRST', remoteJid: PEER, fromMe: false } };
+for (const [what, record] of [
+  ['its message', sent({ conversation: 'first' })],
+  [
+    'its message as an earlier edit',
+    wireMessage({
+      id: 'EARLIER',
+      at: SENT,
+      message: { protocolMessage: { ...EDITED_BEFORE, editedMessage: { conversation: 'first' } } },
     }),
+  ],
+])
+  test(`a change in the buffer window of the history sync that brings ${what} waits until that is stored`, async t => {
+    let stored;
+    const { adapter, sock, told } = await listening(t, {
+      callbacks: told => ({
+        onHistoryMessages: () => new Promise(resolve => (stored = resolve)),
+        onMessageReaction: event => void told.push(['reaction', event.reaction]),
+      }),
+    });
+    sock.ev.buffer();
+    sock.ev.emit('messaging-history.set', {
+      chats: [],
+      contacts: [],
+      messages: [record],
+      syncType: 3,
+      progress: 50,
+    });
+    const reaction = { reactionMessage: { key: { remoteJid: PEER, fromMe: false, id: 'FIRST' }, text: 'ok' } };
+    await deliverTogether(sock, [
+      edit({ conversation: 'second' }),
+      wireMessage({ id: 'REACTION', at: SENT + 60, message: reaction }),
+      edit({ conversation: 'of a message the sync does not bring' }, { id: 'OTHER', target: 'ELSEWHERE' }),
+    ]);
+    await until(() => told.length >= 1, 'the edit that waits for nothing');
+    await settled();
+    assert.deepEqual(told, [['edited', 'of a message the sync does not bring', 60]]);
+    stored();
+    await until(() => told.length >= 3, 'the edit and the reaction');
+    assert.deepEqual(told.slice(1), [
+      ['edited', 'second', 60],
+      ['reaction', 'ok'],
+    ]);
+    assert.equal((await listed(adapter)).lastMessage, 'second');
   });
-  sock.ev.buffer();
-  sock.ev.emit('messaging-history.set', {
-    chats: [],
-    contacts: [],
-    messages: [sent({ conversation: 'first' })],
-    syncType: 3,
-    progress: 50,
-  });
-  const reaction = { reactionMessage: { key: { remoteJid: PEER, fromMe: false, id: 'FIRST' }, text: 'ok' } };
-  await deliverTogether(sock, [
-    edit({ conversation: 'second' }),
-    wireMessage({ id: 'REACTION', at: SENT + 60, message: reaction }),
-    edit({ conversation: 'of a message the sync does not bring' }, { id: 'OTHER', target: 'ELSEWHERE' }),
-  ]);
-  await until(() => told.length >= 1, 'the edit that waits for nothing');
-  await settled();
-  assert.deepEqual(told, [['edited', 'of a message the sync does not bring', 60]]);
-  stored();
-  await until(() => told.length >= 3, 'the edit and the reaction');
-  assert.deepEqual(told.slice(1), [
-    ['edited', 'second', 60],
-    ['reaction', 'ok'],
-  ]);
-  assert.equal((await listed(adapter)).lastMessage, 'second');
-});
 
 /**
  * The initial app-state sync of a pairing emits every mute and archive as a conditional chat update: the buffer holds

@@ -261,6 +261,8 @@ export interface IncomingMessage {
    * delivery is reported by `onMessageAck`.
    */
   deliveryStatus?: DeliveryStatus;
+  /** Set on a message a history sync brought already edited: `body` is its latest text, the first is not known. */
+  edited?: true;
   media?: {
     mimetype: string;
     filename?: string;

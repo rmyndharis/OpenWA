@@ -33,16 +33,18 @@ export async function persistHistoryMessages(
   // Rows are stamped with WhatsApp's own time below, so history older than the retention window
   // would be written only for the next prune to delete it again.
   const retentionCutoffMs = resolveMessageRetentionCutoff()?.getTime();
+  // Mirror the live onMessage guard: skip disappearing messages when the operator opted out, so a
+  // history backfill can't bypass STORE_EPHEMERAL_MESSAGES=false. No-op when the flag is at its
+  // default (true); only a message with a positive timer is dropped, never a regular one.
+  const notStored = (m: IncomingMessage): boolean => !storeEphemeralMessages && (m.ephemeralDuration ?? 0) > 0;
   const byId = new Map<string, IncomingMessage>();
   for (const m of messages) {
     // Need an id to de-dup; chatId/from/to are NOT NULL; status/story posts aren't chats.
     if (!m.id || m.isStatusBroadcast || !m.chatId || !m.from || !m.to) {
       continue;
     }
-    // Mirror the live onMessage guard: skip disappearing messages when the operator opted out, so a
-    // history backfill can't bypass STORE_EPHEMERAL_MESSAGES=false. No-op when the flag is at its
-    // default (true); only a message with a positive timer is dropped, never a regular one.
-    if (!storeEphemeralMessages && (m.ephemeralDuration ?? 0) > 0) {
+    // The deletion of one still clears a row stored before the opt-out, though it leaves none of its own.
+    if (notStored(m) && m.type !== 'revoked') {
       continue;
     }
     if (byId.get(m.id)?.type !== 'revoked' || m.type === 'revoked') byId.set(m.id, m);
@@ -77,8 +79,10 @@ export async function persistHistoryMessages(
     // never be reaped. Same re-check the live inbound path makes after its awaits.
     if (!isLive()) break;
     const seen = new Set(existing.map(r => r.waMessageId));
+    // A deletion that leaves no row stands all the same, so the preview of its message is cleared.
+    cleared.push(...chunkIds.map(x => byId.get(x)!).filter(m => notStored(m) && !seen.has(m.id)));
     const rows = chunkIds
-      .filter(x => !seen.has(x) || byId.get(x)?.type === 'revoked')
+      .filter(x => (seen.has(x) ? byId.get(x)?.type === 'revoked' : !notStored(byId.get(x)!)))
       // Old content is read for revocation checks but never reinserted. Content-free tombstones
       // must still clear a retained row and its preview, then follow ordinary retention pruning.
       .filter(x => {

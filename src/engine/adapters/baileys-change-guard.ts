@@ -14,6 +14,7 @@ import {
   StoreUnreadable,
   differentWaIds,
   keepCutFor,
+  keptTargetId,
   keyChatIds,
   sameDelivery,
   type AuthoredChange,
@@ -225,7 +226,8 @@ export class BaileysChangeGuard {
 
   /** Have the changes of these messages wait for `write`, which stores the history batch they came in. */
   holdForHistory(messages: WAMessage[], write: Promise<void>): Promise<void> {
-    const ids = messages.flatMap(({ key }) => key?.id ?? []);
+    // One edited before the link is named by that edit alone.
+    const ids = messages.flatMap(msg => (msg.key && keptTargetId(this.host.getLoadedLib?.(), msg)) ?? []);
     for (const id of ids) this.historyWrites.set(id, write);
     const release = (): void => {
       for (const id of ids) if (this.historyWrites.get(id) === write) this.historyWrites.delete(id);
