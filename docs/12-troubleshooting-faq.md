@@ -786,7 +786,9 @@ auto-reconnect entirely, and leaving it unset means unlimited retries with the d
 the session has stayed READY for 5 minutes, so a session that keeps dropping sooner than that spends
 a finite cap and ends FAILED. On Baileys that is only the reconnect after a logged-out close: every
 other drop is retried inside the engine, with a fixed 1s to 60s backoff and no attempt cap, so a
-session behind an unreachable network keeps retrying there whatever these keys say. Subscribe to the
+session behind an unreachable network keeps retrying there whatever these keys say. A boot auto-start
+(`AUTO_START_SESSIONS=true`) whose launch fails is retried under both keys on either engine, and the
+session reads `initializing` with the reason in `lastError` until a launch works. Subscribe to the
 `session.reconnect_loop` webhook to be alerted on every 5th consecutive attempt.
 
 On Baileys, each of those drops writes one log line, `Baileys connection dropped; reconnecting`

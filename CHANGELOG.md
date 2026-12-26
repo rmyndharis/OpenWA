@@ -73,6 +73,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - whatsapp-web.js: `message.sent` carries the message an own message quotes, the coordinates of a location and the
   detail of a call, as `message.received` does, and the stored row keeps the quote and the call. A reply written on the
   phone reached webhooks, plugins and the dashboard without its quote. Thanks @fariskaya.
+- Sessions: with `AUTO_START_SESSIONS=true`, a session whose engine launch fails at boot is tried again on its reconnect
+  backoff, and reads `initializing` with the reason in `lastError` meanwhile. The launch was tried once, so on a host
+  that came up before its network the session stayed `failed` or `disconnected` until someone started it. Thanks
+  @fariskaya.
+- Dashboard: a session card shows why a launch keeps failing while the session is `initializing`, on a session never
+  linked too, and an open page picks the reason up within 30 seconds. It was shown only once the session was `failed`.
 
 ## [0.42.0] - 2026-12-25
 
