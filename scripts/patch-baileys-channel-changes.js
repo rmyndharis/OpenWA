@@ -54,7 +54,7 @@ const CHANGE_REPLACE = `            // OpenWA: a channel sends the edit or the d
                     const { remoteJid, fromMe, id } = fullMessage.key;
                     fullMessage.message = proto.Message.create({ protocolMessage: { key: { remoteJid, fromMe, id }, ...change } });
                     // an id of its own: messages are buffered and stored by id
-                    fullMessage.key.id = \`\${id}-\${edit}-\${editedAt ?? t}\`;
+                    fullMessage.key.id = [id, edit, editedAt ?? t].join('-');
                     // WhatsApp Web never reads the payload of a deletion, so one that is no message is no failure
                     delete fullMessage.messageStubType;
                     delete fullMessage.messageStubParameters;
