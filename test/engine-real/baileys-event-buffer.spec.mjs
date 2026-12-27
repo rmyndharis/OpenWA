@@ -312,6 +312,35 @@ for (const [what, use, first, second, answer, told] of [
     assert.deepEqual(seen, [['received', 'second', 0], told]);
   });
 
+for (const [what, expiration, told] of [
+  ['a disappearing message are left out', 86_400, []],
+  ['a message that stays are told', 0, ['reaction', 'answer']],
+])
+  test(`with STORE_EPHEMERAL_MESSAGES off, the encrypted reaction and answer to ${what}`, async t => {
+    process.env.STORE_EPHEMERAL_MESSAGES = 'false';
+    t.after(() => delete process.env.STORE_EPHEMERAL_MESSAGES);
+    const seen = [];
+    let history = 0;
+    const s = await startSocketSession(t, undefined, {
+      onHistoryMessages: async () => void history++,
+      onMessageReaction: ({ messageId }) => void seen.push(messageId === 'FIRST' ? 'reaction' : 'last'),
+      onEventResponse: () => void seen.push('answer'),
+    });
+    const { eventMessage } = eventOf('first');
+    const event = { eventMessage: { ...eventMessage, contextInfo: { expiration } } };
+    await takenTogether(s, historySync(event, Math.floor(Date.now() / 1000) - 60));
+    await s.settled(() => history > 0, 'the history');
+    s.inject(SEALED_REACTION);
+    const response = { eventCreationMessageKey: FIRST, ...sealed('Event Response', going) };
+    s.inject(messageNode({ from: ADMIN, id: 'ANSWER' }, { encEventResponseMessage: response }));
+    await s.settled(() => seen.length >= told.length, 'what is told');
+    s.inject(
+      messageNode({ from: ADMIN, id: 'LAST' }, { reactionMessage: { key: { ...FIRST, id: 'OTHER' }, text: 'ok' } }),
+    );
+    await s.settled(() => seen.includes('last'), 'the reaction that comes after');
+    assert.deepEqual(seen, [...told, 'last']);
+  });
+
 const FORGED = { conversation: 'forged' };
 const REVOKE = { type: 'REVOKE' };
 const RECEIVED = ['received', 'first', 0];

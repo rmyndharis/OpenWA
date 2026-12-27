@@ -2096,6 +2096,38 @@ describe('BaileysEvents event RSVPs (event.response)', () => {
   });
 
   it.each([
+    ['one the library holds as disappearing', { expiresAtS: 1_900_000_000 }, 0],
+    ['one the library holds as staying', {}, 1],
+    ['one the library no longer holds', undefined, 1],
+  ])('with STORE_EPHEMERAL_MESSAGES off, judges an answer to %s', async (_, held, told) => {
+    const saved = process.env.STORE_EPHEMERAL_MESSAGES;
+    process.env.STORE_EPHEMERAL_MESSAGES = 'false';
+    try {
+      const get = (_type: string, ids: string[]) =>
+        Promise.resolve(Object.fromEntries(ids.map(id => [id, held && { secret: Buffer.alloc(32, 1), ...held }])));
+      const getMessageSecretKeyId = ({ id }: WAMessageKey): string => String(id);
+      const onEventResponse = jest.fn();
+      const events = new BaileysEvents(
+        makeHost({
+          getOnEventResponse: () => onEventResponse,
+          loadLib: () => Promise.resolve({ ...libStub, getMessageSecretKeyId }),
+          getSocketOrNull: () =>
+            ({ user: { id: '6280000000000@s.whatsapp.net' }, authState: { keys: { get } } }) as unknown as WASocket,
+        }),
+      );
+
+      const key = { ...eventKey, participant: '6282222222222@s.whatsapp.net' };
+      events.handleMessagesUpdate([{ key, update: { eventResponses: [rsvp()] } }] as never);
+      await flush();
+
+      expect(onEventResponse).toHaveBeenCalledTimes(told);
+    } finally {
+      if (saved === undefined) delete process.env.STORE_EPHEMERAL_MESSAGES;
+      else process.env.STORE_EPHEMERAL_MESSAGES = saved;
+    }
+  });
+
+  it.each([
     [2, 'not_going'],
     [3, 'maybe'],
     [0, 'unknown'],

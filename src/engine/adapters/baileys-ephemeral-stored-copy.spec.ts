@@ -119,6 +119,7 @@ describe('a disappearing message received while STORE_EPHEMERAL_MESSAGES is off'
   const typed: string[] = [];
   const edited: string[] = [];
   const reacted: string[] = [];
+  const answered: string[] = [];
   let debug: jest.SpyInstance;
   /** What the library keeps of the secrets of messages, by chat, author and id. */
   let librarySecrets: Record<string, { secret: Uint8Array; expiresAtS?: number }>;
@@ -171,7 +172,7 @@ describe('a disappearing message received while STORE_EPHEMERAL_MESSAGES is off'
       getOnMessageAck: () => undefined,
       getOnMessageReceipt: () => undefined,
       getOnGroupEvent: () => undefined,
-      getOnEventResponse: () => undefined,
+      getOnEventResponse: () => (r: { eventMessageId: string }) => void answered.push(r.eventMessageId),
       getOnPollVote: () => undefined,
       findContact: () => null,
       getOnCall: () => undefined,
@@ -188,6 +189,7 @@ describe('a disappearing message received while STORE_EPHEMERAL_MESSAGES is off'
     typed.length = 0;
     edited.length = 0;
     reacted.length = 0;
+    answered.length = 0;
     librarySecrets = {};
     process.env.STORE_EPHEMERAL_MESSAGES = 'false';
     ds = new DataSource({
@@ -323,6 +325,40 @@ describe('a disappearing message received while STORE_EPHEMERAL_MESSAGES is off'
       await until(unreadable, 'the encrypted edit to be dropped as unreadable');
 
       expect(edited).toEqual([]);
+    });
+
+    it('is not told when it is an answer to an event, which the library reads all the same', async () => {
+      const own = '6280000000000@s.whatsapp.net';
+      const expiresAtS = 1_786_000_000 + DAY;
+      librarySecrets = {
+        [`${group}_${author}_VANISH1`]: { secret, expiresAtS },
+        [`${group}_${author}_LASTING1`]: { secret },
+        [`${group}_${own}_OWN1`]: { secret, expiresAtS },
+      };
+      const events = newEvents();
+      const answerTo = (id: string, fromMe = false) => ({
+        key: { id, remoteJid: group, participant: fromMe ? own : author, fromMe },
+        update: {
+          eventResponses: [
+            {
+              eventResponseMessageKey: { id: `RSVP-${id}`, remoteJid: group, participant: author, fromMe: false },
+              senderTimestampMs: 1_786_000_060_000,
+              response: { response: 1 },
+            },
+          ],
+        },
+      });
+
+      events.handleMessagesUpdate([
+        answerTo('VANISH1'),
+        answerTo('FORGOTTEN1'),
+        answerTo('LASTING1'),
+        answerTo('OWN1', true),
+      ]);
+      await until(() => answered.length >= 3, 'the answers to events that stay, or that nothing is known of');
+      await copyOf('VANISH1');
+
+      expect(answered.sort()).toEqual(['FORGOTTEN1', 'LASTING1', 'OWN1']);
     });
 
     it('is still announced when it is a plain edit or a reaction', async () => {

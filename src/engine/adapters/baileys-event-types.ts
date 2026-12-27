@@ -396,13 +396,13 @@ export function decryptionSenderFormsFor(host: BaileysEventsHost, key: WAMessage
 /**
  * The secret of a message the session's store does not hold. The library files one for every message it is handed, those
  * of a history sync included, under the chat and the author until the message is deleted, so a key that names another
- * author finds none. None either for a disappearing message the session drops, whose encrypted changes are not told.
+ * author finds none. Null for a disappearing message the session drops, whose encrypted changes are not told.
  */
 export async function librarySecretFor(
   host: BaileysEventsHost,
   b: typeof BaileysLib,
   key: WAMessageKey,
-): Promise<Buffer | undefined> {
+): Promise<Buffer | null | undefined> {
   const socket = host.getSocketOrNull();
   const chat = key.remoteJid;
   if (!socket || !chat) return undefined;
@@ -421,7 +421,7 @@ export async function librarySecretFor(
     fromMe: key.fromMe === true,
     isStatusBroadcast: chat === 'status@broadcast',
   });
-  return dropped ? undefined : bytesOf(record.secret);
+  return dropped ? null : bytesOf(record.secret);
 }
 
 /**
