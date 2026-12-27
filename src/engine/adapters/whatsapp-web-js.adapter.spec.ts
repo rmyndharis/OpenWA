@@ -1975,6 +1975,44 @@ describe('WhatsAppWebJsAdapter channels (#625 — wwebjs Client has no getChanne
     ]);
   });
 
+  describe('getChannelMessages in a channel that holds deleted posts', () => {
+    // The page holds the newest entries last, and Channel.fetchMessages keeps the newest `limit` of them, deleted or not.
+    const listing = async (entries: string[], limit: number) => {
+      const page = entries.map((type, i) => ({
+        id: { _serialized: `M${i}` },
+        type,
+        body: type === 'chat' ? `post ${i}` : '',
+        timestamp: 1700000000 + i,
+        hasMedia: false,
+      }));
+      const fetchMessages = jest.fn(({ limit: last }: { limit: number }) => Promise.resolve(page.slice(-last)));
+      const getChannels = jest.fn().mockResolvedValue([{ id: { _serialized: CHANNEL }, name: 'News', fetchMessages }]);
+      const messages = await readyAdapter({ getChannels }).getChannelMessages(CHANNEL, limit);
+      return { ids: messages.map(m => m.id), asked: fetchMessages.mock.calls.map(([options]) => options.limit) };
+    };
+    const deleted = (count: number): string[] => Array.from({ length: count }, () => 'revoked');
+
+    it('answers the newest posts, as many as asked for, past the deleted ones', async () => {
+      expect((await listing(['chat', 'chat', 'revoked'], 1)).ids).toEqual(['M1']);
+      expect((await listing(['chat', 'chat', 'revoked', 'chat', ...deleted(9)], 2)).ids).toEqual(['M1', 'M3']);
+    });
+
+    it('answers fewer once the channel holds no more, and asks no further', async () => {
+      expect(await listing(['chat', ...deleted(6)], 4)).toEqual({ ids: ['M0'], asked: [4, 8] });
+      expect(await listing(deleted(3), 5)).toEqual({ ids: [], asked: [5] });
+    });
+
+    it('asks once when no post is missing', async () => {
+      expect(await listing(['chat', 'revoked', 'chat', 'chat'], 2)).toEqual({ ids: ['M2', 'M3'], asked: [2] });
+    });
+
+    it('looks back over 500 entries at most', async () => {
+      const { ids, asked } = await listing(['chat', 'chat', ...deleted(499)], 100);
+      expect(ids).toEqual(['M1']);
+      expect(asked).toEqual([100, 200, 400, 500]);
+    });
+  });
+
   it('getChannelById resolves from the subscribed-channel list (no getChannelById call)', async () => {
     // The shape Client.getChannels() returns: Channel._patch copies these fields and keeps the newsletter metadata
     // only under channelMetadata, which the mapping does not read, so no invite code, count or badge is filled.
