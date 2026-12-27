@@ -2919,6 +2919,7 @@ describe('BaileysEvents encrypted edits and reactions', () => {
       await flush();
       expect(onMessageEdited).not.toHaveBeenCalled();
       expect(recordMessageEdit).not.toHaveBeenCalled();
+      events.fenceStoredWrites(); // ends the hold, which would outlive the test by five minutes
     });
 
     it('is applied once the answer says the original was another message and its copy is gone', async () => {
