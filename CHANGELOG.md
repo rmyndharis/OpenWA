@@ -181,6 +181,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - whatsapp-web.js: an edit, a pin, a vote, a reaction, the reactions or receipts of a message and the deletion of a
   status answer that `409` too when the page reloads under them. They could answer `403`, `404`, an empty list or
   success with nothing done. A vote or a reaction can have gone through before the reload; a repeat changes nothing.
+- whatsapp-web.js: the status backfill of `STATUS_SEED_ON_READY` is repeated when WhatsApp Web reloads its page
+  meanwhile. No status posted before the session was ready was imported then.
 - whatsapp-web.js: a chat or channel history lists the messages of one second in the order WhatsApp Web holds them.
   WhatsApp dates a message to the second, and where the chat held more than `limit` they came out in reverse, a bot's
   reply ahead of the question. A chat read to its start is listed by time too, where a call could stand far from its
