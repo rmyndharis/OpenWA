@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Chat list: `lastMessageFromMe` tells whether the account sent the message a chat is previewed with, on any of its
+  devices, so finding the chats that wait for an answer no longer takes a history request per chat. It is absent when
+  that is not known. Thanks @fariskaya.
+
 ### Fixed
 
 - whatsapp-web.js: in the chat history, an own message whose author is a device of the account carries the account's
@@ -68,11 +74,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Plugins: `engine.getGroupInfo` answers `null` for an id that is no well-formed group id, without asking WhatsApp.
   On Baileys the call went to WhatsApp, which left it unanswered for 30 seconds; on whatsapp-web.js it threw.
 - SQLite: a message sent from the phone is stored `delivered` or `read` when that ack comes while its media is still
-  being fetched, on both engines. The ack found no row and was dropped, so the row stayed `sent` until a later ack;
-  its `message.ack` now follows its `message.sent`. Thanks @fariskaya for the report.
+  being fetched, on both engines. The ack found no row and was dropped, so the row stayed `sent` until a later ack.
+  Thanks @fariskaya for the report.
+- Events: the `message.ack` of an own message that is still being fetched, hooked or stored is dispatched after its
+  `message.sent`. It went out first, to a webhook that had not been told of the message.
+- Baileys: a channel post the account reads on another of its devices keeps its stored status and sends no
+  `message.ack`. It was set to `read` and announced as if the account had sent it.
+- Baileys: a receipt from one of the account's own devices no longer counts as a recipient's. A message to a broadcast
+  list, an own status or a message to oneself could read `delivered` or `read`, with a `message.ack`, once another
+  device of the account had received or opened it.
+- Baileys: no `message.ack` reports a status below the one the stored message has. A linked device of the account that
+  was off confirmed a message as `sent` after it had been `delivered` or `read`, and a refused copy, sent again to one
+  device, reported it as `failed`, so whoever keeps the last status saw it go back.
+- A message reported as `failed` that reaches its recipient after all moves on to `delivered` and `read`. Its stored
+  status stayed `failed`, while `message.ack` said otherwise.
+- whatsapp-web.js: the chat history, the chat list's preview and the events leave out a message scheduled on the phone
+  before the session was linked until it is sent. An own one was listed with its text, as if it were already in the chat.
 - whatsapp-web.js: `message.sent` carries the message an own message quotes, the coordinates of a location and the
   detail of a call, as `message.received` does, and the stored row keeps the quote and the call. A reply written on the
   phone reached webhooks, plugins and the dashboard without its quote. Thanks @fariskaya.
+- Sessions: with `AUTO_START_SESSIONS=true`, a session whose engine launch fails at boot is tried again on its reconnect
+  backoff, and reads `initializing` with the reason in `lastError` meanwhile. The launch was tried once, so on a host
+  that came up before its network the session stayed `failed` or `disconnected` until someone started it. Thanks
+  @fariskaya.
+- Dashboard: a session card shows why a launch keeps failing while the session is `initializing`, on a session never
+  linked too, and an open page picks the reason up within 30 seconds. It was shown only once the session was `failed`.
+- whatsapp-web.js: on SQLite, a message is delivered without its sender's contact fields or the message it quotes
+  when WhatsApp Web does not answer for them within `MEDIA_DOWNLOAD_TIMEOUT_MS`, as on PostgreSQL. It was held until
+  the page call's own limit, 180 seconds by default.
+- whatsapp-web.js: the message list of a channel holds as many posts as `limit` asks for, looking back over the
+  channel's newest 500 entries. Deleted posts are left out but counted towards the limit, so a channel that deletes its
+  posts answered with few or none.
+- Plugins: a message that a `message:sent` hook sends runs no `message:sent` hook itself however late the engine
+  hands it over. The mark that says so expired after five minutes, which a raised `MEDIA_DOWNLOAD_TIMEOUT_MS` on a
+  page that does not answer could outlast.
+- Development: `npm run check:sdk-coverage`, `npm run check:chart` and the script specs give the same verdicts on a
+  Windows checkout with CRLF line endings, where the SDK coverage check reported query parameters that are sent as
+  missing. Thanks @Sandeepsharmawagle.
 
 ## [0.42.0] - 2026-12-25
 

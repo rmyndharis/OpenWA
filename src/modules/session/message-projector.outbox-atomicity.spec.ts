@@ -660,8 +660,9 @@ describe('MessageProjector + WebhookOutbox transactional atomicity (SQLite)', ()
       expect(mockFetch).not.toHaveBeenCalled();
     });
 
-    it.each([
-      ['that names the chat', true],
+    it.each<[string, boolean]>([
+      // Only of a message the account sent: a received one takes no receipt that names its chat.
+      ...(fromMe ? [['that names the chat', true] as [string, boolean]] : []),
       ['that names no chat', false],
     ])(
       'writes a receipt %s to the row when it came longer before the commit than its own retry waits',
@@ -1086,7 +1087,8 @@ describe('MessageProjector + WebhookOutbox transactional atomicity (SQLite)', ()
           body: 'edited text',
           fromMe,
         } as never);
-        projector.handleMessageAck(sessionId, engine, msg.id, 'read', msg.chatId);
+        // A received message takes no receipt that names its chat.
+        projector.handleMessageAck(sessionId, engine, msg.id, 'read', fromMe ? msg.chatId : undefined);
       });
       // The commit lands and reports a busy database: the retry meets the message's own row.
       failAfterTheCommit(() => {

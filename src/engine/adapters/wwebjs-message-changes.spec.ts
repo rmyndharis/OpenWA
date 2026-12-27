@@ -261,6 +261,12 @@ describe.each([
   const events = (event: string): Row[] =>
     (dispatch.mock.calls as Array<[string, string, Row]>).filter(c => c[1] === event).map(c => c[2]);
 
+  /** A message's own event and its acks, in the order they were dispatched. */
+  const sentAndAcks = (): string[] =>
+    (dispatch.mock.calls as Array<[string, string, Row]>)
+      .filter(c => c[1] === 'message.sent' || c[1] === 'message.ack')
+      .map(c => (c[1] === 'message.ack' ? `ack ${String(c[2].status)}` : 'sent'));
+
   const download = () => {
     const page = deferred<{ mimetype: string; data: string }>();
     return { page: jest.fn(() => page.promise), finish: () => page.resolve({ mimetype: 'image/png', data: 'QUJD' }) };
@@ -553,11 +559,11 @@ describe.each([
       { id: { _serialized: id }, from: SELF, to: CHAT, body: '', type: 'image', fromMe: true, hasMedia: true },
       ack,
     );
-  const holdAckRetries = () => {
+  const holdTimers = (...delays: number[]) => {
     const held: Array<() => void> = [];
     const realSetTimeout = global.setTimeout;
     const spy = jest.spyOn(global, 'setTimeout').mockImplementation((fn: () => void, ms?: number) => {
-      if (ms !== ACK_RECONCILE_DELAY_MS) return realSetTimeout(fn, ms);
+      if (!delays.includes(ms as number)) return realSetTimeout(fn, ms);
       held.push(fn);
       return realSetTimeout(() => undefined, 0);
     });
@@ -569,6 +575,9 @@ describe.each([
       restore: () => spy.mockRestore(),
     };
   };
+  const holdAckRetries = () => holdTimers(ACK_RECONCILE_DELAY_MS);
+  // The deadline of a page lookup, as MEDIA_DOWNLOAD_TIMEOUT_MS sets it: a delay no other timer of a case has.
+  const LOOKUP_DEADLINE_MS = 4321;
 
   // An id as whatsapp-web.js serializes it, which names its chat, and one that names none: the session reads the
   // two by different paths.
@@ -591,13 +600,15 @@ describe.each([
         expect(rows).toEqual([expect.objectContaining({ waMessageId: id, status: 'delivered' })]);
         expect(events('message.sent')).toHaveLength(1);
         expect(events('message.ack')).toEqual([expect.objectContaining({ id, status: 'delivered' })]);
+        // message.sent carries no status: whoever learns of the message from it can place the ack only after it.
+        expect(sentAndAcks()).toEqual(['sent', 'ack delivered']);
       } finally {
         retries.restore();
       }
     },
   );
 
-  it('stores the furthest of the acks that came during the download of an own image', async () => {
+  it('stores and reports the furthest of the acks that came during the download of an own image', async () => {
     const retries = holdAckRetries();
     try {
       const media = download();
@@ -612,7 +623,7 @@ describe.each([
       await retries.run();
 
       expect(rows).toEqual([expect.objectContaining({ waMessageId: 'S', status: 'read' })]);
-      expect(events('message.ack').map(a => a.status)).toEqual(['read', 'delivered']);
+      expect(sentAndAcks()).toEqual(['sent', 'ack read']);
     } finally {
       retries.restore();
     }
@@ -656,6 +667,7 @@ describe.each([
 
       expect(rows).toEqual([expect.objectContaining({ waMessageId: 'S', status: 'delivered' })]);
       expect(events('message.ack')).toHaveLength(1);
+      expect(sentAndAcks()).toEqual(['sent', 'ack delivered']);
     } finally {
       retries.restore();
     }
@@ -706,6 +718,53 @@ describe.each([
     expect(events('message.sent')).toEqual([]);
   });
 
+  // A lookup the page leaves unanswered holds a message for MEDIA_DOWNLOAD_TIMEOUT_MS, on either wiring: its timers
+  // are run here by hand.
+  it('hands a reply over without the contact and the quote the page never gives', async () => {
+    process.env.MEDIA_DOWNLOAD_TIMEOUT_MS = String(LOOKUP_DEADLINE_MS);
+    const deadlines = holdTimers(LOOKUP_DEADLINE_MS);
+    try {
+      client.emit('message', {
+        ...incoming('A', 'Friday', { contact: new Promise<null>(() => undefined) }),
+        hasQuotedMsg: true,
+        getQuotedMessage: () => new Promise(() => undefined),
+      });
+      await flush();
+      expect(rows).toEqual([]);
+      await deadlines.run(); // of the contact
+      await deadlines.run(); // of the quote
+
+      expect(rows).toEqual([expect.objectContaining({ waMessageId: 'A', body: 'Friday' })]);
+      expect(rows[0].metadata ?? {}).not.toHaveProperty('quotedMessage');
+      expect(events('message.received')).toHaveLength(1);
+    } finally {
+      deadlines.restore();
+    }
+  });
+
+  it('stores an own reply as delivered at the deadline of a quote lookup the page never answers', async () => {
+    process.env.MEDIA_DOWNLOAD_TIMEOUT_MS = String(LOOKUP_DEADLINE_MS);
+    const timers = holdTimers(LOOKUP_DEADLINE_MS, ACK_RECONCILE_DELAY_MS);
+    try {
+      client.emit('message_create', {
+        ...incoming('S', 'Friday', { fromMe: true }),
+        hasQuotedMsg: true,
+        getQuotedMessage: () => new Promise(() => undefined),
+      });
+      await flush();
+      ackEvent('S', 2);
+      await flush();
+      expect(rows).toEqual([]);
+      await timers.run();
+      await timers.run();
+
+      expect(rows).toEqual([expect.objectContaining({ waMessageId: 'S', body: 'Friday', status: 'delivered' })]);
+      expect(rows[0].metadata ?? {}).not.toHaveProperty('quotedMessage');
+    } finally {
+      timers.restore();
+    }
+  });
+
   // A download that fails ends the processing too: the echo goes without its media, and the ack kept for it after.
   it('advances the row a REST send stored when the download of its echo failed after the ack came', async () => {
     rows.push(sentByRest());
@@ -717,6 +776,61 @@ describe.each([
     expect(page).toHaveBeenCalled();
     expect(rows).toEqual([expect.objectContaining({ waMessageId: 'S', status: 'delivered' })]);
     expect(events('message.ack')).toHaveLength(1);
+    expect(sentAndAcks()).toEqual(['sent', 'ack delivered']);
+  });
+
+  // The message waits for a plugin's message:sent hook: handed over, not yet written or announced.
+  it('announces the ack of an own message behind it when the ack came during its hook chain', async () => {
+    const hook = deferred<void>();
+    rewrite = data => data;
+    const execute = (projector as unknown as { hookManager: { execute: jest.Mock } }).hookManager.execute;
+    const run = execute.getMockImplementation()!;
+    execute.mockImplementation(async (event: string, data: unknown) => {
+      if (event === 'message:sent') await hook.promise;
+      return run(event, data) as Promise<unknown>;
+    });
+    client.emit('message_create', own('S', 'hi'));
+    await flush();
+    ackEvent('S', 2);
+    await flush();
+    expect(sentAndAcks()).toEqual([]);
+
+    hook.resolve();
+    await flush();
+
+    expect(rows).toEqual([expect.objectContaining({ waMessageId: 'S', status: 'delivered' })]);
+    expect(sentAndAcks()).toEqual(['sent', 'ack delivered']);
+  });
+
+  // Nothing goes out for the message, so nothing can be waited for: the ack is still told, once.
+  it('still announces the ack of an own message deleted for everyone while it was processed', async () => {
+    const media = download();
+    client.emit('message_create', incoming('S', '', { page: media.page, fromMe: true }));
+    await flush();
+    ackEvent('S', 2);
+    await flush();
+    revokeEvent(client, 'S', { fromMe: true });
+    await flush();
+    media.finish();
+    await flush();
+
+    expect(events('message.sent')).toEqual([]);
+    expect(events('message.ack')).toEqual([expect.objectContaining({ id: 'S', status: 'delivered' })]);
+  });
+
+  // Control: an ack of a message already announced goes out at once.
+  it('announces an ack at once when its message went out before', async () => {
+    client.emit('message_create', own('S', 'hi'));
+    await flush();
+    expect(sentAndAcks()).toEqual(['sent']);
+    const write = deferred<void>();
+    holdWrite = () => write.promise;
+    ackEvent('S', 2);
+    await flush();
+
+    expect(sentAndAcks()).toEqual(['sent', 'ack delivered']);
+    write.resolve();
+    await flush();
   });
 
   // An edit that repeats the text the message carries changes nothing: it is announced, and leaves no mark.

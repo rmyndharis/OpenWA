@@ -377,7 +377,12 @@ export function useChatRowActions({
         expectSuccess(await sessionApi.clearChatMessages(sessionId, chat.id));
         showSuccessToast(t('chats.rowActions.cleared', { name }));
         // The row draws a placeholder from the type of the message it last held (a contact), so the type goes too.
-        patchChat(sessionId, chat.id, { lastMessage: '', lastMessageType: undefined, unreadCount: 0 });
+        patchChat(sessionId, chat.id, {
+          lastMessage: '',
+          lastMessageType: undefined,
+          lastMessageFromMe: undefined,
+          unreadCount: 0,
+        });
         // The thread cache holds the messages just deleted; the next open reads the empty chat.
         await queryClient.invalidateQueries({ queryKey: messagesQueryKey(sessionId, chat.id) });
       } else {

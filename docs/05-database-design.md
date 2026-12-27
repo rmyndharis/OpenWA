@@ -460,7 +460,7 @@ clears it, and so does a gateway restart.
 
 | Key                    | Default   | Effect                                                                                                                                                                                                                                                                      |
 | ---------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `maxReconnectAttempts` | unlimited | Reconnect attempt cap, clamped to 0-20 (`0` disables reconnect entirely). Bounds the gateway's own reconnect: every reconnect on whatsapp-web.js, and on Baileys only the one after a logged-out close                                                                      |
+| `maxReconnectAttempts` | unlimited | Reconnect attempt cap, clamped to 0-20 (`0` disables reconnect entirely). Bounds the gateway's own reconnect: every reconnect on whatsapp-web.js, on Baileys only the one after a logged-out close, and on both a boot auto-start whose launch fails                        |
 | `reconnectBaseDelay`   | `5000` ms | Base delay of the reconnect backoff, clamped to 1000-300000 ms. Same engine scope as `maxReconnectAttempts`                                                                                                                                                                 |
 | `autoRejectCalls`      | `false`   | Auto-reject an incoming call as soon as it rings (Baileys only)                                                                                                                                                                                                             |
 | `linkPreview`          | unset     | Link preview of a `send-text` or `send-template` that sets neither `linkPreview` nor `customLinkPreview`. Unset keeps the engine's default: a preview on whatsapp-web.js, none on Baileys                                                                                   |
@@ -469,6 +469,8 @@ clears it, and so does a gateway restart.
 The gateway's reconnect attempt count restarts only once the session has stayed READY for 5 minutes,
 so a session that keeps dropping sooner than that spends a finite `maxReconnectAttempts` and ends
 FAILED. The Baileys in-engine retry has no attempt cap and never ends FAILED on a transient drop.
+A boot auto-start (`AUTO_START_SESSIONS=true`) whose launch fails is tried again under both keys, on
+either engine.
 
 Set them at creation with `POST /api/sessions`, or on an existing session with
 `PATCH /api/sessions/{sessionId}/config` — no restart, and no re-scan of the QR. The patch merges, so a key

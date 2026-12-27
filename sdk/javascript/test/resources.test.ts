@@ -417,6 +417,18 @@ describe('ChatsResource last-message metadata', () => {
     expect(chats[0].lastMessageType).toBe('image');
     expect(chats[1].lastMessageType).toBeUndefined();
   });
+
+  it('keeps false apart from an omitted lastMessageFromMe', async () => {
+    const t = new MockTransport().on('GET', /\/chats$/, {
+      body: [
+        { id: 'own@c.us', lastMessageFromMe: true },
+        { id: 'theirs@c.us', lastMessageFromMe: false },
+        { id: 'empty@c.us' },
+      ],
+    });
+    const chats = await client(t).chats.list('s');
+    expect(chats.map(c => c.lastMessageFromMe)).toEqual([true, false, undefined]);
+  });
 });
 
 describe('ChatsResource phone of a privacy-id chat', () => {

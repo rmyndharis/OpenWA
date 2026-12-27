@@ -1,6 +1,6 @@
 import { MessageTypes, type Client } from 'whatsapp-web.js';
 import { Channel, ChannelMessage } from '../interfaces/whatsapp-engine.interface';
-import { BusinessClient, WwjsChannelData, readWid } from '../types/whatsapp-web-js.types';
+import { BusinessClient, WwjsChannelData, WwjsChannelMessage, readWid } from '../types/whatsapp-web-js.types';
 import { EngineNotSupportedError } from '../../common/errors/engine-not-supported.error';
 import { EnginePageReloadingError } from '../../common/errors/engine-page-reloading.error';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
@@ -8,6 +8,9 @@ import { EngineTransportError } from '../../common/errors/engine-transport.error
 import { ChannelNotFoundError } from '../../common/errors/channel-not-found.error';
 import { type WwebjsEngineHost, withPageWrite, reportPageDeath } from './wwebjs-host';
 import { type EvaluatePage, isRetryableStatus, maybeCreated } from './wwebjs-page-writes';
+
+/** How many of a channel's newest entries are read for its messages, deleted ones included. */
+const CHANNEL_LOOKBACK = 500;
 
 /** The writes to a channel that whatsapp-web.js runs in the page and answers with a boolean. */
 export type ChannelWrite = 'delete' | 'mute' | 'unmute' | 'unsubscribe';
@@ -394,14 +397,17 @@ export class WwebjsChannels {
     // splice are both gated on `searchOptions.limit > 0` (Channel.js), so a 0/negative/NaN
     // limit fails OPEN and returns every loaded message. Substitute the default instead.
     const safeLimit = Number.isFinite(limit) && limit >= 1 ? Math.trunc(limit) : 50;
-    const messages = await this.withPage('getChannelMessages', () => channel.fetchMessages({ limit: safeLimit }));
     // WhatsApp Web keeps a deleted update in the list, as a `revoked` entry with no text and no media, and
     // the response has no field that could say so: a deleted update, and any entry that carries neither
-    // text nor media, is left out.
-    const posts = (messages ?? []).filter(
-      msg => msg.type !== MessageTypes.REVOKED && (Boolean(msg.body) || Boolean(msg.hasMedia)),
-    );
-    return posts.map(msg => ({
+    // text nor media, is left out. The library counts these against its limit, so it is asked for more until
+    // enough posts are left, the channel holds no more, or CHANNEL_LOOKBACK entries were read.
+    let posts: WwjsChannelMessage[];
+    for (let asked = safeLimit; ; asked = Math.min(asked * 2, CHANNEL_LOOKBACK)) {
+      const entries = (await this.withPage('getChannelMessages', () => channel.fetchMessages({ limit: asked }))) ?? [];
+      posts = entries.filter(msg => msg.type !== MessageTypes.REVOKED && (Boolean(msg.body) || Boolean(msg.hasMedia)));
+      if (posts.length >= safeLimit || entries.length < asked || asked >= CHANNEL_LOOKBACK) break;
+    }
+    return posts.slice(-safeLimit).map(msg => ({
       // Read `$1` before the sentinel (#747), and don't `String()` the object branch: that turned an
       // unreadable id into the literal "undefined" rather than the empty sentinel every other path
       // uses. Read-only endpoint — never persisted, never ack-matched — so `''` carries no collision
