@@ -92,6 +92,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - whatsapp-web.js: on SQLite, a message is delivered without its sender's contact fields or the message it quotes
   when WhatsApp Web does not answer for them within `MEDIA_DOWNLOAD_TIMEOUT_MS`, as on PostgreSQL. It was held until
   the page call's own limit, 180 seconds by default.
+- whatsapp-web.js: the message list of a channel holds as many posts as `limit` asks for, looking back over the
+  channel's newest 500 entries. Deleted posts are left out but counted towards the limit, so a channel that deletes its
+  posts answered with few or none.
 - Plugins: a message that a `message:sent` hook sends runs no `message:sent` hook itself however late the engine
   hands it over. The mark that says so expired after five minutes, which a raised `MEDIA_DOWNLOAD_TIMEOUT_MS` on a
   page that does not answer could outlast.
