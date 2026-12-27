@@ -1034,6 +1034,90 @@ describe('WhatsAppWebJsAdapter.getChatHistory enrichment (parity with the live p
     expect(chat.fetchMessages).toHaveBeenCalledWith({ limit: 7 });
   });
 
+  describe('with entries it leaves out', () => {
+    // The page holds the newest entries last, and Chat.fetchMessages keeps the newest `limit` of them, listed or not.
+    const listing = async (
+      entries: string[],
+      limit: number,
+      {
+        chatId = '6281200000001@c.us',
+        signal,
+        onRead,
+      }: {
+        chatId?: string;
+        signal?: AbortSignal;
+        onRead?: (limit: number, lifecycle: { navigationCount: number }) => void;
+      } = {},
+    ) => {
+      const page = entries.map((type, i) => ({
+        id: { _serialized: `M${i}` },
+        from: '6281200000001@c.us',
+        type: type === 'copy' ? 'image' : type,
+        body: '',
+        timestamp: 1700000000 + i,
+        getContact: () => Promise.resolve(null),
+        _data: type === 'copy' ? { parentMsgKey: 'M0', associationType: 'HD_IMAGE_DUAL_UPLOAD' } : {},
+      }));
+      const fetchMessages = jest.fn(({ limit: last }: { limit: number }) => {
+        onRead?.(last, (adapter as unknown as { lifecycle: { navigationCount: number } }).lifecycle);
+        return Promise.resolve(page.slice(-last));
+      });
+      const adapter = readyAdapter({ getChatById: jest.fn().mockResolvedValue({ fetchMessages }) });
+      const messages = await adapter.getChatHistory(chatId, limit, false, undefined, signal);
+      return { ids: messages.map(m => m.id), asked: fetchMessages.mock.calls.map(([options]) => options.limit) };
+    };
+    const headers = (count: number): string[] => Array.from({ length: count }, () => 'album');
+
+    it('answers the newest messages, as many as asked for', async () => {
+      expect(await listing(['chat', 'chat', 'album', 'chat'], 2)).toEqual({ ids: ['M1', 'M3'], asked: [2, 4] });
+      expect(await listing(['image', 'image', 'copy'], 2, { chatId: 'status@broadcast' })).toEqual({
+        ids: ['M0', 'M1'],
+        asked: [2, 4],
+      });
+    });
+
+    it('answers fewer once the chat holds no more, and asks no further', async () => {
+      expect(await listing(['chat', ...headers(6)], 4)).toEqual({ ids: ['M0'], asked: [4, 8] });
+      expect(await listing(headers(3), 5)).toEqual({ ids: [], asked: [5] });
+    });
+
+    it('asks once when no message is missing', async () => {
+      expect(await listing(['chat', 'album', 'chat', 'chat'], 2)).toEqual({ ids: ['M2', 'M3'], asked: [2] });
+    });
+
+    it('looks back over 500 entries more at most', async () => {
+      const { ids, asked } = await listing(['chat', 'chat', ...headers(599)], 100);
+      expect(ids).toEqual(['M1']);
+      expect(asked).toEqual([100, 200, 400, 600]);
+    });
+
+    it('answers from the read before it when a larger one fails, unless the page is gone', async () => {
+      const failing = (beyond: number, message: string) => ({
+        onRead: (asked: number) => {
+          if (asked > beyond) throw new Error(message);
+        },
+      });
+      const entries = ['chat', 'album', 'chat'];
+      expect(await listing(entries, 2, failing(2, 'Evaluation failed: t'))).toEqual({ ids: ['M2'], asked: [2, 4] });
+      await expect(listing(entries, 2, failing(2, 'Target closed'))).rejects.toBeInstanceOf(EngineTransportError);
+      await expect(listing(entries, 2, failing(0, 'Evaluation failed: t'))).rejects.toThrow('Evaluation failed: t');
+    });
+
+    it('answers the retryable 409 when the page reloads between two reads', async () => {
+      const onRead = (asked: number, lifecycle: { navigationCount: number }): void => {
+        if (asked === 4) lifecycle.navigationCount++;
+      };
+      const reloaded = listing(['album', 'chat'], 2, { onRead });
+      await expect(reloaded).rejects.toBeInstanceOf(EnginePageReloadingError);
+      expect((await listing(['chat', 'chat', 'album', 'chat'], 2, { onRead })).ids).toEqual(['M1', 'M3']);
+    });
+
+    it('asks no further once the client is gone', async () => {
+      const { asked } = await listing(['chat', ...headers(600)], 100, { signal: AbortSignal.abort() });
+      expect(asked).toEqual([100]);
+    });
+  });
+
   it('populates location coordinates and resolves the quoted message for historical messages', async () => {
     const locMsg = {
       id: { _serialized: 'M1' },
@@ -1231,8 +1315,7 @@ describe('WhatsAppWebJsAdapter.getChatHistory enrichment (parity with the live p
 
     const out = await readyAdapter(client).getChatHistory('120363000@g.us', 50, false);
 
-    expect(alice1.getContact).toHaveBeenCalledTimes(1);
-    expect(alice2.getContact).not.toHaveBeenCalled();
+    expect(alice1.getContact.mock.calls.length + alice2.getContact.mock.calls.length).toBe(1);
     expect(bob.getContact).toHaveBeenCalledTimes(1);
     expect(out.map(m => m.contact)).toEqual([{ pushName: 'Alice' }, { pushName: 'Alice' }, { pushName: 'Bob' }]);
   });
@@ -1309,12 +1392,12 @@ describe('WhatsAppWebJsAdapter.getChatHistory enrichment (parity with the live p
       getContactById: jest.fn().mockResolvedValue({ pushname: 'Shop' }),
     };
     const adapter = readyAdapter(client);
-    // The session leaves READY during the first lookup, before the device author of the second message is asked.
+    // The session leaves READY during the first lookup, of the newest message, before a device author is asked for.
     const stops = jest.fn().mockImplementation(() => {
       (adapter as unknown as { status: EngineStatus }).status = EngineStatus.DISCONNECTED;
       return Promise.resolve({ pushname: 'Shop' });
     });
-    const page = [message('M12', undefined, stops), message('M13', '159442138038327:12@lid', jest.fn())];
+    const page = [message('M12', '159442138038327:12@lid', jest.fn()), message('M13', undefined, stops)];
     client.getChatById.mockResolvedValue({ fetchMessages: jest.fn().mockResolvedValue(page) });
 
     await expect(adapter.getChatHistory('999@lid', 50, false)).rejects.toBeInstanceOf(EngineNotReadyError);
@@ -1384,35 +1467,36 @@ describe('WhatsAppWebJsAdapter.getChatHistory enrichment (parity with the live p
       expect(out[1].media).toEqual({ mimetype: 'image/jpeg', data: 'QUJDRA' });
     });
 
-    it('marks later media omitted once the budget is spent — no download, bounded response', async () => {
-      process.env[ENV] = '4'; // exactly the first payload's base64 length
+    it('marks older media omitted once the newest messages spent the budget, with no download', async () => {
+      process.env[ENV] = '4'; // exactly one payload's base64 length
       const m1 = mediaMsg('M8', 'QUJD');
       const m2 = mediaMsg('M9', 'QUJD');
       const m3 = mediaMsg('M10', 'QUJD');
 
       const out = await readyAdapter(clientFor(m1, m2, m3)).getChatHistory('6281200000001@c.us', 50, true);
 
-      // The message that consumes the last of the budget stays inline (check-then-spend); only the
-      // messages AFTER the budget is exhausted degrade to the declared-only marker.
-      expect(out[0].media).toEqual({ mimetype: 'image/jpeg', data: 'QUJD' });
+      // The message that consumes the last of the budget stays inline (check-then-spend); only the messages
+      // read after the budget is exhausted, the older ones, degrade to the declared-only marker.
+      expect(out.map(m => m.id)).toEqual(['M8', 'M9', 'M10']);
+      expect(out[0].media).toEqual({ mimetype: 'image/jpeg', omitted: true, sizeBytes: 4 });
       expect(out[1].media).toEqual({ mimetype: 'image/jpeg', omitted: true, sizeBytes: 4 });
-      expect(out[2].media).toEqual({ mimetype: 'image/jpeg', omitted: true, sizeBytes: 4 });
+      expect(out[2].media).toEqual({ mimetype: 'image/jpeg', data: 'QUJD' });
+      expect(m1.downloadMedia).not.toHaveBeenCalled();
       expect(m2.downloadMedia).not.toHaveBeenCalled();
-      expect(m3.downloadMedia).not.toHaveBeenCalled();
     });
 
     it('does not spend the aggregate budget when the caller passes its own per-item cap (status seed)', async () => {
-      process.env[ENV] = '4'; // would omit everything after the first payload on the response path
+      process.env[ENV] = '4'; // would omit everything but the newest payload on the response path
       const m1 = mediaMsg('M14', 'QUJD');
       const m2 = mediaMsg('M15', 'QUJD');
 
       const out = await readyAdapter(clientFor(m1, m2)).getChatHistory('status@broadcast', 50, true, 10 * 1024 * 1024);
 
       // The seed ingests items into the store instead of serialising one HTTP response — its own
-      // per-item cap is the accounting, so the aggregate response budget must not strip later items.
+      // per-item cap is the accounting, so the aggregate response budget must not strip older items.
       expect(out[0].media).toEqual({ mimetype: 'image/jpeg', data: 'QUJD' });
       expect(out[1].media).toEqual({ mimetype: 'image/jpeg', data: 'QUJD' });
-      expect(m2.downloadMedia).toHaveBeenCalled();
+      expect(m1.downloadMedia).toHaveBeenCalled();
     });
 
     // The per-item cap is clamped to MEDIA_DOWNLOAD_MAX_BYTES, so an override above it must not
@@ -1429,9 +1513,9 @@ describe('WhatsAppWebJsAdapter.getChatHistory enrichment (parity with the live p
 
         const out = await readyAdapter(clientFor(...msgs)).getChatHistory('status@broadcast', 50, true, 1024 * 1024);
 
-        expect(out.slice(0, 5).map(m => m.media)).toEqual(Array(5).fill({ mimetype: 'image/jpeg', data: 'QUJD' }));
-        expect(out[5].media).toEqual({ mimetype: 'image/jpeg', omitted: true, sizeBytes: 3 });
-        expect(msgs[5].downloadMedia).not.toHaveBeenCalled();
+        expect(out.slice(1).map(m => m.media)).toEqual(Array(5).fill({ mimetype: 'image/jpeg', data: 'QUJD' }));
+        expect(out[0].media).toEqual({ mimetype: 'image/jpeg', omitted: true, sizeBytes: 3 });
+        expect(msgs[0].downloadMedia).not.toHaveBeenCalled();
       } finally {
         if (origMax === undefined) delete process.env.MEDIA_DOWNLOAD_MAX_BYTES;
         else process.env.MEDIA_DOWNLOAD_MAX_BYTES = origMax;
@@ -1441,11 +1525,11 @@ describe('WhatsAppWebJsAdapter.getChatHistory enrichment (parity with the live p
     it('stops the read loop when the abort signal fires (client disconnect)', async () => {
       const controller = new AbortController();
       const m1 = mediaMsg('M11', 'QUJD');
-      m1.downloadMedia.mockImplementation(() => {
-        controller.abort(); // the disconnect lands while the first download is in flight
+      const m2 = mediaMsg('M12', 'QUJD');
+      m2.downloadMedia.mockImplementation(() => {
+        controller.abort(); // the disconnect lands while the first download, of the newest message, is in flight
         return Promise.resolve({ data: 'QUJD', mimetype: 'image/jpeg' });
       });
-      const m2 = mediaMsg('M12', 'QUJD');
 
       const out = await readyAdapter(clientFor(m1, m2)).getChatHistory(
         '6281200000001@c.us',
@@ -1455,8 +1539,8 @@ describe('WhatsAppWebJsAdapter.getChatHistory enrichment (parity with the live p
         controller.signal,
       );
 
-      expect(out).toHaveLength(1); // the second message is never processed
-      expect(m2.downloadMedia).not.toHaveBeenCalled();
+      expect(out.map(m => m.id)).toEqual(['M12']); // the older message is never processed
+      expect(m1.downloadMedia).not.toHaveBeenCalled();
     });
 
     it('returns an empty result without downloading when the signal is already aborted', async () => {
@@ -1900,10 +1984,10 @@ describe('WhatsAppWebJsAdapter.forwardMessage (returns the real sent id, not a s
     const forward = jest.fn().mockResolvedValue(undefined);
     const sourceChat = { fetchMessages: jest.fn().mockResolvedValue([{ id: { _serialized: 'SRC1' }, forward }]) };
     const adapter = readyAdapter({});
-    const { lifecycle } = adapter as unknown as { lifecycle: { stampedNavigations: () => number } };
+    const { lifecycle } = adapter as unknown as { lifecycle: { latestReload: () => number } };
     // A chat of a fresh page holds only what that page has loaded.
     const destChat = { fetchMessages: jest.fn().mockResolvedValue([row('TEXT')]) };
-    jest.spyOn(lifecycle, 'stampedNavigations').mockImplementation(() => destChat.fetchMessages.mock.calls.length);
+    jest.spyOn(lifecycle, 'latestReload').mockImplementation(() => destChat.fetchMessages.mock.calls.length);
     (adapter as unknown as { client: { getChatById: unknown } }).client.getChatById = jest.fn((id: string) =>
       Promise.resolve(id === '6281200000002@c.us' ? destChat : sourceChat),
     );
@@ -2014,7 +2098,11 @@ describe('WhatsAppWebJsAdapter channels (#625 — wwebjs Client has no getChanne
 
   describe('getChannelMessages in a channel that holds deleted posts', () => {
     // The page holds the newest entries last, and Channel.fetchMessages keeps the newest `limit` of them, deleted or not.
-    const listing = async (entries: string[], limit: number) => {
+    const listing = async (
+      entries: string[],
+      limit: number,
+      onRead?: (limit: number, lifecycle: { navigationCount: number }) => void,
+    ) => {
       const page = entries.map((type, i) => ({
         id: { _serialized: `M${i}` },
         type,
@@ -2022,9 +2110,14 @@ describe('WhatsAppWebJsAdapter channels (#625 — wwebjs Client has no getChanne
         timestamp: 1700000000 + i,
         hasMedia: false,
       }));
-      const fetchMessages = jest.fn(({ limit: last }: { limit: number }) => Promise.resolve(page.slice(-last)));
+      // eslint-disable-next-line @typescript-eslint/require-await -- a read of the page rejects, it does not throw
+      const fetchMessages = jest.fn(async ({ limit: last }: { limit: number }) => {
+        onRead?.(last, (adapter as unknown as { lifecycle: { navigationCount: number } }).lifecycle);
+        return page.slice(-last);
+      });
       const getChannels = jest.fn().mockResolvedValue([{ id: { _serialized: CHANNEL }, name: 'News', fetchMessages }]);
-      const messages = await readyAdapter({ getChannels }).getChannelMessages(CHANNEL, limit);
+      const adapter = readyAdapter({ getChannels });
+      const messages = await adapter.getChannelMessages(CHANNEL, limit);
       return { ids: messages.map(m => m.id), asked: fetchMessages.mock.calls.map(([options]) => options.limit) };
     };
     const deleted = (count: number): string[] => Array.from({ length: count }, () => 'revoked');
@@ -2047,6 +2140,24 @@ describe('WhatsAppWebJsAdapter channels (#625 — wwebjs Client has no getChanne
       const { ids, asked } = await listing(['chat', 'chat', ...deleted(499)], 100);
       expect(ids).toEqual(['M1']);
       expect(asked).toEqual([100, 200, 400, 500]);
+    });
+
+    it('answers from the read before it when a larger one fails, unless the page is gone', async () => {
+      const entries = ['chat', 'revoked', 'chat'];
+      const failing = (beyond: number, message: string) => (asked: number) => {
+        if (asked > beyond) throw new Error(message);
+      };
+      expect(await listing(entries, 2, failing(2, 'Evaluation failed: t'))).toEqual({ ids: ['M2'], asked: [2, 4] });
+      await expect(listing(entries, 2, failing(2, 'Target closed'))).rejects.toBeInstanceOf(EngineTransportError);
+      await expect(listing(entries, 2, failing(0, 'Evaluation failed: t'))).rejects.toThrow('Evaluation failed: t');
+    });
+
+    it('answers the retryable 409 when the page reloads between two reads', async () => {
+      const onRead = (asked: number, lifecycle: { navigationCount: number }): void => {
+        if (asked === 4) lifecycle.navigationCount++;
+      };
+      await expect(listing(['revoked', 'chat'], 2, onRead)).rejects.toBeInstanceOf(EnginePageReloadingError);
+      expect((await listing(['chat', 'chat', 'revoked', 'chat'], 2, onRead)).ids).toEqual(['M1', 'M3']);
     });
   });
 
@@ -6801,6 +6912,45 @@ describe('editMessage', () => {
     expect(res.id).toBe('true_628@c.us_RAW1');
   });
 
+  it('finds a message as far back as the chat history lists one, and no further', async () => {
+    const edit = jest.fn().mockResolvedValue({ id: { _serialized: 'M50' }, timestamp: 1700000002 });
+    const page = Array.from({ length: 650 }, (_, i) => ({ id: { _serialized: `M${i}`, id: `RAW${i}` }, edit }));
+    const fetchMessages = jest.fn(({ limit }: { limit: number }) => Promise.resolve(page.slice(-limit)));
+    const adapter = ready({ getChatById: jest.fn().mockResolvedValue({ fetchMessages }) });
+    const asked = () => fetchMessages.mock.calls.map(([{ limit }]) => limit);
+
+    await adapter.editMessage('628123456789@c.us', 'M550', 'x');
+    expect(asked()).toEqual([100]);
+    fetchMessages.mockClear();
+    await adapter.editMessage('628123456789@c.us', 'M50', 'x');
+    expect(asked()).toEqual([100, 600]);
+    await expect(adapter.editMessage('628123456789@c.us', 'M49', 'x')).rejects.toBeInstanceOf(MessageNotFoundError);
+    expect(edit).toHaveBeenCalledTimes(2);
+
+    // A chat that holds no more is not asked again.
+    page.length = 40;
+    fetchMessages.mockClear();
+    await expect(adapter.editMessage('628123456789@c.us', 'M49', 'x')).rejects.toBeInstanceOf(MessageNotFoundError);
+    expect(asked()).toEqual([100]);
+  });
+
+  it('answers the retryable 409 for a message or a chat a page that reloaded meanwhile does not hold yet', async () => {
+    const getChatById = jest.fn();
+    const adapter = ready({ getChatById });
+    const reloadsAnd = <T>(answer: T) =>
+      jest.fn(() => {
+        (adapter as unknown as { lifecycle: { navigationCount: number } }).lifecycle.navigationCount++;
+        return Promise.resolve(answer);
+      });
+    for (const lookup of [jest.fn().mockResolvedValue({ fetchMessages: reloadsAnd([]) }), reloadsAnd(undefined)]) {
+      getChatById.mockImplementation(lookup);
+      const edit = adapter.editMessage('628123456789@c.us', 'M1', 'x');
+      await expect(edit).rejects.toBeInstanceOf(EnginePageReloadingError);
+    }
+    // The history of a chat the page does not hold is an empty list otherwise.
+    await expect(adapter.getChatHistory('628123456789@c.us')).rejects.toBeInstanceOf(EnginePageReloadingError);
+  });
+
   it('throws MessageNotFoundError when the message is outside the fetch window', async () => {
     const adapter = ready(chatWith([]));
     await expect(adapter.editMessage('628123456789@c.us', 'GONE', 'x')).rejects.toBeInstanceOf(MessageNotFoundError);
@@ -7046,7 +7196,7 @@ describe('votePoll', () => {
     expect((err as Error).message).toBe('Evaluation failed');
   });
 
-  it('404s for a poll outside the 100-message fetch window', async () => {
+  it('404s for a poll outside the fetch window', async () => {
     const adapter = ready(chatWith([]));
     await expect(adapter.votePoll('628123456789@c.us', 'OLD', ['x'])).rejects.toBeInstanceOf(MessageNotFoundError);
   });

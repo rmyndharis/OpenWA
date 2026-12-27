@@ -54,6 +54,7 @@ import {
   type WwebjsEngineHost,
   endsPageRead,
   navigationsSeen,
+  readUntilListed,
   MAX_UNSENT_EDITS_KEPT,
   ownEdits,
   requireClient,
@@ -598,6 +599,9 @@ export function isQuoteUnresolvedError(err: unknown): boolean {
   return err instanceof Error && err.message.includes('Could not get the quoted message');
 }
 
+/** How many entries beyond the limit the chat history looks back over, for the ones it leaves out. */
+const HISTORY_LOOKBACK = 500;
+
 /** ffmpeg's own words when its build takes none of the options passed, or cannot open its output. */
 const FFMPEG_OWN_OPTIONS =
   /Unrecognized option|Error splitting the argument list|Unknown encoder|Error opening output file/;
@@ -781,7 +785,7 @@ function afterAttempt<T>(error: T): T | EngineNotReadyError {
  * application built or a failure captured inside the page.
  */
 export function throwIfCutByReload(host: WwebjsEngineHost, error: unknown, since: number, answer: string): void {
-  if (isNavigationError(error, navigationsSeen(host) !== since) && !host.isPageTransportError(error)) {
+  if (isNavigationError(error, navigationsSeen(host) > since) && !host.isPageTransportError(error)) {
     throw markOutcomeUnknown(new EngineNotReadyError(answer));
   }
 }
@@ -853,7 +857,7 @@ export class WwebjsMessaging {
       this.ensureReadyToSend();
       // A reload that cut the read short, by what the failure says or by a navigation stamped while it ran, is the
       // retryable 409 every other call gets for it, and nothing was sent.
-      if (isNavigationError(error, navigationsSeen(this.host) !== since) && !this.host.isPageTransportError(error))
+      if (isNavigationError(error, navigationsSeen(this.host) > since) && !this.host.isPageTransportError(error))
         throw markNothingSent(new EnginePageReloadingError());
       if (isProtocolTimeout(error))
         throw new EngineNotSentError(`WhatsApp Web did not answer the ${context} read in time`);
@@ -1529,7 +1533,7 @@ export class WwebjsMessaging {
           // WhatsApp Web answers a forward it failed the same way. It adds the copy to the chat before it sends it, so
           // when the chat holds exactly what it held before, on a page that has not reloaded since, nothing was sent.
           copied =
-            navigationsSeen(this.host) !== known.since ||
+            navigationsSeen(this.host) > known.since ||
             own.length !== known.ids.size ||
             own.some(m => !known.ids.has(toMessageResult(m).id));
           const fresh = own.filter(m => {
@@ -1637,7 +1641,7 @@ export class WwebjsMessaging {
 
   /**
    * Who received, read and played a message this account sent. The message is resolved by its full id from
-   * everything WhatsApp Web holds, not from the 100-message window the writes search, so an older message
+   * everything WhatsApp Web holds, not from the window the writes search (see findInFetchWindow), so an older message
    * still answers. The chat fence only checks `chatId`, so the message must sit in that chat: one from
    * another chat is a 404, checked before the direction so the answer says nothing about that chat.
    */
@@ -1709,6 +1713,11 @@ export class WwebjsMessaging {
     // Chat.fetchMessages only caps the page when `limit > 0` (Chat.js), so a 0/negative/NaN limit fails
     // OPEN and returns every loaded message. Substitute the default, as getChannelMessages does.
     const safeLimit = Number.isFinite(limit) && limit >= 1 ? Math.trunc(limit) : 50;
+    const isListed = (msg: Message, logger?: WwebjsEngineHost['logger']): boolean =>
+      !isNotice(msg, logger) &&
+      !isUnlistedContentless(msg, logger) &&
+      // As on the live path: the copy of a status is no status of its own.
+      !(chatId === 'status@broadcast' && buildIncomingMessageBase(msg).hdCopyOf);
     let chatWid: string | undefined;
     const messages = await this.withPage('getChatHistory', async () => {
       const chat = await openChat(this.host, 'getChatHistory', chatId);
@@ -1716,20 +1725,27 @@ export class WwebjsMessaging {
       // see has no history to return, so yield an empty page instead of dereferencing undefined (a
       // TypeError that would surface as a 500).
       if (!chat) {
+        throwIfNavigatedSince(this.host, since);
         return [];
       }
       chatWid = readWid(chat.id);
-      return chat.fetchMessages({ limit: safeLimit });
+      const entries = await readUntilListed(
+        this.host,
+        { since, limit: safeLimit, most: safeLimit + HISTORY_LOOKBACK, signal },
+        asked => chat.fetchMessages({ limit: asked }),
+        msg => isListed(msg),
+      );
+      return entries.filter(msg => isListed(msg, this.host.logger)).slice(-safeLimit);
     });
     const results: IncomingMessage[] = [];
     // The chat can be asked for by phone number and held by WhatsApp Web under the lid: say which, for the
     // caller that matches the page to stored rows.
     if (chatWid) rememberChatOfPage(results, chatWid);
     // Aggregate base64 budget across the whole pass: the per-message cap bounds ONE blob, but without
-    // an aggregate bound a 100-message history could stack ~100 × 50 MiB into one response. Once the
-    // running total crosses the budget, later media messages get the declared-only `omitted` marker —
-    // no download — while everything already inlined stays inline (a small history is byte-identical
-    // to before). `signal` (client disconnect) stops the loop between messages; partials are returned.
+    // an aggregate bound a 100-message history could stack ~100 × 50 MiB into one response. The budget goes
+    // to the newest messages first: once the running total crosses it, the older media messages get the
+    // declared-only `omitted` marker, with no download.
+    // `signal` (client disconnect) stops the loop between messages; partials are returned.
     // The 25 MiB default is sized for ONE HTTP response and is too tight for a caller that ingests
     // into a store instead (mediaMaxBytes — the status seed): two ~10 MiB videos are ~28 MiB of
     // base64 and would strip every later status. Such a caller gets a budget derived from its own
@@ -1745,13 +1761,9 @@ export class WwebjsMessaging {
     // is a page round trip and a history page repeats the same few senders, so resolve each once; a
     // failed lookup is remembered as undefined rather than retried for every later message.
     const senderContacts = new Map<string, MessageContact | undefined>();
-    for (const msg of messages) {
+    for (const msg of messages.reverse()) {
       if (signal?.aborted) {
         break;
-      }
-      // Drop system notices and unlisted contentless entries before any page lookup (contact, quote, media).
-      if (isNotice(msg, this.host.logger) || isUnlistedContentless(msg, this.host.logger)) {
-        continue;
       }
       // Reuse the shared mapper so history messages carry the same author/contact
       // enrichment as live incoming messages (#223). The mapper defaults chatId to
@@ -1773,8 +1785,6 @@ export class WwebjsMessaging {
       out.isGroup = chatId.endsWith('@g.us');
       out.isStatusBroadcast = chatId === 'status@broadcast';
       out.kind = chatKind(chatId);
-      // As on the live path: the copy of a status is no status of its own.
-      if (out.isStatusBroadcast && out.hdCopyOf) continue;
       // buildIncomingMessageBase only fills `contact` from the raw payload's synchronous
       // notifyName, which is frequently absent on a history-fetched message object (unlike a
       // freshly delivered one). Without this, a group participant not in the account's own
@@ -1864,11 +1874,11 @@ export class WwebjsMessaging {
       }
       results.push(out);
     }
-    return results;
+    return results.reverse();
   }
 
   /**
-   * Delete, star or unstar a message in the 100-message window through the page's own functions, and answer the message
+   * Delete, star or unstar a message in the fetch window through the page's own functions, and answer the message
    * (see {@link changeMessageInPage}). A build without them, or a message whose id cannot be read, is the library's own
    * call, which says nothing of a change that did not take place.
    */
@@ -1939,7 +1949,7 @@ export class WwebjsMessaging {
     body: string,
     mentions?: string[],
   ): Promise<MessageResult> {
-    // Same lookup window as react/delete: fetchMessages sees only the 100 most recent messages.
+    // Same lookup window as react/delete (see findInFetchWindow).
     // NOTE: do NOT resolve chatId to @lid here - edit operates on the found message's own key, not
     // this chatId, so LID-resolving the lookup would miss a message stored under the pre-migration
     // @c.us chat (#583).
@@ -2004,8 +2014,9 @@ export class WwebjsMessaging {
   }
 
   /**
-   * Locate a message in the 100-message fetch window shared by reply, forward, react, reactions,
-   * delete, edit, vote, pin, and star.
+   * Locate a message in the fetch window shared by reply, forward, react, reactions, delete, edit, vote, pin,
+   * and star: the newest 100 entries of the chat, then HISTORY_LOOKBACK more, as far back as a chat history of
+   * 100 messages lists one.
    *
    * `chatId` is NOT lid-resolved: each action operates on the found message's own key, so resolving
    * would risk missing a message stored under the pre-migration `@c.us` chat.
@@ -2018,20 +2029,31 @@ export class WwebjsMessaging {
     messageId: string,
     ensureReady: () => void = () => this.host.ensureReady(),
   ): Promise<Message> {
+    const since = navigationsSeen(this.host);
+    // A document a reload has just opened holds few chats and messages: that is the retryable 409, not a 404.
+    const notFound = (): MessageNotFoundError => {
+      throwIfNavigatedSince(this.host, since);
+      return new MessageNotFoundError(messageId, chatId);
+    };
     const chat = await openChat(this.host, 'findInFetchWindow', chatId);
     // getChatById RESOLVES undefined for an unknown chat rather than throwing, which is the same
     // client-facing outcome as a message outside the window — a 404, not a TypeError-driven 500.
-    if (!chat) throw new MessageNotFoundError(messageId, chatId);
-    const messages = await chat.fetchMessages({ limit: 100 });
-    const message = messages.find(m => m.id._serialized === messageId || m.id.id === messageId);
-    if (!message) throw new MessageNotFoundError(messageId, chatId);
-    ensureReady();
-    return message;
+    if (!chat) throw notFound();
+    for (const limit of [100, 100 + HISTORY_LOOKBACK]) {
+      const messages = await chat.fetchMessages({ limit });
+      const message = messages.find(m => m.id._serialized === messageId || m.id.id === messageId);
+      if (message) {
+        ensureReady();
+        return message;
+      }
+      if (messages.length < limit) break;
+    }
+    throw notFound();
   }
 
   async votePoll(chatId: string, pollMessageId: string, options: string[]): Promise<void> {
     this.host.ensureReady();
-    // Same 100-message window as pin/react/delete, so a poll older than that is unreachable and
+    // Same window as pin/react/delete, so a poll older than that is unreachable and
     // reported as not-found rather than as a failed vote.
     try {
       await withPageWrite(this.host, 'votePoll', async () => {
@@ -2074,7 +2096,7 @@ export class WwebjsMessaging {
   }
 
   /**
-   * Pin or unpin a message in the 100-message window, through the page's own sender (see {@link pinInPage}): the
+   * Pin or unpin a message in the fetch window, through the page's own sender (see {@link pinInPage}): the
    * library's `pin` and `unpin` call it with positional arguments, which only the builds before the sender took an
    * options object answer. A build whose sender still takes them is the library's own call, as it always was.
    */

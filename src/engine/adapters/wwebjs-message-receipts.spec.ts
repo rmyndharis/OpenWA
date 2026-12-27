@@ -8,7 +8,7 @@ import { EngineTransportError } from '../../common/errors/engine-transport.error
 
 /**
  * getMessageReceipts resolves the message by its full id (Client.getMessageById reads every message the page
- * holds, the same lookup Message.getInfo makes), not through the 100-message window of the writes, so an older
+ * holds, the same lookup Message.getInfo makes), not through the window of the writes, so an older
  * message still answers. The chat fence only checks the route's `chatId`, so the message is bound to that chat
  * before anything about it is read.
  */

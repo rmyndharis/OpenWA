@@ -946,7 +946,7 @@ export class WwebjsGroups {
     const page = this.page();
     const since = navigationsSeen(this.host);
     const answer = await run(page);
-    if (answer !== 'missing' || navigationsSeen(this.host) !== since) return answer;
+    if (answer !== 'missing' || navigationsSeen(this.host) > since) return answer;
     const load = await page.evaluate(loadBundleInPage, INVITE_BUNDLE, BUNDLE_LOAD_MS);
     if (load === 'failed') return 'unloaded';
     return load === 'loaded' ? run(page) : answer;
@@ -1204,7 +1204,7 @@ export class WwebjsGroups {
       }
       // A reload cut the call: the same unknown outcome, and not a refused invite either. A navigation stamped
       // during the call counts whatever the failure says, as for every other call that a reload lands on.
-      if (isNavigationError(error, navigationsSeen(this.host) !== since)) {
+      if (isNavigationError(error, navigationsSeen(this.host) > since)) {
         throw new EngineTransportError('WhatsApp Web reloaded its page during the group invite acceptance');
       }
       this.host.logger.warn(`Failed to accept group invite: ${String(error)}`);

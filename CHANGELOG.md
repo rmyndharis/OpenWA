@@ -168,6 +168,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - whatsapp-web.js: the message list of a channel holds as many posts as `limit` asks for, looking back over the
   channel's newest 500 entries. Deleted posts are left out but counted towards the limit, so a channel that deletes its
   posts answered with few or none.
+- whatsapp-web.js: the chat history holds as many messages as `limit` asks for, looking back over up to 500 more entries
+  of the chat. Album headers, notices and the other entries it leaves out were counted towards the limit, so a chat with
+  many albums answered short.
+- whatsapp-web.js: a reply, a forward, a reaction, an edit, a deletion, a pin, a star, a poll vote and the list of a
+  message's reactions find the message among the newest 600 entries of its chat. They looked at the newest 100, album
+  headers and notices included, so a message the chat history lists could answer `404`. One that only a history with
+  `deep=true` reaches still does.
+- whatsapp-web.js: a chat or channel history, and a reply, a reaction or another action on a message, answers the
+  retryable `409` when WhatsApp Web reloads its page meanwhile. It could answer an empty or short list, or `404`.
+- whatsapp-web.js: a chat history with `includeMedia=true` inlines the newest media first. The budget of one answer went
+  to the oldest, so in a chat with much media the newest came as `omitted`.
 - whatsapp-web.js: a WhatsApp Business message with buttons or rows under its text arrives as type `text` with that text,
   as on Baileys. It was `unknown`, without a text or with the bytes of its picture as the text. The chat list, the
   chat history and a reply that quotes such a message carry the text too. A row stored as `unknown` keeps that type.

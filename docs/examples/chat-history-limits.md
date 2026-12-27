@@ -25,7 +25,8 @@ The endpoint is intentionally bounded:
 - `limit` defaults to `50`.
 - `limit` is clamped to the range `1`–`100` (or `1`–`2000` with `deep=true`, see below).
 - Values such as `limit=999` do not request unbounded history; they are reduced to the maximum allowed limit.
-- `includeMedia=true` downloads media data and is slower than metadata-only history.
+- `includeMedia=true` downloads media data and is slower than metadata-only history. The newest media come first: once
+  an answer holds `CHAT_HISTORY_MEDIA_BUDGET_BYTES` of base64 (25 MiB by default), the older ones are marked `omitted`.
 - `deep=true` raises the ceiling to `2000` for reaching further back, and forces metadata-only.
 
 ## How Deep It Can Reach

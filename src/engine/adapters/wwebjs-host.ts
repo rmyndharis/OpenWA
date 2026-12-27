@@ -35,8 +35,9 @@ export interface WwebjsEngineHost {
    */
   reportOnceGone?(error: unknown, context: string): Promise<void>;
   /**
-   * How many page navigations have been stamped so far, for a call to tell that one landed while it ran (see
-   * {@link rethrowIfNavigation}). Optional so a host built without it keeps the text-only reading of a failure.
+   * Grows with every navigation that replaced the page, for a call to tell that one landed while it ran (see
+   * {@link rethrowIfNavigation}). One inside the document counts only until the page is found to have come through it.
+   * Optional so a host built without it keeps the text-only reading of a failure.
    */
   navigationCount?(): number;
   ensureNotChannelRecipient(chatId: string): void;
@@ -96,7 +97,10 @@ export function ownEdits(host: WwebjsEngineHost): OwnEdits {
   return own;
 }
 
-/** The page navigations stamped so far, read where a page call starts and handed to {@link rethrowIfNavigation}. */
+/**
+ * The count of the latest navigation that replaced the page, or may have, read where a page call starts and handed to
+ * {@link rethrowIfNavigation}. It goes back once a navigation is found to have stayed inside the document.
+ */
 export function navigationsSeen(host: WwebjsEngineHost): number {
   return host.navigationCount?.() ?? 0;
 }
@@ -116,7 +120,7 @@ export function navigationsSeen(host: WwebjsEngineHost): number {
 export function rethrowIfNavigation(host: WwebjsEngineHost, error: unknown, since: number): void {
   // The lifecycle never reads a navigation-shaped error as a dead page, so with it this is the navigation test alone;
   // a host that does read one as dead keeps it a death. A page that really died reports through the death listeners.
-  if (isNavigationError(error, navigationsSeen(host) !== since) && !host.isPageTransportError(error))
+  if (isNavigationError(error, navigationsSeen(host) > since) && !host.isPageTransportError(error))
     throw new EnginePageReloadingError();
 }
 
@@ -126,7 +130,7 @@ export function rethrowIfNavigation(host: WwebjsEngineHost, error: unknown, sinc
  * {@link rethrowIfNavigation}. Handed to capInboundMediaFor so a download the page loses reaches that catch.
  */
 export function endsPageRead(host: WwebjsEngineHost, error: unknown, since: number): boolean {
-  return host.isPageTransportError(error) || isNavigationError(error, navigationsSeen(host) !== since);
+  return host.isPageTransportError(error) || isNavigationError(error, navigationsSeen(host) > since);
 }
 
 /**
@@ -137,7 +141,36 @@ export function endsPageRead(host: WwebjsEngineHost, error: unknown, since: numb
  * is a build that really lacks the job.
  */
 export function throwIfNavigatedSince(host: WwebjsEngineHost, since: number): void {
-  if (navigationsSeen(host) !== since) throw new EnginePageReloadingError();
+  if (navigationsSeen(host) > since) throw new EnginePageReloadingError();
+}
+
+/**
+ * The newest entries of a chat or a channel, among them `limit` that are listed. The library counts what is left out
+ * against its limit, so it is asked for more until enough are listed, there are no more, or `most` were read. Of a page
+ * that reloaded in between, fewer than were asked for say nothing: the retryable 409.
+ */
+export async function readUntilListed<T>(
+  host: WwebjsEngineHost,
+  { since, limit, most, signal }: { since: number; limit: number; most: number; signal?: AbortSignal },
+  read: (limit: number) => Promise<T[]>,
+  isListed: (entry: T) => boolean,
+): Promise<T[]> {
+  let entries: T[] = [];
+  let listed = 0;
+  for (let asked = limit; ; asked = Math.min(asked * 2, most)) {
+    try {
+      entries = await read(asked);
+    } catch (error) {
+      // A larger read only adds to the one before it, which stays the answer as long as the page lives.
+      if (asked === limit || endsPageRead(host, error, since)) throw error;
+      host.logger.warn(`Failed to read ${asked} entries, answering from fewer: ${String(error)}`);
+      break;
+    }
+    listed = entries.filter(isListed).length;
+    if (listed >= limit || entries.length < asked || asked >= most || signal?.aborted) break;
+  }
+  if (listed < limit) throwIfNavigatedSince(host, since);
+  return entries;
 }
 
 /**

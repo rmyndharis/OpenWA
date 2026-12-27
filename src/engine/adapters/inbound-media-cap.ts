@@ -163,8 +163,8 @@ const DEFAULT_CHAT_HISTORY_MEDIA_BUDGET_BYTES = 25 * 1024 * 1024;
 
 /**
  * Aggregate budget (counted in base64 characters, the actual response/heap payload) for media inlined
- * by one getChatHistory pass. Once the running total crosses it, remaining media messages carry the
- * usual `omitted` marker instead of a download. Unset, blank, non-decimal, non-positive, or
+ * by one getChatHistory pass, newest message first. Once the running total crosses it, older media messages
+ * carry the usual `omitted` marker instead of a download. Unset, blank, non-decimal, non-positive, or
  * unsafe-integer values fall back to the default.
  */
 export function chatHistoryMediaBudgetBytes(): number {

@@ -3,7 +3,9 @@ import * as fs from 'fs';
 import { Client, WAState } from 'whatsapp-web.js';
 import { WhatsAppWebJsAdapter } from './whatsapp-web-js.adapter';
 import { NAVIGATION_EPISODE_CAP_MS, NAVIGATION_REINJECT_GRACE_MS, WwebjsLifecycle } from './wwebjs-lifecycle';
+import { type WwebjsEngineHost, navigationsSeen, throwIfNavigatedSince } from './wwebjs-host';
 import { EngineStatus } from '../interfaces/whatsapp-engine.interface';
+import { EnginePageReloadingError } from '../../common/errors/engine-page-reloading.error';
 
 /**
  * WhatsApp Web's socket answers CONNECTED again after a page reload whether or not whatsapp-web.js managed to
@@ -584,6 +586,7 @@ describe('liveness of a ready page after a reload', () => {
     const lifecycleOf = (adapter: WhatsAppWebJsAdapter): WwebjsLifecycle =>
       (adapter as unknown as { lifecycle: WwebjsLifecycle }).lifecycle;
     const settle = (): Promise<void> => jest.advanceTimersByTimeAsync(0);
+    const CHAT = '6281200000001@c.us';
 
     it('closes the window at once, where it stayed open for its grace', async () => {
       const { adapter, client } = wire();
@@ -596,6 +599,44 @@ describe('liveness of a ready page after a reload', () => {
       // Verified by that read, so a probe asks the page for nothing more.
       await expect(adapter.probeLiveness()).resolves.toBe(true);
       expect(client.pupPage.evaluate).toHaveBeenCalledTimes(AT_NAVIGATION);
+    });
+
+    it('counts as no reload once the page is found to have come through it', async () => {
+      const { adapter, client } = wire();
+      const host = { navigationCount: () => lifecycleOf(adapter).latestReload() } as WwebjsEngineHost;
+      const before = navigationsSeen(host);
+      navigateWithinDocument(client);
+      // Until the page has answered it may be one.
+      const unknown = navigationsSeen(host);
+      expect(() => throwIfNavigatedSince(host, before)).toThrow(EnginePageReloadingError);
+
+      await settle();
+      expect(() => throwIfNavigatedSince(host, before)).not.toThrow();
+      expect(() => throwIfNavigatedSince(host, unknown)).not.toThrow();
+
+      reload(client);
+      navigateWithinDocument(client);
+      await settle();
+      expect(() => throwIfNavigatedSince(host, unknown)).toThrow(EnginePageReloadingError);
+    });
+
+    it('leaves a chat history that is shorter than its limit the answer, which a reload does not', async () => {
+      const history = async (navigate: (client: FakeClient) => void): Promise<string[]> => {
+        const { adapter, client } = wire();
+        const message = { id: { _serialized: 'M1' }, from: CHAT, type: 'chat', body: 'hi', timestamp: 1, _data: {} };
+        const fetchMessages = async () => {
+          navigate(client);
+          await settle();
+          return [{ ...message, getContact: () => Promise.resolve(null) }];
+        };
+        Object.assign(client, {
+          getChatById: () => Promise.resolve({ id: { _serialized: CHAT }, fetchMessages }),
+        });
+        return (await adapter.getChatHistory(CHAT, 50)).map(({ id }) => id);
+      };
+
+      expect(await history(navigateWithinDocument)).toEqual(['M1']);
+      await expect(history(reload)).rejects.toBeInstanceOf(EnginePageReloadingError);
     });
 
     it('keeps the window for a page that reloaded and holds no helpers yet', async () => {
