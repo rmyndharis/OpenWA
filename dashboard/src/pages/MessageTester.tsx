@@ -11,7 +11,7 @@ import {
 } from '../services/api';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { useDeniedPermissions, useRole } from '../hooks/useRole';
-import { useSessionsQuery, useSessionGroupsQuery } from '../hooks/queries';
+import { useSessionsQuery, useSessionGroupsQuery, useTemplatesQuery } from '../hooks/queries';
 import { parseBulkRecipients, BULK_MAX_RECIPIENTS, BULK_RECIPIENTS_FILE_MAX_BYTES } from '../utils/bulkRecipients';
 import {
   BULK_CAPTION_MAX_LENGTH,
@@ -33,6 +33,7 @@ import { groupLabel, isGatewayRefusal, planGroupSend } from '../utils/groupSelec
 import { normalizePhoneDigits } from '../utils/phone';
 import { sendSequentially } from '../utils/sendSequentially';
 import { keepsSameKey } from '../utils/authLifecycle';
+import { placeholderTokens, renderTemplateText, type SlashTemplate } from '../utils/templateSlash';
 import { isUncertainSendOutcome, mintIdempotencyKey, shouldRetainRetryKey } from '../utils/composerSend';
 import './MessageTester.css';
 import { MEDIA_UPLOAD_MAX_BYTES } from '../utils/mediaUpload';
@@ -79,6 +80,8 @@ const messageTypes = [
 
 // The types that share the media upload/URL block (base64 XOR url + mimetype).
 const mediaMessageTypes: readonly string[] = ['image', 'video', 'audio', 'document', 'sticker'];
+// The types that send the text field, which they share: what it holds stays there when the type changes.
+const textMessageTypes: readonly string[] = ['text', 'image', 'video', 'document', 'bulk'];
 
 // The gateway's @MaxLength bounds on the single-send bodies. A multi-group send repeats one body per group,
 // so a body over any of them would be refused once per group.
@@ -137,6 +140,9 @@ const phoneDigits = (text: string): string | null => {
   const digits = normalizePhoneDigits(text);
   return digits.length > PHONE_DIGITS_MAX ? null : digits;
 };
+
+// A template as the text field holds it: a textarea reads every line break as a line feed.
+const templateText = (template: SlashTemplate): string => renderTemplateText(template).replace(/\r\n?/g, '\n');
 
 export function MessageTester() {
   const { t } = useTranslation();
@@ -201,6 +207,7 @@ export function MessageTester() {
   // The gateway's own defaults. Both are always sent, so what the form shows is what the batch runs with.
   const [bulkRandomizeDelay, setBulkRandomizeDelay] = useState(true);
   const [bulkStopOnError, setBulkStopOnError] = useState(false);
+  const [insertedTemplate, setInsertedTemplate] = useState<{ id: string; text: string } | null>(null);
   const [bulkMediaKind, setBulkMediaKind] = useState<BulkMediaKind>('document');
   const [bulkMediaKindChosen, setBulkMediaKindChosen] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
@@ -222,6 +229,23 @@ export function MessageTester() {
     isLoading: loadingGroups,
     isError: groupsFailed,
   } = useSessionGroupsQuery(session, canReadGroups && recipientType === 'group');
+
+  const canUseTemplates = canWrite && !!session && !deniedPermissions.includes('templates:read');
+  const templatesQuery = useTemplatesQuery(session, canUseTemplates && messageType === 'bulk');
+  const templates = templatesQuery.data ?? [];
+  // The template the text still ends with as it was inserted. Compared by its text, so neither another session nor an
+  // edit of the saved template lets it pass for the sender's own words.
+  const untouchedTemplate =
+    insertedTemplate && content.trimEnd().endsWith(insertedTemplate.text) ? insertedTemplate : null;
+  // Another choice takes the place of an untouched template; whatever was typed or edited stays above it.
+  const insertTemplate = (id: string) => {
+    const typed = content.trimEnd();
+    const kept = typed.slice(0, typed.length - (untouchedTemplate?.text.length ?? 0)).trimEnd();
+    const chosen = templates.find(template => template.id === id);
+    const text = chosen ? templateText(chosen) : '';
+    setContent([kept, text].filter(Boolean).join('\n\n'));
+    setInsertedTemplate(chosen ? { id, text } : null);
+  };
 
   useEffect(() => {
     if (!canReadGroups && recipientType === 'group') setRecipientType('personal');
@@ -478,6 +502,16 @@ export function MessageTester() {
     bulkAttachment !== null && bulkAttachment.kind !== 'audio' && captionLength(content) > BULK_CAPTION_MAX_LENGTH;
   // Without an attachment every item is a text message, under the same bound as a single text send.
   const bulkTextTooLong = bulkAttachment === null && captionLength(content) > MESSAGE_TEXT_MAX_LENGTH;
+  // This page sends no variables, so a placeholder reaches the recipient as it is written. As in the chat composer, a
+  // template left as it was inserted is not sent, and once it is edited the text is the sender's.
+  const templateUnfilled =
+    textMessageTypes.includes(messageType) &&
+    !!untouchedTemplate &&
+    placeholderTokens(untouchedTemplate.text).length > 0;
+  const placeholderHint =
+    (messageType === 'bulk' || insertedTemplate) && placeholderTokens(content).length > 0
+      ? t('chats.slash.needsVars')
+      : '';
 
   // The text field goes out as the caption on image and video and as the filename on a document.
   const mediaContentMax =
@@ -530,6 +564,7 @@ export function MessageTester() {
       bulkRecipientList.length <= BULK_MAX_RECIPIENTS &&
       (delayMs === undefined || (!Number.isNaN(delayMs) && delayMs >= 1000 && delayMs <= 60000));
   }
+  if (templateUnfilled) formValid = false;
 
   // A personal recipient is only the default chat a forward is taken from, so a forward from a named chat uses none.
   const recipientUnused = messageType === 'forward' && recipientType !== 'group' && forwardFrom.trim().length > 0;
@@ -547,11 +582,11 @@ export function MessageTester() {
       (recipientType === 'group' ? selectedGroups.length === 0 : !namesRecipient(recipient)));
 
   // Says why Send is held when a field runs past its bound, counted the way `formValid` counts it.
-  const tooLongHint = (value: string, max: number) => {
+  const tooLongHint = (value: string, max: number, otherwise = '') => {
     const count = captionLength(value);
     return (
       <span className="hint error" role="status">
-        {count > max ? t('common.fieldTooLong', { max, count }) : ''}
+        {count > max ? t('common.fieldTooLong', { max, count }) : otherwise}
       </span>
     );
   };
@@ -1151,7 +1186,7 @@ export function MessageTester() {
                   placeholder={t('messageTester.messagePlaceholder')}
                   rows={5}
                 />
-                {tooLongHint(content, MESSAGE_TEXT_MAX_LENGTH)}
+                {tooLongHint(content, MESSAGE_TEXT_MAX_LENGTH, placeholderHint)}
               </div>
             )}
 
@@ -1175,7 +1210,7 @@ export function MessageTester() {
                           : t('messageTester.captionPlaceholder')
                       }
                     />
-                    {tooLongHint(content, mediaContentMax)}
+                    {tooLongHint(content, mediaContentMax, placeholderHint)}
                   </div>
                 )}
               </>
@@ -1407,6 +1442,31 @@ export function MessageTester() {
                     {t('messageTester.bulkRecipientsCount', { count: bulkRecipientList.length })}
                   </span>
                 </div>
+                {canUseTemplates && (
+                  <div className="form-group">
+                    <label htmlFor="mt-19">
+                      {t('messageTester.bulkTemplate')} ({t('common.optional')})
+                    </label>
+                    <select
+                      id="mt-19"
+                      value={untouchedTemplate?.id ?? ''}
+                      onChange={e => insertTemplate(e.target.value)}
+                    >
+                      <option value="">
+                        {templates.length > 0
+                          ? t('messageTester.bulkTemplateChoose')
+                          : templatesQuery.isLoading
+                            ? t('common.loading')
+                            : t(templatesQuery.isError ? 'templates.empty.loadErrorTitle' : 'templates.empty.title')}
+                      </option>
+                      {templates.map(template => (
+                        <option key={template.id} value={template.id}>
+                          {template.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
                 <div className="form-group">
                   <label htmlFor="mt-12">{t('messageTester.messageContent')}</label>
                   <textarea
@@ -1426,7 +1486,7 @@ export function MessageTester() {
                           })
                         : bulkTextTooLong
                           ? t('common.fieldTooLong', { max: MESSAGE_TEXT_MAX_LENGTH, count: captionLength(content) })
-                          : ''}
+                          : placeholderHint}
                   </span>
                 </div>
                 {mediaSourceFields}

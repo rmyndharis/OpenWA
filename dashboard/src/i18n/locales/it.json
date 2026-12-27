@@ -1062,6 +1062,8 @@
     "bulkRecipientsPlaceholder": "+62812345678",
     "bulkRecipientsHint": "Un numero di telefono o ID chat per riga (max 100)",
     "bulkRecipientsCount": "Destinatari: {{count}}",
+    "bulkTemplate": "Inserisci un modello salvato",
+    "bulkTemplateChoose": "Scegli un modello",
     "bulkDelay": "Ritardo tra i messaggi (ms)",
     "bulkDelayHint": "1000–60000 ms (predefinito: 3000)",
     "bulkRandomizeDelay": "Aggiungi a ogni ritardo da 0 a 2 secondi casuali",

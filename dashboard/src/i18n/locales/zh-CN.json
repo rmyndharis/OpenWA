@@ -1056,6 +1056,8 @@
     "bulkRecipientsPlaceholder": "+62812345678",
     "bulkRecipientsHint": "每行一个电话号码或聊天 ID（最多 100 个）",
     "bulkRecipientsCount": "接收者：{{count}}",
+    "bulkTemplate": "插入已保存的模板",
+    "bulkTemplateChoose": "选择模板",
     "bulkDelay": "消息间隔延迟（毫秒）",
     "bulkDelayHint": "1000–60000 毫秒（默认 3000）",
     "bulkRandomizeDelay": "每次延迟随机增加 0 到 2 秒",

@@ -1056,6 +1056,8 @@
     "bulkRecipientsPlaceholder": "+62812345678",
     "bulkRecipientsHint": "Satu nomor telepon atau ID obrolan per baris (maks 100)",
     "bulkRecipientsCount": "Penerima: {{count}}",
+    "bulkTemplate": "Sisipkan templat tersimpan",
+    "bulkTemplateChoose": "Pilih templat",
     "bulkDelay": "Jeda Antar Pesan (ms)",
     "bulkDelayHint": "1000–60000 ms (bawaan 3000)",
     "bulkRandomizeDelay": "Tambahkan 0 sampai 2 detik acak pada setiap jeda",

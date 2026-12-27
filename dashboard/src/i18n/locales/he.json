@@ -1069,6 +1069,8 @@
     "bulkRecipientsPlaceholder": "+62812345678",
     "bulkRecipientsHint": "מספר טלפון או מזהה צ'אט אחד בכל שורה (עד 100)",
     "bulkRecipientsCount": "נמענים: {{count}}",
+    "bulkTemplate": "הוספת תבנית שמורה",
+    "bulkTemplateChoose": "בחרו תבנית",
     "bulkDelay": "השהיה בין הודעות (אלפיות שנייה)",
     "bulkDelayHint": "1000–60000 אלפיות שנייה (ברירת מחדל 3000)",
     "bulkRandomizeDelay": "להוסיף לכל השהיה זמן אקראי של 0 עד 2 שניות",

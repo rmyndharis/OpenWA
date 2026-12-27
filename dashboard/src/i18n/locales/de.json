@@ -1056,6 +1056,8 @@
     "bulkRecipientsPlaceholder": "+491701234567",
     "bulkRecipientsHint": "Eine Telefonnummer oder Chat-ID pro Zeile (max. 100)",
     "bulkRecipientsCount": "Empfänger: {{count}}",
+    "bulkTemplate": "Gespeicherte Vorlage einfügen",
+    "bulkTemplateChoose": "Vorlage auswählen",
     "bulkDelay": "Verzögerung zwischen Nachrichten (ms)",
     "bulkDelayHint": "1000–60000 ms (Standard: 3000)",
     "bulkRandomizeDelay": "Jede Verzögerung um zufällige 0 bis 2 Sekunden verlängern",

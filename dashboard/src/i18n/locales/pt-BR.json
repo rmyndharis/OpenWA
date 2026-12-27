@@ -1012,6 +1012,8 @@
     "bulkRecipientsPlaceholder": "+62812345678",
     "bulkRecipientsHint": "Um número de telefone ou ID de chat por linha (máx. 100)",
     "bulkRecipientsCount": "Destinatários: {{count}}",
+    "bulkTemplate": "Inserir um modelo salvo",
+    "bulkTemplateChoose": "Escolha um modelo",
     "bulkDelay": "Intervalo entre mensagens (ms)",
     "bulkDelayHint": "1000–60000 ms (padrão: 3000)",
     "bulkRandomizeDelay": "Acrescentar de 0 a 2 segundos aleatórios a cada intervalo",

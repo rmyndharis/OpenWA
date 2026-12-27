@@ -1907,7 +1907,7 @@ test('same-tick double-click on Send and Cancel Batch fires only one request eac
         }),
       );
     }
-    return Promise.resolve(jsonResponse({}));
+    return Promise.resolve(jsonResponse([]));
   }) as typeof fetch;
 
   window.sessionStorage.setItem('openwa_user_role', 'operator');

@@ -1081,6 +1081,8 @@
     "bulkRecipientsPlaceholder": "+62812345678",
     "bulkRecipientsHint": "رقم هاتف أو معرّف محادثة في كل سطر (100 كحد أقصى)",
     "bulkRecipientsCount": "المستلمون: {{count}}",
+    "bulkTemplate": "إدراج قالب محفوظ",
+    "bulkTemplateChoose": "اختر قالبًا",
     "bulkDelay": "الفاصل بين الرسائل (ملّي ثانية)",
     "bulkDelayHint": "من 1000 إلى 60000 ملّي ثانية (الافتراضي 3000)",
     "bulkRandomizeDelay": "إضافة مدة عشوائية بين 0 و2 ثانية إلى كل فاصل",
