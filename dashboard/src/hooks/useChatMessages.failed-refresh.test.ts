@@ -6,14 +6,19 @@ import { test, before, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createElement, type ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { loadMoreOfThread as loadMoreFn, useChatMessages as useChatMessagesFn } from './useChatMessages.ts';
+import type {
+  loadMoreOfThread as loadMoreFn,
+  upsertCachedMessage as upsertFn,
+  useChatMessages as useChatMessagesFn,
+} from './useChatMessages.ts';
 
 type RTL = typeof import('@testing-library/react');
 let rtl: RTL;
 let useChatMessages: typeof useChatMessagesFn;
 let loadMoreOfThread: typeof loadMoreFn;
+let upsertCachedMessage: typeof upsertFn;
 const clients: QueryClient[] = [];
-const stored: Array<{ offset: number; status: number }> = [];
+const stored: Array<{ offset: number }> = [];
 let storedStatus = 200;
 
 const json = (body: unknown, status = 200): Response =>
@@ -26,8 +31,21 @@ const row = (n: number) => ({
   direction: 'incoming',
   type: 'text',
   body: 'stored ' + n,
-  createdAt: new Date(1_700_000_000_000 + n * 1000).toISOString(),
+  createdAt: new Date(1_700_000_000_000 - n * 1000).toISOString(),
 });
+
+const KEY = ['messages', 's1', 'c1@c.us'] as const;
+
+/** Opens the thread, and waits for its first page. */
+async function open(historySupported = true) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 60_000 } } });
+  clients.push(client);
+  const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children);
+  const mounted = rtl.renderHook(() => useChatMessages('s1', 'c1@c.us', historySupported), { wrapper });
+  // Reading the data is also what has the hook render when it changes.
+  await rtl.waitFor(() => assert.ok(mounted.result.current.data));
+  return { client, ...mounted };
+}
 
 before(async () => {
   const { installJsdomGlobals } = await import('../test-helpers/jsdom.ts');
@@ -38,16 +56,16 @@ before(async () => {
     if (url.pathname.includes('/history')) return Promise.resolve(json([]));
     if (url.pathname.endsWith('/messages')) {
       const offset = Number(url.searchParams.get('offset') ?? '0');
-      stored.push({ offset, status: storedStatus });
+      stored.push({ offset });
       if (storedStatus !== 200) return Promise.resolve(json({ message: 'refused' }, storedStatus));
-      // A full first page, so that an older one exists.
-      const rows = Array.from({ length: 100 }, (_, i) => row(offset + i));
-      return Promise.resolve(json({ messages: rows, total: 250 }));
+      // Newest first, as the gateway answers. The first page is full, so an older one exists.
+      const rows = Array.from({ length: 250 }, (_, i) => row(i));
+      return Promise.resolve(json({ messages: rows.slice(offset, offset + 100), total: rows.length }));
     }
     return Promise.resolve(json({ message: 'unstubbed ' + url.pathname }, 404));
   }) as typeof fetch;
   rtl = await import('@testing-library/react');
-  ({ useChatMessages, loadMoreOfThread } = await import('./useChatMessages.ts'));
+  ({ useChatMessages, loadMoreOfThread, upsertCachedMessage } = await import('./useChatMessages.ts'));
 });
 
 afterEach(async () => {
@@ -105,4 +123,27 @@ test('the retry of a failed older page is still an older page', async () => {
     stored.map(read => read.offset),
     [100],
   );
+});
+
+// A reconnect marks every cached thread for a new read, and the events that follow it are written into those threads.
+const live = { ...row(-1), id: 'WA9', waMessageId: 'WA9', from: 'c1@c.us', to: 'me', type: 'text' as const };
+
+test('a live message leaves a closed chat due for the new read that brings the messages of the gap', async () => {
+  const { client, unmount } = await open(false);
+  unmount();
+  upsertCachedMessage(client, KEY, { ...live, direction: 'incoming' });
+  assert.equal(client.getQueryState(KEY)?.isInvalidated, false, 'a message alone has the thread read again');
+  await client.invalidateQueries({ queryKey: KEY });
+  upsertCachedMessage(client, KEY, { ...live, direction: 'incoming' });
+  assert.equal(client.getQueryState(KEY)?.isInvalidated, true);
+});
+
+test('a live message leaves the failure of a refresh, and its retry', async () => {
+  const { client, result } = await open(false);
+  storedStatus = 503;
+  await rtl.act(() => client.invalidateQueries({ queryKey: KEY }));
+  await rtl.waitFor(() => assert.equal(result.current.isRefetchError, true));
+  rtl.act(() => upsertCachedMessage(client, KEY, { ...live, direction: 'incoming' }));
+  await rtl.waitFor(() => assert.equal(result.current.data?.length, 101));
+  assert.equal(result.current.isRefetchError, true);
 });

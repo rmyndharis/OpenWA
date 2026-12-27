@@ -216,9 +216,13 @@ function writeMessagesCache(
   key: MessagesQueryKey,
   apply: (data: MessagesData) => MessagesData,
 ): void {
-  const state = queryClient.getQueryState<MessagesData>(key);
+  const query = queryClient.getQueryCache().find<MessagesData>({ queryKey: key });
+  const state = query?.state;
   if (state === undefined || (state.data === undefined && state.fetchStatus === 'idle')) return;
   queryClient.setQueryData<MessagesData>(key, old => (old === undefined ? undefined : apply(old)));
+  // The library takes a write for a read that succeeded. It is none: a thread due for a new read (a reconnect marks them
+  // all) or whose refresh failed stays so, or the messages of the gap would never be asked for.
+  if (state.isInvalidated) query?.setState({ status: state.status, error: state.error, isInvalidated: true });
   // Anything but `idle` still has a page coming that will overwrite this write when it lands, so
   // it has to be queued. `paused` is the case a bare `=== 'fetching'` test misses: the browser
   // parks the fetch when it goes offline and resumes it later.
