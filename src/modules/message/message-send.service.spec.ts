@@ -2015,6 +2015,7 @@ describe('MessageSendService', () => {
           toUnixSeconds: (ts: number) => ts,
           loadLib: () =>
             Promise.resolve({
+              proto: { Message: { fromObject: (c: unknown) => c } },
               normalizeMessageContent: (c: unknown) => c,
               getContentType: (c: Record<string, unknown> | undefined) =>
                 Object.keys(c ?? {}).find(k => k === 'conversation' || k.includes('Message')),

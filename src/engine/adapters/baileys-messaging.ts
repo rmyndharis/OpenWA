@@ -2061,13 +2061,16 @@ export class BaileysMessaging {
         throw markNothingSent(new MessageNotFoundError(messageId));
       }
       if (isBaileysAlbumHeader(found.message)) throw markNothingSent(new MessageNotFoundError(messageId));
+      if (!found.message) return found;
       const edited = deleted ? undefined : this.host.pendingEditOf(messageId, found.key);
-      if (edited === undefined) return found;
-      const b = await this.host.loadLib();
-      const copy = JSON.parse(JSON.stringify(found, b.BufferJSON.replacer), b.BufferJSON.reviver) as WAMessage;
-      const content = normalizeBaileysContent(copy.message, b.normalizeMessageContent);
-      if (content) setBaileysText(content, edited);
-      return copy;
+      const { proto, normalizeMessageContent } = await this.host.loadLib();
+      // The store keeps the message as JSON, where the library's encoder takes the name of an enum value for 0.
+      const message = proto.Message.fromObject(found.message);
+      if (edited !== undefined) {
+        const content = normalizeBaileysContent(message, normalizeMessageContent);
+        if (content) setBaileysText(content, edited);
+      }
+      return { ...found, message };
     } catch (error) {
       throw markNothingSent(error);
     }

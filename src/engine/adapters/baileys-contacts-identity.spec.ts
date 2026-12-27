@@ -188,15 +188,19 @@ it('does not query a retired message socket after the library finishes loading',
     chatModify: jest.fn(),
   };
   let current = first;
+  let loads = 0;
   const recordLidMapping = jest.fn();
   const host = {
     ensureReady: () => undefined,
     getSocket: () => current,
     getSocketOrNull: () => current,
     loadLib: async () => {
-      entered();
-      await gate;
-      return { USyncQuery: Query, USyncUser: User };
+      // The first load reads the stored message, the second asks for its chat.
+      if (loads++) {
+        entered();
+        await gate;
+      }
+      return { USyncQuery: Query, USyncUser: User, proto: { Message: { fromObject: (content: unknown) => content } } };
     },
     getStoredMessage: () =>
       Promise.resolve({
@@ -221,112 +225,114 @@ it('does not query a retired message socket after the library finishes loading',
   expect(recordLidMapping).not.toHaveBeenCalled();
 });
 
-const messageActions: Array<[string, (messaging: BaileysMessaging) => Promise<unknown>, boolean, boolean]> = [
-  ['reply', m => m.replyToMessage('628111@c.us', 'M1', 'reply'), true, true],
-  ['forward', m => m.forwardMessage('628111@c.us', '628111@c.us', 'M1'), true, true],
-  ['reaction', m => m.reactToMessage('628111@c.us', 'M1', 'yes'), false, true],
-  ['edit', m => m.editMessage('628111@c.us', 'M1', 'edited'), true, true],
-  ['delete for everyone', m => m.deleteMessage('628111@c.us', 'M1', true), false, true],
-  ['delete for me', m => m.deleteMessage('628111@c.us', 'M1', false), false, false],
-  ['star', m => m.starMessage('628111@c.us', 'M1', true), false, false],
-  ['pin', m => m.pinMessage('628111@c.us', 'M1', 86400), true, true],
-  ['unpin', m => m.unpinMessage('628111@c.us', 'M1'), true, true],
-  ['button', m => m.clickButton('628111@c.us', 'M1', 'yes'), true, true],
+const messageActions: Array<[string, (messaging: BaileysMessaging) => Promise<unknown>, boolean]> = [
+  ['reply', m => m.replyToMessage('628111@c.us', 'M1', 'reply'), true],
+  ['forward', m => m.forwardMessage('628111@c.us', '628111@c.us', 'M1'), true],
+  ['reaction', m => m.reactToMessage('628111@c.us', 'M1', 'yes'), true],
+  ['edit', m => m.editMessage('628111@c.us', 'M1', 'edited'), true],
+  ['delete for everyone', m => m.deleteMessage('628111@c.us', 'M1', true), true],
+  ['delete for me', m => m.deleteMessage('628111@c.us', 'M1', false), false],
+  ['star', m => m.starMessage('628111@c.us', 'M1', true), false],
+  ['pin', m => m.pinMessage('628111@c.us', 'M1', 86400), true],
+  ['unpin', m => m.unpinMessage('628111@c.us', 'M1'), true],
+  ['button', m => m.clickButton('628111@c.us', 'M1', 'yes'), true],
 ];
 
 describe.each(['stored', 'persisted', 'library', 'recipient'] as const)(
   'Message actions prepared through %s',
   phase => {
-    it.each(
-      messageActions.filter(
-        ([, , library, recipient]) => (phase !== 'library' || library) && (phase !== 'recipient' || recipient),
-      ),
-    )('does not move %s to a replacement socket', async (_name, act) => {
-      let entered!: () => void;
-      let release!: () => void;
-      const started = new Promise<void>(resolve => {
-        entered = resolve;
-      });
-      const gate = new Promise<void>(resolve => {
-        release = resolve;
-      });
-      const pause = async (stage: string): Promise<void> => {
-        if (stage === phase) {
-          entered();
-          await gate;
-        }
-      };
-      const makeSocket = () => ({
-        executeUSyncQuery: jest.fn(),
-        chatModify: jest.fn().mockResolvedValue(undefined),
-        sendMessage: jest.fn().mockResolvedValue(undefined),
-        signalRepository: {
-          lidMapping: {
-            getLIDForPN: async () => {
-              await pause('recipient');
-              return '111@lid';
-            },
-          },
-        },
-      });
-      const first = makeSocket(),
-        replacement = makeSocket();
-      let current = first;
-      const recordLidMapping = jest.fn();
-      const library = {
-        USyncQuery: Query,
-        USyncUser: User,
-        normalizeMessageContent: (value: unknown) => value,
-        getContentType: () => 'buttonsMessage',
-        proto: { PinInChat: { Type: { PIN_FOR_ALL: 1, UNPIN_FOR_ALL: 2 } } },
-      };
-      const host = {
-        ensureReady: () => undefined,
-        getSocket: () => current,
-        getSocketOrNull: () => current,
-        getStoredMessage: async () => {
-          await pause('stored');
-          return {
-            key: { id: 'M1', remoteJid: '111@lid', fromMe: true },
-            message: {
-              // A text as well as the buttons, so an edit has something it may change.
-              conversation: 'Choose',
-              buttonsMessage: {
-                contentText: 'Choose',
-                buttons: [{ buttonId: 'yes', buttonText: { displayText: 'Yes' } }],
+    it.each(messageActions.filter(([, , recipient]) => phase !== 'recipient' || recipient))(
+      'does not move %s to a replacement socket',
+      async (_name, act) => {
+        let entered!: () => void;
+        let release!: () => void;
+        const started = new Promise<void>(resolve => {
+          entered = resolve;
+        });
+        const gate = new Promise<void>(resolve => {
+          release = resolve;
+        });
+        const pause = async (stage: string): Promise<void> => {
+          if (stage === phase) {
+            entered();
+            await gate;
+          }
+        };
+        const makeSocket = () => ({
+          executeUSyncQuery: jest.fn(),
+          chatModify: jest.fn().mockResolvedValue(undefined),
+          sendMessage: jest.fn().mockResolvedValue(undefined),
+          signalRepository: {
+            lidMapping: {
+              getLIDForPN: async () => {
+                await pause('recipient');
+                return '111@lid';
               },
             },
-            messageTimestamp: 1,
-          };
-        },
-        wasDeletedForEveryone: () => false,
-        pendingEditOf: () => undefined,
-        findPersistedLidPhone: async () => {
-          await pause('persisted');
-          return '628111';
-        },
-        loadLib: async () => {
-          await pause('library');
-          return library;
-        },
-        toEngineJid: (jid: string) => jid,
-        getEphemeralExpiration: () => undefined,
-        toUnixSeconds: () => Math.floor(Date.now() / 1000),
-        recordLidMapping,
-        logger: createLogger('MessageEpoch'),
-      } as unknown as BaileysMessagingHost;
-      const pending = act(new BaileysMessaging(host)).catch((error: unknown) => error);
-      await started;
-      const reportsBeforeRetire = recordLidMapping.mock.calls.length;
-      current = replacement;
-      release();
-      expect(await pending).toBeInstanceOf(EngineNotReadyError);
-      for (const socket of [first, replacement]) {
-        expect(socket.chatModify).not.toHaveBeenCalled();
-        expect(socket.sendMessage).not.toHaveBeenCalled();
-      }
-      expect(recordLidMapping).toHaveBeenCalledTimes(reportsBeforeRetire);
-    });
+          },
+        });
+        const first = makeSocket(),
+          replacement = makeSocket();
+        let current = first;
+        const recordLidMapping = jest.fn();
+        const library = {
+          USyncQuery: Query,
+          USyncUser: User,
+          normalizeMessageContent: (value: unknown) => value,
+          getContentType: () => 'buttonsMessage',
+          proto: {
+            Message: { fromObject: (content: unknown) => content },
+            PinInChat: { Type: { PIN_FOR_ALL: 1, UNPIN_FOR_ALL: 2 } },
+          },
+        };
+        const host = {
+          ensureReady: () => undefined,
+          getSocket: () => current,
+          getSocketOrNull: () => current,
+          getStoredMessage: async () => {
+            await pause('stored');
+            return {
+              key: { id: 'M1', remoteJid: '111@lid', fromMe: true },
+              message: {
+                // A text as well as the buttons, so an edit has something it may change.
+                conversation: 'Choose',
+                buttonsMessage: {
+                  contentText: 'Choose',
+                  buttons: [{ buttonId: 'yes', buttonText: { displayText: 'Yes' } }],
+                },
+              },
+              messageTimestamp: 1,
+            };
+          },
+          wasDeletedForEveryone: () => false,
+          pendingEditOf: () => undefined,
+          findPersistedLidPhone: async () => {
+            await pause('persisted');
+            return '628111';
+          },
+          loadLib: async () => {
+            await pause('library');
+            return library;
+          },
+          toEngineJid: (jid: string) => jid,
+          getEphemeralExpiration: () => undefined,
+          toUnixSeconds: () => Math.floor(Date.now() / 1000),
+          recordLidMapping,
+          logger: createLogger('MessageEpoch'),
+        } as unknown as BaileysMessagingHost;
+        const pending = act(new BaileysMessaging(host)).catch((error: unknown) => error);
+        await started;
+        const reportsBeforeRetire = recordLidMapping.mock.calls.length;
+        current = replacement;
+        release();
+        expect(await pending).toBeInstanceOf(EngineNotReadyError);
+        for (const socket of [first, replacement]) {
+          expect(socket.chatModify).not.toHaveBeenCalled();
+          expect(socket.sendMessage).not.toHaveBeenCalled();
+        }
+        expect(recordLidMapping).toHaveBeenCalledTimes(reportsBeforeRetire);
+      },
+    );
   },
 );
 
@@ -359,7 +365,12 @@ describe.each(failedIdentityQueries)('An identity check that fails because %s', 
       wasDeletedForEveryone: () => false,
       pendingEditOf: () => undefined,
       findPersistedLidPhone: () => Promise.resolve(null),
-      loadLib: () => Promise.resolve({ USyncQuery: Query, USyncUser: User }),
+      loadLib: () =>
+        Promise.resolve({
+          USyncQuery: Query,
+          USyncUser: User,
+          proto: { Message: { fromObject: (content: unknown) => content } },
+        }),
       toEngineJid: (jid: string) => jid,
       recordLidMapping: jest.fn(),
       logger: createLogger('IdentityQueryFailure'),

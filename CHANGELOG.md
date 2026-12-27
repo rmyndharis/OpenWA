@@ -198,6 +198,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Its `body` was empty and it had no `buttons`.
 - Baileys: an instant photo or video, which disappears within a day, arrives as type `image` or `video` with its caption
   and its file, as on whatsapp-web.js. It was `unknown`, with neither.
+- Baileys: a stored message that is forwarded, quoted or sent again to a device that asks for it keeps the values
+  WhatsApp picks from a fixed set. They were lost, so a photo sent again no longer said it belongs to an album.
 - Dashboard: a picture that an earlier version stored as the text of a message is no longer printed as text in the chat,
   a quote or a search result, nor is the map of a location in a search result. The chat shows the text the history has
   for the message.
