@@ -28,6 +28,22 @@ export interface MessagePage {
  */
 const isOptimisticPlaceholder = (m: ChatMessageView): boolean => m.id.startsWith('temp_');
 
+/** How long after it was stored a send is taken to be under way: one still pending then may have no outcome at all. */
+const SEND_UNDER_WAY_MS = 2 * 60_000;
+
+/**
+ * Whether a stored message was read while it was being sent. Its row has no WhatsApp id yet, so no live event finds it
+ * to say what became of it.
+ */
+export function beingSent(m: ChatMessageView): boolean {
+  return (
+    m.status === 'pending' &&
+    m.waMessageId == null &&
+    !isOptimisticPlaceholder(m) &&
+    Date.now() - Date.parse(m.createdAt) < SEND_UNDER_WAY_MS
+  );
+}
+
 /** DB rows fetched across every page so far — the offset the next page asks for. */
 export function dbRowsFetched(pages: MessagePage[]): number {
   return pages.reduce((count, page) => count + page.db.filter(m => !isOptimisticPlaceholder(m)).length, 0);

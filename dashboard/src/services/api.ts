@@ -1427,9 +1427,9 @@ export const sessionApi = {
   // these with engine history, so paging by the merged length would skip DB rows. `total` is not
   // read to decide whether an older page exists: a page short of `limit` is; a chat with live
   // traffic keeps growing `total` after the fact, so comparing rows-held against it stops early.
-  getChatMessages: (id: string, chatId: string, limit = 100, offset = 0) =>
+  getChatMessages: (id: string, chatId: string, limit = 100, offset = 0, inlineMedia = true) =>
     request<{ messages: ChatMessage[]; total: number }>(
-      `/sessions/${enc(id)}/messages?chatId=${enc(chatId)}&limit=${limit}&offset=${offset}`,
+      `/sessions/${enc(id)}/messages?chatId=${enc(chatId)}&limit=${limit}&offset=${offset}${inlineMedia ? '' : '&inlineMedia=false'}`,
     ),
   // Live history straight from WhatsApp (bypasses the DB): backfills a thread the gateway never
   // captured, e.g. a freshly paired session whose persisted store is still empty.

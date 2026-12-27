@@ -10,12 +10,13 @@ import type { QueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo } from 'react';
 import {
   mergeChatMessages,
+  mergeOrAppend,
   mapEngineHistoryMessage,
   updateMessageById,
   removeMessageById,
   type ChatMessageView,
 } from '../utils/chatMessages';
-import { upsertIntoPages, nextMessagePageParam, type MessagePage } from '../utils/messagePages';
+import { beingSent, upsertIntoPages, nextMessagePageParam, type MessagePage } from '../utils/messagePages';
 import { sessionApi } from '../services/api';
 
 export type MessagesQueryKey = readonly ['messages', string, string];
@@ -155,7 +156,7 @@ export function useChatMessages(
     const timer = setInterval(() => {
       if (asking || !focusManager.isFocused()) return;
       asking = true;
-      void askHistoryAgain(queryClient, key).then(() => {
+      void Promise.allSettled([askHistoryAgain(queryClient, key), askAboutSends(queryClient, key)]).then(() => {
         asking = false;
       });
     }, ASK_AGAIN_MS);
@@ -344,6 +345,28 @@ async function askHistoryAgain(queryClient: QueryClient, key: MessagesQueryKey):
       page.historyPending ? { ...page, history: history ?? page.history, historyPending: false } : page,
     ),
   }));
+}
+
+/** Ask what became of the messages the thread was read with while they were being sent. */
+async function askAboutSends(queryClient: QueryClient, key: MessagesQueryKey): Promise<void> {
+  const newest = queryClient.getQueryData<MessagesData>(key)?.pages[0]?.db ?? [];
+  const sends = newest.filter(beingSent);
+  if (sends.length === 0) return;
+  // The rows from the first of them on, and a few that no event told of. More than a page is never answered.
+  const limit = Math.min(newest.length - newest.indexOf(sends[0]) + 10, MESSAGE_PAGE_SIZE);
+  const { messages } = await sessionApi.getChatMessages(key[1], key[2], limit, 0, false);
+  const readBackTo = messages.length < limit ? 0 : Date.parse(messages[limit - 1].createdAt);
+  for (const send of sends) {
+    const stored = messages.find(m => m.id === send.id);
+    if (stored && !beingSent(stored)) {
+      // Merged into the row it was read with, which holds the media this answer leaves out.
+      const [settled] = mergeOrAppend([{ ...send, waMessageId: stored.waMessageId }], stored);
+      upsertCachedMessage(queryClient, key, settled, { dropId: send.id });
+    } else if (!stored && readBackTo < Date.parse(send.createdAt)) {
+      // WhatsApp's own copy was stored first and took the row's place; the thread has that one from its event.
+      updateCachedMessages(queryClient, key, list => removeMessageById(list, send.id));
+    }
+  }
 }
 
 export function hasCachedSessionMessage(
