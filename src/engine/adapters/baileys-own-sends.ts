@@ -1,3 +1,5 @@
+import type { WAMessage } from '@whiskeysockets/baileys';
+
 /**
  * The ids of the messages this session sent through the API, held until the library's own echo of
  * each comes back through `messages.upsert`.
@@ -15,7 +17,8 @@
  * persistent message store check in processInboundMessage, which does survive a restart.
  */
 export class OwnSendRegistry {
-  private readonly ids = new Set<string>();
+  /** Each id, with what was sent under it where that is asked for again (see get). */
+  private readonly ids = new Map<string, WAMessage | undefined>();
 
   constructor(private readonly cap = 1000) {}
 
@@ -23,13 +26,13 @@ export class OwnSendRegistry {
     return this.ids.size;
   }
 
-  remember(id: string | null | undefined): void {
+  remember(id: string | null | undefined, sent?: WAMessage): void {
     if (!id) return;
     // Re-inserting moves the id to the newest position, so a resend is not evicted early.
     this.ids.delete(id);
-    this.ids.add(id);
+    this.ids.set(id, sent);
     while (this.ids.size > this.cap) {
-      const oldest = this.ids.values().next().value;
+      const oldest = this.ids.keys().next().value;
       if (oldest === undefined) break;
       this.ids.delete(oldest);
     }
@@ -37,6 +40,11 @@ export class OwnSendRegistry {
 
   has(id: string | null | undefined): boolean {
     return !!id && this.ids.has(id);
+  }
+
+  /** What was sent under this id, if it was remembered with it. */
+  get(id: string): WAMessage | undefined {
+    return this.ids.get(id);
   }
 
   /** True exactly once for an id this session sent; false for anything else, including no id. */

@@ -21,6 +21,7 @@ process.env.MEDIA_DOWNLOAD_ENABLED = 'false';
 const require = createRequire(import.meta.url);
 const lib = await import('@whiskeysockets/baileys');
 const { BaileysEvents } = require('../../dist/engine/adapters/baileys-events.js');
+const { BaileysHistory } = require('../../dist/engine/adapters/baileys-history.js');
 const { ConcurrencyLimiter } = require('../../dist/common/utils/concurrency-limiter.js');
 const { baileysMessageText, extractBaileysBody } = require('../../dist/engine/adapters/baileys-message-mapper.js');
 
@@ -380,3 +381,73 @@ for (const [label, message] of [
     assert.equal(baileysMessageText(decoded), expected);
   });
 }
+
+/** What the adapter hands the session of a history chunk the library read off the wire. */
+async function captured(records) {
+  const { HistorySync } = lib.proto;
+  const chunk = HistorySync.fromObject({
+    syncType: 'RECENT',
+    conversations: [
+      {
+        id: records[0].key.remoteJid,
+        messages: records.map(message => ({ message: { messageTimestamp: 1_700_000_000, ...message } })),
+      },
+    ],
+  });
+  const { messages } = lib.processHistoryMessage(HistorySync.decode(HistorySync.encode(chunk).finish()));
+  const handed = [];
+  const noop = () => undefined;
+  const history = new BaileysHistory({
+    logger: silent,
+    toNeutralJid: jid => jid.replace('@s.whatsapp.net', '@c.us'),
+    normalizedSelfJid: () => SELF,
+    loadLib: () => Promise.resolve(lib),
+    extractEphemeralDuration: noop,
+    recordMessage: noop,
+    recordMessageEdit: noop,
+    upsertContacts: noop,
+    applyHistoryRevoke: target => Promise.resolve(target),
+    getOnHistoryMessages: () => batch => void handed.push(...batch),
+  });
+  await history.captureHistoryMessages(messages);
+  return handed;
+}
+
+for (const [where, wrap] of [
+  ['', message => message],
+  [' in an envelope', message => ({ editedMessage: { message } })],
+])
+  test(`a message edited before the link${where} is handed over under its own id, as it reads now`, async () => {
+    const [message] = await captured([
+      {
+        key: { remoteJid: GROUP, fromMe: false, id: 'EDIT', participant: LID },
+        message: wrap({
+          protocolMessage: {
+            type: 'MESSAGE_EDIT',
+            key: { remoteJid: GROUP, fromMe: true, id: 'FIRST' },
+            editedMessage: { extendedTextMessage: { text: 'second' } },
+            timestampMs: 1_700_000_300_000,
+          },
+        }),
+      },
+    ]);
+    const { id, body, type, fromMe, author, timestamp, edited } = message;
+    assert.deepEqual(
+      { id, body, type, fromMe, author, timestamp, edited },
+      { id: 'FIRST', body: 'second', type: 'text', fromMe: false, author: LID, timestamp: 1_700_000_000, edited: true },
+    );
+  });
+
+for (const [mark, key] of [
+  ['REVOKE', { remoteJid: PEER, fromMe: true }],
+  ['ADMIN_REVOKE', { remoteJid: GROUP, fromMe: false, participant: LID }],
+])
+  test(`a history message marked ${mark} is handed over as the deleted message it names`, async () => {
+    const handed = await captured([
+      { key: { ...key, id: 'DELETION' }, messageStubType: mark, messageStubParameters: ['FIRST', PEER] },
+    ]);
+    assert.deepEqual(
+      handed.map(({ id, type, body, fromMe }) => [id, type, body, fromMe]),
+      [['FIRST', 'revoked', '', key.fromMe]],
+    );
+  });

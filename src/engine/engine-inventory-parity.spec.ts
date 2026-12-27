@@ -139,7 +139,7 @@ function isReachedThroughHandle(symbol: string, engine: Engine, sources: string[
       ? String.raw`(?:\bthis\.client\(\)|\b\w*[Cc]lient\b)`
       : String.raw`(?:\bthis\.sock\(\)|\bgetSocket\(\)|\bsocket\b|\b\w*[Ss]ock\b)`;
   const s = symbol.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  if (new RegExp(`${handle}[^;{}]{0,90}?\\.\\s*${s}\\s*[(<.,)\\]]`).test(code)) return true;
+  if (new RegExp(`${handle}[^;{}]{0,90}?\\.\\s*${s}\\s*[(<.,)\\]?]`).test(code)) return true;
   // Computed dispatch supplies the method name as a literal in the same file.
   const dispatch = new RegExp(`${handle}\\s*\\[\\s*\\w+\\s*\\]\\s*\\(`);
   const literal = new RegExp(`['"\`]${s}['"\`]`);

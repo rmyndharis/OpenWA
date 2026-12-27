@@ -1427,6 +1427,7 @@ describe('createScheduledMessageCache', () => {
 
     const later = open();
     await expect(later.get('pending:a')).resolves.toEqual(pending('A'));
+    await expect(later.read('pending:a')).resolves.toEqual({ at: clock, value: pending('A') });
     await later.del('pending:a');
 
     await expect(open().get('pending:a')).resolves.toBeUndefined();
@@ -1476,7 +1477,7 @@ describe('createScheduledMessageCache', () => {
   it('says so when a message cannot be kept, and never makes the folder of a deleted session again', async () => {
     fs.rmSync(authFolder, { recursive: true });
 
-    await open().set('pending:a', pending('A'));
+    await expect(open().keep('pending:a', pending('A'))).resolves.toBe(false);
 
     expect(fs.existsSync(authFolder)).toBe(false);
     expect(logger.warn).toHaveBeenCalledTimes(1);
@@ -1493,8 +1494,9 @@ describe('createScheduledMessageCache', () => {
 
   it('knows a received message whose key came for five minutes', async () => {
     const cache = open();
-    await cache.set('pending:a', pending('A'));
+    await expect(cache.keep('pending:a', pending('A'))).resolves.toBe(true);
     await cache.set('pending:own', pending('OWN', true));
+    await cache.read('pending:a');
     expect(cache.revealing('A')).toBe(false);
 
     await cache.get('pending:a');

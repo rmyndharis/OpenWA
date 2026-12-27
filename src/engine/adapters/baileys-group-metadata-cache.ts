@@ -1,5 +1,6 @@
-import type { GroupMetadata } from '@whiskeysockets/baileys';
+import type { GroupMetadata, WASocket } from '@whiskeysockets/baileys';
 import { MAX_TIMER_MS, resolveNonNegativeIntEnv } from '../../config/configuration';
+import { BAILEYS_QUERY_BUDGET_MS, withQueryDeadline } from './baileys-query-deadline';
 
 /** How long a group's participant list is reused before Baileys reads it again; 0 switches the cache off. */
 const DEFAULT_GROUP_METADATA_CACHE_TTL_MS = 5 * 60_000;
@@ -151,4 +152,19 @@ export class GroupMetadataCache {
     this.expiryTimer = setTimeout(dropExpired, Math.min(this.ttlMs, MAX_TIMER_MS));
     this.expiryTimer.unref();
   }
+}
+
+/** A group's metadata from the cache, or from a query of its own that gives up after the budget of a request. */
+export async function readGroupMetadata(
+  cache: GroupMetadataCache,
+  sock: WASocket,
+  groupId: string,
+): Promise<GroupMetadata> {
+  const query = () =>
+    withQueryDeadline(
+      sock.groupMetadata(groupId),
+      BAILEYS_QUERY_BUDGET_MS,
+      'WhatsApp did not answer the group metadata query in time',
+    );
+  return (await cache.read(groupId, query)) ?? (await query());
 }

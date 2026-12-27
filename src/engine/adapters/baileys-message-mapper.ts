@@ -13,7 +13,7 @@ import { boundPollOptions, boundPollText } from './message-mapper';
 /**
  * Content types that change or annotate another message and carry nothing of their own: a poll vote,
  * an in-chat pin, a keep-in-chat toggle, an album header (its photos arrive as their own messages), an
- * encrypted reaction, an event RSVP, an encrypted edit, an encrypted comment, an option added to a poll, a
+ * encrypted reaction, an event RSVP, an encrypted edit, a comment on a message, an option added to a poll, a
  * note that someone shared a status on (WhatsApp shows none) and a notice of a chat's sharing settings. Mapped,
  * they would surface as a bodyless `unknown` message, so the live and history paths drop them instead. The live
  * path first reads an encrypted edit or reaction it holds the secret for (baileys-secret-payload.ts),
@@ -28,6 +28,7 @@ export const BAILEYS_NON_CONTENT_TYPES: ReadonlySet<string> = new Set([
   'encEventResponseMessage',
   'secretEncryptedMessage',
   'encCommentMessage',
+  'commentMessage',
   'pollAddOptionMessage',
   'statusNotificationMessage',
   'limitSharingMessage',

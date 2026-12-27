@@ -61,6 +61,9 @@ import {
   type ForwardEcho,
 } from './message-projector-types';
 
+/** Whether a record holds a received status, or its poster's delete of it: the session's own, not the engine's. */
+const isStory = (kept: KeptInbound): boolean => kept.kind === 'story' || kept.kind === 'story-removal';
+
 /** Late-bound collaborator operations invoked by recovery passes and parked-change replay. */
 export interface RecoveryParkRuntime {
   applyRevoke(sessionId: string, waMessageId: string, slot: RevokeSlot, announce: boolean): Promise<void>;
@@ -159,9 +162,7 @@ export class MessageRecoveryPark {
         return true;
       }
       // A status is the session's own: stored or removed whatever engine runs, behind an older record of the same story.
-      if (kept.kind === 'story' || kept.kind === 'story-removal') {
-        return this.keptBefore(kept) ? false : this.statusProjector.applyKeptStory(kept);
-      }
+      if (isStory(kept)) return this.keptBefore(kept) ? false : this.statusProjector.applyKeptStory(kept);
       // A row's own: replaced on the message's chain, as a live echo replaces it, whatever engine runs.
       if (kept.kind === 'forward') {
         const { echo, source } = JSON.parse(kept.raw) as { echo: ForwardEcho; source: MutationSource };
@@ -173,17 +174,17 @@ export class MessageRecoveryPark {
         return true;
       }
       const engine = this.engines.get(kept.sessionId);
-      // Kept until the session's engine runs here again (after a restart, or a reconnect), and behind an older change of
-      // the same message still kept (one that failed for a reason of its own), so they land in the order they came in.
-      if (!engine || !handsBackInbound(engine) || this.keptBefore(kept)) return false;
+      // Kept until the session's engine runs here again (after a restart, or a reconnect), and behind its message or an
+      // older change of it still kept (one that failed for a reason of its own), so they land in the order they came in.
+      if (!engine || !handsBackInbound(engine) || this.waitsForItsMessage(kept)) return false;
       if (kept.kind === 'message') {
         const now = userPart(engine.getPhoneNumber?.() ?? '');
         // Kept for the account that received it: held while the session runs another number, until its age bound.
         if (kept.account && now && now !== kept.account) return false;
         return engine.redeliverInbound(kept.raw);
       }
-      // A change of a copy comes after the copy and the older changes kept of it (keptBefore), so a delete wins over an
-      // edit in either order: an edit finds nothing to set in a blank copy.
+      // A change of a copy comes after the copy and the older changes kept of it (waitsForItsMessage), so a delete wins
+      // over an edit in either order: an edit finds nothing to set in a blank copy.
       if (kept.kind !== 'copy') return engine.restoreStoredChange(kept.raw);
       // A copy waits for its row and the changes kept of its message, and is written blank when the row says revoked:
       // a revoke that landed while it was kept found no copy to clear, and its mark did not outlive a restart.
@@ -356,8 +357,11 @@ export class MessageRecoveryPark {
     sessionId: string,
     kept: { messageId: string; raw: string; targetId?: string; account?: string; teardown?: true },
   ): void {
-    const key = keptInboundKey(sessionId, kept.messageId, 'message');
-    this.keepInbound(key, sessionId, kept.messageId, kept.raw, 'message', kept.targetId, kept.account, kept.teardown);
+    const { messageId, raw, targetId, account } = kept;
+    // Kept behind a message a teardown cut short, a change lasts as long: a delete given up before it is no delete.
+    const teardown = kept.teardown ?? (targetId ? this.keptMessage(sessionId, targetId)?.keptAtTeardown : undefined);
+    const key = keptInboundKey(sessionId, messageId, 'message');
+    this.keepInbound(key, sessionId, messageId, raw, 'message', targetId, account, teardown);
   }
 
   /** Keep a batch of history messages the database refused, to store it once it answers (see KeptHistory). */
@@ -488,16 +492,49 @@ export class MessageRecoveryPark {
     return false;
   }
 
-  /** Whether a change of the same message as `kept` was kept before it, and is still kept. */
+  /** Whether message `messageId` itself is kept to be handed back, not only a change of it (see keepUnreadInbound). */
+  isMessageKept(sessionId: string, messageId: string): boolean {
+    return this.keptMessage(sessionId, messageId) !== undefined;
+  }
+
+  /**
+   * Whether a change of the same message as `kept` was kept before it, and is still kept. A status and the engine's copy
+   * of it carry one id, but wait for nothing of each other: the copy waits for the engine, the status for the database.
+   */
   private keptBefore(kept: KeptInbound): boolean {
     if (!kept.targetId) return false;
+    const story = isStory(kept);
     for (const record of this.recovery.records('receive')) {
       if (record === kept) return false;
-      if (record instanceof KeptInbound && record.sessionId === kept.sessionId && record.targetId === kept.targetId) {
+      if (
+        record instanceof KeptInbound &&
+        record.sessionId === kept.sessionId &&
+        record.targetId === kept.targetId &&
+        isStory(record) === story
+      ) {
         return true;
       }
     }
     return false;
+  }
+
+  /**
+   * Whether what is kept for the engine waits for another record of its message: the engine's copy goes first, then the
+   * message itself, then its changes in the order they were kept. A change is no older for being kept before its message,
+   * as when an edit overtook it: read before it, the edit would find nothing to change.
+   */
+  private waitsForItsMessage(kept: KeptInbound): boolean {
+    if (!kept.targetId) return false;
+    const first =
+      this.recovery.get('receive', keptInboundKey(kept.sessionId, kept.targetId, 'copy')) ??
+      this.keptMessage(kept.sessionId, kept.targetId);
+    return first ? first !== kept : this.keptBefore(kept);
+  }
+
+  /** The record of message `messageId` itself, if it is kept: a change goes by an id its sender picks, that one too. */
+  private keptMessage(sessionId: string, messageId: string): KeptInbound | undefined {
+    const record = this.recovery.get('receive', keptInboundKey(sessionId, messageId, 'message'));
+    return record instanceof KeptInbound && (record.targetId ?? messageId) === messageId ? record : undefined;
   }
 
   /** Keep a message's row the database refused, to store it once it answers (see ReceivedRow). */

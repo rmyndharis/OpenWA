@@ -159,6 +159,21 @@ describe('a status the database refused', () => {
     expect(dispatch).toHaveBeenCalledWith('s1', 'status.received', expect.objectContaining({ statusId: 'st1' }));
   });
 
+  it("is stored behind no record of the engine's copy of it, which waits for the engine to run", async () => {
+    const { projector, engine, dispatch, ingest, removeRevoked, stored, remove } = setup();
+    ingest.mockRejectedValueOnce(unavailable()).mockResolvedValue(stored);
+    // The engine writes its copy first, so it is refused first. A bare engine hands nothing back, as a stopped one.
+    projector.keepStoredCopy('s1', { messageId: 'st1', raw: '{}' });
+    await projector.handleInboundMessage('s1', engine, status)?.settled;
+    await turns();
+    remove();
+    await projector.retryParkedChanges();
+
+    expect(dispatch).toHaveBeenCalledWith('s1', 'status.received', expect.objectContaining({ statusId: 'st1' }));
+    expect(removeRevoked).toHaveBeenCalledTimes(1);
+    expect(projector.isStoredCopyKept('s1', 'st1')).toBe(true);
+  });
+
   it('removes a story its poster deleted once the database answers', async () => {
     const { projector, removeRevoked, remove } = setup();
     removeRevoked.mockRejectedValueOnce(unavailable()).mockResolvedValue(true);

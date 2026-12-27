@@ -6,7 +6,8 @@ import { type createLogger } from '../../common/services/logger.service';
 import { Contact, EngineEventCallbacks, MessageType, PresenceState } from '../interfaces/whatsapp-engine.interface';
 import { keyParticipant, normalizeBaileysContent } from './baileys-message-mapper';
 import { parseBaileysNumber, toUnixSeconds, type BaileysTimestamp } from './baileys-history';
-import { senderForms, withoutDevice } from './baileys-secret-payload';
+import { bytesOf, senderForms, withoutDevice } from './baileys-secret-payload';
+import { isDroppedEphemeral } from './inbound-media-cap';
 import { parseWaId, userPart } from '../identity/wa-id';
 
 /** How many ids the record of deletes for everyone keeps before it forgets the oldest. */
@@ -53,7 +54,7 @@ export interface AuthoredChange {
 
 /**
  * A kept message being handed back (see BaileysEvents.redeliverInbound): `unread`, the store failure that kept it from
- * being read again; `announced`, set as what it carries (a vote, an RSVP, an edit, a reaction) goes out; `held`, set
+ * being read again; `announced`, set as what it carries (a vote, an RSVP, a change of a message) goes out; `held`, set
  * when that would have to wait for the message it changes, still being processed (see announceWhenHandedOn).
  */
 export interface Redelivery {
@@ -117,8 +118,11 @@ export interface InboundOutcome {
 /** Changes queued to be announced right after an in-flight message is emitted. */
 export interface AwaitingEmitEntry {
   announce: Array<{
-    announce: () => void;
+    /** Absent for a change the session was told of at once (see announceWhenHandedOn). */
+    announce?: () => void;
     change?: { msg: WAMessage; clears?: number; out?: InboundOutcome };
+    /** Whether the change is a delete for everyone. */
+    deletes: boolean;
   }>;
   timer: ReturnType<typeof setTimeout>;
   generation: number;
@@ -178,6 +182,12 @@ export interface BaileysEventsHost {
   consumeOwnSend(id: string | null | undefined): boolean;
   /** Whether `id` is that of a change this session sent (see newChangeId in BaileysMessagingHost), not of a message. */
   isOwnChange?(id: string | null | undefined): boolean;
+  /** Whether the account sent this group message, or posted this status, lately (see BaileysResendGuard.wasSent). */
+  wasSent?(chat: string, id: string): boolean;
+  /** Somebody other than the account confirmed this group message or status (see BaileysResendGuard.noteReceived). */
+  noteReceived?(chat: string, id: string): void;
+  /** Whether what WhatsApp refused under this id is the copy for one device (see BaileysResendGuard.isOneCopy). */
+  isOneCopy?(chat: string, id: string): boolean;
   /** Delete a stored message while `shouldRemove` accepts the copy held then; undefined without a store. */
   removeStoredMessage(messageId: string, shouldRemove: (stored: WAMessage) => boolean): Promise<void> | undefined;
   /** A message this session already delivered or sent, from the persistent store; undefined without a store. */
@@ -190,6 +200,8 @@ export interface BaileysEventsHost {
   keepUnreadInbound?(msg: WAMessage, targetId?: string, teardown?: boolean): void;
   /** Whether the session keeps a message that changes `targetId` (see keepUnreadInbound); undefined without a session. */
   isChangeKept?(targetId: string): boolean;
+  /** Whether the session keeps message `messageId` itself, not only a change of it; undefined without a session. */
+  isMessageKept?(messageId: string): boolean;
   /** Whether the session keeps the copy of `messageId` the store refused, to write it once it answers. */
   isStoredCopyKept?(messageId: string): boolean;
   /**
@@ -387,6 +399,37 @@ export function decryptionSenderFormsFor(host: BaileysEventsHost, key: WAMessage
 }
 
 /**
+ * The secret of a message the session's store does not hold. The library files one for every message it is handed, those
+ * of a history sync included, under the chat and the author until the message is deleted, so a key that names another
+ * author finds none. Null for a disappearing message the session drops, whose encrypted changes are not told.
+ */
+export async function librarySecretFor(
+  host: BaileysEventsHost,
+  b: typeof BaileysLib,
+  key: WAMessageKey,
+): Promise<Buffer | null | undefined> {
+  const socket = host.getSocketOrNull();
+  const chat = key.remoteJid;
+  if (!socket || !chat) return undefined;
+  const remoteJidAlt = key.fromMe ? undefined : key.remoteJidAlt;
+  const chats = new Set([chat, ...decryptionSenderFormsFor(host, { remoteJid: chat, remoteJidAlt }, [])]);
+  const authors = decryptionSenderFormsFor(host, key, ownBareJidsFor(host));
+  const ids = [...chats].flatMap(remoteJid =>
+    authors.flatMap(participant => b.getMessageSecretKeyId({ ...key, remoteJid, participant }, socket.user?.id) ?? []),
+  );
+  const records = await socket.authState.keys.get('message-secret', ids);
+  const record = ids.map(id => records[id]).find(Boolean);
+  if (!record) return undefined;
+  // Only a message that disappears has an end, and a status.
+  const dropped = isDroppedEphemeral({
+    ephemeralDuration: record.expiresAtS,
+    fromMe: key.fromMe === true,
+    isStatusBroadcast: chat === 'status@broadcast',
+  });
+  return dropped ? null : bytesOf(record.secret);
+}
+
+/**
  * A message whose stored target could not be read: kept for the session to hand back once the store answers, or, when
  * it is such a message handed back, the failure noted for redeliverInbound to throw.
  */
@@ -417,7 +460,8 @@ export function keepUnreadFor(
  * Whether an edit, reaction, poll vote or RSVP is kept behind a change of the same message the session keeps (see
  * keepUnreadInbound): applied now, it would be undone by the older one handed back after it (a vote or an RSVP
  * replaces the voter's last one). Handed back itself, it comes after that one, in the order both arrived in. `held`
- * keeps one whose answer was held for such a change (see decryptedResponses), whatever the session keeps by now.
+ * keeps one whose answer was held for such a change (see decryptedResponses), and a delete of a message that is itself
+ * kept (see isMessageKept), without asking what the session keeps by now.
  */
 export function keptBehindFor(
   host: BaileysEventsHost,

@@ -1529,6 +1529,50 @@ describe('Webhook events the database refused, kept until it answers (SQLite)', 
       expect(redeliverInbound.mock.calls).toEqual([['A'], ['A'], ['B']]);
     });
 
+    it('hands back a message a stop cut short ahead of the edits that were kept before it', async () => {
+      const redeliverInbound = jest.fn().mockResolvedValue(true);
+      Object.assign(engine, { redeliverInbound });
+      for (const messageId of ['ENV-A', 'ENV-B', 'E-1'])
+        projector.keepUnreadInbound(sessionId, { messageId, raw: messageId, targetId: 'E-1', teardown: true });
+
+      await recover();
+      await recover();
+
+      expect(redeliverInbound.mock.calls).toEqual([['E-1'], ['ENV-A'], ['ENV-B']]);
+    });
+
+    it('holds no change for another that goes by the id it names, each naming the other', async () => {
+      const redeliverInbound = jest.fn().mockResolvedValue(true);
+      Object.assign(engine, { redeliverInbound });
+      projector.keepUnreadInbound(sessionId, { messageId: 'ENV-A', raw: 'A', targetId: 'ENV-B' });
+      projector.keepUnreadInbound(sessionId, { messageId: 'ENV-B', raw: 'B', targetId: 'ENV-A' });
+      expect(projector.isMessageKept(sessionId, 'ENV-A')).toBe(false);
+
+      await recover();
+
+      expect(redeliverInbound.mock.calls).toEqual([['A'], ['B']]);
+    });
+
+    it('keeps a change for as long as the message a stop cut short that it waits behind', async () => {
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'], now: Date.now() });
+      try {
+        const redeliverInbound = jest.fn().mockResolvedValue(false);
+        Object.assign(engine, { redeliverInbound });
+        projector.keepUnreadInbound(sessionId, { messageId: 'E-1', raw: 'E-1', targetId: 'E-1', teardown: true });
+        projector.keepUnreadInbound(sessionId, { messageId: 'ENV-A', raw: 'delete', targetId: 'E-1' });
+        expect(projector.isMessageKept(sessionId, 'E-1')).toBe(true);
+
+        jest.setSystemTime(Date.now() + 6 * 24 * 60 * 60 * 1000);
+        await projector.retryParkedChanges();
+        redeliverInbound.mockResolvedValue(true);
+        await projector.retryParkedChanges();
+
+        expect(redeliverInbound.mock.calls.slice(-2)).toEqual([['E-1'], ['delete']]);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
     describe('with the copy of the message it changes kept too, the store having refused it', () => {
       const copyOf = (id: string) => `{"key":{"id":"${id}"}}`;
       let calls: string[];
@@ -1563,6 +1607,17 @@ describe('Webhook events the database refused, kept until it answers (SQLite)', 
 
         expect(calls).toEqual([`copy ${copyOf('E-1')}`, 'message A']);
         expect(projector.isStoredCopyKept(sessionId, 'E-1')).toBe(false);
+      });
+
+      it('writes the copy and hands the message back ahead of a change kept before both', async () => {
+        for (const messageId of ['ENV-A', 'E-1']) {
+          if (messageId === 'E-1') projector.keepStoredCopy(sessionId, { messageId, raw: copyOf(messageId) });
+          projector.keepUnreadInbound(sessionId, { messageId, raw: messageId, targetId: 'E-1', teardown: true });
+        }
+
+        for (let i = 0; i < 3; i++) await recover();
+
+        expect(calls).toEqual([`copy ${copyOf('E-1')}`, 'message E-1', 'message ENV-A']);
       });
 
       it('applies the kept edits and deletes of the copy after it, in the order they came in', async () => {

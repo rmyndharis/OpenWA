@@ -1,5 +1,5 @@
 import { MessageDirection, type MessageEngineRef } from '../message/entities/message.entity';
-import { parseWaId } from '../../engine/identity/wa-id';
+import { isChannelJid, parseWaId } from '../../engine/identity/wa-id';
 import { type ContactDirectory, resolveJidCandidates } from '../../engine/identity/jid-candidates';
 
 /** What a stored row says about whose message it is and where it lives. */
@@ -175,7 +175,8 @@ export function provablyDifferent(
  *    change to a received list message that an earlier version filed under the list, from its sender's chat.
  *  - `direction`: an edit, and a revoke in a one-to-one chat, come from the author only, so a change
  *    made by the counterparty cannot name a message the account sent, nor the reverse. Group revokes are
- *    exempt, since an admin may delete anyone's message.
+ *    exempt, since an admin may delete anyone's message, and so is any change of a channel post: every admin of the
+ *    channel may make it, and WhatsApp's server alone delivers it.
  *  - `author`: a group edit comes from the participant who wrote the message, and so does a group revoke
  *    by a member the group's roster shows is no admin: it cannot name a message the account sent, nor one
  *    another member wrote. A lid and a phone number with no reported pairing prove nothing here.
@@ -210,7 +211,7 @@ function foreignReason(
     (source.kind === 'reaction' && isOwnBroadcast(row)) || receivedThroughList(row, source.chatId, resolveLid);
   if (!listed && provablyDifferent(row.chatId, source.chatId, resolveLid)) return 'chat';
   const group = source.chatId.endsWith('@g.us') || row.chatId.endsWith('@g.us');
-  const authorOnly = source.kind === 'edit' || (source.kind === 'revoke' && !group);
+  const authorOnly = !isChannelJid(row.chatId) && (source.kind === 'edit' || (source.kind === 'revoke' && !group));
   if (authorOnly && source.fromMe !== undefined) {
     const expected = source.fromMe ? MessageDirection.OUTGOING : MessageDirection.INCOMING;
     if (row.direction && row.direction !== expected) return 'direction';

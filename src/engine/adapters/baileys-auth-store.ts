@@ -188,6 +188,10 @@ const SCHEDULED_MESSAGE_MAX_BYTES = 64 * 1024 * 1024;
 const REVEAL_WINDOW_MS = 5 * 60 * 1000;
 
 export interface ScheduledMessageCache extends CacheStore {
+  /** As `set`, and answers whether the value was written. */
+  keep(key: string, value: unknown): Promise<boolean>;
+  /** As `get`, with when the value was kept (epoch ms), and not taken for a look up (see `revealing`). */
+  read(key: string): Promise<{ at: number; value: unknown } | undefined>;
   /** Whether Baileys looked up the received message of this id for its key moments ago, so its content follows. */
   revealing(messageId: string): boolean;
 }
@@ -237,24 +241,30 @@ export function createScheduledMessageCache(
   };
 
   return {
-    async get<T>(key: string): Promise<T> {
+    async read(key: string): Promise<{ at: number; value: unknown } | undefined> {
       const file = path.join(folder, nameOf(key));
-      let entry: { at: number; value: T };
+      let entry: { at: number; value: unknown };
       try {
         entry = JSON.parse(await serialized(file, () => fsp.readFile(file, 'utf-8'))) as typeof entry;
       } catch (err) {
         if (!isMissing(err)) warn('A scheduled message kept for its time could not be read', err);
-        return undefined as T;
+        return undefined;
       }
-      if (now() - entry.at > SCHEDULED_MESSAGE_MAX_AGE_MS) return undefined as T;
-      const message = (entry.value as { key?: { id?: string; fromMe?: boolean } } | null)?.key;
+      return now() - entry.at > SCHEDULED_MESSAGE_MAX_AGE_MS ? undefined : entry;
+    },
+    async get<T>(key: string): Promise<T> {
+      const value = (await this.read(key))?.value;
+      const message = (value as { key?: { id?: string; fromMe?: boolean } } | null | undefined)?.key;
       if (message?.id && !message.fromMe) {
         for (const [id, at] of looked) if (now() - at > REVEAL_WINDOW_MS) looked.delete(id);
         looked.set(message.id, now());
       }
-      return entry.value;
+      return value as T;
     },
     async set<T>(key: string, value: T): Promise<void> {
+      await this.keep(key, value);
+    },
+    async keep(key: string, value: unknown): Promise<boolean> {
       const name = nameOf(key);
       const file = path.join(folder, name);
       const json = JSON.stringify({ at: now(), value });
@@ -281,8 +291,10 @@ export function createScheduledMessageCache(
           await remove(oldest);
         }
         if (early) logger.warn('Too many scheduled messages are waiting; the oldest will not be reported', { early });
+        return true;
       } catch (err) {
         warn('A scheduled message could not be kept for its time and may not be reported', err);
+        return false;
       }
     },
     async del(key: string): Promise<void> {

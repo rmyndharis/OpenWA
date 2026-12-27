@@ -48,6 +48,7 @@ const lib = {
     meId = 'me',
   ) => (key?.fromMe ? meId : key?.participantAlt || key?.remoteJidAlt || key?.participant || key?.remoteJid) || '',
   isLidUser: (jid: string | undefined) => !!jid?.endsWith('@lid'),
+  getMessageSecretKeyId: (key: { id?: string }) => key.id,
   proto: {
     Message: {
       SecretEncryptedMessage: { SecretEncType: { UNKNOWN: 0, EVENT_EDIT: 1, MESSAGE_EDIT: 2 } },
@@ -233,6 +234,7 @@ function setup({ copyKept = false }: { copyKept?: boolean } = {}) {
   const socket = {
     user: { id: '6280000000000:1@s.whatsapp.net' },
     signalRepository: { lidMapping: { getPNForLID: (lid: string) => Promise.resolve(phones[lid] ?? null) } },
+    authState: { keys: { get: () => Promise.resolve({}) } },
   } as unknown as WASocket;
   const logger = createLogger('BaileysUnreadableTargetSpec');
   const debug = jest.spyOn(logger, 'debug');

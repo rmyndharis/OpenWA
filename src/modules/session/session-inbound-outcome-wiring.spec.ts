@@ -43,6 +43,7 @@ describe('onInboundUnreadable wiring', () => {
   const setup = (live: boolean, retired = false) => {
     const keepUnreadInbound = jest.fn();
     const isChangeKept = jest.fn((_sessionId: string, targetId: string) => targetId === 'M1');
+    const isMessageKept = jest.fn((_sessionId: string, messageId: string) => messageId === 'M2');
     const keepStoredCopy = jest.fn();
     const forgetKeptInbound = jest.fn();
     const keepStoredChange = jest.fn();
@@ -58,6 +59,7 @@ describe('onInboundUnreadable wiring', () => {
       messages: {
         keepUnreadInbound,
         isChangeKept,
+        isMessageKept,
         keepStoredCopy,
         isStoredCopyKept,
         reviseStoredCopy,
@@ -97,6 +99,7 @@ describe('onInboundUnreadable wiring', () => {
     const { callbacks, isChangeKept } = setup(true);
 
     expect([callbacks.isChangeKept?.('M1'), callbacks.isChangeKept?.('M2')]).toEqual([true, false]);
+    expect([callbacks.isMessageKept?.('M1'), callbacks.isMessageKept?.('M2')]).toEqual([false, true]);
     expect(isChangeKept).toHaveBeenCalledWith('sess-1', 'M1');
   });
 

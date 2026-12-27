@@ -29,6 +29,16 @@ describe('OwnSendRegistry', () => {
     expect(registry.size).toBe(0);
   });
 
+  it('gives back what was sent under an id once that is known', () => {
+    const registry = new OwnSendRegistry();
+    const sent = { key: { id: 'A' }, message: { conversation: 'hello' } };
+    registry.remember('A');
+    expect(registry.get('A')).toBeUndefined();
+    registry.remember('A', sent);
+    expect(registry.get('A')).toBe(sent);
+    expect(registry.size).toBe(1);
+  });
+
   // An echo that never arrives (the library option off, a send whose id could not be read back)
   // would otherwise leave its id behind forever on a gateway that runs for months.
   it('forgets the oldest ids once the cap is reached', () => {

@@ -28,6 +28,7 @@ import {
   Product,
   Quotable,
 } from '../interfaces/whatsapp-engine.interface';
+import { wmexRefusalCode } from './baileys-channels';
 import { refusedStatusCode, toEngineParticipants } from './baileys-groups';
 import { findSelfParticipant } from './baileys-group-mapper';
 import { buildVCard, stripLineBreaks } from './vcard';
@@ -70,6 +71,7 @@ import {
 } from '../../common/errors/engine-not-sent.error';
 import {
   canBePhoneNumber,
+  isChannelJid,
   parseWaId,
   phoneDigits,
   sendChatId,
@@ -123,6 +125,8 @@ export interface BaileysMessagingHost {
   rememberOwnSend(id: string | null | undefined): void;
   /** An id for a change that is about to go out, recorded so that its library echo and its receipts are skipped. */
   newChangeId(): Promise<string>;
+  /** Keep a change that went out, for a device that cannot read it and asks again: the store holds messages alone. */
+  rememberOwnChange?(change: WAMessage): void;
   /** Announce a change WhatsApp accepted, as one the account makes on another device is announced. */
   announceOwnChange(change: WAMessage): void;
   /** Look up a previously-seen message from the store (the reply/forward/react/delete handle). */
@@ -139,6 +143,8 @@ export interface BaileysMessagingHost {
   wasDeletedForEveryone(messageId: string): boolean;
   /** Record a delete for everyone this session just made (see wasDeletedForEveryone). */
   markDeletedForEveryone(messageId: string): void;
+  /** Give this message to nobody any more, unless its deletion fails (see BaileysResendGuard.withdraw). */
+  withdraw?(messageId: string, deletion: Promise<unknown>): void;
   /** The text of an edit of this message the stored copy with key `target` does not show yet, if any. */
   pendingEditOf(messageId: string, target: WAMessageKey): string | undefined;
   /** Remember a lid<->phone pair the socket resolved, so later reads do not have to ask again. */
@@ -1385,9 +1391,9 @@ export class BaileysMessaging {
     // A message already deleted for everyone can still be deleted for me: that clears its placeholder.
     const target = await this.requireStored(messageId, true);
     await this.assertStoredInChat(target, chatId, messageId, socket);
-    // Only the sender, or a group admin, can delete a message for everyone, and only within 2.5 days (a channel
-    // post has a longer window). Recipients ignore any other revoke, so it would report a deletion that never
-    // happened. WhatsApp Web deletes such a message for the account alone instead, and so does this. A group whose
+    // Only the sender, or an admin of the group or the channel, can delete a message for everyone, and only within 2.5
+    // days (a channel post has a longer window). Recipients ignore any other revoke, so it would report a deletion that
+    // never happened. WhatsApp Web deletes such a message for the account alone instead, and so does this. A group whose
     // member list shows no row for the account proves nothing either way, so the revoke still goes out there.
     // Whichever branch runs, the text leaves this account's view, so clear the preview immediately.
     const chatJid = target.key.remoteJid ?? chatId;
@@ -1396,14 +1402,16 @@ export class BaileysMessaging {
     if (
       forEveryone &&
       (chatJid.endsWith('@newsletter') || !this.sentLongerAgoThan(REVOKE_WINDOW_SECONDS, target)) &&
-      (target.key.fromMe === true || (await this.selfIsGroupAdmin(target.key.remoteJid, socket)) !== false)
+      (target.key.fromMe === true || (await this.selfIsAdmin(target.key.remoteJid, socket)) !== false)
     ) {
-      const sent = await this.send(
+      const deletion = this.send(
         await this.toDeliverableJid(chatId, socket),
         { delete: target.key },
         undefined,
         socket,
       );
+      this.host.withdraw?.(messageId, deletion);
+      const sent = await deletion;
       this.host.recordMessageEdit(previewJid, messageId, '', 'revoked');
       // Clear the stored copy before the delete is announced. Record the deletion first so it
       // survives a failed store write or a repeat delivery of the original.
@@ -1453,19 +1461,35 @@ export class BaileysMessaging {
   }
 
   /**
-   * Whether the account is an admin of this chat: false for anything that is not a group (or a
-   * group WhatsApp refuses metadata for, such as one the account left or was removed from), and
-   * undefined when no participant row can be identified as the account.
+   * Whether the account is an admin of this group or channel, the owner of a channel included: false for any other
+   * chat (or one WhatsApp refuses metadata for, such as a group the account left or was removed from), and
+   * undefined when no participant row of a group can be identified as the account.
    */
-  private async selfIsGroupAdmin(jid: string | null | undefined, socket?: WASocket): Promise<boolean | undefined> {
+  private async selfIsAdmin(jid: string | null | undefined, socket?: WASocket): Promise<boolean | undefined> {
+    if (jid && isChannelJid(jid)) {
+      const channel = await this.metadataOf('channel', sock => sock.newsletterMetadata('jid', jid), socket);
+      return /^(admin|owner)$/i.test(channel?.viewer_metadata?.role ?? '');
+    }
     if (!jid?.endsWith('@g.us')) return false;
+    const group = await this.metadataOf('group', sock => sock.groupMetadata(jid), socket);
+    if (!group) return false;
+    const self = findSelfParticipant(group, this.host.normalizedSelfJid(), id => this.host.toNeutralJid(id));
+    return self === undefined ? undefined : self.admin === 'admin' || self.admin === 'superadmin';
+  }
+
+  /** The metadata of a group or channel a change is about to be sent to; undefined when WhatsApp refuses them. */
+  private async metadataOf<T>(
+    kind: 'group' | 'channel',
+    query: (sock: WASocket) => Promise<T>,
+    socket?: WASocket,
+  ): Promise<T | undefined> {
     const sock = this.sock(socket);
-    let metadata: Awaited<ReturnType<WASocket['groupMetadata']>>;
+    let metadata: T;
     try {
       metadata = await withQueryDeadline(
-        sock.groupMetadata(jid),
+        query(sock),
         this.queryBudgetMs,
-        'WhatsApp did not answer the group metadata query in time',
+        `WhatsApp did not answer the ${kind} metadata query in time`,
       );
     } catch (error) {
       // A stop, logout, or reconnect while the lookup was out sent nothing: surface the 409.
@@ -1473,25 +1497,30 @@ export class BaileysMessaging {
       if (error instanceof EngineNotReadyError || error instanceof EngineThrottledError) {
         throw markNothingSent(error);
       }
-      const code = refusedStatusCode(error);
+      const code = wmexRefusalCode(error);
       if (code === 429) {
         throw markNothingSent(
-          new EngineThrottledError('The group metadata query was rate-limited by WhatsApp (code 429)'),
+          new EngineThrottledError(`The ${kind} metadata query was rate-limited by WhatsApp (code 429)`),
         );
       }
-      if (code === 401 || code === 403 || code === 404) {
-        return false;
+      // Of a channel any refusal reads so, as in BaileysChannels.lookup: one that names no code comes as a 400.
+      const refused = kind === 'channel' && code !== undefined && code >= 400 && code < 500 && code !== 408;
+      if (refused || code === 401 || code === 403 || code === 404) {
+        this.host.logger.warn(`WhatsApp refused to describe the ${kind}, so the account is taken for no admin of it`, {
+          code,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return undefined;
       }
       if (error instanceof EngineTransportError) {
         throw new EngineNotSentError(error.message);
       }
       throw new EngineNotSentError(
-        `The group metadata query could not be answered by WhatsApp${typeof code === 'number' ? ` (code ${code})` : ''}`,
+        `The ${kind} metadata query could not be answered by WhatsApp${typeof code === 'number' ? ` (code ${code})` : ''}`,
       );
     }
     this.sock(sock);
-    const self = findSelfParticipant(metadata, this.host.normalizedSelfJid(), id => this.host.toNeutralJid(id));
-    return self === undefined ? undefined : self.admin === 'admin' || self.admin === 'superadmin';
+    return metadata;
   }
 
   async editMessage(chatId: string, messageId: string, body: string, mentions?: string[]): Promise<MessageResult> {
@@ -1956,9 +1985,10 @@ export class BaileysMessaging {
       throw failureAfterSwap(error, mapped, lost);
     }
     if (!change) this.host.rememberOwnSend(sent?.key?.id);
+    else if (sent) this.host.rememberOwnChange?.(sent);
     if (answer) {
       await acceptedByWhatsApp(answer, this.queryBudgetMs, 'the message change', () =>
-        this.host.getSocketOrNull() === sock ? undefined : markOutcomeUnknown(new EngineNotReadyError(lost)),
+        this.host.getSocketOrNull() === sock ? undefined : new EngineNotReadyError(lost),
       );
     }
     return sent;

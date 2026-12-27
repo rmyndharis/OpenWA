@@ -18,11 +18,12 @@ import { buildEditedMessage } from './message-mapper';
 import { toUnixSeconds } from './baileys-history';
 import { bytesOf, decryptSecretPayload, messageSecretOf } from './baileys-secret-payload';
 import { BAILEYS_QUERY_BUDGET_MS, withQueryDeadline } from './baileys-query-deadline';
-import { parseWaId, userPart } from '../identity/wa-id';
+import { isChannelJid, parseWaId, userPart } from '../identity/wa-id';
 import {
   StoreUnreadable,
   decryptionSenderFormsFor,
   differentWaIds,
+  librarySecretFor,
   namingServerId,
   ownBareJidsFor,
   sameDelivery,
@@ -60,7 +61,7 @@ export class BaileysMessageChanges {
     const resolve = await this.guard.reportedPhones(original, envelope);
     if (generation !== this.guard.getStoredWriteGeneration()) return undefined;
     if (!this.guard.mayChange(original, envelope, true, resolve)) return undefined;
-    if (found) this.guard.markDeletedForEveryone(target.id);
+    if (found) this.guard.markDeletedForEveryone(target.id, found.key.fromMe === true);
     // A blank needs no library; waiting for it here would let a store wipe pass between the check above and the change.
     this.guard.changeStoredMessage(
       this.host.getLoadedLib?.(),
@@ -94,12 +95,13 @@ export class BaileysMessageChanges {
 
   /**
    * Read an edit or a reaction WhatsApp sent encrypted under the secret of the message it changes (see
-   * baileys-secret-payload.ts). The secret comes from the target's stored copy, or from the copy still
-   * being processed, and the pair of ids it is keyed by from that target's author and this message's
+   * baileys-secret-payload.ts). The secret comes from the target's stored copy, from the copy still
+   * being processed, or, for a message neither holds, from the library (see librarySecretFor), and the
+   * pair of ids it is keyed by from that target's author and this message's
    * sender, so a payload only authenticates when the sender really is who the key says. The result is
    * the plain message to route as if it had arrived that way, and every guard of that path applies to
    * it: its author and chat are checked against the stored target afterwards. Anything that cannot be
-   * read (an event edit, no stored target, a payload that does not authenticate) answers undefined and
+   * read (an event edit, no secret, a payload that does not authenticate) answers undefined and
    * stays dropped. Never throws.
    */
   async revealEncryptedModification(
@@ -140,8 +142,15 @@ export class BaileysMessageChanges {
         throw error;
       }
       if (generation !== this.guard.getStoredWriteGeneration()) return undefined;
-      const secret = messageSecretOf(original?.message);
-      if (!original || !secret) {
+      // Without a copy to compare it with, an edit is read only as one of its sender's own message, in this chat.
+      const { remoteJid, remoteJidAlt, fromMe } = msg.key;
+      const target: WAMessageKey = original?.key ?? {
+        ...(isEdit ? msg.key : { ...targetKey, remoteJid, remoteJidAlt: fromMe ? undefined : remoteJidAlt }),
+        id: targetId,
+      };
+      const secret = original ? messageSecretOf(original.message) : await librarySecretFor(this.host, b, target);
+      if (generation !== this.guard.getStoredWriteGeneration()) return undefined;
+      if (!secret) {
         this.host.logger.debug('Cannot read an encrypted edit or reaction: the message it targets is not stored', {
           action: 'baileys_encrypted_unreadable',
           msgId: msg.key.id ?? 'unknown',
@@ -156,7 +165,7 @@ export class BaileysMessageChanges {
         iv,
         payload,
         targetId,
-        targetAuthors: decryptionSenderFormsFor(this.host, original.key, own),
+        targetAuthors: decryptionSenderFormsFor(this.host, target, own),
         modifiers: decryptionSenderFormsFor(this.host, msg.key, own),
       });
       if (!plaintext) {
@@ -300,7 +309,7 @@ export class BaileysMessageChanges {
         // record the delete now, checked against the target's own key.
         const target = this.guard.inboundInFlight.get(revoked.id);
         if (target && this.guard.mayChange(target.key, msg.key, anyAuthor)) {
-          this.guard.markDeletedForEveryone(revoked.id);
+          this.guard.markDeletedForEveryone(revoked.id, target.key.fromMe === true);
         }
         // The stored copy keeps its key, so a late re-delivery is still recognised and a delete
         // for me can still address it, but loses its content, so nothing can quote or resend it.
@@ -309,12 +318,18 @@ export class BaileysMessageChanges {
         if (opts.generation !== this.guard.getStoredWriteGeneration()) return;
         const currentTarget = this.guard.inboundInFlight.get(revoked.id) ?? target;
         if (currentTarget && this.guard.mayChange(currentTarget.key, msg.key, anyAuthor, resolveStored)) {
-          this.guard.markDeletedForEveryone(revoked.id);
+          this.guard.markDeletedForEveryone(revoked.id, currentTarget.key.fromMe === true);
         }
         const storedChatJid =
           storedKey?.remoteJid && this.guard.mayChange(storedKey, msg.key, anyAuthor, resolveStored)
             ? baileysChatJid(storedKey.remoteJid, storedKey.participant, storedKey.fromMe === true)
             : undefined;
+        // An own message, or a status posted here, whose text the library still holds is given to nobody any more. One an
+        // admin deleted that the store does not hold (a disappearing one, an evicted one) is known by where it went.
+        const ownTarget = storedKey
+          ? storedChatJid && storedKey.fromMe === true
+          : previewAny && remoteJid.endsWith('@g.us') && this.host.wasSent?.(remoteJid, revoked.id);
+        if (msg.key.fromMe === true || ownTarget) this.guard.markDeletedForEveryone(revoked.id);
         await this.recordPreviewChange(
           chatJid,
           revoked.id,
@@ -348,6 +363,7 @@ export class BaileysMessageChanges {
           revoked.id,
           opts.ticket,
           () => {
+            if (opts.redelivery) opts.redelivery.announced = true;
             if (opts.out) opts.out.done = true;
             this.host.getOnMessageRevoked()?.(revoked, {
               fromMe: msg.key.fromMe === true,
@@ -356,7 +372,7 @@ export class BaileysMessageChanges {
             });
           },
           true,
-          undefined,
+          opts.redelivery,
           { msg, clears: opts.clears, out: opts.out },
         );
         return;
@@ -403,9 +419,12 @@ export class BaileysMessageChanges {
         if (target && this.guard.mayChange(target.key, msg.key, false)) {
           this.guard.recordInFlightEdit(edited.messageId, msg.key, edited.body);
         }
-        const storedKey = (await this.guard.readTarget(edited.messageId, 'reading an edit target'))?.key ?? target?.key;
+        const read = await this.guard.readTarget(edited.messageId, 'reading an edit target');
+        const storedKey = read?.key ?? target?.key;
         const resolveStored = await this.guard.reportedPhones(storedKey, target?.key, msg.key);
         if (opts.generation !== this.guard.getStoredWriteGeneration()) return;
+        // Handed back after the delete of its message, which may have left no row to refuse it by: its text is told nobody.
+        if (read && !read.message) return;
         const currentTarget = this.guard.inboundInFlight.get(edited.messageId);
         if (currentTarget && this.guard.mayChange(currentTarget.key, msg.key, false, resolveStored)) {
           this.guard.recordInFlightEdit(edited.messageId, msg.key, edited.body, resolveStored);
@@ -546,7 +565,8 @@ export class BaileysMessageChanges {
    * `key`. The preview is that chat's own, so only the author is judged: the account's message changes
    * only by the account, a group member's only by that member, and a group delete (`isDelete`) comes from
    * anyone, as an admin may delete, unless the roster shows its sender is no admin (see judgeGroupDelete),
-   * where the caller passes `isDelete` false. The change may name a message the store does not hold (a
+   * where the caller passes `isDelete` false. A channel post changes by any admin of the channel (see
+   * readsAsForeign). The change may name a message the store does not hold (a
    * history-synced or an evicted one), which targetsForeignMessage then lets through for the session to
    * judge; the preview is judged here instead. Ids that cannot be compared (a lid nothing resolves, against a
    * phone) are not called different, as in readsAsForeign.
@@ -558,6 +578,7 @@ export class BaileysMessageChanges {
   ): (key: WAMessageKey) => boolean {
     return key => {
       if (isDelete && parseWaId(key.remoteJid ?? '').kind === 'group') return true;
+      if (isChannelJid(key.remoteJid ?? '')) return true;
       if ((key.fromMe === true) !== (envelope.fromMe === true)) return false;
       if (key.fromMe === true || !key.participant) return true;
       const authors = [key.participant, key.participantAlt];

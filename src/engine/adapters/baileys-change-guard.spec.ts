@@ -5,6 +5,30 @@ import { ConcurrencyLimiter } from '../../common/utils/concurrency-limiter';
 import { BaileysChangeGuard } from './baileys-change-guard';
 import { type BaileysEventsHost } from './baileys-event-types';
 
+describe('BaileysChangeGuard and the change of a channel post', () => {
+  const guard = new BaileysChangeGuard({ toNeutralJid: (jid: string) => jid } as unknown as BaileysEventsHost);
+  const keyIn = (remoteJid: string, fromMe: boolean): WAMessageKey => ({ id: 'POST', remoteJid, fromMe });
+  const channel = '120363000000000002@newsletter';
+
+  it.each([true, false])('takes one whoever made the post, from its own channel only (own post: %s)', own => {
+    const post = keyIn(channel, own);
+    for (const change of [keyIn(channel, own), keyIn(channel, !own)]) {
+      expect(guard.readsAsForeign(post, change, true)).toBe(false);
+      expect(guard.mayChange(post, change, false)).toBe(true);
+      expect(guard.mayChange(post, change, true)).toBe(true);
+    }
+    for (const elsewhere of ['120363000000000003@newsletter', '628111@s.whatsapp.net', '120363000000000002@g.us']) {
+      for (const [target, change] of [
+        [post, keyIn(elsewhere, own)],
+        [keyIn(elsewhere, own), post],
+      ]) {
+        expect(guard.readsAsForeign(target, change, true)).toBe(true);
+        expect(guard.mayChange(target, change, true)).toBe(false);
+      }
+    }
+  });
+});
+
 describe('BaileysChangeGuard.dropConflictingCopy accountClears unlink fence', () => {
   const unavailable = () => Object.assign(new Error('Connection terminated unexpectedly'), { code: 'ECONNREFUSED' });
   const conflictKey: WAMessageKey = {
