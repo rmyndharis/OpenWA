@@ -147,6 +147,10 @@ function heldProjector(options: { unique?: boolean; sqlite?: boolean } = {}) {
     stall,
     announced,
     announcedAs,
+    dispatched: () =>
+      (webhookService.dispatch.mock.calls as Array<[string, string, { body?: string }]>).map(([, event, { body }]) =>
+        `${event.replace('message.', '')} ${body ?? ''}`.trim(),
+      ),
     ingested,
     inserted: () => rows.map(r => r.waMessageId),
   };
@@ -213,11 +217,7 @@ describe('Baileys inbound messages held for storage', () => {
     };
   };
 
-  const build = (
-    concurrency: number,
-    callbacks?: EngineEventCallbacks,
-    store?: ReturnType<typeof memoryStore> & Pick<BaileysEventsHost, 'readGroupMembers' | 'peekGroupMembers'>,
-  ) => {
+  const build = (concurrency: number, callbacks?: EngineEventCallbacks, store?: Partial<BaileysEventsHost>) => {
     const emitted: string[] = [];
     const recordKeyLidMappings = jest.fn();
     const host = {
@@ -954,6 +954,93 @@ describe('Baileys inbound messages held for storage', () => {
 
   // The session holds a change that reaches a message before its emit to the rule of the row it will
   // become, which needs the direction and the sender from the arrival on.
+  describe('a photo a stop cut short, delivered again or not, and what was made of it meanwhile', () => {
+    const chat = 'c@s.whatsapp.net';
+    const change = (id: string, protocolMessage: Row): WAMessage => ({
+      key: { id, remoteJid: chat, fromMe: false },
+      messageTimestamp: 1_700_000_500,
+      message: { protocolMessage: { key: { id: 'M', remoteJid: chat, fromMe: false }, ...protocolMessage } },
+    });
+    const arrivals: Record<string, WAMessage> = {
+      M: media('M', chat, { caption: 'old' }),
+      E: change('E', { type: 14, editedMessage: { conversation: 'new' } }),
+      D: change('D', { type: 0 }),
+    };
+
+    /** Lets the arrivals in one by one, `|` for a stop and the next start, then ends the download and hands back. */
+    const play = async (sqlite: boolean, steps: string) => {
+      const h = heldProjector({ sqlite, unique: true });
+      const store = memoryStore();
+      const engine = h.engines.get('s1')!;
+      const downloads: Array<() => void> = [];
+      downloadMediaMessage.mockImplementation(() => new Promise(end => downloads.push(() => end(stream()))));
+      const start = (): BaileysEvents => {
+        const { events } = build(4, h.callbacksFor(engine), {
+          ...store,
+          isMessageKept: id => h.projector.isMessageKept('s1', id),
+          isChangeKept: id => h.projector.isChangeKept('s1', id),
+          keepUnreadInbound: (msg, targetId, teardown) =>
+            h.projector.keepUnreadInbound('s1', {
+              messageId: msg.key.id!,
+              raw: JSON.stringify(msg),
+              targetId,
+              teardown: teardown || undefined,
+            }),
+          keepStoredChange: (messageId, changeId, { kind, ...rest }) =>
+            h.projector.keepStoredChange('s1', { messageId, changeId, kind, raw: JSON.stringify({ kind, ...rest }) }),
+        });
+        Object.assign(engine, {
+          redeliverInbound: (raw: string) => events.redeliverInbound(JSON.parse(raw) as WAMessage),
+          restoreStoredChange: (raw: string) =>
+            events.restoreStoredChange('M', JSON.parse(raw) as never).then(() => true),
+        });
+        return events;
+      };
+      const settle = async (): Promise<void> => {
+        await flush();
+        while (downloads.length) downloads.pop()!();
+        await flush();
+      };
+      let events = start();
+      for (const step of steps.split(' ')) {
+        if (step === '|') {
+          events.fenceStoredWrites();
+          await settle();
+          events = start();
+        } else upsert(events, arrivals[step]);
+        await flush();
+      }
+      await settle();
+      for (let pass = 0; pass < 2; pass++) {
+        const handedBack = h.projector.retryParkedChanges();
+        for (let i = 0; i < 4; i++) await settle();
+        await handedBack;
+      }
+      const row = h.rows.find(({ waMessageId }) => waMessageId === 'M');
+      return { told: h.dispatched(), row: row && [row.type, row.body], copy: store.copies.get('M')?.message };
+    };
+    const gone = { row: ['revoked', ''], copy: null };
+
+    it.each([true, false])('is told in order, and nothing of it once it was deleted (SQLite: %s)', async sqlite => {
+      await expect(play(sqlite, 'M | E')).resolves.toMatchObject({
+        told: ['received new', 'edited new'],
+        row: ['image', 'new'],
+      });
+      await expect(play(sqlite, 'M | D')).resolves.toEqual({ told: ['revoked'], ...gone });
+      await expect(play(sqlite, 'M D |')).resolves.toEqual({ told: ['revoked'] });
+      // WhatsApp delivers it again when the acknowledgement of the first delivery was lost.
+      await expect(play(sqlite, 'M | M E D')).resolves.toEqual({
+        told: ['received old', 'edited new', 'revoked'],
+        ...gone,
+      });
+      await expect(play(sqlite, 'M | M D |')).resolves.toEqual({ told: ['revoked'], ...gone });
+    });
+
+    it('tells nobody the text of an edit that is handed back after the delete', async () => {
+      await expect(play(true, 'M E D | M E D')).resolves.toEqual({ told: ['revoked', 'revoked'], copy: null });
+    });
+  });
+
   it('names whose message it is in the arrival, and the sender behind a group message', async () => {
     const h = heldProjector();
     const admitInbound = jest.fn(h.callbacks.admitInbound);

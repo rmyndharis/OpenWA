@@ -23,6 +23,7 @@ import {
   StoreUnreadable,
   decryptionSenderFormsFor,
   differentWaIds,
+  librarySecretFor,
   namingServerId,
   ownBareJidsFor,
   sameDelivery,
@@ -94,12 +95,13 @@ export class BaileysMessageChanges {
 
   /**
    * Read an edit or a reaction WhatsApp sent encrypted under the secret of the message it changes (see
-   * baileys-secret-payload.ts). The secret comes from the target's stored copy, or from the copy still
-   * being processed, and the pair of ids it is keyed by from that target's author and this message's
+   * baileys-secret-payload.ts). The secret comes from the target's stored copy, from the copy still
+   * being processed, or, for a message neither holds, from the library (see librarySecretFor), and the
+   * pair of ids it is keyed by from that target's author and this message's
    * sender, so a payload only authenticates when the sender really is who the key says. The result is
    * the plain message to route as if it had arrived that way, and every guard of that path applies to
    * it: its author and chat are checked against the stored target afterwards. Anything that cannot be
-   * read (an event edit, no stored target, a payload that does not authenticate) answers undefined and
+   * read (an event edit, no secret, a payload that does not authenticate) answers undefined and
    * stays dropped. Never throws.
    */
   async revealEncryptedModification(
@@ -140,8 +142,15 @@ export class BaileysMessageChanges {
         throw error;
       }
       if (generation !== this.guard.getStoredWriteGeneration()) return undefined;
-      const secret = messageSecretOf(original?.message);
-      if (!original || !secret) {
+      // Without a copy to compare it with, an edit is read only as one of its sender's own message, in this chat.
+      const { remoteJid, remoteJidAlt, fromMe } = msg.key;
+      const target: WAMessageKey = original?.key ?? {
+        ...(isEdit ? msg.key : { ...targetKey, remoteJid, remoteJidAlt: fromMe ? undefined : remoteJidAlt }),
+        id: targetId,
+      };
+      const secret = original ? messageSecretOf(original.message) : await librarySecretFor(this.host, b, target);
+      if (generation !== this.guard.getStoredWriteGeneration()) return undefined;
+      if (!secret) {
         this.host.logger.debug('Cannot read an encrypted edit or reaction: the message it targets is not stored', {
           action: 'baileys_encrypted_unreadable',
           msgId: msg.key.id ?? 'unknown',
@@ -156,7 +165,7 @@ export class BaileysMessageChanges {
         iv,
         payload,
         targetId,
-        targetAuthors: decryptionSenderFormsFor(this.host, original.key, own),
+        targetAuthors: decryptionSenderFormsFor(this.host, target, own),
         modifiers: decryptionSenderFormsFor(this.host, msg.key, own),
       });
       if (!plaintext) {
@@ -354,6 +363,7 @@ export class BaileysMessageChanges {
           revoked.id,
           opts.ticket,
           () => {
+            if (opts.redelivery) opts.redelivery.announced = true;
             if (opts.out) opts.out.done = true;
             this.host.getOnMessageRevoked()?.(revoked, {
               fromMe: msg.key.fromMe === true,
@@ -362,7 +372,7 @@ export class BaileysMessageChanges {
             });
           },
           true,
-          undefined,
+          opts.redelivery,
           { msg, clears: opts.clears, out: opts.out },
         );
         return;
@@ -409,9 +419,12 @@ export class BaileysMessageChanges {
         if (target && this.guard.mayChange(target.key, msg.key, false)) {
           this.guard.recordInFlightEdit(edited.messageId, msg.key, edited.body);
         }
-        const storedKey = (await this.guard.readTarget(edited.messageId, 'reading an edit target'))?.key ?? target?.key;
+        const read = await this.guard.readTarget(edited.messageId, 'reading an edit target');
+        const storedKey = read?.key ?? target?.key;
         const resolveStored = await this.guard.reportedPhones(storedKey, target?.key, msg.key);
         if (opts.generation !== this.guard.getStoredWriteGeneration()) return;
+        // Handed back after the delete of its message, which may have left no row to refuse it by: its text is told nobody.
+        if (read && !read.message) return;
         const currentTarget = this.guard.inboundInFlight.get(edited.messageId);
         if (currentTarget && this.guard.mayChange(currentTarget.key, msg.key, false, resolveStored)) {
           this.guard.recordInFlightEdit(edited.messageId, msg.key, edited.body, resolveStored);

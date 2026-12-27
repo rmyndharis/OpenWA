@@ -256,6 +256,13 @@ export interface IncomingMessage {
    * Usually only the first message of the conversation carries it. Baileys only.
    */
   adReferral?: AdReferral;
+  /**
+   * On an own message a history sync brought, how far its delivery had come by then. A live message carries none: its
+   * delivery is reported by `onMessageAck`.
+   */
+  deliveryStatus?: DeliveryStatus;
+  /** Set on a message a history sync brought already edited: `body` is its latest text, the first is not known. */
+  edited?: true;
   media?: {
     mimetype: string;
     filename?: string;
@@ -1196,6 +1203,11 @@ export interface EngineEventCallbacks {
    * Baileys only.
    */
   isChangeKept?: (targetId: string) => boolean;
+  /**
+   * Whether the session keeps message `messageId` itself, not only a change of it (see onInboundUnreadable): a delete of
+   * it is kept behind it as well, so the message handed back later does not outlive its delete. Baileys only.
+   */
+  isMessageKept?: (messageId: string) => boolean;
   /**
    * Fired when the engine's copy of a message (the one a later edit, reaction, poll vote or RSVP of it is read with)
    * could not be written because the database could not answer: `raw` is that copy, for the session to keep and hand

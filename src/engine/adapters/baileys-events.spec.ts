@@ -17,7 +17,7 @@ import { createLogger } from '../../common/services/logger.service';
 import { ConcurrencyLimiter } from '../../common/utils/concurrency-limiter';
 import { inboundMediaConcurrency } from './inbound-media-cap';
 import { toNeutralJid } from '../identity/wa-id';
-import type { WAMessage, WASocket } from '@whiskeysockets/baileys';
+import type { WAMessage, WAMessageKey, WASocket } from '@whiskeysockets/baileys';
 import type {
   Contact,
   EventResponseEvent,
@@ -2096,6 +2096,38 @@ describe('BaileysEvents event RSVPs (event.response)', () => {
   });
 
   it.each([
+    ['one the library holds as disappearing', { expiresAtS: 1_900_000_000 }, 0],
+    ['one the library holds as staying', {}, 1],
+    ['one the library no longer holds', undefined, 1],
+  ])('with STORE_EPHEMERAL_MESSAGES off, judges an answer to %s', async (_, held, told) => {
+    const saved = process.env.STORE_EPHEMERAL_MESSAGES;
+    process.env.STORE_EPHEMERAL_MESSAGES = 'false';
+    try {
+      const get = (_type: string, ids: string[]) =>
+        Promise.resolve(Object.fromEntries(ids.map(id => [id, held && { secret: Buffer.alloc(32, 1), ...held }])));
+      const getMessageSecretKeyId = ({ id }: WAMessageKey): string => String(id);
+      const onEventResponse = jest.fn();
+      const events = new BaileysEvents(
+        makeHost({
+          getOnEventResponse: () => onEventResponse,
+          loadLib: () => Promise.resolve({ ...libStub, getMessageSecretKeyId }),
+          getSocketOrNull: () =>
+            ({ user: { id: '6280000000000@s.whatsapp.net' }, authState: { keys: { get } } }) as unknown as WASocket,
+        }),
+      );
+
+      const key = { ...eventKey, participant: '6282222222222@s.whatsapp.net' };
+      events.handleMessagesUpdate([{ key, update: { eventResponses: [rsvp()] } }] as never);
+      await flush();
+
+      expect(onEventResponse).toHaveBeenCalledTimes(told);
+    } finally {
+      if (saved === undefined) delete process.env.STORE_EPHEMERAL_MESSAGES;
+      else process.env.STORE_EPHEMERAL_MESSAGES = saved;
+    }
+  });
+
+  it.each([
     [2, 'not_going'],
     [3, 'maybe'],
     [0, 'unknown'],
@@ -2887,6 +2919,7 @@ describe('BaileysEvents encrypted edits and reactions', () => {
       await flush();
       expect(onMessageEdited).not.toHaveBeenCalled();
       expect(recordMessageEdit).not.toHaveBeenCalled();
+      events.fenceStoredWrites(); // ends the hold, which would outlive the test by five minutes
     });
 
     it('is applied once the answer says the original was another message and its copy is gone', async () => {
@@ -2921,6 +2954,114 @@ describe('BaileysEvents encrypted edits and reactions', () => {
       open(4);
       await flush();
 
+      expect(onMessageEdited).not.toHaveBeenCalled();
+      expect(recordMessageEdit).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('of a message only the library keeps the secret of', () => {
+    const phone = '6281111111111@s.whatsapp.net';
+    /** The library's own record of a secret, filed as it files one: under the chat, the author and the id. */
+    const filed = (chat: string, sender: string, record: object = {}) => ({
+      [`${chat}_${sender}_ORIG1`]: { secret, timestampS: 1_786_000_000, ...record },
+    });
+    const withLibrary = (records: object, stored: WAMessage | null = null) =>
+      setup(
+        {
+          loadLib: () =>
+            Promise.resolve({
+              ...lib,
+              getMessageSecretKeyId: (key: WAMessageKey, me: string) =>
+                [key.remoteJid, key.fromMe ? me : key.participant || key.remoteJid, key.id].join('_'),
+            } as typeof lib),
+          getSocketOrNull: () =>
+            ({
+              user: { id: '6280000000000@s.whatsapp.net', lid: '99999999999999@lid' },
+              authState: { keys: { get: () => Promise.resolve(records) } },
+            }) as unknown as WASocket,
+          resolvePhone: (jid: string) => (jid === author ? phone : null),
+        },
+        stored,
+      );
+
+    it('applies an edit by its author and a reaction by another member', async () => {
+      const { events, onMessageEdited, onMessageReaction } = withLibrary(filed(group, author));
+      const reaction = reactionEnvelope('👍');
+      reaction.message!.encReactionMessage!.targetMessageKey!.participant = author;
+
+      events.handleMessagesUpsert({ type: 'notify', messages: [editEnvelope(), reaction] });
+      await flush();
+
+      expect(onMessageEdited).toHaveBeenCalledWith(
+        expect.objectContaining({ messageId: 'ORIG1', body: 'new text', chatId: group, senderId: author }),
+      );
+      expect(onMessageReaction).toHaveBeenCalledWith(
+        expect.objectContaining({ messageId: 'ORIG1', chatId: group, reaction: '👍', senderId: reactor }),
+      );
+    });
+
+    it('finds one of a chat it filed under the phone number of a contact that writes under the privacy id', async () => {
+      const { events, onMessageEdited } = withLibrary(filed(phone, phone));
+
+      events.handleMessagesUpsert({
+        type: 'notify',
+        messages: [{ ...editEnvelope(), key: { id: 'ENV1', remoteJid: author, fromMe: false } }],
+      });
+      await flush();
+
+      expect(onMessageEdited).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'ORIG1', body: 'new text' }));
+    });
+
+    it('finds one the account sent itself', async () => {
+      const own = '6280000000000@s.whatsapp.net';
+      const { events, onMessageReaction } = withLibrary(filed(group, own));
+      const sealed = seal(
+        'Enc Reaction',
+        { target: 'ORIG1', author: own, modifier: reactor },
+        { text: '👍', senderTimestampMs: 1 },
+      );
+      const envelope = reactionEnvelope('👍', { sealed });
+      envelope.message!.encReactionMessage!.targetMessageKey!.fromMe = true;
+
+      events.handleMessagesUpsert({ type: 'notify', messages: [envelope] });
+      await flush();
+
+      expect(onMessageReaction).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'ORIG1', reaction: '👍' }));
+    });
+
+    it.each([
+      ['an edit by another member', filed(group, author), null, () => editEnvelope({ participant: reactor })],
+      [
+        'an edit sent in another chat',
+        filed(group, author),
+        null,
+        () => editEnvelope({ remoteJid: '120363000000000002@g.us' }),
+      ],
+      [
+        'an edit of a message deleted for everyone, whose stored copy is blank',
+        filed(group, author),
+        original({ message: null }),
+        () => editEnvelope(),
+      ],
+      ['an edit of a message it has nothing of', {}, null, () => editEnvelope()],
+      [
+        'a reaction that names a message of another chat',
+        filed('120363000000000002@g.us', author),
+        null,
+        () => {
+          const envelope = reactionEnvelope('👍');
+          const named = { remoteJid: '120363000000000002@g.us', participant: author };
+          Object.assign(envelope.message!.encReactionMessage!.targetMessageKey!, named);
+          return envelope;
+        },
+      ],
+    ])('does not apply %s', async (_name, records, stored, build) => {
+      const { events, onMessageEdited, onMessageReaction, recordMessageEdit } = withLibrary(records, stored);
+
+      events.handleMessagesUpsert({ type: 'notify', messages: [build()] });
+      await flush();
+
+      expect(onMessageReaction).not.toHaveBeenCalled();
       expect(onMessageEdited).not.toHaveBeenCalled();
       expect(recordMessageEdit).not.toHaveBeenCalled();
     });
@@ -5589,13 +5730,123 @@ describe("a message a teardown cut short is kept for the session's next engine",
     expect(onMessageAck).toHaveBeenCalledWith('PHONE-ACK-1', 'delivered', chat);
   });
 
+  const libEdit = {
+    ...libStub,
+    proto: { Message: { ProtocolMessage: { Type: { REVOKE: 0, MESSAGE_EDIT: 14 } } } },
+  } as unknown as Awaited<ReturnType<BaileysEventsHost['loadLib']>>;
+
+  describe('and a delete of it', () => {
+    const target = { id: 'IMG1', remoteJid: chat, fromMe: false };
+    const change = (id: string, message: WAMessage['message']): WAMessage => ({
+      key: { id, remoteJid: chat, fromMe: false },
+      messageTimestamp: 1_700_000_500,
+      message,
+    });
+    const image = change('IMG1', { imageMessage: { mimetype: 'image/jpeg', caption: 'old' } });
+    const edit = change('ED', {
+      protocolMessage: { type: 14, key: target, editedMessage: { conversation: 'new' } },
+    });
+    const reaction = change('RX', { reactionMessage: { key: target, text: 'heart' } });
+    const revoke = change('REV', { protocolMessage: { type: 0, key: target } });
+
+    /** Hands the image over and the changes while its file downloads, then cuts it, and says what was told and kept. */
+    const cutWith = async (changes: WAMessage[], overrides: Partial<BaileysEventsHost> = {}, cut = true) => {
+      let release!: (file: unknown) => void;
+      downloadMediaMessage.mockImplementationOnce(() => new Promise(resolve => (release = resolve)));
+      const told: string[] = [];
+      const keepUnreadInbound = jest.fn();
+      const events = new BaileysEvents(
+        makeHost({
+          loadLib: () => Promise.resolve(libEdit),
+          keepUnreadInbound,
+          getOnMessage: () => () => void told.push('message'),
+          getOnMessageEdited: () => () => void told.push('edit'),
+          getOnMessageReaction: () => () => void told.push('reaction'),
+          getOnMessageRevoked: () => () => void told.push('delete'),
+          ...overrides,
+        }),
+      );
+      events.handleMessagesUpsert({ type: 'notify', messages: [image] });
+      await flush();
+      for (const message of changes) {
+        events.handleMessagesUpsert({ type: 'notify', messages: [message] });
+        await flush();
+      }
+      if (cut) events.fenceStoredWrites();
+      release(streamOf(Buffer.from('JPEG')));
+      await flush();
+      return { told, kept: keptCalls(keepUnreadInbound) };
+    };
+
+    it('that comes while the session keeps it is kept behind it, and told once the engine is ready', async () => {
+      const keepUnreadInbound = jest.fn();
+      const revoked: string[] = [];
+      let ready = false;
+      const events: BaileysEvents = new BaileysEvents(
+        makeHost({
+          loadLib: () => Promise.resolve(libEdit),
+          isReady: () => ready,
+          isMessageKept: id => id === 'IMG1',
+          keepUnreadInbound,
+          // The session stops as it is told of it, which must not have it told again.
+          getOnMessageRevoked: () => message => {
+            revoked.push(message.id);
+            events.fenceStoredWrites();
+          },
+        }),
+      );
+
+      events.handleMessagesUpsert({ type: 'notify', messages: [revoke] });
+      await flush();
+      expect(keptCalls(keepUnreadInbound)).toEqual([['REV', 'IMG1', undefined]]);
+      expect(revoked).toEqual([]);
+
+      await expect(events.redeliverInbound(revoke)).resolves.toBe(false);
+      expect(revoked).toEqual([]);
+      ready = true;
+      await expect(events.redeliverInbound(revoke)).resolves.toBe(true);
+      expect(revoked).toEqual(['IMG1']);
+    });
+
+    it('that comes while WhatsApp delivers a kept message again goes behind it too, whatever cuts that one', async () => {
+      const keeps: Partial<BaileysEventsHost> = { isMessageKept: id => id === 'IMG1' };
+      const behind = ['REV', 'IMG1', undefined];
+      await expect(cutWith([revoke], keeps, false)).resolves.toEqual({ told: ['message'], kept: [behind] });
+      await expect(cutWith([revoke], keeps)).resolves.toEqual({ told: [], kept: [behind, ['IMG1', 'IMG1', true]] });
+    });
+
+    it('that came before the cut leaves nothing of it to keep', async () => {
+      await expect(cutWith([revoke])).resolves.toEqual({ told: ['delete'], kept: [] });
+    });
+
+    it('that waited behind an edit of it is kept, and neither the edit nor the message is', async () => {
+      await expect(cutWith([edit, revoke])).resolves.toEqual({ told: [], kept: [['REV', 'IMG1', true]] });
+    });
+
+    it('keeps the changes the session was told of behind it, unless it was deleted', async () => {
+      const ticket = (): InboundTicket => ({
+        revoked: false,
+        reserve: () => true,
+        holdUntil: () => undefined,
+        drop: () => undefined,
+      });
+      const admitting = { getAdmitInbound: () => ticket };
+
+      await expect(cutWith([edit, reaction], admitting)).resolves.toEqual({
+        told: ['edit', 'reaction'],
+        kept: [
+          ['IMG1', 'IMG1', true],
+          ['ED', 'IMG1', true],
+          ['RX', 'IMG1', true],
+        ],
+      });
+      await expect(cutWith([edit, revoke], admitting)).resolves.toEqual({ told: ['edit', 'delete'], kept: [] });
+    });
+  });
+
   it('keptBehindFor keeps a live edit behind a kept message of the same id', async () => {
     const keepUnreadInbound = jest.fn();
     const onMessageEdited = jest.fn();
-    const libEdit = {
-      ...libStub,
-      proto: { Message: { ProtocolMessage: { Type: { REVOKE: 0, MESSAGE_EDIT: 14 } } } },
-    } as unknown as Awaited<ReturnType<BaileysEventsHost['loadLib']>>;
     const events = new BaileysEvents(
       makeHost({
         loadLib: () => Promise.resolve(libEdit),

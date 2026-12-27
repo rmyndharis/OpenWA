@@ -105,6 +105,28 @@ describe('persistHistoryMessages revokes', () => {
     }
   });
 
+  it('stores how far the delivery of an own message had come', async () => {
+    const own = { ...tombstone('628111@c.us'), type: 'text' as const, body: 'sent earlier' };
+    await run([
+      { ...own, id: 'FAILED', deliveryStatus: 'failed' },
+      { ...own, id: 'PENDING', deliveryStatus: 'pending' },
+      { ...own, id: 'SENT', deliveryStatus: 'sent' },
+      { ...own, id: 'DELIVERED', deliveryStatus: 'delivered' },
+      { ...own, id: 'READ', deliveryStatus: 'read' },
+      { ...own, id: 'UNTOLD' },
+    ]);
+
+    const rows = await repo.find();
+    expect(Object.fromEntries(rows.map(row => [row.waMessageId, row.status]))).toEqual({
+      FAILED: 'failed',
+      PENDING: 'sent',
+      SENT: 'sent',
+      DELIVERED: 'delivered',
+      READ: 'read',
+      UNTOLD: 'sent',
+    });
+  });
+
   it('leaves a row of another chat alone', async () => {
     await stored('120363000000000001@g.us');
 

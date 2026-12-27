@@ -6,7 +6,7 @@ import { BaileysMessaging } from './baileys-messaging';
 import { BaileysMessageStoreService } from './baileys-message-store.service';
 import { BaileysStoredMessage } from './baileys-stored-message.entity';
 import { BaileysSessionStore } from './baileys-session-store';
-import { Message, MessageDirection } from '../../modules/message/entities/message.entity';
+import { Message, MessageDirection, MessageStatus } from '../../modules/message/entities/message.entity';
 import { Session, SessionStatus } from '../../modules/session/entities/session.entity';
 import { persistHistoryMessages } from '../../modules/session/message-history-projector';
 import { MessageNotFoundError } from '../../common/errors/message-not-found.error';
@@ -139,6 +139,17 @@ describe('Baileys history revokes', () => {
   const capture = async (messages: WAMessage[]): Promise<void> => {
     await history.captureHistoryMessages(messages);
     await Promise.all(pending);
+  };
+  /** Capture with STORE_EPHEMERAL_MESSAGES=false: nothing of a disappearing message is stored. */
+  const captureWithoutDisappearing = async (messages: WAMessage[]): Promise<void> => {
+    const previous = process.env.STORE_EPHEMERAL_MESSAGES;
+    process.env.STORE_EPHEMERAL_MESSAGES = 'false';
+    try {
+      await capture(messages);
+    } finally {
+      if (previous === undefined) delete process.env.STORE_EPHEMERAL_MESSAGES;
+      else process.env.STORE_EPHEMERAL_MESSAGES = previous;
+    }
   };
   const cleared = async (): Promise<Message> => {
     const row = await repo.findOneByOrFail({ sessionId: 's1', waMessageId: 'M1' });
@@ -331,6 +342,177 @@ describe('Baileys history revokes', () => {
       expect(await cleared()).toMatchObject({ direction: MessageDirection.INCOMING });
       expect((await raw.getMessage('s1', 'M1'))?.message).toBeNull();
       expect([events.wasDeletedForEveryone('M1'), events.wasOwnTakenBack('M1')]).toEqual([true, false]);
+    });
+  });
+
+  // In a history the phone files a deleted message as an empty record under the id of its deletion, which names it.
+  describe('a message the phone marks as deleted', () => {
+    const GROUP = '1@g.us';
+    const MEMBER = '628333@s.whatsapp.net';
+    const marked = (key: Partial<WAMessage['key']>, stub: number, params = ['M1', '628444@lid']): WAMessage => ({
+      key: { ...key, id: 'R1' },
+      messageStubType: stub,
+      messageStubParameters: params,
+      messageTimestamp: 1_700_000_000,
+    });
+
+    it.each<[string, Partial<WAMessage['key']>, number]>([
+      ['by its sender', { remoteJid: CHAT, fromMe: false }, 1],
+      ['by the account', { remoteJid: CHAT, fromMe: true }, 1],
+      ['by a member of a group', { remoteJid: GROUP, fromMe: false, participant: MEMBER }, 1],
+      ['by a group admin', { remoteJid: GROUP, fromMe: false, participant: MEMBER }, 132],
+      ['by a group admin, one of the account', { remoteJid: GROUP, fromMe: true }, 132],
+    ])('clears it, stored before or not: deleted %s', async (_label, key, stub) => {
+      const direction = key.fromMe ? MessageDirection.OUTGOING : MessageDirection.INCOMING;
+      await capture([marked(key, stub)]);
+      expect(await cleared()).toMatchObject({ direction, timestamp: 1_700_000_000 });
+      await repo.clear();
+
+      const stored = target({ key: { ...key, id: 'M1' } });
+      await raw.put('s1', stored);
+      await capture([stored]);
+      await capture([marked(key, stub)]);
+      expect(await cleared()).toMatchObject({ direction });
+      expect((await raw.getMessage('s1', 'M1'))?.message).toBeNull();
+      expect(await repo.count()).toBe(1);
+    });
+
+    it.each([true, false])('previews as deleted where it was the newest of the chat (stored=%s)', async stored => {
+      const earlier = target({ key: { id: 'M0', remoteJid: CHAT, fromMe: false }, messageTimestamp: 1_699_999_999 });
+      if (stored) await capture([marked(target().key, 1), earlier]);
+      else await captureWithoutDisappearing([{ ...marked(target().key, 1), ephemeralDuration: 86_400 }, earlier]);
+      expect(previews.listChats().find(chat => chat.id === '628111@c.us')).toMatchObject({
+        lastMessage: '',
+        lastMessageType: 'revoked',
+        timestamp: 1_700_000_000,
+      });
+    });
+
+    it.each([true, false])('leaves a stored message of the other side, and its preview (stored=%s)', async stored => {
+      await capture([target()]);
+      const mark = { ...marked({ remoteJid: CHAT, fromMe: true }, 1), messageTimestamp: 1_700_000_001 };
+      if (stored) await capture([mark]);
+      else await captureWithoutDisappearing([{ ...mark, ephemeralDuration: 86_400 }]);
+      expect(await repo.find()).toMatchObject([{ waMessageId: 'M1', body: 'withdrawn secret' }]);
+      expect(previews.listChats().find(chat => chat.id === '628111@c.us')).toMatchObject({
+        lastMessage: 'withdrawn secret',
+        lastMessageType: 'text',
+      });
+    });
+
+    it('leaves no row for a disappearing message while those are not stored, and clears one stored before', async () => {
+      const timed = { ephemeralDuration: 86_400 };
+      await captureWithoutDisappearing([
+        { ...marked(target().key, 1), ...timed },
+        { ...marked({ remoteJid: CHAT, fromMe: true }, 1, ['M2']), ...timed },
+        target({ key: { id: 'M3', remoteJid: CHAT, fromMe: false }, ...timed }),
+        revoke({ id: 'M3', remoteJid: CHAT, fromMe: false }),
+        marked(target().key, 1, ['M4']),
+      ]);
+      expect(await repo.find()).toMatchObject([{ waMessageId: 'M4', type: 'revoked' }]);
+      expect(persisted).toHaveBeenCalledTimes(1);
+      await repo.clear();
+
+      await capture([target(timed)]);
+      await captureWithoutDisappearing([{ ...marked(target().key, 1), ...timed }]);
+      await cleared();
+      expect(persisted).toHaveBeenCalledTimes(2);
+    });
+
+    // As WhatsApp Web reads a record: by its content first.
+    it('is named by the delete a record holds, not by its mark', async () => {
+      await capture([{ ...revoke(), messageStubType: 1, messageStubParameters: ['M9'] }]);
+      await cleared();
+      expect(await repo.count()).toBe(1);
+    });
+
+    it('is no other notice the phone files, such as of a member who was added', async () => {
+      await capture([marked({ remoteJid: GROUP, fromMe: false, participant: MEMBER }, 27, ['628444@s.whatsapp.net'])]);
+      expect(await repo.count()).toBe(0);
+    });
+
+    // What the library makes of a history message whose deletion came with it: the deletion follows as its own message.
+    it('leaves a mark that names no message', async () => {
+      await capture([target(), marked({ remoteJid: CHAT, fromMe: false }, 1, [])]);
+      expect(await repo.find()).toMatchObject([{ waMessageId: 'M1', body: 'withdrawn secret' }]);
+    });
+  });
+
+  // In a history the phone files an edited message as its last edit: under that edit's id, dated as the message.
+  describe('a message edited before the link', () => {
+    const GROUP = '1@g.us';
+    const MEMBER = '628333@s.whatsapp.net';
+    const edited = (
+      key: Partial<WAMessage['key']>,
+      editedMessage: WAMessage['message'] = { conversation: 'as it reads now' },
+      over: Partial<WAMessage> = {},
+    ): WAMessage => ({
+      key: { ...key, id: 'E1' },
+      message: {
+        messageContextInfo: { messageAssociation: { associationType: 1, parentMessageKey: { id: 'ALBUM' } } },
+        // A contact's client writes the key from its own side.
+        protocolMessage: {
+          type: 14,
+          key: { ...key, id: 'M1', fromMe: true },
+          editedMessage,
+          timestampMs: 1_700_000_300_000,
+        },
+      },
+      messageTimestamp: 1_700_000_000,
+      ...over,
+    });
+
+    it.each<[string, Partial<WAMessage['key']>, Record<string, unknown>]>([
+      ['one of a contact', { remoteJid: CHAT, fromMe: false }, { direction: MessageDirection.INCOMING, author: null }],
+      [
+        'one of a group member',
+        { remoteJid: GROUP, fromMe: false, participant: MEMBER },
+        { direction: MessageDirection.INCOMING, author: '628333@c.us' },
+      ],
+      [
+        'one of the account',
+        { remoteJid: CHAT, fromMe: true },
+        { direction: MessageDirection.OUTGOING, status: MessageStatus.READ },
+      ],
+    ])('is stored under its own id and time, as it reads now: %s', async (_label, key, row) => {
+      await capture([edited(key, undefined, { status: 4 })]);
+      expect(await repo.find()).toEqual([
+        expect.objectContaining({
+          waMessageId: 'M1',
+          type: 'text',
+          body: 'as it reads now',
+          timestamp: 1_700_000_000,
+          metadata: { album: { id: 'ALBUM' }, edited: true },
+          ...row,
+        }),
+      ]);
+      const chat = previews.listChats().find(({ id }) => id === previews.toNeutralJid(key.remoteJid!));
+      expect(chat).toMatchObject({ lastMessage: 'as it reads now', lastMessageType: 'text' });
+    });
+
+    it('keeps its media', async () => {
+      const photo = { imageMessage: { mimetype: 'image/jpeg', caption: 'new caption' } };
+      await capture([edited({ remoteJid: CHAT, fromMe: false }, photo)]);
+      expect(await repo.find()).toMatchObject([
+        { waMessageId: 'M1', type: 'image', body: 'new caption', metadata: { media: { omitted: true }, edited: true } },
+      ]);
+    });
+
+    it('is not stored where it disappears and such messages are not', async () => {
+      const inside = { extendedTextMessage: { text: 'as it reads now', contextInfo: { expiration: 86_400 } } };
+      const key = target().key;
+      await captureWithoutDisappearing([edited(key, undefined, { ephemeralDuration: 86_400 })]);
+      await captureWithoutDisappearing([edited(key, inside)]);
+      expect(await repo.count()).toBe(0);
+      await captureWithoutDisappearing([edited(key)]);
+      expect(await repo.count()).toBe(1);
+    });
+
+    // The batch can be older than an edit that came live since, and a row does not say when its text was written.
+    it('does not rewrite a stored message', async () => {
+      await capture([target()]);
+      await capture([edited(target().key)]);
+      expect(await repo.find()).toMatchObject([{ waMessageId: 'M1', body: 'withdrawn secret', metadata: null }]);
     });
   });
 

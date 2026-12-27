@@ -75,7 +75,7 @@ const PATCHERS = [
   [
     'patch-baileys-event-buffer.js',
     '@whiskeysockets/baileys/lib/Utils/event-buffer.js',
-    m => [...m.SITES, ...m.CHAT_SITES].map(([, find]) => find).join('\n'),
+    m => [...m.SITES, ...m.CHAT_SITES, ...m.ANSWER_SITES, ...m.EDIT_SITES].map(([, find]) => find).join('\n'),
   ],
   ['patch-wwebjs-chat-removed.js', 'whatsapp-web.js/src/Client.js', m => m.ANCHOR],
   [

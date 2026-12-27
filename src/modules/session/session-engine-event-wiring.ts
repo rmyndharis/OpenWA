@@ -412,6 +412,7 @@ export class SessionEngineEventWiring {
         host.messages.keepUnreadInbound(id, kept);
       },
       isChangeKept: (targetId): boolean => host.messages.isChangeKept(id, targetId),
+      isMessageKept: (messageId): boolean => host.messages.isMessageKept(id, messageId),
       onStoredCopyRefused: (kept): void => {
         if (!keeps()) return;
         host.messages.keepStoredCopy(id, kept);

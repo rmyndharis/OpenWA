@@ -295,6 +295,7 @@ export class BaileysAdapter implements IWhatsAppEngine {
         });
       },
       isChangeKept: targetId => this.callbacks.isChangeKept?.(targetId) === true,
+      isMessageKept: messageId => this.callbacks.isMessageKept?.(messageId) === true,
       postedStatus: id => this.statusOps.posted(id),
       isStoredCopyKept: messageId => this.callbacks.isStoredCopyKept?.(messageId) === true,
       accountClears: () => this.accountClears,
@@ -357,6 +358,8 @@ export class BaileysAdapter implements IWhatsAppEngine {
       seedStoredPreviews: rows => this.sessionStore.seedStoredPreviews(rows),
       extractEphemeralDuration: msg => this.sessionStore.extractEphemeralDuration(msg),
       getOnHistoryMessages: () => this.callbacks.onHistoryMessages,
+      getScheduledMessages: () => this.lifecycle.scheduledMessages,
+      getLinkedAt: () => this.sessionStore.linkedAt,
       getStoredWriteGeneration: () => this.events.getStoredWriteGeneration(),
       authPath: this.authPath,
       config: this.config,
@@ -381,7 +384,8 @@ export class BaileysAdapter implements IWhatsAppEngine {
       handleCallEvents: calls => this.events.handleCallEvents(calls),
       handlePresenceUpdate: update => this.events.handlePresenceUpdate(update),
       fenceStoredWrites: () => this.events.fenceStoredWrites(),
-      captureHistoryMessages: messages => this.history.captureHistoryMessages(messages),
+      captureHistoryMessages: messages =>
+        this.events.holdForHistory(messages, this.history.captureHistoryMessages(messages)),
       hydrateNames: () => this.history.hydrateNames(),
       restoreAddressbookSnapshot: () => this.history.restoreAddressbookSnapshot(),
       getOnQRCode: () => this.callbacks.onQRCode,

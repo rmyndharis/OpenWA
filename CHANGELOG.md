@@ -111,6 +111,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one device that asked for it, unless nobody can have it: everybody it went to asked for one, and each was refused.
 - whatsapp-web.js: the chat history, the chat list's preview and the events leave out a message scheduled on the phone
   before the session was linked until it is sent. An own one was listed with its text, as if it were already in the chat.
+- Baileys: an event or a poll that reaches the gateway together with its own edit carries the time it was sent, and the
+  votes on such a poll are read. It carried the time of the edit, and `poll.vote` never came.
+- Baileys: a message that reaches the gateway together with its own edit, as after a reconnect, is reported with the
+  time it was sent, and `message.edited` follows. It was reported as if sent with the new text at the time of the edit,
+  a later encrypted edit of it was not read, and a photo whose caption was edited arrived without its media.
+- Baileys: when receipts of an own message arrive together, as after a reconnect, the furthest one counts, and each
+  member's of a broadcast list. The last one won, so the `sent` with which the account's own phone confirms a message
+  hid a `failed`, or the `delivered` or `read` of its recipient: no `message.ack` told of it and the stored message
+  stayed `sent`.
+- Baileys: an edit or a reaction that comes while the history sync that brings its message is still being stored
+  reaches the stored message and the chat preview, which kept the old text.
+- Baileys: a contact's edit, and a reaction in some chats, of a message that only a history sync brought or that the
+  message store no longer holds changes that message and is announced. WhatsApp sends both encrypted, and without the
+  engine's own copy of the message they could not be read.
+- Baileys: with `STORE_EPHEMERAL_MESSAGES=false`, an answer to an event received in a disappearing-messages chat is not
+  reported, as documented. It came as an `event.response` to an event that was neither stored nor announced.
+- Baileys: an edit that a stop cut short together with its message is handed back after it, whichever was cut first.
+  Handed back before it, the edit was announced and then lost from the stored message.
+- Baileys: a message deleted for everyone does not come back after a stop that had cut it short, and nor does the text
+  of an edit of it. Its delete was announced, and the next start then stored and announced the message with its content.
+- Baileys: on PostgreSQL an edit or a reaction of a message that a stop cut short is applied to it again after the
+  restart, and announced once more behind it. It was announced, and then lost from the stored message.
+- Baileys: a contact's status the database refused is stored and announced once the database answers, also while the
+  session is stopped. It waited behind the engine's own copy of it, which is written only while the session runs, and
+  was given up after 60 minutes.
+- Baileys: an own message that a history sync brings is stored `delivered`, `read` or `failed` where the phone says so.
+  Every one was stored `sent`.
+- Baileys: a message edited before the account was linked is stored from the history sync, with its latest text and
+  `metadata.edited`. It was left out.
+- Baileys: a message deleted while the account was not linked is shown as deleted once a history sync reports it. Its
+  stored row and the chat preview kept the text.
+- Baileys: a message scheduled before the session was linked is reported when it is sent, an own one at most a minute
+  early. A contact's never was, and one the account scheduled on its phone was stored at once, as if it had been sent.
+- Baileys: a comment on a group message no longer comes out of a history sync as an `unknown` message without text.
 - whatsapp-web.js: `message.sent` carries the message an own message quotes, the coordinates of a location and the
   detail of a call, as `message.received` does, and the stored row keeps the quote and the call. A reply written on the
   phone reached webhooks, plugins and the dashboard without its quote. Thanks @fariskaya.
@@ -138,6 +172,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Baileys: a group message or a status is sent again only to somebody it went to, a member of the group, or another
   device of the account. Whoever knew its id could ask for it and have it sent to them (GHSA-x2pr-g2wh-m7pq). In a group
   whose members WhatsApp lists only in part, whoever knows the id is still answered.
+- Baileys: an edit or a deletion by another member of a group no longer changes a message that reaches the gateway
+  together with it, as after a reconnect. The message was reported and stored with that member's text under its
+  author's name, or not reported at all.
 
 ## [0.42.0] - 2026-12-25
 

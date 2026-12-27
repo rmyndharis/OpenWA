@@ -484,8 +484,8 @@ export class BaileysLifecycle {
   /** Whom a group message or a status went to, kept across sockets like the ids of the messages themselves. */
   readonly resendGuard: BaileysResendGuard;
 
-  /** The scheduled messages still sealed. */
-  private readonly scheduledMessages: ScheduledMessageCache;
+  /** The scheduled messages still sealed. Public so the history delegate can add those the history sync brings. */
+  readonly scheduledMessages: ScheduledMessageCache;
 
   constructor(private readonly host: BaileysLifecycleHost) {
     this.scheduledMessages = createScheduledMessageCache(this.host.authPath, this.host.logger);

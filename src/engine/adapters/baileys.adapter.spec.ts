@@ -3542,6 +3542,44 @@ describe('BaileysAdapter inbound fan-out', () => {
     expect(onHistoryMessages).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['stored', 'refused'])(
+    'hands on an edit of a message the history sync brings once its batch is %s',
+    async outcome => {
+      let settle!: () => void;
+      const onHistoryMessages = jest.fn(
+        () =>
+          new Promise<void>((resolve, reject) => {
+            settle = outcome === 'stored' ? resolve : () => reject(new Error('history unavailable'));
+          }),
+      );
+      const onMessageEdited = jest.fn();
+      const adapter = newAdapter();
+      await adapter.initialize({ onHistoryMessages, onMessageEdited });
+      baileys.getContentType.mockImplementation((content: object) => Object.keys(content)[0]);
+      const key = (id: string) => ({ remoteJid: '628111@s.whatsapp.net', fromMe: false, id });
+      const editOf = (id: string) => ({
+        key: key(`EDIT-${id}`),
+        message: { protocolMessage: { type: 14, key: key(id), editedMessage: { conversation: 'edited' } } },
+        messageTimestamp: 1700000060,
+      });
+      const edited = () => onMessageEdited.mock.calls.map(([event]: [{ messageId: string }]) => event.messageId);
+
+      fakeSock.fire('messaging-history.set', {
+        contacts: [],
+        chats: [],
+        messages: [{ key: key('H1'), message: { conversation: 'history' }, messageTimestamp: 1700000000 }],
+      });
+      fakeSock.fire('messages.upsert', { type: 'notify', messages: [editOf('H1'), editOf('ELSEWHERE')] });
+      await waitUntil(() => edited().length > 0, 2000);
+      await new Promise(resolve => setImmediate(resolve));
+      expect(edited()).toEqual(['ELSEWHERE']);
+
+      settle();
+      await waitUntil(() => edited().length > 1, 2000);
+      expect(edited()).toEqual(['ELSEWHERE', 'H1']);
+    },
+  );
+
   it('maps an ephemeral-wrapped history message to its real type and body (not unknown/empty)', async () => {
     const onHistoryMessages = jest.fn();
     const adapter = newAdapter();
@@ -3567,6 +3605,36 @@ describe('BaileysAdapter inbound fan-out', () => {
     // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
     const mapped = onHistoryMessages.mock.calls[0][0] as Array<{ id: string; type: string; body: string }>;
     expect(mapped[0]).toMatchObject({ id: 'H1', type: 'text', body: 'disappearing hello' });
+  });
+
+  it('tells how far the delivery of an own history message had come, and nothing of a received one', async () => {
+    const onHistoryMessages = jest.fn();
+    await newAdapter().initialize({ onHistoryMessages });
+    baileys.getContentType.mockReturnValue('conversation');
+    const message = (id: string, fromMe: boolean, status?: number) => ({
+      key: { remoteJid: '628111@s.whatsapp.net', fromMe, id },
+      message: { conversation: id },
+      messageTimestamp: 1700000000,
+      status,
+    });
+    fakeSock.fire('messaging-history.set', {
+      contacts: [],
+      chats: [],
+      messages: [
+        message('DELIVERED', true, 3),
+        message('PLAYED', true, 5),
+        message('UNTOLD', true),
+        message('IN', false, 4),
+      ],
+    });
+    await waitUntil(() => onHistoryMessages.mock.calls.length > 0, 2000);
+    const [mapped] = onHistoryMessages.mock.calls[0] as [Array<{ id: string; deliveryStatus?: string }>];
+    expect(mapped.map(({ id, deliveryStatus }) => [id, deliveryStatus])).toEqual([
+      ['DELIVERED', 'delivered'],
+      ['PLAYED', 'read'],
+      ['UNTOLD', undefined],
+      ['IN', undefined],
+    ]);
   });
 
   describe('a received album photo carries its album id on the live and history paths', () => {
@@ -3760,6 +3828,7 @@ describe('BaileysAdapter inbound fan-out', () => {
       ['EVENT_RSVP', { encEventResponseMessage: { eventCreationMessageKey: { id: 'EV1' } } }],
       ['EVENT_EDIT', { secretEncryptedMessage: { targetMessageKey: { id: 'EV1' }, secretEncType: 1 } }],
       ['ENC_COMMENT', { encCommentMessage: { targetMessageKey: { id: 'M1' } } }],
+      ['COMMENT', { commentMessage: { message: { conversation: 'a comment' }, targetMessageKey: { id: 'M1' } } }],
       ['STATUS_NOTE', { statusNotificationMessage: { originalMessageKey: { id: 'ST1' }, type: 2 } }],
       ['POLL_OPTION', { pollAddOptionMessage: { pollCreationMessageKey: { id: 'POLL1' } } }],
       [
@@ -16338,7 +16407,8 @@ describe('a message whose stored target the store fails to read', () => {
       };
     const kept: Record<string, string[]> = {
       'a delete of a stored copy': ['change M1 REV-1 blank'],
-      'a delete waiting for its message, still downloading': ['change M1 REV-1 blank', 'message M1 M1'],
+      // Not the message, which was told of as deleted: the next engine would report it with its content.
+      'a delete waiting for its message, still downloading': ['change M1 REV-1 blank'],
       'a delete the store reaches after the teardown': ['change M1 REV-1 blank'],
       'an encrypted edit whose message could not be read': ['message ENV-A M1'],
       'a poll vote whose poll could not be read': ['message VOTE-1 POLL1'],
