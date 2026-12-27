@@ -3828,6 +3828,7 @@ describe('BaileysAdapter inbound fan-out', () => {
       ['EVENT_RSVP', { encEventResponseMessage: { eventCreationMessageKey: { id: 'EV1' } } }],
       ['EVENT_EDIT', { secretEncryptedMessage: { targetMessageKey: { id: 'EV1' }, secretEncType: 1 } }],
       ['ENC_COMMENT', { encCommentMessage: { targetMessageKey: { id: 'M1' } } }],
+      ['COMMENT', { commentMessage: { message: { conversation: 'a comment' }, targetMessageKey: { id: 'M1' } } }],
       ['STATUS_NOTE', { statusNotificationMessage: { originalMessageKey: { id: 'ST1' }, type: 2 } }],
       ['POLL_OPTION', { pollAddOptionMessage: { pollCreationMessageKey: { id: 'POLL1' } } }],
       [

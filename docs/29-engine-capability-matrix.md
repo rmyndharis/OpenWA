@@ -1158,7 +1158,7 @@ adapter boundary — none silently stubs.
   through the gateway stayed listed as unread. The value is what Baileys last reported for the chat, an
   increment and not a running total: a chat whose unread messages arrived one at a time is listed with
   `1`. Baileys also counts a contact's encrypted edit or reaction, a pin, a keep-in-chat toggle, an album header, an
-  event RSVP, an encrypted comment, a scheduled message still sealed, an option added to a poll, a notice that a status
+  event RSVP, a comment on a message, a scheduled message still sealed, an option added to a poll, a notice that a status
   was shared on, a chat's sharing setting, a request for a bot's greeting, and a fast-ratchet sender-key distribution or
   a chat's root secret sent alone as a received message; one that arrives on its own does not raise the count,
   lists no chat the session holds no record of, and is no message that brings back a chat WhatsApp deleted, as a message
