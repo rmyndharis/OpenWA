@@ -5107,10 +5107,10 @@ describe('BaileysAdapter inbound fan-out', () => {
     });
   });
 
-  it('EDIT protocolMessage: extracts media caption correctly (e.g. image caption)', async () => {
+  it.each(['imageMessage', 'instantImageMessage'])('EDIT protocolMessage: reads the caption of an %s', async kind => {
     // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion
     const baileys = jest.requireMock('@whiskeysockets/baileys') as { getContentType: jest.Mock };
-    baileys.getContentType.mockReturnValueOnce('protocolMessage').mockReturnValueOnce('imageMessage');
+    baileys.getContentType.mockReturnValueOnce('protocolMessage').mockReturnValueOnce(kind);
 
     const onMessage = jest.fn();
     const onMessageEdited = jest.fn();
@@ -5131,7 +5131,10 @@ describe('BaileysAdapter inbound fan-out', () => {
               key: { id: 'ORIGINAL_MSG_ID' },
               type: 14, // MESSAGE_EDIT
               editedMessage: {
-                imageMessage: { caption: 'Edited image caption text' },
+                [kind]: {
+                  caption: 'Edited image caption text',
+                  contextInfo: { mentionedJid: ['628222@s.whatsapp.net'] },
+                },
               },
             },
           },
@@ -5151,6 +5154,7 @@ describe('BaileysAdapter inbound fan-out', () => {
     expect(edited.timestamp).toBe(1700000035);
     expect(edited.type).toBe('image');
     expect(edited.hasMedia).toBe(true);
+    expect(edited.mentionedIds).toEqual(['628222@c.us']);
   });
 
   it('EDIT protocolMessage: correctly maps senderId for own outgoing edits (fromMe = true)', async () => {

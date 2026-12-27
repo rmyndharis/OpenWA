@@ -384,11 +384,14 @@ export function mapBaileysMessageType(
     case 'conversation':
     case 'extendedTextMessage':
       return 'text';
+    // An instant photo or video, which disappears after a day at most, is an ImageMessage or VideoMessage under a
+    // content key of its own, and so is a round video note.
     case 'imageMessage':
+    case 'instantImageMessage':
       return 'image';
     case 'videoMessage':
+    case 'instantVideoMessage':
     case 'ptvMessage':
-      // A round video note is a VideoMessage under its own content key.
       return 'video';
     case 'audioMessage':
       return isPtt ? 'voice' : 'audio';
@@ -456,6 +459,8 @@ export interface BaileysBodyContent {
   extendedTextMessage?: { text?: string | null } | null;
   imageMessage?: { caption?: string | null } | null;
   videoMessage?: { caption?: string | null } | null;
+  instantImageMessage?: { caption?: string | null } | null;
+  instantVideoMessage?: { caption?: string | null } | null;
   documentMessage?: { caption?: string | null } | null;
   interactiveMessage?: { body?: { text?: string | null } | null } | null;
   buttonsMessage?: { contentText?: string | null } | null;
@@ -549,6 +554,8 @@ export function extractBaileysBody(content: BaileysBodyContent): string {
     content.extendedTextMessage?.text ??
     content.imageMessage?.caption ??
     content.videoMessage?.caption ??
+    content.instantImageMessage?.caption ??
+    content.instantVideoMessage?.caption ??
     content.documentMessage?.caption ??
     content.interactiveMessage?.body?.text ??
     content.buttonsMessage?.contentText ??
@@ -629,7 +636,13 @@ export function baileysMessageText(message: unknown): string {
 export function setBaileysText(
   content: Pick<
     BaileysBodyContent,
-    'conversation' | 'extendedTextMessage' | 'imageMessage' | 'videoMessage' | 'documentMessage'
+    | 'conversation'
+    | 'extendedTextMessage'
+    | 'imageMessage'
+    | 'videoMessage'
+    | 'instantImageMessage'
+    | 'instantVideoMessage'
+    | 'documentMessage'
   >,
   text: string,
 ): boolean {
@@ -641,7 +654,12 @@ export function setBaileysText(
     content.extendedTextMessage.text = text;
     return true;
   }
-  const media = content.imageMessage ?? content.videoMessage ?? content.documentMessage;
+  const media =
+    content.imageMessage ??
+    content.videoMessage ??
+    content.instantImageMessage ??
+    content.instantVideoMessage ??
+    content.documentMessage;
   if (media) {
     media.caption = text;
     return true;

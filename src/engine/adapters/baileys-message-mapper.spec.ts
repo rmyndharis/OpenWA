@@ -52,6 +52,8 @@ describe('mapBaileysMessageType (baileys content-type -> neutral MessageType)', 
     ['videoMessage', false, 'video'],
     // A round video note is a VideoMessage under its own key.
     ['ptvMessage', false, 'video'],
+    ['instantImageMessage', false, 'image'],
+    ['instantVideoMessage', false, 'video'],
     ['audioMessage', false, 'audio'],
     ['audioMessage', true, 'voice'],
     ['documentMessage', false, 'document'],
@@ -276,6 +278,8 @@ describe('setBaileysText (an edit written back where extractBaileysBody reads it
     ['an extended text', { extendedTextMessage: { text: 'before', matchedText: 'https://example.com' } }],
     ['a photo caption', { imageMessage: { caption: 'before', url: 'https://mmg.example/x' } }],
     ['a video caption', { videoMessage: { caption: 'before' } }],
+    ['an instant photo caption', { instantImageMessage: { caption: 'before', url: 'https://mmg.example/x' } }],
+    ['an instant video caption', { instantVideoMessage: { caption: 'before' } }],
     ['a document caption', { documentMessage: { caption: 'before', fileName: 'a.pdf' } }],
   ])('rewrites %s and keeps the rest of the content', (_kind, content) => {
     const copy = structuredClone(content);
@@ -310,6 +314,8 @@ describe('extractBaileysContext (quoted body shares the live body extractor)', (
 
   it('still carries captions and plain text from the classic sources', () => {
     expect(quoted({ imageMessage: { caption: 'pic' } })?.body).toBe('pic');
+    expect(quoted({ instantImageMessage: { caption: 'gone tomorrow' } })?.body).toBe('gone tomorrow');
+    expect(quoted({ instantVideoMessage: { caption: 'gone tomorrow' } })?.body).toBe('gone tomorrow');
     expect(quoted({ conversation: 'the original' })?.body).toBe('the original');
     expect(quoted({ stickerMessage: {} })?.body).toBe('');
   });
