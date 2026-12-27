@@ -470,17 +470,15 @@ export function liveMessageMetadata(msg: {
 
 // Delivery ticks only ADVANCE, never regress. Live websocket events (incl. a replayed message.sent on
 // reconnect) and engine acks can arrive out of order, so a late/duplicate lower status must not visually
-// downgrade a row already shown as delivered/read. Mirrors the backend transition rules:
-// pending<sent<delivered<read advances by rank; `failed` only applies from pending/sent and is terminal.
-const DELIVERY_RANK: Record<string, number> = { pending: 0, sent: 1, delivered: 2, read: 3 };
+// downgrade a row already shown as delivered/read. Mirrors the backend transition rules: a message reported as failed
+// moves on once its recipient has it, and a failure takes nothing back from one that arrived.
+const DELIVERY_RANK: Record<string, number> = { pending: 0, sent: 1, failed: 2, delivered: 3, read: 4 };
 export function mergeDeliveryStatus(
   current: ChatMessageView['status'] | undefined,
   incoming: ChatMessageView['status'] | undefined,
 ): ChatMessageView['status'] | undefined {
   if (!incoming) return current;
   if (!current) return incoming;
-  if (current === 'failed') return 'failed'; // terminal — nothing advances from failed
-  if (incoming === 'failed') return current === 'pending' || current === 'sent' ? 'failed' : current;
   if (!(incoming in DELIVERY_RANK)) return current; // unknown status — ignore
   if (!(current in DELIVERY_RANK)) return incoming;
   return DELIVERY_RANK[incoming] >= DELIVERY_RANK[current] ? incoming : current;

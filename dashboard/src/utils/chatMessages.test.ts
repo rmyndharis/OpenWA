@@ -865,14 +865,16 @@ test('capMediaPayloads: omitted markers that follow a full set of payloads strip
   assert.equal(capMediaPayloads(list), list);
 });
 
-test('mergeDeliveryStatus: a late lower tick never downgrades the shown one, and failed applies only before delivery', () => {
+test('mergeDeliveryStatus: a late lower tick never downgrades the shown one, and failed stands between sent and delivered', () => {
   assert.equal(mergeDeliveryStatus('delivered', 'sent'), 'delivered');
   assert.equal(mergeDeliveryStatus('read', 'delivered'), 'read');
   assert.equal(mergeDeliveryStatus('sent', 'delivered'), 'delivered');
   assert.equal(mergeDeliveryStatus('pending', 'sent'), 'sent');
   assert.equal(mergeDeliveryStatus('delivered', 'failed'), 'delivered');
   assert.equal(mergeDeliveryStatus('sent', 'failed'), 'failed');
-  assert.equal(mergeDeliveryStatus('failed', 'read'), 'failed');
+  assert.equal(mergeDeliveryStatus('failed', 'sent'), 'failed');
+  assert.equal(mergeDeliveryStatus('failed', 'delivered'), 'delivered');
+  assert.equal(mergeDeliveryStatus('failed', 'read'), 'read');
 });
 
 test('applyMessageEdit marks the message and preserves reactions and media', () => {

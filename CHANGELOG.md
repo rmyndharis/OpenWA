@@ -87,7 +87,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   was off confirmed a message as `sent` after it had been `delivered` or `read`, and a refused copy, sent again to one
   device, reported it as `failed`, so whoever keeps the last status saw it go back.
 - A message reported as `failed` that reaches its recipient after all moves on to `delivered` and `read`. Its stored
-  status stayed `failed`, while `message.ack` said otherwise.
+  status, and its mark in an open chat of the dashboard, stayed `failed`, while `message.ack` said otherwise.
 - Baileys: the receipts of several recipients that WhatsApp puts into one stanza are read, for a message to a group, a
   status or a broadcast list. They were dropped, so a group message or a status had no `message.receipt` for them, and a
   group message could stay `sent` after all members had received or read it.
