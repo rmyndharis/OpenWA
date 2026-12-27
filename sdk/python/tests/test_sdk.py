@@ -2135,6 +2135,17 @@ class TestChatsAndHealth:
         assert chats[0]["lastMessageType"] == "image"
         assert "lastMessageType" not in chats[1]
 
+    def test_chats_keep_false_apart_from_an_omitted_last_message_from_me(self):
+        backend = MockBackend().on("GET", "/chats", body=[
+            {"id": "own@c.us", "lastMessageFromMe": True},
+            {"id": "theirs@c.us", "lastMessageFromMe": False},
+            {"id": "empty@c.us"},
+        ])
+        chats = make_client(backend).chats.list("s")
+        assert chats[0]["lastMessageFromMe"] is True
+        assert chats[1]["lastMessageFromMe"] is False
+        assert "lastMessageFromMe" not in chats[2]
+
     def test_chats_preserve_optional_phone_of_a_privacy_id_chat(self):
         backend = MockBackend().on("GET", "/chats", body=[
             {"id": "262813461250072@lid", "name": "", "phone": "15550006666"},

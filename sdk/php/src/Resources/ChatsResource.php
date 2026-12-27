@@ -22,7 +22,8 @@ class ChatsResource
     }
 
     /**
-     * Entries include lastMessageType when the engine knows the last message kind. On Baileys, `name` is `''` for
+     * Entries include lastMessageType when the engine knows the last message kind, and lastMessageFromMe when it
+     * knows whether this account sent that message; absent means unknown, not false. On Baileys, `name` is `''` for
      * a chat held under a privacy id (`@lid`) that has no name of its own; `phone` (Baileys only; whatsapp-web.js
      * sends none), when present, is the number to show.
      *

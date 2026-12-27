@@ -64,7 +64,7 @@ export interface Redelivery {
 
 /** The subset of a Baileys `messages.update` entry this adapter reads. */
 export interface BaileysMessageUpdate {
-  key?: { id?: string | null; remoteJid?: string | null; fromMe?: boolean | null };
+  key?: { id?: string | null; remoteJid?: string | null; fromMe?: boolean | null; participant?: string | null };
   update?: {
     status?: number | null;
     eventResponses?: BaileysEventResponse[] | null;

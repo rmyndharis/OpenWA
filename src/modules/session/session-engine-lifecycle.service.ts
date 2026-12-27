@@ -528,6 +528,7 @@ export class SessionEngineLifecycle {
       cancelReconnect: id => this.cancelReconnect(id),
       hasEngineBeenReady: engine => this.everReadyEngines.has(engine),
       initializeEngine: (id, session) => this.initializeEngine(id, session),
+      executeReconnect: (id, session, state) => this.executeReconnect(id, session, state),
       isSessionRetired: id => this.isSessionRetired(id),
       nodeId: this.ownership?.nodeId,
       ownsPairing: this.ownership ? row => this.ownership!.ownsPairing(row) : undefined,
@@ -571,7 +572,7 @@ export class SessionEngineLifecycle {
   /** Delegate: SessionEngineControls.start. */
   start(
     id: string,
-    options?: { explicit?: boolean; relink?: boolean; stoppedSince?: () => boolean },
+    options?: { explicit?: boolean; relink?: boolean; reconnectOnFailure?: boolean; stoppedSince?: () => boolean },
   ): Promise<Session> {
     return this.controls.start(id, options);
   }
@@ -2218,7 +2219,8 @@ export class SessionEngineLifecycle {
       }
     } catch (error: unknown) {
       const errorMessage = error instanceof Error ? error.message : String(error);
-      this.logger.error(`Reconnect attempt ${state.attempts} failed`, errorMessage, {
+      // No attempt was scheduled yet when this is the launch of a start (see start()'s reconnectOnFailure).
+      this.logger.error(state.attempts ? `Reconnect attempt ${state.attempts} failed` : 'Launch failed', errorMessage, {
         sessionId: id,
         action: 'reconnect_error',
       });
@@ -2235,6 +2237,8 @@ export class SessionEngineLifecycle {
         parked.run();
         return;
       }
+      // An engine that rejects without reporting leaves no reason to show during the backoff.
+      if (!this.sessionErrors.get(id)) this.sessionErrors.set(id, errorMessage);
       // initializeEngine registers the engine in the map BEFORE engine.initialize() runs, so a rejected
       // re-init leaves a half-built engine behind. Evict + reap it: otherwise a reconnect that later
       // exhausts its attempts strands an orphaned Chromium holding a concurrency slot, and the next

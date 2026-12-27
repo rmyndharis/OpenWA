@@ -1,7 +1,8 @@
 /**
  * What the compiled adapter makes of stanzas the library's REAL socket worked on: a scheduled message, sealed until its
  * key comes, the containers WhatsApp wraps ordinary content in, what it shows nowhere, the copies it sends beside a
- * photo or video, a disappearing timer that was switched off, and the answers to a group's adds and join requests.
+ * photo or video, a disappearing timer that was switched off, the answers to a group's adds and join requests, and the
+ * receipts of the account's own devices.
  *
  * Runs over dist/: `npm run build && node --test test/engine-real/baileys-wire.spec.mjs`.
  * No WhatsApp account, no traffic beyond the loopback.
@@ -281,5 +282,36 @@ test('an approval names WhatsApp only the people whose request it lists', async 
   assert.deepEqual(await approving, [
     { id: '6281111111111@c.us', success: true, status: 200 },
     { id: '6282222222222@c.us', success: false, status: 404 },
+  ]);
+});
+
+test("a receipt of the account's own device is no ack, one of a recipient is", async t => {
+  const acks = [];
+  const session = await startSocketSession(t, undefined, { onMessageAck: (...ack) => acks.push(ack) });
+  const channel = '120363000000000002@newsletter';
+  const list = '1700000000@broadcast';
+  const [phone, lid] = ['6280000000000:58@s.whatsapp.net', '99999999999999:58@lid'];
+  const receipt = (id, attrs) => session.inject({ tag: 'receipt', attrs: { id, t: String(now()), ...attrs } });
+  const answered = () => session.written.filter(xml => xml.startsWith('<ack ')).length;
+
+  // Another device of the account read a channel post, got a message sent to a list, saw the account's own status.
+  for (const participant of [phone, lid]) {
+    receipt(`POST-${participant}`, { from: channel, type: 'read-self', subtype: 'organic', participant });
+    receipt(`LIST-${participant}`, { from: list, participant });
+    receipt(`STATUS-${participant}`, { from: 'status@broadcast', type: 'read', participant });
+  }
+  receipt('SELF', { from: phone });
+  receipt('INBOX', { from: phone, type: 'read-self', recipient: PEER });
+  receipt('LIST-SENT', { from: list, type: 'sender', participant: phone });
+  await session.settled(() => answered() === 9, 'the receipts of the own devices to be taken');
+  assert.deepEqual(acks, []);
+
+  receipt('CHAT', { from: PEER, type: 'read' });
+  await session.settled(() => acks.length === 1, 'the receipt of a contact');
+  receipt('LIST', { from: list, participant: PEER });
+  await session.settled(() => acks.length === 2, 'the receipt of a member of the list');
+  assert.deepEqual(acks, [
+    ['CHAT', 'read', CHAT],
+    ['LIST', 'delivered', list],
   ]);
 });

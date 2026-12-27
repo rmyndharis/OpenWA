@@ -134,6 +134,20 @@ test('promoteChatWithSnippet moves the sent-into chat to the top', () => {
   );
 });
 
+test('the direction of a preview follows the message that replaces it', () => {
+  const opts = { locationLabel: LOCATION, contactLabel: CONTACT };
+  const own = [chat('a@c.us', { lastMessageFromMe: true })];
+
+  const received = applyIncomingToChatList(own, { chatId: 'a@c.us', body: 'hi', fromMe: false }, opts).chats;
+  assert.equal(received[0].lastMessageFromMe, false);
+  // A message that names no direction leaves none, not the direction of the message it replaced.
+  const unknown = applyIncomingToChatList(own, { chatId: 'a@c.us', body: 'hi' }, opts).chats;
+  assert.equal(unknown[0].lastMessageFromMe, undefined);
+
+  const sent = promoteChatWithSnippet([chat('a@c.us', { lastMessageFromMe: false })], 'a@c.us', 'x', 1);
+  assert.equal(sent[0].lastMessageFromMe, true);
+});
+
 test('promoteChatWithSnippet leaves an unknown chat alone rather than inventing a row', () => {
   const before = [chat('a@c.us')];
 

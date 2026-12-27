@@ -1487,11 +1487,15 @@ describe('announced revokes across engine replacement, keepsRetired parking, and
         }
       ).persistOutbox;
 
+      // A message the account sent: a receipt moves no other.
+      await ds
+        .getRepository(Message)
+        .update({ sessionId: SESSION_ID, waMessageId: 'M-EDIT' }, { direction: MessageDirection.OUTGOING });
       const prepared = [{ idempotencyKey: 'k1', webhookId: 'w1', deliveryId: 'd1' }];
       await persistOutbox.settleOnRetire(
         SESSION_ID,
-        'message.received',
-        { id: 'M-EDIT', chatId: CHAT_ID, fromMe: false, body: 'before edit' },
+        'message.sent',
+        { id: 'M-EDIT', chatId: CHAT_ID, fromMe: true, body: 'before edit' },
         {
           editedBody: 'stale retired edit',
           edited: true,
@@ -1500,7 +1504,7 @@ describe('announced revokes across engine replacement, keepsRetired parking, and
         },
         { landed: 'yes', openedDeliveries: prepared },
         prepared,
-        { chatId: CHAT_ID, fromMe: false },
+        { chatId: CHAT_ID, fromMe: true },
       );
 
       // Stale edit must NOT reconcile prepared outbox deliveries or overwrite the DB row.

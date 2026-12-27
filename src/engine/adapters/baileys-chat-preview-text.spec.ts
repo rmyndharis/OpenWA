@@ -269,3 +269,65 @@ describe('Baileys chat list preview text', () => {
     expect(store.listChats()[0]).toMatchObject({ lastMessage: '' });
   });
 });
+
+describe('Baileys chat list preview direction', () => {
+  const text = (id: string, fromMe: boolean | null | undefined, messageTimestamp = 1_700_000_000): WAMessage => ({
+    key: { id, remoteJid: PEER, fromMe },
+    message: { conversation: 'hello' },
+    messageTimestamp,
+  });
+
+  it.each([
+    ['an own message', true, true],
+    ["the other party's message", false, false],
+    // A key without a direction is a received message to the history and to the unread count, and the row a restart
+    // lists the chat with says so too.
+    ['a message whose key holds null', null, false],
+    ['a message whose key holds no direction', undefined, false],
+  ])('reports lastMessageFromMe of %s', (_label, fromMe, expected) => {
+    const { store } = build();
+    store.recordMessage(text('M1', fromMe), 'text');
+    expect(store.listChats()[0].lastMessage).toBe('hello');
+    expect(store.listChats()[0].lastMessageFromMe).toBe(expected);
+  });
+
+  it('follows the previewed message, also one with no known type', () => {
+    const { store } = build();
+    store.recordMessage(text('M2', true, 200));
+    store.recordMessage(text('M1', false, 100), 'text');
+    expect(store.listChats()[0]).toMatchObject({ lastMessageType: undefined, lastMessageFromMe: true });
+    store.recordMessage(text('M3', false, 300), 'text');
+    expect(store.listChats()[0]).toMatchObject({ lastMessageType: 'text', lastMessageFromMe: false });
+  });
+
+  it('omits lastMessageFromMe for a chat without a preview', () => {
+    const { store } = build();
+    expect(store.listChats()).toHaveLength(1);
+    expect(store.listChats()[0].lastMessageFromMe).toBeUndefined();
+  });
+
+  it.each([true, false])('reads %s from the stored message a chat is listed with after a restart', fromMe => {
+    const { store } = build();
+    store.seedStoredPreviews([{ chatId: '628111@c.us', id: 'M1', fromMe, timestamp: 100, body: 'hi', type: 'text' }]);
+    expect(store.listChats()[0]).toMatchObject({ lastMessage: 'hi', lastMessageFromMe: fromMe });
+  });
+
+  it.each([
+    ['reaction', { reactionMessage: { key: { id: 'M1', remoteJid: PEER, fromMe: true }, text: '👍' } }],
+    ['poll vote', { pollUpdateMessage: { pollCreationMessageKey: { id: 'M1', remoteJid: PEER, fromMe: true } } }],
+  ])("stays true when the other party's %s follows a message sent from another device", async (_label, message) => {
+    const { events, store } = build();
+    events.handleMessagesUpsert({ type: 'notify', messages: [text('M1', true)] });
+    await settle();
+    events.handleMessagesUpsert({
+      type: 'notify',
+      messages: [{ ...inbound('R1', message), messageTimestamp: 1_700_000_010 }],
+    });
+    await settle();
+    expect(store.listChats()[0]).toMatchObject({
+      lastMessage: 'hello',
+      lastMessageFromMe: true,
+      timestamp: 1_700_000_000,
+    });
+  });
+});

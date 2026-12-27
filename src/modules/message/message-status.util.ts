@@ -45,14 +45,15 @@ export function deliveryStatusToAck(status: DeliveryStatus): number {
  * The stored statuses a delivery transition may advance FROM. Used as a conditional UPDATE guard so
  * delivery state only moves forward — preventing an out-of-order/late ack from downgrading a higher
  * status (e.g. a DELIVERED ack arriving after READ), even though the writes are fire-and-forget.
- * A late FAILED must not clobber a message already confirmed delivered/read, and vice versa.
+ * A late FAILED must not clobber a message already confirmed delivered/read, while a recipient's receipt proves that one
+ * reported as failed arrived after all.
  */
 export function ackStatusTransitionFrom(target: MessageStatus): MessageStatus[] {
   switch (target) {
     case MessageStatus.DELIVERED:
-      return [MessageStatus.PENDING, MessageStatus.SENT];
+      return [MessageStatus.PENDING, MessageStatus.SENT, MessageStatus.FAILED];
     case MessageStatus.READ:
-      return [MessageStatus.PENDING, MessageStatus.SENT, MessageStatus.DELIVERED];
+      return [MessageStatus.PENDING, MessageStatus.SENT, MessageStatus.FAILED, MessageStatus.DELIVERED];
     case MessageStatus.FAILED:
       return [MessageStatus.PENDING, MessageStatus.SENT];
     default:
