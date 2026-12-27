@@ -66,6 +66,7 @@
     "dashboard": "Panel",
     "sessions": "Sesiones",
     "chats": "Chats",
+    "autoReply": "Respuesta automática",
     "numberChecker": "Verificador de números",
     "webhooks": "Webhooks",
     "apiKeys": "Claves API",
@@ -1107,6 +1108,42 @@
       "copied": "Nombre de plantilla copiado"
     },
     "sessionSelect": "Sesión"
+  },
+  "autoReply": {
+    "title": "Respuesta automática",
+    "subtitle": "Responde automáticamente a los mensajes entrantes. Las reglas se prueban de arriba abajo y responde la primera que coincide.",
+    "newRule": "Nueva regla",
+    "createTitle": "Crear regla",
+    "editTitle": "Editar regla",
+    "deleteTitle": "Eliminar regla",
+    "deleteConfirm": "¿Eliminar la regla \"{{name}}\"? Esta acción no se puede deshacer.",
+    "sessionHint": "Esta regla responde desde la sesión {{name}}.",
+    "namePlaceholder": "ej., Lista de precios",
+    "reply": "Respuesta",
+    "replyPlaceholder": "¡Gracias por tu mensaje! Nuestra lista de precios está en https://example.com/prices",
+    "conditions": "Condiciones",
+    "conditionsHint": "La regla responde cuando se cumplen todas las condiciones. Los canales, las listas de difusión y los estados solo reciben respuesta si una condición de tipo de chat los nombra.",
+    "everyMessage": "Sin condiciones, esta regla responde a todos los mensajes entrantes, también en los grupos.",
+    "groupsToo": "Ninguna condición excluye los grupos, así que esta regla también responde en ellos.",
+    "cooldown": "Período de silencio por chat (segundos)",
+    "cooldownHint": "Cuánto tiempo calla la regla en un chat después de responder en él. Si se deja vacío, se aplica {{seconds}}. Con 0, dos sistemas de respuesta automática pueden contestarse entre sí sin pausa.",
+    "cooldownInvalid": "Introduce un número entero de 0 a {{max}}.",
+    "empty": {
+      "title": "Aún no hay reglas",
+      "description": "Añade una regla y esta sesión responderá a los mensajes que coincidan con ella.",
+      "noSessions": "Crea una sesión de WhatsApp antes de añadir reglas.",
+      "loadErrorTitle": "No se pudieron cargar las reglas",
+      "forbiddenTitle": "Sin acceso a las reglas de respuesta automática",
+      "forbidden": "Las reglas de respuesta automática requieren una clave API con el rol de operador o administrador."
+    },
+    "toasts": {
+      "created": "Regla creada",
+      "createFailed": "Error al crear la regla: {{message}}",
+      "updated": "Regla actualizada",
+      "updateFailed": "Error al actualizar la regla: {{message}}",
+      "deleted": "Regla eliminada",
+      "deleteFailed": "Error al eliminar la regla: {{message}}"
+    }
   },
   "numberChecker": {
     "subtitle": "Verifica de forma silenciosa si los números de teléfono tienen cuentas de WhatsApp activas, sin enviar mensajes",

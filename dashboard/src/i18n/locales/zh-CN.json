@@ -64,6 +64,7 @@
     "dashboard": "仪表盘",
     "sessions": "会话",
     "chats": "聊天",
+    "autoReply": "自动回复",
     "numberChecker": "号码检查",
     "webhooks": "Webhooks",
     "templates": "模板",
@@ -828,6 +829,42 @@
       "copied": "已复制模板名称"
     },
     "sessionSelect": "会话"
+  },
+  "autoReply": {
+    "title": "自动回复",
+    "subtitle": "自动回复收到的消息。规则从上到下依次匹配，由第一条匹配的规则回复。",
+    "newRule": "新建规则",
+    "createTitle": "创建规则",
+    "editTitle": "编辑规则",
+    "deleteTitle": "删除规则",
+    "deleteConfirm": "确定删除规则“{{name}}”吗？此操作无法撤销。",
+    "sessionHint": "此规则通过会话 {{name}} 回复。",
+    "namePlaceholder": "例如：价目表",
+    "reply": "回复",
+    "replyPlaceholder": "感谢您的留言！我们的价目表在 https://example.com/prices",
+    "conditions": "条件",
+    "conditionsHint": "所有条件都匹配时，规则才会回复。只有聊天类型条件中指定了频道、广播列表或状态时，才会回复它们。",
+    "everyMessage": "没有条件时，此规则会回复收到的每条消息，包括群组消息。",
+    "groupsToo": "没有条件排除群组，因此此规则也会在群组中回复。",
+    "cooldown": "每个聊天的静默时间（秒）",
+    "cooldownHint": "规则在某个聊天中回复后，在该聊天中保持静默的时长。留空则为 {{seconds}}。设为 0 时，两个自动回复程序可能会不间断地互相回复。",
+    "cooldownInvalid": "请输入 0 到 {{max}} 之间的整数。",
+    "empty": {
+      "title": "暂无规则",
+      "description": "添加规则后，此会话会回复与之匹配的消息。",
+      "noSessions": "添加规则前请先创建 WhatsApp 会话。",
+      "loadErrorTitle": "无法加载规则",
+      "forbiddenTitle": "无权访问自动回复规则",
+      "forbidden": "自动回复规则需要具有操作员或管理员角色的 API 密钥。"
+    },
+    "toasts": {
+      "created": "规则已创建",
+      "createFailed": "创建规则失败：{{message}}",
+      "updated": "规则已更新",
+      "updateFailed": "更新规则失败：{{message}}",
+      "deleted": "规则已删除",
+      "deleteFailed": "删除规则失败：{{message}}"
+    }
   },
   "apiKeys": {
     "capabilities": {

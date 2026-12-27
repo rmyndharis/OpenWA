@@ -18,6 +18,12 @@ test('a page is hidden when any capability its primary surface needs is blocked'
   assert.equal(canAccessDashboardPage('/webhooks', ['messages:read']), true);
 });
 
+test('Auto Reply needs what it reads, and stays for a key that may only look at the rules', () => {
+  assert.equal(canAccessDashboardPage('/autoreply', ['automation:read']), false);
+  assert.equal(canAccessDashboardPage('/autoreply', ['sessions:read']), false);
+  assert.equal(canAccessDashboardPage('/autoreply', ['automation:write', 'messages:send', 'chats:read']), true);
+});
+
 test('Chats and Templates need the session list, and the overview does not need statistics', () => {
   // Both pages start from GET /sessions: without it neither can show anything but the refusal.
   assert.equal(canAccessDashboardPage('/chats', ['sessions:read']), false);

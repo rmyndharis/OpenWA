@@ -2124,19 +2124,15 @@ export const statsApi = {
 // Automation Rules (Auto-Reply) API
 // =============================================================================
 
-export interface AutomationRuleCondition {
-  field: string;
-  operator: string;
-  value?: string | number | boolean | string[];
-}
-
 export interface AutomationRule {
   id: string;
   sessionId: string;
   name: string;
   enabled: boolean;
-  conditions: { conditions?: AutomationRuleCondition[] } | null;
+  /** The webhook filter shape. Null, or no condition in it, matches every incoming message. */
+  conditions: WebhookFilters | null;
   replyText: string;
+  /** How long the rule stays quiet in a chat after it replied there; 0 turns that off. */
   cooldownSeconds: number;
   createdAt: string;
   updatedAt: string;
@@ -2145,7 +2141,8 @@ export interface AutomationRule {
 export interface AutomationRulePayload {
   name: string;
   replyText: string;
-  conditions?: { conditions: AutomationRuleCondition[] } | null;
+  conditions?: WebhookFilters | null;
+  /** Left out, a create takes the gateway's default (60) and an update keeps the stored value. */
   cooldownSeconds?: number;
   enabled?: boolean;
 }

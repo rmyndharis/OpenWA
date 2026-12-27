@@ -37,6 +37,8 @@ const SHOWN: readonly Entry[] = [
   ],
   ['pages/Templates.css', '.templates-page .template-list-title', 'a template name in the list', FIT],
   ['pages/Templates.css', '.templates-page .template-list-body', 'a template body in the list', FIT],
+  ['pages/AutoReply.css', '.auto-reply-page .rule-name', 'the name of a rule on its card', FIT],
+  ['pages/AutoReply.css', '.auto-reply-page .rule-reply', 'the reply of a rule on its card', FIT],
   ['pages/ApiKeys.css', '.api-keys-page .name-cell', 'the name of a key'],
   ['pages/ApiKeys.css', '.api-keys-page .sessions-cell', 'the sessions a key is limited to'],
   ['pages/Logs.css', '.logs-page .action .log-message', 'the message of an audit entry', FIT],

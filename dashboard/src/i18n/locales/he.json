@@ -68,6 +68,7 @@
     "dashboard": "דאשבורד",
     "sessions": "Sessions",
     "chats": "שיחות",
+    "autoReply": "מענה אוטומטי",
     "numberChecker": "בודק מספרים",
     "webhooks": "Webhooks",
     "templates": "תבניות",
@@ -841,6 +842,42 @@
       "copied": "שם התבנית הועתק"
     },
     "sessionSelect": "Session"
+  },
+  "autoReply": {
+    "title": "מענה אוטומטי",
+    "subtitle": "מענה אוטומטי להודעות נכנסות. הכללים נבדקים מלמעלה למטה, והראשון שמתאים הוא שמשיב.",
+    "newRule": "כלל חדש",
+    "createTitle": "יצירת כלל",
+    "editTitle": "עריכת כלל",
+    "deleteTitle": "מחיקת כלל",
+    "deleteConfirm": "למחוק את הכלל \"{{name}}\"? לא ניתן לבטל פעולה זו.",
+    "sessionHint": "כלל זה משיב מתוך Session {{name}}.",
+    "namePlaceholder": "לדוגמה, מחירון",
+    "reply": "תשובה",
+    "replyPlaceholder": "תודה על ההודעה! המחירון שלנו נמצא בכתובת https://example.com/prices",
+    "conditions": "תנאים",
+    "conditionsHint": "הכלל משיב כאשר כל התנאים מתקיימים. ערוצים, רשימות שידור וסטטוסים מקבלים תשובה רק כאשר תנאי של סוג שיחה מציין אותם.",
+    "everyMessage": "ללא תנאים, הכלל הזה משיב לכל הודעה נכנסת, כולל בקבוצות.",
+    "groupsToo": "אין תנאי שמחריג קבוצות, ולכן הכלל הזה משיב גם בקבוצות.",
+    "cooldown": "זמן שקט לכל שיחה (בשניות)",
+    "cooldownHint": "כמה זמן הכלל שותק בשיחה אחרי שהשיב בה. אם השדה ריק, חל הערך {{seconds}}. עם הערך 0, שני מענים אוטומטיים עלולים להשיב זה לזה ללא הפסקה.",
+    "cooldownInvalid": "יש להזין מספר שלם בין 0 ל-{{max}}.",
+    "empty": {
+      "title": "אין עדיין כללים",
+      "description": "הוסיפו כלל, וה-Session הזה ישיב להודעות שמתאימות לו.",
+      "noSessions": "צרו Session WhatsApp לפני הוספת כללים.",
+      "loadErrorTitle": "לא ניתן לטעון את הכללים",
+      "forbiddenTitle": "אין גישה לכללי המענה האוטומטי",
+      "forbidden": "כללי מענה אוטומטי דורשים מפתח API עם תפקיד מפעיל או מנהל."
+    },
+    "toasts": {
+      "created": "הכלל נוצר",
+      "createFailed": "יצירת הכלל נכשלה: {{message}}",
+      "updated": "הכלל עודכן",
+      "updateFailed": "עדכון הכלל נכשל: {{message}}",
+      "deleted": "הכלל נמחק",
+      "deleteFailed": "מחיקת הכלל נכשלה: {{message}}"
+    }
   },
   "apiKeys": {
     "capabilities": {

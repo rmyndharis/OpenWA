@@ -113,8 +113,10 @@ test('an operator opening /number-checker gets the Number Checker page', async (
 for (const [page, capability] of [
   ['sessions', 'sessions:read'],
   ['chats', 'chats:read'],
-  // Chats and Templates both start from the session list, and can show nothing but its refusal without it.
+  // Chats, Auto Reply and Templates start from the session list, and can show nothing but its refusal without it.
   ['chats', 'sessions:read'],
+  ['autoreply', 'automation:read'],
+  ['autoreply', 'sessions:read'],
   ['number-checker', 'contacts:read'],
   ['webhooks', 'webhooks:read'],
   ['templates', 'templates:read'],

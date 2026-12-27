@@ -64,6 +64,7 @@
     "dashboard": "控制面板",
     "sessions": "工作階段",
     "chats": "聊天",
+    "autoReply": "自動回覆",
     "numberChecker": "號碼檢查",
     "webhooks": "Webhooks",
     "templates": "範本",
@@ -828,6 +829,42 @@
       "copied": "已複製範本名稱"
     },
     "sessionSelect": "工作階段"
+  },
+  "autoReply": {
+    "title": "自動回覆",
+    "subtitle": "自動回覆收到的訊息。規則由上至下依次比對，由第一條符合的規則回覆。",
+    "newRule": "新規則",
+    "createTitle": "建立規則",
+    "editTitle": "編輯規則",
+    "deleteTitle": "刪除規則",
+    "deleteConfirm": "確定刪除規則「{{name}}」？此操作無法復原。",
+    "sessionHint": "此規則透過工作階段 {{name}} 回覆。",
+    "namePlaceholder": "例如：價目表",
+    "reply": "回覆",
+    "replyPlaceholder": "感謝您的訊息！我們的價目表在 https://example.com/prices",
+    "conditions": "條件",
+    "conditionsHint": "所有條件都符合時，規則才會回覆。只有聊天類型條件指明了頻道、廣播清單或狀態時，才會回覆它們。",
+    "everyMessage": "沒有條件時，此規則會回覆收到的每則訊息，包括群組訊息。",
+    "groupsToo": "沒有條件排除群組，因此此規則也會在群組中回覆。",
+    "cooldown": "每個聊天的靜默時間（秒）",
+    "cooldownHint": "規則在某個聊天中回覆後，在該聊天中保持靜默的時間。留空則為 {{seconds}}。設為 0 時，兩個自動回覆程式可能會不間斷地互相回覆。",
+    "cooldownInvalid": "請輸入 0 至 {{max}} 之間的整數。",
+    "empty": {
+      "title": "尚無規則",
+      "description": "新增規則後，此工作階段會回覆符合規則的訊息。",
+      "noSessions": "請先建立 WhatsApp 工作階段，才能新增規則。",
+      "loadErrorTitle": "無法載入規則",
+      "forbiddenTitle": "無權存取自動回覆規則",
+      "forbidden": "自動回覆規則需要具有操作員或管理員角色的 API 金鑰。"
+    },
+    "toasts": {
+      "created": "規則已建立",
+      "createFailed": "建立規則失敗：{{message}}",
+      "updated": "規則已更新",
+      "updateFailed": "更新規則失敗：{{message}}",
+      "deleted": "規則已刪除",
+      "deleteFailed": "刪除規則失敗：{{message}}"
+    }
   },
   "apiKeys": {
     "capabilities": {

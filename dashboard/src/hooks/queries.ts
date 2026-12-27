@@ -3,6 +3,7 @@ import {
   sessionApi,
   webhookApi,
   templateApi,
+  automationApi,
   apiKeyApi,
   auditApi,
   infraApi,
@@ -14,6 +15,8 @@ import {
   type UpdateWebhookRequest,
   type MessageTemplate,
   type TemplatePayload,
+  type AutomationRule,
+  type AutomationRulePayload,
   type StatsPeriod,
   type CreateInstanceInput,
   type UpdateInstanceInput,
@@ -28,6 +31,7 @@ export const queryKeys = {
   sessionChats: (sessionId: string) => ['sessions', sessionId, 'chats'] as const,
   webhooks: ['webhooks'] as const,
   templates: (sessionId: string) => ['sessions', sessionId, 'templates'] as const,
+  automationRules: (sessionId: string) => ['sessions', sessionId, 'automation-rules'] as const,
   apiKeys: ['apiKeys'] as const,
   logs: (params: { severity?: string; page: number; limit: number }) => ['logs', params] as const,
   infraStatus: ['infra', 'status'] as const,
@@ -193,6 +197,56 @@ export function useDeleteTemplateMutation() {
     mutationFn: (params: { sessionId: string; id: string }) => templateApi.delete(params.sessionId, params.id),
     onSuccess: (_template, params) => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.templates(params.sessionId) });
+    },
+  });
+}
+
+// ── Automation Rule Queries ──────────────────────────────────────────────────
+
+// Every refusal is audited as a failed authentication, so a refused list is asked for once; any other failure keeps
+// the one retry the app gives a query.
+export function useAutomationRulesQuery(sessionId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: queryKeys.automationRules(sessionId),
+    queryFn: () => automationApi.list(sessionId),
+    enabled: enabled && !!sessionId,
+    staleTime: 30_000,
+    retry: (failures, error: Error & { status?: number }) => error.status !== 403 && failures < 1,
+  });
+}
+
+export function useCreateAutomationRuleMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (params: { sessionId: string; data: AutomationRulePayload }) =>
+      automationApi.create(params.sessionId, params.data),
+    onSuccess: (_rule, params) => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.automationRules(params.sessionId) });
+    },
+  });
+}
+
+export function useUpdateAutomationRuleMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (params: { sessionId: string; id: string; data: Partial<AutomationRulePayload> }) =>
+      automationApi.update(params.sessionId, params.id, params.data),
+    onSuccess: (saved, params) => {
+      // As for a template: the saved row is in the list before the refetch lands, so reopening it loads what is stored.
+      queryClient.setQueryData<AutomationRule[]>(queryKeys.automationRules(params.sessionId), rows =>
+        rows?.map(row => (row.id === params.id ? saved : row)),
+      );
+      void queryClient.invalidateQueries({ queryKey: queryKeys.automationRules(params.sessionId) });
+    },
+  });
+}
+
+export function useDeleteAutomationRuleMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (params: { sessionId: string; id: string }) => automationApi.remove(params.sessionId, params.id),
+    onSuccess: (_rule, params) => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.automationRules(params.sessionId) });
     },
   });
 }
