@@ -91,6 +91,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Baileys: the receipts of several recipients that WhatsApp puts into one stanza are read, for a message to a group, a
   status or a broadcast list. They were dropped, so a group message or a status had no `message.receipt` for them, and a
   group message could stay `sent` after all members had received or read it.
+- Baileys: a viewer who could not read a status, or its deletion, gets it again. Their phone was answered without the
+  key to it, their linked device outside the status, only the first viewer who asked was answered, and nobody after a
+  reconnect.
+- Baileys: a phone that could not read a message gets it again alone. Its request had the message sent to every device
+  of the chat once more, in a group to all of its members.
 - whatsapp-web.js: the chat history, the chat list's preview and the events leave out a message scheduled on the phone
   before the session was linked until it is sent. An own one was listed with its text, as if it were already in the chat.
 - whatsapp-web.js: `message.sent` carries the message an own message quotes, the coordinates of a location and the
@@ -114,6 +119,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Development: `npm run check:sdk-coverage`, `npm run check:chart` and the script specs give the same verdicts on a
   Windows checkout with CRLF line endings, where the SDK coverage check reported query parameters that are sent as
   missing. Thanks @Sandeepsharmawagle.
+
+### Security
+
+- Baileys: a group message or a status is sent again only to somebody it went to, a member of the group, or another
+  device of the account. Whoever knew its id could ask for it and have it sent to them (GHSA-x2pr-g2wh-m7pq). In a group
+  whose members WhatsApp lists only in part, whoever knows the id is still answered.
 
 ## [0.42.0] - 2026-12-25
 

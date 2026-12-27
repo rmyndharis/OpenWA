@@ -38,7 +38,7 @@
  *  11. `node scripts/patch-baileys-own-catalog.js --best-effort` when present, so the account's own
  *      catalog is read from the API WhatsApp Web reads it from.
  *  12. `node scripts/patch-baileys-receipts.js --best-effort` when present, so the receipts of several
- *      recipients in one stanza are reported.
+ *      recipients in one stanza are reported, and a message is sent again only to somebody it went to.
  *  13. `node scripts/patch-wwebjs-puppeteer.js` when present. Browser teardown must use the
  *      connected getter required by Puppeteer 25; an unknown source shape aborts the install.
  *  14. `node scripts/patch-wwebjs-login-route.js --best-effort` when present, so a session not linked

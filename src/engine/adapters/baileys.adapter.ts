@@ -65,6 +65,7 @@ import { baileysAuthDir } from '../auth-dir-paths';
 import { BaileysSessionStore } from './baileys-session-store';
 import { inboundMediaConcurrency } from './inbound-media-cap';
 import { ConcurrencyLimiter } from '../../common/utils/concurrency-limiter';
+import { readGroupMetadata } from './baileys-group-metadata-cache';
 import { BAILEYS_QUERY_BUDGET_MS, withQueryDeadline } from './baileys-query-deadline';
 
 // The implementation moved with connectInner to BaileysLifecycle; it remains part of this module's
@@ -159,13 +160,7 @@ export class BaileysAdapter implements IWhatsAppEngine {
     const readGroupMembers = async (groupId: string): Promise<GroupMember[] | null> => {
       const sock = this.sock;
       if (!sock) return null;
-      const query = () =>
-        withQueryDeadline(
-          sock.groupMetadata(groupId),
-          BAILEYS_QUERY_BUDGET_MS,
-          'WhatsApp did not answer the group metadata query in time',
-        );
-      return membersOf((await this.lifecycle.groupMetadata.read(groupId, query)) ?? (await query()));
+      return membersOf(await readGroupMetadata(this.lifecycle.groupMetadata, sock, groupId));
     };
     const host: BaileysEngineHost = {
       // Read after a delegate's awaits too, when a stop or logout may have torn the socket down since
@@ -289,6 +284,7 @@ export class BaileysAdapter implements IWhatsAppEngine {
         });
       },
       isChangeKept: targetId => this.callbacks.isChangeKept?.(targetId) === true,
+      postedStatus: id => this.statusOps.posted(id),
       isStoredCopyKept: messageId => this.callbacks.isStoredCopyKept?.(messageId) === true,
       accountClears: () => this.accountClears,
       isReady: () => this.getStatus() === EngineStatus.READY,

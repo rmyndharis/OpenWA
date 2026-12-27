@@ -1,5 +1,4 @@
 import { BaileysStatus, type BaileysStatusHost } from './baileys-status';
-import type { WASocket } from '@whiskeysockets/baileys';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
 import { BAILEYS_QUERY_BUDGET_MS } from './baileys-query-deadline';
 
@@ -18,7 +17,11 @@ import { BAILEYS_QUERY_BUDGET_MS } from './baileys-query-deadline';
 function makeStatus(
   sendMessage: jest.Mock,
   proxyUrl?: string,
-): { status: BaileysStatus; remembered: Array<string | null | undefined> } {
+): {
+  status: BaileysStatus;
+  remembered: Array<string | null | undefined>;
+  socket: { waitForMessage: jest.Mock };
+} {
   // Records the argument verbatim, with no guard of its own: OwnSendRegistry.remember is what
   // ignores a nullish id (see baileys-own-sends.spec.ts), and a guard here would test the stub.
   const remembered: Array<string | null | undefined> = [];
@@ -26,7 +29,7 @@ function makeStatus(
   const socket = {
     sendMessage,
     waitForMessage: jest.fn().mockResolvedValue({ tag: 'ack', attrs: { class: 'message' } }),
-  } as unknown as WASocket;
+  };
   const host = {
     sessionProxyUrl: () => proxyUrl,
     ensureReady: () => undefined,
@@ -38,7 +41,7 @@ function makeStatus(
     rememberOwnSend: (id: string | null | undefined) => remembered.push(id),
     newChangeId: () => Promise.resolve('3EB0CHANGE'),
   } as unknown as BaileysStatusHost;
-  return { status: new BaileysStatus(host), remembered };
+  return { status: new BaileysStatus(host), remembered, socket };
 }
 
 describe('BaileysStatus records the ids of the statuses this session sends', () => {
@@ -73,6 +76,75 @@ describe('BaileysStatus records the ids of the statuses this session sends', () 
     await expect(status.postTextStatus('hello', { recipients: ['628111@s.whatsapp.net'] })).resolves.not.toThrow();
 
     expect(remembered).toEqual([undefined]);
+  });
+});
+
+describe('BaileysStatus keeps a posted status for the viewers who ask for it again', () => {
+  it('with whom it went to, until it is deleted or expires', async () => {
+    const message = { conversation: 'hello' };
+    const sendMessage = jest.fn().mockResolvedValue({ key: { id: 'STATUS-1' }, message });
+    const { status } = makeStatus(sendMessage);
+    await status.postTextStatus('hello', { recipients: ['628111@s.whatsapp.net'] });
+    const now = Date.now();
+    const clock = jest.spyOn(Date, 'now');
+    try {
+      expect(status.posted('STATUS-1')).toMatchObject({ jids: ['628111@s.whatsapp.net'], message });
+      clock.mockReturnValue(now + 25 * 3_600_000);
+      expect(status.posted('STATUS-1')).toBeUndefined();
+    } finally {
+      clock.mockRestore();
+    }
+
+    await status.deleteStatus('STATUS-1');
+    expect(status.posted('STATUS-1')?.message).toBeUndefined();
+  });
+
+  it('and drops an expired one with the next post', async () => {
+    const sendMessage = jest
+      .fn()
+      .mockResolvedValueOnce({ key: { id: 'STATUS-1' } })
+      .mockResolvedValue({ key: { id: 'STATUS-2' } });
+    const { status } = makeStatus(sendMessage);
+    const now = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      await status.postTextStatus('hello', { recipients: ['628111@s.whatsapp.net'] });
+      clock.mockReturnValue(now + 25 * 3_600_000);
+      await status.postTextStatus('hello', { recipients: ['628111@s.whatsapp.net'] });
+      clock.mockReturnValue(now); // by this clock neither has expired
+      expect([status.posted('STATUS-1'), status.posted('STATUS-2')]).toEqual([undefined, expect.anything()]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('and still when WhatsApp refuses to delete it', async () => {
+    const sendMessage = jest.fn().mockResolvedValue({ key: { id: 'STATUS-1' }, message: { conversation: 'hello' } });
+    const { status, socket } = makeStatus(sendMessage);
+    await status.postTextStatus('hello', { recipients: ['628111@s.whatsapp.net'] });
+    socket.waitForMessage.mockResolvedValue({ tag: 'ack', attrs: { class: 'message', error: '401' } });
+
+    await expect(status.deleteStatus('STATUS-1')).rejects.toBeInstanceOf(EngineRefusedError);
+
+    expect(status.posted('STATUS-1')?.message).toEqual({ conversation: 'hello' });
+  });
+
+  // A viewer who cannot read the deletion keeps the status on their phone until it expires.
+  it('and its deletion, which is no status to delete', async () => {
+    const deletion = { protocolMessage: { type: 0, key: { id: 'STATUS-1' } } };
+    const sendMessage = jest
+      .fn()
+      .mockResolvedValueOnce({ key: { id: 'STATUS-1' }, message: { conversation: 'hello' } })
+      .mockResolvedValue({ key: { id: '3EB0CHANGE' }, message: deletion });
+    const { status } = makeStatus(sendMessage);
+    await status.postTextStatus('hello', { recipients: ['628111@s.whatsapp.net'] });
+
+    await status.deleteStatus('STATUS-1');
+
+    expect(status.posted('3EB0CHANGE')).toMatchObject({ jids: ['628111@s.whatsapp.net'], message: deletion });
+    await expect(status.deleteStatus('3EB0CHANGE')).rejects.toBeInstanceOf(EngineRefusedError);
+    await status.deleteStatus('STATUS-1'); // once more, for a viewer it did not reach
+    expect(sendMessage).toHaveBeenCalledTimes(3);
   });
 });
 

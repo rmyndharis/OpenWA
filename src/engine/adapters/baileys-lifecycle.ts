@@ -29,6 +29,8 @@ import {
 } from './baileys-auth-store';
 import { createBaileysLogger } from './baileys-logger';
 import { GroupMetadataCache, groupMetadataCacheTtlMs } from './baileys-group-metadata-cache';
+import type { PostedStatus } from './baileys-status';
+import { BaileysResendGuard } from './baileys-resend-guard';
 import { BaileysVersionResolver } from './baileys-version-resolver';
 import { parseBaileysNumber } from './baileys-number';
 import { unappliedPatches, unappliedPatchesMessage } from './engine-patch-status';
@@ -340,6 +342,8 @@ export interface BaileysLifecycleHost {
   noteUnreadStoredMessage?(key: BaileysLib.WAMessageKey): void;
   /** Whether the session keeps the copy of a message the store refused, to write it once it answers. */
   isStoredCopyKept?(messageId: string): boolean;
+  /** A status this session posted, or the deletion of one, for as long as a status is up. */
+  postedStatus?(id: string): PostedStatus | undefined;
   /** The stored messages of the unlinked account are about to be cleared (see EngineEventCallbacks). */
   onStoredAccountCleared?(): void;
   /** How many times the account was unlinked and its stored state cleared: a read begun before one is not the new account's. */
@@ -470,12 +474,15 @@ export class BaileysLifecycle {
    * Public so the groups delegate can forget a group right after it changes its membership.
    */
   readonly groupMetadata = new GroupMetadataCache(groupMetadataCacheTtlMs());
+  /** Whom a group message or a status went to, kept across sockets like the ids of the messages themselves. */
+  private readonly resendGuard: BaileysResendGuard;
 
   /** The scheduled messages still sealed. */
   private readonly scheduledMessages: ScheduledMessageCache;
 
   constructor(private readonly host: BaileysLifecycleHost) {
     this.scheduledMessages = createScheduledMessageCache(this.host.authPath, this.host.logger);
+    this.resendGuard = new BaileysResendGuard(this.host, this.groupMetadata);
     this.versionResolver = new BaileysVersionResolver({
       authDir: this.host.config.authDir || path.dirname(this.host.authPath),
       sessionId: this.host.config.sessionId,
@@ -849,6 +856,10 @@ export class BaileysLifecycle {
           if (!key.id) {
             return undefined;
           }
+          // The store holds no status posted here, and Baileys forgets its own copy when the connection ends. Asked for
+          // under another chat, a status stays unknown: it would reach people it was not posted to.
+          const posted = chatKind(key.remoteJid ?? '') === 'status' && this.host.postedStatus?.(key.id)?.message;
+          if (posted) return posted;
           // A read that fails is noted, so an RSVP the library cannot decrypt for it is kept instead of lost.
           const stored = await this.host.config.messageStore
             ?.getMessage(this.host.config.dbSessionId, key.id)
@@ -903,6 +914,11 @@ export class BaileysLifecycle {
         // surfaces as the send's own, exactly as before. 0 in BAILEYS_GROUP_METADATA_CACHE_TTL_MS switches it
         // off, and Baileys then queries on its own.
         cachedGroupMetadata: jid => this.groupMetadata.read(jid, () => sock.groupMetadata(jid)),
+        // Read by scripts/patch-baileys-receipts.js, so Baileys' own type does not name them.
+        ...({
+          openwaSentTo: (chat: string, id: string, to: string[]) => this.resendGuard.record(chat, id, to),
+          openwaMayResend: (chat: string, ids: string[], by: string) => this.resendGuard.allowed(sock, chat, ids, by),
+        } as object),
         logger: baileysLogger,
       });
 

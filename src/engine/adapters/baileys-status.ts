@@ -43,9 +43,15 @@ export interface BaileysStatusHost {
   newChangeId(): Promise<string>;
 }
 
+/** A status posted here, or its deletion: whom it went to, and what it says, which a deleted status no longer does. */
+export interface PostedStatus {
+  readonly jids: string[];
+  message?: WAMessage['message'];
+}
+
 export class BaileysStatus {
-  /** The recipients of each status posted here, until it expires, oldest first. */
-  private readonly audiences = new Map<string, { jids: string[]; expiresAt: number }>();
+  /** Each status posted here and each deletion of one, for as long as a status is up, oldest first. */
+  private readonly audiences = new Map<string, PostedStatus & { expiresAt: number }>();
 
   constructor(
     private readonly host: BaileysStatusHost,
@@ -161,8 +167,8 @@ export class BaileysStatus {
    */
   async deleteStatus(statusId: string): Promise<void> {
     this.host.ensureReady();
-    const audience = this.audiences.get(statusId);
-    if (!audience || audience.expiresAt <= Date.now()) {
+    const audience = this.posted(statusId);
+    if (!audience || audience.message?.protocolMessage) {
       throw new EngineRefusedError(
         `status ${statusId} was not posted by this session in the last 24 hours, so its recipients are ` +
           'unknown and the revoke cannot be addressed to them',
@@ -171,7 +177,7 @@ export class BaileysStatus {
     const messageId = await this.host.newChangeId();
     const sock = this.sock();
     const answer = listenForAnswer(sock, messageId);
-    await this.sendStatus(
+    const sent = await this.sendStatus(
       {
         delete: {
           remoteJid: 'status@broadcast',
@@ -184,11 +190,14 @@ export class BaileysStatus {
       sock,
       CONNECTION_LOST_DURING_STATUS_REVOKE,
     );
+    this.keep(messageId, audience.jids, sent?.message);
     await acceptedByWhatsApp(answer, this.queryBudgetMs, 'the status deletion', () =>
       this.host.getSocketOrNull() === sock
         ? undefined
         : markOutcomeUnknown(new EngineNotReadyError(CONNECTION_LOST_DURING_STATUS_REVOKE)),
     );
+    // A viewer who asks from now on is given the deletion, and no longer what was deleted.
+    delete audience.message;
   }
 
   /**
@@ -217,13 +226,23 @@ export class BaileysStatus {
       socket,
     );
     this.host.rememberOwnSend(sent?.key?.id);
-    const now = Date.now();
-    for (const [id, audience] of this.audiences) {
-      if (audience.expiresAt > now) break;
-      this.audiences.delete(id);
-    }
-    if (sent?.key?.id) this.audiences.set(sent.key.id, { jids: statusJidList, expiresAt: now + STATUS_TTL_MS });
+    if (sent?.key?.id) this.keep(sent.key.id, statusJidList, sent.message);
     return this.toStatusResult(sent);
+  }
+
+  private keep(id: string, jids: string[], message: WAMessage['message']): void {
+    const now = Date.now();
+    for (const [oldest, { expiresAt }] of this.audiences) {
+      if (expiresAt > now) break;
+      this.audiences.delete(oldest);
+    }
+    this.audiences.set(id, { jids, message, expiresAt: now + STATUS_TTL_MS });
+  }
+
+  /** What was posted here under this id, a status or the deletion of one, for as long as a status is up. */
+  posted(id: string): PostedStatus | undefined {
+    const audience = this.audiences.get(id);
+    return audience && audience.expiresAt > Date.now() ? audience : undefined;
   }
 
   /** Shape a Baileys send result into a StatusResult; expiresAt is timestamp + 24h (WhatsApp status TTL). */

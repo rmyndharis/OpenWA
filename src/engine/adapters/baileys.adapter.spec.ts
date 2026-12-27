@@ -12106,6 +12106,19 @@ describe('BaileysAdapter status posting', () => {
     expect(fakeStore.getMessage).not.toHaveBeenCalled();
   });
 
+  it('gives a status it posted to a viewer who asks for it again, and under no other chat', async () => {
+    const message = { conversation: 'hello' };
+    fakeSock.sendMessage.mockResolvedValue({ key: { id: 'STATUS1' }, message });
+    fakeStore.getMessage.mockResolvedValue(null);
+    const adapter = await ready();
+    await adapter.postTextStatus('hello', { recipients: ['628111@c.us'] });
+    const make = jest.requireMock<{ default: jest.Mock }>('@whiskeysockets/baileys').default;
+    const [{ getMessage }] = make.mock.calls.at(-1) as [{ getMessage: (key: object) => Promise<unknown> }];
+
+    await expect(getMessage({ remoteJid: 'status@broadcast', fromMe: true, id: 'STATUS1' })).resolves.toBe(message);
+    await expect(getMessage({ remoteJid: '120363000@g.us', fromMe: true, id: 'STATUS1' })).resolves.toBeUndefined();
+  });
+
   // A status send torn down by a stop or logout while the library is still writing it answers 409,
   // as a chat send does, rather than a raw Connection Closed 500 that the send breaker would count.
   it('a status post or revoke whose socket is torn down in flight reads as not ready', async () => {
@@ -15452,7 +15465,11 @@ describe('BaileysAdapter group metadata cache', () => {
     else process.env[TTL_ENV] = savedTtl;
   });
 
-  type SocketConfig = { cachedGroupMetadata: (jid: string) => Promise<unknown> };
+  type SocketConfig = {
+    cachedGroupMetadata: (jid: string) => Promise<unknown>;
+    openwaSentTo: (chat: string, id: string, recipients: string[]) => void;
+    openwaMayResend: (chat: string, ids: string[], requester: string) => Promise<string[]>;
+  };
   const socketConfig = (): SocketConfig => {
     const make = jest.requireMock<{ default: jest.Mock }>('@whiskeysockets/baileys').default;
     const calls = make.mock.calls as Array<[SocketConfig]>;
@@ -15475,6 +15492,19 @@ describe('BaileysAdapter group metadata cache', () => {
     expect(first).toBe(second);
     expect(fakeSock.groupMetadata).toHaveBeenCalledTimes(1);
     expect(fakeSock.groupMetadata).toHaveBeenCalledWith(GROUP);
+  });
+
+  it('is asked who may get a message again, and only for somebody it did not go to', async () => {
+    await ready();
+    const { cachedGroupMetadata, openwaSentTo, openwaMayResend } = socketConfig();
+    await cachedGroupMetadata(GROUP);
+    openwaSentTo(GROUP, 'M1', ['628222@s.whatsapp.net']);
+
+    await expect(openwaMayResend(GROUP, ['M1'], '628222:4@s.whatsapp.net')).resolves.toEqual(['M1']);
+    await expect(openwaMayResend(GROUP, ['M1'], '628111:4@s.whatsapp.net')).resolves.toEqual(['M1']);
+    expect(fakeSock.groupMetadata).toHaveBeenCalledTimes(1);
+    await expect(openwaMayResend(GROUP, ['M1'], '628333:4@s.whatsapp.net')).resolves.toEqual([]);
+    expect(fakeSock.groupMetadata).toHaveBeenCalledTimes(2);
   });
 
   it('lets a failed query surface as the send error and tries again on the next send', async () => {
