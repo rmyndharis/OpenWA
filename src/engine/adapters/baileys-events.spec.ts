@@ -911,6 +911,21 @@ describe('BaileysEvents.handleMessageReceiptUpdate', () => {
     expect(onMessageReceipt).not.toHaveBeenCalled();
   });
 
+  it('notes that somebody has a message, once a receipt of anybody but the account says when', () => {
+    const noteReceived = jest.fn();
+    const { events } = setup({
+      noteReceived,
+      getSocketOrNull: () => ({ user: { id: '6280000000000:3@s.whatsapp.net' } }) as unknown as WASocket,
+    });
+    const key = (id: string) => ({ id, remoteJid: group, fromMe: true });
+    events.handleMessageReceiptUpdate([
+      { key: key('THEIRS'), receipt: { userJid: member, readTimestamp: 1 } },
+      { key: key('OWN'), receipt: { userJid: '6280000000000@s.whatsapp.net', readTimestamp: 1 } },
+      { key: key('PENDING'), receipt: { userJid: member } },
+    ]);
+    expect(noteReceived.mock.calls).toEqual([[group, 'THEIRS']]);
+  });
+
   it('reports the receipts of a status post as well as a group message', () => {
     const { events, onMessageReceipt } = setup();
     events.handleMessageReceiptUpdate([

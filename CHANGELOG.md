@@ -107,6 +107,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the deletion.
 - Baileys: an edit, a deletion, a reaction, a pin or a member label is answered as soon as the connection it waits on
   ends. When the session was stopped, or WhatsApp ended the stream with an error, the call took 30 seconds.
+- Baileys: a group message or a status is no longer reported as `failed` when WhatsApp refuses the copy sent again to
+  one device that asked for it, unless nobody can have it: everybody it went to asked for one, and each was refused.
 - whatsapp-web.js: the chat history, the chat list's preview and the events leave out a message scheduled on the phone
   before the session was linked until it is sent. An own one was listed with its text, as if it were already in the chat.
 - whatsapp-web.js: `message.sent` carries the message an own message quotes, the coordinates of a location and the

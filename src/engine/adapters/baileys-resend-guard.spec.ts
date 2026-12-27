@@ -12,7 +12,10 @@ const GROUP = '120363000000000001@g.us';
 const STATUS = 'status@broadcast';
 const ANN = '11111111111111@lid';
 const ANN_PHONE = '6281111111111@s.whatsapp.net';
+const BOB = '22222222222222@lid';
 const EVE = '33333333333333:7@lid';
+/** The account, as a group lists it. */
+const SELF = '6280000000000@s.whatsapp.net';
 
 /** What the group query answers, or the error it ends in. */
 let roster: Partial<GroupMetadata> | Error;
@@ -97,7 +100,7 @@ describe('who may have a message again', () => {
     // One posted more than 256 sends ago, whose viewers the session still knows.
     expect(await allows(STATUS, 'POSTED', ANN)).toBe(true);
     expect(await allows(STATUS, 'POSTED', EVE)).toBe(false);
-    roster = listing({ id: '22222222222222@lid' });
+    roster = listing({ id: BOB });
     expect(await allows(GROUP, 'POSTED', ANN)).toBe(false);
     query.mockClear();
     // A message the phone sent to a list, which this device holds a copy of.
@@ -202,6 +205,124 @@ it('knows what the account sent to a group', () => {
     false,
     false,
   ]);
+});
+
+describe('a refusal under the id of a message', () => {
+  const COMPUTER = ANN.replace('@', ':5@');
+  /** WhatsApp refuses something under this id. Whether that is taken for the copy for one device. */
+  const refuse = (chat: string, id: string, device?: string): boolean => {
+    guard.noteRefused(chat, id, device);
+    return guard.isOneCopy(chat, id);
+  };
+
+  it('is one of the copy for a device that asked, until the phone of everybody it went to has asked', async () => {
+    guard.record(GROUP, 'M1', [SELF, ANN, BOB]);
+    expect(refuse(GROUP, 'M1')).toBe(false);
+
+    await allows(GROUP, 'M1', ANN_PHONE);
+    expect(refuse(GROUP, 'M1')).toBe(true);
+    expect(refuse(STATUS, 'M1')).toBe(false);
+    // His phone may have what his computer cannot read.
+    await allows(GROUP, 'M1', BOB.replace('@', ':5@'));
+    expect(refuse(GROUP, 'M1')).toBe(true);
+    await allows(GROUP, 'M1', BOB);
+    expect(refuse(GROUP, 'M1')).toBe(false);
+  });
+
+  it('is one of the copy while another device that asked was not refused its own', async () => {
+    guard.record(STATUS, 'S1', [ANN]);
+    await allows(STATUS, 'S1', ANN);
+    await allows(STATUS, 'S1', ANN);
+    await allows(STATUS, 'S1', COMPUTER);
+
+    expect([refuse(STATUS, 'S1'), refuse(STATUS, 'S1')]).toEqual([true, false]);
+  });
+
+  it('is one of the message when every copy was refused by the time it is told of', async () => {
+    guard.record(STATUS, 'S1', [ANN]);
+    await allows(STATUS, 'S1', ANN);
+    await allows(STATUS, 'S1', COMPUTER);
+    guard.noteRefused(STATUS, 'S1');
+
+    expect(refuse(STATUS, 'S1')).toBe(false);
+  });
+
+  it('is counted once for a device it names, which is given another copy when it asks again', async () => {
+    guard.record(GROUP, 'M1', [ANN]);
+    await allows(GROUP, 'M1', ANN);
+    await allows(GROUP, 'M1', COMPUTER);
+    expect([refuse(GROUP, 'M1', ANN), refuse(GROUP, 'M1', ANN)]).toEqual([true, true]);
+
+    await allows(GROUP, 'M1', ANN);
+    expect([refuse(GROUP, 'M1', COMPUTER), refuse(GROUP, 'M1', ANN)]).toEqual([true, false]);
+  });
+
+  it('is one of the message when nobody but a device of the account may have its copy', async () => {
+    const own = '99999999999999:9@lid';
+    for (const id of ['M1', 'M2']) {
+      guard.record(GROUP, id, [SELF, ANN]);
+      await allows(GROUP, id, own);
+      await allows(GROUP, id, ANN);
+    }
+
+    expect([refuse(GROUP, 'M1', ANN), refuse(GROUP, 'M2', own)]).toEqual([false, true]);
+  });
+
+  it('is one of the copy when another device of the account asked', async () => {
+    guard.record(GROUP, 'M1', [SELF, ANN]);
+    await allows(GROUP, 'M1', '6280000000000:9@s.whatsapp.net');
+    expect(refuse(GROUP, 'M1')).toBe(true);
+  });
+
+  it('is one of the copy once somebody confirmed the message, whoever asked for it again', async () => {
+    guard.record(STATUS, 'S1', [ANN_PHONE]);
+    await allows(STATUS, 'S1', ANN);
+    expect(refuse(STATUS, 'S1')).toBe(false);
+
+    guard.noteReceived(STATUS, 'S1');
+    expect([refuse(STATUS, 'S1'), refuse(GROUP, 'S1')]).toEqual([true, false]);
+
+    guard.noteReceived(GROUP, 'NOBODY_ASKED');
+    expect(refuse(GROUP, 'NOBODY_ASKED')).toBe(true);
+  });
+
+  // Whom it went to is forgotten with a restart, and after 256 others.
+  it.each([
+    ['message once every member asked', listing({ id: ANN }, { id: SELF }), false],
+    ['copy while one did not', listing({ id: ANN }, { id: BOB }), true],
+    ['copy where WhatsApp names only some of them', { ...listing({ id: ANN }), size: 2 }, true],
+  ])('is one of the %s, judged by the group for a message sent long ago', async (_what, members, oneCopy) => {
+    roster = members;
+    await allows(GROUP, 'M1', ANN);
+    expect(refuse(GROUP, 'M1')).toBe(oneCopy);
+
+    // Where it is known whom one went to, the members do not matter.
+    guard.record(GROUP, 'M2', [ANN]);
+    await allows(GROUP, 'M2', ANN);
+    expect(refuse(GROUP, 'M2')).toBe(false);
+
+    cache.clear();
+    expect(refuse(GROUP, 'M1')).toBe(true);
+  });
+
+  it('is one of the status once its only viewer asked, also when it was posted long ago', async () => {
+    guard.record(STATUS, 'S1', [ANN_PHONE]);
+    await allows(STATUS, 'S1', ANN);
+    await allows(STATUS, 'POSTED', ANN);
+
+    expect([refuse(STATUS, 'S1'), refuse(STATUS, 'POSTED')]).toEqual([false, false]);
+  });
+
+  it('is one of the message in a one-to-one chat, and where nothing was given', async () => {
+    guard.record(GROUP, 'WITHDRAWN', [ANN, BOB]);
+    await allows(GROUP, 'WITHDRAWN', ANN);
+    await allows(ANN, 'M3', ANN);
+    expect(await allows(GROUP, 'M4', EVE)).toBe(false);
+
+    expect(refuse(GROUP, 'WITHDRAWN')).toBe(false);
+    expect(refuse(ANN, 'M3')).toBe(false);
+    expect(refuse(GROUP, 'M4')).toBe(false);
+  });
 });
 
 describe('a deletion for everyone', () => {

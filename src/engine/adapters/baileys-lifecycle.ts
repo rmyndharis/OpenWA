@@ -8,7 +8,7 @@ import { HttpsProxyAgent } from 'https-proxy-agent';
 import { SocksProxyAgent } from 'socks-proxy-agent';
 import { type Dispatcher } from 'undici';
 import type * as BaileysLib from '@whiskeysockets/baileys';
-import type { BaileysEventMap, CacheStore, Chat, WAMessage, WASocket } from '@whiskeysockets/baileys';
+import type { BaileysEventMap, BinaryNode, CacheStore, Chat, WAMessage, WASocket } from '@whiskeysockets/baileys';
 import type { ILogger } from '@whiskeysockets/baileys/lib/Utils/logger.js';
 import {
   type ConnectionCloseStage,
@@ -948,6 +948,10 @@ export class BaileysLifecycle {
         // before any frame is exchanged, and says nothing about the login: it is reported as such.
         sock.ws.on('open', () => {
           progress.wsOpened = true;
+        });
+        // The library tells of a refusal without its device, and joins those of one message that come close together.
+        sock.ws.on('CB:ack,class:message', ({ attrs: { error, from, id, participant } }: BinaryNode) => {
+          if (error && from && id) this.resendGuard.noteRefused(from, id, participant);
         });
 
         // WhatsApp asks some accounts for a passkey before it completes a link: a WebAuthn assertion the new

@@ -548,14 +548,107 @@ test('nobody but the account and a group admin takes a message of the account ba
   assert.deepEqual(await answers(retry(GROUP, chat, messageId)), alone(GROUP, chat));
 });
 
+test('a copy WhatsApp refuses for one device makes a failure of the message only if nobody can have it', async t => {
+  const failed = [];
+  const { adapter, sock, answers, acknowledge, inject, settled } = await start(t, {
+    callbacks: { onMessageAck: (id, status) => status === 'failed' && failed.push(id) },
+  });
+  const say = async text => (await sock.sendMessage(GROUP, { text })).key.id;
+  const post = async (...viewers) =>
+    (await adapter.postTextStatus('my day', { recipients: viewers.map(viewer => `${viewer}@lid`) })).statusId;
+  const askAgain = async (chat, id, device) =>
+    assert.deepEqual(await answers(retry(chat, device, id)), alone(chat, device));
+  // WhatsApp Web expects the answer to a copy to name the device in a group, and does not look for it in one for a status.
+  const refuse = (chat, id, device) =>
+    acknowledge(id, { from: chat, ...(chat === GROUP && { participant: device }), error: '479' });
+  const refuseCopy = async (chat, id, device) => {
+    await askAgain(chat, id, device);
+    refuse(chat, id, device);
+    sock.ev.flush();
+  };
+  const [toAnn, refusedAtOnce, forTwo, forOne, seen, onTwoDevices, seenAtOnce, ...refusedTogether] = [
+    await say('hello'),
+    await say('hi'),
+    await post(ANN, BOB),
+    await post(ANN),
+    await post(ANN),
+    await post(ANN),
+    await post(ANN),
+    await say('hey'),
+    await post(ANN),
+  ];
+
+  await refuseCopy(GROUP, toAnn, `${ANN}:5@lid`); // her phone may have it
+  await refuseCopy(STATUS, forTwo, `${ANN}@lid`);
+  // Her phone read what it was sent, and then her computer asks too.
+  await askAgain(STATUS, seen, `${ANN}@lid`);
+  const receipts = [];
+  sock.ev.on('message-receipt.update', updates => receipts.push(...updates));
+  const read = id =>
+    inject({ tag: 'receipt', attrs: { from: STATUS, participant: `${ANN}@lid`, id, type: 'read', t: '1700000000' } });
+  read(seen);
+  await settled(() => receipts.length, 'the receipt');
+  await refuseCopy(STATUS, seen, `${ANN}:5@lid`);
+  // Her phone asked and may get its copy, which her computer is refused.
+  await askAgain(STATUS, onTwoDevices, `${ANN}@lid`);
+  await refuseCopy(STATUS, onTwoDevices, `${ANN}:5@lid`);
+  // Her computer read it, which the session is told together with the refusal of her phone's copy.
+  await askAgain(STATUS, seenAtOnce, `${ANN}@lid`);
+  const batches = [];
+  sock.ev.process(events => void batches.push(Object.keys(events)));
+  sock.ev.buffer();
+  refuse(STATUS, seenAtOnce, `${ANN}@lid`);
+  read(seenAtOnce);
+  await until(() => receipts.length > 1, 'the refusal and the receipt'); // one batch, let go of by the library
+  assert.ok(batches.some(names => names.includes('messages.update') && names.includes('message-receipt.update')));
+  assert.deepEqual(failed, []);
+
+  await refuseCopy(STATUS, onTwoDevices, `${ANN}@lid`);
+  assert.deepEqual(failed.splice(0), [onTwoDevices]);
+  // The library makes one update of the refusals of a message that come in one window.
+  for (const [at, id] of refusedTogether.entries()) {
+    const chat = [GROUP, STATUS][at];
+    const devices = [`${ANN}@lid`, `${ANN}:5@lid`];
+    for (const device of devices) await askAgain(chat, id, device);
+    const updates = [];
+    sock.ev.on('messages.update', told => updates.push(...told));
+    sock.ev.buffer();
+    for (const device of devices) refuse(chat, id, device);
+    sock.ev.flush();
+    assert.equal(updates.filter(({ key }) => key.id === id).length, 1);
+    await settled(() => failed.length, 'the refusal of both copies');
+    assert.deepEqual(failed.splice(0), [id]);
+  }
+  await refuseCopy(GROUP, toAnn, `${ANN}@lid`);
+  await refuseCopy(STATUS, forOne, `${ANN}@lid`);
+  acknowledge(refusedAtOnce, { from: GROUP, error: '479' });
+  await settled(() => failed.length > 2, 'the refusal of a message nobody asked for again');
+  assert.deepEqual(failed, [toAnn, forOne, refusedAtOnce]);
+});
+
 test('a message sent before a restart is given to the members of the group alone', async t => {
   const before = await start(t);
   const { key, message } = await before.sock.sendMessage(GROUP, { text: 'hello' });
   await before.messageStore.put('db-s1', { key, message });
   await before.stop();
 
-  const { answers, replaced } = await start(t, { from: before, roster: [`${ANN}@lid`] });
+  const failed = [];
+  const { sock, answers, replaced, acknowledge } = await start(t, {
+    from: before,
+    roster: [`${ANN}@lid`],
+    callbacks: { onMessageAck: (id, status) => failed.push([id, status]) },
+  });
   assert.deepEqual(await answers(retry(GROUP, `${EVE}:7@lid`, key.id)), []);
   assert.deepEqual(replaced, []);
-  assert.deepEqual(await answers(retry(GROUP, `${ANN}:5@lid`, key.id)), alone(GROUP, `${ANN}:5@lid`));
+  // A refusal is one of the message once every member asked for it from their phone.
+  for (const [device, told] of [
+    [`${ANN}:5@lid`, []],
+    [`${ANN}@lid`, [[key.id, 'failed']]],
+  ]) {
+    assert.deepEqual(await answers(retry(GROUP, device, key.id)), alone(GROUP, device));
+    acknowledge(key.id, { from: GROUP, participant: device, error: '479' });
+    sock.ev.flush();
+    await pause(0);
+    assert.deepEqual(failed, told, device);
+  }
 });

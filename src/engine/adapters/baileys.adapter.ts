@@ -241,6 +241,8 @@ export class BaileysAdapter implements IWhatsAppEngine {
       withdraw: (id, deletion) => this.lifecycle.resendGuard.withdraw(id, deletion),
       isOwnChange: id => this.ownChanges.has(id),
       wasSent: (chat, id) => this.lifecycle.resendGuard.wasSent(chat, id),
+      noteReceived: (chat, id) => this.lifecycle.resendGuard.noteReceived(chat, id),
+      isOneCopy: (chat, id) => this.lifecycle.resendGuard.isOneCopy(chat, id),
       announceOwnChange: change => this.events.handleMessagesUpsert({ messages: [change], type: 'append' }),
       getAdmitInbound: () => this.callbacks.admitInbound,
       getLoadedLib: () => this.lifecycle.loadedLib,

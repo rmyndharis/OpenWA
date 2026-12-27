@@ -369,7 +369,15 @@ export class BaileysEvents {
         // matches the chatId of the message events it accompanies.
         const chatId = chat ? this.host.toNeutralJid(chat) : undefined;
         const id = u.key.id;
-        this.guard.announceAck(id, () => this.host.getOnMessageAck()?.(id, status, chatId));
+        const announce = (): void =>
+          this.guard.announceAck(id, () => this.host.getOnMessageAck()?.(id, status, chatId));
+        if (status === 'failed' && chat && this.host.isOneCopy) {
+          // A device that could not read a group message or a status was sent a copy of its own, under the same id. The
+          // receipts of the same batch, which may say that somebody has the message, are handed over after this.
+          queueMicrotask(() => {
+            if (!this.host.isOneCopy?.(chat, id)) announce();
+          });
+        } else announce();
       }
       // The library keeps a channel post's server id for this socket only, and a delete needs it.
       const serverId = u.update?.key?.server_id;
