@@ -148,6 +148,11 @@ export class BaileysEvents {
     return this.guard.wasDeletedForEveryone(messageId);
   }
 
+  /** Whether one was accepted of a message of the account's own (see deletedForEveryone in the guard). */
+  wasOwnTakenBack(messageId: string): boolean {
+    return this.guard.wasOwnTakenBack(messageId);
+  }
+
   /** The text of an edit announced while this message is still being processed, if it may change `target`. */
   pendingEditOf(messageId: string, target: WAMessageKey): string | undefined {
     return this.guard.pendingEditOf(messageId, target);

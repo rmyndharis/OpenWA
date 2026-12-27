@@ -1,5 +1,6 @@
 import { BaileysStatus, type BaileysStatusHost } from './baileys-status';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
+import { EngineTransportError } from '../../common/errors/engine-transport.error';
 import { BAILEYS_QUERY_BUDGET_MS } from './baileys-query-deadline';
 
 /**
@@ -118,15 +119,18 @@ describe('BaileysStatus keeps a posted status for the viewers who ask for it aga
     }
   });
 
-  it('and still when WhatsApp refuses to delete it', async () => {
-    const sendMessage = jest.fn().mockResolvedValue({ key: { id: 'STATUS-1' }, message: { conversation: 'hello' } });
-    const { status, socket } = makeStatus(sendMessage);
+  it('and after a deletion WhatsApp turned down, or did not answer', async () => {
+    const message = { conversation: 'hello' };
+    const { status, socket } = makeStatus(jest.fn().mockResolvedValue({ key: { id: 'STATUS-1' }, message }));
     await status.postTextStatus('hello', { recipients: ['628111@s.whatsapp.net'] });
-    socket.waitForMessage.mockResolvedValue({ tag: 'ack', attrs: { class: 'message', error: '401' } });
 
+    socket.waitForMessage.mockResolvedValueOnce({ tag: 'ack', attrs: { class: 'message', error: '401' } });
     await expect(status.deleteStatus('STATUS-1')).rejects.toBeInstanceOf(EngineRefusedError);
+    expect(status.posted('STATUS-1')?.message).toEqual(message);
 
-    expect(status.posted('STATUS-1')?.message).toEqual({ conversation: 'hello' });
+    socket.waitForMessage.mockRejectedValueOnce(new Error('no answer'));
+    await expect(status.deleteStatus('STATUS-1')).rejects.toBeInstanceOf(EngineTransportError);
+    expect(status.posted('STATUS-1')?.message).toEqual(message);
   });
 
   // A viewer who cannot read the deletion keeps the status on their phone until it expires.

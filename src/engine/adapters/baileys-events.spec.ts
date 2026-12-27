@@ -807,6 +807,41 @@ describe('BaileysEvents record of messages deleted for everyone', () => {
     expect(events.wasDeletedForEveryone('M1')).toBe(true);
     expect(events.wasDeletedForEveryone(`M${limit}`)).toBe(true);
   });
+
+  // Only an own one is never sent again: a contact who knows the id of one can send, and delete, a message under it.
+  it.each([
+    ['a contact', false],
+    ['the account', true],
+  ])('tells whose message it was when %s deletes one still being processed', async (_who, fromMe) => {
+    const events = new BaileysEvents(
+      makeHost({
+        loadLib: () =>
+          Promise.resolve({
+            ...libStub,
+            proto: { Message: { ProtocolMessage: { Type: { REVOKE: 0, MESSAGE_EDIT: 14 } } } },
+          } as unknown as Awaited<ReturnType<BaileysEventsHost['loadLib']>>),
+      }),
+    );
+    jest.spyOn(events, 'mapMessage').mockReturnValueOnce(new Promise(() => undefined));
+    const key = { remoteJid: '628111@s.whatsapp.net', fromMe };
+    const deliver = async (id: string, message: WAMessage['message']): Promise<void> => {
+      const msg = { key: { ...key, id }, messageTimestamp: 1_700_000_000, message };
+      events.handleMessagesUpsert({ type: 'notify', messages: [msg] });
+      for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve));
+    };
+    const deletion = { protocolMessage: { type: 0, key: { ...key, id: 'M1' } } };
+    await deliver('M1', { conversation: 'mine' });
+    await deliver('DELETION', deletion);
+
+    expect(events.wasDeletedForEveryone('M1')).toBe(true);
+    expect(events.wasOwnTakenBack('M1')).toBe(fromMe);
+
+    // One the account took back stays that, whatever is deleted under its id.
+    events.markDeletedForEveryone('M1');
+    await deliver('DELETION2', deletion);
+    expect(events.wasOwnTakenBack('M1')).toBe(true);
+    events.fenceStoredWrites();
+  });
 });
 
 describe('BaileysEvents.handleMessageReceiptUpdate', () => {

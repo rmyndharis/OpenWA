@@ -2,12 +2,14 @@ import { HttpException } from '@nestjs/common';
 import { Boom } from '@hapi/boom';
 import type { BinaryNode, WAMessage, WASocket } from '@whiskeysockets/baileys';
 import { BaileysGroups, type BaileysGroupsHost } from './baileys-groups';
+import { GroupMetadataCache } from './baileys-group-metadata-cache';
 import {
   BaileysMessaging,
   type BaileysMessagingHost,
   CONNECTION_LOST_DURING_MESSAGE_CHANGE,
   CONNECTION_LOST_DURING_STATUS_REVOKE,
 } from './baileys-messaging';
+import { BaileysResendGuard } from './baileys-resend-guard';
 import { BaileysStatus, type BaileysStatusHost } from './baileys-status';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
 import { hasUnknownOutcome } from '../../common/errors/engine-not-sent.error';
@@ -51,6 +53,7 @@ describe('a Baileys change WhatsApp has to accept', () => {
         wire.push(`listen ${id}`);
         return answer();
       }),
+      registerConnectionEndHandler: jest.fn<void, [() => void]>(),
     };
     const session: { current: unknown } = { current: sock };
     // Everything a change does to this session's own state once it is through.
@@ -67,8 +70,14 @@ describe('a Baileys change WhatsApp has to accept', () => {
       messageTimestamp: secondsAgo(60) as number | undefined,
     };
     const newChangeId = jest.fn(() => Promise.resolve('3EB0CHANGE'));
+    const logger = { log: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() };
+    const guard = new BaileysResendGuard(
+      { logger, toNeutralJid: (jid: string) => jid } as unknown as ConstructorParameters<typeof BaileysResendGuard>[0],
+      new GroupMetadataCache(0),
+    );
     const host = {
       ...applied,
+      withdraw: guard.withdraw.bind(guard),
       ensureReady: () => undefined,
       sessionProxyUrl: () => undefined,
       getSocket: () => {
@@ -76,7 +85,7 @@ describe('a Baileys change WhatsApp has to accept', () => {
         return session.current as WASocket;
       },
       getSocketOrNull: () => session.current,
-      logger: { log: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
+      logger,
       toNeutralJid: (jid: string) => jid,
       toEngineJid: (jid: string) => jid,
       normalizedSelfJid: () => '15550100001@s.whatsapp.net',
@@ -117,6 +126,8 @@ describe('a Baileys change WhatsApp has to accept', () => {
       newChangeId,
       wire,
       applied,
+      /** Whether nobody is given this message or status who asks for it again. */
+      isWithdrawn: guard.isWithdrawn.bind(guard),
       messaging: new BaileysMessaging(host as unknown as BaileysMessagingHost, budgetMs),
       status,
       groups: new BaileysGroups(host as unknown as BaileysGroupsHost, budgetMs),
@@ -201,8 +212,77 @@ describe('a Baileys change WhatsApp has to accept', () => {
       const error = await failureOf(run(w));
 
       expect(error).toBeInstanceOf(EngineTransportError);
+      expect(hasUnknownOutcome(error)).toBe(true);
       expect((error as Error).message).toBe(`WhatsApp did not confirm ${what}, which may have been applied`);
       for (const step of Object.values(w.applied)) expect(step).not.toHaveBeenCalled();
+    });
+  });
+
+  // Whoever cannot read a message or a status asks for it by its id, and is given what the session holds of it.
+  describe.each<[string, string, (w: World) => Promise<unknown>]>([
+    ['a message', 'TARGET', messageChanges[2][1]],
+    ['a status', 'STATUS', w => w.status.deleteStatus('STATUS')],
+  ])('%s being deleted for everyone', (_what, id, run) => {
+    it('waits for the answer to the deletion with whoever asks, and is given to nobody once WhatsApp accepted it', async () => {
+      let answer!: (stanza: BinaryNode) => void;
+      const w = open(() => new Promise(resolve => (answer = resolve)));
+      const deletion = run(w);
+      await new Promise(resolve => setImmediate(resolve));
+      expect(w.wire).toHaveLength(2);
+
+      let withdrawn: boolean | undefined;
+      const request = w.isWithdrawn(id).then(gone => (withdrawn = gone));
+      await new Promise(resolve => setImmediate(resolve));
+      expect(withdrawn).toBeUndefined();
+      answer(ack());
+      await Promise.all([deletion, request]);
+      expect(withdrawn).toBe(true);
+    });
+
+    it.each(['401', '408', '429', '503'])('is given again once WhatsApp answered code %s', async code => {
+      const w = open(() => Promise.resolve(ack(code)));
+
+      await failureOf(run(w));
+
+      expect(await w.isWithdrawn(id)).toBe(false);
+    });
+
+    it.each<[boolean, string, Error]>([
+      [false, 'could not be sent', new Error('not written')],
+      [true, 'may have left when its write failed', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' })],
+    ])('stays withheld (%p) when the deletion %s', async (withheld, _when, error) => {
+      const w = open();
+      w.sock.sendMessage.mockRejectedValueOnce(error);
+
+      await failureOf(run(w));
+
+      expect(await w.isWithdrawn(id)).toBe(withheld);
+    });
+
+    it('stays withheld when no answer comes, or the connection is replaced before it', async () => {
+      const w = open(never, 15);
+      await failureOf(run(w));
+      expect(await w.isWithdrawn(id)).toBe(true);
+
+      const replaced = open(never, 15);
+      replaced.sock.sendMessage.mockImplementationOnce(() => {
+        replaced.session.current = {};
+        return Promise.resolve({ key: { id: '3EB0CHANGE', fromMe: true }, message: {} });
+      });
+      await failureOf(run(replaced));
+      expect(await replaced.isWithdrawn(id)).toBe(true);
+    });
+
+    it('stays withheld and waits no longer once the connection ended, which a session learns of once', async () => {
+      const w = open(never, 60_000);
+      const failures = [failureOf(run(w)), failureOf(run(w))];
+      await new Promise(resolve => setImmediate(resolve));
+
+      expect(w.sock.registerConnectionEndHandler).toHaveBeenCalledTimes(1);
+      w.sock.registerConnectionEndHandler.mock.calls[0][0]();
+
+      for (const failure of await Promise.all(failures)) expect(hasUnknownOutcome(failure)).toBe(true);
+      expect(await w.isWithdrawn(id)).toBe(true);
     });
   });
 

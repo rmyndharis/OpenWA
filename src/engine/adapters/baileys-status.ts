@@ -13,7 +13,7 @@ import {
 import { describeAudio, describeVideo } from './baileys-audio-probe';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
-import { markNothingSent, markOutcomeUnknown } from '../../common/errors/engine-not-sent.error';
+import { markNothingSent } from '../../common/errors/engine-not-sent.error';
 import { assertBuildableId } from './baileys-identity-query';
 import { BAILEYS_QUERY_BUDGET_MS, acceptedByWhatsApp, listenForAnswer } from './baileys-query-deadline';
 
@@ -41,6 +41,8 @@ export interface BaileysStatusHost {
   rememberOwnSend(id: string | null | undefined): void;
   /** An id for a change that is about to go out, recorded so that its library echo and its receipts are skipped. */
   newChangeId(): Promise<string>;
+  /** Give this status to nobody any more, unless its deletion fails (see BaileysResendGuard.withdraw). */
+  withdraw?(id: string, deletion: Promise<unknown>): void;
 }
 
 /** A status posted here, or its deletion: whom it went to, and what it says, which a deleted status no longer does. */
@@ -177,7 +179,7 @@ export class BaileysStatus {
     const messageId = await this.host.newChangeId();
     const sock = this.sock();
     const answer = listenForAnswer(sock, messageId);
-    const sent = await this.sendStatus(
+    const deletion = this.sendStatus(
       {
         delete: {
           remoteJid: 'status@broadcast',
@@ -189,14 +191,16 @@ export class BaileysStatus {
       { statusJidList: audience.jids, messageId },
       sock,
       CONNECTION_LOST_DURING_STATUS_REVOKE,
-    );
-    this.keep(messageId, audience.jids, sent?.message);
-    await acceptedByWhatsApp(answer, this.queryBudgetMs, 'the status deletion', () =>
-      this.host.getSocketOrNull() === sock
-        ? undefined
-        : markOutcomeUnknown(new EngineNotReadyError(CONNECTION_LOST_DURING_STATUS_REVOKE)),
-    );
-    // A viewer who asks from now on is given the deletion, and no longer what was deleted.
+    ).then(sent => {
+      this.keep(messageId, audience.jids, sent?.message);
+      return acceptedByWhatsApp(answer, this.queryBudgetMs, 'the status deletion', () =>
+        this.host.getSocketOrNull() === sock
+          ? undefined
+          : new EngineNotReadyError(CONNECTION_LOST_DURING_STATUS_REVOKE),
+      );
+    });
+    this.host.withdraw?.(statusId, deletion);
+    await deletion;
     delete audience.message;
   }
 

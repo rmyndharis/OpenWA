@@ -123,6 +123,8 @@ export interface BaileysMessagingHost {
   rememberOwnSend(id: string | null | undefined): void;
   /** An id for a change that is about to go out, recorded so that its library echo and its receipts are skipped. */
   newChangeId(): Promise<string>;
+  /** Keep a change that went out, for a device that cannot read it and asks again: the store holds messages alone. */
+  rememberOwnChange?(change: WAMessage): void;
   /** Announce a change WhatsApp accepted, as one the account makes on another device is announced. */
   announceOwnChange(change: WAMessage): void;
   /** Look up a previously-seen message from the store (the reply/forward/react/delete handle). */
@@ -139,6 +141,8 @@ export interface BaileysMessagingHost {
   wasDeletedForEveryone(messageId: string): boolean;
   /** Record a delete for everyone this session just made (see wasDeletedForEveryone). */
   markDeletedForEveryone(messageId: string): void;
+  /** Give this message to nobody any more, unless its deletion fails (see BaileysResendGuard.withdraw). */
+  withdraw?(messageId: string, deletion: Promise<unknown>): void;
   /** The text of an edit of this message the stored copy with key `target` does not show yet, if any. */
   pendingEditOf(messageId: string, target: WAMessageKey): string | undefined;
   /** Remember a lid<->phone pair the socket resolved, so later reads do not have to ask again. */
@@ -1398,12 +1402,14 @@ export class BaileysMessaging {
       (chatJid.endsWith('@newsletter') || !this.sentLongerAgoThan(REVOKE_WINDOW_SECONDS, target)) &&
       (target.key.fromMe === true || (await this.selfIsGroupAdmin(target.key.remoteJid, socket)) !== false)
     ) {
-      const sent = await this.send(
+      const deletion = this.send(
         await this.toDeliverableJid(chatId, socket),
         { delete: target.key },
         undefined,
         socket,
       );
+      this.host.withdraw?.(messageId, deletion);
+      const sent = await deletion;
       this.host.recordMessageEdit(previewJid, messageId, '', 'revoked');
       // Clear the stored copy before the delete is announced. Record the deletion first so it
       // survives a failed store write or a repeat delivery of the original.
@@ -1956,9 +1962,10 @@ export class BaileysMessaging {
       throw failureAfterSwap(error, mapped, lost);
     }
     if (!change) this.host.rememberOwnSend(sent?.key?.id);
+    else if (sent) this.host.rememberOwnChange?.(sent);
     if (answer) {
       await acceptedByWhatsApp(answer, this.queryBudgetMs, 'the message change', () =>
-        this.host.getSocketOrNull() === sock ? undefined : markOutcomeUnknown(new EngineNotReadyError(lost)),
+        this.host.getSocketOrNull() === sock ? undefined : new EngineNotReadyError(lost),
       );
     }
     return sent;

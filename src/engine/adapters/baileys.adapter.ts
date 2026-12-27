@@ -123,7 +123,7 @@ export class BaileysAdapter implements IWhatsAppEngine {
 
   /** Ids of the messages this session sent through the API, until each one's library echo returns. */
   private readonly ownSends = new OwnSendRegistry();
-  /** The ids of the reactions, edits, deletes, pins and member labels this session sent: they name no message. */
+  /** The reactions, edits, deletes, pins and member labels this session sent: their ids name no message. */
   private readonly ownChanges = new OwnSendRegistry();
 
   constructor(private readonly config: BaileysAdapterConfig) {
@@ -231,7 +231,16 @@ export class BaileysAdapter implements IWhatsAppEngine {
         this.ownChanges.remember(id);
         return id;
       },
+      rememberOwnChange: change => this.ownChanges.remember(change.key.id, change),
+      sentChange: id => this.ownChanges.get(id),
+      isWithdrawn: async id => {
+        const { key, editedMessage } = this.ownChanges.get(id)?.message?.protocolMessage ?? {};
+        const messageId = (editedMessage && key?.id) || id;
+        return (await this.lifecycle.resendGuard.isWithdrawn(messageId)) || this.events.wasOwnTakenBack(messageId);
+      },
+      withdraw: (id, deletion) => this.lifecycle.resendGuard.withdraw(id, deletion),
       isOwnChange: id => this.ownChanges.has(id),
+      wasSent: (chat, id) => this.lifecycle.resendGuard.wasSent(chat, id),
       announceOwnChange: change => this.events.handleMessagesUpsert({ messages: [change], type: 'append' }),
       getAdmitInbound: () => this.callbacks.admitInbound,
       getLoadedLib: () => this.lifecycle.loadedLib,

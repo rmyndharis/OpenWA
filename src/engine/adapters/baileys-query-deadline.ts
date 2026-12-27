@@ -3,6 +3,7 @@ import type { BinaryNode, WASocket } from '@whiskeysockets/baileys';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
 import { EngineThrottledError } from '../../common/errors/engine-throttled.error';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
+import { markOutcomeUnknown } from '../../common/errors/engine-not-sent.error';
 
 /**
  * A deadline OpenWA owns for a Baileys call.
@@ -70,6 +71,16 @@ export function isUnansweredQuery(error: unknown): boolean {
 }
 
 /**
+ * A write that failed under the library: it timed out (the other 408 of {@link isUnansweredQuery}), or the connection's
+ * own error came back for it, which carries a `code`. The frame may be on the wire all the same.
+ */
+export function isFailedWrite(error: unknown): boolean {
+  const failure = error as { code?: unknown; isBoom?: unknown; output?: { statusCode?: unknown } } | null;
+  const timedOut = failure?.isBoom === true && failure.output?.statusCode === 408 && !isUnansweredQuery(error);
+  return timedOut || typeof failure?.code === 'string';
+}
+
+/**
  * Run a lookup that asks WhatsApp about someone and keep every failure to ASK a 503.
  *
  * `onWhatsApp` and `executeUSyncQuery` reject with a raw Boom when WhatsApp answers the query with an error
@@ -100,12 +111,27 @@ export function confirmedWrite<T>(work: Promise<T>, timeoutMs: number, operation
 /** How long the answer to a message is listened for, counted from before the lookups a send to a large group makes. */
 const ANSWER_LISTEN_MS = 5 * 60_000;
 
+/** What gives up each answer listened for, by the socket it is to come on. */
+const listening = new WeakMap<WASocket, Set<(reason: Error) => void>>();
+
 /**
  * Listen, from before it goes out, for what WhatsApp says of the message sent under `id`. It answers every message with an
  * acknowledgement of that id, and the library waits for the one of a channel message only: a send resolves once written.
+ * Nothing answers once the connection ended, and one the library ends itself takes the listeners of its own waits along.
  */
 export function listenForAnswer(sock: WASocket, id: string): Promise<BinaryNode> {
-  const answer = sock.waitForMessage<BinaryNode>(id, ANSWER_LISTEN_MS);
+  const waits = listening.get(sock) ?? new Set();
+  if (!listening.has(sock)) {
+    listening.set(sock, waits);
+    sock.registerConnectionEndHandler?.(() => waits.forEach(giveUp => giveUp(new Error('Connection Closed'))));
+  }
+  const answer = new Promise<BinaryNode>((resolve, reject) => {
+    waits.add(reject);
+    void sock
+      .waitForMessage<BinaryNode>(id, ANSWER_LISTEN_MS)
+      .then(resolve, reject)
+      .finally(() => waits.delete(reject));
+  });
   answer.catch(() => undefined);
   return answer;
 }
@@ -114,7 +140,7 @@ export function listenForAnswer(sock: WASocket, id: string): Promise<BinaryNode>
  * Wait for the answer to a message that was written, and throw unless WhatsApp accepted it. It is the first stanza that came
  * back under the message's id: an acknowledgement, whose `error` is a refusal, or the receipt of a device that got the
  * message, which WhatsApp passes on only of one it accepted. No answer proves nothing either way, and is a 503 unless
- * `unanswered` gives another error.
+ * `unanswered` gives another error, either of them marked so (markOutcomeUnknown).
  */
 export async function acceptedByWhatsApp(
   answer: Promise<BinaryNode>,
@@ -127,7 +153,7 @@ export async function acceptedByWhatsApp(
   try {
     stanza = await withQueryDeadline(answer, timeoutMs, silence);
   } catch {
-    throw unanswered?.() ?? new EngineTransportError(silence);
+    throw markOutcomeUnknown(unanswered?.() ?? new EngineTransportError(silence));
   }
   const code = stanza.tag === 'ack' ? stanza.attrs.error : undefined;
   if (!code) return;

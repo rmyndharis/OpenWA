@@ -96,6 +96,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reconnect.
 - Baileys: a phone that could not read a message gets it again alone. Its request had the message sent to every device
   of the chat once more, in a group to all of its members.
+- Baileys: a device that could not read a reaction, a pin, an edit or a delete for everyone gets it again, as it gets a
+  message. As the second device of a contact, or after a reconnect, it got nothing, and a pin or a deletion came in a
+  form WhatsApp Web ignores, so a message deleted for everyone could stay readable there.
+- Baileys: a message or a status that the account deletes for everyone on another of its devices, or a group admin
+  deletes, is no longer sent to a device that asks for it afterwards, and nor is the edit of any message deleted for
+  everyone. The library's copy went out, with the text that had been taken back.
+- Baileys: a device that asks for a message while its deletion for everyone waits for WhatsApp's answer gets it only if
+  WhatsApp turns the deletion down. With no answer it gets nothing, until a restart. The stored copy went out, behind
+  the deletion.
+- Baileys: an edit, a deletion, a reaction, a pin or a member label is answered as soon as the connection it waits on
+  ends. When the session was stopped, or WhatsApp ended the stream with an error, the call took 30 seconds.
 - whatsapp-web.js: the chat history, the chat list's preview and the events leave out a message scheduled on the phone
   before the session was linked until it is sent. An own one was listed with its text, as if it were already in the chat.
 - whatsapp-web.js: `message.sent` carries the message an own message quotes, the coordinates of a location and the

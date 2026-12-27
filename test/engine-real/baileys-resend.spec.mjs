@@ -7,8 +7,9 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { setTimeout as pause } from 'node:timers/promises';
 import { lib, until } from './support/baileys-session.mjs';
-import { startSocketSession } from './support/baileys-socket.mjs';
+import { messageNode, startSocketSession } from './support/baileys-socket.mjs';
 
 const GROUP = '120363000000000001@g.us';
 const STATUS = 'status@broadcast';
@@ -54,8 +55,8 @@ const retry = (from, participant, id, { count = '1', keys = true, more = [] } = 
 });
 
 /** A session that notes whose keys the library replaced, and gives the group the members of `roster`. */
-async function start(t, { from, roster = [], ...metadata } = {}) {
-  const session = await startSocketSession(t, from);
+async function start(t, { from, roster = [], callbacks, ...metadata } = {}) {
+  const session = await startSocketSession(t, from, callbacks);
   const { sock } = session;
   const replaced = [];
   Object.assign(sock.signalRepository, {
@@ -85,7 +86,17 @@ async function start(t, { from, roster = [], ...metadata } = {}) {
         alone: /<enc [^>]*count='/.test(xml) && !xml.includes('<participants') && !xml.includes("type='skmsg'"),
       }));
   };
-  return { ...session, replaced, answers, messages };
+  /** Runs `send` and gives the id of the stanza that went out, accepted by WhatsApp. */
+  const sentBy = async send => {
+    const before = messages().length;
+    const done = send();
+    await until(() => messages().length > before, 'the message to go out');
+    const [, id] = /^<message[^>]* id='([^']*)'/.exec(messages().at(-1));
+    session.acknowledge(id);
+    await done;
+    return id;
+  };
+  return { ...session, replaced, answers, messages, sentBy };
 }
 
 const alone = (to, participant, edit) => [
@@ -216,7 +227,9 @@ test('a reaction to a status goes out again to whoever posted it, and to nobody 
   await reacting;
 
   assert.deepEqual(await answers(retry(STATUS, `${EVE}@lid`, reactionId)), []);
-  assert.deepEqual(await answers(retry(STATUS, `${ANN}:5@lid`, reactionId)), alone(STATUS, `${ANN}:5@lid`));
+  for (const device of [`${ANN}@lid`, `${ANN}:5@lid`]) {
+    assert.deepEqual(await answers(retry(STATUS, device, reactionId)), alone(STATUS, device), device);
+  }
 });
 
 test('a contact who cannot read a message gets it again on the device that asked, over the session it has', async t => {
@@ -237,6 +250,302 @@ test('a deletion made as an admin of the group goes out again as one', async t =
   const theirs = { remoteJid: GROUP, fromMe: false, id: 'THEIRS', participant: `${BOB}@lid` };
   const { key } = await sock.sendMessage(GROUP, { delete: theirs });
   assert.deepEqual(await answers(retry(GROUP, `${ANN}@lid`, key.id)), alone(GROUP, `${ANN}@lid`, '8'));
+});
+
+test('a reaction, a pin, an edit and a deletion are given again as they went out, to every device that asks', async t => {
+  const { adapter, sock, answers, messages, acknowledge } = await start(t, { roster: [`${ANN}@lid`, `${BOB}@lid`] });
+  sock.onWhatsApp = async (...jids) => jids.map(jid => ({ jid, exists: true }));
+  /** The `edit` of a stanza, without which WhatsApp Web drops a deletion or a pin, and the change it carries. */
+  const said = xml => {
+    const enc = Buffer.from(/<enc [^>]*>\s*([0-9a-f]+)\s*</.exec(xml)[1], 'hex');
+    const { reactionMessage, pinInChatMessage, protocolMessage } = lib.proto.Message.decode(
+      enc.subarray(0, -enc.at(-1)),
+    );
+    return [/^<message[^>]* edit='(\d)'/.exec(xml)?.[1], reactionMessage ?? pinInChatMessage ?? protocolMessage];
+  };
+  const contact = `${PEER}@s.whatsapp.net`;
+  for (const [chat, requests] of [
+    [GROUP, [`${ANN}@lid`, `${BOB}@lid`].map(member => id => retry(GROUP, member, id))],
+    [contact, [contact, `${PEER}:7@s.whatsapp.net`].map(device => id => retry(device, undefined, id))],
+  ]) {
+    const { id } = await adapter.sendTextMessage(chat, 'hello');
+    /** Makes a change; gives what went out first, and what each device is sent that asks for it. */
+    const change = async (edit, run) => {
+      const before = messages().length;
+      const done = run();
+      await until(() => messages().length > before, 'the change to be sent');
+      const first = said(messages().at(-1));
+      assert.equal(first[0], edit);
+      assert.equal(first[1].key.id, id);
+      const [, changeId] = /^<message[^>]* id='([^']*)'/.exec(messages().at(-1));
+      acknowledge(changeId);
+      await done;
+      const given = async () => {
+        const asked = messages().length;
+        for (const request of requests) await answers(request(changeId));
+        return messages().slice(asked).map(said);
+      };
+      return [first, given, changeId];
+    };
+    const changes = [
+      await change(undefined, () => adapter.reactToMessage(chat, id, '+')),
+      await change('2', () => adapter.pinMessage(chat, id, 86400)),
+      await change('1', () => adapter.editMessage(chat, id, 'changed')),
+    ];
+    for (const [first, given] of changes) assert.deepEqual(await given(), [first, first], chat);
+    sock.messageRetryManager.clear(); // as when the connection ends
+    for (const [first, given] of changes) assert.deepEqual(await given(), [first, first], chat);
+
+    const lastEdit = await change('1', () => adapter.editMessage(chat, id, 'changed again'));
+    const [deletion, given] = await change('7', () => adapter.deleteMessage(chat, id, true));
+    // The text of a deleted message is no longer given, whether the library still holds the edit or the adapter alone.
+    assert.ok(sock.messageRetryManager.messageKeyIndex.has(lastEdit[2]));
+    assert.deepEqual(await lastEdit[1](), [], chat);
+    sock.messageRetryManager.clear();
+    assert.deepEqual(await changes[2][1](), [], chat);
+    assert.deepEqual(await given(), [deletion, deletion], chat);
+  }
+});
+
+test('what was deleted on the phone or by an admin is given to nobody any more, and nor is its edit', async t => {
+  const revoked = [];
+  const { adapter, sock, answers, sentBy, inject, settled, messageStore } = await start(t, {
+    participants: [{ id: `${ANN}@lid` }, { id: `${BOB}@lid`, admin: 'admin' }],
+    callbacks: { onMessageRevoked: ({ id }) => revoked.push(id) },
+  });
+  sock.onWhatsApp = async (...jids) => jids.map(jid => ({ jid, exists: true }));
+  const phone = '6280000000000@s.whatsapp.net';
+  const contact = `${PEER}@s.whatsapp.net`;
+  const deletion = (id, key) => ({ protocolMessage: { type: 0, key: { id, ...key } } });
+  const own = { fromMe: true };
+  const byAdmin = id => [
+    { from: GROUP, participant: `${BOB}@lid` },
+    deletion(id, { remoteJid: GROUP, fromMe: false, participant: '99999999999999@lid' }),
+  ];
+  let deletions = 0;
+  for (const [what, chat, requester, node, unstored] of [
+    ['on the phone, in a group', GROUP, `${ANN}@lid`, id => [{ from: GROUP, participant: phone }, deletion(id, own)]],
+    ['by an admin of the group', GROUP, `${ANN}@lid`, byAdmin],
+    // One the session keeps no copy of, as with STORE_EPHEMERAL_MESSAGES=false.
+    ['by an admin, of a message that was not stored', GROUP, `${ANN}@lid`, byAdmin, true],
+    [
+      'on the phone, in a chat',
+      contact,
+      undefined,
+      id => [
+        { from: phone, recipient: contact },
+        { deviceSentMessage: { destinationJid: contact, message: deletion(id, { ...own, remoteJid: contact }) } },
+      ],
+    ],
+  ]) {
+    const id = await sentBy(() => adapter.sendTextMessage(chat, 'hello'));
+    const editId = await sentBy(() => adapter.editMessage(chat, id, 'changed'));
+    const unasked = await sentBy(() => adapter.sendTextMessage(chat, 'nobody asked for this one yet'));
+    if (unstored) messageStore.rows.clear();
+    // Outside a group the library drops its copy at the first request, so the message is the store's from then on.
+    for (const [asked, edit] of [
+      [id, undefined],
+      [editId, '1'],
+    ]) {
+      assert.deepEqual(await answers(retry(chat, requester, asked)), alone(chat, requester, edit), what);
+    }
+    for (const gone of [id, unasked]) {
+      const [attrs, message] = node(gone);
+      inject(messageNode({ ...attrs, id: `DELETION-${++deletions}` }, message));
+      await settled(() => revoked.includes(gone), `the deletion ${what}`);
+    }
+    for (const asked of [id, editId, unasked]) {
+      assert.deepEqual(await answers(retry(chat, requester, asked)), [], what);
+    }
+    // Of a request for several messages, the others are given.
+    const left = await sentBy(() => adapter.sendTextMessage(chat, 'still there'));
+    assert.deepEqual(
+      await answers(retry(chat, requester, id, { more: [left, unasked] })),
+      alone(chat, requester),
+      what,
+    );
+  }
+});
+
+test('a status that was deleted, here or on the phone, is given to no viewer any more', async t => {
+  const revoked = [];
+  const { adapter, sock, answers, messages, acknowledge, inject, settled } = await start(t, {
+    callbacks: { onMessageRevoked: ({ id }) => revoked.push(id) },
+  });
+  const post = async () => (await adapter.postTextStatus('my day', { recipients: [`${ANN}@lid`] })).statusId;
+  const [kept, asked, unasked, deletedHere] = [await post(), await post(), await post(), await post()];
+  assert.deepEqual(await answers(retry(STATUS, `${ANN}@lid`, asked)), alone(STATUS, `${ANN}@lid`));
+
+  for (const id of [asked, unasked]) {
+    inject(
+      messageNode(
+        { from: STATUS, participant: '6280000000000@s.whatsapp.net', id: `DELETION-${id}` },
+        { protocolMessage: { type: 0, key: { remoteJid: STATUS, fromMe: true, id } } },
+      ),
+    );
+    await settled(() => revoked.includes(id), 'the deletion on the phone');
+  }
+  const before = messages().length;
+  const deleted = adapter.deleteStatus(deletedHere);
+  await until(() => messages().length > before, 'the deletion to be sent');
+  const [, deletionId] = /^<message[^>]* id='([^']*)'/.exec(messages().at(-1));
+  // The library is done with a send once it keeps a copy of it.
+  await until(() => sock.messageRetryManager.getRecentMessage(STATUS, deletionId), 'the deletion to be kept');
+  const askedMeanwhile = answers(retry(STATUS, `${ANN}@lid`, deletedHere));
+  acknowledge(deletionId);
+  await deleted;
+  assert.deepEqual(await askedMeanwhile, []);
+
+  for (const id of [asked, unasked, deletedHere]) {
+    assert.deepEqual(await answers(retry(STATUS, `${ANN}@lid`, id)), []);
+  }
+  assert.deepEqual(await answers(retry(STATUS, `${ANN}@lid`, kept)), alone(STATUS, `${ANN}@lid`));
+});
+
+test('whoever asks for what is being deleted waits, and gets it only if WhatsApp turns the deletion down', async t => {
+  const { adapter, sock, answers, messages, acknowledge, sentBy } = await start(t);
+  sock.onWhatsApp = async (...jids) => jids.map(jid => ({ jid, exists: true }));
+  const contact = `${PEER}@s.whatsapp.net`;
+  const say = chat => async () => (await adapter.sendTextMessage(chat, 'hello')).id;
+  const post = async () => (await adapter.postTextStatus('my day', { recipients: [`${ANN}@lid`] })).statusId;
+  for (const [chat, requester, send, remove] of [
+    [GROUP, `${ANN}@lid`, say(GROUP), id => adapter.deleteMessage(GROUP, id, true)],
+    [contact, undefined, say(contact), id => adapter.deleteMessage(contact, id, true)],
+    [STATUS, `${ANN}@lid`, post, id => adapter.deleteStatus(id)],
+  ]) {
+    /** Sends the deletion of `id`; gives how it ends, and what answers it. */
+    const deletion = async id => {
+      const before = messages().length;
+      const ended = remove(id).then(
+        () => 'accepted',
+        () => 'turned down',
+      );
+      await until(() => messages().length > before, 'the deletion to be sent');
+      const [, deletionId] = /^<message[^>]* id='([^']*)'/.exec(messages().at(-1));
+      await until(() => sock.messageRetryManager.getRecentMessage(chat, deletionId), 'the deletion to be kept');
+      return { ended, answer: attrs => acknowledge(deletionId, attrs) };
+    };
+    /** Asks for `id`; gives what is sent for it, and whether the request waits still. */
+    const ask = async id => {
+      const given = answers(retry(chat, requester, id));
+      const waits = () => Promise.race([given.then(() => false), pause(50, true)]);
+      assert.equal(await waits(), true, `${chat}, while the deletion is out`);
+      return { given, waits };
+    };
+    for (const error of ['401', '429', '503']) {
+      const id = await send();
+      const [first, second] = [await deletion(id), await deletion(id)];
+      const { given, waits } = await ask(id);
+      first.answer({ error });
+      assert.equal(await first.ended, 'turned down');
+      assert.equal(await waits(), true, `${chat}, while the second is out`);
+      second.answer({ error });
+      assert.equal(await second.ended, 'turned down');
+      assert.deepEqual(await given, alone(chat, requester), `${chat}, after ${error}`);
+    }
+    const id = await send();
+    const [first, second] = [await deletion(id), await deletion(id)];
+    const { given } = await ask(id);
+    second.answer();
+    assert.equal(await second.ended, 'accepted');
+    first.answer({ error: '429' });
+    assert.equal(await first.ended, 'turned down');
+    assert.deepEqual(await given, [], `${chat}, once one was accepted`);
+    assert.deepEqual(await answers(retry(chat, requester, id)), [], `${chat}, later`);
+    if (chat === STATUS) continue;
+
+    for (const [error, sent] of [
+      ['401', alone(chat, requester, '1')],
+      [undefined, []],
+    ]) {
+      const edited = await send();
+      const edit = await sentBy(() => adapter.editMessage(chat, edited, 'changed'));
+      const { ended, answer } = await deletion(edited);
+      const asked = await ask(edit);
+      answer(error && { error });
+      await ended;
+      assert.deepEqual(await asked.given, sent, `${chat}, the edit after ${error}`);
+    }
+  }
+});
+
+test('a message deleted while the session of whoever asks is prepared does not follow its deletion', async t => {
+  const { adapter, sock, answers, messages, acknowledge } = await start(t);
+  sock.onWhatsApp = async (...jids) => jids.map(jid => ({ jid, exists: true }));
+  const contact = `${PEER}@s.whatsapp.net`;
+  for (const [chat, requester] of [
+    [GROUP, `${ANN}@lid`],
+    [contact, undefined],
+  ]) {
+    for (const [error, copies] of [
+      [undefined, []],
+      ['401', alone(chat, requester)],
+    ]) {
+      const { id } = await adapter.sendTextMessage(chat, 'hello');
+      let prepared;
+      const session = new Promise(resolve => (prepared = resolve));
+      const asked = new Promise(resolve => {
+        sock.signalRepository.getSessionInfo = () => {
+          resolve();
+          return session;
+        };
+      });
+      const given = answers(retry(chat, requester, id, { keys: false }));
+      await asked;
+      const before = messages().length;
+      const ended = adapter.deleteMessage(chat, id, true).catch(() => 'turned down');
+      await until(() => messages().length > before, 'the deletion to go out');
+      prepared();
+      await pause(50);
+      acknowledge(/^<message[^>]* id='([^']*)'/.exec(messages().at(-1))[1], error && { error });
+      await ended;
+      const [deletion, ...rest] = await given;
+      assert.equal(deletion.edit, '7');
+      assert.deepEqual(rest, copies, `${chat}, ${error ?? 'accepted'}`);
+    }
+  }
+});
+
+test('nothing waits for the answer to a deletion once its connection ended', async t => {
+  const { adapter, sock, messages } = await start(t);
+  const { id } = await adapter.sendTextMessage(GROUP, 'hello');
+  const before = messages().length;
+  const ended = adapter.deleteMessage(GROUP, id, true).then(
+    () => 'accepted',
+    error => error.getStatus(),
+  );
+  await until(() => messages().length > before, 'the deletion to go out');
+  await sock.end(new Error('no answer to a ping'));
+
+  assert.equal(await Promise.race([ended, pause(1_000, 'waits still')]), 503);
+  // It may have been applied, so whoever asks on the next connection is given nothing, at once.
+  assert.equal(await Promise.race([adapter.lifecycle.resendGuard.isWithdrawn(id), pause(1_000)]), true);
+});
+
+test('nobody but the account and a group admin takes a message of the account back', async t => {
+  const revoked = [];
+  const { adapter, answers, sentBy, inject, settled, messageStore } = await start(t, {
+    participants: [{ id: `${ANN}@lid` }, { id: `${BOB}@lid`, admin: 'admin' }],
+    callbacks: { onMessageRevoked: ({ id }) => revoked.push(id) },
+  });
+  const { statusId } = await adapter.postTextStatus('my day', { recipients: [`${ANN}@lid`] });
+  const messageId = await sentBy(() => adapter.sendTextMessage(GROUP, 'hello'));
+  messageStore.rows.clear(); // one the session keeps no copy of
+  const chat = `${ANN}@lid`;
+  for (const [n, [attrs, id]] of [
+    [{ from: GROUP, participant: chat }, messageId],
+    [{ from: STATUS, participant: chat }, statusId],
+    [{ from: chat }, statusId],
+  ].entries()) {
+    // Whoever got a message knows its id, and chooses the ids of what they send.
+    if (attrs.from === chat) inject(messageNode({ from: chat, id }, { conversation: 'mine' }));
+    const target = { remoteJid: attrs.from, fromMe: false, id, ...(attrs.participant && { participant: chat }) };
+    inject(messageNode({ ...attrs, id: `DELETION-${n}` }, { protocolMessage: { type: 0, key: target } }));
+    await settled(() => revoked.length > n, `the deletion in ${attrs.from}`);
+  }
+
+  assert.deepEqual(await answers(retry(STATUS, chat, statusId)), alone(STATUS, chat));
+  assert.deepEqual(await answers(retry(GROUP, chat, messageId)), alone(GROUP, chat));
 });
 
 test('a message sent before a restart is given to the members of the group alone', async t => {

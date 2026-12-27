@@ -1,4 +1,8 @@
+import { Boom } from '@hapi/boom';
 import type { GroupMetadata, WASocket } from '@whiskeysockets/baileys';
+import { EngineNotSentError, markOutcomeUnknown } from '../../common/errors/engine-not-sent.error';
+import { EngineRefusedError } from '../../common/errors/engine-refused.error';
+import { EngineTransportError } from '../../common/errors/engine-transport.error';
 import type { createLogger } from '../../common/services/logger.service';
 import { toNeutralJid } from '../identity/wa-id';
 import { GroupMetadataCache } from './baileys-group-metadata-cache';
@@ -51,6 +55,7 @@ beforeEach(() => {
     logger: { warn } as unknown as ReturnType<typeof createLogger>,
     toNeutralJid: jid => toNeutralJid(jid),
     postedStatus: id => (id === 'POSTED' ? { jids: [ANN_PHONE] } : undefined),
+    isWithdrawn: id => Promise.resolve(id === 'WITHDRAWN'),
   };
   guard = new BaileysResendGuard(host, cache, 0);
 });
@@ -92,10 +97,21 @@ describe('who may have a message again', () => {
     // One posted more than 256 sends ago, whose viewers the session still knows.
     expect(await allows(STATUS, 'POSTED', ANN)).toBe(true);
     expect(await allows(STATUS, 'POSTED', EVE)).toBe(false);
+    roster = listing({ id: '22222222222222@lid' });
+    expect(await allows(GROUP, 'POSTED', ANN)).toBe(false);
+    query.mockClear();
     // A message the phone sent to a list, which this device holds a copy of.
     expect(await allows('1700000000@broadcast', 'L1', EVE)).toBe(false);
     expect(query).not.toHaveBeenCalled();
   });
+});
+
+it('nobody may have what was deleted since, whatever the chat', async () => {
+  for (const chat of [GROUP, STATUS, ANN]) {
+    guard.record(chat, 'WITHDRAWN', [ANN]);
+    expect(await allows(chat, 'WITHDRAWN', ANN)).toBe(false);
+  }
+  expect(warn).not.toHaveBeenCalled();
 });
 
 describe('a request from somebody a group message was not sent by', () => {
@@ -112,7 +128,7 @@ describe('a request from somebody a group message was not sent by', () => {
 
   it('has the group read once for all that is asked for, until the group changes', async () => {
     guard.record(GROUP, 'M2', [EVE]);
-    expect(await guard.allowed(sock, GROUP, ['M1', 'M2', 'M3'], EVE)).toEqual(['M2']);
+    expect(await guard.allowed(sock, GROUP, ['M1', 'M2', 'WITHDRAWN', 'M3'], EVE)).toEqual(['M2']);
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ msgIds: ['M1', 'M3'] }));
     expect(await allows(GROUP, 'M4', EVE)).toBe(false);
@@ -145,7 +161,7 @@ describe('a request from somebody a group message was not sent by', () => {
 
   it('makes one query with the cache off, whatever the number of ids', async () => {
     cache = new GroupMetadataCache(0);
-    guard = new BaileysResendGuard(host, cache, 0);
+    guard = new BaileysResendGuard({ ...host, isWithdrawn: undefined }, cache, 0);
     expect(await guard.allowed(sock, GROUP, ['M1', 'M2', 'M3'], EVE)).toEqual([]);
     expect(await guard.allowed(sock, GROUP, ['M1', 'M2', 'M3'], ANN)).toEqual(['M1', 'M2', 'M3']);
     expect(query).toHaveBeenCalledTimes(2);
@@ -176,6 +192,84 @@ describe('a request from somebody a group message was not sent by', () => {
     roster = listing({ id: ANN });
     expect(await allows(GROUP, 'M1', ANN)).toBe(true);
     expect(query).toHaveBeenCalledTimes(4);
+  });
+});
+
+it('knows what the account sent to a group', () => {
+  guard.record(GROUP, 'M1', [ANN]);
+  expect([guard.wasSent(GROUP, 'M1'), guard.wasSent(STATUS, 'M1'), guard.wasSent(GROUP, 'M2')]).toEqual([
+    true,
+    false,
+    false,
+  ]);
+});
+
+describe('a deletion for everyone', () => {
+  const settled = () => new Promise(resolve => setImmediate(resolve));
+  const refusal = () => new EngineRefusedError('WhatsApp refused the message change (code 401)');
+  /** A deletion of this message that is out, and what ends it. */
+  const deletionOf = (id: string) => {
+    let accept!: () => void;
+    let fail!: (error: unknown) => void;
+    guard.withdraw(id, new Promise<void>((resolve, reject) => ([accept, fail] = [resolve, reject])));
+    return { accept, fail };
+  };
+
+  beforeEach(() => {
+    host.isWithdrawn = id => guard.isWithdrawn(id);
+    guard.record(GROUP, 'M1', [ANN]);
+  });
+
+  it('has whoever asks wait for its answer, and get the message only once every one was turned down', async () => {
+    const [first, second] = [deletionOf('M1'), deletionOf('M1')];
+    let given: boolean | undefined;
+    const request = allows(GROUP, 'M1', ANN).then(allowed => (given = allowed));
+
+    first.fail(refusal());
+    await settled();
+    expect(given).toBeUndefined();
+    second.fail(refusal());
+    await request;
+    expect(given).toBe(true);
+  });
+
+  it('withdraws its message once WhatsApp accepted one, whatever became of another', async () => {
+    const [first, second] = [deletionOf('M1'), deletionOf('M1')];
+    first.accept();
+    second.fail(refusal());
+    expect(await allows(GROUP, 'M1', ANN)).toBe(false);
+  });
+
+  it('counts when it goes out while the group is read', async () => {
+    let answer!: (metadata: unknown) => void;
+    query.mockImplementationOnce(() => new Promise(resolve => (answer = resolve)));
+    const request = allows(GROUP, 'M2', ANN);
+    await settled();
+
+    guard.withdraw('M2', Promise.resolve());
+    answer({ id: GROUP, ...listing({ id: ANN }) });
+    expect(await request).toBe(false);
+  });
+
+  it.each<[boolean, string, Error]>([
+    [true, 'no answer came', markOutcomeUnknown(new EngineTransportError('not confirmed'))],
+    [true, 'its write timed out', new Boom('Timed Out', { statusCode: 408, data: { stack: 'at sendRawMessage' } })],
+    [true, 'the connection failed its write', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' })],
+    [false, 'it was not sent', new EngineNotSentError('The WhatsApp connection closed before the message was sent')],
+    [false, 'a lookup before it was refused', new Boom('item-not-found', { statusCode: 404, data: 404 })],
+    [false, 'a lookup before it got no answer', new Boom('Timed Out', { statusCode: 408, data: { msgId: 'Q1' } })],
+  ])('stands (%p) when %s', async (stands, _when, error) => {
+    guard.withdraw('M1', Promise.reject(error));
+    expect(await guard.isWithdrawn('M1')).toBe(stands);
+  });
+
+  it('is forgotten after a thousand others, counted from the last one of its message', async () => {
+    for (let i = 0; i < 1000; i++) guard.withdraw(`M${i}`, Promise.resolve());
+    expect(await guard.isWithdrawn('M0')).toBe(true);
+
+    guard.withdraw('M0', Promise.resolve());
+    guard.withdraw('M1000', Promise.resolve());
+    expect([await guard.isWithdrawn('M0'), await guard.isWithdrawn('M1')]).toEqual([true, false]);
   });
 });
 

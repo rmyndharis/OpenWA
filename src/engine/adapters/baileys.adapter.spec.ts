@@ -12119,6 +12119,48 @@ describe('BaileysAdapter status posting', () => {
     await expect(getMessage({ remoteJid: '120363000@g.us', fromMe: true, id: 'STATUS1' })).resolves.toBeUndefined();
   });
 
+  // Baileys forgets its copy at the first request outside a group, and every copy with the connection.
+  it('gives a change it sent again in its chat alone, and no text of a message deleted since', async () => {
+    const chat = '120363000@g.us';
+    const key = { remoteJid: chat, fromMe: true, id: 'M1' };
+    const timestamp = Math.floor(Date.now() / 1000);
+    fakeStore.getMessage.mockImplementation((_session: string, id: string) =>
+      Promise.resolve(id === 'M1' ? { key, message: { conversation: 'hello' }, messageTimestamp: timestamp } : null),
+    );
+    const sent: Array<{ id: string; message: object }> = [];
+    fakeSock.sendMessage.mockImplementation((jid: string, content: object, options: { messageId: string }) => {
+      const change = { key, ...('edit' in content && { editedMessage: { conversation: 'new' } }) };
+      const message = 'react' in content ? { reactionMessage: change } : { protocolMessage: change };
+      sent.push({ id: options.messageId, message });
+      return Promise.resolve({ key: { remoteJid: jid, fromMe: true, id: options.messageId }, message });
+    });
+    fakeSock.relayMessage.mockImplementation((_jid: string, message: object, options: { messageId: string }) => {
+      sent.push({ id: options.messageId, message });
+      return Promise.resolve(options.messageId);
+    });
+    const adapter = await ready();
+    const make = jest.requireMock<{ default: jest.Mock }>('@whiskeysockets/baileys').default;
+    type Resending = {
+      getMessage: (key: object) => Promise<unknown>;
+      openwaMayResend: (chat: string, ids: string[], requester: string) => Promise<string[]>;
+    };
+    const [{ getMessage, openwaMayResend }] = make.mock.calls.at(-1) as [Resending];
+
+    await adapter.reactToMessage(chat, 'M1', '+');
+    await adapter.setGroupMemberLabel(chat, 'Site A');
+    await adapter.editMessage(chat, 'M1', 'new');
+    expect(sent).toHaveLength(3);
+    for (const { id, message } of sent) {
+      await expect(getMessage({ remoteJid: chat, fromMe: true, id })).resolves.toBe(message);
+      await expect(getMessage({ remoteJid: '628111@s.whatsapp.net', fromMe: true, id })).resolves.toBeUndefined();
+    }
+
+    await adapter.deleteMessage(chat, 'M1');
+    const [reaction, label, edit, deletion] = sent.map(({ id }) => id);
+    const asked = ['M1', reaction, label, edit, deletion];
+    await expect(openwaMayResend(chat, asked, fakeSock.user!.id)).resolves.toEqual([reaction, label, deletion]);
+  });
+
   // A status send torn down by a stop or logout while the library is still writing it answers 409,
   // as a chat send does, rather than a raw Connection Closed 500 that the send breaker would count.
   it('a status post or revoke whose socket is torn down in flight reads as not ready', async () => {

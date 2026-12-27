@@ -344,6 +344,13 @@ export interface BaileysLifecycleHost {
   isStoredCopyKept?(messageId: string): boolean;
   /** A status this session posted, or the deletion of one, for as long as a status is up. */
   postedStatus?(id: string): PostedStatus | undefined;
+  /** A change this session sent lately (see BaileysMessagingHost.rememberOwnChange). */
+  sentChange?(id: string): BaileysLib.WAMessage | undefined;
+  /**
+   * Whether `id` is that of a message that was deleted for everyone, or of an edit this session sent of one. The answer
+   * to a deletion that is out is waited for.
+   */
+  isWithdrawn?(id: string): Promise<boolean>;
   /** The stored messages of the unlinked account are about to be cleared (see EngineEventCallbacks). */
   onStoredAccountCleared?(): void;
   /** How many times the account was unlinked and its stored state cleared: a read begun before one is not the new account's. */
@@ -475,7 +482,7 @@ export class BaileysLifecycle {
    */
   readonly groupMetadata = new GroupMetadataCache(groupMetadataCacheTtlMs());
   /** Whom a group message or a status went to, kept across sockets like the ids of the messages themselves. */
-  private readonly resendGuard: BaileysResendGuard;
+  readonly resendGuard: BaileysResendGuard;
 
   /** The scheduled messages still sealed. */
   private readonly scheduledMessages: ScheduledMessageCache;
@@ -860,13 +867,16 @@ export class BaileysLifecycle {
           // under another chat, a status stays unknown: it would reach people it was not posted to.
           const posted = chatKind(key.remoteJid ?? '') === 'status' && this.host.postedStatus?.(key.id)?.message;
           if (posted) return posted;
+          // Nor does it hold a change sent here, of which Baileys forgets its copy at the first request outside a group.
           // A read that fails is noted, so an RSVP the library cannot decrypt for it is kept instead of lost.
-          const stored = await this.host.config.messageStore
-            ?.getMessage(this.host.config.dbSessionId, key.id)
-            .catch((error: unknown) => {
-              this.host.noteUnreadStoredMessage?.(key);
-              throw error;
-            });
+          const stored =
+            this.host.sentChange?.(key.id) ??
+            (await this.host.config.messageStore
+              ?.getMessage(this.host.config.dbSessionId, key.id)
+              .catch((error: unknown) => {
+                this.host.noteUnreadStoredMessage?.(key);
+                throw error;
+              }));
           if (!stored) {
             // Not written yet, its copy kept: what the library could not read for it is kept as for a failed read.
             if (this.host.isStoredCopyKept?.(key.id)) this.host.noteUnreadStoredMessage?.(key);
@@ -918,6 +928,7 @@ export class BaileysLifecycle {
         ...({
           openwaSentTo: (chat: string, id: string, to: string[]) => this.resendGuard.record(chat, id, to),
           openwaMayResend: (chat: string, ids: string[], by: string) => this.resendGuard.allowed(sock, chat, ids, by),
+          openwaIsWithdrawn: (id: string) => this.host.isWithdrawn?.(id),
         } as object),
         logger: baileysLogger,
       });

@@ -115,7 +115,10 @@ const SESSION_FIND = '            await assertSessions([participant], true);\n';
 const SESSION_REPLACE = '            await assertSessions([participant]);\n';
 
 const AGAIN_FIND = '                await relayMessage(key.remoteJid, msg, msgRelayOpts);\n';
-const AGAIN_REPLACE = `                // OpenWA: and the same \`edit\`, without which WhatsApp Web drops a deletion or a pin
+const AGAIN_REPLACE = `                // OpenWA: it can have been deleted for everyone while the session was prepared
+                if (await config.openwaIsWithdrawn?.(ids[i]))
+                    continue;
+                // OpenWA: and the same \`edit\`, without which WhatsApp Web drops a deletion or a pin
                 const { protocolMessage: change, pinInChatMessage: pin } = normalizeMessageContent(msg) ?? {};
                 const { MESSAGE_EDIT, REVOKE } = proto.Message.ProtocolMessage.Type;
                 const byAdmin = isJidGroup(remoteJid) && !change?.key?.fromMe;
