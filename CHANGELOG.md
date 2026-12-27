@@ -183,6 +183,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   success with nothing done. A vote or a reaction can have gone through before the reload; a repeat changes nothing.
 - Dashboard: a chat opened after a reconnect loads the messages it missed also when a new one came in first. The new one
   counted as that load, and in an open chat it took away the retry of a load that had failed.
+- Dashboard: a chat opened while WhatsApp Web reloads its page gets the messages only WhatsApp Web holds once the page
+  is back, and one already open keeps them. Either stayed without them until the thread was read again.
 - whatsapp-web.js: a status is deleted also while WhatsApp Web has not loaded the statuses of the account yet, as right
   after a start. The request answered `200`, and the status stayed.
 - whatsapp-web.js: the status backfill of `STATUS_SEED_ON_READY` is repeated when WhatsApp Web reloads its page

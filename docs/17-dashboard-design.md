@@ -507,6 +507,9 @@ agree with. Reaching the top requests the next page; the reading position is hel
 prepend rather than jumping. Both rules are pure functions with tests: `utils/messagePages.ts` for
 the cursor, `shouldFetchOlderMessages` in `utils/scrollDecision.ts` for when to ask.
 
+The history that WhatsApp Web refuses while it reloads its page is asked for on its own every five
+seconds until it comes, without reading the pages of the thread again.
+
 Pages live under `dashboard/src/pages/`, each as a `*.tsx` + `*.css` pair (e.g. `Sessions.tsx` +
 `Sessions.css`). Pages are lazy-loaded in `App.tsx` via `React.lazy` + `Suspense`.
 

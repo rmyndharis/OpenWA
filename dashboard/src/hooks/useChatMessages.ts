@@ -1,4 +1,5 @@
 import {
+  focusManager,
   useInfiniteQuery,
   useQueryClient,
   type InfiniteData,
@@ -53,6 +54,14 @@ export function flattenMessagePages(data: MessagesData): ChatMessageView[] {
 function mayPass(reason: unknown): boolean {
   const status = (reason as { status?: unknown } | null)?.status;
   return typeof status !== 'number' || status === 408 || status === 429 || status >= 500;
+}
+
+/** When what a thread was read too early for is asked for again: as the gateway suggests for a page that reloads. */
+const ASK_AGAIN_MS = 5_000;
+
+/** Whether WhatsApp Web is reloading its page, which it does under a session that still reads ready. */
+function pageReloading(reason: unknown): boolean {
+  return (reason as { code?: unknown } | null)?.code === 'ENGINE_PAGE_RELOADING';
 }
 
 /**
@@ -114,11 +123,20 @@ export function useChatMessages(
         throw dbRes.reason;
       }
       const db = dbRes.status === 'fulfilled' ? dbRes.value : { messages: [] };
-      const history = historyRes.status === 'fulfilled' ? historyRes.value.map(mapEngineHistoryMessage) : [];
+      // A refusal says nothing about the history, so a refresh keeps the one the thread has.
+      const history =
+        historyRes.status === 'fulfilled'
+          ? historyRes.value.map(mapEngineHistoryMessage)
+          : (queryClient.getQueryData<MessagesData>(messagesQueryKey(sessionId, chatId!))?.pages[0]?.history ?? []);
       // The gateway answers newest-first (createdAt DESC); reversed here so `page.db` is ascending
       // like the flattened thread. mergeOrAppend's cap strips from the front of an ascending list —
       // storing pages in server order would make it strip the newest payloads first.
-      return { db: [...db.messages].reverse(), history, fetched: db.messages.length };
+      return {
+        db: [...db.messages].reverse(),
+        history,
+        fetched: db.messages.length,
+        historyPending: historyRes.status === 'rejected' && pageReloading(historyRes.reason),
+      };
     },
     getNextPageParam: (_lastPage, allPages) => nextMessagePageParam(allPages, MESSAGE_PAGE_SIZE),
     // Consumers keep seeing one flat chronological list; paging stays inside the cache.
@@ -127,6 +145,22 @@ export function useChatMessages(
     staleTime: Infinity,
     gcTime: 5 * 60 * 1000,
   });
+
+  // What the open thread was read too early for is asked for on its own, while what was read shows. Reading the thread
+  // again would bring it too, with every loaded page and up to 8 MiB of inline media in each.
+  useEffect(() => {
+    if (!sessionId || !chatId) return undefined;
+    const key = messagesQueryKey(sessionId, chatId);
+    let asking = false;
+    const timer = setInterval(() => {
+      if (asking || !focusManager.isFocused()) return;
+      asking = true;
+      void askHistoryAgain(queryClient, key).then(() => {
+        asking = false;
+      });
+    }, ASK_AGAIN_MS);
+    return () => clearInterval(timer);
+  }, [queryClient, sessionId, chatId]);
 
   // A page in flight carries a snapshot of `data.pages` taken when it started (TanStack's
   // infiniteQueryBehavior reads `oldPages` in onFetch), so its result overwrites anything written
@@ -293,6 +327,23 @@ export function upsertCachedMessage(
   writeMessagesCache(queryClient, key, data =>
     data.pages.length === 0 ? data : { ...data, pages: upsertIntoPages(data.pages, incoming, options.dropId) },
   );
+}
+
+/** Ask again for the history WhatsApp Web refused while it reloaded its page, until it answers or refuses for good. */
+async function askHistoryAgain(queryClient: QueryClient, key: MessagesQueryKey): Promise<void> {
+  if (!queryClient.getQueryData<MessagesData>(key)?.pages[0]?.historyPending) return;
+  let history: ChatMessageView[] | undefined;
+  try {
+    history = (await sessionApi.getChatHistory(key[1], key[2], 100, false)).map(mapEngineHistoryMessage);
+  } catch (error) {
+    if (pageReloading(error) || mayPass(error)) return;
+  }
+  writeMessagesCache(queryClient, key, data => ({
+    ...data,
+    pages: data.pages.map(page =>
+      page.historyPending ? { ...page, history: history ?? page.history, historyPending: false } : page,
+    ),
+  }));
 }
 
 export function hasCachedSessionMessage(
