@@ -6,7 +6,7 @@ import type { WAMessage, WAMessageKey } from '@whiskeysockets/baileys';
 import type { InboundReceipt, InboundTicket } from '../interfaces/whatsapp-engine.interface';
 import { keyParticipant, normalizeBaileysContent, setBaileysText } from './baileys-message-mapper';
 import { inboundMediaTimeoutMs } from './inbound-media-cap';
-import { parseWaId, userPart } from '../identity/wa-id';
+import { isChannelJid, parseWaId, userPart } from '../identity/wa-id';
 import {
   CHANGES_PARKED_LIMIT,
   DELETED_FOR_EVERYONE_LIMIT,
@@ -14,6 +14,7 @@ import {
   StoreUnreadable,
   differentWaIds,
   keepCutFor,
+  keptTargetId,
   keyChatIds,
   sameDelivery,
   type AuthoredChange,
@@ -44,8 +45,10 @@ export class BaileysChangeGuard {
    * can be stored after the delete was applied. Whatever the store holds meanwhile, a message named
    * here is never quoted, forwarded or reacted to, nor stored with its content. Bounded, because the
    * windows it covers close once the original's processing settles, and the store has caught up then.
+   * `true` for one of the account's own, which is not sent again either: a contact picks the id of what they send, so
+   * their delete of it takes back no message of the account.
    */
-  readonly deletedForEveryone = new Set<string>();
+  readonly deletedForEveryone = new Map<string, boolean>();
 
   /**
    * The latest edit of a message still being processed, by id, with the key it was sent under. The
@@ -77,10 +80,16 @@ export class BaileysChangeGuard {
    */
   readonly changesAwaitingEmit = new Map<string, AwaitingEmitEntry>();
 
-  /** Changes moved out of changesAwaitingEmit when fenced, kept right after their target ends in handOverChanges. */
-  private readonly cutChanges = new Map<string, Array<{ msg: WAMessage; clears?: number }>>();
+  /**
+   * The write of the history batch that brought each message, by message id, until it settles. The message has no row and
+   * no chat preview before that, so an edit or a reaction handed on earlier would be lost on both.
+   */
+  private readonly historyWrites = new Map<string, Promise<void>>();
 
-  /** How many changes wait for a delivery or its outcome (see parkUntil); the rest are judged at once. */
+  /** Changes moved out of changesAwaitingEmit when fenced, kept right after their target ends in handOverChanges. */
+  private readonly cutChanges = new Map<string, Array<{ msg: WAMessage; clears?: number; untoldDelete: boolean }>>();
+
+  /** How many changes wait for a delivery, its outcome or a history batch (see parkUntil); the rest are judged at once. */
   changesParked = 0;
 
   /**
@@ -130,8 +139,8 @@ export class BaileysChangeGuard {
     this.storeGeneration++;
     for (const [messageId, waiting] of this.changesAwaitingEmit) {
       clearTimeout(waiting.timer);
-      const parked = waiting.announce.flatMap(entry =>
-        entry.change ? [{ msg: entry.change.msg, clears: entry.change.clears }] : [],
+      const parked = waiting.announce.flatMap(({ announce, change, deletes }) =>
+        change ? [{ msg: change.msg, clears: change.clears, untoldDelete: deletes && !!announce }] : [],
       );
       if (parked.length) {
         const existing = this.cutChanges.get(messageId);
@@ -159,11 +168,16 @@ export class BaileysChangeGuard {
     return this.deletedForEveryone.has(messageId);
   }
 
+  /** Whether it was, as a message of the account's own (see deletedForEveryone). */
+  wasOwnTakenBack(messageId: string): boolean {
+    return this.deletedForEveryone.get(messageId) === true;
+  }
+
   /** Record an accepted delete for everyone of this message (see deletedForEveryone). */
-  markDeletedForEveryone(messageId: string): void {
-    this.deletedForEveryone.add(messageId);
+  markDeletedForEveryone(messageId: string, own = true): void {
+    this.deletedForEveryone.set(messageId, own || this.wasOwnTakenBack(messageId));
     if (this.deletedForEveryone.size > DELETED_FOR_EVERYONE_LIMIT) {
-      const [oldest] = this.deletedForEveryone;
+      const [oldest] = this.deletedForEveryone.keys();
       this.deletedForEveryone.delete(oldest);
     }
   }
@@ -208,6 +222,18 @@ export class BaileysChangeGuard {
       (key.fromMe !== true &&
         differentWaIds([first.participant, first.participantAlt], [key.participant, key.participantAlt], neutral))
     );
+  }
+
+  /** Have the changes of these messages wait for `write`, which stores the history batch they came in. */
+  holdForHistory(messages: WAMessage[], write: Promise<void>): Promise<void> {
+    // One edited before the link is named by that edit alone.
+    const ids = messages.flatMap(msg => (msg.key && keptTargetId(this.host.getLoadedLib?.(), msg)) ?? []);
+    for (const id of ids) this.historyWrites.set(id, write);
+    const release = (): void => {
+      for (const id of ids) if (this.historyWrites.get(id) === write) this.historyWrites.delete(id);
+    };
+    void write.then(release, release);
+    return write;
   }
 
   /** Preparation runs without a media permit; full-queue waiters provide backpressure without blocking its head. */
@@ -293,7 +319,8 @@ export class BaileysChangeGuard {
 
   /**
    * Announce a reaction, an edit or a delete of message `id`. With a ticket the session holds the message from
-   * its arrival and keeps the change for its row, so it is announced at once. Without one the session knows
+   * its arrival and keeps the change for its row, so it is announced at once; the session drops both when a teardown cuts
+   * the message, so the change stays here until the message is out, to be kept behind it. Without one the session knows
    * nothing of a message before its emit, so a change that reaches a message still being processed is announced
    * right after the emit instead, in the order the changes arrived, when the session holds the message. A delete
    * (`behindChangesOnly`) never waits for the message: it waits only behind the changes already waiting, so they
@@ -310,8 +337,9 @@ export class BaileysChangeGuard {
     redelivery?: Redelivery,
     change?: { msg: WAMessage; clears?: number; out?: InboundOutcome },
   ): void {
-    const waiting = messageId && !ticket ? this.changesAwaitingEmit.get(messageId) : undefined;
-    const waits = !!waiting || (!behindChangesOnly && !ticket && !!messageId && this.inboundInFlight.has(messageId));
+    if (ticket) announce();
+    const waiting = messageId ? this.changesAwaitingEmit.get(messageId) : undefined;
+    const waits = !!waiting || (!behindChangesOnly && !!messageId && this.inboundInFlight.has(messageId));
     // A handed-back change goes out only while the engine is READY: one that left it without a fence (a logout WhatsApp
     // did not acknowledge) is evicted all the same, so the change waits for the session's next engine.
     if (redelivery && this.host.isReady?.() === false) {
@@ -319,7 +347,7 @@ export class BaileysChangeGuard {
       return;
     }
     if (!messageId || !waits || this.changesAwaiting >= CHANGES_PARKED_LIMIT) {
-      announce();
+      if (!ticket) announce();
       return;
     }
     if (redelivery) {
@@ -328,7 +356,7 @@ export class BaileysChangeGuard {
     }
     if (change?.out) change.out.done = true;
     this.changesAwaiting++;
-    const entry = { announce, change };
+    const entry = { announce: ticket ? undefined : announce, change, deletes: behindChangesOnly };
     if (waiting) {
       waiting.announce.push(entry);
       return;
@@ -357,6 +385,8 @@ export class BaileysChangeGuard {
     if (messageId && cut) {
       this.cutChanges.delete(messageId);
       for (const item of cut) {
+        // A message deleted by now is not kept: nor is the text of an edit of it, or what the session was told of.
+        if (this.wasDeletedForEveryone(messageId) && !item.untoldDelete) continue;
         keepCutFor(this.host, item.msg, { clears: item.clears });
       }
     }
@@ -368,7 +398,7 @@ export class BaileysChangeGuard {
     if (waiting.generation !== this.storeGeneration) return;
     for (const entry of waiting.announce) {
       try {
-        entry.announce();
+        entry.announce?.();
       } catch (err) {
         this.host.logger.warn('Failed to announce a change that waited for its message', {
           msgId: messageId,
@@ -573,6 +603,8 @@ export class BaileysChangeGuard {
    * jid too, but Baileys shows it in the 1:1 chat with its sender (getChatId in process-message.js), so
    * a reaction to it may also come from that sender's chat, whose other-dialect id Baileys puts in
    * remoteJidAlt. Edits and revokes stay strict.
+   *
+   * A change of a message that came with a history batch is judged once the batch is written (see historyWrites).
    */
   async targetsForeignMessage(
     targetId: string | null | undefined,
@@ -587,6 +619,8 @@ export class BaileysChangeGuard {
     },
   ): Promise<boolean> {
     if (!targetId) return false;
+    const historyWrite = this.historyWrites.get(targetId);
+    if (historyWrite) await this.parkUntil(historyWrite, 3 * inboundMediaTimeoutMs(), inbound);
     // The key a wait was for (the delivery in flight, or the copy the change read as foreign to), and the
     // removals of this id counted when it began.
     let waitedFor: { key: WAMessageKey; removals: number } | undefined;
@@ -647,9 +681,9 @@ export class BaileysChangeGuard {
 
   /**
    * Park a change until `until` settles or `limitMs` passes, whichever is first: a delivery's processing
-   * (at most three media download deadlines: a wait for room in the session, then the download) or the
-   * hold on an id's outcome. Never more than CHANGES_PARKED_LIMIT changes at once. Resolves true once it
-   * did wait, false when it was not parked.
+   * (at most three media download deadlines: a wait for room in the session, then the download), the
+   * hold on an id's outcome or the write of a history batch. Never more than CHANGES_PARKED_LIMIT changes
+   * at once. Resolves true once it did wait, false when it was not parked.
    * A parked change holds nothing the delivery needs. It gives up its inbound slot, which the delivery
    * may have to take back after waiting for room, and its place in its chat's order, which a change
    * never uses (it is not announced as a message), so it neither starves the delivery nor holds back the
@@ -716,7 +750,8 @@ export class BaileysChangeGuard {
   /**
    * Whether a change arriving under `key` names a message other than the one `original` is. The chats are compared as
    * the adapter writes them; `resolve` serves the comparison of the authors (see authorNeutral), since a group delete,
-   * the one change judged with it, names a group.
+   * the one change judged with it, names a group. The author of a channel post is not compared: any admin may change
+   * any post of the channel, and WhatsApp's server alone delivers the change.
    */
   readsAsForeign(
     original: WAMessageKey,
@@ -735,6 +770,7 @@ export class BaileysChangeGuard {
     return (
       differentWaIds(originalChats, keyChatIds(key), neutral) ||
       (checkAuthor &&
+        !isChannelJid(original.remoteJid ?? '') &&
         ((original.fromMe === true) !== (key.fromMe === true) ||
           (key.fromMe !== true && differentWaIds(authors, senders, this.authorNeutral(authors, senders, resolve)))))
     );
@@ -846,7 +882,7 @@ export class BaileysChangeGuard {
    * changes only for one from the same chat and from the message's author. A group admin may delete
    * anyone's message, so a group delete (`isDelete`) skips the author check; the caller passes `isDelete`
    * false for one whose sender the roster shows is no admin, unless every copy it judges reads as the sender's
-   * (see judgeGroupDelete).
+   * (see judgeGroupDelete). A change of a channel post skips it too (see readsAsForeign).
    * Compare raw identities and incoming alt pairs. A stored LID/phone pair matches only through a
    * reported directory lookup (`resolve`); own-message senderAlt is not proof of the recipient's phone.
    */
@@ -877,6 +913,6 @@ export class BaileysChangeGuard {
     };
     if (!overlap(chat(target), chat(envelope))) return false;
     const inGroup = chat(target).some(jid => parseWaId(jid).kind === 'group');
-    return (isDelete && inGroup) || overlap(author(target), author(envelope));
+    return isChannelJid(target.remoteJid ?? '') || (isDelete && inGroup) || overlap(author(target), author(envelope));
   }
 }

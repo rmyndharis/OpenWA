@@ -126,6 +126,7 @@ export class BaileysGroupPresenceEvents {
       ];
       for (const [status, ts] of stamps) {
         if (ts == null) continue;
+        this.host.noteReceived?.(key.remoteJid, key.id);
         const event: MessageReceiptEvent = {
           messageId: key.id,
           chatId: this.host.toNeutralJid(key.remoteJid),

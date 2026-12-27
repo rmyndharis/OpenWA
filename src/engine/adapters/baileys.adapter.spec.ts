@@ -3542,6 +3542,44 @@ describe('BaileysAdapter inbound fan-out', () => {
     expect(onHistoryMessages).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['stored', 'refused'])(
+    'hands on an edit of a message the history sync brings once its batch is %s',
+    async outcome => {
+      let settle!: () => void;
+      const onHistoryMessages = jest.fn(
+        () =>
+          new Promise<void>((resolve, reject) => {
+            settle = outcome === 'stored' ? resolve : () => reject(new Error('history unavailable'));
+          }),
+      );
+      const onMessageEdited = jest.fn();
+      const adapter = newAdapter();
+      await adapter.initialize({ onHistoryMessages, onMessageEdited });
+      baileys.getContentType.mockImplementation((content: object) => Object.keys(content)[0]);
+      const key = (id: string) => ({ remoteJid: '628111@s.whatsapp.net', fromMe: false, id });
+      const editOf = (id: string) => ({
+        key: key(`EDIT-${id}`),
+        message: { protocolMessage: { type: 14, key: key(id), editedMessage: { conversation: 'edited' } } },
+        messageTimestamp: 1700000060,
+      });
+      const edited = () => onMessageEdited.mock.calls.map(([event]: [{ messageId: string }]) => event.messageId);
+
+      fakeSock.fire('messaging-history.set', {
+        contacts: [],
+        chats: [],
+        messages: [{ key: key('H1'), message: { conversation: 'history' }, messageTimestamp: 1700000000 }],
+      });
+      fakeSock.fire('messages.upsert', { type: 'notify', messages: [editOf('H1'), editOf('ELSEWHERE')] });
+      await waitUntil(() => edited().length > 0, 2000);
+      await new Promise(resolve => setImmediate(resolve));
+      expect(edited()).toEqual(['ELSEWHERE']);
+
+      settle();
+      await waitUntil(() => edited().length > 1, 2000);
+      expect(edited()).toEqual(['ELSEWHERE', 'H1']);
+    },
+  );
+
   it('maps an ephemeral-wrapped history message to its real type and body (not unknown/empty)', async () => {
     const onHistoryMessages = jest.fn();
     const adapter = newAdapter();
@@ -3567,6 +3605,36 @@ describe('BaileysAdapter inbound fan-out', () => {
     // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
     const mapped = onHistoryMessages.mock.calls[0][0] as Array<{ id: string; type: string; body: string }>;
     expect(mapped[0]).toMatchObject({ id: 'H1', type: 'text', body: 'disappearing hello' });
+  });
+
+  it('tells how far the delivery of an own history message had come, and nothing of a received one', async () => {
+    const onHistoryMessages = jest.fn();
+    await newAdapter().initialize({ onHistoryMessages });
+    baileys.getContentType.mockReturnValue('conversation');
+    const message = (id: string, fromMe: boolean, status?: number) => ({
+      key: { remoteJid: '628111@s.whatsapp.net', fromMe, id },
+      message: { conversation: id },
+      messageTimestamp: 1700000000,
+      status,
+    });
+    fakeSock.fire('messaging-history.set', {
+      contacts: [],
+      chats: [],
+      messages: [
+        message('DELIVERED', true, 3),
+        message('PLAYED', true, 5),
+        message('UNTOLD', true),
+        message('IN', false, 4),
+      ],
+    });
+    await waitUntil(() => onHistoryMessages.mock.calls.length > 0, 2000);
+    const [mapped] = onHistoryMessages.mock.calls[0] as [Array<{ id: string; deliveryStatus?: string }>];
+    expect(mapped.map(({ id, deliveryStatus }) => [id, deliveryStatus])).toEqual([
+      ['DELIVERED', 'delivered'],
+      ['PLAYED', 'read'],
+      ['UNTOLD', undefined],
+      ['IN', undefined],
+    ]);
   });
 
   describe('a received album photo carries its album id on the live and history paths', () => {
@@ -3760,6 +3828,7 @@ describe('BaileysAdapter inbound fan-out', () => {
       ['EVENT_RSVP', { encEventResponseMessage: { eventCreationMessageKey: { id: 'EV1' } } }],
       ['EVENT_EDIT', { secretEncryptedMessage: { targetMessageKey: { id: 'EV1' }, secretEncType: 1 } }],
       ['ENC_COMMENT', { encCommentMessage: { targetMessageKey: { id: 'M1' } } }],
+      ['COMMENT', { commentMessage: { message: { conversation: 'a comment' }, targetMessageKey: { id: 'M1' } } }],
       ['STATUS_NOTE', { statusNotificationMessage: { originalMessageKey: { id: 'ST1' }, type: 2 } }],
       ['POLL_OPTION', { pollAddOptionMessage: { pollCreationMessageKey: { id: 'POLL1' } } }],
       [
@@ -6522,6 +6591,72 @@ describe('BaileysAdapter store-backed ops', () => {
       { deleteForMe: { deleteMedia: true, key: stored.key, timestamp: 1700000007 } },
       '628111@s.whatsapp.net',
     );
+  });
+
+  describe('deleteMessage for everyone of a channel post the account did not make', () => {
+    const CHANNEL = '120363000000000001@newsletter';
+    const post = {
+      key: { id: 'TARGET', remoteJid: CHANNEL, fromMe: false, server_id: '101' },
+      message: { conversation: 'hi' },
+      messageTimestamp: `${SENT_AT}`,
+    };
+    const refusal = (code: number) =>
+      Object.assign(new Error('Not Found'), {
+        output: { statusCode: code },
+        data: { message: 'Not Found', extensions: { error_code: code } },
+      });
+    const remove = async () => {
+      fakeStore.getMessage.mockResolvedValue(post);
+      const adapter = await ready();
+      await adapter.deleteMessage(CHANNEL, 'TARGET', true);
+    };
+
+    // WhatsApp Web reads the role in any case.
+    it.each(['ADMIN', 'OWNER', 'owner'])('revokes it for the %s of the channel', async role => {
+      fakeSock.newsletterMetadata.mockResolvedValue({ id: CHANNEL, viewer_metadata: { mute: 'OFF', role } });
+      await remove();
+      expect(fakeSock.newsletterMetadata).toHaveBeenCalledWith('jid', CHANNEL);
+      expect(fakeSock.sendMessage).toHaveBeenCalledWith(CHANNEL, { delete: post.key }, changeOption());
+      expect(fakeSock.chatModify).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['a subscriber', () => Promise.resolve({ id: CHANNEL, viewer_metadata: { role: 'SUBSCRIBER' } })],
+      ['an account whose role WhatsApp does not name', () => Promise.resolve({ id: CHANNEL })],
+      ['a channel WhatsApp does not know', () => Promise.resolve(null)],
+      ['a channel WhatsApp refuses to describe', () => Promise.reject(refusal(404))],
+      ['a channel WhatsApp refuses to describe without a code', () => Promise.reject(refusal(400))],
+    ])('deletes it for the account only for %s', async (_who, answer) => {
+      fakeSock.newsletterMetadata.mockImplementation(answer);
+      await remove();
+      expect(fakeSock.sendMessage).not.toHaveBeenCalled();
+      expect(fakeSock.chatModify).toHaveBeenCalledWith(
+        { deleteForMe: { deleteMedia: true, key: post.key, timestamp: SENT_AT } },
+        CHANNEL,
+      );
+    });
+
+    it('says in the log that WhatsApp refused to describe the channel', async () => {
+      const warn = jest.spyOn(LoggerService.prototype, 'warn').mockImplementation(() => undefined);
+      fakeSock.newsletterMetadata.mockRejectedValue(refusal(400));
+      await remove();
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('refused to describe the channel'),
+        expect.objectContaining({ code: 400, error: 'Not Found' }),
+      );
+      warn.mockRestore();
+    });
+
+    it.each([
+      ['rate-limits', refusal(429), EngineThrottledError],
+      ['times out', refusal(408), EngineNotSentError],
+      ['does not answer', refusal(500), EngineNotSentError],
+    ])('deletes nothing when WhatsApp %s the question', async (_what, error, expected) => {
+      fakeSock.newsletterMetadata.mockRejectedValue(error);
+      await expect(remove()).rejects.toBeInstanceOf(expected);
+      expect(fakeSock.sendMessage).not.toHaveBeenCalled();
+      expect(fakeSock.chatModify).not.toHaveBeenCalled();
+    });
   });
 
   describe('deleteMessage for everyone of another member message in a group', () => {
@@ -12106,6 +12241,61 @@ describe('BaileysAdapter status posting', () => {
     expect(fakeStore.getMessage).not.toHaveBeenCalled();
   });
 
+  it('gives a status it posted to a viewer who asks for it again, and under no other chat', async () => {
+    const message = { conversation: 'hello' };
+    fakeSock.sendMessage.mockResolvedValue({ key: { id: 'STATUS1' }, message });
+    fakeStore.getMessage.mockResolvedValue(null);
+    const adapter = await ready();
+    await adapter.postTextStatus('hello', { recipients: ['628111@c.us'] });
+    const make = jest.requireMock<{ default: jest.Mock }>('@whiskeysockets/baileys').default;
+    const [{ getMessage }] = make.mock.calls.at(-1) as [{ getMessage: (key: object) => Promise<unknown> }];
+
+    await expect(getMessage({ remoteJid: 'status@broadcast', fromMe: true, id: 'STATUS1' })).resolves.toBe(message);
+    await expect(getMessage({ remoteJid: '120363000@g.us', fromMe: true, id: 'STATUS1' })).resolves.toBeUndefined();
+  });
+
+  // Baileys forgets its copy at the first request outside a group, and every copy with the connection.
+  it('gives a change it sent again in its chat alone, and no text of a message deleted since', async () => {
+    const chat = '120363000@g.us';
+    const key = { remoteJid: chat, fromMe: true, id: 'M1' };
+    const timestamp = Math.floor(Date.now() / 1000);
+    fakeStore.getMessage.mockImplementation((_session: string, id: string) =>
+      Promise.resolve(id === 'M1' ? { key, message: { conversation: 'hello' }, messageTimestamp: timestamp } : null),
+    );
+    const sent: Array<{ id: string; message: object }> = [];
+    fakeSock.sendMessage.mockImplementation((jid: string, content: object, options: { messageId: string }) => {
+      const change = { key, ...('edit' in content && { editedMessage: { conversation: 'new' } }) };
+      const message = 'react' in content ? { reactionMessage: change } : { protocolMessage: change };
+      sent.push({ id: options.messageId, message });
+      return Promise.resolve({ key: { remoteJid: jid, fromMe: true, id: options.messageId }, message });
+    });
+    fakeSock.relayMessage.mockImplementation((_jid: string, message: object, options: { messageId: string }) => {
+      sent.push({ id: options.messageId, message });
+      return Promise.resolve(options.messageId);
+    });
+    const adapter = await ready();
+    const make = jest.requireMock<{ default: jest.Mock }>('@whiskeysockets/baileys').default;
+    type Resending = {
+      getMessage: (key: object) => Promise<unknown>;
+      openwaMayResend: (chat: string, ids: string[], requester: string) => Promise<string[]>;
+    };
+    const [{ getMessage, openwaMayResend }] = make.mock.calls.at(-1) as [Resending];
+
+    await adapter.reactToMessage(chat, 'M1', '+');
+    await adapter.setGroupMemberLabel(chat, 'Site A');
+    await adapter.editMessage(chat, 'M1', 'new');
+    expect(sent).toHaveLength(3);
+    for (const { id, message } of sent) {
+      await expect(getMessage({ remoteJid: chat, fromMe: true, id })).resolves.toBe(message);
+      await expect(getMessage({ remoteJid: '628111@s.whatsapp.net', fromMe: true, id })).resolves.toBeUndefined();
+    }
+
+    await adapter.deleteMessage(chat, 'M1');
+    const [reaction, label, edit, deletion] = sent.map(({ id }) => id);
+    const asked = ['M1', reaction, label, edit, deletion];
+    await expect(openwaMayResend(chat, asked, fakeSock.user!.id)).resolves.toEqual([reaction, label, deletion]);
+  });
+
   // A status send torn down by a stop or logout while the library is still writing it answers 409,
   // as a chat send does, rather than a raw Connection Closed 500 that the send breaker would count.
   it('a status post or revoke whose socket is torn down in flight reads as not ready', async () => {
@@ -15452,7 +15642,11 @@ describe('BaileysAdapter group metadata cache', () => {
     else process.env[TTL_ENV] = savedTtl;
   });
 
-  type SocketConfig = { cachedGroupMetadata: (jid: string) => Promise<unknown> };
+  type SocketConfig = {
+    cachedGroupMetadata: (jid: string) => Promise<unknown>;
+    openwaSentTo: (chat: string, id: string, recipients: string[]) => void;
+    openwaMayResend: (chat: string, ids: string[], requester: string) => Promise<string[]>;
+  };
   const socketConfig = (): SocketConfig => {
     const make = jest.requireMock<{ default: jest.Mock }>('@whiskeysockets/baileys').default;
     const calls = make.mock.calls as Array<[SocketConfig]>;
@@ -15475,6 +15669,19 @@ describe('BaileysAdapter group metadata cache', () => {
     expect(first).toBe(second);
     expect(fakeSock.groupMetadata).toHaveBeenCalledTimes(1);
     expect(fakeSock.groupMetadata).toHaveBeenCalledWith(GROUP);
+  });
+
+  it('is asked who may get a message again, and only for somebody it did not go to', async () => {
+    await ready();
+    const { cachedGroupMetadata, openwaSentTo, openwaMayResend } = socketConfig();
+    await cachedGroupMetadata(GROUP);
+    openwaSentTo(GROUP, 'M1', ['628222@s.whatsapp.net']);
+
+    await expect(openwaMayResend(GROUP, ['M1'], '628222:4@s.whatsapp.net')).resolves.toEqual(['M1']);
+    await expect(openwaMayResend(GROUP, ['M1'], '628111:4@s.whatsapp.net')).resolves.toEqual(['M1']);
+    expect(fakeSock.groupMetadata).toHaveBeenCalledTimes(1);
+    await expect(openwaMayResend(GROUP, ['M1'], '628333:4@s.whatsapp.net')).resolves.toEqual([]);
+    expect(fakeSock.groupMetadata).toHaveBeenCalledTimes(2);
   });
 
   it('lets a failed query surface as the send error and tries again on the next send', async () => {
@@ -16266,7 +16473,8 @@ describe('a message whose stored target the store fails to read', () => {
       };
     const kept: Record<string, string[]> = {
       'a delete of a stored copy': ['change M1 REV-1 blank'],
-      'a delete waiting for its message, still downloading': ['change M1 REV-1 blank', 'message M1 M1'],
+      // Not the message, which was told of as deleted: the next engine would report it with its content.
+      'a delete waiting for its message, still downloading': ['change M1 REV-1 blank'],
       'a delete the store reaches after the teardown': ['change M1 REV-1 blank'],
       'an encrypted edit whose message could not be read': ['message ENV-A M1'],
       'a poll vote whose poll could not be read': ['message VOTE-1 POLL1'],

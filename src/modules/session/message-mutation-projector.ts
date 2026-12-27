@@ -11,7 +11,7 @@ import { updateMessageMetadata } from '../message/message-metadata';
 import { type MutationSource, type StoredMessageRef, storedSpellings } from './message-mutation-guard';
 import type { ContactDirectory } from '../../engine/identity/jid-candidates';
 import type { LidRowVetoes } from '../../engine/identity/lid-mapping-store.service';
-import { parseWaId } from '../../engine/identity/wa-id';
+import { isChannelJid, parseWaId } from '../../engine/identity/wa-id';
 import { judgeStoredRow, outboxPayloadPredicate, revokeSourceFor } from './message-row-judgement';
 import type { ChangeSlots, EditSlot, OwnRow } from './message-change-park';
 import type { SessionOwnershipService } from './session-ownership.service';
@@ -95,7 +95,8 @@ async function claimedRow(
 ): Promise<FindOptionsWhere<Message>> {
   const group = Boolean(source.chatId?.endsWith('@g.us'));
   const memberRevoke = source.kind === 'revoke' && group && source.fromMe === false && source.admin === false;
-  const authorOnly = source.kind === 'edit' || (source.kind === 'revoke' && !group);
+  const authorOnly =
+    !isChannelJid(source.chatId ?? '') && (source.kind === 'edit' || (source.kind === 'revoke' && !group));
   const chats = new Set<string>();
   for (const chat of [source.chatId, source.callerChatId]) {
     for (const id of chat ? await storedSpellings(chat, directory) : []) chats.add(id);

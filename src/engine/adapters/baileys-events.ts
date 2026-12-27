@@ -148,6 +148,11 @@ export class BaileysEvents {
     return this.guard.wasDeletedForEveryone(messageId);
   }
 
+  /** Whether one was accepted of a message of the account's own (see deletedForEveryone in the guard). */
+  wasOwnTakenBack(messageId: string): boolean {
+    return this.guard.wasOwnTakenBack(messageId);
+  }
+
   /** The text of an edit announced while this message is still being processed, if it may change `target`. */
   pendingEditOf(messageId: string, target: WAMessageKey): string | undefined {
     return this.guard.pendingEditOf(messageId, target);
@@ -156,6 +161,11 @@ export class BaileysEvents {
   /** Record an accepted delete for everyone of this message. */
   markDeletedForEveryone(messageId: string): void {
     this.guard.markDeletedForEveryone(messageId);
+  }
+
+  /** Have the changes of these messages wait for `write`, which stores the history batch they came in. */
+  holdForHistory(messages: WAMessage[], write: Promise<void>): Promise<void> {
+    return this.guard.holdForHistory(messages, write);
   }
 
   /** Apply a history delete to the raw cache without announcing a live message event. */
@@ -364,7 +374,15 @@ export class BaileysEvents {
         // matches the chatId of the message events it accompanies.
         const chatId = chat ? this.host.toNeutralJid(chat) : undefined;
         const id = u.key.id;
-        this.guard.announceAck(id, () => this.host.getOnMessageAck()?.(id, status, chatId));
+        const announce = (): void =>
+          this.guard.announceAck(id, () => this.host.getOnMessageAck()?.(id, status, chatId));
+        if (status === 'failed' && chat && this.host.isOneCopy) {
+          // A device that could not read a group message or a status was sent a copy of its own, under the same id. The
+          // receipts of the same batch, which may say that somebody has the message, are handed over after this.
+          queueMicrotask(() => {
+            if (!this.host.isOneCopy?.(chat, id)) announce();
+          });
+        } else announce();
       }
       // The library keeps a channel post's server id for this socket only, and a delete needs it.
       const serverId = u.update?.key?.server_id;
@@ -619,12 +637,15 @@ export class BaileysEvents {
 
       if (contentType === 'protocolMessage' || contentType === 'reactionMessage') {
         const targetId = normalizedRoot?.protocolMessage?.key?.id ?? normalizedRoot?.reactionMessage?.key?.id;
-        // A delete is never held: it lands now, and whatever is handed back of the message after it is refused.
         const overwrites =
           contentType === 'reactionMessage' ||
           normalizedRoot?.protocolMessage?.type === b.proto.Message.ProtocolMessage.Type.MESSAGE_EDIT;
         await this.prepareMessageChange(targetId, stepOpts, async (releasePreparation, yieldSlot) => {
-          if (overwrites && keptBehindFor(this.host, msg, targetId, stepOpts)) return;
+          // A delete is held for no change: it lands now, and one handed back after it finds the row deleted. The message
+          // itself, handed back after its delete, would be a new one: that delete goes behind it, also while WhatsApp
+          // delivers the message again, as another stop can cut that delivery too.
+          const deletesKept = !overwrites && !!targetId && this.host.isMessageKept?.(targetId) === true;
+          if ((overwrites || deletesKept) && keptBehindFor(this.host, msg, targetId, stepOpts, deletesKept)) return;
           await this.changes.processMessageChange(b, msg, normalizedRoot, contentType, {
             ...stepOpts,
             yieldSlot,
@@ -752,7 +773,10 @@ export class BaileysEvents {
       );
     } finally {
       // Cut by a teardown before it went out: kept for the session's next engine, ahead of the changes that waited for it.
-      if (!out.done && opts.generation !== this.guard.getStoredWriteGeneration()) {
+      // Not once it was deleted for everyone, which that engine would not know.
+      const id = msg.key?.id;
+      const deleted = !!id && this.guard.wasDeletedForEveryone(id);
+      if (!out.done && !deleted && opts.generation !== this.guard.getStoredWriteGeneration()) {
         keepCutFor(this.host, msg, stepOpts);
       }
       // Emitted by now, or never to be: what waited for this message goes to the session in the same turn, so

@@ -349,6 +349,11 @@ export class MessageProjector implements OnModuleDestroy {
     return this.recoveryPark.isChangeKept(sessionId, targetId);
   }
 
+  /** Whether message `messageId` itself is kept to be handed back (see keepUnreadInbound). */
+  isMessageKept(sessionId: string, messageId: string): boolean {
+    return this.recoveryPark.isMessageKept(sessionId, messageId);
+  }
+
   /** Run `listener` for each session whose row is gone (see forgetSession). */
   onForgetSession(listener: (sessionId: string) => void): void {
     this.forgetListeners.add(listener);

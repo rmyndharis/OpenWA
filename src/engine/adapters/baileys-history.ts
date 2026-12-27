@@ -1,6 +1,15 @@
+import { randomBytes } from 'crypto';
 import { parseWaId } from '../identity/wa-id';
 import type * as BaileysLib from '@whiskeysockets/baileys';
-import type { Chat, Contact as BaileysContact, WAMessage, WAMessageKey, WASocket } from '@whiskeysockets/baileys';
+import type {
+  Chat,
+  Contact as BaileysContact,
+  PendingScheduledMessage,
+  WAMessage,
+  WAMessageKey,
+  WASocket,
+  proto,
+} from '@whiskeysockets/baileys';
 import { EngineEventCallbacks, IncomingMessage, MessageType } from '../interfaces/whatsapp-engine.interface';
 import {
   buildIncomingMessageFromBaileys,
@@ -16,11 +25,13 @@ import {
   hasNoContentOfItsOwn,
   isBaileysCatalogShare,
   keyParticipant,
+  mapBaileysStatus,
   normalizeBaileysContent,
 } from './baileys-message-mapper';
 import { BAILEYS_QUERY_BUDGET_MS, withQueryDeadline } from './baileys-query-deadline';
 import { isDroppedEphemeral } from './inbound-media-cap';
 import { parseBaileysNumber } from './baileys-number';
+import { type ScheduledMessageCache } from './baileys-auth-store';
 import { type createLogger } from '../../common/services/logger.service';
 
 /**
@@ -64,6 +75,10 @@ export interface BaileysHistoryHost {
   extractEphemeralDuration(msg: WAMessage): number | undefined;
   /** The currently-registered onHistoryMessages callback, if any (assigned at initialize()). */
   getOnHistoryMessages(): EngineEventCallbacks['onHistoryMessages'];
+  /** Where Baileys keeps the messages that wait for their scheduled time. */
+  getScheduledMessages?(): ScheduledMessageCache;
+  /** When WhatsApp linked this device, epoch ms, when that is known. */
+  getLinkedAt?(): number | undefined;
   getStoredWriteGeneration?(): number;
 }
 
@@ -126,9 +141,55 @@ function revokeFallbackKey(
   return { remoteJid: envelope.remoteJid, remoteJidAlt: envelope.remoteJidAlt, fromMe: false, id: target.id };
 }
 
+/** How far the gateway's clock may run behind WhatsApp's, for a message just sent not to be taken for one to come. */
+const SCHEDULE_CLOCK_MARGIN_MS = 60_000;
+
+/** Wire values of `proto.WebMessageInfo.StubType.REVOKE` and `ADMIN_REVOKE`: the mark of a deleted message. */
+const REVOKED_STUB_TYPES = [1, 132] as WAMessage['messageStubType'][];
+
+/**
+ * The key of the message a history record says was deleted: named by a delete itself, or by the mark the phone files in
+ * place of the message, under another id. A mark that names none is what the library's event buffer makes of a message
+ * whose delete came in the same flush; the delete follows as a message of its own.
+ */
+function historyRevokeTarget(b: typeof BaileysLib, msg: WAMessage): WAMessageKey | undefined {
+  const protocol = normalizeBaileysContent(msg.message, b.normalizeMessageContent)?.protocolMessage;
+  if (protocol?.key && protocol.type === b.proto.Message.ProtocolMessage.Type.REVOKE) return protocol.key;
+  if (!REVOKED_STUB_TYPES.includes(msg.messageStubType)) return undefined;
+  const [id] = (msg.messageStubParameters as string[] | null | undefined) ?? [];
+  return { ...msg.key, id };
+}
+
+/**
+ * The message an edit in the history stands for, undefined for any other record. The phone files a message edited before
+ * the link as its last edit: under that edit's id, dated as the message, holding the whole message as it reads now. Only
+ * the id is taken from the key inside, which a contact's client writes from its own side. What ties a photo to its album
+ * can be on the edit alone.
+ */
+function editedHistoryMessage(b: typeof BaileysLib, msg: WAMessage): WAMessage | undefined {
+  const content = normalizeBaileysContent(msg.message, b.normalizeMessageContent);
+  const edit = content?.protocolMessage;
+  if (!edit?.key?.id || !edit.editedMessage) return undefined;
+  const messageContextInfo = { ...content?.messageContextInfo, ...edit.editedMessage.messageContextInfo };
+  return { ...msg, key: { ...msg.key, id: edit.key.id }, message: { ...edit.editedMessage, messageContextInfo } };
+}
+
+/** The content of a history record with the record's disappearing timer, which a live message carries inside. */
+function timedContent(b: typeof BaileysLib, msg: WAMessage): proto.IMessage {
+  const content = normalizeBaileysContent(msg.message, b.normalizeMessageContent) ?? {};
+  const type = contentTypeOf(content, b.getContentType) as keyof proto.IMessage | undefined;
+  if (!type || !msg.ephemeralDuration) return content;
+  const { conversation, ...rest } = content;
+  const node = (conversation ? { text: conversation } : content[type]) as { contextInfo?: proto.IContextInfo };
+  const contextInfo = { ...node.contextInfo, expiration: msg.ephemeralDuration };
+  return { ...rest, [conversation ? 'extendedTextMessage' : type]: { ...node, contextInfo } };
+}
+
 export class BaileysHistory {
   private static readonly TRACKED_LID_MESSAGES_LIMIT = 2_000;
   private readonly lidByMessageId = new Map<string, { chatId: string; fromMe: boolean }>();
+  /** The scheduled messages Baileys was given, by reveal key: a later chunk holds some again, however they ended. */
+  private readonly scheduledGiven = new Set<string>();
 
   constructor(private readonly host: BaileysHistoryHost) {}
 
@@ -177,7 +238,9 @@ export class BaileysHistory {
     // matched with the message of its own chat.
     const sources = new Map<IncomingMessage, WAMessage>();
     const targets = new Map<string, WAMessage[]>();
-    for (const msg of messages) {
+    for (const record of messages) {
+      const edited = editedHistoryMessage(b, record);
+      let msg = edited ?? record;
       if (msg.key?.id) targets.set(msg.key.id, [...(targets.get(msg.key.id) ?? []), msg]);
       if (syncContacts && msg.key?.fromMe !== true && msg.pushName) {
         const sender = keyParticipant(msg.key ?? {}) ?? msg.key?.remoteJid;
@@ -185,16 +248,20 @@ export class BaileysHistory {
           nameUpdates.push({ id: sender, notify: msg.pushName });
         }
       }
+      if (msg.scheduledMessageMetadata || msg.message?.conditionalRevealMessage) {
+        const due = await this.keepUntilDue(b, msg);
+        if (!current()) return;
+        if (!due) continue;
+        msg = due;
+      }
       const incoming = this.mapHistoryMessage(b, msg);
       if (incoming) {
+        if (edited) incoming.edited = true;
         mapped.push(incoming);
         sources.set(incoming, msg);
       } else if (msg.key?.remoteJid) {
-        const content = normalizeBaileysContent(msg.message, b.normalizeMessageContent);
-        const protocol = content?.protocolMessage;
-        if (protocol && protocol.type === b.proto.Message.ProtocolMessage.Type.REVOKE && protocol.key?.id) {
-          revokes.push({ message: msg, target: protocol.key });
-        }
+        const target = historyRevokeTarget(b, msg);
+        if (target?.id) revokes.push({ message: msg, target });
       }
     }
     // Targets can precede or follow their revokes, including across separate history chunks.
@@ -215,7 +282,11 @@ export class BaileysHistory {
       if (!key?.remoteJid) continue;
       const timestamp = toUnixSeconds(original?.messageTimestamp ?? message.messageTimestamp);
       const cleared = this.revokedMessage(key, timestamp);
+      // For the sink, which leaves no row of a disappearing message while those are not stored.
+      cleared.ephemeralDuration = this.host.extractEphemeralDuration(original ?? message);
       mapped.push(cleared);
+      // A mark holds the place of the message in the chat, where a delete has one of its own.
+      if (message.messageStubType) sources.set(cleared, { ...message, key });
       const confirmedKey = JSON.stringify([cleared.id, cleared.chatId, cleared.fromMe]);
       for (const remoteJid of [key.remoteJid, message.key.remoteJid]) {
         if (!remoteJid) continue;
@@ -243,9 +314,9 @@ export class BaileysHistory {
         revoked.push(m);
       }
       for (const incoming of mapped) {
-        if (incoming.type === 'revoked') continue;
-        const original = sources.get(incoming)!;
+        const original = sources.get(incoming);
         const deleted = revokedKeys.has(JSON.stringify([incoming.id, incoming.chatId, incoming.fromMe]));
+        if (!original || (incoming.type === 'revoked' && !deleted)) continue;
         if (parseWaId(incoming.chatId).kind === 'lid') {
           this.rememberLidMessage(incoming.id, incoming.chatId, incoming.fromMe);
         }
@@ -284,6 +355,72 @@ export class BaileysHistory {
         }
       }
     }
+  }
+
+  /**
+   * Hands a message that still waits for its scheduled time to Baileys, as if it had come live: the history holds a
+   * contact's sealed, and the account's own in the clear with the key it was sealed with. Baileys reports it when its
+   * key comes or WhatsApp says that it was sent, and drops it when it is cancelled. That can happen between the link and
+   * this chunk, when Baileys does not hold the message yet, so such a one is reported here. Answers the message itself
+   * when it is one of the history: sent before the link, or not to be kept.
+   */
+  private async keepUntilDue(b: typeof BaileysLib, msg: WAMessage): Promise<WAMessage | undefined> {
+    const base64 = (bytes: Uint8Array): string => Buffer.from(bytes).toString('base64');
+    const { revealKeyId, revealKey, scheduledTime } = msg.scheduledMessageMetadata ?? {};
+    const scheduledTimestamp = toUnixSeconds(scheduledTime, 0);
+    const store = this.host.getScheduledMessages?.();
+    let sealed = msg.message?.conditionalRevealMessage;
+    try {
+      if (msg.key.fromMe) {
+        if (!revealKeyId || !revealKey) return msg;
+        if (scheduledTimestamp * 1000 <= (this.host.getLinkedAt?.() ?? Date.now())) return msg;
+        const encIv = randomBytes(12);
+        const content = b.proto.Message.encode(timedContent(b, msg)).finish();
+        sealed = { revealKeyId, encIv, encPayload: b.aesEncryptGCM(content, revealKey, encIv, new Uint8Array(0)) };
+      }
+      if (!store || !sealed?.revealKeyId || !sealed.encIv || !sealed.encPayload) return msg;
+      const id = sealed.revealKeyId;
+      if (this.scheduledGiven.has(id) || (await store.read(b.cancelledScheduledMessageCacheKey(id)))) return undefined;
+      const secret = msg.message?.messageContextInfo?.messageSecret ?? msg.messageSecret;
+      if (msg.key.fromMe && revealKey && scheduledTimestamp * 1000 <= Date.now() + SCHEDULE_CLOCK_MARGIN_MS) {
+        await this.reportDue(msg, b.decryptConditionalRevealMessage(sealed, revealKey, secret), scheduledTimestamp);
+        this.scheduledGiven.add(id);
+        return undefined;
+      }
+      const waiting: PendingScheduledMessage = {
+        key: { ...msg.key },
+        pushName: msg.pushName,
+        verifiedBizName: msg.verifiedBizName,
+        encIv: base64(sealed.encIv),
+        encPayload: base64(sealed.encPayload),
+        ...(secret?.length ? { outerMessageSecret: base64(secret) } : {}),
+        ...(msg.key.fromMe && revealKey ? { revealKey: base64(revealKey) } : {}),
+        scheduledTimestamp,
+      };
+      if (!(await store.keep(b.pendingScheduledMessageCacheKey(id), waiting))) return msg;
+      this.scheduledGiven.add(id);
+      // Looked for only now: a key that comes from here on finds the message.
+      const early = await store.read(b.orphanRevealKeyCacheKey(id));
+      if (!early) return undefined;
+      const message = b.decryptConditionalRevealMessage(sealed, Buffer.from(early.value as string, 'base64'), secret);
+      await store.del(b.pendingScheduledMessageCacheKey(id));
+      await store.del(b.orphanRevealKeyCacheKey(id));
+      await this.reportDue(msg, message, Math.floor(early.at / 1000));
+      return undefined;
+    } catch (error) {
+      this.host.logger.warn('A scheduled message of the history could not be kept for its time', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return msg;
+    }
+  }
+
+  /** Has Baileys take a scheduled message for the live one it has become, sent at `at` (unix seconds). */
+  private async reportDue(msg: WAMessage, message: proto.IMessage, at: number): Promise<void> {
+    const { key, verifiedBizName } = msg;
+    // Baileys would take the name on an own message for a new name of the account.
+    const pushName = key.fromMe ? undefined : msg.pushName;
+    await this.sock().upsertMessage({ key, pushName, verifiedBizName, message, messageTimestamp: at }, 'notify');
   }
 
   private revokedMessage(key: WAMessageKey, timestamp: number): IncomingMessage {
@@ -434,7 +571,7 @@ export class BaileysHistory {
     const commerce = extractBaileysCommerce(content, contentType);
     const button = extractBaileysButtonReply(content, contentType);
     const buttons = extractBaileysButtons(content, contentType);
-    return buildIncomingMessageFromBaileys(
+    const message = buildIncomingMessageFromBaileys(
       {
         id: msg.key.id,
         remoteJid: msg.key.remoteJid,
@@ -466,5 +603,8 @@ export class BaileysHistory {
       },
       jid => this.host.toNeutralJid(jid),
     );
+    // On a received message it is the account's own reading, which a received row does not keep.
+    if (message.fromMe) message.deliveryStatus = mapBaileysStatus(msg.status) ?? undefined;
+    return message;
   }
 }

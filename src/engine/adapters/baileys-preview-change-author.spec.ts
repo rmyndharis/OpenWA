@@ -183,6 +183,31 @@ describe('Baileys chat preview against an edit or delete from someone other than
     });
   });
 
+  // Any admin of a channel may change any post of it, and the account may be one of them.
+  it('applies the edit and the delete of a channel post to its preview whoever made the post', async () => {
+    const channel = '120363000000000002@newsletter';
+    const { events, store } = build();
+    const preview = () => store.listChats().find(c => c.id === channel);
+    const post = (key: WAMessage['key'], message: WAMessage['message']) =>
+      events.handleMessagesUpsert({ type: 'notify', messages: [{ key, message, messageTimestamp: 1_700_000_000 }] });
+    post({ id: 'POST', remoteJid: channel, fromMe: false }, { conversation: 'opens at 8' });
+    await settle();
+    expect(preview()?.lastMessage).toBe('opens at 8');
+
+    const target = { id: 'POST', remoteJid: channel, fromMe: true };
+    const own = { remoteJid: channel, fromMe: true };
+    events.handleMessagesUpsert({
+      type: 'notify',
+      messages: [change(own, { type: 14, key: target, editedMessage: { conversation: 'opens at 9' } })],
+    });
+    await settle();
+    expect(preview()?.lastMessage).toBe('opens at 9');
+
+    events.handleMessagesUpsert({ type: 'notify', messages: [change(own, { type: 0, key: target })] });
+    await settle();
+    expect(preview()).toMatchObject({ lastMessage: '', lastMessageType: 'revoked' });
+  });
+
   describe('a group delete of another member last message', () => {
     const roster =
       (otherIsAdmin: boolean): Roster =>

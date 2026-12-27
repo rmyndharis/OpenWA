@@ -12,6 +12,7 @@ import { boundPollOptions, boundPollText } from './message-mapper';
 import { toUnixSeconds, type BaileysTimestamp } from './baileys-history';
 import { parseBaileysNumber } from './baileys-number';
 import { bytesOf, hasSecretPayloadBounds, messageSecretOf } from './baileys-secret-payload';
+import { isEphemeralStorageEnabled } from './inbound-media-cap';
 import { chatKind } from '../identity/wa-id';
 import {
   DELETED_FOR_EVERYONE_LIMIT,
@@ -21,6 +22,7 @@ import {
   keepUnreadFor,
   keptBehindFor,
   keyChatIds,
+  librarySecretFor,
   ownBareJidsFor,
   toEditUnixSeconds,
   type BaileysEventResponse,
@@ -372,10 +374,10 @@ export class BaileysPollEventResponses {
 
   /**
    * An RSVP to a WhatsApp event. Baileys decrypts it itself while processing the inbound
-   * `encEventResponseMessage` (whose upsert the live path drops as non-content): it reads the event
-   * creation message's `messageSecret` through the socket's getMessage, which this adapter backs
-   * with the message store, and re-emits the plaintext as a `messages.update` of the CREATION
-   * message's key. An RSVP to an event the store does not hold cannot be decrypted and never
+   * `encEventResponseMessage` (whose upsert the live path drops as non-content), with the event
+   * creation message's `messageSecret`: the one it keeps itself (see librarySecretFor), or the one
+   * of the stored event, which the socket's getMessage answers. It re-emits the plaintext as a
+   * `messages.update` of the CREATION message's key. An RSVP to an event neither holds never
    * arrives here. Decryption authenticates the responder, since the key is derived from their jid.
    */
   private async emitEventResponse(
@@ -398,6 +400,12 @@ export class BaileysPollEventResponses {
     // revoke or reaction aimed at a message of another chat is. Fails open like those: a store that
     // cannot be read, or ids that cannot be compared, report the RSVP as before.
     const stored = await this.guard.readStoredMessage(eventKey.id, 'reading the event an RSVP answers');
+    // The session dropped the event with its disappearing-messages chat, but the library still reads the answers to it.
+    if (!stored && !isEphemeralStorageEnabled()) {
+      const { remoteJid, remoteJidAlt } = envelope;
+      const key = { ...eventKey, remoteJid, remoteJidAlt: envelope.fromMe ? undefined : remoteJidAlt };
+      if ((await librarySecretFor(this.host, await this.host.loadLib(), key)) === null) return;
+    }
     if (generation !== this.guard.getStoredWriteGeneration()) return;
     if (stored && differentWaIds(keyChatIds(stored.key), keyChatIds(envelope), jid => this.host.toNeutralJid(jid))) {
       this.host.logger.warn('Dropping an event response sent in a chat other than its event', {

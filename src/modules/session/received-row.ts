@@ -109,7 +109,7 @@ export class KeptInbound implements RecoveryRecord {
   ingestedRow?: StatusUpdate;
   /** User part of the linked phone number that received it, when known; held back if another number runs. */
   account?: string;
-  /** True when kept because a teardown cut processing short (uses the seven-day age bound). */
+  /** True when kept because a teardown cut processing short, or behind such a one (uses the seven-day age bound). */
   keptAtTeardown?: boolean;
 
   constructor(
