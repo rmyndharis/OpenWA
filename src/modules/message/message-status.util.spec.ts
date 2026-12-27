@@ -31,15 +31,20 @@ describe('deliveryStatusToAck (deprecated legacy ack integer)', () => {
 });
 
 describe('ackStatusTransitionFrom (monotonic delivery-state guard)', () => {
-  it('DELIVERED may advance only from PENDING/SENT (never downgrades a READ row)', () => {
-    expect(ackStatusTransitionFrom(MessageStatus.DELIVERED)).toEqual([MessageStatus.PENDING, MessageStatus.SENT]);
+  it('DELIVERED may advance only from PENDING/SENT/FAILED (never downgrades a READ row)', () => {
+    expect(ackStatusTransitionFrom(MessageStatus.DELIVERED)).toEqual([
+      MessageStatus.PENDING,
+      MessageStatus.SENT,
+      MessageStatus.FAILED,
+    ]);
     expect(ackStatusTransitionFrom(MessageStatus.DELIVERED)).not.toContain(MessageStatus.READ);
   });
 
-  it('READ may advance from PENDING/SENT/DELIVERED', () => {
+  it('READ may advance from PENDING/SENT/FAILED/DELIVERED', () => {
     expect(ackStatusTransitionFrom(MessageStatus.READ)).toEqual([
       MessageStatus.PENDING,
       MessageStatus.SENT,
+      MessageStatus.FAILED,
       MessageStatus.DELIVERED,
     ]);
   });

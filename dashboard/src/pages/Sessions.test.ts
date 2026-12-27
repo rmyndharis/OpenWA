@@ -514,6 +514,93 @@ test('a never-linked session still gets the pairing placeholder', async () => {
   within(card).getByRole('button', { name: 'Show QR' });
 });
 
+const LAUNCH_ERROR = 'getaddrinfo ENOTFOUND web.whatsapp.com';
+
+// A launch that keeps failing leaves the session `initializing` through its reconnect backoff, and the gateway sends
+// the reason with that status too. A card that showed it only once `failed` never showed it for a session that is
+// tried again without end.
+test('an initializing card shows why its launch keeps failing, on either layout', async () => {
+  const { screen, within } = rtl;
+  resetFetchCalls();
+  const linked: Session = {
+    ...SESSION_RECONNECTING,
+    id: 'sess-retry-1',
+    name: 'retrying-bot',
+    lastError: LAUNCH_ERROR,
+  };
+  const unlinked: Session = { ...linked, id: 'sess-retry-2', name: 'retrying-new', phone: null };
+  SESSIONS.push(linked, unlinked);
+  try {
+    renderSessions();
+    const linkedCard = (await screen.findByText('retrying-bot')).closest('.session-card') as HTMLElement;
+    within(linkedCard).getByText('15550002222');
+    assert.equal(within(linkedCard).getByText(LAUNCH_ERROR).getAttribute('title'), LAUNCH_ERROR);
+
+    // Never linked: the pairing placeholder, which would read as a QR on its way.
+    const unlinkedCard = screen.getByText('retrying-new').closest('.session-card') as HTMLElement;
+    assert.ok(unlinkedCard.querySelector('.qr-placeholder'));
+    within(unlinkedCard).getByText(LAUNCH_ERROR);
+
+    // One that is starting, with nothing reported, has no such row.
+    const starting = screen.getByText('reconnecting-bot').closest('.session-card') as HTMLElement;
+    assert.equal(starting.querySelector('.session-error') === null, true);
+  } finally {
+    SESSIONS.splice(SESSIONS.indexOf(linked), 2);
+  }
+});
+
+// The reason belongs to the status it came with, and a push carries none. A session started again from elsewhere
+// would otherwise show, while it starts, the failure it has just left.
+test('a status push drops the reason of the status it replaces', async () => {
+  const { screen, within, waitFor } = rtl;
+  resetFetchCalls();
+  window.sessionStorage.setItem('openwa_api_key_id', 'test-key');
+  const failed: Session = {
+    ...SESSION_RECONNECTING,
+    id: 'sess-failed-1',
+    name: 'failed-bot',
+    status: 'failed',
+    engineLoaded: false,
+    lastError: LAUNCH_ERROR,
+  };
+  SESSIONS.push(failed);
+  try {
+    renderSessions();
+    const card = (await screen.findByText('failed-bot')).closest('.session-card') as HTMLElement;
+    within(card).getByText(LAUNCH_ERROR);
+
+    pushSessionStatus(failed.id, 'initializing');
+
+    await waitFor(() => within(card).getByText('Starting...'));
+    assert.equal(card.querySelector('.session-error') === null, true);
+  } finally {
+    SESSIONS.splice(SESSIONS.indexOf(failed), 1);
+  }
+});
+
+// A relaunch that fails changes no status, so nothing is pushed for it. The list is read again while a card reads
+// `initializing`, which brings the reason to a page that was open before the launch failed.
+test('the list is read again while a card is initializing, which brings the reason of a failed launch', async () => {
+  const { screen, within, act } = rtl;
+  resetFetchCalls();
+  const row: Session = { ...SESSION_RECONNECTING, id: 'sess-retry-3', name: 'retrying-late' };
+  SESSIONS.push(row);
+  // The page sets its interval with the first list: on the fake clock before it renders.
+  mock.timers.enable({ apis: ['setInterval'] });
+  try {
+    renderSessions();
+    const card = (await screen.findByText('retrying-late')).closest('.session-card') as HTMLElement;
+    assert.equal(card.querySelector('.session-error') === null, true);
+
+    Object.assign(row, { lastError: LAUNCH_ERROR });
+    act(() => mock.timers.tick(30_000));
+
+    await within(card).findByText(LAUNCH_ERROR);
+  } finally {
+    SESSIONS.splice(SESSIONS.indexOf(row), 1);
+  }
+});
+
 test('creating a session issues POST /api/sessions with the entered name', async () => {
   const { screen, fireEvent, waitFor, within } = rtl;
   resetFetchCalls();

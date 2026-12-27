@@ -43,9 +43,11 @@ describe('a delivery ack names the chat of the message it advances', () => {
     waitUntil(async () => (await statusOf(id)) === status);
   const statusOf = async (id: string): Promise<MessageStatus | undefined> =>
     (await repository.findOne({ where: { sessionId: 's1', waMessageId: id } }))?.status;
-  const announced = (id: string): number =>
-    dispatch.mock.calls.filter(([, event, payload]) => event === 'message.ack' && (payload as { id: string }).id === id)
-      .length;
+  const statuses = (id: string): DeliveryStatus[] =>
+    (dispatch.mock.calls as Array<[string, string, { id: string; status: DeliveryStatus }]>)
+      .filter(([, event, payload]) => event === 'message.ack' && payload.id === id)
+      .map(([, , payload]) => payload.status);
+  const announced = (id: string): number => statuses(id).length;
 
   async function seed(waMessageId: string, chatId: string): Promise<Message> {
     return repository.save(
@@ -175,6 +177,31 @@ describe('a delivery ack names the chat of the message it advances', () => {
     await settle();
     expect(await statusOf('WA_LID_SAME')).toBe(MessageStatus.DELIVERED);
     expect(await statusOf('WA_LID_OTHER')).toBe(MessageStatus.SENT);
+  });
+
+  it('announces no status below the one the message has', async () => {
+    // Every device confirms a message on its own, the account's included, whose receipt says `sent`: one that was off
+    // does so long after the message was delivered or read.
+    await seed('WA_LATE', PEER);
+    const given = ['sent', 'delivered', 'sent', 'failed', 'delivered', 'read', 'delivered', 'sent', 'failed', 'read'];
+    for (const status of given as DeliveryStatus[]) ack('WA_LATE', status, PEER);
+    await waitUntil(() => statuses('WA_LATE').length === 5);
+    expect(statuses('WA_LATE')).toEqual(['sent', 'delivered', 'delivered', 'read', 'read']);
+    expect(await statusOf('WA_LATE')).toBe(MessageStatus.READ);
+  });
+
+  it('advances a message that had failed once a recipient has it, and not back when it fails again', async () => {
+    await seed('WA_AGAIN', PEER);
+    ack('WA_AGAIN', 'failed', PEER);
+    await advanced('WA_AGAIN', MessageStatus.FAILED);
+    ack('WA_AGAIN', 'sent', PEER);
+    ack('WA_AGAIN', 'delivered', PEER);
+    await advanced('WA_AGAIN', MessageStatus.DELIVERED);
+    ack('WA_AGAIN', 'failed', PEER);
+    ack('WA_AGAIN', 'delivered', PEER);
+    await waitUntil(() => statuses('WA_AGAIN').length === 3);
+    expect(statuses('WA_AGAIN')).toEqual(['failed', 'delivered', 'delivered']);
+    expect(await statusOf('WA_AGAIN')).toBe(MessageStatus.DELIVERED);
   });
 
   it('advances a message the account sent to a broadcast list for a recipient receipt', async () => {

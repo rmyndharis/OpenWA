@@ -812,7 +812,7 @@ describe('HookManager fail-closed pre-egress mode', () => {
 });
 
 describe('HookManager async message:sent echo origin guard', () => {
-  it('tracks isEventInFlight, consumes marked echo origins once, respects TTL, and bounds size with FIFO eviction', () => {
+  it('tracks isEventInFlight, consumes a marked echo origin once however late, and bounds size with FIFO eviction', () => {
     jest.useFakeTimers();
     try {
       const hm = new HookManager();
@@ -835,14 +835,21 @@ describe('HookManager async message:sent echo origin guard', () => {
       expect(hm.consumeEchoOrigin('s1', 'msg-1')).toBe(true);
       expect(hm.consumeEchoOrigin('s1', 'msg-1')).toBe(false);
 
-      // TTL expiry (5 minutes).
-      hm.markEchoOrigin('s1', 'msg-ttl');
-      jest.advanceTimersByTime(5 * 60_000 - 1);
-      expect(hm.consumeEchoOrigin('s1', 'msg-ttl')).toBe(true);
+      // A mark waits for its echo however late the engine hands it over: an own message waits for its media and
+      // for its quote, each up to MEDIA_DOWNLOAD_TIMEOUT_MS, and on a held chat for the messages ahead of it.
+      hm.markEchoOrigin('s1', 'msg-late');
+      jest.advanceTimersByTime(6 * 60 * 60_000);
+      expect(hm.consumeEchoOrigin('s1', 'msg-late')).toBe(true);
+      expect(hm.consumeEchoOrigin('s1', 'msg-late')).toBe(false);
 
-      hm.markEchoOrigin('s1', 'msg-expired');
-      jest.advanceTimersByTime(5 * 60_000);
-      expect(hm.consumeEchoOrigin('s1', 'msg-expired')).toBe(false);
+      // Marking an id again moves it behind the newer ones, so the cap drops it last.
+      hm.markEchoOrigin('s1', 'again');
+      hm.markEchoOrigin('s1', 'other');
+      hm.markEchoOrigin('s1', 'again');
+      for (let i = 0; i < 9_999; i++) hm.markEchoOrigin('s1', `fill-${i}`);
+      expect(hm.consumeEchoOrigin('s1', 'other')).toBe(false);
+      expect(hm.consumeEchoOrigin('s1', 'again')).toBe(true);
+      for (let i = 0; i < 9_999; i++) hm.consumeEchoOrigin('s1', `fill-${i}`);
 
       // Bounded at 10,000 entries with FIFO eviction.
       for (let i = 0; i < 10_005; i++) {

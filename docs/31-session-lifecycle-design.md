@@ -74,7 +74,7 @@ The DISCONNECTED write also lands only on a row whose `nodeId` is this node's or
 fires while the teardown of a lease lost during the init is still running leaves the row to the peer
 that adopted it (INV-6).
 A REAL rejection is NOT treated as a timeout: it propagates so `start()` records FAILED with the
-reason.
+reason. Boot auto-start is the exception to both: its launch runs as a reconnect attempt (INV-10).
 **Pinned by:** `session.service.spec.ts` (start failure-path cases; the timeout/rejection
 split lives in `session.service.spec.ts`'s init-timeout describes);
 `session-init-timeout-after-lease-loss.spec.ts` for the lost lease.
@@ -192,8 +192,12 @@ the clamps exist because a naive `delay * 2^attempt` reaches values
 
 **Why:** ten Chromium instances launching simultaneously on boot would hold the HTTP port closed
 for minutes; detaching from bootstrap means the API answers while engines warm.
+The run happens once, so nothing would start a session again whose launch failed because the host came up before
+its network. That launch goes to the session's reconnect backoff instead (`start()`'s `reconnectOnFailure`), under
+the same rules: the row stays INITIALIZING with the reason as `lastError`, `maxReconnectAttempts` bounds it, and a
+failure only the operator can fix lands FAILED at once. The stagger covers the first launches, not those attempts.
 **Pinned by:** `session.service.spec.ts` (boot auto-start ordering/staggering cases; the stagger by
-'waits the full throttle between two auto-started launches').
+'waits the full throttle between two auto-started launches'); `session-auto-start-retry.spec.ts` for a launch that fails.
 
 ### INV-11: Overlapping requests for one session on one node never read as a peer holding it
 

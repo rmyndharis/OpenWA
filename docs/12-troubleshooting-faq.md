@@ -786,7 +786,9 @@ auto-reconnect entirely, and leaving it unset means unlimited retries with the d
 the session has stayed READY for 5 minutes, so a session that keeps dropping sooner than that spends
 a finite cap and ends FAILED. On Baileys that is only the reconnect after a logged-out close: every
 other drop is retried inside the engine, with a fixed 1s to 60s backoff and no attempt cap, so a
-session behind an unreachable network keeps retrying there whatever these keys say. Subscribe to the
+session behind an unreachable network keeps retrying there whatever these keys say. A boot auto-start
+(`AUTO_START_SESSIONS=true`) whose launch fails is retried under both keys on either engine, and the
+session reads `initializing` with the reason in `lastError` until a launch works. Subscribe to the
 `session.reconnect_loop` webhook to be alerted on every 5th consecutive attempt.
 
 On Baileys, each of those drops writes one log line, `Baileys connection dropped; reconnecting`
@@ -1476,6 +1478,44 @@ docker exec openwa-api getent hosts postgres            # DNS: does the name res
 docker exec openwa-api pg_isready -h postgres -p 5432    # TCP + PostgreSQL accepting connections
 docker exec openwa-api curl http://host.docker.internal:8080
 ```
+
+### Issue: WhatsApp unreachable from the container on an IPv6-only network
+
+**Symptoms:**
+
+- Every session keeps reconnecting, while the host itself can open `https://web.whatsapp.com`
+- On Baileys the log repeats `statusCode=408 reason=WebSocket Error (Opening handshake has timed out) stage=connecting`
+- The host is on a network that carries only IPv6, such as some phone hotspots
+
+**Cause:** the shipped compose files create `openwa-network` without IPv6, so the container can only use IPv4 even when
+the host has working IPv6.
+
+**Diagnostic** (on the host):
+
+```bash
+curl -4 -m 10 -sS -o /dev/null -w '%{http_code}\n' https://web.whatsapp.com   # times out
+curl -6 -m 10 -sS -o /dev/null -w '%{http_code}\n' https://web.whatsapp.com   # answers
+docker network inspect openwa-network --format '{{.EnableIPv6}}'              # false
+```
+
+**Solution:** turn IPv6 on for the network in a `docker-compose.override.yml` next to `docker-compose.yml`:
+
+```yaml
+networks:
+  openwa-network: # `default` with docker-compose.dev.yml
+    enable_ipv6: true
+```
+
+```bash
+docker compose up -d
+# with the dev compose file, name both files:
+docker compose -f docker-compose.dev.yml -f docker-compose.override.yml up -d
+```
+
+Docker Engine 27 or newer picks an IPv6 subnet by itself; an older one needs a subnet under `ipam.config` as well.
+Compose recreates the network for this, which stops the gateway for a moment and is refused while a container Compose
+does not manage is attached. Stop or disconnect those first, the built-in PostgreSQL, Redis and MinIO containers
+included. Linked sessions stay linked.
 
 ## 12.8 Frequently Asked Questions
 

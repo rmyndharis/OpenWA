@@ -560,7 +560,9 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
       }
       const session = eligible[i];
       try {
-        await this.start(session.id);
+        // Nothing starts a session again after this run, so a launch that fails (no network yet at boot) goes to
+        // the reconnect backoff.
+        await this.start(session.id, { reconnectOnFailure: true });
         // A launch shutdown tore down mid-init is refused with ServerShuttingDownException (caught
         // below). One already past the engine's post-init checks resolves, but shutdown can still
         // destroy its engine during the start's last row read or its claim bookkeeping, so
@@ -572,10 +574,18 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
           });
           return;
         }
-        this.logger.log(`Auto-started session: ${session.name}`, {
-          sessionId: session.id,
-          action: 'auto_start_success',
-        });
+        const failure = this.engines.get(session.id) ? undefined : this.sessionErrors.get(session.id);
+        if (failure) {
+          this.logger.error(`Auto-start failed for session: ${session.name}`, failure, {
+            sessionId: session.id,
+            action: 'auto_start_failed',
+          });
+        } else {
+          this.logger.log(`Auto-started session: ${session.name}`, {
+            sessionId: session.id,
+            action: 'auto_start_success',
+          });
+        }
       } catch (error: unknown) {
         if (error instanceof SessionCredentialsMissingException) {
           this.logger.warn(
@@ -1253,10 +1263,16 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
    * `explicit` marks an operator's POST /start: only that clears a stop (desiredState), and only once
    * the engine start is past its refusals. Boot auto-start and the takeover sweep never clear it, and
    * the engine start refuses them a row still marked stopped when it reads it.
+   *
+   * `reconnectOnFailure`: see SessionEngineControls.start().
    */
   async start(
     id: string,
-    { explicit = false, relink = false }: { explicit?: boolean; relink?: boolean } = {},
+    {
+      explicit = false,
+      relink = false,
+      reconnectOnFailure = false,
+    }: { explicit?: boolean; relink?: boolean; reconnectOnFailure?: boolean } = {},
   ): Promise<Session> {
     // Refused before the claim, the stop clear and the session:starting hook: none of them should run
     // for a start the exiting process will not keep.
@@ -1322,7 +1338,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
     // Counted per start, so a duplicate start of the same id keeps the reservation after the first returns.
     this.startReservations.set(id, (this.startReservations.get(id) ?? 0) + 1);
     try {
-      return await this.claimAndStart(id, explicit, relink);
+      return await this.claimAndStart(id, explicit, relink, reconnectOnFailure);
     } finally {
       const left = (this.startReservations.get(id) ?? 1) - 1;
       if (left > 0) {
@@ -1340,7 +1356,12 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
     if (this.stopping) throw new ServerShuttingDownException();
   }
 
-  private async claimAndStart(id: string, explicit: boolean, relink = false): Promise<Session> {
+  private async claimAndStart(
+    id: string,
+    explicit: boolean,
+    relink: boolean,
+    reconnectOnFailure: boolean,
+  ): Promise<Session> {
     // Read before the claim, so a stop that lands while the claim is pending counts against this start.
     const stopRequestsBefore = this.stopRequestSeq;
     // Claimed before the engine is launched, never after: launching first and discovering the
@@ -1348,7 +1369,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
     if (this.ownership) await this.claimForStart(id, this.ownership);
     let session: Session;
     try {
-      session = await this.startWithTransientRetry(id, explicit, relink, stopRequestsBefore);
+      session = await this.startWithTransientRetry(id, explicit, relink, reconnectOnFailure, stopRequestsBefore);
     } catch (error) {
       await this.keepDownIfStoppedDuringStart(id, explicit, stopRequestsBefore);
       // A failed or refused start must not leave the claim here: until its lease lapsed, no other node
@@ -1404,6 +1425,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
     id: string,
     explicit: boolean,
     relink: boolean,
+    reconnectOnFailure: boolean,
     stopRequestsBefore: number,
   ): Promise<Session> {
     // A stop that finished during the claim answered 200 and left the claim to this start; the engine's own
@@ -1415,7 +1437,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
     this.refuseIfShuttingDown();
     const stoppedSince = (): boolean => this.stoppedSince(id, stopRequestsBefore);
     try {
-      return await this.engineLifecycle.start(id, { explicit, relink, stoppedSince });
+      return await this.engineLifecycle.start(id, { explicit, relink, reconnectOnFailure, stoppedSince });
     } catch (error) {
       if (!isTransientLaunchFailure(error)) throw error;
       this.logger.warn(`Transient launch failure for session ${id}; retrying once`, {
@@ -1444,7 +1466,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
         }
         // And shutdown may have begun during the re-claim; the stop clear and the hook must not run.
         this.refuseIfShuttingDown();
-        return await this.engineLifecycle.start(id, { explicit, relink, stoppedSince });
+        return await this.engineLifecycle.start(id, { explicit, relink, reconnectOnFailure, stoppedSince });
       } catch (retryError) {
         // The first attempt may have left FAILED, which the boot reset, auto-start and the takeover
         // sweep all skip, and shutdown refused the retry that would have overwritten it. Handed back

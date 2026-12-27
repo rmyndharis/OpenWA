@@ -178,6 +178,35 @@ describe('a receipt naming a chat for an own message still in flight', () => {
     });
   });
 
+  it('announces no status below the one a receipt from the same chat already gave it', async () => {
+    await inFlight();
+    for (const status of ['sent', 'delivered', 'sent', 'read', 'delivered'] as const) {
+      projector.handleMessageAck(SESSION, engine, ID, status, OWN_CHAT);
+    }
+    await new Promise(resolve => setTimeout(resolve, 50));
+    release();
+
+    expect({ status: (await written(MessageStatus.READ))?.status, acks: acks() }).toEqual({
+      status: MessageStatus.READ,
+      acks: ['sent', 'delivered', 'read'],
+    });
+  });
+
+  it.each([
+    ['advances a message that had failed', ['failed', 'sent', 'delivered'], ['failed', 'delivered']],
+    ['keeps a delivered message that fails', ['delivered', 'failed'], ['delivered']],
+  ] as const)('%s, and announces no status below the furthest', async (_what, statuses, announced) => {
+    await inFlight();
+    for (const status of statuses) projector.handleMessageAck(SESSION, engine, ID, status, OWN_CHAT);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    release();
+
+    expect({ status: (await written(MessageStatus.DELIVERED))?.status, acks: acks() }).toEqual({
+      status: MessageStatus.DELIVERED,
+      acks: announced,
+    });
+  });
+
   it('advances to the furthest of the receipts kept from the message chat in either dialect', async () => {
     await inFlight();
     projector.handleMessageAck(SESSION, engine, ID, 'delivered', OWN_CHAT);

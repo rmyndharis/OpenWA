@@ -86,8 +86,32 @@ function RestrictionRow({ restriction, t }: { restriction: AccountRestriction; t
   );
 }
 
+// The reason the gateway reports with a status (SessionErrorStore.attachTo): a failure, something the operator must
+// do, and a launch that keeps failing while the session is tried again, which leaves it `initializing`.
+const shownError = (session: Session) =>
+  session.status === 'failed' || session.status === 'action_required' || session.status === 'initializing'
+    ? session.lastError
+    : undefined;
+
+/** The reason row of a session card. Shared by both card layouts: a session never linked can fail to launch too. */
+function ErrorRow({ session, t }: { session: Session; t: TFunction }) {
+  const error = shownError(session);
+  if (!error) return null;
+  return (
+    <div className="info-row session-error">
+      <span className="info-label">{t('sessions.card.error')}</span>
+      <span className="info-value error-text" title={error}>
+        {error}
+      </span>
+    </div>
+  );
+}
+
 // How long the list reads that pushes ask for are held so that the pushes around them share one read.
 const PUSHED_READ_WINDOW_MS = 250;
+
+// How often the list is read again while a card reads `initializing`.
+const INITIALIZING_READ_MS = 30_000;
 
 // The most digits a phone number has. A longer paste is kept whole and refused, never cut to a number nobody typed.
 const PAIRING_PHONE_MAX_DIGITS = 15;
@@ -372,9 +396,13 @@ export function Sessions() {
         // with no engine). Clearing it makes isSessionStarted fall back to the status set until an
         // authoritative response arrives — and for `disconnected`, where that fallback is knowingly
         // wrong, the branch below refetches.
+        // `lastError` goes with it: it is the reason of the status this one replaces, and a session started again
+        // would show the failure it has just left.
         updateSessions(current =>
           current.map(s =>
-            s.id === event.sessionId ? { ...s, status: event.status as Session['status'], engineLoaded: undefined } : s,
+            s.id === event.sessionId
+              ? { ...s, status: event.status as Session['status'], engineLoaded: undefined, lastError: undefined }
+              : s,
           ),
         );
         // Mark the shared session queries stale so sibling views refetch — but ONLY on a real
@@ -435,6 +463,15 @@ export function Sessions() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // A relaunch that fails inside a reconnect backoff changes no status, so nothing is pushed for it and its reason
+  // would reach an open page only with the next read. While a card reads `initializing`, the list is read again.
+  const initializing = sessions.some(s => s.status === 'initializing');
+  useEffect(() => {
+    if (!initializing) return;
+    const timer = setInterval(() => void readForPush(), INITIALIZING_READ_MS);
+    return () => clearInterval(timer);
+  }, [initializing, readForPush]);
 
   // A connected feed means the gateway answers again, but the feed only reports a RECONNECT: a first
   // connect that lands after socket.io's own retries (the gateway was restarting at mount) fires no
@@ -1513,9 +1550,10 @@ export function Sessions() {
                       </button>
                     )}
                   </div>
-                  {session.restriction ? (
+                  {shownError(session) || session.restriction ? (
                     <div className="session-info">
-                      <RestrictionRow restriction={session.restriction} t={t} />
+                      <ErrorRow session={session} t={t} />
+                      {session.restriction ? <RestrictionRow restriction={session.restriction} t={t} /> : null}
                     </div>
                   ) : null}
                 </>
@@ -1533,14 +1571,7 @@ export function Sessions() {
                     <span className="info-label">{t('sessions.card.lastActive')}</span>
                     <span className="info-value">{formatLastActive(t, session.lastActive)}</span>
                   </div>
-                  {(session.status === 'failed' || session.status === 'action_required') && session.lastError ? (
-                    <div className="info-row session-error">
-                      <span className="info-label">{t('sessions.card.error')}</span>
-                      <span className="info-value error-text" title={session.lastError}>
-                        {session.lastError}
-                      </span>
-                    </div>
-                  ) : null}
+                  <ErrorRow session={session} t={t} />
                   {/* Not gated on status, unlike the error above: a reachout timelock applies to a
                       session that is perfectly `ready`, and hiding it behind a status would make it
                       invisible exactly when the operator needs it. */}

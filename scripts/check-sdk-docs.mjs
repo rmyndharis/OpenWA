@@ -32,7 +32,7 @@
  * Run locally: `npm run check:sdk-docs`.
  */
 import { readFileSync, readdirSync, realpathSync } from 'node:fs';
-import { join, dirname } from 'node:path';
+import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -105,9 +105,11 @@ export function slice(text, from, to) {
 /** Harvest the shipped surface: resource name -> public method names, in declaration order. */
 export function harvestShipped(dir = RESOURCE_DIR) {
   const shipped = new Map();
-  for (const file of readdirSync(join(root, dir)).sort()) {
+  // resolve, not join: a directory on another drive comes in as an absolute path.
+  const from = resolve(root, dir);
+  for (const file of readdirSync(from).sort()) {
     if (!file.endsWith('.ts')) continue;
-    const source = read(dir, file)
+    const source = readFileSync(join(from, file), 'utf8')
       .replace(/\/\*[\s\S]*?\*\//g, '')
       .replace(/^\s*\/\/.*$/gm, '');
     const body = source.slice(source.indexOf('export class'));

@@ -15,10 +15,13 @@ type ChatSummary struct {
 	UnreadCount     int         `json:"unreadCount"`
 	LastMessage     string      `json:"lastMessage,omitempty"`
 	LastMessageType MessageType `json:"lastMessageType,omitempty"`
-	Timestamp       int64       `json:"timestamp"`
-	Kind            ChatKind    `json:"kind"`
-	Archived        bool        `json:"archived"`
-	Pinned          bool        `json:"pinned"`
+	// LastMessageFromMe reports whether this account sent the last message, on any of its devices. A
+	// pointer so an unknown direction (absent) and false stay distinct on the wire.
+	LastMessageFromMe *bool    `json:"lastMessageFromMe,omitempty"`
+	Timestamp         int64    `json:"timestamp"`
+	Kind              ChatKind `json:"kind"`
+	Archived          bool     `json:"archived"`
+	Pinned            bool     `json:"pinned"`
 	// Muted reports whether the chat is muted right now, not the expiry behind it.
 	Muted bool `json:"muted"`
 	// MuteExpiration is the epoch milliseconds the mute ends, present only when muted; 0 means

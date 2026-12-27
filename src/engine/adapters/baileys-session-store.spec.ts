@@ -415,6 +415,7 @@ describe('BaileysSessionStore', () => {
         unreadCount: 2,
         timestamp: 200,
         lastMessage: 'newest',
+        lastMessageFromMe: false,
         archived: false,
         pinned: false,
         muted: false,

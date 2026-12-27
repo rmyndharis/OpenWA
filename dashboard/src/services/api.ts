@@ -323,6 +323,7 @@ export interface Chat {
   timestamp: number;
   lastMessage?: string;
   lastMessageType?: MessageType;
+  lastMessageFromMe?: boolean;
   archived: boolean;
   pinned: boolean;
   muted: boolean;

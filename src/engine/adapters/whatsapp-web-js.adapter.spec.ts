@@ -1582,6 +1582,43 @@ describe('WhatsAppWebJsAdapter.getChatHistory enrichment (parity with the live p
     );
   });
 
+  it('leaves out of the history a message still scheduled, which WhatsApp Web keeps hidden in the chat', async () => {
+    const own = {
+      id: { _serialized: 'M_SENT' },
+      from: 'me',
+      to: '6281200000001@c.us',
+      body: 'sent already',
+      type: 'chat',
+      timestamp: 100,
+      fromMe: true,
+      hasMedia: false,
+      hasQuotedMsg: false,
+      getContact: jest.fn().mockResolvedValue(null),
+      _data: { viewMode: 'VISIBLE' },
+    };
+    const scheduled = { ...own, body: 'see you at nine', _data: { viewMode: 'SCHEDULED_MESSAGE' } };
+    const chat = {
+      fetchMessages: jest.fn().mockResolvedValue([
+        own,
+        { ...scheduled, id: { _serialized: 'M_OWN' } },
+        // A contact's, which the page cannot read before its time.
+        {
+          ...scheduled,
+          id: { _serialized: 'M_SEALED' },
+          from: '6281200000001@c.us',
+          fromMe: false,
+          type: 'unknown',
+          body: '',
+        },
+      ]),
+    };
+    const adapter = readyAdapter({ getChatById: jest.fn().mockResolvedValue(chat) });
+
+    const out = await adapter.getChatHistory('6281200000001@c.us', 50);
+
+    expect(out.map(m => m.id)).toEqual(['M_SENT']);
+  });
+
   it('keeps listed empty-body types and unlisted entries that carry a body or media in history', async () => {
     const entry = (id: string, type: string, body: string, hasMedia: boolean) => ({
       id: { _serialized: id },
@@ -1973,6 +2010,44 @@ describe('WhatsAppWebJsAdapter channels (#625 — wwebjs Client has no getChanne
       { id: 'MEDIA_ONLY', body: '', timestamp: 1700000005, hasMedia: true },
       { id: 'TEXT_ONLY', body: 'news', timestamp: 1700000006, hasMedia: false },
     ]);
+  });
+
+  describe('getChannelMessages in a channel that holds deleted posts', () => {
+    // The page holds the newest entries last, and Channel.fetchMessages keeps the newest `limit` of them, deleted or not.
+    const listing = async (entries: string[], limit: number) => {
+      const page = entries.map((type, i) => ({
+        id: { _serialized: `M${i}` },
+        type,
+        body: type === 'chat' ? `post ${i}` : '',
+        timestamp: 1700000000 + i,
+        hasMedia: false,
+      }));
+      const fetchMessages = jest.fn(({ limit: last }: { limit: number }) => Promise.resolve(page.slice(-last)));
+      const getChannels = jest.fn().mockResolvedValue([{ id: { _serialized: CHANNEL }, name: 'News', fetchMessages }]);
+      const messages = await readyAdapter({ getChannels }).getChannelMessages(CHANNEL, limit);
+      return { ids: messages.map(m => m.id), asked: fetchMessages.mock.calls.map(([options]) => options.limit) };
+    };
+    const deleted = (count: number): string[] => Array.from({ length: count }, () => 'revoked');
+
+    it('answers the newest posts, as many as asked for, past the deleted ones', async () => {
+      expect((await listing(['chat', 'chat', 'revoked'], 1)).ids).toEqual(['M1']);
+      expect((await listing(['chat', 'chat', 'revoked', 'chat', ...deleted(9)], 2)).ids).toEqual(['M1', 'M3']);
+    });
+
+    it('answers fewer once the channel holds no more, and asks no further', async () => {
+      expect(await listing(['chat', ...deleted(6)], 4)).toEqual({ ids: ['M0'], asked: [4, 8] });
+      expect(await listing(deleted(3), 5)).toEqual({ ids: [], asked: [5] });
+    });
+
+    it('asks once when no post is missing', async () => {
+      expect(await listing(['chat', 'revoked', 'chat', 'chat'], 2)).toEqual({ ids: ['M2', 'M3'], asked: [2] });
+    });
+
+    it('looks back over 500 entries at most', async () => {
+      const { ids, asked } = await listing(['chat', 'chat', ...deleted(499)], 100);
+      expect(ids).toEqual(['M1']);
+      expect(asked).toEqual([100, 200, 400, 500]);
+    });
   });
 
   it('getChannelById resolves from the subscribed-channel list (no getChannelById call)', async () => {

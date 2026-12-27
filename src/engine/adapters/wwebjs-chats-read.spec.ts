@@ -268,6 +268,7 @@ describe('the chat and group lists read the page walk', () => {
     ['system notice gp2', { type: 'gp2', body: 'Alice added Bob' }],
     ['album header', { type: 'album', body: '' }],
     ['unlisted contentless entry', { type: 'new_engine_kind', body: '' }],
+    ['message still scheduled', { type: 'chat', body: 'see you at nine', viewMode: 'SCHEDULED_MESSAGE' }],
   ])('omits lastMessage and lastMessageType when chat.lastMessage is a %s', async (_label, lastMessage) => {
     const { host } = makeHost([{ ...personal, lastMessage: { ...personal.lastMessage, ...lastMessage } }]);
 
@@ -275,6 +276,30 @@ describe('the chat and group lists read the page walk', () => {
 
     expect(summaries[0].lastMessage).toBeUndefined();
     expect(summaries[0].lastMessageType).toBeUndefined();
+  });
+
+  it.each([
+    ['an own message', { fromMe: true }, true],
+    ["the other party's message", { fromMe: false }, false],
+    ['a message whose direction cannot be read', {}, undefined],
+    ['a message whose key holds something else than a direction', { fromMe: null }, undefined],
+  ])('reports lastMessageFromMe of %s', async (_label, key, fromMe) => {
+    const lastMessage = { ...personal.lastMessage, id: { _serialized: 'm1', ...key } };
+    const { host } = makeHost([{ ...personal, lastMessage }]);
+
+    const summaries = await new WwebjsChats(host, {} as WwebjsMessaging).getChats();
+
+    expect(summaries[0].lastMessage).toBe('hello');
+    expect(summaries[0].lastMessageFromMe).toBe(fromMe);
+  });
+
+  it('omits lastMessageFromMe without a preview, also when an own system notice is the newest entry', async () => {
+    const notice = { id: { _serialized: 'm1', fromMe: true }, type: 'gp2', body: 'You added Bob' };
+    const { host } = makeHost([group, { ...group, lastMessage: notice }]);
+
+    const summaries = await new WwebjsChats(host, {} as WwebjsMessaging).getChats();
+
+    expect(summaries.map(s => s.lastMessageFromMe)).toEqual([undefined, undefined]);
   });
 
   it('keeps lastMessageType for an unlisted type with a body or media and for revoked tombstones', async () => {
