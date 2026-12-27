@@ -22,6 +22,8 @@ let upsertCachedMessage: typeof upsertFn;
 const clients: QueryClient[] = [];
 const stored: Array<{ offset: number; limit: number; media: boolean }> = [];
 let storedStatus = 200;
+/** The stored read with this offset is never answered. */
+let unanswered: number | undefined;
 let historyReads = 0;
 /** The newest stored messages, newest first, for a test that needs its own, and how many older ones there are. */
 let newest: Array<ReturnType<typeof outgoing>> = [];
@@ -97,6 +99,7 @@ before(async () => {
       const offset = Number(url.searchParams.get('offset') ?? '0');
       const limit = Number(url.searchParams.get('limit'));
       stored.push({ offset, limit, media: url.searchParams.get('inlineMedia') !== 'false' });
+      if (offset === unanswered) return new Promise(() => undefined);
       if (storedStatus !== 200) return Promise.resolve(json({ message: 'refused' }, storedStatus));
       // Newest first and at most 100 rows, as the gateway answers. The first page is full, so an older one exists.
       const rows = [...newest, ...Array.from({ length: older }, (_, i) => row(i))];
@@ -116,6 +119,7 @@ afterEach(async () => {
   }
   stored.length = 0;
   storedStatus = 200;
+  unanswered = undefined;
   historyReads = 0;
   history = () => json([]);
   newest = [];
@@ -141,7 +145,7 @@ test('the retry of a failed refresh is the refresh, and the newest page is read 
   // The strip asks again, and the gateway answers: the newest page is what is read, not an older one.
   storedStatus = 200;
   stored.length = 0;
-  await rtl.act(() => loadMoreOfThread(result.current));
+  await rtl.act(() => loadMoreOfThread(client, KEY, result.current));
   await rtl.waitFor(() => assert.equal(result.current.isError, false));
   assert.deepEqual(
     stored.map(read => read.offset),
@@ -162,8 +166,93 @@ test('the retry of a failed older page is still an older page', async () => {
 
   storedStatus = 200;
   stored.length = 0;
-  await rtl.act(() => loadMoreOfThread(result.current));
+  await rtl.act(() => loadMoreOfThread(client, KEY, result.current));
   await rtl.waitFor(() => assert.equal(result.current.isError, false));
+  assert.deepEqual(
+    stored.map(read => read.offset),
+    [100],
+  );
+});
+
+// The library cancels a refresh that is still running for an older page, and the landing of that page ends the mark.
+for (const left of [false, true]) {
+  test(`an older page asked for during a refresh ${left ? 'leaves a chat that was left due for it' : 'does not take its place'}`, async () => {
+    const { client, result, unmount } = await open();
+    history = () => new Promise<Response>(() => undefined); // the refresh is still out when the reader gets to the top
+    void client.invalidateQueries({ queryKey: KEY });
+    await rtl.waitFor(() => assert.equal(result.current.isRefetching, true));
+    newest = [{ ...outgoing(Date.now()), status: 'sent', waMessageId: 'GAP' }]; // what the thread missed
+    history = () => json([]);
+
+    await rtl.act(async () => {
+      const page = loadMoreOfThread(client, KEY, result.current);
+      if (left) unmount();
+      await page;
+    });
+    const cached = client.getQueryData<{ pages: unknown[] }>(KEY);
+    assert.equal(cached?.pages.length, 2, 'the older page is not there');
+    if (left) assert.equal(client.getQueryState(KEY)?.isInvalidated, true);
+    else await rtl.waitFor(() => assert.deepEqual(onItsWay(result.current.data), [['GAP', 'sent']]));
+  });
+}
+
+// A refresh that starts while an older page is out cancels that page in turn. A reader at the very top raises no further
+// scroll event that would ask for it.
+for (const [what, status, left, reads] of [
+  ['is asked for again after it', 200, false, [100, 0, 100]],
+  ['is not asked for in a chat that was left', 200, true, [100, 0]],
+  ['does not take the place of its retry when it failed', 500, false, [100, 0]],
+] as const) {
+  test(`an older page that a refresh cancels ${what}`, async () => {
+    const { client, result, unmount } = await open();
+    stored.length = 0;
+    unanswered = 100;
+    await rtl.act(async () => {
+      const page = loadMoreOfThread(client, KEY, result.current);
+      await rtl.waitFor(() => assert.equal(stored.length, 1));
+      unanswered = undefined;
+      storedStatus = status;
+      newest = [{ ...outgoing(Date.now()), status: 'sent', waMessageId: 'GAP' }]; // what the thread missed
+      void client.invalidateQueries({ queryKey: KEY });
+      if (left) unmount();
+      await page;
+    });
+    await moment();
+    assert.deepEqual(
+      stored.map(read => read.offset),
+      reads,
+    );
+    assert.equal(client.getQueryState(KEY)?.isInvalidated, status !== 200);
+    if (!left) assert.deepEqual(onItsWay(result.current.data), status === 200 ? [['GAP', 'sent']] : []);
+  });
+}
+
+test('an older page asked for again while such a refresh is out is read once', async () => {
+  const { client, result } = await open();
+  stored.length = 0;
+  unanswered = 100;
+  await rtl.act(async () => {
+    const first = loadMoreOfThread(client, KEY, result.current);
+    await rtl.waitFor(() => assert.equal(stored.length, 1));
+    unanswered = 0;
+    void client.invalidateQueries({ queryKey: KEY });
+    await rtl.waitFor(() => assert.equal(stored.length, 2));
+    unanswered = undefined;
+    await Promise.all([first, loadMoreOfThread(client, KEY, result.current)]);
+  });
+  await moment();
+  // The page, the refresh that cancelled it, the page as it is asked for again, and the thread with both pages.
+  assert.deepEqual(
+    stored.map(read => read.offset),
+    [100, 0, 100, 0, 100],
+  );
+});
+
+test('an older page asked for with nothing else due reads that page alone', async () => {
+  const { client, result } = await open();
+  stored.length = 0;
+  await rtl.act(() => loadMoreOfThread(client, KEY, result.current));
+  await moment();
   assert.deepEqual(
     stored.map(read => read.offset),
     [100],

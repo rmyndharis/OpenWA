@@ -183,6 +183,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   success with nothing done. A vote or a reaction can have gone through before the reload; a repeat changes nothing.
 - Dashboard: a chat opened after a reconnect loads the messages it missed also when a new one came in first. The new one
   counted as that load, and in an open chat it took away the retry of a load that had failed.
+- Dashboard: a chat that loads what it missed during a reconnect while its reader scrolls back for older messages gets
+  both. The one asked for last took the place of the other.
 - Dashboard: a chat opened while WhatsApp Web reloads its page gets the messages only WhatsApp Web holds once the page
   is back, and one already open keeps them. Either stayed without them until the thread was read again.
 - Dashboard: a chat read while a message was still being sent shows it once, with its outcome. It appeared twice, and

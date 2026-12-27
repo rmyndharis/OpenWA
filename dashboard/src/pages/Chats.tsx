@@ -1,4 +1,5 @@
 import { useState, useCallback, useRef, useMemo, useLayoutEffect } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { MessageSquare, Copy } from 'lucide-react';
 import { applyChatListFilter, filterChats, type ChatListFilter } from '../utils/chatFilters';
@@ -8,7 +9,13 @@ import { copyToClipboard } from '../utils/clipboard';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { useToastActions } from '../hooks/useToast';
 import { useDeniedPermissions, useRole } from '../hooks/useRole';
-import { useChatMessages, useHistoryPending, loadMoreOfThread, refreshFailed } from '../hooks/useChatMessages';
+import {
+  useChatMessages,
+  useHistoryPending,
+  loadMoreOfThread,
+  messagesQueryKey,
+  refreshFailed,
+} from '../hooks/useChatMessages';
 import { useChatScrollPosition } from '../hooks/useChatScrollPosition';
 import { useChatsSessionList, readKey } from '../hooks/useChatsSessionList';
 import { useChatsTabData } from '../hooks/useChatsTabData';
@@ -175,6 +182,7 @@ export function Chats() {
     refetch: refetchMessages,
     fetchNextPage,
   } = threadQuery;
+  const queryClient = useQueryClient();
   const handleLoadOlderMessages = useCallback(() => {
     const query = {
       isRefetchError: threadRefreshError,
@@ -183,8 +191,17 @@ export function Chats() {
       fetchNextPage,
     };
     if (!refreshFailed(query)) onOlderMessagesRequested();
-    void loadMoreOfThread(query);
-  }, [threadRefreshError, olderPageError, refetchMessages, fetchNextPage, onOlderMessagesRequested]);
+    void loadMoreOfThread(queryClient, messagesQueryKey(selectedSessionId, activeChat?.id ?? ''), query);
+  }, [
+    threadRefreshError,
+    olderPageError,
+    refetchMessages,
+    fetchNextPage,
+    onOlderMessagesRequested,
+    queryClient,
+    selectedSessionId,
+    activeChat?.id,
+  ]);
 
   // 6. Mark-as-read coalescing and visibility/unseen-thread handling
   const markRead = useChatMarkRead({

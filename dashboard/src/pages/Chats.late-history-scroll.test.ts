@@ -65,8 +65,11 @@ const maxTop = (el: Element) => heightOf(el) - BOX_HEIGHT;
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
 
-/** What the history is refused with, until it is answered. */
+/** What the history is refused with, until it is answered, and whether it is answered at all. */
 let refusal: object | null = null;
+let held = false;
+/** How many messages the gateway has stored. */
+let storedCount = 10;
 let rtl: typeof import('@testing-library/react');
 let Chats: (typeof import('./Chats.tsx'))['Chats'];
 let RoleProvider: (typeof import('../components/RoleProvider.tsx'))['RoleProvider'];
@@ -113,13 +116,17 @@ before(async () => {
     if (path.includes('/contacts')) return Promise.resolve(json([]));
     if (path.includes('/templates')) return Promise.resolve(json([]));
     if (/\/messages\/[^/]+\/history/.test(path)) {
+      if (held) return new Promise(() => undefined);
       // It takes a moment, as over a network: the page shows that it asks before the answer is there.
       const answer = refusal ? json(refusal, 409) : json(HISTORY);
       return new Promise(resolve => setTimeout(() => resolve(answer), 10));
     }
     if (path.includes('/messages?')) {
-      const rows = Array.from({ length: 10 }, (_, n) => storedRow(9 - n));
-      return Promise.resolve(json({ messages: rows, total: rows.length }));
+      const query = new URL(path, 'http://localhost').searchParams;
+      const offset = Number(query.get('offset') ?? '0');
+      const rows = Array.from({ length: storedCount }, (_, n) => storedRow(storedCount - 1 - n));
+      const messages = rows.slice(offset, offset + Number(query.get('limit')));
+      return Promise.resolve(json({ messages, total: rows.length }));
     }
     if (path.endsWith('/chats/read')) return Promise.resolve(json({ success: true }));
     return Promise.resolve(json({ message: `unstubbed ${path}` }, 404));
@@ -144,6 +151,8 @@ afterEach(async () => {
   for (const query of queries) query.destroy();
   queries.clear();
   client = undefined;
+  held = false;
+  storedCount = 10;
 });
 
 after(() => {
@@ -154,37 +163,45 @@ after(() => {
   window.sessionStorage.clear();
 });
 
+/** Opens the chat, and waits for as many rows as it should have. */
+async function openAlice(rows: number): Promise<{ cache: QueryClient; thread: HTMLDivElement }> {
+  const { screen, fireEvent, waitFor } = rtl;
+  const cache = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 60_000 } } });
+  client = cache;
+  cache.getQueryCache().subscribe(event => {
+    if (event.type === 'added') queries.add(event.query);
+  });
+  const { container } = rtl.render(
+    createElement(
+      QueryClientProvider,
+      { client: cache },
+      createElement(RoleProvider, null, createElement(ToastProvider, null, createElement(Chats))),
+    ),
+  );
+  const listed = (await screen.findByText('Alice', { selector: '.chat-item-name' })).closest('[role="button"]');
+  fireEvent.click(listed as HTMLElement);
+  const thread = await waitFor(() => {
+    const el = container.querySelector('.room-messages') as HTMLDivElement;
+    assert.equal(rowCount(el), rows);
+    return el;
+  });
+  fireEvent.scroll(thread); // the event of the write that opened it at its newest message
+  assert.equal(thread.scrollTop, maxTop(thread));
+  return { cache, thread };
+}
+
 for (const [what, first, again] of [
   ['its history lands after a page reload', { code: 'ENGINE_PAGE_RELOADING' }, async () => {}],
   // As a reconnect of the dashboard's socket has it. The session was not ready yet when the chat was opened.
   ['a refresh brings its history', { message: 'not ready' }, of => of.invalidateQueries({ queryKey: ['messages'] })],
 ] satisfies Array<[string, object, (of: QueryClient) => Promise<void>]>) {
   test(`a chat at its newest message stays there as ${what}, and follows the next message`, async () => {
-    const { screen, fireEvent, waitFor, act } = rtl;
+    const { fireEvent, waitFor, act } = rtl;
     refusal = first;
-    client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 60_000 } } });
-    client.getQueryCache().subscribe(event => {
-      if (event.type === 'added') queries.add(event.query);
-    });
-    const { container } = rtl.render(
-      createElement(
-        QueryClientProvider,
-        { client },
-        createElement(RoleProvider, null, createElement(ToastProvider, null, createElement(Chats))),
-      ),
-    );
-    const listed = (await screen.findByText('Alice', { selector: '.chat-item-name' })).closest('[role="button"]');
-    fireEvent.click(listed as HTMLElement);
-    const thread = await waitFor(() => {
-      const el = container.querySelector('.room-messages') as HTMLDivElement;
-      assert.equal(rowCount(el), 10);
-      return el;
-    });
-    fireEvent.scroll(thread); // the event of the write that opened it at its newest message
-    assert.equal(thread.scrollTop, maxTop(thread));
+    const { cache, thread } = await openAlice(10);
 
     refusal = null;
-    void again(client);
+    void again(cache);
     await waitFor(() => assert.equal(rowCount(thread), 40));
     assert.equal(thread.scrollTop, maxTop(thread), 'the reader was left among the older messages');
     fireEvent.scroll(thread);
@@ -215,3 +232,18 @@ for (const [what, first, again] of [
     assert.equal(thread.scrollTop, maxTop(thread), 'the next message was not followed');
   });
 }
+
+test('a reader who scrolls back to the top during a refresh gets the older messages and those the chat missed', async () => {
+  const { fireEvent, waitFor } = rtl;
+  storedCount = 150;
+  const { cache, thread } = await openAlice(130);
+  held = true;
+  void cache.invalidateQueries({ queryKey: ['messages'] });
+  await waitFor(() => assert.equal(cache.isFetching({ queryKey: ['messages'] }), 1));
+
+  held = false;
+  storedCount = 152;
+  thread.scrollTop = 0;
+  fireEvent.scroll(thread);
+  await waitFor(() => assert.equal(rowCount(thread), 182));
+});

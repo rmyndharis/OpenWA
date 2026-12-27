@@ -71,14 +71,32 @@ function pageReloading(reason: unknown): boolean {
  * after it would end that error and the invalidation with it, so the newest page would never be asked for again and the
  * messages of the gap would stay missing: the retry is the refresh then. A failed older page is retried as an older page.
  */
-export function loadMoreOfThread(
+export async function loadMoreOfThread(
+  queryClient: QueryClient,
+  key: MessagesQueryKey,
   query: Pick<
     UseInfiniteQueryResult<ChatMessageView[], Error>,
     'isRefetchError' | 'isFetchNextPageError' | 'refetch' | 'fetchNextPage'
   >,
-): Promise<unknown> {
+): Promise<void> {
   // A refresh already running is the retry: asking again would cancel it and send its page requests once more.
-  return refreshFailed(query) ? query.refetch({ cancelRefetch: false }) : query.fetchNextPage();
+  if (refreshFailed(query)) {
+    await query.refetch({ cancelRefetch: false });
+    return;
+  }
+  // An older page cancels a refresh that is still running, and the library takes its landing for that refresh. The page
+  // the reader asked for comes first, and the thread is read again after it.
+  const state = queryClient.getQueryState(key);
+  const refreshing = state?.isInvalidated && state.fetchStatus !== 'idle';
+  await query.fetchNextPage();
+  // A refresh that starts meanwhile cancels the page in turn, and is what has landed then.
+  const after = queryClient.getQueryState(key);
+  const cancelled = after?.status === 'success' && after.fetchStatus === 'idle' && !after.fetchMeta?.fetchMore;
+  if (cancelled && queryClient.getQueryCache().find({ queryKey: key })?.isActive()) {
+    await loadMoreOfThread(queryClient, key, query);
+  } else if (refreshing) {
+    await queryClient.invalidateQueries({ queryKey: key });
+  }
 }
 
 /** Whether the strip's retry is a refresh: the thread has pages, and the failure was not an older page's. */
