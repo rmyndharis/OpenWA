@@ -119,6 +119,7 @@ flowchart TB
         HOME[Dashboard /]
         SESSIONS[Sessions /sessions]
         CHATS[Chats /chats]
+        AUTOREPLY[Auto Reply /autoreply]
         NUMBERS[Number Checker /number-checker]
         WEBHOOKS[Webhooks /webhooks]
         TEMPLATES[Templates /templates]
@@ -156,6 +157,8 @@ mounted for any admin key.
                      group, clear, delete) [operator]; contact info
                      panel and group info dialog; new chat / new group [operator]; read-only
                      channel feed on whatsapp-web.js; opt-in new-message alerts)
+/autoreply         → Auto Reply (a session's automation rules: create, edit, enable / disable, delete; a rule
+                     that replies in groups or to every message says so) [operator]
 /number-checker    → Number Checker (single and bulk check of whether numbers are on WhatsApp) [operator]
 /webhooks          → Webhooks (per-session webhook endpoints)
 /templates         → Message Templates
@@ -451,7 +454,7 @@ other components take their classes from `pages/Chats.css`, and `MediaLightbox` 
 | `Modal`                      | `components/Modal.tsx`               | Accessible dialog (`role="dialog"`, Escape/overlay close, focus trap + restore); uses the global `.modal-*` styles                     |
 | `CustomSelect`               | `components/CustomSelect.tsx`        | Keyboard-navigable select replacement (type-ahead, arrow keys) used by Sessions / Logs / Login                                         |
 | `DashboardCharts`            | `components/DashboardCharts.tsx`     | `recharts`-based message-volume / activity charts on the Dashboard                                                                     |
-| `FilterBuilder`              | `components/FilterBuilder.tsx`       | Visual condition builder for webhook event filters                                                                                     |
+| `FilterBuilder`              | `components/FilterBuilder.tsx`       | Visual condition builder for webhook event filters and automation rules                                                                |
 | `GlobalSearch`               | `components/GlobalSearch.tsx`        | Debounced message search behind a toggle in the Chats sidebar header, with all-sessions / current-session scope                        |
 | `PluginInstances`            | `components/PluginInstances.tsx`     | Per-plugin instance list: create / edit / delete and secret regeneration                                                               |
 | `ErrorBoundary`              | `components/ErrorBoundary.tsx`       | Top-level React error boundary wrapping the whole app                                                                                  |
