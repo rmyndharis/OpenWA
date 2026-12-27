@@ -80,6 +80,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `message.sent`. It went out first, to a webhook that had not been told of the message.
 - Baileys: a channel post the account reads on another of its devices keeps its stored status and sends no
   `message.ack`. It was set to `read` and announced as if the account had sent it.
+- Baileys: a receipt from one of the account's own devices no longer counts as a recipient's. A message to a broadcast
+  list, an own status or a message to oneself could read `delivered` or `read`, with a `message.ack`, once another
+  device of the account had received or opened it.
+- Baileys: no `message.ack` reports a status below the one the stored message has. A linked device of the account that
+  was off confirmed a message as `sent` after it had been `delivered` or `read`, and a refused copy, sent again to one
+  device, reported it as `failed`, so whoever keeps the last status saw it go back.
+- A message reported as `failed` that reaches its recipient after all moves on to `delivered` and `read`. Its stored
+  status stayed `failed`, while `message.ack` said otherwise.
+- whatsapp-web.js: the chat history, the chat list's preview and the events leave out a message scheduled on the phone
+  before the session was linked until it is sent. An own one was listed with its text, as if it were already in the chat.
 - whatsapp-web.js: `message.sent` carries the message an own message quotes, the coordinates of a location and the
   detail of a call, as `message.received` does, and the stored row keeps the quote and the call. A reply written on the
   phone reached webhooks, plugins and the dashboard without its quote. Thanks @fariskaya.

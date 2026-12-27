@@ -4,16 +4,18 @@ import { ConcurrencyLimiter } from '../../common/utils/concurrency-limiter';
 
 /**
  * `message.ack` reports a delivery or read receipt of a message the account sent (docs/06). Baileys
- * also raises `messages.update` with status READ when another device of the account reads a message
- * it RECEIVED (a `read-self` receipt: Socket/messages-recv.js handleReceipt keys it `fromMe: false` on
- * the contact's chat, and `fromMe: true` on a channel, whose receipts name no recipient). That is the
- * account reading its inbox, not a receipt from the recipient, and must not reach the ack callback as one.
+ * also raises `messages.update` for a receipt of the account's own device, which is no receipt from a
+ * recipient and must not reach the ack callback as one. Socket/messages-recv.js handleReceipt keys it
+ * `fromMe: false` on the contact's chat when the device read a message there. In a channel, a broadcast
+ * list or a status it is `fromMe: true`: without any chat when the receipt names the device by phone
+ * number, on the channel or the list when it names it by its lid. test/engine-real/baileys-wire.spec.mjs
+ * hands the socket the stanzas themselves.
  */
 function build(onAck: jest.Mock, onEventResponse: jest.Mock = jest.fn()): BaileysEvents {
   const noop = (): undefined => undefined;
   return new BaileysEvents({
     getSocket: noop,
-    getSocketOrNull: () => null,
+    getSocketOrNull: () => ({ user: { id: '628222:3@s.whatsapp.net', lid: '999:3@lid' } }),
     logger: createLogger('baileys-ack-direction.spec'),
     loadLib: noop,
     getFetchDispatcher: noop,
@@ -58,11 +60,49 @@ describe('Baileys message acks by direction', () => {
     // The shape 7.1.1 emits for a read-self receipt: the contact's chat, fromMe false, status READ.
     build(onAck).handleMessagesUpdate([
       {
-        key: { remoteJid: '628111@s.whatsapp.net', id: 'IN1', fromMe: false, participant: undefined } as never,
+        key: { remoteJid: '628111@s.whatsapp.net', id: 'IN1', fromMe: false, participant: undefined },
         update: { status: 4, messageTimestamp: 1_700_000_000 } as never,
       },
     ]);
     expect(onAck).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['named by its phone number', { fromMe: true, participant: '628222:58@s.whatsapp.net' }],
+    ['named by its lid', { fromMe: true, remoteJid: '1700000000@broadcast', participant: '999:58@lid' }],
+  ])("does not report a receipt of the account's own device, %s, as an ack", (_what, key) => {
+    const onAck = jest.fn();
+    build(onAck).handleMessagesUpdate([3, 4, 5].map(status => ({ key: { ...key, id: 'OWN1' }, update: { status } })));
+    expect(onAck).not.toHaveBeenCalled();
+  });
+
+  it("does not report that the account's own device got a message, of a chat it does not name", () => {
+    // `sent`, which can come long after a recipient confirmed the message, and names nothing to look its status up by.
+    const onAck = jest.fn();
+    build(onAck).handleMessagesUpdate([
+      { key: { fromMe: true, participant: '628222:58@s.whatsapp.net', id: 'OWN1' }, update: { status: 2 } },
+    ]);
+    expect(onAck).not.toHaveBeenCalled();
+  });
+
+  it('reports the receipt of a member of a broadcast list, and the server refusing or taking a message', () => {
+    const onAck = jest.fn();
+    const list = '1700000000@broadcast';
+    build(onAck).handleMessagesUpdate([
+      {
+        key: { remoteJid: list, id: 'LIST1', fromMe: true, participant: '628111:0@s.whatsapp.net' },
+        update: { status: 3 },
+      },
+      { key: { remoteJid: list, id: 'LIST2', fromMe: true }, update: { status: 0 } },
+      { key: { remoteJid: list, id: 'LIST3', fromMe: true }, update: { status: 2 } },
+      { key: { id: 'NOWHERE', fromMe: true }, update: { status: 0 } },
+    ]);
+    expect(onAck.mock.calls).toEqual([
+      ['LIST1', 'delivered', list],
+      ['LIST2', 'failed', list],
+      ['LIST3', 'sent', list],
+      ['NOWHERE', 'failed', undefined],
+    ]);
   });
 
   it('does not report the account reading a channel post as an ack, and reports what the server says of a post', () => {
