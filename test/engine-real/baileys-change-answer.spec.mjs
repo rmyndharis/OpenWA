@@ -10,7 +10,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { until } from './support/baileys-session.mjs';
+import { lib, until } from './support/baileys-session.mjs';
 import { startSocketSession } from './support/baileys-socket.mjs';
 
 const LID = '11111111111111@lid';
@@ -83,6 +83,42 @@ for (const [name, chat, edit, change, announcement] of changes) {
     session.sock.ev.flush();
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(session.announced, []);
+  });
+}
+
+// WhatsApp Web reads the new caption where the kind of the edited message keeps its own, and takes a text for none.
+for (const [type, name, file] of [
+  ['image', 'imageMessage', { directPath: '/file', caption: 'as sent' }],
+  ['video', 'videoMessage', { directPath: '/file' }],
+  ['document', 'documentMessage', { directPath: '/file', fileName: 'a.pdf', caption: 'as sent' }],
+]) {
+  test(`the edit of a caption goes out as the caption of the ${type}, without the file`, async t => {
+    const edits = [];
+    const session = await startSocketSession(t, undefined, { onMessageEdited: event => edits.push(event) });
+    const { adapter, messageStore, written } = session;
+    const messageTimestamp = Math.floor(Date.now() / 1000) - 60;
+    messageStore.seed({
+      key: { remoteJid: LID, fromMe: true, id: 'OWN' },
+      message: { [name]: file },
+      messageTimestamp,
+    });
+
+    const changing = adapter.editMessage(LID, 'OWN', 'see @628111', ['628111@c.us']);
+    const stanza = () => written.find(xml => xml.startsWith('<message '));
+    await until(stanza, 'the edit to be written');
+    const enc = Buffer.from(/<enc [^>]*>\s*([0-9a-f]+)\s*</.exec(stanza())[1], 'hex');
+    const sent = lib.proto.Message.decode(enc.subarray(0, -enc.at(-1)));
+    const { editedMessage } = (sent.deviceSentMessage?.message ?? sent).protocolMessage;
+    const contextInfo = { mentionedJid: ['628111@s.whatsapp.net'] };
+    assert.deepEqual(editedMessage.toJSON(), { [name]: { caption: 'see @628111', contextInfo } });
+
+    session.acknowledge(/ id='([^']*)'/.exec(stanza())[1]);
+    await changing;
+    await session.settled(() => edits.length, 'the announcement');
+    const [{ messageId, body, hasMedia, ...edit }] = edits;
+    assert.deepEqual([messageId, body, edit.type, hasMedia], ['OWN', 'see @628111', type, true]);
+    const { message } = await messageStore.getMessage('db-s1', 'OWN');
+    assert.deepEqual(message, { [name]: { ...file, caption: 'see @628111' } });
   });
 }
 

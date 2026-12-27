@@ -1276,7 +1276,10 @@ adapter boundary — none silently stubs.
   or caption to edit (a location, sticker, poll, contact card or audio), a forwarded one, and one sent more than 20
   minutes ago. WhatsApp acknowledges the last two like any other edit, and recipients drop them. Only whatsapp-web.js
   holds the edit of a channel post to its own rules, 30 days and none of a forwarded post, where Baileys leaves both
-  to WhatsApp. Past those guards WhatsApp decides on both, and a change is applied to the stored copy and announced
+  to WhatsApp. whatsapp-web.js also refuses to add a caption to a photo, video or document sent without one, which
+  Baileys sends and WhatsApp Web shows. On Baileys the edit of a channel post goes out without the post it quotes and
+  without the channel it was forwarded from.
+  Past those guards WhatsApp decides on both, and a change is applied to the stored copy and announced
   only once it was accepted. whatsapp-web.js reads what its page answers. WhatsApp Web changes its own copy of a
   message before it sends the edit, and whatsapp-web.js raises its edit event from that copy, so the adapter keeps the
   event of an edit it is sending until the page has answered: an edit the page says it did not send (`503`), or sent

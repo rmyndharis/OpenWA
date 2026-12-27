@@ -2704,6 +2704,8 @@ Edit the text of a message sent by this account; also updates the stored record'
 
 A message can be edited for 20 minutes after it was sent (30 days for a channel post), and a forwarded one not at all. WhatsApp acknowledges any other edit too, but recipients drop it, so the gateway refuses it. For a channel post only whatsapp-web.js refuses it; Baileys leaves that to WhatsApp.
 
+For a photo, video or document `body` is its new caption. One that was sent without a caption gets one on Baileys; whatsapp-web.js refuses that edit with `403`.
+
 **Auth:** API key (OPERATOR)
 
 **Path parameters**
