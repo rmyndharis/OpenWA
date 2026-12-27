@@ -23,6 +23,7 @@ import {
   readBeforeWrite,
   requireClient,
   rethrowIfNavigation,
+  throwIfNavigatedSince,
   withPageWrite,
   reportPageDeath,
 } from './wwebjs-host';
@@ -325,6 +326,7 @@ export class WwebjsStatus {
 
   async deleteStatus(statusId: string): Promise<void> {
     this.host.ensureReady();
+    const since = navigationsSeen(this.host);
     // The page needs the function only for a status it holds and the account posted. For any other id the library
     // leaves before that, so its answers below stand on a page that cannot have the function.
     const missing = await missingBundledFunction(
@@ -336,7 +338,10 @@ export class WwebjsStatus {
     const recorded = await readBeforeWrite(this.host, 'deleteStatus', () =>
       (this.client() as unknown as { pupPage: EvaluatePage }).pupPage.evaluate(recordStatusReceiversInPage, statusId),
     );
-    if (!recorded) throw new EngineNotSupportedError('deleteStatus(no record of receivers on this build)');
+    if (!recorded) {
+      throwIfNavigatedSince(this.host, since);
+      throw new EngineNotSupportedError('deleteStatus(no record of receivers on this build)');
+    }
     // Revokes the caller's own status post. revokeStatusMessage resolves the message by id and
     // throws if it isn't fromMe/isn't a status — the statusId returned by postText/Image/VideoStatus
     // (msg.id._serialized) is the id it expects. That refusal arrives as a bare page-side string,
@@ -352,6 +357,8 @@ export class WwebjsStatus {
       }
       throw missing ?? error;
     }
+    // A document a reload has just opened holds no status yet either: that is the retryable 409.
+    if (result === undefined) throwIfNavigatedSince(this.host, since);
     // The page resolves a revoke that failed too, with an ERROR_ code in place of 'OK'. It may have gone out before it
     // failed, and a repeat converges, so it is the retryable 503.
     if (typeof result === 'string' && result.startsWith('ERROR')) {

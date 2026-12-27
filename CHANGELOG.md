@@ -175,8 +175,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   message's reactions find the message among the newest 600 entries of its chat. They looked at the newest 100, album
   headers and notices included, so a message the chat history lists could answer `404`. One that only a history with
   `deep=true` reaches still does.
-- whatsapp-web.js: a chat or channel history, and a reply, a reaction or another action on a message, answers the
-  retryable `409` when WhatsApp Web reloads its page meanwhile. It could answer an empty or short list, or `404`.
+- whatsapp-web.js: a chat or channel history, and the lookup of the message a reply, a reaction or another action names,
+  answers the retryable `409` when WhatsApp Web reloads its page meanwhile. It could answer an empty or short list, or
+  `404`.
+- whatsapp-web.js: an edit, a pin, a vote, a reaction, the reactions or receipts of a message and the deletion of a
+  status answer that `409` too when the page reloads under them. They could answer `403`, `404`, an empty list or
+  success with nothing done. A vote or a reaction can have gone through before the reload; a repeat changes nothing.
 - whatsapp-web.js: a chat or channel history lists the messages of one second in the order WhatsApp Web holds them.
   WhatsApp dates a message to the second, and where the chat held more than `limit` they came out in reverse, a bot's
   reply ahead of the question. A chat read to its start is listed by time too, where a call could stand far from its

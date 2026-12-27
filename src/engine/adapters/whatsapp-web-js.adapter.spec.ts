@@ -7356,6 +7356,16 @@ describe('starMessage', () => {
     const adapter = ready(chatWith([]));
     await expect(adapter.starMessage('628123456789@c.us', 'GONE', true)).rejects.toBeInstanceOf(MessageNotFoundError);
   });
+
+  // The library's own star answers nothing either when the page holds no such message.
+  it('answers the retryable 409 when the page reloaded under the library call', async () => {
+    const star = jest.fn().mockResolvedValue(undefined);
+    const adapter = ready(chatWith([{ id: { _serialized: 'M1' }, star }]));
+    const { lifecycle } = adapter as unknown as { lifecycle: { latestReload: () => number } };
+    jest.spyOn(lifecycle, 'latestReload').mockImplementation(() => star.mock.calls.length);
+
+    await expect(adapter.starMessage('628123456789@c.us', 'M1', true)).rejects.toBeInstanceOf(EnginePageReloadingError);
+  });
 });
 
 describe('LID mapping persistence to LidMappingStore (#583 R3)', () => {
