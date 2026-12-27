@@ -6,7 +6,8 @@ import { type createLogger } from '../../common/services/logger.service';
 import { Contact, EngineEventCallbacks, MessageType, PresenceState } from '../interfaces/whatsapp-engine.interface';
 import { keyParticipant, normalizeBaileysContent } from './baileys-message-mapper';
 import { parseBaileysNumber, toUnixSeconds, type BaileysTimestamp } from './baileys-history';
-import { senderForms, withoutDevice } from './baileys-secret-payload';
+import { bytesOf, senderForms, withoutDevice } from './baileys-secret-payload';
+import { isDroppedEphemeral } from './inbound-media-cap';
 import { parseWaId, userPart } from '../identity/wa-id';
 
 /** How many ids the record of deletes for everyone keeps before it forgets the oldest. */
@@ -390,6 +391,37 @@ export function decryptionSenderFormsFor(host: BaileysEventsHost, key: WAMessage
     return [jid];
   });
   return [...new Set(expanded)];
+}
+
+/**
+ * The secret of a message the session's store does not hold. The library files one for every message it is handed, those
+ * of a history sync included, under the chat and the author until the message is deleted, so a key that names another
+ * author finds none. None either for a disappearing message the session drops, whose encrypted changes are not told.
+ */
+export async function librarySecretFor(
+  host: BaileysEventsHost,
+  b: typeof BaileysLib,
+  key: WAMessageKey,
+): Promise<Buffer | undefined> {
+  const socket = host.getSocketOrNull();
+  const chat = key.remoteJid;
+  if (!socket || !chat) return undefined;
+  const remoteJidAlt = key.fromMe ? undefined : key.remoteJidAlt;
+  const chats = new Set([chat, ...decryptionSenderFormsFor(host, { remoteJid: chat, remoteJidAlt }, [])]);
+  const authors = decryptionSenderFormsFor(host, key, ownBareJidsFor(host));
+  const ids = [...chats].flatMap(remoteJid =>
+    authors.flatMap(participant => b.getMessageSecretKeyId({ ...key, remoteJid, participant }, socket.user?.id) ?? []),
+  );
+  const records = await socket.authState.keys.get('message-secret', ids);
+  const record = ids.map(id => records[id]).find(Boolean);
+  if (!record) return undefined;
+  // Only a message that disappears has an end, and a status.
+  const dropped = isDroppedEphemeral({
+    ephemeralDuration: record.expiresAtS,
+    fromMe: key.fromMe === true,
+    isStatusBroadcast: chat === 'status@broadcast',
+  });
+  return dropped ? undefined : bytesOf(record.secret);
 }
 
 /**

@@ -17,7 +17,7 @@ import { createLogger } from '../../common/services/logger.service';
 import { ConcurrencyLimiter } from '../../common/utils/concurrency-limiter';
 import { inboundMediaConcurrency } from './inbound-media-cap';
 import { toNeutralJid } from '../identity/wa-id';
-import type { WAMessage, WASocket } from '@whiskeysockets/baileys';
+import type { WAMessage, WAMessageKey, WASocket } from '@whiskeysockets/baileys';
 import type {
   Contact,
   EventResponseEvent,
@@ -2921,6 +2921,114 @@ describe('BaileysEvents encrypted edits and reactions', () => {
       open(4);
       await flush();
 
+      expect(onMessageEdited).not.toHaveBeenCalled();
+      expect(recordMessageEdit).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('of a message only the library keeps the secret of', () => {
+    const phone = '6281111111111@s.whatsapp.net';
+    /** The library's own record of a secret, filed as it files one: under the chat, the author and the id. */
+    const filed = (chat: string, sender: string, record: object = {}) => ({
+      [`${chat}_${sender}_ORIG1`]: { secret, timestampS: 1_786_000_000, ...record },
+    });
+    const withLibrary = (records: object, stored: WAMessage | null = null) =>
+      setup(
+        {
+          loadLib: () =>
+            Promise.resolve({
+              ...lib,
+              getMessageSecretKeyId: (key: WAMessageKey, me: string) =>
+                [key.remoteJid, key.fromMe ? me : key.participant || key.remoteJid, key.id].join('_'),
+            } as typeof lib),
+          getSocketOrNull: () =>
+            ({
+              user: { id: '6280000000000@s.whatsapp.net', lid: '99999999999999@lid' },
+              authState: { keys: { get: () => Promise.resolve(records) } },
+            }) as unknown as WASocket,
+          resolvePhone: (jid: string) => (jid === author ? phone : null),
+        },
+        stored,
+      );
+
+    it('applies an edit by its author and a reaction by another member', async () => {
+      const { events, onMessageEdited, onMessageReaction } = withLibrary(filed(group, author));
+      const reaction = reactionEnvelope('👍');
+      reaction.message!.encReactionMessage!.targetMessageKey!.participant = author;
+
+      events.handleMessagesUpsert({ type: 'notify', messages: [editEnvelope(), reaction] });
+      await flush();
+
+      expect(onMessageEdited).toHaveBeenCalledWith(
+        expect.objectContaining({ messageId: 'ORIG1', body: 'new text', chatId: group, senderId: author }),
+      );
+      expect(onMessageReaction).toHaveBeenCalledWith(
+        expect.objectContaining({ messageId: 'ORIG1', chatId: group, reaction: '👍', senderId: reactor }),
+      );
+    });
+
+    it('finds one of a chat it filed under the phone number of a contact that writes under the privacy id', async () => {
+      const { events, onMessageEdited } = withLibrary(filed(phone, phone));
+
+      events.handleMessagesUpsert({
+        type: 'notify',
+        messages: [{ ...editEnvelope(), key: { id: 'ENV1', remoteJid: author, fromMe: false } }],
+      });
+      await flush();
+
+      expect(onMessageEdited).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'ORIG1', body: 'new text' }));
+    });
+
+    it('finds one the account sent itself', async () => {
+      const own = '6280000000000@s.whatsapp.net';
+      const { events, onMessageReaction } = withLibrary(filed(group, own));
+      const sealed = seal(
+        'Enc Reaction',
+        { target: 'ORIG1', author: own, modifier: reactor },
+        { text: '👍', senderTimestampMs: 1 },
+      );
+      const envelope = reactionEnvelope('👍', { sealed });
+      envelope.message!.encReactionMessage!.targetMessageKey!.fromMe = true;
+
+      events.handleMessagesUpsert({ type: 'notify', messages: [envelope] });
+      await flush();
+
+      expect(onMessageReaction).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'ORIG1', reaction: '👍' }));
+    });
+
+    it.each([
+      ['an edit by another member', filed(group, author), null, () => editEnvelope({ participant: reactor })],
+      [
+        'an edit sent in another chat',
+        filed(group, author),
+        null,
+        () => editEnvelope({ remoteJid: '120363000000000002@g.us' }),
+      ],
+      [
+        'an edit of a message deleted for everyone, whose stored copy is blank',
+        filed(group, author),
+        original({ message: null }),
+        () => editEnvelope(),
+      ],
+      ['an edit of a message it has nothing of', {}, null, () => editEnvelope()],
+      [
+        'a reaction that names a message of another chat',
+        filed('120363000000000002@g.us', author),
+        null,
+        () => {
+          const envelope = reactionEnvelope('👍');
+          const named = { remoteJid: '120363000000000002@g.us', participant: author };
+          Object.assign(envelope.message!.encReactionMessage!.targetMessageKey!, named);
+          return envelope;
+        },
+      ],
+    ])('does not apply %s', async (_name, records, stored, build) => {
+      const { events, onMessageEdited, onMessageReaction, recordMessageEdit } = withLibrary(records, stored);
+
+      events.handleMessagesUpsert({ type: 'notify', messages: [build()] });
+      await flush();
+
+      expect(onMessageReaction).not.toHaveBeenCalled();
       expect(onMessageEdited).not.toHaveBeenCalled();
       expect(recordMessageEdit).not.toHaveBeenCalled();
     });

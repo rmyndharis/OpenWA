@@ -14,6 +14,7 @@ import * as fs from 'node:fs';
 import * as net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { deflateSync } from 'node:zlib';
 import { createRequire } from 'node:module';
 import {
   FakeChatStateStore,
@@ -194,16 +195,19 @@ const sealedEdit = (use, id, editedMessage, attrs) => {
   const secretEncryptedMessage = { targetMessageKey: FIRST, secretEncType, ...sealed(use, plaintext) };
   return messageNode({ from: ADMIN, id, ...attrs }, { secretEncryptedMessage });
 };
-/** Hands the socket a message with its secret and an edit of it, as they come together after a reconnect. */
-async function injectTogether(s, message, edit) {
+/** Hands the socket stanzas that waited for the account, which Baileys takes in one buffer window. */
+async function takenTogether(s, ...stanzas) {
   s.sock.ev.buffer();
-  const attrs = { from: ADMIN, id: 'FIRST', offline: '0', t: String(SENT) };
-  s.inject(messageNode(attrs, { ...message, messageContextInfo: { messageSecret: SECRET } }));
-  s.inject(edit);
-  // What waited for the account is taken in turn, so once this is answered the edit has been opened.
-  s.inject({ tag: 'receipt', attrs: { id: 'AFTER', from: PEER, type: 'read', t: attrs.t, offline: '0' } });
-  await until(() => s.written.some(xml => xml.includes('AFTER')), 'both to be taken in one window');
+  for (const stanza of stanzas) s.inject(stanza);
+  // They are taken in turn, so once this is answered the last of them has been opened.
+  s.inject({ tag: 'receipt', attrs: { id: 'AFTER', from: PEER, type: 'read', t: String(SENT), offline: '0' } });
+  await until(() => s.written.some(xml => xml.includes('AFTER')), 'all to be taken in one window');
 }
+/** Hands the socket a message with its secret and an edit of it, as they come together after a reconnect. */
+const injectTogether = (s, message, edit) => {
+  const attrs = { from: ADMIN, id: 'FIRST', offline: '0', t: String(SENT) };
+  return takenTogether(s, messageNode(attrs, { ...message, messageContextInfo: { messageSecret: SECRET } }), edit);
+};
 
 test('an encrypted edit in the buffer window of its message is told, and so is the next one', async t => {
   const told = [];
@@ -219,6 +223,51 @@ test('an encrypted edit in the buffer window of its message is told, and so is t
   assert.deepEqual(told, [
     ['received', 'first'],
     ['edited', 'second'],
+    ['edited', 'third'],
+  ]);
+});
+
+/** The notice the phone sends a linked device with a chunk of its history: ADMIN's chat, which holds FIRST. */
+function historySync(message, messageTimestamp) {
+  const { HistorySync } = lib.proto;
+  const first = {
+    key: FIRST,
+    messageTimestamp,
+    message: { ...message, messageContextInfo: { messageSecret: SECRET } },
+  };
+  const conversations = [{ id: ADMIN, messages: [{ message: first }] }];
+  const chunk = HistorySync.encode(HistorySync.fromObject({ syncType: 'RECENT', conversations })).finish();
+  const historySyncNotification = { syncType: 'RECENT', initialHistBootstrapInlinePayload: deflateSync(chunk) };
+  const phone = '6280000000000@s.whatsapp.net';
+  return messageNode(
+    { from: phone, recipient: phone, category: 'peer', id: 'HISTORY', offline: '0' },
+    { protocolMessage: { type: 'HISTORY_SYNC_NOTIFICATION', historySyncNotification } },
+  );
+}
+const reactionToFirst = lib.proto.Message.ReactionMessage.encode({ text: 'ok', senderTimestampMs: 1 }).finish();
+const SEALED_REACTION = messageNode(
+  { from: ADMIN, id: 'REACTION' },
+  { encReactionMessage: { targetMessageKey: { ...FIRST, fromMe: true }, ...sealed('Enc Reaction', reactionToFirst) } },
+);
+
+test('an encrypted edit and reaction of a message only the history sync brought are told, in its buffer window and after', async t => {
+  const told = [];
+  const s = await startSocketSession(t, undefined, {
+    onHistoryMessages: async messages => void told.push(...messages.map(({ body }) => ['history', body])),
+    onMessageEdited: message => void told.push(['edited', message.body]),
+    onMessageReaction: event => void told.push(['reaction', event.reaction]),
+  });
+  const edit = (id, conversation, attrs) => sealedEdit('Message Edit', id, { conversation }, attrs);
+  const first = historySync({ conversation: 'first' }, SENT);
+  await takenTogether(s, first, edit('EDIT1', 'second', { offline: '0', t: String(SENT + 60) }));
+  await s.settled(() => told.length >= 2, 'the history and the edit');
+  s.inject(SEALED_REACTION);
+  s.inject(edit('EDIT2', 'third', { t: String(SENT + 120) }));
+  await s.settled(() => told.length >= 4, 'the reaction and the next edit');
+  assert.deepEqual(told, [
+    ['history', 'first'],
+    ['edited', 'second'],
+    ['reaction', 'ok'],
     ['edited', 'third'],
   ]);
 });

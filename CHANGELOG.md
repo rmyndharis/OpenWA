@@ -122,6 +122,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stayed `sent`.
 - Baileys: an edit or a reaction that comes while the history sync that brings its message is still being stored
   reaches the stored message and the chat preview, which kept the old text.
+- Baileys: a contact's edit, and a reaction in some chats, of a message that only a history sync brought or that the
+  message store no longer holds changes that message and is announced. WhatsApp sends both encrypted, and without the
+  engine's own copy of the message they could not be read.
 - Baileys: an edit that a stop cut short together with its message is handed back after it, whichever was cut first.
   Handed back before it, the edit was announced and then lost from the stored message.
 - Baileys: a contact's status the database refused is stored and announced once the database answers, also while the

@@ -37,7 +37,7 @@ import('@whiskeysockets/baileys')
       'prepareWAMessageMedia', 'getChatId', 'jidNormalizedUser', 'isLidUser', 'getKeyAuthor',
       'decryptEventResponse', 'isWhatsAppMediaHost', 'getUrlFromDirectPath', 'isJidNewsletter',
       'getHttpStream', 'aesEncryptGCM', 'decryptConditionalRevealMessage', 'pendingScheduledMessageCacheKey',
-      'orphanRevealKeyCacheKey', 'cancelledScheduledMessageCacheKey'];
+      'orphanRevealKeyCacheKey', 'cancelledScheduledMessageCacheKey', 'getMessageSecretKeyId'];
     const missing = used.filter(name => m[name] === undefined);
     if (missing.length > 0 || typeof m.default !== 'function') throw new Error('missing exports: ' + missing.join(', '));
     console.log('PASS: Baileys loaded with every export the adapter uses');

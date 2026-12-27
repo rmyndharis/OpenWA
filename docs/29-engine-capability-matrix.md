@@ -1304,10 +1304,12 @@ adapter boundary — none silently stubs.
 - **Inbound edits and reactions (baileys).** WhatsApp sends a contact's edit, and a reaction in some
   chats, encrypted under the secret of the message it changes. The
   adapter reads them with the stored copy of that message (the session's message store, bounded by
-  `BAILEYS_MESSAGE_STORE_LIMIT`), so an edit or reaction of a message the store no longer holds is not
+  `BAILEYS_MESSAGE_STORE_LIMIT`), or, when the store holds none, with the secret Baileys keeps of every
+  message it was handed, one of the history sync included (`message-secrets.json`, 10,000 messages of a
+  session for 30 days). An edit or reaction of a message neither knows is not
   delivered. A message the session sent is held the same way as one it received, and an edit the
   account makes from its own phone is applied under the account's own id, plain or encrypted.
-  An encrypted edit of an event or a poll is not read.
+  An encrypted edit of an event or a poll is read only when it arrives together with it.
   whatsapp-web.js receives both already decrypted from WhatsApp Web.
 - **Disappearing messages under `STORE_EPHEMERAL_MESSAGES=false` (baileys).** The flag also keeps the adapter's own
   copy of a message received in a disappearing-messages chat out of `baileys_stored_messages`, which has no age limit
