@@ -187,6 +187,15 @@ export function useChatMessages(
   return query;
 }
 
+/**
+ * Whether the history of the thread on screen is still to come. Read from the cache as the page renders: the write that
+ * brings the history clears it, so both change in one commit.
+ */
+export function useHistoryPending(sessionId: string, chatId: string | null): boolean {
+  const data = useQueryClient().getQueryData<MessagesData>(messagesQueryKey(sessionId, chatId ?? ''));
+  return data?.pages[0]?.historyPending === true;
+}
+
 interface PendingWrite {
   apply: (data: MessagesData) => MessagesData;
   /** The cache value this write produced — see replayWritesLostToFetch. */

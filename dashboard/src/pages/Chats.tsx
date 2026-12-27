@@ -8,7 +8,7 @@ import { copyToClipboard } from '../utils/clipboard';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { useToastActions } from '../hooks/useToast';
 import { useDeniedPermissions, useRole } from '../hooks/useRole';
-import { useChatMessages, loadMoreOfThread, refreshFailed } from '../hooks/useChatMessages';
+import { useChatMessages, useHistoryPending, loadMoreOfThread, refreshFailed } from '../hooks/useChatMessages';
 import { useChatScrollPosition } from '../hooks/useChatScrollPosition';
 import { useChatsSessionList, readKey } from '../hooks/useChatsSessionList';
 import { useChatsTabData } from '../hooks/useChatsTabData';
@@ -147,6 +147,7 @@ export function Chats() {
 
   // 3. Message history query
   const threadQuery = useChatMessages(selectedSessionId, activeChat?.id ?? null, engineType !== 'baileys');
+  const historyPending = useHistoryPending(selectedSessionId, activeChat?.id ?? null);
   const messages = threadQuery.data ?? EMPTY_MESSAGES;
 
   // 4. Drafts, staged attachments, reply target, and media lightbox (runs before scroll restore)
@@ -165,7 +166,7 @@ export function Chats() {
   } = useChatScrollPosition(
     activeChat ? `${selectedSessionId}:${activeChat.id}` : null,
     hasRenderableMessages,
-    threadQuery.isFetchingNextPage,
+    threadQuery.isFetching || historyPending,
   );
 
   const {
