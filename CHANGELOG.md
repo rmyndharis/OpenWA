@@ -204,6 +204,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   document with no caption at all after it, while the API answered `200`.
 - Baileys: the `message.edited` of a caption edited through the API carries the type of the message and `hasMedia: true`,
   as for one edited on the phone. Its `type` was `text`.
+- Plugins: a text message, a reply, an edit or a text status that a `message:sending` handler leaves without its text is
+  refused with `400`, as a text item of a bulk send is. It went out empty.
 - Dashboard: a picture that an earlier version stored as the text of a message is no longer printed as text in the chat,
   a quote or a search result, nor is the map of a location in a search result. The chat shows the text the history has
   for the message.
