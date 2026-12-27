@@ -183,12 +183,25 @@ describe('a delivery ack names the chat of the message it advances', () => {
     // Every device confirms a message on its own, the account's included, whose receipt says `sent`: one that was off
     // does so long after the message was delivered or read.
     await seed('WA_LATE', PEER);
-    for (const status of ['sent', 'delivered', 'sent', 'delivered', 'read', 'delivered', 'sent', 'failed'] as const) {
-      ack('WA_LATE', status, PEER);
-    }
-    await waitUntil(() => statuses('WA_LATE').includes('failed'));
-    expect(statuses('WA_LATE')).toEqual(['sent', 'delivered', 'delivered', 'read', 'failed']);
+    const given = ['sent', 'delivered', 'sent', 'failed', 'delivered', 'read', 'delivered', 'sent', 'failed', 'read'];
+    for (const status of given as DeliveryStatus[]) ack('WA_LATE', status, PEER);
+    await waitUntil(() => statuses('WA_LATE').length === 5);
+    expect(statuses('WA_LATE')).toEqual(['sent', 'delivered', 'delivered', 'read', 'read']);
     expect(await statusOf('WA_LATE')).toBe(MessageStatus.READ);
+  });
+
+  it('advances a message that had failed once a recipient has it, and not back when it fails again', async () => {
+    await seed('WA_AGAIN', PEER);
+    ack('WA_AGAIN', 'failed', PEER);
+    await advanced('WA_AGAIN', MessageStatus.FAILED);
+    ack('WA_AGAIN', 'sent', PEER);
+    ack('WA_AGAIN', 'delivered', PEER);
+    await advanced('WA_AGAIN', MessageStatus.DELIVERED);
+    ack('WA_AGAIN', 'failed', PEER);
+    ack('WA_AGAIN', 'delivered', PEER);
+    await waitUntil(() => statuses('WA_AGAIN').length === 3);
+    expect(statuses('WA_AGAIN')).toEqual(['failed', 'delivered', 'delivered']);
+    expect(await statusOf('WA_AGAIN')).toBe(MessageStatus.DELIVERED);
   });
 
   it('advances a message the account sent to a broadcast list for a recipient receipt', async () => {

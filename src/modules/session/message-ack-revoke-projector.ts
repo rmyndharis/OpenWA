@@ -120,11 +120,9 @@ export class MessageAckRevokeProjector {
       return;
     }
     // Every device confirms a message on its own, the account's included, whose receipt says `sent`: one that was off
-    // does so long after the message was delivered or read. Below what is known, a status is no news of the message; a
-    // failure always is, and so is whatever follows one.
+    // does so long after the message was delivered or read. Below what is known, a status is no news of the message. Nor
+    // is a failure once somebody has it: WhatsApp then refused a copy sent again to one device.
     const isBehind = (reached: MessageStatus): boolean =>
-      messageStatus !== MessageStatus.FAILED &&
-      reached !== MessageStatus.FAILED &&
       ackStatusTransitionFrom(reached).includes(messageStatus ?? MessageStatus.SENT);
     const chat = receiptChat ?? '';
     const parked = inFlight?.acks?.get(chat);
