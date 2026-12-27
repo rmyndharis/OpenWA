@@ -1,5 +1,6 @@
 import {
   buildIncomingMessageBase,
+  isMarkOfOwnAgent,
   mapContactFields,
   mapWwebjsMessageType,
   POLL_MAX_OPTIONS,
@@ -202,6 +203,21 @@ describe('buildIncomingMessageBase', () => {
       expect(r).not.toHaveProperty('isForwarded');
       expect(r).not.toHaveProperty('forwardingScore');
     }
+  });
+
+  it('flags a received message the AI agent of a business wrote', () => {
+    expect(buildIncomingMessageBase({ ...base, _data: { bizBotType: 'biz_1p' } }).isAiGenerated).toBe(true);
+  });
+
+  // WhatsApp labels none of the first four "AI". The mark of an own message is the adapter's to check.
+  it.each<[string, Partial<RawMessageFields>]>([
+    ['without a mark', {}],
+    ['with an empty mark', { _data: { bizBotType: null } }],
+    ["of another company's automation", { _data: { bizBotType: 'biz_3p' } }],
+    ['deleted for everyone', { type: 'revoked', _data: { bizBotType: 'biz_1p' } }],
+    ['of the account itself', { fromMe: true, _data: { bizBotType: 'biz_1p' } }],
+  ])('leaves the AI flag out of a message %s', (_case, fields) => {
+    expect(buildIncomingMessageBase({ ...base, ...fields })).not.toHaveProperty('isAiGenerated');
   });
 
   it('maps the mentionedIds of a message read from the page, which are Wid objects', () => {
@@ -563,5 +579,18 @@ describe('poll choice metadata', () => {
       expect(mapped.poll?.name).toHaveLength(POLL_TEXT_MAX_LENGTH);
       expect(mapped.body).toHaveLength(POLL_TEXT_MAX_LENGTH);
     });
+  });
+});
+
+describe('isMarkOfOwnAgent', () => {
+  it.each<[string, RawContactFields, boolean]>([
+    ['a person', { isBusiness: false, isEnterprise: false }, true],
+    ['a business without automation', { isBusiness: true, businessProfile: { automatedType: 'unknown' } }, true],
+    ["a business with another company's", { isBusiness: true, businessProfile: { automatedType: '3p_full' } }, true],
+    ['a business that runs the agent', { isBusiness: true, businessProfile: { automatedType: '1p_partial' } }, false],
+    ['a business whose profile is missing', { isBusiness: true }, false],
+    ['an enterprise, whose contact has no profile', { isBusiness: false, isEnterprise: true }, false],
+  ])('reads the mark of a message to %s', (_recipient, contact, own) => {
+    expect(isMarkOfOwnAgent(contact)).toBe(own);
   });
 });

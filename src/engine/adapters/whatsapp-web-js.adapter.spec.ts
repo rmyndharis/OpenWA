@@ -1416,6 +1416,80 @@ describe('WhatsAppWebJsAdapter.getChatHistory enrichment (parity with the live p
     expect(client.getContactById).not.toHaveBeenCalled();
   });
 
+  describe('with messages WhatsApp marks as written by an AI agent', () => {
+    const marked = (id: string, fromMe: boolean) => ({
+      id: { _serialized: id },
+      from: fromMe ? '628111@c.us' : '628222@c.us',
+      to: fromMe ? '628222@c.us' : '628111@c.us',
+      body: 'hi',
+      type: 'chat',
+      timestamp: 800,
+      fromMe,
+      hasMedia: false,
+      hasQuotedMsg: false,
+      _data: { bizBotType: 'biz_1p' },
+      getContact: jest.fn().mockResolvedValue(null),
+    });
+    const read = async (getContactById: jest.Mock, ...messages: unknown[]) => {
+      const chat = { fetchMessages: jest.fn().mockResolvedValue(messages) };
+      const client = { getChatById: jest.fn().mockResolvedValue(chat), getContactById };
+      const page = await readyAdapter(client).getChatHistory('628222@c.us', 50, false);
+      return page.map(m => [m.id, m.isAiGenerated]);
+    };
+
+    it('flags the received and the own ones of a chat with a person, asking for the recipient once', async () => {
+      const recipient = jest.fn().mockResolvedValue({ isBusiness: false });
+      const plain = { ...marked('OWN_TYPED', true), _data: {} };
+
+      const page = await read(recipient, marked('IN', false), marked('OWN_1', true), plain, marked('OWN_2', true));
+
+      expect(page).toEqual([
+        ['IN', true],
+        ['OWN_1', true],
+        ['OWN_TYPED', undefined],
+        ['OWN_2', true],
+      ]);
+      expect(recipient.mock.calls).toEqual([['628222@c.us']]);
+    });
+
+    it('leaves the own ones of a chat with a business that runs the agent unflagged', async () => {
+      const recipient = jest
+        .fn()
+        .mockResolvedValue({ isBusiness: true, businessProfile: { automatedType: '1p_partial' } });
+
+      expect(await read(recipient, marked('IN', false), marked('OWN', true))).toEqual([
+        ['IN', true],
+        ['OWN', undefined],
+      ]);
+    });
+
+    it('answers the page with the own ones unflagged when the recipient cannot be read', async () => {
+      const recipient = jest.fn().mockRejectedValue(new Error('boom'));
+
+      expect(await read(recipient, marked('OWN', true))).toEqual([['OWN', undefined]]);
+    });
+
+    it('asks for no recipient when no own message has the mark', async () => {
+      const recipient = jest.fn();
+
+      expect(await read(recipient, marked('IN', false))).toEqual([['IN', true]]);
+      expect(recipient).not.toHaveBeenCalled();
+    });
+
+    it('answers not ready when the session stops before the recipient is read', async () => {
+      const client = { getChatById: jest.fn(), getContactById: jest.fn() };
+      const adapter = readyAdapter(client);
+      const fetchMessages = jest.fn().mockImplementation(() => {
+        (adapter as unknown as { status: EngineStatus }).status = EngineStatus.DISCONNECTED;
+        return Promise.resolve([marked('OWN', true)]);
+      });
+      client.getChatById.mockResolvedValue({ fetchMessages });
+
+      await expect(adapter.getChatHistory('628222@c.us', 50, false)).rejects.toBeInstanceOf(EngineNotReadyError);
+      expect(client.getContactById).not.toHaveBeenCalled();
+    });
+  });
+
   it('skips the media download when the declared size exceeds a caller-tightened mediaMaxBytes', async () => {
     // 12 MB passes the global 50 MiB default but not the seed's 10 MB store cap — proving the
     // override (not the default) did the gating, and the blob is never downloaded.
@@ -4981,6 +5055,58 @@ describe('WhatsAppWebJsAdapter inbound media (MEDIA_DOWNLOAD_ENABLED=false)', ()
       url: undefined,
     });
     expect(sent.get('OWN_CALL')?.call).toEqual({ video: true, missed: false });
+  });
+
+  it.each<[string, () => Promise<unknown>, boolean | undefined]>([
+    ['flags an own message its AI agent wrote', () => Promise.resolve({ isBusiness: false }), true],
+    [
+      'does not flag what the page marked for a business that runs the agent',
+      () => Promise.resolve({ isBusiness: true, businessProfile: { automatedType: '1p_partial' } }),
+      undefined,
+    ],
+    [
+      'hands over a marked own message unflagged when its recipient cannot be read',
+      () => Promise.reject(new Error('x')),
+      undefined,
+    ],
+  ])('%s', async (_case, recipient, flag) => {
+    const adapter = new WhatsAppWebJsAdapter({
+      sessionId: 'sess-echo-ai',
+      sessionDataPath: './data/sessions',
+      puppeteer: {},
+    });
+    const getContactById = jest.fn().mockImplementation(recipient);
+    const client = Object.assign(new EventEmitter(), {
+      info: { wid: { user: '628123' }, pushname: 'Tester' },
+      getState: jest.fn().mockResolvedValue(WAState.CONNECTED),
+      pupPage: { evaluate: jest.fn().mockResolvedValue(true) },
+      getContactById,
+    });
+    (adapter as unknown as { client: unknown }).client = client;
+    const onMessageCreate = jest.fn();
+    (adapter as unknown as { callbacks: unknown }).callbacks = { onMessageCreate };
+    (adapter as unknown as { lifecycle: WwebjsLifecycle }).lifecycle.setupEventHandlers();
+    const own = (id: string, bizBotType: string | null) => ({
+      id: { _serialized: id },
+      from: '628123@c.us',
+      to: '628111@c.us',
+      body: 'We open at nine.',
+      type: 'chat',
+      timestamp: 1700000074,
+      fromMe: true,
+      hasMedia: false,
+      hasQuotedMsg: false,
+      _data: { bizBotType },
+    });
+
+    client.emit('message_create', own('OWN_AI', 'biz_1p'));
+    client.emit('message_create', own('OWN_TYPED', null));
+    await new Promise(r => setImmediate(r));
+
+    const sent = new Map((onMessageCreate.mock.calls as Array<[IncomingMessage]>).map(([m]) => [m.id, m]));
+    expect(sent.get('OWN_AI')?.isAiGenerated).toBe(flag);
+    expect(sent.get('OWN_TYPED')).not.toHaveProperty('isAiGenerated');
+    expect(getContactById.mock.calls).toEqual([['628111@c.us']]);
   });
 
   it('hands over an own reply without its quote when the page cannot give it', async () => {

@@ -411,6 +411,8 @@ export interface ChatMessage {
     album?: { id: string; index?: number };
     /** On a copy sent beside a photo or video: the id of the message it copies. */
     hdCopyOf?: string;
+    /** WhatsApp marks the message as written by a business's AI agent. */
+    isAiGenerated?: boolean;
     /** The Click-to-WhatsApp ad a message was sent from (Baileys), as its sender's client reported it. */
     adReferral?: {
       sourceType?: string;
@@ -455,6 +457,8 @@ export interface EngineHistoryMessage {
   isForwarded?: boolean;
   /** How many times the message has been forwarded. Set with `isForwarded`. */
   forwardingScore?: number;
+  /** True when WhatsApp marks the message as written by a business's AI agent. Absent otherwise. */
+  isAiGenerated?: boolean;
   /** Sender in a group: `from` is the group JID, so this participant WID is the real poster. */
   author?: string;
   mentionedIds?: string[];

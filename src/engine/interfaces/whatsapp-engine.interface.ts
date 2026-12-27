@@ -170,6 +170,12 @@ export interface IncomingMessage {
   isForwarded?: boolean;
   /** How many times the message has been forwarded; WhatsApp flags a widely forwarded one at 5 or more. Set with `isForwarded`. */
   forwardingScore?: number;
+  /**
+   * True when WhatsApp marks the message as written by the AI agent of a WhatsApp Business account (Meta's Business AI),
+   * which its apps label "AI". On an own message it is the account's own agent. Absent (never `false`) otherwise, which
+   * does not say that a person wrote it: WhatsApp does not label another company's automation, for example.
+   */
+  isAiGenerated?: boolean;
   /** Set for `call` (call_log) messages: video vs voice, and whether an incoming call went unanswered. */
   call?: { video: boolean; missed: boolean };
   /**
