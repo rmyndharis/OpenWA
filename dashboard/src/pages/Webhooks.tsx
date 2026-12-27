@@ -13,10 +13,10 @@ import {
   Filter,
   X,
 } from 'lucide-react';
-import { webhookApi, type Webhook, type WebhookFilters, type WebhookFilterCondition } from '../services/api';
+import { webhookApi, type Webhook, type WebhookFilters } from '../services/api';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { availableEventNames } from '../utils/webhookEvents';
-import { filterValueLabel } from '../utils/enumLabels';
+import { conditionSummary } from '../utils/enumLabels';
 import { buildHeaderMap, generateSecret, secretError, type HeaderRow } from '../utils/webhookAuth';
 import { copyToClipboard } from '../utils/clipboard';
 import { filtersIncomplete } from '../utils/webhookFilters';
@@ -44,24 +44,6 @@ const supportsFilters = (events: string[]) => events.some(e => e === '*' || e.st
 // condition starts as "sender is" with none, so an untouched one would come back as a raw error.
 const filtersInvalid = (events: string[], filters: WebhookFilters | null | undefined) =>
   supportsFilters(events) && filtersIncomplete(filters);
-
-type TFn = ReturnType<typeof useTranslation>['t'];
-
-// One-line, human-readable summary of a condition for the badge popover, reusing the FilterBuilder labels.
-function conditionSummary(c: WebhookFilterCondition, t: TFn): string {
-  const field = t(`webhooks.filters.fields.${c.field}`, { defaultValue: c.field });
-  const operator = t(`webhooks.filters.operators.${c.operator}`, { defaultValue: c.operator });
-  let value: string;
-  if (typeof c.value === 'boolean') {
-    value = c.value ? t('webhooks.filters.yes') : t('webhooks.filters.no');
-  } else if (Array.isArray(c.value)) {
-    value = c.value.map(v => filterValueLabel(t, c.field, v)).join(', ');
-  } else {
-    value = `"${c.value}"`;
-  }
-  const caseNote = c.caseSensitive ? ` · ${t('webhooks.filters.caseSensitive')}` : '';
-  return `${field} ${operator} ${value}${caseNote}`;
-}
 
 // Filters badge with a hover/focus popover listing the configured conditions. The popover is
 // fixed-positioned from the badge's rect so the card's `overflow: hidden` doesn't clip it.

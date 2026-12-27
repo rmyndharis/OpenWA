@@ -216,9 +216,12 @@ interface FilterBuilderProps {
   filters: WebhookFilters | null | undefined;
   onChange: (filters: WebhookFilters | null) => void;
   chats: Chat[];
+  /** The heading and the line under it, for conditions that are not a webhook's. */
+  title?: string;
+  hint?: string;
 }
 
-export function FilterBuilder({ filters, onChange, chats }: FilterBuilderProps) {
+export function FilterBuilder({ filters, onChange, chats, title, hint }: FilterBuilderProps) {
   const { t } = useTranslation();
   const conditions = filters?.conditions ?? [];
 
@@ -247,8 +250,8 @@ export function FilterBuilder({ filters, onChange, chats }: FilterBuilderProps) 
   return (
     <div className="filter-builder">
       <div className="filter-builder-head">
-        <span className="filter-builder-title">{t('webhooks.filters.title')}</span>
-        <span className="filter-builder-hint">{t('webhooks.filters.hint')}</span>
+        <span className="filter-builder-title">{title ?? t('webhooks.filters.title')}</span>
+        <span className="filter-builder-hint">{hint ?? t('webhooks.filters.hint')}</span>
       </div>
 
       {conditions.map((condition, index) => {

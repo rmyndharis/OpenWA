@@ -209,7 +209,10 @@ test('the filter badge popover names enum values in words, like the filter build
   const badge = (await rtl.screen.findByText('3 filters')).closest('.filter-badge') as HTMLElement;
   rtl.fireEvent.focus(badge);
 
-  const rows = Array.from(document.querySelectorAll('.filter-popover-row')).map(r => r.textContent);
+  // Read without the marks that isolate each value's direction.
+  const rows = Array.from(document.querySelectorAll('.filter-popover-row')).map(r =>
+    r.textContent?.replace(/[\u2068\u2069]/g, ''),
+  );
   assert.deepEqual(rows, [
     // An unmapped value stays raw rather than disappearing.
     'Message type is Image, Unknown type, future-type',
