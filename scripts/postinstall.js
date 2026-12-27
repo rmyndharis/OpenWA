@@ -1,7 +1,7 @@
 /**
  * Post-install hook (npm `postinstall`).
  *
- * Fifteen conditional steps, each skipped when its target is absent so the hook is a no-op where the
+ * Sixteen conditional steps, each skipped when its target is absent so the hook is a no-op where the
  * piece is missing (the Docker builder stage copies package*.json long before any source):
  *
  *   1. `npm ci` inside dashboard/ when dashboard/ exists (unless `OPENWA_SKIP_DASHBOARD_POSTINSTALL`
@@ -26,7 +26,7 @@
  *   6. `node scripts/patch-wwebjs-send-error.js --best-effort` when present, making a failed send
  *      report what the page threw instead of `t: t`, gated the same way.
  *   7. `node scripts/patch-baileys-pairing.js --best-effort` when present, stopping the QR timer
- *      once `creds.me` is set, clearing prior timers, and guarding closed-socket refresh. Steps 7-12 are the
+ *      once `creds.me` is set, clearing prior timers, and guarding closed-socket refresh. Steps 7-13 are the
  *      Baileys patches. Every patcher runs whenever its script is present, whatever ENGINE_TYPE is set to.
  *   8. `node scripts/patch-baileys-status-ack.js --best-effort` when present, decoding and
  *      acknowledging the top-level `<status>` stanza, so its status is delivered and the server stops
@@ -40,11 +40,13 @@
  *      catalog is read from the API WhatsApp Web reads it from.
  *  12. `node scripts/patch-baileys-receipts.js --best-effort` when present, so the receipts of several
  *      recipients in one stanza are reported, and a message is sent again only to somebody it went to.
- *  13. `node scripts/patch-wwebjs-puppeteer.js` when present. Browser teardown must use the
+ *  13. `node scripts/patch-baileys-channel-changes.js --best-effort` when present, so the edit and the
+ *      deletion of a channel post, and a post the account made elsewhere, are read as what they are.
+ *  14. `node scripts/patch-wwebjs-puppeteer.js` when present. Browser teardown must use the
  *      connected getter required by Puppeteer 25; an unknown source shape aborts the install.
- *  14. `node scripts/patch-wwebjs-login-route.js --best-effort` when present, so a session not linked
+ *  15. `node scripts/patch-wwebjs-login-route.js --best-effort` when present, so a session not linked
  *      yet still gets a QR or pairing code on WhatsApp Web's /login/ page, gated the same way.
- *  15. `node scripts/patch-wwebjs-chat-removed.js --best-effort` when present, so a deleted chat is
+ *  16. `node scripts/patch-wwebjs-chat-removed.js --best-effort` when present, so a deleted chat is
  *      reported without whatsapp-web.js creating it again, gated the same way.
  *
  * Structured with pure planning + injectable spawn, so the spec (scripts/postinstall.spec.js,
@@ -214,6 +216,15 @@ function planSteps(root, env = process.env, platform = process.platform) {
       name: 'Baileys receipts (scripts/patch-baileys-receipts.js --best-effort)',
       command: process.execPath,
       args: [baileysReceiptsPatcher, '--best-effort'],
+      options: { stdio: 'inherit', cwd: root, env: cleanEnv },
+    });
+  }
+  const baileysChannelChangesPatcher = path.join(root, 'scripts', 'patch-baileys-channel-changes.js');
+  if (fs.existsSync(baileysChannelChangesPatcher)) {
+    steps.push({
+      name: 'Baileys channel post changes (scripts/patch-baileys-channel-changes.js --best-effort)',
+      command: process.execPath,
+      args: [baileysChannelChangesPatcher, '--best-effort'],
       options: { stdio: 'inherit', cwd: root, env: cleanEnv },
     });
   }

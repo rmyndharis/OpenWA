@@ -145,6 +145,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Baileys: a message scheduled before the session was linked is reported when it is sent, an own one at most a minute
   early. A contact's never was, and one the account scheduled on its phone was stored at once, as if it had been sent.
 - Baileys: a comment on a group message no longer comes out of a history sync as an `unknown` message without text.
+- Baileys: the edit and the deletion of a channel post reach the stored message and are announced as `message.edited`
+  and `message.revoked`. WhatsApp sends both under the id of the post itself, so an edit was skipped as a repeat of the
+  post, or stored as a new one where the session did not have the post, and a deletion was skipped as a message without
+  content.
+- Baileys: a post the account makes in a channel on its phone or another device is stored as sent and announced as
+  `message.sent`, and can be edited and deleted for everyone through the API. It was taken for a received message.
+- Baileys: the owner or an admin of a channel can delete any of its posts for everyone, as on whatsapp-web.js. A delete
+  of a post somebody else made answered `200` and left the post in the channel.
 - whatsapp-web.js: `message.sent` carries the message an own message quotes, the coordinates of a location and the
   detail of a call, as `message.received` does, and the stored row keeps the quote and the call. A reply written on the
   phone reached webhooks, plugins and the dashboard without its quote. Thanks @fariskaya.

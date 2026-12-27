@@ -6,7 +6,7 @@ import type { WAMessage, WAMessageKey } from '@whiskeysockets/baileys';
 import type { InboundReceipt, InboundTicket } from '../interfaces/whatsapp-engine.interface';
 import { keyParticipant, normalizeBaileysContent, setBaileysText } from './baileys-message-mapper';
 import { inboundMediaTimeoutMs } from './inbound-media-cap';
-import { parseWaId, userPart } from '../identity/wa-id';
+import { isChannelJid, parseWaId, userPart } from '../identity/wa-id';
 import {
   CHANGES_PARKED_LIMIT,
   DELETED_FOR_EVERYONE_LIMIT,
@@ -750,7 +750,8 @@ export class BaileysChangeGuard {
   /**
    * Whether a change arriving under `key` names a message other than the one `original` is. The chats are compared as
    * the adapter writes them; `resolve` serves the comparison of the authors (see authorNeutral), since a group delete,
-   * the one change judged with it, names a group.
+   * the one change judged with it, names a group. The author of a channel post is not compared: any admin may change
+   * any post of the channel, and WhatsApp's server alone delivers the change.
    */
   readsAsForeign(
     original: WAMessageKey,
@@ -769,6 +770,7 @@ export class BaileysChangeGuard {
     return (
       differentWaIds(originalChats, keyChatIds(key), neutral) ||
       (checkAuthor &&
+        !isChannelJid(original.remoteJid ?? '') &&
         ((original.fromMe === true) !== (key.fromMe === true) ||
           (key.fromMe !== true && differentWaIds(authors, senders, this.authorNeutral(authors, senders, resolve)))))
     );
@@ -880,7 +882,7 @@ export class BaileysChangeGuard {
    * changes only for one from the same chat and from the message's author. A group admin may delete
    * anyone's message, so a group delete (`isDelete`) skips the author check; the caller passes `isDelete`
    * false for one whose sender the roster shows is no admin, unless every copy it judges reads as the sender's
-   * (see judgeGroupDelete).
+   * (see judgeGroupDelete). A change of a channel post skips it too (see readsAsForeign).
    * Compare raw identities and incoming alt pairs. A stored LID/phone pair matches only through a
    * reported directory lookup (`resolve`); own-message senderAlt is not proof of the recipient's phone.
    */
@@ -911,6 +913,6 @@ export class BaileysChangeGuard {
     };
     if (!overlap(chat(target), chat(envelope))) return false;
     const inGroup = chat(target).some(jid => parseWaId(jid).kind === 'group');
-    return (isDelete && inGroup) || overlap(author(target), author(envelope));
+    return isChannelJid(target.remoteJid ?? '') || (isDelete && inGroup) || overlap(author(target), author(envelope));
   }
 }
