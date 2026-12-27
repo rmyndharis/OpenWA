@@ -177,6 +177,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   empty for a product sent without a text.
 - whatsapp-web.js: the `body` of an order is the customer's note, else the title of the order, as on Baileys. It was
   empty.
+- The text written with a live location, or with an invite to a group or a channel, arrives as its `body` on both
+  engines. It was missing, and whatsapp-web.js left such an invite to a channel out.
+- Baileys: a WhatsApp Business template that holds an interactive message arrives with its text and its reply buttons.
+  Its `body` was empty and it had no `buttons`.
 - Dashboard: a picture that an earlier version stored as the text of a message is no longer printed as text in the chat,
   a quote or a search result, nor is the map of a location in a search result. The chat shows the text the history has
   for the message.

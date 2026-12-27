@@ -988,10 +988,10 @@ adapter boundary — none silently stubs.
   `location` with that text as its `body` on whatsapp-web.js, as WhatsApp Web keeps it.
 - **`clickButton` (Baileys), native-flow is unverified.** Classic `buttonsMessage` /
   `templateMessage` / `listMessage` prompts go through Baileys' `buttonReply` / `listReply`
-  helpers. A native-flow `interactiveMessage` prompt is answered with the same template
-  `buttonReply` shape; Baileys also has `InteractiveResponseMessage.nativeFlowResponseMessage`,
-  which this adapter does not construct. Until a live business native-flow prompt confirms
-  what the server accepts, do not treat that arm as fully supported. URL/call CTAs are omitted
+  helpers. A native-flow `interactiveMessage` prompt, and a template that holds one, is answered
+  with the template `buttonReply` shape: the button's id, its label and its place among the
+  buttons, as WhatsApp Web answers it. Until a live business native-flow prompt confirms that
+  the business reads it, do not treat that arm as fully supported. URL/call CTAs are omitted
   from inbound `buttons[]` and cannot be clicked.
 - **`postTextStatus` / `postImageStatus` / `postVideoStatus` / `postVoiceStatus` (wwjs).**
   whatsapp-web.js has no status-recipient argument: a post goes to the account's status-privacy audience. A request

@@ -2580,7 +2580,8 @@ Tap a choice on a WhatsApp Business button / list prompt by sending the structur
 > **Baileys only.** whatsapp-web.js has no interactive-reply send path and answers `501`.
 
 > **Not a native UI tap.** Classic prompts go out through Baileys' `buttonReply` /
-> `listReply` helpers quoted to the stored prompt. Native-flow `interactiveMessage` replies are
+> `listReply` helpers quoted to the stored prompt. Native-flow `interactiveMessage` replies, and those to a
+> template that holds such a message, take the form WhatsApp Web sends, but are
 > unverified against a live business prompt and must not be treated as fully supported. WhatsApp may
 > reject or treat any of these differently from a phone tap. The prompt must already be in the
 > Baileys message store (received while the session was live); persisted `metadata.buttons` can still

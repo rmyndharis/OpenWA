@@ -1316,8 +1316,8 @@ export class BaileysMessaging {
    *
    * Classic prompts (`buttonsMessage` / `templateMessage` / `listMessage`) go through Baileys'
    * `buttonReply` / `listReply` helpers via {@link sendContent}, so the send inherits
-   * `withEphemeral`, the store put and the own-send echo. Native-flow `interactiveMessage` has no
-   * helper; it uses the template `buttonReply` shape, which is unverified against a live business
+   * `withEphemeral`, the store put and the own-send echo. Native-flow `interactiveMessage` takes the
+   * template `buttonReply` shape, as WhatsApp Web sends it, which is unverified against a live business
    * native-flow prompt.
    */
   async clickButton(chatId: string, messageId: string, buttonId: string, text?: string): Promise<MessageResult> {
