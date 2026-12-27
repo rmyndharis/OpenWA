@@ -1239,6 +1239,23 @@ test('Escape dismisses the emoji picker instead of the conversation behind it', 
   );
 });
 
+test('Escape closes the canned replies and not the conversation behind them', async () => {
+  const { screen, fireEvent } = rtl;
+  resetFetchCalls();
+  renderChats();
+  fireEvent.click(await screen.findByText('Alice'));
+  fireEvent.click(await screen.findByRole('button', { name: 'Canned replies' }));
+  const search = screen.getByRole('textbox', { name: 'Search' });
+  search.focus();
+
+  fireEvent.keyDown(search, { key: 'Escape' });
+  assert.equal(screen.queryAllByRole('textbox', { name: 'Search' }).length, 0, 'the list stayed open');
+  assert.equal(screen.queryAllByRole('button', { name: 'Back' }).length, 1, 'the conversation closed with the list');
+
+  fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Escape' });
+  assert.equal(screen.queryAllByRole('button', { name: 'Back' }).length, 0, 'the next Escape is not the room');
+});
+
 test('the emoji picker yields Escape to a surface layered above it', async () => {
   const { screen, fireEvent, within, waitFor } = rtl;
   resetFetchCalls();

@@ -471,7 +471,8 @@
 .chats-page .session-picker-option:focus-visible,
 .chats-page .session-picker-add:focus-visible,
 .chats-page .chat-row-menu-popover button:focus-visible,
-.chats-page .room-menu-popover button:focus-visible {
+.chats-page .room-menu-popover button:focus-visible,
+.chats-page button.slash-template-item:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
@@ -3030,7 +3031,8 @@
 }
 
 /* The `/name` template picker: a line saying what Enter does, or why nothing is listed, with the close button, then
-   the list. The list scrolls on its own, so the line and the button stay in place. */
+   the list. The list scrolls on its own, so the line and the button stay in place. The canned replies button opens the
+   same panel with a search field in place of the line. */
 .chats-page .composer-banner.slash-template-picker {
   align-items: stretch;
   flex-direction: column;
@@ -3044,6 +3046,12 @@
 
 .chats-page .slash-template-head .btn-banner-close {
   margin-inline-start: auto;
+}
+
+.chats-page .slash-template-head .chat-search-input {
+  flex: 1;
+  min-width: 0;
+  margin-inline-end: 0.5rem;
 }
 
 .chats-page .slash-template-hint,
@@ -3073,9 +3081,20 @@
   cursor: pointer;
 }
 
-/* One highlight, which the pointer and the arrow keys both move: a hover style of its own would mark a second row
-   when the keys scroll the list under a pointer at rest. */
-.chats-page .slash-template-item.active {
+/* The rows the canned replies button lists are buttons, drawn as the rows of the picker. */
+.chats-page button.slash-template-item {
+  width: 100%;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+
+/* In the picker, one highlight, which the pointer and the arrow keys both move: a hover style of its own would mark a
+   second row when the keys scroll the list under a pointer at rest. */
+.chats-page .slash-template-item.active,
+.chats-page button.slash-template-item:hover {
   background: color-mix(in srgb, var(--chat-meta) 12%, transparent);
 }
 

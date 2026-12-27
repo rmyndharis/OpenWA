@@ -492,13 +492,16 @@ matches it (`utils/templateSlash.ts`), for a key that can write and with no file
 Send button or a click puts the highlighted template's text in the field, to be edited and sent
 like any other message; Escape or the picker's close button leaves the draft to be sent as typed,
 and a send the gateway refuses gives the draft back with the picker still closed for it.
+The canned replies button beside the emoji toggle, there for any API key that has the picker, lists the
+same templates with a search over their names and texts. The one picked goes in at the caret of the
+draft, and takes the place of the draft only where that is a `/` word.
 A template with placeholders such as `{{name}}` is not sent exactly as inserted, and the composer
 says the placeholders are to be filled in for as long as one of them is left in the draft. A thread
 at its bottom stays there when the composer under it changes height, and a thread the page scrolled
-to a search hit stays on that message. A button that closes with the focus on it (an emoji of the
-panel, the remove button of a staged file, the close button of the reply banner) hands the focus to
-the message field, except after a tap, which would raise a phone's keyboard; Escape on an emoji does
-the same, and so does starting a reply from the menu of a message.
+to a search hit stays on that message. A button that closes with the focus on it (an emoji or a
+template of a panel, the remove button of a staged file, the close button of the reply banner) hands
+the focus to the message field, except after a tap, which would raise a phone's keyboard; Escape
+inside either panel does the same, and so does starting a reply from the menu of a message.
 
 The message thread is paged. `useChatMessages` is a `useInfiniteQuery` whose cursor is the number
 of DB rows fetched so far, not the length of the rendered list — the thread also carries engine
