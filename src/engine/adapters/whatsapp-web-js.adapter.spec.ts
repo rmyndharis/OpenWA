@@ -1582,6 +1582,43 @@ describe('WhatsAppWebJsAdapter.getChatHistory enrichment (parity with the live p
     );
   });
 
+  it('leaves out of the history a message still scheduled, which WhatsApp Web keeps hidden in the chat', async () => {
+    const own = {
+      id: { _serialized: 'M_SENT' },
+      from: 'me',
+      to: '6281200000001@c.us',
+      body: 'sent already',
+      type: 'chat',
+      timestamp: 100,
+      fromMe: true,
+      hasMedia: false,
+      hasQuotedMsg: false,
+      getContact: jest.fn().mockResolvedValue(null),
+      _data: { viewMode: 'VISIBLE' },
+    };
+    const scheduled = { ...own, body: 'see you at nine', _data: { viewMode: 'SCHEDULED_MESSAGE' } };
+    const chat = {
+      fetchMessages: jest.fn().mockResolvedValue([
+        own,
+        { ...scheduled, id: { _serialized: 'M_OWN' } },
+        // A contact's, which the page cannot read before its time.
+        {
+          ...scheduled,
+          id: { _serialized: 'M_SEALED' },
+          from: '6281200000001@c.us',
+          fromMe: false,
+          type: 'unknown',
+          body: '',
+        },
+      ]),
+    };
+    const adapter = readyAdapter({ getChatById: jest.fn().mockResolvedValue(chat) });
+
+    const out = await adapter.getChatHistory('6281200000001@c.us', 50);
+
+    expect(out.map(m => m.id)).toEqual(['M_SENT']);
+  });
+
   it('keeps listed empty-body types and unlisted entries that carry a body or media in history', async () => {
     const entry = (id: string, type: string, body: string, hasMedia: boolean) => ({
       id: { _serialized: id },

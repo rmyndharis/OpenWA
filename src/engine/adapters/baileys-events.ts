@@ -345,19 +345,24 @@ export class BaileysEvents {
   }
 
   handleMessagesUpdate(updates: BaileysMessageUpdate[]): void {
+    const isSelf = selfMatcherFor(this.host);
     for (const u of updates) {
       const status = mapBaileysStatus(u.update?.status);
-      // An ack is a receipt of a message the account sent. Baileys also raises a status update when another device of
-      // the account reads a message: keyed fromMe: false (read-self), but fromMe: true in a channel, whose receipts
-      // name no recipient. WhatsApp tells of a channel's other readers by a number of views, never by a receipt.
-      const ownReading =
+      // An ack is a receipt somebody else gave for a message the account sent. Baileys raises the same update for one of
+      // the account's own devices: keyed fromMe: false in a one-to-one chat, and fromMe: true elsewhere, without the
+      // chat where the receipt names the device by phone number, and with it where it names the device by its lid.
+      // WhatsApp tells of a channel's other readers by a number of views, never by a receipt. A refusal is no receipt.
+      const chat = u.key?.remoteJid;
+      const ownDevice =
         u.key?.fromMe === false ||
-        ((status === 'delivered' || status === 'read') && chatKind(u.key?.remoteJid ?? '') === 'channel');
+        (!chat && status !== 'failed') ||
+        ((status === 'delivered' || status === 'read') &&
+          (isSelf(u.key?.participant) || chatKind(chat ?? '') === 'channel'));
       // One for a change this session made names the change, an id no client was given: the route said what became of it.
-      if (status && u.key?.id && !ownReading && !this.host.isOwnChange?.(u.key.id)) {
+      if (status && u.key?.id && !ownDevice && !this.host.isOwnChange?.(u.key.id)) {
         // Canonicalize the update's chat exactly as the inbound mapper does, so an ack's chatId
         // matches the chatId of the message events it accompanies.
-        const chatId = u.key.remoteJid ? this.host.toNeutralJid(u.key.remoteJid) : undefined;
+        const chatId = chat ? this.host.toNeutralJid(chat) : undefined;
         const id = u.key.id;
         this.guard.announceAck(id, () => this.host.getOnMessageAck()?.(id, status, chatId));
       }

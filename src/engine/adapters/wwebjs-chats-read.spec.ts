@@ -268,6 +268,7 @@ describe('the chat and group lists read the page walk', () => {
     ['system notice gp2', { type: 'gp2', body: 'Alice added Bob' }],
     ['album header', { type: 'album', body: '' }],
     ['unlisted contentless entry', { type: 'new_engine_kind', body: '' }],
+    ['message still scheduled', { type: 'chat', body: 'see you at nine', viewMode: 'SCHEDULED_MESSAGE' }],
   ])('omits lastMessage and lastMessageType when chat.lastMessage is a %s', async (_label, lastMessage) => {
     const { host } = makeHost([{ ...personal, lastMessage: { ...personal.lastMessage, ...lastMessage } }]);
 
