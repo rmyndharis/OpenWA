@@ -988,11 +988,13 @@ async function fetchWithin(
     settled();
     throw error;
   }
-  // Bodiless responses (204/205/304) have nothing left for the caller's abort to stop.
-  if (!response.body) {
-    if (response.status === 204 || response.status === 205 || response.status === 304) settled();
+  // Bodiless responses (204/205/304) have nothing left for the caller's abort to stop. Told by their status: Chrome
+  // gives a 204 an empty stream for a body, which the Response below would refuse to hold.
+  if (response.status === 204 || response.status === 205 || response.status === 304) {
+    settled();
     return response;
   }
+  if (!response.body) return response;
   // Keep custom response readers intact when a caller/double overrides json/text/blob directly.
   if (Object.hasOwn(response, 'json') || Object.hasOwn(response, 'text') || Object.hasOwn(response, 'blob')) {
     return response;
