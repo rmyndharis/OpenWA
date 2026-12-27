@@ -2878,12 +2878,12 @@ describe('BaileysAdapter messaging', () => {
     expect(() =>
       fakeSock.fire('messages.update', [
         { key: post, update: { key: { ...post, server_id: '7005' }, status: 2 } },
-        { key: { id: 'OUT5' }, update: { status: 3 } },
+        { key: { id: 'OUT5', remoteJid: '6281111111111@s.whatsapp.net', fromMe: true }, update: { status: 3 } },
       ]),
     ).not.toThrow();
 
     expect(reviseStoredCopy).toHaveBeenCalledTimes(1);
-    expect(onMessageAck).toHaveBeenCalledWith('OUT5', 'delivered', undefined);
+    expect(onMessageAck).toHaveBeenCalledWith('OUT5', 'delivered', '6281111111111@c.us');
   });
 
   // The library merges an acknowledgement that arrives while it still buffers the echo of a post into that echo, and no
@@ -4455,8 +4455,9 @@ describe('BaileysAdapter inbound fan-out', () => {
     const onMessageAck = jest.fn();
     const adapter = newAdapter();
     await adapter.initialize({ onMessageAck });
-    fakeSock.fire('messages.update', [{ key: { id: 'OUT1' }, update: { status: 3 } }]);
-    expect(onMessageAck).toHaveBeenCalledWith('OUT1', 'delivered', undefined);
+    const key = { id: 'OUT1', remoteJid: '6281111111111@s.whatsapp.net', fromMe: true };
+    fakeSock.fire('messages.update', [{ key, update: { status: 3 } }]);
+    expect(onMessageAck).toHaveBeenCalledWith('OUT1', 'delivered', '6281111111111@c.us');
   });
 
   it('carries the update key chat on onMessageAck, canonicalized', async () => {
