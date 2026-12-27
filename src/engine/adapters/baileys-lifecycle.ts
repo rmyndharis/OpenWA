@@ -8,7 +8,7 @@ import { HttpsProxyAgent } from 'https-proxy-agent';
 import { SocksProxyAgent } from 'socks-proxy-agent';
 import { type Dispatcher } from 'undici';
 import type * as BaileysLib from '@whiskeysockets/baileys';
-import type { BaileysEventMap, CacheStore, Chat, WAMessage, WASocket } from '@whiskeysockets/baileys';
+import type { BaileysEventMap, BinaryNode, CacheStore, Chat, WAMessage, WASocket } from '@whiskeysockets/baileys';
 import type { ILogger } from '@whiskeysockets/baileys/lib/Utils/logger.js';
 import {
   type ConnectionCloseStage,
@@ -29,6 +29,8 @@ import {
 } from './baileys-auth-store';
 import { createBaileysLogger } from './baileys-logger';
 import { GroupMetadataCache, groupMetadataCacheTtlMs } from './baileys-group-metadata-cache';
+import type { PostedStatus } from './baileys-status';
+import { BaileysResendGuard } from './baileys-resend-guard';
 import { BaileysVersionResolver } from './baileys-version-resolver';
 import { parseBaileysNumber } from './baileys-number';
 import { unappliedPatches, unappliedPatchesMessage } from './engine-patch-status';
@@ -340,6 +342,15 @@ export interface BaileysLifecycleHost {
   noteUnreadStoredMessage?(key: BaileysLib.WAMessageKey): void;
   /** Whether the session keeps the copy of a message the store refused, to write it once it answers. */
   isStoredCopyKept?(messageId: string): boolean;
+  /** A status this session posted, or the deletion of one, for as long as a status is up. */
+  postedStatus?(id: string): PostedStatus | undefined;
+  /** A change this session sent lately (see BaileysMessagingHost.rememberOwnChange). */
+  sentChange?(id: string): BaileysLib.WAMessage | undefined;
+  /**
+   * Whether `id` is that of a message that was deleted for everyone, or of an edit this session sent of one. The answer
+   * to a deletion that is out is waited for.
+   */
+  isWithdrawn?(id: string): Promise<boolean>;
   /** The stored messages of the unlinked account are about to be cleared (see EngineEventCallbacks). */
   onStoredAccountCleared?(): void;
   /** How many times the account was unlinked and its stored state cleared: a read begun before one is not the new account's. */
@@ -470,12 +481,15 @@ export class BaileysLifecycle {
    * Public so the groups delegate can forget a group right after it changes its membership.
    */
   readonly groupMetadata = new GroupMetadataCache(groupMetadataCacheTtlMs());
+  /** Whom a group message or a status went to, kept across sockets like the ids of the messages themselves. */
+  readonly resendGuard: BaileysResendGuard;
 
   /** The scheduled messages still sealed. */
   private readonly scheduledMessages: ScheduledMessageCache;
 
   constructor(private readonly host: BaileysLifecycleHost) {
     this.scheduledMessages = createScheduledMessageCache(this.host.authPath, this.host.logger);
+    this.resendGuard = new BaileysResendGuard(this.host, this.groupMetadata);
     this.versionResolver = new BaileysVersionResolver({
       authDir: this.host.config.authDir || path.dirname(this.host.authPath),
       sessionId: this.host.config.sessionId,
@@ -849,13 +863,20 @@ export class BaileysLifecycle {
           if (!key.id) {
             return undefined;
           }
+          // The store holds no status posted here, and Baileys forgets its own copy when the connection ends. Asked for
+          // under another chat, a status stays unknown: it would reach people it was not posted to.
+          const posted = chatKind(key.remoteJid ?? '') === 'status' && this.host.postedStatus?.(key.id)?.message;
+          if (posted) return posted;
+          // Nor does it hold a change sent here, of which Baileys forgets its copy at the first request outside a group.
           // A read that fails is noted, so an RSVP the library cannot decrypt for it is kept instead of lost.
-          const stored = await this.host.config.messageStore
-            ?.getMessage(this.host.config.dbSessionId, key.id)
-            .catch((error: unknown) => {
-              this.host.noteUnreadStoredMessage?.(key);
-              throw error;
-            });
+          const stored =
+            this.host.sentChange?.(key.id) ??
+            (await this.host.config.messageStore
+              ?.getMessage(this.host.config.dbSessionId, key.id)
+              .catch((error: unknown) => {
+                this.host.noteUnreadStoredMessage?.(key);
+                throw error;
+              }));
           if (!stored) {
             // Not written yet, its copy kept: what the library could not read for it is kept as for a failed read.
             if (this.host.isStoredCopyKept?.(key.id)) this.host.noteUnreadStoredMessage?.(key);
@@ -903,6 +924,12 @@ export class BaileysLifecycle {
         // surfaces as the send's own, exactly as before. 0 in BAILEYS_GROUP_METADATA_CACHE_TTL_MS switches it
         // off, and Baileys then queries on its own.
         cachedGroupMetadata: jid => this.groupMetadata.read(jid, () => sock.groupMetadata(jid)),
+        // Read by scripts/patch-baileys-receipts.js, so Baileys' own type does not name them.
+        ...({
+          openwaSentTo: (chat: string, id: string, to: string[]) => this.resendGuard.record(chat, id, to),
+          openwaMayResend: (chat: string, ids: string[], by: string) => this.resendGuard.allowed(sock, chat, ids, by),
+          openwaIsWithdrawn: (id: string) => this.host.isWithdrawn?.(id),
+        } as object),
         logger: baileysLogger,
       });
 
@@ -921,6 +948,10 @@ export class BaileysLifecycle {
         // before any frame is exchanged, and says nothing about the login: it is reported as such.
         sock.ws.on('open', () => {
           progress.wsOpened = true;
+        });
+        // The library tells of a refusal without its device, and joins those of one message that come close together.
+        sock.ws.on('CB:ack,class:message', ({ attrs: { error, from, id, participant } }: BinaryNode) => {
+          if (error && from && id) this.resendGuard.noteRefused(from, id, participant);
         });
 
         // WhatsApp asks some accounts for a passkey before it completes a link: a WebAuthn assertion the new

@@ -11,7 +11,11 @@ import { ConcurrencyLimiter } from '../../common/utils/concurrency-limiter';
  * number, on the channel or the list when it names it by its lid. test/engine-real/baileys-wire.spec.mjs
  * hands the socket the stanzas themselves.
  */
-function build(onAck: jest.Mock, onEventResponse: jest.Mock = jest.fn()): BaileysEvents {
+function build(
+  onAck: jest.Mock,
+  onEventResponse: jest.Mock = jest.fn(),
+  host: Partial<BaileysEventsHost> = {},
+): BaileysEvents {
   const noop = (): undefined => undefined;
   return new BaileysEvents({
     getSocket: noop,
@@ -43,6 +47,7 @@ function build(onAck: jest.Mock, onEventResponse: jest.Mock = jest.fn()): Bailey
     getOnCall: noop,
     getOnPresenceUpdate: noop,
     getOnCallOutcome: noop,
+    ...host,
   } as unknown as BaileysEventsHost);
 }
 
@@ -118,6 +123,24 @@ describe('Baileys message acks by direction', () => {
     expect(onAck.mock.calls).toEqual([
       ['POST2', 'sent', channel],
       ['POST0', 'failed', channel],
+    ]);
+  });
+
+  it('does not report that WhatsApp refused a copy of a message it had passed on, for one device that asked', async () => {
+    const onAck = jest.fn();
+    const group = '120363000000000001@g.us';
+    const received = new Set<string>();
+    const isOneCopy = (chat: string, id: string): boolean => chat === group && received.has(id);
+    build(onAck, undefined, { isOneCopy }).handleMessagesUpdate([
+      { key: { remoteJid: group, id: 'M1', fromMe: true }, update: { status: 0 } },
+      { key: { remoteJid: group, id: 'M2', fromMe: true }, update: { status: 0 } },
+      { key: { remoteJid: group, id: 'M1', fromMe: true }, update: { status: 3 } },
+    ]);
+    received.add('M1'); // the library hands the receipts of a batch over after its acks
+    await Promise.resolve();
+    expect(onAck.mock.calls).toEqual([
+      ['M1', 'delivered', group],
+      ['M2', 'failed', group],
     ]);
   });
 

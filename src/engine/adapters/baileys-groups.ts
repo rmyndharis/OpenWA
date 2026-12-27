@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import type * as BaileysLib from '@whiskeysockets/baileys';
-import type { BinaryNode, GroupMetadata, WASocket } from '@whiskeysockets/baileys';
+import type { BinaryNode, GroupMetadata, WAMessage, WASocket } from '@whiskeysockets/baileys';
 import {
   Group,
   GroupInfo,
@@ -61,6 +61,8 @@ export interface BaileysGroupsHost {
   loadLib(): Promise<typeof BaileysLib>;
   /** An id for a change that is about to go out, recorded so that its receipts are skipped. */
   newChangeId(): Promise<string>;
+  /** Keep a change that went out, for a device that cannot read it and asks again (see BaileysMessagingHost). */
+  rememberOwnChange?(change: WAMessage): void;
 }
 
 /**
@@ -715,22 +717,20 @@ export class BaileysGroups {
       const messageId = await this.host.newChangeId();
       const sock = this.sock();
       const answer = listenForAnswer(sock, messageId);
-      const relayed = sock.relayMessage(
-        groupId,
-        {
-          protocolMessage: {
-            type: proto.Message.ProtocolMessage.Type.GROUP_MEMBER_LABEL_CHANGE,
-            memberLabel: { label, labelTimestamp: Math.floor(Date.now() / 1000) },
-          },
+      const message = {
+        protocolMessage: {
+          type: proto.Message.ProtocolMessage.Type.GROUP_MEMBER_LABEL_CHANGE,
+          memberLabel: { label, labelTimestamp: Math.floor(Date.now() / 1000) },
         },
-        {
-          messageId,
-          additionalNodes: [
-            { tag: 'meta', attrs: { tag_reason: label ? 'user_update' : 'user_delete', appdata: 'member_tag' } },
-          ],
-        },
-      );
+      };
+      const relayed = sock.relayMessage(groupId, message, {
+        messageId,
+        additionalNodes: [
+          { tag: 'meta', attrs: { tag_reason: label ? 'user_update' : 'user_delete', appdata: 'member_tag' } },
+        ],
+      });
       await this.confirmed(relayed, 'the member label change');
+      this.host.rememberOwnChange?.({ key: { remoteJid: groupId, fromMe: true, id: messageId }, message });
       await acceptedByWhatsApp(answer, this.queryBudgetMs, 'the member label change');
     });
   }

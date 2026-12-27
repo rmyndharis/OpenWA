@@ -60,7 +60,7 @@ export class BaileysMessageChanges {
     const resolve = await this.guard.reportedPhones(original, envelope);
     if (generation !== this.guard.getStoredWriteGeneration()) return undefined;
     if (!this.guard.mayChange(original, envelope, true, resolve)) return undefined;
-    if (found) this.guard.markDeletedForEveryone(target.id);
+    if (found) this.guard.markDeletedForEveryone(target.id, found.key.fromMe === true);
     // A blank needs no library; waiting for it here would let a store wipe pass between the check above and the change.
     this.guard.changeStoredMessage(
       this.host.getLoadedLib?.(),
@@ -300,7 +300,7 @@ export class BaileysMessageChanges {
         // record the delete now, checked against the target's own key.
         const target = this.guard.inboundInFlight.get(revoked.id);
         if (target && this.guard.mayChange(target.key, msg.key, anyAuthor)) {
-          this.guard.markDeletedForEveryone(revoked.id);
+          this.guard.markDeletedForEveryone(revoked.id, target.key.fromMe === true);
         }
         // The stored copy keeps its key, so a late re-delivery is still recognised and a delete
         // for me can still address it, but loses its content, so nothing can quote or resend it.
@@ -309,12 +309,18 @@ export class BaileysMessageChanges {
         if (opts.generation !== this.guard.getStoredWriteGeneration()) return;
         const currentTarget = this.guard.inboundInFlight.get(revoked.id) ?? target;
         if (currentTarget && this.guard.mayChange(currentTarget.key, msg.key, anyAuthor, resolveStored)) {
-          this.guard.markDeletedForEveryone(revoked.id);
+          this.guard.markDeletedForEveryone(revoked.id, currentTarget.key.fromMe === true);
         }
         const storedChatJid =
           storedKey?.remoteJid && this.guard.mayChange(storedKey, msg.key, anyAuthor, resolveStored)
             ? baileysChatJid(storedKey.remoteJid, storedKey.participant, storedKey.fromMe === true)
             : undefined;
+        // An own message, or a status posted here, whose text the library still holds is given to nobody any more. One an
+        // admin deleted that the store does not hold (a disappearing one, an evicted one) is known by where it went.
+        const ownTarget = storedKey
+          ? storedChatJid && storedKey.fromMe === true
+          : previewAny && remoteJid.endsWith('@g.us') && this.host.wasSent?.(remoteJid, revoked.id);
+        if (msg.key.fromMe === true || ownTarget) this.guard.markDeletedForEveryone(revoked.id);
         await this.recordPreviewChange(
           chatJid,
           revoked.id,

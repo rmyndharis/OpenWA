@@ -88,6 +88,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   device, reported it as `failed`, so whoever keeps the last status saw it go back.
 - A message reported as `failed` that reaches its recipient after all moves on to `delivered` and `read`. Its stored
   status stayed `failed`, while `message.ack` said otherwise.
+- Baileys: the receipts of several recipients that WhatsApp puts into one stanza are read, for a message to a group, a
+  status or a broadcast list. They were dropped, so a group message or a status had no `message.receipt` for them, and a
+  group message could stay `sent` after all members had received or read it.
+- Baileys: a viewer who could not read a status, or its deletion, gets it again. Their phone was answered without the
+  key to it, their linked device outside the status, only the first viewer who asked was answered, and nobody after a
+  reconnect.
+- Baileys: a phone that could not read a message gets it again alone. Its request had the message sent to every device
+  of the chat once more, in a group to all of its members.
+- Baileys: a device that could not read a reaction, a pin, an edit or a delete for everyone gets it again, as it gets a
+  message. As the second device of a contact, or after a reconnect, it got nothing, and a pin or a deletion came in a
+  form WhatsApp Web ignores, so a message deleted for everyone could stay readable there.
+- Baileys: a message or a status that the account deletes for everyone on another of its devices, or a group admin
+  deletes, is no longer sent to a device that asks for it afterwards, and nor is the edit of any message deleted for
+  everyone. The library's copy went out, with the text that had been taken back.
+- Baileys: a device that asks for a message while its deletion for everyone waits for WhatsApp's answer gets it only if
+  WhatsApp turns the deletion down. With no answer it gets nothing, until a restart. The stored copy went out, behind
+  the deletion.
+- Baileys: an edit, a deletion, a reaction, a pin or a member label is answered as soon as the connection it waits on
+  ends. When the session was stopped, or WhatsApp ended the stream with an error, the call took 30 seconds.
+- Baileys: a group message or a status is no longer reported as `failed` when WhatsApp refuses the copy sent again to
+  one device that asked for it, unless nobody can have it: everybody it went to asked for one, and each was refused.
 - whatsapp-web.js: the chat history, the chat list's preview and the events leave out a message scheduled on the phone
   before the session was linked until it is sent. An own one was listed with its text, as if it were already in the chat.
 - whatsapp-web.js: `message.sent` carries the message an own message quotes, the coordinates of a location and the
@@ -111,6 +132,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Development: `npm run check:sdk-coverage`, `npm run check:chart` and the script specs give the same verdicts on a
   Windows checkout with CRLF line endings, where the SDK coverage check reported query parameters that are sent as
   missing. Thanks @Sandeepsharmawagle.
+
+### Security
+
+- Baileys: a group message or a status is sent again only to somebody it went to, a member of the group, or another
+  device of the account. Whoever knew its id could ask for it and have it sent to them (GHSA-x2pr-g2wh-m7pq). In a group
+  whose members WhatsApp lists only in part, whoever knows the id is still answered.
 
 ## [0.42.0] - 2026-12-25
 

@@ -178,6 +178,12 @@ export interface BaileysEventsHost {
   consumeOwnSend(id: string | null | undefined): boolean;
   /** Whether `id` is that of a change this session sent (see newChangeId in BaileysMessagingHost), not of a message. */
   isOwnChange?(id: string | null | undefined): boolean;
+  /** Whether the account sent this group message, or posted this status, lately (see BaileysResendGuard.wasSent). */
+  wasSent?(chat: string, id: string): boolean;
+  /** Somebody other than the account confirmed this group message or status (see BaileysResendGuard.noteReceived). */
+  noteReceived?(chat: string, id: string): void;
+  /** Whether what WhatsApp refused under this id is the copy for one device (see BaileysResendGuard.isOneCopy). */
+  isOneCopy?(chat: string, id: string): boolean;
   /** Delete a stored message while `shouldRemove` accepts the copy held then; undefined without a store. */
   removeStoredMessage(messageId: string, shouldRemove: (stored: WAMessage) => boolean): Promise<void> | undefined;
   /** A message this session already delivered or sent, from the persistent store; undefined without a store. */

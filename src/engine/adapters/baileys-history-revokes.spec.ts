@@ -330,6 +330,7 @@ describe('Baileys history revokes', () => {
       await capture([memberRevoke()]);
       expect(await cleared()).toMatchObject({ direction: MessageDirection.INCOMING });
       expect((await raw.getMessage('s1', 'M1'))?.message).toBeNull();
+      expect([events.wasDeletedForEveryone('M1'), events.wasOwnTakenBack('M1')]).toEqual([true, false]);
     });
   });
 

@@ -65,6 +65,7 @@ import { baileysAuthDir } from '../auth-dir-paths';
 import { BaileysSessionStore } from './baileys-session-store';
 import { inboundMediaConcurrency } from './inbound-media-cap';
 import { ConcurrencyLimiter } from '../../common/utils/concurrency-limiter';
+import { readGroupMetadata } from './baileys-group-metadata-cache';
 import { BAILEYS_QUERY_BUDGET_MS, withQueryDeadline } from './baileys-query-deadline';
 
 // The implementation moved with connectInner to BaileysLifecycle; it remains part of this module's
@@ -122,7 +123,7 @@ export class BaileysAdapter implements IWhatsAppEngine {
 
   /** Ids of the messages this session sent through the API, until each one's library echo returns. */
   private readonly ownSends = new OwnSendRegistry();
-  /** The ids of the reactions, edits, deletes, pins and member labels this session sent: they name no message. */
+  /** The reactions, edits, deletes, pins and member labels this session sent: their ids name no message. */
   private readonly ownChanges = new OwnSendRegistry();
 
   constructor(private readonly config: BaileysAdapterConfig) {
@@ -159,13 +160,7 @@ export class BaileysAdapter implements IWhatsAppEngine {
     const readGroupMembers = async (groupId: string): Promise<GroupMember[] | null> => {
       const sock = this.sock;
       if (!sock) return null;
-      const query = () =>
-        withQueryDeadline(
-          sock.groupMetadata(groupId),
-          BAILEYS_QUERY_BUDGET_MS,
-          'WhatsApp did not answer the group metadata query in time',
-        );
-      return membersOf((await this.lifecycle.groupMetadata.read(groupId, query)) ?? (await query()));
+      return membersOf(await readGroupMetadata(this.lifecycle.groupMetadata, sock, groupId));
     };
     const host: BaileysEngineHost = {
       // Read after a delegate's awaits too, when a stop or logout may have torn the socket down since
@@ -236,7 +231,18 @@ export class BaileysAdapter implements IWhatsAppEngine {
         this.ownChanges.remember(id);
         return id;
       },
+      rememberOwnChange: change => this.ownChanges.remember(change.key.id, change),
+      sentChange: id => this.ownChanges.get(id),
+      isWithdrawn: async id => {
+        const { key, editedMessage } = this.ownChanges.get(id)?.message?.protocolMessage ?? {};
+        const messageId = (editedMessage && key?.id) || id;
+        return (await this.lifecycle.resendGuard.isWithdrawn(messageId)) || this.events.wasOwnTakenBack(messageId);
+      },
+      withdraw: (id, deletion) => this.lifecycle.resendGuard.withdraw(id, deletion),
       isOwnChange: id => this.ownChanges.has(id),
+      wasSent: (chat, id) => this.lifecycle.resendGuard.wasSent(chat, id),
+      noteReceived: (chat, id) => this.lifecycle.resendGuard.noteReceived(chat, id),
+      isOneCopy: (chat, id) => this.lifecycle.resendGuard.isOneCopy(chat, id),
       announceOwnChange: change => this.events.handleMessagesUpsert({ messages: [change], type: 'append' }),
       getAdmitInbound: () => this.callbacks.admitInbound,
       getLoadedLib: () => this.lifecycle.loadedLib,
@@ -289,6 +295,7 @@ export class BaileysAdapter implements IWhatsAppEngine {
         });
       },
       isChangeKept: targetId => this.callbacks.isChangeKept?.(targetId) === true,
+      postedStatus: id => this.statusOps.posted(id),
       isStoredCopyKept: messageId => this.callbacks.isStoredCopyKept?.(messageId) === true,
       accountClears: () => this.accountClears,
       isReady: () => this.getStatus() === EngineStatus.READY,

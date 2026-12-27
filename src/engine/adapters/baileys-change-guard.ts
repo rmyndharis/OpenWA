@@ -44,8 +44,10 @@ export class BaileysChangeGuard {
    * can be stored after the delete was applied. Whatever the store holds meanwhile, a message named
    * here is never quoted, forwarded or reacted to, nor stored with its content. Bounded, because the
    * windows it covers close once the original's processing settles, and the store has caught up then.
+   * `true` for one of the account's own, which is not sent again either: a contact picks the id of what they send, so
+   * their delete of it takes back no message of the account.
    */
-  readonly deletedForEveryone = new Set<string>();
+  readonly deletedForEveryone = new Map<string, boolean>();
 
   /**
    * The latest edit of a message still being processed, by id, with the key it was sent under. The
@@ -159,11 +161,16 @@ export class BaileysChangeGuard {
     return this.deletedForEveryone.has(messageId);
   }
 
+  /** Whether it was, as a message of the account's own (see deletedForEveryone). */
+  wasOwnTakenBack(messageId: string): boolean {
+    return this.deletedForEveryone.get(messageId) === true;
+  }
+
   /** Record an accepted delete for everyone of this message (see deletedForEveryone). */
-  markDeletedForEveryone(messageId: string): void {
-    this.deletedForEveryone.add(messageId);
+  markDeletedForEveryone(messageId: string, own = true): void {
+    this.deletedForEveryone.set(messageId, own || this.wasOwnTakenBack(messageId));
     if (this.deletedForEveryone.size > DELETED_FOR_EVERYONE_LIMIT) {
-      const [oldest] = this.deletedForEveryone;
+      const [oldest] = this.deletedForEveryone.keys();
       this.deletedForEveryone.delete(oldest);
     }
   }
