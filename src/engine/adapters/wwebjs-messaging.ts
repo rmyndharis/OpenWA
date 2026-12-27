@@ -1735,7 +1735,12 @@ export class WwebjsMessaging {
         asked => chat.fetchMessages({ limit: asked }),
         msg => isListed(msg),
       );
-      return entries.filter(msg => isListed(msg, this.host.logger)).slice(-safeLimit);
+      // The library orders by time only what it cuts to the limit. A chat read to its start comes in the order of the
+      // page, where a call can stand years after its time.
+      return entries
+        .filter(msg => isListed(msg, this.host.logger))
+        .sort((a, b) => a.timestamp - b.timestamp)
+        .slice(-safeLimit);
     });
     const results: IncomingMessage[] = [];
     // The chat can be asked for by phone number and held by WhatsApp Web under the lid: say which, for the

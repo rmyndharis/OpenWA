@@ -177,6 +177,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `deep=true` reaches still does.
 - whatsapp-web.js: a chat or channel history, and a reply, a reaction or another action on a message, answers the
   retryable `409` when WhatsApp Web reloads its page meanwhile. It could answer an empty or short list, or `404`.
+- whatsapp-web.js: a chat or channel history lists the messages of one second in the order WhatsApp Web holds them.
+  WhatsApp dates a message to the second, and where the chat held more than `limit` they came out in reverse, a bot's
+  reply ahead of the question. A chat read to its start is listed by time too, where a call could stand far from its
+  place.
 - whatsapp-web.js: a chat history with `includeMedia=true` inlines the newest media first. The budget of one answer went
   to the oldest, so in a chat with much media the newest came as `omitted`.
 - whatsapp-web.js: a WhatsApp Business message with buttons or rows under its text arrives as type `text` with that text,

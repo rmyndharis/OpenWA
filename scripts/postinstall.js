@@ -1,7 +1,7 @@
 /**
  * Post-install hook (npm `postinstall`).
  *
- * Sixteen conditional steps, each skipped when its target is absent so the hook is a no-op where the
+ * Seventeen conditional steps, each skipped when its target is absent so the hook is a no-op where the
  * piece is missing (the Docker builder stage copies package*.json long before any source):
  *
  *   1. `npm ci` inside dashboard/ when dashboard/ exists (unless `OPENWA_SKIP_DASHBOARD_POSTINSTALL`
@@ -48,6 +48,8 @@
  *      yet still gets a QR or pairing code on WhatsApp Web's /login/ page, gated the same way.
  *  16. `node scripts/patch-wwebjs-chat-removed.js --best-effort` when present, so a deleted chat is
  *      reported without whatsapp-web.js creating it again, gated the same way.
+ *  17. `node scripts/patch-wwebjs-message-order.js --best-effort` when present, so messages of the same
+ *      second keep their order in a chat or channel history, gated the same way.
  *
  * Structured with pure planning + injectable spawn, so the spec (scripts/postinstall.spec.js,
  * node:test) exercises every branch without a real npm run.
@@ -252,6 +254,15 @@ function planSteps(root, env = process.env, platform = process.platform) {
       name: 'whatsapp-web.js removed chat report (scripts/patch-wwebjs-chat-removed.js --best-effort)',
       command: process.execPath,
       args: [chatRemovedPatcher, '--best-effort'],
+      options: { stdio: 'inherit', cwd: root, env: cleanEnv },
+    });
+  }
+  const messageOrderPatcher = path.join(root, 'scripts', 'patch-wwebjs-message-order.js');
+  if (fs.existsSync(messageOrderPatcher)) {
+    steps.push({
+      name: 'whatsapp-web.js message order (scripts/patch-wwebjs-message-order.js --best-effort)',
+      command: process.execPath,
+      args: [messageOrderPatcher, '--best-effort'],
       options: { stdio: 'inherit', cwd: root, env: cleanEnv },
     });
   }

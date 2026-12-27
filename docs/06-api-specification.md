@@ -1560,9 +1560,9 @@ Fetch chat history live from WhatsApp for a chat, bypassing the local DB.
 **Response** `200`
 
 Returns a bare array of engine-neutral `IncomingMessage` objects: the chat's most recent `limit` messages, oldest first
-(ascending `timestamp`). A number the session has no chat with answers an empty array. With `includeMedia` the newest
-media are inlined first: once an answer holds `CHAT_HISTORY_MEDIA_BUDGET_BYTES` of base64 (25 MiB by default), the older
-media carry `omitted` instead of `data`.
+(ascending `timestamp`; messages of the same second in the order WhatsApp Web keeps them). A number the session has no
+chat with answers an empty array. With `includeMedia` the newest media are inlined first: once an answer holds
+`CHAT_HISTORY_MEDIA_BUDGET_BYTES` of base64 (25 MiB by default), the older media carry `omitted` instead of `data`.
 
 ```json
 [

@@ -1035,7 +1035,8 @@ describe('WhatsAppWebJsAdapter.getChatHistory enrichment (parity with the live p
   });
 
   describe('with entries it leaves out', () => {
-    // The page holds the newest entries last, and Chat.fetchMessages keeps the newest `limit` of them, listed or not.
+    // As Chat.fetchMessages: the newest `limit` entries, listed or not, by their time, or all of them in the order the
+    // page holds them when there are no more. An entry named with a time (`chat@3`) was sent at that second.
     const listing = async (
       entries: string[],
       limit: number,
@@ -1049,18 +1050,23 @@ describe('WhatsAppWebJsAdapter.getChatHistory enrichment (parity with the live p
         onRead?: (limit: number, lifecycle: { navigationCount: number }) => void;
       } = {},
     ) => {
-      const page = entries.map((type, i) => ({
-        id: { _serialized: `M${i}` },
-        from: '6281200000001@c.us',
-        type: type === 'copy' ? 'image' : type,
-        body: '',
-        timestamp: 1700000000 + i,
-        getContact: () => Promise.resolve(null),
-        _data: type === 'copy' ? { parentMsgKey: 'M0', associationType: 'HD_IMAGE_DUAL_UPLOAD' } : {},
-      }));
+      const page = entries.map((entry, i) => {
+        const [type, second = i] = entry.split('@');
+        return {
+          id: { _serialized: `M${i}` },
+          from: '6281200000001@c.us',
+          type: type === 'copy' ? 'image' : type,
+          body: '',
+          timestamp: 1700000000 + Number(second),
+          getContact: () => Promise.resolve(null),
+          _data: type === 'copy' ? { parentMsgKey: 'M0', associationType: 'HD_IMAGE_DUAL_UPLOAD' } : {},
+        };
+      });
       const fetchMessages = jest.fn(({ limit: last }: { limit: number }) => {
         onRead?.(last, (adapter as unknown as { lifecycle: { navigationCount: number } }).lifecycle);
-        return Promise.resolve(page.slice(-last));
+        return Promise.resolve(
+          page.length > last ? [...page].sort((a, b) => a.timestamp - b.timestamp).slice(-last) : [...page],
+        );
       });
       const adapter = readyAdapter({ getChatById: jest.fn().mockResolvedValue({ fetchMessages }) });
       const messages = await adapter.getChatHistory(chatId, limit, false, undefined, signal);
@@ -1115,6 +1121,12 @@ describe('WhatsAppWebJsAdapter.getChatHistory enrichment (parity with the live p
     it('asks no further once the client is gone', async () => {
       const { asked } = await listing(['chat', ...headers(600)], 100, { signal: AbortSignal.abort() });
       expect(asked).toEqual([100]);
+    });
+
+    it('answers in the order of time a chat it read to the start, and keeps the order within a second', async () => {
+      const entries = ['call_log@9', 'chat@1', 'chat@2', 'chat@2', 'chat@2', 'chat@4'];
+      expect((await listing(entries, 10)).ids).toEqual(['M1', 'M2', 'M3', 'M4', 'M5', 'M0']);
+      expect((await listing([...entries, ...headers(2).map(type => `${type}@9`)], 3)).ids).toEqual(['M4', 'M5', 'M0']);
     });
   });
 
