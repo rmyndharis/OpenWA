@@ -984,8 +984,8 @@ export class MessageController {
     status: 200,
     description:
       "Message deleted. A message that cannot be deleted for everyone any more (one that is neither the account's own " +
-      'nor in a group it administers, or that was sent more than 2.5 days ago, longer for a channel post) is deleted ' +
-      'for this account alone.',
+      'nor in a group or a channel it administers, or that was sent more than 2.5 days ago, longer for a channel ' +
+      'post, whose age Baileys leaves to WhatsApp) is deleted for this account alone.',
     type: MessageActionResponseDto,
   })
   @ApiResponse({

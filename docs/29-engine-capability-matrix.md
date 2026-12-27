@@ -195,7 +195,7 @@ class of rows (🔧¹⁰) and for 🔧¹³, 🔧¹⁹, 🔧²¹, 🔧²² and �
 | 🔧²¹ dated sync actions     | `getChats` on **baileys**, and `chat.update`: without it a chat deleted on the phone while the session was unlinked stays listed after the link, a deletion is dated on arrival (a message sent after it but delivered in the same reconnect counts as deleted, and a deletion a snapshot replays hides its chat until the next message), and a collection synced after the link's own sync reports the mute and archive the account already had as changes. Not row-marked; recorded here.                                                                        |
 | 🔧²² own catalog            | `getCatalog`, `getProducts`, `getProduct` and `sendProduct` on **baileys**: without it every one of them answers `403`. Not row-marked; recorded here.                                                                                                                                                                                                                                                                                                                                                                                                             |
 | 🔧²³ receipts               | No row. Every **baileys** `message.receipt`, and the `delivered` and `read` of an own message to a group or a broadcast list: without it the receipts WhatsApp sends together are lost. And who may have a message of the account again: without it anybody who knows the id of a group message or a status, and no viewer of a status in a form they can read. No cell's outcome changes.                                                                                                                                                                         |
-| 🔧²⁴ channel post changes   | `editMessage` and `deleteMessage` on **baileys**, for a channel post the account made on another of its devices, and `message.edited` and `message.revoked` of any channel post: without it the edit is refused and the deletion removes the post for the account alone, and a post edited or deleted by anybody keeps its first text in the stored history and raises no event. Not row-marked; recorded here.                                                                                                                                                    |
+| 🔧²⁴ channel post changes   | `editMessage` on **baileys**, for a channel post the account made on another of its devices, and `message.edited` and `message.revoked` of any channel post: without it that edit is refused, and a post edited or deleted by anybody keeps its first text in the stored history and raises no event. Not row-marked; recorded here.                                                                                                                                                                                                                               |
 
 Rows that are ✅ on **both** engines where a side is patch-dependent: `initialize` (🔧⁴ and 🔧¹⁸ wwjs),
 `requestPairingCode` (🔧¹⁸ wwjs),
@@ -1527,9 +1527,10 @@ adapter boundary — none silently stubs.
 - **`deleteContact` addressing.** wwjs addresses by phone number
   (`deleteAddressbookContact`), Baileys by JID (`removeContact`) — the adapter converts.
 - **`deleteMessage` (baileys, `forEveryone=false`).** Wired via `chatModify({deleteForMe})`.
-  `forEveryone=true` on a message the account cannot revoke (not its own, and not in a group it
-  administers, or sent more than 2.5 days ago) falls back to that same delete-for-me, as whatsapp-web.js
-  does. Recipients ignore such a revoke, so sending it would report a deletion that never happened.
+  `forEveryone=true` on a message the account cannot revoke (not its own, and not in a group or a channel
+  it administers, or, outside a channel, sent more than 2.5 days ago) falls back to that same delete-for-me,
+  as whatsapp-web.js does. Recipients ignore such a revoke, so sending it would report a deletion that never
+  happened. How old a channel post may be is left to WhatsApp.
   When the group's member list shows no row the gateway can identify as the account, admin status is
   unknown and the revoke is still sent.
 - **Group sends (baileys) reuse the group's participant list.** Rather than query it for every

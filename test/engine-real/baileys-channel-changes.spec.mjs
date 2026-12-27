@@ -280,6 +280,32 @@ test('a post the account made elsewhere can be edited and deleted for everyone',
   });
 });
 
+test('a post somebody else made is deleted for everyone by an admin of the channel', async t => {
+  const session = await start(t);
+  await session.receive(post());
+  session.written.length = 0;
+  const deleted = session.adapter.deleteMessage(CHANNEL, 'POST', true);
+  const asked = () => session.written.find(xml => xml.includes("xmlns='w:mex'"));
+  await until(asked, 'the question for the role of the account');
+  const node = { id: CHANNEL, thread_metadata: {}, viewer_metadata: { mute: 'OFF', role: 'ADMIN' } };
+  const content = Buffer.from(JSON.stringify({ data: { xwa2_newsletter: node } }));
+  const [, id] = /\bid='([^']+)'/.exec(asked());
+  session.sock.ws.emit(`TAG:${id}`, {
+    tag: 'iq',
+    attrs: { id, type: 'result', from: 's.whatsapp.net' },
+    content: [{ tag: 'result', attrs: {}, content }],
+  });
+  const stanza = () => session.written.find(xml => /^<message [^>]*\bedit='8'/.test(xml));
+  await until(stanza, 'the deletion');
+  session.acknowledge('POST', { from: CHANNEL });
+  await deleted;
+  assert.match(stanza(), new RegExp(`^<message (?=[^>]*\\bto='${CHANNEL}')[^>]*\\bid='POST'`));
+  const announced = () => session.changes.find(({ revokedId }) => revokedId === 'POST');
+  await session.settled(announced, 'the announcement of the deletion');
+  assert.deepEqual(announced().actor, { fromMe: true });
+  await until(async () => (await session.stored('POST')) === null, 'the stored copy to lose its text');
+});
+
 test('a post kept as received takes the changes the account makes', async t => {
   const session = await start(t);
   const own = { is_sender: 'true' };

@@ -151,6 +151,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   content.
 - Baileys: a post the account makes in a channel on its phone or another device is stored as sent and announced as
   `message.sent`, and can be edited and deleted for everyone through the API. It was taken for a received message.
+- Baileys: the owner or an admin of a channel can delete any of its posts for everyone, as on whatsapp-web.js. A delete
+  of a post somebody else made answered `200` and left the post in the channel.
 - whatsapp-web.js: `message.sent` carries the message an own message quotes, the coordinates of a location and the
   detail of a call, as `message.received` does, and the stored row keeps the quote and the call. A reply written on the
   phone reached webhooks, plugins and the dashboard without its quote. Thanks @fariskaya.

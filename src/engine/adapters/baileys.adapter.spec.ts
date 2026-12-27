@@ -6593,6 +6593,72 @@ describe('BaileysAdapter store-backed ops', () => {
     );
   });
 
+  describe('deleteMessage for everyone of a channel post the account did not make', () => {
+    const CHANNEL = '120363000000000001@newsletter';
+    const post = {
+      key: { id: 'TARGET', remoteJid: CHANNEL, fromMe: false, server_id: '101' },
+      message: { conversation: 'hi' },
+      messageTimestamp: `${SENT_AT}`,
+    };
+    const refusal = (code: number) =>
+      Object.assign(new Error('Not Found'), {
+        output: { statusCode: code },
+        data: { message: 'Not Found', extensions: { error_code: code } },
+      });
+    const remove = async () => {
+      fakeStore.getMessage.mockResolvedValue(post);
+      const adapter = await ready();
+      await adapter.deleteMessage(CHANNEL, 'TARGET', true);
+    };
+
+    // WhatsApp Web reads the role in any case.
+    it.each(['ADMIN', 'OWNER', 'owner'])('revokes it for the %s of the channel', async role => {
+      fakeSock.newsletterMetadata.mockResolvedValue({ id: CHANNEL, viewer_metadata: { mute: 'OFF', role } });
+      await remove();
+      expect(fakeSock.newsletterMetadata).toHaveBeenCalledWith('jid', CHANNEL);
+      expect(fakeSock.sendMessage).toHaveBeenCalledWith(CHANNEL, { delete: post.key }, changeOption());
+      expect(fakeSock.chatModify).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['a subscriber', () => Promise.resolve({ id: CHANNEL, viewer_metadata: { role: 'SUBSCRIBER' } })],
+      ['an account whose role WhatsApp does not name', () => Promise.resolve({ id: CHANNEL })],
+      ['a channel WhatsApp does not know', () => Promise.resolve(null)],
+      ['a channel WhatsApp refuses to describe', () => Promise.reject(refusal(404))],
+      ['a channel WhatsApp refuses to describe without a code', () => Promise.reject(refusal(400))],
+    ])('deletes it for the account only for %s', async (_who, answer) => {
+      fakeSock.newsletterMetadata.mockImplementation(answer);
+      await remove();
+      expect(fakeSock.sendMessage).not.toHaveBeenCalled();
+      expect(fakeSock.chatModify).toHaveBeenCalledWith(
+        { deleteForMe: { deleteMedia: true, key: post.key, timestamp: SENT_AT } },
+        CHANNEL,
+      );
+    });
+
+    it('says in the log that WhatsApp refused to describe the channel', async () => {
+      const warn = jest.spyOn(LoggerService.prototype, 'warn').mockImplementation(() => undefined);
+      fakeSock.newsletterMetadata.mockRejectedValue(refusal(400));
+      await remove();
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('refused to describe the channel'),
+        expect.objectContaining({ code: 400, error: 'Not Found' }),
+      );
+      warn.mockRestore();
+    });
+
+    it.each([
+      ['rate-limits', refusal(429), EngineThrottledError],
+      ['times out', refusal(408), EngineNotSentError],
+      ['does not answer', refusal(500), EngineNotSentError],
+    ])('deletes nothing when WhatsApp %s the question', async (_what, error, expected) => {
+      fakeSock.newsletterMetadata.mockRejectedValue(error);
+      await expect(remove()).rejects.toBeInstanceOf(expected);
+      expect(fakeSock.sendMessage).not.toHaveBeenCalled();
+      expect(fakeSock.chatModify).not.toHaveBeenCalled();
+    });
+  });
+
   describe('deleteMessage for everyone of another member message in a group', () => {
     const GROUP = '120363000@g.us';
     const memberMessage = {
