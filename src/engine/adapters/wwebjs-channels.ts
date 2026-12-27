@@ -6,6 +6,7 @@ import { EnginePageReloadingError } from '../../common/errors/engine-page-reload
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
 import { ChannelNotFoundError } from '../../common/errors/channel-not-found.error';
+import { wwebjsBody } from './message-mapper';
 import { type WwebjsEngineHost, withPageWrite, reportPageDeath } from './wwebjs-host';
 import { type EvaluatePage, isRetryableStatus, maybeCreated } from './wwebjs-page-writes';
 
@@ -399,12 +400,15 @@ export class WwebjsChannels {
     const safeLimit = Number.isFinite(limit) && limit >= 1 ? Math.trunc(limit) : 50;
     // WhatsApp Web keeps a deleted update in the list, as a `revoked` entry with no text and no media, and
     // the response has no field that could say so: a deleted update, and any entry that carries neither
-    // text nor media, is left out. The library counts these against its limit, so it is asked for more until
-    // enough posts are left, the channel holds no more, or CHANNEL_LOOKBACK entries were read.
+    // text nor media, is left out. A `body` alone is a picture without its file, which is a post still. The library
+    // counts these against its limit, so it is asked for more until enough posts are left, the channel holds no
+    // more, or CHANNEL_LOOKBACK entries were read.
     let posts: WwjsChannelMessage[];
     for (let asked = safeLimit; ; asked = Math.min(asked * 2, CHANNEL_LOOKBACK)) {
       const entries = (await this.withPage('getChannelMessages', () => channel.fetchMessages({ limit: asked }))) ?? [];
-      posts = entries.filter(msg => msg.type !== MessageTypes.REVOKED && (Boolean(msg.body) || Boolean(msg.hasMedia)));
+      posts = entries.filter(
+        msg => msg.type !== (MessageTypes.REVOKED as string) && Boolean(wwebjsBody(msg) || msg.body || msg.hasMedia),
+      );
       if (posts.length >= safeLimit || entries.length < asked || asked >= CHANNEL_LOOKBACK) break;
     }
     return posts.slice(-safeLimit).map(msg => ({
@@ -413,7 +417,7 @@ export class WwebjsChannels {
       // uses. Read-only endpoint — never persisted, never ack-matched — so `''` carries no collision
       // risk here; it just means "id unreadable".
       id: readWid(msg.id) || '',
-      body: String(msg.body || ''),
+      body: wwebjsBody(msg),
       timestamp: Number(msg.timestamp),
       hasMedia: Boolean(msg.hasMedia),
     }));

@@ -36,6 +36,7 @@ import {
   buildMentionNameMap,
   getMediaSrc,
   inlineMediaToBlob,
+  isPictureBody,
   isRenderableMessage,
   resolveMentions,
   senderKey,
@@ -696,21 +697,28 @@ function ChatThread({
             (!prev || prev.direction === 'outgoing' || senderKey(prev) !== senderKey(msg)),
           );
 
-          const isMediaMessage = msg.type !== 'text';
           const mediaInfo = msg.metadata?.media;
-          const displayBody = msg.body || (msg.type === 'poll' ? msg.metadata?.poll?.name : undefined);
+          const isMediaMessage = msg.type !== 'text' || Boolean(mediaInfo);
+          // A picture is no text: a location's is its map, any other a preview an earlier version stored.
+          const pictureBody = msg.type !== 'text' && isPictureBody(msg.body);
+          const mapPicture = msg.type === 'location' && pictureBody;
+          const text = pictureBody ? '' : msg.body || (msg.type === 'poll' && msg.metadata?.poll?.name);
 
           const renderMedia = () => {
             if (msg.type === 'revoked') return null;
             // location/call have no downloadable media payload — render them before the
             // mediaInfo gate. The raw body (a base64 thumbnail / empty token) is suppressed below.
             if (msg.type === 'location') {
-              // WhatsApp location messages carry a base64 JPEG map-preview thumbnail in `body`.
-              const thumb = msg.body && msg.body.length > 100 ? `data:image/jpeg;base64,${msg.body}` : '';
               return (
                 <div className="message-location">
-                  {thumb && (
-                    <img ref={measureMedia} src={thumb} alt="" onLoad={onMediaLoad} className="chat-location-media" />
+                  {mapPicture && (
+                    <img
+                      ref={measureMedia}
+                      src={`data:image/jpeg;base64,${msg.body}`}
+                      alt=""
+                      onLoad={onMediaLoad}
+                      className="chat-location-media"
+                    />
                   )}
                   <span className="message-media-omitted">📍 {t('chats.media.location')}</span>
                 </div>
@@ -935,6 +943,13 @@ function ChatThread({
                 );
             }
           };
+          const media = renderMedia();
+          // With nothing else to show, a bubble says what the message was, as a reply to it does.
+          const displayBody =
+            text ||
+            (media || (!isMe && msg.metadata?.buttons?.length)
+              ? undefined
+              : `[${t(`chats.messageType.${msg.type}`, { defaultValue: msg.type })}]`);
 
           const reactions = msg.metadata?.reactions || {};
           const hasReactions = Object.keys(reactions).length > 0;
@@ -994,7 +1009,7 @@ function ChatThread({
                           text={resolveMentions(
                             isVCardBody(msg.metadata.quotedMessage.body)
                               ? contactSnippet(msg.metadata.quotedMessage.body, t('chats.media.contact'))
-                              : msg.metadata.quotedMessage.body,
+                              : msg.metadata.quotedMessage.body || `[${t('chats.messageType.unknown')}]`,
                             mentionNames,
                           )}
                           className="quote-body"
@@ -1002,7 +1017,7 @@ function ChatThread({
                       </div>
                     )}
 
-                    {renderMedia()}
+                    {media}
 
                     {/* Text flows inline and ends in an invisible spacer as wide as the time and ticks, so the
                       meta tucks into the last line when it fits and wraps below it only when it does not. */}
@@ -1013,8 +1028,9 @@ function ChatThread({
                         <div className="message-text message-masked">{t('chats.messageMasked')}</div>
                       ) : (
                         displayBody &&
-                        (!mediaInfo || displayBody !== mediaInfo.filename) &&
-                        msg.type !== 'location' &&
+                        (!media || displayBody !== mediaInfo?.filename) &&
+                        // The gateway stores a location it sent as this pin and its name.
+                        !(isMe && msg.type === 'location' && displayBody.startsWith('📍')) &&
                         msg.type !== 'call' &&
                         msg.type !== 'contact' && (
                           <MessageBody text={resolveMentions(displayBody, mentionNames)} className="message-text" />

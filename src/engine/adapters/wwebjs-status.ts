@@ -15,7 +15,7 @@ import { markNothingSent } from '../../common/errors/engine-not-sent.error';
 import { declaredOnlyMedia, throwIfCutByReload, toMessageMedia } from './wwebjs-messaging';
 import { resolvePositiveIntEnv } from '../../common/utils/env-int';
 import { isNotice, isUnlistedContentless } from './wwebjs-message-events';
-import { mapWwebjsMessageType } from './message-mapper';
+import { mapWwebjsMessageType, wwebjsBody } from './message-mapper';
 import {
   type WwebjsEngineHost,
   endsPageRead,
@@ -220,13 +220,14 @@ export class WwebjsStatus {
           }
         }
         const kind = mapWwebjsMessageType(msg.type);
+        const caption = wwebjsBody(msg);
         statuses.push({
           // `deleteStatus` takes this id as its revoke handle, so losing it to the rename makes a
           // listed status unactionable (#747). The contact id above is a Wid and is unaffected.
           id: readWid(msg.id) || '',
           contact: contactSummary,
           type: kind === 'image' || kind === 'video' || kind === 'voice' ? kind : 'text',
-          ...(msg.body ? { caption: msg.body } : {}),
+          ...(caption ? { caption } : {}),
           ...(media ? { media } : {}),
           timestamp: ts,
           expiresAt: new Date(ts.getTime() + 24 * 3_600_000),

@@ -168,6 +168,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - whatsapp-web.js: the message list of a channel holds as many posts as `limit` asks for, looking back over the
   channel's newest 500 entries. Deleted posts are left out but counted towards the limit, so a channel that deletes its
   posts answered with few or none.
+- whatsapp-web.js: a WhatsApp Business message with buttons or rows under its text arrives as type `text` with that text,
+  as on Baileys. It was `unknown`, without a text or with the bytes of its picture as the text. The chat list, the
+  chat history and a reply that quotes such a message carry the text too. A row stored as `unknown` keeps that type.
+- whatsapp-web.js: a photo, video or document WhatsApp Web holds no file for keeps its caption, a location keeps the text
+  a business sent under it, and a reply to a location no longer quotes the bytes of its map picture.
+- whatsapp-web.js: the `body` of a shared product is the text it was sent with, else its title, as on Baileys. It was
+  empty for a product sent without a text.
+- whatsapp-web.js: the `body` of an order is the customer's note, else the title of the order, as on Baileys. It was
+  empty.
+- Dashboard: a picture that an earlier version stored as the text of a message is no longer printed as text in the chat,
+  a quote or a search result, nor is the map of a location in a search result. The chat shows the text the history has
+  for the message.
+- Dashboard: a message with neither a text nor a file to show says in the chat what kind it is, such as `[Order]`. Its
+  bubble was empty.
+- Dashboard: a quote of a message without a text, such as a photo or a voice note, reads `[Message]`. Its box was empty.
 - Plugins: a message that a `message:sent` hook sends runs no `message:sent` hook itself however late the engine
   hands it over. The mark that says so expired after five minutes, which a raised `MEDIA_DOWNLOAD_TIMEOUT_MS` on a
   page that does not answer could outlast.

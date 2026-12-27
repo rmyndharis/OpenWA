@@ -192,6 +192,12 @@ test('an @mention of a participant who posted in the thread shows their first na
   assert.equal(container.querySelector('.quote-body bdi')?.textContent, '@Bob');
 });
 
+test('a quote of a message without a text says so, where its box would be empty', () => {
+  const reply = { ...PROMPT, body: 'nice', metadata: { quotedMessage: { id: 'wamid.photo', body: '' } } };
+  const { container } = renderThread('viewer', [reply]);
+  assert.equal(container.querySelector('.quote-body')?.textContent, '[Message]');
+});
+
 test('remote documents open in a new tab while inline documents download via an inert Blob URL button', () => {
   // Browsers ignore `download` on a cross-origin link, so remote documents open in a new tab;
   // inline documents avoid exposing clickable `data:` links by downloading an inert octet-stream Blob
@@ -594,6 +600,96 @@ test('a poll whose body is empty shows the question from its metadata', () => {
   const poll = { name: 'Where shall we meet?', options: ['Park', 'Beach'], allowMultipleAnswers: false };
   const { container } = renderThread('viewer', [{ ...PROMPT, type: 'poll', body: '', metadata: { poll } }]);
   assert.ok(container.textContent?.includes('Where shall we meet?'));
+});
+
+test('a location shows its map, or the text somebody sent with it, and one the gateway sent its label alone', () => {
+  const place = (id: string, body: string, direction: ChatMessageView['direction'] = 'incoming'): ChatMessageView => ({
+    ...PROMPT,
+    id,
+    waMessageId: id,
+    type: 'location',
+    body,
+    direction,
+    metadata: undefined,
+  });
+  const picture = '/9j/4AAQSkZJRgABAQAA==';
+  const text =
+    'Your parcel is on its way to this address, please keep your phone within reach until the courier has called you.';
+  const { container } = renderThread('viewer', [
+    place('map', picture),
+    place('shop', text),
+    place('pin', '📍 We are here'),
+    place('sent', '📍 Head office', 'outgoing'),
+    place('typed', text, 'outgoing'),
+  ]);
+  const [map, shop, pin, sent, typed] = Array.from(container.querySelectorAll('.message-bubble'));
+  const pictureOf = (bubble: Element) => bubble.querySelector('.chat-location-media')?.getAttribute('src');
+  const textOf = (bubble: Element) => bubble.querySelector('.message-text')?.textContent;
+  assert.deepEqual([pictureOf(map), textOf(map)], [`data:image/jpeg;base64,${picture}`, undefined]);
+  assert.deepEqual([pictureOf(shop), textOf(shop)], [undefined, text]);
+  assert.deepEqual([pictureOf(pin), textOf(pin)], [undefined, '📍 We are here']);
+  assert.deepEqual([pictureOf(sent), textOf(sent)], [undefined, undefined]);
+  assert.deepEqual([pictureOf(typed), textOf(typed)], [undefined, text]);
+});
+
+test('a message with neither a text nor a file to show says what it was, and no picture is printed as a text', () => {
+  const row = (id: string, over: Partial<ChatMessageView>): ChatMessageView => ({
+    ...PROMPT,
+    id,
+    waMessageId: id,
+    body: '',
+    metadata: undefined,
+    ...over,
+  });
+  const picture = '/9j/4AAQSkZJRgABAQAA==';
+  const { container } = renderThread('viewer', [
+    row('prompt', { type: 'unknown', body: picture }),
+    row('photo', { type: 'image', body: picture }),
+    row('no-file', { type: 'video' }),
+    row('order', { type: 'order' }),
+    row('left-out', { type: 'image', metadata: { media: { mimetype: '', omitted: true } } }),
+    row('no-bytes', { type: 'image', metadata: { media: { mimetype: 'image/jpeg' } } }),
+    row('named', { type: 'document', body: 'a.pdf', metadata: { media: { mimetype: '', filename: 'a.pdf' } } }),
+    row('on-card', {
+      type: 'document',
+      body: 'b.pdf',
+      metadata: { media: { mimetype: 'application/pdf', filename: 'b.pdf', data: 'JVBERi0=' } },
+    }),
+    row('empty', { type: 'text' }),
+    row('poll', { type: 'poll' }),
+    row('reply', { type: 'unknown', metadata: { quotedMessage: { id: 'q', body: 'Hi' } } }),
+    row('choices', { type: 'text', metadata: { buttons: [{ id: 'yes', text: 'Yes' }] } }),
+    row('own-choices', { type: 'text', direction: 'outgoing', metadata: { buttons: [{ id: 'yes', text: 'Yes' }] } }),
+    row('nothing', { type: 'unknown' }),
+    row('typed', { type: 'text', body: picture }),
+  ]);
+  const shown = Array.from(container.querySelectorAll<HTMLElement>('[data-wa-message-id]')).map(bubble => [
+    bubble.dataset.waMessageId,
+    bubble.querySelector('.message-text')?.textContent,
+  ]);
+  assert.deepEqual(shown, [
+    ['prompt', '[Message]'],
+    ['photo', '[Image]'],
+    ['no-file', '[Video]'],
+    ['order', '[Order]'],
+    ['left-out', undefined],
+    ['no-bytes', '[Image]'],
+    ['named', 'a.pdf'],
+    ['on-card', undefined],
+    ['empty', '[Text]'],
+    ['poll', '[Poll]'],
+    ['reply', '[Message]'],
+    ['choices', undefined],
+    ['own-choices', '[Text]'],
+    ['typed', picture],
+  ]);
+});
+
+test('a text that came with a file shows both', () => {
+  const media = { mimetype: 'image/jpeg', data: '/9j/4AAQ' };
+  const { container } = renderThread('viewer', [{ ...PROMPT, metadata: { media } }]);
+  assert.ok(container.querySelector('.message-bubble.media-type .chat-document-card'));
+  assert.equal(container.querySelector('.message-text')?.textContent, 'Confirm?');
 });
 
 test('an archived sticker previews as an image and an archived voice note as audio', async () => {

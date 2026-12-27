@@ -5544,9 +5544,12 @@ describe('WhatsAppWebJsAdapter message_edit', () => {
     expect(onMessageEdited).not.toHaveBeenCalled();
   });
 
-  it('emits nothing for a changed location preview, which no user edits', () => {
+  it.each([
+    ['location preview', { type: 'location', body: `${THUMB}new`, lat: 1, lng: 2 }],
+    ['contact card', { type: 'vcard', body: 'BEGIN:VCARD' }],
+  ])('emits nothing for a changed %s, which no user edits', (_what, model) => {
     const { onMessageEdited, client } = wireEditHandler();
-    changed(client, { type: 'location', body: `${THUMB}new`, lat: 1, lng: 2 }, `${THUMB}new`, `${THUMB}old`);
+    changed(client, model, model.body, `${THUMB}old`);
 
     expect(onMessageEdited).not.toHaveBeenCalled();
   });
@@ -5558,12 +5561,24 @@ describe('WhatsAppWebJsAdapter message_edit', () => {
     expect(onMessageEdited).not.toHaveBeenCalled();
   });
 
-  it('emits nothing for a media message WhatsApp Web holds no file for, whose body attribute is its thumbnail', () => {
+  it('emits the new caption, and no new thumbnail, of a media message WhatsApp Web holds no file for', () => {
     const { onMessageEdited, client } = wireEditHandler();
     changed(client, { type: 'image', body: `${THUMB}new`, caption: 'cap' }, `${THUMB}new`, `${THUMB}old`);
-    changed(client, { type: 'image', body: THUMB, caption: 'new caption' }, 'new caption', 'cap');
-
+    changed(client, { type: 'image', body: `${THUMB}new` }, `${THUMB}new`, `${THUMB}old`);
     expect(onMessageEdited).not.toHaveBeenCalled();
+
+    changed(client, { type: 'image', body: THUMB, caption: 'new caption' }, 'new caption', 'cap');
+    expect(editedBodies(onMessageEdited)).toEqual(['new caption']);
+    const [[edit]] = onMessageEdited.mock.calls as Array<[EditedMessage]>;
+    expect(edit).toEqual(expect.objectContaining({ type: 'image', hasMedia: false }));
+  });
+
+  it('emits the text of a product whose text changed, not the name of the product', () => {
+    const { onMessageEdited, client } = wireEditHandler();
+    const product = { type: 'product', body: THUMB, title: 'Blue mug', directPath: '/v/t62/4' };
+    changed(client, { ...product, caption: 'now cheaper' }, 'now cheaper', 'cheap');
+
+    expect(editedBodies(onMessageEdited)).toEqual(['now cheaper']);
   });
 });
 

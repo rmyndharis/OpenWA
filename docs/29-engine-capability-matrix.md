@@ -978,6 +978,14 @@ adapter boundary — none silently stubs.
 - **The `body` of a document sent from a phone without a caption differs by engine.** On whatsapp-web.js
   it is the file name, because WhatsApp Web fills the missing caption with it; on Baileys it is empty.
   `media.filename` names the file on both, so a `body` that equals it is not a text anybody typed.
+- **The `body` of a received location without a text differs by engine.** On whatsapp-web.js it is the map picture
+  in base64, as WhatsApp Web keeps it; on Baileys it is empty. The place itself is in `location` on both.
+- **What comes with the text of a WhatsApp Business prompt differs by engine.** Such a message (a text with
+  buttons or rows under it) is a `text` whose `body` is that text on both. The picture, video or document
+  above the text is reported as `media` on whatsapp-web.js only, where WhatsApp Web holds a file for it (in
+  the chat history with `includeMedia` only), and the choices as `buttons` on Baileys only. A template
+  message with a picture, video, document or place above its text is an `image`, `video`, `document` or
+  `location` with that text as its `body` on whatsapp-web.js, as WhatsApp Web keeps it.
 - **`clickButton` (Baileys), native-flow is unverified.** Classic `buttonsMessage` /
   `templateMessage` / `listMessage` prompts go through Baileys' `buttonReply` / `listReply`
   helpers. A native-flow `interactiveMessage` prompt is answered with the same template

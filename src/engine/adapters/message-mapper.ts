@@ -25,15 +25,13 @@ export function boundPollOptions(options: string[]): string[] {
  * Map a whatsapp-web.js `MessageTypes` token to the engine-neutral {@link MessageType}, so no
  * consumer outside the adapter sees wwebjs-specific type strings. Notably `chat` -> `text` (aligning
  * incoming with the neutral types outgoing sends already use) and `ptt` -> `voice`. Anything not
- * mapped becomes `unknown`.
+ * mapped becomes `unknown`. `text` is what the message says ({@link wwebjsBody}); only a business prompt needs it.
  */
-export function mapWwebjsMessageType(raw: string): MessageType {
+export function mapWwebjsMessageType(raw: string, text?: string): MessageType {
   switch (raw) {
     // Besides plain `chat`, a tapped button, list row, template button or native-flow control: WA Web
     // carries the chosen option's text in the body, and Baileys reports the same replies as `text`
     // (#562). A native-flow answer with no text is dropped before it is mapped (isUnlistedContentless).
-    // `hsm` and `interactive` prompts are left out: their body can be empty, and an empty text is worse
-    // than `unknown`.
     case 'chat':
     case 'buttons_response':
     case 'list_response':
@@ -41,6 +39,12 @@ export function mapWwebjsMessageType(raw: string): MessageType {
     case 'interactive_response':
     case 'automated_greeting_message': // the greeting of the ad a contact tapped, shown as a text of the business
       return 'text';
+    // A business prompt is the text above its buttons or rows. One without a text stays `unknown`, which is better
+    // than an empty text.
+    case 'interactive':
+    case 'list':
+    case 'hsm':
+      return text ? 'text' : 'unknown';
     case 'image':
     case 'instant_image': // disappears after a day at most, as an instant video does
       return 'image';
@@ -97,6 +101,8 @@ export interface RawMessageFields {
   type: string;
   timestamp: number;
   fromMe: boolean;
+  /** Whether there is a file to download: `body` is then the caption. whatsapp-web.js sets it on every Message. */
+  hasMedia?: boolean;
   /** The vCards of a contact message; whatsapp-web.js attaches the list to every Message. */
   vCards?: string[];
   /** Set on group messages: the participant WID that actually sent the message. */
@@ -116,6 +122,19 @@ export interface RawMessageFields {
     /** What ties the message to another one, and that one's id: `HD_IMAGE_DUAL_UPLOAD`, `MEDIA_ALBUM`, ... */
     associationType?: string;
     parentMsgKey?: SerializedWid;
+    caption?: string;
+    /** What somebody wrote with a live location or with an invite to a group. */
+    comment?: string;
+    /** The name of a shared product. */
+    title?: string;
+    /** A prompt of rows to pick, with the text above them. */
+    list?: { title?: string; description?: string };
+    /** The note a customer wrote with an order, and the name of the order. */
+    message?: string;
+    orderTitle?: string;
+    /** An invite to manage or to follow a channel. */
+    newsletterAdminInviteInfo?: { inviteMessage?: string };
+    newsletterFollowerInviteInfo?: { inviteMessage?: string };
   };
   /** Set on `order` messages: the placed order's id, and the single-order token that unlocks its items. */
   orderId?: string;
@@ -132,13 +151,47 @@ export interface RawMessageFields {
   businessOwnerJid?: string;
 }
 
+/** Kinds whose `body` WhatsApp Web fills with a preview picture (base64). What such a message says is its caption. */
+export const PICTURE_BODY_TYPES: ReadonlySet<string> = new Set([
+  'image',
+  'instant_image',
+  'video',
+  'instant_video',
+  'ptv',
+  'document',
+  'interactive',
+  'location',
+]);
+
 /**
- * The body of a whatsapp-web.js message. Several contacts shared together carry none: WhatsApp Web keeps
- * their vCards in a list, joined here into the one multi-card body Baileys delivers for the same share.
+ * What a whatsapp-web.js message says. The library reads the caption only of a message with a file to download and
+ * hands out the body of any other, which is a picture for some kinds and empty for others, so the text is read here
+ * from the field WhatsApp Web keeps it in. An order nobody wrote a note with is its title, and so is a product, as on
+ * Baileys. Several contacts shared together carry no body either: WhatsApp Web keeps their vCards in a list, joined
+ * here into the one multi-card body Baileys delivers for the same share.
  */
-export function wwebjsBody(msg: Pick<RawMessageFields, 'body' | 'type' | 'vCards'>): string {
-  if (msg.type !== 'multi_vcard' || msg.body) return msg.body;
-  return (msg.vCards ?? []).filter(Boolean).join('\n');
+export function wwebjsBody(
+  msg: Pick<RawMessageFields, 'type' | 'vCards' | 'hasMedia' | '_data'> & { body?: string },
+): string {
+  const data = msg._data;
+  switch (msg.type) {
+    case 'multi_vcard':
+      return msg.body || (msg.vCards ?? []).filter(Boolean).join('\n');
+    case 'list':
+      return data?.list?.description || data?.list?.title || '';
+    case 'order':
+      return data?.message || data?.orderTitle || '';
+    case 'product':
+      return data?.caption || data?.title || '';
+    case 'groups_v4_invite':
+      return data?.comment || '';
+    case 'newsletter_admin_invite':
+      return data?.newsletterAdminInviteInfo?.inviteMessage || '';
+    case 'newsletter_follower_invite':
+      return data?.newsletterFollowerInviteInfo?.inviteMessage || '';
+  }
+  if (msg.hasMedia === false && PICTURE_BODY_TYPES.has(msg.type)) return data?.caption || data?.comment || '';
+  return msg.body ?? '';
 }
 
 /**
@@ -154,6 +207,8 @@ export function buildIncomingMessageBase(msg: RawMessageFields): IncomingMessage
   // account. The chat's end stays as the page gives it, which is how every other event of the chat names it.
   const from = msg.fromMe ? toNeutralJid(msg.from) : msg.from;
   const to = msg.fromMe ? msg.to : toNeutralJid(msg.to);
+  // A location is its text when it carries one, and its map picture otherwise (docs/29).
+  const body = wwebjsBody(msg) || (msg.type === 'location' ? msg.body : '');
   const incoming: IncomingMessage = {
     // Read `$1` before giving up, as the send/ack/status paths do (#762/#765/#773). This runs on the
     // LIVE inbound path (`onMessage`/`onMessageCreate`), so on a renamed build without the build-time
@@ -164,8 +219,8 @@ export function buildIncomingMessageBase(msg: RawMessageFields): IncomingMessage
     from,
     to,
     chatId,
-    body: wwebjsBody(msg),
-    type: mapWwebjsMessageType(msg.type),
+    body,
+    type: mapWwebjsMessageType(msg.type, body),
     timestamp: msg.timestamp,
     fromMe: msg.fromMe,
     isGroup: chatId.endsWith('@g.us'),

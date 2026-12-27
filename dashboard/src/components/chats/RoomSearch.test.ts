@@ -93,6 +93,17 @@ test('typing a query searches this chat, and a hit the thread scrolled to folds 
   assert.equal(calls.length, 1);
 });
 
+test('a hit on the picture of a location names its kind, never the bytes of the picture', async () => {
+  const picture = { body: '/9j/4AAQSkZJRgABAQAA', snippet: '/9j/<mark>4AAQ</mark>SkZJRgABAQAA' };
+  const typed = { ...hit, ...picture, messageId: 'typed', type: 'text' };
+  stubSearch({ hits: [{ ...hit, ...picture, type: 'location' }, typed], total: 2 });
+  renderBar();
+  rtl.fireEvent.change(textField(), { target: { value: '4AAQ' } });
+  const options = await rtl.screen.findAllByRole('option');
+  const excerpts = options.map(option => option.querySelector('.room-search-hit-snippet')?.textContent);
+  assert.deepEqual(excerpts, ['Location', picture.body]);
+});
+
 test('a hit picked from the keyboard leaves focus in the search field, not on the page', async () => {
   stubSearch({ hits: [hit], total: 1 });
   const { screen, fireEvent } = rtl;

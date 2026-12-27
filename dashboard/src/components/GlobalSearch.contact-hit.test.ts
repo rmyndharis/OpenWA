@@ -1,6 +1,7 @@
 // A search hit on a shared contact. The gateway stores the contact's vCard as the message body, so the excerpt of a hit
 // is a window of the card's property lines; the chat list row of the same message reads the contact's name and phone.
-// The hit reads the same way, and every other kind of hit keeps its highlighted excerpt.
+// The hit reads the same way. The body of a location is its map picture, a match in which is no text anybody wrote, so
+// that hit names its kind. Every other hit keeps its highlighted excerpt.
 import '../test-helpers/register-hooks.ts';
 import { test, before, after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -94,6 +95,14 @@ test('a search hit on any other message keeps its highlighted excerpt', async ()
   const text = (await excerptsFor('Carlos'))[2];
   assert.equal(text.textContent, 'Carlos asked for the invoice');
   assert.equal(text.querySelector('mark')?.textContent, 'Carlos');
+});
+
+test('a search hit on the picture of a location names its kind, never the bytes of the picture', async () => {
+  const picture = { body: '/9j/4AAQSkZJRgABAQAA', snippet: '/9j/<mark>4AAQ</mark>SkZJRgABAQAA' };
+  answer = [hit('map', { ...picture, type: 'location' }), hit('typed', { ...picture, type: 'text' })];
+  const [map, typed] = await excerptsFor('4AAQ');
+  assert.equal(map.textContent, 'Location');
+  assert.equal(typed.textContent, picture.body);
 });
 
 test('a search hit on a contact whose card holds no name or phone says Contact', async () => {
