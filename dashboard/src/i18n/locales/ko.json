@@ -1058,6 +1058,8 @@
     "bulkRecipientsCount": "수신자: {{count}}",
     "bulkDelay": "메시지 간 지연 (ms)",
     "bulkDelayHint": "1000–60000ms (기본값 3000)",
+    "bulkRandomizeDelay": "각 지연에 0~2초의 무작위 시간 추가",
+    "bulkStopOnError": "메시지 전송이 처음 실패하면 중지",
     "bulkMediaKind": "전송 형식",
     "bulkMediaHint": "첨부 파일이 있으면 메시지가 캡션이 됩니다. 선택한 파일은 요청 안에 담겨 전송되므로, 큰 파일을 많은 수신자에게 보내려면 공개 미디어 URL을 사용해야 합니다.",
     "bulkMediaTooLarge": "이 파일은 {{count}}명의 수신자에게 직접 보내기에는 너무 큽니다. 이 인원수에서는 파일당 최대 {{size}}까지 가능합니다. 대신 공개 미디어 URL을 사용하거나 수신자 수를 줄이세요.",

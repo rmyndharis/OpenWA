@@ -1058,6 +1058,8 @@
     "bulkRecipientsCount": "收件人：{{count}}",
     "bulkDelay": "訊息之間的延遲（毫秒）",
     "bulkDelayHint": "1000–60000 毫秒（預設 3000）",
+    "bulkRandomizeDelay": "每次延遲隨機增加 0 至 2 秒",
+    "bulkStopOnError": "遇到第一則傳送失敗的訊息時停止",
     "bulkMediaKind": "傳送為",
     "bulkMediaHint": "加入附件後，訊息會成為附件的說明文字。所選檔案會隨請求一併傳送，因此向大量收件人傳送大型檔案時，請改用公開的媒體 URL。",
     "bulkMediaTooLarge": "此檔案太大，無法直接傳送給 {{count}} 位收件人：以這個人數計，每個檔案最大只能為 {{size}}。請改用公開的媒體 URL，或減少收件人數目。",

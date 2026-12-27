@@ -198,6 +198,9 @@ export function MessageTester() {
   const [forwardMessageId, setForwardMessageId] = useState('');
   const [bulkRecipients, setBulkRecipients] = useState('');
   const [bulkDelay, setBulkDelay] = useState('');
+  // The gateway's own defaults. Both are always sent, so what the form shows is what the batch runs with.
+  const [bulkRandomizeDelay, setBulkRandomizeDelay] = useState(true);
+  const [bulkStopOnError, setBulkStopOnError] = useState(false);
   const [bulkMediaKind, setBulkMediaKind] = useState<BulkMediaKind>('document');
   const [bulkMediaKindChosen, setBulkMediaKindChosen] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
@@ -303,8 +306,16 @@ export function MessageTester() {
     [contentFingerprint, recipient, selectedGroups],
   );
   const bulkFingerprint = useMemo(
-    () => JSON.stringify([contentFingerprint, bulkRecipients, bulkDelay, bulkMediaKind]),
-    [contentFingerprint, bulkRecipients, bulkDelay, bulkMediaKind],
+    () =>
+      JSON.stringify([
+        contentFingerprint,
+        bulkRecipients,
+        bulkDelay,
+        bulkRandomizeDelay,
+        bulkStopOnError,
+        bulkMediaKind,
+      ]),
+    [contentFingerprint, bulkRecipients, bulkDelay, bulkRandomizeDelay, bulkStopOnError, bulkMediaKind],
   );
   const retrySendKeyRef = useRef<{ fingerprint: string; key: string } | null>(null);
   const retryGroupKeysRef = useRef<{ fingerprint: string; keys: Map<string, string> } | null>(null);
@@ -692,7 +703,11 @@ export function MessageTester() {
           const batch = await messageApi.sendBulk(session, {
             batchId,
             messages,
-            ...(delayMs !== undefined ? { options: { delayBetweenMessages: delayMs } } : {}),
+            options: {
+              delayBetweenMessages: delayMs,
+              randomizeDelay: bulkRandomizeDelay,
+              stopOnError: bulkStopOnError,
+            },
           });
           acceptedBatchId = batch.batchId;
           totalMessages = batch.totalMessages;
@@ -1457,6 +1472,26 @@ export function MessageTester() {
                     placeholder="3000"
                   />
                   <span className="hint">{t('messageTester.bulkDelayHint')}</span>
+                </div>
+                <div className="form-group">
+                  <label className="checkbox-label">
+                    <input
+                      type="checkbox"
+                      checked={bulkRandomizeDelay}
+                      onChange={e => setBulkRandomizeDelay(e.target.checked)}
+                    />
+                    {t('messageTester.bulkRandomizeDelay')}
+                  </label>
+                </div>
+                <div className="form-group">
+                  <label className="checkbox-label">
+                    <input
+                      type="checkbox"
+                      checked={bulkStopOnError}
+                      onChange={e => setBulkStopOnError(e.target.checked)}
+                    />
+                    {t('messageTester.bulkStopOnError')}
+                  </label>
                 </div>
               </>
             )}
