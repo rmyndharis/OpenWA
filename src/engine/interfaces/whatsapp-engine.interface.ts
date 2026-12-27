@@ -1204,6 +1204,11 @@ export interface EngineEventCallbacks {
    */
   isChangeKept?: (targetId: string) => boolean;
   /**
+   * Whether the session keeps message `messageId` itself, not only a change of it (see onInboundUnreadable): a delete of
+   * it is kept behind it as well, so the message handed back later does not outlive its delete. Baileys only.
+   */
+  isMessageKept?: (messageId: string) => boolean;
+  /**
    * Fired when the engine's copy of a message (the one a later edit, reaction, poll vote or RSVP of it is read with)
    * could not be written because the database could not answer: `raw` is that copy, for the session to keep and hand
    * back once it answers, through the engine's InboundRedelivery (inbound-redelivery.ts). Not fired for a write an

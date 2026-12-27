@@ -16407,7 +16407,8 @@ describe('a message whose stored target the store fails to read', () => {
       };
     const kept: Record<string, string[]> = {
       'a delete of a stored copy': ['change M1 REV-1 blank'],
-      'a delete waiting for its message, still downloading': ['change M1 REV-1 blank', 'message M1 M1'],
+      // Not the message, which was told of as deleted: the next engine would report it with its content.
+      'a delete waiting for its message, still downloading': ['change M1 REV-1 blank'],
       'a delete the store reaches after the teardown': ['change M1 REV-1 blank'],
       'an encrypted edit whose message could not be read': ['message ENV-A M1'],
       'a poll vote whose poll could not be read': ['message VOTE-1 POLL1'],

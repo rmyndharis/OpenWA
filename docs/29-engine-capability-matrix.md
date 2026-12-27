@@ -1555,9 +1555,10 @@ adapter boundary — none silently stubs.
   reaction and vote the teardown cuts short (not a buffered history sync, which the history path
   drops on the fence), buffered or still being processed, is kept in the recovery journal and read
   by the session's next engine once it is `READY` (up to seven days, within the receive lane's
-  bounds); a `401` or a completed logout keeps nothing. Chat-state routing and deletion marks resolve `@lid` to phone only
-  through confirmed/reported mappings (`resolveConfirmedPhone`), keeping unreported display-only
-  pairs strictly for display.
+  bounds); a delete for everyone of a message kept so is kept behind it, and a message deleted
+  before the teardown cut it is not kept; a `401` or a completed logout keeps nothing. Chat-state
+  routing and deletion marks resolve `@lid` to phone only through confirmed/reported mappings
+  (`resolveConfirmedPhone`), keeping unreported display-only pairs strictly for display.
 - **whatsapp-web.js group filtering, inbound media bounds, and IndexedDB startup logging.**
   `getGroups` leaves out a group whose loaded roster is empty, or is complete and names none of the
   account's ids while the account's id is known in every form the roster uses (phone and lid); any

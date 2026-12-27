@@ -54,7 +54,7 @@ export interface AuthoredChange {
 
 /**
  * A kept message being handed back (see BaileysEvents.redeliverInbound): `unread`, the store failure that kept it from
- * being read again; `announced`, set as what it carries (a vote, an RSVP, an edit, a reaction) goes out; `held`, set
+ * being read again; `announced`, set as what it carries (a vote, an RSVP, a change of a message) goes out; `held`, set
  * when that would have to wait for the message it changes, still being processed (see announceWhenHandedOn).
  */
 export interface Redelivery {
@@ -118,8 +118,11 @@ export interface InboundOutcome {
 /** Changes queued to be announced right after an in-flight message is emitted. */
 export interface AwaitingEmitEntry {
   announce: Array<{
-    announce: () => void;
+    /** Absent for a change the session was told of at once (see announceWhenHandedOn). */
+    announce?: () => void;
     change?: { msg: WAMessage; clears?: number; out?: InboundOutcome };
+    /** Whether the change is a delete for everyone. */
+    deletes: boolean;
   }>;
   timer: ReturnType<typeof setTimeout>;
   generation: number;
@@ -197,6 +200,8 @@ export interface BaileysEventsHost {
   keepUnreadInbound?(msg: WAMessage, targetId?: string, teardown?: boolean): void;
   /** Whether the session keeps a message that changes `targetId` (see keepUnreadInbound); undefined without a session. */
   isChangeKept?(targetId: string): boolean;
+  /** Whether the session keeps message `messageId` itself, not only a change of it; undefined without a session. */
+  isMessageKept?(messageId: string): boolean;
   /** Whether the session keeps the copy of `messageId` the store refused, to write it once it answers. */
   isStoredCopyKept?(messageId: string): boolean;
   /**
@@ -455,7 +460,8 @@ export function keepUnreadFor(
  * Whether an edit, reaction, poll vote or RSVP is kept behind a change of the same message the session keeps (see
  * keepUnreadInbound): applied now, it would be undone by the older one handed back after it (a vote or an RSVP
  * replaces the voter's last one). Handed back itself, it comes after that one, in the order both arrived in. `held`
- * keeps one whose answer was held for such a change (see decryptedResponses), whatever the session keeps by now.
+ * keeps one whose answer was held for such a change (see decryptedResponses), and a delete of a message that is itself
+ * kept (see isMessageKept), without asking what the session keeps by now.
  */
 export function keptBehindFor(
   host: BaileysEventsHost,

@@ -129,6 +129,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reported, as documented. It came as an `event.response` to an event that was neither stored nor announced.
 - Baileys: an edit that a stop cut short together with its message is handed back after it, whichever was cut first.
   Handed back before it, the edit was announced and then lost from the stored message.
+- Baileys: a message deleted for everyone does not come back after a stop that had cut it short, and nor does the text
+  of an edit of it. Its delete was announced, and the next start then stored and announced the message with its content.
+- Baileys: on PostgreSQL an edit or a reaction of a message that a stop cut short is applied to it again after the
+  restart, and announced once more behind it. It was announced, and then lost from the stored message.
 - Baileys: a contact's status the database refused is stored and announced once the database answers, also while the
   session is stopped. It waited behind the engine's own copy of it, which is written only while the session runs, and
   was given up after 60 minutes.

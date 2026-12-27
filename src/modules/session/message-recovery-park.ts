@@ -357,8 +357,11 @@ export class MessageRecoveryPark {
     sessionId: string,
     kept: { messageId: string; raw: string; targetId?: string; account?: string; teardown?: true },
   ): void {
-    const key = keptInboundKey(sessionId, kept.messageId, 'message');
-    this.keepInbound(key, sessionId, kept.messageId, kept.raw, 'message', kept.targetId, kept.account, kept.teardown);
+    const { messageId, raw, targetId, account } = kept;
+    // Kept behind a message a teardown cut short, a change lasts as long: a delete given up before it is no delete.
+    const teardown = kept.teardown ?? (targetId ? this.keptMessage(sessionId, targetId)?.keptAtTeardown : undefined);
+    const key = keptInboundKey(sessionId, messageId, 'message');
+    this.keepInbound(key, sessionId, messageId, raw, 'message', targetId, account, teardown);
   }
 
   /** Keep a batch of history messages the database refused, to store it once it answers (see KeptHistory). */
@@ -487,6 +490,11 @@ export class MessageRecoveryPark {
       if (record instanceof KeptInbound && record.sessionId === sessionId && record.targetId === targetId) return true;
     }
     return false;
+  }
+
+  /** Whether message `messageId` itself is kept to be handed back, not only a change of it (see keepUnreadInbound). */
+  isMessageKept(sessionId: string, messageId: string): boolean {
+    return this.keptMessage(sessionId, messageId) !== undefined;
   }
 
   /**

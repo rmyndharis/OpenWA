@@ -87,7 +87,7 @@ export class BaileysChangeGuard {
   private readonly historyWrites = new Map<string, Promise<void>>();
 
   /** Changes moved out of changesAwaitingEmit when fenced, kept right after their target ends in handOverChanges. */
-  private readonly cutChanges = new Map<string, Array<{ msg: WAMessage; clears?: number }>>();
+  private readonly cutChanges = new Map<string, Array<{ msg: WAMessage; clears?: number; untoldDelete: boolean }>>();
 
   /** How many changes wait for a delivery, its outcome or a history batch (see parkUntil); the rest are judged at once. */
   changesParked = 0;
@@ -139,8 +139,8 @@ export class BaileysChangeGuard {
     this.storeGeneration++;
     for (const [messageId, waiting] of this.changesAwaitingEmit) {
       clearTimeout(waiting.timer);
-      const parked = waiting.announce.flatMap(entry =>
-        entry.change ? [{ msg: entry.change.msg, clears: entry.change.clears }] : [],
+      const parked = waiting.announce.flatMap(({ announce, change, deletes }) =>
+        change ? [{ msg: change.msg, clears: change.clears, untoldDelete: deletes && !!announce }] : [],
       );
       if (parked.length) {
         const existing = this.cutChanges.get(messageId);
@@ -319,7 +319,8 @@ export class BaileysChangeGuard {
 
   /**
    * Announce a reaction, an edit or a delete of message `id`. With a ticket the session holds the message from
-   * its arrival and keeps the change for its row, so it is announced at once. Without one the session knows
+   * its arrival and keeps the change for its row, so it is announced at once; the session drops both when a teardown cuts
+   * the message, so the change stays here until the message is out, to be kept behind it. Without one the session knows
    * nothing of a message before its emit, so a change that reaches a message still being processed is announced
    * right after the emit instead, in the order the changes arrived, when the session holds the message. A delete
    * (`behindChangesOnly`) never waits for the message: it waits only behind the changes already waiting, so they
@@ -336,8 +337,9 @@ export class BaileysChangeGuard {
     redelivery?: Redelivery,
     change?: { msg: WAMessage; clears?: number; out?: InboundOutcome },
   ): void {
-    const waiting = messageId && !ticket ? this.changesAwaitingEmit.get(messageId) : undefined;
-    const waits = !!waiting || (!behindChangesOnly && !ticket && !!messageId && this.inboundInFlight.has(messageId));
+    if (ticket) announce();
+    const waiting = messageId ? this.changesAwaitingEmit.get(messageId) : undefined;
+    const waits = !!waiting || (!behindChangesOnly && !!messageId && this.inboundInFlight.has(messageId));
     // A handed-back change goes out only while the engine is READY: one that left it without a fence (a logout WhatsApp
     // did not acknowledge) is evicted all the same, so the change waits for the session's next engine.
     if (redelivery && this.host.isReady?.() === false) {
@@ -345,7 +347,7 @@ export class BaileysChangeGuard {
       return;
     }
     if (!messageId || !waits || this.changesAwaiting >= CHANGES_PARKED_LIMIT) {
-      announce();
+      if (!ticket) announce();
       return;
     }
     if (redelivery) {
@@ -354,7 +356,7 @@ export class BaileysChangeGuard {
     }
     if (change?.out) change.out.done = true;
     this.changesAwaiting++;
-    const entry = { announce, change };
+    const entry = { announce: ticket ? undefined : announce, change, deletes: behindChangesOnly };
     if (waiting) {
       waiting.announce.push(entry);
       return;
@@ -383,6 +385,8 @@ export class BaileysChangeGuard {
     if (messageId && cut) {
       this.cutChanges.delete(messageId);
       for (const item of cut) {
+        // A message deleted by now is not kept: nor is the text of an edit of it, or what the session was told of.
+        if (this.wasDeletedForEveryone(messageId) && !item.untoldDelete) continue;
         keepCutFor(this.host, item.msg, { clears: item.clears });
       }
     }
@@ -394,7 +398,7 @@ export class BaileysChangeGuard {
     if (waiting.generation !== this.storeGeneration) return;
     for (const entry of waiting.announce) {
       try {
-        entry.announce();
+        entry.announce?.();
       } catch (err) {
         this.host.logger.warn('Failed to announce a change that waited for its message', {
           msgId: messageId,

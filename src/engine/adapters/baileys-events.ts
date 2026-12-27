@@ -637,12 +637,15 @@ export class BaileysEvents {
 
       if (contentType === 'protocolMessage' || contentType === 'reactionMessage') {
         const targetId = normalizedRoot?.protocolMessage?.key?.id ?? normalizedRoot?.reactionMessage?.key?.id;
-        // A delete is never held: it lands now, and whatever is handed back of the message after it is refused.
         const overwrites =
           contentType === 'reactionMessage' ||
           normalizedRoot?.protocolMessage?.type === b.proto.Message.ProtocolMessage.Type.MESSAGE_EDIT;
         await this.prepareMessageChange(targetId, stepOpts, async (releasePreparation, yieldSlot) => {
-          if (overwrites && keptBehindFor(this.host, msg, targetId, stepOpts)) return;
+          // A delete is held for no change: it lands now, and one handed back after it finds the row deleted. The message
+          // itself, handed back after its delete, would be a new one: that delete goes behind it, also while WhatsApp
+          // delivers the message again, as another stop can cut that delivery too.
+          const deletesKept = !overwrites && !!targetId && this.host.isMessageKept?.(targetId) === true;
+          if ((overwrites || deletesKept) && keptBehindFor(this.host, msg, targetId, stepOpts, deletesKept)) return;
           await this.changes.processMessageChange(b, msg, normalizedRoot, contentType, {
             ...stepOpts,
             yieldSlot,
@@ -770,7 +773,10 @@ export class BaileysEvents {
       );
     } finally {
       // Cut by a teardown before it went out: kept for the session's next engine, ahead of the changes that waited for it.
-      if (!out.done && opts.generation !== this.guard.getStoredWriteGeneration()) {
+      // Not once it was deleted for everyone, which that engine would not know.
+      const id = msg.key?.id;
+      const deleted = !!id && this.guard.wasDeletedForEveryone(id);
+      if (!out.done && !deleted && opts.generation !== this.guard.getStoredWriteGeneration()) {
         keepCutFor(this.host, msg, stepOpts);
       }
       // Emitted by now, or never to be: what waited for this message goes to the session in the same turn, so

@@ -363,6 +363,7 @@ export class BaileysMessageChanges {
           revoked.id,
           opts.ticket,
           () => {
+            if (opts.redelivery) opts.redelivery.announced = true;
             if (opts.out) opts.out.done = true;
             this.host.getOnMessageRevoked()?.(revoked, {
               fromMe: msg.key.fromMe === true,
@@ -371,7 +372,7 @@ export class BaileysMessageChanges {
             });
           },
           true,
-          undefined,
+          opts.redelivery,
           { msg, clears: opts.clears, out: opts.out },
         );
         return;
@@ -418,9 +419,12 @@ export class BaileysMessageChanges {
         if (target && this.guard.mayChange(target.key, msg.key, false)) {
           this.guard.recordInFlightEdit(edited.messageId, msg.key, edited.body);
         }
-        const storedKey = (await this.guard.readTarget(edited.messageId, 'reading an edit target'))?.key ?? target?.key;
+        const read = await this.guard.readTarget(edited.messageId, 'reading an edit target');
+        const storedKey = read?.key ?? target?.key;
         const resolveStored = await this.guard.reportedPhones(storedKey, target?.key, msg.key);
         if (opts.generation !== this.guard.getStoredWriteGeneration()) return;
+        // Handed back after the delete of its message, which may have left no row to refuse it by: its text is told nobody.
+        if (read && !read.message) return;
         const currentTarget = this.guard.inboundInFlight.get(edited.messageId);
         if (currentTarget && this.guard.mayChange(currentTarget.key, msg.key, false, resolveStored)) {
           this.guard.recordInFlightEdit(edited.messageId, msg.key, edited.body, resolveStored);
