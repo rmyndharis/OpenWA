@@ -1182,6 +1182,75 @@ describe('fetching the file of one message', () => {
       expect(seen()).toHaveLength(handed);
     });
 
+    it.each([
+      ['while WhatsApp is asked', true],
+      ['after the answer', false],
+    ])('keeps an edit WhatsApp had told the request, whose event comes %s', async (_when, meanwhile) => {
+      const to = mediaFetch(ds);
+      const seen = persisted(to);
+      to.findMessageMedia.mockImplementation(() => {
+        if (meanwhile) void edit(to, 'the last edit');
+        return Promise.resolve({ message: described({ body: 'the last edit' }), download: to.download });
+      });
+      await to.fetch();
+      if (!meanwhile) await edit(to, 'the last edit');
+      await settled(to);
+      await arrive(to, delivered());
+
+      expect(await to.row()).toMatchObject({ body: 'the last edit', chatName: 'Ana', metadata: { edited: true } });
+      expect(seen().at(-1)).toMatchObject({ body: 'the last edit', metadata: { edited: true } });
+      expect(to.dispatch.mock.calls).toEqual([
+        [SESSION, 'message.edited', expect.anything()],
+        [SESSION, 'message.received', expect.objectContaining({ body: 'the last edit', edited: true })],
+      ]);
+    });
+
+    it.each<[string, (to: MediaFetch) => unknown]>([
+      [
+        'its file is downloaded',
+        to => to.projector.admitInbound(SESSION, to.engine, { id: ID, chatId: CHAT, needsRoom: false, status: false }),
+      ],
+      [
+        'its hooks run',
+        to => {
+          to.hooks.register('slow', 'message:received', () => new Promise(() => undefined));
+          to.projector.handleInboundMessage(SESSION, to.engine, delivered());
+        },
+      ],
+    ])('keeps an edit made while %s when the gateway stops in that and starts again', async (_when, begin) => {
+      const before = mediaFetch(ds);
+      begin(before);
+      await edit(before, 'the last edit');
+      before.findMessageMedia.mockResolvedValue({
+        message: described({ body: 'the last edit' }),
+        download: before.download,
+      });
+      await before.fetch();
+
+      const to = mediaFetch(ds);
+      await arrive(to, delivered());
+
+      expect(await to.row()).toMatchObject({ body: 'the last edit', chatName: 'Ana', metadata: { edited: true } });
+      expect(to.dispatch.mock.calls).toEqual([
+        [SESSION, 'message.received', expect.objectContaining({ body: 'the last edit', edited: true })],
+      ]);
+    });
+
+    it.each([
+      ['with no edit', undefined],
+      ['with an edit event that repeats its text', 'a caption'],
+    ])('is no edited message %s before the request wrote its row', async (_which, text) => {
+      const to = mediaFetch(ds);
+      await held(to, delivered(), async () => {
+        if (text) await edit(to, text);
+        await to.fetch();
+      });
+
+      expect((await to.row())!.metadata).not.toHaveProperty('edited');
+      const received = to.dispatch.mock.calls.find(([, event]) => event === 'message.received') as unknown[];
+      expect(received[2]).not.toHaveProperty('edited');
+    });
+
     it('takes the text of a delivery that was edited on its way over an edit the lookup had', async () => {
       const to = mediaFetch(ds);
       to.findMessageMedia.mockResolvedValue({
@@ -1195,26 +1264,27 @@ describe('fetching the file of one message', () => {
     });
 
     it.each([
-      ['made after the request', 'the first edit', true],
-      ['refused with the message', 'the last edit', false],
-    ])('keeps the last edit when the database had refused the message before (%s)', async (_which, refused, later) => {
-      const to = mediaFetch(ds);
-      await ds.getRepository(Session).insert({ id: SESSION, name: 'kept' });
-      to.findMessageMedia.mockResolvedValue({
-        message: described({ body: 'the first edit', edited: true }),
-        download: to.download,
-      });
-      jest.spyOn(to.messages, 'insert').mockRejectedValueOnce(new Error('database or disk is full'));
-      await held(to, delivered(), () => edit(to, refused));
-      expect(await to.row()).toBeNull();
+      ['made after the request', 'the first edit', { body: 'the first edit', edited: true as const }, true],
+      ['told to the request before its event', 'the first edit', { body: 'the last edit' }, true],
+      ['refused with the message', 'the last edit', { body: 'the first edit', edited: true as const }, false],
+    ])(
+      'keeps the last edit when the database had refused the message before (%s)',
+      async (_which, refused, told, later) => {
+        const to = mediaFetch(ds);
+        await ds.getRepository(Session).insert({ id: SESSION, name: 'kept' });
+        to.findMessageMedia.mockResolvedValue({ message: described(told), download: to.download });
+        jest.spyOn(to.messages, 'insert').mockRejectedValueOnce(new Error('database or disk is full'));
+        await held(to, delivered(), () => edit(to, refused));
+        expect(await to.row()).toBeNull();
 
-      await to.fetch();
-      if (later) await edit(to, 'the last edit');
-      await to.projector.retryParkedChanges();
-      await settled(to);
+        await to.fetch();
+        if (later) await edit(to, 'the last edit');
+        await to.projector.retryParkedChanges();
+        await settled(to);
 
-      expect(await to.row()).toMatchObject({ body: 'the last edit', chatName: 'Ana', metadata: { edited: true } });
-    });
+        expect(await to.row()).toMatchObject({ body: 'the last edit', chatName: 'Ana', metadata: { edited: true } });
+      },
+    );
   });
 
   describe('a change of a message without a row that comes while WhatsApp is asked for it', () => {

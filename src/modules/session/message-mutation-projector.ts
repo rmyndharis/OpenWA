@@ -1,7 +1,7 @@
 import { type FindOneOptions, type FindOptionsWhere, In, IsNull, Like, Not, Or, Raw, Repository } from 'typeorm';
 import { warmFind } from '../../database/off-thread-reads';
 import { qualifyPgTable } from '../../database/pg-schema-ddl';
-import { Message, MessageDirection } from '../message/entities/message.entity';
+import { Message, MessageDirection, isRequestedRow } from '../message/entities/message.entity';
 import { KeyedMutationQueue } from '../../common/utils/keyed-mutation-queue';
 import { LoggerService } from '../../common/services/logger.service';
 import { EventsGateway } from '../events/events.gateway';
@@ -555,9 +555,11 @@ export class MessageMutationProjector {
    * own send to a chat with disappearing messages while STORE_EPHEMERAL_MESSAGES=false), where only a payload that
    * names the edit's chat takes it. Never onto a revoked row: a late edit must not bring back text the sender deleted,
    * and an event that repeats the stored text is no edit (the write compares, not the read, as the row may change
-   * between the two). A row that cannot be read is never written: the copies are rewritten by their payloads and the
-   * read's error is thrown, as is any database failure, for the caller to keep the edit and try again. The slot
-   * records what is done, so a retry does not repeat it. Must run on the message's chain.
+   * between the two), unless a request for the file of the message wrote the row: WhatsApp had told it the edited text,
+   * and the message's own delivery, still to be written onto the row, brings the one from before. A row that cannot be
+   * read is never written: the copies are rewritten by their payloads and the read's error is thrown, as is any
+   * database failure, for the caller to keep the edit and try again. The slot records what is done, so a retry does not
+   * repeat it. Must run on the message's chain.
    */
   async writeEdit(
     sessionId: string,
@@ -593,10 +595,14 @@ export class MessageMutationProjector {
       slot.textChanged = Boolean(result?.affected);
     }
     const changed = slot.textChanged === true;
+    let storedByRequest = false;
     if (slot.mark === 'always' || (slot.mark === 'changed' && changed)) {
       await this.markMessageEdited(sessionId, waMessageId, target);
+    } else if (slot.mark === 'changed') {
+      const requested = { ...target, engineRef: isRequestedRow() };
+      storedByRequest = await this.markMessageEdited(sessionId, waMessageId, requested);
     }
-    if (slot.body !== undefined && (changed || (verdict && isAbsent(verdict)))) {
+    if (slot.body !== undefined && (changed || storedByRequest || (verdict && isAbsent(verdict)))) {
       await this.changeCopies(sessionId, waMessageId, slot.body, slot.judge, verdict);
       slot.outboxSettled = true;
     }
@@ -662,17 +668,18 @@ export class MessageMutationProjector {
     }
   }
 
-  /** Keep the marker alongside existing reactions, media and quote metadata. */
+  /** Keep the marker alongside existing reactions, media and quote metadata. False when no row took it. */
   async markMessageEdited(
     sessionId: string,
     waMessageId: string,
     target: FindOptionsWhere<Message> = { sessionId, waMessageId },
-  ): Promise<void> {
+  ): Promise<boolean> {
     const marked = await updateMessageMetadata(this.messageRepository, target, metadata => ({
       ...metadata,
       edited: true,
     }));
     if (marked) this.onMarkedEdited(sessionId, waMessageId);
+    return marked !== null;
   }
 
   /**

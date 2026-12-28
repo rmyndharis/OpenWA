@@ -597,8 +597,12 @@ export class MessageProjector implements OnModuleDestroy {
   async storeOnRequest(id: string, engine: IWhatsAppEngine, message: IncomingMessage): Promise<void> {
     const isOwnedLive = (): boolean => this.engines.isLive(id, engine) && nodeOwnsSession(this.ownership, id);
     if (await this.messageRepository.existsBy({ sessionId: id, waMessageId: message.id })) return;
+    // WhatsApp answers with the text of an edit held for the message on its way, and does not say that it is one. The
+    // row does: a restart loses the held edit, and hands the message over again with the text from before it.
+    const held = this.inboundInFlight.get(`${id}:${message.id}`);
+    const edited = held && (held.edited || (held.editedBody !== undefined && held.body === undefined));
     try {
-      await this.storeHistory(id, [message], isOwnedLive, true);
+      await this.storeHistory(id, [edited ? { ...message, edited } : message], isOwnedLive, true);
     } catch (error) {
       if (!(error instanceof HeldWriteError)) throw error;
       throw new ServiceUnavailableException(
