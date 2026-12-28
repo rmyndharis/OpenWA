@@ -185,7 +185,7 @@ export function useChatMessages(
         db: [...db.messages].reverse(),
         history,
         fetched: db.messages.length,
-        historyPending: historyRes.status === 'rejected' && pageReloading(historyRes.reason),
+        historyPending: historyRes.status === 'rejected' && pageReloading(historyRes.reason) ? Symbol() : undefined,
       };
     },
     getNextPageParam: (_lastPage, allPages) => nextMessagePageParam(allPages, MESSAGE_PAGE_SIZE),
@@ -242,7 +242,7 @@ export function useChatMessages(
  */
 export function useHistoryPending(sessionId: string, chatId: string | null): boolean {
   const data = useQueryClient().getQueryData<MessagesData>(messagesQueryKey(sessionId, chatId ?? ''));
-  return data?.pages[0]?.historyPending === true;
+  return data?.pages[0]?.historyPending !== undefined;
 }
 
 interface PendingWrite {
@@ -394,7 +394,8 @@ export function upsertCachedMessage(
  * every few seconds.
  */
 async function askHistoryAgain(queryClient: QueryClient, key: MessagesQueryKey): Promise<void> {
-  if (!queryClient.getQueryData<MessagesData>(key)?.pages[0]?.historyPending) return;
+  const asked = queryClient.getQueryData<MessagesData>(key)?.pages[0]?.historyPending;
+  if (!asked) return;
   let history: ChatMessageView[] | undefined;
   try {
     history = (await sessionApi.getChatHistory(key[1], key[2], 100, false)).map(mapEngineHistoryMessage);
@@ -403,8 +404,9 @@ async function askHistoryAgain(queryClient: QueryClient, key: MessagesQueryKey):
   }
   writeMessagesCache(queryClient, key, data => ({
     ...data,
+    // A thread cleared or read again meanwhile, and refused its history again, waits for one asked for since.
     pages: data.pages.map(page =>
-      page.historyPending ? { ...page, history: history ?? page.history, historyPending: false } : page,
+      page.historyPending === asked ? { ...page, history: history ?? page.history, historyPending: undefined } : page,
     ),
   }));
 }

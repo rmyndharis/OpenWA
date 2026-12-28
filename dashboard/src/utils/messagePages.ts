@@ -15,8 +15,8 @@ export interface MessagePage {
    * drifts upward as messages land in page 0, which is why termination cannot be read from it.
    */
   fetched: number;
-  /** WhatsApp Web was reloading its page when the history was asked for, and refused it. */
-  historyPending?: boolean;
+  /** WhatsApp Web was reloading its page when this read asked for the history, and refused it. Every read has its own. */
+  historyPending?: symbol;
 }
 
 /**

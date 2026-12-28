@@ -756,6 +756,29 @@ for (const [what, id, reads] of [
   });
 }
 
+test('a history asked for before a chat was cleared does not fill it again, though WhatsApp Web reloads once more', async () => {
+  older = 0;
+  history = reloading;
+  const { client, result } = await open();
+  const asked: Array<(history: Response) => void> = [];
+  history = () => new Promise<Response>(resolve => asked.push(resolve));
+  await rtl.waitFor(() => assert.equal(asked.length, 1));
+  history = reloading;
+  await rtl.act(() => clearThread(client, KEY));
+  await rtl.act(async () => {
+    asked[0](json([inHistory('OLD', 'deleted')]));
+    await moment();
+  });
+  assert.deepEqual(result.current.data, []);
+  history = () => json([inHistory('NEW', 'came since')]);
+  await rtl.waitFor(() =>
+    assert.deepEqual(
+      result.current.data?.map(m => m.body),
+      ['came since'],
+    ),
+  );
+});
+
 test('what became of a message leaves the mark of a thread that is due for a new read', async t => {
   newest = [outgoing(Date.now())];
   const { client, unmount } = await open(false);
