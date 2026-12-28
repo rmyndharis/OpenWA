@@ -11,6 +11,7 @@ import { updateMessageMetadata } from '../message/message-metadata';
 import {
   type MutationSource,
   type StoredMessageRef,
+  mutationTargetsForeignRowPersisted,
   storedMessageIds,
   storedSpellings,
 } from './message-mutation-guard';
@@ -532,13 +533,16 @@ export class MessageMutationProjector {
     }
     // A deletion is announced at once, while this edit waited or was written: its text would bring the message back.
     // The two can name the message by another id each (see storedMessageIds), or its chat in another form. A deletion
-    // announced with no row to judge it is judged now, as its write will be: whoever made it may not delete this one.
-    const { row = refOfSource(source), storedId = message.messageId } = verdict;
+    // announced with no row to judge it can come from somebody who may not delete this message. It is judged by the
+    // edit, which the row took: the row can be filed under a number the deletion does not name. An author the edit
+    // leaves out is the one of the row.
+    const { row } = verdict;
+    const edited = refOfSource({ ...source, author: author ?? (row?.engineRef ?? row)?.author ?? undefined });
     for (const { sessionId, messageId, source: by } of this.announcedRevokes) {
       if (sessionId !== id || messageIdWithoutChat(messageId) !== messageIdWithoutChat(message.messageId)) continue;
       revoked ||=
         (await this.idsOf(messageId, by)).includes(message.messageId) &&
-        !(await judgeStoredRow(row, storedId, by, this.resolveLid)).reason;
+        !(await mutationTargetsForeignRowPersisted(edited, by, this.resolveLid));
     }
     if (revoked || (isLive && !isLive())) return;
 

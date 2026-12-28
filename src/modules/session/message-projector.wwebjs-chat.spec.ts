@@ -396,6 +396,21 @@ describe('the chat a whatsapp-web.js message is announced and stored in', () => 
         expect(await gateway.row(storedIdOf(model))).toMatchObject({ type: 'revoked', body: '' });
       });
 
+      // The row is filed under a number that nothing ties to the lid then, while both events name one message.
+      it.each([
+        ['one sent', SENT, { ...SENT, to: LID }],
+        ['one received', RECEIVED, { ...RECEIVED, from: LID }],
+      ])('is announced as deleted alone when the deletion of %s names the lid alone', async (_way, model, deleted) => {
+        await storeBefore(model);
+        const written = hold(idOf(model));
+        await edit(model);
+        await revoke(deleted);
+        written();
+        await settle();
+
+        expect(events()).toEqual(['message.revoked']);
+      });
+
       it.each([
         ['the lid, the deletion the number', LID, PHONE],
         ['the number, the deletion the lid', PHONE, LID],
