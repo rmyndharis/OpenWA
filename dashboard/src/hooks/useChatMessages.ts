@@ -101,6 +101,22 @@ export async function loadMoreOfThread(
   }
 }
 
+/**
+ * Have cached threads read again, for what they missed: the one on screen now, the others when they are next opened. The
+ * library takes any landing for that read, one of a read sent before it included, so a thread whose read is still out,
+ * and is not replaced by the new one, is due again once it landed.
+ */
+export async function readThreadsAgain(queryClient: QueryClient, queryKey: readonly unknown[]): Promise<void> {
+  for (const thread of queryClient.getQueryCache().findAll({ queryKey })) {
+    if (thread.isActive() && thread.state.data !== undefined) continue;
+    void thread.promise?.then(
+      () => queryClient.invalidateQueries({ queryKey: thread.queryKey, exact: true }),
+      () => undefined,
+    );
+  }
+  await queryClient.invalidateQueries({ queryKey });
+}
+
 /** Whether the strip's retry is a refresh: the thread has pages, and the failure was not an older page's. */
 export function refreshFailed(query: Pick<UseInfiniteQueryResult, 'isRefetchError' | 'isFetchNextPageError'>): boolean {
   return query.isRefetchError && !query.isFetchNextPageError;

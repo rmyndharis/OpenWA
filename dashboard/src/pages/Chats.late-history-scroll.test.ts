@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { createElement } from 'react';
 import { QueryClient, QueryClientProvider, type Query } from '@tanstack/react-query';
 import type { Chat, ChatMessage, Session } from '../services/api';
-import { lastSocket, resetSocketDouble } from '../test-helpers/socket-io-double.ts';
+import { holdConnect, lastSocket, resetSocketDouble } from '../test-helpers/socket-io-double.ts';
 
 const SESSION: Session = {
   id: 'session-1',
@@ -70,6 +70,8 @@ let refusal: object | null = null;
 let held = false;
 /** How many messages the gateway has stored. */
 let storedCount = 10;
+/** The older pages asked for and not answered yet, for a test that answers them itself. */
+let olderPages: Array<() => void> | null = null;
 let rtl: typeof import('@testing-library/react');
 let Chats: (typeof import('./Chats.tsx'))['Chats'];
 let RoleProvider: (typeof import('../components/RoleProvider.tsx'))['RoleProvider'];
@@ -125,8 +127,10 @@ before(async () => {
       const query = new URL(path, 'http://localhost').searchParams;
       const offset = Number(query.get('offset') ?? '0');
       const rows = Array.from({ length: storedCount }, (_, n) => storedRow(storedCount - 1 - n));
-      const messages = rows.slice(offset, offset + Number(query.get('limit')));
-      return Promise.resolve(json({ messages, total: rows.length }));
+      const page = json({ messages: rows.slice(offset, offset + Number(query.get('limit'))), total: rows.length });
+      return offset > 0 && olderPages
+        ? new Promise(resolve => olderPages?.push(() => resolve(page)))
+        : Promise.resolve(page);
     }
     if (path.endsWith('/chats/read')) return Promise.resolve(json({ success: true }));
     return Promise.resolve(json({ message: `unstubbed ${path}` }, 404));
@@ -153,6 +157,7 @@ afterEach(async () => {
   client = undefined;
   held = false;
   storedCount = 10;
+  olderPages = null;
 });
 
 after(() => {
@@ -163,28 +168,37 @@ after(() => {
   window.sessionStorage.clear();
 });
 
-/** Opens the chat, and waits for as many rows as it should have. */
-async function openAlice(rows: number): Promise<{ cache: QueryClient; thread: HTMLDivElement }> {
-  const { screen, fireEvent, waitFor } = rtl;
-  const cache = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 60_000 } } });
-  client = cache;
-  cache.getQueryCache().subscribe(event => {
-    if (event.type === 'added') queries.add(event.query);
-  });
-  const { container } = rtl.render(
+const showPage = (cache: QueryClient) =>
+  rtl.render(
     createElement(
       QueryClientProvider,
       { client: cache },
       createElement(RoleProvider, null, createElement(ToastProvider, null, createElement(Chats))),
     ),
   );
+
+/** Picks the chat in the list, and waits for as many rows as it should have. */
+async function pickAlice(rows: number): Promise<HTMLDivElement> {
+  const { screen, fireEvent, waitFor } = rtl;
   const listed = (await screen.findByText('Alice', { selector: '.chat-item-name' })).closest('[role="button"]');
   fireEvent.click(listed as HTMLElement);
-  const thread = await waitFor(() => {
-    const el = container.querySelector('.room-messages') as HTMLDivElement;
+  return waitFor(() => {
+    const el = document.querySelector('.room-messages') as HTMLDivElement;
     assert.equal(rowCount(el), rows);
     return el;
   });
+}
+
+/** Opens the page and the chat in it. */
+async function openAlice(rows: number): Promise<{ cache: QueryClient; thread: HTMLDivElement }> {
+  const { fireEvent } = rtl;
+  const cache = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 60_000 } } });
+  client = cache;
+  cache.getQueryCache().subscribe(event => {
+    if (event.type === 'added') queries.add(event.query);
+  });
+  showPage(cache);
+  const thread = await pickAlice(rows);
   fireEvent.scroll(thread); // the event of the write that opened it at its newest message
   assert.equal(thread.scrollTop, maxTop(thread));
   return { cache, thread };
@@ -247,3 +261,60 @@ test('a reader who scrolls back to the top during a refresh gets the older messa
   fireEvent.scroll(thread);
   await waitFor(() => assert.equal(rowCount(thread), 182));
 });
+
+type Frame = { type?: string; sessionId?: string; events?: string[]; requestId?: string };
+const subscribes = () =>
+  (lastSocket()?.emitted ?? [])
+    .map(({ args }) => args[0] as Frame)
+    .filter(frame => frame?.type === 'subscribe' && frame.sessionId === SESSION.id);
+
+// The older page the reader asked for was read before what the chat missed, and lands after.
+for (const [what, missed] of [
+  [
+    'the socket was down',
+    async () => {
+      rtl.act(() => lastSocket()?.receive('disconnect', 'transport close'));
+      rtl.act(() => lastSocket()?.receive('connect'));
+    },
+  ],
+  [
+    'another page was open',
+    async of => {
+      rtl.cleanup();
+      holdConnect(); // the page alone sees to it, with or without a live feed
+      showPage(of);
+      await rtl.screen.findByText('Alice', { selector: '.chat-item-name' });
+    },
+  ],
+  [
+    'its room was not joined yet',
+    async () => {
+      const [first] = subscribes();
+      const asked = subscribes().length;
+      rtl.act(() =>
+        lastSocket()?.receive('message', { type: 'error', code: 'INTERNAL_ERROR', requestId: first.requestId }),
+      );
+      await rtl.waitFor(() => assert.ok(subscribes().length > asked), { timeout: 5_000 });
+      rtl.act(() => lastSocket()?.receive('message', { ...subscribes().at(-1), type: 'subscribed' }));
+    },
+  ],
+] satisfies Array<[string, (of: QueryClient) => Promise<void>]>) {
+  test(`a chat left with an older page on its way shows what came while ${what}`, async () => {
+    const { fireEvent, waitFor } = rtl;
+    storedCount = 150;
+    olderPages = [];
+    const { cache, thread } = await openAlice(130);
+    thread.scrollTop = 0;
+    fireEvent.scroll(thread);
+    await waitFor(() => assert.equal(olderPages?.length, 1));
+    fireEvent.click(document.querySelector('.room-back') as HTMLElement);
+
+    storedCount = 152;
+    await missed(cache);
+    const [land] = olderPages;
+    olderPages = null;
+    land();
+    await waitFor(() => assert.equal(cache.isFetching({ queryKey: ['messages'] }), 0));
+    await pickAlice(182);
+  });
+}
