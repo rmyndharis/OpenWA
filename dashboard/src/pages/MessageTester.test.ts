@@ -1743,6 +1743,29 @@ for (const [name, filled, [other, edit], edits] of SENDS) {
   });
 }
 
+test('an unclear forward from a named chat keeps its Idempotency-Key whatever the recipient is', async () => {
+  const keys = stubUnclearSends();
+  renderTesterAsWriter();
+  await rtl.screen.findByRole('option', { name: /Main/ });
+  choose('Group');
+  const toggle = (group: string) => rtl.fireEvent.click(rtl.screen.getByRole('checkbox', { name: group }));
+  await rtl.screen.findByRole('checkbox', { name: 'Family' });
+  toggle('Family');
+  choose('Forward');
+  for (const fill of [setId('mt-17', '15550000004@c.us'), setId('mt-9', '15550000005@c.us'), setId('mt-10', 'id-1')]) {
+    fill();
+  }
+  const first = await sendUnclear(keys);
+  for (const [recipient, pick] of [
+    ['no group', () => toggle('Family')],
+    ['another group', () => toggle('Work')],
+    ['no person', () => choose('Personal')],
+  ] as const) {
+    pick();
+    assert.equal(await sendUnclear(keys), first, `with ${recipient} a fresh key would forward the message again`);
+  }
+});
+
 /** Pick a picture whose name, size and first 24 bytes are always the same. */
 async function pickClip(tail: string, type = 'image/png'): Promise<void> {
   if (rtl.screen.queryByText('clip.png') !== null) choose('Remove file');

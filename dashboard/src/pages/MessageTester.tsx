@@ -446,8 +446,8 @@ export function MessageTester() {
   }
   if (templateUnfilled) formValid = false;
 
-  // A personal recipient is only the default chat a forward is taken from, so a forward from a named chat uses none.
-  const recipientUnused = messageType === 'forward' && recipientType !== 'group' && forwardFrom.trim().length > 0;
+  // A recipient is only the default chat a forward is taken from, so a forward from a named chat uses none.
+  const recipientUnused = messageType === 'forward' && forwardFrom.trim().length > 0;
 
   // What a send asks for. Made of what goes out and not of every field: one left over from another type or from an
   // attachment that is gone again leaves it the same send.
@@ -829,7 +829,7 @@ export function MessageTester() {
         return;
       }
 
-      const isGroupSingle = recipientType === 'group';
+      const isGroupSingle = recipientType === 'group' && !recipientUnused;
       const file = mediaFile?.base64;
       const existingGroupKeys = new Map(sameSend(retryGroupKeysRef.current, contentForm)?.keys);
       const idempotencyKey =
