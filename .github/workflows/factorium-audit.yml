@@ -1,0 +1,65 @@
+name: Factorium signed dependency audit
+
+# Publishes this repository's root package.json DIRECT production dependency
+# audit as signed, reusable price-0 records on Factorium
+# (https://factorium.network). Direct production dependencies only: no
+# devDependencies, no transitive dependency tree, and no dashboard/, sdk/ or
+# other manifest is read. The root lockfile is used only to resolve those
+# direct dependencies to their exact installed versions.
+#
+# This is a publication of npm registry advisory data, not a certification and
+# not a claim that any dependency is safe. It runs weekly and on manual
+# dispatch only; it never runs on push or pull_request, and it grants the job
+# read-only repository contents.
+#
+# The publisher is pinned to one immutable commit through the npx package spec
+# below, and both actions are pinned to full commit SHAs.
+#
+# Optional: a maintainer may store publisher credentials in the
+# FACTORIUM_PUBLISHER_CREDS Actions secret to keep one stable publisher
+# identity across runs. The secret is written to a file in $RUNNER_TEMP and is
+# never printed. Without it the publisher creates a fresh identity per run.
+# Publisher defaults are price 0 and stake 0, so no paid stake or deposit is
+# required. Deleting this file removes the integration completely.
+
+on:
+  schedule:
+    - cron: '23 5 * * 2'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: factorium-audit
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish root direct production dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '22'
+
+      - name: Publish signed dependency audit
+        env:
+          FACTORIUM_PUBLISHER_CREDS: ${{ secrets.FACTORIUM_PUBLISHER_CREDS }}
+        run: |
+          set -euo pipefail
+          creds="$RUNNER_TEMP/factorium-creds.json"
+          if [ -n "${FACTORIUM_PUBLISHER_CREDS:-}" ]; then
+            printf '%s' "$FACTORIUM_PUBLISHER_CREDS" > "$creds"
+            chmod 600 "$creds"
+          fi
+          npx --yes --package=github:FactoriumNetwork/factorium#e6abdf47339bcf6b7ea5175b1d27d2df3bd4c228 factorium publish \
+            --from-package-json \
+            --project "$GITHUB_WORKSPACE" \
+            --credentials "$creds" \
+            --name "${{ github.repository }} root direct production dependency audit" \
+            --price 0 \
+            --stake 0
