@@ -361,14 +361,6 @@ export function useChatScrollPosition(
     } else scrollMap.current.set(chatId, place ?? readingAnchor(el));
   }, []);
 
-  const keepPlaceAs = useCallback(
-    (chatId: string) => {
-      if (!containerRef.current || !loadedRef.current) return;
-      rememberPosition(chatId, containerRef.current, pendingRestoreRef.current);
-    },
-    [rememberPosition],
-  );
-
   // Whether the thread can still get longer from the message of a saved spot down, which is what brings a spot past its
   // end within reach: rows are due, or an image has no height yet (an archived one is not drawn before it is fetched).
   // What is above that message moves it and the end alike.
@@ -381,6 +373,18 @@ export function useChatScrollPosition(
       media => !(held && rows[held.at].compareDocumentPosition(media) & Node.DOCUMENT_POSITION_PRECEDING),
     );
   }, []);
+
+  const keepPlaceAs = useCallback(
+    (chatId: string) => {
+      const el = containerRef.current;
+      if (!el || !loadedRef.current) return;
+      const spot = pendingRestoreRef.current;
+      // On the way to it the thread can be at its bottom only for now, too short until its images load.
+      if (spot && onItsWay(el)) scrollMap.current.set(chatId, spot);
+      else rememberPosition(chatId, el, spot);
+    },
+    [onItsWay, rememberPosition],
+  );
 
   // Puts the reader back where they are kept after something moved the thread: on their spot, else at its bottom. A thread
   // at its bottom that a message the page went to has kept from the new one, with that message at the top edge, is not at
