@@ -68,6 +68,8 @@ async function callQuota(
 export async function automationQuotaStatus(sessionId: string): Promise<'standalone' | 'ready' | 'unavailable'> {
   const mode = configuration();
   if (typeof mode === 'string') return mode;
+  // Do not advertise hosted readiness unless the operator explicitly opted into fail-closed mode.
+  if (process.env.AUTOMATION_QUOTA_REQUIRED !== 'true') return 'unavailable';
   return (await callQuota(mode, 'probe', sessionId)) ? 'ready' : 'unavailable';
 }
 

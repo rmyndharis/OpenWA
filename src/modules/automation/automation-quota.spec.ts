@@ -23,6 +23,7 @@ describe('hosted automation quota gate', () => {
   const configured = () => {
     process.env.AUTOMATION_QUOTA_URL = 'https://cloud.example/internal/automation-quota';
     process.env.AUTOMATION_QUOTA_SECRET = testKey;
+    process.env.AUTOMATION_QUOTA_REQUIRED = 'true';
   };
 
   it('standalone deployments are unchanged, partial or insecure configuration denies sends', async () => {
@@ -63,6 +64,9 @@ describe('hosted automation quota gate', () => {
       }
       return Promise.resolve(Response.json({ allowed }));
     });
+    delete process.env.AUTOMATION_QUOTA_REQUIRED;
+    expect(await automationQuotaStatus('s1')).toBe('unavailable');
+    process.env.AUTOMATION_QUOTA_REQUIRED = 'true';
     expect(await automationQuotaStatus('s1')).toBe('ready');
     const reservation = await reserveAutomationQuota('s1', 'msg1');
     expect(reservation.kind).toBe('reserved');
