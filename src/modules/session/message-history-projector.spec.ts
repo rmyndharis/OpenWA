@@ -1,5 +1,5 @@
 import 'reflect-metadata';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, IsNull, Repository } from 'typeorm';
 import { Message, MessageDirection } from '../message/entities/message.entity';
 import { Session } from './entities/session.entity';
 import type { LoggerService } from '../../common/services/logger.service';
@@ -125,6 +125,13 @@ describe('persistHistoryMessages revokes', () => {
       READ: 'read',
       UNTOLD: 'sent',
     });
+  });
+
+  // The note says that the message's own delivery is still to come, and be announced.
+  it('stores its rows without the note of a request for a file', async () => {
+    await run([{ ...tombstone('628111@c.us'), type: 'text', body: 'sent earlier' }]);
+
+    expect(await repo.countBy({ waMessageId: 'W1', engineRef: IsNull() })).toBe(1);
   });
 
   it('leaves a row of another chat alone', async () => {

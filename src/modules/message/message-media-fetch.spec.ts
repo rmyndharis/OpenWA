@@ -32,6 +32,7 @@ import {
 } from '../../../test/helpers/message-media-fetch';
 import { waitUntil } from '../../../test/helpers/wait-until';
 import { Session } from '../session/entities/session.entity';
+import { PERSIST_RETRY_DELAY_MS } from '../session/message-projector-types';
 import { Message, MessageDirection } from './entities/message.entity';
 import { MessageSendService } from './message-send.service';
 import { SendPacingService } from './send-pacing.service';
@@ -973,13 +974,13 @@ describe('fetching the file of one message', () => {
       goOn();
       await Promise.all([delivery, done]);
     };
-    /** Have the database fail the next read of whether a request wrote the row. */
-    const failNoteRead = (to: MediaFetch) => {
+    /** Have the database fail the next read of whether a request wrote the row, and any more within `ms` of it. */
+    const failNoteRead = (to: MediaFetch, ms = 0) => {
       const findOne = to.messages.findOne.bind(to.messages);
-      let failed = false;
+      let until = Infinity;
       jest.spyOn(to.messages, 'findOne').mockImplementation(options => {
-        if (failed || !('engineRef' in options.where!)) return findOne(options);
-        failed = true;
+        if (Date.now() >= until || !('engineRef' in options.where!)) return findOne(options);
+        until = Math.min(until, Date.now() + ms);
         return Promise.reject(new Error('disk I/O error'));
       });
     };
@@ -1390,10 +1391,13 @@ describe('fetching the file of one message', () => {
       expect(announced(to)).toEqual(['message.received']);
     });
 
-    it('takes the row over although the first read of the note on it fails', async () => {
+    it.each([
+      ['the first read of the note on it fails', 0],
+      ['the note on it cannot be read for a moment', PERSIST_RETRY_DELAY_MS / 2],
+    ])('takes the row over although %s', async (_what, ms) => {
       const to = mediaFetch(ds);
       await to.fetch();
-      failNoteRead(to);
+      failNoteRead(to, ms);
       await arrive(to, delivered());
 
       expect(announced(to)).toEqual(['message.received']);
