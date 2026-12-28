@@ -180,6 +180,7 @@ let failContacts = false;
 const aliceNow: Partial<Chat> = {};
 // The messages the gateway holds for Alice's chat, oldest first.
 let aliceThread: Array<Record<string, unknown>> = [];
+let failThread = false;
 const threadRow = (n: number, direction: 'incoming' | 'outgoing' = 'incoming') => ({
   id: `row-${n}`,
   waMessageId: `wamid.${direction === 'incoming' ? 'in' : 'out'}.${n}`,
@@ -202,6 +203,7 @@ interface FetchCall {
   method: string;
   path: string;
   body?: unknown;
+  retryKey?: string | null;
 }
 
 const fetchCalls: FetchCall[] = [];
@@ -217,7 +219,7 @@ function installFetchStub(): void {
     const rawPath = url.replace(/^https?:\/\/[^/]+/, '');
     const path = rawPath.replace(`/api/sessions/${SECOND_SESSION.id}/`, `/api/sessions/${SESSION.id}/`);
     const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
-    fetchCalls.push({ method, path: rawPath, body });
+    fetchCalls.push({ method, path: rawPath, body, retryKey: new Headers(init?.headers).get('Idempotency-Key') });
     const base = `/api/sessions/${SESSION.id}`;
     const gated = (name: string, response: () => Response) =>
       gates.get(name)?.then(response) ?? Promise.resolve(response());
@@ -394,7 +396,11 @@ function installFetchStub(): void {
     }
     if (method === 'GET' && path.startsWith(`${base}/messages?`)) {
       // The gateway answers newest first.
-      return gated('thread', () => jsonResponse({ messages: [...aliceThread].reverse(), total: aliceThread.length }));
+      return gated('thread', () =>
+        failThread
+          ? jsonResponse({ message: 'busy' }, 503)
+          : jsonResponse({ messages: [...aliceThread].reverse(), total: aliceThread.length }),
+      );
     }
     if (method === 'GET' && /\/messages\/[^/]+\/history/.test(path)) return Promise.resolve(jsonResponse([]));
     if (method === 'POST' && path === `${base}/chats/read`)
@@ -461,6 +467,7 @@ afterEach(async () => {
   for (const id of Object.keys(lidPhones)) delete lidPhones[id];
   for (const key of Object.keys(aliceNow)) delete aliceNow[key as keyof Chat];
   aliceThread = [];
+  failThread = false;
   declineWrites = false;
   loseAnswers = false;
   loseWrites = false;
@@ -1099,6 +1106,103 @@ for (const typed of ['', 'or not']) {
     assert.ok(container.querySelector('.room-search'), 'the search closed');
   });
 }
+
+const textsSent = () => fetchCalls.filter(c => c.path.endsWith('/messages/send-text'));
+
+for (const what of ['another chat', 'the same number in another session'] as const) {
+  test(`a room that was left for ${what} while a send was still out does not take over the privacy id`, async () => {
+    const { screen, fireEvent, waitFor } = rtl;
+    listSecond = true;
+    const refuse = hold('send');
+    const { container } = renderPage();
+    await screen.findByText('Alice');
+    await startChatWithTypedNumber();
+    await waitFor(() => assert.ok(container.querySelector('.room-header'), 'the chat did not open'));
+    const field = () => container.querySelector('.message-text-input') as HTMLTextAreaElement;
+    fireEvent.change(field(), { target: { value: 'are you there' } });
+    fireEvent.keyDown(field(), { key: 'Enter' });
+    lidPhones[LID_CHAT.id] = '15550009999';
+    receiveFrom(LID_CHAT.id);
+    await waitFor(() => assert.ok(phoneRequests().some(path => path.includes(encodeURIComponent(LID_CHAT.id)))));
+
+    if (what === 'another chat') await openRoom(container, 'Alice');
+    else {
+      switchSession(container, SECOND_SESSION.name);
+      await waitFor(() => assert.equal(selectedSessionName(container), SECOND_SESSION.name));
+      await settle();
+      await openTypedNumber(container);
+    }
+    refuse();
+    await new Promise(resolve => setTimeout(resolve, 50));
+    fireEvent.change(field(), { target: { value: 'for this one' } });
+    fireEvent.keyDown(field(), { key: 'Enter' });
+    await waitFor(() => assert.equal(textsSent().length, 2));
+    assert.deepEqual(textsSent()[1].body, {
+      chatId: what === 'another chat' ? CHAT.id : RESOLVED_ID,
+      text: 'for this one',
+    });
+  });
+}
+
+test('a refused text sent again after the contact has answered is not a second message', async () => {
+  const { screen, fireEvent, waitFor } = rtl;
+  const { container } = renderPage();
+  await screen.findByText('Alice');
+  await startChatWithTypedNumber();
+  await waitFor(() => assert.ok(container.querySelector('.room-header'), 'the chat did not open'));
+  const field = () => container.querySelector('.message-text-input') as HTMLTextAreaElement;
+  fireEvent.change(field(), { target: { value: 'are you there' } });
+  fireEvent.keyDown(field(), { key: 'Enter' });
+  await waitFor(() => assert.equal(field().value, 'are you there', 'the text was not given back'));
+
+  lidPhones[LID_CHAT.id] = '15550009999';
+  receiveFrom(LID_CHAT.id);
+  await rtl.within(container.querySelector('.room-messages') as HTMLElement).findByText(`from ${LID_CHAT.id}`);
+  fireEvent.keyDown(field(), { key: 'Enter' });
+  await waitFor(() => assert.equal(textsSent().length, 2));
+  const [first, again] = textsSent();
+  assert.deepEqual(again.body, { chatId: LID_CHAT.id, text: 'are you there' });
+  assert.ok(first.retryKey);
+  assert.equal(again.retryKey, first.retryKey);
+});
+
+test('what the contact answers is in the room also when its thread cannot be read under the privacy id', async () => {
+  const { screen, waitFor, within } = rtl;
+  aliceThread = [threadRow(1)];
+  const { container } = renderPage();
+  await screen.findByText('Alice');
+  await startChatWithTypedNumber();
+  const room = () => container.querySelector('.room-messages') as HTMLElement;
+  await waitFor(() => assert.match(room()?.textContent ?? '', new RegExp(String(threadRow(1).body))));
+
+  failThread = true;
+  lidPhones[LID_CHAT.id] = '15550009999';
+  receiveFrom(LID_CHAT.id);
+  await within(room()).findByText(`from ${LID_CHAT.id}`);
+  assert.match(room().textContent ?? '', new RegExp(String(threadRow(1).body)), 'what the room held is gone');
+});
+
+test('a message the account sends from another device leaves a chat opened by its number where it is', async () => {
+  const { screen, waitFor } = rtl;
+  const { container } = renderPage();
+  await screen.findByText('Alice');
+  await startChatWithTypedNumber();
+  await waitFor(() => assert.ok(container.querySelector('.room-header'), 'the chat did not open'));
+  lidPhones[LID_CHAT.id] = '15550009999';
+  aliceThread = [{ ...threadRow(1, 'outgoing'), chatId: LID_CHAT.id, body: 'from the phone' }];
+  receiveEvent('message.sent', {
+    id: 'wamid.out.1',
+    chatId: LID_CHAT.id,
+    from: 'me',
+    to: LID_CHAT.id,
+    body: 'from the phone',
+    type: 'text',
+    fromMe: true,
+    timestamp: 1_700_002_000,
+  });
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.doesNotMatch(container.querySelector('.room-messages')?.textContent ?? '', /from the phone/);
+});
 
 test('a saved contact with no conversation in the list opens its own chat, also when a lookup fails', async () => {
   const { screen, waitFor, within } = rtl;

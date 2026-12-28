@@ -3294,24 +3294,84 @@ test('a chat left on a message the page went to reopens on it, and what comes ne
   }
 });
 
-test('a message the page went to stays where it was put as its chat goes on under another id', async () => {
+// Near the end the thread follows its bottom, until that message is at the top edge.
+for (const [what, wentTo, image, put, kept] of [
+  ['stays where it was put', 'a31', 'a30', 2950, 2950 + 300],
+  ['near the end stays in view', 'a44', 'a45', 4200, 4400],
+] as const) {
+  test(`a message the page went to ${what} as its chat goes on under another id`, async () => {
+    const { render, screen, fireEvent, cleanup } = rtl;
+    cleanup();
+    const rowsOfA = (img: number): Row[] => textRows('a', 46).map(r => (r.id === image ? { ...r, img } : r));
+    const t: Thread = { rows: rowsOfA(0), top: 0 };
+    const restore = installRows(t);
+    try {
+      const { rerender, container } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+      const el = screen.getByTestId('thread');
+      pageGoesTo(t, wentTo);
+      fireEvent.scroll(el);
+      hook().keepPlaceAs('B');
+      rerender(createElement(RowsProbe, { chatId: 'B', rows: t.rows }));
+      assert.equal(el.scrollTop, put);
+      t.rows = rowsOfA(300);
+      hook().onMediaLoad({ currentTarget: container.querySelector('img') });
+      await nextFrame();
+      assert.equal(el.scrollTop, kept);
+    } finally {
+      restore();
+    }
+  });
+}
+
+test('a chat the page went to the end of shows what lands in it under another id', async () => {
   const { render, screen, fireEvent, cleanup } = rtl;
   cleanup();
-  const rowsOfA = (img: number): Row[] => textRows('a', 46).map(r => (r.id === 'a30' ? { ...r, img } : r));
-  const t: Thread = { rows: rowsOfA(0), top: 0 };
+  const t: Thread = { rows: textRows('a', 46), top: 0 };
+  const restore = installRows(t);
+  try {
+    const { rerender } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+    const el = screen.getByTestId('thread');
+    pageGoesTo(t, 'a45');
+    fireEvent.scroll(el);
+    hook().keepPlaceAs('B');
+    rerender(createElement(RowsProbe, { chatId: 'B', rows: t.rows, fetching: true }));
+    t.rows = [...t.rows, { id: 'new', h: 100 }];
+    rerender(createElement(RowsProbe, { chatId: 'B', rows: t.rows, fetching: false }));
+    assert.equal(el.scrollTop, 4300);
+  } finally {
+    restore();
+  }
+});
+
+// Opened again, a thread whose images have no height yet is at its end for now, short of the message its reader left.
+test('a reopened chat that goes on under another id before its images load puts the reader back on their message', async () => {
+  const { render, screen, fireEvent, cleanup } = rtl;
+  cleanup();
+  const rowsOfA = (img: number): Row[] => textRows('a', 46).map((r, i) => (i > 42 ? { ...r, img } : r));
+  const t: Thread = { rows: rowsOfA(300), top: 0 };
   const restore = installRows(t);
   try {
     const { rerender, container } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
     const el = screen.getByTestId('thread');
-    pageGoesTo(t, 'a31');
     fireEvent.scroll(el);
-    hook().keepPlaceAs('B');
-    rerender(createElement(RowsProbe, { chatId: 'B', rows: t.rows }));
-    assert.equal(el.scrollTop, 2950);
+    readerScrollsTo(el, 4350);
+    for (const [chatId, rows] of [
+      ['B', textRows('b', 30)],
+      ['A', rowsOfA(0)],
+    ] as const) {
+      t.rows = rows;
+      rerender(createElement(RowsProbe, { chatId, rows }));
+      fireEvent.scroll(el);
+    }
+    assert.equal(el.scrollTop, 4200, 'the thread is not too short for their message');
+
+    hook().keepPlaceAs('C');
+    rerender(createElement(RowsProbe, { chatId: 'C', rows: t.rows }));
+    fireEvent.scroll(el);
     t.rows = rowsOfA(300);
-    hook().onMediaLoad({ currentTarget: container.querySelector('img') });
+    for (const img of container.querySelectorAll('img')) hook().onMediaLoad({ currentTarget: img });
     await nextFrame();
-    assert.equal(el.scrollTop, 2950 + 300);
+    assert.equal(el.scrollTop, 4350);
   } finally {
     restore();
   }
