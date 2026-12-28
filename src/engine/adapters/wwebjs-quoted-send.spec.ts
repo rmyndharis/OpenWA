@@ -208,7 +208,9 @@ describe('WwebjsMessaging — a quote rides along with every content kind', () =
       const wired = makeMessaging();
       const held = { id: { _serialized: NOW }, fromMe: true, from: SELF, to };
       wired.client.getMessageById.mockImplementation((id: string) => Promise.resolve(id === NOW ? held : null));
-      wired.client.getChatById.mockImplementation(() => Promise.resolve({ id: { _serialized: LID } }));
+      wired.client.getChatById.mockImplementation((id: string) =>
+        Promise.resolve({ id: { _serialized: id === CHAT ? LID : id } }),
+      );
       wired.client.sendMessage.mockImplementation((_to, _content, options?: { quotedMessageId?: string }) =>
         options?.quotedMessageId === NOW
           ? Promise.resolve({ id: { _serialized: 'M1' }, timestamp: 1 })
@@ -231,6 +233,39 @@ describe('WwebjsMessaging — a quote rides along with every content kind', () =
         expect(second).toEqual([first[0], first[1], { ...(first[2] as object), quotedMessageId: NOW }]);
       },
     );
+
+    // A send can quote a message of another chat, so the chat the id names is looked in as well.
+    it.each([
+      ['a group', '120363000000000001@g.us'],
+      ['the chat of another contact', '55443322@lid'],
+    ])('is quoted by that id in %s too', async (_where, to) => {
+      const { messaging, client } = moved();
+
+      await expect(messaging.sendTextMessage(to, 'hi', undefined, { quotedMessageId: QUOTED })).resolves.toMatchObject({
+        id: 'M1',
+      });
+
+      const calls = client.sendMessage.mock.calls as Array<[string, string, { quotedMessageId: string }]>;
+      expect(calls.map(([chat, , options]) => [chat, options.quotedMessageId])).toEqual([
+        [to, QUOTED],
+        [to, NOW],
+      ]);
+    });
+
+    // As for a contact who changed numbers since.
+    it('is found in the chat sent to when WhatsApp Web opens none for the number', async () => {
+      const { messaging, client } = moved();
+      client.getChatById.mockImplementation((id: string) =>
+        id === LID
+          ? Promise.resolve({ id: { _serialized: LID } })
+          : Promise.reject(new Error('Evaluation failed: Error: No LID for user')),
+      );
+
+      await expect(messaging.sendTextMessage(LID, 'hi', undefined, { quotedMessageId: QUOTED })).resolves.toMatchObject(
+        { id: 'M1' },
+      );
+      expect(client.sendMessage).toHaveBeenCalledTimes(2);
+    });
 
     it('is quoted by that id also in the retry after "No LID for user"', async () => {
       const { messaging, client } = moved();
