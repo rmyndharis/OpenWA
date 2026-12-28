@@ -432,7 +432,9 @@ async function askAboutSends(queryClient: QueryClient, key: MessagesQueryKey): P
       const known = thread.find(byMessageId(m.waMessageId));
       if (!known) return [m];
       const media = m.metadata?.media;
-      return media && !known.metadata?.media?.data ? [{ ...known, metadata: { ...known.metadata, media } }] : [];
+      if (!media || known.metadata?.media?.data) return [];
+      // The path as well: a file that only the archive holds is drawn from there.
+      return [{ ...known, mediaPath: m.mediaPath, metadata: { ...known.metadata, media } }];
     });
   // The row that goes can hold the picture it was sent with, so a file the thread lacks is not left out.
   if (sends.some(replaced) && lacking(inThread()).some(m => m.metadata?.media?.omitted)) {

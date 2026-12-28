@@ -63,10 +63,14 @@ const outgoing = (createdAt: number) => ({
   to: 'c1@c.us',
   body: 'on its way',
   createdAt: new Date(createdAt).toISOString(),
-  metadata: undefined as { media: { mimetype: string; data?: string; omitted?: boolean } } | undefined,
+  mediaPath: undefined as string | undefined,
+  metadata: undefined as
+    { media: { mimetype: string; data?: string; omitted?: boolean; archived?: boolean } } | undefined,
 });
 
 const photo = { mimetype: 'image/png', data: 'AAAA' };
+/** What a stored row keeps of it once the archive has the file; it is drawn from there only with the row's path. */
+const archived = { mimetype: 'image/png', omitted: true, archived: true };
 /** How the gateway answers a read without inline media. */
 const withoutFile = (m: ReturnType<typeof outgoing>) => ({
   ...m,
@@ -644,18 +648,25 @@ for (const chat of ['a long chat', 'a chat with no other message']) {
       newest = [echo];
       await rtl.waitFor(() => assert.deepEqual(onItsWay(result.current.data), [['WA1', 'sent']]));
       assert.equal(result.current.data?.length, Math.min(older, 99) + 1);
+      assert.equal(stored.filter(read => read.media).length, 1, 'read again with files, though it has none');
     });
   }
 }
 
-for (const told of [false, true]) {
-  test(`a picture whose own copy from WhatsApp took its place while it was being sent is still shown${told ? ', though the event of that one had no file' : ''}`, async () => {
+for (const [what, told, media, mediaPath] of [
+  ['', false, photo, undefined],
+  [', though the event of that one had no file', true, photo, undefined],
+  [', though the event of that one had no file and only the archive has it', true, archived, 'chat-media/s1/1.png'],
+] as const) {
+  test(`a picture whose own copy from WhatsApp took its place while it was being sent is still shown${what}`, async () => {
     newest = [{ ...outgoing(Date.now()), metadata: { media: photo } }];
     const { client, result } = await open(false);
-    newest = [{ ...newest[0], id: 'echo', waMessageId: 'WA1', status: 'sent' }];
-    if (told) rtl.act(() => upsertCachedMessage(client, KEY, { ...newest[0], id: 'WA1', metadata: undefined }));
+    const echo = { ...newest[0], id: 'echo', waMessageId: 'WA1', status: 'sent' as const };
+    newest = [{ ...echo, mediaPath, metadata: { media } }];
+    if (told) rtl.act(() => upsertCachedMessage(client, KEY, { ...echo, id: 'WA1', metadata: undefined }));
     await rtl.waitFor(() => assert.deepEqual(onItsWay(result.current.data), [['WA1', 'sent']]));
-    assert.deepEqual(result.current.data?.at(-1)?.metadata?.media, photo);
+    const shown = result.current.data?.at(-1);
+    assert.deepEqual([shown?.metadata?.media, shown?.mediaPath], [media, mediaPath]);
     // The page it was read with, and the few rows of the answer that has it.
     assert.deepEqual(
       stored.filter(read => read.media).map(read => read.limit),
