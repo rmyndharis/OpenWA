@@ -150,12 +150,13 @@ describe('the chat a whatsapp-web.js message is announced and stored in', () => 
     expect(await gateway.row(idOf(POSTED_ON_PHONE))).toMatchObject({ chatId: CHANNEL, type: 'revoked', body: '' });
   });
 
+  const LIST_COPY: PageModel = { fromMe: true, remote: LID, from: ME, to: PHONE, broadcast: true };
+
   it('is the lid for the copy of a message the account sent to a broadcast list on its phone', async () => {
-    const copy: PageModel = { fromMe: true, remote: LID, from: ME, to: PHONE, broadcast: true };
-    await arrive(copy);
+    await arrive(LIST_COPY);
 
     expect(announced('message.sent')).toEqual([expect.objectContaining({ chatId: LID, from: ME, to: PHONE })]);
-    expect(await gateway.row(idOf(copy))).toMatchObject({ chatId: LID, from: ME, to: PHONE });
+    expect(await gateway.row(idOf(LIST_COPY))).toMatchObject({ chatId: LID, from: ME, to: PHONE });
   });
 
   it('keeps one row for a channel post sent through the gateway', async () => {
@@ -172,21 +173,30 @@ describe('the chat a whatsapp-web.js message is announced and stored in', () => 
     expect(await gateway.messages.find()).toEqual([expect.objectContaining({ chatId: CHANNEL })]);
   });
 
-  // Where earlier versions stored such a post.
-  it('still edits and deletes a post stored in the chat of the account with itself', async () => {
-    const waMessageId = idOf(POSTED_ON_PHONE);
-    const filed = { waMessageId, chatId: ME, from: CHANNEL, to: ME, direction: MessageDirection.OUTGOING };
-    await gateway.store({ ...filed, type: 'text', body: 'hello' });
+  // Where earlier versions stored them: in the chat their `to` names, unless a message hook chose another.
+  it.each<[string, PageModel, Partial<Message>]>([
+    ['a post stored in the chat of the account with itself', POSTED_ON_PHONE, { chatId: ME }],
+    [
+      'a post a message hook moved from there',
+      POSTED_ON_PHONE,
+      { chatId: GROUP, engineRef: { chatId: ME, direction: MessageDirection.OUTGOING } },
+    ],
+    ['the copy of a list message stored by the phone number', LIST_COPY, { chatId: PHONE }],
+  ])('still edits and deletes %s', async (_what, model, stored) => {
+    const waMessageId = idOf(model);
+    const { from, to } = model;
+    const filed = { waMessageId, chatId: stored.chatId, from, to, direction: MessageDirection.OUTGOING };
+    await gateway.store({ ...filed, ...stored, type: 'text', body: 'hello' });
 
-    client.emit('message_edit', onPage({ ...POSTED_ON_PHONE, body: 'hello, all' }), 'hello, all', 'hello');
+    client.emit('message_edit', onPage({ ...model, body: 'hello, all' }), 'hello, all', 'hello');
     await settle();
 
-    expect(announced('message.edited')).toEqual([expect.objectContaining({ chatId: CHANNEL, body: 'hello, all' })]);
+    const chatId = model.remote;
+    expect(announced('message.edited')).toEqual([expect.objectContaining({ chatId, body: 'hello, all' })]);
     expect(await gateway.row(waMessageId)).toMatchObject({ ...filed, body: 'hello, all' });
 
     // A deletion through the API, which names the chat its caller and the engine both name.
-    const source = { kind: 'revoke', chatId: CHANNEL, callerChatId: CHANNEL } as const;
-    await gateway.projector.recordRevoke(SESSION, waMessageId, source);
+    await gateway.projector.recordRevoke(SESSION, waMessageId, { kind: 'revoke', chatId, callerChatId: chatId });
     expect(await gateway.row(waMessageId)).toMatchObject({ ...filed, type: 'revoked', body: '' });
   });
 });

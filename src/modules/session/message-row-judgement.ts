@@ -15,18 +15,27 @@ const WWEBJS_ID_CHAT = /^(true|false)_([^_]+@(?:c\.us|g\.us|lid|broadcast|newsle
 /**
  * The ref a whatsapp-web.js id names, for a row stored before engine refs were kept, which a hook may have filed
  * under another chat. Only where the engine's own `from` (incoming) or `to` (own) names that chat too, so an id a
- * hook rewrote adds no chat. Earlier versions filed a post the account made in a channel on its phone in the chat of
- * the account with itself, and named the channel in its `from`. Null on a row with an engine ref and for an id that
- * names no chat, and on a message with an author for a one-to-one chat: a group sender picks the id on Baileys, and
- * could name their own chat.
+ * hook rewrote adds no chat.
+ *
+ * Earlier versions took the `to` of an own message for its chat, in the engine ref of one a hook moved as well. Two
+ * kinds are kept in another: a post the account made in a channel on its phone goes to the account and has the channel
+ * in its `from`, and a message can go to the number of a contact kept under the lid, one from before the move or the
+ * copy of a list message sent from the phone.
+ *
+ * Null for any other row with an engine ref, for an id that names no chat, and on a message with an author for a
+ * one-to-one chat: a group sender picks the id on Baileys, and could name their own chat.
  */
 const idNamedRef = (row: JudgedRow, waMessageId: string): StoredMessageRef | null => {
-  const named = row.engineRef ? null : WWEBJS_ID_CHAT.exec(waMessageId);
+  const named = WWEBJS_ID_CHAT.exec(waMessageId);
   if (!named) return null;
   const fromMe = named[1] === 'true';
   const chatId = named[2];
-  const ends = fromMe ? [row.to, ...(isChannelJid(chatId) ? [row.from] : [])] : [row.from];
-  if (!ends.includes(chatId) || (row.author && !chatId.endsWith('@g.us'))) return null;
+  const isPost = fromMe && isChannelJid(chatId) && row.from === chatId;
+  const isToNumber = fromMe && chatId.endsWith('@lid') && row.to?.endsWith('@c.us');
+  const filedByTo = (isPost || isToNumber) && row.to === (row.engineRef ?? row).chatId;
+  const isEnd = isPost || (fromMe ? row.to : row.from) === chatId;
+  if (!filedByTo && (row.engineRef || !isEnd)) return null;
+  if (row.author && !chatId.endsWith('@g.us')) return null;
   return { chatId, direction: fromMe ? MessageDirection.OUTGOING : MessageDirection.INCOMING, author: row.author };
 };
 
