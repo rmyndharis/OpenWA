@@ -52,7 +52,7 @@ export function ChannelRoomPane({
             <Loader2 className="animate-spin" size={32} />
             <span>{t('chats.loadingMessages')}</span>
           </div>
-        ) : error ? (
+        ) : error && messages.length === 0 ? (
           <div className="messages-empty">
             <MessageSquare size={32} />
             <span>{t('chats.loadMessagesError')}</span>

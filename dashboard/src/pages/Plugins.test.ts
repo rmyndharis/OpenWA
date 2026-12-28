@@ -733,3 +733,24 @@ for (const [change, make] of Object.entries(changes)) {
     }
   });
 }
+
+test('a catalog on screen stays there while it is read again, and when that fails', async () => {
+  const { screen, waitFor, act } = rtl;
+  catalogReply = () => Promise.resolve(jsonResponse([ECHO]));
+  changesUnanswered = true;
+  renderPlugins();
+  await openCatalog();
+  let fail!: () => void;
+  catalogReply = () => new Promise(resolve => (fail = () => resolve(jsonResponse({ message: 'catalog down' }, 502))));
+  await press('Install');
+  await waitFor(() => assert.equal(catalogReads, 2));
+  await waitFor(() => assert.equal(screen.getByRole<HTMLButtonElement>('button', { name: 'Install' }).disabled, false));
+
+  await act(async () => fail());
+  const message = await screen.findByText(/catalog down/);
+  screen.getByText('Echo');
+  catalogReply = () => Promise.resolve(jsonResponse([{ ...ECHO, installed: true }]));
+  rtl.fireEvent.click(rtl.within(message).getByRole('button', { name: 'Refresh' }));
+  await screen.findByText('Installed');
+  assert.equal(screen.queryAllByText(/catalog down/).length, 0);
+});

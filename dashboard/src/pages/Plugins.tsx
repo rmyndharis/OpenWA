@@ -1323,19 +1323,23 @@ export default function Plugins() {
                   'Install directly from the OpenWA plugin catalog. The .zip is fetched server-side through the SSRF guard, then validated and sandboxed.',
                 )}
               </p>
-              {catalogLoading ? (
-                <div className="catalog-empty">
-                  <Loader2 size={20} className="animate-spin" />
-                </div>
-              ) : catalogError ? (
+              {catalogError && (
                 <div className="catalog-empty catalog-error">
                   <AlertCircle size={16} /> {catalogError}
                   <button className="btn-secondary" onClick={() => void loadCatalog()} disabled={installModalBusy}>
                     {t('plugins.refresh', 'Refresh')}
                   </button>
                 </div>
+              )}
+              {/* A catalog that was read stays while it is read again, and when that fails. */}
+              {catalogLoading && catalog.length === 0 ? (
+                <div className="catalog-empty">
+                  <Loader2 size={20} className="animate-spin" />
+                </div>
               ) : catalog.length === 0 ? (
-                <div className="catalog-empty">{t('plugins.catalog.empty', 'No plugins in the catalog.')}</div>
+                !catalogError && (
+                  <div className="catalog-empty">{t('plugins.catalog.empty', 'No plugins in the catalog.')}</div>
+                )
               ) : (
                 <>
                   <div className="catalog-search">

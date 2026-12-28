@@ -255,7 +255,7 @@ export function PluginInstances({
         <div className="pi-loading">
           <Loader2 className="animate-spin" size={24} />
         </div>
-      ) : isError ? (
+      ) : isError && instances.length === 0 ? (
         <p className="pi-error">{t('plugins.instances.loadError')}</p>
       ) : instances.length === 0 ? (
         <p className="pi-empty">{t('plugins.instances.empty')}</p>

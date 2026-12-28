@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createElement } from 'react';
 import type { UseQueryResult } from '@tanstack/react-query';
-import type { Channel, Chat } from '../../services/api.ts';
+import type { Channel, Chat, ContactStatusGroup } from '../../services/api.ts';
 import type { ChatsTab } from './ChatSidebar.tsx';
 import type { ChatRowActions } from './chatActionItems.tsx';
 import type { ChatListFilter } from '../../utils/chatFilters.ts';
@@ -54,7 +54,16 @@ function sidebarElement(
     filter = 'all',
     rowActions,
     deniedPermissions = [],
-  }: { filter?: ChatListFilter; rowActions?: ChatRowActions; deniedPermissions?: string[] } = {},
+    statuses = [],
+    failed = false,
+  }: {
+    filter?: ChatListFilter;
+    rowActions?: ChatRowActions;
+    deniedPermissions?: string[];
+    statuses?: ContactStatusGroup[];
+    /** Whether the last read of the channels and of the statuses failed. */
+    failed?: boolean;
+  } = {},
 ) {
   const role = {
     role: 'operator' as const,
@@ -69,7 +78,11 @@ function sidebarElement(
     scoped: false,
     setScoped: () => undefined,
   };
-  const query = { isLoading: false, error: null, data: channels.all } as unknown as UseQueryResult<Channel[], Error>;
+  const query = {
+    isLoading: false,
+    error: failed ? new Error('down') : null,
+    data: channels.all,
+  } as unknown as UseQueryResult<Channel[], Error>;
   return createElement(
     RoleContext.Provider,
     { value: role },
@@ -93,8 +106,8 @@ function sidebarElement(
       },
       statusTab: {
         loading: false,
-        error: false,
-        groups: [],
+        error: failed,
+        groups: statuses,
         activeContactId: null,
         onSelectContact: () => undefined,
       },
@@ -269,4 +282,23 @@ test('status list shows readBlocked and keeps compose button when only status:re
     'expected compose button when status:send is allowed',
   );
   assert.equal(view.container.querySelector('.chats-list-empty')?.textContent, t('chats.status.readBlocked'));
+});
+
+test('channels and statuses that were read stay when they cannot be read again', () => {
+  const news = [{ id: '1@newsletter', name: 'News' }];
+  const statuses = [{ contact: { id: '15550001111@c.us', name: 'Anna' }, items: [], latest: '2026-01-01T00:00:00Z' }];
+  const shown = (...args: Parameters<typeof sidebarElement>) => {
+    const { container } = renderSidebar(...args);
+    const text = (part: string) => container.querySelector(`.chats-list ${part}`)?.textContent;
+    const result = text('.chat-item-name') ?? text('.chats-list-empty');
+    rtl.cleanup();
+    return result;
+  };
+
+  assert.equal(shown('channels', [], { all: news, shown: news }, { failed: true }), 'News');
+  assert.equal(shown('status', [], { all: [], shown: [] }, { failed: true, statuses }), 'Anna');
+  // A search that matches no channel is told apart from a list that could not be read.
+  assert.equal(shown('channels', [], { all: news, shown: [] }, { failed: true }), t('chats.empty'));
+  assert.equal(shown('channels', [], { all: [], shown: [] }, { failed: true }), t('chats.channels.notReady'));
+  assert.equal(shown('status', [], { all: [], shown: [] }, { failed: true }), t('chats.status.loadError'));
 });

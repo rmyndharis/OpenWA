@@ -406,7 +406,7 @@ function StatusComposeModal({ sessionId, onClose, onPosted }: Props) {
                   <div className="compose-recipients-empty">
                     <Loader2 className="animate-spin" size={16} />
                   </div>
-                ) : composeContactsQuery.isError ? (
+                ) : composeContactsQuery.isError && composeContacts.length === 0 ? (
                   <div className="compose-recipients-empty">{t('dashboard.loadError')}</div>
                 ) : filteredComposeContacts.length === 0 ? (
                   <div className="compose-recipients-empty">{t('chats.status.noContacts')}</div>

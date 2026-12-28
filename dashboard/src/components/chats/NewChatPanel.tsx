@@ -363,7 +363,7 @@ function NewChatPanel({ sessionId, onOpenChat, findListedChat, onClose }: NewCha
             <Loader2 className="animate-spin" size={24} />
             <span>{t('chats.newChat.loadingContacts')}</span>
           </div>
-        ) : contactsQuery.isError ? (
+        ) : contactsQuery.isError && contacts.length === 0 ? (
           <div className="chats-list-empty">
             <span>{t('chats.newChat.contactsError')}</span>
           </div>

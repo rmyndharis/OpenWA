@@ -114,7 +114,7 @@ export function DashboardCharts() {
 
       {isLoading ? (
         <div className="charts-empty">{t('common.loading')}</div>
-      ) : isError ? (
+      ) : isError && !hasData ? (
         <div className="charts-empty">{t('dashboard.charts.error')}</div>
       ) : !hasData ? (
         <div className="charts-empty">{t('dashboard.charts.empty')}</div>
