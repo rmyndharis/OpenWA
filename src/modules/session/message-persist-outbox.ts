@@ -1091,8 +1091,9 @@ export class MessagePersistOutbox {
           if (prepared.length > 0) {
             // They were made before the edit of the row was known, and the sweep sends them as they stand here.
             if (taken.metadata?.edited) {
-              for (const { outboxRow } of prepared) {
-                outboxRow.payload = editedMessagePayload(outboxRow.payload, taken.body);
+              for (const item of prepared) {
+                item.baseData = editedMessagePayload(item.baseData, taken.body);
+                item.outboxRow.payload = item.baseData;
               }
             }
             openedDeliveries = (await this.webhookService.openPreparedDeliveries(prepared, manager)) ?? [];
