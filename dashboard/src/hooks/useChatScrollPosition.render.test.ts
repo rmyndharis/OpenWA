@@ -2990,6 +2990,56 @@ test('a thread the page went to the end of follows the next message', async () =
   }
 });
 
+// Up to 100 px above the bottom counts as following the chat. A reader there has no button that tells of a new message.
+test('a thread the page went to a little above its end follows the next message', async () => {
+  const { render, screen, fireEvent, cleanup } = rtl;
+  cleanup();
+  const t: Thread = { rows: [...textRows('a', 45), { id: 'last', h: 110 }], top: 0 };
+  const restore = installRows(t);
+  try {
+    const { rerender } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+    const el = screen.getByTestId('thread');
+    fireEvent.scroll(el);
+    pageGoesTo(t, 'a43');
+    assert.equal(rowsMax(t) - el.scrollTop, 60);
+    fireEvent.scroll(el);
+    hook().onMessageAppended('incoming');
+    t.rows = [...t.rows, { id: 'new', h: 60 }];
+    rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+    assert.equal(el.scrollTop, rowsMax(t));
+  } finally {
+    restore();
+  }
+});
+
+// Opened again it is on its way there: with no image decoded it is too short, and reads as at its bottom.
+test('a chat opened again on a message the page went to does not follow what arrives before its images', async () => {
+  const { render, screen, fireEvent, cleanup } = rtl;
+  cleanup();
+  const rowsOfA = (img: number): Row[] => textRows('a', 46).map(r => (r.id === 'a45' ? { ...r, img } : r));
+  const t: Thread = { rows: rowsOfA(600), top: 0 };
+  const restore = installRows(t);
+  try {
+    const { rerender, container } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+    const el = screen.getByTestId('thread');
+    fireEvent.scroll(el);
+    pageGoesTo(t, 'a44');
+    assert.equal(el.scrollTop, 4250);
+    fireEvent.scroll(el);
+    comeBack(t, rerender, rowsOfA(0));
+    assert.equal(el.scrollTop, rowsMax(t));
+    hook().onMessageAppended('incoming');
+    t.rows = [...t.rows, { id: 'new', h: 20 }];
+    rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+    t.rows = t.rows.map(r => (r.id === 'a45' ? { ...r, img: 600 } : r));
+    hook().onMediaLoad({ currentTarget: container.querySelector('img') });
+    await nextFrame();
+    assert.equal(el.scrollTop, 4250);
+  } finally {
+    restore();
+  }
+});
+
 // Near the end of a chat the page goes to its bottom, and that is followed as far as the message stays in view.
 for (const [img, top, next] of [
   [150, 4350, 4450],

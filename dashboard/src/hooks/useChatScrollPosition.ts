@@ -245,6 +245,9 @@ export function useChatScrollPosition(
   // re-applied on every media decode until the user scrolls (any genuine scroll cancels it). A row the page went to is
   // kept in its place the same way; while pinned, it is how far the bottom is followed (see showRow).
   const pendingRestoreRef = useRef<ScrollAnchor | null>(null);
+  // Whether that is a row the page went to on this visit. The thread is there then, not on its way, and what arrives is
+  // followed as if nothing was pending.
+  const atFoundRowRef = useRef<boolean>(false);
   // Where our own last write left the thread, so the scroll listener can skip the event it raised (a genuine
   // user scroll both updates the pin state / position map AND cancels pendingRestore; our writes must do
   // neither). That event reports the position by value, and so does the clamp event a content swap queued
@@ -448,6 +451,7 @@ export function useChatScrollPosition(
     const el = containerRef.current;
     // A new restore decision supersedes any pending one (it belongs to a different chat/visit).
     pendingRestoreRef.current = null;
+    atFoundRowRef.current = false;
     // Same for older rows still to come: what their landing is measured against belongs to the thread as it was. This
     // effect is declared before the landing's, so the flag is gone before that could act on it.
     awaitingOlderRowsRef.current = false;
@@ -572,7 +576,7 @@ export function useChatScrollPosition(
     // and the chat is on its way to a saved spot.
     if (
       follow.chat !== prevChatIdRef.current ||
-      (follow.direction === 'incoming' && pendingRestoreRef.current !== null && !pinnedRef.current)
+      (follow.direction === 'incoming' && pendingRestoreRef.current !== null && !atFoundRowRef.current)
     ) {
       pendingFollowRef.current = null;
       return;
@@ -602,7 +606,7 @@ export function useChatScrollPosition(
       if (direction === 'outgoing') sentWhileLoadingRef.current = prevChatIdRef.current;
       return;
     }
-    if (direction === 'incoming' && pendingRestoreRef.current !== null && !pinnedRef.current) return;
+    if (direction === 'incoming' && pendingRestoreRef.current !== null && !atFoundRowRef.current) return;
     const geometry = { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight };
     if (decideScroll(direction, geometry) === 'preserve') return;
     pendingFollowRef.current = {
@@ -716,6 +720,7 @@ export function useChatScrollPosition(
       spot.rows.splice(0, at);
       if (pinnedRef.current) spot.rows[0].top = 0;
       pendingRestoreRef.current = spot;
+      atFoundRowRef.current = true;
       // The scroll event of the jump would end that as one of theirs, so what is left for it to do is done here.
       programmaticTopRef.current = el.scrollTop;
       if (awaitingOlderRowsRef.current) onOlderMessagesRequested();
