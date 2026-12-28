@@ -364,6 +364,24 @@ export function useChatScrollPosition(
     else scrollMap.current.set(chatId, place ?? readingAnchor(el));
   }, []);
 
+  // Puts the reader back where they are kept after something moved the thread: on their spot, else at its bottom. A thread
+  // at its bottom that a message the page went to has kept from the new one, with that message at the top edge, is not at
+  // its bottom any more.
+  const keepPlace = useCallback(
+    (el: HTMLDivElement) => {
+      const spot = pendingRestoreRef.current;
+      if (!spot) {
+        if (pinnedRef.current) followBottom(el);
+        return;
+      }
+      writeScrollTop(el, savedSpotTop(el, spot));
+      if (!pinnedRef.current || prevChatIdRef.current === null) return;
+      pinnedRef.current = isNearBottom(el.scrollTop, el.scrollHeight, el.clientHeight);
+      rememberPosition(prevChatIdRef.current, el, spot);
+    },
+    [followBottom, rememberPosition, writeScrollTop],
+  );
+
   // Holds the reader through the media that grew or whose load arrived since this last ran (see settleMedia): sorted by
   // document order, each element is read, re-seeded and corrected for before the next, so every one is classified
   // against a layout in which the growth above it is already corrected. With an older page out, what is corrected for here
@@ -539,7 +557,7 @@ export function useChatScrollPosition(
     if (spot && (landed || pinnedRef.current) && heldRow(rows, spot)) {
       // On their way to a saved spot: that is theirs, also where the thread is too short to show it until the images
       // decode. A message the page went to at the bottom is not to leave the view for what comes below it either.
-      writeScrollTop(el, savedSpotTop(el, spot));
+      keepPlace(el);
     } else if (pinnedRef.current && isNearBottom(el.scrollTop, Math.min(height, el.scrollHeight), el.clientHeight)) {
       // At the bottom of the thread as it was: there they stay, below whatever landed.
       if (el.scrollHeight > height) followBottom(el);
@@ -632,18 +650,10 @@ export function useChatScrollPosition(
     applyMediaGrowth();
     const el = containerRef.current;
     if (!el) return;
-    const spot = pendingRestoreRef.current;
-    if (spot) {
-      writeScrollTop(el, savedSpotTop(el, spot));
-      if (pinnedRef.current && prevChatIdRef.current !== null) {
-        // With the row the page went to at the top edge, the thread is not at its bottom any more.
-        pinnedRef.current = isNearBottom(el.scrollTop, el.scrollHeight, el.clientHeight);
-        rememberPosition(prevChatIdRef.current, el, spot);
-      }
-    } else if (pinnedRef.current) followBottom(el);
+    keepPlace(el);
     // What grew in view moved the rows below it, which a page still out is measured by.
     if (awaitingOlderRowsRef.current) onOlderMessagesRequested();
-  }, [applyMediaGrowth, followBottom, onOlderMessagesRequested, rememberPosition, writeScrollTop]);
+  }, [applyMediaGrowth, keepPlace, onOlderMessagesRequested]);
 
   const stopWatching = useCallback((media: Element) => {
     loadingMediaRef.current.delete(media);

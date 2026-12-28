@@ -3119,6 +3119,50 @@ for (const next of ['the composer grows', 'the chat is opened again']) {
   });
 }
 
+// A refresh can bring messages below it, which take a thread from its bottom as an image does.
+for (const [next, top] of [
+  ['the composer grows', 4400],
+  ['the chat is opened again', 4400],
+  ['a message arrives', 4400],
+  ['a message arrives with them', 4740],
+] as const) {
+  test(`a thread at its bottom that gets rows below a message the page went to is ${top === 4400 ? 'kept on that message' : 'at its bottom'} when ${next}`, async () => {
+    const { render, screen, fireEvent, cleanup } = rtl;
+    cleanup();
+    const t: Thread = { rows: textRows('a', 46), top: 0 };
+    const restore = installRows(t);
+    try {
+      const { rerender } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: true }));
+      const el = screen.getByTestId('thread');
+      const arrives = () => {
+        hook().onMessageAppended('incoming');
+        t.rows = [...t.rows, { id: 'new', h: 60 }];
+      };
+      fireEvent.scroll(el);
+      pageGoesTo(t, 'a44');
+      assert.equal(el.scrollTop, 4200);
+      fireEvent.scroll(el);
+      if (next === 'a message arrives with them') arrives();
+      t.rows = [...t.rows, ...Array.from({ length: 8 }, (_, i) => ({ id: `n${i}`, h: 60 }))];
+      rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: false }));
+      if (top === 4400) assert.equal(el.scrollTop, 4400);
+      fireEvent.scroll(el);
+      if (next === 'the composer grows') {
+        Object.defineProperty(el, 'clientHeight', { configurable: true, value: CLIENT_HEIGHT - 60 });
+        fireEvent.scroll(el);
+      } else if (next === 'the chat is opened again') {
+        comeBack(t, rerender, t.rows);
+      } else if (next === 'a message arrives') {
+        arrives();
+        rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+      }
+      assert.equal(el.scrollTop, top);
+    } finally {
+      restore();
+    }
+  });
+}
+
 test('a chat only its history fills opens at its saved spot when that lands', async () => {
   const { render, screen, fireEvent, cleanup } = rtl;
   cleanup();
