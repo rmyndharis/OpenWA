@@ -37,6 +37,7 @@ from openwa.types import (
     SendAudioRequest,
     SendContactRequest,
     SendLocationRequest,
+    SendInteractiveRequest,
     SendMediaRequest,
     SendPollRequest,
     SendTemplateRequest,
@@ -1556,7 +1557,7 @@ class TestMessages:
 
     def test_send_interactive_uses_dedicated_path(self):
         backend = MockBackend().on("POST", "/send-interactive", body={"messageId": "m2", "timestamp": 2})
-        body = {"chatId": "a@c.us", "text": "Confirm?", "buttons": [{"type": "quick_reply", "id": "yes", "text": "Yes"}]}
+        body: SendInteractiveRequest = {"chatId": "a@c.us", "text": "Confirm?", "buttons": [{"type": "quick_reply", "id": "yes", "text": "Yes"}]}
         result = make_client(backend).messages.send_interactive("s1", body)
         assert backend.last_call.url == "http://localhost:2785/api/sessions/s1/messages/send-interactive"
         assert backend.last_call.body == body
