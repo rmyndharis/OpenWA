@@ -300,12 +300,22 @@ describe('WwebjsMessaging.getMessageReceipts', () => {
     expect(getMessageById).not.toHaveBeenCalled();
   });
 
-  it('answers 404 for an id WhatsApp Web does not hold', async () => {
-    const { messaging } = makeMessaging({});
+  // Opening a chat reads a group's members again and can fail. Only a person's chat was renamed, from the phone number.
+  it.each([
+    ['of a group', GROUP, GROUP],
+    ['of a channel', '120363000000000003@newsletter', '120363000000000003@newsletter'],
+    ['of a status', 'status@broadcast', 'status@broadcast'],
+    ['of a broadcast list', '1700000000@broadcast', '1700000000@broadcast'],
+    ['that names the lid', '628222222222@c.us', '99887766554433@lid'],
+    ['that names a phone number, asked for in a group', GROUP, '628222222222@c.us'],
+  ])('answers 404 for an id WhatsApp Web does not hold, %s, and opens no chat', async (_what, asked, named) => {
+    const getChatById = jest.fn().mockRejectedValue(new Error('rate-overlimit 429'));
+    const { messaging } = makeMessaging({}, getChatById);
 
-    await expect(messaging.getMessageReceipts(GROUP, `true_${GROUP}_NONE`)).rejects.toBeInstanceOf(
+    await expect(messaging.getMessageReceipts(asked, `true_${named}_NONE`)).rejects.toBeInstanceOf(
       MessageNotFoundError,
     );
+    expect(getChatById).not.toHaveBeenCalled();
   });
 
   it('refuses a received message instead of reporting that nobody read it', async () => {

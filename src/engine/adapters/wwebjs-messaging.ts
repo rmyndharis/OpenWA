@@ -742,6 +742,13 @@ const reportedChat = (message: Message, chatId: string): string => {
 };
 
 /**
+ * Whether a message asked for in `chatId` can have gone by `messageId` before WhatsApp moved its chat to the lid, as a
+ * row stored then still does: only the chats of persons moved, and the id names the phone number.
+ */
+const canBeEarlierId = (messageId: string, chatId: string): boolean =>
+  chatKind(chatId) === 'individual' && parseWaId(SERIALIZED_MESSAGE_ID.exec(messageId)?.[2] ?? '').kind === 'user';
+
+/**
  * Build the `MessageResult` for a send from whatever whatsapp-web.js hands back.
  *
  * `client.sendMessage()` can RESOLVE with `undefined` instead of throwing, and it collapses two
@@ -1797,6 +1804,7 @@ export class WwebjsMessaging {
     const message = await this.client().getMessageById(messageId);
     const own = message && chatOf(message);
     if (isAsked(own)) return { message };
+    if (!message && !canBeEarlierId(messageId, chatId)) return {};
     const opened = (await openChat(this.host, context, chatId))?.id._serialized;
     if (message) {
       // A message that names no chat is in none, also when WhatsApp Web opens none for the name.
