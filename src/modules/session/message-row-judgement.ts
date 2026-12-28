@@ -1,3 +1,4 @@
+import { isChannelJid } from '../../engine/identity/wa-id';
 import { MessageDirection } from '../message/entities/message.entity';
 import {
   mutationTargetsForeignRowPersisted,
@@ -14,15 +15,18 @@ const WWEBJS_ID_CHAT = /^(true|false)_([^_]+@(?:c\.us|g\.us|lid|broadcast|newsle
 /**
  * The ref a whatsapp-web.js id names, for a row stored before engine refs were kept, which a hook may have filed
  * under another chat. Only where the engine's own `from` (incoming) or `to` (own) names that chat too, so an id a
- * hook rewrote adds no chat. Null on a row with an engine ref and for an id that names no chat, and on a message
- * with an author for a one-to-one chat: a group sender picks the id on Baileys, and could name their own chat.
+ * hook rewrote adds no chat. Earlier versions filed a post the account made in a channel on its phone in the chat of
+ * the account with itself, and named the channel in its `from`. Null on a row with an engine ref and for an id that
+ * names no chat, and on a message with an author for a one-to-one chat: a group sender picks the id on Baileys, and
+ * could name their own chat.
  */
 const idNamedRef = (row: JudgedRow, waMessageId: string): StoredMessageRef | null => {
   const named = row.engineRef ? null : WWEBJS_ID_CHAT.exec(waMessageId);
   if (!named) return null;
   const fromMe = named[1] === 'true';
   const chatId = named[2];
-  if ((fromMe ? row.to : row.from) !== chatId || (row.author && !chatId.endsWith('@g.us'))) return null;
+  const ends = fromMe ? [row.to, ...(isChannelJid(chatId) ? [row.from] : [])] : [row.from];
+  if (!ends.includes(chatId) || (row.author && !chatId.endsWith('@g.us'))) return null;
   return { chatId, direction: fromMe ? MessageDirection.OUTGOING : MessageDirection.INCOMING, author: row.author };
 };
 

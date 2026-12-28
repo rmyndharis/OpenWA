@@ -151,6 +151,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   content.
 - Baileys: a post the account makes in a channel on its phone or another device is stored as sent and announced as
   `message.sent`, and can be edited and deleted for everyone through the API. It was taken for a received message.
+- whatsapp-web.js: a post the account makes in a channel on its phone or another device is stored and announced in that
+  channel. It went to the account's chat with itself, where the posts stored so far stay.
+- whatsapp-web.js: the log of a call in a group is stored and announced in the group. It went to the chat with the
+  caller, where the logs stored so far stay.
 - Baileys: the owner or an admin of a channel can delete any of its posts for everyone, as on whatsapp-web.js. A delete
   of a post somebody else made answered `200` and left the post in the channel.
 - whatsapp-web.js: `message.sent` carries the message an own message quotes, the coordinates of a location and the

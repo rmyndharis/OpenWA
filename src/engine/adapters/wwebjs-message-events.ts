@@ -9,12 +9,13 @@ import {
   type PollVoteEvent,
 } from '../interfaces/whatsapp-engine.interface';
 import { readWid, type SerializedWid } from '../types/whatsapp-web-js.types';
-import { toNeutralJid } from '../identity/wa-id';
 import {
   boundPollOptions,
   boundPollText,
   buildEditedMessage,
   buildIncomingMessageBase,
+  chatOf,
+  endsOf,
   hasAiMark,
   isMarkOfOwnAgent,
   mapContactFields,
@@ -23,7 +24,7 @@ import {
   type RawMessageFields,
   wwebjsBody,
 } from './message-mapper';
-import { chatOf, extractWwebjsCall, plannedInboundDownload, wwebjsAckToDeliveryStatus } from './wwebjs-messaging';
+import { extractWwebjsCall, plannedInboundDownload, wwebjsAckToDeliveryStatus } from './wwebjs-messaging';
 import { admitInboundSafely, inboundMediaTimeoutMs, withInboundDownloadTimeout } from './inbound-media-cap';
 import { type WwebjsEngineHost, ownEdits } from './wwebjs-host';
 import { inboundLatenessReporter } from './wwebjs-inbound-lateness';
@@ -476,12 +477,7 @@ export function registerWwebjsMessageEvents(client: Client, host: WwebjsEngineHo
       const payload: RevokedMessage = {
         id: readWid(afterId) ?? '',
         revokedId: readWid(beforeId),
-        // Direction flag, as Message._getChatId: an own message in a LID chat carries the own LID as
-        // `from`, which never equals the phone-dialect account wid.
-        chatId: after.fromMe ? after.to : after.from,
-        // The account's end can name one of its devices, as in the mapper: the neutral id is the account.
-        from: after.fromMe ? toNeutralJid(after.from) : after.from,
-        to: after.fromMe ? after.to : toNeutralJid(after.to),
+        ...endsOf(after),
         type: 'revoked',
         body: '',
         timestamp: after.timestamp,

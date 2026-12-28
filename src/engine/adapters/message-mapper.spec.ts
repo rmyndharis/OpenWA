@@ -120,6 +120,23 @@ describe('buildIncomingMessageBase', () => {
     expect(r).toMatchObject({ ...ends, chatId: '777:5@lid' });
   });
 
+  it.each<[string, Partial<RawMessageFields>, string]>([
+    ['a status received', { fromMe: false, from: 'status@broadcast', author: '111@lid' }, 'status'],
+    ['a status posted', { fromMe: true, from: 'me@c.us', to: 'status@broadcast', author: 'me@c.us' }, 'status'],
+    ['a group message', { fromMe: false, from: '12036@g.us', author: '111@lid' }, 'group'],
+  ])('files %s in the chat its key and its ends name', (_kind, message, kind) => {
+    const chatId = (message.fromMe ? message.to : message.from)!;
+    const r = buildIncomingMessageBase({ ...base, ...message, id: { _serialized: 'M', remote: chatId } });
+    const flags = { kind, isGroup: kind === 'group', isStatusBroadcast: kind === 'status' };
+    expect(r).toMatchObject({ chatId, from: message.from, to: message.to ?? base.to, ...flags });
+  });
+
+  it('files the log of a group call in the group its key names, not in the chat with the caller', () => {
+    const id = { _serialized: 'CALL', remote: { $1: '12036@g.us' } };
+    const r = buildIncomingMessageBase({ ...base, id, type: 'call_log', from: '111@lid', to: '12036@g.us' });
+    expect(r).toMatchObject({ chatId: '12036@g.us', kind: 'group', isGroup: true, from: '111@lid', to: '12036@g.us' });
+  });
+
   it('maps ephemeralDuration when present on _data', () => {
     const r = buildIncomingMessageBase({
       ...base,

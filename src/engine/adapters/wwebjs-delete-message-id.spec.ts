@@ -64,6 +64,15 @@ describe('whatsapp-web.js deleteMessage resolves the id the deleted message is k
     await expect(messaging.deleteMessage(asked, id, false)).resolves.toEqual({ id, engineChatId: reported });
   });
 
+  it('reports the channel for a post the account made there on its phone, which comes from the channel', async () => {
+    const CHANNEL = '120363000000000002@newsletter';
+    const id = `true_${CHANNEL}_${KEY}`;
+    const ends = { fromMe: true, from: CHANNEL, to: SELF };
+    const { messaging } = messagingWith({ _serialized: id, id: KEY, remote: CHANNEL }, ends);
+
+    await expect(messaging.deleteMessage(CHANNEL, id, true)).resolves.toEqual({ id, engineChatId: CHANNEL });
+  });
+
   it('reads the id of a WhatsApp Web build that renamed the field', async () => {
     const { messaging } = messagingWith({ $1: FULL, id: KEY });
 

@@ -49,7 +49,15 @@ import {
   isMediaDownloadEnabled,
   noFileError,
 } from './inbound-media-cap';
-import { buildIncomingMessageBase, hasAiMark, isMarkOfOwnAgent, mapContactFields, wwebjsBody } from './message-mapper';
+import {
+  buildIncomingMessageBase,
+  chatOf,
+  endsOf,
+  hasAiMark,
+  isMarkOfOwnAgent,
+  mapContactFields,
+  wwebjsBody,
+} from './message-mapper';
 import { buildVCard } from './vcard';
 import { EngineNotSupportedError } from '../../common/errors/engine-not-supported.error';
 import { RecipientUnreachableError } from '../../common/errors/recipient-unreachable.error';
@@ -698,14 +706,6 @@ export async function toMessageMedia(
 }
 
 /**
- * The chat WhatsApp Web keeps a message in: the one the message's own key names. When WhatsApp moved a person's chat to
- * the lid it renamed the keys of the older messages and left the phone number in their `to` and `from`, so those say
- * where a message is only when its key names no chat.
- */
-export const chatOf = (message: Message): string =>
-  readWid(message.id.remote) ?? (message.fromMe ? message.to : message.from);
-
-/**
  * The chat a delete or an edit reports for a message, by which its stored row is judged beside the chat the caller
  * named. A message from before the move (see {@link chatOf}) can be stored under either name of its chat, so this is
  * the name the caller did not use.
@@ -713,7 +713,8 @@ export const chatOf = (message: Message): string =>
 const reportedChat = (message: Message, chatId: string): string => {
   const chat = readWid(message.id.remote);
   if (chat && toNeutralJid(chat) !== toNeutralJid(chatId)) return chat;
-  return message.fromMe ? message.to : message.from;
+  const { from, to } = endsOf(message);
+  return message.fromMe ? to : from;
 };
 
 /**
@@ -1979,15 +1980,16 @@ export class WwebjsMessaging {
     // contacts (author-only, no saved name) shows no sender label at all in the chat view,
     // even though the live `message` event handler resolves one via getContact() for the
     // exact same message. Mirror that here so history and live rendering agree.
-    const senderId = msg.author || msg.from;
+    // The channel is no sender of a post of the account, whichever end the page gives it (see endsOf).
+    const senderId = msg.author || out.from;
     if (!senderContacts.has(senderId)) {
       let resolved: MessageContact | undefined;
       try {
         // An own message can carry a device of the account as its author (`<lid>:<n>@lid`), and
         // whatsapp-web.js throws on the contact of a device id: look up the account itself.
-        const contact = await (parseWaId(senderId).device
-          ? this.client().getContactById(toNeutralJid(senderId))
-          : msg.getContact());
+        const contact = await (senderId === (msg.author || msg.from) && !parseWaId(senderId).device
+          ? msg.getContact()
+          : this.client().getContactById(toNeutralJid(senderId)));
         if (contact) resolved = mapContactFields(contact, process.env.WEBHOOK_CONTACT_DETAILS === 'true');
       } catch (error) {
         // The client of the account lookup is read through the readiness check: a session that stopped is the 409.
