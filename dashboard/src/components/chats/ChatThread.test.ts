@@ -1778,7 +1778,7 @@ test('the older-page indicator stacks over the bubbles and not over their action
 // The menu opens over the top corner of its bubble. What a click fetches, downloads or plays is there, and a message
 // whose file is not here is no wider than the menu, which then took every press: those get it in the bottom corner.
 test('the actions menu opens clear of the media button, the document card and the player of its message', () => {
-  const rule = /\.chats-page\s+([^{}]*\.message-actions-menu)\s*\{\s*top:\s*auto;\s*bottom:\s*0;\s*\}/.exec(chatsCss);
+  const rule = /\}\s*([^{}]*\.message-actions-menu)\s*\{\s*top:\s*auto;\s*bottom:\s*0;\s*\}/.exec(chatsCss);
   assert.ok(rule, 'no rule opens the menu in the bottom corner');
   const omitted = { mimetype: '', omitted: true };
   const cases: Array<[ChatMessageView['type'], MessageMedia | undefined, boolean]> = [
@@ -1793,7 +1793,7 @@ test('the actions menu opens clear of the media button, the document card and th
     const { container } = renderThread('operator', [{ ...PROMPT, type, metadata: { media } }]);
     assert.ok(container.querySelector('.message-actions-menu'));
     assert.equal(
-      container.querySelector(rule[1].trim()) !== null,
+      container.querySelector(rule[1].replaceAll('.chats-page ', '')) !== null,
       below,
       `${type}, ${media?.omitted ? 'left out' : 'held'}`,
     );

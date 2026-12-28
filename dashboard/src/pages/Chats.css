@@ -2864,9 +2864,9 @@
 
 /* What a click fetches, downloads or plays is at the top of its bubble, and a message whose file is not here is no
    wider than the menu: there it opens in the bottom corner, over the time, and leaves that to the pointer. */
-.chats-page
-  .message-bubble-container:has(button.message-media-omitted, .chat-document-card, .chat-audio-media)
-  .message-actions-menu {
+.chats-page .message-bubble-container:has(button.message-media-omitted) .message-actions-menu,
+.chats-page .message-bubble-container:has(.chat-document-card) .message-actions-menu,
+.chats-page .message-bubble-container:has(.chat-audio-media) .message-actions-menu {
   top: auto;
   bottom: 0;
 }
