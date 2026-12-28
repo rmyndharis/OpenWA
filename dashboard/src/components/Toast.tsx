@@ -2,7 +2,7 @@ import { useState, useCallback, useMemo, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CheckCircle, XCircle, AlertCircle, Info, X } from 'lucide-react';
 import { ToastActionsContext, ToastContext, type Toast } from '../hooks/useToast';
-import { REQUEST_TIMEOUT_MESSAGE } from '../services/api';
+import { wordTimeout } from '../utils/timeoutText';
 import './Toast.css';
 
 // A toast id needs no cryptographic strength; crypto.randomUUID is undefined over plain HTTP on a LAN IP.
@@ -49,9 +49,8 @@ export function ToastProvider({ children }: ToastProviderProps) {
   const error = useCallback(
     (heading: string, message?: string) => {
       // Many pages put the reason into the title, so it is worded there too.
-      const worded = (text: string) => text.replace(REQUEST_TIMEOUT_MESSAGE, () => t('toast.requestTimeout'));
-      const title = worded(heading);
-      const detail = message && worded(message);
+      const title = wordTimeout(heading, t);
+      const detail = message && wordTimeout(message, t);
       // Browser fetch rejections: Chromium 'Failed to fetch', Firefox 'NetworkError ...', WebKit exactly
       // 'Load failed' (compared whole, so 'download failed ...' keeps its own toast). A proxy answering
       // 502/503 with a non-JSON body surfaces as exactly 'HTTP <status>' (see handleErrorResponse). A 504

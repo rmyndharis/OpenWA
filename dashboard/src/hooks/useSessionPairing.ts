@@ -3,6 +3,7 @@ import type { RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { sessionApi, type Session } from '../services/api';
 import { isValidPairingPhone } from '../utils/sessionForm';
+import { wordTimeout } from '../utils/timeoutText';
 
 const isRefusal = (error: unknown) => (error as { status?: number } | null)?.status === 403;
 
@@ -232,7 +233,8 @@ export function useSessionPairing({ sessionsRef, reloadSessions, onQrRefused }: 
       const res = await sessionApi.requestPairingCode(qrData.sessionId, phoneNumber.trim());
       if (gen === pairingGen.current) setPairingCode(res.pairingCode);
     } catch (err) {
-      if (gen === pairingGen.current) setPairingError(err instanceof Error ? err.message : t('common.errorGeneric'));
+      const reason = err instanceof Error ? wordTimeout(err.message, t) : t('common.errorGeneric');
+      if (gen === pairingGen.current) setPairingError(reason);
     } finally {
       if (requestingPairingGenRef.current === gen) requestingPairingGenRef.current = null;
       if (gen === pairingGen.current) setRequestingPairing(false);

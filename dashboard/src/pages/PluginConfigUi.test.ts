@@ -17,6 +17,8 @@ let pluginsList: Plugin[] = [];
 // What the config route answered, and every body it was sent.
 let putReply: { success: boolean; message?: string } = { success: true };
 let putBodies: unknown[] = [];
+// Whether the config route takes a save without answering it.
+let putUnanswered = false;
 
 function installFetchStub(): void {
   globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -24,6 +26,9 @@ function installFetchStub(): void {
     const path = url.replace(/^https?:\/\/[^/]+/, '');
     if (init?.method === 'PUT' && path === '/api/plugins/p1/config') {
       putBodies.push(JSON.parse(String(init.body)));
+      if (putUnanswered) {
+        return Promise.reject(new DOMException('The gateway did not answer in time', 'TimeoutError'));
+      }
       return Promise.resolve(jsonResponse(putReply));
     }
     if (path === '/api/plugins') return Promise.resolve(jsonResponse(pluginsList));
@@ -207,4 +212,18 @@ test('PluginConfigUi answers config:error with the gateway message when a save i
 
   await rtl.waitFor(() => assert.deepEqual(posted, [{ type: 'config:error', message: 'Rejected by the plugin' }]));
   assert.deepEqual(putBodies, [{ config: { field1: 'x' } }]);
+});
+
+test('PluginConfigUi tells the editor that a save without an answer may have been made', async () => {
+  putUnanswered = true;
+  try {
+    const { iframe, posted } = await openConfigUi();
+
+    messageFrom(iframe.contentWindow as Window, { type: 'config:save', config: { field1: 'x' } });
+
+    const message = i18next.t('toast.requestTimeout');
+    await rtl.waitFor(() => assert.deepEqual(posted, [{ type: 'config:error', message }]));
+  } finally {
+    putUnanswered = false;
+  }
 });
