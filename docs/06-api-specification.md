@@ -2814,7 +2814,7 @@ Cancel a running (pending/processing) bulk batch. No request body.
 
 **Response** `200`
 
-`200` via `@HttpCode`. On cancel, the remaining pending count is moved to `cancelled`. The counters are those of the last saved checkpoint: a recipient whose send is running when the batch is cancelled may still be delivered, and then counts as sent in `GET /api/sessions/:sessionId/messages/batch/:batchId`.
+`200` via `@HttpCode`. On cancel, the remaining pending count is moved to `cancelled`. The counters are those of the last saved checkpoint: a recipient whose send is running when the batch is cancelled may still be delivered, and then counts as sent in `GET /api/sessions/:sessionId/messages/batch/:batchId`. That route answers `completedAt: null` until that send has its result, so once it names a time no recipient is left in doubt.
 
 ```json
 {

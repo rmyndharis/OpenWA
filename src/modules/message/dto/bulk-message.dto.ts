@@ -356,7 +356,9 @@ export class BatchStatusResponseDto {
     type: String,
     format: 'date-time',
     nullable: true,
-    description: 'When the batch reached a terminal status; null while it is still running.',
+    description:
+      'When the batch ended; null while it is still running. A cancelled batch runs on until the message that was ' +
+      'being sent has its result: no result is added once this is set.',
   })
   completedAt?: Date | null;
 }

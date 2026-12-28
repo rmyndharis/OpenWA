@@ -1,4 +1,4 @@
-import { useCallback, useId, useLayoutEffect, useReducer, useRef, useState } from 'react';
+import { useCallback, useId, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Copy } from 'lucide-react';
 import { messageApi, type BatchMessageResult, type BatchStatus, type BatchStatusResponse } from '../services/api';
@@ -17,19 +17,10 @@ type BatchRow = Omit<BatchMessageResult, 'status'> & {
   status: BatchMessageResult['status'] | 'notSent' | 'uncertain';
 };
 
-/** The batch as last answered, and how many recipients had been tried when it turned out to be cancelled. */
-type ShownBatch = BatchStatusResponse & { triedAtCancel?: number };
-
 // A result is stored before it is counted, while a cancel answers the newest counts without results: the further of the
 // two says how many recipients were tried.
 const triedIn = ({ results, progress }: BatchStatusResponse): number =>
   Math.max(results.length, progress.sent + progress.failed);
-
-function withAnswer(batch: ShownBatch, answer: Partial<BatchStatusResponse>): ShownBatch {
-  const next = { ...batch, ...answer };
-  const justCancelled = next.status === 'cancelled' && batch.status !== 'cancelled';
-  return justCancelled ? { ...next, triedAtCancel: triedIn(next) } : next;
-}
 
 /** A batch as it was sent, since the form may be edited while it runs. */
 export interface SentBatch {
@@ -58,7 +49,7 @@ export function BatchPanel({ batch, canRead, readEveryMs, onState }: BatchPanelP
   const { t } = useTranslation();
   const labelId = useId();
   const { batchId, sessionId, recipients, stopOnError } = batch;
-  const [status, takeAnswer] = useReducer(withAnswer, {
+  const [status, setStatus] = useState<BatchStatusResponse>({
     batchId,
     status: 'pending',
     progress: { total: batch.total, sent: 0, failed: 0, pending: batch.total, cancelled: 0 },
@@ -77,7 +68,7 @@ export function BatchPanel({ batch, canRead, readEveryMs, onState }: BatchPanelP
       const ends = TERMINAL_BATCH_STATUSES.includes(answer.status);
       // The end of the batch takes its Cancel away, and the focus on that would fall to the page.
       if (ends && document.activeElement === cancelRef.current) panelRef.current?.focus({ preventScroll: true });
-      takeAnswer(answer);
+      setStatus(prev => ({ ...prev, ...answer }));
       if (ends) onState(batchId, 'ended');
     },
     [batchId, onState],
@@ -97,7 +88,7 @@ export function BatchPanel({ batch, canRead, readEveryMs, onState }: BatchPanelP
         const answer = await messageApi.getBatchStatus(sessionId, batchId);
         if (stopped) return;
         show(answer);
-        const awaitsLastResult = answer.status === 'cancelled' && readsLeft-- > 0;
+        const awaitsLastResult = answer.status === 'cancelled' && !answer.completedAt && readsLeft-- > 0;
         if (TERMINAL_BATCH_STATUSES.includes(answer.status) && !awaitsLastResult) setReadsDone(true);
       } catch (err) {
         if (stopped) return;
@@ -144,11 +135,11 @@ export function BatchPanel({ batch, canRead, readEveryMs, onState }: BatchPanelP
       : 0;
   const tried = triedIn(status);
   // A batch that failed with recipients left, and not at the error it was to stop at, was cut off (by a restart, say),
-  // and the gateway cannot tell whether the message it was at by then went out. Nor can the answer to a cancel: the
-  // first result that a later read adds is the one of that message, and nobody is left in doubt after it.
+  // and the gateway cannot tell whether the message it was at by then went out. A cancelled one has its end once the
+  // message that was on its way has a result.
   const inDoubt =
     status.status === 'cancelled'
-      ? tried === status.triedAtCancel
+      ? !status.completedAt
       : status.status === 'failed' && progress.pending > 0 && !(stopOnError && progress.failed > 0);
   const rows: BatchRow[] = results.map(result =>
     result.error?.outcomeUnknown ? { ...result, status: 'uncertain' } : result,

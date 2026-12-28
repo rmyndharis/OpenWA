@@ -90,6 +90,11 @@ function batch(status: string, total: number, results: Result[], counted = resul
   };
 }
 
+/** The batch once nothing of it is on its way any more. A cancelled one is answered without this until then. */
+const ended = ({ body }: Answer): Answer => ({
+  body: { ...(body as object), completedAt: '2026-12-27T08:15:31.000Z' },
+});
+
 const SESSIONS = [
   { id: 's1', name: 'Main', status: 'ready', phone: '15550000000' },
   { id: 's2', name: 'Shop', status: 'ready', phone: '15550000099' },
@@ -536,7 +541,7 @@ for (const by of ['this page', 'another client']) {
       batch: [
         batch('processing', 3, [sentTo(ANN)]),
         batch('cancelled', 3, [sentTo(ANN)]),
-        batch('cancelled', 3, [sentTo(ANN), sentTo(BEN)]),
+        ended(batch('cancelled', 3, [sentTo(ANN), sentTo(BEN)])),
       ],
       cancel: batch('cancelled', 3, [sentTo(ANN)]),
     });
@@ -562,6 +567,30 @@ for (const by of ['this page', 'another client']) {
     const settled = batchReads(gateway.requests).length;
     await poll();
     assert.equal(batchReads(gateway.requests).length, settled, 'a cancelled batch is read for ever');
+  });
+
+  test(`a batch that ${by} cancels between two messages leaves nobody in doubt`, async t => {
+    const over = ended(batch('cancelled', 3, [sentTo(ANN)]));
+    const gateway = stubGateway({
+      batch: [batch('processing', 3, [sentTo(ANN)]), over],
+      cancel: batch('cancelled', 3, [sentTo(ANN)]),
+    });
+    await renderBulk();
+    const { poll } = await sendBatch(t, gateway, [ANN, BEN, CAT]);
+    await poll();
+    if (by === 'this page') {
+      rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Cancel Batch' }));
+      await rtl.screen.findAllByText('Cancelled');
+    }
+    await poll();
+    const read = batchReads(gateway.requests).length;
+    assert.deepEqual(
+      rows().map(([, status]) => status?.replace(/^Sent.+/, 'Sent')),
+      ['Sent', 'Cancelled', 'Cancelled'],
+    );
+    assert.equal(progressLine(), 'Sent 1 of 3 · 0 failed · 2 not sent');
+    await poll();
+    assert.equal(batchReads(gateway.requests).length, read, 'read again although it has ended');
   });
 }
 

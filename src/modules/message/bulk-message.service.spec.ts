@@ -1950,9 +1950,10 @@ describe('BulkMessageService.processBatch', () => {
   // place the last item is recorded. A reap or a cross-process cancel that wins it keeps its status, and those
   // items still go on the row: as they are under FAILED, reconciled as cancelBatch would under CANCELLED.
   it.each([
-    [BatchStatus.FAILED, { sent: 2, failed: 1, pending: 1, cancelled: 0 }],
-    [BatchStatus.CANCELLED, { sent: 2, failed: 1, pending: 0, cancelled: 1 }],
-  ])('keeps the %s that won the final write race, and records what the run sent', async (winner, progress) => {
+    [BatchStatus.FAILED, { sent: 2, failed: 1, pending: 1, cancelled: 0 }, undefined],
+    // A cancel leaves the end to the run, which is over now.
+    [BatchStatus.CANCELLED, { sent: 2, failed: 1, pending: 0, cancelled: 1 }, expect.any(Date) as unknown],
+  ])('keeps the %s that won the final write race, and records what the run sent', async (winner, progress, ended) => {
     const batch = makeBatch(4);
     batch.options = { ...batch.options, stopOnError: true };
     engine.sendTextMessage
@@ -1976,7 +1977,7 @@ describe('BulkMessageService.processBatch', () => {
     const [criteria, partial] = (repo.update.mock.calls as Array<[unknown, Partial<MessageBatch>]>).at(-1)!;
     expect(criteria).toEqual({ id: 'b1', status: winner });
     expect(partial.status).toBeUndefined();
-    expect(partial.completedAt).toBeUndefined();
+    expect(partial.completedAt).toEqual(ended);
     expect(partial.results).toHaveLength(3);
     expect(partial.progress).toEqual(expect.objectContaining(progress));
   });
@@ -2834,7 +2835,12 @@ describe('BulkMessageService.cancelBatch', () => {
     // The write is guarded to the non-terminal statuses inside the UPDATE itself.
     expect(repo.update).toHaveBeenCalledWith(
       { id: 'b1', status: In([BatchStatus.PENDING, BatchStatus.PROCESSING]) },
-      expect.objectContaining({ status: BatchStatus.CANCELLED }),
+      expect.not.objectContaining({ completedAt: expect.anything() as unknown }),
+    );
+    // Nothing is on its way, so it has ended. A run that starts meanwhile finds it cancelled, or writes the end itself.
+    expect(repo.update).toHaveBeenLastCalledWith(
+      { id: 'b1', startedAt: IsNull() },
+      { completedAt: expect.any(Date) as unknown },
     );
   });
 
@@ -3739,10 +3745,14 @@ describe('BulkMessageService normalized message_batch_results storage', () => {
       messageId: 'wa-live-0',
     });
 
+    // Its run is still at the message that was on its way.
+    expect((await service.getBatchStatus('s1', 'norm-live-merge')).completedAt).toBeNull();
+
     releaseProgressUpdate();
     await run;
 
     const finalStatus = await service.getBatchStatus('s1', 'norm-live-merge');
+    expect(finalStatus.completedAt).toBeInstanceOf(Date);
     expect(finalStatus.status).toBe(BatchStatus.CANCELLED);
     expect(finalStatus.progress.sent).toBe(1);
     expect(finalStatus.results).toHaveLength(1);

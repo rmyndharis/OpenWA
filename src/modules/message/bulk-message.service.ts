@@ -831,7 +831,6 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     batch.status = BatchStatus.CANCELLED;
     batch.progress.cancelled = batch.progress.pending;
     batch.progress.pending = 0;
-    batch.completedAt = new Date();
     stripBatchMediaPayloads(batch.messages);
 
     const cancelledRows = await this.batchRepository.update(
@@ -839,7 +838,6 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
       {
         status: batch.status,
         progress: batch.progress,
-        completedAt: batch.completedAt,
         messages: batch.messages,
       } as QueryDeepPartialEntity<MessageBatch>,
     );
@@ -853,6 +851,11 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     // must not get one: it would leak, and it would make a later takeover reap skip the batch.
     if (this.processingBatches.has(batch.id)) this.processingBatches.set(batch.id, false);
     this.batchAborts.get(batch.id)?.abort();
+    // A run writes the end of its batch itself (finalizeBatch), once the message on its way has its result. One that
+    // never started sends nothing, so its batch has ended here.
+    if (!batch.startedAt) {
+      await this.batchRepository.update({ id: batch.id, startedAt: IsNull() }, { completedAt: new Date() });
+    }
     batch.results = await this.loadMergedBatchResults(batch);
     this.logger.log(`Cancelled batch ${batchId}`);
 
@@ -1314,8 +1317,8 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
   /**
    * Another writer set this row's status (a reap's FAILED, or a cancel that won the final write), but
    * only this run knows which items it sent: record them, so the batch status reports the delivered
-   * items and a re-issue can leave them out. Guarded on that status; status, completedAt and the
-   * stripped payloads stay as the other writer left them.
+   * items and a re-issue can leave them out. Guarded on that status; status and the stripped payloads
+   * stay as the other writer left them, and so does completedAt, which a cancel leaves to this run.
    */
   private async keepResultsOnEndedRow(
     batch: MessageBatch,
@@ -1329,9 +1332,12 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     }
     await this.batchRepository.update(
       { id: batch.id, status },
-      this.batchResultRepository
-        ? { progress, currentIndex: batch.currentIndex }
-        : { progress, results, currentIndex: batch.currentIndex },
+      {
+        progress,
+        currentIndex: batch.currentIndex,
+        ...(this.batchResultRepository ? {} : { results }),
+        ...(status === BatchStatus.CANCELLED ? { completedAt: batch.completedAt } : {}),
+      },
     );
   }
 
