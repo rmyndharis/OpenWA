@@ -35,6 +35,7 @@ import { pluginsApi } from '../services/api';
 import type { Plugin, CatalogPlugin, PluginConfigField } from '../services/api';
 import { hardenConfigUiHtml } from '../utils/pluginFrameSecurity';
 import { onTabListKeyDown } from '../utils/tabKeys';
+import { wordRequestError } from '../utils/timeoutText';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { useTheme } from '../hooks/useTheme';
 import { usePluginsQuery, useSessionsQuery, queryKeys } from '../hooks/queries';
@@ -367,16 +368,16 @@ function PluginConfigUi({
               ? await pluginsApi.updateSessionConfig(plugin.id, sessionId, sparseSessionOverride(rawConfig, plugin))
               : await pluginsApi.updateConfig(plugin.id, rawConfig);
             if (!res.success) throw new Error(res.message);
-            void queryClient.invalidateQueries({ queryKey: queryKeys.plugins });
             if (!mountedRef.current) return;
             post({ type: 'config:saved' });
             toast.success(t('plugins.toasts.savedTitle'), t('plugins.toasts.savedDesc'));
           } catch (err) {
             if (!mountedRef.current) return;
             const message = err instanceof Error ? err.message : t('common.unknownError');
-            post({ type: 'config:error', message });
+            post({ type: 'config:error', message: wordRequestError(message, t) });
             toast.error(t('plugins.toasts.saveFailed'), message);
           } finally {
+            void queryClient.invalidateQueries({ queryKey: queryKeys.plugins });
             savingRef.current = false;
             onBusyDeltaRef.current?.(-1);
           }
@@ -446,13 +447,13 @@ function SessionsTab({ plugin, onBusyDelta }: { plugin: Plugin; onBusyDelta?: (d
     onBusyDeltaRef.current?.(1);
     try {
       await pluginsApi.setSessions(plugin.id, mode === 'all' ? ['*'] : Array.from(picked));
-      void queryClient.invalidateQueries({ queryKey: queryKeys.plugins });
       if (mountedRef.current) toast.success(t('plugins.toasts.savedTitle'), t('plugins.toasts.savedDesc'));
     } catch (err) {
       if (mountedRef.current) {
         toast.error(t('plugins.toasts.saveFailed'), err instanceof Error ? err.message : t('common.unknownError'));
       }
     } finally {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.plugins });
       savingActRef.current = false;
       if (mountedRef.current) setSavingAct(false);
       onBusyDeltaRef.current?.(-1);
@@ -501,12 +502,31 @@ function SessionsTab({ plugin, onBusyDelta }: { plugin: Plugin; onBusyDelta?: (d
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selSession, plugin.id]);
 
+  // A clear that failed can have been made all the same. Once a read shows no override, the fields that are still as
+  // they were then go back to Global, as after a clear that was answered: the next save would store them again.
+  const [failedClear, setFailedClear] = useState<{ sid: string; form: Record<string, unknown> } | null>(null);
+  useEffect(() => {
+    const props = plugin.configSchema?.properties;
+    if (!props || failedClear?.sid !== selSession) return;
+    if (Object.keys(plugin.sessionConfig?.[selSession] ?? {}).length > 0) return;
+    setFailedClear(null);
+    setOverrideCfg(current =>
+      Object.fromEntries(
+        Object.entries(props).map(([key, field]) => [
+          key,
+          current[key] === failedClear.form[key] ? seedForField(field, plugin.config, key) : current[key],
+        ]),
+      ),
+    );
+  }, [plugin, selSession, failedClear]);
+
   const saveOverride = async () => {
     if (savingOverrideRef.current || savingOverride || !selSession || !plugin.configSchema?.properties) return;
     // Enforce the schema's HTML constraint hints (required/min/max/pattern) before saving.
     if (overrideFormRef.current && !overrideFormRef.current.reportValidity()) return;
     savingOverrideRef.current = true;
     setSavingOverride(true);
+    setFailedClear(null);
     onBusyDeltaRef.current?.(1);
     try {
       // A rejected save answers 200 + {success:false}; the absence of a throw is not success.
@@ -516,13 +536,13 @@ function SessionsTab({ plugin, onBusyDelta }: { plugin: Plugin; onBusyDelta?: (d
         sparseSessionOverride(overrideCfg, plugin),
       );
       if (!res.success) throw new Error(res.message);
-      void queryClient.invalidateQueries({ queryKey: queryKeys.plugins });
       if (mountedRef.current) toast.success(t('plugins.toasts.savedTitle'), t('plugins.toasts.savedDesc'));
     } catch (err) {
       if (mountedRef.current) {
         toast.error(t('plugins.toasts.saveFailed'), err instanceof Error ? err.message : t('common.unknownError'));
       }
     } finally {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.plugins });
       savingOverrideRef.current = false;
       if (mountedRef.current) setSavingOverride(false);
       onBusyDeltaRef.current?.(-1);
@@ -534,6 +554,7 @@ function SessionsTab({ plugin, onBusyDelta }: { plugin: Plugin; onBusyDelta?: (d
     if (savingOverrideRef.current || savingOverride || !sid) return;
     savingOverrideRef.current = true;
     setSavingOverride(true);
+    setFailedClear(null);
     onBusyDeltaRef.current?.(1);
     try {
       const res = await pluginsApi.updateSessionConfig(plugin.id, sid, {});
@@ -549,13 +570,14 @@ function SessionsTab({ plugin, onBusyDelta }: { plugin: Plugin; onBusyDelta?: (d
           ),
         );
       }
-      void queryClient.invalidateQueries({ queryKey: queryKeys.plugins });
       if (mountedRef.current) toast.success(t('plugins.toasts.savedTitle'), t('plugins.toasts.savedDesc'));
     } catch (err) {
       if (mountedRef.current) {
+        setFailedClear({ sid, form: overrideCfg });
         toast.error(t('plugins.toasts.saveFailed'), err instanceof Error ? err.message : t('common.unknownError'));
       }
     } finally {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.plugins });
       savingOverrideRef.current = false;
       if (mountedRef.current) setSavingOverride(false);
       onBusyDeltaRef.current?.(-1);
@@ -746,9 +768,13 @@ export default function Plugins() {
   const { catalog, catalogLoading, catalogError, loadCatalog } = useCatalog();
   const [catalogSearch, setCatalogSearch] = useState('');
   const [installingId, setInstallingId] = useState<string | null>(null);
+  // The plugin its Uninstall button asks about.
+  const [uninstallTarget, setUninstallTarget] = useState<Plugin | null>(null);
+  const uninstalling = uninstallTarget !== null && actionLoading.has(uninstallTarget.id);
   const installModalBusy = installing || installingId !== null;
   const configModalBusy = savingConfig || childBusyCount > 0;
 
+  // After a change that failed as well: one that got no answer can have been made all the same.
   const refetchAll = () => {
     void queryClient.invalidateQueries({ queryKey: queryKeys.plugins });
   };
@@ -785,13 +811,13 @@ export default function Plugins() {
           res.message,
         );
       }
-      refetchAll();
     } catch (err) {
       toast.error(
         t('plugins.toasts.errorTitle'),
         err instanceof Error ? err.message : t('plugins.toasts.errorDefault'),
       );
     } finally {
+      refetchAll();
       endAction(plugin.id);
     }
   };
@@ -841,12 +867,12 @@ export default function Plugins() {
         fillClearedFields(schemaConfig, configPlugin.config, configPlugin.configSchema?.properties ?? {}),
       );
       if (!res.success) throw new Error(res.message);
-      void queryClient.invalidateQueries({ queryKey: queryKeys.plugins });
       toast.success(t('plugins.toasts.savedTitle'), t('plugins.toasts.savedDesc'));
       setShowConfigModal(false);
     } catch (err) {
       toast.error(t('plugins.toasts.saveFailed'), err instanceof Error ? err.message : t('common.unknownError'));
     } finally {
+      refetchAll();
       savingConfigRef.current = false;
       setSavingConfig(false);
     }
@@ -866,15 +892,15 @@ export default function Plugins() {
     setInstalling(true);
     try {
       const installed = await pluginsApi.install(installFile);
-      refetchAll();
-      // The catalog's installed and update flags are computed per request, so they changed too.
-      void loadCatalog();
       toast.success(t('plugins.toasts.installed', 'Plugin installed'), installed.name);
       setShowInstallModal(false);
       setInstallFile(null);
     } catch (err) {
       toast.error(t('plugins.toasts.installFailed', 'Install failed'), err instanceof Error ? err.message : '');
     } finally {
+      refetchAll();
+      // The catalog's installed and update flags are computed per request, so they changed too.
+      void loadCatalog();
       installBusyRef.current = false;
       setInstalling(false);
     }
@@ -926,6 +952,8 @@ export default function Plugins() {
       toast.success(t('plugins.toasts.installed', 'Plugin installed'), installed.name);
     } catch (err) {
       toast.error(t('plugins.toasts.installFailed', 'Install failed'), err instanceof Error ? err.message : '');
+      refetchAll();
+      void loadCatalog();
     } finally {
       installBusyRef.current = false;
       setInstallingId(null);
@@ -950,6 +978,8 @@ export default function Plugins() {
       toast.success(t('plugins.catalog.updated', 'Plugin updated'), `${updated.name} v${updated.version}`);
     } catch (err) {
       toast.error(t('plugins.toasts.updateFailed', 'Update failed'), err instanceof Error ? err.message : '');
+      refetchAll();
+      void loadCatalog();
     } finally {
       installBusyRef.current = false;
       setInstallingId(null);
@@ -958,12 +988,9 @@ export default function Plugins() {
 
   const handleUninstall = async (plugin: Plugin) => {
     if (actionLoadingRef.current.has(plugin.id)) return;
-    if (!window.confirm(t('plugins.uninstallConfirm', { name: localizePlugin(plugin, i18n.language).name }))) return;
     startAction(plugin.id);
     try {
       const res = await pluginsApi.uninstall(plugin.id);
-      refetchAll();
-      void loadCatalog();
       // The server ships with this page, so any answer but its plain one reports work left behind (a registry entry
       // the uninstall could not drop), and with the card gone the answer is all that is left to say so. It stays until
       // closed: it names the call left to make, and is too long to read before a timed toast leaves.
@@ -983,7 +1010,10 @@ export default function Plugins() {
     } catch (err) {
       toast.error(t('plugins.toasts.uninstallFailed', 'Uninstall failed'), err instanceof Error ? err.message : '');
     } finally {
+      refetchAll();
+      void loadCatalog();
       endAction(plugin.id);
+      setUninstallTarget(null);
     }
   };
 
@@ -1181,7 +1211,7 @@ export default function Plugins() {
                         <button
                           className="btn-action btn-action-danger"
                           title={t('plugins.uninstall', 'Uninstall')}
-                          onClick={() => void handleUninstall(plugin)}
+                          onClick={() => setUninstallTarget(plugin)}
                           disabled={isLoading}
                         >
                           <Trash2 size={16} />
@@ -1202,6 +1232,32 @@ export default function Plugins() {
           <h3>{t('plugins.empty.title')}</h3>
           <p>{t('plugins.empty.description')}</p>
         </div>
+      )}
+
+      {uninstallTarget && (
+        <Modal
+          open
+          onClose={() => !actionLoadingRef.current.has(uninstallTarget.id) && setUninstallTarget(null)}
+          hideCloseButton={uninstalling}
+          title={t('plugins.uninstall')}
+          closeLabel={t('common.close')}
+          footer={
+            <>
+              <button className="btn-secondary" onClick={() => setUninstallTarget(null)} disabled={uninstalling}>
+                {t('common.cancel')}
+              </button>
+              <button
+                className="btn-danger"
+                onClick={() => void handleUninstall(uninstallTarget)}
+                disabled={uninstalling}
+              >
+                {uninstalling ? <Loader2 size={16} className="animate-spin" /> : t('plugins.uninstall')}
+              </button>
+            </>
+          }
+        >
+          <p>{t('plugins.uninstallConfirm', { name: localizePlugin(uninstallTarget, i18n.language).name })}</p>
+        </Modal>
       )}
 
       {showInstallModal && (
@@ -1317,19 +1373,23 @@ export default function Plugins() {
                   'Install directly from the OpenWA plugin catalog. The .zip is fetched server-side through the SSRF guard, then validated and sandboxed.',
                 )}
               </p>
-              {catalogLoading ? (
-                <div className="catalog-empty">
-                  <Loader2 size={20} className="animate-spin" />
-                </div>
-              ) : catalogError ? (
+              {catalogError && (
                 <div className="catalog-empty catalog-error">
                   <AlertCircle size={16} /> {catalogError}
                   <button className="btn-secondary" onClick={() => void loadCatalog()} disabled={installModalBusy}>
                     {t('plugins.refresh', 'Refresh')}
                   </button>
                 </div>
+              )}
+              {/* A catalog that was read stays while it is read again, and when that fails. */}
+              {catalogLoading && catalog.length === 0 ? (
+                <div className="catalog-empty">
+                  <Loader2 size={20} className="animate-spin" />
+                </div>
               ) : catalog.length === 0 ? (
-                <div className="catalog-empty">{t('plugins.catalog.empty', 'No plugins in the catalog.')}</div>
+                !catalogError && (
+                  <div className="catalog-empty">{t('plugins.catalog.empty', 'No plugins in the catalog.')}</div>
+                )
               ) : (
                 <>
                   <div className="catalog-search">

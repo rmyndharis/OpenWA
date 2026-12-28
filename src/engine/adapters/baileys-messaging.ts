@@ -70,6 +70,7 @@ import { EngineTransportError } from '../../common/errors/engine-transport.error
 import { EngineThrottledError } from '../../common/errors/engine-throttled.error';
 import {
   EngineNotSentError,
+  markNeverWritten,
   markNothingSent,
   markOutcomeUnknown,
   provesNothingSent,
@@ -417,6 +418,9 @@ export async function resolveMediaBuffer(
 /** Baileys' DisconnectReason.connectionClosed, read without loading the library. */
 const CONNECTION_CLOSED = 428;
 
+/** What Baileys says, before writing anything, of a message it could encrypt for no device of the recipient. */
+export const ALL_ENCRYPTIONS_FAILED = 'All encryptions failed';
+
 /**
  * What a send answers 409 when its socket was replaced or stopped while the message was being written. The frame may
  * already be on the wire, so unlike the refusal of a send that sent nothing, it does not say to send it again.
@@ -457,11 +461,13 @@ const REVOKE_WINDOW_SECONDS = 2.5 * 24 * 60 * 60;
  * Baileys refuses a write on a socket that is not open with `Boom('Connection Closed', 428)` before
  * encoding anything, and a query still pending when the WebSocket closes rejects with the bare close
  * code. Either way nothing reached WhatsApp, so it is EngineNotSentError, which a retry may repeat.
- * Every other failure is returned untouched: a write the socket itself failed may have left.
+ * Every other failure keeps its answer: a write the socket itself failed may have left. Two are known to come before the
+ * write (markNeverWritten): one with a code, the 408 included, which is WhatsApp's no to a lookup, such as the 403 or
+ * 404 for a group the account has left, and a message that could be encrypted for no device.
  *
- *
- * So is a query WhatsApp never answered (isUnansweredQuery): every query a send makes is one of those awaited before
- * the stanza is written, so the lookup of the recipient's devices, keys or group members failed and nothing went out.
+ * A query WhatsApp never answered (isUnansweredQuery) is EngineNotSentError too: every query a send makes is one of those
+ * awaited before the stanza is written, so the lookup of the recipient's devices, keys or group members failed and
+ * nothing went out.
  */
 export function mapSendRefusal(error: unknown): unknown {
   if (isUnansweredQuery(error)) {
@@ -469,12 +475,14 @@ export function mapSendRefusal(error: unknown): unknown {
   }
   const code = refusedStatusCode(error);
   if (code === 429) return new EngineThrottledError('WhatsApp rate-limited the send (code 429)');
-  if (code === 408) return new EngineTransportError('WhatsApp timed out a query the send depends on (code 408)');
-  const boom = error as { isBoom?: unknown; output?: { statusCode?: unknown } } | null;
+  if (code === 408) {
+    return markNeverWritten(new EngineTransportError('WhatsApp timed out a query the send depends on (code 408)'));
+  }
+  const boom = error as { isBoom?: unknown; message?: unknown; output?: { statusCode?: unknown } } | null;
   if (typeof error === 'number' || (boom?.isBoom === true && boom.output?.statusCode === CONNECTION_CLOSED)) {
     return new EngineNotSentError('The WhatsApp connection closed before the message was sent');
   }
-  return error;
+  return code !== undefined || boom?.message === ALL_ENCRYPTIONS_FAILED ? markNeverWritten(error) : error;
 }
 
 /**

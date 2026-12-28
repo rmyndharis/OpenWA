@@ -1888,7 +1888,7 @@ test('the failure indicator shows its retry instruction alone in a thread too na
   const hint = declarationsOf(chatsCss, '.chats-page .messages-loading-older.failed > .older-failure-hint');
   assert.equal(hint.display, 'none', 'the retry instruction alone is hidden while the sentence is shown');
 
-  const blocks = containerBlocks(chatsCss);
+  const blocks = containerBlocks(chatsCss).filter(block => block.body.includes('.messages-loading-older'));
   assert.equal(blocks.length, 2, 'the indicator changes at two widths: the failure text, and the loading label');
   const narrow = blocks.find(block => block.body.includes('.older-failure-hint'));
   assert.ok(narrow, 'the failure text has a width at which it changes');

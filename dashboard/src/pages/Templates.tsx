@@ -292,6 +292,14 @@ export function Templates() {
         }
       />
 
+      {/* With nothing cached the list area itself explains the failure; this banner covers a failed later read. */}
+      {templatesError && templates.length > 0 && (
+        <div className="error-banner" role="alert">
+          <AlertCircle size={20} />
+          <span className="error-banner-text">{t('dashboard.loadError')}</span>
+        </div>
+      )}
+
       {sessionsFailed ? (
         <div className="templates-empty-page" role="alert">
           <AlertCircle size={48} strokeWidth={1} />

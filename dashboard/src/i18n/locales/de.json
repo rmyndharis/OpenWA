@@ -64,6 +64,7 @@
     "dashboard": "Dashboard",
     "sessions": "Sitzungen",
     "chats": "Chats",
+    "autoReply": "Automatische Antworten",
     "numberChecker": "Nummernprüfung",
     "webhooks": "Webhooks",
     "templates": "Vorlagen",
@@ -675,6 +676,7 @@
       "contactPlaceholder": "Nummer oder WhatsApp-ID...",
       "textPlaceholder": "Abzugleichender Text...",
       "addValue": "„{{value}}“ hinzufügen",
+      "notAdded": "Dieser Text gehört nicht zur Bedingung. Füge jeweils eine Nummer oder WhatsApp-ID hinzu oder leere das Feld.",
       "yes": "Ja",
       "no": "Nein",
       "fields": {
@@ -835,6 +837,42 @@
       "copied": "Vorlagenname wurde kopiert"
     },
     "sessionSelect": "Sitzung"
+  },
+  "autoReply": {
+    "title": "Automatische Antworten",
+    "subtitle": "Beantworte eingehende Nachrichten automatisch. Regeln werden von oben nach unten geprüft, und die erste passende antwortet.",
+    "newRule": "Neue Regel",
+    "createTitle": "Regel erstellen",
+    "editTitle": "Regel bearbeiten",
+    "deleteTitle": "Regel löschen",
+    "deleteConfirm": "Regel „{{name}}“ löschen? Diese Aktion kann nicht rückgängig gemacht werden.",
+    "sessionHint": "Diese Regel antwortet aus der Sitzung {{name}}.",
+    "namePlaceholder": "z. B. Preisliste",
+    "reply": "Antwort",
+    "replyPlaceholder": "Danke für deine Nachricht! Unsere Preisliste findest du unter https://example.com/prices",
+    "conditions": "Bedingungen",
+    "conditionsHint": "Die Regel antwortet, wenn alle Bedingungen erfüllt sind. Kanäle, Broadcast-Listen und Statusmeldungen erhalten nur dann eine Antwort, wenn eine Bedingung für den Chat-Typ sie nennt.",
+    "everyMessage": "Ohne Bedingung beantwortet diese Regel jede eingehende Nachricht, auch in Gruppen.",
+    "groupsToo": "Keine Bedingung schließt Gruppen aus, daher antwortet diese Regel auch in Gruppen.",
+    "cooldown": "Ruhezeit pro Chat (Sekunden)",
+    "cooldownHint": "Wie lange die Regel in einem Chat schweigt, nachdem sie dort geantwortet hat. Bleibt das Feld leer, gilt {{seconds}}. Bei 0 können sich zwei automatische Antworter ohne Pause gegenseitig antworten.",
+    "cooldownInvalid": "Gib eine ganze Zahl von 0 bis {{max}} ein.",
+    "empty": {
+      "title": "Noch keine Regeln",
+      "description": "Füge eine Regel hinzu, und diese Sitzung beantwortet die passenden Nachrichten.",
+      "noSessions": "Erstelle eine WhatsApp-Sitzung, bevor du Regeln hinzufügst.",
+      "loadErrorTitle": "Regeln konnten nicht geladen werden",
+      "forbiddenTitle": "Kein Zugriff auf Regeln für automatische Antworten",
+      "forbidden": "Regeln für automatische Antworten erfordern einen API-Schlüssel mit der Rolle Operator oder Admin."
+    },
+    "toasts": {
+      "created": "Regel wurde erstellt",
+      "createFailed": "Regel konnte nicht erstellt werden: {{message}}",
+      "updated": "Regel wurde aktualisiert",
+      "updateFailed": "Regel konnte nicht aktualisiert werden: {{message}}",
+      "deleted": "Regel wurde gelöscht",
+      "deleteFailed": "Regel konnte nicht gelöscht werden: {{message}}"
+    }
   },
   "apiKeys": {
     "capabilities": {
@@ -1063,8 +1101,14 @@
     "bulkRecipientsPlaceholder": "+491701234567",
     "bulkRecipientsHint": "Eine Telefonnummer oder Chat-ID pro Zeile (max. 100)",
     "bulkRecipientsCount": "Empfänger: {{count}}",
+    "bulkLinesLeftOut": "{{count}} Zeile ausgelassen",
+    "bulkLinesLeftOut_other": "{{count}} Zeilen ausgelassen",
+    "bulkTemplate": "Gespeicherte Vorlage einfügen",
+    "bulkTemplateChoose": "Vorlage auswählen",
     "bulkDelay": "Verzögerung zwischen Nachrichten (ms)",
     "bulkDelayHint": "1000–60000 ms (Standard: 3000)",
+    "bulkRandomizeDelay": "Jede Verzögerung um zufällige 0 bis 2 Sekunden verlängern",
+    "bulkStopOnError": "Bei der ersten fehlgeschlagenen Nachricht stoppen",
     "bulkMediaKind": "Senden als",
     "bulkMediaHint": "Mit Anhang wird die Nachricht zu dessen Bildunterschrift. Eine ausgewählte Datei wird direkt in der Anfrage mitgesendet, daher brauchen große Dateien für viele Empfänger stattdessen eine öffentliche Medien-URL.",
     "bulkMediaTooLarge": "Diese Datei ist zu groß, um sie direkt an {{count}} Empfänger zu senden: Bei dieser Anzahl darf eine Datei höchstens {{size}} groß sein. Verwende stattdessen eine öffentliche Medien-URL oder sende an weniger Empfänger.",
@@ -1099,12 +1143,18 @@
         "processing": "Wird verarbeitet",
         "completed": "Abgeschlossen",
         "cancelled": "Abgebrochen",
-        "failed": "Fehlgeschlagen"
+        "failed": "Fehlgeschlagen",
+        "sent": "Gesendet",
+        "notSent": "Nicht gesendet"
       },
       "progress": "{{sent}} von {{total}} gesendet · {{failed}} fehlgeschlagen · {{pending}} ausstehend",
+      "progressEnded": "{{sent}} von {{total}} gesendet · {{failed}} fehlgeschlagen · {{notSent}} nicht gesendet",
       "cancel": "Batch abbrechen",
       "cancelling": "Wird abgebrochen...",
-      "progressUnavailable": "Für die laufende Fortschrittsabfrage ist die Berechtigung messages:read erforderlich."
+      "progressUnavailable": "Für die laufende Fortschrittsabfrage ist die Berechtigung messages:read erforderlich.",
+      "results": "Ergebnisse je Empfänger",
+      "recipient": "Empfänger",
+      "copyFailedRecipients": "Fehlgeschlagene Empfänger kopieren"
     },
     "uncertainLabel": "Ergebnis unklar",
     "sendUncertain": "Ergebnis unklar. Prüfe den Chat, bevor du erneut sendest."

@@ -423,9 +423,20 @@ function useWindowSize() {
   return width;
 }
 
+/** What the cells show besides their row, and what changes while the table is on screen. */
+interface KeysTableMeta {
+  sessions: ReadonlyArray<{ id: string; name: string }>;
+  confirmPendingId: string | null;
+  ownLimits?: ApiKey;
+  ownIpFence?: (entry: string) => boolean;
+}
+
 const features = tableFeatures({
   columnVisibilityFeature,
   coreRowModel: createCoreRowModel(),
+  // Columns built anew replace every button in the table, and the focus on one is gone with it. So this is handed to
+  // the cells beside the columns.
+  tableMeta: {} as KeysTableMeta,
 });
 
 const columnHelper = createColumnHelper<typeof features, ApiKey>();
@@ -684,7 +695,7 @@ export function ApiKeys() {
           id: 'sessions',
           header: () => t('apiKeys.columns.sessions'),
           cell: info => {
-            const names = sessionScopeNames(info.getValue(), sessions);
+            const names = sessionScopeNames(info.getValue(), info.table.options.meta!.sessions);
             if (!names) {
               return <span className="sessions-cell all">{t('apiKeys.sessions.all')}</span>;
             }
@@ -782,6 +793,7 @@ export function ApiKeys() {
           header: () => t('apiKeys.columns.actions'),
           cell: info => {
             const apiKey = info.row.original;
+            const { confirmPendingId, ownLimits, ownIpFence } = info.table.options.meta!;
             // A restricted key may change or remove only keys that block everything it blocks and stay within its own
             // IP list and expiry, and remove itself; the API refuses the rest.
             const ips = apiKey.allowedIps ?? [];
@@ -839,13 +851,14 @@ export function ApiKeys() {
           },
         }),
       ]),
-    [t, sessions, openEdit, inheritedDeniedPermissions, signedInApiKeyId, ownLimits, ownIpFence, confirmPendingId],
+    [t, openEdit, inheritedDeniedPermissions, signedInApiKeyId],
   );
 
   const table = useTable({
     features,
     data: apiKeys,
     columns,
+    meta: { sessions, confirmPendingId, ownLimits, ownIpFence },
     state: { columnVisibility },
     onColumnVisibilityChange: setColumnVisibility,
   });

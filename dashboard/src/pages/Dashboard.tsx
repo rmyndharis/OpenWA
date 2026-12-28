@@ -2,7 +2,7 @@ import { Suspense, useRef, useState } from 'react';
 import { lazyWithRetry as lazy } from '../utils/lazyWithRetry';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { MessageSquare, Send, Webhook, Activity, Loader2 } from 'lucide-react';
+import { MessageSquare, Send, Webhook, Activity, AlertCircle, Loader2 } from 'lucide-react';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { useRole } from '../hooks/useRole';
 import { useToast } from '../hooks/useToast';
@@ -140,6 +140,14 @@ export function Dashboard() {
           </span>
         }
       />
+
+      {/* What was read before stays on screen, the counts and the badge included. */}
+      {sessionsError && (
+        <div className="error-banner" role="alert">
+          <AlertCircle size={20} />
+          <span className="error-banner-text">{t('dashboard.loadError')}</span>
+        </div>
+      )}
 
       <div className="stats-grid">
         {statsCards.map(({ label, value, icon: Icon, detail }) => (

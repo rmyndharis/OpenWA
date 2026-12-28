@@ -103,14 +103,9 @@ async function uninstallKeepingTheEntry(): Promise<{ warn: (title: string) => vo
     ),
   );
   await waitFor(() => assert.equal(catalogReads, 1));
-  const realConfirm = window.confirm;
-  window.confirm = () => true;
-  try {
-    fireEvent.click(await screen.findByTitle('Uninstall'));
-    await screen.findByText(KEPT);
-  } finally {
-    window.confirm = realConfirm;
-  }
+  fireEvent.click(await screen.findByTitle('Uninstall'));
+  fireEvent.click(rtl.within(await screen.findByRole('dialog')).getByRole('button', { name: 'Uninstall' }));
+  await screen.findByText(KEPT);
   await waitFor(() => assert.equal(catalogReads, 2));
   await waitFor(() => assert.equal(queryClient?.isFetching(), 0));
   return probe;

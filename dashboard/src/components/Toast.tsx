@@ -2,7 +2,7 @@ import { useState, useCallback, useMemo, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CheckCircle, XCircle, AlertCircle, Info, X } from 'lucide-react';
 import { ToastActionsContext, ToastContext, type Toast } from '../hooks/useToast';
-import { REQUEST_TIMEOUT_MESSAGE } from '../services/api';
+import { isConnectionLost, wordRequestError } from '../utils/timeoutText';
 import './Toast.css';
 
 // A toast id needs no cryptographic strength; crypto.randomUUID is undefined over plain HTTP on a LAN IP.
@@ -48,24 +48,8 @@ export function ToastProvider({ children }: ToastProviderProps) {
 
   const error = useCallback(
     (title: string, message?: string) => {
-      const detail = message === REQUEST_TIMEOUT_MESSAGE ? t('toast.requestTimeout') : message;
-      // Browser fetch rejections: Chromium 'Failed to fetch', Firefox 'NetworkError ...', WebKit exactly
-      // 'Load failed' (compared whole, so 'download failed ...' keeps its own toast). A proxy answering
-      // 502/503 with a non-JSON body surfaces as exactly 'HTTP <status>' (see handleErrorResponse). A 504
-      // keeps its own toast: the proxy reached the backend and stopped waiting, so the request (an import,
-      // a restart) may still be running and the caller's title says which one.
-      const m = detail?.toLowerCase().trim() ?? '';
-      const tl = title.toLowerCase().trim();
-      const isConnectionError =
-        m.includes('failed to fetch') ||
-        m.includes('networkerror') ||
-        m === 'load failed' ||
-        /^http 50[23]$/.test(m) ||
-        tl.includes('failed to fetch') ||
-        tl.includes('networkerror') ||
-        tl === 'load failed';
-
-      if (isConnectionError) {
+      // Many pages put the reason into the title, so it is looked for and worded there too.
+      if (isConnectionLost(title) || isConnectionLost(message ?? '')) {
         // De-dupe on the stable key (not the translated title) so a downed backend shows one toast.
         // The auto-dismiss timer is scheduled OUTSIDE the updater: state updaters must be
         // side-effect-free (React Strict Mode runs them twice, which would schedule two timers).
@@ -89,7 +73,12 @@ export function ToastProvider({ children }: ToastProviderProps) {
         setTimeout(() => removeToast(id), 6000);
         return;
       }
-      addToast({ type: 'error', title, message: detail, duration: 6000 });
+      addToast({
+        type: 'error',
+        title: wordRequestError(title, t),
+        message: message && wordRequestError(message, t),
+        duration: 6000,
+      });
     },
     [addToast, removeToast, t],
   );

@@ -45,6 +45,7 @@ const FOCUS_CUES: [string, string[]][] = [
     'pages/ApiKeys.css',
     ['.api-keys-page .modal-body > textarea:focus', '.api-keys-page .permission-search:focus-within'],
   ],
+  ['pages/AutoReply.css', ['.auto-reply-page .modal-body > textarea:focus']],
   [
     'pages/Chats.css',
     [
@@ -54,6 +55,7 @@ const FOCUS_CUES: [string, string[]][] = [
       '.chats-page .session-picker-add:focus-visible',
       '.chats-page .chat-row-menu-popover button:focus-visible',
       '.chats-page .room-menu-popover button:focus-visible',
+      '.chats-page button.slash-template-item:focus-visible',
       '.chats-page .chat-search-input:focus-within',
       '.chats-page .chat-item-card:focus-visible',
       '.chats-page .chat-row-menu-trigger:focus-visible',

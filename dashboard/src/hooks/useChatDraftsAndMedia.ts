@@ -128,6 +128,8 @@ export function useChatDraftsAndMedia({ selectedSessionId, activeChat, messages 
   const composerHandleRef = useRef<ChatComposerHandle | null>(null);
   const draftKeyRef = useRef<string | null>(null);
   const [chatDrafts, setChatDrafts] = useState<Record<string, string>>({});
+  // By the same key, what a template left in the field of a thread (see ChatComposer).
+  const [insertedDrafts, setInsertedDrafts] = useState<Record<string, string>>({});
   const openChatId = activeChat?.id;
   useLayoutEffect(() => {
     const previous = draftKeyRef.current;
@@ -244,6 +246,8 @@ export function useChatDraftsAndMedia({ selectedSessionId, activeChat, messages 
     setPreviewUrl,
     draftsRef,
     retryKeysRef,
+    insertedDrafts,
+    setInsertedDrafts,
     composerHandleRef,
     chatDrafts,
     sessionDrafts,

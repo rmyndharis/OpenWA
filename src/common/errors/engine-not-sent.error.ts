@@ -50,3 +50,21 @@ export function markOutcomeUnknown<T>(error: T): T {
 export function hasUnknownOutcome(error: unknown): boolean {
   return error !== null && typeof error === 'object' && raisedAfterAttempt.has(error);
 }
+
+/** Errors that ended a send before its message was written. */
+const neverWritten = new WeakSet<object>();
+
+/**
+ * Record that a send failed before its message was written, such as one to a group the account has left. Unlike
+ * markNothingSent it changes no answer and frees no `Idempotency-Key` or admission, and the send breaker goes on
+ * counting the failure: only what a batch says about the message reads it.
+ */
+export function markNeverWritten<T>(error: T): T {
+  if (error !== null && typeof error === 'object') neverWritten.add(error);
+  return error;
+}
+
+/** Whether markNeverWritten recorded the error. */
+export function wasNeverWritten(error: unknown): boolean {
+  return error !== null && typeof error === 'object' && neverWritten.has(error);
+}

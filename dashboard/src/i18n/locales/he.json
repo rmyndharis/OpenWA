@@ -68,6 +68,7 @@
     "dashboard": "דאשבורד",
     "sessions": "Sessions",
     "chats": "שיחות",
+    "autoReply": "מענה אוטומטי",
     "numberChecker": "בודק מספרים",
     "webhooks": "Webhooks",
     "templates": "תבניות",
@@ -688,6 +689,7 @@
       "contactPlaceholder": "מספר או מזהה WhatsApp...",
       "textPlaceholder": "טקסט להתאמה...",
       "addValue": "הוספת \"{{value}}\"",
+      "notAdded": "הטקסט הזה אינו חלק מהתנאי. יש להוסיף מספר או מזהה WhatsApp אחד בכל פעם, או לנקות את השדה.",
       "yes": "כן",
       "no": "לא",
       "fields": {
@@ -848,6 +850,42 @@
       "copied": "שם התבנית הועתק"
     },
     "sessionSelect": "Session"
+  },
+  "autoReply": {
+    "title": "מענה אוטומטי",
+    "subtitle": "מענה אוטומטי להודעות נכנסות. הכללים נבדקים מלמעלה למטה, והראשון שמתאים הוא שמשיב.",
+    "newRule": "כלל חדש",
+    "createTitle": "יצירת כלל",
+    "editTitle": "עריכת כלל",
+    "deleteTitle": "מחיקת כלל",
+    "deleteConfirm": "למחוק את הכלל \"{{name}}\"? לא ניתן לבטל פעולה זו.",
+    "sessionHint": "כלל זה משיב מתוך Session {{name}}.",
+    "namePlaceholder": "לדוגמה, מחירון",
+    "reply": "תשובה",
+    "replyPlaceholder": "תודה על ההודעה! המחירון שלנו נמצא בכתובת https://example.com/prices",
+    "conditions": "תנאים",
+    "conditionsHint": "הכלל משיב כאשר כל התנאים מתקיימים. ערוצים, רשימות שידור וסטטוסים מקבלים תשובה רק כאשר תנאי של סוג שיחה מציין אותם.",
+    "everyMessage": "ללא תנאים, הכלל הזה משיב לכל הודעה נכנסת, כולל בקבוצות.",
+    "groupsToo": "אין תנאי שמחריג קבוצות, ולכן הכלל הזה משיב גם בקבוצות.",
+    "cooldown": "זמן שקט לכל שיחה (בשניות)",
+    "cooldownHint": "כמה זמן הכלל שותק בשיחה אחרי שהשיב בה. אם השדה ריק, חל הערך {{seconds}}. עם הערך 0, שני מענים אוטומטיים עלולים להשיב זה לזה ללא הפסקה.",
+    "cooldownInvalid": "יש להזין מספר שלם בין 0 ל-{{max}}.",
+    "empty": {
+      "title": "אין עדיין כללים",
+      "description": "הוסיפו כלל, וה-Session הזה ישיב להודעות שמתאימות לו.",
+      "noSessions": "צרו Session WhatsApp לפני הוספת כללים.",
+      "loadErrorTitle": "לא ניתן לטעון את הכללים",
+      "forbiddenTitle": "אין גישה לכללי המענה האוטומטי",
+      "forbidden": "כללי מענה אוטומטי דורשים מפתח API עם תפקיד מפעיל או מנהל."
+    },
+    "toasts": {
+      "created": "הכלל נוצר",
+      "createFailed": "יצירת הכלל נכשלה: {{message}}",
+      "updated": "הכלל עודכן",
+      "updateFailed": "עדכון הכלל נכשל: {{message}}",
+      "deleted": "הכלל נמחק",
+      "deleteFailed": "מחיקת הכלל נכשלה: {{message}}"
+    }
   },
   "apiKeys": {
     "capabilities": {
@@ -1076,8 +1114,16 @@
     "bulkRecipientsPlaceholder": "+62812345678",
     "bulkRecipientsHint": "מספר טלפון או מזהה צ'אט אחד בכל שורה (עד 100)",
     "bulkRecipientsCount": "נמענים: {{count}}",
+    "bulkLinesLeftOut": "הושמטה {{count}} שורה",
+    "bulkLinesLeftOut_two": "הושמטו שתי שורות",
+    "bulkLinesLeftOut_many": "הושמטו {{count}} שורות",
+    "bulkLinesLeftOut_other": "הושמטו {{count}} שורות",
+    "bulkTemplate": "הוספת תבנית שמורה",
+    "bulkTemplateChoose": "בחרו תבנית",
     "bulkDelay": "השהיה בין הודעות (אלפיות שנייה)",
     "bulkDelayHint": "1000–60000 אלפיות שנייה (ברירת מחדל 3000)",
+    "bulkRandomizeDelay": "להוסיף לכל השהיה זמן אקראי של 0 עד 2 שניות",
+    "bulkStopOnError": "לעצור בהודעה הראשונה שנכשלת",
     "bulkMediaKind": "שליחה בתור",
     "bulkMediaHint": "כשמצורף קובץ, ההודעה הופכת לכיתוב שלו. קובץ שנבחר נשלח בתוך הבקשה עצמה, ולכן קבצים גדולים לנמענים רבים דורשים כתובת URL ציבורית למדיה במקום זאת.",
     "bulkMediaTooLarge": "הקובץ גדול מדי לשליחה ישירה אל {{count}} נמענים: בכמות כזו כל קובץ יכול להיות בגודל של {{size}} לכל היותר. יש להשתמש בכתובת URL ציבורית למדיה במקום זאת, או לשלוח לפחות נמענים.",
@@ -1112,12 +1158,18 @@
         "processing": "מעבד",
         "completed": "הושלם",
         "cancelled": "בוטל",
-        "failed": "נכשל"
+        "failed": "נכשל",
+        "sent": "נשלח",
+        "notSent": "לא נשלח"
       },
       "progress": "נשלחו {{sent}} מתוך {{total}} · {{failed}} נכשלו · {{pending}} ממתינים",
+      "progressEnded": "נשלחו {{sent}} מתוך {{total}} · {{failed}} נכשלו · {{notSent}} לא נשלחו",
       "cancel": "ביטול אצווה",
       "cancelling": "מבטל...",
-      "progressUnavailable": "מעקב התקדמות חי דורש את ההרשאה messages:read."
+      "progressUnavailable": "מעקב התקדמות חי דורש את ההרשאה messages:read.",
+      "results": "תוצאות לפי נמען",
+      "recipient": "נמען",
+      "copyFailedRecipients": "העתקת הנמענים שהשליחה אליהם נכשלה"
     },
     "uncertainLabel": "תוצאה לא ודאית",
     "sendUncertain": "התוצאה אינה ודאית. בדוק את הצ׳אט לפני שליחה חוזרת."
