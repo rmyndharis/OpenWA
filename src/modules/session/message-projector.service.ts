@@ -10,7 +10,7 @@ import { EngineRegistry } from '../../engine/engine-registry.service';
 import { KeyedMutationQueue } from '../../common/utils/keyed-mutation-queue';
 import { SessionLidResolver } from './session-lid-resolver.service';
 import { SessionOwnershipService, nodeOwnsSession } from './session-ownership.service';
-import { MessageMutationProjector, ownRowVerdict } from './message-mutation-projector';
+import { MessageMutationProjector, ownRowVerdict, unreadRowError } from './message-mutation-projector';
 import type { OwnRow } from './message-change-park';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
 import {
@@ -694,7 +694,9 @@ export class MessageProjector implements OnModuleDestroy {
   /** Whether a message the engine found is another one than the row under its id is of, as a repeat is judged. */
   async isAnotherMessage(id: string, message: IncomingMessage, callerChatId: string): Promise<boolean> {
     const source = { ...claimOf(message), callerChatId };
-    return (await this.mutationProjector.foreignRowReason(id, message.id, source)) !== null;
+    const verdict = await this.mutationProjector.storedRowVerdict(id, message.id, source);
+    if (verdict.unread) throw unreadRowError(verdict);
+    return verdict.reason !== null;
   }
 
   /** Run `work` in the message's turn: an edit, a reaction or a deletion that comes meanwhile waits for its end. */

@@ -146,7 +146,14 @@ describe('fetching the file of one message', () => {
     });
 
     // Another member of a group can send a message under the id of this one, and Baileys keeps messages by id alone.
-    it('is not found while the engine holds a message of somebody else under its id', async () => {
+    it.each([
+      ['is not found', undefined, { status: 404 }],
+      [
+        'gets no file, where its row cannot be read to tell,',
+        new Error('disk I/O error'),
+        { message: 'disk I/O error' },
+      ],
+    ])('%s while the engine holds a message of somebody else under its id', async (_what, failure, answer) => {
       const to = mediaFetch(ds);
       const group = { chatId: '120363001@g.us', from: '120363001@g.us' };
       const held = (author: string) => ({
@@ -155,10 +162,18 @@ describe('fetching the file of one message', () => {
       });
       await to.store({ ...group, waMessageId: 'AAAA', author: CHAT });
 
+      const findOne = to.messages.findOne.bind(to.messages);
+      const reads = jest
+        .spyOn(to.messages, 'findOne')
+        .mockImplementation(options =>
+          failure && options.select?.author ? Promise.reject(failure) : findOne(options),
+        );
+
       to.findMessageMedia.mockResolvedValue(held('628333@c.us'));
-      await expect(to.fetch('AAAA', group.chatId)).rejects.toMatchObject({ status: 404 });
+      await expect(to.fetch('AAAA', group.chatId)).rejects.toMatchObject(answer);
       expect(to.download).not.toHaveBeenCalled();
 
+      reads.mockRestore();
       to.findMessageMedia.mockResolvedValue(held(CHAT));
       await expect(to.fetch('AAAA', group.chatId)).resolves.toMatchObject({ fetched: true });
     });
