@@ -1121,6 +1121,10 @@ curl -X POST -H "X-API-Key: $API_KEY" \
 While the phone is offline, Baileys asks it for two expired files at most. The `503` of the next one says that the phone
 has not answered earlier requests: bring it online, then ask again.
 
+With `MESSAGE_INLINE_MEDIA=archive`, a file that `CHAT_MEDIA_ARCHIVE_TTL_DAYS` removed is not fetched again, as the next
+cleanup would delete it once more. The answer is `422` until that setting is raised above the age of the message, or set
+to `0`.
+
 **The files of a whole chat:** list its messages, then ask for one after the other with a pause between them. The pause
 keeps the loop under the default limit of 1000 requests an hour per IP address.
 
