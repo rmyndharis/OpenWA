@@ -159,7 +159,8 @@ mounted for any admin key.
 /number-checker    → Number Checker (single and bulk check of whether numbers are on WhatsApp) [operator]
 /webhooks          → Webhooks (per-session webhook endpoints)
 /templates         → Message Templates
-/message-tester    → Message Tester (ad-hoc send-* + check-number)
+/message-tester    → Message Tester (ad-hoc send-* + check-number; the bulk mode sends one message to up
+                     to 100 recipients, can start from a saved template, and lists the result of each)
 /logs              → Activity / Audit Logs            [admin only]
 /api-keys          → API Keys Management              [admin, unscoped key only]
 /infrastructure    → Infrastructure status & config   [admin, unscoped key only]
