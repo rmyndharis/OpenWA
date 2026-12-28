@@ -60,6 +60,7 @@ export function bindModalA11y(
   const active = doc.activeElement;
   let previouslyFocused =
     active && typeof (active as HTMLElement).focus === 'function' ? (active as HTMLElement) : null;
+  let around = surroundingsOf(previouslyFocused);
 
   const stackEntry = {};
   modalStack.push(stackEntry);
@@ -122,7 +123,10 @@ export function bindModalA11y(
         inertObserver?.disconnect();
         if (modalStack[modalStack.length - 1] === stackEntry) {
           const opener = doc.activeElement as HTMLElement | null;
-          if (opener && !card.contains(opener) && !opener.closest('[inert]')) previouslyFocused = opener;
+          if (opener && !card.contains(opener) && !opener.closest('[inert]')) {
+            previouslyFocused = opener;
+            around = surroundingsOf(opener);
+          }
           focusInitial();
         }
       })
@@ -137,28 +141,69 @@ export function bindModalA11y(
     if (modalStack.length === 0) doc.body.style.overflow = lockedOverflow;
     // Restore focus to the trigger — unless it left the document while the dialog was open
     // (e.g. the row that opened it was deleted), in which case focus() would throw/no-op.
-    if (!previouslyFocused || !doc.contains(previouslyFocused)) return;
-    previouslyFocused.focus();
-    keepFocusNear(doc, previouslyFocused);
+    if (!previouslyFocused) return;
+    if (doc.contains(previouslyFocused)) previouslyFocused.focus();
+    if (around) keepFocusNear(doc, previouslyFocused, around);
   };
+}
+
+interface Surroundings {
+  /** The dialog the control is in, or else the page: the focus stays inside it. */
+  area: HTMLElement;
+  /** The other controls there, from the next one on, then the ones before it from the nearest. */
+  nearest: HTMLElement[];
+}
+
+/** Taken while the dialog opens: by the time it closes, the control can be gone and the ones around it disabled. */
+function surroundingsOf(control: HTMLElement | null): Surroundings | null {
+  const area = control?.closest?.<HTMLElement>('[role="dialog"], main');
+  if (!control || !area) return null;
+  const controls = visibleFocusables(area);
+  const at = controls.indexOf(control);
+  return { area, nearest: [...controls.slice(at + 1), ...controls.slice(0, at).reverse()] };
 }
 
 /**
  * The trigger of a dialog that deletes a row is a button of that row, which leaves the page once the list is read again
- * and drops the focus on the document. The control nearest to it takes the focus then, unless something else has it.
+ * and drops the focus on the document. Unless something else has it by then, the focus goes to the same button of the
+ * next row, or of the one before: that one asks first as well, where the nearest control can act at once.
  */
-function keepFocusNear(doc: Document, trigger: HTMLElement): void {
-  const page = trigger.closest?.('main');
-  if (!page) return;
-  const controls = visibleFocusables(page);
-  const at = controls.indexOf(trigger);
-  const nearest = [...controls.slice(at + 1), ...controls.slice(0, at).reverse()];
-  const observer = new MutationObserver(() => {
-    if (doc.activeElement === trigger) return;
+function keepFocusNear(doc: Document, trigger: HTMLElement, { area, nearest }: Surroundings): void {
+  let returned = doc.activeElement === trigger;
+  const check = () => {
+    const active = doc.activeElement;
+    if (active === trigger) {
+      returned = true;
+      return;
+    }
+    // A dialog that followed on this one, such as the one with a new secret, has the focus until it closes.
+    const dialog = active?.closest('[role="dialog"]');
+    if (dialog && !dialog.contains(area)) return;
+    const lost = active === null || active === doc.body;
+    if (lost && trigger.isConnected && !returned) {
+      // A page that disables the button while its request runs enables it a moment after the dialog has closed.
+      trigger.focus();
+      returned = doc.activeElement === trigger;
+      return;
+    }
     observer.disconnect();
-    if (trigger.isConnected || doc.activeElement !== doc.body) return;
-    // The row is gone from under a pointer as well, and the page stays where it is for it.
-    nearest.find(control => control.isConnected)?.focus({ preventScroll: true });
-  });
-  observer.observe(page, { childList: true, subtree: true });
+    if (!lost || trigger.isConnected) return;
+    const same = nearest.filter(
+      control =>
+        control.tagName === trigger.tagName &&
+        control.className === trigger.className &&
+        control.title === trigger.title &&
+        control.textContent === trigger.textContent,
+    );
+    // Without a parent the button alone was taken away, and its row is still there.
+    for (const control of trigger.parentElement ? [...same, ...nearest] : nearest) {
+      // The row is gone from under a pointer as well, and the page stays where it is for it.
+      control.focus({ preventScroll: true });
+      if (doc.activeElement === control) return;
+    }
+  };
+  const observer = new MutationObserver(check);
+  observer.observe(area, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled'] });
+  // The button can have been enabled or removed in the very update that closed the dialog.
+  queueMicrotask(check);
 }

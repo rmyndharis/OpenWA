@@ -26,12 +26,32 @@ afterEach(() => rtl.cleanup());
 
 /** What the list is once it has been read again. */
 let readAgain: (rows: string[]) => void;
+/** Whether the page holds its row buttons back, as some do while a request runs. */
+let hold: (busy: boolean) => void;
 function Page() {
   const [rows, setRows] = useState(['a', 'b', 'c']);
-  const [target, setTarget] = useState<string | null>(null);
+  const [linked, setLinked] = useState(['a', 'b', 'c']);
+  const [target, setTarget] = useState<{ row: string; act: string } | null>(null);
+  const [secret, setSecret] = useState(false);
+  const [busy, setBusy] = useState(false);
   useEffect(() => {
     readAgain = setRows;
+    hold = setBusy;
   }, []);
+  const action = (row: string, act: string, onClick = () => setTarget({ row, act })) =>
+    h('button', {
+      key: act,
+      className: 'icon-btn',
+      title: act,
+      'aria-label': `${act} ${row}`,
+      disabled: busy,
+      onClick,
+    });
+  const confirm = () => {
+    if (target?.act === 'Unlink') setLinked(current => current.filter(row => row !== target.row));
+    if (target?.act === 'Renew') setSecret(true);
+    setTarget(null);
+  };
   return h(
     'main',
     null,
@@ -39,14 +59,30 @@ function Page() {
     h(
       'ul',
       null,
-      rows.map(row => h('li', { key: row }, h('button', { onClick: () => setTarget(row) }, `Delete ${row}`))),
+      rows.map(row =>
+        h(
+          'li',
+          { key: row },
+          action(row, 'Test', () => {}),
+          action(row, 'Renew'),
+          linked.includes(row) && action(row, 'Unlink'),
+          action(row, 'Delete'),
+        ),
+      ),
     ),
     target &&
       h(Modal, {
         open: true,
         onClose: () => setTarget(null),
-        title: 'Delete?',
-        children: h('button', { onClick: () => setTarget(null) }, 'Confirm'),
+        title: 'Sure?',
+        children: h('button', { onClick: confirm }, 'Confirm'),
+      }),
+    secret &&
+      h(Modal, {
+        open: true,
+        onClose: () => setSecret(false),
+        title: 'New secret',
+        children: h('button', { onClick: () => setSecret(false) }, 'Done'),
       }),
   );
 }
@@ -57,37 +93,97 @@ const focused = () => {
   const active = document.activeElement;
   return active === document.body ? 'the document' : (active?.getAttribute('aria-label') ?? active?.textContent);
 };
-function openAndConfirm(row: string): void {
-  rtl.act(() => button(`Delete ${row}`).focus());
-  rtl.fireEvent.click(button(`Delete ${row}`));
+function open(name: string): void {
+  rtl.act(() => button(name).focus());
+  rtl.fireEvent.click(button(name));
+}
+function openAndConfirm(name: string): void {
+  open(name);
   rtl.fireEvent.click(button('Confirm'));
-  assert.equal(focused(), `Delete ${row}`);
+  assert.equal(focused(), name);
 }
 const reads = (rows: string[]) => rtl.act(async () => readAgain(rows));
+const holds = (busy: boolean) => rtl.act(async () => hold(busy));
 
-test('the focus goes to the control nearest to a row that its dialog deleted', async () => {
+// Not the first button of that row, which acts at once: an Enter meant for the dialog that has just closed would press it.
+test('the focus goes to the same button of the row nearest to one that its dialog deleted', async () => {
   rtl.render(h(Page));
-  openAndConfirm('b');
+  openAndConfirm('Delete b');
   await reads(['a', 'c']);
   assert.equal(focused(), 'Delete c');
   // The last row has none after it.
-  openAndConfirm('c');
+  openAndConfirm('Delete c');
   await reads(['a']);
   assert.equal(focused(), 'Delete a');
-  openAndConfirm('a');
+  openAndConfirm('Delete a');
   await reads([]);
   assert.equal(focused(), 'Search');
 });
 
 test('focus that has moved on by then is left where it is', async () => {
   rtl.render(h(Page));
-  openAndConfirm('b');
+  openAndConfirm('Delete b');
   rtl.act(() => rtl.screen.getByLabelText('Search').focus());
   await reads(['a', 'c']);
   assert.equal(focused(), 'Search');
 
   // Nor does a dialog that deleted nothing hold on to the focus of its row.
-  openAndConfirm('a');
+  openAndConfirm('Delete a');
   await reads(['c', 'a']);
   assert.equal(focused(), 'Delete a');
+});
+
+test('a button that is held back until after its dialog has closed is waited for', async () => {
+  rtl.render(h(Page));
+  open('Delete b');
+  await holds(true);
+  await rtl.act(async () => rtl.fireEvent.click(button('Confirm')));
+  assert.equal(focused(), 'the document');
+  await holds(false);
+  assert.equal(focused(), 'Delete b');
+  await reads(['a', 'c']);
+  assert.equal(focused(), 'Delete c');
+
+  // Given back once: a press beside every control lets go of it, and the next read does not fetch it back.
+  open('Delete c');
+  await holds(true);
+  await rtl.act(async () => rtl.fireEvent.click(button('Confirm')));
+  await holds(false);
+  rtl.act(() => button('Delete c').blur());
+  await reads(['a', 'c', 'd']);
+  assert.equal(focused(), 'the document');
+
+  // Nor is it fetched from where it has gone in the meantime.
+  open('Delete c');
+  await holds(true);
+  await rtl.act(async () => rtl.fireEvent.click(button('Confirm')));
+  rtl.act(() => rtl.screen.getByLabelText('Search').focus());
+  await holds(false);
+  assert.equal(focused(), 'Search');
+});
+
+test('a row that is gone before its dialog closes leaves the focus near it as well', async () => {
+  rtl.render(h(Page));
+  open('Delete b');
+  await reads(['a', 'c']);
+  await rtl.act(async () => rtl.fireEvent.click(button('Confirm')));
+  assert.equal(focused(), 'Delete c');
+});
+
+test('a button that leaves its row hands the focus to the next one in it, not to another row', async () => {
+  rtl.render(h(Page));
+  open('Unlink b');
+  await rtl.act(async () => rtl.fireEvent.click(button('Confirm')));
+  assert.equal(focused(), 'Delete b');
+});
+
+test('a dialog that follows on the first does not lose the button both came from', async () => {
+  rtl.render(h(Page));
+  open('Renew b');
+  await holds(true);
+  await rtl.act(async () => rtl.fireEvent.click(button('Confirm')));
+  await holds(false);
+  assert.equal(focused(), 'Close', 'the second dialog has the focus while it is open');
+  await rtl.act(async () => rtl.fireEvent.click(button('Done')));
+  assert.equal(focused(), 'Renew b');
 });
