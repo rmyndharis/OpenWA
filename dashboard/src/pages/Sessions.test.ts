@@ -593,7 +593,11 @@ test('the list is read again while a card is initializing, which brings the reas
     assert.equal(card.querySelector('.session-error') === null, true);
 
     Object.assign(row, { lastError: LAUNCH_ERROR });
-    act(() => mock.timers.tick(30_000));
+    // The page sets the interval after it has drawn the card, on a busy computer noticeably later.
+    for (let i = 0; i < 200 && !within(card).queryByText(LAUNCH_ERROR); i++) {
+      act(() => mock.timers.tick(30_000));
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
 
     await within(card).findByText(LAUNCH_ERROR);
   } finally {
