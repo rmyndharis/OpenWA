@@ -268,6 +268,16 @@ describe('WwebjsMessaging.getMessageReceipts', () => {
 
       await expect(messaging.getMessageReceipts(phone, id)).resolves.toMatchObject({ readRemaining: 1 });
     });
+
+    // Opening it can read the chat from WhatsApp again, which can refuse that.
+    it('are found by the phone number without opening its chat', async () => {
+      const { id, message } = kept(lid, { from: account, to: phone });
+      const getChatById = jest.fn().mockRejectedValue(new Error('rate-overlimit 429'));
+      const { messaging } = makeMessaging({ [id]: message }, getChatById);
+
+      await expect(messaging.getMessageReceipts(phone, id)).resolves.toMatchObject({ readRemaining: 1 });
+      expect(getChatById).not.toHaveBeenCalled();
+    });
   });
 
   it.each([

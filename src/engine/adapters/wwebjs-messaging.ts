@@ -1806,7 +1806,7 @@ export class WwebjsMessaging {
     if (!SERIALIZED_MESSAGE_ID.test(messageId)) throw new MessageNotFoundError(messageId, chatId);
     const context = 'findMessageMedia';
     const since = navigationsSeen(this.host);
-    const { found, message, opened } = await this.withPage(context, async () => {
+    const { found, message } = await this.withPage(context, async () => {
       const { message: found, opened } = await this.findByEitherId(chatId, messageId, context);
       if (!found || found.type === MessageTypes.REVOKED) throw this.notFound(since, messageId, chatId);
       if (!found.hasMedia) throw noFileError(messageId);
@@ -1815,13 +1815,19 @@ export class WwebjsMessaging {
       message.media = declaredOnlyMedia(found);
       if (found.fromMe && found.ack !== undefined) message.deliveryStatus = wwebjsAckToDeliveryStatus(found.ack);
       if (await this.marksOwnAgent([found], since)) message.isAiGenerated = true;
-      return { found, message, opened };
+      // The row is read by the name the caller used, which finds it under the lid only through the pair of the two. The
+      // chat WhatsApp Web opens for the number tells it, not the message: the number at its end can be another
+      // contact's by now.
+      if (
+        parseWaId(chatId).kind === 'user' &&
+        message.chatId.endsWith('@lid') &&
+        !(await this.host.config.lidMappingStore?.findPhoneForLid?.(message.chatId))
+      ) {
+        const chat = opened ?? (await openChat(this.host, context, chatId))?.id._serialized;
+        if (chat === message.chatId) await this.reportLid(toNeutralJid(chatId), message.chatId);
+      }
+      return { found, message };
     });
-    // The row is read by the name the caller used, which finds it under the lid only through this pair. Not one that
-    // the message alone names: its number can be another contact's by now.
-    if (parseWaId(chatId).kind === 'user' && message.chatId.endsWith('@lid') && message.chatId === opened) {
-      await this.reportLid(toNeutralJid(chatId), message.chatId);
-    }
     return { message, download: () => this.downloadFound(found, message.chatId, messageId, since) };
   }
 
@@ -1842,16 +1848,13 @@ export class WwebjsMessaging {
     const isAsked = (id: string | undefined): boolean => Boolean(id) && toNeutralJid(id!) === toNeutralJid(chatId);
     const message = await this.client().getMessageById(messageId);
     const own = message && chatOf(message);
-    if (isAsked(own)) return { message };
+    if (own && (isAsked(own) || isAsked(message.fromMe ? message.to : message.from))) return { message };
     if (!message && !canBeEarlierId(messageId, chatId)) return {};
-    // Only a person's chat goes by two names. Opening a group or a channel reads it from WhatsApp again, and can fail.
+    // Only a person's chat goes by two names. Opening a chat can read it from WhatsApp again, which can refuse that.
     const isPerson = chatKind(chatId) === 'individual';
     const opened = isPerson ? (await openChat(this.host, context, chatId))?.id._serialized : undefined;
-    if (message) {
-      // A message that names no chat is in none, also when WhatsApp Web opens none for the name.
-      const inChat = Boolean(own) && (own === opened || isAsked(message.fromMe ? message.to : message.from));
-      return inChat ? { message, opened } : {};
-    }
+    // A message that names no chat is in none, also when WhatsApp Web opens none for the name.
+    if (message) return own && own === opened ? { message, opened } : {};
     const currentId = opened ? messageIdInChat(messageId, opened) : messageId;
     if (currentId === messageId) return {};
     const moved = await this.client().getMessageById(currentId);
