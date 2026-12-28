@@ -314,7 +314,7 @@ const RECEIPT_REPLACE = `            for (const { key, update: arrived } of msgU
                 // The receipt of a member of a broadcast list is kept apart from the message and from the others' receipts,
                 // as the listener judges it by who gave it.
                 const receipt = key.fromMe && arrived.status;
-                const keyStr = stringifyMessageKey(key) + (receipt && key.participant ? \`,\${key.participant}\` : '');
+                const keyStr = stringifyMessageKey(key) + (receipt && key.participant ? ',' + key.participant : '');
                 const held = data.historySets.messages[keyStr] || data.messageUpserts[keyStr]?.message || data.messageUpdates[keyStr]?.update;
                 // Of two statuses the further one counts. A refusal (0) stands between sent (2), which the account's own phone
                 // says of every message, and delivered (3), which proves that the message arrived.
