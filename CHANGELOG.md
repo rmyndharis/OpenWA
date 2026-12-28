@@ -245,6 +245,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Baileys: an edit or a deletion by another member of a group no longer changes a message that reaches the gateway
   together with it, as after a reconnect. The message was reported and stored with that member's text under its
   author's name, or not reported at all.
+- Update `ws` to 8.23.4, closing four high-severity advisories (GHSA-rx28-c24h-x234, GHSA-w7p6-25gg-jppr,
+  GHSA-25qv-j4h4-x525, GHSA-8862-65x6-997w). A WebSocket client could make the gateway hold hundreds of megabytes,
+  before its API key was checked.
+- Update `brace-expansion` to 5.1.6 and 2.1.8, and `minimatch` to 11.0.28, closing a high-severity advisory
+  (GHSA-6jwq-xf8q-xcwh) and four moderate ones (GHSA-69rp-mmxg-f33g, GHSA-x3pc-7mcg-p4r2, GHSA-p9q2-3w37-w9wr,
+  GHSA-5r2g-5pfx-4x5m).
 
 ## [0.42.0] - 2026-12-25
 
