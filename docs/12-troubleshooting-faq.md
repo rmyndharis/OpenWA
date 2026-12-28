@@ -1116,6 +1116,9 @@ curl -X POST -H "X-API-Key: $API_KEY" \
 | `422`                          | The setting named in `setting` refuses the file: downloads are off, or the message is past `MESSAGE_RETENTION_DAYS` or `CHAT_MEDIA_ARCHIVE_TTL_DAYS`, or a disappearing one |
 | `409` or `503`                 | The session is not ready, the download failed, or the phone has not uploaded an expired file again yet: keep the phone online and ask again                                 |
 
+While the phone is offline, Baileys asks it for two expired files at most. The `503` of the next one says that the phone
+has not answered earlier requests: bring it online, then ask again.
+
 **The files of a whole chat:** list its messages, then ask for one after the other with a pause between them. The pause
 keeps the loop under the default limit of 1000 requests an hour per IP address.
 

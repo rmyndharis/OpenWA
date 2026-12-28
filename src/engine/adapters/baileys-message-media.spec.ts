@@ -207,6 +207,42 @@ describe('downloading the file of a message found on Baileys', () => {
     expect(await failureOf(download())).toBeInstanceOf(EngineTransportError);
   });
 
+  it('leaves two of its requests to the phone unanswered, and then says that the phone was not asked', async () => {
+    process.env.MEDIA_DOWNLOAD_TIMEOUT_MS = '30';
+    const { download, events, downloadMediaMessage, updateMediaMessage } = await found();
+    const receive = async (...ids: string[]) => {
+      for (const id of ids) await events.mapMessage(stored(id), 'imageMessage');
+    };
+    const waiting: Array<(m: WAMessage) => void> = [];
+    const answer = (count: number): void => waiting.splice(0, count).forEach(done => done(stored('PHOTO', image(NEW))));
+    updateMediaMessage.mockImplementation(() => new Promise(resolve => waiting.push(resolve as never)));
+    downloadMediaMessage.mockImplementation(({ message }: WAMessage) =>
+      message?.imageMessage?.url === NEW ? Promise.resolve(streamOf('IMG')) : Promise.reject(hostAnswered(410)),
+    );
+
+    for (let i = 0; i < 2; i++) {
+      expect((await failureOf(download())).message).toContain('MEDIA_DOWNLOAD_TIMEOUT_MS');
+    }
+    const refused = await failureOf(download());
+    expect(refused).toBeInstanceOf(EngineTransportError);
+    expect(refused.message).toContain('has not answered earlier requests');
+    expect(updateMediaMessage).toHaveBeenCalledTimes(2);
+
+    // Three of the five are left to the messages that arrive.
+    await receive('LIVE1', 'LIVE2', 'LIVE3', 'LIVE4');
+    expect(updateMediaMessage).toHaveBeenCalledTimes(5);
+
+    // Those can take all five, and then a file asked for gets none.
+    answer(2);
+    await receive('LIVE5', 'LIVE6');
+    expect(updateMediaMessage).toHaveBeenCalledTimes(7);
+    expect((await failureOf(download())).message).toContain('has not answered earlier requests');
+
+    answer(1);
+    updateMediaMessage.mockImplementation(m => Promise.resolve({ ...m, message: image(NEW) }));
+    await expect(download()).resolves.toMatchObject({ data: Buffer.from('IMG').toString('base64') });
+  });
+
   // A live message waits for a slot, so requests in the slots would hold it up.
   it.each([
     ['the session', '0', 1],

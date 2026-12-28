@@ -1891,7 +1891,9 @@ from the arrival of a message, or from the time it was sent for one that came fr
 whatsapp-web.js finds any message WhatsApp Web holds, not only the 600 newest entries of the chat that react, delete and
 edit reach. Baileys finds it in the adapter's message store, which holds the newest `BAILEYS_MESSAGE_STORE_LIMIT`
 messages the session received or sent and none of a history sync. WhatsApp keeps a file on its servers for a limited
-time. After that the phone is asked once to upload it again, so it has to be online and still hold the file.
+time. After that the phone is asked once to upload it again, so it has to be online and still hold the file. Baileys
+leaves at most two such requests unanswered: until the phone answers one or the session reconnects, the next expired
+file gets a `503` that says so, and the phone is not asked for it.
 
 The answer comes when the file is stored. A client or a reverse proxy that waits less than `MEDIA_DOWNLOAD_TIMEOUT_MS`
 can give up first, while the gateway goes on: the same request again joins the download under way, or finds the file
