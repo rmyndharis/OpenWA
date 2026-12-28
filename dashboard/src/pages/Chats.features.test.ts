@@ -2656,6 +2656,22 @@ test('the room of a chat whose delete got no answer stays once its dialog is clo
   assert.equal(composer.value, 'half a sentence');
 });
 
+test('a dialog opened again after a delete without an answer waits for the reader', async () => {
+  const { screen, fireEvent } = rtl;
+  const { container } = renderPage();
+  await openRoom(container, 'Alice');
+  loseWrites = true;
+  await deleteAliceInVain();
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  pickRowAction('Alice', 'Delete chat');
+
+  aliceDeleted = true;
+  await readListAgain();
+  assert.ok(!listedNames(container).includes('Alice'), 'the list still has the chat');
+  assert.ok(screen.queryByRole('dialog'), 'the dialog closed by itself');
+  assert.equal(openRoomName(container), 'Alice', 'the room closed with it');
+});
+
 test('the room of a chat whose delete got no answer stays while Retry reads the list again and again', async () => {
   const { screen, fireEvent, waitFor } = rtl;
   failChats = true;

@@ -381,6 +381,7 @@ test('a video or voice note whose row holds its file can be saved, whether the b
     assert.equal(link.getAttribute('href'), container.querySelector('video, audio')?.getAttribute('src'));
     assert.equal(link.getAttribute('download'), name);
     assert.equal(link.getAttribute('target'), target);
+    assert.equal(link.getAttribute('rel'), target && 'noopener noreferrer');
     rtl.cleanup();
   }
 });
