@@ -42,7 +42,7 @@ export async function startSocketSession(t, from, callbacks = {}) {
   const stops = from?.stops ?? [];
   if (!from) {
     t.after(async () => {
-      for (const stop of stops) await stop();
+      for (const stop of stops) await stop(true);
       fs.rmSync(authDir, { recursive: true, force: true });
     });
   }
@@ -127,9 +127,11 @@ export async function startSocketSession(t, from, callbacks = {}) {
   sock.ev.emit('connection.update', { connection: 'open' });
 
   let stopped = false;
-  const stop = async () => {
+  const stop = async testOver => {
     if (stopped) return;
     stopped = true;
+    // A stop leaves the timers of the library's waits running, the longest for five minutes; a broken connection does not.
+    if (testOver) sock.ws.emit('error', new Error('the test is over'));
     await adapter.destroy();
     for (const client of server.clients) client.terminate();
     await new Promise(resolve => server.close(resolve));
