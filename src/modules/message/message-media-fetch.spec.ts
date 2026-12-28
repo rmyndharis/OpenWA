@@ -823,9 +823,12 @@ describe('fetching the file of one message', () => {
     it.each([
       ['whatsapp-web.js', undefined],
       ['Baileys', { fromMe: false }],
-    ])('is its deletion: nothing of it is stored, and nothing downloaded (%s)', async (_engine, actor) => {
+    ])('is an edit and its deletion: only that is announced, and nothing downloaded (%s)', async (_engine, actor) => {
       const to = mediaFetch(ds);
-      during(to, () => revoke(to, CHAT, actor));
+      during(to, () => {
+        void edit(to, 'a new caption');
+        void revoke(to, CHAT, actor);
+      });
 
       await expect(to.fetch()).rejects.toMatchObject({ status: 404 });
       expect(to.download).not.toHaveBeenCalled();
@@ -865,14 +868,16 @@ describe('fetching the file of one message', () => {
       expect(announced(to)).toEqual(['message.edited', 'message.reaction']);
     });
 
-    it('leaves it alone when it is the deletion of a message of another chat under the same id', async () => {
+    it('is an edit, announced though a message of another chat under the same id was deleted meanwhile', async () => {
       const to = mediaFetch(ds);
-      during(to, () => revoke(to, '628333@c.us', { fromMe: false }));
+      during(to, () => {
+        void edit(to, 'a new caption');
+        void revoke(to, '628333@c.us', { fromMe: false });
+      });
 
       await expect(to.fetch()).resolves.toMatchObject({ fetched: true });
-      await arrive(to);
-      expect(await to.row()).toMatchObject({ type: 'image', body: 'a caption' });
-      expect(announced(to)).toEqual(['message.revoked', 'message.received']);
+      expect(await to.row()).toMatchObject({ type: 'image', body: 'a new caption' });
+      expect(announced(to)).toEqual(['message.revoked', 'message.edited']);
     });
   });
 

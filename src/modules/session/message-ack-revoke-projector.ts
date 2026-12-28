@@ -454,7 +454,10 @@ export class MessageAckRevokeProjector {
     // peer still fences the write.
     const isOwned = (): boolean => nodeOwnsSession(this.ownership, id);
     const apply = (): void => {
-      void this.recordRevoke(id, revokedWaMessageId, source, true, isOwned);
+      const { announcedRevokes } = this.mutationProjector;
+      const key = `${id}:${message.chatId}:${revokedWaMessageId}`;
+      announcedRevokes.add(key);
+      void this.recordRevoke(id, revokedWaMessageId, source, true, isOwned).finally(() => announcedRevokes.delete(key));
       // The row of a message from before its chat moved to the lid can be under the id that names the number.
       if (earlierChatId) {
         void this.recordRevoke(id, messageIdInChat(revokedWaMessageId, earlierChatId), source, true, isOwned);

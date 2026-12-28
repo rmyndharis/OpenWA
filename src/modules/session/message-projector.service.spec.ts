@@ -341,6 +341,24 @@ describe('MessageProjector', () => {
       );
     });
 
+    it('keeps an edit that is still being written from following it', async () => {
+      Object.assign(eventsGateway, { emitMessageEdited: jest.fn() });
+      let written!: (result: { affected: number }) => void;
+      messageRepository.update.mockReturnValueOnce(new Promise(resolve => (written = resolve)));
+      projector.applyMessageEditQueued('s1', { messageId: 'M1', chatId: 'c1@c.us', body: 'a fix' } as never);
+      await settle();
+      expect(messageRepository.update).toHaveBeenCalledTimes(1);
+
+      projector.handleMessageRevoked('s1', engine, { id: 'M1', chatId: 'c1@c.us' } as never);
+      written({ affected: 1 });
+      await settle();
+      await settle();
+
+      expect(webhookService.dispatch.mock.calls.map(([, event]: [string, string]) => event)).toEqual([
+        'message.revoked',
+      ]);
+    });
+
     describe('when the engine says who made the revoke', () => {
       const revoke = { id: 'M1', revokedId: 'M1', chatId: 'c1@c.us' } as never;
       const row = (fields: Record<string, unknown>): void => {

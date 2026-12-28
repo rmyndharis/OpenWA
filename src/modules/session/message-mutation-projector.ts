@@ -159,6 +159,9 @@ async function claimedRow(
  * container could wire.
  */
 export class MessageMutationProjector {
+  /** The messages whose deletion is announced ahead of its write, by session, chat and id (see applyMessageEdit). */
+  readonly announcedRevokes = new Set<string>();
+
   constructor(
     private readonly messageRepository: Repository<Message>,
     private readonly eventsGateway: EventsGateway,
@@ -527,6 +530,8 @@ export class MessageMutationProjector {
       }
       await this.park(id, message.messageId, { edit: slot }, err);
     }
+    // A deletion is announced at once, while this edit waited or was written: its text would bring the message back.
+    revoked ||= this.announcedRevokes.has(`${id}:${message.chatId}:${message.messageId}`);
     if (revoked || (isLive && !isLive())) return;
 
     const editedPayload = message as unknown as Record<string, unknown>;
