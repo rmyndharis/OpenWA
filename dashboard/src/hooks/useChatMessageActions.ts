@@ -21,7 +21,7 @@ const EMPTY_BUTTON_PROMPTS: Record<string, ButtonPromptState> = {};
 
 /** Why the gateway could not fetch a file from WhatsApp. Asking again can only change `later`. */
 export interface MediaRefusal {
-  reason: 'gone' | 'tooLarge' | 'setting' | 'unknown' | 'later';
+  reason: 'gone' | 'tooLarge' | 'setting' | 'unknown' | 'unavailable' | 'later';
   /** The gateway setting that refuses the file. */
   setting?: string;
 }

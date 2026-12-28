@@ -343,6 +343,9 @@ const REFUSALS: Array<[name: string, answer: Answer, text: string, again: boolea
     "A gateway setting doesn't allow this file: MESSAGE_RETENTION_DAYS",
     false,
   ],
+  ['a message without a file', () => json(400, { code: 'NO_MEDIA' }), 'Media unavailable', false],
+  ['a key that may not fetch it', () => json(403), 'Media unavailable', false],
+  ['a gateway without the route', () => json(404, { message: `Cannot POST ${PATH}` }), 'Media unavailable', false],
   ['a session that is not started', () => json(400), LATER, true],
   ['a session that is not ready', () => json(409), LATER, true],
   ['a request over the rate limit', () => json(429), LATER, true],
@@ -377,6 +380,17 @@ test('a document says in place of its size why its file cannot come, and draws n
   assert.ok(!marker(container).querySelector('.chat-document-action svg'), 'the card still draws a download mark');
   assert.equal(container.querySelector('.chat-document-title')?.textContent, 'Document');
   assert.ok(inert(container));
+});
+
+test('a document that was fetched and then could not be read can be pressed again', async () => {
+  serve(NOT_STORED, () => json(200, { mimetype: 'application/pdf', filename: 'invoice.pdf' }), NOT_STORED, file);
+  const container = renderThread(fromHistory('document'));
+  rtl.fireEvent.click(marker(container));
+  await waitFor(() => assert.equal(container.querySelector('.chat-document-meta')?.textContent, LATER));
+  assert.equal(inert(container), false);
+  rtl.fireEvent.click(marker(container));
+  await waitFor(() => assert.deepEqual(saved, ['invoice.pdf']));
+  assert.deepEqual(calls.slice(2), [`GET ${PATH}`, `GET ${PATH}`]);
 });
 
 test('the keyboard stays on the button while the file is fetched, and on its message once the picture is there', async () => {

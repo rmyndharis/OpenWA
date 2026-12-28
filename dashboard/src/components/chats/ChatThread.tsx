@@ -77,7 +77,14 @@ const STATUS_ICONS: Record<NonNullable<ChatMessageView['status']>, ReactElement>
 };
 
 function mediaRefusalOf(error: unknown): MediaRefusal {
-  const { status, code, setting } = error as { status?: number; code?: string; setting?: string };
+  const { status, code, setting, message } = error as {
+    status?: number;
+    code?: string;
+    setting?: string;
+    message?: string;
+  };
+  // The key may not have the file, the message has none, or the gateway is older than the route that fetches it.
+  if (status === 403 || code === 'NO_MEDIA' || message?.startsWith('Cannot POST ')) return { reason: 'unavailable' };
   if (status === 404) return { reason: code === 'MEDIA_GONE' ? 'gone' : 'unknown' };
   if (status === 413) return { reason: 'tooLarge' };
   if (status === 422) return { reason: 'setting', setting };
@@ -336,6 +343,7 @@ function ChatThread({
       onMediaFetch?.(messageId, 'loading');
       let objectUrl: string | null = null;
       let handedOff = false;
+      let stored = false;
       const sameKey = keepsSameKey();
       // A 429 and the 503 of a full S3 download pool are refusals to try again, as the archived previews do.
       const readFile = () =>
@@ -353,6 +361,7 @@ function ChatThread({
           // Only a 404 says that the gateway has no file.
           if (error.status !== 404 || !storeMedia || !sameKey()) throw error;
           filename = (await storeMedia(messageId)).filename || filename;
+          stored = true;
           // The preview that takes the place of the button reads the file itself.
           return previews ? null : readFile();
         });
@@ -373,8 +382,9 @@ function ChatThread({
         onMediaFetch?.(messageId, undefined, previews);
       } catch (error) {
         if (!sameKey()) return;
-        // Say so on the bubble rather than failing mutely.
-        onMediaFetch?.(messageId, storeMedia ? mediaRefusalOf(error) : 'unavailable');
+        // Say so on the bubble rather than failing mutely. A file the gateway stored and then did not give is no refusal.
+        const refusal: MediaRefusal = stored ? { reason: 'later' } : mediaRefusalOf(error);
+        onMediaFetch?.(messageId, storeMedia ? refusal : 'unavailable');
       } finally {
         if (objectUrl && !handedOff) URL.revokeObjectURL(objectUrl);
       }
@@ -805,7 +815,7 @@ function ChatThread({
             const fetchState = pressed?.status;
             const refusal = typeof fetchState === 'object' ? fetchState : undefined;
             const failure =
-              fetchState === 'unavailable'
+              fetchState === 'unavailable' || refusal?.reason === 'unavailable'
                 ? t('chats.status.mediaUnavailable')
                 : refusal && t(`chats.media.refused.${refusal.reason}`, { setting: refusal.setting });
             // Asking again would get the same answer, so the bubble offers no second try.

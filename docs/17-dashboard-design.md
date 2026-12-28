@@ -476,10 +476,11 @@ prompt 404s. A message whose file the list left out shows a button in place of i
 media route and, on a `404`, has the gateway fetch the file from WhatsApp with
 `POST /sessions/:sessionId/messages/:chatId/:messageId/media`. A picture, sticker, video or voice
 note then shows in its bubble, whether the gateway held it or fetched it, and a document is saved. A
-refusal says why, and the button can be pressed again only when another try can help. What a press
-came to is kept until the page is left: a chat that is closed and opened again still shows the
-picture, the fetch that is running or the refusal. For a read-only key the press reads the route and
-no more, and a file that is not there is "Media unavailable".
+refusal says why, and the button can be pressed again only when another try can help. A message
+without a file, a key that may not fetch it and a gateway older than the route get a plain "Media
+unavailable". What a press came to is kept until the page is left: a chat that is closed and opened
+again still shows the picture, the fetch that is running or the refusal. For a read-only key the
+press reads the route and no more, and a file that is not there is "Media unavailable" too.
 
 A read-only key sees the prompt choices disabled and gets no reply, react or delete actions,
 the same as the disabled composer, no message search in the sidebar or in a chat, no New chat
