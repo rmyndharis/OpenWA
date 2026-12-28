@@ -281,7 +281,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Baileys: the picture, video, document or place above the text of a WhatsApp Business message arrives with it, such as
   an invoice in a template. Only the text was reported.
 - An announcement of WhatsApp itself arrives with its picture or video, on both engines. WhatsApp keeps such a file at a
-  static address, which neither of them read.
+  static address alone: whatsapp-web.js took the message for one without a file, and Baileys did not read that address.
 - Baileys: a product arrives with its picture, as on whatsapp-web.js.
 - Dashboard: a picture or a video above the text of a WhatsApp Business message, or of a product, is shown as one. It was
   a document to download.

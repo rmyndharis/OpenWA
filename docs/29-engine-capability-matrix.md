@@ -988,8 +988,9 @@ adapter boundary — none silently stubs.
 - **The `body` of a received location without a text differs by engine.** On whatsapp-web.js it is the map picture
   in base64, as WhatsApp Web keeps it; on Baileys it is empty. The place itself is in `location` on both.
 - **The type and the choices of a WhatsApp Business prompt differ by engine.** Such a message (a text with
-  buttons or rows under it) has that text as its `body` on both. On Baileys it is a `text`, with the picture,
-  video or document above the text as `media`, a product there as its picture, and a place there as
+  buttons or rows under it) has that text as its `body` on both, but for a prompt WhatsApp Web leaves to the
+  phone, which is an `unknown` with an empty `body` on whatsapp-web.js. On Baileys it is a `text`, with the
+  picture, video or document above the text as `media`, a product there as its picture, and a place there as
   `location`. On whatsapp-web.js it is what WhatsApp Web keeps: reply buttons, and a template that holds no
   interactive message, are an `image`, `video`, `document` or `location` when one of these stands above the
   text; any other prompt is a `text` with the file above it as `media`, and a place above it is not reported.
