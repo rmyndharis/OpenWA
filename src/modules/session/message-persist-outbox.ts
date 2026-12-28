@@ -989,7 +989,7 @@ export class MessagePersistOutbox {
         if (reason && !(await unpaired(named[0], named[1], resolveLid))) return undefined;
         const written =
           !reason && rowId && delivered.type !== 'revoked'
-            ? await this.writeOntoRow(id, rowId, delivered, () => requested() !== undefined)
+            ? await this.writeOntoRow(id, rowId, delivered, () => requested() !== undefined, !takeHeldChanges)
             : false;
         this.storedOnRequest.get(id)?.delete(waMessageId);
         return written
@@ -1004,13 +1004,15 @@ export class MessagePersistOutbox {
   /**
    * The write of {@link takeOverRequestedRow}. False when the row is gone or deleted, else `delivered` is the row. The
    * API send of the message can merge what it stored onto the row meanwhile: `requested` is false from then on, and
-   * that stays too.
+   * that stays too. `retry`: the message comes as the database refused it, and the text of an edited row stays, as an
+   * edit the message came with is kept beside it and written after it.
    */
   private async writeOntoRow(
     sessionId: string,
     rowId: string,
     delivered: Message,
     requested: () => boolean,
+    retry: boolean,
   ): Promise<boolean> {
     const { chatId, chatName, author, from, to, body, type, engineRef } = delivered;
     const repository = this.messageRepository;
@@ -1019,7 +1021,7 @@ export class MessagePersistOutbox {
       return await writes.write(async () => {
         let editedSince = false;
         const metadata = await updateMessageMetadata(repository, { id: rowId }, current => {
-          editedSince = Boolean(current.edited) && !delivered.metadata?.edited;
+          editedSince = Boolean(current.edited) && (retry || !delivered.metadata?.edited);
           const { reactions, edited } = current;
           const media = current.media as { data?: string; archived?: boolean } | undefined;
           // A hook may have taken the rest out of the message.
