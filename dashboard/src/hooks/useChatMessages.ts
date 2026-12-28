@@ -59,10 +59,10 @@ function mayPass(reason: unknown): boolean {
 }
 
 /** When what a thread was read too early for is asked for again: as the gateway suggests for a page that reloads. */
-const ASK_AGAIN_MS = 5_000;
+export const ASK_AGAIN_MS = 5_000;
 
 /** Whether WhatsApp Web is reloading its page, which it does under a session that still reads ready. */
-function pageReloading(reason: unknown): boolean {
+export function pageReloading(reason: unknown): boolean {
   return (reason as { code?: unknown } | null)?.code === 'ENGINE_PAGE_RELOADING';
 }
 

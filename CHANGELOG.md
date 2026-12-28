@@ -185,8 +185,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before, came in first. Either counted as that load, and a new one took the retry of a failed load from an open chat.
 - Dashboard: a chat that loads what it missed during a reconnect while its reader scrolls back for older messages gets
   both. The one asked for last took the place of the other.
-- Dashboard: a chat opened while WhatsApp Web reloads its page gets the messages only WhatsApp Web holds once the page
-  is back, and one already open keeps them. Either stayed without them until the thread was read again.
+- Dashboard: a chat or channel opened while WhatsApp Web reloads its page gets the messages only WhatsApp Web holds
+  once the page is back, and one already open keeps them. A chat stayed without them, and a channel showed an error.
 - Dashboard: a chat read while a message was still being sent shows it once, with its outcome. It appeared twice, and
   one of the two stayed pending until the thread was read again.
 - Dashboard: a chat stays where its reader is when a late history or a refresh brings older messages. It moved back by
