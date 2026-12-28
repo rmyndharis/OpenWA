@@ -1094,8 +1094,14 @@
     "bulkRecipientsPlaceholder": "+62812345678",
     "bulkRecipientsHint": "One phone number or chat ID per line (max 100)",
     "bulkRecipientsCount": "Recipients: {{count}}",
+    "bulkLinesLeftOut": "{{count}} line left out",
+    "bulkLinesLeftOut_other": "{{count}} lines left out",
+    "bulkTemplate": "Insert a saved template",
+    "bulkTemplateChoose": "Choose a template",
     "bulkDelay": "Delay Between Messages (ms)",
     "bulkDelayHint": "1000–60000 ms (default 3000)",
+    "bulkRandomizeDelay": "Add a random 0 to 2 seconds to each delay",
+    "bulkStopOnError": "Stop at the first failed message",
     "bulkMediaKind": "Send as",
     "bulkMediaHint": "With an attachment, the message becomes its caption. A picked file travels inside the request, so large files for many recipients need a public media URL instead.",
     "bulkMediaTooLarge": "This file is too large to send inline to {{count}} recipients: at that count each file can be at most {{size}}. Use a public media URL instead, or send to fewer recipients.",
@@ -1130,12 +1136,18 @@
         "processing": "Processing",
         "completed": "Completed",
         "cancelled": "Cancelled",
-        "failed": "Failed"
+        "failed": "Failed",
+        "sent": "Sent",
+        "notSent": "Not sent"
       },
       "progress": "Sent {{sent}} of {{total}} · {{failed}} failed · {{pending}} pending",
+      "progressEnded": "Sent {{sent}} of {{total}} · {{failed}} failed · {{notSent}} not sent",
       "cancel": "Cancel Batch",
       "cancelling": "Cancelling...",
-      "progressUnavailable": "Live progress polling requires the messages:read permission."
+      "progressUnavailable": "Live progress polling requires the messages:read permission.",
+      "results": "Results per recipient",
+      "recipient": "Recipient",
+      "copyFailedRecipients": "Copy the failed recipients"
     },
     "uncertainLabel": "Outcome Uncertain",
     "sendUncertain": "Outcome uncertain. Check the chat before resending."

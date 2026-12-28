@@ -182,6 +182,7 @@ export interface BatchMessageErrorDto {
   message: string;
   reason?: string;
   retryAfterSeconds?: number;
+  outcomeUnknown?: boolean;
 }
 
 export interface BatchMessageResultDto {

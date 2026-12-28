@@ -1094,8 +1094,14 @@
     "bulkRecipientsPlaceholder": "+62812345678",
     "bulkRecipientsHint": "Satu nomor telepon atau ID obrolan per baris (maks 100)",
     "bulkRecipientsCount": "Penerima: {{count}}",
+    "bulkLinesLeftOut": "{{count}} baris dilewati",
+    "bulkLinesLeftOut_other": "{{count}} baris dilewati",
+    "bulkTemplate": "Sisipkan templat tersimpan",
+    "bulkTemplateChoose": "Pilih templat",
     "bulkDelay": "Jeda Antar Pesan (ms)",
     "bulkDelayHint": "1000–60000 ms (bawaan 3000)",
+    "bulkRandomizeDelay": "Tambahkan 0 sampai 2 detik acak pada setiap jeda",
+    "bulkStopOnError": "Berhenti pada pesan pertama yang gagal",
     "bulkMediaKind": "Kirim sebagai",
     "bulkMediaHint": "Dengan lampiran, pesan menjadi keterangannya. Berkas yang dipilih dikirim di dalam permintaan, jadi berkas besar untuk banyak penerima memerlukan URL media publik.",
     "bulkMediaTooLarge": "Berkas ini terlalu besar untuk dikirim inline ke {{count}} penerima: pada jumlah tersebut tiap berkas maksimal {{size}}. Gunakan URL media publik, atau kirim ke lebih sedikit penerima.",
@@ -1130,12 +1136,18 @@
         "processing": "Memproses",
         "completed": "Selesai",
         "cancelled": "Dibatalkan",
-        "failed": "Gagal"
+        "failed": "Gagal",
+        "sent": "Terkirim",
+        "notSent": "Tidak terkirim"
       },
       "progress": "Terkirim {{sent}} dari {{total}} · {{failed}} gagal · {{pending}} menunggu",
+      "progressEnded": "Terkirim {{sent}} dari {{total}} · {{failed}} gagal · {{notSent}} tidak terkirim",
       "cancel": "Batalkan Batch",
       "cancelling": "Membatalkan...",
-      "progressUnavailable": "Pemantauan progres langsung memerlukan izin messages:read."
+      "progressUnavailable": "Pemantauan progres langsung memerlukan izin messages:read.",
+      "results": "Hasil per penerima",
+      "recipient": "Penerima",
+      "copyFailedRecipients": "Salin penerima yang gagal"
     },
     "uncertainLabel": "Hasil Tidak Pasti",
     "sendUncertain": "Hasil tidak pasti. Periksa chat sebelum mengirim ulang."

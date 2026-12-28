@@ -298,6 +298,17 @@ export class BatchMessageErrorDto {
     example: 34521,
   })
   retryAfterSeconds?: number;
+
+  @ApiPropertyOptional({
+    description:
+      'With `SEND_FAILED`: `true` when the message may have reached the recipient all the same, because the engine was ' +
+      'asked to send it and gave no clear answer, such as a timeout, a lost connection or a reload of its WhatsApp Web ' +
+      'page. Check the chat before sending to them again. Never `false`: every other failure goes without it, a ' +
+      'recipient WhatsApp cannot resolve and a chat it refused before the message was written included, and so does a ' +
+      'result stored by an earlier version.',
+    example: true,
+  })
+  outcomeUnknown?: boolean;
 }
 
 /** Per-recipient outcome of a batch send. */
@@ -346,7 +357,10 @@ export class BatchStatusResponseDto {
     type: String,
     format: 'date-time',
     nullable: true,
-    description: 'When the batch reached a terminal status; null while it is still running.',
+    description:
+      'When the batch ended; null while it is still running. A cancelled batch runs on until the message that was ' +
+      'being sent has its result, and gets no result after that. It stays null when that result was never stored, as ' +
+      'when the gateway stopped first.',
   })
   completedAt?: Date | null;
 }

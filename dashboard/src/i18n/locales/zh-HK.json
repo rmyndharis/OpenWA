@@ -1094,8 +1094,14 @@
     "bulkRecipientsPlaceholder": "+62812345678",
     "bulkRecipientsHint": "每行一個電話號碼或對話 ID（最多 100 個）",
     "bulkRecipientsCount": "收件人：{{count}}",
+    "bulkLinesLeftOut": "已略過 {{count}} 行",
+    "bulkLinesLeftOut_other": "已略過 {{count}} 行",
+    "bulkTemplate": "插入已儲存的範本",
+    "bulkTemplateChoose": "選擇範本",
     "bulkDelay": "訊息之間的延遲（毫秒）",
     "bulkDelayHint": "1000–60000 毫秒（預設 3000）",
+    "bulkRandomizeDelay": "每次延遲隨機增加 0 至 2 秒",
+    "bulkStopOnError": "遇到第一則傳送失敗的訊息時停止",
     "bulkMediaKind": "傳送為",
     "bulkMediaHint": "加入附件後，訊息會成為附件的說明文字。所選檔案會隨請求一併傳送，因此向大量收件人傳送大型檔案時，請改用公開的媒體 URL。",
     "bulkMediaTooLarge": "此檔案太大，無法直接傳送給 {{count}} 位收件人：以這個人數計，每個檔案最大只能為 {{size}}。請改用公開的媒體 URL，或減少收件人數目。",
@@ -1130,12 +1136,18 @@
         "processing": "處理中",
         "completed": "已完成",
         "cancelled": "已取消",
-        "failed": "失敗"
+        "failed": "失敗",
+        "sent": "已傳送",
+        "notSent": "未傳送"
       },
       "progress": "已發送 {{sent}}/{{total}} · {{failed}} 失敗 · {{pending}} 待發送",
+      "progressEnded": "已發送 {{sent}}/{{total}} · {{failed}} 失敗 · {{notSent}} 未發送",
       "cancel": "取消批次",
       "cancelling": "取消中...",
-      "progressUnavailable": "即時進度輪詢需要 messages:read 權限。"
+      "progressUnavailable": "即時進度輪詢需要 messages:read 權限。",
+      "results": "每位收件人的結果",
+      "recipient": "收件人",
+      "copyFailedRecipients": "複製傳送失敗的收件人"
     },
     "uncertainLabel": "結果不確定",
     "sendUncertain": "傳送結果不確定。重新傳送前請先檢查對話記錄。"

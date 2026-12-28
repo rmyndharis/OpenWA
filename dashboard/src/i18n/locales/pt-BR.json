@@ -1014,8 +1014,15 @@
     "bulkRecipientsPlaceholder": "+62812345678",
     "bulkRecipientsHint": "Um número de telefone ou ID de chat por linha (máx. 100)",
     "bulkRecipientsCount": "Destinatários: {{count}}",
+    "bulkLinesLeftOut": "{{count}} linha ignorada",
+    "bulkLinesLeftOut_many": "{{count}} linhas ignoradas",
+    "bulkLinesLeftOut_other": "{{count}} linhas ignoradas",
+    "bulkTemplate": "Inserir um modelo salvo",
+    "bulkTemplateChoose": "Escolha um modelo",
     "bulkDelay": "Intervalo entre mensagens (ms)",
     "bulkDelayHint": "1000–60000 ms (padrão: 3000)",
+    "bulkRandomizeDelay": "Acrescentar de 0 a 2 segundos aleatórios a cada intervalo",
+    "bulkStopOnError": "Parar na primeira mensagem que falhar",
     "bulkMediaKind": "Enviar como",
     "bulkMediaHint": "Com um anexo, a mensagem vira a legenda dele. Um arquivo selecionado vai dentro da própria requisição, então arquivos grandes para muitos destinatários precisam de uma URL de mídia pública.",
     "bulkMediaTooLarge": "Este arquivo é grande demais para enviar diretamente a {{count}} destinatários: com essa quantidade, cada arquivo pode ter no máximo {{size}}. Use uma URL de mídia pública ou envie para menos destinatários.",
@@ -1050,12 +1057,18 @@
         "processing": "Processando",
         "completed": "Concluído",
         "cancelled": "Cancelado",
-        "failed": "Falhou"
+        "failed": "Falhou",
+        "sent": "Enviado",
+        "notSent": "Não enviado"
       },
       "progress": "Enviadas {{sent}} de {{total}} · {{failed}} falharam · {{pending}} pendentes",
+      "progressEnded": "Enviadas {{sent}} de {{total}} · {{failed}} falharam · {{notSent}} não enviadas",
       "cancel": "Cancelar lote",
       "cancelling": "Cancelando...",
-      "progressUnavailable": "O acompanhamento de progresso em tempo real requer a permissão messages:read."
+      "progressUnavailable": "O acompanhamento de progresso em tempo real requer a permissão messages:read.",
+      "results": "Resultados por destinatário",
+      "recipient": "Destinatário",
+      "copyFailedRecipients": "Copiar os destinatários que falharam"
     },
     "uncertainLabel": "Resultado incerto",
     "sendUncertain": "Resultado incerto. Verifique a conversa antes de reenviar."

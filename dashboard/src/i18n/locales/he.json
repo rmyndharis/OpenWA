@@ -1107,8 +1107,16 @@
     "bulkRecipientsPlaceholder": "+62812345678",
     "bulkRecipientsHint": "מספר טלפון או מזהה צ'אט אחד בכל שורה (עד 100)",
     "bulkRecipientsCount": "נמענים: {{count}}",
+    "bulkLinesLeftOut": "הושמטה {{count}} שורה",
+    "bulkLinesLeftOut_two": "הושמטו שתי שורות",
+    "bulkLinesLeftOut_many": "הושמטו {{count}} שורות",
+    "bulkLinesLeftOut_other": "הושמטו {{count}} שורות",
+    "bulkTemplate": "הוספת תבנית שמורה",
+    "bulkTemplateChoose": "בחרו תבנית",
     "bulkDelay": "השהיה בין הודעות (אלפיות שנייה)",
     "bulkDelayHint": "1000–60000 אלפיות שנייה (ברירת מחדל 3000)",
+    "bulkRandomizeDelay": "להוסיף לכל השהיה זמן אקראי של 0 עד 2 שניות",
+    "bulkStopOnError": "לעצור בהודעה הראשונה שנכשלת",
     "bulkMediaKind": "שליחה בתור",
     "bulkMediaHint": "כשמצורף קובץ, ההודעה הופכת לכיתוב שלו. קובץ שנבחר נשלח בתוך הבקשה עצמה, ולכן קבצים גדולים לנמענים רבים דורשים כתובת URL ציבורית למדיה במקום זאת.",
     "bulkMediaTooLarge": "הקובץ גדול מדי לשליחה ישירה אל {{count}} נמענים: בכמות כזו כל קובץ יכול להיות בגודל של {{size}} לכל היותר. יש להשתמש בכתובת URL ציבורית למדיה במקום זאת, או לשלוח לפחות נמענים.",
@@ -1143,12 +1151,18 @@
         "processing": "מעבד",
         "completed": "הושלם",
         "cancelled": "בוטל",
-        "failed": "נכשל"
+        "failed": "נכשל",
+        "sent": "נשלח",
+        "notSent": "לא נשלח"
       },
       "progress": "נשלחו {{sent}} מתוך {{total}} · {{failed}} נכשלו · {{pending}} ממתינים",
+      "progressEnded": "נשלחו {{sent}} מתוך {{total}} · {{failed}} נכשלו · {{notSent}} לא נשלחו",
       "cancel": "ביטול אצווה",
       "cancelling": "מבטל...",
-      "progressUnavailable": "מעקב התקדמות חי דורש את ההרשאה messages:read."
+      "progressUnavailable": "מעקב התקדמות חי דורש את ההרשאה messages:read.",
+      "results": "תוצאות לפי נמען",
+      "recipient": "נמען",
+      "copyFailedRecipients": "העתקת הנמענים שהשליחה אליהם נכשלה"
     },
     "uncertainLabel": "תוצאה לא ודאית",
     "sendUncertain": "התוצאה אינה ודאית. בדוק את הצ׳אט לפני שליחה חוזרת."
