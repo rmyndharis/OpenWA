@@ -130,6 +130,12 @@ interface ChatComposerProps {
   draftsRef?: RefObject<Map<string, string>>;
   /** Shared per-thread retry key map so restored drafts keep their Idempotency-Key across room switches. */
   retryKeysRef?: RefObject<Map<string, PendingRetryKey>>;
+  /**
+   * The draft a template left in the field of each thread, trimmed. Owned by the page like the drafts, so that one with
+   * its placeholders still in it is held also when its chat is opened again.
+   */
+  insertedDrafts?: Record<string, string>;
+  setInsertedDrafts?: Dispatch<SetStateAction<Record<string, string>>>;
   /** Imperative handle allowing the page to restore a refused send's text when the active field is empty. */
   composerHandleRef?: RefObject<ChatComposerHandle | null>;
   attachment: StagedAttachment | null;
@@ -157,6 +163,8 @@ function ChatComposer({
   initialDraft,
   draftsRef,
   retryKeysRef,
+  insertedDrafts,
+  setInsertedDrafts,
   composerHandleRef,
   attachment,
   setAttachment,
@@ -170,6 +178,7 @@ function ChatComposer({
   const queryClient = useQueryClient();
   const localRetryKeysRef = useRef(new Map<string, PendingRetryKey>());
   const activeRetryKeysRef = retryKeysRef ?? localRetryKeysRef;
+  const [localInsertedDrafts, setLocalInsertedDrafts] = useState<Record<string, string>>({});
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   // Monotonic token invalidating an in-flight attachment FileReader: picking a second file (or
   // removing the attachment) before `onload` fires must win over the late-arriving bytes;
@@ -298,9 +307,9 @@ function ChatComposer({
   // (`/start`) does not open the picker again and can be sent; any other draft opens it. A refused send gives the draft
   // back as it went out: closed, if it had been.
   const [slashClosedFor, setSlashClosedFor] = useState<string | null>(null);
-  // Where the first placeholder of the template just inserted is, to be selected once the field holds the text. The end
-  // of the template where it has none.
-  const [unfilled, setUnfilled] = useState<{ start: number; end: number } | null>(null);
+  // Where the first placeholder of the template just inserted is, to be selected once the field holds the text, and where
+  // that template ends. The placeholder is that end too where it has none.
+  const [unfilled, setUnfilled] = useState<{ start: number; end: number; after: number } | null>(null);
   // The picker belongs to the field: its keys are handled there, so it is offered only while the field has focus.
   const [fieldFocused, setFieldFocused] = useState(false);
   const slashListId = useId();
@@ -358,11 +367,9 @@ function ChatComposer({
   // A template exactly as it was inserted is not sent: the Enter that follows an insert is a slip, not a decision.
   // Once the operator has edited it the text is theirs to send, with the notice still up while a placeholder is.
   // Compared as the send reads the draft, trimmed: whitespace around the template edits nothing of what goes out.
-  // One that went into a typed draft is held too, until that draft is edited: `slashClosedFor` is the text the insert
-  // left. It is also a `/word` whose list was dismissed, which goes out as typed.
-  const templateUnfilled =
-    placeholderLeft &&
-    (templateTexts.includes(messageInput.trim()) || (messageInput === slashClosedFor && !isSlashDraft(messageInput)));
+  // One that went into a typed draft is held too, until that draft is edited.
+  const asInserted = (insertedDrafts ?? localInsertedDrafts)[activeThreadKey] === messageInput.trim();
+  const templateUnfilled = placeholderLeft && (asInserted || templateTexts.includes(messageInput.trim()));
 
   // Escape dismisses the panel a button opened, the emoji picker or the canned replies, instead of closing the
   // conversation behind it.
@@ -536,18 +543,21 @@ function ChatComposer({
     focusField();
   };
 
-  // A template takes the place of the `/word` that asked for it, and goes in at the caret of any other draft.
+  // A template takes the place of a draft that is a `/word`, and goes in at the caret of any other. A placeholder that
+  // is still selected from the insert before is no choice of the operator's: the next template goes in after that one.
   const insertSlashTemplate = (template: SlashTemplate) => {
     const field = textInputRef.current;
     if (!field) return;
     const text = insertedText(template);
-    const [from, to] = slashActive ? [0, messageInput.length] : [field.selectionStart, field.selectionEnd];
+    let [from, to] = isSlashDraft(messageInput) ? [0, messageInput.length] : [field.selectionStart, field.selectionEnd];
+    if (asInserted && unfilled && from === unfilled.start && to === unfilled.end) from = to = unfilled.after;
     const draft = messageInput.slice(0, from) + text + messageInput.slice(to);
     setMessageInput(draft);
     setSlashClosedFor(draft);
+    (setInsertedDrafts ?? setLocalInsertedDrafts)(drafts => ({ ...drafts, [activeThreadKey]: draft.trim() }));
     // The placeholder is selected by its offset in the text as the field holds it.
     const { start, end } = firstPlaceholder(text) ?? { start: text.length, end: text.length };
-    setUnfilled({ start: from + start, end: from + end });
+    setUnfilled({ start: from + start, end: from + end, after: from + text.length });
   };
 
   // 7. Handle sending a message / media

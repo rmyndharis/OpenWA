@@ -489,6 +489,8 @@ export function Chats() {
                   initialDraft={draftsAndMedia.chatDrafts[openRoomKey] ?? ''}
                   draftsRef={draftsAndMedia.draftsRef}
                   retryKeysRef={draftsAndMedia.retryKeysRef}
+                  insertedDrafts={draftsAndMedia.insertedDrafts}
+                  setInsertedDrafts={draftsAndMedia.setInsertedDrafts}
                   composerHandleRef={draftsAndMedia.composerHandleRef}
                   attachment={draftsAndMedia.attachment}
                   setAttachment={draftsAndMedia.setAttachment}

@@ -238,6 +238,34 @@ test('a `/word` draft makes way for the template picked, as it does in the list 
   assert.equal(selected(), '{{order}}');
 });
 
+test('a `/word` draft whose own list was dismissed makes way for the template picked too', () => {
+  renderComposer();
+  rtl.act(() => field().focus());
+  rtl.fireEvent.change(field(), { target: { value: '/open' } });
+  rtl.fireEvent.keyDown(field(), { key: 'Escape' });
+  press(toggle());
+  press(named(/^Opening hours/));
+  assert.equal(field().value, 'Open until 17:00.');
+});
+
+test('a second template picked goes in behind the first, not over its placeholder', () => {
+  renderComposer('Hi Alice, ');
+  press(toggle());
+  press(named(/^Shipped/));
+  assert.equal(selected(), '{{order}}');
+  press(toggle());
+  press(named(/^Opening hours/));
+  assert.equal(field().value, `Hi Alice, ${SHIPPED_TEXT}Open until 17:00.`);
+  assert.equal(named('Send').hasAttribute('disabled'), true, 'the placeholder of the first can go out');
+
+  // A placeholder the operator selected is what the next template takes the place of.
+  const from = field().value.indexOf('{{name}}');
+  field().setSelectionRange(from, from + '{{name}}'.length);
+  press(toggle());
+  press(named(/^Opening hours/));
+  assert.equal(field().value, `Hi Alice, ${SHIPPED_TEXT.replace('{{name}}', 'Open until 17:00.')}Open until 17:00.`);
+});
+
 for (const [place, at, left] of [
   ['the search field', search, FIELD],
   ['a template', () => named(/^Shipped/), FIELD],
