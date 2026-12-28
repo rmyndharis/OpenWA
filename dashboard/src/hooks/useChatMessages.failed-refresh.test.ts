@@ -28,6 +28,8 @@ let upsertCachedMessage: typeof upsertFn;
 const clients: QueryClient[] = [];
 const stored: Array<{ chat: string; offset: number; limit: number; media: boolean }> = [];
 let storedStatus = 200;
+/** Whether a stored read that asks for files is refused. */
+let filesRefused = false;
 /** The stored reads with this offset are answered by hand, with the rows of when they were asked for, or never. */
 let unanswered: number | undefined;
 const late: Array<() => void> = [];
@@ -129,10 +131,11 @@ before(async () => {
         ...newest.map(m => (media || !m.metadata?.media.data ? m : withoutFile(m))),
         ...Array.from({ length: older }, (_, i) => row(i)),
       ];
+      const status = media && filesRefused ? 503 : storedStatus;
       const answer =
-        storedStatus === 200
+        status === 200
           ? json({ messages: rows.slice(offset, offset + Math.min(limit, 100)), total: rows.length })
-          : json({ message: 'refused' }, storedStatus);
+          : json({ message: 'refused' }, status);
       if (offset === unanswered) return new Promise(resolve => late.push(() => resolve(answer)));
       return Promise.resolve(answer);
     }
@@ -151,6 +154,7 @@ afterEach(async () => {
   }
   stored.length = 0;
   storedStatus = 200;
+  filesRefused = false;
   unanswered = undefined;
   late.length = 0;
   historyReads = 0;
@@ -696,9 +700,84 @@ for (const turn of ['the last', 'one more']) {
     unanswered = undefined;
     late[1]();
     await rtl.waitFor(() => assert.deepEqual(onItsWay(result.current.data), [['WA1', 'sent']]));
+    await moment();
     assert.equal(result.current.data?.at(-1)?.metadata?.media?.data, turn === 'the last' ? undefined : photo.data);
   });
 }
+
+const lastMedia = (messages: ReturnType<typeof useChatMessagesFn>['data']) => messages?.at(-1)?.metadata?.media;
+
+// That turn can come after those two minutes: the tab was hidden or the chat closed, or another read was slow.
+for (const file of [true, false]) {
+  test(`a picture whose file was refused reads sent, and ${file ? 'is shown with it' : 'is asked about no more when it is refused again'} in a turn after its two minutes`, async t => {
+    newest = [{ ...outgoing(Date.now()), metadata: { media: photo } }];
+    const { client, result } = await open(false);
+    filesRefused = true;
+    newest = [{ ...newest[0], id: 'echo', waMessageId: 'WA1', status: 'sent' }];
+    await rtl.waitFor(() => assert.deepEqual(onItsWay(result.current.data), [['WA1', 'sent']]));
+    focusManager.setFocused(false);
+    await moment();
+    assert.equal(lastMedia(result.current.data)?.omitted, true, 'it has no button that loads its file');
+    // Its event can come after that, and names no file either.
+    rtl.act(() => upsertCachedMessage(client, KEY, { ...withoutFile(newest[0]), id: 'WA1' }));
+
+    const now = Date.now;
+    t.mock.method(Date, 'now', () => now() + 120_000);
+    filesRefused = !file;
+    stored.length = 0;
+    focusManager.setFocused(true);
+    await rtl.waitFor(() =>
+      assert.deepEqual(
+        stored.map(read => read.media),
+        [false, true],
+      ),
+    );
+    await moment();
+    assert.equal(stored.length, 2, 'asked about after that turn');
+    assert.deepEqual(onItsWay(result.current.data), [['WA1', 'sent']]);
+    assert.equal(lastMedia(result.current.data)?.data, file ? photo.data : undefined);
+  });
+}
+
+for (const [what, id] of [
+  ['', 'text'],
+  [' whose own copy took its place', 'echo of the text'],
+] as const) {
+  test(`a text${what} does not wait for the file of a picture sent with it`, async () => {
+    const text = { ...outgoing(Date.now() - 1_000), id: 'text' };
+    const picture = { ...outgoing(Date.now()), metadata: { media: photo } };
+    newest = [picture, text];
+    const { result } = await open(false);
+    filesRefused = true;
+    newest = [
+      { ...picture, id: 'echo', waMessageId: 'WA2', status: 'sent' },
+      { ...text, id, waMessageId: 'WA1', status: 'sent' },
+    ];
+    const sent = [
+      ['WA1', 'sent'],
+      ['WA2', 'sent'],
+    ];
+    await rtl.waitFor(() => assert.deepEqual(onItsWay(result.current.data), sent));
+    filesRefused = false;
+    await rtl.waitFor(() => assert.deepEqual(lastMedia(result.current.data), photo));
+    assert.deepEqual(onItsWay(result.current.data), sent);
+  });
+}
+
+test('a picture whose file was refused is asked about no more under more messages than an answer holds', async () => {
+  newest = [{ ...outgoing(Date.now() - 1_000), metadata: { media: photo } }];
+  const { result } = await open(false);
+  filesRefused = true;
+  newest = [{ ...newest[0], id: 'echo', waMessageId: 'WA1', status: 'sent' }];
+  await rtl.waitFor(() => assert.deepEqual(onItsWay(result.current.data), [['WA1', 'sent']]));
+  const newer = { ...outgoing(Date.now()), status: 'sent' as const, body: 'newer' };
+  newest = [...Array.from({ length: 20 }, (_, i) => ({ ...newer, id: `n${i}`, waMessageId: `N${i}` })), ...newest];
+  await moment();
+  const reads = stored.length;
+  await moment();
+  assert.equal(stored.length, reads);
+  assert.deepEqual(onItsWay(result.current.data?.slice(-1)), [['WA1', 'sent']], 'some of the newer ones are missing');
+});
 
 // What the thread learned of a message since is newer than the answer that says what became of it.
 for (const by of ['its events', 'a refresh']) {
