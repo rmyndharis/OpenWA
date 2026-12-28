@@ -162,6 +162,20 @@ export function provablyDifferent(
 }
 
 /**
+ * Whether two ids differ only as a lid and a phone number with no reported pairing do: {@link provablyDifferent} keeps
+ * them apart, though they may name one contact.
+ */
+export async function unpaired(
+  a?: string | null,
+  b?: string | null,
+  resolveLid?: (jid: string) => Promise<string | null>,
+): Promise<boolean> {
+  const lid = [a, b].find(jid => jid && entityOf(jid)?.kind === 'lid');
+  const phone = [a, b].find(jid => jid && entityOf(jid)?.kind === 'user');
+  return Boolean(lid && phone && !(await resolveLid?.(lid)));
+}
+
+/**
  * Why a change must not touch the stored row it names, or null when it may.
  *
  * Baileys applies no validation to an edit, a revoke or a reaction: it hands over whatever a participant

@@ -19,6 +19,7 @@ describe('MessageRecoveryPark', () => {
     writeEdit: jest.fn().mockResolvedValue(undefined),
     storeReactions: jest.fn().mockResolvedValue(undefined),
     replaceForwardPlaceholderOnce: jest.fn().mockResolvedValue(undefined),
+    takeOverRequestedRow: jest.fn().mockResolvedValue(undefined),
     storeHistory: jest.fn().mockResolvedValue([]),
     enqueueMessageMutation: jest.fn((_s, _m, work) => void work()),
     getChatMediaArchive: jest.fn().mockReturnValue(undefined),

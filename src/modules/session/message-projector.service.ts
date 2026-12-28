@@ -108,8 +108,8 @@ export class MessageProjector implements OnModuleDestroy {
 
   // Ids whose row a request for their file wrote (see storeOnRequest), by session. Nothing was announced for such a row,
   // so a live delivery of the message that was still on its way, its file being downloaded or its hooks running, loses
-  // its insert to it without being the repeat such a loss stands for (see persistInboundMessage). Kept while the session
-  // restarts, as an engine hands over again what the stop cut short.
+  // its insert to it without being the repeat such a loss stands for (see MessagePersistOutbox.takeOverRequestedRow).
+  // Kept while the session restarts, as an engine hands over again what the stop cut short.
   private readonly storedOnRequest = new Map<string, Set<string>>();
 
   // When each engine last stamped its session's lastActiveAt. By engine, not session, so a replacement engine stamps
@@ -216,6 +216,8 @@ export class MessageProjector implements OnModuleDestroy {
           this.storeReactions(sessionId, waMessageId, changes, judge, own),
         replaceForwardPlaceholderOnce: (sessionId, echo, source) =>
           this.persistOutbox.replaceForwardPlaceholderOnce(sessionId, echo, source),
+        takeOverRequestedRow: (sessionId, delivered, direction, claim) =>
+          this.persistOutbox.takeOverRequestedRow(sessionId, delivered, direction, claim),
         storeHistory: (sessionId, messages, isLive) => this.storeHistory(sessionId, messages, isLive),
         enqueueMessageMutation: (sessionId, waMessageId, work) =>
           this.enqueueMessageMutation(sessionId, waMessageId, work),
@@ -598,10 +600,12 @@ export class MessageProjector implements OnModuleDestroy {
    */
   async storeOnRequest(id: string, engine: IWhatsAppEngine, message: IncomingMessage): Promise<void> {
     const isOwnedLive = (): boolean => this.engines.isLive(id, engine) && nodeOwnsSession(this.ownership, id);
+    // Noted already by a request that named the chat otherwise: the row is that one's, and so is the note.
+    const noted = this.storedOnRequest.get(id)?.has(message.id) === true;
     // Ahead of the read, so that a live insert landing after it takes the id back.
     noteMessageId(this.storedOnRequest, id, message.id);
     if (await this.messageRepository.existsBy({ sessionId: id, waMessageId: message.id })) {
-      this.storedOnRequest.get(id)?.delete(message.id);
+      if (!noted) this.storedOnRequest.get(id)?.delete(message.id);
       return;
     }
     try {
@@ -669,6 +673,11 @@ export class MessageProjector implements OnModuleDestroy {
   /** Queue a message-scoped mutation. A failed operation is isolated so later events still run. */
   enqueueMessageMutation(id: string, messageId: string, work: () => Promise<void>): void {
     this.mutationProjector.enqueueMessageMutation(id, messageId, work);
+  }
+
+  /** Run `work` in the message's turn: an edit, a reaction or a deletion that comes meanwhile waits for its end. */
+  inMessageTurn<T>(id: string, messageId: string, work: () => Promise<T>): Promise<T> {
+    return this.mutationProjector.inMessageTurn(id, messageId, work);
   }
 
   /** Stored-row update for a REST outbound edit, on the same mutation chain (see MessageMutationProjector). */

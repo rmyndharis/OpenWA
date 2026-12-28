@@ -14,7 +14,7 @@ import {
   isEphemeralStorageEnabled,
   isMediaDownloadEnabled,
 } from '../../engine/adapters/inbound-media-cap';
-import type { IncomingMessage } from '../../engine/interfaces/whatsapp-engine.interface';
+import type { FoundMessageMedia, IncomingMessage } from '../../engine/interfaces/whatsapp-engine.interface';
 import { MessageProjector } from '../session/message-projector.service';
 import {
   SendTextMessageDto,
@@ -847,32 +847,46 @@ export class MessageService implements PluginMessagePort {
       if (row?.type === 'revoked') throw notFound();
       let archived = row ? this.archivesFile(row.createdAt, row.direction === MessageDirection.OUTGOING) : false;
 
-      const found = await engine.findMessageMedia(await this.engineChatOf(sessionId, { chatId, messageId }), messageId);
-      const { message } = found;
-      const disappearing = !isEphemeralStorageEnabled() && (message.ephemeralDuration ?? 0) > 0;
-      if (row ? isDroppedEphemeral(message) : disappearing) {
-        throw refusedBySetting(
-          'STORE_EPHEMERAL_MESSAGES',
-          'STORE_EPHEMERAL_MESSAGES=false: the gateway stores no disappearing messages',
+      const find = async (): Promise<FoundMessageMedia> => {
+        const found = await engine.findMessageMedia(
+          await this.engineChatOf(sessionId, { chatId, messageId }),
+          messageId,
         );
-      }
+        const disappearing = !isEphemeralStorageEnabled() && (found.message.ephemeralDuration ?? 0) > 0;
+        if (row ? isDroppedEphemeral(found.message) : disappearing) {
+          throw refusedBySetting(
+            'STORE_EPHEMERAL_MESSAGES',
+            'STORE_EPHEMERAL_MESSAGES=false: the gateway stores no disappearing messages',
+          );
+        }
+        return found;
+      };
 
-      if (!row) {
-        // The row has to be found again by the names the caller used, as the media route looks for it. The lookup may
-        // just have learned the lid of the contact.
-        const ids = await this.resolveJidCandidates(chatId);
-        if (message.id !== messageId || !ids.includes(message.chatId)) throw notFound();
-        archived = this.archivesFile(
-          message.timestamp ? new Date(message.timestamp * 1000) : new Date(),
-          message.fromMe,
-        );
-        await this.messageProjector.storeOnRequest(sessionId, engine, message);
+      let found: FoundMessageMedia;
+      if (row) {
+        found = await find();
+      } else {
+        // A deletion, an edit or a reaction that comes from the lookup on finds no row, so it waits for the one below.
+        found = await this.messageProjector.inMessageTurn(sessionId, messageId, async () => {
+          const answer = await find();
+          const { message } = answer;
+          // The row has to be found again by the names the caller used, as the media route looks for it. The lookup may
+          // just have learned the lid of the contact.
+          chatIds = await this.resolveJidCandidates(chatId);
+          if (message.id !== messageId || !chatIds.includes(message.chatId)) throw notFound();
+          archived = this.archivesFile(
+            message.timestamp ? new Date(message.timestamp * 1000) : new Date(),
+            message.fromMe,
+          );
+          await this.messageProjector.storeOnRequest(sessionId, engine, message);
+          return answer;
+        });
         // Its live delivery can have stored the message meanwhile, file included.
-        const arrived = await this.describeStoredMedia(sessionId, ids, messageId);
+        const arrived = await this.describeStoredMedia(sessionId, chatIds, messageId);
         if (arrived) return arrived;
-        row = await findRow(ids);
+        // Behind what waited: a message deleted meanwhile is not downloaded.
+        row = await this.messageProjector.inMessageTurn(sessionId, messageId, () => findRow(chatIds));
         if (!row || row.type === 'revoked') throw notFound();
-        chatIds = ids;
       }
 
       const file = await found.download();

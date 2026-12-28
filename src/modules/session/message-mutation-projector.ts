@@ -239,6 +239,13 @@ export class MessageMutationProjector {
     this.messageMutations.enqueue(`${id}:${messageId}`, work);
   }
 
+  /** Run `work` in the message's turn among its queued changes, and settle with what it answers. */
+  inMessageTurn<T>(id: string, messageId: string, work: () => Promise<T>): Promise<T> {
+    return new Promise<T>((resolve, reject) =>
+      this.enqueueMessageMutation(id, messageId, () => work().then(resolve, reject)),
+    );
+  }
+
   /**
    * Why a change must not touch the stored row it names (see message-mutation-guard), or null: the row
    * is absent, unreadable, or the change is consistent with it. Never rejects: a read that fails lets the

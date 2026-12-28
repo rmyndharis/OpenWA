@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { ConfigService } from '@nestjs/config';
-import { EntityManager, QueryDeepPartialEntity, Repository } from 'typeorm';
+import { EntityManager, Not, QueryDeepPartialEntity, Repository } from 'typeorm';
 import { Message, MessageDirection, MessageStatus, type MessageEngineRef } from '../message/entities/message.entity';
 import { EngineRegistry } from '../../engine/engine-registry.service';
 import { EventsGateway } from '../events/events.gateway';
@@ -19,7 +19,7 @@ import { resolveFeatureFlags } from '../../config/feature-flags';
 import { mergeSentMetadata, updateMessageMetadata } from '../message/message-metadata';
 import { buildMessageMetadata, storableWaMessageId } from './message-row.mapper';
 import { keptInboundKey } from './received-row';
-import type { MutationSource } from './message-mutation-guard';
+import { unpaired, type MutationSource } from './message-mutation-guard';
 import { MessageMutationProjector, unreadRowError } from './message-mutation-projector';
 import {
   InboundOutcome,
@@ -489,13 +489,13 @@ export class MessagePersistOutbox {
     // Nor by webhooks that could not be read: the engine delivers a message once, so its row is
     // inserted all the same, with no outbox row, and the live dispatch reads the webhooks again.
     const deliveries = lookupFailed ? [] : prepared;
-    const outcome = await this.insertWithRetry(id, engine, dbMessage, 'incoming', deliveries, async () => {
+    const claim = claimOf(identity);
+    const outcome = await this.storeDelivery(id, engine, dbMessage, 'incoming', claim, deliveries, async () => {
       await this.turns.waitForInFlightChanges(id, incoming.id);
       insertedCleared = applyHeldChanges(dbMessage, entry) || insertedCleared;
     });
     await this.turns.waitForInFlightChanges(id, incoming.id);
     const engineMessage = { ...identity, id: incoming.id };
-    const claim = claimOf(identity);
     if (!this.isOwnedLive(id, engine)) {
       this.logger.warn('Engine retired or ownership lost after inbound insert; settling without live dispatch', {
         sessionId: id,
@@ -507,7 +507,6 @@ export class MessagePersistOutbox {
       await this.onSettleOnRetire(id, 'message.received', incoming, entry, outcome, prepared, identity);
       return null;
     }
-    const storedOnRequest = outcome.landed !== 'stale' && this.storedOnRequest.get(id)?.delete(incoming.id) === true;
     if (outcome.landed === 'yes') {
       this.applyChangesMadeInFlight(id, engineMessage, entry, insertedCleared, undefined, false, dbMessage);
       if (prepared !== undefined && !outcome.rowOnly) {
@@ -549,7 +548,7 @@ export class MessagePersistOutbox {
       void this.ackRevoke.recordRevoke(id, incoming.id, claim);
     }
     // The row a request for the file of this message wrote meanwhile stands for no delivery: this is the first one.
-    if (outcome.landed === 'dup' && !outcome.retried && !storedOnRequest) return 'repeat';
+    if (outcome.landed === 'dup' && !outcome.retried && !outcome.requested) return 'repeat';
     const retriedDup = outcome.landed === 'dup' && outcome.retried;
     return {
       dbMessage,
@@ -935,6 +934,122 @@ export class MessagePersistOutbox {
   }
 
   /**
+   * Store the row of a delivery: inserted (see {@link insertWithRetry}), or written onto the row a request for the file
+   * of the message wrote meanwhile (see {@link takeOverRequestedRow}).
+   */
+  private async storeDelivery(
+    id: string,
+    engine: IWhatsAppEngine,
+    dbMessage: Message,
+    direction: 'incoming' | 'outgoing',
+    claim: MutationSource,
+    prepared: readonly PreparedWebhookDelivery[] | undefined,
+    takeHeldChanges: () => Promise<void>,
+  ): Promise<InsertOutcome> {
+    const outcome = await this.insertWithRetry(id, engine, dbMessage, direction, prepared, takeHeldChanges);
+    if (outcome.landed === 'yes') this.storedOnRequest.get(id)?.delete(dbMessage.waMessageId);
+    if (outcome.landed !== 'dup' || !this.isOwnedLive(id, engine)) return outcome;
+    const taken = await this.takeOverRequestedRow(id, dbMessage, direction, claim, outcome.retried, takeHeldChanges);
+    return taken ?? outcome;
+  }
+
+  /**
+   * The row a request for the file of a message wrote (see MessageProjector.storeOnRequest) stands for no delivery of
+   * it. The first delivery that loses its insert to that row is written onto it, as the insert would have written it,
+   * and goes on as stored. What reached the row since stays: its file, its reactions, its status, a later edit, and the
+   * chat its send was filed under. A delivery that came deleted, or meets a row deleted since, writes nothing here.
+   *
+   * Undefined when the row is no such row, or proves to be another message, whose own delivery is still to come. In the
+   * message's turn, so none of its changes falls between the read of the row and the write.
+   */
+  async takeOverRequestedRow(
+    id: string,
+    delivered: Message,
+    direction: 'incoming' | 'outgoing',
+    claim: MutationSource,
+    retried = false,
+    takeHeldChanges?: () => Promise<void>,
+  ): Promise<InsertOutcome | undefined> {
+    const { waMessageId } = delivered;
+    const requested = (): boolean => this.storedOnRequest.get(id)?.has(waMessageId) === true;
+    if (!requested()) return undefined;
+    const resolveLid = this.lidMappingStore ? (jid: string) => this.lidMappingStore!.findPhoneForLid(jid) : undefined;
+    return this.mutationProjector.inMessageTurn(id, waMessageId, async (): Promise<InsertOutcome | undefined> => {
+      if (!requested()) return undefined;
+      try {
+        await takeHeldChanges?.();
+        const { row, rowId, reason, unread, error } = await this.mutationProjector.storedRowVerdict(
+          id,
+          waMessageId,
+          claim,
+        );
+        if (unread) return { landed: 'failed', error };
+        // Named by a lid in one and by a number in the other, it may be the message: announced, never written over.
+        const named = reason === 'author' ? [row?.author, claim.author] : [row?.chatId, claim.chatId];
+        if (reason && !(await unpaired(named[0], named[1], resolveLid))) return undefined;
+        const written =
+          !reason && rowId && delivered.type !== 'revoked'
+            ? await this.writeOntoRow(id, rowId, delivered, direction, Boolean(row?.engineRef))
+            : false;
+        this.storedOnRequest.get(id)?.delete(waMessageId);
+        return written
+          ? { landed: 'yes', rowOnly: true, requested: true }
+          : { landed: 'dup', retried, requested: true };
+      } catch (error) {
+        return { landed: 'failed', error };
+      }
+    });
+  }
+
+  /** The write of {@link takeOverRequestedRow}. False when the row is gone or deleted, else `delivered` is the row. */
+  private async writeOntoRow(
+    sessionId: string,
+    rowId: string,
+    delivered: Message,
+    direction: 'incoming' | 'outgoing',
+    addressed: boolean,
+  ): Promise<boolean> {
+    const { chatId, chatName, author, from, to, body, type, engineRef } = delivered;
+    const repository = this.messageRepository;
+    const writes = captureSessionWrites(repository.manager?.connection ?? repository, sessionId);
+    try {
+      return await writes.write(async () => {
+        let editedSince = false;
+        const metadata = await updateMessageMetadata(repository, { id: rowId }, current => {
+          editedSince = Boolean(current.edited) && !delivered.metadata?.edited;
+          const { reactions, edited } = current;
+          const media = current.media as { data?: string; archived?: boolean } | undefined;
+          // What a send stored of itself stays too. Of a received message, a hook may have taken the rest out.
+          const kept =
+            direction === 'outgoing'
+              ? current
+              : { ...(media?.data || media?.archived ? { media } : {}), reactions, edited };
+          return mergeSentMetadata(kept, delivered.metadata ?? {});
+        });
+        if (!metadata) return false;
+        const { affected } = await repository.update(
+          { id: rowId, type: Not('revoked') },
+          {
+            chatName,
+            author,
+            from,
+            type,
+            direction: delivered.direction,
+            ...(addressed ? {} : { chatId, to, engineRef }),
+            ...(editedSince ? {} : { body }),
+          },
+        );
+        const row = affected ? await repository.findOne({ where: { id: rowId } }) : null;
+        // A read of the row carries no engine ref.
+        if (row) Object.assign(delivered, row, { engineRef });
+        return row !== null;
+      });
+    } finally {
+      writes.close();
+    }
+  }
+
+  /**
    * Write a revoke, edit, reaction or ack that arrived before the message's row existed onto the row
    * just inserted: its own write matched no row then. Queued on the message's mutation chain, so it
    * lands after any edit already queued, and a revoke wins over the rest. A change arriving after the
@@ -1292,13 +1407,13 @@ export class MessagePersistOutbox {
       // that could not be read do not cost the row either: it is inserted with no outbox row, as
       // on the inbound path, and the live dispatch below reads them again.
       const deliveries = lookupFailed ? [] : prepared;
-      const outcome = await this.insertWithRetry(id, engine, dbMessage, 'outgoing', deliveries, async () => {
+      const claim = claimOf(identity);
+      const outcome = await this.storeDelivery(id, engine, dbMessage, 'outgoing', claim, deliveries, async () => {
         await this.turns.waitForInFlightChanges(id, outgoing.id);
         insertedCleared = applyHeldChanges(dbMessage, entry) || insertedCleared;
       });
       await this.turns.waitForInFlightChanges(id, outgoing.id);
       const engineMessage = { ...identity, id: outgoing.id };
-      const claim = claimOf(identity);
       if (!this.isOwnedLive(id, engine)) {
         this.logger.warn(
           'Engine retired or ownership lost after own-send echo insert; settling without live dispatch',
@@ -1346,7 +1461,7 @@ export class MessagePersistOutbox {
           preparedCommitted = true;
         }
         // The id had no row, so a mark remembered for it was of a row removed since.
-        this.markedEdited.get(id)?.delete(outgoing.id);
+        if (!outcome.requested) this.markedEdited.get(id)?.delete(outgoing.id);
         this.applyChangesMadeInFlight(id, engineMessage, entry, insertedCleared, undefined, false, dbMessage);
         // Fire-and-forget, mirroring onMessage: plugin providers (search etc.) see phone-
         // composed sends exactly like API sends.
