@@ -1717,10 +1717,8 @@ export class WwebjsMessaging {
     if (!SERIALIZED_MESSAGE_ID.test(messageId)) throw new MessageNotFoundError(messageId, chatId);
     const since = navigationsSeen(this.host);
     const info = await this.withPage('getMessageReceipts', async () => {
-      const message = await this.client().getMessageById(messageId);
-      if (!message || !(await this.isInChat(message, chatId, 'getMessageReceipts'))) {
-        throw this.notFound(since, messageId, chatId);
-      }
+      const message = await this.findByEitherId(chatId, messageId, 'getMessageReceipts');
+      if (!message) throw this.notFound(since, messageId, chatId);
       // getInfo answers null for a received message, which would read as nobody having seen it.
       if (!message.fromMe) {
         throw new EngineRefusedError(
@@ -2202,7 +2200,8 @@ export class WwebjsMessaging {
    * 100 messages lists one.
    *
    * `chatId` is NOT lid-resolved: each action operates on the found message's own key, so resolving
-   * would risk missing a message stored under the pre-migration `@c.us` chat.
+   * would risk missing a message stored under the pre-migration `@c.us` chat. The message is taken by the id it goes
+   * by in the opened chat too, as {@link findByEitherId} does.
    *
    * Readiness is checked again before the message is returned: it acts through the client that read it, so
    * a teardown that landed in the lookup would otherwise reach a closing page.
@@ -2217,9 +2216,10 @@ export class WwebjsMessaging {
     // getChatById RESOLVES undefined for an unknown chat rather than throwing, which is the same
     // client-facing outcome as a message outside the window — a 404, not a TypeError-driven 500.
     if (!chat) throw this.notFound(since, messageId, chatId);
+    const currentId = messageIdInChat(messageId, readWid(chat.id) ?? '');
     for (const limit of [100, 100 + HISTORY_LOOKBACK]) {
       const messages = await chat.fetchMessages({ limit });
-      const message = messages.find(m => m.id._serialized === messageId || m.id.id === messageId);
+      const message = messages.find(m => [messageId, currentId].includes(m.id._serialized) || m.id.id === messageId);
       if (message) {
         ensureReady();
         return message;

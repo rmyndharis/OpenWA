@@ -1,6 +1,7 @@
 import type { Client } from 'whatsapp-web.js';
 import { WwebjsMessaging } from './wwebjs-messaging';
 import type { WwebjsEngineHost } from './wwebjs-host';
+import { MessageNotFoundError } from '../../common/errors/message-not-found.error';
 
 /**
  * whatsapp-web.js finds the message to delete by its serialized id or by the bare key id, but keys it by the
@@ -15,7 +16,10 @@ describe('whatsapp-web.js deleteMessage resolves the id the deleted message is k
 
   function messagingWith(id: Record<string, unknown>, sides = { fromMe: true, from: SELF, to: CHAT }) {
     const del = jest.fn().mockResolvedValue(undefined);
-    const chat = { fetchMessages: jest.fn().mockResolvedValue([{ id, ...sides, delete: del }]) };
+    const chat = {
+      id: { _serialized: id.remote ?? CHAT },
+      fetchMessages: jest.fn().mockResolvedValue([{ id, ...sides, delete: del }]),
+    };
     // A build without the functions the page call needs: the library's own delete.
     const pupPage = { evaluate: jest.fn().mockResolvedValue('legacy') };
     const client = { getChatById: jest.fn().mockResolvedValue(chat), pupPage };
@@ -62,6 +66,27 @@ describe('whatsapp-web.js deleteMessage resolves the id the deleted message is k
     const { messaging } = messagingWith({ _serialized: id, id: KEY, remote: '99887766@lid' });
 
     await expect(messaging.deleteMessage(asked, id, false)).resolves.toEqual({ id, engineChatId: reported });
+  });
+
+  // A row stored before the move keeps the id of that time, and it is the id the API and the dashboard hand out.
+  it.each([
+    ['the phone number', CHAT],
+    ['the lid', '99887766@lid'],
+  ])('finds a message by the id it had before its chat moved, asked for by %s', async (_what, asked) => {
+    const id = `true_99887766@lid_${KEY}`;
+    const { messaging, del } = messagingWith({ _serialized: id, id: KEY, remote: '99887766@lid' });
+
+    await expect(messaging.deleteMessage(asked, FULL, true)).resolves.toMatchObject({ id });
+    expect(del).toHaveBeenCalledWith(true);
+  });
+
+  it('finds no message by the id of another message, of another direction or of a group', async () => {
+    const id = `true_99887766@lid_${KEY}`;
+    const { messaging } = messagingWith({ _serialized: id, id: KEY, remote: '99887766@lid' });
+
+    for (const other of [`false_${CHAT}_${KEY}`, `true_${CHAT}_3EB0OTHER`, `true_120363000000000001@g.us_${KEY}`]) {
+      await expect(messaging.deleteMessage(CHAT, other, true)).rejects.toThrow(MessageNotFoundError);
+    }
   });
 
   it('reports the channel for a post the account made there on its phone, which comes from the channel', async () => {

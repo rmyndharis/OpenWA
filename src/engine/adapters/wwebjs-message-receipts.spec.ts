@@ -192,6 +192,19 @@ describe('WwebjsMessaging.getMessageReceipts', () => {
       await expect(messaging.getMessageReceipts(asked, id)).resolves.toMatchObject({ readRemaining: 1 });
     });
 
+    // The id a row stored before the move keeps, which the API and the dashboard hand out.
+    it.each([
+      ['the lid', lid],
+      ['the phone number', phone],
+    ])('are found by the id it had then, asked for by %s', async (_name, asked) => {
+      const { id, message } = sentTo(lid);
+      const { messaging } = makeMessaging({ [id]: message }, opened());
+
+      await expect(messaging.getMessageReceipts(asked, `true_${phone}_BEFORE`)).resolves.toMatchObject({
+        readRemaining: 1,
+      });
+    });
+
     it('stay a 404 when its key names another chat', async () => {
       const { id, message } = sentTo('11223344556677@lid');
       const { messaging } = makeMessaging({ [id]: message }, opened());

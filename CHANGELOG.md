@@ -187,6 +187,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   success with nothing done. A vote or a reaction can have gone through before the reload; a repeat changes nothing.
 - whatsapp-web.js: the receipts of a message sent before WhatsApp moved its chat to the contact's lid are found by the
   lid too. They answered `404`: only the phone number found them.
+- whatsapp-web.js: such a message is found by the id stored for it, which names the phone number: for its receipts, and
+  to answer, forward, react to, vote in, pin, star, edit or delete it. Each answered `404`.
 - whatsapp-web.js: the stored copy of such a message follows a deletion or an edit through the API by phone number. It
   kept its text while the gateway did not know which lid the number belongs to.
 - whatsapp-web.js: `message.ack` and `poll.vote` of such a message name its chat by the lid, as its id does. They named
