@@ -23,7 +23,7 @@ import {
   type RawMessageFields,
   wwebjsBody,
 } from './message-mapper';
-import { extractWwebjsCall, plannedInboundDownload, wwebjsAckToDeliveryStatus } from './wwebjs-messaging';
+import { chatOf, extractWwebjsCall, plannedInboundDownload, wwebjsAckToDeliveryStatus } from './wwebjs-messaging';
 import { admitInboundSafely, inboundMediaTimeoutMs, withInboundDownloadTimeout } from './inbound-media-cap';
 import { type WwebjsEngineHost, ownEdits } from './wwebjs-host';
 import { inboundLatenessReporter } from './wwebjs-inbound-lateness';
@@ -446,9 +446,9 @@ export function registerWwebjsMessageEvents(client: Client, host: WwebjsEngineHo
     if (typeof type === 'string' && type !== '' && isUnlistedContentless(msg)) return;
     // Map the whatsapp-web.js MessageAck integer to the neutral DeliveryStatus here, at the
     // adapter boundary, so no downstream consumer ever sees engine-specific ack codes. The chat is
-    // derived as Message._getChatId derives it (the same direction flag the revoked handler uses),
-    // so the ack's chatId matches the chatId of the message it belongs to.
-    const ackChatId = msg.fromMe ? msg.to : msg.from;
+    // the one the id of the message names, so the ack of an old message names it like the other
+    // events of the chat do.
+    const ackChatId = chatOf(msg);
     // An ack is told once, and one for an own message still being processed, while its media is fetched, would find
     // no row to advance: it follows the message, like the other changes that reach it meanwhile.
     afterMessage(ackId, () =>
@@ -549,8 +549,7 @@ export function registerWwebjsMessageEvents(client: Client, host: WwebjsEngineHo
       const interactedAtMs = Math.floor(Number(vote.interractedAtTs) || Date.now());
       const event: PollVoteEvent = {
         pollMessageId: readWid(pollId) ?? readWid(raw.parentMsgKey) ?? '',
-        // Direction flag, as Message._getChatId (see message_revoke_everyone).
-        chatId: (poll?.from ? (poll.fromMe ? poll.to : poll.from) : readWid(raw.parentMsgKey?.remote)) ?? '',
+        chatId: (poll?.from ? chatOf(poll as Message) : readWid(raw.parentMsgKey?.remote)) ?? '',
         voterId: readWid(raw.voter) ?? '',
         selectedOptions: boundPollOptions(rawSelected),
         ...(poll?.pollName ? { pollName: boundPollText(poll.pollName) } : {}),

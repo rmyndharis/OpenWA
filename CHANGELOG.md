@@ -185,6 +185,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lid too. They answered `404`: only the phone number found them.
 - whatsapp-web.js: the stored copy of such a message follows a deletion or an edit through the API by phone number. It
   kept its text while the gateway did not know which lid the number belongs to.
+- whatsapp-web.js: `message.ack` and `poll.vote` of such a message name its chat by the lid, as its id does. They named
+  the phone number, so a webhook filter or an API key for the lid missed them.
 - Dashboard: a chat opened after a reconnect loads the messages it missed also when a new one, or older ones asked for
   before, came in first. Either counted as that load, and a new one took the retry of a failed load from an open chat.
 - Dashboard: a chat that loads what it missed during a reconnect while its reader scrolls back for older messages gets

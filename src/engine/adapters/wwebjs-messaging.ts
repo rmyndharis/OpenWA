@@ -702,7 +702,8 @@ export async function toMessageMedia(
  * the lid it renamed the keys of the older messages and left the phone number in their `to` and `from`, so those say
  * where a message is only when its key names no chat.
  */
-const chatOf = (message: Message): string => readWid(message.id.remote) ?? (message.fromMe ? message.to : message.from);
+export const chatOf = (message: Message): string =>
+  readWid(message.id.remote) ?? (message.fromMe ? message.to : message.from);
 
 /**
  * The chat a delete or an edit reports for a message, by which its stored row is judged beside the chat the caller
