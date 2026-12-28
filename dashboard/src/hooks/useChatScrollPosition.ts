@@ -339,11 +339,14 @@ export function useChatScrollPosition(
   );
 
   // Remember where the reader is in a chat, by the one rule every writer of the map follows: at the bottom is a
-  // state, not an offset, because the thread keeps growing under a reader who follows it. `place` is where they are, when
-  // that has just been read: it takes the box of every row.
+  // state, not an offset, because the thread keeps growing under a reader who follows it: whatever took them there, that
+  // is where they are kept from now on. `place` is where they are, when that has just been read: it takes the box of
+  // every row.
   const rememberPosition = useCallback((chatId: string, el: HTMLDivElement, place: ScrollAnchor | null = null) => {
-    if (isNearBottom(el.scrollTop, el.scrollHeight, el.clientHeight)) scrollMap.current.delete(chatId);
-    else scrollMap.current.set(chatId, place ?? readingAnchor(el));
+    if (isNearBottom(el.scrollTop, el.scrollHeight, el.clientHeight)) {
+      pinnedRef.current = true;
+      scrollMap.current.delete(chatId);
+    } else scrollMap.current.set(chatId, place ?? readingAnchor(el));
   }, []);
 
   // Whether the thread can still get longer from the message of a saved spot down, which is what brings a spot past its
@@ -454,8 +457,6 @@ export function useChatScrollPosition(
     if (pendingRestoreRef.current || prevChatIdRef.current === null) return;
     // Rows that have landed are still to be corrected for: until then this is no place to read anything from.
     if (held && held.at !== held.row.above) return;
-    // What gave way below them can have left them at the bottom.
-    pinnedRef.current ||= isNearBottom(cur.scrollTop, scrollHeight, clientHeight);
     rememberPosition(prevChatIdRef.current, cur);
   }, [rememberPosition, writeScrollTop]);
 

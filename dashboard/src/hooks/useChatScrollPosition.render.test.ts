@@ -1648,8 +1648,9 @@ function installObserver(t: Thread): { draw: () => void; watched: () => number; 
       for (const { report, heights } of observers) {
         const changed: Array<{ target: Element }> = [];
         for (const [target, height] of heights) {
-          // No test changes both by as much, and jsdom gives an image no width.
-          const now = target.isConnected ? target.getBoundingClientRect().height + target.clientWidth : 0;
+          // No test changes two of them by as much, and jsdom gives an image the first alone.
+          const box = target.getBoundingClientRect().height + target.clientWidth + target.clientHeight;
+          const now = target.isConnected ? box : 0;
           if (now === height) continue;
           heights.set(target, now);
           changed.unshift({ target });
@@ -3740,6 +3741,63 @@ for (const reopened of [false, true]) {
     }
   });
 }
+
+/** The panel beside the chat opens or closes, which makes the text of every row longer or shorter. */
+function panelMoves(t: Thread, width: number, h: number): void {
+  t.rows = t.rows.map(r => ({ ...r, h }));
+  Object.defineProperty(rtl.screen.getByTestId('thread'), 'clientWidth', { configurable: true, value: width });
+}
+
+/** A browser tells of a scroll only where the position is another one than when it last did. */
+function scrollEvents(el: HTMLElement): () => void {
+  let told = el.scrollTop;
+  return () => {
+    if (el.scrollTop === told) return;
+    told = el.scrollTop;
+    rtl.fireEvent.scroll(el);
+  };
+}
+
+// The commit without the panel writes where they are, and the event of the browser's own move to the new end is that write.
+test('a reader whom a wider room leaves at the bottom while an older page is on its way is kept there', () => {
+  const { render, screen, fireEvent, cleanup } = rtl;
+  cleanup();
+  const t: Thread = { rows: textRows('a', 46).map((r, i) => (i >= 2 && i <= 4 ? { ...r, img: 0 } : r)), top: 0 };
+  const restore = installRows(t);
+  const browser = installObserver(t);
+  try {
+    const { rerender } = render(createElement(RowsProbe, { chatId: 'A', rows: t.rows }));
+    const el = screen.getByTestId('thread');
+    fireEvent.scroll(el);
+    const scrolled = scrollEvents(el);
+    const images = (img: number) => {
+      t.rows = t.rows.map(r => (r.img === undefined ? r : { ...r, img }));
+      browser.draw();
+      scrolled();
+    };
+    panelMoves(t, 300, 200);
+    images(200);
+    el.scrollTop = rowsMax(t) - 420;
+    scrolled();
+    hook().onOlderMessagesRequested();
+    rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: true }));
+
+    panelMoves(t, 500, 100);
+    rerender(createElement(RowsProbe, { chatId: 'A', rows: t.rows, fetching: true }));
+    scrolled();
+    browser.draw();
+    assert.equal(el.scrollTop, rowsMax(t));
+    t.client = CLIENT_HEIGHT - 61;
+    browser.draw();
+    assert.equal(el.scrollTop, rowsMax(t), 'the newest message is under the draft');
+    scrolled();
+    images(20);
+    assert.equal(el.scrollTop, rowsMax(t), 'images whose downloads broke off took them from the bottom');
+  } finally {
+    restore();
+    browser.restore();
+  }
+});
 
 for (const what of ['the composer grows', 'the room gets narrower']) {
   test(`a thread at its bottom keeps the message the page went to in view when ${what}`, async () => {
