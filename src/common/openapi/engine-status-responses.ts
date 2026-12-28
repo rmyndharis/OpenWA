@@ -192,8 +192,8 @@ export const STATUS_POST_409 =
 
 /** `MessageNotFoundError` (404): outside the adapter's lookup window, or revoked. */
 export const MESSAGE_NOT_FOUND_404 =
-  "No such message: the id is outside the engine's lookup window (roughly the last hundred messages " +
-  'of the chat, or absent from the Baileys store) or the message was revoked.';
+  "No such message: the id is outside the engine's lookup window (on whatsapp-web.js the 600 newest entries " +
+  'of the chat, on Baileys the message store) or the message was revoked.';
 
 /**
  * `MessageNotFoundError` (404) on the send routes that take a `quotedMessageId`. Not the react/delete

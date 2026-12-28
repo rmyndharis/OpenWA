@@ -99,6 +99,12 @@ async function start(t, { from, roster = [], callbacks, ...metadata } = {}) {
   return { ...session, replaced, answers, messages, sentBy };
 }
 
+/** The message a stanza carries. */
+const carried = xml => {
+  const enc = Buffer.from(/<enc [^>]*>\s*([0-9a-f]+)\s*</.exec(xml)[1], 'hex');
+  return lib.proto.Message.decode(enc.subarray(0, -enc.at(-1)));
+};
+
 const alone = (to, participant, edit) => [
   { to, ...(participant && { participant }), ...(edit && { edit }), alone: true },
 ];
@@ -257,10 +263,7 @@ test('a reaction, a pin, an edit and a deletion are given again as they went out
   sock.onWhatsApp = async (...jids) => jids.map(jid => ({ jid, exists: true }));
   /** The `edit` of a stanza, without which WhatsApp Web drops a deletion or a pin, and the change it carries. */
   const said = xml => {
-    const enc = Buffer.from(/<enc [^>]*>\s*([0-9a-f]+)\s*</.exec(xml)[1], 'hex');
-    const { reactionMessage, pinInChatMessage, protocolMessage } = lib.proto.Message.decode(
-      enc.subarray(0, -enc.at(-1)),
-    );
+    const { reactionMessage, pinInChatMessage, protocolMessage } = carried(xml);
     return [/^<message[^>]* edit='(\d)'/.exec(xml)?.[1], reactionMessage ?? pinInChatMessage ?? protocolMessage];
   };
   const contact = `${PEER}@s.whatsapp.net`;
@@ -624,6 +627,33 @@ test('a copy WhatsApp refuses for one device makes a failure of the message only
   acknowledge(refusedAtOnce, { from: GROUP, error: '479' });
   await settled(() => failed.length > 2, 'the refusal of a message nobody asked for again');
   assert.deepEqual(failed, [toAnn, forOne, refusedAtOnce]);
+});
+
+// The store keeps a message as JSON, which holds the names of such values. The encoder takes a name for 0.
+test('what a stored message says with a value of a fixed set is said again when it is sent again', async t => {
+  const { adapter, sock, answers, messages, sentBy, messageStore } = await start(t);
+  sock.onWhatsApp = async (...jids) => jids.map(jid => ({ jid, exists: true }));
+  const contact = `${PEER}@s.whatsapp.net`;
+  const store = (id, message) =>
+    messageStore.seed({
+      key: { id, remoteJid: contact, fromMe: true },
+      messageTimestamp: 1_700_000_000,
+      message: lib.proto.Message.fromObject(message),
+    });
+  const last = () => carried(messages().at(-1));
+
+  const messageAssociation = { associationType: 'MEDIA_ALBUM', parentMessageKey: { id: 'ALBUM' } };
+  store('PHOTO', { imageMessage: { directPath: '/photo' }, messageContextInfo: { messageAssociation } });
+  assert.deepEqual(await answers(retry(contact, undefined, 'PHOTO')), alone(contact));
+  const { MEDIA_ALBUM } = lib.proto.MessageAssociation.AssociationType;
+  assert.equal(last().messageContextInfo.messageAssociation.associationType, MEDIA_ALBUM);
+
+  store('GIF', { videoMessage: { directPath: '/gif', gifPlayback: true, gifAttribution: 'TENOR' } });
+  const { TENOR } = lib.proto.Message.VideoMessage.Attribution;
+  await sentBy(() => adapter.forwardMessage(contact, contact, 'GIF'));
+  assert.equal(last().videoMessage.gifAttribution, TENOR);
+  await sentBy(() => adapter.replyToMessage(contact, 'GIF', 'nice'));
+  assert.equal(last().extendedTextMessage.contextInfo.quotedMessage.videoMessage.gifAttribution, TENOR);
 });
 
 test('a message sent before a restart is given to the members of the group alone', async t => {

@@ -1,9 +1,24 @@
-import { Injectable, BadRequestException, NotFoundException, Optional } from '@nestjs/common';
+import {
+  Injectable,
+  BadRequestException,
+  HttpException,
+  NotFoundException,
+  Optional,
+  UnprocessableEntityException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, ObjectLiteral, Repository } from 'typeorm';
+import { In, IsNull, ObjectLiteral, Repository } from 'typeorm';
 import { Readable } from 'stream';
 import { EngineRegistry } from '../../engine/engine-registry.service';
-import type { IncomingMessage } from '../../engine/interfaces/whatsapp-engine.interface';
+import {
+  downloadFailedError,
+  inboundMediaTimeoutMs,
+  isDroppedEphemeral,
+  isEphemeralStorageEnabled,
+  isMediaDownloadEnabled,
+  withInboundDownloadTimeout,
+} from '../../engine/adapters/inbound-media-cap';
+import type { FoundMessageMedia, IncomingMessage } from '../../engine/interfaces/whatsapp-engine.interface';
 import { MessageProjector } from '../session/message-projector.service';
 import {
   SendTextMessageDto,
@@ -15,18 +30,23 @@ import {
 } from './dto';
 import { SendTemplateMessageDto } from './dto/send-template.dto';
 import { ReplyMessageDto, ClickButtonDto } from './dto/message-actions.dto';
-import { Message } from './entities/message.entity';
+import { Message, MessageDirection } from './entities/message.entity';
+import { updateMessageMetadata } from './message-metadata';
+import { resolveMessageRetentionCutoff } from './message-retention.service';
 import { HookManager, applySendingGate } from '../../core/hooks';
 import { SendPacingService } from './send-pacing.service';
 import { createLogger } from '../../common/services/logger.service';
+import { MessageNotFoundError } from '../../common/errors/message-not-found.error';
 import { resolveNonNegativeIntEnv } from '../../common/utils/env-int';
 import { resolveJidCandidates as expandJidCandidates } from '../../engine/identity/jid-candidates';
 import {
   SERIALIZED_MESSAGE_ID,
   authorOfMessageId,
   chatOfPage,
+  earlierChatOf,
   messageIdByAuthor,
   messageIdInChat,
+  messageIdWithoutChat,
   parseWaId,
   sendChatId,
 } from '../../engine/identity/wa-id';
@@ -34,7 +54,7 @@ import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.
 import { ChatMediaArchiveService } from '../chat-media/chat-media-archive.service';
 import { StorageService, isMissingObjectError } from '../../common/storage/storage.service';
 import { MessageSendService, SaveOutgoingMessageData } from './message-send.service';
-import { SessionWriteScope } from '../../common/utils/session-write-scope';
+import { SessionWriteScope, captureSessionWrites } from '../../common/utils/session-write-scope';
 // Type-only: the module binds this class to PLUGIN_MESSAGE_PORT with a `useExisting` alias, which
 // TypeScript does not check, so `implements` is what keeps the two in step.
 import type { PluginMessagePort } from '../../core/plugins/plugin-host-ports';
@@ -53,6 +73,14 @@ import { qualifyPgTable } from '../../database/pg-schema-ddl';
 export { DEFAULT_TEMPLATE_RENDER_MAX_CHARS } from './message-send.service';
 
 /**
+ * The ids a message in one of these chats can be stored under, its own first. When WhatsApp moved a person's chat from
+ * the phone number to the lid, WhatsApp Web renamed it in the ids of its messages, and a row keeps the id it has.
+ */
+const storedIdsIn = (messageId: string, chatIds: string[]): string[] => [
+  ...new Set([messageId, ...chatIds.map(chat => messageIdInChat(messageId, chat))]),
+];
+
+/**
  * What a delete or edit through the API says of the message it changed, for its stored row: the chat the engine
  * found it in and, when the engine reports one, the chat its caller named, which the engine accepted for the
  * message too. The engine may keep the message under another form of the caller's chat: Baileys keeps a received
@@ -60,6 +88,13 @@ export { DEFAULT_TEMPLATE_RENDER_MAX_CHARS } from './message-send.service';
  */
 const apiChangeSource = <K extends 'revoke' | 'edit'>(kind: K, callerChatId: string, engineChatId?: string) =>
   engineChatId ? { kind, chatId: engineChatId, callerChatId } : { kind, chatId: callerChatId };
+
+/**
+ * The ids a delete or edit through the API is written under: the one its caller named and, when the engine answers
+ * another form of it, that one too. Both writes are queued at once, as the second would undo an edit that came between.
+ */
+const changedIds = (named: string, answered: unknown): string[] =>
+  typeof answered === 'string' && answered && answered !== named ? [named, answered] : [named];
 
 export interface GetMessagesOptions extends MessageWindow {
   chatId?: string;
@@ -213,9 +248,36 @@ function inertMimetype(mimetype: string): string {
   return INERT_MEDIA_MIMETYPE.test(essence) ? essence : 'application/octet-stream';
 }
 
+/** The file of a message as {@link MessageService.storeChatMedia} answers it. */
+export interface StoredChatMedia {
+  mimetype: string;
+  /** Absent when the store of an archived file does not tell it. */
+  sizeBytes?: number;
+  filename?: string;
+  /** Fetched from WhatsApp for this answer, or stored already. */
+  fetched: boolean;
+}
+
+/** The stable `code` of a file refused by a setting of the operator, which the body names. */
+export const REFUSED_BY_SETTING = 'REFUSED_BY_SETTING';
+
+/** The 422 of a file the gateway is set not to fetch or not to keep: asking again gets the same answer. */
+function refusedBySetting(setting: string, message: string): UnprocessableEntityException {
+  return new UnprocessableEntityException({
+    statusCode: 422,
+    error: 'Unprocessable Entity',
+    message,
+    code: REFUSED_BY_SETTING,
+    setting,
+  });
+}
+
 @Injectable()
 export class MessageService implements PluginMessagePort {
   private readonly logger = createLogger('MessageService');
+
+  /** The fetches of a file under way, by session, chat and message (see storeChatMedia). */
+  private readonly mediaFetches = new Map<string, Promise<StoredChatMedia>>();
 
   constructor(
     @InjectRepository(Message, 'data')
@@ -694,17 +756,39 @@ export class MessageService implements PluginMessagePort {
     chatId: string,
     messageId: string,
   ): Promise<{ stream: Readable; size?: number; mimetype: string }> {
-    const chatIds = await this.resolveJidCandidates(chatId);
-    const where = { sessionId, chatId: In(chatIds), waMessageId: messageId };
+    const stored = await this.openStoredMedia(sessionId, await this.resolveJidCandidates(chatId), messageId);
+    if (!stored) throw new NotFoundException('No media stored for this message');
+    return { stream: stored.stream, size: stored.size, mimetype: inertMimetype(stored.mimetype) };
+  }
+
+  /** Which of {@link storedIdsIn} the row of a message has; its own id when there is no row. */
+  private async storedIdOf(sessionId: string, chatIds: string[], messageId: string): Promise<string> {
+    const ids = storedIdsIn(messageId, chatIds);
+    if (ids.length === 1) return messageId;
+    const rows = await this.messageRepository.find({
+      select: { waMessageId: true },
+      where: { sessionId, waMessageId: In(ids) },
+    });
+    return ids.find(id => rows.some(row => row.waMessageId === id)) ?? messageId;
+  }
+
+  /** The stored file of a message, with the type and the name its sender gave it; undefined when there is none. */
+  private async openStoredMedia(
+    sessionId: string,
+    chatIds: string[],
+    messageId: string,
+  ): Promise<{ stream: Readable; size?: number; mimetype: string; filename?: string } | undefined> {
+    const waMessageId = await this.storedIdOf(sessionId, chatIds, messageId);
+    const where = { sessionId, chatId: In(chatIds), waMessageId };
     // Ahead of both reads of the row below: its inline media precedes the columns they read.
     await warmFind(this.messageRepository, { where });
-    const media = await this.chatMediaArchive?.getMedia(sessionId, chatIds, messageId);
+    const media = await this.chatMediaArchive?.getMedia(sessionId, chatIds, waMessageId);
     if (media && this.storageService) {
       try {
         // Streamed, not read whole: an archived video can be as large as CHAT_MEDIA_ARCHIVE_MAX_BYTES.
         // A missing or unreadable file rejects here, before anything is answered.
         const { stream, size } = await this.storageService.openFile(media.path);
-        return { stream, size, mimetype: inertMimetype(media.mimetype) };
+        return { stream, size, mimetype: media.mimetype, filename: media.filename };
       } catch (error) {
         // The row outlived its file: the retention purge (or a concurrent delete) removed it
         // between the DB read and this read. Not a server fault — try the inline copy instead.
@@ -718,7 +802,9 @@ export class MessageService implements PluginMessagePort {
     // chatId (REST persist) or the engine-neutral form (own-send echo) depending on which writer
     // won the persist race, so a literal match would 404 on half the rows this fallback exists for.
     const row = await this.messageRepository.findOne({ where });
-    const inline = (row?.metadata as { media?: { data?: unknown; mimetype?: unknown; omitted?: unknown } })?.media;
+    const inline = (
+      row?.metadata as { media?: { data?: unknown; mimetype?: unknown; omitted?: unknown; filename?: string } }
+    )?.media;
     if (
       // A revoked message's media is gone, even on a row cleared before revokes dropped it.
       row?.type === 'revoked' ||
@@ -733,10 +819,232 @@ export class MessageService implements PluginMessagePort {
       // base64 would serve garbage, so report it as absent. Same discriminator as the send path.
       /^https?:\/\//i.test(inline.data)
     ) {
-      throw new NotFoundException('No media stored for this message');
+      return undefined;
     }
     const bytes = Buffer.from(inline.data, 'base64');
-    return { stream: Readable.from([bytes]), size: bytes.length, mimetype: inertMimetype(inline.mimetype) };
+    return {
+      stream: Readable.from([bytes]),
+      size: bytes.length,
+      mimetype: inline.mimetype,
+      filename: inline.filename,
+    };
+  }
+
+  /**
+   * Make sure the file of a message is stored with it, for {@link getChatMedia} to serve: fetched from WhatsApp when it
+   * was not downloaded as the message arrived, or when the message was never stored. A message without a row gets one
+   * as the history sync writes it, before its file is downloaded, and keeps it when the download then fails.
+   *
+   * Requests for the same message share one fetch, by whichever of its ids they name it, which goes on when they
+   * disconnect.
+   */
+  async storeChatMedia(sessionId: string, chatId: string, messageId: string): Promise<StoredChatMedia> {
+    const chatIds = await this.resolveJidCandidates(chatId);
+    // By the chat too: a request that names another chat has its own answer.
+    const key = JSON.stringify([sessionId, [...chatIds].sort(), messageIdWithoutChat(messageId)]);
+    let fetch = this.mediaFetches.get(key);
+    if (!fetch) {
+      fetch = this.fetchChatMedia(sessionId, chatId, chatIds, messageId).finally(() => this.mediaFetches.delete(key));
+      this.mediaFetches.set(key, fetch);
+    }
+    return fetch;
+  }
+
+  private async fetchChatMedia(
+    sessionId: string,
+    chatId: string,
+    chatIds: string[],
+    messageId: string,
+  ): Promise<StoredChatMedia> {
+    const stored = await this.describeStoredMedia(sessionId, chatIds, messageId);
+    if (stored) return stored;
+    if (parseWaId(chatId).kind === 'status') {
+      throw new BadRequestException(
+        'The file of a status is served by GET /sessions/{sessionId}/status/{statusId}/media',
+      );
+    }
+    const engine = this.getEngine(sessionId);
+    if (!isMediaDownloadEnabled()) {
+      throw refusedBySetting('MEDIA_DOWNLOAD_ENABLED', 'MEDIA_DOWNLOAD_ENABLED=false: the gateway downloads no files');
+    }
+    // From here on a delete of the session refuses what is written below.
+    const writes = captureSessionWrites(
+      this.messageRepository.manager?.connection ?? this.messageRepository,
+      sessionId,
+    );
+    try {
+      const notFound = (): MessageNotFoundError => new MessageNotFoundError(messageId, chatId);
+      const findRow = async (ids: string[]): Promise<Message | null> => {
+        const waMessageId = await this.storedIdOf(sessionId, ids, messageId);
+        return this.messageRepository.findOne({ where: { sessionId, chatId: In(ids), waMessageId } });
+      };
+
+      let row = await findRow(chatIds);
+      if (!row && this.messageProjector.isRowChangeKept(sessionId, messageId)) {
+        // The database answers again. A change it refused is written in the turn of its message, which the lookup below
+        // holds, and the rest of what it refused comes after that.
+        await this.messageProjector.retryParkedChanges();
+        row = await findRow(chatIds);
+      }
+      if (row?.type === 'revoked') throw notFound();
+      let archived = row ? this.archivesFile(row.createdAt, row.direction === MessageDirection.OUTGOING) : false;
+
+      let deadline: number | undefined;
+      const find = async (named = chatId): Promise<FoundMessageMedia> => {
+        // A page that stopped answering would hold the changes of a message without a row until Puppeteer gives up on it.
+        // A second lookup gets what the first left of the time.
+        deadline ??= Date.now() + inboundMediaTimeoutMs();
+        const found = await withInboundDownloadTimeout(
+          engine.findMessageMedia(await this.engineChatOf(sessionId, { chatId: named, messageId }), messageId),
+          Math.max(1, deadline - Date.now()),
+        ).catch((error: unknown) => {
+          if (error instanceof HttpException) throw error;
+          // WhatsApp Web gives no reason, as when WhatsApp refuses for a while to open another chat.
+          this.logger.warn('Could not look a message up', { sessionId, messageId, error: String(error) });
+          throw downloadFailedError(messageId);
+        });
+        if (!found) throw downloadFailedError(messageId);
+        const disappearing = !isEphemeralStorageEnabled() && (found.message.ephemeralDuration ?? 0) > 0;
+        if (row ? isDroppedEphemeral(found.message) : disappearing) {
+          throw refusedBySetting(
+            'STORE_EPHEMERAL_MESSAGES',
+            'STORE_EPHEMERAL_MESSAGES=false: the gateway stores no disappearing messages',
+          );
+        }
+        return found;
+      };
+
+      let found: FoundMessageMedia;
+      if (row) {
+        found = await find();
+      } else {
+        // A deletion, an edit or a reaction that comes from the lookup on finds no row, so it waits for the one below.
+        found = await this.messageProjector.inMessageTurn(sessionId, messageId, async () => {
+          const answer = await find();
+          const { message } = answer;
+          // The row has to be found again by the names the caller used, as the media route looks for it. The lookup may
+          // just have learned the lid of the contact.
+          chatIds = await this.resolveJidCandidates(chatId);
+          if (!storedIdsIn(messageId, chatIds).includes(message.id) || !chatIds.includes(message.chatId)) {
+            throw notFound();
+          }
+          // From before WhatsApp moved the chat to the lid, the message can have a row under the phone number, which it
+          // still names at its end. A caller who named the lid does not reach that row until the gateway knows whose
+          // number it is, which the lookup by the number teaches it. Not found otherwise: with a second row, a later
+          // edit or deletion of the message would reach only one of the two.
+          const number = earlierChatOf(message.id, message.from, message.to);
+          if (number && !chatIds.includes(number)) {
+            const waMessageId = messageIdInChat(message.id, number);
+            if (await this.messageRepository.existsBy({ sessionId, waMessageId })) {
+              await find(number).catch((error: unknown) => {
+                throw error instanceof MessageNotFoundError ? notFound() : error;
+              });
+              chatIds = await this.resolveJidCandidates(chatId);
+              if (!chatIds.includes(number)) throw notFound();
+            }
+          }
+          const sentAt = message.timestamp ? new Date(message.timestamp * 1000) : new Date();
+          archived = this.archivesFile((await findRow(chatIds))?.createdAt ?? sentAt, message.fromMe);
+          await this.messageProjector.storeOnRequest(sessionId, engine, message, storedIdsIn(message.id, chatIds));
+          return answer;
+        });
+        // Behind what waited: a message deleted meanwhile is not downloaded.
+        row = await this.messageProjector.inMessageTurn(sessionId, messageId, () => findRow(chatIds));
+        if (!row || row.type === 'revoked') throw notFound();
+      }
+      // Its live delivery, or a request by the other name of the chat, can have stored the file meanwhile. The row is
+      // read ahead of this look and of the one below, as a file stored between the two would else count as gone.
+      let arrived = await this.describeStoredMedia(sessionId, chatIds, messageId);
+      if (arrived) return arrived;
+      // An id of Baileys names neither the chat nor the author, so another member of a group can send a message under it.
+      // The engine holds that one until the session has judged it.
+      if (
+        !messageId.includes('@') &&
+        (await this.messageProjector.isAnotherMessage(sessionId, found.message, chatId))
+      ) {
+        throw notFound();
+      }
+
+      const file = await found.download();
+      const known = (row.metadata as { media?: { filename?: string } } | null)?.media;
+      const media = {
+        // Never empty: the media route serves no file without a type.
+        mimetype: file.mimetype || 'application/octet-stream',
+        filename: file.filename ?? known?.filename,
+        data: file.data,
+      };
+      // Into the row as it is by now, so a reaction or an edit that landed meanwhile stays, and never into one that was
+      // deleted, or that its live delivery has archived since.
+      const writeTo = ({ id, mediaPath }: Message) =>
+        writes.write(() =>
+          updateMessageMetadata(this.messageRepository, { id, mediaPath: mediaPath ?? IsNull() }, current => ({
+            ...current,
+            media,
+          })),
+        );
+      let metadata = await writeTo(row);
+      if (!metadata) {
+        // The purge of the archive clears a pointer to a file that is gone.
+        row = await findRow(chatIds);
+        arrived = await this.describeStoredMedia(sessionId, chatIds, messageId);
+        if (arrived) return arrived;
+        metadata = row && (await writeTo(row));
+        if (!row || !metadata) throw notFound();
+      }
+      const { id, mediaPath } = row;
+      if (mediaPath) {
+        // The file it names is gone, or it would have been served above.
+        await writes.write(() =>
+          this.messageRepository.update(
+            { id, mediaPath },
+            { mediaPath: null as unknown as undefined, mediaMimetype: null as unknown as undefined },
+          ),
+        );
+      }
+      if (archived) await this.chatMediaArchive?.archive({ ...row, metadata, mediaPath: undefined });
+      return {
+        mimetype: media.mimetype,
+        sizeBytes: Buffer.byteLength(media.data, 'base64'),
+        filename: media.filename,
+        fetched: true,
+      };
+    } finally {
+      writes.close();
+    }
+  }
+
+  /** What {@link openStoredMedia} would serve of a message, without its bytes. */
+  private async describeStoredMedia(
+    sessionId: string,
+    chatIds: string[],
+    messageId: string,
+  ): Promise<StoredChatMedia | undefined> {
+    const stored = await this.openStoredMedia(sessionId, chatIds, messageId);
+    if (!stored) return undefined;
+    stored.stream.destroy();
+    return { mimetype: stored.mimetype, sizeBytes: stored.size, filename: stored.filename, fetched: false };
+  }
+
+  /**
+   * Whether the archive takes the file of a message this old, or its row alone keeps it. Refused is one that the next
+   * cleanup would delete again: the message itself, or the only copy of its file.
+   */
+  private archivesFile(createdAt: Date, fromMe: boolean): boolean {
+    const retention = resolveMessageRetentionCutoff();
+    if (retention && createdAt < retention) {
+      throw refusedBySetting(
+        'MESSAGE_RETENTION_DAYS',
+        'The message is older than MESSAGE_RETENTION_DAYS, after which the gateway deletes messages',
+      );
+    }
+    const place = this.chatMediaArchive?.placeOf(createdAt, fromMe);
+    if (place === 'expired') {
+      throw refusedBySetting(
+        'CHAT_MEDIA_ARCHIVE_TTL_DAYS',
+        'The message is older than CHAT_MEDIA_ARCHIVE_TTL_DAYS, after which the gateway deletes the files of messages',
+      );
+    }
+    return place === 'archive';
   }
 
   /** Maximum messages a single getChatHistory call may request from the engine. */
@@ -926,10 +1234,9 @@ export class MessageService implements PluginMessagePort {
     // when the engine found the message under another form of that id, under the one it keys it by: whatsapp-web.js
     // also takes the bare key id of a message it stores under the serialized id.
     const source = apiChangeSource('revoke', dto.chatId, engineChatId);
-    await this.messageProjector.recordRevoke(sessionId, dto.messageId, source);
-    if (typeof deleted === 'string' && deleted && deleted !== dto.messageId) {
-      await this.messageProjector.recordRevoke(sessionId, deleted, source);
-    }
+    await Promise.all(
+      changedIds(dto.messageId, deleted).map(id => this.messageProjector.recordRevoke(sessionId, id, source)),
+    );
   }
 
   // ========== Edit Message ==========
@@ -963,10 +1270,11 @@ export class MessageService implements PluginMessagePort {
     // is: whatsapp-web.js also takes the bare key id of a message it stores under the serialized id, and its own
     // edit event, which it does not raise for a text the page already shows, is the only other writer.
     const source = { ...apiChangeSource('edit', finalDto.chatId, result.engineChatId), fromMe: true };
-    await this.messageProjector.recordOutboundMessageEdit(sessionId, finalDto.messageId, finalDto.body, source);
-    if (typeof result.id === 'string' && result.id && result.id !== finalDto.messageId) {
-      await this.messageProjector.recordOutboundMessageEdit(sessionId, result.id, finalDto.body, source);
-    }
+    await Promise.all(
+      changedIds(finalDto.messageId, result.id).map(id =>
+        this.messageProjector.recordOutboundMessageEdit(sessionId, id, finalDto.body, source),
+      ),
+    );
     return { messageId: result.id, timestamp: result.timestamp };
   }
 

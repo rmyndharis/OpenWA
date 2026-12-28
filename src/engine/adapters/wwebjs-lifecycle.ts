@@ -390,6 +390,8 @@ export class WwebjsLifecycle {
   private navigationEpisodeStartedAt = 0;
   /** Counts the navigations stamped, so a probe can tell that one landed while it was waiting. */
   private navigationCount = 0;
+  /** Which of them, by their count, the page came through whole: they stayed inside the document. */
+  private readonly navigationsInDocument = new Set<number>();
   /**
    * When the navigation that began the current unverified episode of a ready page happened, 0 when there is none.
    * The library's re-emitted 'ready' closes the grace window but proves nothing about the page now loaded: it can
@@ -1162,7 +1164,11 @@ export class WwebjsLifecycle {
     if (!client || typeof page?.evaluate !== 'function') return;
     void this.pageHasWwebjsHelpers(client).then(
       intact => {
-        if (intact && !eventBridgeUnattached(client) && this.client === client) this.closeRecoveredEpisode(navigation);
+        // The counts before a reload are asked for no more.
+        if (!intact) this.navigationsInDocument.clear();
+        if (!intact || eventBridgeUnattached(client) || this.client !== client) return;
+        this.navigationsInDocument.add(navigation);
+        this.closeRecoveredEpisode(navigation);
       },
       () => undefined,
     );
@@ -1669,6 +1675,13 @@ export class WwebjsLifecycle {
   /** The navigations stamped so far. A call that reads it before it starts can tell that one landed while it ran. */
   stampedNavigations(): number {
     return this.navigationCount;
+  }
+
+  /** The count of the latest navigation that replaced the document, or may have (see WwebjsEngineHost.navigationCount). */
+  latestReload(): number {
+    let latest = this.navigationCount;
+    while (this.navigationsInDocument.has(latest)) latest--;
+    return latest;
   }
 
   private clearNavigationReinjectWindow(): void {

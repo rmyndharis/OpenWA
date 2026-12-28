@@ -105,6 +105,7 @@ type OpenAPIBatchMessageErrorDto struct {
 	Message           string  `json:"message"`
 	Reason            *string `json:"reason,omitempty"`
 	RetryAfterSeconds *int64  `json:"retryAfterSeconds,omitempty"`
+	OutcomeUnknown    *bool   `json:"outcomeUnknown,omitempty"`
 }
 
 type OpenAPIBatchMessageResultDto struct {
@@ -265,6 +266,7 @@ type OpenAPIChatHistoryMessageDto struct {
 	MentionedIDs      *[]string                           `json:"mentionedIds,omitempty"`
 	IsForwarded       *bool                               `json:"isForwarded,omitempty"`
 	ForwardingScore   *float64                            `json:"forwardingScore,omitempty"`
+	IsAiGenerated     *bool                               `json:"isAiGenerated,omitempty"`
 	Call              *OpenAPIChatHistoryCallDto          `json:"call,omitempty"`
 	IsLIDSender       *bool                               `json:"isLidSender,omitempty"`
 	SenderPhone       OpenAPINullable[string]             `json:"senderPhone,omitempty"`
@@ -1036,6 +1038,13 @@ type OpenAPIStatusResultDto struct {
 	StatusID  string `json:"statusId"`
 	Timestamp string `json:"timestamp"`
 	ExpiresAt string `json:"expiresAt"`
+}
+
+type OpenAPIStoreMessageMediaResponseDto struct {
+	Mimetype  string   `json:"mimetype"`
+	SizeBytes *float64 `json:"sizeBytes,omitempty"`
+	Filename  *string  `json:"filename,omitempty"`
+	Fetched   bool     `json:"fetched"`
 }
 
 type OpenAPISubscribeChannelDto struct {

@@ -170,6 +170,13 @@ export interface IncomingMessage {
   isForwarded?: boolean;
   /** How many times the message has been forwarded; WhatsApp flags a widely forwarded one at 5 or more. Set with `isForwarded`. */
   forwardingScore?: number;
+  /**
+   * True when WhatsApp marks the message as written by the AI agent of a WhatsApp Business account (Meta's Business AI),
+   * which its apps label "AI". On an own message it is the account's own agent; on Baileys that is not known when the
+   * recipient runs one too. Absent (never `false`) otherwise, which does not say that a person wrote it: WhatsApp does not
+   * label another company's automation, for example.
+   */
+  isAiGenerated?: boolean;
   /** Set for `call` (call_log) messages: video vs voice, and whether an incoming call went unanswered. */
   call?: { video: boolean; missed: boolean };
   /**
@@ -1160,9 +1167,10 @@ export interface EngineEventCallbacks {
    * delivery signal to the neutral `DeliveryStatus`, so consumers never see engine-specific codes.
    * `chatId` is the conversation the acked message belongs to, canonicalized the same way the
    * inbound mappers canonicalize `IncomingMessage.chatId`; undefined when the engine's update
-   * carries no chat, and the emitted payload then omits the field rather than guess.
+   * carries no chat, and the emitted payload then omits the field rather than guess. `earlierChatId` is the chat of a
+   * message from before WhatsApp moved it, whose row can be stored under it (see `earlierChatOf`).
    */
-  onMessageAck?: (messageId: string, status: DeliveryStatus, chatId?: string) => void;
+  onMessageAck?: (messageId: string, status: DeliveryStatus, chatId?: string, earlierChatId?: string) => void;
   /**
    * Fired once per recipient as each one receives, reads or plays a message the account sent to a
    * group or status. Baileys only: whatsapp-web.js has no per-participant receipt event.
@@ -1601,6 +1609,21 @@ export interface MessageOperationsCapability {
   unpinMessage(chatId: string, messageId: string): Promise<void>;
 }
 
+/** The file of a message, as the engine read it from WhatsApp. */
+export interface MessageMediaFile {
+  mimetype: string;
+  filename?: string;
+  /** base64 */
+  data: string;
+}
+
+/** A message that has a file, with the way to fetch it (see {@link ChatHistoryCapability.findMessageMedia}). */
+export interface FoundMessageMedia {
+  /** The message as a live one is handed over, in the engine's own form of the chat id. Its `media` holds no bytes. */
+  message: IncomingMessage;
+  download(): Promise<MessageMediaFile>;
+}
+
 /**
  * Reading a chat's stored messages. Kept apart from the chat-management slice because this is
  * the engine's only media-bearing read path — the media budget parameters are a download
@@ -1612,8 +1635,8 @@ export interface ChatHistoryCapability {
    * `includeMedia` downloads blobs, an optional `mediaMaxBytes` tightens the declared-size pre-gate
    * below the global MEDIA_DOWNLOAD_MAX_BYTES —
    * the status seed uses it to skip downloads the store would discard as over-cap anyway.
-   * Inlined media is additionally bounded in aggregate (CHAT_HISTORY_MEDIA_BUDGET_BYTES), spent in
-   * that same order: once the running base64 total crosses the budget, the newer media messages
+   * Inlined media is additionally bounded in aggregate (CHAT_HISTORY_MEDIA_BUDGET_BYTES), spent on the
+   * newest messages first: once the running base64 total crosses the budget, the older media messages
    * carry the `omitted` marker instead of a download. An optional `signal` (e.g. client disconnect)
    * stops the read loop early; the messages collected so far are returned.
    */
@@ -1624,6 +1647,17 @@ export interface ChatHistoryCapability {
     mediaMaxBytes?: number,
     signal?: AbortSignal,
   ): Promise<IncomingMessage[]>;
+
+  /**
+   * Find one message of a chat by its id, for its file. Nothing is downloaded before `download` is called, so that the
+   * caller can store the row of the message first, or refuse a message whose file it would not keep.
+   *
+   * Whatever keeps the file from coming is an error, never an `omitted` marker: no such message in the chat, or one
+   * deleted for everyone ({@link MessageNotFoundError}), a message that has no file (400), a file WhatsApp no longer has
+   * ({@link MessageMediaGoneError}), one over MEDIA_DOWNLOAD_MAX_BYTES (413), and a download that failed or passed
+   * MEDIA_DOWNLOAD_TIMEOUT_MS (503), which can be asked for again.
+   */
+  findMessageMedia(chatId: string, messageId: string): Promise<FoundMessageMedia>;
 }
 
 /**

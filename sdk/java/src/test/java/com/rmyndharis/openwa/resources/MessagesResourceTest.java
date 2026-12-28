@@ -3,6 +3,7 @@ package com.rmyndharis.openwa.resources;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -36,6 +37,7 @@ import com.rmyndharis.openwa.model.SendPollRequest;
 import com.rmyndharis.openwa.model.SendTemplateRequest;
 import com.rmyndharis.openwa.model.SendTextRequest;
 import com.rmyndharis.openwa.model.StarMessageRequest;
+import com.rmyndharis.openwa.model.StoreMessageMediaResponse;
 import com.rmyndharis.openwa.model.VotePollRequest;
 import com.rmyndharis.openwa.model.UnpinMessageRequest;
 import com.rmyndharis.openwa.support.MockTransport;
@@ -533,6 +535,16 @@ class MessagesResourceTest {
         assertEquals(HttpMethod.GET, tx.lastRequest().method());
         assertArrayEquals("PNG_BYTES".getBytes(StandardCharsets.UTF_8), media.data());
         assertEquals("image/png", media.contentType());
+    }
+
+    @Test
+    void storeMediaPostsToTheMediaRouteOfTheMessage() {
+        tx.respond(200, "{\"mimetype\":\"image/jpeg\",\"sizeBytes\":48213,\"fetched\":true}");
+        StoreMessageMediaResponse stored = client.messages.storeMedia("s", "c1", "m1");
+        assertEquals("http://h/api/sessions/s/messages/c1/m1/media", tx.lastRequest().url());
+        assertEquals(HttpMethod.POST, tx.lastRequest().method());
+        assertNull(tx.lastRequest().body());
+        assertEquals(new StoreMessageMediaResponse("image/jpeg", 48213L, null, true), stored);
     }
 
     @Test

@@ -7295,6 +7295,18 @@ describe('SessionService', () => {
       );
     });
 
+    it('advances the row stored under the chat an ack says its message was in before', async () => {
+      const callbacks = await startAndCaptureCallbacks();
+
+      callbacks.onMessageAck!('true_111222333@lid_KEY', 'read', '111222333@lid', '628111@c.us');
+      await flush();
+
+      expect(messageRepository.update).toHaveBeenCalledWith(
+        expect.objectContaining({ waMessageId: In(['true_111222333@lid_KEY', 'true_628111@c.us_KEY']) }),
+        expect.objectContaining({ status: MessageStatus.READ }),
+      );
+    });
+
     it('does not dispatch message.sent for an incoming message_create event (fromMe=false)', async () => {
       const callbacks = await startAndCaptureCallbacks();
 

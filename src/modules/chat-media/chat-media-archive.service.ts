@@ -135,6 +135,26 @@ export class ChatMediaArchiveService implements OnModuleInit, OnModuleDestroy {
     return this.configService.get<'inline' | 'archive'>('chatMedia.inlineMode', 'inline') === 'archive';
   }
 
+  /**
+   * What would become of the file of a message this old, stored only now: a copy in the archive, the inline copy alone,
+   * or, `expired`, nothing. The purge goes by the age of the message, so an archived copy of one past the TTL would be
+   * gone at its next pass. The inline copy outlasts it, except under MESSAGE_INLINE_MEDIA=archive, which would have
+   * replaced it: the TTL there says how long the file of a message is kept at all.
+   */
+  placeOf(createdAt: Date, fromMe: boolean): 'archive' | 'inline' | 'expired' {
+    const archives = this.enabled && (!fromMe || this.configService.get<boolean>('chatMedia.archiveOutbound', false));
+    if (!archives) return 'inline';
+    const cutoff = this.purgeCutoff(Date.now());
+    if (!cutoff || createdAt >= cutoff) return 'archive';
+    return this.replacesInline ? 'expired' : 'inline';
+  }
+
+  /** The time before which the archived file of a message is purged, or undefined while files are kept forever. */
+  private purgeCutoff(now: number): Date | undefined {
+    const ttlDays = this.configService.get<number>('chatMedia.ttlDays', 0);
+    return ttlDays > 0 ? new Date(now - ttlDays * 24 * 60 * 60 * 1000) : undefined; // 0 = keep forever
+  }
+
   onModuleInit(): void {
     const failed = (what: string) => (err: unknown) =>
       this.logger.error(`${what} failed`, err instanceof Error ? err.stack : String(err));
@@ -445,14 +465,15 @@ export class ChatMediaArchiveService implements OnModuleInit, OnModuleDestroy {
     sessionId: string,
     chatIds: string[],
     waMessageId: string,
-  ): Promise<{ path: string; mimetype: string } | null> {
+  ): Promise<{ path: string; mimetype: string; filename?: string } | null> {
     // Candidates rather than one id: an outbound row stores the caller's literal chatId or the
     // engine-neutral form depending on which writer won the persist race. The caller owns the
     // dialect resolution (it holds the lid table), so this only has to match any of them.
     const row = await this.repository.findOne({ where: { sessionId, chatId: In(chatIds), waMessageId } });
     // A revoked row serves nothing, whatever pointer it still holds.
     if (!row?.mediaPath || !row.mediaMimetype || row.type === 'revoked') return null;
-    return { path: row.mediaPath, mimetype: row.mediaMimetype };
+    const filename = (row.metadata as { media?: { filename?: string } } | null | undefined)?.media?.filename;
+    return { path: row.mediaPath, mimetype: row.mediaMimetype, filename };
   }
 
   /**
@@ -469,10 +490,9 @@ export class ChatMediaArchiveService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async runPurgeExpired(now: number): Promise<number> {
-    const ttlDays = this.configService.get<number>('chatMedia.ttlDays', 0);
-    if (ttlDays <= 0 || this.closed) return 0; // 0 = keep forever
+    const cutoff = this.purgeCutoff(now);
+    if (!cutoff || this.closed) return 0;
 
-    const cutoff = new Date(now - ttlDays * 24 * 60 * 60 * 1000);
     let cleared = 0;
 
     // Batched, not one pass. The archive's default TTL is 0 (keep forever), so the first run after

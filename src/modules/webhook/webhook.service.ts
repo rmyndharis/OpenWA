@@ -349,8 +349,8 @@ export class WebhookService implements OnModuleInit, OnModuleDestroy {
     const patch: Partial<Pick<Webhook, 'url' | 'events' | 'secret' | 'headers' | 'filters' | 'active' | 'retryCount'>> =
       {};
 
-    // An unchanged URL is not re-validated: every edit re-sends it, so a webhook whose host stopped
-    // resolving or became SSRF-blocked could not otherwise be deactivated or re-filtered. Delivery
+    // An unchanged URL is not re-validated: a client may send it with every edit, and a webhook whose host
+    // stopped resolving or became SSRF-blocked could not otherwise be deactivated or re-filtered. Delivery
     // still checks the URL on every send.
     if (dto.url !== undefined && dto.url !== webhook.url) {
       await this.validateWebhookUrl(dto.url);

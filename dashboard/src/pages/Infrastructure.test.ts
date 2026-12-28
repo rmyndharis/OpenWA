@@ -3153,6 +3153,20 @@ async function clickRestartNow() {
   return dialog;
 }
 
+test('a restart the proxy refused says that the server cannot be reached', async () => {
+  resetFetchCalls();
+  overrides = {
+    restart: () =>
+      new Response('<html><body>503 Service Unavailable</body></html>', {
+        status: 503,
+        headers: { 'Content-Type': 'text/html' },
+      }),
+  };
+  const dialog = await clickRestartNow();
+
+  await rtl.within(dialog).findByText('The backend server is unreachable. Please check if the server is running.');
+});
+
 test('a proxy 502 without a gateway code on the restart request reports an unknown outcome', async () => {
   const { within } = rtl;
   resetFetchCalls();

@@ -143,7 +143,8 @@ const ERROR_RESPONSE: SchemaObject = {
         'IDEMPOTENCY_KEY_INVALID (400), IDEMPOTENCY_KEY_REUSED (422), ' +
         'IDEMPOTENCY_KEY_IN_PROGRESS and IDEMPOTENCY_OUTCOME_UNKNOWN (409), ' +
         'ALBUM_PARTIALLY_SENT (409, send-album: the album failed after its header went out; do not resend it whole), ' +
-        'POLL_OPTION_NOT_FOUND (400, whatsapp-web.js vote-poll).',
+        'POLL_OPTION_NOT_FOUND (400, whatsapp-web.js vote-poll), ' +
+        'NO_MEDIA (400), MEDIA_GONE (404) and REFUSED_BY_SETTING (422), when the file of a message is fetched.',
     },
     reason: {
       type: 'string',
@@ -175,6 +176,10 @@ const ERROR_RESPONSE: SchemaObject = {
       type: 'array',
       items: { type: 'string' },
       description: 'With POLL_OPTION_NOT_FOUND: the option texts the poll offers.',
+    },
+    setting: {
+      type: 'string',
+      description: 'With REFUSED_BY_SETTING: the environment variable that refuses the request.',
     },
     pageError: {
       type: 'object',

@@ -781,6 +781,8 @@ ChatHistoryMessage = TypedDict(
         "ephemeralDuration": NotRequired[int],
         "isForwarded": NotRequired[bool],
         "forwardingScore": NotRequired[int],
+        # True when WhatsApp marks the message as written by a business's AI agent.
+        "isAiGenerated": NotRequired[bool],
         # On a copy sent beside a photo or video (in HD, for instance): the id of the message it copies.
         "hdCopyOf": NotRequired[str],
         "author": NotRequired[Jid],
@@ -838,6 +840,17 @@ class MessageReceiptsResponse(TypedDict):
     playedRemaining: NotRequired[int]
 
 
+class StoreMessageMediaResponse(TypedDict):
+    """The stored file of a message, as messages.store_media answers it."""
+
+    mimetype: str
+    # Left out for a file stored already when the storage does not tell its size.
+    sizeBytes: NotRequired[int]
+    filename: NotRequired[str]
+    # True when the file was fetched from WhatsApp now, False when it was stored already.
+    fetched: bool
+
+
 # ── Bulk ──────────────────────────────────────────────────────────
 
 
@@ -890,6 +903,9 @@ class BatchError(TypedDict):
     # With SEND_PACING_LIMITED: the rule that refused, and the seconds to wait from then on.
     reason: NotRequired[str]
     retryAfterSeconds: NotRequired[int]
+    # With SEND_FAILED: True when the message may have gone out all the same. Check the chat
+    # before sending to this recipient again.
+    outcomeUnknown: NotRequired[bool]
 
 
 class BatchMessageResult(TypedDict):

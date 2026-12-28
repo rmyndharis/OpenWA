@@ -4,12 +4,14 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { sessionApi, asMessageType, type Session, type Chat, type ChatKind } from '../services/api';
 import { nextReconnectState } from '../utils/reconnectState';
+import { contactKey } from '../utils/chatFilters';
 import { applyIncomingToChatList } from '../utils/chatList';
 import {
   applyMessageEdit,
   mergeDeliveryStatus,
   mergeReactionSnapshot,
   findRevokedIndex,
+  byRowOf,
   patchMatchingMessage,
   byMessageId,
   isRenderableMessage,
@@ -19,6 +21,7 @@ import {
 } from '../utils/chatMessages';
 import { useWebSocket, type ChatUpdateEvent } from './useWebSocket';
 import { useMessageAlerts } from './useMessageAlerts';
+import { resolvedPhoneQuery } from './useResolvedPhone';
 import { alertContent, shouldAlert, waitAtMost } from '../utils/messageAlerts';
 import {
   createSessionFeedState,
@@ -33,6 +36,7 @@ import {
   updateCachedMessages,
   cachedSessionThreads,
   hasCachedSessionMessage,
+  readThreadsAgain,
 } from './useChatMessages';
 import { createReloadCoalescer, type ReloadCoalescer } from '../utils/reloadCoalescer';
 import { BACKGROUND_RELOAD_DEADLINE_MS, readKey, type ChatsSessionList } from './useChatsSessionList';
@@ -97,9 +101,12 @@ interface UseChatsRealtimeSyncParams {
   sessionList: ChatsSessionList;
   activeChat: Chat | null;
   canMarkRead: boolean;
+  canReadContacts: boolean;
   alertsAvailable: boolean;
   markChatRead: (chatId: string) => void;
   onMessageAppended: (direction: 'incoming' | 'outgoing') => void;
+  /** The open chat, opened by its number, is kept under the contact's `lid`. */
+  onChatMoved: (sessionId: string, chatId: string, lid: string, arrived: ChatMessageView) => Promise<void>;
   openAlertRef: RefObject<(sessionId: string, chatId: string, messageId: string) => void>;
 }
 
@@ -107,9 +114,11 @@ export function useChatsRealtimeSync({
   sessionList,
   activeChat,
   canMarkRead,
+  canReadContacts,
   alertsAvailable,
   markChatRead,
   onMessageAppended,
+  onChatMoved,
   openAlertRef,
 }: UseChatsRealtimeSyncParams) {
   const {
@@ -358,6 +367,25 @@ export function useChatsRealtimeSync({
         if (addsRow) onMessageAppended('incoming');
       }
 
+      // WhatsApp keeps a chat opened by its number under the contact's lid, where the answer arrives: the room goes on
+      // there, or it would show neither this message nor the next ones.
+      const phone = activeChat ? contactKey(activeChat.id) : '';
+      if (
+        activeChat &&
+        phone !== activeChat.id &&
+        canReadContacts &&
+        !newMsg.fromMe &&
+        newMsg.chatId.endsWith('@lid')
+      ) {
+        void queryClient
+          .fetchQuery(resolvedPhoneQuery(selectedSessionId, newMsg.chatId))
+          .catch(() => null)
+          .then(answer => {
+            if (answer?.replace(/\D/g, '') !== phone) return undefined;
+            return onChatMoved(selectedSessionId, activeChat.id, newMsg.chatId, mappedMessage);
+          });
+      }
+
       // Update sidebar chat list. Whether the chat is missing is decided against the list on screen,
       // never inside the updater: React double-invokes updaters under StrictMode, and it may defer
       // one to the next render, so a flag set in there was still false when read here and a chat the
@@ -381,10 +409,12 @@ export function useChatsRealtimeSync({
       mayWalkFor,
       activeChat,
       canMarkRead,
+      canReadContacts,
       reloadChatsInBackground,
       markChatRead,
       appendMessage,
       onMessageAppended,
+      onChatMoved,
       queryClient,
       t,
       announceMessage,
@@ -400,15 +430,14 @@ export function useChatsRealtimeSync({
       if (event.sessionId !== selectedSessionId) return;
 
       // Acks can arrive for any cached chat under this session, so every thread is checked.
-      for (const [key, thread] of cachedSessionThreads(queryClient, event.sessionId, byMessageId(event.messageId))) {
-        const target = thread.find(byMessageId(event.messageId));
-        if (!target) continue;
-        // Backend now sends the neutral delivery status directly (no engine-specific ack codes).
-        // Merge forward-only so an out-of-order/replayed lower ack can't downgrade the tick.
-        const nextStatus = mergeDeliveryStatus(target.status, event.status) ?? target.status;
-        if (nextStatus === target.status) continue;
+      for (const [key] of cachedSessionThreads(queryClient, event.sessionId, [event.messageId])) {
         updateCachedMessages(queryClient, key, list =>
-          patchMatchingMessage(list, event.messageId, m => ({ ...m, status: nextStatus })),
+          patchMatchingMessage(list, event.messageId, m => {
+            // Backend now sends the neutral delivery status directly (no engine-specific ack codes).
+            // Merge forward-only so an out-of-order/replayed lower ack can't downgrade the tick.
+            const status = mergeDeliveryStatus(m.status, event.status) ?? m.status;
+            return status === m.status ? m : { ...m, status };
+          }),
         );
       }
     },
@@ -425,9 +454,10 @@ export function useChatsRealtimeSync({
       //
       // The absent-vs-empty distinction on `reactions` is mergeReactionSnapshot's job; it is a named
       // function so the behaviour is covered by a test.
-      for (const [key] of cachedSessionThreads(queryClient, event.sessionId, byMessageId(event.messageId))) {
+      for (const [key, thread] of cachedSessionThreads(queryClient, event.sessionId, [event.messageId])) {
+        const isReactedTo = byRowOf(thread, event.messageId);
         updateCachedMessages(queryClient, key, list =>
-          patchMatchingMessage(list, event.messageId, m =>
+          patchMatchingMessage(list, isReactedTo, m =>
             m.type === 'revoked'
               ? m
               : {
@@ -454,24 +484,20 @@ export function useChatsRealtimeSync({
       // backend emits an empty body; the localized "deleted" label is rendered below. Matching is
       // in findRevokedIndex: the event carries two candidate ids and wwebjs's `id` alone can miss.
       const revoked = (m: ChatMessageView): boolean => findRevokedIndex([m], event) !== -1;
+      const ids = [event.id, event.revokedId].filter(id => id !== undefined);
       let matchedCachedMessage = false;
       let revokedLastMessage = false;
-      for (const [key, thread] of cachedSessionThreads(queryClient, event.sessionId, revoked)) {
-        const revokedIndex = findRevokedIndex(thread, event);
-        if (revokedIndex !== -1) {
+      for (const [key, thread] of cachedSessionThreads(queryClient, event.sessionId, ids)) {
+        if (thread.some(revoked)) {
           matchedCachedMessage = true;
           // The sidebar previews the newest visible row, so deleting that one changes it.
-          if (key[2] === event.chatId && revokedIndex === lastRenderableIndex(thread)) {
-            revokedLastMessage = true;
-          }
+          const newest = thread[lastRenderableIndex(thread)];
+          if (key[2] === event.chatId && newest && revoked(newest)) revokedLastMessage = true;
         }
-        updateCachedMessages(queryClient, key, list => {
-          const idx = findRevokedIndex(list, event);
-          if (idx === -1) return list;
-          const next = list.slice();
-          next[idx] = { ...next[idx], body: '', type: asMessageType(event.type), metadata: undefined };
-          return next;
-        });
+        const type = asMessageType(event.type);
+        updateCachedMessages(queryClient, key, list =>
+          list.some(revoked) ? list.map(m => (revoked(m) ? { ...m, body: '', type, metadata: undefined } : m)) : list,
+        );
       }
       if (revokedLastMessage) {
         setChats(previous =>
@@ -494,13 +520,14 @@ export function useChatsRealtimeSync({
 
       let matchedCachedMessage = false;
       let editedLastMessage = false;
-      for (const [key, thread] of cachedSessionThreads(queryClient, event.sessionId, byMessageId(event.messageId))) {
+      for (const [key, thread] of cachedSessionThreads(queryClient, event.sessionId, [event.messageId])) {
         // Position is asked of the merged thread, never of a page: pages carry only a fraction of
         // the chat each, so "is this the last message" is only ever answerable from the whole thing.
-        const editedIndex = thread.findIndex(byMessageId(event.messageId));
+        const isEdited = byRowOf(thread, event.messageId);
+        const editedIndex = thread.findIndex(isEdited);
         if (editedIndex === -1 || thread[editedIndex].type === 'revoked') continue;
         matchedCachedMessage = true;
-        updateCachedMessages(queryClient, key, list => applyMessageEdit(list, event));
+        updateCachedMessages(queryClient, key, list => applyMessageEdit(list, event, isEdited));
 
         // Only editing the newest visible row changes the sidebar preview. Confirm the thread belongs to
         // the event chat before touching that summary.
@@ -688,8 +715,7 @@ export function useChatsRealtimeSync({
     reconnectWasDisconnected.current = decision.wasDisconnected;
     const rejoined = rejoins !== rejoinsSeen.current;
     rejoinsSeen.current = rejoins;
-    if (rejoined && selectedSessionId)
-      void queryClient.invalidateQueries({ queryKey: ['messages', selectedSessionId] });
+    if (rejoined && selectedSessionId) void readThreadsAgain(queryClient, ['messages', selectedSessionId]);
     if (decision.invalidate || rejoined) {
       // Statuses are live now (status.received): a story posted during the socket gap would
       // otherwise stay invisible until a focus refetch.
@@ -731,7 +757,7 @@ export function useChatsRealtimeSync({
   // another session was selected or the page was away. Mark them stale on a mount or a session switch
   // so the open one refetches and the others do when opened, with or without a live feed.
   useEffect(() => {
-    if (selectedSessionId) void queryClient.invalidateQueries({ queryKey: ['messages', selectedSessionId] });
+    if (selectedSessionId) void readThreadsAgain(queryClient, ['messages', selectedSessionId]);
   }, [selectedSessionId, queryClient]);
 
   useEffect(() => {
@@ -740,7 +766,7 @@ export function useChatsRealtimeSync({
       subscribe(selectedSessionId, SESSION_EVENTS);
       // Events sent while the socket was down were not delivered: after a reconnect, a cached thread
       // may miss some. Mark them stale the same way.
-      void queryClient.invalidateQueries({ queryKey: ['messages', selectedSessionId] });
+      void readThreadsAgain(queryClient, ['messages', selectedSessionId]);
       return () => {
         // A session that stays on for alerts keeps the rooms they use (the effect below joins them again, which changes
         // nothing): leaving all of them would miss what it receives until that join is checked and done.

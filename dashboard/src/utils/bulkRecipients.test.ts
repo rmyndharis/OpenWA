@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseBulkRecipients } from './bulkRecipients.ts';
+import { countLinesLeftOut, parseBulkRecipients } from './bulkRecipients.ts';
 
 test('parses one recipient per line, trimming whitespace and dropping blanks', () => {
   const text = '  +62 812-3456-78  \n\n628987654321@c.us\n   \n1203630000@g.us';
@@ -180,4 +180,23 @@ test('a quote that never closes does not drop the recipients around it', () => {
       '628666777888@c.us',
     ],
   );
+});
+
+test('a line that gives no recipient is counted as left out', () => {
+  // Two numbers with a space between them, an email address and a number that is too short.
+  const list = '15550000001\n15550000002 15550000003\nann@example.com\n12345\n15550000004';
+  assert.equal(countLinesLeftOut(list), 3);
+  assert.equal(countLinesLeftOut(list.replaceAll('\n', '\r')), 3);
+  assert.equal(countLinesLeftOut('15550000001\nAnn'), 1, 'words below a number are no header');
+  assert.equal(countLinesLeftOut('\u0661\u0662\u0663\u0664\u0665'), 1, 'too short in Arabic digits as well');
+  assert.equal(countLinesLeftOut('15550000001\n+1 555 000 0001'), 0, 'the same number twice was read twice');
+  assert.equal(countLinesLeftOut('15550000001,15550000002'), 0, 'a line may give two');
+});
+
+test('neither an empty line nor a header counts as left out', () => {
+  assert.equal(countLinesLeftOut(''), 0);
+  assert.equal(countLinesLeftOut('id,phone\r\n1,628123456789\r\n\r\n,,,\r\n"",""\r\n---\r\n2,628987654321\r\n'), 0);
+  // A second list below the first brings its own.
+  assert.equal(countLinesLeftOut('Customers\n15550000001\n\nFriends\n15550000002'), 0);
+  assert.equal(countLinesLeftOut('Customers\nFriends\n15550000002'), 1);
 });

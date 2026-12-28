@@ -337,6 +337,8 @@ type ChatHistoryMessage struct {
 	// 64-bit so it cannot overflow.
 	IsForwarded     bool  `json:"isForwarded,omitempty"`
 	ForwardingScore int64 `json:"forwardingScore,omitempty"`
+	// IsAIGenerated is true when WhatsApp marks the message as written by a business's AI agent.
+	IsAIGenerated bool `json:"isAiGenerated,omitempty"`
 	// HDCopyOf is the id of the message a copy sent beside a photo or video (in HD, for instance) copies.
 	HDCopyOf        string          `json:"hdCopyOf,omitempty"`
 	Author          string          `json:"author,omitempty"`
@@ -436,6 +438,19 @@ type MessageReceiptsResponse struct {
 	PlayedRemaining   *int                        `json:"playedRemaining,omitempty"`
 }
 
+// StoreMessageMediaResponse is the stored file of a message, as StoreMedia
+// answers it.
+type StoreMessageMediaResponse struct {
+	Mimetype string `json:"mimetype"`
+	// SizeBytes is 0 for a file stored already when the storage does not tell
+	// its size.
+	SizeBytes int64  `json:"sizeBytes,omitempty"`
+	Filename  string `json:"filename,omitempty"`
+	// Fetched is true when the file was fetched from WhatsApp now, false when
+	// it was stored already.
+	Fetched bool `json:"fetched"`
+}
+
 // BulkMediaContent is a per-item media block for a bulk send. It mirrors the
 // server's BulkMediaDto whitelist (url/base64/mimetype/filename/ptt) exactly. It
 // deliberately omits chatId (the parent BulkMessageItem carries it) and caption
@@ -506,6 +521,9 @@ type BatchError struct {
 	// RetryAfterSeconds is, with Code "SEND_PACING_LIMITED", how long to wait,
 	// counted from when this message was refused.
 	RetryAfterSeconds *int `json:"retryAfterSeconds,omitempty"`
+	// OutcomeUnknown is, with Code "SEND_FAILED", true when the message may have
+	// gone out all the same: check the chat before sending to this recipient again.
+	OutcomeUnknown bool `json:"outcomeUnknown,omitempty"`
 }
 
 // BatchMessageStatus is one recipient's send outcome inside a batch.

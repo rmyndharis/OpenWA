@@ -1,4 +1,6 @@
 import {
+  focusManager,
+  infiniteQueryOptions,
   useInfiniteQuery,
   useQueryClient,
   type InfiniteData,
@@ -8,13 +10,22 @@ import {
 import type { QueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo } from 'react';
 import {
+  byMessageId,
+  byMessageIdIn,
   mergeChatMessages,
+  mergeOrAppend,
   mapEngineHistoryMessage,
   updateMessageById,
   removeMessageById,
   type ChatMessageView,
 } from '../utils/chatMessages';
-import { upsertIntoPages, nextMessagePageParam, type MessagePage } from '../utils/messagePages';
+import {
+  beingSent,
+  SEND_UNDER_WAY_MS,
+  upsertIntoPages,
+  nextMessagePageParam,
+  type MessagePage,
+} from '../utils/messagePages';
 import { sessionApi } from '../services/api';
 
 export type MessagesQueryKey = readonly ['messages', string, string];
@@ -55,25 +66,123 @@ function mayPass(reason: unknown): boolean {
   return typeof status !== 'number' || status === 408 || status === 429 || status >= 500;
 }
 
+/** When what a thread was read too early for is asked for again: as the gateway suggests for a page that reloads. */
+export const ASK_AGAIN_MS = 5_000;
+
+/** Whether WhatsApp Web is reloading its page, which it does under a session that still reads ready. */
+export function pageReloading(reason: unknown): boolean {
+  return (reason as { code?: unknown } | null)?.code === 'ENGINE_PAGE_RELOADING';
+}
+
 /**
  * Ask for more of a thread: the retry the strip above a thread offers. A refresh of a loaded thread that failed (a
  * reconnect invalidates it and its stored read was refused) leaves the newest page stale, and an older page that landed
  * after it would end that error and the invalidation with it, so the newest page would never be asked for again and the
  * messages of the gap would stay missing: the retry is the refresh then. A failed older page is retried as an older page.
  */
-export function loadMoreOfThread(
+export async function loadMoreOfThread(
+  queryClient: QueryClient,
+  key: MessagesQueryKey,
   query: Pick<
     UseInfiniteQueryResult<ChatMessageView[], Error>,
     'isRefetchError' | 'isFetchNextPageError' | 'refetch' | 'fetchNextPage'
   >,
-): Promise<unknown> {
+): Promise<void> {
   // A refresh already running is the retry: asking again would cancel it and send its page requests once more.
-  return refreshFailed(query) ? query.refetch({ cancelRefetch: false }) : query.fetchNextPage();
+  if (refreshFailed(query)) {
+    await query.refetch({ cancelRefetch: false });
+    return;
+  }
+  // An older page cancels a refresh that is still running, and the library takes its landing for that refresh. The page
+  // the reader asked for comes first, and the thread is read again after it.
+  const state = queryClient.getQueryState(key);
+  const refreshing = state?.isInvalidated && state.fetchStatus !== 'idle';
+  await query.fetchNextPage();
+  // A refresh that starts meanwhile cancels the page in turn, and is what has landed then. Only a view that still shows
+  // this thread asks again: left for another chat, it would ask for that chat's pages, and never see one land here.
+  const after = queryClient.getQueryState(key);
+  const cancelled = after?.status === 'success' && after.fetchStatus === 'idle' && !after.fetchMeta?.fetchMore;
+  const views = queryClient.getQueryCache().find({ queryKey: key })?.observers ?? [];
+  if (cancelled && views.some(view => 'fetchNextPage' in view && view.fetchNextPage === query.fetchNextPage)) {
+    await loadMoreOfThread(queryClient, key, query);
+  } else if (refreshing) {
+    await queryClient.invalidateQueries({ queryKey: key });
+  }
+}
+
+/**
+ * Have cached threads read again, for what they missed: the one on screen now, the others when they are next opened. The
+ * library takes any landing for that read, one of a read sent before it included, so a thread whose read is still out is
+ * due again once that landed. One that the new read replaces never does.
+ */
+export async function readThreadsAgain(queryClient: QueryClient, queryKey: readonly unknown[]): Promise<void> {
+  for (const thread of queryClient.getQueryCache().findAll({ queryKey })) {
+    void thread.promise?.then(
+      () => queryClient.invalidateQueries({ queryKey: thread.queryKey, exact: true }),
+      () => undefined,
+    );
+  }
+  await queryClient.invalidateQueries({ queryKey });
+}
+
+/**
+ * Empty a thread whose messages were deleted, and have it read again: a refresh whose history is refused keeps the one
+ * the thread has. What is still being read was asked for while they were there.
+ */
+export async function clearThread(queryClient: QueryClient, key: MessagesQueryKey): Promise<void> {
+  void queryClient.cancelQueries({ queryKey: key });
+  queryClient.setQueryData<MessagesData>(
+    key,
+    old => old && { pages: [{ db: [], history: [], fetched: 0 }], pageParams: [0] },
+  );
+  await queryClient.invalidateQueries({ queryKey: key });
 }
 
 /** Whether the strip's retry is a refresh: the thread has pages, and the failure was not an older page's. */
 export function refreshFailed(query: Pick<UseInfiniteQueryResult, 'isRefetchError' | 'isFetchNextPageError'>): boolean {
   return query.isRefetchError && !query.isFetchNextPageError;
+}
+
+/** How a chat's messages are read (see useChatMessages). */
+function messagesQuery(queryClient: QueryClient, sessionId: string, chatId: string | null, historySupported: boolean) {
+  return infiniteQueryOptions<MessagePage, Error, ChatMessageView[], MessagesQueryKey, number>({
+    queryKey: messagesQueryKey(sessionId, chatId ?? ''),
+    initialPageParam: 0,
+    queryFn: async ({ pageParam }) => {
+      const wantsHistory = pageParam === 0 && historySupported;
+      const [dbRes, historyRes] = await Promise.allSettled([
+        sessionApi.getChatMessages(sessionId, chatId!, MESSAGE_PAGE_SIZE, pageParam),
+        wantsHistory ? sessionApi.getChatHistory(sessionId, chatId!, 100, false) : Promise.resolve([]),
+      ]);
+      // Only the first page may fall back to history alone, and only for a refusal that asking again would not
+      // change (see mayPass). An older page has no second source, so a rejected DB read there is a real failure and
+      // must surface rather than resolve to an empty page that would read as "no more messages".
+      if (dbRes.status === 'rejected' && (!wantsHistory || historyRes.status === 'rejected' || mayPass(dbRes.reason))) {
+        throw dbRes.reason;
+      }
+      const db = dbRes.status === 'fulfilled' ? dbRes.value : { messages: [] };
+      // A refusal says nothing about the history, so a refresh keeps the one the thread has.
+      const history =
+        historyRes.status === 'fulfilled'
+          ? historyRes.value.map(mapEngineHistoryMessage)
+          : (queryClient.getQueryData<MessagesData>(messagesQueryKey(sessionId, chatId!))?.pages[0]?.history ?? []);
+      // The gateway answers newest-first (createdAt DESC); reversed here so `page.db` is ascending
+      // like the flattened thread. mergeOrAppend's cap strips from the front of an ascending list —
+      // storing pages in server order would make it strip the newest payloads first.
+      return {
+        db: [...db.messages].reverse(),
+        history,
+        fetched: db.messages.length,
+        historyPending: historyRes.status === 'rejected' && pageReloading(historyRes.reason) ? Symbol() : undefined,
+      };
+    },
+    getNextPageParam: (_lastPage, allPages) => nextMessagePageParam(allPages, MESSAGE_PAGE_SIZE),
+    // Consumers keep seeing one flat chronological list; paging stays inside the cache.
+    select: flattenMessagePages,
+    enabled: Boolean(sessionId && chatId),
+    staleTime: Infinity,
+    gcTime: 5 * 60 * 1000,
+  });
 }
 
 /**
@@ -98,35 +207,23 @@ export function useChatMessages(
   historySupported = true,
 ): UseInfiniteQueryResult<ChatMessageView[], Error> {
   const queryClient = useQueryClient();
-  const query = useInfiniteQuery<MessagePage, Error, ChatMessageView[], MessagesQueryKey, number>({
-    queryKey: messagesQueryKey(sessionId, chatId ?? ''),
-    initialPageParam: 0,
-    queryFn: async ({ pageParam }) => {
-      const wantsHistory = pageParam === 0 && historySupported;
-      const [dbRes, historyRes] = await Promise.allSettled([
-        sessionApi.getChatMessages(sessionId, chatId!, MESSAGE_PAGE_SIZE, pageParam),
-        wantsHistory ? sessionApi.getChatHistory(sessionId, chatId!, 100, false) : Promise.resolve([]),
-      ]);
-      // Only the first page may fall back to history alone, and only for a refusal that asking again would not
-      // change (see mayPass). An older page has no second source, so a rejected DB read there is a real failure and
-      // must surface rather than resolve to an empty page that would read as "no more messages".
-      if (dbRes.status === 'rejected' && (!wantsHistory || historyRes.status === 'rejected' || mayPass(dbRes.reason))) {
-        throw dbRes.reason;
-      }
-      const db = dbRes.status === 'fulfilled' ? dbRes.value : { messages: [] };
-      const history = historyRes.status === 'fulfilled' ? historyRes.value.map(mapEngineHistoryMessage) : [];
-      // The gateway answers newest-first (createdAt DESC); reversed here so `page.db` is ascending
-      // like the flattened thread. mergeOrAppend's cap strips from the front of an ascending list —
-      // storing pages in server order would make it strip the newest payloads first.
-      return { db: [...db.messages].reverse(), history, fetched: db.messages.length };
-    },
-    getNextPageParam: (_lastPage, allPages) => nextMessagePageParam(allPages, MESSAGE_PAGE_SIZE),
-    // Consumers keep seeing one flat chronological list; paging stays inside the cache.
-    select: flattenMessagePages,
-    enabled: Boolean(sessionId && chatId),
-    staleTime: Infinity,
-    gcTime: 5 * 60 * 1000,
-  });
+  const query = useInfiniteQuery(messagesQuery(queryClient, sessionId, chatId, historySupported));
+
+  // What the open thread was read too early for is asked for on its own, while what was read shows. Reading the thread
+  // again would bring it too, with every loaded page and up to 8 MiB of inline media in each.
+  useEffect(() => {
+    if (!sessionId || !chatId) return undefined;
+    const key = messagesQueryKey(sessionId, chatId);
+    let asking = false;
+    const timer = setInterval(() => {
+      if (asking || !focusManager.isFocused()) return;
+      asking = true;
+      void Promise.allSettled([askHistoryAgain(queryClient, key), askAboutSends(queryClient, key)]).then(() => {
+        asking = false;
+      });
+    }, ASK_AGAIN_MS);
+    return () => clearInterval(timer);
+  }, [queryClient, sessionId, chatId]);
 
   // A page in flight carries a snapshot of `data.pages` taken when it started (TanStack's
   // infiniteQueryBehavior reads `oldPages` in onFetch), so its result overwrites anything written
@@ -139,10 +236,10 @@ export function useChatMessages(
   // remount would stomp that newer write with the stale queued one. This effect stays as a second
   // chance for the same key in case the fetch had already settled before any write ever queued for
   // it — a normal case, and a no-op here since the queue is empty by then.
-  // Gated on `idle`, not on `isFetching`. A fetch the browser parks when it goes offline reports
-  // fetchStatus 'paused', which makes `isFetching` false while the request is still going to land:
-  // draining here would hand the resumed page a queue that no longer exists to replay. The writer
-  // and the settle subscription key on the same value for the same reason.
+  // Gated on `idle`, not on `isFetching`. A fetch that is parked, such as a retry that waits while
+  // the tab is hidden, reports fetchStatus 'paused', which makes `isFetching` false while the page is
+  // still going to land: draining here would hand the resumed page a queue that no longer exists to
+  // replay. The writer and the settle subscription key on the same value for the same reason.
   const { fetchStatus } = query;
   useEffect(() => {
     if (fetchStatus !== 'idle') return;
@@ -150,6 +247,40 @@ export function useChatMessages(
   }, [queryClient, fetchStatus, sessionId, chatId]);
 
   return query;
+}
+
+/**
+ * Goes on with an open thread under another id of the chat: what it shows stays while the messages of that id are read,
+ * and a refused send, which no read brings, stays after it. The message that named the id comes with that read, or by
+ * itself when it fails.
+ */
+export function moveThreadCache(
+  queryClient: QueryClient,
+  sessionId: string,
+  from: string,
+  to: string,
+  historySupported: boolean,
+  arrived: ChatMessageView,
+): void {
+  const held = queryClient.getQueryData<MessagesData>(messagesQueryKey(sessionId, from));
+  if (!held) return;
+  const key = messagesQueryKey(sessionId, to);
+  queryClient.setQueryData<MessagesData>(key, held);
+  void queryClient
+    .fetchInfiniteQuery({ ...messagesQuery(queryClient, sessionId, to, historySupported), staleTime: 0 })
+    .catch(() => upsertCachedMessage(queryClient, key, arrived));
+  for (const row of held.pages[0]?.db ?? []) {
+    if (row.id.startsWith('temp_') && row.status === 'failed') upsertCachedMessage(queryClient, key, row);
+  }
+}
+
+/**
+ * Whether the history of the thread on screen is still to come. Read from the cache as the page renders: the write that
+ * brings the history clears it, so both change in one commit.
+ */
+export function useHistoryPending(sessionId: string, chatId: string | null): boolean {
+  const data = useQueryClient().getQueryData<MessagesData>(messagesQueryKey(sessionId, chatId ?? ''));
+  return data?.pages[0]?.historyPending !== undefined;
 }
 
 interface PendingWrite {
@@ -190,9 +321,9 @@ function scheduleReplayOnSettle(queryClient: QueryClient, key: MessagesQueryKey)
       writesLostToFetch.delete(id);
       return;
     }
-    // Settled means `idle`, not merely "not fetching". A fetch the browser pauses when it goes
-    // offline reports `paused` and resumes later, so treating that as a settle would drain the
-    // queue, unsubscribe, and leave the resumed page free to overwrite those writes for good.
+    // Settled means `idle`, not merely "not fetching". A retry that waits while the tab is hidden
+    // reports `paused` and resumes later, so treating that as a settle would drain the queue,
+    // unsubscribe, and leave the resumed page free to overwrite those writes for good.
     if (event.query.state.fetchStatus !== 'idle') return;
     settleSubscriptions.delete(id);
     unsubscribe();
@@ -216,12 +347,16 @@ function writeMessagesCache(
   key: MessagesQueryKey,
   apply: (data: MessagesData) => MessagesData,
 ): void {
-  const state = queryClient.getQueryState<MessagesData>(key);
+  const query = queryClient.getQueryCache().find<MessagesData>({ queryKey: key });
+  const state = query?.state;
   if (state === undefined || (state.data === undefined && state.fetchStatus === 'idle')) return;
   queryClient.setQueryData<MessagesData>(key, old => (old === undefined ? undefined : apply(old)));
+  // The library takes a write for a read that succeeded. It is none: a thread due for a new read (a reconnect marks them
+  // all) or whose refresh failed stays so, or the messages of the gap would never be asked for.
+  if (state.isInvalidated) query?.setState({ status: state.status, error: state.error, isInvalidated: true });
   // Anything but `idle` still has a page coming that will overwrite this write when it lands, so
-  // it has to be queued. `paused` is the case a bare `=== 'fetching'` test misses: the browser
-  // parks the fetch when it goes offline and resumes it later.
+  // it has to be queued. `paused` is the case a bare `=== 'fetching'` test misses: a retry that
+  // waits while the tab is hidden is parked, and resumes later.
   if (state.fetchStatus === 'idle') return;
   const id = pendingKey(key);
   const queued = writesLostToFetch.get(id) ?? [];
@@ -291,6 +426,96 @@ export function upsertCachedMessage(
   );
 }
 
+/**
+ * Ask again for the history WhatsApp Web refused while it reloads its page, for as long as that is the refusal. Any other
+ * failure ends it until the thread is read again: a gateway that is down or asked too often is not helped by a question
+ * every few seconds.
+ */
+async function askHistoryAgain(queryClient: QueryClient, key: MessagesQueryKey): Promise<void> {
+  const asked = queryClient.getQueryData<MessagesData>(key)?.pages[0]?.historyPending;
+  if (!asked) return;
+  let history: ChatMessageView[] | undefined;
+  try {
+    history = (await sessionApi.getChatHistory(key[1], key[2], 100, false)).map(mapEngineHistoryMessage);
+  } catch (error) {
+    if (pageReloading(error)) return;
+  }
+  writeMessagesCache(queryClient, key, data => ({
+    ...data,
+    // A thread cleared or read again meanwhile, and refused its history again, waits for one asked for since.
+    pages: data.pages.map(page =>
+      page.historyPending === asked ? { ...page, history: history ?? page.history, historyPending: undefined } : page,
+    ),
+  }));
+}
+
+/**
+ * Ask what became of the messages the thread was read with while they were being sent, and for the files of those it shows
+ * without since.
+ */
+async function askAboutSends(queryClient: QueryClient, key: MessagesQueryKey): Promise<void> {
+  const newest = queryClient.getQueryData<MessagesData>(key)?.pages[0]?.db ?? [];
+  const sends = newest.filter(m => beingSent(m) || m.awaitsFile);
+  if (sends.length === 0) return;
+  // The rows from the first of them on, and a few that no event told of. More than a page is never answered.
+  const limit = Math.min(newest.length - newest.indexOf(sends[0]) + 10, MESSAGE_PAGE_SIZE);
+  const read = (inlineMedia: boolean) => sessionApi.getChatMessages(key[1], key[2], limit, 0, inlineMedia);
+  const inThread = () => queryClient.getQueryData<MessagesData>(key)?.pages.flatMap(page => page.db) ?? [];
+  let { messages } = await read(false);
+  // The answer says nothing of one under more messages than it holds.
+  const reached = (send: ChatMessageView) =>
+    messages.length < limit || Date.parse(messages[limit - 1].createdAt) < Date.parse(send.createdAt);
+  // WhatsApp's own copy was stored first and took the row's place.
+  const replaced = (send: ChatMessageView) => !messages.some(m => m.id === send.id) && reached(send);
+  // The event of that copy can have named the chat by its other id, or come without the file, so what the thread lacks
+  // comes from the answer. What it has may be newer than that, and a row without a WhatsApp id may be one it shows under
+  // an id of its own.
+  const lacking = (thread: ChatMessageView[]) =>
+    messages.flatMap((m): ChatMessageView[] => {
+      if (!m.waMessageId) return [];
+      const known = thread.find(byMessageId(m.waMessageId));
+      if (!known) return [m];
+      const media = m.metadata?.media;
+      if (!media || known.metadata?.media?.data) return [];
+      // The path as well: a file that only the archive holds is drawn from there.
+      return [{ ...known, mediaPath: m.mediaPath, metadata: { ...known.metadata, media } }];
+    });
+  // The row that goes can hold the picture it was sent with, so a file the thread lacks is not left out. Where that read
+  // is refused, the message is shown as sent all the same, with the button that loads its file, and the next turn asks
+  // for it again, unless its two minutes are over.
+  let refused = false;
+  const noFile = (m: ChatMessageView) => Boolean(m.metadata?.media?.omitted);
+  if (sends.some(send => send.awaitsFile || replaced(send)) && lacking(inThread()).some(noFile)) {
+    ({ messages } = await read(true).catch(() => {
+      refused = true;
+      return { messages };
+    }));
+  }
+  const again = (m: ChatMessageView) =>
+    refused && noFile(m) && Date.now() + ASK_AGAIN_MS - Date.parse(m.createdAt) < SEND_UNDER_WAY_MS;
+  for (const send of sends) {
+    // One that left the thread while an answer was out went with the others when the chat was cleared.
+    const thread = inThread();
+    if (!thread.some(m => m.id === send.id)) continue;
+    const stored = messages.find(m => m.id === send.id);
+    if (send.awaitsFile || replaced(send)) {
+      const { id, awaitsFile } = send;
+      updateCachedMessages(queryClient, key, list =>
+        awaitsFile ? updateMessageById(list, id, { awaitsFile: false }) : removeMessageById(list, id),
+      );
+      for (const message of reached(send) ? lacking(thread).reverse() : []) {
+        upsertCachedMessage(queryClient, key, { ...message, awaitsFile: again(message) });
+      }
+    } else if (stored && !beingSent(stored)) {
+      // Merged into the row it was read with, which holds the media this answer leaves out. What the thread learned of it
+      // since, from an event or a refresh, is newer than the answer and is merged over that.
+      const since = stored.waMessageId ? thread.filter(byMessageId(stored.waMessageId)) : [];
+      const [settled] = [stored, ...since].reduce(mergeOrAppend, [{ ...send, waMessageId: stored.waMessageId }]);
+      upsertCachedMessage(queryClient, key, { ...settled, id: send.id }, { dropId: send.id });
+    }
+  }
+}
+
 export function hasCachedSessionMessage(
   queryClient: QueryClient,
   sessionId: string,
@@ -305,21 +530,25 @@ export function hasCachedSessionMessage(
 }
 
 /**
- * The cached chats under one session that hold a matching message, as [key, flat thread] pairs.
+ * The cached chats under one session that hold the message one of `messageIds` names (see byMessageIdIn), as
+ * [key, flat thread] pairs.
  *
- * `matches` is applied to the raw pages first so only a thread that actually holds the message pays
+ * It is looked for in the raw pages first so only a thread that actually holds the message pays
  * for the merge — a realtime event concerns one chat, and flattening every open one per event would
  * sort and cap them all to throw the result away.
  */
 export function cachedSessionThreads(
   queryClient: QueryClient,
   sessionId: string,
-  matches: (message: ChatMessageView) => boolean,
+  messageIds: string[],
 ): Array<[MessagesQueryKey, ChatMessageView[]]> {
   const threads: Array<[MessagesQueryKey, ChatMessageView[]]> = [];
   for (const [key, data] of queryClient.getQueriesData<MessagesData>({ queryKey: ['messages', sessionId] })) {
     if (data === undefined) continue;
-    const holds = data.pages.some(page => page.db.some(matches) || page.history.some(matches));
+    const holds = messageIds.some(id => {
+      const matches = byMessageIdIn((key as MessagesQueryKey)[2], id);
+      return data.pages.some(page => page.db.some(matches) || page.history.some(matches));
+    });
     if (holds) threads.push([key as MessagesQueryKey, flattenMessagePages(data)]);
   }
   return threads;

@@ -82,6 +82,11 @@ const PATCHERS = [
     '@whiskeysockets/baileys/lib/Utils/decode-wa-message.js',
     m => m.EDITS.map(([, find]) => find).join('\n'),
   ],
+  [
+    'patch-baileys-history-size.js',
+    '@whiskeysockets/baileys/lib/Utils/history.js',
+    m => m.EDITS.map(([, find]) => find).join('\n'),
+  ],
   ['patch-wwebjs-chat-removed.js', 'whatsapp-web.js/src/Client.js', m => m.ANCHOR],
   [
     'patch-wwebjs-login-route.js',
@@ -269,20 +274,23 @@ test('patch-baileys-sync-actions.js patches both files when the file system refu
   patchedWithoutChmod(tree, result, before, [CHAT_UTILS]);
 });
 
-// These two span two files too, but the edits of the first do no harm without the second.
-for (const name of ['patch-baileys-own-catalog.js', 'patch-baileys-receipts.js']) {
+// These span two files too, but the edits of the first do no harm without the second.
+const editsOf = m => m.FILES.map(([relative, edits]) => [relative, edits.map(([, find]) => find).join('\n')]);
+for (const [name, library, filesOf] of [
+  ['patch-baileys-own-catalog.js', '@whiskeysockets/baileys', editsOf],
+  ['patch-baileys-receipts.js', '@whiskeysockets/baileys', editsOf],
+  ['patch-baileys-ai-mark.js', '@whiskeysockets/baileys', editsOf],
+  ['patch-wwebjs-message-order.js', 'whatsapp-web.js', m => m.FILES.map(relative => [relative, m.ANCHOR])],
+]) {
   const patcher = require(`./${name}`);
   const twoFiles = () =>
     fixture(
       name,
       Object.fromEntries(
-        patcher.FILES.map(([relative, edits]) => [
-          `@whiskeysockets/baileys/${relative}`,
-          `// fixture\n${edits.map(([, find]) => find).join('\n')}\n`,
-        ]),
+        filesOf(patcher).map(([relative, shape]) => [`${library}/${relative}`, `// fixture\n${shape}\n`]),
       ),
     );
-  const applied = tree => patcher.isApplied(path.join(tree.root, 'node_modules/@whiskeysockets/baileys'));
+  const applied = tree => patcher.isApplied(path.join(tree.root, 'node_modules', library));
 
   for (const [label, op, code] of FAULTS) {
     for (const index of [0, 1]) {

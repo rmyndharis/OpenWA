@@ -125,6 +125,7 @@ export const MUST_STAY_MARKED: ReadonlyArray<readonly [string, string, string]> 
   ['message.controller.ts', 'votePoll', 'fenced'],
   ['message.controller.ts', 'getReactions', 'fenced'],
   ['message.controller.ts', 'getChatMedia', 'fenced'],
+  ['message.controller.ts', 'storeChatMedia', 'fenced'],
   // Chat actions and the presence of one chat.
   ['session.controller.ts', 'markChatRead', 'fenced'],
   ['session.controller.ts', 'markChatUnread', 'fenced'],

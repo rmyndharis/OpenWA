@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createElement, createRef, type ComponentProps } from 'react';
 import type { Chat } from '../../services/api.ts';
-import type { ChatMessageView } from '../../utils/chatMessages.ts';
+import type { ChatMessageView, MessageMedia } from '../../utils/chatMessages.ts';
 
 type RTL = typeof import('@testing-library/react');
 
@@ -16,6 +16,7 @@ let rtl: RTL;
 let focusVisibleOverride: boolean | null = null;
 let matchesOriginal: typeof Element.prototype.matches;
 let ChatThread: typeof import('./ChatThread.tsx').default;
+let useMediaFetches: typeof import('../../hooks/useChatMessageActions.ts').useMediaFetches;
 let RoleProvider: typeof import('../RoleProvider.tsx').RoleProvider;
 
 before(async () => {
@@ -26,6 +27,7 @@ before(async () => {
   rtl = await import('@testing-library/react');
   ({ RoleProvider } = await import('../RoleProvider.tsx'));
   ({ default: ChatThread } = await import('./ChatThread.tsx'));
+  ({ useMediaFetches } = await import('../../hooks/useChatMessageActions.ts'));
   // jsdom answers :focus-visible from the last key or pointer event that any test fired before, so the same
   // call matched in one run and not in the next. Here it holds for the element that has focus, as for the
   // focus a key press brings, and not for a focus event on an element that is not the focused one, as for
@@ -75,6 +77,12 @@ const PROMPT: ChatMessageView = {
   metadata: { buttons: [{ id: 'y', text: 'Yes' }] },
 };
 
+/** The thread, and what the page keeps for it: what the presses on its files came to. */
+function ThreadOnPage(props: ComponentProps<typeof ChatThread>) {
+  const { mediaFetchOf, noteMediaFetch } = useMediaFetches('s1', props.activeChat.id);
+  return createElement(ChatThread, { mediaFetchOf, onMediaFetch: noteMediaFetch, ...props });
+}
+
 function renderThread(
   role: string,
   messages: ChatMessageView[] = [PROMPT],
@@ -96,7 +104,7 @@ function renderThread(
     createElement(
       RoleProvider,
       null,
-      createElement(ChatThread, {
+      createElement(ThreadOnPage, {
         sessionId: 's1',
         activeChat,
         messages: list,
@@ -190,6 +198,12 @@ test('an @mention of a participant who posted in the thread shows their first na
   const body = [...container.querySelectorAll('.message-text')].find(el => el.textContent?.startsWith('thanks'));
   assert.equal(body?.querySelector('bdi')?.textContent, '@Bob');
   assert.equal(container.querySelector('.quote-body bdi')?.textContent, '@Bob');
+});
+
+test('a quote of a message without a text says so, where its box would be empty', () => {
+  const reply = { ...PROMPT, body: 'nice', metadata: { quotedMessage: { id: 'wamid.photo', body: '' } } };
+  const { container } = renderThread('viewer', [reply]);
+  assert.equal(container.querySelector('.quote-body')?.textContent, '[Message]');
 });
 
 test('remote documents open in a new tab while inline documents download via an inert Blob URL button', () => {
@@ -346,6 +360,68 @@ test('a document shows as a card with its name and size, whether the page holds 
   assert.ok(photo);
   assert.equal(photo.classList.contains('chat-document-card'), false);
   assert.equal(photo.querySelector('.chat-document-title'), null);
+});
+
+test('a video or voice note whose row holds its file can be saved, whether the browser plays it or not', () => {
+  const cases: Array<[ChatMessageView['type'], MessageMedia, string, string | null]> = [
+    ['video', { mimetype: 'video/mp4', data: 'AAAA' }, 'video-db-1', null],
+    ['video', { mimetype: 'video/mp4', data: 'AAAA', filename: 'holiday.mp4' }, 'holiday.mp4', null],
+    ['voice', { mimetype: 'audio/ogg', data: 'AAAA' }, 'audio-db-1', null],
+    ['audio', { mimetype: 'audio/mpeg', data: 'AAAA', filename: 'song.mp3' }, 'song.mp3', null],
+    // Sent by its address: a browser ignores the name there, and would leave the dashboard for the file.
+    ['video', { mimetype: 'video/mp4', data: 'https://files.example/clip' }, 'video-db-1', '_blank'],
+    ['audio', { mimetype: 'audio/mpeg', data: 'https://files.example/song' }, 'audio-db-1', '_blank'],
+    // Under the id of whatsapp-web.js, whose dot a browser takes for the start of a file ending: it then adds none.
+    ['video', { mimetype: 'video/mp4', data: 'AAAA' }, 'video-false_15551234567@c_us_3EB0', null],
+  ];
+  for (const [type, media, name, target] of cases) {
+    const id = name.includes('@') ? 'false_15551234567@c.us_3EB0' : PROMPT.id;
+    const { container } = renderThread('operator', [{ ...PROMPT, id, type, body: '', metadata: { media } }]);
+    const link = rtl.screen.getByRole('link', { name: 'Download' });
+    assert.equal(link.getAttribute('href'), container.querySelector('video, audio')?.getAttribute('src'));
+    assert.equal(link.getAttribute('download'), name);
+    assert.equal(link.getAttribute('target'), target);
+    assert.equal(link.getAttribute('rel'), target && 'noopener noreferrer');
+    rtl.cleanup();
+  }
+});
+
+// WebKit saves nothing from a data link of 64 MB, and a row can hold a file of that size.
+test('the data of a row is saved as a file of its type, and a file elsewhere as its link', async () => {
+  const files: Blob[] = [];
+  const originals = { create: URL.createObjectURL, revoke: URL.revokeObjectURL };
+  URL.createObjectURL = (blob: Blob) => `blob:file-${files.push(blob)}`;
+  URL.revokeObjectURL = () => {};
+  // Where the browser goes once the page has had the click.
+  const followed: Array<string | null> = [];
+  const follow = (event: Event) => {
+    followed.push((event.target as Element).closest('a')?.getAttribute('href') ?? null);
+    event.preventDefault();
+  };
+  document.addEventListener('click', follow);
+  try {
+    for (const data of ['AAAA', 'data:audio/ogg;codecs=opus;base64,AAAA', 'https://files.example/note']) {
+      renderThread('operator', [
+        { ...PROMPT, type: 'voice', body: '', metadata: { media: { mimetype: 'audio/ogg', data } } },
+      ]);
+      const link = rtl.screen.getByRole('link', { name: 'Download' });
+      const before = link.getAttribute('href');
+      rtl.fireEvent.click(link);
+      await rtl.waitFor(() => assert.equal(link.getAttribute('href'), before, 'the link does not keep a file let go'));
+      rtl.cleanup();
+    }
+    assert.deepEqual(followed, ['blob:file-1', 'blob:file-2', 'https://files.example/note']);
+    assert.deepEqual(
+      files.map(blob => [blob.type, blob.size]),
+      [
+        ['audio/ogg', 3],
+        ['audio/ogg', 3],
+      ],
+    );
+  } finally {
+    document.removeEventListener('click', follow);
+    Object.assign(URL, { createObjectURL: originals.create, revokeObjectURL: originals.revoke });
+  }
 });
 
 test('archive-only media previews inline from the media route; a plain omitted marker and a document keep the button', async () => {
@@ -594,6 +670,96 @@ test('a poll whose body is empty shows the question from its metadata', () => {
   const poll = { name: 'Where shall we meet?', options: ['Park', 'Beach'], allowMultipleAnswers: false };
   const { container } = renderThread('viewer', [{ ...PROMPT, type: 'poll', body: '', metadata: { poll } }]);
   assert.ok(container.textContent?.includes('Where shall we meet?'));
+});
+
+test('a location shows its map, or the text somebody sent with it, and one the gateway sent its label alone', () => {
+  const place = (id: string, body: string, direction: ChatMessageView['direction'] = 'incoming'): ChatMessageView => ({
+    ...PROMPT,
+    id,
+    waMessageId: id,
+    type: 'location',
+    body,
+    direction,
+    metadata: undefined,
+  });
+  const picture = '/9j/4AAQSkZJRgABAQAA==';
+  const text =
+    'Your parcel is on its way to this address, please keep your phone within reach until the courier has called you.';
+  const { container } = renderThread('viewer', [
+    place('map', picture),
+    place('shop', text),
+    place('pin', '📍 We are here'),
+    place('sent', '📍 Head office', 'outgoing'),
+    place('typed', text, 'outgoing'),
+  ]);
+  const [map, shop, pin, sent, typed] = Array.from(container.querySelectorAll('.message-bubble'));
+  const pictureOf = (bubble: Element) => bubble.querySelector('.chat-location-media')?.getAttribute('src');
+  const textOf = (bubble: Element) => bubble.querySelector('.message-text')?.textContent;
+  assert.deepEqual([pictureOf(map), textOf(map)], [`data:image/jpeg;base64,${picture}`, undefined]);
+  assert.deepEqual([pictureOf(shop), textOf(shop)], [undefined, text]);
+  assert.deepEqual([pictureOf(pin), textOf(pin)], [undefined, '📍 We are here']);
+  assert.deepEqual([pictureOf(sent), textOf(sent)], [undefined, undefined]);
+  assert.deepEqual([pictureOf(typed), textOf(typed)], [undefined, text]);
+});
+
+test('a message with neither a text nor a file to show says what it was, and no picture is printed as a text', () => {
+  const row = (id: string, over: Partial<ChatMessageView>): ChatMessageView => ({
+    ...PROMPT,
+    id,
+    waMessageId: id,
+    body: '',
+    metadata: undefined,
+    ...over,
+  });
+  const picture = '/9j/4AAQSkZJRgABAQAA==';
+  const { container } = renderThread('viewer', [
+    row('prompt', { type: 'unknown', body: picture }),
+    row('photo', { type: 'image', body: picture }),
+    row('no-file', { type: 'video' }),
+    row('order', { type: 'order' }),
+    row('left-out', { type: 'image', metadata: { media: { mimetype: '', omitted: true } } }),
+    row('no-bytes', { type: 'image', metadata: { media: { mimetype: 'image/jpeg' } } }),
+    row('named', { type: 'document', body: 'a.pdf', metadata: { media: { mimetype: '', filename: 'a.pdf' } } }),
+    row('on-card', {
+      type: 'document',
+      body: 'b.pdf',
+      metadata: { media: { mimetype: 'application/pdf', filename: 'b.pdf', data: 'JVBERi0=' } },
+    }),
+    row('empty', { type: 'text' }),
+    row('poll', { type: 'poll' }),
+    row('reply', { type: 'unknown', metadata: { quotedMessage: { id: 'q', body: 'Hi' } } }),
+    row('choices', { type: 'text', metadata: { buttons: [{ id: 'yes', text: 'Yes' }] } }),
+    row('own-choices', { type: 'text', direction: 'outgoing', metadata: { buttons: [{ id: 'yes', text: 'Yes' }] } }),
+    row('nothing', { type: 'unknown' }),
+    row('typed', { type: 'text', body: picture }),
+  ]);
+  const shown = Array.from(container.querySelectorAll<HTMLElement>('[data-wa-message-id]')).map(bubble => [
+    bubble.dataset.waMessageId,
+    bubble.querySelector('.message-text')?.textContent,
+  ]);
+  assert.deepEqual(shown, [
+    ['prompt', '[Message]'],
+    ['photo', '[Image]'],
+    ['no-file', '[Video]'],
+    ['order', '[Order]'],
+    ['left-out', undefined],
+    ['no-bytes', '[Image]'],
+    ['named', 'a.pdf'],
+    ['on-card', undefined],
+    ['empty', '[Text]'],
+    ['poll', '[Poll]'],
+    ['reply', '[Message]'],
+    ['choices', undefined],
+    ['own-choices', '[Text]'],
+    ['typed', picture],
+  ]);
+});
+
+test('a text that came with a file shows both', () => {
+  const media = { mimetype: 'image/jpeg', data: '/9j/4AAQ' };
+  const { container } = renderThread('viewer', [{ ...PROMPT, metadata: { media } }]);
+  assert.ok(container.querySelector('.message-bubble.media-type .chat-document-card'));
+  assert.equal(container.querySelector('.message-text')?.textContent, 'Confirm?');
 });
 
 test('an archived sticker previews as an image and an archived voice note as audio', async () => {
@@ -931,6 +1097,23 @@ test('focus goes to the same message when its bubble is remounted under another 
   rerenderWith([a, b, c].map(m => ({ ...m, id: `row-${m.waMessageId}` })));
 
   assert.equal(focusedMessage(), 'wamid.2');
+});
+
+// WhatsApp Web lists a message under the lid of its chat, and the row an older page brings has the number.
+test('focus goes to the same message when its bubble takes the id the message was stored under', () => {
+  const [a, b, c]: ChatMessageView[] = ['1', '2', '3'].map(n => ({
+    ...PROMPT,
+    id: `false_201@lid_${n}`,
+    waMessageId: `false_201@lid_${n}`,
+    metadata: undefined,
+  }));
+  const { container, rerenderWith } = renderThread('operator', [a, b, c]);
+  bubblesOf(container)[1].focus();
+  assert.equal(focusedMessage(), 'false_201@lid_2');
+
+  rerenderWith([a, b, c].map((m, at) => ({ ...m, id: `row-${at}`, waMessageId: `false_628@c.us_${at + 1}` })));
+
+  assert.equal(focusedMessage(), 'false_628@c.us_2');
 });
 
 // Firefox and WebKit leave the focused element active for a frame after it stopped being focusable, so
@@ -1522,6 +1705,46 @@ test('a pointer press marks pointer use, a key press clears it, and focus reveal
   }
 });
 
+// A touch screen has no hover, so a tap opens the menu, and its click goes to what lies under the finger by then.
+test('the tap that opens the actions of a message presses none of them, and the next one does', () => {
+  const clock = holdClock();
+  const pressed: string[] = [];
+  const { container } = renderThread('operator', [{ ...PROMPT, direction: 'outgoing' }], CHAT, {
+    onReply: () => pressed.push('reply'),
+    onReact: () => pressed.push('react'),
+    onDelete: () => pressed.push('delete'),
+  });
+  const ticks = container.querySelector('.message-status-icon');
+  assert.ok(ticks);
+  const tap = (down: Element, under = down) => {
+    rtl.fireEvent.pointerDown(down);
+    // Held for longer than the window, and released.
+    clock.advance(5_000);
+    rtl.fireEvent.pointerUp(down);
+    rtl.fireEvent.click(under, { detail: 1 });
+    return pressed.splice(0);
+  };
+  for (const [selector, action] of [
+    ['.action-btn', 'reply'],
+    ['.reaction-quick-popover button', 'react'],
+    ['.delete-btn', 'delete'],
+  ]) {
+    const button = container.querySelector<HTMLElement>(selector);
+    assert.ok(button);
+    assert.deepEqual(tap(ticks, button), [], `the tap that opened the menu took ${action}`);
+    assert.deepEqual(tap(button), [action]);
+    // The click of the keyboard and of a screen reader, after a pointer was used elsewhere.
+    rtl.fireEvent.pointerDown(ticks);
+    button.click();
+    assert.deepEqual(pressed.splice(0), [action], `${action} takes no key`);
+    // Firefox gives a screen reader's press the events of a mouse, but not those of a pointer.
+    clock.advance(5_000);
+    rtl.fireEvent.mouseDown(button);
+    rtl.fireEvent.click(button, { detail: 1 });
+    assert.deepEqual(pressed.splice(0), [action], `${action} takes no press of a screen reader`);
+  }
+});
+
 // The button is a child of the scroller. Absolutely positioned there it moves with the content, which put it
 // at the bottom of the first screen of the thread and off screen whenever it was shown. Sticky, as the last
 // child, it holds to the bottom of the visible pane. jsdom has no layout, so the declarations are pinned:
@@ -1679,6 +1902,41 @@ test('the older-page indicator stacks over the bubbles and not over their action
   assert.ok(indicator <= menu, `the indicator is not above the actions menu: ${indicator} against ${menu}`);
 });
 
+// The menu opens over the top corner of its bubble. What a click fetches, downloads or plays is there, and a message
+// whose file is not here is no wider than the menu, which then took every press: those get it in the bottom corner.
+test('the actions menu opens clear of the media button, the document card and the player of its message', () => {
+  const rule = /\}\s*([^{}]*\.message-actions-menu)\s*\{\s*top:\s*auto;\s*bottom:\s*0;\s*\}/.exec(chatsCss);
+  assert.ok(rule, 'no rule opens the menu in the bottom corner');
+  const omitted = { mimetype: '', omitted: true };
+  const fetchOriginal = globalThis.fetch;
+  globalThis.fetch = () => new Promise(() => {});
+  const cases: Array<[ChatMessageView['type'], MessageMedia | undefined, boolean, number?]> = [
+    ['image', omitted, true],
+    // A press has brought it, and the pointer rests where the button was.
+    ['image', omitted, true, 1],
+    ['document', omitted, true],
+    ['document', { mimetype: 'application/pdf', data: 'eA==' }, true],
+    ['voice', { mimetype: 'audio/ogg', data: 'eA==' }, true],
+    ['image', { mimetype: 'image/jpeg', data: 'eA==' }, false],
+    ['text', undefined, false],
+  ];
+  try {
+    for (const [type, media, below, found = 0] of cases) {
+      const message = { ...PROMPT, type, metadata: { media } };
+      const { container } = renderThread('operator', [message], CHAT, { mediaFetchOf: () => ({ found }) });
+      assert.ok(container.querySelector('.message-actions-menu'));
+      assert.equal(
+        container.querySelector(rule[1].replaceAll('.chats-page ', '')) !== null,
+        below,
+        `${type}, ${found ? 'brought by a press' : media?.omitted ? 'left out' : 'held'}`,
+      );
+      rtl.cleanup();
+    }
+  } finally {
+    globalThis.fetch = fetchOriginal;
+  }
+});
+
 // The text of the indicator clips, for its ellipsis and for the limit on the failure's lines, and a line box is
 // shorter than the glyphs of some scripts: the tails of g and p, Telugu conjuncts below the base, Arabic marks.
 // The padding is the room the clip leaves them and the negative margin takes it back, so the box lays out as
@@ -1718,7 +1976,7 @@ test('the failure indicator shows its retry instruction alone in a thread too na
   const hint = declarationsOf(chatsCss, '.chats-page .messages-loading-older.failed > .older-failure-hint');
   assert.equal(hint.display, 'none', 'the retry instruction alone is hidden while the sentence is shown');
 
-  const blocks = containerBlocks(chatsCss);
+  const blocks = containerBlocks(chatsCss).filter(block => block.body.includes('.messages-loading-older'));
   assert.equal(blocks.length, 2, 'the indicator changes at two widths: the failure text, and the loading label');
   const narrow = blocks.find(block => block.body.includes('.older-failure-hint'));
   assert.ok(narrow, 'the failure text has a width at which it changes');
@@ -2048,6 +2306,31 @@ test('the reaction popover opens below its icon when it would lie above the thre
 
   const css = readFileSync(new URL('../../pages/Chats.css', import.meta.url), 'utf8');
   assert.match(css, /\.reaction-quick-popover\[data-below\] \{[^}]*top:\s*100%;/);
+});
+
+// It opened the moment a pointer crossed the icon, over the button that pointer was on its way to, and the click sent a
+// reaction. Hidden it takes no click, but a focused emoji would lose the focus. A press opens it at once and holds it
+// open: Safari gives a pressed button no focus, and the row it hid in the middle of a press took no click.
+test('the reaction popover waits for a pointer that stays on its icon, and not for the keyboard or a press', () => {
+  const css = readFileSync(new URL('../../pages/Chats.css', import.meta.url), 'utf8');
+  const [, selector, wait] = /\n([^\n{}]+) \{\s*(animation:\s*reactionPopoverReveal[^}]*)\}/.exec(css) ?? [];
+  assert.match(wait ?? '', /reactionPopoverReveal 1ms 250ms backwards;/);
+  assert.match(css, /@keyframes reactionPopoverReveal \{\s*from \{\s*visibility:\s*hidden;\s*\}\s*\}/);
+
+  // jsdom has no pointer to hover with, so the rest of the selector is asked of the popover.
+  const { container } = renderThread('operator');
+  const popover = container.querySelector<HTMLElement>('.reaction-quick-popover');
+  const wrapper = popover?.parentElement;
+  assert.ok(popover && wrapper);
+  assert.match(selector, /:hover/);
+  const waits = () => popover.matches(selector.replace('.chats-page ', '').replace(':hover', ''));
+  assert.equal(waits(), true);
+  rtl.fireEvent.mouseDown(wrapper.querySelector('.reaction-btn') as Element);
+  assert.equal(waits(), false, 'a pressed icon still waits');
+  rtl.fireEvent.mouseLeave(wrapper);
+  assert.equal(waits(), true, 'the next pointer that passes the icon opens it');
+  wrapper.querySelector<HTMLElement>('.reaction-btn')?.focus();
+  assert.equal(waits(), false, 'the keyboard waits');
 });
 
 test('the scroll-to-bottom button is the last child of the scroller and jumps without animating', async () => {

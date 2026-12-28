@@ -19,9 +19,11 @@ import {
   ChatState,
   ContactCard,
   EngineEventCallbacks,
+  FoundMessageMedia,
   IncomingMessage,
   LocationInput,
   MediaInput,
+  MessageMediaFile,
   MessageResult,
   MessageType,
   PollInput,
@@ -36,10 +38,12 @@ import {
   BAILEYS_NON_CONTENT_TYPES,
   PROTOCOL_NOISE_KEYS,
   baileysChatJid,
+  contentTypeOf,
   extractBaileysContext,
   isBaileysAlbumHeader,
   isBaileysCatalogShare,
   mapBaileysMessageType,
+  mapBaileysStatus,
   normalizeBaileysContent,
   UNOPENED_WRAPPERS,
   resolveBaileysButtonClick,
@@ -55,7 +59,8 @@ import {
   PayloadTooLargeException,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { inboundMediaMaxBytes } from './inbound-media-cap';
+import { isBaileysMediaType } from './baileys-inbound-media';
+import { inboundMediaMaxBytes, noFileError } from './inbound-media-cap';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
 import { MessageNotFoundError } from '../../common/errors/message-not-found.error';
@@ -65,6 +70,7 @@ import { EngineTransportError } from '../../common/errors/engine-transport.error
 import { EngineThrottledError } from '../../common/errors/engine-throttled.error';
 import {
   EngineNotSentError,
+  markNeverWritten,
   markNothingSent,
   markOutcomeUnknown,
   provesNothingSent,
@@ -157,6 +163,8 @@ export interface BaileysMessagingHost {
     contentType: string | undefined,
     opts?: { skipMediaDownload?: boolean },
   ): Promise<IncomingMessage>;
+  /** Download the file of a stored message (see BaileysInboundMedia.downloadFile). */
+  downloadFile(msg: WAMessage, declared: IncomingMessage['media']): Promise<MessageMediaFile>;
 }
 
 /** RIFF….WEBP magic. Sniffed from the bytes, because the declared label may be the DTO's placeholder. */
@@ -410,6 +418,9 @@ export async function resolveMediaBuffer(
 /** Baileys' DisconnectReason.connectionClosed, read without loading the library. */
 const CONNECTION_CLOSED = 428;
 
+/** What Baileys says, before writing anything, of a message it could encrypt for no device of the recipient. */
+export const ALL_ENCRYPTIONS_FAILED = 'All encryptions failed';
+
 /**
  * What a send answers 409 when its socket was replaced or stopped while the message was being written. The frame may
  * already be on the wire, so unlike the refusal of a send that sent nothing, it does not say to send it again.
@@ -450,11 +461,13 @@ const REVOKE_WINDOW_SECONDS = 2.5 * 24 * 60 * 60;
  * Baileys refuses a write on a socket that is not open with `Boom('Connection Closed', 428)` before
  * encoding anything, and a query still pending when the WebSocket closes rejects with the bare close
  * code. Either way nothing reached WhatsApp, so it is EngineNotSentError, which a retry may repeat.
- * Every other failure is returned untouched: a write the socket itself failed may have left.
+ * Every other failure keeps its answer: a write the socket itself failed may have left. Two are known to come before the
+ * write (markNeverWritten): one with a code, the 408 included, which is WhatsApp's no to a lookup, such as the 403 or
+ * 404 for a group the account has left, and a message that could be encrypted for no device.
  *
- *
- * So is a query WhatsApp never answered (isUnansweredQuery): every query a send makes is one of those awaited before
- * the stanza is written, so the lookup of the recipient's devices, keys or group members failed and nothing went out.
+ * A query WhatsApp never answered (isUnansweredQuery) is EngineNotSentError too: every query a send makes is one of those
+ * awaited before the stanza is written, so the lookup of the recipient's devices, keys or group members failed and
+ * nothing went out.
  */
 export function mapSendRefusal(error: unknown): unknown {
   if (isUnansweredQuery(error)) {
@@ -462,12 +475,14 @@ export function mapSendRefusal(error: unknown): unknown {
   }
   const code = refusedStatusCode(error);
   if (code === 429) return new EngineThrottledError('WhatsApp rate-limited the send (code 429)');
-  if (code === 408) return new EngineTransportError('WhatsApp timed out a query the send depends on (code 408)');
-  const boom = error as { isBoom?: unknown; output?: { statusCode?: unknown } } | null;
+  if (code === 408) {
+    return markNeverWritten(new EngineTransportError('WhatsApp timed out a query the send depends on (code 408)'));
+  }
+  const boom = error as { isBoom?: unknown; message?: unknown; output?: { statusCode?: unknown } } | null;
   if (typeof error === 'number' || (boom?.isBoom === true && boom.output?.statusCode === CONNECTION_CLOSED)) {
     return new EngineNotSentError('The WhatsApp connection closed before the message was sent');
   }
-  return error;
+  return code !== undefined || boom?.message === ALL_ENCRYPTIONS_FAILED ? markNeverWritten(error) : error;
 }
 
 /**
@@ -1316,8 +1331,8 @@ export class BaileysMessaging {
    *
    * Classic prompts (`buttonsMessage` / `templateMessage` / `listMessage`) go through Baileys'
    * `buttonReply` / `listReply` helpers via {@link sendContent}, so the send inherits
-   * `withEphemeral`, the store put and the own-send echo. Native-flow `interactiveMessage` has no
-   * helper; it uses the template `buttonReply` shape, which is unverified against a live business
+   * `withEphemeral`, the store put and the own-send echo. Native-flow `interactiveMessage` takes the
+   * template `buttonReply` shape, as WhatsApp Web sends it, which is unverified against a live business
    * native-flow prompt.
    */
   async clickButton(chatId: string, messageId: string, buttonId: string, text?: string): Promise<MessageResult> {
@@ -1552,8 +1567,9 @@ export class BaileysMessaging {
         `the edit of message ${messageId} was rejected: only a text or a caption can be edited`,
       );
     }
+    const inChannel = target.key.remoteJid?.endsWith('@newsletter');
     // WhatsApp acknowledges these edits like any other, and recipients drop them.
-    if (!target.key.remoteJid?.endsWith('@newsletter')) {
+    if (!inChannel) {
       if (extractBaileysContext(content).isForwarded) {
         throw new EngineRefusedError(
           `the edit of message ${messageId} was rejected: a forwarded message cannot be edited`,
@@ -1569,12 +1585,21 @@ export class BaileysMessaging {
     // The destination is resolved like any other send: a lid-migrated contact rejects PN-addressed
     // sends with ack error 463 (see toDeliverableJid).
     const jid = await this.toDeliverableJid(chatId, socket);
+    // WhatsApp Web takes a new caption only from content of the message's own kind: a text leaves a photo with no
+    // caption at all. The library makes such content of a message to forward, without uploading the file again. A
+    // channel publishes the edited post anew, so there the file goes with it.
+    const kind = (['imageMessage', 'videoMessage', 'documentMessage'] as const).find(name => content?.[name]);
+    const media = kind && { [kind]: { ...(inChannel ? content?.[kind] : {}), caption: body } };
     // Same guard as sendContent: an edit carries text, so without it the library would fetch
     // every URL in the new body through its own vulnerable generator.
     // Tags are applied to the inner message's contextInfo BEFORE the library wraps it in the
     // protocolMessage edit envelope, so an edit can re-tag participants. An edit REPLACES the
     // content, so omitting mentions drops whatever tags the original carried.
-    const editContent = { text: body, ...this.withMentions(mentions), edit: target.key };
+    const editContent = {
+      ...(media ? { forward: { key: target.key, message: media } } : { text: body }),
+      ...this.withMentions(mentions),
+      edit: target.key,
+    };
     const sent = await this.send(jid, this.previewSafe(editContent), this.previewSafeOptions(editContent), socket);
     // Update the preview and raw copy before the edit is announced.
     this.host.recordMessageEdit(target.key.remoteJid ?? chatId, messageId, body);
@@ -2061,13 +2086,16 @@ export class BaileysMessaging {
         throw markNothingSent(new MessageNotFoundError(messageId));
       }
       if (isBaileysAlbumHeader(found.message)) throw markNothingSent(new MessageNotFoundError(messageId));
+      if (!found.message) return found;
       const edited = deleted ? undefined : this.host.pendingEditOf(messageId, found.key);
-      if (edited === undefined) return found;
-      const b = await this.host.loadLib();
-      const copy = JSON.parse(JSON.stringify(found, b.BufferJSON.replacer), b.BufferJSON.reviver) as WAMessage;
-      const content = normalizeBaileysContent(copy.message, b.normalizeMessageContent);
-      if (content) setBaileysText(content, edited);
-      return copy;
+      const { proto, normalizeMessageContent } = await this.host.loadLib();
+      // The store keeps the message as JSON, where the library's encoder takes the name of an enum value for 0.
+      const message = proto.Message.fromObject(found.message);
+      if (edited !== undefined) {
+        const content = normalizeBaileysContent(message, normalizeMessageContent);
+        if (content) setBaileysText(content, edited);
+      }
+      return { ...found, message };
     } catch (error) {
       throw markNothingSent(error);
     }
@@ -2162,6 +2190,30 @@ export class BaileysMessaging {
       }
     }
     throw markNothingSent(new MessageNotFoundError(messageId, chatId));
+  }
+
+  /** One message with a file, found where every action on a message finds it: in the messages this session keeps. */
+  async findMessageMedia(chatId: string, messageId: string): Promise<FoundMessageMedia> {
+    this.host.ensureReady();
+    const socket = this.sock();
+    const stored = await this.requireStored(messageId);
+    await this.assertStoredInChat(stored, chatId, messageId, socket);
+    const { getContentType, normalizeMessageContent } = await this.host.loadLib();
+    const contentType = contentTypeOf(normalizeBaileysContent(stored.message, normalizeMessageContent), getContentType);
+    if (!isBaileysMediaType(contentType)) throw noFileError(messageId);
+    const message = await this.host.mapMessage(stored, contentType, { skipMediaDownload: true });
+    if (message.fromMe) message.deliveryStatus = mapBaileysStatus(stored.status) ?? undefined;
+    const download = async (): Promise<MessageMediaFile> => {
+      this.host.ensureReady();
+      try {
+        return await this.host.downloadFile(stored, message.media);
+      } catch (error) {
+        // A connection that closed or was replaced ends a download too, and says nothing of the message.
+        this.sock(socket);
+        throw error;
+      }
+    };
+    return { message, download };
   }
 
   async starMessage(chatId: string, messageId: string, star: boolean): Promise<void> {

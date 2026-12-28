@@ -1328,6 +1328,11 @@ test('NumberChecker: a lookup that gets no answer at all stops the batch before 
   await rtl.screen.findByText('Batch stopped', { selector: 'strong' });
   const notice = container.querySelector('.nc-batch-stopped')?.textContent ?? '';
   assert.match(notice, /The gateway did not answer\. Stopped at number 1 of 2\./);
+  assert.ok(rtl.screen.getByText(/^The backend server is unreachable\./), 'the row gives the words of the browser');
+  assert.ok(
+    rtl.screen.getByTitle(/^The backend server is unreachable\./),
+    'its tooltip gives the words of the browser',
+  );
   assert.deepEqual(lookups, ['911111111111']);
   assert.equal(rtl.screen.queryByText(/Completed checking/), null);
 });

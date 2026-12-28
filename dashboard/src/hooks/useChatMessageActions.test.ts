@@ -7,6 +7,7 @@ import type { ChatMessageView } from '../utils/chatMessages.ts';
 
 let rtl: typeof import('@testing-library/react');
 let useChatMessageActions: (typeof import('./useChatMessageActions.ts'))['useChatMessageActions'];
+let useMediaFetches: (typeof import('./useChatMessageActions.ts'))['useMediaFetches'];
 let ToastProvider: (typeof import('../components/Toast.tsx'))['ToastProvider'];
 let queryClient: QueryClient;
 let realFetch: typeof fetch;
@@ -33,7 +34,7 @@ before(async () => {
   await i18nReady;
   rtl = await import('@testing-library/react');
   ({ ToastProvider } = await import('../components/Toast.tsx'));
-  ({ useChatMessageActions } = await import('./useChatMessageActions.ts'));
+  ({ useChatMessageActions, useMediaFetches } = await import('./useChatMessageActions.ts'));
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 1_000 } } });
 });
 
@@ -373,4 +374,104 @@ test('useChatMessageActions preserves prompt locks across room close, chat switc
   assert.equal(result.current.getButtonPromptState('wamid.btn-1'), undefined);
   assert.equal(result.current.getButtonPromptState('wamid.bound-0'), undefined);
   assert.deepEqual(result.current.getButtonPromptState('wamid.bound-500'), { done: true, selectedId: 'ok' });
+});
+
+test('what the presses on left out files came to is kept by session and chat, for the last 500 of them', () => {
+  const { result, rerender } = rtl.renderHook(
+    ({ sessionId, chatId }: { sessionId: string; chatId: string | undefined }) => useMediaFetches(sessionId, chatId),
+    { initialProps: { sessionId: 'sess-1', chatId: 'alice@c.us' as string | undefined } },
+  );
+  const noteInAlice = result.current.noteMediaFetch;
+  rtl.act(() => noteInAlice('wamid.1', 'loading'));
+  assert.deepEqual(result.current.mediaFetchOf('wamid.1'), { status: 'loading', found: 0 });
+
+  // A press ends in the chat it was made in, whichever is open by then.
+  rerender({ sessionId: 'sess-1', chatId: undefined });
+  assert.equal(result.current.mediaFetchOf('wamid.1'), undefined);
+  rerender({ sessionId: 'sess-1', chatId: 'bob@c.us' });
+  rtl.act(() => noteInAlice('wamid.1', undefined, true));
+  assert.equal(result.current.mediaFetchOf('wamid.1'), undefined);
+  rerender({ sessionId: 'sess-2', chatId: 'alice@c.us' });
+  assert.equal(result.current.mediaFetchOf('wamid.1'), undefined);
+  rerender({ sessionId: 'sess-1', chatId: 'alice@c.us' });
+  assert.deepEqual(result.current.mediaFetchOf('wamid.1'), { status: undefined, found: 1 });
+
+  // A later press that fails keeps the count, which one that finds the file raises.
+  rtl.act(() => noteInAlice('wamid.1', { reason: 'later' }));
+  rtl.act(() => noteInAlice('wamid.1', undefined, true));
+  assert.deepEqual(result.current.mediaFetchOf('wamid.1'), { status: undefined, found: 2 });
+
+  rtl.act(() => {
+    for (let n = 0; n < 500; n++) noteInAlice(`wamid.next-${n}`, 'unavailable');
+  });
+  assert.equal(result.current.mediaFetchOf('wamid.1'), undefined);
+  assert.equal(result.current.mediaFetchOf('wamid.next-0')?.status, 'unavailable');
+});
+
+test('handleStoreMedia notes a fetched file on the marker of its message, and only there', async () => {
+  const { messagesQueryKey } = await import('./useChatMessages.ts');
+  const key = messagesQueryKey('sess-1', 'alice@c.us');
+  const reactions = { 'bob@c.us': '👍' };
+  const marker: ChatMessageView = {
+    ...MSG,
+    id: 'db-old',
+    waMessageId: 'wamid.old',
+    type: 'document',
+    metadata: { reactions, media: { mimetype: '', omitted: true } },
+  };
+  const held: ChatMessageView = {
+    ...MSG,
+    id: 'db-held',
+    waMessageId: 'wamid.held',
+    type: 'image',
+    metadata: { media: { mimetype: 'image/jpeg', data: 'eA==' } },
+  };
+  queryClient.setQueryDefaults(key, { gcTime: Infinity });
+  queryClient.setQueryData(key, { pages: [{ db: [marker, held], history: [] }], pageParams: [0] });
+  const rows = () => queryClient.getQueryData<{ pages: Array<{ db: ChatMessageView[] }> }>(key)?.pages[0].db ?? [];
+
+  const calls: string[] = [];
+  const answers: Array<[number, Record<string, unknown>]> = [
+    [422, { message: 'refused', code: 'REFUSED_BY_SETTING', setting: 'MESSAGE_RETENTION_DAYS' }],
+    [200, { mimetype: 'application/pdf', sizeBytes: 9, filename: 'a.pdf', fetched: true }],
+    [200, { mimetype: 'image/jpeg', sizeBytes: 1, fetched: false }],
+  ];
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    calls.push(`${init?.method} ${new URL(String(input), 'http://localhost').pathname}`);
+    const [status, body] = answers.shift() ?? [500, {}];
+    return Promise.resolve(
+      new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }),
+    );
+  }) as typeof fetch;
+  const { result } = renderActions();
+
+  // A refusal reaches the caller with the setting it names, and leaves the message as it was.
+  await rtl.act(async () => {
+    await assert.rejects(result.current.handleStoreMedia('wamid.old'), {
+      status: 422,
+      setting: 'MESSAGE_RETENTION_DAYS',
+    });
+  });
+  assert.deepEqual(rows(), [marker, held]);
+
+  await rtl.act(async () => {
+    await result.current.handleStoreMedia('wamid.old');
+  });
+  const { media, ...others } = rows()[0].metadata ?? {};
+  assert.equal(media?.omitted, true);
+  assert.equal(media?.filename, 'a.pdf');
+  assert.equal(media?.sizeBytes, 9);
+  assert.deepEqual(others, { reactions });
+
+  // A message whose bytes the list got meanwhile keeps them.
+  await rtl.act(async () => {
+    await result.current.handleStoreMedia('wamid.held');
+  });
+  assert.deepEqual(rows()[1], held);
+  const chat = `/api/sessions/sess-1/messages/${encodeURIComponent('alice@c.us')}`;
+  assert.deepEqual(calls, [
+    `POST ${chat}/wamid.old/media`,
+    `POST ${chat}/wamid.old/media`,
+    `POST ${chat}/wamid.held/media`,
+  ]);
 });

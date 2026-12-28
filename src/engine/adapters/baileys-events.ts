@@ -1,7 +1,7 @@
 import { isDatabaseUnavailable } from '../../common/utils/recovery-queue';
 import type * as BaileysLib from '@whiskeysockets/baileys';
 import type { WACallEvent, WAMessage, WAMessageKey } from '@whiskeysockets/baileys';
-import type { InboundTicket, IncomingMessage } from '../interfaces/whatsapp-engine.interface';
+import type { InboundTicket, IncomingMessage, MessageMediaFile } from '../interfaces/whatsapp-engine.interface';
 import {
   baileysChatJid,
   contentTypeOf,
@@ -485,6 +485,10 @@ export class BaileysEvents {
     },
   ): Promise<IncomingMessage> {
     return this.media.mapMessage(msg, contentType, opts);
+  }
+
+  downloadFile(msg: WAMessage, declared: IncomingMessage['media']): Promise<MessageMediaFile> {
+    return this.media.downloadFile(msg, declared);
   }
 
   /**

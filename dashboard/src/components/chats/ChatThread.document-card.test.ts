@@ -3,7 +3,7 @@
 import '../../test-helpers/register-hooks.ts';
 import { test, before, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { createElement, createRef } from 'react';
+import { createElement, createRef, type ComponentProps } from 'react';
 import type { Chat } from '../../services/api.ts';
 import type { ChatMessageView } from '../../utils/chatMessages.ts';
 
@@ -11,16 +11,20 @@ type RTL = typeof import('@testing-library/react');
 
 let rtl: RTL;
 let ChatThread: typeof import('./ChatThread.tsx').default;
+let useMediaFetches: typeof import('../../hooks/useChatMessageActions.ts').useMediaFetches;
 let RoleProvider: typeof import('../RoleProvider.tsx').RoleProvider;
 
 before(async () => {
   const { installJsdomGlobals } = await import('../../test-helpers/jsdom.ts');
   await installJsdomGlobals();
+  // jsdom has no layout, and so no scrollIntoView.
+  Element.prototype.scrollIntoView = () => undefined;
   const { i18nReady } = await import('../../i18n/index.ts');
   await i18nReady;
   rtl = await import('@testing-library/react');
   ({ RoleProvider } = await import('../RoleProvider.tsx'));
   ({ default: ChatThread } = await import('./ChatThread.tsx'));
+  ({ useMediaFetches } = await import('../../hooks/useChatMessageActions.ts'));
 });
 
 const realFetch = globalThis.fetch;
@@ -59,6 +63,12 @@ const document_ = (id: string, media: NonNullable<ChatMessageView['metadata']>['
   metadata: { media },
 });
 
+/** The thread, and what the page keeps for it: what the presses on its files came to. */
+function ThreadOnPage(props: ComponentProps<typeof ChatThread>) {
+  const { mediaFetchOf, noteMediaFetch } = useMediaFetches('s1', props.activeChat.id);
+  return createElement(ChatThread, { mediaFetchOf, onMediaFetch: noteMediaFetch, ...props });
+}
+
 function renderThread(messages: ChatMessageView[]): HTMLElement {
   window.sessionStorage.setItem('openwa_user_role', 'operator');
   window.sessionStorage.setItem('openwa_api_key_id', 'test-key');
@@ -67,7 +77,7 @@ function renderThread(messages: ChatMessageView[]): HTMLElement {
     createElement(
       RoleProvider,
       null,
-      createElement(ChatThread, {
+      createElement(ThreadOnPage, {
         sessionId: 's1',
         activeChat: CHAT,
         messages,
@@ -147,7 +157,7 @@ test('the card keeps its content box and its file name while the document is fet
   const container = renderThread([LEFT_OUT]);
   rtl.fireEvent.click(card(container));
   const pressed = card(container);
-  assert.equal(pressed.disabled, true, 'the card is not busy');
+  assert.equal(pressed.getAttribute('aria-disabled'), 'true', 'the card is not busy');
   assert.ok(
     pressed.querySelector('.chat-document-card-content'),
     `the card lost its padded content box: ${pressed.innerHTML}`,
@@ -186,7 +196,7 @@ test('the card keeps its content box and its file name when the gateway has no b
   );
   // The failure takes the place of the size line, and the card can be pressed again.
   assert.equal(failed.querySelector('.chat-document-meta')?.textContent, 'Media unavailable');
-  assert.equal(failed.disabled, false);
+  assert.equal(failed.getAttribute('aria-disabled'), 'false');
 });
 
 test('media that is not a document keeps its plain label while it is fetched and after it failed', async () => {

@@ -296,6 +296,11 @@ test('a failed background refetch of the sessions keeps the cached page', async 
   await rtl.act(() => queryClient!.refetchQueries({ queryKey: ['sessions'] }));
   await rtl.waitFor(() => assert.equal(queryClient!.getQueryState(['sessions'])?.status, 'error'));
   assert.ok(rtl.screen.queryByText('Main'), 'a failed refetch replaced the cached sessions with an error');
+  assert.equal(rtl.screen.getByRole('alert').textContent, 'Failed to load data');
+
+  sessionsStatus = 200;
+  await rtl.act(() => queryClient!.refetchQueries({ queryKey: ['sessions'] }));
+  await rtl.waitFor(() => assert.equal(rtl.screen.queryAllByRole('alert').length, 0));
 });
 
 test('a failed first read of the sessions still shows the error', async () => {

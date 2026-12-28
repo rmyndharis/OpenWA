@@ -5,7 +5,7 @@ import '../test-helpers/register-hooks.ts';
 import { test, before, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createElement } from 'react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, environmentManager } from '@tanstack/react-query';
 
 type RTL = typeof import('@testing-library/react');
 
@@ -233,9 +233,18 @@ test('cancelling a group send stops the groups still waiting', async () => {
   await rtl.waitFor(() => assert.equal(gateway.textSends.length, 1));
   // The run sends what was on screen when it started, so the composer is locked while it runs.
   assert.equal(window.document.getElementById('mt-2')?.matches(':disabled'), true);
-  rtl.fireEvent.click(await rtl.screen.findByRole('button', { name: 'Cancel' }));
+  const cancel = (await rtl.screen.findByRole('button', { name: 'Cancel' })) as HTMLButtonElement;
+  cancel.focus();
+  rtl.fireEvent.click(cancel);
+  assert.deepEqual(
+    [cancel.textContent, cancel.disabled],
+    ['Cancelling...', false],
+    'a disabled button loses the focus',
+  );
 
   await rtl.screen.findByText('1, cancelled');
+  // The button is gone, and the focus on it with it, unless it goes to the panel that says how the run ended.
+  assert.equal(document.activeElement === rtl.screen.getByRole('heading', { name: 'API Response' }), true);
   assert.deepEqual(gateway.textSends, ['g1@g.us']);
   assert.ok(rtl.screen.getByText('1/2 sent'));
   // One of two groups sent is not a success.
@@ -322,6 +331,10 @@ test('a gateway that does not answer stops the run, and the notice says so', asy
   await sendTextToAllGroups();
 
   await rtl.screen.findByText('1, stopped: the gateway did not answer');
+  assert.match(
+    document.querySelector('.group-failures li')?.textContent ?? '',
+    /^Family: The backend server is unreach/,
+  );
   assert.deepEqual(gateway.textSends, ['g1@g.us']);
 });
 
@@ -536,52 +549,74 @@ test('no single-send field truncates input by UTF-16 units', async () => {
   assert.equal(capped(rtl.screen.getByPlaceholderText('Option 1')), false);
 });
 
-test('a session that stops being ready is replaced by what the selector shows', async () => {
-  const status: Record<string, string> = { s1: 'ready', s2: 'ready' };
+test('the chosen session stays while it is away, and is replaced by what the selector shows once it is gone', async t => {
+  // The query library was loaded before the DOM was there, so it takes this for a server and starts no interval.
+  environmentManager.setIsServer(() => false);
+  t.after(() => environmentManager.setIsServer(() => true));
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const alpha = { id: 's1', name: 'Alpha', status: 'ready', phone: '15550000001' };
+  const beta = { id: 's2', name: 'Beta', status: 'ready', phone: '15550000002' };
+  let sessions = [alpha, beta];
+  const reads: string[] = [];
   const sends: string[] = [];
   globalThis.fetch = ((input: RequestInfo | URL): Promise<Response> => {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    if (url.endsWith('/sessions')) {
-      return Promise.resolve(
-        jsonResponse([
-          { id: 's1', name: 'Alpha', status: status.s1, phone: '15550000001' },
-          { id: 's2', name: 'Beta', status: status.s2, phone: '15550000002' },
-        ]),
-      );
+    const path = new URL(String(input), 'http://localhost').pathname.replace('/api', '');
+    if (path.endsWith('/messages/send-text')) {
+      sends.push(path);
+      return Promise.resolve(jsonResponse({ messageId: `m${sends.length}`, timestamp: 1 }, 201));
     }
-    if (url.endsWith('/groups')) return Promise.resolve(jsonResponse([{ id: 'g1@g.us', name: 'Family' }]));
-    if (url.endsWith('/messages/send-text')) {
-      sends.push(url);
-      return Promise.resolve(jsonResponse({ messageId: 'm1', timestamp: 1 }, 201));
-    }
-    return Promise.resolve(jsonResponse([]));
+    reads.push(path);
+    if (path === '/sessions') return Promise.resolve(jsonResponse(sessions));
+    return Promise.resolve(jsonResponse(path.endsWith('/groups') ? [{ id: 'g1@g.us', name: 'Family' }] : []));
   }) as typeof fetch;
-  window.sessionStorage.setItem('openwa_user_role', 'admin');
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 1_000 } } });
-  const { container } = rtl.render(
-    createElement(QueryClientProvider, { client }, createElement(RoleProvider, null, createElement(MessageTester))),
-  );
-  await rtl.screen.findByRole('option', { name: /Beta/ });
-  const select = field(container, '#mt-1');
-  rtl.fireEvent.change(select, { target: { value: 's2' } });
-  await rtl.waitFor(() => assert.equal(select.value, 's2'));
+  const client = renderTesterAsWriter();
+  await rtl.screen.findByRole('option', { name: 'Beta (15550000002)' });
+  const select = byId('mt-1') as HTMLSelectElement;
+  const wait = (ms: number) =>
+    rtl.act(async () => {
+      t.mock.timers.tick(ms);
+      await new Promise(resolve => setTimeout(resolve, 5));
+    });
+  const sendToFamily = async () => {
+    rtl.fireEvent.click(await rtl.screen.findByRole('checkbox', { name: 'Family' }));
+    assert.equal(sendButton().disabled, false);
+    rtl.fireEvent.click(sendButton());
+    await rtl.screen.findByText(`m${sends.length}`);
+    return sends.at(-1);
+  };
+  setValue(select, 's2');
+  setValue(byId('mt-13'), '15550000009@c.us');
+  setValue(byId('mt-2'), 'hi');
+  assert.equal(sendButton().disabled, false);
 
-  status.s2 = 'disconnected';
-  await client.invalidateQueries({ queryKey: ['sessions'] });
-  await rtl.waitFor(() => assert.equal(select.value, 's1'));
-
+  sessions = [alpha, { ...beta, status: 'disconnected' }];
+  await readSessionsAgain(client);
+  rtl.screen.getByRole('option', { name: 'Beta (15550000002) · Disconnected' });
+  rtl.screen.getByText('The session is not connected');
+  assert.deepEqual([select.value, sendButton().disabled], ['s2', true]);
+  // Its groups are asked for once it is back.
   rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Group' }));
-  rtl.fireEvent.click(await rtl.screen.findByRole('checkbox', { name: 'Family' }));
-  rtl.fireEvent.change(rtl.screen.getByPlaceholderText('Enter your message here...'), { target: { value: 'hi' } });
-  await rtl.waitFor(() => assert.equal(sendButton().disabled, false));
-  rtl.fireEvent.click(sendButton());
-  await rtl.waitFor(() => assert.equal(sends.length, 1));
-  assert.ok(sends[0].includes('/sessions/s1/'), sends[0]);
+  rtl.screen.getByText('Failed to load data');
 
-  status.s1 = 'disconnected';
-  await client.invalidateQueries({ queryKey: ['sessions'] });
-  await rtl.waitFor(() => assert.equal(select.value, ''));
-  await rtl.waitFor(() => assert.equal(sendButton().disabled, true));
+  sessions = [alpha, beta];
+  await wait(5_000);
+  assert.equal(rtl.screen.queryByText('The session is not connected') === null, true);
+  assert.equal(await sendToFamily(), '/sessions/s2/messages/send-text');
+  await wait(60_000);
+  assert.deepEqual(reads, ['/sessions', '/sessions', '/sessions', '/sessions/s2/groups']);
+
+  sessions = [alpha];
+  await readSessionsAgain(client);
+  assert.equal(select.value, 's1');
+  assert.equal(await sendToFamily(), '/sessions/s1/messages/send-text');
+
+  sessions = [{ ...alpha, status: 'disconnected' }];
+  await readSessionsAgain(client);
+  assert.deepEqual([select.value, sendButton().disabled], ['s1', true]);
+  sessions = [];
+  await readSessionsAgain(client);
+  assert.deepEqual([select.value, sendButton().disabled], ['', true]);
+  assert.equal(rtl.screen.queryByText('The session is not connected') === null, true);
 });
 
 test('a recipients file over the cap is refused without being read', async () => {
@@ -943,13 +978,21 @@ test('a media file that cannot be read is reported and not attached', async () =
   }
 });
 
-function renderTesterAsWriter(): void {
+function renderTesterAsWriter(): QueryClient {
   window.sessionStorage.setItem('openwa_user_role', 'admin');
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 1_000 } } });
   rtl.render(
     createElement(QueryClientProvider, { client }, createElement(RoleProvider, null, createElement(MessageTester))),
   );
+  return client;
 }
+
+/** Read the session list again, with what the page makes of it on screen by the end. */
+const readSessionsAgain = (client: QueryClient) =>
+  rtl.act(async () => {
+    await client.invalidateQueries({ queryKey: ['sessions'] });
+    await new Promise(resolve => setTimeout(resolve, 5));
+  });
 
 test('a failed sessions read is reported, not shown as "no ready sessions"', async () => {
   globalThis.fetch = ((): Promise<Response> =>
@@ -980,24 +1023,31 @@ test('a failed groups read is reported, not shown as "no groups found"', async (
   assert.equal(rtl.screen.queryByText('No groups found') === null, true);
 });
 
-test('Send stays disabled while a batch cancel is in flight, so its answer cannot land on a newer batch', async () => {
+test('a batch cancel answered after a newer batch was sent changes only its own batch', async () => {
   const progress = { total: 1, sent: 0, failed: 0, pending: 1, cancelled: 0 };
   let answerCancel: (response: Response) => void = () => {};
-  globalThis.fetch = ((input: RequestInfo | URL): Promise<Response> => {
+  const sent: string[] = [];
+  const cancelled: string[] = [];
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     if (url.endsWith('/sessions')) {
       return Promise.resolve(jsonResponse([{ id: 's1', name: 'Main', status: 'ready', phone: '15550000000' }]));
     }
     if (url.endsWith('/messages/send-bulk')) {
-      return Promise.resolve(jsonResponse({ batchId: 'b1', status: 'pending', totalMessages: 1 }, 202));
+      const { batchId } = JSON.parse(String(init?.body)) as { batchId: string };
+      sent.push(batchId);
+      return Promise.resolve(jsonResponse({ batchId, status: 'pending', totalMessages: 1 }, 202));
     }
-    if (url.endsWith('/messages/batch/b1/cancel')) {
+    if (url.endsWith('/cancel')) {
+      cancelled.push(url.split('/').at(-2)!);
       return new Promise<Response>(resolve => {
         answerCancel = resolve;
       });
     }
-    if (url.endsWith('/messages/batch/b1')) {
-      return Promise.resolve(jsonResponse({ batchId: 'b1', status: 'processing', progress, results: [] }));
+    if (url.includes('/messages/batch/')) {
+      return Promise.resolve(
+        jsonResponse({ batchId: url.split('/').pop(), status: 'processing', progress, results: [] }),
+      );
     }
     return Promise.resolve(jsonResponse([]));
   }) as typeof fetch;
@@ -1009,19 +1059,21 @@ test('Send stays disabled while a batch cancel is in flight, so its answer canno
   rtl.fireEvent.click(await rtl.screen.findByRole('button', { name: 'Cancel Batch' }));
   await rtl.screen.findByRole('button', { name: 'Cancelling...' });
 
-  assert.equal(sendButton().disabled, true, 'a new batch could start while the cancel was unanswered');
+  type(container, '#mt-11', '15550000002');
+  rtl.fireEvent.click(sendButton());
+  await rtl.screen.findByRole('button', { name: 'Cancel Batch' });
+  const badges = () =>
+    Array.from(container.querySelectorAll('.batch-status-row .batch-badge'), badge => badge.textContent);
+  assert.deepEqual(badges(), ['Pending', 'Pending']);
+
   await rtl.act(async () => {
     answerCancel(
-      jsonResponse({
-        batchId: 'b1',
-        status: 'cancelled',
-        progress: { ...progress, pending: 0, cancelled: 1 },
-        results: [],
-      }),
+      jsonResponse({ batchId: sent[0], status: 'cancelled', progress: { ...progress, pending: 0, cancelled: 1 } }),
     );
     await new Promise(resolve => setTimeout(resolve, 20));
   });
-  assert.equal(sendButton().disabled, false);
+  assert.deepEqual(badges(), ['Pending', 'Cancelled']);
+  assert.deepEqual(cancelled, [sent[0]]);
 });
 
 for (const mode of ['text', 'forward'] as const) {
@@ -1448,6 +1500,25 @@ test('phone fields are tel inputs and id fields are left to right', async () => 
   assert.equal(attr('mt-11', 'dir'), 'ltr');
 });
 
+test('a send that gets no answer in time says so in the words of the page', async () => {
+  const { REQUEST_TIMEOUT_MESSAGE } = await import('../services/api.ts');
+  globalThis.fetch = ((input: RequestInfo | URL): Promise<Response> => {
+    const url = String(input);
+    if (url.endsWith('/messages/send-text')) {
+      return Promise.reject(new DOMException(REQUEST_TIMEOUT_MESSAGE, 'TimeoutError'));
+    }
+    const sessions = [{ id: 's1', name: 'Main', status: 'ready', phone: '15550000000' }];
+    return Promise.resolve(jsonResponse(url.endsWith('/sessions') ? sessions : []));
+  }) as typeof fetch;
+  renderTesterAsWriter();
+  await rtl.screen.findByRole('option', { name: /Main/ });
+  rtl.fireEvent.change(byId('mt-13'), { target: { value: '15550000001@c.us' } });
+  rtl.fireEvent.change(byId('mt-2'), { target: { value: 'order #7' } });
+  rtl.fireEvent.click(sendButton());
+  // Alone: the note beside it says what may have been done.
+  await rtl.screen.findByText('The gateway did not answer in time.');
+});
+
 test('MessageTester reuses Idempotency-Key on failed retry, mints fresh keys after success or edit, and warns on 503/408', async () => {
   const sentKeys: Array<string | null> = [];
   let nextStatus = 503;
@@ -1511,6 +1582,266 @@ test('MessageTester reuses Idempotency-Key on failed retry, mints fresh keys aft
   await rtl.screen.findByText('msg-6');
   assert.ok(sentKeys[5]);
   assert.notEqual(sentKeys[5], sentKeys[4], 'editing the message after failure must mint a fresh key');
+});
+
+for (const target of ['person', 'group'] as const) {
+  test(`a send to a ${target} waits for its session and keeps its Idempotency-Key, though another one is ready`, async () => {
+    const keys: Array<string | null> = [];
+    let status = 'ready';
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = String(input);
+      if (url.endsWith('/sessions')) {
+        return Promise.resolve(
+          jsonResponse([
+            { id: 's1', name: 'Main', status, phone: '15550000000' },
+            { id: 's2', name: 'Shop', status: 'ready', phone: '15550000099' },
+          ]),
+        );
+      }
+      if (url.endsWith('/groups')) return Promise.resolve(jsonResponse([{ id: 'g1@g.us', name: 'Family' }]));
+      if (url.endsWith('/sessions/s1/messages/send-text')) {
+        keys.push(new Headers(init?.headers).get('Idempotency-Key'));
+        return Promise.resolve(jsonResponse({ message: 'Service Unavailable' }, 503));
+      }
+      return Promise.resolve(jsonResponse([]));
+    }) as typeof fetch;
+    const client = renderTesterAsWriter();
+    await rtl.screen.findByRole('option', { name: /Main/ });
+    const send = async () => {
+      assert.equal(sendButton().disabled, false);
+      rtl.fireEvent.click(sendButton());
+      await rtl.screen.findByText('Outcome Uncertain');
+    };
+    if (target === 'group') {
+      rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Group' }));
+      rtl.fireEvent.click(await rtl.screen.findByRole('checkbox', { name: 'Family' }));
+    } else setValue(byId('mt-13'), '15550000001@c.us');
+    setValue(byId('mt-2'), 'order #7');
+    await send();
+
+    for (const next of ['disconnected', 'ready']) {
+      status = next;
+      await readSessionsAgain(client);
+      assert.equal(sendButton().disabled, next !== 'ready');
+    }
+    await send();
+    assert.equal(keys.length, 2, 'the message went out from the other account');
+    assert.ok(keys[0]);
+    assert.equal(keys[1], keys[0], 'a fresh key would send the message again');
+  });
+}
+
+/** Answer every send but the `landing`th with a 503, which leaves its outcome open, and list the keys they came with. */
+function stubUnclearSends(landing?: number): Array<string | null> {
+  const keys: Array<string | null> = [];
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = String(input);
+    if (url.endsWith('/sessions')) {
+      return Promise.resolve(
+        jsonResponse([
+          { id: 's1', name: 'Main', status: 'ready', phone: '15550000000' },
+          { id: 's2', name: 'Spare', status: 'ready', phone: '15550000008' },
+        ]),
+      );
+    }
+    if (url.endsWith('/groups')) {
+      return Promise.resolve(
+        jsonResponse([
+          { id: 'g1@g.us', name: 'Family' },
+          { id: 'g2@g.us', name: 'Work' },
+        ]),
+      );
+    }
+    const [, checked] = /\/contacts\/check\/(\d+)/.exec(url) ?? [];
+    if (checked) return Promise.resolve(jsonResponse({ number: checked, exists: true, whatsappId: `${checked}@c.us` }));
+    if (!url.includes('/messages/')) return Promise.resolve(jsonResponse([]));
+    keys.push(new Headers(init?.headers).get('Idempotency-Key'));
+    if (keys.length === landing) return Promise.resolve(jsonResponse({ messageId: 'm-1', timestamp: 1 }, 201));
+    return Promise.resolve(jsonResponse({ message: 'Service Unavailable' }, 503));
+  }) as typeof fetch;
+  return keys;
+}
+
+const choose = (name: string) => rtl.fireEvent.click(rtl.screen.getByRole('button', { name }));
+
+async function sendUnclear(keys: Array<string | null>): Promise<string> {
+  const before = keys.length;
+  assert.equal(sendButton().disabled, false);
+  rtl.fireEvent.click(sendButton());
+  await rtl.screen.findByText('Outcome Uncertain');
+  assert.equal(keys.length, before + 1);
+  const key = keys[before];
+  assert.ok(key);
+  return key;
+}
+
+const setId = (id: string, value: string) => () => setValue(byId(id), value);
+const setOption = (index: number, value: string) => () =>
+  setValue(rtl.screen.getByPlaceholderText(`Option ${index}`), value);
+const LATITUDE_ELSEWHERE = ['Location', setId('mt-4', '9')] as const;
+const TEXT_ELSEWHERE = ['Text', setId('mt-2', 'words')] as const;
+type Edit = () => void;
+
+// What fills the form of a type, what is typed under another one meanwhile, and the edits that make it another send.
+const SENDS: Array<[type: string, filled: Edit[], elsewhere: readonly [type: string, edit: Edit], edits: Edit[]]> = [
+  [
+    'Text',
+    [setId('mt-2', 'hi')],
+    LATITUDE_ELSEWHERE,
+    [
+      setId('mt-2', 'ho'),
+      setId('mt-13', '15550000009@c.us'),
+      // The same digits, and somebody else.
+      setId('mt-13', '15550000009@lid'),
+      setId('mt-1', 's2'),
+    ],
+  ],
+  [
+    'Image',
+    [setId('mt-3', 'https://example.com/a.jpg')],
+    LATITUDE_ELSEWHERE,
+    [setId('mt-3', 'https://example.com/b.jpg'), setId('mt-14', 'a caption'), () => choose('Video')],
+  ],
+  ['Audio', [setId('mt-3', 'https://example.com/a.mp3')], TEXT_ELSEWHERE, [setId('mt-3', 'https://example.com/b.mp3')]],
+  [
+    'Location',
+    [setId('mt-4', '1'), setId('mt-5', '2')],
+    TEXT_ELSEWHERE,
+    [setId('mt-4', '3'), setId('mt-5', '4'), setId('mt-15', 'a place'), setId('mt-16', 'a street')],
+  ],
+  [
+    'Contact',
+    [setId('mt-6', 'Ann'), setId('mt-7', '15550000002')],
+    ['Image', setId('mt-3', 'https://example.com/a.jpg')],
+    [setId('mt-6', 'Ben'), setId('mt-7', '15550000003')],
+  ],
+  [
+    'Poll',
+    [setId('mt-8', 'When?'), setOption(1, 'today'), setOption(2, 'tomorrow')],
+    LATITUDE_ELSEWHERE,
+    [
+      setId('mt-8', 'Where?'),
+      setOption(2, 'never'),
+      () => rtl.fireEvent.click(rtl.screen.getByRole('checkbox', { name: 'Allow multiple answers' })),
+    ],
+  ],
+  [
+    // From a chat of its own, so the recipient above it is not used.
+    'Forward',
+    [setId('mt-17', '15550000004@c.us'), setId('mt-9', '15550000005'), setId('mt-10', 'id-1')],
+    ['Text', () => [setId('mt-2', 'words'), setId('mt-13', '15550000009@c.us')].forEach(edit => edit())],
+    [setId('mt-17', '15550000006@c.us'), setId('mt-9', '15550000007@c.us'), setId('mt-10', 'id-2')],
+  ],
+];
+
+for (const [name, filled, [other, edit], edits] of SENDS) {
+  test(`an unclear ${name} send keeps its Idempotency-Key until something it sends is changed`, async () => {
+    const keys = stubUnclearSends();
+    renderTesterAsWriter();
+    await rtl.screen.findByRole('option', { name: /Main/ });
+    setValue(byId('mt-13'), '15550000001');
+    choose(name);
+    for (const fill of filled) fill();
+    const first = await sendUnclear(keys);
+
+    choose(other);
+    edit();
+    choose(name);
+    // A URL and a number that are typed another way go out as they did.
+    for (const [id, before, after] of [
+      ['mt-3', ' ', ' '],
+      ['mt-9', '+', ''],
+      ['mt-13', '+', ''],
+    ]) {
+      const field = document.getElementById(id) as HTMLInputElement | null;
+      if (field) setValue(field, `${before}${field.value}${after}`);
+    }
+    assert.equal(await sendUnclear(keys), first, 'a fresh key would send the same message again');
+
+    for (const change of edits) {
+      change();
+      await sendUnclear(keys);
+    }
+    assert.equal(new Set(keys).size, 1 + edits.length, 'a key stands for one send, and is refused for another');
+  });
+}
+
+test('an unclear forward from a named chat keeps its Idempotency-Key whatever the recipient is', async () => {
+  const keys = stubUnclearSends();
+  renderTesterAsWriter();
+  await rtl.screen.findByRole('option', { name: /Main/ });
+  choose('Group');
+  const toggle = (group: string) => rtl.fireEvent.click(rtl.screen.getByRole('checkbox', { name: group }));
+  await rtl.screen.findByRole('checkbox', { name: 'Family' });
+  toggle('Family');
+  choose('Forward');
+  for (const fill of [setId('mt-17', '15550000004@c.us'), setId('mt-9', '15550000005@c.us'), setId('mt-10', 'id-1')]) {
+    fill();
+  }
+  const first = await sendUnclear(keys);
+  for (const [recipient, pick] of [
+    ['no group', () => toggle('Family')],
+    ['another group', () => toggle('Work')],
+    ['no person', () => choose('Personal')],
+  ] as const) {
+    pick();
+    assert.equal(await sendUnclear(keys), first, `with ${recipient} a fresh key would forward the message again`);
+  }
+});
+
+/** Pick a picture whose name, size and first 24 bytes are always the same. */
+async function pickClip(tail: string, type = 'image/png'): Promise<void> {
+  if (rtl.screen.queryByText('clip.png') !== null) choose('Remove file');
+  const clip = new window.File(['A'.repeat(24) + tail.repeat(40)], 'clip.png', { type });
+  const picker = document.querySelector('input[type="file"][accept="image/*"]')!;
+  rtl.fireEvent.change(picker, { target: { files: [clip] } });
+  await rtl.screen.findByText('clip.png');
+}
+
+for (const target of ['a person', 'a group', 'two groups']) {
+  test(`an unclear send of a file to ${target} keeps its Idempotency-Key until the content is another`, async () => {
+    const keys = stubUnclearSends();
+    renderTesterAsWriter();
+    await rtl.screen.findByRole('option', { name: /Main/ });
+    if (target === 'a person') setValue(byId('mt-13'), '15550000001@c.us');
+    else {
+      choose('Group');
+      rtl.fireEvent.click(await rtl.screen.findByRole('checkbox', { name: 'Family' }));
+      if (target === 'two groups') rtl.fireEvent.click(rtl.screen.getByRole('checkbox', { name: 'Work' }));
+    }
+    choose('Image');
+    const sendClip = async (tail: string, type?: string) => {
+      await pickClip(tail, type);
+      return sendUnclear(keys);
+    };
+    const first = await sendClip('B');
+    assert.equal(await sendClip('B'), first, 'a fresh key would send the same file again');
+    const other = await sendClip('C');
+    assert.notEqual(other, first, 'the gateway refuses a key for another file');
+    assert.notEqual(await sendClip('C', 'image/jpeg'), other, 'nor does it take one for another type of file');
+  });
+}
+
+test('a file sent to one group leaves the other the Idempotency-Key of its unclear send', async () => {
+  const keys = stubUnclearSends(2);
+  renderTesterAsWriter();
+  await rtl.screen.findByRole('option', { name: /Main/ });
+  choose('Group');
+  const family = await rtl.screen.findByRole('checkbox', { name: 'Family' });
+  const work = rtl.screen.getByRole('checkbox', { name: 'Work' });
+  choose('Image');
+  await pickClip('B');
+  rtl.fireEvent.click(family);
+  const first = await sendUnclear(keys);
+
+  rtl.fireEvent.click(family);
+  rtl.fireEvent.click(work);
+  rtl.fireEvent.click(sendButton());
+  await rtl.screen.findByText('m-1');
+
+  rtl.fireEvent.click(work);
+  rtl.fireEvent.click(family);
+  assert.equal(await sendUnclear(keys), first, 'a fresh key would send the file to that group again');
 });
 
 for (const [status, code] of [
@@ -1907,7 +2238,7 @@ test('same-tick double-click on Send and Cancel Batch fires only one request eac
         }),
       );
     }
-    return Promise.resolve(jsonResponse({}));
+    return Promise.resolve(jsonResponse([]));
   }) as typeof fetch;
 
   window.sessionStorage.setItem('openwa_user_role', 'operator');
@@ -2073,62 +2404,65 @@ test('editing bulk recipients after an uncertain answer mints a new batch ID', a
   assert.notEqual(sentBodies[1].batchId, sentBodies[0].batchId);
 });
 
-test('picking a different file with the same name, type, size, and head after an uncertain bulk answer mints a new batch ID', async () => {
-  const sentBodies: Array<{ batchId?: string; messages: BulkItem[] }> = [];
-  let attempt = 0;
+// The same size and the same first 24 bytes (32 base64 chars) each time.
+type Picked = [tail: string, name: string, type: string];
+const pickedFile = ([tail, name, type]: Picked) => new window.File(['A'.repeat(24) + tail.repeat(40)], name, { type });
+const OTHER_FILES: Array<[other: string, first: Picked, second: Picked]> = [
+  ['content', ['B', 'clip.png', 'image/png'], ['C', 'clip.png', 'image/png']],
+  ['type', ['B', 'clip.png', 'image/png'], ['B', 'clip.png', 'image/jpeg']],
+  ['name', ['B', 'offer.pdf', 'application/pdf'], ['B', 'price.pdf', 'application/pdf']],
+];
+for (const [other, first, second] of OTHER_FILES) {
+  test(`picking a file with another ${other} after an uncertain bulk answer mints a new batch ID`, async () => {
+    const sentBodies: Array<{ batchId?: string; messages: BulkItem[] }> = [];
+    let attempt = 0;
 
-  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    const path = url.replace(/^https?:\/\/[^/]+/, '');
-    if (path === '/api/sessions') {
-      return Promise.resolve(jsonResponse([{ id: 's1', name: 'Main', status: 'ready', phone: '15550000000' }]));
-    }
-    if (path === '/api/sessions/s1/messages/send-bulk') {
-      const body = JSON.parse(String(init?.body)) as { batchId?: string; messages: BulkItem[] };
-      sentBodies.push(body);
-      attempt += 1;
-      if (attempt === 1) {
-        return Promise.resolve(jsonResponse({ message: 'Gateway Timeout' }, 504));
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const path = url.replace(/^https?:\/\/[^/]+/, '');
+      if (path === '/api/sessions') {
+        return Promise.resolve(jsonResponse([{ id: 's1', name: 'Main', status: 'ready', phone: '15550000000' }]));
       }
-      return Promise.resolve(
-        jsonResponse(
-          { batchId: body.batchId ?? 'fallback', status: 'pending', totalMessages: body.messages.length },
-          202,
-        ),
-      );
-    }
-    return Promise.resolve(jsonResponse([]));
-  }) as typeof fetch;
+      if (path === '/api/sessions/s1/messages/send-bulk') {
+        const body = JSON.parse(String(init?.body)) as { batchId?: string; messages: BulkItem[] };
+        sentBodies.push(body);
+        attempt += 1;
+        if (attempt === 1) {
+          return Promise.resolve(jsonResponse({ message: 'Gateway Timeout' }, 504));
+        }
+        return Promise.resolve(
+          jsonResponse(
+            { batchId: body.batchId ?? 'fallback', status: 'pending', totalMessages: body.messages.length },
+            202,
+          ),
+        );
+      }
+      return Promise.resolve(jsonResponse([]));
+    }) as typeof fetch;
 
-  window.sessionStorage.setItem('openwa_denied_permissions', JSON.stringify(['messages:read']));
-  const container = await renderBulkAsWriter();
-  type(container, '#mt-11', '+628123456789');
+    window.sessionStorage.setItem('openwa_denied_permissions', JSON.stringify(['messages:read']));
+    const container = await renderBulkAsWriter();
+    type(container, '#mt-11', '+628123456789');
 
-  // Same name, type, byte length, and first 24 bytes (32 base64 chars); only the tail differs.
-  const firstFile = new window.File(['A'.repeat(24) + 'B'.repeat(40)], 'clip.png', { type: 'image/png' });
-  pickMedia(container, firstFile);
-  await rtl.waitFor(() => assert.equal(sendButton().disabled, false));
-  rtl.fireEvent.click(sendButton());
+    pickMedia(container, pickedFile(first));
+    await rtl.waitFor(() => assert.equal(sendButton().disabled, false));
+    rtl.fireEvent.click(sendButton());
 
-  await rtl.screen.findByText('Outcome Uncertain');
-  assert.equal(sentBodies.length, 1);
-  assert.ok(sentBodies[0].batchId);
+    await rtl.screen.findByText('Outcome Uncertain');
+    assert.equal(sentBodies.length, 1);
+    assert.ok(sentBodies[0].batchId);
 
-  const secondFile = new window.File(['A'.repeat(24) + 'C'.repeat(40)], 'clip.png', { type: 'image/png' });
-  pickMedia(container, secondFile);
-  await rtl.act(() => new Promise(resolve => setTimeout(resolve, 50)));
-  rtl.fireEvent.click(sendButton());
+    pickMedia(container, pickedFile(second));
+    await rtl.act(() => new Promise(resolve => setTimeout(resolve, 50)));
+    rtl.fireEvent.click(sendButton());
 
-  await rtl.screen.findByText('Success');
-  assert.equal(sentBodies.length, 2);
-  assert.notEqual(
-    sentBodies[1].messages[0].content.image?.base64,
-    sentBodies[0].messages[0].content.image?.base64,
-    'expected the second file bytes to replace the first before resending',
-  );
-  assert.ok(sentBodies[1].batchId);
-  assert.notEqual(sentBodies[1].batchId, sentBodies[0].batchId);
-});
+    await rtl.screen.findByText('Success');
+    assert.equal(sentBodies.length, 2);
+    assert.notDeepEqual(sentBodies[1].messages, sentBodies[0].messages, 'the second file did not replace the first');
+    assert.ok(sentBodies[1].batchId);
+    assert.notEqual(sentBodies[1].batchId, sentBodies[0].batchId);
+  });
+}
 
 test('bulk batch ID handling covers 503 named drop, generic 503 reuse, 429 refusal, and 202 fresh ID', async () => {
   const sentBodies: Array<{ batchId?: string }> = [];
@@ -2192,7 +2526,7 @@ test('bulk batch ID handling covers 503 named drop, generic 503 reuse, 429 refus
   await rtl.screen.findByText('Success');
   assert.equal(sentBodies[2].batchId, sentBodies[1].batchId);
 
-  // 4. Another send after 202 mints a fresh batchId; 429 shows Failed and does not retain it.
+  // 4. Another send after 202 mints a fresh batchId; 429 shows Failed.
   mode = '429';
   rtl.fireEvent.click(sendButton());
   await rtl.screen.findByText('Failed');
@@ -2200,12 +2534,11 @@ test('bulk batch ID handling covers 503 named drop, generic 503 reuse, 429 refus
   assert.ok(sentBodies[3].batchId);
   assert.notEqual(sentBodies[3].batchId, sentBodies[2].batchId);
 
-  // 5. Resend after 429 mints a fresh batchId.
+  // 5. The 429 can answer the browser's own repeat of a request that was taken, so the resend keeps its batchId.
   mode = '202';
   rtl.fireEvent.click(sendButton());
   await rtl.screen.findByText('Success');
-  assert.ok(sentBodies[4].batchId);
-  assert.notEqual(sentBodies[4].batchId, sentBodies[3].batchId);
+  assert.equal(sentBodies[4].batchId, sentBodies[3].batchId);
 
   // 6. A 429 on the retry of an unconfirmed batch says nothing about that batch, so its ID is kept.
   mode = '503-generic';

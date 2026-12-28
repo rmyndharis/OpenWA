@@ -148,7 +148,7 @@ export interface WwjsChannelMessage {
   /** `SerializedWid`, not `{ _serialized: string }`: the latter makes the `$1` rename unreadable. */
   id: SerializedWid | string;
   body?: string;
-  type?: string;
+  type: string;
   timestamp?: number;
   hasMedia?: boolean;
   mediaUrl?: string;

@@ -44,6 +44,7 @@ import { generateIdempotencyKey, generateDeliveryId } from './utils/idempotency.
 import { DeliveryPreflight } from './utils/delivery-preflight';
 import { evaluateFilters, prepareFilterLidResolver } from './filters/filter-evaluator';
 import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.service';
+import { messageIdWithoutChat } from '../../engine/identity/wa-id';
 import { redactSsrfError } from '../../common/security/ssrf-guard';
 import { HookManager } from '../../core/hooks';
 import { ConcurrencyLimiter } from '../../common/utils/concurrency-limiter';
@@ -1902,7 +1903,8 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
    * say is written; a lease is let go by the message, so one whose copy this node dropped since is let go too.
    */
   private holdJobs(sessionId: string, waMessageId: string, hold: MessageHold | false | undefined): void {
-    const message = `${sessionId}\u0000${waMessageId}`;
+    // Let go under either id of a message whose chat moved, as its queued copies are found.
+    const message = `${sessionId}\u0000${messageIdWithoutChat(waMessageId)}`;
     const holds = (edit: boolean): boolean => (edit ? hold === 'revoke' : Boolean(hold));
     const queued = this.outbox.queuedCopiesOf(sessionId, waMessageId);
     for (const [deliveryId, edit] of queued) {

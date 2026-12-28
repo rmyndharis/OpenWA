@@ -4,6 +4,7 @@
       "title": "Koneksi Server Terputus",
       "message": "Server backend tidak dapat dijangkau. Pastikan server sedang berjalan."
     },
+    "noAnswer": "Gateway tidak menjawab tepat waktu.",
     "requestTimeout": "Gateway tidak menjawab tepat waktu. Perubahan mungkin tetap telah diterapkan: periksa sebelum mencoba lagi."
   },
   "common": {
@@ -64,6 +65,7 @@
     "dashboard": "Dasbor",
     "sessions": "Sesi",
     "chats": "Obrolan",
+    "autoReply": "Balasan Otomatis",
     "numberChecker": "Pemeriksa Nomor",
     "webhooks": "Webhook",
     "templates": "Templat",
@@ -83,7 +85,15 @@
       "callVideo": "Panggilan video",
       "callVideoMissed": "Panggilan video tak terjawab",
       "omitted": "Media",
-      "image": "Gambar"
+      "download": "Unduh",
+      "image": "Gambar",
+      "refused": {
+        "gone": "WhatsApp sudah tidak memiliki berkas ini",
+        "tooLarge": "Berkas ini melebihi batas ukuran gateway",
+        "setting": "Pengaturan gateway tidak mengizinkan berkas ini: {{setting}}",
+        "unknown": "Sesi tidak memiliki pesan ini, jadi berkasnya tidak bisa diambil",
+        "later": "Gagal mengambil berkas. Ketuk untuk mencoba lagi."
+      }
     },
     "noSessionsTitle": "Tidak ada sesi terhubung",
     "noSessionsDesc": "Hubungkan sesi WhatsApp dari menu <1>Sesi</1> terlebih dahulu untuk menggunakan fitur obrolan.",
@@ -668,6 +678,7 @@
       "contactPlaceholder": "Nomor atau ID WhatsApp...",
       "textPlaceholder": "Teks yang dicocokkan...",
       "addValue": "Tambah \"{{value}}\"",
+      "notAdded": "Teks ini belum masuk ke kondisi. Tambahkan satu nomor atau ID WhatsApp setiap kali, atau kosongkan kolomnya.",
       "yes": "Ya",
       "no": "Tidak",
       "fields": {
@@ -828,6 +839,42 @@
       "copied": "Nama templat disalin"
     },
     "sessionSelect": "Sesi"
+  },
+  "autoReply": {
+    "title": "Balasan Otomatis",
+    "subtitle": "Balas pesan masuk secara otomatis. Aturan dicoba dari atas ke bawah, dan aturan pertama yang cocok akan membalas.",
+    "newRule": "Aturan Baru",
+    "createTitle": "Buat Aturan",
+    "editTitle": "Edit Aturan",
+    "deleteTitle": "Hapus Aturan",
+    "deleteConfirm": "Hapus aturan \"{{name}}\"? Tindakan ini tidak dapat dibatalkan.",
+    "sessionHint": "Aturan ini membalas dari sesi {{name}}.",
+    "namePlaceholder": "mis. Daftar harga",
+    "reply": "Balasan",
+    "replyPlaceholder": "Terima kasih atas pesan Anda! Daftar harga kami ada di https://example.com/prices",
+    "conditions": "Kondisi",
+    "conditionsHint": "Aturan membalas jika semua kondisi cocok. Saluran, daftar siaran, dan status hanya dibalas jika kondisi jenis obrolan menyebutkannya.",
+    "everyMessage": "Tanpa kondisi, aturan ini membalas setiap pesan masuk, termasuk di grup.",
+    "groupsToo": "Tidak ada kondisi yang mengecualikan grup, jadi aturan ini juga membalas di grup.",
+    "cooldown": "Masa diam per obrolan (detik)",
+    "cooldownHint": "Berapa lama aturan diam di sebuah obrolan setelah membalas di sana. Jika dikosongkan, berlaku {{seconds}}. Dengan 0, dua pembalas otomatis bisa saling membalas tanpa jeda.",
+    "cooldownInvalid": "Masukkan bilangan bulat dari 0 sampai {{max}}.",
+    "empty": {
+      "title": "Belum ada aturan",
+      "description": "Tambahkan aturan, lalu sesi ini membalas pesan yang cocok dengannya.",
+      "noSessions": "Buat sesi WhatsApp sebelum menambahkan aturan.",
+      "loadErrorTitle": "Gagal memuat aturan",
+      "forbiddenTitle": "Tidak ada akses ke aturan balasan otomatis",
+      "forbidden": "Aturan balasan otomatis memerlukan kunci API dengan peran operator atau admin."
+    },
+    "toasts": {
+      "created": "Aturan dibuat",
+      "createFailed": "Gagal membuat aturan: {{message}}",
+      "updated": "Aturan diperbarui",
+      "updateFailed": "Gagal memperbarui aturan: {{message}}",
+      "deleted": "Aturan dihapus",
+      "deleteFailed": "Gagal menghapus aturan: {{message}}"
+    }
   },
   "apiKeys": {
     "capabilities": {
@@ -1056,8 +1103,14 @@
     "bulkRecipientsPlaceholder": "+62812345678",
     "bulkRecipientsHint": "Satu nomor telepon atau ID obrolan per baris (maks 100)",
     "bulkRecipientsCount": "Penerima: {{count}}",
+    "bulkLinesLeftOut": "{{count}} baris dilewati",
+    "bulkLinesLeftOut_other": "{{count}} baris dilewati",
+    "bulkTemplate": "Sisipkan templat tersimpan",
+    "bulkTemplateChoose": "Pilih templat",
     "bulkDelay": "Jeda Antar Pesan (ms)",
     "bulkDelayHint": "1000–60000 ms (bawaan 3000)",
+    "bulkRandomizeDelay": "Tambahkan 0 sampai 2 detik acak pada setiap jeda",
+    "bulkStopOnError": "Berhenti pada pesan pertama yang gagal",
     "bulkMediaKind": "Kirim sebagai",
     "bulkMediaHint": "Dengan lampiran, pesan menjadi keterangannya. Berkas yang dipilih dikirim di dalam permintaan, jadi berkas besar untuk banyak penerima memerlukan URL media publik.",
     "bulkMediaTooLarge": "Berkas ini terlalu besar untuk dikirim inline ke {{count}} penerima: pada jumlah tersebut tiap berkas maksimal {{size}}. Gunakan URL media publik, atau kirim ke lebih sedikit penerima.",
@@ -1092,12 +1145,18 @@
         "processing": "Memproses",
         "completed": "Selesai",
         "cancelled": "Dibatalkan",
-        "failed": "Gagal"
+        "failed": "Gagal",
+        "sent": "Terkirim",
+        "notSent": "Tidak terkirim"
       },
       "progress": "Terkirim {{sent}} dari {{total}} · {{failed}} gagal · {{pending}} menunggu",
+      "progressEnded": "Terkirim {{sent}} dari {{total}} · {{failed}} gagal · {{notSent}} tidak terkirim",
       "cancel": "Batalkan Batch",
       "cancelling": "Membatalkan...",
-      "progressUnavailable": "Pemantauan progres langsung memerlukan izin messages:read."
+      "progressUnavailable": "Pemantauan progres langsung memerlukan izin messages:read.",
+      "results": "Hasil per penerima",
+      "recipient": "Penerima",
+      "copyFailedRecipients": "Salin penerima yang gagal"
     },
     "uncertainLabel": "Hasil Tidak Pasti",
     "sendUncertain": "Hasil tidak pasti. Periksa chat sebelum mengirim ulang."

@@ -15,7 +15,7 @@ import { ShutdownService } from '../../common/services/shutdown.service';
 import { ConfigService } from '@nestjs/config';
 import { captureSessionWrites, SessionWriteScope } from '../../common/utils/session-write-scope';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, IsNull, Not, QueryDeepPartialEntity, Repository, EntityManager } from 'typeorm';
+import { In, IsNull, QueryDeepPartialEntity, Repository, EntityManager } from 'typeorm';
 import { warmFind } from '../../database/off-thread-reads';
 import { createHash, randomUUID } from 'crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -71,7 +71,8 @@ import { IWhatsAppEngine, MessageResult } from '../../engine/interfaces/whatsapp
 import { sendChatId } from '../../engine/identity/wa-id';
 import { resolveNonNegativeIntEnv } from '../../config/configuration';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
-import { markNothingSent } from '../../common/errors/engine-not-sent.error';
+import { markNothingSent, wasNeverWritten } from '../../common/errors/engine-not-sent.error';
+import { RecipientUnreachableError } from '../../common/errors/recipient-unreachable.error';
 import { isUniqueViolation } from '../../common/utils/db-errors';
 
 // Type definitions for bulk message content
@@ -459,6 +460,7 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
             message: (parsed as { message: string }).message,
             ...pacingRefusalDetail(parsed),
           };
+          if ((parsed as { outcomeUnknown?: unknown }).outcomeUnknown === true) item.error.outcomeUnknown = true;
         } else {
           item.error = { code: 'SEND_FAILED', message: row.error };
         }
@@ -829,19 +831,21 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     batch.status = BatchStatus.CANCELLED;
     batch.progress.cancelled = batch.progress.pending;
     batch.progress.pending = 0;
-    batch.completedAt = new Date();
     stripBatchMediaPayloads(batch.messages);
 
+    const unfinished = { id: batch.id, status: In([BatchStatus.PENDING, BatchStatus.PROCESSING]) };
+    const cancelled = {
+      status: batch.status,
+      progress: batch.progress,
+      messages: batch.messages,
+    } as QueryDeepPartialEntity<MessageBatch>;
+    // A batch that never started sends nothing, so it ends with this write. The run of one that did writes the end
+    // itself, once the message on its way has its result. Either write is complete: no second one can be missing.
     const cancelledRows = await this.batchRepository.update(
-      { id: batch.id, status: In([BatchStatus.PENDING, BatchStatus.PROCESSING]) },
-      {
-        status: batch.status,
-        progress: batch.progress,
-        completedAt: batch.completedAt,
-        messages: batch.messages,
-      } as QueryDeepPartialEntity<MessageBatch>,
+      { ...unfinished, startedAt: IsNull() },
+      { ...cancelled, completedAt: new Date() },
     );
-    if (!cancelledRows.affected) {
+    if (!cancelledRows.affected && !(await this.batchRepository.update(unfinished, cancelled)).affected) {
       const fresh = await this.batchRepository.findOne({ where: { id: batch.id }, select: { status: true } });
       throw new BadRequestException(`Batch '${batchId}' is already ${fresh?.status ?? 'gone'}`);
     }
@@ -921,7 +925,10 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
       // just failed may fail again. The row gets what this run sent, so delivered items are not
       // reported as pending.
       await lifetime
-        .write(() => this.failOrphanedBatch(batch ?? { id: batchDbId }, true, this.batchRepository, unpersistedResults))
+        .write(async () => {
+          if (batch) await this.failOwnBatch(batch, unpersistedResults);
+          else await this.failOrphanedBatch({ id: batchDbId });
+        })
         .catch((failError: unknown) => {
           this.logger.error(`Could not mark batch ${batchDbId} FAILED after its run threw: ${String(failError)}`);
         });
@@ -945,7 +952,7 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     lifetime.assertCurrent();
 
     if (!this.engines.get(batch.sessionId)) {
-      await lifetime.write(() => this.failBatchWithoutEngine(batch));
+      await lifetime.write(() => this.failOwnBatch(batch));
       return;
     }
 
@@ -986,15 +993,19 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     return true;
   }
 
-  private async failBatchWithoutEngine(batch: MessageBatch): Promise<void> {
-    batch.status = BatchStatus.FAILED;
+  /**
+   * Fail the batch of a run that cannot go on. One cancelled meanwhile stays cancelled and gets its end, which a cancel
+   * leaves to the run, unless a result could not be saved: that recipient would then read as one nobody tried.
+   */
+  private async failOwnBatch(
+    batch: MessageBatch,
+    unpersistedResults: Array<{ index: number; result: BatchMessageResult }> = [],
+  ): Promise<void> {
+    if (await this.failOrphanedBatch(batch, true, this.batchRepository, unpersistedResults)) return;
+    if (unpersistedResults.length > 0) return;
     batch.completedAt = new Date();
-    stripBatchMediaPayloads(batch.messages);
-    await this.batchRepository.update({ id: batch.id, status: Not(BatchStatus.CANCELLED) }, {
-      status: BatchStatus.FAILED,
-      completedAt: batch.completedAt,
-      messages: batch.messages,
-    } as QueryDeepPartialEntity<MessageBatch>);
+    const progress = { ...batch.progress, cancelled: batch.progress.pending, pending: 0 };
+    await this.keepResultsOnEndedRow(batch, batch.results ?? [], BatchStatus.CANCELLED, progress);
   }
 
   private async processBatchMessages(
@@ -1049,6 +1060,7 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     // would refuse the next item for the hold.
     let settleAdmission: SettleAdmission | undefined;
     let engineAsked = false;
+    let outcomeUnknown = false;
     try {
       // Apply template variables
       content = this.applyVariables(msg.content, msg.variables);
@@ -1162,9 +1174,15 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
         if (countsTowardSendBreaker(engineError)) {
           this.pacing.recordSendFailure(batch.sessionId);
         }
+        const mayHaveSent = !sentNothing(engineError);
+        // A recipient whatsapp-web.js cannot resolve keeps its admission as well, but it is a plain failure to the
+        // client, as the 400 of a single send is: a number that is not on WhatsApp has no chat to check. So is a send
+        // that failed before the message was written, such as one to a group the account has left.
+        outcomeUnknown =
+          mayHaveSent && !(engineError instanceof RecipientUnreachableError) && !wasNeverWritten(engineError);
         // A failure that may still have sent the message keeps its admission for a window from now, while
         // the echo row lands.
-        settleAdmission?.(!sentNothing(engineError));
+        settleAdmission?.(mayHaveSent);
         throw engineError;
       } finally {
         releaseEchoOrigin?.();
@@ -1197,6 +1215,7 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
       // Sanitize: an SSRF block names an internal address, so the stored result and the hook get the generic
       // text; the detail goes to the log only, as on every other route.
       const sanitized = sanitizeBatchError(error);
+      if (outcomeUnknown) sanitized.outcomeUnknown = true;
       if (error instanceof SsrfBlockedError) logSsrfRefusal(error);
       result.error = sanitized;
       batch.progress.failed++;
@@ -1306,8 +1325,8 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
   /**
    * Another writer set this row's status (a reap's FAILED, or a cancel that won the final write), but
    * only this run knows which items it sent: record them, so the batch status reports the delivered
-   * items and a re-issue can leave them out. Guarded on that status; status, completedAt and the
-   * stripped payloads stay as the other writer left them.
+   * items and a re-issue can leave them out. Guarded on that status; status and the stripped payloads
+   * stay as the other writer left them, and so does completedAt, which a cancel leaves to this run.
    */
   private async keepResultsOnEndedRow(
     batch: MessageBatch,
@@ -1321,9 +1340,12 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     }
     await this.batchRepository.update(
       { id: batch.id, status },
-      this.batchResultRepository
-        ? { progress, currentIndex: batch.currentIndex }
-        : { progress, results, currentIndex: batch.currentIndex },
+      {
+        progress,
+        currentIndex: batch.currentIndex,
+        ...(this.batchResultRepository ? {} : { results }),
+        ...(status === BatchStatus.CANCELLED ? { completedAt: batch.completedAt } : {}),
+      },
     );
   }
 

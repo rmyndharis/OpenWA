@@ -353,6 +353,11 @@
   color: var(--error-text);
 }
 
+/* Under the field once the list is closed. */
+.chips-input > .chips-suggestion-note {
+  padding: 0.375rem 0 0;
+}
+
 /* Forced colours drop fills, so a value that is picked draws a heavy frame. */
 @media (forced-colors: active) {
   .enum-tag.selected {

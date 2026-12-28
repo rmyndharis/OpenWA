@@ -4,7 +4,7 @@
 import '../../test-helpers/register-hooks.ts';
 import { test, before, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { createElement, createRef } from 'react';
+import { createElement, createRef, type ComponentProps } from 'react';
 import type { Chat } from '../../services/api.ts';
 import type { ChatMessageView } from '../../utils/chatMessages.ts';
 import { loadArchivedMedia } from '../../utils/archivedMediaLoad.ts';
@@ -13,6 +13,7 @@ type RTL = typeof import('@testing-library/react');
 
 let rtl: RTL;
 let ChatThread: typeof import('./ChatThread.tsx').default;
+let useMediaFetches: typeof import('../../hooks/useChatMessageActions.ts').useMediaFetches;
 let RoleProvider: typeof import('../RoleProvider.tsx').RoleProvider;
 
 before(async () => {
@@ -23,6 +24,7 @@ before(async () => {
   rtl = await import('@testing-library/react');
   ({ RoleProvider } = await import('../RoleProvider.tsx'));
   ({ default: ChatThread } = await import('./ChatThread.tsx'));
+  ({ useMediaFetches } = await import('../../hooks/useChatMessageActions.ts'));
 });
 
 afterEach(() => {
@@ -64,6 +66,12 @@ const poolFull = (): Response =>
     headers: { 'Content-Type': 'application/json', 'Retry-After': '1' },
   });
 
+/** The thread, and what the page keeps for it: what the presses on its files came to. */
+function ThreadOnPage(props: ComponentProps<typeof ChatThread>) {
+  const { mediaFetchOf, noteMediaFetch } = useMediaFetches('s1', props.activeChat.id);
+  return createElement(ChatThread, { mediaFetchOf, onMediaFetch: noteMediaFetch, ...props });
+}
+
 function renderDocumentThread(): { container: HTMLElement } {
   window.sessionStorage.setItem('openwa_user_role', 'operator');
   const noop = () => {};
@@ -72,7 +80,7 @@ function renderDocumentThread(): { container: HTMLElement } {
     createElement(
       RoleProvider,
       null,
-      createElement(ChatThread, {
+      createElement(ThreadOnPage, {
         sessionId: 's1',
         activeChat: CHAT,
         messages: [OMITTED_DOCUMENT],

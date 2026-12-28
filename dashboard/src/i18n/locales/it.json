@@ -4,6 +4,7 @@
       "title": "Connessione al server persa",
       "message": "Il server backend non è raggiungibile. Verifica che il server sia in esecuzione."
     },
+    "noAnswer": "Il gateway non ha risposto in tempo.",
     "requestTimeout": "Il gateway non ha risposto in tempo. Una modifica potrebbe comunque essere stata applicata: controlla prima di riprovare."
   },
   "common": {
@@ -66,6 +67,7 @@
     "dashboard": "Dashboard",
     "sessions": "Sessioni",
     "chats": "Chat",
+    "autoReply": "Risposta automatica",
     "numberChecker": "Verifica numeri",
     "webhooks": "Webhook",
     "templates": "Modelli",
@@ -85,7 +87,15 @@
       "callVideo": "Videochiamata",
       "callVideoMissed": "Videochiamata persa",
       "omitted": "Media",
-      "image": "Immagine"
+      "download": "Scarica",
+      "image": "Immagine",
+      "refused": {
+        "gone": "WhatsApp non ha più questo file",
+        "tooLarge": "Questo file supera il limite di dimensione del gateway",
+        "setting": "Un'impostazione del gateway non consente questo file: {{setting}}",
+        "unknown": "La sessione non ha questo messaggio, quindi il suo file non può essere recuperato",
+        "later": "Impossibile recuperare il file. Tocca per riprovare."
+      }
     },
     "noSessionsTitle": "Nessuna sessione connessa",
     "noSessionsDesc": "Per utilizzare la funzione chat, connetti prima una sessione WhatsApp dal menu <1>Sessioni</1>.",
@@ -674,6 +684,7 @@
       "contactPlaceholder": "Numero o ID WhatsApp...",
       "textPlaceholder": "Testo da cercare...",
       "addValue": "Aggiungi \"{{value}}\"",
+      "notAdded": "Questo testo non fa parte della condizione. Aggiungi un numero o un ID WhatsApp alla volta, oppure svuota il campo.",
       "yes": "Sì",
       "no": "No",
       "fields": {
@@ -834,6 +845,42 @@
       "copied": "Nome del modello copiato"
     },
     "sessionSelect": "Sessione"
+  },
+  "autoReply": {
+    "title": "Risposta automatica",
+    "subtitle": "Rispondi automaticamente ai messaggi in arrivo. Le regole vengono provate dall'alto in basso e risponde la prima che corrisponde.",
+    "newRule": "Nuova Regola",
+    "createTitle": "Crea Regola",
+    "editTitle": "Modifica Regola",
+    "deleteTitle": "Elimina regola",
+    "deleteConfirm": "Eliminare la regola \"{{name}}\"? Questa azione non può essere annullata.",
+    "sessionHint": "Questa regola risponde dalla sessione {{name}}.",
+    "namePlaceholder": "ad es., Listino prezzi",
+    "reply": "Risposta",
+    "replyPlaceholder": "Grazie per il messaggio! Il nostro listino prezzi è su https://example.com/prices",
+    "conditions": "Condizioni",
+    "conditionsHint": "La regola risponde quando tutte le condizioni corrispondono. Canali, liste di trasmissione e stati ricevono una risposta solo se una condizione sul tipo di chat li indica.",
+    "everyMessage": "Senza condizioni, questa regola risponde a ogni messaggio in arrivo, gruppi inclusi.",
+    "groupsToo": "Nessuna condizione esclude i gruppi, quindi questa regola risponde anche nei gruppi.",
+    "cooldown": "Periodo di silenzio per chat (secondi)",
+    "cooldownHint": "Per quanto tempo la regola resta in silenzio in una chat dopo avervi risposto. Se lasciato vuoto, vale {{seconds}}. Con 0, due risponditori automatici possono rispondersi a vicenda senza pause.",
+    "cooldownInvalid": "Inserisci un numero intero da 0 a {{max}}.",
+    "empty": {
+      "title": "Ancora nessuna regola",
+      "description": "Aggiungi una regola e questa sessione risponderà ai messaggi che le corrispondono.",
+      "noSessions": "Crea una sessione WhatsApp prima di aggiungere le regole.",
+      "loadErrorTitle": "Impossibile caricare le regole",
+      "forbiddenTitle": "Nessun accesso alle regole di risposta automatica",
+      "forbidden": "Le regole di risposta automatica richiedono una chiave API con ruolo operatore o amministratore."
+    },
+    "toasts": {
+      "created": "Regola creata",
+      "createFailed": "Impossibile creare la regola: {{message}}",
+      "updated": "Regola aggiornata",
+      "updateFailed": "Impossibile aggiornare la regola: {{message}}",
+      "deleted": "Regola eliminata",
+      "deleteFailed": "Impossibile eliminare la regola: {{message}}"
+    }
   },
   "apiKeys": {
     "capabilities": {
@@ -1062,8 +1109,15 @@
     "bulkRecipientsPlaceholder": "+62812345678",
     "bulkRecipientsHint": "Un numero di telefono o ID chat per riga (max 100)",
     "bulkRecipientsCount": "Destinatari: {{count}}",
+    "bulkLinesLeftOut": "{{count}} riga ignorata",
+    "bulkLinesLeftOut_many": "{{count}} righe ignorate",
+    "bulkLinesLeftOut_other": "{{count}} righe ignorate",
+    "bulkTemplate": "Inserisci un modello salvato",
+    "bulkTemplateChoose": "Scegli un modello",
     "bulkDelay": "Ritardo tra i messaggi (ms)",
     "bulkDelayHint": "1000–60000 ms (predefinito: 3000)",
+    "bulkRandomizeDelay": "Aggiungi a ogni ritardo da 0 a 2 secondi casuali",
+    "bulkStopOnError": "Interrompi al primo messaggio non riuscito",
     "bulkMediaKind": "Invia come",
     "bulkMediaHint": "Con un allegato, il messaggio diventa la sua didascalia. Un file selezionato viaggia dentro la richiesta, quindi i file grandi per molti destinatari richiedono invece un URL multimediale pubblico.",
     "bulkMediaTooLarge": "Questo file è troppo grande per inviarlo direttamente a {{count}} destinatari: con questo numero ogni file può essere al massimo di {{size}}. Usa invece un URL multimediale pubblico o invia a meno destinatari.",
@@ -1098,12 +1152,18 @@
         "processing": "In elaborazione",
         "completed": "Completato",
         "cancelled": "Annullato",
-        "failed": "Non riuscito"
+        "failed": "Non riuscito",
+        "sent": "Inviato",
+        "notSent": "Non inviato"
       },
       "progress": "Inviati {{sent}} di {{total}} · {{failed}} non riusciti · {{pending}} in attesa",
+      "progressEnded": "Inviati {{sent}} di {{total}} · {{failed}} non riusciti · {{notSent}} non inviati",
       "cancel": "Annulla batch",
       "cancelling": "Annullamento...",
-      "progressUnavailable": "Il polling dell'avanzamento in tempo reale richiede l'autorizzazione messages:read."
+      "progressUnavailable": "Il polling dell'avanzamento in tempo reale richiede l'autorizzazione messages:read.",
+      "results": "Risultati per destinatario",
+      "recipient": "Destinatario",
+      "copyFailedRecipients": "Copia i destinatari non riusciti"
     },
     "uncertainLabel": "Esito incerto",
     "sendUncertain": "Esito incerto. Controlla la chat prima di inviare di nuovo."

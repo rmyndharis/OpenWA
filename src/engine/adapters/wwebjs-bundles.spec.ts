@@ -340,6 +340,7 @@ describe('whatsapp-web.js calls whose function sits in a lazy bundle', () => {
       const evaluate = pupPage.evaluate.getMockImplementation()!;
       pupPage.evaluate.mockImplementation((fn, ...args) => {
         if (fn === (loadBundleInPage as unknown)) {
+          delete (g.window as { WWebJS?: unknown }).WWebJS;
           pupPage.emit('framenavigated', { url: () => 'https://web.whatsapp.com/' });
         }
         return evaluate(fn, ...args);

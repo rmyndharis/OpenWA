@@ -264,6 +264,19 @@ class MessagesResource
         return $this->http->requestBinary('GET', "/api/sessions/{$this->http->encodeSegment($sessionId)}/messages/{$this->http->encodeSegment($chatId)}/{$this->http->encodeSegment($messageId)}/media");
     }
 
+    /**
+     * Fetch the file of an older message from WhatsApp and store it, after which media() serves its bytes.
+     * A file stored already is answered without asking WhatsApp. A download can pass the client's default
+     * 30 s `timeout`: raise it, or call again, which joins a download still running or finds the file
+     * stored. Requires an OPERATOR-level key.
+     *
+     * @return array{mimetype: string, sizeBytes?: int, filename?: string, fetched: bool}
+     */
+    public function storeMedia(string $sessionId, string $chatId, string $messageId): array
+    {
+        return $this->http->requestArray('POST', "/api/sessions/{$this->http->encodeSegment($sessionId)}/messages/{$this->http->encodeSegment($chatId)}/{$this->http->encodeSegment($messageId)}/media");
+    }
+
     /** @return array<string,mixed> */
     public function sendBulk(string $sessionId, array $body): array
     {

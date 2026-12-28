@@ -6,7 +6,7 @@ import { useToast } from './useToast';
 
 export interface UseSessionCreateFormArgs {
   onCreated: (session: Session) => void;
-  onFailed: (message: string) => void;
+  onFailed: (message: string, error: unknown, name: string) => void;
 }
 
 export interface SessionCreateForm {
@@ -84,7 +84,7 @@ export function useSessionCreateForm({ onCreated, onFailed }: UseSessionCreateFo
     } catch (err) {
       const msg = err instanceof Error ? err.message : t('sessions.create.errorDefault');
       toast.error(t('sessions.create.errorTitle'), msg);
-      onFailed(msg);
+      onFailed(msg, err, newSessionName);
     } finally {
       creatingRef.current = false;
       setCreating(false);

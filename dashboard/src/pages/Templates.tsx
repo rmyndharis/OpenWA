@@ -17,6 +17,7 @@ import { Modal } from '../components/Modal';
 import { copyToClipboard } from '../utils/clipboard';
 import { captionLength } from '../utils/bulkMedia';
 import { extractPlaceholders, PLACEHOLDER_PATTERN } from '../utils/templatePlaceholders';
+import { wordReadError } from '../utils/timeoutText';
 import './Templates.css';
 
 type TemplateForm = {
@@ -292,11 +293,19 @@ export function Templates() {
         }
       />
 
+      {/* With nothing cached the list area itself explains the failure; this banner covers a failed later read. */}
+      {templatesError && templates.length > 0 && (
+        <div className="error-banner" role="alert">
+          <AlertCircle size={20} />
+          <span className="error-banner-text">{t('dashboard.loadError')}</span>
+        </div>
+      )}
+
       {sessionsFailed ? (
         <div className="templates-empty-page" role="alert">
           <AlertCircle size={48} strokeWidth={1} />
           <h3>{t('dashboard.loadError')}</h3>
-          <p>{sessionsError.message}</p>
+          <p>{wordReadError(sessionsError.message, t)}</p>
         </div>
       ) : sessions.length === 0 ? (
         <div className="templates-empty-page">
@@ -347,7 +356,7 @@ export function Templates() {
                 ) : (
                   <>
                     <h3>{t('templates.empty.loadErrorTitle')}</h3>
-                    <p>{templatesError?.message}</p>
+                    <p>{templatesError && wordReadError(templatesError.message, t)}</p>
                   </>
                 )}
               </div>

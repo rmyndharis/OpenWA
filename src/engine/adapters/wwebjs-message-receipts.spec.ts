@@ -8,7 +8,7 @@ import { EngineTransportError } from '../../common/errors/engine-transport.error
 
 /**
  * getMessageReceipts resolves the message by its full id (Client.getMessageById reads every message the page
- * holds, the same lookup Message.getInfo makes), not through the 100-message window of the writes, so an older
+ * holds, the same lookup Message.getInfo makes), not through the window of the writes, so an older
  * message still answers. The chat fence only checks the route's `chatId`, so the message is bound to that chat
  * before anything about it is read.
  */
@@ -103,14 +103,24 @@ describe('WwebjsMessaging.getMessageReceipts', () => {
     expect(message.getInfo).toHaveBeenCalledTimes(1);
   });
 
-  it('answers 404 for a message of another chat without reading it', async () => {
-    const id = `true_${OTHER}_X`;
-    const message = ownMessage(id, OTHER);
-    const { messaging } = makeMessaging({ [id]: message }, jest.fn().mockResolvedValue({ id: { _serialized: GROUP } }));
+  // Only a person's chat goes by two names. Opening a group or a channel reads it from WhatsApp again, and can fail.
+  it.each([
+    ['a group', GROUP],
+    ['a channel', '120363000000000003@newsletter'],
+    ['the statuses', 'status@broadcast'],
+  ])(
+    'answers 404 for a message of another chat asked for in %s, without opening or reading it',
+    async (_what, asked) => {
+      const id = `true_${OTHER}_X`;
+      const message = ownMessage(id, OTHER);
+      const getChatById = jest.fn().mockRejectedValue(new Error('rate-overlimit 429'));
+      const { messaging } = makeMessaging({ [id]: message }, getChatById);
 
-    await expect(messaging.getMessageReceipts(GROUP, id)).rejects.toBeInstanceOf(MessageNotFoundError);
-    expect(message.getInfo).not.toHaveBeenCalled();
-  });
+      await expect(messaging.getMessageReceipts(asked, id)).rejects.toBeInstanceOf(MessageNotFoundError);
+      expect(getChatById).not.toHaveBeenCalled();
+      expect(message.getInfo).not.toHaveBeenCalled();
+    },
+  );
 
   it('answers 404, not 403, for a received message of another chat', async () => {
     const id = `false_${OTHER}_IN_628333333333@c.us`;
@@ -124,8 +134,8 @@ describe('WwebjsMessaging.getMessageReceipts', () => {
     const id = `true_${OTHER}_Y`;
     const { messaging, getChatById } = makeMessaging({ [id]: ownMessage(id, OTHER) });
 
-    await expect(messaging.getMessageReceipts(GROUP, id)).rejects.toBeInstanceOf(MessageNotFoundError);
-    expect(getChatById).toHaveBeenCalledWith(GROUP);
+    await expect(messaging.getMessageReceipts('628222222222@c.us', id)).rejects.toBeInstanceOf(MessageNotFoundError);
+    expect(getChatById).toHaveBeenCalledWith('628222222222@c.us');
   });
 
   it('answers 404 for an own message that names no chat, even when the named chat is unknown too', async () => {
@@ -159,7 +169,7 @@ describe('WwebjsMessaging.getMessageReceipts', () => {
     const failure = new Error('chat lookup failed');
     const { messaging } = makeMessaging({ [id]: ownMessage(id, OTHER) }, jest.fn().mockRejectedValue(failure));
 
-    await expect(messaging.getMessageReceipts(GROUP, id)).rejects.toBe(failure);
+    await expect(messaging.getMessageReceipts('628222222222@c.us', id)).rejects.toBe(failure);
   });
 
   it('accepts the @c.us name of a 1:1 chat WhatsApp Web keeps under the @lid', async () => {
@@ -170,6 +180,104 @@ describe('WwebjsMessaging.getMessageReceipts', () => {
 
     await expect(messaging.getMessageReceipts('628222222222@c.us', id)).resolves.toMatchObject({ readRemaining: 1 });
     expect(getChatById).toHaveBeenCalledWith('628222222222@c.us');
+  });
+
+  // WhatsApp Web renamed the key of the message when it moved the chat to the lid, and left `to` as it was.
+  describe('of a message sent before its chat moved to the lid', () => {
+    const phone = '628222222222@c.us';
+    const lid = '99887766554433@lid';
+    const opened = () => jest.fn().mockResolvedValue({ id: { _serialized: lid } });
+    const sentTo = (chat: string) => {
+      const id = `true_${chat}_BEFORE`;
+      return { id, message: { ...ownMessage(id, phone), id: { _serialized: id, remote: chat } } };
+    };
+
+    it.each([
+      ['the lid', lid],
+      ['the phone number', phone],
+    ])('are found by %s', async (_name, asked) => {
+      const { id, message } = sentTo(lid);
+      const { messaging } = makeMessaging({ [id]: message }, opened());
+
+      await expect(messaging.getMessageReceipts(asked, id)).resolves.toMatchObject({ readRemaining: 1 });
+    });
+
+    // The id a row stored before the move keeps, which the API and the dashboard hand out.
+    it.each([
+      ['the lid', lid],
+      ['the phone number', phone],
+    ])('are found by the id it had then, asked for by %s', async (_name, asked) => {
+      const { id, message } = sentTo(lid);
+      const { messaging } = makeMessaging({ [id]: message }, opened());
+
+      await expect(messaging.getMessageReceipts(asked, `true_${phone}_BEFORE`)).resolves.toMatchObject({
+        readRemaining: 1,
+      });
+    });
+
+    // The copies of one broadcast list message can share a key.
+    it.each([
+      ['the lid', lid],
+      ['the phone number', phone],
+    ])('are not found by the id of the copy another contact has, asked for by %s', async (_name, asked) => {
+      const { id, message } = sentTo(lid);
+      const { messaging } = makeMessaging({ [id]: message }, opened());
+
+      for (const copy of ['true_11223344556677@lid_BEFORE', 'true_628999999999@c.us_BEFORE']) {
+        await expect(messaging.getMessageReceipts(asked, copy)).rejects.toBeInstanceOf(MessageNotFoundError);
+      }
+      expect(message.getInfo).not.toHaveBeenCalled();
+    });
+
+    it('stay a 404 in a chat that neither its key nor its end names', async () => {
+      const { id, message } = sentTo('11223344556677@lid');
+      const { messaging } = makeMessaging({ [id]: message }, opened());
+
+      await expect(messaging.getMessageReceipts(lid, id)).rejects.toBeInstanceOf(MessageNotFoundError);
+      expect(message.getInfo).not.toHaveBeenCalled();
+    });
+  });
+
+  // Earlier versions stored an own message in the chat its `to` names.
+  describe('of a message stored in the chat its end names', () => {
+    const phone = '628222222222@c.us';
+    const lid = '99887766554433@lid';
+    const account = '628000000000@c.us';
+    const channel = '120363000000000003@newsletter';
+    const kept = (chat: string, ends: { from: string; to: string }) => {
+      const id = `true_${chat}_END`;
+      return { id, message: { ...ownMessage(id, ends.to), ...ends, id: { _serialized: id, remote: chat } } };
+    };
+
+    it.each([
+      ['a post the account made in a channel on its phone', kept(channel, { from: channel, to: account }), account],
+      ['the copy of a list message sent from the phone', kept(lid, { from: account, to: phone }), phone],
+      ['an old message whose number opens another chat now', kept('1122@lid', { from: account, to: phone }), phone],
+    ])('are found by that chat for %s', async (_what, { id, message }, asked) => {
+      const { messaging } = makeMessaging(
+        { [id]: message },
+        jest.fn().mockResolvedValue({ id: { _serialized: asked } }),
+      );
+
+      await expect(messaging.getMessageReceipts(asked, id)).resolves.toMatchObject({ readRemaining: 1 });
+    });
+
+    it('are found by the phone number when WhatsApp Web opens no chat for it', async () => {
+      const { id, message } = kept(lid, { from: account, to: phone });
+      const { messaging } = makeMessaging({ [id]: message });
+
+      await expect(messaging.getMessageReceipts(phone, id)).resolves.toMatchObject({ readRemaining: 1 });
+    });
+
+    // Opening it can read the chat from WhatsApp again, which can refuse that.
+    it('are found by the phone number without opening its chat', async () => {
+      const { id, message } = kept(lid, { from: account, to: phone });
+      const getChatById = jest.fn().mockRejectedValue(new Error('rate-overlimit 429'));
+      const { messaging } = makeMessaging({ [id]: message }, getChatById);
+
+      await expect(messaging.getMessageReceipts(phone, id)).resolves.toMatchObject({ readRemaining: 1 });
+      expect(getChatById).not.toHaveBeenCalled();
+    });
   });
 
   it.each([
@@ -212,12 +320,22 @@ describe('WwebjsMessaging.getMessageReceipts', () => {
     expect(getMessageById).not.toHaveBeenCalled();
   });
 
-  it('answers 404 for an id WhatsApp Web does not hold', async () => {
-    const { messaging } = makeMessaging({});
+  // Opening a chat reads a group's members again and can fail. Only a person's chat was renamed, from the phone number.
+  it.each([
+    ['of a group', GROUP, GROUP],
+    ['of a channel', '120363000000000003@newsletter', '120363000000000003@newsletter'],
+    ['of a status', 'status@broadcast', 'status@broadcast'],
+    ['of a broadcast list', '1700000000@broadcast', '1700000000@broadcast'],
+    ['that names the lid', '628222222222@c.us', '99887766554433@lid'],
+    ['that names a phone number, asked for in a group', GROUP, '628222222222@c.us'],
+  ])('answers 404 for an id WhatsApp Web does not hold, %s, and opens no chat', async (_what, asked, named) => {
+    const getChatById = jest.fn().mockRejectedValue(new Error('rate-overlimit 429'));
+    const { messaging } = makeMessaging({}, getChatById);
 
-    await expect(messaging.getMessageReceipts(GROUP, `true_${GROUP}_NONE`)).rejects.toBeInstanceOf(
+    await expect(messaging.getMessageReceipts(asked, `true_${named}_NONE`)).rejects.toBeInstanceOf(
       MessageNotFoundError,
     );
+    expect(getChatById).not.toHaveBeenCalled();
   });
 
   it('refuses a received message instead of reporting that nobody read it', async () => {

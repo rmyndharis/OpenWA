@@ -6,6 +6,7 @@ import {
   EngineEventCallbacks,
   MessageResult,
   MediaInput,
+  FoundMessageMedia,
   IncomingMessage,
   InboundTicket,
   Contact,
@@ -54,6 +55,7 @@ import {
   downloadCappedMedia,
   isPageMediaDownloadTimeout,
   type PageMediaDownload,
+  type PageMediaUnavailable,
 } from './wwebjs-messaging';
 import { WwebjsContacts } from './wwebjs-contacts';
 import { WwebjsProfile } from './wwebjs-profile';
@@ -75,6 +77,7 @@ import {
   inboundMediaMaxBytes,
   inboundMediaTimeoutMs,
   isMediaDownloadEnabled,
+  runRequestedMediaDownload,
   runUnderGlobalMediaGate,
   withInboundDownloadTimeout,
 } from './inbound-media-cap';
@@ -164,6 +167,8 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
   // waiting download, and only the download runs inside the limiter: each message awaits its own
   // capInboundMediaFor, so a parked one delays itself and a text message never enters the gate.
   private readonly inboundLimiter = new ConcurrencyLimiter(inboundMediaConcurrency());
+  /** The one slot of the files somebody asks for, see {@link runRequestedMediaDownload}. */
+  private readonly requestedLimiter = new ConcurrencyLimiter(1);
   private readonly warnedMediaFailureBuilds = new Set<string>();
 
   private callbacks: EngineEventCallbacks = {};
@@ -239,13 +244,13 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
       isPageTransportError: error => this.isPageTransportError(error),
       reportIfPageTransportError: (error, context) => this.reportIfPageTransportError(error, context),
       reportOnceGone: (error, context) => this.lifecycle.reportOnceGone(error, context),
-      navigationCount: () => this.lifecycle.stampedNavigations(),
+      navigationCount: () => this.lifecycle.latestReload(),
       ensureNotChannelRecipient: chatId => this.ensureNotChannelRecipient(chatId),
       // The raw answer, `@lid` included: the send resolver addresses a migrated contact by it, while the
       // public getNumberId reports the neutral phone id.
       getNumberId: number => this.contacts.lookupNumberId(number),
-      capInboundMediaFor: (msg, maxBytesOverride, ticket, endsRead) =>
-        this.capInboundMediaFor(msg, maxBytesOverride, ticket, endsRead),
+      capInboundMediaFor: (msg, maxBytesOverride, ticket, endsRead, onUnavailable) =>
+        this.capInboundMediaFor(msg, maxBytesOverride, ticket, endsRead, onUnavailable),
       config: this.config,
       getCallbacks: () => this.callbacks,
     };
@@ -326,13 +331,15 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
    * room first, and that slot is still held until the page download settles in case a WhatsApp Web
    * build ignores `signal` or a fallback resolve step stalls. A read that walks a page (history,
    * statuses) passes `endsRead`: a download failure it accepts, a page that died, is thrown for the
-   * read to answer, where live delivery emits the message with the marker.
+   * read to answer, where live delivery emits the message with the marker. A caller that has to say why
+   * no file came passes `onUnavailable`, told the exit the page took.
    */
   private async capInboundMediaFor(
     msg: Message,
     maxBytesOverride?: number,
     ticket?: InboundTicket,
     endsRead?: (error: unknown) => boolean,
+    onUnavailable?: (exit: PageMediaUnavailable) => void,
   ): Promise<IncomingMessage['media'] | undefined> {
     if (!isMediaDownloadEnabled()) {
       return declaredOnlyMedia(msg);
@@ -412,11 +419,12 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
       // as a rejection, which boundedReady adopts and rethrows past the only exit that builds the marker,
       // leaving every call site to emit with no media field at all. It is the same "no usable media"
       // outcome as the timeout below, so it takes the same null sentinel.
-      const download = downloadCappedMedia(msg, maxBytes, remainingMs)
+      const download = downloadCappedMedia(msg, maxBytes, remainingMs, onUnavailable !== undefined)
         .then((result): Download => {
           // The page answers an unavailable exit (or undefined if an unserialisable value came back) when
           // it has no media to hand over, so the warning names the exit instead of leaving a generic marker.
           if (!result || 'unavailable' in result) {
+            if (result) onUnavailable?.(result);
             recordOutcome('omitted_error');
             this.logger.warn('Inbound media download returned nothing; emitting the omitted marker', {
               msgId,
@@ -476,8 +484,18 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
       );
     };
     // Per-session slot first, then the process-wide one, so a session parks at most its own
-    // INBOUND_MEDIA_CONCURRENCY waiters on the shared gate. Both are held until the download settles.
-    const slotHeld = this.inboundLimiter.run(() => runUnderGlobalMediaGate(downloadInSlot));
+    // INBOUND_MEDIA_CONCURRENCY waiters on the shared gate. Both are held until the download settles, save that a file
+    // asked for keeps the one slot of the process to its deadline: a frozen page would refuse those of every session.
+    const slotHeld = onUnavailable
+      ? this.requestedLimiter.run(async () => {
+          let settled: Promise<void> | undefined;
+          await runRequestedMediaDownload(() => {
+            settled = downloadInSlot();
+            return Promise.allSettled([boundedReady]);
+          });
+          await settled;
+        })
+      : this.inboundLimiter.run(() => runUnderGlobalMediaGate(downloadInSlot));
     // The payload can reach Node after the wait below gave up on it: keep the room until it settles.
     ticket?.holdUntil(slotHeld);
     // Defensive only, and deliberately kept. `run()` rejects on a full queue (gone, since the queue is
@@ -837,6 +855,10 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
 
   async getMessageReceipts(chatId: string, messageId: string): Promise<MessageReceipts> {
     return this.messaging.getMessageReceipts(chatPageId(chatId), messageId);
+  }
+
+  async findMessageMedia(chatId: string, messageId: string): Promise<FoundMessageMedia> {
+    return this.messaging.findMessageMedia(chatPageId(chatId), messageId);
   }
 
   // Labels (Phase 3) - WhatsApp Business only

@@ -2,6 +2,8 @@ import { useState, useEffect, useCallback, useId, useRef } from 'react';
 import { searchApi, type SearchHit } from '../services/api';
 import { renderHighlightedSnippet, buildSearchParams } from '../utils/search-highlight';
 import { isComposingKey } from '../utils/composition';
+import { isPictureBody } from '../utils/chatMessages';
+import { messageTypeLabelKey } from '../utils/enumLabels';
 import { contactSnippet } from '../utils/vcard';
 import { useTranslation } from 'react-i18next';
 import './GlobalSearch.css';
@@ -261,9 +263,11 @@ export function GlobalSearch({ onHit, currentSessionId }: GlobalSearchProps) {
                   {/* The excerpt of a shared contact is a window of its vCard lines: read it like the chat list row. */}
                   {h.type === 'contact'
                     ? contactSnippet(h.body, t('chats.media.contact'))
-                    : renderHighlightedSnippet(h.snippet).map((seg, i) =>
-                        seg.marked ? <mark key={i}>{seg.text}</mark> : <span key={i}>{seg.text}</span>,
-                      )}
+                    : h.type !== 'text' && isPictureBody(h.body)
+                      ? t(messageTypeLabelKey(h.type), { defaultValue: h.type })
+                      : renderHighlightedSnippet(h.snippet).map((seg, i) =>
+                          seg.marked ? <mark key={i}>{seg.text}</mark> : <span key={i}>{seg.text}</span>,
+                        )}
                 </div>
               </button>
             ))}

@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { sessionApi, type Chat } from '../services/api';
 import { unacknowledgedIncomingIds, type ChatMessageView } from '../utils/chatMessages';
 import { getActiveApiKeyId } from '../utils/authLifecycle';
+import { wordReadError } from '../utils/timeoutText';
 import { createTrailingCoalescer } from '../utils/trailingCoalescer';
 import { useToastActions } from './useToast';
 import { messagesQueryKey, flattenMessagePages, type MessagesData } from './useChatMessages';
@@ -112,7 +113,10 @@ export function useChatMarkRead({
             acknowledged.set(key, sent);
           },
           err => {
-            showWarningToast(t('chats.errors.markRead'), err instanceof Error ? err.message : undefined);
+            showWarningToast(
+              t('chats.errors.markRead'),
+              err instanceof Error ? wordReadError(err.message, t) : undefined,
+            );
           },
         );
         readsInFlight.set(key, read);

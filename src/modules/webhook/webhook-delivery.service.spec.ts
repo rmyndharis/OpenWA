@@ -2343,6 +2343,20 @@ describe('WebhookDeliveryService', () => {
         await service.onModuleDestroy();
       });
 
+      it('lets the hold go by the other id of a message whose chat moved to the lid', async () => {
+        const service = await buildQueueService(queueOn);
+        service.holdMessage('sess-1', 'true_628111@c.us_3EB0', 'revoke');
+        await jest.advanceTimersByTimeAsync(0);
+        expect(leased()).toEqual([lease]);
+        outboxService.queuedCopiesOf.mockReturnValue([]);
+
+        service.holdMessage('sess-1', 'true_999555@lid_3EB0', false);
+        await jest.advanceTimersByTimeAsync(0);
+
+        expect(redis.del).toHaveBeenCalledWith('bull:webhook:held:d');
+        await service.onModuleDestroy();
+      });
+
       it("holds an edit event's job only while a revoke of the message is kept, as this node's own hold does", async () => {
         outboxService.queuedCopiesOf.mockReturnValue([['e', true]]);
         const service = await buildQueueService(queueOn);

@@ -182,6 +182,7 @@ export interface BatchMessageErrorDto {
   message: string;
   reason?: string;
   retryAfterSeconds?: number;
+  outcomeUnknown?: boolean;
 }
 
 export interface BatchMessageResultDto {
@@ -342,6 +343,7 @@ export interface ChatHistoryMessageDto {
   mentionedIds?: string[];
   isForwarded?: boolean;
   forwardingScore?: number;
+  isAiGenerated?: boolean;
   call?: ChatHistoryCallDto;
   isLidSender?: boolean;
   senderPhone?: string | null;
@@ -1113,6 +1115,13 @@ export interface StatusResultDto {
   statusId: string;
   timestamp: string;
   expiresAt: string;
+}
+
+export interface StoreMessageMediaResponseDto {
+  mimetype: string;
+  sizeBytes?: number;
+  filename?: string;
+  fetched: boolean;
 }
 
 export interface SubscribeChannelDto {

@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import { AlertCircle, Loader2 } from 'lucide-react';
+import { wordReadError } from '../../utils/timeoutText';
 
 interface ChatsStatusGateProps {
   connectionFailed: boolean;
@@ -46,7 +47,7 @@ export function ChatsStatusGate({
           <AlertCircle size={16} />
           <span>
             {t('chats.errors.loadChats')}
-            {chatsFailure && ` (${chatsFailure})`}
+            {chatsFailure && ` (${wordReadError(chatsFailure, t)})`}
           </span>
           <button className="btn-secondary" onClick={onRetryChats}>
             {t('common.retry')}
@@ -63,7 +64,7 @@ export function ChatsStatusGate({
         <div className="chats-error-state" role="alert">
           <AlertCircle size={48} className="text-warn" />
           <h3>{t('chats.errors.loadSessions')}</h3>
-          {sessionsFailure && <p>{sessionsFailure}</p>}
+          {sessionsFailure && <p>{wordReadError(sessionsFailure, t)}</p>}
           <button className="btn-secondary" onClick={onRetrySessions}>
             {t('common.retry')}
           </button>

@@ -132,7 +132,7 @@ export async function ensureBundledFunction(...args: Parameters<typeof missingBu
  * booting.
  */
 export function bundleNotLoaded(host: WwebjsEngineHost, since: number, bundle: string): Error {
-  return navigationsSeen(host) !== since
+  return navigationsSeen(host) > since
     ? new EnginePageReloadingError()
     : new EngineNotSentError(`WhatsApp Web did not load the ${bundle} bundle`);
 }

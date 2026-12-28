@@ -667,6 +667,17 @@ class ResourcesTest extends TestCase
         $this->assertSame('image/png', $media['contentType']);
     }
 
+    public function testStoreMediaPostsToTheMediaRouteOfTheMessage(): void
+    {
+        $stored = ['mimetype' => 'image/jpeg', 'sizeBytes' => 48213, 'fetched' => true];
+        $backend = (new MockBackend())->on(200, $stored);
+        $this->assertSame($stored, $backend->makeClient()->messages->storeMedia('s', 'c1', 'm1'));
+        $call = $backend->lastCall();
+        $this->assertSame('POST', $call['method']);
+        $this->assertSame('/api/sessions/s/messages/c1/m1/media', $call['path']);
+        $this->assertNull($call['body']);
+    }
+
     public function testStatusMediaReturnsStoredBytes(): void
     {
         $backend = (new MockBackend())->onRaw(200, 'PNG_BYTES', ['Content-Type' => 'image/png']);

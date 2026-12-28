@@ -208,12 +208,25 @@ func (s *MessagesService) Unpin(ctx context.Context, sessionID string, body Unpi
 // size-only marker, or a URL-based send, whose bytes the gateway does not store
 // though on whatsapp-web.js the own-send echo may).
 func (s *MessagesService) Media(ctx context.Context, sessionID, chatID, messageID string) (*MessageMedia, error) {
-	path := s.base(sessionID) + "/" + pathEscape(chatID) + "/" + pathEscape(messageID) + "/media"
-	data, contentType, err := s.client.doRaw(ctx, "GET", path, nil, nil, false)
+	data, contentType, err := s.client.doRaw(ctx, "GET", s.base(sessionID)+"/"+pathEscape(chatID)+"/"+pathEscape(messageID)+"/media", nil, nil, false)
 	if err != nil {
 		return nil, err
 	}
 	return &MessageMedia{Data: data, ContentType: contentType}, nil
+}
+
+// StoreMedia fetches the file of an older message from WhatsApp and stores it,
+// after which Media serves its bytes. A file stored already is answered without
+// asking WhatsApp. A download can pass DefaultTimeout: raise the timeout, or call
+// again, which joins a download still running or finds the file stored. Requires
+// an OPERATOR-level key.
+func (s *MessagesService) StoreMedia(ctx context.Context, sessionID, chatID, messageID string) (*StoreMessageMediaResponse, error) {
+	var out StoreMessageMediaResponse
+	err := s.client.do(ctx, "POST", s.base(sessionID)+"/"+pathEscape(chatID)+"/"+pathEscape(messageID)+"/media", nil, nil, &out)
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 // SendBulk queues a batch of messages.

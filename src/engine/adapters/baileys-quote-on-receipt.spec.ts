@@ -94,7 +94,12 @@ describe('quoting a Baileys message the moment it is announced', () => {
           normalizeMessageContent: (c: unknown) => c,
           extractMessageContent: (c: unknown) => c,
           getContentType: (c: Record<string, unknown> | undefined) => Object.keys(c ?? {})[0],
-          proto: { Message: { ProtocolMessage: { Type: { REVOKE: 0, MESSAGE_EDIT: 14 } } } },
+          proto: {
+            Message: {
+              fromObject: (content: object) => structuredClone(content),
+              ProtocolMessage: { Type: { REVOKE: 0, MESSAGE_EDIT: 14 } },
+            },
+          },
           BufferJSON: { replacer: (_k: string, v: unknown) => v, reviver: (_k: string, v: unknown) => v },
           downloadMediaMessage: () =>
             new Promise(resolve =>
@@ -136,6 +141,7 @@ describe('quoting a Baileys message the moment it is announced', () => {
     const messaging = new BaileysMessaging({
       ...host,
       mapMessage: (...a: Parameters<BaileysEvents['mapMessage']>) => events.mapMessage(...a),
+      downloadFile: (...a: Parameters<BaileysEvents['downloadFile']>) => events.downloadFile(...a),
       wasDeletedForEveryone: (id: string) => events.wasDeletedForEveryone(id),
       markDeletedForEveryone: (id: string) => events.markDeletedForEveryone(id),
       pendingEditOf: (id: string, key: WAMessage['key']) => events.pendingEditOf(id, key),

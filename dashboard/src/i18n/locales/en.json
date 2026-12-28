@@ -4,6 +4,7 @@
       "title": "Server Connection Lost",
       "message": "The backend server is unreachable. Please check if the server is running."
     },
+    "noAnswer": "The gateway did not answer in time.",
     "requestTimeout": "The gateway did not answer in time. A change may still have been applied: check before trying again."
   },
   "common": {
@@ -64,6 +65,7 @@
     "dashboard": "Dashboard",
     "sessions": "Sessions",
     "chats": "Chats",
+    "autoReply": "Auto Reply",
     "numberChecker": "Number Checker",
     "webhooks": "Webhooks",
     "templates": "Templates",
@@ -83,7 +85,15 @@
       "callVideo": "Video call",
       "callVideoMissed": "Missed video call",
       "omitted": "Media",
-      "image": "Image"
+      "download": "Download",
+      "image": "Image",
+      "refused": {
+        "gone": "WhatsApp no longer has this file",
+        "tooLarge": "This file is over the gateway's size limit",
+        "setting": "A gateway setting doesn't allow this file: {{setting}}",
+        "unknown": "The session doesn't have this message, so its file can't be fetched",
+        "later": "Couldn't fetch the file. Tap to retry."
+      }
     },
     "noSessionsTitle": "No connected sessions",
     "noSessionsDesc": "Please connect a WhatsApp session from the <1>Sessions</1> menu first to use the chat feature.",
@@ -668,6 +678,7 @@
       "contactPlaceholder": "Number or WhatsApp ID...",
       "textPlaceholder": "Text to match...",
       "addValue": "Add \"{{value}}\"",
+      "notAdded": "This text is not part of the condition. Add one number or WhatsApp ID at a time, or clear the field.",
       "yes": "Yes",
       "no": "No",
       "fields": {
@@ -828,6 +839,42 @@
       "copied": "Template name copied"
     },
     "sessionSelect": "Session"
+  },
+  "autoReply": {
+    "title": "Auto Reply",
+    "subtitle": "Reply to incoming messages automatically. Rules are tried from top to bottom, and the first one that matches replies.",
+    "newRule": "New Rule",
+    "createTitle": "Create Rule",
+    "editTitle": "Edit Rule",
+    "deleteTitle": "Delete Rule",
+    "deleteConfirm": "Delete the rule \"{{name}}\"? This action cannot be undone.",
+    "sessionHint": "This rule replies from the session {{name}}.",
+    "namePlaceholder": "e.g., Price list",
+    "reply": "Reply",
+    "replyPlaceholder": "Thanks for your message! Our price list is at https://example.com/prices",
+    "conditions": "Conditions",
+    "conditionsHint": "The rule replies when all conditions match. Channels, broadcast lists and statuses get a reply only when a chat kind condition names them.",
+    "everyMessage": "With no condition, this rule replies to every incoming message, groups included.",
+    "groupsToo": "No condition leaves groups out, so this rule replies in groups too.",
+    "cooldown": "Quiet period per chat (seconds)",
+    "cooldownHint": "How long the rule stays quiet in a chat after it replied there. Left empty, {{seconds}} applies. With 0, two automatic repliers can answer each other without a pause.",
+    "cooldownInvalid": "Enter a whole number from 0 to {{max}}.",
+    "empty": {
+      "title": "No rules yet",
+      "description": "Add a rule, and this session replies to the messages it matches.",
+      "noSessions": "Create a WhatsApp session before adding rules.",
+      "loadErrorTitle": "Could not load the rules",
+      "forbiddenTitle": "No access to auto-reply rules",
+      "forbidden": "Auto-reply rules require an API key with the operator or admin role."
+    },
+    "toasts": {
+      "created": "Rule created",
+      "createFailed": "Failed to create the rule: {{message}}",
+      "updated": "Rule updated",
+      "updateFailed": "Failed to update the rule: {{message}}",
+      "deleted": "Rule deleted",
+      "deleteFailed": "Failed to delete the rule: {{message}}"
+    }
   },
   "apiKeys": {
     "capabilities": {
@@ -1056,8 +1103,14 @@
     "bulkRecipientsPlaceholder": "+62812345678",
     "bulkRecipientsHint": "One phone number or chat ID per line (max 100)",
     "bulkRecipientsCount": "Recipients: {{count}}",
+    "bulkLinesLeftOut": "{{count}} line left out",
+    "bulkLinesLeftOut_other": "{{count}} lines left out",
+    "bulkTemplate": "Insert a saved template",
+    "bulkTemplateChoose": "Choose a template",
     "bulkDelay": "Delay Between Messages (ms)",
     "bulkDelayHint": "1000–60000 ms (default 3000)",
+    "bulkRandomizeDelay": "Add a random 0 to 2 seconds to each delay",
+    "bulkStopOnError": "Stop at the first failed message",
     "bulkMediaKind": "Send as",
     "bulkMediaHint": "With an attachment, the message becomes its caption. A picked file travels inside the request, so large files for many recipients need a public media URL instead.",
     "bulkMediaTooLarge": "This file is too large to send inline to {{count}} recipients: at that count each file can be at most {{size}}. Use a public media URL instead, or send to fewer recipients.",
@@ -1092,12 +1145,18 @@
         "processing": "Processing",
         "completed": "Completed",
         "cancelled": "Cancelled",
-        "failed": "Failed"
+        "failed": "Failed",
+        "sent": "Sent",
+        "notSent": "Not sent"
       },
       "progress": "Sent {{sent}} of {{total}} · {{failed}} failed · {{pending}} pending",
+      "progressEnded": "Sent {{sent}} of {{total}} · {{failed}} failed · {{notSent}} not sent",
       "cancel": "Cancel Batch",
       "cancelling": "Cancelling...",
-      "progressUnavailable": "Live progress polling requires the messages:read permission."
+      "progressUnavailable": "Live progress polling requires the messages:read permission.",
+      "results": "Results per recipient",
+      "recipient": "Recipient",
+      "copyFailedRecipients": "Copy the failed recipients"
     },
     "uncertainLabel": "Outcome Uncertain",
     "sendUncertain": "Outcome uncertain. Check the chat before resending."

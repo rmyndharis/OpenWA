@@ -47,7 +47,7 @@ describe('non-send message operations distinguish a dead page from an ordinary f
     const chat = { isGroup: false, fetchMessages: on('getChatHistory', [message]) };
     const client = {
       getChatById: jest.fn().mockResolvedValue(chat),
-      getMessageById: jest.fn().mockResolvedValue(message),
+      getMessageById: on('findMessageMedia', message),
       // A build whose pin sender still takes positional arguments, so a pin and an unpin are the library's own call.
       pupPage: { evaluate: jest.fn().mockResolvedValue('legacy') },
     };
@@ -68,6 +68,7 @@ describe('non-send message operations distinguish a dead page from an ordinary f
       getChatHistory: () => messaging.getChatHistory(CHAT, 10),
       getMessageReactions: () => messaging.getMessageReactions(CHAT, MESSAGE_ID),
       getMessageReceipts: () => messaging.getMessageReceipts(CHAT, MESSAGE_ID),
+      findMessageMedia: () => messaging.findMessageMedia(CHAT, MESSAGE_ID),
       reactToMessage: () => messaging.reactToMessage(CHAT, MESSAGE_ID, '👍'),
       deleteMessage: () => messaging.deleteMessage(CHAT, MESSAGE_ID),
       editMessage: () => messaging.editMessage(CHAT, MESSAGE_ID, 'new body'),
@@ -81,6 +82,7 @@ describe('non-send message operations distinguish a dead page from an ordinary f
     'getChatHistory',
     'getMessageReactions',
     'getMessageReceipts',
+    'findMessageMedia',
     'reactToMessage',
     'deleteMessage',
     'editMessage',

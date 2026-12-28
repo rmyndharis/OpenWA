@@ -3,7 +3,7 @@ import { type FindManyOptions, Repository, In, IsNull, Not, Raw } from 'typeorm'
 import { warmFind } from '../../database/off-thread-reads';
 import { writeUnlessRestoring } from '../../database/postgres-restore-lock';
 import { QueryDeepPartialEntity } from 'typeorm';
-import { Message, MessageDirection, MessageStatus } from '../message/entities/message.entity';
+import { Message, MessageDirection, MessageStatus, REQUESTED_ROW } from '../message/entities/message.entity';
 import { buildMessageMetadata, REVOKED_ROW_PATCH } from './message-row.mapper';
 import { judgeStoredRow } from './message-row-judgement';
 import { resolveFeatureFlags } from '../../config/feature-flags';
@@ -16,7 +16,8 @@ import { captureSessionWrites } from '../../common/utils/session-write-scope';
 
 /**
  * Persist pre-connection history without live dispatch. Stored revocations also notify plugin indexes
- * and return cleared identities for the engine's previews. Re-syncs de-duplicate by `waMessageId`.
+ * and return cleared identities for the engine's previews. Re-syncs de-duplicate by `waMessageId`. `requested`: the
+ * rows are written for a request for the file of a message, and noted as such ({@link REQUESTED_ROW}).
  */
 export async function persistHistoryMessages(
   messageRepository: Repository<Message>,
@@ -27,6 +28,7 @@ export async function persistHistoryMessages(
   isLive: () => boolean,
   notifyRevoked?: (row: Message) => void,
   resolveLid?: (jid: string) => Promise<string | null>,
+  requested = false,
 ): Promise<IncomingMessage[]> {
   const cleared: IncomingMessage[] = [];
   const storeEphemeralMessages = resolveFeatureFlags(configService).storeEphemeralMessages;
@@ -114,6 +116,7 @@ export async function persistHistoryMessages(
           metadata,
         });
         if (m.type === 'revoked') Object.assign(row, REVOKED_ROW_PATCH);
+        if (requested) Object.assign(row, { engineRef: () => REQUESTED_ROW });
         // The chat panel orders by createdAt; stamp the real time so history sorts correctly.
         if (m.timestamp) {
           row.createdAt = new Date(m.timestamp * 1000);

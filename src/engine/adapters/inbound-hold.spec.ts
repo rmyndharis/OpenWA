@@ -52,8 +52,10 @@ function heldProjector(options: { unique?: boolean; sqlite?: boolean } = {}) {
     if (condition.type === 'or') return (operand as unknown[]).some(c => holds(value, c));
     return true;
   };
-  // A row is found by its key when a write names one, else by the message id.
+  // A row is found by its key when a write names one, else by the message id. None was written by a request for its
+  // file, which is what a condition on `engineRef` asks for here.
   const keyed = (r: Row, where: Row): boolean =>
+    where.engineRef === undefined &&
     (where.id !== undefined ? r.id === where.id : r.waMessageId === where.waMessageId) &&
     holds(r.body, where.body) &&
     holds(r.type, where.type);
@@ -2892,6 +2894,19 @@ describe('whatsapp-web.js inbound messages held for storage', () => {
       ['mine', true],
       ['theirs', false],
     ]);
+  });
+
+  it('names the channel in the arrival of a post the account made there on its phone', async () => {
+    const h = heldProjector();
+    const admitInbound = jest.fn(h.callbacks.admitInbound);
+    const { client } = build({ ...h.callbacks, admitInbound });
+    const channel = '120363000000000002@newsletter';
+    const post = ownEcho('post', '628123@c.us', undefined, 'hi');
+    // The page keeps such a post as one from the channel to the account.
+    client.emit('message_create', { ...post, id: { ...post.id, remote: channel }, from: channel });
+    await flush();
+
+    expect(admitInbound.mock.calls.map(([a]) => [a.id, a.chatId, a.fromMe])).toEqual([['post', channel, true]]);
   });
 
   it('names the sender behind a group message in the arrival', async () => {

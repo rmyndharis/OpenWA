@@ -280,6 +280,29 @@ test('a post the account made elsewhere can be edited and deleted for everyone',
   });
 });
 
+// WhatsApp Web publishes an edited post whole, with its file.
+test('the edit of a photo post goes out as the whole post with its new caption', async t => {
+  const session = await start(t);
+  const photo = { mimetype: 'image/jpeg', directPath: '/m1/photo', fileSha256: Buffer.alloc(32, 7), width: 3 };
+  await session.receive(
+    stanza('POST', { imageMessage: { ...photo, caption: 'old text' } }, { is_sender: 'true', type: 'media' }),
+  );
+  session.written.length = 0;
+  const editing = session.adapter.editMessage(CHANNEL, 'POST', 'new text');
+  const written = () => session.written.find(xml => xml.startsWith('<message '));
+  await until(written, 'the stanza of the edit');
+  session.acknowledge('POST', { from: CHANNEL });
+  await editing;
+  assert.match(written(), /^<message (?=[^>]*\bid='POST')(?=[^>]*\btype='media')(?=[^>]*\bedit='3')/);
+  const [, mediatype, content] = /<plaintext mediatype='(\w+)'>\s*([0-9a-f]+)\s*</.exec(written());
+  const { imageMessage } = lib.proto.Message.decode(Buffer.from(content, 'hex'));
+  const expected = lib.proto.Message.ImageMessage.fromObject({ ...photo, caption: 'new text', contextInfo: {} });
+  assert.deepEqual([mediatype, imageMessage.toJSON()], ['image', expected.toJSON()]);
+  await session.settled(() => session.changes.length > 1, 'the announcement of the edit');
+  const { body, type, hasMedia } = session.changes.at(-1);
+  assert.deepEqual([body, type, hasMedia], ['new text', 'image', true]);
+});
+
 test('a post somebody else made is deleted for everyone by an admin of the channel', async t => {
   const session = await start(t);
   await session.receive(post());

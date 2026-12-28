@@ -143,6 +143,7 @@ describe('role of every message and session route', () => {
     getReactions: OPEN,
     getReceipts: OPEN,
     getChatMedia: OPEN,
+    storeChatMedia: ApiKeyRole.OPERATOR,
     deleteMessage: ApiKeyRole.OPERATOR,
     votePoll: ApiKeyRole.OPERATOR,
     pinMessage: ApiKeyRole.OPERATOR,

@@ -5,14 +5,21 @@ import { EventsGateway } from '../events/events.gateway';
 import { WebhookService } from '../webhook/webhook.service';
 import { DEFAULT_MEDIA_MAX_BYTES, STATUS_TTL_MS, StatusStoreService } from '../status-store/status-store.service';
 import { buildIncomingStatus } from '../status-store/incoming-status';
-import { GroupEvent, IWhatsAppEngine } from '../../engine/interfaces/whatsapp-engine.interface';
+import { GroupEvent, IncomingMessage, IWhatsAppEngine } from '../../engine/interfaces/whatsapp-engine.interface';
 import { type createLogger } from '../../common/services/logger.service';
+import {
+  EnginePageReloadingError,
+  PAGE_RELOADING_RETRY_AFTER_SECONDS,
+} from '../../common/errors/engine-page-reloading.error';
 
 // How many recent status-broadcast messages the connect-time seed pulls (each with its media).
 // Fixed ceiling: the most-recent 50 cover a normal account's 24h of stories; anything posted after
 // connect still lands live via onMessage. Make it configurable only if a flood account proves 50
 // too few.
 const STATUS_SEED_LIMIT = 50;
+
+// How often the backfill asks again while WhatsApp Web reloads its page, which can last a few minutes.
+const STATUS_SEED_RELOAD_RETRIES = 36;
 
 /**
  * The leaf event fan-out extracted from SessionEngineLifecycle: the connect-time status backfill,
@@ -51,6 +58,18 @@ export class SessionEngineLeafEvents {
     this.logger = deps.logger;
   }
 
+  /** The status chat's newest messages. The 409 of a page that reloads is for a caller to repeat, and this is the only one. */
+  private async readStatuses(engine: IWhatsAppEngine, mediaMaxBytes: number): Promise<IncomingMessage[]> {
+    for (let retries = STATUS_SEED_RELOAD_RETRIES; ; retries--) {
+      try {
+        return await engine.getChatHistory('status@broadcast', STATUS_SEED_LIMIT, true, mediaMaxBytes);
+      } catch (err) {
+        if (!(err instanceof EnginePageReloadingError) || retries === 0) throw err;
+        await new Promise(resolve => setTimeout(resolve, PAGE_RELOADING_RETRY_AFTER_SECONDS * 1000).unref());
+      }
+    }
+  }
+
   /**
    * Backfill currently-active statuses from the engine on connect, so the store has today's stories
    * even for ones posted before this session came online (live posts land via onMessage). Best-effort:
@@ -73,7 +92,7 @@ export class SessionEngineLeafEvents {
       // over_cap on ingest anyway, so downloading it is pure waste (heap + bandwidth).
       const mediaMaxBytes =
         this.configService?.get<number>('status.mediaMaxBytes', DEFAULT_MEDIA_MAX_BYTES) ?? DEFAULT_MEDIA_MAX_BYTES;
-      const messages = await engine.getChatHistory('status@broadcast', STATUS_SEED_LIMIT, true, mediaMaxBytes);
+      const messages = await this.readStatuses(engine, mediaMaxBytes);
       // getChatHistory resolves each poster's contact, but a lookup that failed or found no name leaves
       // the status nameless (usually an @lid poster). Resolve each once via getContactById — the same
       // lookup the contacts API uses, which maps the @lid to the real contact — so a seeded status

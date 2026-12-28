@@ -6,7 +6,8 @@ export type { EngineHistoryMessage };
 // Message types whose history rows carry media. History is fetched WITHOUT media (footprint), so such
 // a row arrives with no payload — surface it as the omitted placeholder (📎 Media) instead of an empty
 // bubble. The DB copy of a recent message still wins in mergeChatMessages, so its real media is kept.
-const HISTORY_MEDIA_TYPES = new Set(['image', 'video', 'audio', 'voice', 'sticker', 'document']);
+export const HISTORY_MEDIA_TYPES = new Set(['image', 'video', 'audio', 'voice', 'sticker', 'document']);
+const OMITTED_MEDIA: MessageMedia = { mimetype: '', omitted: true };
 
 // Normalize an engine history message into the shape the thread renders. The engine history carries
 // no delivery state, so a row known only from it has no `status` and draws no tick; real status for
@@ -30,7 +31,7 @@ export function mapEngineHistoryMessage(h: EngineHistoryMessage): ChatMessageVie
       if (h.media) {
         metadata.media = h.media;
       } else if (HISTORY_MEDIA_TYPES.has(h.type)) {
-        metadata.media = { mimetype: '', omitted: true };
+        metadata.media = OMITTED_MEDIA;
       }
       if (h.hdCopyOf) metadata.hdCopyOf = h.hdCopyOf;
       if (h.quotedMessage) metadata.quotedMessage = h.quotedMessage;
@@ -82,17 +83,18 @@ function withoutStoredTwins(history: ChatMessageView[], db: ChatMessageView[]): 
 // an own 1:1 one. A person's chat, and an author, can be named by phone number in one id and by lid in
 // another id of the same message; the direction and the stanza are what the two share. Undefined for an id
 // in any other form, a stanza that holds an underscore included: its last part would pass for a fourth one.
-const SERIALIZED_MESSAGE_ID = /^(true|false)_[^_@]+@[^_@]+_([^_]+)(?:_(?:out|[^_@]+@[^_@]+))?$/;
+const SERIALIZED_MESSAGE_ID = /^(true|false)_([^_@]+@([^_@]+))_([^_]+)(?:_(?:out|[^_@]+@[^_@]+))?$/;
 const stanzaKey = (m: ChatMessageView): string | undefined => {
   const parts = SERIALIZED_MESSAGE_ID.exec(msgKey(m));
-  return parts ? `${parts[1]}_${parts[2]}` : undefined;
+  return parts ? `${parts[1]}_${parts[4]}` : undefined;
 };
 
-// A deleted message's history entry that names the chat, or the author, in the other id form than its
-// stored row (measured live: the party that deleted the message addressed the chat by phone number, the
-// stored row has the lid) is put under the stored row's id, so the two merge as any pair with one id does:
-// the stored row is kept, and is shown deleted even if the delete never reached it. A stored row the page
-// lists under its own id is accounted for, and nothing else is taken for it.
+// A history entry that names a person's chat in the other id form than its stored row is put under the stored row's
+// id, so the two merge as any pair with one id does: WhatsApp Web renamed the chat in the ids of older messages when it
+// moved the chat to the contact's lid, and a stored row keeps the id it was stored under. A deleted message's entry is
+// put there when the author differs that way too (measured live: the party that deleted the message addressed the chat
+// by phone number, the stored row has the lid), so the row is shown deleted even if the delete never reached it. A
+// stored row the page lists under its own id is accounted for, and nothing else is taken for it.
 function underStoredKeys(history: ChatMessageView[], db: ChatMessageView[]): ChatMessageView[] {
   const storedKeys = new Set(db.map(msgKey));
   const listedKeys = new Set(history.map(msgKey));
@@ -105,7 +107,7 @@ function underStoredKeys(history: ChatMessageView[], db: ChatMessageView[]): Cha
   const moved = new Map<string, string>();
   for (const h of history) {
     const key = msgKey(h);
-    if (h.type !== 'revoked' || storedKeys.has(key)) continue;
+    if ((h.type !== 'revoked' && !PERSON_CHAT.test(h.chatId)) || storedKeys.has(key)) continue;
     const stanza = stanzaKey(h);
     const storedKey = stanza && storedByStanza.get(stanza);
     if (storedKey) moved.set(key, storedKey);
@@ -115,6 +117,13 @@ function underStoredKeys(history: ChatMessageView[], db: ChatMessageView[]): Cha
     return storedKey ? { ...h, waMessageId: storedKey } : h;
   });
 }
+
+/**
+ * Whether a body is a picture (a base64 JPEG or PNG) and no text: the map of a location on whatsapp-web.js, and in rows
+ * stored before 0.42.1 the preview of a business prompt or of a file.
+ */
+export const isPictureBody = (body: string | null | undefined): boolean =>
+  /^(\/9j\/|iVBORw0KGgo)[\w+/]*=*$/.test(body ?? '');
 
 // Merge persisted DB messages with engine history into one ascending thread. The engine fills the
 // backfill (history from before the gateway captured anything); the DB copy wins on conflict so the
@@ -132,6 +141,20 @@ export function mergeChatMessages(db: ChatMessageView[], history: ChatMessageVie
     let merged = hist?.author && !m.author ? { ...m, author: hist.author } : m;
     if (m.type === 'poll' && !m.metadata?.poll && hist?.metadata?.poll) {
       merged = { ...merged, metadata: { ...merged.metadata, poll: hist.metadata.poll } };
+    }
+    // A message without a file that was stored without its text, or with a picture for it, takes the one the engine
+    // reads now.
+    if (hist?.body && m.type !== 'text' && !m.metadata?.media && (!m.body || isPictureBody(m.body))) {
+      merged = { ...merged, body: hist.body };
+    }
+    // A row that an earlier version stored without its file offers it as a history row does: the gateway can fetch it.
+    if (m.waMessageId && !m.metadata?.media && HISTORY_MEDIA_TYPES.has(m.type)) {
+      merged = { ...merged, metadata: { ...merged.metadata, media: OMITTED_MEDIA } };
+    }
+    const quoted = m.metadata?.quotedMessage;
+    if (quoted && isPictureBody(quoted.body)) {
+      const quotedMessage = { ...quoted, body: hist?.metadata?.quotedMessage?.body ?? '' };
+      merged = { ...merged, metadata: { ...merged.metadata, quotedMessage } };
     }
     if (m.type === 'revoked' || hist?.type === 'revoked') {
       merged = { ...merged, type: 'revoked', body: '', metadata: undefined };
@@ -402,6 +425,8 @@ export function isRenderableMessage(msg: ChatMessageView): boolean {
 export interface ChatMessageView extends Omit<ChatMessage, 'status'> {
   /** Absent on a row known only from the engine history, which carries no delivery state. */
   status?: ChatMessage['status'];
+  /** Shown without its file, as the read of that was refused: it is asked for again (see askAboutSends). */
+  awaitsFile?: boolean;
   metadata?: {
     media?: MessageMedia;
     quotedMessage?: { id: string; body: string };
@@ -453,17 +478,15 @@ export function liveMessageMetadata(msg: {
 
 // Delivery ticks only ADVANCE, never regress. Live websocket events (incl. a replayed message.sent on
 // reconnect) and engine acks can arrive out of order, so a late/duplicate lower status must not visually
-// downgrade a row already shown as delivered/read. Mirrors the backend transition rules:
-// pending<sent<delivered<read advances by rank; `failed` only applies from pending/sent and is terminal.
-const DELIVERY_RANK: Record<string, number> = { pending: 0, sent: 1, delivered: 2, read: 3 };
+// downgrade a row already shown as delivered/read. Mirrors the backend transition rules: a message reported as failed
+// moves on once its recipient has it, and a failure takes nothing back from one that arrived.
+const DELIVERY_RANK: Record<string, number> = { pending: 0, sent: 1, failed: 2, delivered: 3, read: 4 };
 export function mergeDeliveryStatus(
   current: ChatMessageView['status'] | undefined,
   incoming: ChatMessageView['status'] | undefined,
 ): ChatMessageView['status'] | undefined {
   if (!incoming) return current;
   if (!current) return incoming;
-  if (current === 'failed') return 'failed'; // terminal — nothing advances from failed
-  if (incoming === 'failed') return current === 'pending' || current === 'sent' ? 'failed' : current;
   if (!(incoming in DELIVERY_RANK)) return current; // unknown status — ignore
   if (!(current in DELIVERY_RANK)) return incoming;
   return DELIVERY_RANK[incoming] >= DELIVERY_RANK[current] ? incoming : current;
@@ -569,6 +592,8 @@ function mergeMessageMetadata(
     if (!incoming.media) return existing.media;
     if (!existing.media) return incoming.media;
     if (existing.media.data && !incoming.media.data) return existing.media;
+    // Nor may it take the mark of a file that the gateway's archive holds.
+    if (existing.media.archived && !incoming.media.archived && !incoming.media.data) return existing.media;
     return incoming.media;
   })();
   const merged: NonNullable<ChatMessageView['metadata']> = {};
@@ -612,6 +637,9 @@ export function mergeOrAppend(list: ChatMessageView[], incoming: ChatMessageView
     ...incoming,
     // An echo that lacks the stable sender id must not erase the one already cached.
     author: incoming.author ?? existing.author,
+    // Nor the path of its file in the archive, which only a stored row names: null there says the copy is gone.
+    mediaPath: incoming.mediaPath === undefined ? existing.mediaPath : incoming.mediaPath,
+    awaitsFile: incoming.awaitsFile ?? existing.awaitsFile,
     status: mergeDeliveryStatus(existing.status, incoming.status) ?? incoming.status,
     metadata: mergeMessageMetadata(existing.metadata, incoming.metadata),
   };
@@ -644,11 +672,50 @@ export function removeMessageById(list: ChatMessageView[], id: string): ChatMess
   return list.filter(m => m.id !== id);
 }
 
-/** Does this row carry the given WhatsApp identity, under either of the two ids it can be keyed by? */
-export const byMessageId =
+/**
+ * Whether an id is that of the message `messageId` names, within one thread. A person's chat can be named by phone
+ * number in one id of a message and by lid in the other (see underStoredKeys).
+ */
+export const isIdOf = (messageId: string): ((id: string) => boolean) => {
+  const named = SERIALIZED_MESSAGE_ID.exec(messageId);
+  const otherForm = named && { 'c.us': 'lid', lid: 'c.us' }[named[3]];
+  return id => {
+    if (id === messageId) return true;
+    const own = otherForm ? SERIALIZED_MESSAGE_ID.exec(id) : null;
+    return own !== null && own[1] === named?.[1] && own[3] === otherForm && own[4] === named[4];
+  };
+};
+
+const byExactId =
   (messageId: string) =>
   (m: ChatMessageView): boolean =>
     m.id === messageId || m.waMessageId === messageId;
+
+/**
+ * Does this row of a thread carry the given WhatsApp identity, under either of the two ids it can be keyed by? An event
+ * names a message by the id it has now, so a row stored under the other form of that id is meant too.
+ */
+export const byMessageId = (messageId: string): ((m: ChatMessageView) => boolean) => {
+  const isExact = byExactId(messageId);
+  const isId = isIdOf(messageId);
+  return m => isExact(m) || (m.waMessageId != null && isId(m.waMessageId));
+};
+
+/**
+ * {@link byMessageId} for the thread of the chat `chatId`, which the message may not belong to: the copies of a message
+ * sent to several people differ in nothing but the chat they name. The other form of the id counts in the chat the id
+ * names, and any other thread has to hold the id itself.
+ */
+export const byMessageIdIn = (chatId: string, messageId: string): ((m: ChatMessageView) => boolean) =>
+  SERIALIZED_MESSAGE_ID.exec(messageId)?.[2] === chatId ? byMessageId(messageId) : byExactId(messageId);
+
+/**
+ * The row of a thread an edit or a reaction of `messageId` changes. The gateway writes those to one row: where it holds
+ * one under each form of the id, to the row under that very id. The two can be on different pages, so this is asked of
+ * the whole thread and never of a page.
+ */
+export const byRowOf = (thread: ChatMessageView[], messageId: string): ((m: ChatMessageView) => boolean) =>
+  thread.filter(byMessageId(messageId)).length > 1 ? byExactId(messageId) : byMessageId(messageId);
 
 /**
  * Patch every row a WhatsApp identity names, leaving the array untouched when none match.
@@ -659,10 +726,10 @@ export const byMessageId =
  */
 export function patchMatchingMessage(
   list: ChatMessageView[],
-  messageId: string,
+  message: string | ((m: ChatMessageView) => boolean),
   patch: (message: ChatMessageView) => ChatMessageView,
 ): ChatMessageView[] {
-  const isMatch = byMessageId(messageId);
+  const isMatch = typeof message === 'string' ? byMessageId(message) : message;
   let changed = false;
   const next = list.map(m => {
     if (!isMatch(m)) return m;
@@ -703,9 +770,10 @@ export function findRevokedIndex(list: ChatMessageView[], event: { id: string; r
 export function applyMessageEdit(
   list: ChatMessageView[],
   event: { messageId: string; body: string },
+  isEdited = byRowOf(list, event.messageId),
 ): ChatMessageView[] {
   if (!event.messageId) return list;
-  const idx = list.findIndex(byMessageId(event.messageId));
+  const idx = list.findIndex(isEdited);
   if (idx === -1 || list[idx].type === 'revoked' || list[idx].body === event.body) return list;
   const next = list.slice();
   next[idx] = { ...next[idx], body: event.body, metadata: { ...next[idx].metadata, edited: true } };

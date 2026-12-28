@@ -1015,14 +1015,74 @@ describe('WebhookOutboxService copies of queued deliveries, by message', () => {
   });
 });
 
+describe('WebhookOutboxService deliveries of a message that goes by two ids', () => {
+  // WhatsApp moved the chat of the message from the phone number to the lid, and its id names the chat.
+  const older = 'true_628111@c.us_3EB0';
+  const newer = 'true_999555@lid_3EB0';
+  const key = (id: string): string => `msg_s_${id}_w`;
+  const editOf = (messageId: string) => ({ sessionId: 's', event: 'message.edited', data: { messageId } });
+  let service: WebhookOutboxService;
+
+  beforeEach(() => {
+    service = new WebhookOutboxService({ findOne: () => Promise.resolve(null) } as never);
+  });
+
+  it.each([
+    ['older', older, newer],
+    ['newer', newer, older],
+  ])('holds those under either id for a change kept under the %s one, until it is let go', (_which, kept, other) => {
+    service.holdMessage('s', kept, 'copies');
+    for (const id of [older, newer]) {
+      expect(service.isMessageHeld(key(id), 'w')).toBe(true);
+      expect(service.messageHold('s', id)).toBe('copies');
+      expect(service.isMessageHeld(`edit_s_${id}_1_w`, 'w', editOf(id))).toBe(false);
+    }
+
+    service.holdMessage('s', kept, 'revoke');
+    for (const id of [older, newer]) expect(service.isMessageHeld(`edit_s_${id}_1_w`, 'w', editOf(id))).toBe(true);
+
+    service.holdMessage('s', other, false);
+    for (const id of [older, newer]) expect(service.isMessageHeld(key(id), 'w')).toBe(false);
+  });
+
+  it('holds no delivery of another message, another direction or another session', () => {
+    service.holdMessage('s', older, 'revoke');
+
+    for (const other of ['true_999555@lid_3EB1', 'false_999555@lid_3EB0', 'true_120363@g.us_3EB0', '3EB0']) {
+      expect(service.isMessageHeld(key(other), 'w')).toBe(false);
+    }
+    expect(service.isMessageHeld(`msg_t_${newer}_w`, 'w')).toBe(false);
+  });
+
+  it('finds its queued jobs by either id', () => {
+    const data = { id: older, chatId: '628111@c.us', fromMe: true, type: 'text', body: 'hi' };
+    service.holdUnwritten([
+      {
+        webhookId: 'w',
+        sessionId: 's',
+        event: 'message.sent',
+        idempotencyKey: key(older),
+        deliveryId: 'd',
+        payload: data,
+      },
+    ]);
+    service.queuedUnwritten('w', key(older), 'd', 'message.sent');
+
+    for (const id of [older, newer]) expect(service.queuedCopiesOf('s', id)).toEqual([['d', false]]);
+    service.forgetUnwritten('w', key(older), 'message.sent');
+    for (const id of [older, newer]) expect(service.queuedCopiesOf('s', id)).toEqual([]);
+  });
+});
+
 describe('redactedMessagePayload', () => {
-  it('drops the ad attribution with the rest of the content of a message deleted through the API', () => {
+  it('drops the ad attribution and the AI flag with the content of a message deleted through the API', () => {
     const redacted = redactedMessagePayload({
       id: 'M',
       chatId: '628111@c.us',
       type: 'text',
       body: "Hi, I'd like more information",
       adReferral: { sourceType: 'ad', sourceId: '120000000000000001', ctwaClid: 'ExampleClickId' },
+      isAiGenerated: true,
     });
 
     expect(redacted).toEqual({ id: 'M', chatId: '628111@c.us', type: 'revoked', body: '' });
