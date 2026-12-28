@@ -51,20 +51,20 @@ export function hasUnknownOutcome(error: unknown): boolean {
   return error !== null && typeof error === 'object' && raisedAfterAttempt.has(error);
 }
 
-/** Errors WhatsApp answered a lookup of the send with, before the message was written. */
-const refusedByWhatsApp = new WeakSet<object>();
+/** Errors that ended a send before its message was written. */
+const neverWritten = new WeakSet<object>();
 
 /**
- * Record that WhatsApp turned a send down before the message was written, such as one to a group the account has left.
- * Unlike markNothingSent it changes no answer and frees no `Idempotency-Key` or admission, and the send breaker goes on
- * counting the refusal: only what a batch says about the message reads it.
+ * Record that a send failed before its message was written, such as one to a group the account has left. Unlike
+ * markNothingSent it changes no answer and frees no `Idempotency-Key` or admission, and the send breaker goes on
+ * counting the failure: only what a batch says about the message reads it.
  */
-export function markRefusedByWhatsApp<T>(error: T): T {
-  if (error !== null && typeof error === 'object') refusedByWhatsApp.add(error);
+export function markNeverWritten<T>(error: T): T {
+  if (error !== null && typeof error === 'object') neverWritten.add(error);
   return error;
 }
 
-/** Whether markRefusedByWhatsApp recorded the error. */
-export function wasRefusedByWhatsApp(error: unknown): boolean {
-  return error !== null && typeof error === 'object' && refusedByWhatsApp.has(error);
+/** Whether markNeverWritten recorded the error. */
+export function wasNeverWritten(error: unknown): boolean {
+  return error !== null && typeof error === 'object' && neverWritten.has(error);
 }

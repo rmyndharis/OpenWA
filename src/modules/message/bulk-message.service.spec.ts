@@ -3448,6 +3448,7 @@ describe('BulkMessageService normalized message_batch_results storage', () => {
       // How Baileys answers for a group the account has left, and for one that is gone.
       .mockRejectedValueOnce(mapSendRefusal(new Boom('forbidden', { data: 403 })))
       .mockRejectedValueOnce(mapSendRefusal(new Boom('item-not-found', { data: 404 })))
+      .mockRejectedValueOnce(mapSendRefusal(new Boom('All encryptions failed', { statusCode: 500 })))
       // How whatsapp-web.js answers for a number that is not on WhatsApp.
       .mockRejectedValueOnce(markOutcomeUnknown(new RecipientUnreachableError('c@c.us', 'No such recipient')))
       .mockRejectedValueOnce(new EngineTransportError('Transport died during sendMessage'))
@@ -3458,9 +3459,9 @@ describe('BulkMessageService normalized message_batch_results storage', () => {
         batchId: 'norm-unknown',
         sessionId: 's1',
         status: BatchStatus.PENDING,
-        messages: [...'abcdefg'].map(name => ({ chatId: `${name}@c.us`, type: 'text', content: { text: 'x' } })),
+        messages: [...'abcdefgh'].map(name => ({ chatId: `${name}@c.us`, type: 'text', content: { text: 'x' } })),
         options: { delayBetweenMessages: 0, randomizeDelay: false, stopOnError: false },
-        progress: { total: 7, sent: 0, failed: 0, pending: 7, cancelled: 0 },
+        progress: { total: 8, sent: 0, failed: 0, pending: 8, cancelled: 0 },
         results: [],
         currentIndex: 0,
       }),
@@ -3474,6 +3475,7 @@ describe('BulkMessageService normalized message_batch_results storage', () => {
       { code: 'SEND_FAILED', message: 'This group takes messages from its admins only' },
       { code: 'SEND_FAILED', message: 'forbidden' },
       { code: 'SEND_FAILED', message: 'item-not-found' },
+      { code: 'SEND_FAILED', message: 'All encryptions failed' },
       { code: 'SEND_FAILED', message: 'No such recipient' },
       { code: 'SEND_FAILED', message: 'Transport died during sendMessage', outcomeUnknown: true },
       { code: 'SEND_FAILED', message: 'The page reloaded during the send', outcomeUnknown: true },

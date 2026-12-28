@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as ts from 'typescript';
 import {
+  ALL_ENCRYPTIONS_FAILED,
   CHANNEL_CHANGE_REJECTED,
   CHANNEL_DELETE_NEEDS_SERVER_ID,
   CHANNEL_REACTION_NEEDS_SERVER_ID,
@@ -109,6 +110,14 @@ describe('the Baileys errors the send outcome mapping reads', () => {
         site.options.get('statusCode') === 'DisconnectReason.connectionClosed' &&
         !site.options.has('data'),
       'mapSendRefusal',
+    );
+  });
+
+  it('reads a message that could be encrypted for no device by its text', () => {
+    expectBoom(
+      'Socket/messages-send.js',
+      site => site.text === ALL_ENCRYPTIONS_FAILED,
+      'mapSendRefusal (ALL_ENCRYPTIONS_FAILED)',
     );
   });
 

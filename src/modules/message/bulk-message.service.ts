@@ -71,7 +71,7 @@ import { IWhatsAppEngine, MessageResult } from '../../engine/interfaces/whatsapp
 import { sendChatId } from '../../engine/identity/wa-id';
 import { resolveNonNegativeIntEnv } from '../../config/configuration';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
-import { markNothingSent, wasRefusedByWhatsApp } from '../../common/errors/engine-not-sent.error';
+import { markNothingSent, wasNeverWritten } from '../../common/errors/engine-not-sent.error';
 import { RecipientUnreachableError } from '../../common/errors/recipient-unreachable.error';
 import { isUniqueViolation } from '../../common/utils/db-errors';
 
@@ -1176,10 +1176,10 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
         }
         const mayHaveSent = !sentNothing(engineError);
         // A recipient whatsapp-web.js cannot resolve keeps its admission as well, but it is a plain failure to the
-        // client, as the 400 of a single send is: a number that is not on WhatsApp has no chat to check. Nor has a chat
-        // WhatsApp refused before the message was written, such as a group the account has left.
+        // client, as the 400 of a single send is: a number that is not on WhatsApp has no chat to check. So is a send
+        // that failed before the message was written, such as one to a group the account has left.
         outcomeUnknown =
-          mayHaveSent && !(engineError instanceof RecipientUnreachableError) && !wasRefusedByWhatsApp(engineError);
+          mayHaveSent && !(engineError instanceof RecipientUnreachableError) && !wasNeverWritten(engineError);
         // A failure that may still have sent the message keeps its admission for a window from now, while
         // the echo row lands.
         settleAdmission?.(mayHaveSent);
