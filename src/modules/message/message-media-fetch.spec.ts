@@ -691,6 +691,19 @@ describe('fetching the file of one message', () => {
       await delivery;
       await settled(to);
     };
+    /** Deliver the message, and run `work` once its insert lost to the row, while it waits for the message's turn. */
+    const waiting = async (to: MediaFetch, message: IncomingMessage, work: () => unknown) => {
+      let goOn!: () => void;
+      to.projector.enqueueMessageMutation(SESSION, ID, () => new Promise(resolve => (goOn = resolve)));
+      const insert = jest.spyOn(to.messages, 'insert');
+      const delivery = arrive(to, message);
+      await waitUntil(() => insert.mock.calls.length > 0);
+      await expect(insert.mock.results[0].value).rejects.toThrow('UNIQUE');
+      await new Promise(resolve => setImmediate(resolve));
+      const done = work();
+      goOn();
+      await Promise.all([delivery, done]);
+    };
 
     it.each([
       ['received', false],
@@ -875,20 +888,20 @@ describe('fetching the file of one message', () => {
       const to = mediaFetch(ds);
       const seen = persisted(to);
       await to.fetch();
-      let goOn!: () => void;
-      to.projector.enqueueMessageMutation(SESSION, ID, () => new Promise(resolve => (goOn = resolve)));
-      const insert = jest.spyOn(to.messages, 'insert');
-      const delivery = arrive(to, delivered());
-      await waitUntil(() => insert.mock.calls.length > 0);
-      await expect(insert.mock.results[0].value).rejects.toThrow('UNIQUE');
-      await new Promise(resolve => setImmediate(resolve));
+      await waiting(to, delivered(), () => revoke(to));
 
-      const deletion = revoke(to);
-      goOn();
-      await Promise.all([delivery, deletion]);
       expect(await to.row()).toMatchObject({ type: 'revoked', body: '', metadata: null });
       expect(seen().map(({ type }) => type)).toEqual(['revoked']);
       expect(announced(to)).toEqual(['message.revoked']);
+    });
+
+    it('is not written onto the row once the deletion of its session began', async () => {
+      const to = mediaFetch(ds);
+      await to.fetch();
+      const row = await to.row();
+      await waiting(to, delivered(), () => closeSessionWrites(ds, SESSION));
+
+      expect(await to.row()).toEqual(row);
     });
 
     it('clears the row when it comes deleted, and hands plugins no file of it', async () => {
