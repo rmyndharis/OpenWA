@@ -359,6 +359,71 @@ describe('Changes the database refused, kept until it answers (SQLite)', () => {
       expect(await rowOf(msg.id)).toMatchObject(changed[change].row);
     });
 
+    it.each(
+      each.flatMap((change): Array<[string, Change, 'insert' | 'findOneBy']> => [
+        [`${change} left it before a retry had stored it`, change, 'insert'],
+        [`${change} left it while a retry read it again`, change, 'findOneBy'],
+      ]),
+    )('hands a plugin the row as %s', async (_when, change, step) => {
+      const handedOver: string[] = [];
+      hookManager.register('test', 'message:persisted', ctx => {
+        handedOver.push((ctx.data as { message: Message }).message.body);
+        return Promise.resolve({ continue: true });
+      });
+      const msg = message(`R-${fromMe}`, fromMe);
+      outage = 'on';
+      hand(msg);
+      await settle();
+      const rows = ds.getRepository(Message);
+      const run = rows[step].bind(rows) as (row: unknown) => Promise<never>;
+      jest.spyOn(rows, step).mockImplementationOnce(async (row: unknown) => {
+        const answer = await run(row);
+        changes[change](msg.id, fromMe);
+        await settle();
+        return answer;
+      });
+      await recover();
+
+      expect(await rowOf(msg.id)).toMatchObject(changed[change].row);
+      expect(handedOver.at(-1)).toBe(changed[change].row.body);
+    });
+
+    it('hands a plugin the row that the last pass at shutdown stores before that pass ends', async () => {
+      const handedOver: string[] = [];
+      hookManager.register('test', 'message:persisted', ctx => {
+        handedOver.push((ctx.data as { message: Message }).message.waMessageId);
+        return Promise.resolve({ continue: true });
+      });
+      outage = 'on';
+      hand(message(`L-${fromMe}`, fromMe));
+      await settle();
+      outage = 'off';
+      await projector.settleParkedChanges(1_000);
+
+      expect(handedOver).toEqual([`L-${fromMe}`]);
+    });
+
+    it('hands a plugin nothing of a row that was removed before its turn came', async () => {
+      const handedOver: unknown[] = [];
+      hookManager.register('test', 'message:persisted', ctx => {
+        handedOver.push(ctx.data);
+        return Promise.resolve({ continue: true });
+      });
+      outage = 'on';
+      hand(message(`G-${fromMe}`, fromMe));
+      await settle();
+      const rows = ds.getRepository(Message);
+      const insert = rows.insert.bind(rows);
+      jest.spyOn(rows, 'insert').mockImplementationOnce(async row => {
+        const answer = await insert(row);
+        await rows.delete({ waMessageId: `G-${fromMe}` });
+        return answer;
+      });
+      await recover();
+
+      expect(handedOver).toEqual([]);
+    });
+
     // The number on file for the lid can be another contact's, whose copy of a list message has the same key.
     it('closes no delivery of the copy of another contact for a deletion on the phone held for it', async () => {
       const elsewhere = `${fromMe}_${CHAT}_3EB0`;

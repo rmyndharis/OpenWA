@@ -641,7 +641,7 @@ describe('MessageProjector (inbound projection)', () => {
   // Changes a mocked write refused are kept by the projector: none outlives its test.
   afterEach(() => projector?.settleParkedChanges(0));
   let engines: EngineRegistry;
-  let messageRepository: { create: jest.Mock; insert: jest.Mock; findOne: jest.Mock; update: jest.Mock };
+  let messageRepository: Record<'create' | 'insert' | 'findOne' | 'findOneBy' | 'update', jest.Mock>;
   let sessionRepository: { update: jest.Mock; findOne: jest.Mock };
   let eventsGateway: {
     emitMessage: jest.Mock;
@@ -680,6 +680,7 @@ describe('MessageProjector (inbound projection)', () => {
       create: jest.fn((row: unknown) => row),
       insert: jest.fn().mockResolvedValue({ identifiers: [{ id: 1 }], generatedMaps: [{}] }),
       findOne: jest.fn().mockResolvedValue(null),
+      findOneBy: jest.fn().mockResolvedValue(null),
       update: jest.fn().mockResolvedValue(undefined),
     };
     sessionRepository = { update: jest.fn().mockResolvedValue(undefined), findOne: jest.fn().mockResolvedValue(null) };

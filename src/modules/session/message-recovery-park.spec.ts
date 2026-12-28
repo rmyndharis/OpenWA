@@ -96,6 +96,7 @@ describe('MessageRecoveryPark', () => {
       const findOne = jest.fn();
       const messageRepository = {
         insert,
+        findOneBy: jest.fn().mockResolvedValue(null),
         create: jest.fn((row: unknown) => row),
       } as unknown as Repository<Message>;
       const sessionRepository = { exists, findOne } as unknown as Repository<Session>;
@@ -127,6 +128,7 @@ describe('MessageRecoveryPark', () => {
       const findOne = jest.fn().mockResolvedValue(null);
       const messageRepository = {
         insert,
+        findOneBy: jest.fn().mockResolvedValue(sampleRow()),
         create: jest.fn((row: unknown) => row),
       } as unknown as Repository<Message>;
       const sessionRepository = { exists, findOne } as unknown as Repository<Session>;
@@ -158,6 +160,7 @@ describe('MessageRecoveryPark', () => {
         .mockResolvedValueOnce(true);
       const messageRepository = {
         insert,
+        findOneBy: jest.fn().mockResolvedValue(null),
         create: jest.fn((row: unknown) => row),
       } as unknown as Repository<Message>;
       const sessionRepository = { exists } as unknown as Repository<Session>;

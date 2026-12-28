@@ -117,6 +117,7 @@ export class MessageRecoveryPark {
   // ParkedChange.
   private readonly parkChains = new Map<string, Promise<void>>();
   private parkSeq = 0;
+  private lastPass = false;
 
   // How many kept history batches hold each message, by session and message id: a change of one waits for its row.
   private readonly historyRows = new Map<string, number>();
@@ -609,13 +610,26 @@ export class MessageRecoveryPark {
       if (outcome?.landed === 'failed') throw outcome.error;
       if (outcome?.landed !== 'yes') return true;
     }
-    void this.hookManager
-      .execute(
-        'message:persisted',
-        { sessionId, message: persistedRow(stored) },
-        { sessionId, source: 'SessionService' },
-      )
-      .catch(() => undefined);
+    const handOver = (message: Message): void =>
+      void this.hookManager
+        .execute(
+          'message:persisted',
+          { sessionId, message: persistedRow(message) },
+          { sessionId, source: 'SessionService' },
+        )
+        .catch(() => undefined);
+    // At shutdown the plugins may not wait for another read, and the engines that change a row are gone.
+    if (this.lastPass) handOver(stored);
+    else {
+      // As the row stands, and in the message's turn: a change that reached it since the insert has been handed over
+      // already, and one that comes during the read is handed over after it. Not waited for: a request for the file of
+      // the message can hold the turn.
+      this.runtime.enqueueMessageMutation(sessionId, stored.waMessageId ?? stored.id, async () => {
+        const current = await this.messageRepository.findOneBy({ id: stored.id }).catch(() => stored);
+        // Gone when its session or its chat was removed since.
+        if (current) handOver(current);
+      });
+    }
     if (direction === 'incoming' || this.configService?.get<boolean>('chatMedia.archiveOutbound', false) === true) {
       void this.runtime
         .getChatMediaArchive()
@@ -631,6 +645,7 @@ export class MessageRecoveryPark {
    * logged (`message_change_lost` for a change).
    */
   settleParkedChanges(budgetMs = PARKED_CHANGES_SHUTDOWN_PASS_MS): Promise<void> {
+    this.lastPass = true;
     // The kept webhook dispatches get their own pass, in the delivery service's shutdown drain. A chat removal tried
     // past this pass would count the database closing under it against itself.
     return this.recovery.drain(budgetMs, ['session', 'send', 'receive', 'history', 'change', 'purge', 'spelling']);
