@@ -279,6 +279,10 @@ test('an override cleared without an answer leaves the form once a read shows it
   await waitFor(() => assert.equal(requested.filter(path => path === '/api/plugins').length, 2));
   await waitFor(() => assert.equal(queryClient?.isFetching(), 0));
   assert.deepEqual([greeting.value, sign.value], ['hi', 'Ciao'], 'the form dropped an override that is still stored');
+  // A look at another session, which has none, does not end the wait for this one.
+  for (const { id } of [SESSION_2, SESSION]) {
+    fireEvent.change(screen.getByRole('combobox', { name: 'Select a session…' }), { target: { value: id } });
+  }
 
   fireEvent.change(sign, { target: { value: 'Later' } });
   sessionConfig = {};
