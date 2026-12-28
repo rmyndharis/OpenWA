@@ -15,8 +15,8 @@ export interface MessagePage {
    * drifts upward as messages land in page 0, which is why termination cannot be read from it.
    */
   fetched: number;
-  /** WhatsApp Web was reloading its page when the history was asked for, and refused it. */
-  historyPending?: boolean;
+  /** WhatsApp Web was reloading its page when this read asked for the history, and refused it. Every read has its own. */
+  historyPending?: symbol;
 }
 
 /**
@@ -29,7 +29,7 @@ export interface MessagePage {
 const isOptimisticPlaceholder = (m: ChatMessageView): boolean => m.id.startsWith('temp_');
 
 /** How long after it was stored a send is taken to be under way: one still pending then may have no outcome at all. */
-const SEND_UNDER_WAY_MS = 2 * 60_000;
+export const SEND_UNDER_WAY_MS = 2 * 60_000;
 
 /**
  * Whether a stored message was read while it was being sent. Its row has no WhatsApp id yet, so no live event finds it

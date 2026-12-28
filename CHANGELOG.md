@@ -191,6 +191,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one of the two stayed pending until the thread was read again.
 - Dashboard: a chat stays where its reader is, and opens again at the message they left, when a late history or a
   refresh changes what is above. It moved by as much, and one at the newest message no longer followed the next.
+- Dashboard: a chat cleared while its reader is further back shows the messages that come next. They stayed below the
+  fold.
 - whatsapp-web.js: a status is deleted also while WhatsApp Web has not loaded the statuses of the account yet, as right
   after a start. The request answered `200`, and the status stayed.
 - whatsapp-web.js: the status backfill of `STATUS_SEED_ON_READY` is repeated when WhatsApp Web reloads its page
@@ -230,6 +232,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dashboard: a message with neither a text nor a file to show says in the chat what kind it is, such as `[Order]`. Its
   bubble was empty.
 - Dashboard: a quote of a message without a text, such as a photo or a voice note, reads `[Message]`. Its box was empty.
+- Dashboard: a channel without posts no longer invites to send the first message, which its pane has no field for.
+- Dashboard: in forced colours the chat list and an open chat show their scrollbar. It was painted in the page colour.
 - Plugins: a message that a `message:sent` hook sends runs no `message:sent` hook itself however late the engine
   hands it over. The mark that says so expired after five minutes, which a raised `MEDIA_DOWNLOAD_TIMEOUT_MS` on a
   page that does not answer could outlast.

@@ -526,7 +526,8 @@ agree with. Reaching the top requests the next page. Both rules are pure functio
 `utils/messagePages.ts` for the cursor, `shouldFetchOlderMessages` in `utils/scrollDecision.ts` for
 when to ask. Older messages that land above the reader leave the reading position where it is,
 whether they come with such a page, with a refresh or with a history that was late. The position is
-that of a message, so a chat opened again shows the one its reader left.
+that of a message, so a chat opened again shows the one its reader left. One whose messages are all
+gone, as after a clear, opens at its newest message.
 
 What the thread was read too early for is asked for on its own every five seconds, without reading
 its pages again: the history that WhatsApp Web refuses while it reloads its page, and the outcome of

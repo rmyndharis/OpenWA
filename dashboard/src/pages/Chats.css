@@ -3574,6 +3574,12 @@
   background-size: 240px 240px;
 }
 
+/* The posts keep to the start edge. What stands in for them is centred, as in a chat. */
+.chats-page .messages-list > .messages-loading,
+.chats-page .messages-list > .messages-empty {
+  align-self: stretch;
+}
+
 .chats-page .messages-list .message-bubble {
   max-width: 480px;
 }
@@ -3967,5 +3973,10 @@
   .chats-page .scroll-to-bottom-btn,
   .chats-page .new-group-create {
     border: 1px solid ButtonText;
+  }
+
+  .chats-page .chats-list::-webkit-scrollbar-thumb,
+  .chats-page .room-messages::-webkit-scrollbar-thumb {
+    background: CanvasText;
   }
 }

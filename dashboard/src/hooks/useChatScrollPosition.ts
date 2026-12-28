@@ -58,8 +58,8 @@ export function decideRestoreTarget(
  *   releases as soon as the USER scrolls away from the bottom (and re-arms when
  *   they scroll back), so late-decoding media never yanks a reading user.
  * - Reading further back: the same late-decode growth, above a viewport that is
- *   NOT pinned to the bottom, holds the user's position instead of re-pinning.
- *   That is `onMediaLoad`'s third branch. The baseline comes from
+ *   NOT pinned to the bottom, holds the user's position instead of re-pinning
+ *   (`applyMediaGrowth`). The baseline comes from
  *   `measureMedia`, a ref callback that records each element's box height at
  *   DOM insertion, because a height read inside the load handler is already
  *   post-decode and would measure the growth as zero. It corrects only for
@@ -127,16 +127,18 @@ export function correctionForMediaGrowth(
 /** Marks the direct children of the scroll container a reader can be held in place by. */
 export const SCROLL_ANCHOR_ATTRIBUTE = 'data-scroll-anchor';
 
-/**
- * A row the reader is held by: its two ids, its offset in the thread's content, how many rows were above it, and where
- * the thread was scrolled to.
- */
-interface ScrollAnchor {
+/** A row of the thread: its two ids, how far under the top edge it was, and how many rows were above it. */
+interface AnchorRow {
   key: string | null;
   wa: string | null;
   top: number;
   above: number;
+}
+
+/** Where a reader is: what the thread was scrolled to, and its rows from the top edge down, then the one above it. */
+interface ScrollAnchor {
   scrollTop: number;
+  rows: AnchorRow[];
 }
 
 const anchorRows = (container: HTMLElement): Element[] =>
@@ -148,57 +150,71 @@ const waIdOf = (row: Element): string | null => row.getAttribute('data-wa-messag
 const contentTop = (container: HTMLElement, row: Element): number =>
   row.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop;
 
-/** Where the row of an anchor is among the rows now, -1 when it is gone. */
-const indexOfAnchor = (rows: Element[], anchor: ScrollAnchor | null): number =>
-  rows.findIndex(
-    row =>
-      row.getAttribute(SCROLL_ANCHOR_ATTRIBUTE) === anchor?.key || (waIdOf(row) !== null && waIdOf(row) === anchor?.wa),
-  );
+/** Where a row of an anchor is among the rows now, -1 when it is gone. */
+const indexOfRow = (rows: Element[], { key, wa }: AnchorRow): number =>
+  rows.findIndex(row => row.getAttribute(SCROLL_ANCHOR_ATTRIBUTE) === key || (wa !== null && waIdOf(row) === wa));
 
-/**
- * The row that says where the reader is, with its offset inside the thread's content (from the
- * top of what scrolls, not from the visible top edge): the thing older rows landing above must hold
- * still, whatever grew elsewhere in the thread meanwhile. In content coordinates the element's offset
- * changes only when something above it grew, so a reader who scrolls while the rows are still to come is not
- * counted as the content moving.
- *
- * From the top edge down it is the first with a WhatsApp id: that one is still found once it is drawn anew, which a
- * message that was being sent is not. Where none has one it is the first of them.
- */
-function readingAnchor(container: HTMLElement): ScrollAnchor | null {
-  const { top } = container.getBoundingClientRect();
-  const rows = anchorRows(container);
-  const below = rows.filter(row => row.getBoundingClientRect().bottom > top);
-  const row = below.find(waIdOf) ?? below[0];
-  return row
-    ? {
-        key: row.getAttribute(SCROLL_ANCHOR_ATTRIBUTE),
-        wa: waIdOf(row),
-        top: contentTop(container, row),
-        above: rows.indexOf(row),
-        scrollTop: container.scrollTop,
-      }
-    : null;
+/** What a reader is held by: the first row of the anchor that is still there, and where it is among the rows now. */
+function heldRow(rows: Element[], anchor: ScrollAnchor | null): { row: AnchorRow; at: number } | null {
+  for (const row of anchor?.rows ?? []) {
+    const at = indexOfRow(rows, row);
+    if (at !== -1) return { row, at };
+  }
+  return null;
 }
 
 /**
- * Where a saved spot is in the thread now: its offset, moved along with the row the reader was on. Above that row an older
- * page can have landed while they were in another chat, a refresh can have taken rows away, and the images have no height
- * until they decode again, so it is read live. Without that row it stays where it last was.
+ * The rows that say where the reader is, each with how far it is under the visible top edge: what older rows landing
+ * above must hold still, whatever grew elsewhere in the thread meanwhile. Added to what the thread was scrolled to that
+ * is the place of the row in the content, which changes only when something above the row grew, so a reader who scrolls
+ * while the rows are still to come is not counted as the content moving.
+ *
+ * All from the top edge down, since the first of them can be gone by then: a refresh takes the oldest away, and one that
+ * was being sent, or that was deleted for everyone and only the history had, is drawn anew under other ids. A reader inside
+ * the last message has nothing else in view, so the one above it comes last.
+ */
+function readingAnchor(container: HTMLElement): ScrollAnchor {
+  const { top } = container.getBoundingClientRect();
+  const rows: AnchorRow[] = [];
+  let passed: AnchorRow[] = [];
+  anchorRows(container).forEach((row, above) => {
+    const box = row.getBoundingClientRect();
+    const place = { key: row.getAttribute(SCROLL_ANCHOR_ATTRIBUTE), wa: waIdOf(row), top: box.top - top, above };
+    if (box.bottom > top) rows.push(place);
+    // One that is not laid out is nowhere, so not above them either.
+    else if (box.height > 0) passed = [place];
+  });
+  return { scrollTop: container.scrollTop, rows: [...rows, ...passed] };
+}
+
+/**
+ * Where a saved spot is in the thread now: its offset, moved along with the row that holds the reader. Above that row an
+ * older page can have landed while they were in another chat, a refresh can have taken rows away, and the images have no
+ * height until they decode again, so it is read live.
  */
 function savedSpotTop(container: HTMLElement, spot: ScrollAnchor): number {
   const rows = anchorRows(container);
-  const at = indexOfAnchor(rows, spot);
-  const moved = at === -1 ? 0 : contentTop(container, rows[at]) - spot.top;
-  spot.top += moved;
-  spot.scrollTop += moved;
-  return spot.scrollTop;
+  const held = heldRow(rows, spot);
+  if (!held) return spot.scrollTop;
+  const top = contentTop(container, rows[held.at]) - held.row.top;
+  // What they had above that row is gone, and nothing else is there: from now on the row itself is their place.
+  if (top < 0) for (const row of spot.rows.slice(spot.rows.indexOf(held.row))) row.top += top;
+  // Never the very top, where the thread is as it opens: with no scroll event from there, the older page they were in
+  // would not be asked for.
+  return Math.max(top, 1);
 }
+
+/** The media that is higher than when its height was last recorded. */
+const higherNow = (media: Iterable<Element>, heights: WeakMap<Element, number>): Element[] =>
+  [...media].filter(el => el.getBoundingClientRect().height > (heights.get(el) ?? 0));
 
 export function useChatScrollPosition(
   activeChatId: string | null,
   isLoaded: boolean,
-  /** Whether rows may land above the reader: a page is out, or a history that was refused is still to come. */
+  /**
+   * Whether rows may land that no event announces: a page is out, a history that was refused is still to come, or a
+   * message read while it was being sent is asked about.
+   */
   olderRowsDue: boolean,
 ): {
   containerRef: RefObject<HTMLDivElement | null>;
@@ -211,12 +227,12 @@ export function useChatScrollPosition(
   onOlderMessagesRequested: () => void;
   /**
    * Scrolls a row of the thread to its middle, as a search hit does. Whether the reader is at the bottom is then read
-   * from where the jump left them.
+   * from where the jump left them, and the row stays in view until they scroll.
    */
   showRow: (row: Element) => void;
 } {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  // Each chat's saved offset, with the row the reader was on (see savedSpotTop).
+  // Each chat's saved offset, with the rows the reader was on (see savedSpotTop).
   const scrollMap = useRef<Map<string, ScrollAnchor>>(new Map());
   const prevChatIdRef = useRef<string | null>(null);
   const pinnedRef = useRef<boolean>(true);
@@ -226,7 +242,8 @@ export function useChatScrollPosition(
   const loadedRef = useRef<boolean>(false);
   // A 'saved' restore writes scrollTop BEFORE media decodes — the browser clamps the write to the
   // still-short scrollHeight and the thread lands at the top. The saved value lives here and is
-  // re-applied on every media decode until the user scrolls (any genuine scroll cancels it).
+  // re-applied on every media decode until the user scrolls (any genuine scroll cancels it). A row the page went to is
+  // kept in its place the same way; while pinned, it is how far the bottom is followed (see showRow).
   const pendingRestoreRef = useRef<ScrollAnchor | null>(null);
   // Where our own last write left the thread, so the scroll listener can skip the event it raised (a genuine
   // user scroll both updates the pin state / position map AND cancels pendingRestore; our writes must do
@@ -248,17 +265,18 @@ export function useChatScrollPosition(
   const prevScrollHeightRef = useRef<number>(0);
   const awaitingOlderRowsRef = useRef<boolean>(false);
   const olderRowsWereDueRef = useRef<boolean>(false);
-  // The row the landing holds the reader by: taken when older rows are first due, and again on each genuine scroll
-  // (the last one kept when none is in view), on a return to the chat with them still due, once rows landed or the
-  // row itself is gone, and after a pending restore's write while they are due; an image that grew above it moves the
-  // offset by as much. See the landing effect.
+  // Where the landing holds the reader: read when older rows are first due, and again whenever the reader, an image or a
+  // commit moved something since. See the landing effect.
   const olderAnchorRef = useRef<ScrollAnchor | null>(null);
   // The chat whose thread was still loading when the reader sent a message in it, until its restore decision.
   const sentWhileLoadingRef = useRef<string | null>(null);
   // Box height of each mounted media element, recorded at DOM insertion: the one moment a browser
   // guarantees is before the decode. A WeakMap so entries die with the nodes on a chat switch.
   const mediaHeights = useRef(new WeakMap<Element, number>());
-  // Media whose load arrived since the last frame, for the reading-position correction in onMediaLoad.
+  // Media that is not loaded yet, and what watches it (see measureMedia).
+  const loadingMediaRef = useRef(new Set<Element>());
+  const mediaObserverRef = useRef<ResizeObserver | null>(null);
+  // Media whose load arrived since the last frame, for the reading-position correction in applyMediaGrowth.
   const decodedMediaRef = useRef<Element[]>([]);
   const mediaFramesRef = useRef(new Set<number>());
   const mediaVisitRef = useRef(0);
@@ -336,32 +354,29 @@ export function useChatScrollPosition(
   );
 
   // Remember where the reader is in a chat, by the one rule every writer of the map follows: at the bottom is a
-  // state, not an offset, because the thread keeps growing under a reader who follows it.
-  const rememberPosition = useCallback((chatId: string, el: HTMLDivElement) => {
+  // state, not an offset, because the thread keeps growing under a reader who follows it. `place` is where they are, when
+  // that has just been read: it takes the box of every row.
+  const rememberPosition = useCallback((chatId: string, el: HTMLDivElement, place: ScrollAnchor | null = null) => {
     if (isNearBottom(el.scrollTop, el.scrollHeight, el.clientHeight)) scrollMap.current.delete(chatId);
-    else {
-      const noRow = { key: null, wa: null, top: 0, above: 0, scrollTop: el.scrollTop };
-      scrollMap.current.set(chatId, readingAnchor(el) ?? noRow);
-    }
+    else scrollMap.current.set(chatId, place ?? readingAnchor(el));
   }, []);
 
-  // Holds the reader through the media whose load arrived since this last ran (see onMediaLoad's third branch): sorted by
+  // Holds the reader through the media that grew or whose load arrived since this last ran (see settleMedia): sorted by
   // document order, each element is read, re-seeded and corrected for before the next, so every one is classified
-  // against a layout in which the growth above it is already corrected. With an older page out, an element that grew
-  // above the landing's anchor row moves that row's recorded offset by as much, so the landing does not count the same
-  // pixels again; this runs before the anchor is taken and before the landing measures it. The growth can be in a row in
-  // view above that one, and moves the reader by nothing then. Once rows have landed above, where an element is says no
-  // more whether it was in view: what is not corrected for here is left to the landing.
+  // against a layout in which the growth above it is already corrected. With an older page out, what is corrected for here
+  // is added to the landing's anchor too, so the landing does not count the same pixels again; this runs before the
+  // anchor is taken and before the landing measures it. Rows can have landed above by then, so whether an element was
+  // above the reader is told by how far the row they are on moved.
   const applyMediaGrowth = useCallback(() => {
-    const batch = decodedMediaRef.current
-      .splice(0)
+    const batch = higherNow(loadingMediaRef.current, mediaHeights.current)
+      .concat(decodedMediaRef.current.splice(0))
       .sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
     const cur = containerRef.current;
     if (!cur || batch.length === 0) return;
     const containerTop = cur.getBoundingClientRect().top;
-    const anchor = olderAnchorRef.current;
+    const anchor = awaitingOlderRowsRef.current ? olderAnchorRef.current : null;
     const rows = anchorRows(cur);
-    const at = indexOfAnchor(rows, anchor);
+    const held = heldRow(rows, anchor);
     let moved = false;
     for (const grown of batch) {
       const seeded = mediaHeights.current.get(grown);
@@ -370,20 +385,30 @@ export function useChatScrollPosition(
       // The element has finished growing, so its current box is the baseline for any later change (a re-decode
       // on a src swap, a lazy dimension arriving).
       mediaHeights.current.set(grown, rect.height);
-      const grew = correctionForMediaGrowth(seeded, rect.height, rect.bottom, containerTop);
-      const aboveAnchor = at !== -1 && rows[at].compareDocumentPosition(grown) & Node.DOCUMENT_POSITION_PRECEDING;
-      if (anchor && aboveAnchor && (grew !== null || at === anchor.above)) {
-        anchor.top += Math.max(0, rect.height - seeded);
-      }
+      const shift = anchor && held ? contentTop(cur, rows[held.at]) - anchor.scrollTop - held.row.top : 0;
+      const grew = correctionForMediaGrowth(seeded, rect.height, rect.bottom, containerTop + shift);
       if (grew === null) continue;
       // Added to the LIVE scrollTop, so each correction stacks on the ones applied above it.
       writeScrollTop(cur, cur.scrollTop + grew);
       moved = true;
       if (anchor) anchor.scrollTop += grew;
+      // Growth inside the row they are on leaves the top of that row where it was.
+      if (held && rows[held.at].contains(grown)) held.row.top -= grew;
       prevScrollHeightRef.current += grew;
     }
-    if (moved && prevChatIdRef.current !== null) rememberPosition(prevChatIdRef.current, cur);
+    // On the way to a saved spot, that is what is remembered.
+    if (moved && !pendingRestoreRef.current && prevChatIdRef.current !== null)
+      rememberPosition(prevChatIdRef.current, cur);
   }, [rememberPosition, writeScrollTop]);
+
+  const onOlderMessagesRequested = useCallback(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    applyMediaGrowth();
+    prevScrollHeightRef.current = el.scrollHeight;
+    olderAnchorRef.current = readingAnchor(el);
+    awaitingOlderRowsRef.current = true;
+  }, [applyMediaGrowth]);
 
   // Track pin state from scroll geometry: any scroll that lands at the bottom (ours or the user's)
   // pins; any scroll away (only ever the user's) unpins. The SAME listener saves the visible
@@ -408,13 +433,11 @@ export function useChatScrollPosition(
       pendingRestoreRef.current = null;
       const atBottom = isNearBottom(el.scrollTop, el.scrollHeight, el.clientHeight);
       pinnedRef.current = atBottom;
+      // With older rows due, the landing holds the reader where they are now, not where they were when it began.
+      const due = awaitingOlderRowsRef.current;
+      if (due) onOlderMessagesRequested();
       const visibleChatId = prevChatIdRef.current;
-      if (visibleChatId && loadedRef.current) rememberPosition(visibleChatId, el);
-      // With older rows due, the landing holds the row the reader is on now, not the one they were on when it began.
-      if (awaitingOlderRowsRef.current) {
-        applyMediaGrowth();
-        olderAnchorRef.current = readingAnchor(el) ?? olderAnchorRef.current;
-      }
+      if (visibleChatId && loadedRef.current) rememberPosition(visibleChatId, el, due ? olderAnchorRef.current : null);
     };
     el.addEventListener('scroll', onScroll, { passive: true });
     return () => el.removeEventListener('scroll', onScroll);
@@ -430,8 +453,10 @@ export function useChatScrollPosition(
     awaitingOlderRowsRef.current = false;
     if (next !== prevChatIdRef.current) retireMediaFrames();
 
-    const spotTop = next !== null ? scrollMap.current.get(next)?.scrollTop : undefined;
-    const decision = decideRestoreTarget(next, isLoaded, spotTop);
+    let saved = next !== null ? scrollMap.current.get(next) : undefined;
+    // With none of its messages left, as in a chat that was cleared, a spot is no place any more.
+    if (el && saved?.rows.length && !heldRow(anchorRows(el), saved)) saved = undefined;
+    const decision = decideRestoreTarget(next, isLoaded, saved?.scrollTop);
     // A message the reader sent while this chat loaded opens it at that message, the way a send in a loaded chat
     // scrolls to it. Only in the chat it was sent in: the next restore decision, in whichever chat, forgets it.
     const sentWhileLoading = sentWhileLoadingRef.current === next;
@@ -440,13 +465,10 @@ export function useChatScrollPosition(
     if (el) {
       if (decision.restore !== null && sentWhileLoading) {
         followBottom(el);
-      } else if (decision.restore === 'saved' && next !== null) {
-        const saved = scrollMap.current.get(next);
-        if (saved !== undefined) {
-          pendingRestoreRef.current = saved; // re-applied on media loads until the user scrolls
-          writeScrollTop(el, savedSpotTop(el, saved));
-          pinnedRef.current = false; // a saved spot is (almost always) not the bottom
-        }
+      } else if (decision.restore === 'saved' && saved !== undefined) {
+        pendingRestoreRef.current = saved; // re-applied on media loads until the user scrolls
+        writeScrollTop(el, savedSpotTop(el, saved));
+        pinnedRef.current = false; // a saved spot is (almost always) not the bottom
       } else if (decision.restore === 'bottom') {
         pinToBottom(el);
       }
@@ -456,21 +478,12 @@ export function useChatScrollPosition(
     loadedRef.current = isLoaded;
   }, [activeChatId, isLoaded, followBottom, pinToBottom, writeScrollTop, retireMediaFrames]);
 
-  const onOlderMessagesRequested = useCallback(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    applyMediaGrowth();
-    prevScrollHeightRef.current = el.scrollHeight;
-    olderAnchorRef.current = readingAnchor(el);
-    awaitingOlderRowsRef.current = true;
-  }, [applyMediaGrowth]);
-
   // Older rows land ABOVE the viewport, so what the user was reading is pushed down by as much. They come with an older
   // page, with the history of a thread that was opened while it could not be read, and with a refresh, which can also
   // take the oldest rows away. Left alone the view jumps, and a thread at its bottom is not at its bottom any more.
   //
-  // The reader's row and its offset are read when such rows are first due, and read again while they are (see
-  // olderAnchorRef), so the row is the one the reader is on when they land, or the last one in view when none is. The
+  // Where the reader is gets read when such rows are first due, and read again while they are (see olderAnchorRef), so
+  // it is where they are when the rows land, and they are held by the first message they had that is still there. The
   // delta is how far that row moved, applied on the commit the rows land in. The older-page indicator is not one of
   // them: it takes no room in the thread (Chats.css), so it moves nothing when it appears. `scrollTop` is read live at
   // apply time, so a deliberate reposition made meanwhile survives. The restore machinery above is not reused: it
@@ -488,26 +501,24 @@ export function useChatScrollPosition(
     if (!el || !awaitingOlderRowsRef.current || !(olderRowsDue || wereDue)) return;
     applyMediaGrowth(); // a decode whose frame has not run yet is counted there, not in the anchor's move
     const height = prevScrollHeightRef.current;
-    // How far the element the reader was on moved. Measured on the element, not as a change of the
+    // How far what the reader was on moved. Measured on the element, not as a change of the
     // whole thread's height: a preview that swapped in below the reader, or a live message at the
     // bottom, is inside that height delta and moves nothing on screen, so
-    // adding it dragged the reader down the thread. Without a surviving anchor (a chat that had no
-    // visible message, or one re-rendered under another key) the height delta is all there is.
+    // adding it dragged the reader down the thread. Where no message was in view the height delta is all there is.
     const anchor = olderAnchorRef.current;
     const rows = anchorRows(el);
-    const at = indexOfAnchor(rows, anchor);
+    const held = heldRow(rows, anchor);
     let moved: number;
     let landed: boolean;
-    if (anchor && at !== -1) {
-      moved = contentTop(el, rows[at]) - anchor.top;
+    if (anchor && held) {
+      moved = contentTop(el, rows[held.at]) - anchor.scrollTop - held.row.top;
       // The rows can be due for minutes, and any commit can fall in that time. One with as many rows above the reader
       // as before is no landing if it moved them down: that is an image whose load is still to be handled, and it is
       // corrected for there. If it moved them up it drew rows anew, whose images are corrected for as they grow back.
-      landed = at !== anchor.above || moved <= -1;
+      landed = held.at !== held.row.above || moved <= -1;
     } else {
-      // A row with a WhatsApp id that is not there was taken away, not drawn anew, and the thread can have grown by what
-      // came below the reader.
-      moved = olderRowsDue || anchor?.wa ? 0 : el.scrollHeight - height;
+      // None of the messages they had is left: the thread can have grown by what came below them.
+      moved = olderRowsDue || anchor?.rows.length ? 0 : el.scrollHeight - height;
       landed = moved > 0;
     }
     if (landed) {
@@ -521,16 +532,16 @@ export function useChatScrollPosition(
     const spot = pendingRestoreRef.current;
     // A commit that made the thread shorter has had the browser clamp a reader near its bottom to the new one already.
     const clamped = el.scrollHeight - el.clientHeight - el.scrollTop <= 1;
-    if (pinnedRef.current && isNearBottom(el.scrollTop, Math.min(height, el.scrollHeight), el.clientHeight)) {
+    if (spot && (landed || pinnedRef.current) && heldRow(rows, spot)) {
+      // On their way to a saved spot: that is theirs, also where the thread is too short to show it until the images
+      // decode. A message the page went to at the bottom is not to leave the view for what comes below it either.
+      writeScrollTop(el, savedSpotTop(el, spot));
+    } else if (pinnedRef.current && isNearBottom(el.scrollTop, Math.min(height, el.scrollHeight), el.clientHeight)) {
       // At the bottom of the thread as it was: there they stay, below whatever landed.
       if (el.scrollHeight > height) followBottom(el);
-    } else if (landed && spot && indexOfAnchor(rows, spot) !== -1) {
-      // On their way to a saved spot: its row is theirs, also where the thread is too short to show it until the images
-      // decode.
-      writeScrollTop(el, savedSpotTop(el, spot));
     } else if (landed) {
-      // Without that row, the offset a pending restore wants is from before the rows; the reader is held on their message
-      // now, and a decode that applied it again would take them to the top of what just landed.
+      // With none of its messages left, the offset a pending restore wants is from before the rows; the reader is held on
+      // what they see now, and a decode that applied it again would take them to the top of what just landed.
       pendingRestoreRef.current = null;
       const from = clamped && anchor ? Math.max(el.scrollTop, anchor.scrollTop) : el.scrollTop;
       writeScrollTop(el, from + moved);
@@ -544,8 +555,8 @@ export function useChatScrollPosition(
     if (!olderRowsDue) {
       awaitingOlderRowsRef.current = false;
       olderAnchorRef.current = null;
-    } else if (landed || at === -1 || (pinnedRef.current && el.scrollHeight !== height)) {
-      // More can come: that is measured from here.
+    } else if (landed || moved <= 0) {
+      // More can come: that is measured from here, except from a commit that an image is still to be corrected for.
       onOlderMessagesRequested();
     }
   });
@@ -561,7 +572,7 @@ export function useChatScrollPosition(
     // and the chat is on its way to a saved spot.
     if (
       follow.chat !== prevChatIdRef.current ||
-      (follow.direction === 'incoming' && pendingRestoreRef.current !== null)
+      (follow.direction === 'incoming' && pendingRestoreRef.current !== null && !pinnedRef.current)
     ) {
       pendingFollowRef.current = null;
       return;
@@ -591,7 +602,7 @@ export function useChatScrollPosition(
       if (direction === 'outgoing') sentWhileLoadingRef.current = prevChatIdRef.current;
       return;
     }
-    if (direction === 'incoming' && pendingRestoreRef.current !== null) return;
+    if (direction === 'incoming' && pendingRestoreRef.current !== null && !pinnedRef.current) return;
     const geometry = { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight };
     if (decideScroll(direction, geometry) === 'preserve') return;
     pendingFollowRef.current = {
@@ -611,13 +622,52 @@ export function useChatScrollPosition(
   // pending. A decode above the viewport still grows the thread with no reserved box (there is no
   // width/height in the media metadata to size one from up front), pushing what the user is
   // reading down exactly like an unabsorbed older-page prepend, and it is held the same way. The
-  // decode has no request event to hang a snapshot on, so its load event only names the element and
-  // queues it; the next frame reads the element against the height `measureMedia` seeded at insertion
-  // (applyMediaGrowth), and that says whether the reader moved at all.
-  /** Attach to every inline media element: seeds its pre-decode height for onMediaLoad. */
-  const measureMedia = useCallback((el: Element | null) => {
-    if (el) mediaHeights.current.set(el, el.getBoundingClientRect().height);
+  // decode has no request event to hang a snapshot on, so each element is read against the height
+  // `measureMedia` seeded at insertion (applyMediaGrowth), and that says whether the reader moved at all.
+  const settleMedia = useCallback(() => {
+    applyMediaGrowth();
+    const el = containerRef.current;
+    if (!el) return;
+    const spot = pendingRestoreRef.current;
+    if (spot) {
+      writeScrollTop(el, savedSpotTop(el, spot));
+      if (pinnedRef.current && prevChatIdRef.current !== null) {
+        // With the row the page went to at the top edge, the thread is not at its bottom any more.
+        pinnedRef.current = isNearBottom(el.scrollTop, el.scrollHeight, el.clientHeight);
+        rememberPosition(prevChatIdRef.current, el, spot);
+      }
+    } else if (pinnedRef.current) followBottom(el);
+    // What grew in view moved the rows below it, which a page still out is measured by.
+    if (awaitingOlderRowsRef.current) onOlderMessagesRequested();
+  }, [applyMediaGrowth, followBottom, onOlderMessagesRequested, rememberPosition, writeScrollTop]);
+
+  const stopWatching = useCallback((media: Element) => {
+    loadingMediaRef.current.delete(media);
+    mediaObserverRef.current?.unobserve(media);
   }, []);
+
+  /**
+   * Attach to every inline media element: seeds its pre-decode height. A browser then tells of the element in the frame in
+   * which it grows, before that is drawn, so the reader never sees the thread move and has not scrolled since. Its load
+   * event can be a whole download behind, as for an image sent by link, and finds nothing left.
+   */
+  const measureMedia = useCallback(
+    (el: Element | null) => {
+      if (!el) return undefined;
+      mediaHeights.current.set(el, el.getBoundingClientRect().height);
+      loadingMediaRef.current.add(el);
+      if (typeof ResizeObserver !== 'undefined') {
+        mediaObserverRef.current ??= new ResizeObserver(() => {
+          // With nothing higher, a page still out stays measured from where the reader was.
+          const grew = higherNow(loadingMediaRef.current, mediaHeights.current).length > 0;
+          if (grew || pinnedRef.current || pendingRestoreRef.current) settleMedia();
+        });
+        mediaObserverRef.current.observe(el);
+      }
+      return () => stopWatching(el);
+    },
+    [settleMedia, stopWatching],
+  );
 
   const onMediaLoad = useCallback(
     (event?: { currentTarget: Element | null }) => {
@@ -627,52 +677,52 @@ export function useChatScrollPosition(
       const onScreen = () => prevChatIdRef.current === activeChatId;
       if (!onScreen()) return;
       const media = event?.currentTarget ?? null;
-      if (media && (!containerRef.current?.contains(media) || !mediaHeights.current.has(media))) return;
-      const pending = pendingRestoreRef.current;
-      if (pending !== null) {
-        scheduleMediaFrame(() => {
-          const cur = containerRef.current;
-          if (!cur || !onScreen() || pendingRestoreRef.current !== pending) return;
-          writeScrollTop(cur, savedSpotTop(cur, pending));
-          // What grew above the spot is absorbed by this write: a page still out is held from where it put the reader.
-          if (awaitingOlderRowsRef.current) onOlderMessagesRequested();
-        });
-        return;
-      }
-      if (pinnedRef.current) {
-        scheduleMediaFrame(() => {
-          const cur = containerRef.current;
-          if (cur && onScreen() && pinnedRef.current) followBottom(cur);
-        });
-        return;
-      }
-      if (!containerRef.current) return;
-      // Which element grew, and by how much, decides whether the reader moved at all.
-      if (!media) return;
-      // Measured in the frame, top to bottom, each after the corrections above it: read when its load event fires,
-      // an element can sit below another that grew in the same frame and was not corrected yet, and then reads as
-      // below the reader by that growth.
+      // An audio player names no element, and moves nobody but a reader who is kept at the bottom or on a saved spot.
+      if (!media && !pinnedRef.current && !pendingRestoreRef.current) return;
       const decoded = decodedMediaRef.current;
-      decoded.push(media);
-      if (decoded.length > 1) return;
+      if (media) {
+        if (!containerRef.current?.contains(media) || !mediaHeights.current.has(media)) return;
+        // From here on only the width of the room changes its height, and that of the text around it as well.
+        stopWatching(media);
+        // Measured in the frame, top to bottom, each after the corrections above it: read when its load event fires,
+        // an element can sit below another that grew in the same frame and was not corrected yet, and then reads as
+        // below the reader by that growth.
+        if (decoded.push(media) > 1) return;
+      }
       scheduleMediaFrame(() => {
-        if (onScreen()) applyMediaGrowth();
+        if (onScreen()) settleMedia();
         else decoded.length = 0;
       });
     },
-    [activeChatId, applyMediaGrowth, followBottom, onOlderMessagesRequested, writeScrollTop, scheduleMediaFrame],
+    [activeChatId, settleMedia, scheduleMediaFrame, stopWatching],
   );
 
   // A row the page scrolls to on purpose (a search hit). The reader is where the page sent them, which is the bottom
   // only if the row is there. Until the scroll event of this jump is handled the pin the restore made in the same
   // commit still says otherwise, and followBox, which looks at the box first, would put the thread back at its bottom.
-  // The pin is read after the jump, so a hit on the newest message still follows its box.
-  const showRow = useCallback((row: Element) => {
-    row.scrollIntoView({ block: 'center' });
-    pendingRestoreRef.current = null;
-    const el = containerRef.current;
-    if (el) pinnedRef.current = isNearBottom(el.scrollTop, el.scrollHeight, el.clientHeight);
-  }, []);
+  // The pin is read after the jump, so a hit on the newest message still follows its box. The row is the spot the reader
+  // is kept on until they scroll: it is what they came for, and the images around it have no height yet, as in a chat that
+  // is opened for the hit. A thread at its bottom is followed there until the row is at the top edge.
+  const showRow = useCallback(
+    (row: Element) => {
+      row.scrollIntoView({ block: 'center' });
+      pendingRestoreRef.current = null;
+      const el = containerRef.current;
+      if (!el) return;
+      pinnedRef.current = isNearBottom(el.scrollTop, el.scrollHeight, el.clientHeight);
+      const spot = readingAnchor(el);
+      const at = spot.rows.findIndex(({ key }) => key === row.getAttribute(SCROLL_ANCHOR_ATTRIBUTE));
+      if (at === -1) return;
+      spot.rows.splice(0, at);
+      if (pinnedRef.current) spot.rows[0].top = 0;
+      pendingRestoreRef.current = spot;
+      // The scroll event of the jump would end that as one of theirs, so what is left for it to do is done here.
+      programmaticTopRef.current = el.scrollTop;
+      if (awaitingOlderRowsRef.current) onOlderMessagesRequested();
+      if (prevChatIdRef.current !== null) rememberPosition(prevChatIdRef.current, el, spot);
+    },
+    [onOlderMessagesRequested, rememberPosition],
+  );
 
   return { containerRef, onMessageAppended, onMediaLoad, measureMedia, onOlderMessagesRequested, showRow };
 }

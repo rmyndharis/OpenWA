@@ -57,13 +57,29 @@ const outgoing = (createdAt: number) => ({
   id: 'stored',
   waMessageId: undefined as string | undefined,
   direction: 'outgoing' as const,
-  status: 'pending' as 'pending' | 'sent' | 'failed',
+  status: 'pending' as 'pending' | 'sent' | 'delivered' | 'failed',
   type: 'text' as const,
   from: 'me',
   to: 'c1@c.us',
   body: 'on its way',
   createdAt: new Date(createdAt).toISOString(),
-  metadata: undefined as { media: { mimetype: string; data?: string; omitted?: boolean } } | undefined,
+  mediaPath: undefined as string | undefined,
+  metadata: undefined as
+    | {
+        media: { mimetype: string; data?: string; omitted?: boolean; archived?: boolean };
+        edited?: boolean;
+        reactions?: Record<string, string>;
+      }
+    | undefined,
+});
+
+const photo = { mimetype: 'image/png', data: 'AAAA' };
+/** What a stored row keeps of it once the archive has the file; it is drawn from there only with the row's path. */
+const archived = { mimetype: 'image/png', omitted: true, archived: true };
+/** How the gateway answers a read without inline media. */
+const withoutFile = (m: ReturnType<typeof outgoing>) => ({
+  ...m,
+  metadata: { media: { mimetype: photo.mimetype, omitted: true } },
 });
 
 const reloading = () => json({ code: 'ENGINE_PAGE_RELOADING', message: 'reloading' }, 409);
@@ -106,9 +122,13 @@ before(async () => {
       const offset = Number(url.searchParams.get('offset') ?? '0');
       const limit = Number(url.searchParams.get('limit'));
       const chat = url.searchParams.get('chatId') ?? '';
-      stored.push({ chat, offset, limit, media: url.searchParams.get('inlineMedia') !== 'false' });
+      const media = url.searchParams.get('inlineMedia') !== 'false';
+      stored.push({ chat, offset, limit, media });
       // Newest first and at most 100 rows, as the gateway answers. The first page is full, so an older one exists.
-      const rows = [...newest, ...Array.from({ length: older }, (_, i) => row(i))];
+      const rows = [
+        ...newest.map(m => (media || !m.metadata?.media.data ? m : withoutFile(m))),
+        ...Array.from({ length: older }, (_, i) => row(i)),
+      ];
       const answer =
         storedStatus === 200
           ? json({ messages: rows.slice(offset, offset + Math.min(limit, 100)), total: rows.length })
@@ -559,8 +579,7 @@ const onItsWay = (messages: ReturnType<typeof useChatMessagesFn>['data']) =>
   messages?.filter(m => m.body === 'on its way').map(m => [m.waMessageId ?? null, m.status]);
 
 test('a message read while it was being sent is asked about on its own, and shown once', async () => {
-  const media = { mimetype: 'image/png', data: 'AAAA' };
-  newest = [{ ...outgoing(Date.now()), metadata: { media } }];
+  newest = [{ ...outgoing(Date.now()), metadata: { media: photo } }];
   const { client, result } = await open(false);
   assert.deepEqual(onItsWay(result.current.data), [[null, 'pending']]);
   await rtl.act(() => result.current.fetchNextPage());
@@ -569,10 +588,10 @@ test('a message read while it was being sent is asked about on its own, and show
   // Its event names the id WhatsApp gave it, which the stored row did not have yet.
   const sent = { ...newest[0], waMessageId: 'WA1', status: 'sent' as const, metadata: undefined };
   rtl.act(() => upsertCachedMessage(client, KEY, { ...sent, id: 'WA1' }));
-  newest = [{ ...sent, metadata: { media: { mimetype: 'image/png', omitted: true } } }];
+  newest = [{ ...sent, metadata: { media: photo } }];
   stored.length = 0;
   await rtl.waitFor(() => assert.deepEqual(onItsWay(result.current.data), [['WA1', 'sent']]));
-  assert.deepEqual(result.current.data?.at(-1)?.metadata?.media, media, 'the image it was sent with is gone');
+  assert.deepEqual(result.current.data?.at(-1)?.metadata?.media, photo, 'the image it was sent with is gone');
   assert.ok(stored.length > 0 && stored.every(read => read.offset === 0 && read.limit < 20 && !read.media));
 
   const reads = stored.length;
@@ -634,8 +653,82 @@ for (const chat of ['a long chat', 'a chat with no other message']) {
       newest = [echo];
       await rtl.waitFor(() => assert.deepEqual(onItsWay(result.current.data), [['WA1', 'sent']]));
       assert.equal(result.current.data?.length, Math.min(older, 99) + 1);
+      assert.equal(stored.filter(read => read.media).length, 1, 'read again with files, though it has none');
     });
   }
+}
+
+for (const [what, told, media, mediaPath] of [
+  ['', false, photo, undefined],
+  [', though the event of that one had no file', true, photo, undefined],
+  [', though the event of that one had no file and only the archive has it', true, archived, 'chat-media/s1/1.png'],
+] as const) {
+  test(`a picture whose own copy from WhatsApp took its place while it was being sent is still shown${what}`, async () => {
+    newest = [{ ...outgoing(Date.now()), metadata: { media: photo } }];
+    const { client, result } = await open(false);
+    const echo = { ...newest[0], id: 'echo', waMessageId: 'WA1', status: 'sent' as const };
+    newest = [{ ...echo, mediaPath, metadata: { media } }];
+    if (told) rtl.act(() => upsertCachedMessage(client, KEY, { ...echo, id: 'WA1', metadata: undefined }));
+    await rtl.waitFor(() => assert.deepEqual(onItsWay(result.current.data), [['WA1', 'sent']]));
+    const shown = result.current.data?.at(-1);
+    assert.deepEqual([shown?.metadata?.media, shown?.mediaPath], [media, mediaPath]);
+    // The page it was read with, and the few rows of the answer that has it.
+    assert.deepEqual(
+      stored.filter(read => read.media).map(read => read.limit),
+      [100, 11 + Number(told)],
+    );
+  });
+}
+
+// A message is asked about for two minutes: the read of its file is asked for again in the next turn, while there is one.
+for (const turn of ['the last', 'one more']) {
+  test(`a picture whose own copy took its place is shown sent after a refused read of its file, ${turn === 'the last' ? 'without it when no other follows' : 'with it when another follows'}`, async () => {
+    newest = [{ ...outgoing(Date.now() - (turn === 'the last' ? 117_000 : 0)), metadata: { media: photo } }];
+    const { result } = await open(false);
+    unanswered = 0;
+    newest = [{ ...newest[0], id: 'echo', waMessageId: 'WA1', status: 'sent' }];
+    await rtl.waitFor(() => assert.equal(late.length, 1));
+    storedStatus = 500;
+    late[0]();
+    await rtl.waitFor(() => assert.equal(late.length, 2));
+    assert.equal(stored.at(-1)?.media, true);
+    storedStatus = 200;
+    unanswered = undefined;
+    late[1]();
+    await rtl.waitFor(() => assert.deepEqual(onItsWay(result.current.data), [['WA1', 'sent']]));
+    assert.equal(result.current.data?.at(-1)?.metadata?.media?.data, turn === 'the last' ? undefined : photo.data);
+  });
+}
+
+// What the thread learned of a message since is newer than the answer that says what became of it.
+for (const by of ['its events', 'a refresh']) {
+  test(`a message that ${by} changed while it was asked about does not go back to how it was sent`, async () => {
+    newest = [{ ...outgoing(Date.now()), metadata: { media: photo } }];
+    const { client, result } = await open(false);
+    unanswered = 0;
+    const sent = { ...newest[0], waMessageId: 'WA1', status: 'sent' as const };
+    newest = [sent];
+    await rtl.waitFor(() => assert.equal(late.length, 1));
+
+    const since = { body: 'edited', status: 'delivered' as const };
+    const marks = { edited: true, reactions: { '1@c.us': 'ok' } };
+    if (by === 'a refresh') {
+      unanswered = undefined;
+      newest = [{ ...sent, ...since, metadata: { media: photo, ...marks } }];
+      await rtl.act(() => client.invalidateQueries({ queryKey: KEY }));
+    } else {
+      rtl.act(() => upsertCachedMessage(client, KEY, { ...sent, ...since, id: 'WA1', metadata: marks }));
+    }
+    await rtl.act(async () => {
+      late[0]();
+      await moment();
+    });
+    assert.deepEqual(
+      result.current.data?.filter(m => m.direction === 'outgoing').map(m => [m.id, m.body, m.status, m.metadata]),
+      // Its row keeps the id it was read with, by which a reader on it is held.
+      [['stored', 'edited', 'delivered', { media: photo, ...marks }]],
+    );
+  });
 }
 
 test('the messages a thread has are not written over or shown twice by those read to ask about one being sent', async () => {
@@ -647,7 +740,7 @@ test('the messages a thread has are not written over or shown twice by those rea
     status: 'sent' as const,
     body,
   });
-  const known = other(2, 'as it was sent');
+  const known = { ...other(2, 'as it was sent'), metadata: { media: photo } };
   newest = [outgoing(now), known];
   const { client, result } = await open(false);
   // The composer shows what the reader sends under an id of its own, and keeps it for what was not sent.
@@ -679,32 +772,68 @@ test('the messages a thread has are not written over or shown twice by those rea
     ['missed', 'on its way'],
     'not added oldest first',
   );
+  assert.equal(stored.filter(read => read.media).length, 1, 'read again for a file the thread has');
 });
 
-for (const [what, id] of [
-  ['under its own id', 'stored'],
-  ['as the copy WhatsApp reported', 'echo'],
+for (const [what, id, reads] of [
+  ['under its own id', 'stored', 1],
+  ['as the copy WhatsApp reported', 'echo', 1],
+  ['as that copy, read again with its picture,', 'echo', 2],
 ] as const) {
   test(`a message found ${what} does not come back into a chat that was cleared while it was asked about`, async () => {
-    const send = outgoing(Date.now());
-    const before = { ...send, id: 'before', waMessageId: 'WA0', status: 'sent' as const };
+    const send = { ...outgoing(Date.now() - 1_000), metadata: reads === 2 ? { media: photo } : undefined };
+    const others = (from: number, count: number) =>
+      Array.from({ length: count }, (_, i) => ({
+        ...outgoing(from - i),
+        id: `other${from - i}`,
+        waMessageId: `OTHER${from - i}`,
+        status: 'sent' as const,
+      }));
+    const [after, before] = [others(Date.now(), 98), others(Date.now() - 2_000, 1)];
     older = 0;
-    newest = [send, before];
+    newest = [...after, send, ...before];
     const { client, result } = await open(false);
     unanswered = 0;
-    newest = [{ ...send, id, waMessageId: 'WA1', status: 'sent' }, before];
+    newest = [...after, { ...send, id, waMessageId: 'WA1', status: 'sent' }, ...before];
     await rtl.waitFor(() => assert.equal(late.length, 1));
+    if (reads === 2) {
+      late[0]();
+      await rtl.waitFor(() => assert.equal(stored.at(-1)?.media, true));
+    }
     unanswered = undefined;
     newest = [];
     await rtl.act(() => clearThread(client, KEY));
     await rtl.waitFor(() => assert.deepEqual(result.current.data, []));
     await rtl.act(async () => {
-      late[0]();
+      late[reads - 1]();
       await moment();
     });
     assert.deepEqual(result.current.data, []);
   });
 }
+
+test('a history asked for before a chat was cleared does not fill it again, though WhatsApp Web reloads once more', async () => {
+  older = 0;
+  history = reloading;
+  const { client, result } = await open();
+  const asked: Array<(history: Response) => void> = [];
+  history = () => new Promise<Response>(resolve => asked.push(resolve));
+  await rtl.waitFor(() => assert.equal(asked.length, 1));
+  history = reloading;
+  await rtl.act(() => clearThread(client, KEY));
+  await rtl.act(async () => {
+    asked[0](json([inHistory('OLD', 'deleted')]));
+    await moment();
+  });
+  assert.deepEqual(result.current.data, []);
+  history = () => json([inHistory('NEW', 'came since')]);
+  await rtl.waitFor(() =>
+    assert.deepEqual(
+      result.current.data?.map(m => m.body),
+      ['came since'],
+    ),
+  );
+});
 
 test('what became of a message leaves the mark of a thread that is due for a new read', async t => {
   newest = [outgoing(Date.now())];

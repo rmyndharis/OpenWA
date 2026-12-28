@@ -6037,12 +6037,9 @@ test('a channel whose entries are all empty shows the empty room state', async (
 
   fireEvent.click(screen.getByRole('tab', { name: 'Channels' }));
   fireEvent.click(await screen.findByText('News'));
+  // The pane has no field to write in, so it does not invite to send a first message.
   await waitFor(() =>
-    assert.ok(
-      container
-        .querySelector('.channel-room .messages-empty')
-        ?.textContent?.includes('No messages yet. Send the first message to get started!'),
-    ),
+    assert.equal(container.querySelector('.channel-room .messages-empty')?.textContent, 'No messages yet'),
   );
   assert.equal(container.querySelectorAll('.channel-room .message-bubble').length, 0);
 });
