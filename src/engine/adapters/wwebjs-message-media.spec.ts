@@ -73,8 +73,16 @@ function wire(lidMappingStore?: Partial<LidMappingStore>) {
   return { adapter, client, page, held, hold, setStatus, navigate, lifecycle };
 }
 
-/** The modules of WhatsApp Web that the download reads in the page, and a page that runs it. `served`: file by path. */
-function inPage(w: ReturnType<typeof wire>, messages: Record<string, object>, served: Record<string, string>): void {
+/**
+ * The modules of WhatsApp Web that the download reads in the page, and a page that runs it. `served`: what the server
+ * has, by path. `inMemory`: what the page still holds, by hash.
+ */
+function inPage(
+  w: ReturnType<typeof wire>,
+  messages: Record<string, object>,
+  served: Record<string, string>,
+  inMemory: Record<string, Blob> = {},
+): void {
   const downloadAndMaybeDecrypt = ({ directPath }: { directPath: string }) =>
     directPath in served
       ? Promise.resolve(Uint8Array.from(Buffer.from(served[directPath])).buffer)
@@ -82,6 +90,7 @@ function inPage(w: ReturnType<typeof wire>, messages: Record<string, object>, se
   const modules: Record<string, unknown> = {
     WAWebCollections: { Msg: { get: (id: string) => messages[id], getMessagesById: () => Promise.resolve({}) } },
     WAWebDownloadManager: { downloadManager: { downloadAndMaybeDecrypt } },
+    WAWebMediaInMemoryBlobCache: { InMemoryMediaBlobCache: { get: (hash: string) => inMemory[hash] } },
   };
   (globalThis as { window?: unknown }).window = {
     require: (name: string) => modules[name],
@@ -316,7 +325,6 @@ describe('downloading the file of a message found on whatsapp-web.js', () => {
   // The server's 404 says only that the address expired, and the phone may still have the file.
   it.each([
     ['nobody was asked, as the page was busy', gaveUp({ stageAtEntry: 'NEED_POKE', resolveSkipped: 'busy' })],
-    ['nobody was asked, as the page took it for resolved', gaveUp({ stageAtEntry: 'RESOLVED' })],
     ['the phone did not answer', gaveUp({ stageAtEntry: 'INIT', stageAfterResolve: 'NEED_POKE' })],
     ['the phone is still uploading it', gaveUp({ unavailable: 'reuploading', stageAtEntry: 'REUPLOADING' })],
   ])('asks for another try when %s', async (_when, exit) => {
@@ -327,6 +335,68 @@ describe('downloading the file of a message found on whatsapp-web.js', () => {
 
     expect(error).toBeInstanceOf(EngineTransportError);
     expect(error.message).toContain('has not uploaded the file');
+  });
+
+  // WhatsApp Web leaves the stage at `RESOLVED` when it drops the file from its memory.
+  describe('whose address expired while WhatsApp Web took it for resolved', () => {
+    type InPage = { directPath: string; mediaData: { mediaStage: string }; downloadMedia: jest.Mock };
+    const resolved = (step: (message: InPage) => void, fields: object = {}): InPage => {
+      const message: InPage & Record<string, unknown> = {
+        type: 'image',
+        mimetype: 'image/jpeg',
+        directPath: '/expired',
+        mediaData: { mediaStage: 'RESOLVED' },
+        mediaObject: { filehash: 'HASH' },
+        downloadMedia: jest.fn(() => Promise.resolve(step(message))),
+        ...fields,
+      };
+      return message;
+    };
+
+    it('is uploaded again by the phone', async () => {
+      const { download, ...w } = await found();
+      const message = resolved(m => (m.directPath = '/again'));
+      inPage(w, { [IN]: message }, { '/again': 'ABC' });
+
+      await expect(download()).resolves.toMatchObject({ data: FILE.data });
+      expect(message.downloadMedia.mock.calls).toEqual([[{ downloadEvenIfExpensive: true, rmrReason: 1 }]]);
+    });
+
+    it('is gone once the phone answered that it has no copy', async () => {
+      const { download, ...w } = await found();
+      inPage(w, { [IN]: resolved(m => (m.mediaData.mediaStage = 'ERROR_MISSING')) }, {});
+
+      expect(await failureOf(download())).toBeInstanceOf(MessageMediaGoneError);
+    });
+
+    // It then asks no phone: the file is in its memory, by its hash or on the message itself.
+    it.each<[string, object, Record<string, Blob>]>([
+      ['by its hash', {}, { HASH: new Blob(['ABC']) }],
+      ['on the message', { mediaObject: { mediaBlob: { forceToBlob: () => new Blob(['ABC']) } } }, {}],
+    ])('comes from WhatsApp Web when that still holds it %s', async (_where, fields, inMemory) => {
+      const { download, ...w } = await found();
+      inPage(w, { [IN]: resolved(() => undefined, fields) }, {}, inMemory);
+
+      await expect(download()).resolves.toMatchObject({ mimetype: 'image/jpeg', data: FILE.data });
+
+      process.env.MEDIA_DOWNLOAD_MAX_BYTES = '2';
+      w.hold(IN, { _data: { mimetype: 'image/jpeg', size: 1 } });
+      const over = await w.adapter.findMessageMedia(CHAT, IN);
+      expect(await failureOf(over.download())).toBeInstanceOf(PayloadTooLargeException);
+    });
+
+    it('is not asked for when it belongs to a message that just arrived', async () => {
+      const w = wire();
+      const message = resolved(m => (m.directPath = '/again'));
+      inPage(w, { [IN]: message }, { '/again': 'ABC' });
+
+      const media = await (
+        w.adapter as unknown as { capInboundMediaFor: (msg: unknown) => Promise<unknown> }
+      ).capInboundMediaFor(photo(IN, w.page));
+
+      expect(media).toMatchObject({ omitted: true });
+      expect(message.downloadMedia).not.toHaveBeenCalled();
+    });
   });
 
   it('says the file of a channel post is gone at its first expired address, as no phone can upload it again', async () => {

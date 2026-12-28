@@ -211,7 +211,9 @@ export interface PageMediaDownload {
  * arbitrarily large string over the protocol into Node. An over-cap payload comes back with its
  * size and no data. When the direct fetch fails for media WhatsApp Web had not resolved yet, the
  * page's own `msg.downloadMedia()` runs as a bounded-count fallback (at most `maxResolveSteps`
- * active steps on the page at once) before fetching again from the updated message fields.
+ * active steps on the page at once) before fetching again from the updated message fields. For a file
+ * somebody asked for (`requested`) it also runs when the address of media at `RESOLVED` expired, as that
+ * stage outlives the file.
  * whatsapp-web.js 1.34.8 reads the blob from WhatsApp Web's own cache instead
  * (`WWebJS.resolveMediaBlob`), which has no size measure; this keeps the decrypt, which is what
  * lets it measure before encoding.
@@ -221,6 +223,7 @@ export async function downloadMediaInPage(args: {
   maxBytes: number;
   timeoutMs?: number;
   maxResolveSteps?: number;
+  requested?: boolean;
 }): Promise<PageMediaDownload | PageMediaUnavailable> {
   type PageMsg = Record<string, unknown> & {
     type?: string;
@@ -235,7 +238,7 @@ export async function downloadMediaInPage(args: {
     mediaKeyTimestamp?: unknown;
     interactiveHeader?: { mediaType?: string };
     mediaData?: { mediaStage: string; type?: string; size?: unknown };
-    mediaObject?: { size?: unknown; mediaBlob?: { size?: unknown } };
+    mediaObject?: { size?: unknown; filehash?: string; mediaBlob?: { size?: unknown; forceToBlob?: () => Blob } };
     downloadMedia: (opts: object) => Promise<unknown>;
   };
   const w = window as unknown as {
@@ -250,6 +253,9 @@ export async function downloadMediaInPage(args: {
     };
     require(m: 'WAWebMmsMsgMediaType'): {
       getMsgMediaType?: (msg: PageMsg) => string;
+    };
+    require(m: 'WAWebMediaInMemoryBlobCache'): {
+      InMemoryMediaBlobCache: { get: (filehash?: string) => Blob | undefined };
     };
     WWebJS: { arrayBufferToBase64Async: (buffer: ArrayBuffer) => Promise<string> };
   };
@@ -458,7 +464,8 @@ export async function downloadMediaInPage(args: {
     try {
       decrypted = await directFetch();
     } catch (firstError) {
-      if (overCapSize > 0 || timedOut || stageAtEntry === 'RESOLVED') {
+      const asksPhone = args.requested && (firstError as { status?: number } | null)?.status === 404;
+      if (overCapSize > 0 || timedOut || (stageAtEntry === 'RESOLVED' && !asksPhone)) {
         throw firstError;
       }
       if (!(await runResolveStep({ downloadEvenIfExpensive: true, rmrReason: 1 }))) {
@@ -479,6 +486,17 @@ export async function downloadMediaInPage(args: {
         decrypted = await directFetch();
         via = 'after_resolve';
       } catch (secondError) {
+        if (args.requested && overCapSize === 0 && !timedOut && stageAfterResolve === 'RESOLVED') {
+          // The page resolves a file it still holds itself, and does not ask the phone for it.
+          const held =
+            w.require('WAWebMediaInMemoryBlobCache').InMemoryMediaBlobCache.get(msg.mediaObject?.filehash) ??
+            msg.mediaObject?.mediaBlob?.forceToBlob?.();
+          if (held) {
+            const data =
+              held.size > args.maxBytes ? '' : await w.WWebJS.arrayBufferToBase64Async(await held.arrayBuffer());
+            return { mimetype: msg.mimetype, filename: msg.filename, sizeBytes: held.size, data };
+          }
+        }
         if (overCapSize > 0 || timedOut || stageAfterResolve === 'RESOLVED') {
           throw secondError;
         }
@@ -560,11 +578,15 @@ export function isPageMediaDownloadTimeout(error: unknown): boolean {
   return /Inbound media download timed out after \d+ms/.test(message);
 }
 
-/** Download a message's media through {@link downloadMediaInPage}, on the page that delivered it. */
+/**
+ * Download a message's media through {@link downloadMediaInPage}, on the page that delivered it. `requested`: somebody
+ * asked for the file.
+ */
 export async function downloadCappedMedia(
   msg: Message,
   maxBytes: number,
   timeoutMs: number,
+  requested: boolean,
 ): Promise<PageMediaDownload | PageMediaUnavailable | undefined> {
   const { pupPage } = (
     msg as unknown as {
@@ -577,6 +599,7 @@ export async function downloadCappedMedia(
     timeoutMs,
     // One more than the slots of the live messages, for the file somebody asked for beside them.
     maxResolveSteps: inboundMediaConcurrency() + 1,
+    ...(requested ? { requested } : {}),
   });
 }
 

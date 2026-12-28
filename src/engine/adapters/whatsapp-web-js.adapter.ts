@@ -419,7 +419,7 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
       // as a rejection, which boundedReady adopts and rethrows past the only exit that builds the marker,
       // leaving every call site to emit with no media field at all. It is the same "no usable media"
       // outcome as the timeout below, so it takes the same null sentinel.
-      const download = downloadCappedMedia(msg, maxBytes, remainingMs)
+      const download = downloadCappedMedia(msg, maxBytes, remainingMs, onUnavailable !== undefined)
         .then((result): Download => {
           // The page answers an unavailable exit (or undefined if an unserialisable value came back) when
           // it has no media to hand over, so the warning names the exit instead of leaving a generic marker.
