@@ -7,6 +7,7 @@ import type { Chat, Channel } from '../services/api';
 import { isRenderableMessage, type ChatMessageView } from '../utils/chatMessages';
 import { copyToClipboard } from '../utils/clipboard';
 import { beingSent } from '../utils/messagePages';
+import { readAgain } from '../utils/readAgain';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { useToastActions } from '../hooks/useToast';
 import { useDeniedPermissions, useRole } from '../hooks/useRole';
@@ -71,13 +72,9 @@ export function Chats() {
   const [activeStatusContactId, setActiveStatusContactId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'chats' | 'channels' | 'status'>('chats');
   const canReadContactsRef = useRef(canReadContacts);
-  const canReadStatusRef = useRef(canReadStatus);
-  const activeTabRef = useRef(activeTab);
   useLayoutEffect(() => {
     canReadContactsRef.current = canReadContacts;
-    canReadStatusRef.current = canReadStatus;
-    activeTabRef.current = activeTab;
-  }, [canReadContacts, canReadStatus, activeTab]);
+  }, [canReadContacts]);
   const switchTab = useCallback((tab: 'chats' | 'channels' | 'status') => {
     setActiveTab(tab);
     setActiveChat(null);
@@ -627,9 +624,7 @@ export function Chats() {
         dialogs={rowActionState}
         composeOpen={composeOpen}
         onCloseCompose={() => setComposeOpen(false)}
-        onStatusPosted={() => {
-          if (canReadStatusRef.current && activeTabRef.current === 'status') void tabData.statusesQuery.refetch();
-        }}
+        onStatusPosted={() => void readAgain(queryClient, ['contact-statuses', selectedSessionId])}
       />
     </div>
   );

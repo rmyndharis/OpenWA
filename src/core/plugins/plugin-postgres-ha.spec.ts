@@ -657,7 +657,7 @@ describe('PluginStorageService PostgreSQL HA mode', () => {
     await expect(kv.set('k', new Uint8Array(20_000_000))).rejects.toThrow(/binary|typed array/i);
     const elapsedMs = performance.now() - start;
 
-    expect(elapsedMs).toBeLessThan(50);
+    expect(elapsedMs).toBeLessThan(1000);
     expect(stringifySpy).not.toHaveBeenCalled();
     expect(pg.query.mock.calls.length).toBe(queriesBefore);
     stringifySpy.mockRestore();

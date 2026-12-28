@@ -34,6 +34,7 @@ import {
 import { pluginsApi } from '../services/api';
 import type { Plugin, CatalogPlugin, PluginConfigField } from '../services/api';
 import { hardenConfigUiHtml } from '../utils/pluginFrameSecurity';
+import { readAgain } from '../utils/readAgain';
 import { onTabListKeyDown } from '../utils/tabKeys';
 import { wordReadError, wordRequestError } from '../utils/timeoutText';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
@@ -377,7 +378,7 @@ function PluginConfigUi({
             post({ type: 'config:error', message: wordRequestError(message, t) });
             toast.error(t('plugins.toasts.saveFailed'), message);
           } finally {
-            void queryClient.invalidateQueries({ queryKey: queryKeys.plugins });
+            void readAgain(queryClient, queryKeys.plugins);
             savingRef.current = false;
             onBusyDeltaRef.current?.(-1);
           }
@@ -453,7 +454,7 @@ function SessionsTab({ plugin, onBusyDelta }: { plugin: Plugin; onBusyDelta?: (d
         toast.error(t('plugins.toasts.saveFailed'), err instanceof Error ? err.message : t('common.unknownError'));
       }
     } finally {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.plugins });
+      void readAgain(queryClient, queryKeys.plugins);
       savingActRef.current = false;
       if (mountedRef.current) setSavingAct(false);
       onBusyDeltaRef.current?.(-1);
@@ -542,7 +543,7 @@ function SessionsTab({ plugin, onBusyDelta }: { plugin: Plugin; onBusyDelta?: (d
         toast.error(t('plugins.toasts.saveFailed'), err instanceof Error ? err.message : t('common.unknownError'));
       }
     } finally {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.plugins });
+      void readAgain(queryClient, queryKeys.plugins);
       savingOverrideRef.current = false;
       if (mountedRef.current) setSavingOverride(false);
       onBusyDeltaRef.current?.(-1);
@@ -577,7 +578,7 @@ function SessionsTab({ plugin, onBusyDelta }: { plugin: Plugin; onBusyDelta?: (d
         toast.error(t('plugins.toasts.saveFailed'), err instanceof Error ? err.message : t('common.unknownError'));
       }
     } finally {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.plugins });
+      void readAgain(queryClient, queryKeys.plugins);
       savingOverrideRef.current = false;
       if (mountedRef.current) setSavingOverride(false);
       onBusyDeltaRef.current?.(-1);
@@ -776,7 +777,7 @@ export default function Plugins() {
 
   // After a change that failed as well: one that got no answer can have been made all the same.
   const refetchAll = () => {
-    void queryClient.invalidateQueries({ queryKey: queryKeys.plugins });
+    void readAgain(queryClient, queryKeys.plugins);
   };
 
   // Required-config gate: a plugin whose schema declares required fields that are still unset fails

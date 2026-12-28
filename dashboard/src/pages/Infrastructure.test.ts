@@ -99,6 +99,8 @@ let overrides: {
   // What /config reports once a save went through (the file that save wrote), when it differs from `saved`.
   savedAfterSave?: SavedConfig;
   savedAfterSaveFails?: boolean;
+  // Holds the answer of a config read sent before the save.
+  savedGate?: Promise<void>;
   savedFails?: boolean;
   statusFails?: boolean;
   currentEngine?: { engineType: string };
@@ -182,7 +184,8 @@ function installFetchStub(): void {
       if (overrides.savedAfterSave && findFetchCall('PUT', '/api/infra/config')) {
         return Promise.resolve(jsonResponse(overrides.savedAfterSave));
       }
-      return Promise.resolve(jsonResponse(overrides.saved ?? SAVED_CONFIG));
+      const saved = jsonResponse(overrides.saved ?? SAVED_CONFIG);
+      return overrides.savedGate ? overrides.savedGate.then(() => saved) : Promise.resolve(saved);
     }
     if (method === 'GET' && path === '/api/infra/engines') return Promise.resolve(jsonResponse(ENGINES));
     if (method === 'GET' && path === '/api/infra/engines/current')
@@ -2305,6 +2308,40 @@ test('turning a running built-in Redis off asks the restart to stop its containe
   // The page reloads after every restart, so the first save of a page visit is the normal case: the
   // container to stop must come from what is running, not from an earlier save on this page.
   assert.deepEqual(findFetchCall('POST', '/api/infra/restart')!.body, { profiles: [], profilesToRemove: ['redis'] });
+});
+
+// The page reads the config again on focus. Such a read, sent before the save and still out, holds the old file.
+test('a config read still out when the save went through does not decide which containers the restart stops', async () => {
+  const { screen, fireEvent } = rtl;
+  resetFetchCalls();
+  const redis = { enabled: true, builtIn: true, builtInSet: true, host: 'redis', port: '6379', passwordSet: false };
+  overrides = {
+    status: {
+      ...INFRA_STATUS,
+      database: { ...INFRA_STATUS.database, running: false },
+      redis: { enabled: true, connected: true, host: 'redis', port: 6379, builtIn: true, running: true },
+      storage: { ...INFRA_STATUS.storage, running: false },
+    },
+    saved: { ...SAVED_CONFIG, redis },
+    savedAfterSave: { ...SAVED_CONFIG, redis: { ...redis, builtIn: false, host: 'cache.example.com' } },
+  };
+  const { container } = renderInfrastructure();
+  await screen.findByText('Database Configuration');
+  await awaitConfigHydrated(container);
+  const builtInRedis = toggleInput(container, 'Use Built-in Redis Container');
+  await rtl.waitFor(() => assert.equal(builtInRedis.checked, true));
+  fireEvent.click(builtInRedis);
+  fireEvent.change(fieldInput(card(container, 'Redis'), 'Host'), { target: { value: 'cache.example.com' } });
+
+  let land = () => {};
+  overrides.savedGate = new Promise<void>(resolve => (land = resolve));
+  void queryClient!.refetchQueries({ queryKey: ['infra', 'config'] });
+  fireEvent.click(screen.getByRole('button', { name: 'Save Configuration' }));
+  await rtl.waitFor(() => assert.ok(findFetchCall('PUT', '/api/infra/config')));
+  await rtl.act(() => new Promise(resolve => setTimeout(resolve, 20)));
+  land();
+
+  assert.deepEqual(stopNames(await screen.findByRole('dialog')), ['openwa-redis']);
 });
 
 // With Docker unreachable the status carries no running key and builtIn is the saved flag: the server only writes a

@@ -111,21 +111,6 @@ export async function loadMoreOfThread(
 }
 
 /**
- * Have cached threads read again, for what they missed: the one on screen now, the others when they are next opened. The
- * library takes any landing for that read, one of a read sent before it included, so a thread whose read is still out is
- * due again once that landed. One that the new read replaces never does.
- */
-export async function readThreadsAgain(queryClient: QueryClient, queryKey: readonly unknown[]): Promise<void> {
-  for (const thread of queryClient.getQueryCache().findAll({ queryKey })) {
-    void thread.promise?.then(
-      () => queryClient.invalidateQueries({ queryKey: thread.queryKey, exact: true }),
-      () => undefined,
-    );
-  }
-  await queryClient.invalidateQueries({ queryKey });
-}
-
-/**
  * Empty a thread whose messages were deleted, and have it read again: a refresh whose history is refused keeps the one
  * the thread has. What is still being read was asked for while they were there.
  */

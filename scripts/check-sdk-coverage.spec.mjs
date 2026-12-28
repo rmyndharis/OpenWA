@@ -103,7 +103,9 @@ function withCopy(fn, { crlf = false } = {}) {
       const raw = readFileSync(file, 'utf8');
       const source = raw.replace(/\r\n/g, '\n');
       assert.ok(source.includes(from), `${path} no longer contains ${JSON.stringify(from)}: move this anchor`);
-      writeFileSync(file, source.replace(from, to));
+      const edited = source.replace(from, to);
+      // The file keeps the line endings it had, so a CRLF case gives its verdict on CRLF sources alone.
+      writeFileSync(file, raw.includes('\r\n') ? edited.replace(/\n/g, '\r\n') : edited);
       return () => writeFileSync(file, raw);
     };
     const whole = run();

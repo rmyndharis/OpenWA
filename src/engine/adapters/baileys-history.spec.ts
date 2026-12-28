@@ -61,6 +61,63 @@ describe('history chat previews', () => {
   });
 });
 
+describe('files of the imported history', () => {
+  const bill = { mimetype: 'application/pdf', filename: 'bill.pdf', omitted: true, sizeBytes: 9 };
+  it.each<[string, Record<string, unknown>, string, object | undefined]>([
+    [
+      'a document',
+      { documentMessage: { mimetype: 'application/pdf', fileName: 'bill.pdf', fileLength: 9 } },
+      'document',
+      bill,
+    ],
+    [
+      'a business message with one above its text',
+      {
+        templateMessage: {
+          hydratedTemplate: {
+            hydratedContentText: 'Your bill',
+            documentMessage: { mimetype: 'application/pdf', fileName: 'bill.pdf', fileLength: 9 },
+          },
+        },
+      },
+      'text',
+      bill,
+    ],
+    ['a text, which has none', { conversation: 'hi' }, 'text', undefined],
+  ])(
+    'says the kind, the name and the size of the file of %s, and does not fetch it',
+    async (_what, message, type, media) => {
+      const handed: unknown[] = [];
+      const host = {
+        loadLib: () =>
+          Promise.resolve({
+            normalizeMessageContent: (m: unknown) => m,
+            getContentType: (m: object) => Object.keys(m)[0],
+            proto: { Message: { ProtocolMessage: { Type: { REVOKE: 0 } } } },
+          }),
+        normalizedSelfJid: () => 'me@s.whatsapp.net',
+        toNeutralJid: (id: string) => id,
+        extractEphemeralDuration: () => undefined,
+        recordMessage: jest.fn(),
+        upsertContacts: jest.fn(),
+        getOnHistoryMessages: () => (messages: unknown[]) => void handed.push(...messages),
+        wasDeletedForEveryone: () => false,
+      } as unknown as BaileysHistoryHost;
+
+      await new BaileysHistory(host).captureHistoryMessages([
+        {
+          key: { id: 'H1', remoteJid: '100@s.whatsapp.net', fromMe: false },
+          message,
+          messageTimestamp: 100,
+        },
+      ]);
+
+      expect(handed).toEqual([expect.objectContaining({ type })]);
+      expect((handed[0] as { media?: unknown }).media).toEqual(media);
+    },
+  );
+});
+
 describe('history messages made of protocol noise', () => {
   /** Baileys 7.1.1 `getContentType`: the first key that is `conversation` or contains `Message`, but the plain sender-key distribution. */
   const libraryContentType = (content: Record<string, unknown>): string | undefined =>

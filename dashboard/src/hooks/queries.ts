@@ -21,6 +21,7 @@ import {
   type CreateInstanceInput,
   type UpdateInstanceInput,
 } from '../services/api';
+import { readAgain } from '../utils/readAgain';
 
 // ── Query Keys ────────────────────────────────────────────────────────
 
@@ -102,7 +103,7 @@ export function useStopSessionMutation() {
   return useMutation({
     mutationFn: (id: string) => sessionApi.stop(id),
     onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.sessions });
+      void readAgain(queryClient, queryKeys.sessions);
     },
   });
 }
@@ -128,7 +129,7 @@ export function useCreateWebhookMutation() {
     mutationFn: ({ sessionId, ...body }: CreateWebhookRequest & { sessionId: string }) =>
       webhookApi.create(sessionId, body),
     onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.webhooks });
+      void readAgain(queryClient, queryKeys.webhooks);
     },
   });
 }
@@ -139,7 +140,7 @@ export function useUpdateWebhookMutation() {
     mutationFn: (params: { sessionId: string; id: string; data: UpdateWebhookRequest }) =>
       webhookApi.update(params.sessionId, params.id, params.data),
     onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.webhooks });
+      void readAgain(queryClient, queryKeys.webhooks);
     },
   });
 }
@@ -149,7 +150,7 @@ export function useDeleteWebhookMutation() {
   return useMutation({
     mutationFn: (params: { sessionId: string; id: string }) => webhookApi.delete(params.sessionId, params.id),
     onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.webhooks });
+      void readAgain(queryClient, queryKeys.webhooks);
     },
   });
 }
@@ -171,7 +172,7 @@ export function useCreateTemplateMutation() {
     mutationFn: (params: { sessionId: string; data: TemplatePayload }) =>
       templateApi.create(params.sessionId, params.data),
     onSettled: (_template, _error, params) => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.templates(params.sessionId) });
+      void readAgain(queryClient, queryKeys.templates(params.sessionId));
     },
   });
 }
@@ -189,7 +190,7 @@ export function useUpdateTemplateMutation() {
       );
     },
     onSettled: (_saved, _error, params) => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.templates(params.sessionId) });
+      void readAgain(queryClient, queryKeys.templates(params.sessionId));
     },
   });
 }
@@ -199,7 +200,7 @@ export function useDeleteTemplateMutation() {
   return useMutation({
     mutationFn: (params: { sessionId: string; id: string }) => templateApi.delete(params.sessionId, params.id),
     onSettled: (_template, _error, params) => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.templates(params.sessionId) });
+      void readAgain(queryClient, queryKeys.templates(params.sessionId));
     },
   });
 }
@@ -224,7 +225,7 @@ export function useCreateAutomationRuleMutation() {
     mutationFn: (params: { sessionId: string; data: AutomationRulePayload }) =>
       automationApi.create(params.sessionId, params.data),
     onSettled: (_rule, _error, params) => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.automationRules(params.sessionId) });
+      void readAgain(queryClient, queryKeys.automationRules(params.sessionId));
     },
   });
 }
@@ -241,7 +242,7 @@ export function useUpdateAutomationRuleMutation() {
       );
     },
     onSettled: (_saved, _error, params) => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.automationRules(params.sessionId) });
+      void readAgain(queryClient, queryKeys.automationRules(params.sessionId));
     },
   });
 }
@@ -251,7 +252,7 @@ export function useDeleteAutomationRuleMutation() {
   return useMutation({
     mutationFn: (params: { sessionId: string; id: string }) => automationApi.remove(params.sessionId, params.id),
     onSettled: (_rule, _error, params) => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.automationRules(params.sessionId) });
+      void readAgain(queryClient, queryKeys.automationRules(params.sessionId));
     },
   });
 }
@@ -279,7 +280,7 @@ export function useCreateApiKeyMutation() {
       expiresAt?: string;
     }) => apiKeyApi.create(data),
     onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.apiKeys });
+      void readAgain(queryClient, queryKeys.apiKeys);
     },
   });
 }
@@ -303,7 +304,7 @@ export function useUpdateApiKeyMutation() {
       };
     }) => apiKeyApi.update(id, data),
     onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.apiKeys });
+      void readAgain(queryClient, queryKeys.apiKeys);
     },
   });
 }
@@ -313,7 +314,7 @@ export function useDeleteApiKeyMutation() {
   return useMutation({
     mutationFn: (id: string) => apiKeyApi.delete(id),
     onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.apiKeys });
+      void readAgain(queryClient, queryKeys.apiKeys);
     },
   });
 }
@@ -323,7 +324,7 @@ export function useRevokeApiKeyMutation() {
   return useMutation({
     mutationFn: (id: string) => apiKeyApi.revoke(id),
     onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.apiKeys });
+      void readAgain(queryClient, queryKeys.apiKeys);
     },
   });
 }
@@ -385,7 +386,7 @@ export function useCreateInstanceMutation(pluginId: string) {
   return useMutation({
     mutationFn: (body: CreateInstanceInput) => pluginInstancesApi.create(pluginId, body),
     onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.pluginInstances(pluginId) });
+      void readAgain(queryClient, queryKeys.pluginInstances(pluginId));
     },
   });
 }
@@ -395,7 +396,7 @@ export function useRegenerateInstanceSecretMutation(pluginId: string) {
   return useMutation({
     mutationFn: (instanceId: string) => pluginInstancesApi.regenerateSecret(pluginId, instanceId),
     onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.pluginInstances(pluginId) });
+      void readAgain(queryClient, queryKeys.pluginInstances(pluginId));
     },
   });
 }
@@ -406,7 +407,7 @@ export function useUpdateInstanceMutation(pluginId: string) {
     mutationFn: (params: { instanceId: string; body: UpdateInstanceInput }) =>
       pluginInstancesApi.update(pluginId, params.instanceId, params.body),
     onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.pluginInstances(pluginId) });
+      void readAgain(queryClient, queryKeys.pluginInstances(pluginId));
     },
   });
 }
@@ -416,7 +417,7 @@ export function useDeleteInstanceMutation(pluginId: string) {
   return useMutation({
     mutationFn: (instanceId: string) => pluginInstancesApi.remove(pluginId, instanceId),
     onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.pluginInstances(pluginId) });
+      void readAgain(queryClient, queryKeys.pluginInstances(pluginId));
     },
   });
 }

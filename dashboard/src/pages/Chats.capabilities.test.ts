@@ -51,6 +51,9 @@ const stored = (chatId: string, id: string, body: string, ts: number): ChatMessa
 const rows = new Map<string, ChatMessage[]>();
 let denied: string[] = [];
 let profilePictureUrl: string | null = null;
+/** Whose stories the gateway holds, and what the next read of them waits for before it answers those of when it was sent. */
+let storiesOf = ['Alice'];
+let storyRead: Promise<void> | null = null;
 const calls: string[] = [];
 
 const json = (data: unknown, status = 200) =>
@@ -100,24 +103,24 @@ function installFetchStub(): void {
         ? blocked('channels:read')
         : json([{ id: 'cm-1', body: 'Version 2 is out', timestamp: 1_700_000_300, hasMedia: false }]);
     }
-    if (method === 'POST' && path === `/api/sessions/${SESSION.id}/status/text`) {
-      return denied.includes('status:send') ? blocked('status:send') : json({ success: true });
+    if (method === 'POST' && path === `/api/sessions/${SESSION.id}/status/send-text`) {
+      if (denied.includes('status:send')) return blocked('status:send');
+      storiesOf = [...storiesOf, 'My own'];
+      return json({ success: true });
     }
     if (method === 'GET' && path === `/api/sessions/${SESSION.id}/status`) {
-      return denied.includes('status:read')
-        ? blocked('status:read')
-        : json({
-            statuses: [
-              {
-                id: 'st-1',
-                contact: { id: ALICE.id, name: 'Alice' },
-                type: 'text',
-                caption: 'Out of office',
-                timestamp: '2026-01-01T10:00:00.000Z',
-                expiresAt: '2026-01-02T10:00:00.000Z',
-              },
-            ],
-          });
+      if (denied.includes('status:read')) return blocked('status:read');
+      const statuses = storiesOf.map((name, n) => ({
+        id: `st-${n + 1}`,
+        contact: { id: n === 0 ? ALICE.id : `1555000900${n}@c.us`, name },
+        type: 'text',
+        caption: 'Out of office',
+        timestamp: '2026-01-01T10:00:00.000Z',
+        expiresAt: '2026-01-02T10:00:00.000Z',
+      }));
+      const held = storyRead;
+      storyRead = null;
+      return held ? held.then(() => json({ statuses })) : json({ statuses });
     }
     return json({ message: `unstubbed ${method} ${path}` }, 404);
   };
@@ -163,6 +166,8 @@ afterEach(async () => {
   rtl.cleanup();
   sessionStorage.clear();
   profilePictureUrl = null;
+  storiesOf = ['Alice'];
+  storyRead = null;
   resetSocketDouble();
   queryClient?.clear();
   queryClient = undefined;
@@ -426,6 +431,23 @@ test('useChannelMessages stays disabled when enabled is false even with sessionI
     [],
     'disabled useChannelMessages still fired a request',
   );
+});
+
+test('a status posted while the statuses are first read is listed once that landed', async () => {
+  let land = () => {};
+  storyRead = new Promise(resolve => (land = resolve));
+  const { container } = renderLiveAs([], 'whatsapp-web.js');
+  await rtl.screen.findByText('Alice');
+  rtl.fireEvent.click(rtl.screen.getByRole('tab', { name: 'Status' }));
+  rtl.fireEvent.click(await rtl.screen.findByRole('button', { name: 'Post a status' }));
+  const dialog = await rtl.screen.findByRole('dialog');
+  rtl.fireEvent.change(rtl.within(dialog).getByLabelText('Text'), { target: { value: 'Back soon' } });
+  rtl.fireEvent.click(rtl.within(dialog).getByRole('button', { name: 'Post' }));
+  await rtl.waitFor(() => assert.ok(rtl.screen.queryByRole('dialog') === null, 'the status was not posted'));
+
+  land();
+  const sidebar = container.querySelector('.chats-sidebar') as HTMLElement;
+  await rtl.within(sidebar).findByText('My own');
 });
 
 test('revoking status:read while viewing a status clears the status pane, keeps the Status tab when status:send remains, and resets to Chats once status:send is also revoked without a 403 refetch', async () => {

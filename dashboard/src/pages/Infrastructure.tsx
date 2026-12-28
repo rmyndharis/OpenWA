@@ -240,7 +240,8 @@ export function Infrastructure() {
       // one the page reads back, or takes from what the save sent when that read fails. It asks for (and names) the
       // containers whose datastore is switched off, then those neither host reaches, and none whose host it cannot
       // tell, so the dialog lists what the server stops. The form is seeded once, so the refetch keeps any edit in
-      // progress.
+      // progress. A read still out was sent before the save.
+      void queryClient.cancelQueries({ queryKey: ['infra', 'config'] });
       const saved = await queryClient
         .fetchQuery({ queryKey: ['infra', 'config'], queryFn: infraApi.getConfig, staleTime: 0 })
         .catch(() => undefined);

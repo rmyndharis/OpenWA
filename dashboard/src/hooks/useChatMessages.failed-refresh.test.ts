@@ -11,18 +11,17 @@ import { focusManager, QueryClient, QueryClientProvider } from '@tanstack/react-
 import type {
   clearThread as clearFn,
   loadMoreOfThread as loadMoreFn,
-  readThreadsAgain as readAgainFn,
   updateCachedMessages as updateFn,
   upsertCachedMessage as upsertFn,
   useChatMessages as useChatMessagesFn,
 } from './useChatMessages.ts';
+import { readAgain } from '../utils/readAgain.ts';
 
 type RTL = typeof import('@testing-library/react');
 let rtl: RTL;
 let useChatMessages: typeof useChatMessagesFn;
 let clearThread: typeof clearFn;
 let loadMoreOfThread: typeof loadMoreFn;
-let readThreadsAgain: typeof readAgainFn;
 let updateCachedMessages: typeof updateFn;
 let upsertCachedMessage: typeof upsertFn;
 const clients: QueryClient[] = [];
@@ -142,7 +141,7 @@ before(async () => {
     return Promise.resolve(json({ message: 'unstubbed ' + url.pathname }, 404));
   }) as typeof fetch;
   rtl = await import('@testing-library/react');
-  ({ useChatMessages, clearThread, loadMoreOfThread, readThreadsAgain, updateCachedMessages, upsertCachedMessage } =
+  ({ useChatMessages, clearThread, loadMoreOfThread, updateCachedMessages, upsertCachedMessage } =
     await import('./useChatMessages.ts'));
 });
 
@@ -338,7 +337,7 @@ for (const [what, failed] of [
       await rtl.waitFor(() => assert.equal(late.length, 1));
       unmount();
       newest = [gap()]; // what the thread missed
-      await readThreadsAgain(client, ['messages', 's1']);
+      await readAgain(client, ['messages', 's1']);
       unanswered = undefined;
       const wrapper = ({ children }: { children: ReactNode }) =>
         createElement(QueryClientProvider, { client }, children);
@@ -368,7 +367,7 @@ for (const left of [false, true]) {
     if (left) unmount();
     newest = [gap()];
     unanswered = undefined;
-    void readThreadsAgain(client, ['messages', 's1']);
+    void readAgain(client, ['messages', 's1']);
     await rtl.act(async () => {
       late[0]();
       await moment();
@@ -381,10 +380,10 @@ for (const left of [false, true]) {
 test('a refresh still out for a chat that was left does not end the mark of the next', async () => {
   const { client, unmount } = await open();
   unanswered = 0;
-  void readThreadsAgain(client, ['messages', 's1']);
+  void readAgain(client, ['messages', 's1']);
   await rtl.waitFor(() => assert.equal(late.length, 1));
   unmount();
-  await readThreadsAgain(client, ['messages', 's1']);
+  await readAgain(client, ['messages', 's1']);
   late[0]();
   await moment();
   assert.equal(client.getQueryState(KEY)?.isInvalidated, true);
@@ -393,7 +392,7 @@ test('a refresh still out for a chat that was left does not end the mark of the 
 test('an open thread that is read again is read once, also while its refresh or an older page is out', async () => {
   const { client, result } = await open();
   stored.length = 0;
-  await rtl.act(() => readThreadsAgain(client, ['messages', 's1']));
+  await rtl.act(() => readAgain(client, ['messages', 's1']));
   await moment();
   assert.deepEqual(
     stored.map(read => read.offset),
@@ -406,8 +405,8 @@ test('an open thread that is read again is read once, also while its refresh or 
     const page = loadMoreOfThread(client, KEY, result.current);
     await rtl.waitFor(() => assert.equal(stored.length, 1));
     unanswered = undefined;
-    void readThreadsAgain(client, ['messages', 's1']);
-    void readThreadsAgain(client, ['messages', 's1']);
+    void readAgain(client, ['messages', 's1']);
+    void readAgain(client, ['messages', 's1']);
     await page;
   });
   await moment();

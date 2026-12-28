@@ -1153,6 +1153,35 @@ describe('Baileys inbound messages held for storage', () => {
       false,
     ],
     ['a text', text('A', 'c@s.whatsapp.net'), false],
+    [
+      'a business message with a file in its header',
+      {
+        ...text('A', 'c@s.whatsapp.net'),
+        message: { interactiveMessage: { header: { documentMessage: { fileLength: 3 } }, body: { text: 'bill' } } },
+      },
+      true,
+    ],
+    [
+      'a business message with a file over the cap in its header',
+      {
+        ...text('A', 'c@s.whatsapp.net'),
+        message: { interactiveMessage: { header: { documentMessage: { fileLength: 60 * 1024 * 1024 } } } },
+      },
+      false,
+    ],
+    [
+      'a product with its picture',
+      {
+        ...text('A', 'c@s.whatsapp.net'),
+        message: { productMessage: { product: { productId: 'P1', productImage: { fileLength: 3 } } } },
+      },
+      true,
+    ],
+    [
+      'a business message with a title in its header',
+      { ...text('A', 'c@s.whatsapp.net'), message: { interactiveMessage: { header: { title: 'Bill' } } } },
+      false,
+    ],
   ] as Array<[string, WAMessage, boolean]>)(
     'plans a download for %s exactly when processing downloads it',
     async (_, msg, planned) => {

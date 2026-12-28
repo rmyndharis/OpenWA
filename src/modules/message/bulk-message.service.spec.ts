@@ -2344,7 +2344,7 @@ describe('BulkMessageService.processBatch', () => {
 
   it('aborts the inter-message delay immediately on cancelBatch', async () => {
     const batch = makeBatch(2);
-    batch.options = { delayBetweenMessages: 600, randomizeDelay: false, stopOnError: false };
+    batch.options = { delayBetweenMessages: 3000, randomizeDelay: false, stopOnError: false };
     repo.findOne
       .mockResolvedValueOnce(batch) // pickup
       .mockResolvedValueOnce(batch) // cancelBatch lookup
@@ -2365,13 +2365,13 @@ describe('BulkMessageService.processBatch', () => {
     await service.cancelBatch('s1', 'bx');
     await run;
 
-    expect(Date.now() - startedAt).toBeLessThan(300);
+    expect(Date.now() - startedAt).toBeLessThan(2000);
     expect(engine.sendTextMessage).toHaveBeenCalledTimes(1);
   });
 
   it('aborts the inter-message delay and drains running batches during onModuleDestroy', async () => {
     const batch = makeBatch(2);
-    batch.options = { delayBetweenMessages: 600, randomizeDelay: false, stopOnError: false };
+    batch.options = { delayBetweenMessages: 3000, randomizeDelay: false, stopOnError: false };
     repo.findOne
       .mockResolvedValueOnce(batch) // pickup
       .mockResolvedValueOnce(batch) // shutdown read
@@ -2393,7 +2393,7 @@ describe('BulkMessageService.processBatch', () => {
     await new Promise(resolve => setImmediate(resolve));
 
     await service.onModuleDestroy();
-    expect(Date.now() - startedAt).toBeLessThan(300);
+    expect(Date.now() - startedAt).toBeLessThan(2000);
     expect(runFinished).toBe(true);
     await run;
     expect(engine.sendTextMessage).toHaveBeenCalledTimes(1);

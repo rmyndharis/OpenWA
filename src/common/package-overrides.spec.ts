@@ -27,3 +27,34 @@ describe('package.json overrides', () => {
     expect(names.filter(name => !installed.has(name))).toEqual([]);
   });
 });
+
+/**
+ * A lockfile written anew can bring back a version with a published advisory. `check:audit` stops at high and critical
+ * ones, and only once the registry lists them.
+ */
+describe('locked versions with their published advisories closed', () => {
+  it.each([
+    ['package-lock.json', 'ws', ['8.23.4']],
+    ['package-lock.json', 'brace-expansion', ['1.1.22', '2.1.8', '5.1.6']],
+    ['package-lock.json', 'minimatch', ['3.1.5', '5.1.9', '11.0.28']],
+    ['package-lock.json', '@isaacs/nonrecursive-glob-match', ['1.1.13']],
+    ['package-lock.json', 'music-metadata', ['13.7.0']],
+    ['dashboard/package-lock.json', 'ws', ['8.23.4']],
+    ['dashboard/package-lock.json', 'brace-expansion', ['5.1.6']],
+    ['dashboard/package-lock.json', 'minimatch', ['11.0.28']],
+    ['dashboard/package-lock.json', '@isaacs/nonrecursive-glob-match', ['1.1.13']],
+    ['dashboard/package-lock.json', 'i18next', ['27.2.17']],
+  ])('%s holds %s at %j or later', (file, name, floors) => {
+    const { packages } = JSON.parse(readFileSync(join(__dirname, '..', '..', file), 'utf8')) as {
+      packages: Record<string, { version: string }>;
+    };
+    const copies = Object.entries(packages).filter(([path]) => path.endsWith(`node_modules/${name}`));
+    expect(copies.length).toBeGreaterThan(0);
+    // A copy of a later major than any named here is past them all.
+    const below = copies.filter(([, { version }]) => {
+      const floor = floors.find(f => parseInt(f) >= parseInt(version)) ?? '0';
+      return version.localeCompare(floor, 'en', { numeric: true }) < 0;
+    });
+    expect(below.map(([path, { version }]) => `${path} ${version}`)).toEqual([]);
+  });
+});
