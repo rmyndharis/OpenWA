@@ -64,6 +64,7 @@
     "dashboard": "대시보드",
     "sessions": "세션",
     "chats": "채팅",
+    "autoReply": "자동 응답",
     "numberChecker": "번호 확인",
     "webhooks": "웹훅",
     "templates": "템플릿",
@@ -668,6 +669,7 @@
       "contactPlaceholder": "번호 또는 WhatsApp ID...",
       "textPlaceholder": "일치시킬 텍스트...",
       "addValue": "\"{{value}}\" 추가",
+      "notAdded": "이 텍스트는 조건에 포함되지 않았습니다. 번호나 WhatsApp ID를 한 번에 하나씩 추가하거나 입력란을 비우세요.",
       "yes": "예",
       "no": "아니요",
       "fields": {
@@ -828,6 +830,42 @@
       "copied": "템플릿 이름이 복사되었습니다"
     },
     "sessionSelect": "세션"
+  },
+  "autoReply": {
+    "title": "자동 응답",
+    "subtitle": "받은 메시지에 자동으로 응답합니다. 규칙은 위에서 아래로 확인하며, 처음 일치하는 규칙이 응답합니다.",
+    "newRule": "새 규칙",
+    "createTitle": "규칙 생성",
+    "editTitle": "규칙 편집",
+    "deleteTitle": "규칙 삭제",
+    "deleteConfirm": "\"{{name}}\" 규칙을 삭제할까요? 이 작업은 되돌릴 수 없습니다.",
+    "sessionHint": "이 규칙은 {{name}} 세션에서 응답합니다.",
+    "namePlaceholder": "예: 가격표",
+    "reply": "응답",
+    "replyPlaceholder": "메시지 감사합니다! 가격표는 여기에서 확인하세요: https://example.com/prices",
+    "conditions": "조건",
+    "conditionsHint": "모든 조건이 일치하면 규칙이 응답합니다. 채널, 브로드캐스트 목록, 상태에는 채팅 유형 조건에서 지정한 경우에만 응답합니다.",
+    "everyMessage": "조건이 없으면 이 규칙은 그룹을 포함해 받은 모든 메시지에 응답합니다.",
+    "groupsToo": "그룹을 제외하는 조건이 없으므로 이 규칙은 그룹에서도 응답합니다.",
+    "cooldown": "채팅별 대기 시간(초)",
+    "cooldownHint": "규칙이 채팅에서 응답한 뒤 그 채팅에서 다시 응답하지 않는 시간입니다. 비워 두면 {{seconds}}이(가) 적용됩니다. 0이면 두 자동 응답기가 서로 쉬지 않고 응답할 수 있습니다.",
+    "cooldownInvalid": "0에서 {{max}} 사이의 정수를 입력하세요.",
+    "empty": {
+      "title": "아직 규칙이 없습니다",
+      "description": "규칙을 추가하면 이 세션이 일치하는 메시지에 응답합니다.",
+      "noSessions": "규칙을 추가하기 전에 WhatsApp 세션을 만드세요.",
+      "loadErrorTitle": "규칙을 불러올 수 없습니다",
+      "forbiddenTitle": "자동 응답 규칙에 접근할 수 없습니다",
+      "forbidden": "자동 응답 규칙을 사용하려면 운영자 또는 관리자 역할의 API 키가 필요합니다."
+    },
+    "toasts": {
+      "created": "규칙이 생성되었습니다",
+      "createFailed": "규칙 생성 실패: {{message}}",
+      "updated": "규칙이 업데이트되었습니다",
+      "updateFailed": "규칙 업데이트 실패: {{message}}",
+      "deleted": "규칙이 삭제되었습니다",
+      "deleteFailed": "규칙 삭제 실패: {{message}}"
+    }
   },
   "apiKeys": {
     "capabilities": {

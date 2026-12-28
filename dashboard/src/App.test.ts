@@ -113,8 +113,10 @@ test('an operator opening /number-checker gets the Number Checker page', async (
 for (const [page, capability] of [
   ['sessions', 'sessions:read'],
   ['chats', 'chats:read'],
-  // Chats and Templates both start from the session list, and can show nothing but its refusal without it.
+  // Chats, Auto Reply and Templates start from the session list, and can show nothing but its refusal without it.
   ['chats', 'sessions:read'],
+  ['autoreply', 'automation:read'],
+  ['autoreply', 'sessions:read'],
   ['number-checker', 'contacts:read'],
   ['webhooks', 'webhooks:read'],
   ['templates', 'templates:read'],
@@ -411,5 +413,37 @@ test('signing out stays silent on Login when DELETE /auth/session confirms { ok:
     assert.equal(rtl.screen.queryByRole('alert'), null);
   } finally {
     globalThis.fetch = previous;
+  }
+});
+
+// The gateway can be on this machine or on the local network, which a browser without internet reaches all the same.
+// The app's own query client is what decides whether a request waits for the browser to call itself online.
+test('a list is read and a change is sent while the browser calls itself offline', async () => {
+  const { onlineManager } = await import('@tanstack/react-query');
+  const rules = '/api/sessions/s1/automation-rules';
+  onlineManager.setOnline(false);
+  try {
+    renderAt('/autoreply', 'operator');
+    await rtl.waitFor(() => assert.ok(requested.includes(rules), 'the list waits for the browser to be online'));
+    const create = await rtl.screen.findByRole<HTMLButtonElement>('button', { name: 'New Rule' });
+    await rtl.waitFor(() => assert.equal(create.disabled, false));
+    const asked = () => requested.filter(path => path === rules).length;
+    // The stub refuses the list, which is asked for once more before the page says so.
+    await rtl.screen.findByText(`unstubbed ${rules}`, undefined, { timeout: 5_000 });
+    const before = asked();
+    rtl.fireEvent.click(create);
+    for (const [label, value] of [
+      ['Name', 'Away'],
+      ['Reply', 'Back at nine.'],
+    ]) {
+      rtl.fireEvent.change(rtl.screen.getByLabelText(label), { target: { value } });
+    }
+    rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Create' }));
+    await rtl.waitFor(() => assert.ok(asked() > before, 'the rule waits for the browser to be online'));
+    await rtl.waitFor(() =>
+      assert.equal(rtl.screen.getByRole<HTMLButtonElement>('button', { name: 'Cancel' }).disabled, false),
+    );
+  } finally {
+    onlineManager.setOnline(true);
   }
 });

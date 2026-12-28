@@ -665,6 +665,13 @@
   font-weight: 600;
 }
 
+/* A notice above a list stands in line with the search field; what is around it reaches both edges. */
+.chats-page .chats-sidebar .error-banner,
+.chats-page .channel-room .error-banner {
+  flex-shrink: 0;
+  margin: 0.75rem 1rem 0.25rem;
+}
+
 /* Lists */
 .chats-page .chats-list {
   flex: 1;
@@ -3752,6 +3759,10 @@
 .chats-page .status-compose-modal .compose-manual-recipient-row input {
   flex: 1;
   min-width: 0;
+}
+
+.chats-page .status-compose-modal .error-banner {
+  margin: 0.5rem 0 0;
 }
 
 .chats-page .status-compose-modal .compose-recipients {

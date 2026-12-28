@@ -45,6 +45,7 @@ const FOCUS_CUES: [string, string[]][] = [
     'pages/ApiKeys.css',
     ['.api-keys-page .modal-body > textarea:focus', '.api-keys-page .permission-search:focus-within'],
   ],
+  ['pages/AutoReply.css', ['.auto-reply-page .modal-body > textarea:focus']],
   [
     'pages/Chats.css',
     [

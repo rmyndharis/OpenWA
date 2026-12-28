@@ -988,11 +988,13 @@ async function fetchWithin(
     settled();
     throw error;
   }
-  // Bodiless responses (204/205/304) have nothing left for the caller's abort to stop.
-  if (!response.body) {
-    if (response.status === 204 || response.status === 205 || response.status === 304) settled();
+  // Bodiless responses (204/205/304) have nothing left for the caller's abort to stop. Told by their status: Chrome
+  // gives a 204 an empty stream for a body, which the Response below would refuse to hold.
+  if (response.status === 204 || response.status === 205 || response.status === 304) {
+    settled();
     return response;
   }
+  if (!response.body) return response;
   // Keep custom response readers intact when a caller/double overrides json/text/blob directly.
   if (Object.hasOwn(response, 'json') || Object.hasOwn(response, 'text') || Object.hasOwn(response, 'blob')) {
     return response;
@@ -2116,4 +2118,49 @@ export interface MessageStats {
 export const statsApi = {
   getOverview: () => request<OverviewStats>('/stats/overview'),
   getMessages: (period: StatsPeriod) => request<MessageStats>(`/stats/messages?period=${enc(period)}`),
+};
+
+// =============================================================================
+// Automation Rules (Auto-Reply) API
+// =============================================================================
+
+export interface AutomationRule {
+  id: string;
+  sessionId: string;
+  name: string;
+  enabled: boolean;
+  /** The webhook filter shape. Null, or no condition in it, matches every incoming message. */
+  conditions: WebhookFilters | null;
+  replyText: string;
+  /** How long the rule stays quiet in a chat after it replied there; 0 turns that off. */
+  cooldownSeconds: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AutomationRulePayload {
+  name: string;
+  replyText: string;
+  conditions?: WebhookFilters | null;
+  /** Left out, a create takes the gateway's default (60) and an update keeps the stored value. */
+  cooldownSeconds?: number;
+  enabled?: boolean;
+}
+
+export const automationApi = {
+  list: (sessionId: string) => request<AutomationRule[]>(`/sessions/${enc(sessionId)}/automation-rules`),
+  create: (sessionId: string, data: AutomationRulePayload) =>
+    request<AutomationRule>(`/sessions/${enc(sessionId)}/automation-rules`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  update: (sessionId: string, ruleId: string, data: Partial<AutomationRulePayload>) =>
+    request<AutomationRule>(`/sessions/${enc(sessionId)}/automation-rules/${enc(ruleId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    }),
+  remove: (sessionId: string, ruleId: string) =>
+    request<void>(`/sessions/${enc(sessionId)}/automation-rules/${enc(ruleId)}`, {
+      method: 'DELETE',
+    }),
 };

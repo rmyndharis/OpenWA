@@ -66,6 +66,7 @@
     "dashboard": "Painel",
     "sessions": "Sessões",
     "chats": "Chats",
+    "autoReply": "Resposta automática",
     "numberChecker": "Verificador de números",
     "webhooks": "Webhooks",
     "apiKeys": "Chaves API",
@@ -674,6 +675,7 @@
       "contactPlaceholder": "Número ou ID do WhatsApp...",
       "textPlaceholder": "Texto a pesquisar...",
       "addValue": "Adicionar \"{{value}}\"",
+      "notAdded": "Este texto não faz parte da condição. Adicione um número ou ID do WhatsApp por vez, ou limpe o campo.",
       "yes": "Sim",
       "no": "Não",
       "fields": {
@@ -1107,6 +1109,42 @@
       "copied": "Nome do modelo copiado"
     },
     "sessionSelect": "Sessão"
+  },
+  "autoReply": {
+    "title": "Resposta automática",
+    "subtitle": "Responda automaticamente às mensagens recebidas. As regras são testadas de cima para baixo, e a primeira que corresponder responde.",
+    "newRule": "Nova regra",
+    "createTitle": "Criar regra",
+    "editTitle": "Editar regra",
+    "deleteTitle": "Excluir regra",
+    "deleteConfirm": "Excluir a regra \"{{name}}\"? Esta ação não pode ser desfeita.",
+    "sessionHint": "Esta regra responde pela sessão {{name}}.",
+    "namePlaceholder": "ex.: Lista de preços",
+    "reply": "Resposta",
+    "replyPlaceholder": "Obrigado pela sua mensagem! Nossa lista de preços está em https://example.com/prices",
+    "conditions": "Condições",
+    "conditionsHint": "A regra responde quando todas as condições são atendidas. Canais, listas de transmissão e status só recebem resposta quando uma condição de tipo de chat os menciona.",
+    "everyMessage": "Sem condições, esta regra responde a todas as mensagens recebidas, inclusive em grupos.",
+    "groupsToo": "Nenhuma condição exclui os grupos, então esta regra também responde neles.",
+    "cooldown": "Período de silêncio por chat (segundos)",
+    "cooldownHint": "Por quanto tempo a regra fica em silêncio em um chat depois de responder nele. Se ficar vazio, vale {{seconds}}. Com 0, dois sistemas de resposta automática podem responder um ao outro sem pausa.",
+    "cooldownInvalid": "Digite um número inteiro de 0 a {{max}}.",
+    "empty": {
+      "title": "Nenhuma regra ainda",
+      "description": "Adicione uma regra, e esta sessão responderá às mensagens que corresponderem a ela.",
+      "noSessions": "Crie uma sessão do WhatsApp antes de adicionar regras.",
+      "loadErrorTitle": "Não foi possível carregar as regras",
+      "forbiddenTitle": "Sem acesso às regras de resposta automática",
+      "forbidden": "As regras de resposta automática exigem uma chave de API com a função de operador ou administrador."
+    },
+    "toasts": {
+      "created": "Regra criada",
+      "createFailed": "Erro ao criar a regra: {{message}}",
+      "updated": "Regra atualizada",
+      "updateFailed": "Erro ao atualizar a regra: {{message}}",
+      "deleted": "Regra excluída",
+      "deleteFailed": "Erro ao excluir a regra: {{message}}"
+    }
   },
   "numberChecker": {
     "subtitle": "Verifique de forma silenciosa se números de telefone têm contas ativas no WhatsApp, sem enviar mensagens",

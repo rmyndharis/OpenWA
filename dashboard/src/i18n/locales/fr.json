@@ -66,6 +66,7 @@
     "dashboard": "Tableau de bord",
     "sessions": "Sessions",
     "chats": "Discussions",
+    "autoReply": "Réponse automatique",
     "numberChecker": "Vérificateur de numéros",
     "webhooks": "Webhooks",
     "templates": "Templates",
@@ -674,6 +675,7 @@
       "contactPlaceholder": "Numéro ou identifiant WhatsApp...",
       "textPlaceholder": "Texte à rechercher...",
       "addValue": "Ajouter « {{value}} »",
+      "notAdded": "Ce texte ne fait pas partie de la condition. Ajoutez un numéro ou un identifiant WhatsApp à la fois, ou videz le champ.",
       "yes": "Oui",
       "no": "Non",
       "fields": {
@@ -834,6 +836,42 @@
       "copied": "Nom du template copié"
     },
     "sessionSelect": "Session"
+  },
+  "autoReply": {
+    "title": "Réponse automatique",
+    "subtitle": "Répondez automatiquement aux messages entrants. Les règles sont essayées de haut en bas, et la première qui correspond répond.",
+    "newRule": "Nouvelle règle",
+    "createTitle": "Créer une règle",
+    "editTitle": "Modifier la règle",
+    "deleteTitle": "Supprimer la règle",
+    "deleteConfirm": "Supprimer la règle « {{name}} » ? Cette action est irréversible.",
+    "sessionHint": "Cette règle répond depuis la session {{name}}.",
+    "namePlaceholder": "ex. : Liste de prix",
+    "reply": "Réponse",
+    "replyPlaceholder": "Merci pour votre message ! Notre liste de prix est sur https://example.com/prices",
+    "conditions": "Conditions",
+    "conditionsHint": "La règle répond lorsque toutes les conditions sont remplies. Les chaînes, les listes de diffusion et les statuts ne reçoivent une réponse que si une condition de type de discussion les mentionne.",
+    "everyMessage": "Sans condition, cette règle répond à tous les messages entrants, y compris dans les groupes.",
+    "groupsToo": "Aucune condition n'exclut les groupes : cette règle y répond donc aussi.",
+    "cooldown": "Période de silence par discussion (secondes)",
+    "cooldownHint": "Durée pendant laquelle la règle reste silencieuse dans une discussion après y avoir répondu. Si le champ est vide, {{seconds}} s'applique. Avec 0, deux systèmes de réponse automatique peuvent se répondre sans pause.",
+    "cooldownInvalid": "Saisissez un nombre entier de 0 à {{max}}.",
+    "empty": {
+      "title": "Aucune règle pour le moment",
+      "description": "Ajoutez une règle, et cette session répondra aux messages correspondants.",
+      "noSessions": "Créez une session WhatsApp avant d'ajouter des règles.",
+      "loadErrorTitle": "Impossible de charger les règles",
+      "forbiddenTitle": "Aucun accès aux règles de réponse automatique",
+      "forbidden": "Les règles de réponse automatique nécessitent une clé API avec le rôle opérateur ou administrateur."
+    },
+    "toasts": {
+      "created": "Règle créée",
+      "createFailed": "Échec de la création de la règle : {{message}}",
+      "updated": "Règle mise à jour",
+      "updateFailed": "Échec de la mise à jour de la règle : {{message}}",
+      "deleted": "Règle supprimée",
+      "deleteFailed": "Échec de la suppression de la règle : {{message}}"
+    }
   },
   "apiKeys": {
     "capabilities": {

@@ -64,6 +64,7 @@
     "dashboard": "Dashboard",
     "sessions": "Sessions",
     "chats": "Chats",
+    "autoReply": "Auto Reply",
     "numberChecker": "Number Checker",
     "webhooks": "Webhooks",
     "templates": "Templates",
@@ -668,6 +669,7 @@
       "contactPlaceholder": "Number or WhatsApp ID...",
       "textPlaceholder": "Text to match...",
       "addValue": "Add \"{{value}}\"",
+      "notAdded": "This text is not part of the condition. Add one number or WhatsApp ID at a time, or clear the field.",
       "yes": "Yes",
       "no": "No",
       "fields": {
@@ -828,6 +830,42 @@
       "copied": "Template name copied"
     },
     "sessionSelect": "Session"
+  },
+  "autoReply": {
+    "title": "Auto Reply",
+    "subtitle": "Reply to incoming messages automatically. Rules are tried from top to bottom, and the first one that matches replies.",
+    "newRule": "New Rule",
+    "createTitle": "Create Rule",
+    "editTitle": "Edit Rule",
+    "deleteTitle": "Delete Rule",
+    "deleteConfirm": "Delete the rule \"{{name}}\"? This action cannot be undone.",
+    "sessionHint": "This rule replies from the session {{name}}.",
+    "namePlaceholder": "e.g., Price list",
+    "reply": "Reply",
+    "replyPlaceholder": "Thanks for your message! Our price list is at https://example.com/prices",
+    "conditions": "Conditions",
+    "conditionsHint": "The rule replies when all conditions match. Channels, broadcast lists and statuses get a reply only when a chat kind condition names them.",
+    "everyMessage": "With no condition, this rule replies to every incoming message, groups included.",
+    "groupsToo": "No condition leaves groups out, so this rule replies in groups too.",
+    "cooldown": "Quiet period per chat (seconds)",
+    "cooldownHint": "How long the rule stays quiet in a chat after it replied there. Left empty, {{seconds}} applies. With 0, two automatic repliers can answer each other without a pause.",
+    "cooldownInvalid": "Enter a whole number from 0 to {{max}}.",
+    "empty": {
+      "title": "No rules yet",
+      "description": "Add a rule, and this session replies to the messages it matches.",
+      "noSessions": "Create a WhatsApp session before adding rules.",
+      "loadErrorTitle": "Could not load the rules",
+      "forbiddenTitle": "No access to auto-reply rules",
+      "forbidden": "Auto-reply rules require an API key with the operator or admin role."
+    },
+    "toasts": {
+      "created": "Rule created",
+      "createFailed": "Failed to create the rule: {{message}}",
+      "updated": "Rule updated",
+      "updateFailed": "Failed to update the rule: {{message}}",
+      "deleted": "Rule deleted",
+      "deleteFailed": "Failed to delete the rule: {{message}}"
+    }
   },
   "apiKeys": {
     "capabilities": {

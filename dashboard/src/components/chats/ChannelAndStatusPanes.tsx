@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ArrowLeft, CircleDashed, Loader2, Megaphone, MessageSquare } from 'lucide-react';
+import { AlertCircle, ArrowLeft, CircleDashed, Loader2, Megaphone, MessageSquare } from 'lucide-react';
 import type { Channel, ChannelMessage, ContactStatusGroup } from '../../services/api';
 import { stripMentionDelimiters } from '../../utils/chatMessages';
 import { statusFontStyle } from '../../utils/statusFonts';
@@ -46,13 +46,20 @@ export function ChannelRoomPane({
         <Megaphone size={20} />
         <h2 title={channel.name}>{channel.name}</h2>
       </header>
+      {/* A failed refetch keeps the posts on screen. Above the feed, which opens at its newest post, far below its top. */}
+      {Boolean(error) && messages.length > 0 && (
+        <div className="error-banner" role="alert">
+          <AlertCircle size={20} />
+          <span className="error-banner-text">{t('chats.loadMessagesError')}</span>
+        </div>
+      )}
       <div className="messages-list" ref={channelFeedRef}>
         {isLoading ? (
           <div className="messages-loading">
             <Loader2 className="animate-spin" size={32} />
             <span>{t('chats.loadingMessages')}</span>
           </div>
-        ) : error ? (
+        ) : error && messages.length === 0 ? (
           <div className="messages-empty">
             <MessageSquare size={32} />
             <span>{t('chats.loadMessagesError')}</span>

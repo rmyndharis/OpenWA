@@ -64,6 +64,7 @@
     "dashboard": "Dashboard",
     "sessions": "Sitzungen",
     "chats": "Chats",
+    "autoReply": "Automatische Antworten",
     "numberChecker": "Nummernprüfung",
     "webhooks": "Webhooks",
     "templates": "Vorlagen",
@@ -668,6 +669,7 @@
       "contactPlaceholder": "Nummer oder WhatsApp-ID...",
       "textPlaceholder": "Abzugleichender Text...",
       "addValue": "„{{value}}“ hinzufügen",
+      "notAdded": "Dieser Text gehört nicht zur Bedingung. Füge jeweils eine Nummer oder WhatsApp-ID hinzu oder leere das Feld.",
       "yes": "Ja",
       "no": "Nein",
       "fields": {
@@ -828,6 +830,42 @@
       "copied": "Vorlagenname wurde kopiert"
     },
     "sessionSelect": "Sitzung"
+  },
+  "autoReply": {
+    "title": "Automatische Antworten",
+    "subtitle": "Beantworte eingehende Nachrichten automatisch. Regeln werden von oben nach unten geprüft, und die erste passende antwortet.",
+    "newRule": "Neue Regel",
+    "createTitle": "Regel erstellen",
+    "editTitle": "Regel bearbeiten",
+    "deleteTitle": "Regel löschen",
+    "deleteConfirm": "Regel „{{name}}“ löschen? Diese Aktion kann nicht rückgängig gemacht werden.",
+    "sessionHint": "Diese Regel antwortet aus der Sitzung {{name}}.",
+    "namePlaceholder": "z. B. Preisliste",
+    "reply": "Antwort",
+    "replyPlaceholder": "Danke für deine Nachricht! Unsere Preisliste findest du unter https://example.com/prices",
+    "conditions": "Bedingungen",
+    "conditionsHint": "Die Regel antwortet, wenn alle Bedingungen erfüllt sind. Kanäle, Broadcast-Listen und Statusmeldungen erhalten nur dann eine Antwort, wenn eine Bedingung für den Chat-Typ sie nennt.",
+    "everyMessage": "Ohne Bedingung beantwortet diese Regel jede eingehende Nachricht, auch in Gruppen.",
+    "groupsToo": "Keine Bedingung schließt Gruppen aus, daher antwortet diese Regel auch in Gruppen.",
+    "cooldown": "Ruhezeit pro Chat (Sekunden)",
+    "cooldownHint": "Wie lange die Regel in einem Chat schweigt, nachdem sie dort geantwortet hat. Bleibt das Feld leer, gilt {{seconds}}. Bei 0 können sich zwei automatische Antworter ohne Pause gegenseitig antworten.",
+    "cooldownInvalid": "Gib eine ganze Zahl von 0 bis {{max}} ein.",
+    "empty": {
+      "title": "Noch keine Regeln",
+      "description": "Füge eine Regel hinzu, und diese Sitzung beantwortet die passenden Nachrichten.",
+      "noSessions": "Erstelle eine WhatsApp-Sitzung, bevor du Regeln hinzufügst.",
+      "loadErrorTitle": "Regeln konnten nicht geladen werden",
+      "forbiddenTitle": "Kein Zugriff auf Regeln für automatische Antworten",
+      "forbidden": "Regeln für automatische Antworten erfordern einen API-Schlüssel mit der Rolle Operator oder Admin."
+    },
+    "toasts": {
+      "created": "Regel wurde erstellt",
+      "createFailed": "Regel konnte nicht erstellt werden: {{message}}",
+      "updated": "Regel wurde aktualisiert",
+      "updateFailed": "Regel konnte nicht aktualisiert werden: {{message}}",
+      "deleted": "Regel wurde gelöscht",
+      "deleteFailed": "Regel konnte nicht gelöscht werden: {{message}}"
+    }
   },
   "apiKeys": {
     "capabilities": {

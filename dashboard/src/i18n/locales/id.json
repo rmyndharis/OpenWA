@@ -64,6 +64,7 @@
     "dashboard": "Dasbor",
     "sessions": "Sesi",
     "chats": "Obrolan",
+    "autoReply": "Balasan Otomatis",
     "numberChecker": "Pemeriksa Nomor",
     "webhooks": "Webhook",
     "templates": "Templat",
@@ -668,6 +669,7 @@
       "contactPlaceholder": "Nomor atau ID WhatsApp...",
       "textPlaceholder": "Teks yang dicocokkan...",
       "addValue": "Tambah \"{{value}}\"",
+      "notAdded": "Teks ini belum masuk ke kondisi. Tambahkan satu nomor atau ID WhatsApp setiap kali, atau kosongkan kolomnya.",
       "yes": "Ya",
       "no": "Tidak",
       "fields": {
@@ -828,6 +830,42 @@
       "copied": "Nama templat disalin"
     },
     "sessionSelect": "Sesi"
+  },
+  "autoReply": {
+    "title": "Balasan Otomatis",
+    "subtitle": "Balas pesan masuk secara otomatis. Aturan dicoba dari atas ke bawah, dan aturan pertama yang cocok akan membalas.",
+    "newRule": "Aturan Baru",
+    "createTitle": "Buat Aturan",
+    "editTitle": "Edit Aturan",
+    "deleteTitle": "Hapus Aturan",
+    "deleteConfirm": "Hapus aturan \"{{name}}\"? Tindakan ini tidak dapat dibatalkan.",
+    "sessionHint": "Aturan ini membalas dari sesi {{name}}.",
+    "namePlaceholder": "mis. Daftar harga",
+    "reply": "Balasan",
+    "replyPlaceholder": "Terima kasih atas pesan Anda! Daftar harga kami ada di https://example.com/prices",
+    "conditions": "Kondisi",
+    "conditionsHint": "Aturan membalas jika semua kondisi cocok. Saluran, daftar siaran, dan status hanya dibalas jika kondisi jenis obrolan menyebutkannya.",
+    "everyMessage": "Tanpa kondisi, aturan ini membalas setiap pesan masuk, termasuk di grup.",
+    "groupsToo": "Tidak ada kondisi yang mengecualikan grup, jadi aturan ini juga membalas di grup.",
+    "cooldown": "Masa diam per obrolan (detik)",
+    "cooldownHint": "Berapa lama aturan diam di sebuah obrolan setelah membalas di sana. Jika dikosongkan, berlaku {{seconds}}. Dengan 0, dua pembalas otomatis bisa saling membalas tanpa jeda.",
+    "cooldownInvalid": "Masukkan bilangan bulat dari 0 sampai {{max}}.",
+    "empty": {
+      "title": "Belum ada aturan",
+      "description": "Tambahkan aturan, lalu sesi ini membalas pesan yang cocok dengannya.",
+      "noSessions": "Buat sesi WhatsApp sebelum menambahkan aturan.",
+      "loadErrorTitle": "Gagal memuat aturan",
+      "forbiddenTitle": "Tidak ada akses ke aturan balasan otomatis",
+      "forbidden": "Aturan balasan otomatis memerlukan kunci API dengan peran operator atau admin."
+    },
+    "toasts": {
+      "created": "Aturan dibuat",
+      "createFailed": "Gagal membuat aturan: {{message}}",
+      "updated": "Aturan diperbarui",
+      "updateFailed": "Gagal memperbarui aturan: {{message}}",
+      "deleted": "Aturan dihapus",
+      "deleteFailed": "Gagal menghapus aturan: {{message}}"
+    }
   },
   "apiKeys": {
     "capabilities": {
