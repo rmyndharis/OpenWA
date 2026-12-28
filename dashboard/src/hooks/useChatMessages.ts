@@ -389,14 +389,18 @@ export function upsertCachedMessage(
   );
 }
 
-/** Ask again for the history WhatsApp Web refused while it reloaded its page, until it answers or refuses for good. */
+/**
+ * Ask again for the history WhatsApp Web refused while it reloads its page, for as long as that is the refusal. Any other
+ * failure ends it until the thread is read again: a gateway that is down or asked too often is not helped by a question
+ * every few seconds.
+ */
 async function askHistoryAgain(queryClient: QueryClient, key: MessagesQueryKey): Promise<void> {
   if (!queryClient.getQueryData<MessagesData>(key)?.pages[0]?.historyPending) return;
   let history: ChatMessageView[] | undefined;
   try {
     history = (await sessionApi.getChatHistory(key[1], key[2], 100, false)).map(mapEngineHistoryMessage);
   } catch (error) {
-    if (pageReloading(error) || mayPass(error)) return;
+    if (pageReloading(error)) return;
   }
   writeMessagesCache(queryClient, key, data => ({
     ...data,

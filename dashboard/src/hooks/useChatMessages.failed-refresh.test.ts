@@ -424,10 +424,6 @@ test('a history refused while WhatsApp Web reloads its page is asked for again o
   await rtl.waitFor(() => assert.ok(historyReads > 2));
   assert.equal(result.current.data?.length, 100);
 
-  history = () => json({ message: 'busy' }, 503);
-  const busyFrom = historyReads;
-  await rtl.waitFor(() => assert.ok(historyReads > busyFrom + 2, 'a busy gateway is taken for the last word'));
-
   history = () => json([inHistory('H1', 'before the gateway')]);
   await rtl.waitFor(() => assert.equal(result.current.data?.length, 101));
   assert.equal(result.current.data?.[0].body, 'before the gateway');
@@ -437,19 +433,32 @@ test('a history refused while WhatsApp Web reloads its page is asked for again o
   assert.equal(stored.length, 1, 'the stored messages were read again with it');
 });
 
-test('a history refused for another reason once the page is back is not asked for again', async () => {
-  history = () => json([inHistory('H1', 'before the gateway')]);
-  const { client, result } = await open();
-  history = reloading;
-  await rtl.act(() => client.invalidateQueries({ queryKey: KEY }));
-  await rtl.waitFor(() => assert.ok(historyReads > 2));
-  history = () => json({ message: 'not ready' }, 409);
-  await moment();
-  const reads = historyReads;
-  await moment();
-  assert.equal(historyReads, reads);
-  assert.equal(result.current.data?.[0].body, 'before the gateway', 'the history the thread had is gone');
-});
+// An open tab would spend most of what the gateway allows a client in an hour on a question that is refused each time.
+for (const [what, refuse] of [
+  ['with the session not ready', () => json({ message: 'not ready' }, 409)],
+  ['by a gateway that timed out', () => json({ message: 'timeout' }, 408)],
+  ['by a gateway that was asked too often', () => json({ message: 'too many' }, 429)],
+  ['by a gateway that is down', () => json({ message: 'down' }, 503)],
+  ['without an answer', () => Promise.reject(new TypeError('Failed to fetch'))],
+] as const) {
+  test(`a history refused ${what} once the page is back is not asked for again until the thread is read`, async () => {
+    history = () => json([inHistory('H1', 'before the gateway')]);
+    const { client, result } = await open();
+    history = reloading;
+    await rtl.act(() => client.invalidateQueries({ queryKey: KEY }));
+    await rtl.waitFor(() => assert.ok(historyReads > 2));
+    history = refuse;
+    await moment();
+    const reads = historyReads;
+    await moment();
+    assert.equal(historyReads, reads);
+    assert.equal(result.current.data?.[0].body, 'before the gateway', 'the history the thread had is gone');
+
+    history = () => json([inHistory('H1', 'before the gateway'), inHistory('H2', 'and after')]);
+    await rtl.act(() => client.invalidateQueries({ queryKey: KEY }));
+    await rtl.waitFor(() => assert.equal(result.current.data?.length, 102));
+  });
+}
 
 test('a history refused for a session that is not connected is not asked for again', async () => {
   history = () => json({ message: 'not ready' }, 409);
